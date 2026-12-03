@@ -1,723 +1,14 @@
 # Unreleased
 
-## Features
+# v0.8.0
 
-### A sync removes the pages its `knowledge/urls.yaml` no longer lists
-
-`knowledge_urls` on a sync is now the whole set of pages the agent's knowledge base is kept filled from, as `knowledge` already is for its files. A page of that knowledge base the sync does not list, whether taken out of `urls.yaml` or subscribed to through `POST /v1/agents/knowledge/urls`, is unsubscribed and its passages removed, and the deletion is on the agent's history. A sync that leaves `knowledge_urls` out, or sends it empty, keeps every page as before, and pages of other knowledge bases are never touched. With `check_changes`, a page added since the last sync that the sync would remove is reported as a conflict.
-
-### An agent can keep its prompt cached for an hour
-
-`prompt_cache_ttl` on an agent config (`POST`, `PUT`, `PATCH /v1/agents/configs` and a sync, so `prompt_cache_ttl: 1h` in `agent.yaml`) is `5m` or `1h`; any other value is a 400. With `1h`, Anthropic models keep the tools and system prompt cached for an hour instead of five minutes, which pays off for an agent with a long shared prefix whose sessions or turns are minutes apart. The conversation's own breakpoints stay at five minutes, since Anthropic takes a longer-lived breakpoint only before a shorter one. Left out, requests are sent exactly as before. One-hour cache writes are metered as `cache_write_1h_input_tokens`, apart from `cache_write_input_tokens`, and priced at 2x the input rate (the vendor list now carries that rate for every Anthropic model); an entry without that rate, such as one a database stored before this release, prices them at twice its input rate and price. They count toward a row's prompt in usage, spend stats and cost sources like any other cache write.
-
-### New voice agents default to `sts-fast` and STS providers expose built-in voices
-
-Creating or syncing a new voice agent config without explicit cascade settings (`stt`, `tts`, `llm`, `floor_control`, `guardrail`) now defaults `sts` to `sts-fast` when the region supports it; passing `sts: ""` or any cascade setting explicitly stays on the cascade, and existing cascaded agents remain cascaded on sync or update. `GET /v1/sts/providers` now includes each native speech model's built-in `voices` (`id`, `name`, `description`, `gender`, `default`), defined in `router.yaml` and exposed on the Go SDK's `Provider` type.
-
-### Qwen4-Max is `qwen/qwen4-max`
-
-Alibaba's Qwen4-Max can be routed as `qwen/qwen4-max`, in the `high-quality` tier, with images in, tools and JSON Schema answers. It is reached on QwenCloud's Singapore endpoint with `DASHSCOPE_API_KEY`, the key the qwen realtime models take; `QWEN_BASE_URL` names another region's endpoint for a key made there. Thinking is off unless the model entry sets `thinking: true`, which takes `reasoning_effort` `low`, `high` or `xhigh`. It is $1.50 in, $4.50 out and $0.075 for a cache hit per 1M tokens.
-
-### Usage alerts are a counter on /metrics
-
-The router and the usage service add to `router_alert_holds_total{alert,level}` at every check of their alerts: 1 when a condition holds, or the number of items a condition of items holds for, and nothing when it does not. It counts whether or not the Sentry limit sends the event, so a monitor outside Sentry can page on `increase(...{level="page"}[5m]) > 0`, including for a condition that holds at one check only. A hold at the last check, on shutdown, or during a drain reaches Sentry only. The Sentry events and their limit are unchanged (AI-3424).
-
-### The Python, Go, Ruby and Rust SDKs refuse a user on a device's connections call
-
-A client that holds a user's token (`as_user`, `SetUser`) and names `user_id` on a connections call now fails at once with the SDK's configuration error, the way the JavaScript and PHP SDKs do, instead of sending the call for the router's 403. A device acts only as its own user: name the user from a backend that holds the API secret. A call naming no user, and a client on a router that trusts the customer id, work as before. A Go `Backend` with the API secret and a `UserID` that names another user on a connections call now acts for that user with the app's token, as the other SDKs do, instead of signing a token for its own user that the proxy refused.
-
-### The Rust SDK connects a user's own accounts
-
-`Client::connections()` creates, authorizes, reads, lists and deletes connections: `create(&NewConnection { connector, label, user_id })`, `authorize(id, &AuthorizeOptions { return_url, user_id })` (the consent's launch URL, handoff token and expiry), `get(id, user_id)`, `list(&ConnectionFilter { connector, user_id })` (every page) and `delete(id, user_id)`. A user given goes out as both the owner and `X-Stream-User-Id`; `None` is the app's own connection and leaves the client's own `ClientOptions::user_id` as it is.
-
-### The PHP SDK connects a user's own accounts
-
-`$client->connections` creates, authorizes, reads, lists and deletes connections: `create(new NewConnection('linear', userId: 'ada'))`, `authorize($id, new AuthorizeOptions($returnUrl, userId: 'ada'))` for the launch URL, handoff token and expiry of the consent, `get($id, userId: 'ada')`, `list(new ConnectionFilter(userId: 'ada'))` (every page) and `delete($id, userId: 'ada')`; no `userId` is the app's own connection. `Backend::onBehalfOf` is deprecated in favour of that parameter.
-
-### The .NET SDK connects a user's own accounts
-
-`VisionAgentsClient.Connections` creates, authorizes, reads, lists and deletes connections: `CreateAsync("linear", new NewConnectionOptions { UserId = "alice" })`, `AuthorizeAsync(id, new AuthorizeOptions { ReturnUrl = ..., UserId = ... })` for the consent's launch URL, handoff token and expiry, `GetAsync(id, userId)`, `ListAsync(new ConnectionFilter { ConnectorId = ..., UserId = ... })` reading every page, and `DeleteAsync(id, userId)`; a user given is sent as the owner and as `X-Stream-User-Id`, and none is the app's own connection (#2099).
-
-A `Connections` call that names a user on a client with an API key holding a user's token throws a `ConfigurationException` before any request, rather than the 403 Stream's proxy answers (#2155).
-
-### The JavaScript SDK connects a user's own accounts
-
-`api.connections` creates, authorizes, reads, lists and deletes connections: `create("linear", { userId })`, `authorize(id, { returnUrl, userId })` for the consent's launch URL, handoff token and expiry, `get(id, { userId })`, `list({ connectorId, userId })` and `delete(id, { userId })`; without `userId` they are the app's own. `Backend.actingFor` is deprecated in favour of the `userId` parameter and works as before (#2110).
-
-### The Ruby SDK connects a user's own accounts
-
-`api.connections` creates, authorizes, reads, lists and deletes connections: `create("linear", user_id: "alice")`, then `authorize(id, return_url:, user_id:)` for the launch URL, handoff token and expiry of the consent, and `get(id, user_id:)`, `list(connector:, user_id:)`, `delete(id, user_id:)`; no `user_id` is the app's own connection. `Client#get`, `post`, `put`, `patch`, `delete` and `socket` take an optional `user_id:` sent in `X-Stream-User-Id`, and `Backend#acting_for` is deprecated in its favour (AI-3380, AI-3387).
-
-### The Python SDK connects a user's own accounts
-
-`api.connections` creates, authorizes, reads, lists and deletes connections, each call naming the user as `user_id` (the owner and `X-Stream-User-Id`; none is the app's). `api.agent(name, user_id=...)` and `api.router(config, user_id=...)` run work for a user on the app's credential; `api.for_user` is deprecated and still works.
-
-### A guardrail's every check is on the session timeline, and its classifier question is editable
-
-Every turn a guardrail screens now carries its check as `guardrail` on the session socket's `turn` frame and on the timeline entry: `kind`, `model`, `probability`, `threshold`, `allowed`, `latency_ms`, `held_ms`, `mode`, and `failed` for a check that could not be made and let the turn through. Allowed turns are recorded too, so a threshold can be tuned from what the model made of ordinary turns. A `decision_model` guardrail.md takes `question:`, the question asked of the classifier in place of the default, and the check now reads the turn in light of the recent conversation (the last 6 lines, at most 1,500 characters), which it gets as `conversation` beside `policy` and `message`. A webhook's request carries `conversation` too (AI-3402).
-
-### The Kotlin SDK shows an incognito session
-
-An incognito session has no Stream Chat channel, so `chat(context)` throws and an app had nothing to show its replies with. `Conversation` now folds the socket's `reasoning_delta`, `tool_started`, `tool_updated` and `tool_ran` into each turn's `steps` (`TurnStep.Reasoning` and `TurnStep.ToolCall`, in order) and `isDone`, timing a round of reasoning from when the model was asked or went on, not from its first words, and `AgentEvent.Kind` has `ReasoningDelta` and `ToolUpdated`. A tool call whose id is also a round's (`r1`) is a step of its own, and an `error` with code `prompt_injection` clears the reply being written of what it streamed, its text and UI, keeping its steps, as the kept conversation does. `AgentSession.turnMessages`, a `Flow` of `TurnMessage.messages(conversation, approvals, userId, isConnected)`, is the conversation in the shape a kept one has in Chat: one `TurnMessage` per question and reply, its steps as `ai_reasoning` and `ai_tool_call` types and fields for Stream Chat's `AIMessagePart.parts`, rounds numbered `r1`, `r2` across the reply, the whole of each round of thinking, the reply's UI under `ai_ui`, and an approval card (`awaiting_approval`) for the user `setUser` named. Deploy the router from #2090 first: an older one sends no reasoning, and a reply shows only its tool calls. `android_assistant` has an incognito toggle at the top right of a new chat, shown from `turnMessages`, approvals included, and never listed (AND-1984).
-
-### The Go SDK deprecates `Backend.ActingFor`
-
-Name the user on the call where it takes one: the `UserID` of a `client.Connections()` call's options (`client.ConnectionFilter{UserID: "alice"}`), the `XStreamUserId` of `acceleration.CreateScheduledTaskParams`, or, for another generated call, an `X-Stream-User-Id` set on that request with a per-call `acceleration.RequestEditorFn`. `client.Agent(...)` calls take no per-call user yet, so `ActingFor` is still how they act for one. A `Backend` built with `ActingFor` keeps sending the same requests, and `crew_assistant` and `swift_assistant` no longer use it.
-
-### Swift's `SessionOptions` takes its tools in the initializer
-
-`agents.agent("support").sessions.create(SessionOptions(tools: [location]))` opens a session that answers its tools, the same call as Kotlin's `SessionOptions(tools = listOf(location))`, Dart's `SessionOptions(tools: [location])` and JavaScript's `sessions.create({ tools })`. `agents.chat(agent:tools:)` and `agents.voice(agent:tools:)` stay.
-
-### A tool is registered once for the app, and each agent's agent.yaml enables it
-
-Every server SDK's client has a tool registry for the whole app, and one call runs it for every agent: Go `client.Tools().Add(...)` and `client.RunDispatch(ctx)`, Python `client.tools.register(...)` and `await client.run_dispatch()`, JavaScript `client.tools.register(...)` and `await client.runDispatch()`, .NET `client.Tools.Register(...)` and `await client.RunDispatchAsync()`, Ruby `client.tools.register(...)` and `client.run_dispatch`, Rust `client.tools().register(...)` and `client.run_dispatch().await`, PHP `$client->tools->register(...)` and `$client->runDispatch()`. A worker that also answers calls or messages hosts them with `dispatch.host(client)`. A session is offered one of those tools only when a tool group of its agent's `agent.yaml` names it, and a tool of the same name an agent hosts itself wins. A worker asks for this with `every_agent: true` on its `host_tools` frame; one naming neither an agent nor `every_agent` is still refused, so a forgotten agent id never offers tools to every agent.
-
-### Tool stats show how to load each tool, per agent
-
-`GET /v1/stats/agents` takes `agent`, an agent config id, and answers how many sessions took a turn and how many turns they took. Each tool now also has the sessions that called it and their share, the turns a session took before its first call, how it was loaded, and what its definition costs every turn, in full and as a summary: the numbers that decide between `full`, `summary` and `deferred`. A call's token cost and its tool's definition size now survive tool output retention, which used to shrink a redacted call's tokens to its tool name. Calls recorded before this have no definition size.
-
-### The Go SDK connects a user's own accounts
-
-`client.Connections()` creates, authorizes, reads, lists and deletes connections: `Create(ctx, client.ConnectionRequest{Connector: "linear", UserID: "alice"})`, then `Authorize(ctx, id, client.AuthorizeOptions{ReturnURL, UserID})` for the launch URL, handoff token and expiry of the consent, and `Get(ctx, id, client.ConnectionOptions{UserID})`, `List(ctx, client.ConnectionFilter{UserID, Connector})`, `Delete(ctx, id, client.ConnectionOptions{UserID})`. Every call takes the user as `UserID` of its options struct and sends it as both the owner and `X-Stream-User-Id`. An empty user is the app's own connection.
-
-### The Swift SDK shows an incognito session
-
-An incognito session has no Stream Chat channel, so `session.chat()` throws and an app had nothing to show its replies with. `Conversation` now folds the socket's `reasoning_delta`, `tool_started`, `tool_updated` and `tool_ran` into each turn's `steps` (rounds of reasoning and tool calls, in order) and `isDone`, timing a round of reasoning from when the model was asked. `session.turnMessages` is the conversation in the shape a kept one has in Chat: one `TurnMessage` per question and reply, its steps as attachment payloads for StreamChatAI's `AIMessagePart.parts(from:)`, the whole of each round of thinking, the reply's UI, and an approval card for the session's user, now `Session.userID`. `swift_assistant` has an incognito toggle at the top right of a new chat (#2091).
-
-### The JavaScript SDK shows an incognito session in the Chat UI
-
-An incognito session has no Stream Chat channel, so `AgentChat` used to show it with no messages. It now builds the conversation from the session's socket: one reply per question, with its rounds of reasoning, its tool calls with their durations and summaries, an approval card for a call that asks first, and the generated UI, in the same shape stream-chat-react's AI components read from a kept conversation. The router sends a written reply's reasoning on the session socket as `reasoning_delta` (`turn_id`, `text`), and `session.conversation` keeps each turn's `steps` (reasoning and tool calls, in order) and whether it is `done`. A round of reasoning is timed from when the model was asked or took the reply up again, as the router times a kept one. Edit and regenerate stay off, and the router's `visible_tools` does not apply, so every tool call shows. Deploy the router before releasing this SDK: an older one sends no reasoning, and the reply shows only its tool calls. `react_assistant` has an incognito toggle at the top right of a new chat (#2090).
-
-### The Go SDK reads a session's tokens, timeline and decisions
-
-`client.Sessions.Tokens(ctx, id)`, `Timeline(ctx, id)` and `Decisions(ctx, id)` read what a server needs to monitor a session: its tokens per model, its exchanges with their timings, and what the agent decided. They are server side only. `Tokens` answers while the session runs; a timeline and decisions are kept for an hour (#2056).
-
-### The Go SDK compiles `ui.format: a2ui`
-
-`agents.LoadFolder` accepts `format: a2ui` in agent.yaml's `ui:` and writes the A2UI 1.0 prompt in a ```` ```ui:a2ui@1.0 ```` block with the catalog `getstream.io:app-catalog`, the one stream-chat-swift's renderer draws. The JavaScript SDK writes the same prompt, and both are held to one fixture (#2028).
-
-### A session can turn an agent's generative UI off
-
-An agent's UI instructions are kept apart from its instructions, in `ui_instructions` on the agent config, and every session is told them after the instructions unless it is opened with `ui: false`. A device may send `ui`, so an app that shows no UI, or a voice-only client, leaves the UI catalog out of every turn and can expect prose from the same agent; it does not prevent the model from writing UI. Reopening or forking the session keeps the choice. The Go and JavaScript SDKs now sync agent.yaml's `ui:` as `ui_instructions` instead of appending it to `instructions.md`; an agent folder with `ui:` is synced once more after upgrading to move it. Deploy the router before releasing these SDKs: an older router drops `ui_instructions`. A Go-synced agent is then taught no UI until the router is upgraded, when the next start syncs it again and the router writes it; JavaScript keeps the UI in `instructions` meanwhile. A config saved without the field keeps the UI it has. Removing `ui:` from a synced folder removes the UI on the next start, since the folder's fingerprint changes; a folder that never had `ui:` is not synced again, so UI added to its config by hand stays until a PATCH with `"ui_instructions": ""` clears it. Swift and Kotlin send it as `SessionOptions.ui`, and JavaScript's `sessions.create` takes `ui`; `swift_assistant` and `react_assistant` have an Interactive UI switch in their settings that sets it (#2076). Kotlin's `SessionOptions` takes `ui` as a new last parameter, so code compiled against its old constructor or `copy` fails with `NoSuchMethodError` until it is rebuilt; the source needs no change (AND-1981, #2096).
-
-### Claude's thinking survives a round trip through the language-model socket
-
-An Anthropic model's signed thinking now reaches a socket client: a `reasoning` frame `{id, block}` as each block finishes, between the `delta`s of the text around it, for display, and the list to replay as `reasoning` on `complete` (not on a failed one). An assistant message in a `respond` frame may send that list back unchanged, and the Anthropic driver replays each block as `thinking` (with its signature) or `redacted_thinking` exactly where the model wrote it: after `after_tool_calls` of the turn's calls and, before the first, after `after_text` bytes of its text, splitting the text back into the blocks it came as. Claude may refuse a turn whose thinking was moved or whose prefix changed, or answer with the block's stale reasoning, so a position the turn does not have is refused, and `complete` leaves out every block a replay could not put back exactly: those after a call once text follows a call, those after a call dropped for arguments that do not parse, those after two texts in a row, and any after them. A model on a tool loop picks up its reasoning where it left off instead of thinking from scratch every round. Unsigned blocks are never sent, a call that takes no arguments now reports `{}`, other providers ignore the field, and a request without it is unchanged (#2069).
-
-### A running session takes more of its caller's tools, and gives them back
-
-`POST /v1/agents/sessions/{id}/tools` gives a running session more of its caller's tools and `DELETE /v1/agents/sessions/{id}/tools/{name}` withdraws one, for tools that exist only partway through a conversation, such as the ones a card shown in it brings. The model is offered the change from its next request, on a call too, without the agent leaving it. A change waits for the turn in progress and every tool call in flight, so a call is only checked, and asks its approval, against the tools it was made with. Only the kind of caller that opened the session changes its tools (403 otherwise); a name the caller already has, or the agent offers from elsewhere, is a 409 (to change a tool, remove it, then add it again), and a speech-to-speech model that takes its tools only when it opens (Gemini Live) refuses with a 400. Swift has `AgentSession.add(tools:)` and `remove(toolNamed:)`, and `swift_assistant`'s seat selector brings a `reserve_table` tool while it is shown (#2044). Go has `Pipeline.AddTools` and `RemoveTool`, and now every other SDK has the same pair on its session: JavaScript `addTools`/`removeTool`, Python `add_tools`/`remove_tool`, .NET `AddToolsAsync`/`RemoveToolAsync`, Ruby and Rust `add_tools`/`remove_tool`, PHP, Kotlin and Dart `addTools`/`removeTool`. A removal whose answer is lost is settled by the next change of that name, as a lost add is, rather than leaving the old function to run under a new declaration, and the SDK's own HTTP client never resends either request (a client the app supplies, with retries of its own, is outside that). Only a 4xx answer counts as a refusal: a 5xx, such as a gateway timing out after the router applied the change, leaves the name unsettled too. A fork of a running session is watched with the tools the session has now, added ones and unsettled names included, as the router offers them to it (#2050).
-
-### The Dart SDK reads the user's scheduled tasks, and interrupts one reply
-
-Dart gains `StreamAgents.scheduledTasks`, `session.interrupt(requestId:)` and `session.say(text, interrupt: true)`, as in Swift and Kotlin.
-
-### The JavaScript SDK draws a streaming card a statement at a time
-
-While a reply's OpenUI streams, `TurnUI.content` now holds only its finished statements: the one no newline has ended yet is held back, so a card no longer reflows with every delta or shows a gauge reading 8 before 86. `ui_completed` still shows the whole program. A turn has no `Turn.ui` until a statement is finished, so `LiveUI` leaves a reply its text rather than showing an empty card. A reply interrupted before its UI completed settles when the turn ends, keeping its last statement if it closed (#2042).
-
-### The Dart SDK draws a streaming card a statement at a time
-
-While a reply's OpenUI streams, `TurnUI.content` holds only its finished statements, so a card no longer reflows with every delta or shows a gauge reading 8 before 86; `ui_completed` still shows the whole program. A turn has no `Turn.ui` until a statement is finished, so `LiveUI` leaves a reply its text and a call shows no empty card, and `LiveUI.observe` reports no change for a delta that finishes nothing. A streamed `openui-patch` merges only its finished statements. A reply interrupted before its UI completed settles when the turn ends, keeping its last statement if it closed. While OpenUI streams, `TurnUI.raw` can lag behind what was written until a delta ends a line, and `TurnUI ==` compares only what shows. `Conversation.withoutTurn(id)` removes a turn, such as a refused question, and keeps a card still being written (#2061).
-
-### The JavaScript SDK compiles `ui.format: a2ui`
-
-`loadFolder` accepts `format: a2ui` in agent.yaml's `ui:` and writes the same A2UI prompt as the Go SDK: the agent is told to answer with A2UI 1.0 in a ```` ```ui:a2ui@1.0 ```` block, with the catalog `getstream.io:app-catalog` that stream-chat-swift's renderer draws. `keep` names the basic catalog's components and functions, `patch_mode` is refused with `a2ui`, and a blueprint `example` is checked so it renders as written. Both SDKs are held to the same fixture, byte for byte.
-
-### A conversation carried on keeps its tool timeout and declared tools, and resume can change them
-
-A text conversation carried on after it ended in another router process, by a message, a watch or a resume, used to lose the caller's `tool_timeout_ms` and the tools it declared: it waited 30 seconds and offered the model none of them. The session row now keeps both (`tool_timeout_ms`, and `caller_tools`, the declarations without results; an additive migration), so it carries on as it ran. `POST /v1/agents/sessions/{id}/resume` takes `tool_timeout_ms` and `tools` to write over them, as a fork does: the caller's tools win, and an empty list offers none. A conversation still running takes the timeout for the tool calls that start after it and keeps its tools. Both are kept for the kind of caller that opened the conversation: a device carrying on its backend's conversation neither gets nor changes the backend's tools and timeout. Concurrent requests carrying one conversation on now all get the session that runs, where the losers were refused with 400 "conversation is already open". JavaScript's `sessions.resume(id, { tool_timeout_ms, tools })` and Go's `Sessions.Resume(ctx, id, client.ResumeOptions{ToolTimeout})` send it when there is something to say, the agent's own functions declared; with nothing to say they read the session as before, and JavaScript declares no tools for a resume with `watch: false`. Deploy the router before releasing these SDKs. A fork of a conversation that ended still has the default 30 seconds (AI-3201).
-
-### The Swift SDK shows a reply's interactive UI as the socket streams it
-
-`AgentEvent` reads `ui_delta` and `ui_completed`, and `Conversation` folds them onto the agent's turn as `Turn.ui` (`TurnUI`), merging an `openui-patch` onto the card before it. While OpenUI streams, `TurnUI.content` holds only finished statements, so a card grows a part at a time. `LiveUI` lays that UI over the Stream Chat reply being written until Chat's own `ai_ui` is complete, by the same rules as JavaScript and Dart, so a new reply never shows the card of the one before it. On a call, where there is no channel, an app shows the newest `Turn.ui` itself. `swift_assistant` shows it in chat and on calls, with restaurant cards, an availability gauge, a seat selector and brands switched live in Settings (#2026).
-
-### The Kotlin SDK shows a reply's interactive UI as the socket streams it
-
-`AgentEvent.Kind` has `UiDelta` and `UiCompleted`, and `Conversation` folds them onto the agent's turn as `Turn.ui` (`TurnUI`), merging an `openui-patch` onto the card before it. While OpenUI streams, `TurnUI.content` holds only finished statements, so a card grows a part at a time, and a turn has no `Turn.ui` until one is finished. A reply interrupted before its UI completed settles when the turn ends, keeping its last statement if it closed. `LiveUI` (`observe(conversation)`, then `overlay(messages)` for each reply's custom data) lays that UI over the Stream Chat reply being written until Chat's own `ai_ui` is complete, by the same rules as Swift and JavaScript, so a new reply never shows the card of the one before it. A call screen, which shows no channel, shows the newest `Turn.ui` itself, from `TurnUI.customData`. `android_assistant` shows it in chat and on calls, with the trip's map, place cards and calendar, restaurant cards, an availability gauge and a seat selector, the app's own views described by swift_assistant's `UIComponents.json`, and brands switched live in Settings, which OpenUI cards and those views wear (AND-1948, #2054).
-
-### A call through a customer's own SIP trunk survives the router node that holds it stopping
-
-A call through a customer's own SIP trunk on a shared Stream line no longer ends when the router node that dialled it is deployed or crashes. Another node sends each side a re-INVITE in the old dialog, from its own address, and holds the call from then on; the audio never passes through a node, so the people keep talking. On a deploy the node hands its calls over before it stops. After a crash another node takes them within about 40 s. Either way a node takes calls one at a time, so when many calls move, the last ones wait longer. A hang-up on either side still ends both. This needs Redis. A node that stops with no other node left to take its calls hangs them up, as on a single node or when the others run an older version. Calls on a Stream trunk of their own, transfer legs, and deployments without Redis are hung up at shutdown as before (#2014).
-
-### List a modality's routes from the Go and JavaScript SDKs, and image generation is documented
-
-`client.Routes(ctx, acceleration.ModalityImage)` in Go and `api.router().routes("image")` in JavaScript list a modality's shortcuts, default first, with the models each resolves to: `image-fast` and `image-quality` for pictures. JavaScript callers no longer write `client.get("/v1/{modality}/routes", ...)` by hand. The router README documents `POST /v1/image/generations` (its options, routes, time, limits and billing) and lists `image-fast` and `image-quality` among the default groups (AI-3199).
-
-### A fork takes tool_timeout_ms, and the default tool timeout is documented as 30 seconds
-
-`POST /v1/agents/sessions/{id}/fork` takes `tool_timeout_ms`, as `createSession` does: how long the fork's model waits for a tool the caller or a worker runs. Left out, a fork keeps a running parent's, now also when the fork names another config, and a fork of a conversation that ended has the default. The default is documented: 30 seconds, and a tool's own `timeout_ms` replaces it for that tool, which is how a slow tool such as one that draws a picture gets longer alone. Go has `ForkOptions.ToolTimeout`; JavaScript sends `tool_timeout_ms` from `fork()` (AI-3201).
-
-### An agent draws pictures without a backend route of its own
-
-`image` on an agent config (`POST`, `PUT` and `PATCH /v1/agents/configs`, and `image:` in agent.yaml through a sync) names what the agent draws with, as a provider/model or a shortcut such as `image-fast`. A text agent whose conversation has a Chat channel is then offered `generate_image(prompt, aspect_ratio?)`. The tool answers at once and the turn ends: the picture is drawn in the background and posted into the conversation as the agent's own message, with the picture attached, a minute or two later. A picture that cannot be drawn posts a short message saying why (the safety filter, a spending limit, a shape it cannot draw, or a failure), never nothing. The job is kept in Postgres (`image_jobs`) and drawn by whichever router claims it, at most two at a time per router (FAL's own limit), so four pictures in one reply are all drawn. A router stopping with a drain (`shutdown.drain`) finishes the pictures it is drawing; one stopped without a drain gives them back at once, and one that crashed leaves them to the next router once their 5-minute lease runs out, each picture drawn at most twice. A picture is kept the moment it is drawn and never drawn or billed again: a failed upload or post is tried again over about two and a half hours, and an upload Stream Chat refuses for good posts that the picture could not be posted. A message already written is not posted twice. `aspect_ratio` is one of `1:1`, `4:3`, `3:4`, `16:9` and `9:16`, and an `image` target the deployment cannot draw with is refused when the config is saved. A draw is billed as `POST /v1/image/generations` is, when it is drawn, under the session's attribution, so app, user, team and session spend limits all hold it; the money it may cost is held for the whole draw, which has 240 seconds, the endpoint's own limit, now in the image router. `tool_timeout_ms` never bounds it. Each FAL picture's usage row records `queued_ms` and `drawn_ms`, the time in FAL's queue and the drawing. One reply draws at most four pictures. There is no default and no per-session override, since a session can be opened from a device: an agent draws only when its config says so. With `image` set, the built-in replaces a caller tool named `generate_image`, the workaround that drew through a backend route of its own; without it, that tool runs as before (AI-3200, AI-3201).
-
-### Regenerate and edit in a conversation kept in Stream Chat, with branches
-
-`createResponse` takes `replaces`, an earlier response's id: with empty text its question is answered again, and with text the text is asked in its place. Chat hides the conversation from there on, and the router keeps what it hid as a branch. A `request_id` is required, and images, audio, videos and `ui_action` cannot go with `replaces`. The answer gains `parent_response_id`, `branch` (`{of, index, count}`, absent for 1 of 1) and `rewound_to` (`{message_id, inclusive}`), so the acting device drops the hidden messages at once.
-
-Three new operations, open to devices and to the session's owner alone: `listResponseSiblings` (`GET /v1/agents/sessions/{id}/responses/{response_id}/siblings?of=reply|question`, paged by cursor) lists a response's regenerations or the edits of its question, with each one's index and whether it is active; `getResponseBranch` (`GET .../branch`, paged) reads a hidden branch's messages as Chat showed them, and answers `active: true` with no items for the branch on the conversation; `activateResponse` (`POST .../activate`) brings a branch back, re-sending its messages with `skip_push` and `custom.resent_from`, and answers `already_active` when nothing changed. New error codes: `branch_limit_reached` (409: the conversation has used its 100 edit and regenerate points), `branch_too_long` (409: more than 100 messages to send again) and `branch_unavailable` (410: the branch's copies were deleted, as a memory truncate deletes them).
-
-Go has `Responses.Regenerate`, `Edit`, `Siblings`, `Branch` and `Activate` (`sdks/go/client/responses.go`) (AI-3198).
-
-### The router counts a resent Twilio alert once
-
-A Monitor alert whose `Sid` was counted in the last hour is answered 204 and adds nothing to `vendor_account_events_total`. The mark is kept in the router's Redis, so a resend to another replica is caught too. When Redis fails, or a deployment has none, the alert is counted again with a warning rather than dropped. Usage triggers are counted on every callback. (#2000)
-
-### The router counts Twilio Monitor alerts and usage triggers
-
-`POST /v1/phone/hooks/twilio/events` takes the Monitor alerts (the Debugger webhook) and usage-trigger callbacks Twilio signs with `X-Twilio-Signature`, and counts each in `vendor_account_events_total{vendor="twilio",event,level}`, with one log line. Alerts 10001 and 30002 (the account is not active or suspended) are `page`, 20003 and 32017 are `warn`, and any other code is `error.other` at `info`; a `totalprice` trigger is `page`, a `calls` trigger `warn`, and any other is `usage_trigger.other` at `warn`. The route answers 404 while `TWILIO_WEBHOOK_AUTH_TOKEN` or `ROUTER_PUBLIC_URL` is unset, and 401 to an event Twilio did not sign over `ROUTER_PUBLIC_URL` and the path. (#1998)
-
-### The router counts Telnyx account events
-
-`POST /v1/phone/hooks/telnyx/events` takes the account events Telnyx signs, such as a port-out or a number order, and counts each in `vendor_account_events_total{vendor,event,level}`, with one log line. A port-out or a reached messaging spend limit is `page`, a number order that did not succeed is `warn`, and the rest is `info`; a type the router does not name is counted as `other`. The route answers 404 while `TELNYX_PUBLIC_KEY` is unset, and 401 to an event Telnyx did not sign. (#1985)
-
-### The router counts a Telnyx SMS spend limit and a failed 10DLC campaign
-
-A signed `messaging-profile.spend-limit-reached` on an SMS line's hook adds 1 to `vendor_account_events_total{vendor="telnyx",event="messaging-profile.spend-limit-reached",level="page"}` with one log line, and still starts no turn; a campaign still waiting on Telnyx that Telnyx fails, suspends or rejects adds 1 to `{event="10dlc.campaign_failed",level="warn"}` once, when its use case moves to `vendor_rejected` (#1997).
-
-### The router reads a Twilio webhook Auth Token
-
-`TWILIO_WEBHOOK_AUTH_TOKEN` holds the Auth Token the router checks Twilio's `X-Twilio-Signature` with on `/v1/phone/hooks/twilio/events`, and a token with whitespace in it stops the router at start (#1982).
-
-### A child agent takes a budget of tool rounds
-
-`ChildAgent` (an agent config's `agents`, and agent.yaml's `agents:`) gains `max_tool_rounds`: the reply to a tool result, counted since the child was handed its input, at which it is offered no more tools and made to answer. Zero or left out is the default of 8, as before, and a negative number never withdraws them, as `max_tool_rounds` on `createSession` does. A child that chains many lookups, such as a reviewer reading through a diff, no longer has to answer after 8.
-
-### Python: local model plugins take a `revision`, and Vogent's model is pinned
-
-`huggingface.TransformersLLM`, `TransformersVLM` and `TransformersDetectionProcessor` take a `revision` argument (a commit hash, tag or branch) and pass it to every `from_pretrained` call. `moondream.LocalVLM` and `LocalDetectionProcessor` take `revision` too. `vogent.TurnDetection` loads `vogent/Vogent-Turn-80M` at a pinned commit; before, it followed the `main` branch.
-
-### The router reaches Gemini 4 Carbon
-
-`gemini/gemini-4-carbon` is Google's strongest reasoning model, in the high-quality tier beside Gemini 4 Argon, read with `GOOGLE_API_KEY`, paid tier only. It reads images, has a 1M-token context, thinks at `high` unless asked for `low` or `medium`, and costs Google's introductory $2 per million input tokens, $0.10 cached and $10 output, thinking included, through 30 November 2026, then $4, $0.20 and $20. No shortcut prefers it: it is a member of `llm-smart`, `llm-thinking` and the other high-quality groups, ordered by health.
-
-### The router reaches Gemini 4 Hydrogen
-
-`gemini/gemini-4-hydrogen` is Google's cheaper Gemini 4, in the high-quality tier beside Gemini 4 Argon, read with `GOOGLE_API_KEY`. It reads images, has a 1M-token context, thinks at `high` unless asked for `low`, `medium` or `xhigh`, and costs $1.50 per million input tokens, $0.075 cached and $7.50 output, thinking included. No shortcut prefers it: it is a member of `llm-smart`, `llm-thinking` and the other high-quality groups, ordered by health.
-
-JavaScript has `responses.regenerate`, `edit`, `siblings`, `branch` and `activate`, with `branchErrorOf` and `supportBranchOf`; a session drops what a rewind hid from its channel, and `agentChatTransport` regenerates, edits and pages ‹ i/n › (`switchBranch`) for `AIConversationController` (AI-3198). Because the transport now always has `switchBranch`, the controller offers regenerate and edit on every message that has a `support_branch` mark, and a message without one is refused with `AgentBranchError` `not_branchable` rather than asked again. An app that hid those actions with `actions: { edit: false, regenerate: false }` keeps hiding them.
-
-### The router reaches Gemini Decision 1
-
-`gemini/gemini-decision-1` is a decision model on Google's Decisions API, read with `GOOGLE_API_KEY` like the other Gemini models. It answers the same noul, choice and score questions, at $0.10 per million input tokens and nothing for output. It is in the fast tier with every other decision model, and the guardrail route still prefers Jev.
-
-### JavaScript: AgentChat, a written conversation for Stream's AI components
-
-`@stream-io/stream-agents/chat` exports `AgentChat` and `agentChatTransport`. An app no longer writes its own state between a session and the AI components.
-
-- `AgentChat` holds a conversation in writing: the channel's messages (stream-chat 9 or 10), each reply's whole thinking, what the agent is doing (`thinking`, `working` with its skills, or `failed` when the model couldn't write the reply), and `send`, `stop` and `loadOlderMessages`.
-- It opens its session only when something needs it, and deletes a new conversation's session that was never asked anything.
-- `agentChatTransport` is the transport of an `AIConversationController` from `stream-chat-react-native`. It sends the controller's message id as the question's `requestId`, carries a generated-UI action as `custom.uiAction`, and asks a `regenerate` again as a new question.
-- `chat.state` has `StateStore`'s shape, for `useStateStore`. The package still has no runtime dependencies.
-
-### React Native apps for swift_assistant and crew_assistant
-
-`examples/voice_agents/react_native_assistant` is Juno in an Expo app on iOS and Android, with swift_assistant's agent, `configure` and backend. `examples/voice_agents/crew_assistant/app` is the crew assistant's app, which lived in stream-chat-react-native until now. Both hold their conversations in `AgentChat` and show them with the AI components of `stream-chat-expo`, and both have Jest tests of their agent code.
-
-### JavaScript: a tool caps how many of its calls run at once
-
-A tool takes `concurrency`, as Go's `tools.Concurrency(n)` does: at most that many calls to it run at once, and a call over the cap waits its turn, its timeout counting while it waits. A call waiting on its tool's cap holds none of the places other tools need. A call cancelled or timed out keeps its place until its function returns. The cap is kept in this process and is not sent to the router. A concurrency that is not a whole number of calls is refused when the tool is registered.
-
-**Behaviour change.** Every tool's calls together now run at most 16 at once, as in Go, where before there was no cap. `Dispatch.host` shares an agent's `tools` across every session it hosts, so a dispatch worker runs at most 16 tool calls at once across all its sessions. `agent.tools.setConcurrency(n)` raises or lowers that, as Go's `Registry.SetConcurrency` does, and calls already waiting take a place as soon as it allows.
-
-### Session queries take `$and` / `$or` filters and a sort, and sessions can be pinned
-
-**Breaking.** `querySessions` (`POST /v1/agents/sessions/query`) filters on `project_id` (`$eq`, `$in`), `text` (`$q`), `review_score` (`$eq`, `$gt`, `$gte`, `$lt`, `$lte`; server side only), `agent`, `user_id` (server side only), `config_id`, `state` (`live` or `ended`), `created_at` (`$gte`, `$lt`) and `custom` (string labels the session holds, every one of them), combined with `$and` and `$or`: 1 to 10 filters each, nested at most 3 deep, 30 conditions in a filter. Any other key is a 400 that names it, which includes the filters taken before: `agent_id`, `modality` and `team`. `text` and `user_id` go at the top level or directly in the top-level `$and`, never inside `$or`, and `text` may now be combined with `project_id`.
-
-`sort` is `last_message_at` in either direction (the default, descending: when the agent last answered, else when the session began), `pinned` first and then `last_message_at`, `review_score` in either direction for a server-side caller, or `relevance` for a text search. `updated_at` is no longer a sort. A cursor holds for the sort it came from.
-
-`PATCH /v1/agents/sessions/{id}` takes `pinned`, and `Session` gains `pinned_at`. Pinning leaves the session where it was in the `last_message_at` order, a client may pin its own session, and an incognito session cannot be pinned. A session's review score is kept on the session as well as on its call, so it can be filtered and sorted on.
-
-Every SDK takes the filter and the sort in place of its flat query fields, with no alias for the old ones, and gains `pin` and `unpin`. The client SDKs offer neither `review_score` nor `user_id`.
-
-### A session keeps the team its usage is counted under, and is found by it
-
-`Session` gains `team`: the team its usage is counted under, from the caller's token, else the session's `team`, else its agent config's `tags: team`. It is kept with the session from when it opens, so an ended session answers it too. `querySessions` takes `filter.team` (a bare value or `{"$eq": ...}`). A caller whose token is signed for a team may only ask for that team, and asking for another is refused with a 400. Sessions kept before this have their team filled in by the migration from the `team:` usage category they were counted under. Every SDK's session query now takes the same fields as JavaScript's: `team`, a created-at window (`$gte`/`$lt`), custom labels and an order.
-
-### A person sends a PDF or Word document with a question
-
-`createResponse` takes `files`: one PDF or Word document (DOCX or DOC), as a data URI of up to 8 MiB or a URL of up to 20 MiB. The router reads it as text before the turn starts, and the agent answers from it on that turn and every later one: the file goes ahead of the conversation on every reply, so summarising a long chat never drops it. A conversation the same person carries on or forks reads it again; one opened by anybody else, a backend included, never does. In a conversation kept in Stream Chat the person's message shows the file. Refused before any turn starts, and so never billed: over 100 pages, or more than 120,000 characters of text together with the conversation's other files (413 `document_too_large`); a file with a password, damaged or with no text (400 `document_unreadable`); anything but a PDF or Word document (415); a file and a voice note together; a file in a thread, in a channel others write in, or in a speech-to-speech session. Under an organization's prompt injection policy the file is screened once, in pieces, and one that reads as an injection or cannot be screened is refused rather than read. A page that is only a picture, a chart and a picture in a Word file are read through the models knowledge reads them with (`ocr-figures`), billed as OCR: at most 10 such reads a file, and a file with more than 10 scanned pages is refused (413). A deployment with no OCR leaves them unread, and the model is told which pages those are (AI-3197).
-
-### Trial credit pays for usage but not phone numbers, and a sync that changed nothing costs nothing
-
-Credit has a `trial` kind, written once per organization by the gateway's `/v1/billing/trial`. `GET /v1/account` (and the usage service's account) gives `trial_micros`, the trial credit granted, and `funded`, true once credit other than trial was granted: a top-up or Stream's grant. Renting a phone number and submitting a 10DLC brand or campaign are refused with 402 `top_up_required` while the organization is not funded, so trial credit pays for models and usage only. Writing knowledge skips a document stored with the same text and passage count, so `getstream agents sync` with nothing changed in `knowledge/` writes nothing and is not refused for money (AI-3179).
-
-### Stream staff read an organization's sessions and turn latency
-
-`GET /v1/ops/orgs/{org_id}/activity` (ops key only) also answers `sessions` and `latency` for the same `since` window, over every shard. `sessions` holds how many the organization's apps opened, how many still run, how many ended for each `end_reason`, and the 20 opened last (id, app, agent, modality, opened, ended, end reason). `latency` holds one item per leg (`stt_latency`, `llm_ttft`, `tts_ttfb`, `roundtrip`): the turns counted and their p50, p95 and p99 in milliseconds, within 5% of the true ones. The fields the answer already had are unchanged (AI-2843).
-
-### An agent answers in the channel types its config names
-
-An agent config's `chat_channels` names Stream Chat channel types of the app's own Stream app, such as `[{"type": "callouts"}]` for a team's group channels. A message in a channel of a named type is answered there by the router's own session under that config, written as the Stream user whose id is the config's id. Who answers comes from the config alone, never from the channel's custom data, and the router's shared app answers no named type. A type is answered only when its grants pass the check an `agent` channel type is held to: members may write, and no user, guest or member may make, change or join a channel of it. An agent directory declares it in `agent.yaml` as `chat_channels`, which the Go SDK's sync sends. Left unset, an agent answers in `agent` channels alone, as before.
-
-Each entry may say `answer: mentioned` (`always` when left out, as before): a message in a channel of that type is then answered only when it mentions the agent, by `mentioned_users` holding the config's id or by `@` and the config's id or name in its text. Any other message gets no reply and starts no model; the next message the agent answers reads it as what was said before. `agent.yaml` takes it too, as `answer` on a `chat_channels` entry (AI-3152).
-
-The model answering in a channel of a named type sees each person's message as a JSON envelope of their Stream user id, name and words, `{"author":{"user_id":"anya-1","display_name":"Anya"},"text":"..."}`, as a shared conversation's history is, from the first message, both live and read back from the channel, and is told that only the envelope's author says who wrote a message and that the id grants no access. A line inside a message that looks like another person's message stays in the text of its writer's envelope. A name is cut at 256 characters. `agent` channels and thread channels are labelled as before (AI-3153, AI-3281).
-
-In a channel of a named type, a connector call whose binding sets `require_approval` asks the person whose message the reply answers: its `ai_tool_call` step's `target_user_id` is that writer, not the session's user. The writer answers with their own user token through `POST /v1/agents/conversations/{cid}/tool_approvals` (`tool_call_id`, `request_id`, `allowed`, `summary`), while they are a member of the channel; the app's backend may answer any. Another person is refused with a 403, and a call nobody waits on, or a channel the caller is not in, is a 404. The writer has two minutes, not ten, when the Router opened the session for the message: it answers one message for at most two minutes and then closes that session, which stops the call, so a later answer is a 404. `agent` channels ask whom they asked before, and a shared conversation in one still asks nobody; a channel of a named type shared with other members now asks the writer, where it asked nobody before. The session's user may answer through the new operation too (AI-3154).
-
-### The router counts the voice sessions judged for silence
-
-`/metrics` serves `router_voice_sessions_judged_total{kind}`: each voice session somebody besides the agent joined, once at its end, whether or not it is in a silent case. `kind` is `phone` or `web`, as in `router_silent_sessions_total`. A case's count divided by it is at most 1, so it is the denominator of the silent share. A session nobody joined counts in neither. Nothing else changes (AI-3156).
-
-### A session's tools say where they came from
-
-`GET /v1/agents/sessions/{id}/tools` gives each tool `source`: `session` (declared by whoever opened the session), `worker` (hosted by a worker connected when the session opened), `connector` or `builtin`. It is kept with the session, so an ended session and each simulation conversation (by its `call_id`) answer it too; a session kept before this names none. A session's tools are fixed when it opens, so one opened while its worker was down simply has no `worker` tools, and this is how a test or a simulation shows it rather than leaving the model to say the tool is unavailable (AI-3131).
-
-### The operator hears when an organization's spend jumps
-
-With `ROUTER_LIMITS_SLACK_TOKEN` and `ROUTER_LIMITS_SLACK_CHANNEL` set, one router of the deployment checks every hour each organization's billable spend today (UTC) against its median day of the 7 before, read from `requests` on every shard. At 5x that median, and past a minimum spend, it posts once per organization and day to the channel the money limit notices go to, with today's spend, the median and a link to the staff page (`ROUTER_LIMITS_STAFF_URL`). An organization that spent on fewer than 4 of the 7 days is not checked. `cost_anomaly_notices` keeps each post, so another router or a restart does not post it again, and a post that failed is retried by a later check. No metric is added (AI-2835, #1899).
-
-### The router records which areas of the API each app uses
-
-Every request an app makes is counted in `customer_activity`, one row per app, area of the API (`dashboard_reads`, `agent_setup`, `conversations`, `workers`, `voice_video`, `model_api`, `phone_sms`, `connectors`, `scheduling`, `evals`, `data`, `other`), client (`X-Stream-Client`: `dashboard`, `cli`, `sdk`, else `api`) and UTC day: the requests, the refusals, the last refusal's error code and time, and the first and last request. The sums are written once a minute and when the router stops (AI-2374, #1897).
-
-### Stream staff read how far an organization got with Agents
-
-`GET /v1/ops/orgs/{org_id}/activity` (ops key only) answers whether an organization tried Agents, how far it got and how much it used. It returns its apps' `customer_activity` by area and client, their `requests` on every shard in `postgres.shards` by modality (requests, tokens, audio, characters, time, cost), with `shards` naming the shards it read, `first_seen` and `last_seen`, and `furthest_step` (`none`, `dashboard_reads`, `agent_setup`, `conversations`, `steady_use`). `since` is 30 days ago by default and at most 90 (AI-2379, #1900).
-
-### The router records each voice session's media quality
-
-Each voice session observes, once when the agent leaves, the media quality of the agent's own leg between the router and the SFU: `router_agent_media_packet_loss_ratio` and `router_agent_media_jitter_seconds` by `direction` (`inbound`, the participants' audio as it reached the agent; `outbound`, the agent's audio in the SFU's receiver reports), `router_agent_media_concealed_ratio`, the share of participants' audio the decoder made up for lost packets, and `router_agent_media_rtt_seconds`, the ICE round trip. No call or customer label; the same numbers go in one `media quality` log line per call. The caller's own leg to the SFU is not in them (AI-2829, #1895).
-
-### Model calls are traced under the OpenTelemetry GenAI names
-
-With tracing on, each LLM model call has a `chat <model>` span with `gen_ai.operation.name`, `gen_ai.provider.name`, `gen_ai.request.model`, the token counts the provider reported (`gen_ai.usage.*`) and `error.type`, after the GenAI conventions at commit `e6658f14c9d9`. The `router_*` metrics are unchanged; `acceleration/internal/llmrouter/AGENTS.md` maps them to the GenAI metric names (AI-2838, #1894).
-
-### The Kotlin SDK is published to Stream's Maven repository
-
-`io.getstream:stream-agents-android-core` is published to `https://stream-io-repo.com` by `publish-sdk-kotlin.yml`, from `release-kotlin-*` branches, with `version` in `sdks/kotlin/gradle.properties` matching the branch. Each push to `release-kotlin-X.Y.Z-SNAPSHOT` publishes a 7-day snapshot, `X.Y.Z-<yyyyMMddHHmm>-SNAPSHOT`. A pull request from `release-kotlin-X.Y.Z` fails unless the version is newer than the last release and not already published, and merging it publishes that release and tags the commit `sdk-kotlin-vX.Y.Z`. Other merges into `main` publish nothing. Each GitHub release of the whole repository, tagged `vX.Y.Z` or `X.Y.Z` on a commit on `main`, publishes Kotlin `X.Y.Z` from that commit and tags it too, unless `X.Y.Z` is not newer than the last Kotlin release or already published; pre-releases and other tags publish nothing. The first release is 0.2.0.
-
-### Juno on Flutter
-
-`examples/voice_agents/flutter_assistant` is the Flutter half of swift_assistant: Juno, talked to from a Flutter app on iOS and Android with swift_assistant's agent, `configure` and backend, on the Dart SDK and Stream's Flutter AI components (`stream_chat_flutter_ai`). Its conversations are the router's, in a drawer that lists, searches, opens and deletes them, and a new one opens its session as its first message is typed and deletes it if it is left unsent. The chat is `AIConversationView`, with the reply's reasoning and steps, copy, share and rating under it, photos from the composer, Think harder, and the composer floating over the conversation. The phone answers `get_local_context`, `get_location`, `list_events`, `add_reminder` (Reminders on iOS, a calendar event with an alert on Android) and `send_email`, asking for each permission the first time a tool needs it. Voice mode starts voice on the open conversation, with Stream's voice glow, paced captions, the approval card over the call and a camera preview that Juno looks through when asked what it sees, and says which part of the agent failed, as the Android app does. Gmail and Linear sign in as on iOS: a call waiting for the person's account shows Connect and Not now on its step (`AIToolAuthorizer`), Connect opens the router's sign-in page with `flutter_web_auth_2` (a web authentication sheet on iOS, an Auth Tab or Custom Tab on Android) and comes back to `io.getstream.visionagents.flutterassistant:/connected`, each new conversation's `return_url`, and Not now calls `declineLogin` (#1361).
-
-### A text agent hands work to the app's other text agents
-
-`agents` on an agent config (`POST`, `PUT` and `PATCH /v1/agents/configs`, and agent.yaml through a sync) lists up to 16 of the app's other text agents, each with the `tool` its model calls it by, a `description` and an optional `timeout_ms`. Each is offered as a tool taking one string, `input`: a call runs that agent as an incognito run of its own, on its own llm, instructions, connectors and sandbox, and answers with what it said last. Several called in one reply run at once, at most 8 at a time per parent. A child gets its own timeout (two minutes by default) or what is left of the parent's run, whichever is less, and a child that fails or runs out of time is a failed tool call the parent answers around, not a failed run. `POST /v1/agents/runs` adds the children's spend to `usage` and breaks it down by tool in `children`. Children are one level deep: parent and child are text agents, and a child has no agents of its own. A child takes none of the app's run slots. Left out on a `PUT`, the stored list is kept; an empty list removes it.
-
-### An agent config names the models its llm falls back to
-
-`llm_fallbacks` on an agent config (`POST`, `PUT` and `PATCH /v1/agents/configs`) is an ordered list of up to five targets, each a provider/model, a capability shortcut or one of the customer's `custom/` models, that a conversation turn falls back to when `llm` fails it. `llm` stays the first choice. A response `llm` cannot start, a 5xx, a timeout, a 401, 402, 403, 404, 408 or 429 included, is asked of each next entry in turn; one `llm` says nothing in for as long as a reply may (`ROUTER_REPLY_HEDGE`, 1.2 s by default) is also asked of another entry, the first to start answering kept. A response that has started is never moved, however slowly it streams, and a run that outlasts its timeout still ends as a 504. A shortcut can never include a customer's own model, so this is how a `custom/` model is backed by one Stream serves, such as `xai/grok-4.7`. A target the deployment does not route, or one with no instance in the agent's region, is refused when the config is saved. Left out on a `PUT`, the stored list is kept; an empty list removes it. The flow controller and the subagent do not fall back along it. `POST /v1/agents/runs` now reports in `model_route` the model that answered, the fallback included, rather than `llm`. `agent.yaml` does not take it yet.
-
-### Agent teams: Chat's team isolation for agent configs and channels
-
-An app with the `agent_teams` setting on (set by Stream, off by default) keeps each team's agent configs to its own users, as Chat multi-tenancy does: an end user opens a config only if their Stream user shares its `team` tag (a config of no team is open only to users in no team), and is answered as for an unknown config otherwise. Backends are not limited. The agent channel and voice transcript channel a session makes are in its config's team. With the setting off nothing changes (AI-3059, #1885, #1887).
-
-### The Go SDK has a README that installs and an sdk-go skill
-
-`sdks/go/README.md` opens with `go get github.com/GetStream/Vision-Agents/sdks/go@latest`, the Go floor (1.25) and a quickstart against the hosted router, which `readme_test.go` holds to `examples/quickstart` word for word. It no longer names fields that do not exist (`Harness.UseSkills`, `ChatOptions`, a `ConversationID` option), its links outside the module are absolute, and it says how versions are tagged (`sdks/go/vX.Y.Z`, released from `main`), which generated types are the SDK's models, and what is and is not retried. The new `sdk-go` skill records the conventions and the release steps (AI-1892).
-
-### Go: a refusal says how long to wait
-
-`stream.RouterError.RetryAfter` is the wait the router's `Retry-After` asked for, as seconds or a date, on a 429 `user_limit_reached` or `concurrency_limited` and a 503 `spend_check_unavailable`, and zero when it sent none. The SDK still retries nothing itself (AI-1892).
-
-### A failed model call says what the provider answered
-
-The session socket's `model_call` frame and a call timeline's `model_calls` carry `error_message` beside `error_code` for a call that did not succeed: the start of the provider's error body, such as a self-hosted model's `502 failed to connect to local service`, redacted and capped as the requests table stores it. A successful call's frame is unchanged. The flow controller's and the agent's failure log lines name the `provider` and `model` (AI-2954).
-
-### Voice start-up latency and failures per stage
-
-`router_agent_startup_seconds{stage, kind}` times each stage of a voice session's start-up once: `create` (from `Manager.Create` to the agent starting to join), `join` (the edge joining the call) and `media` (from the join to the agent's outgoing connection being up). The stages follow each other, so their sum is the wait until the agent can be heard. `kind` is `phone` or `web`. `router_agent_startup_failures_total{stage, kind, cause}` counts the stage a start-up stopped in: `error` where a session is counted under a `create_*` reason, `timeout` for an outgoing connection not up within 30 s. Only sessions on a Stream call the router joins are counted: not text sessions, audio sockets or simulations (AI-2832, #1794).
-
-### The router counts silent and one-way voice sessions
-
-`/metrics` serves `router_silent_sessions_total{case, kind}`: each voice session somebody besides the agent joined, once at its end under each case it is in. For the caller's side: `no_inbound_audio` (no audio frame came), `silent_inbound_audio` (frames came, none reached about -48 dBFS) or `no_words` (audible audio, but the transcriber wrote no word; not judged on a speech-to-speech model). For the agent's side: `no_audible_outbound` (the reply was queued at the call's track, which took no audible frame of it). `kind` is `phone` or `web`. A web caller whose microphone was off for the whole call counts as `no_inbound_audio` or `silent_inbound_audio`, like a broken media path. Calls are not ended or changed. The definition is in `acceleration/internal/agent/silence.go` (AI-2828, #1792).
-
-### The router counts how phone calls end
-
-`/metrics` serves `router_phone_call_outcomes_total{vendor, direction, outcome}`: each inbound and placed call once, when its leg first ends, under its stored outcome or as `dropped`, an answered call whose agent left it on the line (stopped, failed, or the router shut down) before the caller hung up. A network or vendor cut is not told apart from the caller hanging up. What a dropped call is, and what is not detected, is in `acceleration/internal/phone/outcome/AGENTS.md` (AI-2780, #1783).
-
-### The router counts carrier KPIs per phone vendor
-
-`/metrics` serves `router_phone_call_sip_responses_total{vendor, direction, code}`, each placed call's final SIP response where the vendor reports one (Twilio, Vonage, Bandwidth rejections, a customer's own SIP trunk), `router_phone_post_dial_delay_seconds{vendor, direction}` (Vonage's ringing event and the router's own SIP bridge), and `router_phone_short_calls_total{vendor, direction}`, answered calls under 6 s. A dial the vendor refuses is counted `refused` in `router_phone_call_outcomes_total`. What each vendor reports is in `acceleration/internal/phone/outcome/AGENTS.md` (AI-2830, AI-2905, #1793).
-
-### The router counts its sessions and how they end, whose fault it was and at which stage
-
-`/metrics` serves `router_sessions_active`, the sessions each router process holds, and `router_session_ends_total{reason, failed, fault, stage}`, each session end once, one series per reason. Every end reason is listed in `session.EndReasons` (`acceleration/internal/session/timeout.go`) with its fault (`none`, `caller`, `router`, `vendor`, `carrier`, `customer_config`, `customer_credit`) and stage (`starting`, `ringing`, `conversation`); `failed` is `true` for `start` and every `create_*`, `agent_failed` and `model_*` reason. A session's record gains `end_fault` and `end_stage`, and a session stopped through the API, ended by a shutdown or failed now keeps `closed`, `shutdown`, `agent_failed`, `model_failed`, `model_config_refused` or `model_no_credit` where it kept nothing; the six reasons kept before keep their values. A session that failed to open counts as `create_failed`, `create_vendor_failed`, `create_config_refused`, `create_no_credit`, `create_no_video`, `create_no_call_type` or `create_no_channel_type` (AI-2779, #1782; AI-2831, #1796; AI-2949).
-
-### Vendor rate limits per key: refusals and headroom
-
-`router_vendor_rate_limited_total{key_var,key}` counts every 429 a vendor answers on one of the router's own keys, on a request or a websocket handshake, by the variable the keys were read from and the key's place in the pool (never the key). Anthropic's 429 for a spent monthly cap is not counted. `router_vendor_ratelimit_remaining{key_var,key,limit}` holds the last headroom a vendor reported: OpenAI's `x-ratelimit-remaining-*` headers and its Realtime `rate_limits.updated` event, Anthropic's `anthropic-ratelimit-*-remaining` headers, and ElevenLabs' concurrency headers. A customer's own key is in neither. Headers are read from the responses the router already gets (AI-2833, #1781). Each key's 429 count is served at 0 from when its pool is built, and from start-up for OpenAI, Anthropic, ElevenLabs, Cerebras, xAI, Together, Fireworks, Deepgram, Google Gemini, Cartesia and OpenRouter, so an alert on it reads 0 before the first 429, not no data (AI-2930).
-
-A table variable the deployment leaves unset is served too, as one series at 0 under `key="none"` (AI-2940, #1810).
-
-### The router counts each vendor failover
-
-`router_failovers_total` counts each time the router moved work off a provider that failed, by `modality`, the `provider` that failed, `stage` (`start` and `use` at request start in the walk, `session` for an STT session, a voice or an LLM response another candidate took over mid-session) and `reason` (`vendor`, or `request`, `customer_key` (the customer's own key or `custom` model) and `cancelled` for failures that are not the vendor's). A failure nothing replaced is no failover (AI-2781, #1785).
-
-### Postgres pool and Redis saturation on /metrics
-
-`/metrics` serves `router_db_pool_in_use_connections`, `router_db_pool_idle_connections`, `router_db_pool_max_open_connections`, `router_db_pool_waits_total` and `router_db_pool_wait_seconds_total`, by `pool` (`shared`, `shard` when this shard has a database of its own, `peer` for another shard's) and `shard` (its name in `postgres.shards`). It also serves `router_redis_command_seconds{client}`, each round trip to Redis (one command or one pipeline), and `router_redis_command_errors_total{client}`, the ones that failed, where `client` is `shared` or `shard`. A missing key and a command its caller cancelled are not errors, and subscriptions are not timed. Only the router generation serving `/metrics` is read, so a hand-over never adds two generations up (AI-2827).
-
-### Turn latency on /metrics
-
-`router_agent_turn_latency_seconds{leg,pipeline}` is a histogram of how long a caller waited for the agent's reply. `leg` is `roundtrip` (last transcript revision to first audio published), `speech_end_to_audio` (that plus the transcriber's endpointing) or `speech_end_to_audible` (to the first frame the call's track took); `pipeline` is `cascade` or `native`, the one the turn started on; under `native`, `roundtrip` runs from the model's speech-stopped signal and `speech_end_to_audio` equals it. Only caller turns are observed, and a leg a turn never reached, such as a reply interrupted before its audio, is left out rather than counted as zero. Buckets run 200 ms to 10 s with a line at 1.2 s. `turn_latency_hourly` is unchanged (AI-2826, #1780).
-
-### The router's metrics show its own API requests
-
-`/metrics` has `router_http_requests_total{method,route,status}`, every request the API answered by route template and status class, and `router_http_request_seconds`, how long request/response answers took to begin. Sockets and streams are counted but not timed (#1786).
-
-### API latency on /metrics without the route label
-
-`router_api_latency_seconds{status}` is `router_http_request_seconds` with the `status` class as its only label and the same buckets, so a monitor or an SLO reads API latency at a few series per pod instead of one per route. The class is the API's own (`2xx` to `5xx`) or one a connection proxy passes on from a provider, so at most 8 classes are timed, 112 series per pod. The route-keyed histogram is unchanged (AI-3032).
-
-### A server sends a person's photos on respond
-
-`POST /v1/agents/sessions/{id}/respond` takes `images`, as `createResponse` and the session socket's `respond` already did. With a `request_id` they are data URIs, at most 8, uploaded to the conversation's channel and shown on the person's message, and the model sees them with that question alone. A retry with the same id, text and photos is the same question. Unlike `createResponse`, the answer is still the command's receipt with the person's and the reply's message ids, and `client_id` still addresses the install's tools, so a server that sends what a person typed on their behalf can now send what they photographed too. Text and photos together are held to the same 1 MiB as on `createResponse` when no voice note is sent. In the PHP and Python SDKs, whose generated request classes take positional arguments, `images` comes after `request_id`: their generators now keep each parameter where it was released and add new ones after, so `new RespondRequest('question', null, 'device-1', 'request-1')` and `RespondRequest("question", UNSET, "device-1", "request-1")` still mean what they did.
-
-### Work is sold at its cost × 1.08
-
-`pricing.PriceFactorBps` is 10800, down from 12000. Every entry written without a price of its own is priced at its vendor's rates × 1.08: a price list's first load and the items a release adds that the list has never priced. An amount a vendor quotes outright, such as a number's monthly rental, is charged at it × 1.08 too. A million tokens that cost the vendor $1 are $1.08, and still $0.20 on the customer's own key (`pricing.BYOKFeeBps` is unchanged). No price already in a list moves with the factor: each deployment's stored prices are lowered through the management API, by a price change of their own (AI-2946).
-
-### The link says how much of the number's past the user reads
-
-`PUT /v1/agents/users/{user_id}` takes `include_phone_history` and `phone_history_since`. `true` gives the user everything the number ever said. `false` gives what it says from the request on. A time gives what it said from then on. With neither field, a new link starts at the link, and the same number again keeps what was stored. The boundary covers the user's episode cards and the history a session on the number's SMS, WhatsApp or iMessage thread is handed, which until now held the whole thread. A conversation that started before it is left out whole. `true` with a time, or a time in the future, is a 400. `GET /v1/agents/users/{user_id}` answers the number and the boundary as stored. A thread whose number is linked to nobody is handed all of it, as before (AI-2861, #1790).
-
-### Usage reads name who started the work `origin`
-
-A usage row's "who started it" is a public API key or, for work no key started, an origin such as `hook:chat`, `phone:inbound` or `job:<name>`. The API called it `api_key` and `api_key_id`, so `api_key_id=hook:chat` read as a key that is not one. Its public name is now `origin`: `listUsageEvents` and `getSpend` take `origin` in the query, each `UsageEvent` answers `origin`, and `getSpend` groups by it with `group_by=who:origin`. The usage service's `listUsage` and `readAccountUsage` take `origin` and answer it on each event. The old names are gone (see Breaking Changes). Limits and grants keep `api_key_id`, since they only ever name a key (AI-2811). A query parameter tagged deprecated is marked `deprecated` on the parameter itself in both specs, so the generated JavaScript and Go clients flag it (AI-2812).
-
-### The operator hears of each organization's first money limit
-
-With `ROUTER_LIMITS_SLACK_TOKEN` and `ROUTER_LIMITS_SLACK_CHANNEL` set, the router posts to that Slack channel the first time each organization is refused at its credit, at Stream's spend hard limit for the day or the month, or at one of its own spend limits. In `shadow` it posts what would have been refused, and says the work was admitted. Each post names the organization, its tier, the app and the refusal as the caller was answered. It is sent once per organization and kind of limit across every router: the router that writes the organization's `limit_notices` row posts it, and one whose post failed is posted by the next router to sweep. A suspension, a user's own limit and a money check that could not be read are not posted (AI-1918). A post from anywhere but production starts with its `SENTRY_ENVIRONMENT` in capitals, such as `[STAGING]`; production's has no tag (AI-1918). `ROUTER_LIMITS_APP_URL` and `ROUTER_LIMITS_STAFF_URL` add links to the app's page and the operator's, as URLs in which `{organization}` and `{app}` stand for the ids (AI-1918).
-
-### The router reads a page into Markdown
-
-`POST /v1/ocr` takes a JPEG or PNG of a page, up to 10 MB, and answers with its text as Markdown, its headings, lists and tables kept. `ocr-default` asks Mistral OCR 4.1 first and fails over, after 45 seconds or an error, to gpt-6-luna and then gemini-3.8-flash. It never fails over to a model that cannot see a picture. `options.target` names another shortcut, `ocr-vision` among them, or one model, as the other modalities do, and `options.data_policy` applies the ZDR and region rules. Each page is one usage row with the model that read it: Mistral's is priced by the page at $4 per 1,000, and a vision model's by the tokens it took. A request is checked against the spend limits before the page is sent. A page every model failed is a 200 with `status: failed` and an `error_code`. `GET /v1/ocr/providers` and `GET /v1/ocr/routes` list the models and shortcuts (AI-2611).
-
-### Knowledge takes PDF and office files
-
-`POST /v1/agents/knowledge/files?namespace=…` takes a PDF, a Word document (DOCX or DOC), an Excel workbook (XLSX), an RTF or OpenDocument text file, or Markdown or plain text, up to 50 MB, as `multipart/form-data` in a part named `file`. It answers 202 with the document `pending`, and reads it in the background into Markdown that keeps its headings, lists and tables; each passage's source names the page it is from (`manual.pdf > p. 7`). A page that is only a scan is read from its picture through `ocr-figures` and billed as `POST /v1/ocr` is. A document now has a `state` (`pending`, `indexed` or `failed`), and a failed one an `error` that says why: a password, a damaged file, or no text at all. A file whose first bytes are no document, a photo say, is a 400 at once, one over 50 MB a 413, and one from a customer who may spend nothing a 402, as a text ingest is. Uploading the same source again replaces the document, whose old passages are still found until the new file is read. Text posted to `POST /v1/agents/knowledge` is unchanged and `indexed` at once. The files wait in the bucket `ROUTER_KNOWLEDGE_BUCKET_URL` names, and are deleted once read; a router without one answers 503 `not_configured` (AI-2600).
-
-### Knowledge reads the charts, diagrams and pictures in a file
-
-A file uploaded to a knowledge base is read for what its figures show as well as for its text. A PDF page that is a tenth or more charts, diagrams or pictures is drawn and read for them, and what was read follows the page's text: each figure's words, then a quote that opens with `> **Figure:**` and says what it shows. Words the page's text already has, such as a chart's labels or the page written out again, are not added twice. A table of text, a logo and a tinted page are not figures. A scanned page is read for its text and its figures together. The pictures in a Word, OpenDocument or Excel file (PNG, JPEG and GIF, 100 pixels a side or more, each once) are read the same way, and what was read stands where the picture was. Word's own EMF and WMF drawings, Excel's charts, and the pictures in DOC and RTF files are not read. The new `ocr-figures` shortcut asks GPT-6 Luna, Claude Haiku 5.5 and Gemini 3.8 Flash in that order, then Mistral OCR for a scan's text alone; Claude Haiku 5.5 is a new OCR model, at its LLM rates. At most 500 pages and pictures of a file are read, and each is billed as a `POST /v1/ocr` call. A figure no model could read is left out, and the file is still indexed. `POST /v1/ocr` takes `options.figures`, which has the page's figures summarised too and tries the vision models before Mistral OCR (AI-2600, AI-2611).
-
-### A reply can be UI the agent writes
-
-An agent can answer with UI rather than text, written in a fenced block of its reply whose info string is `ui:<format>` or `ui:<format>@<version>`, or OpenUI's `openui-lang`. The router knows no format: it sends the block to Stream Chat as the message's `custom.ai_ui` when it fits in the message's custom data, and the words around it as the text, which push notifications, external threads and clients that cannot show the UI show instead. A person's message keeps a block they wrote as their words. StreamChatAI's generative UI shows it in place of the text. What the person does in it comes back with their next message as `ui_action` on `POST /v1/agents/sessions/{id}/responses`, which their message carries as `custom.ai_ui_action` and the model is told after their words, with the opening words of the reply it was in. Go has `client.UIAction`, Swift `Responses.create(_:uiAction:)`, JavaScript `responses.create(text, { uiAction })`, Kotlin `Responses.create(text, uiAction = ...)`, whose SDK now depends on Stream Chat 7.18.0, and Dart `responses.create(text, uiAction: action.toJson())`.
-
-The `swift_assistant` example plans a trip as interactive UI, in A2UI or OpenUI, as its settings choose: a map, the person's own calendar for those days, a tab per day and a form to change the plan, drawn with the app's own components.
-
-### The app chat writes episode cards to the person's omni-channel
-
-Under an agent config with `episode_cards` on, a person's message in a plain `agent` channel of the app chat now opens an episode, as a call or a Slack thread does. Its card (source `chat`) goes to the person's omni-channel and names the channel the chat is in. The person is the Stream user who wrote, in the Stream app the message came from. One run of messages is one episode and one card; after `episodes.idle_after` without a message, the sweeper closes it and writes its summary. A thread channel, an omni-channel, an incognito session and a call's session open none. A config with `episode_cards` off writes nothing new; a message in a chat a session has answered before reads the config once, as a chat's first message did before (AI-2632, #1701).
-
-### The person's own device reads their app chat's cards
-
-Under an agent config with `episode_cards` on, a session the person's own app opens with their user token now starts with their episode cards, as the app chat's session does: the cards of that Stream user, in the session's Stream app, under that agent config. Text and voice sessions both read them, unless somebody else reads the answers: a conversation shared with its members or with any other member, or a call anybody else is on, reads none. A call with a phone number on it still reads the number's. A guest, an anonymous caller, a backend naming a user, and a scheduled task's session read none. Neither this session nor the app chat's reads any card in a Stream app whose auth checks are off, or one Stream cannot be asked about. A config with `episode_cards` off reads nothing new (AI-2709, #1727).
-
-### A personal conversation takes a video with a question
-
-`POST /v1/agents/sessions/{id}/responses` takes `videos` with a `request_id`, where it was a 400 ("a request id carries text and images, not videos"), so a session with a user can be shown a clip. The model gets the clip's frames with the question, each with the moment it was taken. The person's message shows only what they typed and their photos. A retry under the same `request_id` does not fetch or sample its videos again and does not reach the model again. Without a `request_id`, a personal conversation still refuses the question, now before any video is fetched. Go's `Responses.Create` now sends a request id with clips when no photos go with them. `VideoSource.url` names the containers it takes: MP4, MOV, 3GP, MKV and WebM (AI-2515, AI-2508).
-
-### Users behind one address each have their own quota
-
-A quota a customer set was also counted against the address a device called from, so every
-user of an app behind one IP address, an office or a carrier's NAT, shared one user's quota,
-and the refusal named a user who had not spent it. A customer's quota is now counted per user
-only. The address still answers for the router's own default limits, the guard against a
-backend minting a fresh user id per request (AI-2187).
-
-### A knowledge lookup is priced by the bytes it searched and returned
-
-A turbopuffer lookup was priced at a flat fee per request, turbopuffer's 1.28 GB query
-minimum, so a lookup over a larger base cost more than it was billed. It is now priced by the
-bytes turbopuffer billed it for searching, which include that minimum, and by the bytes it
-returned, at turbopuffer's list rates (AI-2187).
-
-### Cached speech-to-speech tokens the vendor did not split are billed at the cached rate
-
-A speech-to-speech reply whose vendor reports a cached total but no split of it by modality, such as an OpenAI-compatible realtime dialect without `cached_tokens_details`, now has the cached tokens shared out across text, audio and image in proportion, and priced at each modality's cached rate rather than its fresh one. A model with no cached rate, such as Gemini Live, keeps them at its modality rates, as Google bills them (AI-2187).
-
-### A sonar search keeps what Perplexity said it cost
-
-A search answered by a Perplexity sonar model now records the `usage.cost.total_cost` Perplexity sends, its tokens and request fee together, on the row as the vendor's cost (`vendor_cost_micros`), so the price list can be checked against it. The search is still priced by the request (AI-2187).
-
-### A user who has spent their day still reads their sessions
-
-A device caller whose daily quota is spent is no longer refused a read: `GET` of a session, its responses and the rest answer as before, with `X-Quota-Remaining: 0` and the other quota headers. Opening a session, a turn, a run and a socket are still a 429, as is any other write (AI-2187).
-
-### Releasing a number bought moments ago says to try again
-
-`DELETE /v1/phone/numbers/{e164}` answers a 409 `phone_number_settling` when the vendor refuses to give back a number bought in the last minute, which it is still setting up: Telnyx refused one 4 seconds after its purchase and took the same release 13 seconds later. The number stays held, so the same release can be sent again. Any other vendor failure is still a 503 `phone_vendor_failed`. Both are now listed on the operation (AI-2187).
-
-### A price change writes the BYOK price beside a new item
-
-`POST /v1/manage/price-lists/changes` now writes a new `llm`, `knowledge` or `sandbox` item's BYOK entry with it, at a fifth of the vendor's rates, as the price files do, so work done on the customer's own key is never left unpriced. An item withdrawn has its BYOK entry withdrawn too. A BYOK entry the change sets itself, or one already in force, is kept. A renamed item's BYOK entry keeps the old one's SKU. The preview shows the BYOK entries the change would write, and a change sent again under its idempotency key is still answered with the first (AI-2187).
-
-### Usage rows say where the work ran and whether on the customer's own key
-
-Every `requests` row and usage event now carries `region` and `byok`, the priced item's, whether or not an entry priced it, so spend splits by region and by the customer's own provider keys, and unpriced work, which has no SKU, still says where it ran. The organization's usage listing in the usage service shows both. Rows and events from before read empty and false. Migrations `20261207120000_requests_region_byok` (router) and `00006_usage_event_region_byok` (usage service) add the columns with constant defaults, rewriting no row (AI-2187).
-
-### A session's runtime is priced in its region
-
-Runtime rows (`modality: runtime`) are now priced by the entry of the session's region: an `eu` agent's time is priced by `runtime/stream/*` in `eu`, never by the `us` one. A price list with no `eu` runtime entries leaves an `eu` session's time unpriced, so add them, free or priced, before an `eu` agent opens a session (AI-2187).
-
-### A voice note sent with a question is transcribed and answered
-
-`POST /v1/agents/sessions/{id}/responses` takes `audio`, a voice note by URL or base64 data URI of at most 8 MiB, and `text` may then be empty. The router transcribes it in the session's languages before the turn starts, billed to the session's customer, and the agent answers what was said, after any text. In a conversation kept in Stream Chat the person's message carries the transcript and shows the voice note. A note that is not audio, is too big, holds no words, cannot be fetched or is refused for money is refused before any turn starts. Go: `client.VoiceNote{URL}` on `Responses.Create` (AI-2518). `POST /v1/agents/sessions/{id}/respond` takes the same `audio`, heard and refused the same way, and `text` may be empty with it. Empty text without `audio` there is now a 400 `invalid_request` ("there is nothing to answer"), as on `responses`, where it was a 400 `validation_failed` (AI-2549).
-
-### A photo sent in an agent's chat channel reaches the model
-
-A photo a person sends in a plain `agent` channel is now answered. A running session the router answers shows it to its model, with or without text, or tells the model to say it cannot see it. A dispatch worker gets a photo sent with text: its URLs come in `images` on the `message` frame (`stream.InboundMessage.Images` in Go), and Go's `Conversation.Respond(text, images...)` and `agents.Dispatch.Answer` pass them on to the model. A photo sent without text is not handed to a worker yet. A video or a file sent alone is still not answered (AI-2521, AI-2522).
-
-### A voice recording sent in an agent's chat channel is heard
-
-A voice recording (a `voiceRecording` or `audio` attachment) a person sends in a plain `agent` channel is now answered. The router transcribes it once per message, as it does a voice note sent with a question. The transcription is billed to the session that answers, or to the channel's agent and the person who sent it while no session runs. The recording then reaches the answering model or dispatch worker as text: what was typed, then what was said. A worker gets the transcript in `text` and needs no change. A recording that cannot be fetched or heard is answered with a short reply that the agent could not listen to it. Nothing is transcribed when no worker is connected to answer. A recording the agent shows on a message it wrote is never heard. In a thread channel (Slack, SMS) a recording alone is still not answered (AI-2570).
-A photo a person sends in a plain `agent` channel is now answered. A running session the router answers shows it to its model, with or without text, or tells the model to say it cannot see it. A dispatch worker gets a photo sent with text: its URLs come in `images` on the `message` frame (`stream.InboundMessage.Images` in Go), and Go's `Conversation.Respond(text, images...)` and `agents.Dispatch.Answer` pass them on to the model. Python and JS workers read them too, into `InboundMessage.images`, and `Dispatch.answer` in each passes them on under the message's request id (AI-2649). A photo sent without text is not handed to a worker yet. A voice note, a video or a file sent alone is still not answered (AI-2521, AI-2522).
-A photo a person sends in a plain `agent` channel is now answered. A running session the router answers shows it to its model, with or without text, or tells the model to say it cannot see it. A dispatch worker gets a photo sent with text: its URLs come in `images` on the `message` frame (`stream.InboundMessage.Images` in Go), and Go's `Conversation.Respond(text, images...)` and `agents.Dispatch.Answer` pass them on to the model. Python and JS workers read them too, into `InboundMessage.images`, and `Dispatch.answer` in each passes them on under the message's request id (AI-2649). A photo sent without text is handed to a worker too, with an empty `text` and the photo in `images`; a worker on an SDK from before this answers it with an empty text, which the router refuses, so the person gets no reply, as when the photo was never handed over (AI-2652). A voice note, a video or a file sent alone is still not answered (AI-2521, AI-2522).
-
-### Rust and PHP dispatch workers pass a message's photos to the model
-
-A message frame's `images` reach the Rust worker as `InboundMessage.images` (`InboundImage { url, mime_type }`) and the PHP worker as `InboundMessage->images` (`InboundImage`). An entry that is not an object or has no string `url` is dropped. `Dispatch::answer` (Rust) and `Dispatch->answer()` (PHP) send them as the response's images, on the message's own request id. `create` with images still sends no request id (AI-2651).
-
-### .NET and Ruby dispatch workers show a message's photos to the model
-
-A .NET or Ruby worker reads the photos of a dispatched message (`InboundMessage.Images` in .NET, `InboundMessage#images` in Ruby, each a URL and its MIME type), and `Dispatch.AnswerAsync` / `Dispatch#answer` pass them to the model with the message's request id, as Go does. A message of text alone is answered as before, and `Responses.CreateAsync` / `responses.create` with images still send no request id (AI-2650).
-
-### A custom connector's server instructions reach the agent
-
-The `instructions` a custom connector's MCP server (`custom_…`) sends when a session opens it are added after the agent config's own instructions, as for a server under `mcp_servers`: under a line naming the binding and its tools (`crm__*`), cut to 4000 bytes per server, and only when the session offers at least one of its tools. A built-in connector's are still left out. The instructions are read when the session opens; a binding the session opens later, after a login during the conversation, adds none (AI-2525).
-
-### A number or a 10DLC registration is paid for before it is bought
-
-`POST /v1/phone/numbers` books the number's first month out of the organization's credit before the vendor is asked, and the 10DLC brand fee, campaign fee and the campaign's first months are booked before each is registered. A use case whose fees the credit does not cover is not submitted. Credit short of the booking is a 402 `insufficient_credits`, in every `ROUTER_LIMITS_MODE`, `off` and `shadow` included, so it is not just logged. A number with no price in its offer needs some credit. What is booked counts against the credit and the spend hard limit of every router sharing the Redis until the purchase is billed, or is released when it fails. A booking left by a router that stopped expires after an hour and is counted in `router_bookings_expired_total`. `router_bookings_refused_total{reason}` counts refusals (AI-1884).
-
-### Juno on the web
-
-`examples/voice_agents/react_assistant` is Juno in a browser: React and Vite over the JS SDK and `stream-chat-react`'s AI components, with swift_assistant's agent, `configure` and backend, as the Android app has. Its conversations are the router's, in a drawer that lists, searches, opens and deletes them, and a new one has no session until it is first written to. The chat is `AIConversation`, with the reply's reasoning and steps, copy, share and rating under it, photos from the composer, Think harder, and the composer floating over the conversation. The page answers `get_local_context`, `get_location`, `list_events`, `add_reminder` and `send_email`, keeping its own calendar since a browser has none. Voice mode starts voice on the open conversation, with `VoiceGlow`, captions, a camera button with a preview of what Juno sees, and a line when the agent fails on the call. A connector's sign-in opens in a popup and comes back to `connected.html`, the session's `return_url`; Not now is `session.declineLogin`.
-
-### The JavaScript SDK catches up with the Swift and Kotlin client SDKs
-
-`session.conversation` follows a conversation the way Swift's and Kotlin's `conversation` does, beside `session.state` and with the same `get` and `subscribe`: its `turns` (what the page typed, what was transcribed on the call, the agent's replies as they were written), `failure` (what the agent last reported going wrong, with `failureContext` naming the part and `failureAt`, until it next hears, answers or speaks), `approvals` (the calls waiting for the person, now told when they change, a cancel by the model included), and `connected` with the `socketError` that stopped the socket; `session.failure` says the same. `session.declineLogin(toolCallId)` is the Not now of a connector's sign-in on its `awaiting_authorization` step, and `connectorScopeRequiredOf(event)` reads a `connector_scope_required` event. A voice session's snapshot keeps why joining, muting or the camera last failed as `failure`. A tool shows the model pictures by returning a `ToolOutput` (`text` and `images`). `sessions.query` and `search` take `createdSince`, `createdBefore`, `custom` and `sort`; `memory` on a new session is remembered for the user `setUser` named, never another a page names; `returnUrl` names where a sign-in goes back to, as on the phones; `sessions.update`, `startVoice`, `stopVoice`, `close` and `fork` take a session by its id; `VoiceSession.attach(api, sessionId)` joins a session's call by its id with a watcher of its own; `api.router({ config, tags }).search(query)` searches, the one routed modality a device may reach; `api.scheduledTasks` lists, reads, changes, pauses, resumes and deletes the user's scheduled tasks and reads their runs; and `api.clearUser()` signs out, while `api.setUser(guest)` acts as a guest. `session.events()` can now be read by several loops at once, each told everything from when it started, and one that falls 256 events behind is ended rather than left with a hole.
-
-A page that reaches a router by `customerId` and names its user with `setUser` is now that user: it says `stream-auth-type=jwt`, so the router lists only that user's conversations rather than every user's, and `serverSide` is false. A client given `userId` instead stays the app's backend acting for that user.
-
-### The JavaScript SDK works with stream-chat 9 and 10
-
-`@stream-io/stream-agents` takes `stream-chat` `^9.0.0 || ^10.0.0-0` as its optional peer, release candidates of 10 included, where `>=9.0.0` refused them with `ERESOLVE`. One build reads a Chat message by its shape, never by version: `LiveReasoning`, `session.speech.heard` and the check for a reply still being written read `reasoning`, `turn_id`, `generating`, `source` and `ai_generated` at the top level as 9 has them or under `custom` as 10 does, so on 10 a reply's thinking is whole again rather than its opening alone. `client.use({ chat })` takes 10's `StreamChat`, which names its user `userId`, and a client the SDK connects itself on 10 carries the user's own fields from `setUser` under `custom`, as 10 takes them.
-
-### A session sets how many tool rounds a reply may chain
-
-`max_tool_rounds` on a new session (`POST /v1/agents/sessions`, or `stream.Config.MaxToolRounds` in Go) is the reply to a tool result, counted since the user last spoke, that is offered no more tools and told to answer from what the tools returned. Left out or zero it is eight, on a call and in text alike. A negative number never withdraws them, for a written conversation that runs a long chain of lookups. An agent config and `POST /v1/agents/runs` do not take it yet.
-
-### A Flutter app on a call can show the agent its camera
-
-`VoiceSession.join(camera: true)` or `setCameraEnabled(true)` in `vision_agents_rtc` now lets the agent look through the phone's camera, as the Swift, Kotlin and JS SDKs do. When the agent's `vision` skill asks what the camera shows (`get_video_frames`), the session answers with pictures of the call's own video, taken then, as JPEGs. Nothing is taken until the agent asks. A camera with nothing to show is said as the answer, so the agent asks the person to show it again; with the camera off the session does not answer, leaving the call to a video worker in the backend. Unlike the other SDKs, which keep the last few seconds, the pictures are taken just after the question rather than just before it. `vision_agents_rtc` now depends on `image` (#1449).
-
-### First output latency by model
-
-`router_first_output_seconds` gains a `model` label, so one provider's models have their own latency. A custom model is labelled `custom`, as in `router_requests_total`. `router_request_seconds` is unchanged (AI-2443).
-
-### Where an LLM request's first token time goes
-
-`router_llm_stage_seconds{provider, model, stage}` splits it into `router` (from `Session.Create` to the provider call), `connect` (dial and TLS of a new connection), `wait` (request written to response headers) and `stream` (headers to first token); `router_llm_connections_total{provider, reused}` counts pooled and new connections (AI-2498).
-
-### The Python SDK sets spend limits, puts users in teams and tags their work
-
-`plugins/stream` gains `api.spend_limits` (create, update, delete, list, grant, revoke, usage and reset), `api.teams` (`set_limit` creates or updates a team's limit in one call, `remove_limit`, `usage`, `grant` and `list`), `api.account` (the balance and Stream's `spend_hard_limit`, and the credit history) and `api.usage.spend`. Amounts are dollars as a `Decimal`, an `int` or a `str`, never a float.
-
-A user is in the team its token names: `api.create_user_token("user-42", team="finance", usage_categories=["project:onboarding"])` for a device, `api.for_user("user-42", team="finance")` for a backend running work for that user, and `stream.Client(team=..., usage_categories=...)` for the client's own work. A team or category the router would refuse raises `ValueError` before anything is signed.
-
-Every request from `plugins/stream` sends `X-Stream-Client: sdk`, as the Go SDK does, so the audit log records its changes as `sdk` rather than `api`.
-
-### `router replicate --resume` cuts a move over
-
-`router replicate` marks each scheduled task it imports paused because it was active on the source, and imports a campaign running there as paused and marked too. A change carried later sets the mark again from the source's state, so a task the user paused there stays unmarked. A pause or resume here, by the user or the agent, clears the mark. The cut-over is three steps: a last `router replicate --once`; stop the source delivering (never by pausing its tasks before that last `--once`, which clears the marks); then `router replicate --resume --as <app id>`, which reads only this deployment and takes no `--from`. It resumes exactly the marked tasks, each from its first occurrence after the cut-over, and leaves the ones the user paused alone. A marked task whose agent config is deleted or missing here stays paused and loses the mark; the command prints how many. A user holds at most the config's `max_tasks_per_user` active tasks (25 when unset), as with a resume over the API: where tasks the user made here before the cut-over leave less room than the move brought, the oldest are resumed, the rest stay paused and marked, and the command prints how many; run it again once the user has made room (AI-2407). It lists each marked campaign with `POST /v1/agents/campaigns/{id}/start`: a campaign rings only from the router that started it, so it is started on the destination (AI-2025, AI-2026).
-
-### An iMessage photo reaches the agent
-
-A photo sent over Linq, with or without a caption, reaches the agent: the bridge writes it as an image attachment on the person's message in the thread channel, and the agent sees it. A video, an audio file or a document is not passed on; its caption is answered. A connection takes `linq` revision 3 when its API key is saved again (`PUT /v1/agents/connections/{id}/credentials`). A channel manifest reads a message's files with `messages.media` (`url` and `mime_type`) (AI-2094).
-
-### A photo in a thread channel reaches the agent
-
-A message in a `thread-` channel with an image attachment (`type: image`, `image_url` or `asset_url`), with or without text, is answered, and the agent sees the photo; an agent with no vision skill and a model that takes text alone says it cannot see it rather than staying silent (AI-2093).
-
-A later turn in the thread knows the photo was sent: the history it reads back says so beside the text, as chat history does (`[sent with a photo, not shown again]`), and keeps a message that was only a photo. The photo is not fetched or handed to the model again; the agent's reply to it says what it showed (AI-2095).
-
-### Every SDK tells the agent its callers' timezone
-
-A session can name the zone of the person on it, so the agent tells the date and the hour in that zone and a time the person gives is theirs. One agent serves callers in many zones, so the zone is named per session or call, over an optional agent-wide default:
-
-- **Python:** `Agent(timezone=...)`, and a `timezone` on `join`, `answer`, `outbound_call` and `chat` that wins over it. `SessionOptions.timezone` in `plugins/stream`. A pipeline that runs locally refuses one, since nothing there would tell the model.
-- **Go:** `agents.Options.Timezone`, under `SessionOptions.Timezone`.
-- **JavaScript:** `AgentOptions.timezone`, under a call's `timezone` (`CallOptions`). In a browser, `sessions.create` sends the device's zone when the app names none; `timezone: ""` sends none.
-- **Swift and Kotlin:** `SessionOptions.timezone` is now the device's zone unless the app sets one; `nil` (`null`) sends none.
-
-A device's zone is only sent when it is an IANA name, such as `Europe/Lisbon` or `UTC`: an offset such as `GMT+05:30` is left out rather than have the session refused. A zone the app names is sent as it is. With none, the router falls back on the user's stored zone, then the agent config's `scheduling.default_timezone`. Dart is unchanged: its standard library has no IANA zone name, so the app passes one, for example from `flutter_timezone`.
-
-### A Node.js tool's parameters can be a Zod schema
-
-`parameters` in the JS SDK takes a Zod 4 schema, or any schema implementing [Standard JSON Schema](https://standardschema.dev) such as ArkType's or Valibot's, beside a JSON Schema written out. The model is told the JSON Schema it describes, and each call's arguments are parsed by it before `run`, which is handed what it parsed, typed from the schema; arguments it refuses fail the call with each one and why, which the model is told. A schema that describes no object, or a Standard Schema with no JSON Schema, is refused when the tool is registered. The SDK does not depend on Zod.
-
-### Go holds a tool's arguments to its JSON Schema
-
-Every call's arguments are checked against the schema the model was told before the function runs, and arguments that do not fit fail the call with each one and why, such as `/seats: maximum: got 12, want 9`. Struct tags describe more than `schema`: `enum`, `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`, `minLength`, `maxLength`, `minItems`, `maxItems`, `pattern`, `format`, `default` and `example`, and an invopop-style `jsonschema:"..."` tag. `tools.RegisterSchema` takes the schema as a `map[string]any`, raw JSON or another library's schema type, and the new `tools.RegisterWithSchema` takes one the same way and decodes the arguments into a struct.
-
-### Python describes a tool's arguments with Pydantic
-
-A function registered with `register_function` is described to the model by Pydantic from its signature: a parameter can be any type Pydantic knows, and `Annotated` with a `Field` adds a description or a limit. A function that takes one Pydantic model is given the model's fields as its arguments, and is handed the parsed model. Each call's arguments are checked and converted before the function runs; arguments that do not fit raise `ToolArgumentsError`, a `TypeError`, naming each one and why, which the model is told. `parameters_schema=` is unchanged. `pydantic>=2.7` is now a dependency.
-
-### Sandbox code reads BigQuery
-
-A `bigquery` binding with `sandbox: true` lets code in the session's sandbox call BigQuery's REST API (`https://bigquery.googleapis.com`) with `Authorization: Bearer $BIGQUERY_TOKEN`. Behind the egress proxy, GETs pass, and a jobs.query POST (`client.query_and_wait`) passes only when BigQuery's own dry run of it says it is one `SELECT`; a script, DML, DDL, `EXPORT DATA` and jobs.insert (`client.query()`) get 403. A connection made at revision 3 or earlier gives the sandbox nothing until it connects again (AI-2114).
-
-### Sandbox code reads Linear
-
-A `linear_app` binding with `sandbox: true` lets code in the session's sandbox call Linear's GraphQL API (`https://api.linear.app/graphql`) and file storage (`https://uploads.linear.app`) with `Authorization: Bearer $LINEAR_ACCESS_TOKEN`. The sandbox holds a placeholder, never the token. Behind the egress proxy, a POST to `/graphql` passes only when every operation is a query; a mutation gets 403, so code writes through the connector's tools. A `linear_app` connection made at revision 1 gives the sandbox nothing until it connects again. A `linear` (DCR) connection gets no sandbox access: Linear's API refuses its token (AI-2082).
-
-### A 1:1 iMessage chat can schedule reminders
-
-An agent answering a Linq (iMessage) chat is now offered the scheduling tools when the chat is 1:1: the latest message says `data.chat.is_group` `false`. The task belongs to the person who wrote, and comes back into the chat, `delivered_to` `imessage`. A group chat, a chat whose message does not say, and a chat linked before this release get no tools; a chat that becomes a group loses them, and its tasks fail `thread_gone`. Migration `20261116100000_channel_thread_people` adds the table `channel_thread_people` (AI-1867).
-
-### Customers list their usage events
-
-`GET /v1/usage/events` (`listUsageEvents`, server-side only) pages the usage events of the calling app, or with `scope=organization` of every app of its organization (`app_id` narrows it to one), newest first by `occurred_at` then `usage_id`: `UsageEventPage` (`items`, `has_more`, `next_cursor`) of `UsageEvent`, each with its `usage_id`, `occurred_at`, `app_id`, `api_key` (or the origin of work no key started, such as `hook:chat`), `user_id`, `team` (read off its `team:<name>` category), `usage_categories`, `agent_id`, `call_id`, `session_id`, `meter`, `provider`, `model`, `purpose`, `quantities`, `attributes`, `cost_micros`, `billable`, `success`, `error_code` and `tags`; never the tier, the cost at the vendor's rates, the price version or the producer. It filters by `from` (inclusive), `to` (exclusive), `meter`, `api_key`, `user_id`, and `team` or `category`, up to 200 a page (`limit`, 50 by default) continued by `cursor`. With `scope=app`, the default, an `app_id` other than the caller's is a 400, as are `user_id` with `scope=organization` and no `app_id`, `team` with `category`, and a cursor this list did not answer; with no usage service, or for an app in no organization, it answers 404 `billing_not_enabled`. A server-side caller's `api_key` and `user_id` query parameters filter, as on `getSpend`. The usage service's customer view gains `GET /v1/accounts/{organization_id}/usage` (`readAccountUsage`), `listUsage`'s filters and cursor without what only the operator reads, which the router reads (AI-1985).
-
-### Customers read their account, credit, teams and prices
-
-`GET /v1/account` (`getAccount`) answers the caller's organization's status, tier, balance (its credit less what it spent and what work in flight holds, the figure `X-Stream-Balance-Micros` says), granted and spent, the balance warning threshold with `balance_warning_source` (`tier`, `account`, or `organization_policy`, which wins) and `balance_state` (`ok`, `low`, `exhausted`), the settings the operator allows (`limits`) with those set for this organization alone named in `own_limits`, and the operator's spend hard limit with this window's spend and room (`spend_hard_limit`, absent when there is none); never why it is suspended. `GET /v1/account/credits` (`listCredits`) pages its credit entries, newest first, without the actor or the note, and with a reference only on an entry the payment processor wrote. `GET /v1/teams` (`listTeams`, `app_id` to narrow it to one app) lists every team a spend limit names or this month's work carried, with the apps that carried it, its spend in each current window and its limits; staff read any organization's with `GET /v1/manage/teams?organization_id=` (`manageListTeams`). All three are server-side only; the first two answer 404 with the new code `billing_not_enabled` on a router with no usage service, or for an app in no organization. `GET /v1/prices` (`getPrices`, tag `Prices`, any credential, a device's included) answers the price list in force at the rates customers are charged, with the change behind each entry, and what scheduled changes will set; it names no vendor rate, markup, unpriced item, source or author. `getSpend` takes `scope=organization` (every app of the caller's organization) and groups by who asked with `group_by=who:app`, `who:api_key`, `who:user` (`<app_id>/<user_id>` across the organization), `who:team` or `who:category`; a cost label named `app` is still `group_by=app`. `getLimitUsage` and `manageGetLimitUsage` take up to 100 subjects of one kind, by repeating `app_id`, `api_key`, `user_id`, `team` or `category`, and answer a list of `SubjectUsage` in the order asked, a list of one for one subject; `room_micros` of the spend hard limit now subtracts what work in flight holds. The usage service gains a read-only customer view on the ingest token, `GET /v1/accounts/{organization_id}`, `/credits` and `/teams`, which the router reads (AI-1985).
-
-### Forgetting an end user in the usage records
-
-`router usage forget-user --app <app> --user <user id> --actor <who> [--dry-run] [--settle 2m]` replaces an app's end user id with `forgotten:` and 32 random hex characters wherever the usage records keep it: the requests of every shard, the usage service's events and windows (through its new `forgetUser` management operation, `POST /v1/manage/users/forget`, then again after `--settle` for a batch shipped in between), the user's spend counters, holds and quota buckets in Redis (deleted by name), and in the shared database the user's own policy and user-level limits (deleted, so the app's defaults apply) and the id on their limit resets, grants and campaigns. Usage and cost stay under the app. It prints each step's count and writes one `end_user` audit row (source `cli`) naming the replacement and the actor, never the id; `--dry-run` prints the counts and changes nothing, and `--replacement <the id a run printed>` finishes a run that stopped under the same replacement. It needs `ROUTER_USAGE_URL` and the usage service's manage key in `ROUTER_USAGE_MANAGE_KEY`. Sessions, conversation history and `agent_logs` keep their own retention (AI-1826, #1259).
-
-### Juno on Android
-
-`examples/voice_agents/android_assistant` is the Android half of swift_assistant: Juno, talked
-to from an Android app with swift_assistant's agent, `configure` and backend. Its conversations
-are the router's, in a drawer that lists, searches, opens and deletes them, and a new one has no
-session until it is first written to. The chat is Stream Chat's AI components, with the reply's
-reasoning and steps, copy, share and rating under it, photos from the picker, and the composer
-floating over the conversation. The phone answers `get_local_context`, `get_location`,
-`list_events`, `add_reminder` (a calendar event with an alert) and `send_email`, asking for each
-permission the first time a tool needs it. Voice mode starts voice on the open conversation,
-with Stream's voice glow, captions, and a camera button with a preview of what Juno sees. Each
-new conversation's session names `io.getstream.visionagents.androidassistant:/connected` as its
-`return_url`, and the app opens a connector's sign-in in an Auth Tab, though Stream's Android AI
-components have no sign-in card to start one from yet. CI builds it beside the Kotlin SDK.
-
-### Kotlin sessions read their channel as Stream Chat keeps it
-
-`AgentSession.channelState(context, scope)` in the Kotlin SDK watches the conversation's Stream
-Chat channel on the client `chat(context)` opens and answers Stream Chat's
-`StateFlow<ChannelState?>`: its messages, oldest first, kept live by the client and watched again
-after a reconnect while the flow is held. `ChatClient.loadOlderMessages(cid, limit)` pages back
-into it. An incognito session, or a client connected as somebody else, is refused as by `chat`.
-
-### Kotlin apps manage the user's scheduled tasks
-
-`agents.scheduledTasks` in the Kotlin SDK lists, reads, changes, pauses, resumes and deletes the
-tasks agents hold for the user `setUser` named, and reads their runs, as Swift's does: `list`
-(filtered by `ScheduledTaskQuery`'s `state`, `configId` and `sessionId`, paged by cursor), `get`,
-`update` (title, schedule, `next` to snooze or skip one occurrence, `deliverTo` and
-`quietHours`), `pause`, `resume`, `delete` and `runs`. A schedule's `in` is spelled `after`,
-`in` being a Kotlin keyword. Making a task and running one by hand stay server-side only.
-
-### Kotlin sessions name where a sign-in goes back to
-
-`SessionOptions.returnUrl` in the Kotlin SDK is sent as the session's `return_url`, as Swift's
-`returnURL` is: the app's own scheme in reverse domain form, such as
-`com.example.app:/connected`, which the router hands a connector's sign-in back to. Left null,
-nothing is sent and the sign-in goes back to the dashboard, as before.
-`AgentSession.declineLogin(toolCallId)` answers such a sign-in with Not now, as Swift's
-`declineLogin` does: the router ends the call, runs nothing and tells the agent the person did
-not connect.
-
-### A Dart tool can answer with pictures
-
-`AgentTool.withPictures` in the Dart SDK takes a tool whose `run` returns a `ToolOutput` (`text` and `images`, each an `AgentImage`, both empty by default), as Swift's and Kotlin's `ToolOutput` do. A result with pictures is sent as `text` and `image_url` parts; one without stays a plain string (FLU-1126).
-
-### Dart sessions name where a sign-in goes back to
-
-`SessionOptions.returnUrl` in the Dart SDK is sent as the session's `return_url`, as Swift's
-`returnURL` and Kotlin's `returnUrl` are. Left null or empty, nothing is sent and the sign-in
-goes back to the dashboard, as before. `AgentSession.declineLogin(toolCallId)` answers such a
-sign-in with Not now: the router ends the call, runs nothing and tells the agent the person did
-not connect.
-
-### Dart sessions remember the user, and are listed by when they started
-
-`SessionOptions.memory` in the Dart SDK (a `SessionMemory` with `filter` and `appId`) has the agent remember the user the client was built for, as Swift's and Kotlin's `memory` do: it is sent with the client's own user id, and a client with no user id remembers nothing. `SessionOptions.timezone` is the zone the agent reads dates in. `SessionQuery` filters by `createdSince`, `createdBefore` and `custom`, and orders by `sort` (`SessionSort.updatedAt` or `relevance`). Each pubspec's `repository` points at the `accelerate` branch, and the README shows the `dependency_overrides` an app needs until the packages are on pub.dev (FLU-1126).
-
-### The Swift SDK catches up with the other client SDKs
-
-`SessionOptions` takes `custom`, `modelOverwrites` (a public `ModelOverwrites`: models, thinking, temperature, output tokens, verbosity), `memory`, which remembers for the user `setUser` named, and `timezone`. `session.fork(_:)` forks with `ForkOptions`' new `configID`, `description`, `custom`, `modelOverwrites` and `incognito`. `SessionQuery` filters by `createdSince`, `createdBefore` and `custom`, and orders by `sort`. `session.events()` hands each caller its own `AsyncStream` of events, `responses.unwind()` reads every item a page at a time, `say(_:interrupt:)` stops the reply in flight first, and `interrupt(requestID:)` stops one request. `agents.scheduledTasks` lists, reads, changes, pauses, resumes and deletes the user's scheduled tasks, and reads their runs.
-
-### Kotlin sessions remember the user and name their timezone, lists filter by date and label, and say can interrupt
-
-`SessionOptions.memory` in the Kotlin SDK (a `SessionOptions.Memory` of `filter` and `appId`)
-sends `memory` with `user_id` set to the user `setUser` named, as Swift's `memory` does, so a
-phone's session recalls what the agent learned about them and keeps what it learns; an
-incognito session still remembers nothing. `SessionQuery` takes `createdSince` and
-`createdBefore` (`kotlin.time.Instant`, sent as `filter.created_at` `$gte` and `$lt`),
-`custom` (sent as `filter.custom`, every pair held) and `sort` (`SessionQuery.Sort.UpdatedAt`
-or `Relevance`, sent as `sort: [{"field": ...}]`). `AgentSession.say(text, interrupt = true)`
-sends `interrupt` and then `say`, so the reply in flight stops before the words are spoken. `SessionOptions.timezone`
-(an IANA zone, such as `TimeZone.getDefault().id`) is sent as `timezone`, so the agent reads dates
-in the user's zone and remembers it for the scheduled tasks that follow.
-
-### A tool on a speech-to-speech conversation can say how it is going
-
-`/v1/sts/stream` now takes `tool_update` (`tool_call_id`, `text`, `verbatim`) for a call the model is waiting on, and has the model say it the way an agent session does: once no reply is being spoken and the caller is not talking, a newer update for the call replacing one not yet said, and the call's `tool_result` dropping it. A status is said in the model's own words, `verbatim` words as written or close to them. An update for a call the model is not waiting on, or to a model that cannot be told about an open call, is dropped. `tool_hold` is answered with `tool_held` for an open call, and with `tool_cancel` for one the model cancelled or was answered for. In Python, `stream.STS` runs each function with `current_call()` set, so `update()`, `say()` and `disallow_interruptions()` work there as they do on `stream.Accelerated`; before, they did nothing.
-
-### Spend limits on every subject, through /v1/spend/limits
-
-`/v1/spend/limits` creates, lists, reads, changes and deletes the organization's spend limits, on the organization, an app, a key, an end user of an app, a usage category or a team, across the organization or within one app, over daily, weekly, biweekly or monthly UTC windows; a key's or a user's limit at organization or app level is a default for each one. `GET /v1/spend/limits/usage` answers what one subject spent in its current windows against its limits, with the operator's spend hard limit beside them, and `POST /v1/spend/limits/usage/reset` lets a subject spend its limits again until the windows end, leaving the usage records as they were. A limit above a parent's is a 400 `limit_above_parent`, a second on the same subject, level and interval a 409 `limit_exists`, a category starting `team:` a 400 `use_team`, a reset of a subject with no limit a 404 `no_limit`. Every operation is server-side only, and one server-side credential manages the whole organization. Stream staff reach the same operations under `/v1/manage/spend/limits` (AI-1918).
-
-### Daily quotas for named users and for a whole organization
-
-`PUT /v1/policies/users/{user_id}` gives one end user of the calling app a daily quota of their own (`quota`, messages and tokens per UTC day), which wins over the app's, the organization's and the router's default, each number on its own; `DELETE` removes it and the user falls back to the defaults, and `GET /v1/policies/users` lists the app's users with one, a page at a time. `GET /v1/policies/users/{user_id}` answers any user's own quota, the quota they are held to with who set each number (`user`, `app`, `organization` or `default`), and what they spent today toward a quota the customer set. An organization's policy now takes `quota` too (it was a 400), as the default for every user of its apps. The same user id in two apps is two users. A user's policy holds a quota only. Stream staff read and write an organization's, an app's or a user's policy under `/v1/manage/organizations/{organization_id}/policies/{scope}/{id}`, held to the customer's rules and audited with source `manage`. Migration `20261112130000_user_scope` lets a policy belong to a user (AI-1918).
-
-### One-time grants past a spent limit
-
-`POST /v1/spend/limits/grants` gives one subject (the organization, an app, a key, a user, a team or a category) a one-time amount it may spend once one of its own limits is spent, until it is used up, expires or is revoked (`POST /v1/spend/limits/grants/{grant_id}/revoke`); `GET /v1/spend/limits/grants` lists them with what each paid for and its state (`live`, `used`, `expired`, `revoked`). A grant lifts only its subject's limits: a parent's limit, credit and the operator's spend hard limit still refuse. Rows of work admitted on a grant name it in `requests.limit_grants` (migration `20261112121000_requests_limit_grants`, which builds its index concurrently). New codes `invalid_expiry`, `too_many_grants` and `grant_not_found` (AI-1918).
-
-### Money is set aside before work starts, and every router counts every other's
-
-Before billable work starts the router now reserves what it may cost: a search, an image, a detection, a knowledge or memory call or a text its estimate, an LLM response its prompt and its `max_output_tokens` (4,096 when unset), renewed while it streams, a TTS utterance its characters, and a stream (STT, STS, runtime, a sandbox) a minute at a time, renewed while it runs, priced with the attributes its rows carry (a sandbox's class among them). A speech-to-speech conversation whose renewal is refused because its money ran out refuses its next turn with that 402 (or 403 `account_suspended`) and closes, since nothing else stops a voice model replying; one refused because its money could not be checked (the 503 `spend_check_unavailable` below, or a balance unread for too long) refuses that turn and stays open, taking turns again once a renewal lands. A transcription keeps running. The reservation is checked against credit, the spend hard limit, spend limits and grants as admission is, answered from memory, and settled at what the work cost once it is recorded. Routers share what they hold through the deployment's Redis (`ROUTER_REDIS_ADDR`), so an organization spending on several routers at once is stopped on all of them within about a second. When a router cannot write to that Redis for 10 s, work that costs money is refused with `503 unavailable` and the new code `spend_check_unavailable`, with `Retry-After: 5`, until it can; a model that costs nothing is still served, and a router with no Redis keeps its holds to itself and never refuses for this. The router's alerts loop pages `holds_flush_failing` once a change has waited over 10 s unshared (`router_holds_unflushed_oldest_seconds`): customers' billable work is being refused, so restore the router's connection to `ROUTER_REDIS_ADDR`; it clears with the first write that lands. Every operation that declares the 402 now declares the 503 (`#/components/responses/Unavailable`) (AI-1884).
-
-### Sandbox code can ask a user who has not connected yet to connect
-
-A `session` binding with `sandbox: true` whose user has no connection yet, in a chat session, now gives the sandbox its env var at once. A request with it is refused with a 401 until the user connects; `run_code`'s description tells the model to call `<alias>__list_tools`, which shows the user the connect card and waits. After the consent, the next run sends the user's token, within about 20 seconds under the Daytona broker. A required binding still refuses the session, and a voice session gets nothing, as before (AI-1960). Each `run_code` result also names, until the user logs in, every such binding not yet connected and tells the model, if the code needed it (a 401 from its hosts), to call its `<alias>__list_tools`; under the Daytona broker the run that binds the login says to wait 20 seconds on a 401 (AI-1969). In a chat, a run of code that finds such a binding not connected now shows the user its connect card itself, without waiting and with no tool call by the model, once per open consent; once the user connects, the agent is told to carry on, and the next run sends their token (AI-1982).
-
-### Finished scheduled-task history is deleted after 90 days
-
-A daily job on every router deletes the runs of scheduled tasks that finished more than 90 days ago, and the tasks that completed or failed more than 90 days ago with their runs. An active or paused task is never deleted, however old; its old runs are. Each row copies the user's instructions, and a daily task added a run a day for good. `router replicate` now imports every scheduled task that is active on the source as paused, with its worker's claim cleared: the source goes on delivering it until the move is cut over, so the copy would have delivered it twice. Resume the tasks at cut-over. The prune reads each table through an index (migration `20261206100000`), so a batch no longer scans the whole table (AI-2024).
-
-### The knowledge passage limits are configurable
-
-`knowledge.min_chunk` (`ROUTER_KNOWLEDGE_MIN_CHUNK`, 500 by default) is the size in bytes a smaller `chunk_size` is raised to, and `knowledge.max_heading` (`ROUTER_KNOWLEDGE_MAX_HEADING`, 128 by default) is how many bytes of a heading are repeated in each later passage and in its `source`. They apply to `POST /v1/agents/knowledge`, a directory sync and the URL crawler; `cmd/knowledge` takes them as `-min-chunk` and `-max-heading`. A `min_chunk` of 0 is no minimum, and a `max_heading` of 0 repeats no heading (AI-1992). The router does not start with a negative value, or with a `max_heading` not less than a `min_chunk` above 0. It warns at startup when the limits let a document's passages be more than 4 times its size, with how much one 8 MiB ingest request can then write, and when there is no minimum, which bounds nothing (AI-1993).
-
-### A knowledge base can be deleted
-
-`DELETE /v1/agents/knowledge?namespace=<name>` deletes one of the caller's knowledge bases for good: everything turbopuffer holds of it, the documents it was filled with and the pages it was kept filled from, which are no longer read. A base an agent config reads is refused with a 409 `knowledge_base_in_use` naming those agents, and one the caller has nothing in is a 404 `knowledge_base_not_found`, whatever another app has under that name. The delete is one entry in the audit log. It is server-side only. Its name can then be filled again, in any region and account, as a base never written to (AI-1996).
-
-### GPT-6.1 Terra is `openai/gpt-6.1-terra`
-
-OpenAI's new middle tier can be routed as `openai/gpt-6.1-terra`, in the `high-quality` tier, with images in and `reasoning_effort` from `none` (its default) to `max`. It is $1.00 in and $5.00 out per 1M tokens, half of `gpt-5.6-terra`, with OpenAI's batch, flex, priority and over-272K rates. `openai/gpt-5.6-terra` is still served.
-
-### Fish Audio S2.1 Pro is `fish/s2.1-pro`
-
-Fish's successor to S2 Pro can be routed as `fish/s2.1-pro`, with the same `FISH_API_KEY` and voices, at $15 per 1M characters. `fish/s2-pro` is still served, and a `fish` target that names no model still gets `drama-3`.
-
-### Fish Audio's live transcriber is `fish/transcribe-stream-1`
-
-The router now streams to `fish/transcribe-stream-1`, reachable by name or by any shortcut whose terms it satisfies. It needs `FISH_API_KEY`, covers 29 languages, and declares `keyterms`, which can change on an open stream, and `endpointing`; `silence_ms` is its `silence_timeout_ms`, at least 3000 in its own turn detection. It ends a turn when the words read as finished, and a turn the server judges is not the caller's (noise, a television, another voice) is never reported. Sound tags such as `[laughter]` are taken out of the text. `eager_end_of_turn` turns on its early guess. `overwrites` takes `mode` (`auto`, `vad`) and `silence_timeout_ms`. $0.36 an audio hour.
-
-### The agent says why it stopped talking
-
-Every reply the agent abandons logs one INFO line, `the agent was interrupted`, with `cause` (`settled`, `talking`, `unheard`, `api`, `provider`, `voice_lost`, `voice_refused`), `ruler` (`primary`, `fallback`, `deadline`, `unusable`, `none`), `took_ms`, the caller's `words`, `played_ms` and `echo`: whether the words were the reply's own (`most` from two words in three, `some`, `none`, or `no_words` when there were no words to compare; `echo_share` gives the share). The same labels count in `router_agent_interruptions_total{cause,ruler,echo}` and are on the `agent.turn` span as `turn.interrupt.cause`, `.ruler` and `.echo`. A caller talking over the agent while no model ruled within 750 ms now counts as ruler `deadline`, and a controller answer that could not be read as ruler `unusable`, in `router_agent_flow_decisions_total` and `router_agent_flow_decision_seconds` too, where both were `none`. `finished speaking` logs `synthesis_cut` in place of `interrupted`, and `turn_abandoned` (AI-2207).
-
-### A connection's tools say which only read
-
-`GET /v1/agents/connections/{id}/tools` gives each tool `read_only`: true when, in the connector's latest revision, every source lists it in `read_only_tools` or says it sends nothing out (`outbound: false`); false when the connector is gone. A binding may grant such a tool by name beside a sensitive connector such as Nessy without `require_approval`; the config save refuses any other tool there unless `require_approval` holds it. It is the same rule the save checks, so an admin can preselect the tools that only read without guessing from their names: Linear's `list_issues` is `read_only`, its `search_documentation` and `save_issue` are not (AI-2788).
+This section also covers 0.7.0 and v0.7.1, which shipped without one.
 
 ## Breaking Changes
 
+- The session events socket refuses `say` from a device and ignores `verbatim` on a device's `tool_update`, so a device can no longer make the agent say words it did not choose. Send `say` from a backend (#2381).
+- Buying a phone number (`POST /v1/phone/numbers`) is refused for an organization Stream has not verified (#2290).
+- A self-hosted router opens an API key's secret with the KEK version stored beside it. API keys created while `ROUTER_AUTH_KEK_VERSION` was not 1 stop working and must be created again with `router keys create`; `router keys revoke --app <id> --key <id>` revokes a key (#2190).
 - JavaScript SDK: every object keeps its state in one `StateStore` from `@stream-io/state-store`, the package's one runtime dependency, as `state`: `session.state`, `chat.state`, `voice.state`, `dispatch.state` and `client.state`. Gone: `session.conversation`, `session.toolCalls`, `session.connection`, `session.created`, `session.live`, `session.failure`, `session.approvals`, `session.toolCall()`, `session.voice.started`, `session.cameraFrames`, `voice.get()`, `voice.subscribe()`, `voice.call`, `dispatch.connection`, `dispatch.workerId`, `dispatch.active`, `chat.reasoning`, `chat.liveUI`, and from `chat.state` its `connection`, `usedSessionId`, `reasoningVersion` and `reasoningMessageId`; the classes `ConversationState`, `Conversation`, `ToolCalls`, `SocketConnection` and `AgentChatStore`; and from `/react`, `useConnection` and `useToolCalls`, for `useSessionState`, `useAgentChatState`, `useAgentChatSessionState`, `useVoiceState` and `useDispatchState`. A turn's tool step is `{ kind: "tool_call", id }` and the call is `toolCalls.get(id)`. Signing out, or another person signing in, lets go of the sessions the client opened as the last person (`connection` is `disconnected` with `signed_out`). The README's "State" section says where each read moved.
 - JavaScript SDK: plumbing the docs never used is no longer exported, and `@internal` members are left out of the published types (`stripInternal`). Gone from `@stream-io/stream-agents`: `number`, `nested`, `eventOf`, `callOf`, `messageOf`, `render`, `signToken`, `regionUrl`, `USAGE_CATEGORIES_HEADER`, `API_KEY_ENV`, `API_SECRET_ENV`, `AUTHENTICATE_ENV`, `CUSTOMER_ENV`, `REGION_ENV`, `URL_ENV`, `USER_KEY`, `GUEST_STORAGE_KEY`, `DEFAULT_CHARS_PER_MS`, `SPEECH_GRACE_MS`, the generated `components`, `paths` and `operations` (use `Schemas`), and `LiveUI` (it stays in `/chat`); from `/chat`, `AGENT_CHAT_PAGE_SIZE`; from `/node`, the `parse*` functions and the file-name constants (`loadFolder` stays). Out of the types: `Backend`'s `headers`, `socketHeaders`, `openSocket`, `request`, `query` and `expireToken` (`socketURL` stays); `SpendLimits.update` (use `setAmount` or `setNote`); `Client.peers`; `Session.stopWatching` (use `detach`), `Session.startWatching` and `Session.cameraFrames`; `Tools.of` and `Tools.failure`; `offerTool` from `/react`; and the stores' feeders (`Conversation.observe`, `ConversationState.observe` and `end`, `ToolCalls.observe`, `LiveUI.observeTurns`). `Dispatch.workerId` is read-only. `AgentChatStore`'s `getLatestValue` and `subscribe`, and `Speech`'s `get` and `subscribe`, are bound properties, so a subclass overriding them as methods no longer compiles (#2743).
 - JavaScript SDK: `AgentChat.close()` lets go of a conversation kept in Stream Chat (`session.detach()`) instead of ending it for every page and device, and the router ends it once nobody has watched it for a few minutes (a new conversation nothing was asked in is still deleted, an incognito one or one with voice on still ended; call `session.close()` to end one at once); a `session.events()` loop that falls 256 events behind throws `EventsOverrunError` instead of ending as though the conversation had; and in a browser `guestUser` keeps a guest per app, so a returning visitor whose guest an earlier version kept for the whole site starts once as a new guest (#2737).
@@ -757,6 +48,8 @@ Every reply the agent abandons logs one INFO line, `the agent was interrupted`, 
 - Swift SDK: `ShownToolCall` takes `writtenBy:`, the user id of the message that shows the call (`message.author.id`), and an optional `targetUserID:`, the step's `target_user_id`. `decide(_: ShownToolCall)` throws `AgentsError.configuration` for a call shown on a message the agent did not write, whose arguments somebody else chose, or one that waits for another person.
 - Kotlin SDK: `BuildConfig` is no longer generated, so `io.getstream.agents.android.core.BuildConfig` and its fields (`SDK_VERSION`, `DEBUG`, `BUILD_TYPE`, `LIBRARY_PACKAGE_NAME`) are gone from the public API; the SDK's release is an internal constant (#2884).
 - Kotlin SDK: `clearUser()`, and `setUser()` with another user's id or with the first user for sessions opened before one was set, detach every live `AgentSession` the client opened: its socket closes and its conversation and tools stop here, while the conversation goes on on the router. An app that kept a session running across a sign-out must open it again for the new user (#2884).
+- A router refuses to start when `ROUTER_POSTGRES_SHARDS` is set, since a router no longer opens another shard's database. Remove the variable, set `ROUTER_SHARDS` to every shard's name, this one's included, and keep this shard's own DSN in `ROUTER_POSTGRES_SHARD_DSN` (#2418).
+- `listSimulationRuns` answers a `limit` over 500 with a 400 `validation_failed`; it used to return the rows. A `limit` from 1 to 500 works as before, and an omitted one is still 50. `getCallEvents` does the same for a `limit` over 10,000 (#2450).
 
 ### `CustomConnectorRequest`'s endpoint is optional in the Go, Rust, PHP and Python SDKs
 
@@ -943,1023 +236,6 @@ A folder whose `agent.yaml` names a `plugins` list now fails to load with `plugi
 
 A `recipient` that is neither an E.164 number nor, for channel `imessage` or `all`, an iMessage handle's email address is now refused with a 400 `validation_failed` instead of being stored. Such opt-outs never took effect: an opt-out is matched against the number or handle as written, and numbers are always E.164. `15551110000` and `(555) 111-0000` are refused; send `+15551110000`.
 
-## Bug Fixes
-
-### The generated clients no longer fill in `user_id` and `user_name` on a new session
-
-`CreateSessionRequest`'s `user_id` and `user_name` had schema defaults (`vision-agent`, `Vision Agent`), which the generated Swift and Python clients filled in on every request. They are gone: left out, the router gives the user the agent config names, or `vision-agent` / `Vision Agent`, as it already did for a request that sent the defaults, so the session a request opens is unchanged. The docs of `user_id`, `user_name` and `agent_id` now say they are server-side: a device may send only the defaults, or for `user_id` its own user id (CHA-7262).
-
-### The router's `unowned` usage alert names the app and counts rows
-
-The `unowned` alert said only `usage alert: unowned`, with a number that counted every sweep passing over a waiting row, not the rows. It is now one alert per app, fingerprinted `usage_unowned:<app>`, so each app is its own Sentry issue. It warns once the app's oldest row waiting for an organization started 15 minutes ago, and says the app has joined no organization, so its rows are not billed, and to check `app_organizations` for it first, then what wrote the rows. It carries the app's waiting rows, their cost (`cost_micros`), when the oldest started, and the rows by `api_key`, modality, provider and model (`written_by`, the 10 groups with most rows, the rest counted in `other_groups` and `other_rows`), read from Postgres by every router's sweeper at each count. An app that has joined an organization is left out, since the next sweep ships its rows. `router_usage_unowned_total` keeps its name and now says what it counts: each time a sweep passes over such a row (#2118).
-### The `unowned` usage alert is sent once a day, not once a minute
-
-The router's `unowned` alert holds for as long as usage rows wait for an app to join an organization, which can be days, and was sent again every minute it held. It is now sent again at most once a day while it holds; it is still sent as soon as it starts holding, including when it holds again after it stopped. Every other usage alert is unchanged (#2115).
-### The JavaScript SDK's channel stops the agent's reply from the default stop button
-
-The default stop button of stream-chat-react's composer, `StopAIGenerationButton`, calls the channel's `stopAIResponse()`, as React Native's composer does, which only sent `ai_indicator.stop`, an event the agent does not act on, so the reply went on and apps replaced the button with one calling `session.interrupt()`. On the channel `session.chat()` opens, `stopAIResponse()` now interrupts the session's reply first and still sends the event, so the default button works and the override can go. The channel gets Stream Chat's own back when the session is closed.
-
-### A scheduled task whose turn is refused for money in an open conversation fails its run
-
-A task delivered in a conversation whose session is open settled its run `delivered` as soon as the agent was asked, even when the model then refused the turn for money and the user got nothing. The conversation channel now waits for the turn to end: refused for money, the run fails under the refusal's code, such as `insufficient_credits` or `spend_limit_reached`, and is not tried again, as on the text channels; `spend_check_unavailable` is still tried again, and the first retry now runs the turn once more, in the conversation or on a text channel, also when another router holds the session, or in a thread, so the user gets the reply once the money can be checked. A conversation turn refused again on that retry fails the run under `spend_check_unavailable` once its retries are spent, never `delivered`. A turn that ends any other way, failed for another reason included, is still `delivered` (AI-3183).
-
-### An inbound Slack message goes to the connection an agent binds
-
-With two app connections to the same workspace, the router now picks the connected one that a live agent config binds, instead of the newest (#2185).
-
-### JavaScript: a reply the model couldn't write keeps its error and Try again
-
-The router finishes a reply the model failed to write as an empty message in the channel. `agentChatTransport` fed it to the `AIConversationController`, which takes a finished reply as the answer and clears the error, so stream-chat-react's "couldn't answer" and Try again showed for a moment and went, leaving the question with no reply under it. While the reply has failed, the transport now leaves out an agent message that finished with no text, attachments or UI and was not cut off; it shows again once the agent answers.
-
-### The Go SDK syncs an agent's directory to a router it was never synced to
-
-`Agent.Sync` skipped a directory whose `.agent_sync` stamp matched it, whichever router the stamp came from, so a directory synced to a local router and then to the hosted one (`go run ./configure` with another `STREAM_ACCELERATION_URL`) answered the hosted router's old config and sent nothing. A matching stamp is now trusted only when the stored config's `sync_hash` is the same hash, as the JavaScript SDK does.
-
-### JavaScript: a live UI patch is merged onto the card the router merges it onto
-
-`Conversation` merges an OpenUI patch onto the UI of the latest earlier turn that completed and was not interrupted, whatever its format, as the router does and as Kotlin has since #2089. It used to take the latest OpenUI card it held, so with an A2UI card in between, or after an interrupted reply, the live preview showed a card Stream Chat's copy then replaced. A patch whose base is not OpenUI now shows no UI on its turn, even a preview already merged onto an older card, and Stream Chat's copy is the one that shows.
-
-### The assistant and demo sample apps open sessions with their tools again
-
-The sample apps' agents name their tools in a tool group (`swift_assistant`: the assistants' device tools and `reserve_table`; `swift_demo`: `lookup_order` and `issue_refund`), which the router has required of a session's tools since #2088. Sync them again with `go run ./configure`.
-
-### A hosted tool call in a group channel names the person who wrote
-
-In a channel an agent config answers through `chat_channels`, a call of a tool your backend hosts (a dispatch worker) named no user, so a backend acting for "the user who asked" (`tools.ToolCallContextFrom(ctx).User.ID`) got an empty id and had to refuse. Each call now names the writer of the message its turn answers, by user id and name: Anya's turn names Anya, and Ben's next one Ben, whether the config answers every message or only its mentions. A session opened with a user's token still names that user.
-
-### A connection keeps a rotated token when saving it fails once
-
-When a connector's provider rotates the refresh token on a refresh, and the save of the new tokens then fails briefly, for example on a dropped database connection, the router saves them again up to twice in the next 300 ms. Before, the connection stayed `needs_reauthorization` and the person had to reconnect the account. If every save fails, the router logs an error with the connection's id, and the connection still needs a reconnect (AI-3504).
-
-### The migrations after the baseline run on a live database without holding up its writes
-
-Every migration run in a transaction gives up a lock it waits more than 5 s for, so the router's next start tries again rather than queueing every write behind it. The move of calls onto sessions adds its key unchecked, backfills a thousand sessions a transaction, builds its indexes concurrently and checks the key, keeping the old session columns for the release before. A write through a data change trigger attached by the release before is recorded without its secrets rather than refused until the triggers are attached again. A leg two placed calls match goes to the one with its vendor call id, then to the nearest in time. A database that ran a migration the sets do not have is refused rather than adopted. The router and the usage service migrate on a pool with no read timeout, and the first shared migrations have Down sections (AI-3488).
-
-### An SMS reply sets its price aside before it is sent
-
-A text is priced by its direction and destination country, and its reservation is now priced with them too, as its billed row is. An SMS reply or notice sets aside what Telnyx will bill for it, its link and each MMS of up to ten files included, before Telnyx is asked, and one the organization's credit cannot cover is refused there, with no send and no row; before, it reserved nothing and was sent (AI-3182).
-
-### A Swift typed tool no longer crashes the app on deeply nested arguments
-
-An `AgentTool` declared with a `Decodable` arguments type decodes it from the arguments as the model wrote them, instead of turning them back into JSON first on the thread the tool runs on, which could run out of stack. Arguments nested more than 64 levels deep fail the call, and the model is told why, as with arguments that do not fit the type.
-
-### A custom connector never gets the deployment's own OAuth client
-
-Only a built-in connector takes the OAuth client the deployment keeps in its environment (`<client.env>_MCP_CLIENT_ID` and `_SECRET`) or a record of the operator's app: a custom connector's manifest is its customer's, whatever its `client.registration` and `client.env` say. A data import now holds each connector definition to the rules the API applies to a custom connector, and refuses one the API would refuse with a 400, as it refuses a phone number it cannot take (AI-3474).
-
-### An imported row is held to what the API holds it to
-
-`POST /v1/data/import` and change replays run each row's own validation before writing it, so an import is refused with a 400 naming the field where the API would refuse the same row: a campaign's concurrency above 50 or a config's sandbox over its CPU, memory or disk bounds, among the rest. A moved voice arrives with its id, name and description and without its samples or bindings, whose audio and clone stay with the deployment that made them: add a recording and prepare it again. An import that names `voice_samples` or `voice_bindings` is refused. An imported request is never billable here and counts against the importing app's organization: the one it was last seen under here, else the one it is registered under, else none.
-
-### Only a number on the customer's own trunk moves in an import
-
-`/v1/data/import`, and a change applied after it, writes a `phone_numbers` row only when its vendor is exactly `sip_trunk`; any other row is skipped without an error. A number bought at a vendor stays in the vendor account of the deployment that bought it, and its bills already move with the requests, so the destination neither holds it nor bills its months again. A customer that moves keeps a bought number by buying or porting it at the destination. A number bought here and still held is never updated or deleted by an imported row or a replayed change, whatever id it names. An imported `sip_trunk` number is held to the API's rules (E.164, a vendor, a cost that is not negative), and no imported number keeps its `dlc_use_case_id`, which names a use case of the source.
-
-### A request counts only toward its own organization's spend grants
-
-A request row's cost is added to a grant it names only when the grant belongs to the row's organization or to its app's (the organization the app is in, or the app itself for an app in none), both as the row is written and when the grant uses are reconciled. A grant scoped to an app, or to its key or user, counts only that app's rows. A use refused because the grant is not the row's is counted on `/metrics` as `router_usage_grant_uses_refused_total`. An imported request names no grant: it was drawn from the grants of the deployment that recorded it.
-
-### A customer can no longer list or speak in another customer's cloned voice
-
-Clones made through `/v1/agents/voices` sit in the deployment's shared provider account, which lists them all as its own. A voice id that another customer's voice was prepared as is now refused, whether it is the session's voice or the `voice_id` of TTS overwrites. The voice library lists only the caller's own clones besides the provider's published voices, previews another customer's clone as not found, and no longer suggests one as the closest voice.
-
-### A link code can no longer be guessed by texting one after another
-
-On a line whose agent identifies people by link code, a number gets 5 wrong codes in 15 minutes and the line 20 from every number together. Past that, a code is answered with "Too many codes did not match" and claims nothing until the window ends.
-
-### A document's pictures and reading time are bounded
-
-A DOCX or ODT keeps at most 64 MiB of pictures, and unpacks each picture part once however often the body names it, with 4x the unzip limit across all of them. Reading a DOCX, ODT, DOC, XLSX or RTF stops at the request's deadline instead of running on after the caller gave up. A DOC whose piece table goes back over text it already read is refused as corrupt, instead of holding its text once per piece.
-
-### Connecting one line twice at once no longer fails
-
-Two connects of the same channel line at the same moment could fail one of them on a unique violation. Both now get the same line.
-
-### A POST from a sandbox through a tunnel to an allowed domain no longer fails after a pause
-
-The router's sandbox proxy closed a tunnel to an allowed domain after 90 s with no traffic. That is also how long a Go client keeps a pooled connection, and the proxy's clock starts first. So a POST that a Go client sent on a kept connection near that limit could fail with `EOF`. The proxy now keeps such a tunnel for 4 min, as it keeps a connection to the proxy, so the client closes it first. The sandbox's TLS forwarder waits as long for a silent proxy (#2161, AI-2346).
-
-### A POST through the sandbox proxy no longer fails when the host closes an idle connection
-
-The sandbox egress proxy reused a kept-alive connection for every request. A host that closes idle connections sooner than the router's 90 s (Apache after 5 s by default) could close one just as a POST went out on it: the call failed, and the sandbox got a 502. The proxy now sends a request it cannot safely send twice, such as a POST, on a new HTTP/1.1 connection; HTTP/2 connections and GETs are still shared. Other outbound callers keep their connection pooling (#2160).
-
-### A guardrail is no longer shown a tool's output as the caller's words
-
-The `conversation` a guardrail's check reads (classifier, judge and webhook) left out tool calls but not the result of a call held over an interruption, which reaches the model on the caller's side once it is in: a lookup's JSON reached the next turn's check as a `user:` line. That result, the note that silence declined a call, a summary of the call so far, and the cards of earlier episodes are now left out. In a channel where several people write, each person's line is their name and words (`user: Anya: I'm sick`), not the JSON envelope with their user id, and the same goes for a line of history the caller kept with names (AI-3408).
-
-### An agent acting on chorus-asr never answers what chorus-asr ruled ignored
-
-With `unified_replies` on, chorus-asr's ruling on a turn was thrown away and the reply model decided from the transcript alone, so turns chorus-asr ignored (background speech, a TV, noise) were still answered. When an agent acts on chorus-asr, its ruling now decides every turn, and `unified_replies` applies only to agents without it.
-
-### A caller who goes on before hearing any of the reply is answered
-
-While a reply was still being written, with none of it heard, chorus-asr was told the agent was talking. It could then rule the caller's next words as said over the agent and let it talk through them, while the router dropped that reply as unheard: both turns went unanswered. A reply nobody has heard no longer counts as the agent talking.
-
-### A request the agent stopped for is answered
-
-When chorus-asr ruled a stop on a caller's whole sentence, such as "Okay. So can you tell me a story about Amsterdam?", the agent stopped and the sentence was set aside as the stop's own words: nobody answered it. The words a stop was ruled on are now put to the reply model, which answers them, or opens with `[ignore]` when they only told the agent to stop.
-
-### The reply model gives chorus-asr's ignores a second opinion
-
-Chorus-asr hears the audio but not the conversation, so with the agent quiet it can take a caller's short answer for background speech. Words chorus-asr ignored on a quiet floor are now put to the reply model, which is told what chorus-asr made of them and opens its reply with `[respond]` or `[ignore]`. A reply that opens with `[respond]` is what the caller hears, so no second request is made; one that opens with `[ignore]` says nothing, as before. The same holds over the agent: real words chorus-asr lets the agent talk through, such as "Can you stop?", are put to the reply model, and its `[respond]` stops the agent, which then answers them. A murmur is not asked about, nor anything said while the reply is still being written. Chorus-asr still decides alone when a turn ends and when to shorten the agent. `unified_replies` is not needed for this, and still applies only to agents without chorus-asr.
-
-### One `Sync` drops an agent's sandbox and a skill's scripts together
-
-The Go SDK's `Agent.Sync` and the Python SDK's `stream.define_agent` stored the config before its skills, so a sync that removed the sandbox and a skill's scripts at once was refused: the router still held the skill with its scripts. Each retry was refused the same way. When the stored config has a sandbox, the skills are now written first, then the config. Adding a sandbox and a skill's scripts in one sync still works (AI-3363). When the stored config has a sandbox and the router refuses the new config, the skill edits stay applied; a corrected Sync converges.
-
-### A tool's question survives the app being closed while it waits
-
-A tool call waiting for the person to allow it went to the channel only in live updates, and the call itself only to the socket of the app that asked. An app killed while the question was up and reopened showed "Thinking…" until the tool's timeout failed the call. The question and the person's answer are now stored on the call's step as soon as they happen, as a connector call's are, and a call still waiting for its answer is sent again, with its command, to a watcher that attaches later. A reopened app shows the question and can run the call when the person allows it, with each SDK's `decide` as it is (AI-3392).
-
-### The JavaScript SDK answers a tool's question from a reopened app
-
-`AgentChat.decide` reads the call's step under `custom` in stream-chat 10, where it found no call to answer. A call allowed from the conversation before it reached this session, such as one a reopened app shows from history, now runs once the router sends it, instead of failing because the conversation keeps no arguments for it (AI-3392).
-
-### The JavaScript SDK runs a tool call it already answered only once
-
-A call allowed from the conversation with its arguments ran at once, and ran again when the router sent the waiting call to the session's socket: twice for a call it sent as already approved, and asked about again otherwise. A declined one was asked about again too. A `Session` now skips a call it has answered, run or is running, or is already asking about, and runs a call allowed without its arguments once the router sends it, as before (#2144).
-
-### The JavaScript SDK keeps a guest in localStorage, not a cookie
-
-`guestUser` remembered the guest, its token and the secret that renews it in a cookie, which the browser sent with every request to the app's own site, into its server's and its CDN's logs, and over plain http. It now keeps the guest in localStorage. A guest remembered in the cookie by an earlier version is moved to localStorage the first time it is read, so it stays the same guest with the same history, and any guest written to localStorage clears the cookie, so a fresh guest for the next person at the keyboard never leaves the previous one's behind in it. The cookie is only a fallback, for a page whose localStorage is missing, blocked or full, and is `Secure` on an https page. A guest the router minted is handed back even when it cannot be remembered, so a full localStorage no longer loses a renewed guest whose old secret the router has already spent. `browserStore()` returns the new store, and a `GuestStore` passed in is used as before (#2144).
-
-### The JavaScript SDK keeps credentials and internal errors out of what it says and syncs
-
-- A tool's failure reaches the model as the `onError` of its `Tools` says, `new Tools({ onError })` or `client.tools.setOnError(...)` for the app's registry, and as its message otherwise, cut to 1,024 characters. The model may repeat it and the conversation keeps it, and an error from a library a tool calls can name an internal host, a table or a value from a record: a hook can pass on only the app's own errors and say something plain for the rest. A hook that throws tells the model only that the tool failed.
-- A request the router has not started answering within `timeoutMs` (60 seconds by default, 0 for no limit, at most what a timer holds) is given up as one that never arrived, `RouterError` status 0, and sent again only when it is safe to send twice. A connection that went quiet without closing left the call pending for good. An answer that has begun, an event stream included, is not timed.
-- A response that is not the router's error envelope, such as a proxy's HTML page, becomes an error message of at most 1,024 characters, not the whole body.
-- `console.log` and `JSON.stringify` of a `Client`, `Backend` or `Edge` no longer show the API secret, a token handed in, a token function's answer or a token minted from the secret.
-- `loadFolder` leaves hidden files and folders, `node_modules` and `__pycache__` out of knowledge, as it already did for skills, so `.github/` or a `.secrets.yaml` is no longer synced as something the agent can quote. A `node_modules` or hidden folder directly in `skills/` is left out rather than refused as a skill without a `SKILL.md`. A symbolic link that leads out of the agent directory is refused: a file in `skills/` or `knowledge/`, a skill's `SKILL.md`, or `skills/` or `knowledge/` itself. A link within the directory is read, and one to a directory is not followed (#2146).
-
-### Kotlin: a tool's failure and a printed credential keep internal details out
-
-- A tool's failure reaches the model as `StreamAgents.onToolError` says, `agents.onToolError = { call, error -> ... }`, for every session of that client, and as the error's message otherwise, cut to 1,024 characters with an ellipsis, as in JavaScript. The model may repeat it and the conversation keeps it, and an error from a library a tool calls can name an internal host, a table or a value from a record: a hook can pass on only the app's own errors and say something plain for the rest. A hook that throws tells the model only that the tool failed.
-- `StreamCredentials` and `Guest` no longer print their token in `toString()`; it shows as `[redacted]`. The generated `GuestUser` the SDK keeps a guest's store record in still prints its token and refresh secret: it is internal, never handed to the app or logged by the SDK, and the generator has no way to mask a field yet (AND-2019).
-
-### The Go SDK's `Agent.Sync` works for an agent with skills
-
-`Agent.Sync` stored the agent's skills before its config, with no config to name, and the router answered "a skill belongs to an agent config, so one has to be named". It now stores the config first and its skills under the config's id, as the Python SDK does, so a second `Sync` still edits the config and each skill rather than adding copies. An agent read from a directory was not affected (#2074).
-
-### The JavaScript SDK keeps an edited question with stream-chat 10
-
-stream-chat 10 times a `channel.rewound` event's `rewind.created_at` in unix nanoseconds, and the SDK read only a string. Without the moment of the rewind, the re-read that follows the event dropped every message after the rewound one, so the question an edit had just written disappeared from the device that sent it, and a reply to an edited first question was never shown as answered. The rewind's time is now read as a message's is, from a string, a `Date` or nanoseconds (AI-3198, #2057).
-
-### The JavaScript SDK edits a question while another version of its reply is shown
-
-With a reply's earlier version shown (‹ 1/2 ›), editing the question above it was refused with a 409 and nothing changed. The router reads a reply's other versions back without the question they share, so the question was the channel's own while the reply that answers it on screen, which an edit goes through, was the version's, not the conversation's. `agentChatTransport` now brings that version back first, as asking anything on it already does, and the edit goes through (AI-3198, #2084).
-
-### A customer's refused key no longer raises the operator's key_refused alert
-
-`router_keypool_refused_attempts_total` has a label `owner`: `ours` for a key the router read from its environment, `customer` for a customer's own, such as the key of their own model (`custom/<name>`) or the one they keep for a vendor (BYOK). The `key_refused` alert counts only `ours`: a customer's broken key is theirs to fix. An instance's `api_key_env` is read the way every key variable is (comma separated keys, then `NAME_1`, `NAME_2`), so its keys are the router's own: their refusals still alert, and their rate limits are kept in `router_vendor_rate_limited_total` and `router_vendor_ratelimit_remaining` under that variable (AI-2950).
-
-### The key_refused alert says why a key was refused
-
-The Sentry title of a `key_refused` alert now ends with the reason, such as `usage alert: key_refused GOOGLE_API_KEY/402: out of funds, top up the account`. The other statuses say `400`, `403` and `invalid_key` (key not valid, replace it), `401` (key not valid or its quota spent), `429` (rate limited or spend cap reached) and `quota_exceeded` (quota spent). A status with no reason keeps its title. The fingerprint and the `item` tag are unchanged, so existing Sentry issues and rules still match (AI-3301).
-
-### Each router usage alert says in plain words what it means
-
-The Sentry title of each of the router's eight usage alerts (`lost`, `rejected`, `write_failing`, `holds_flush_failing`, `ship_stale`, `unowned`, `pending_slow`, `unattributed`) now has a one-line summary after its name, such as `usage alert: unowned: usage rows of an app that has joined no organization keep waiting; ...`, and so has the Slack message that carries it. The fingerprint, the tags and the level are unchanged, so existing Sentry issues and the Slack routing rule still match (#2093).
-
-### OpenAI agents answer every turn on an account with Zero Data Retention
-
-An OpenAI organisation with Zero Data Retention answers `previous_response_id` with a 400, and an agent on an OpenAI model sent one on every turn after a stored reply, so about every other turn failed with "Previous response cannot be used for this organization due to Zero Data Retention". The OpenAI provider now sends the whole conversation every turn, as every other provider does, with `store: false`, so OpenAI keeps no response as application state; it is billed the same, since a continued response was billed for the whole chain. OpenAI's text models declare a 30-day retention, the abuse-monitoring logs that are left, instead of unspecified, so a data policy floor that accepts 30 days can now route to them. On the LLM socket, a `previous_response_id` or `conversation` sent to a model that keeps neither is refused, rather than answered from only the newest messages. Earlier turns' OpenAI reasoning items are no longer carried into the next turn (#2021).
-
-### `rewindSession` works on a conversation kept in Stream Chat
-
-Every session that is not incognito keeps its conversation in Stream Chat, and `rewindSession` (`POST /v1/agents/sessions/{id}/rewind`, `responses.rewind` in the SDKs) refused all of them with a 400. Such a conversation is now rewound in Chat as well, the way an edit of the turn after the named response is: the later messages are hidden from every read of the channel, so a reopen does not bring them back, and they are kept as a branch that `listResponseSiblings`, `getResponseBranch` and `activateResponse` read and bring back. It counts toward the conversation's 100 edit and regenerate points, needs the Chat app's agent rewind, and is refused as an edit is, including for a response whose messages carry no branch mark, such as a turn spoken on a call. An unknown response is now a 404, and the call can answer 409. The SDKs' doc comments no longer say to fork instead (AI-3209).
-
-### A tool call's approval is no longer changed while its reply is being written to Chat
-
-Answering a held tool call's approval changed it in place on the reply, which the router could at the same moment be writing to the Chat channel or sending to the conversation's socket. The queued write and the update now each keep their own copy of the approval, so neither is encoded while it changes (AI-3198).
-
-### JavaScript: an approval shown from a conversation's history can be answered
-
-`session.decide` answered only a call its own socket was asked, and did nothing for one an approval card showed from the channel, after `sessions.resume` or a restart, so the card waited forever. `AgentChat.decide(toolCallId, { allowed, summary })` answers such a call from what the reply shows: its `ai_tool_call` step, and the request and turn in `support_runtime`. Allowed, a call of one of the session's tools runs on this device, once however often it is answered; declined, the model is told so. A call whose arguments were too long for the reply to keep is failed rather than left waiting, and `AgentChat.decide` rejects when no loaded message shows the call waiting, so the card can offer to try again. `session.decide` takes the same as an optional `call`, and without it still leaves a call it wasn't asked alone.
-
-### Kotlin: an approval shown from a conversation's history can be answered
-
-`AgentSession.decide` answered only a call its own socket was asked, and did nothing for one an approval card showed from the channel, after the session was carried on or the app restarted, so the card waited forever. `decide(ShownToolCall, allowed, summary)` answers such a call from what the reply shows: its `ai_tool_call` step, and the request and turn in `support_runtime`. Allowed, a call of one of the session's tools runs on this device, once however often it is answered; declined, the model is told so. A call whose arguments were too long for the reply to keep runs once the router sends it, which it does to a session that attaches while the call waits, and a call the session holds is answered as `decide(id, ...)` answers it. A call answered or run here, from the conversation or not, is neither asked about nor run again when the router sends it again, and a declined one is not asked about again. `decide(id, ...)` is otherwise unchanged. `android_assistant`'s approval cards answer this way, reading the call's reply from the channel and answering only a step still `awaiting_approval`, as JavaScript's `AgentChat.decide` does (#2097).
-
-### Demo link token and phone numbers kept out of logs
-
-The demo join link was logged with its API key and a one-hour user token in the query string; it is now logged without the query string, and printed to the terminal in full only when the browser fails to open. `Agent.answer` and `twilio.TwilioCallRegistry` log the caller and called numbers masked down to their last four digits.
-
-### A call placed for a session that ends while it rings is hung up
-
-Ending a session while the outbound call it placed still rings now hangs that call up at Twilio and Telnyx, and the call's outcome is `canceled`. A session ends when it is closed or deleted, when its start timeout passes, or when the router shuts down. At Twilio the call is canceled, or completed if it was just answered. Before, the phone kept ringing, and a person who picked up joined a call with no agent and was billed until they hung up. A call already answered is left as it is. So is a call the session hands to the agent's next session in the same call. Other vendors cannot hang up a placed call yet: the router logs that, and the call rings until the vendor gives up (#1987).
-
-### Call minutes are priced for Twilio in the US and Canada, and for Telnyx calls to Canada
-
-Twilio is priced at $0.018 a minute outbound and $0.0125 inbound in both countries: its local rate plus the SIP leg to the Stream trunk. A Telnyx call placed to Canada is priced at $0.022 a minute. A database gets these with the next release's start, which adds the items it has never priced. Telnyx calls arriving on a Canadian number, other countries and toll-free numbers are not priced yet (#1965).
-
-### A knowledge write that fails part way leaves a document you can see and delete
-
-Posted text is listed as `pending` while its passages are written, then `indexed`, or `failed` with an `error` when the write stops part way. Before, the row was saved only after every passage was written, so a failed write left passages that lookups still found and no document to delete them by. A failed document is fixed by posting it again or deleting it, and deleting removes every passage either version wrote. An uploaded file whose last read fails is now deleted whole too; before, the passages its failed write left behind stayed (AI-2198, #1986).
-
-### Kotlin: the reply model failing ends the agent's turn, and a failure lasts until the agent works again
-
-`Conversation.reduce` in the Kotlin SDK sets `state` to `Idle` for an `error` event whose `context` is `llm` or `sts` while the agent is `Responding` or `Working`, and keeps `failure`. Before, only `failure` was set, so a reply that failed with no `responded` after it left an app showing the agent thinking. An error from anything else, a tool, the voice or the transcriber, still leaves `state` as it was, and an `Ended` conversation stays ended. `failure` is now cleared when the agent next hears, starts answering or speaks (`heard`, `responding`, `spoke`), as the JavaScript SDK's is; before, it stayed for the rest of the conversation.
-
-### A placed call with no agent in it is ended
-
-When the person a router-placed call rang answers, the router waits `phone.agent_join_timeout` (`ROUTER_PHONE_AGENT_JOIN_TIMEOUT`, 10 s by default, `0` turns the check off). Then it asks Stream once who is in the call. If only the person's phone is there, the router ends the call and logs "no agent joined the call; ending it". Before, the person heard silence until they hung up. A call with anyone else in it (an agent, an app user, another phone) continues. A call that Stream could not list continues too. This applies to calls from `POST /v1/phone/calls`, campaigns, scheduled calls and transfers. Calls that arrive are not changed (AI-800).
-
-### A custom connector cannot list oauth2_client_credentials
-
-`POST /v1/agents/connectors` answers 400 when `schemes` of a custom connector contains `oauth2_client_credentials`. That scheme reads its token URL from `endpoints.token`, which a custom connector has no way to set, so such a definition could be saved and never connected. Built-in connectors (Salesforce) are unchanged; a custom connector already stored keeps what it has (AI-3155).
-
-### A scheduled task refused for money is not retried, wherever it is refused
-
-A scheduled task whose session cannot open or be carried on, whose call the gate refuses, whose text is refused at its reservation, or whose turn the model refuses, in the session of a text channel, of the thread it was made in, or of the task, because the organization may not pay, is tried once and its run records the refusal's code, such as `insufficient_credits`. Before, only a text the gate refused was; the rest were retried and recorded `delivery_failed` or `reply_failed`. A refusal because the money could not be checked (`spend_check_unavailable`) is still tried again (AI-2941, AI-2942).
-
-### JavaScript: reliable configuration, shutdown and transport failures
-
-Agents respect an empty skill override and verify the remote sync fingerprint. Attaching a watcher no longer stops an existing conversation on failure. Closing a session after losing its socket stops it over HTTP, reports stop failures and ends unwatched sessions locally. Dispatch refuses ambiguous hosted tool names, cancels pending socket upgrades and settles pending tool holds on shutdown. Stream connections refuse tokens for a different signed-in user, and concurrent guest refreshes share one request. Safe requests retry truncated response bodies; text responses and event streams retain their formats. A `responses.create` retried after its answer was lost, which the router answers with no id, looks up the turn the first send started, so the response it returns names that turn. Socket receive queues are bounded. Folder loading propagates filesystem failures, preserves quoted hashes and rejects malformed durations. An ended voice session must be started or attached again before joining.
-
-### A search provider that fails answers 500, not 400
-
-`POST /v1/search` answers a question its provider could not answer, or a session it could not open with a provider, with a 500 `internal_error` that says only `something went wrong`, instead of a 400 `invalid_request` carrying the provider's own error text. The router API 5xx monitor now counts a search outage. A request the router refuses (an unknown target, a term nothing serves), a model the customer's policies do not allow, and a refusal about money keep their 400, 402, 403 and 429 answers. The provider's error is in the access log under the request id. A search whose caller hung up before it was answered is a 400 that says so, not a 500. A request asking for a term the named or listed models do not take, a data policy no candidate meets, an input kind no candidate accepts, or more tags than a row carries once the policies' tags are added is marked as the caller's to change: on a stream socket it now ends with 1008 instead of 1011 (AI-3080).
-
-### ship_stale counts only the usage rows a sweep can ship
-
-`router_usage_unshipped_rows` and `router_usage_unshipped_oldest_seconds` count only the waiting usage rows that name an organization. A row whose app has joined none is skipped by the sweeper until it does, and `router_usage_unowned_total` already reports it; before, it also held `ship_stale` raised for as long as it waited (AI-3044).
-
-### Go: leaving reports a stop the router refused
-
-When `stream.Pipeline.Leave` (and so `Session.Close`) stops a session over HTTP because its socket is gone, a refusal other than 404 is now returned as a `*stream.RouterError` instead of nil, since the session may still be running. A 404, a session the router no longer holds, still counts as left (AI-1892).
-
-### Go: leaving a session the router already ended succeeds
-
-`stream.Pipeline.Leave`, and so `Session.Close`, failed with `websocket: close sent` for a session whose socket the router had closed, because the closed socket still read as open. The pipeline now closes its socket when watching ends, and a close that finds the socket already closed, by the router ending the session at that moment, stops the session over HTTP instead. Either way leaving returns nil (AI-1892).
-
-### Go: a client made on another client's Backend reads each answer once
-
-`client.New(api.Backend())`, which `agents` and dispatch workers do with the backend they are given, wrapped the first client's money watcher in a second one. A balance warning the first client handed to `WithBalanceWarning` was then logged as well. A client given no callback of its own (no options, or only `WithLogger`) on a backend another client already reads now shares that client's watcher, so an agent or worker built on `api.Backend()` reports what its requests cost to `api`'s callbacks, once (AI-1892).
-
-### After a voice failover the kept reply no longer waits for the lost voice to close
-
-A reply or check-in kept for the voice that replaces a lost one goes to that voice as soon as it is open. Before, it waited for the lost voice to close first, up to 2 s for ElevenLabs. The agent still waits for that close when it stops (AI-2974).
-
-### A caller turn answered through the subagent or a tool counts in the turn latency
-
-A caller turn whose reply said nothing and handed the work to the subagent or a tool is timed to the first audio of the first line said for it: a hold or update line while the work runs, or the answer it came back with. `router_agent_turn_latency_seconds` observes it once, and its `SpeechEndToAudioMs` in the session's turn events shows the same wait; before, both left the slowest turns out. A filler in the turn's own reply still ends the wait, so the answer after it adds nothing. A turn a scheduled task or a reminder fires into the call is no longer observed, since nobody in the call waited on it; its turn event keeps its timings (AI-2969).
-
-### A reply the voice lost before any of it was heard is said in the next voice
-
-When a voice fails before any of a finished reply's audio went out (staging: ElevenLabs refusing the agent's voice on its first word), the voice that replaces it says the reply, and the turn is not abandoned. Before, the reply was dropped (`cause=voice_lost`, `turn_abandoned=true`) and the caller heard nothing. A greeting or a check-in none of which was heard is said the same way, and so is what the lost voice had of a reply the model is still writing. What the model writes while the next voice opens is said by that voice after it; before, it went to the lost voice and was never heard. A reply or line partly heard, and one with no voice left to say it, are still cut off as before (AI-2970).
-
-### A check-in the voice lost before any of it was heard is said in the next voice
-
-An agent not acting on chorus-asr says its check-ins, updates and hold lines as murmurs, and a lost voice let go of every murmur, so such a line refused on its first word was dropped and the caller heard nothing until the next check-in (staging: 2.8 s later). It is now said once in the voice that replaces the lost one, under its own id, as a greeting is; one partly heard, or one the caller starts talking over while that voice opens, is reported cut off and not said. A murmur ("mhm") is still never said again (AI-2973).
-
-### A call refused because the app has no Stream Video is the customer's setup, not the router's fault
-
-A voice session whose call Stream refuses with `video is not enabled for your account` or `video is not enabled on this server` (code 17) now counts in `router_session_ends_total` as `create_no_video`, fault `customer_config`, stage `starting`, where it counted as `create_failed`, fault `router`. A create refused because the customer's own Stream app has no agent call type counts as `create_no_call_type`, and one refused because it has no agent channel type, or one clients may rewrite, as `create_no_channel_type`, both fault `customer_config`, stage `starting`; they were not counted at all. Every other join refusal still counts as `create_failed`, and the 400 answers are unchanged (AI-2949).
-
-### A tool's error and a Sentry alert's details no longer keep a key a provider echoed
-
-A failed tool's error is now stored through the same redactor as its `tool_ran` frame: in the `tool_result` item that `GET /v1/agents/sessions/{id}/responses/items` lists, in a simulation transcript's tools, and in a device tool's step summary in Chat; a simulation case's `error` and each tool `result` in its transcript, a recording's `error` (stored, and in an inline answer) and a voice binding's `error` are redacted too. The router's and usage service's Sentry events now also redact their tags and every string in their contexts, such as the provider error a usage alert carries. Text with nothing to redact is unchanged, except that a tool or case error, a simulation transcript's tool result, a recording's error and a voice binding's error longer than 8192 bytes is cut to 2048 characters and `… [truncated]`, as the requests table cuts an error. Rows written before are not rewritten (AI-2975).
-
-### The router's log no longer prints a key a provider echoed in its error
-
-Every value the router, the usage service and the command-line tools log, the message included, goes through the redactor the requests table uses, uncapped, and so do the failures the tools print and the router's and usage service's Sentry events: a provider error that echoes `Authorization: Bearer <key>`, such as in the `agent failure` and `could not review the call` lines, keeps its text with the key shown as `[redacted]`. A line with nothing to redact is unchanged. The redactor now keeps a word after `bearer`, `secret` or `password`, as in "no bearer token" or a `Bearer error="insufficient_scope"` challenge, and takes a `key=` or `token=` that starts a quoted query (AI-2966, #1838).
-
-### A provider key in a URL is redacted from stored failures and stream socket errors
-
-The requests table, agent logs and socket error frames now redact a key sent as a `?key=` or `&token=` query parameter (Gemini Live, ipinfo), raw or percent-encoded, and a URL-encoded `Authorization` or `Cookie` header or bearer token. The stt, tts, sts and llm stream sockets now redact their error frames and close reasons the same way, as the session socket already did (AI-2958, AI-2959).
-
-### A session whose every reply was lost no longer counts as closed when the flow controller answered
-
-A flow controller or subagent request no longer stands in for a lost reply, so the session ends by whose fault the reply failed (AI-2939, #1811).
-
-### Photos an agent cannot see are refused before they are uploaded
-
-A question with photos and a `request_id`, on `createResponse` or the session socket's `respond`, sent to an agent with neither a vision skill nor a conversation model that accepts images, was refused only after its photos were uploaded and the person's message written, leaving a message in the channel that nothing would answer. It is now refused first, with the same 400 `not_configured`, and nothing is uploaded or written. A retry of a photo question already taken is still answered with its receipt, also after the session's model changed to one that cannot see, since it starts no turn.
-
-### The Python and Rust clients read an enum value they do not list
-
-A session that a newer router ended for a reason this client was not built with, such as `closed`, made `sessions.get` and `query` raise in Python (`ValueError`) and fail in Rust (`Error::Decode`). This was true of every enum in an answer. The value now reads as it was sent and is written back the same way: in Python as a member of the enum that carries it (`str(session.end_reason) == "closed"`), in Rust as the new `Unlisted(String)` variant. A listed value reads as before, and a value a caller builds or parses is still checked. In Rust these enums are no longer `Copy`, and a `match` on one needs an `Unlisted` arm (AI-2951).
-
-### A call that began before its number's link stays before it
-
-A call episode was dated by the router's clock while a number's link is dated by Postgres's, so with the router's clock ahead, a call that began just before the link counted as after it and the linked user's sessions read it. A call episode is now dated by Postgres's clock, from when its session began, also when its card is written later because the caller joined late (#1824).
-
-### A phone operation that fails on the router's side is a 500
-
-A phone operation (search, buy, release, attach, detach, a call, a transfer, pressing digits) whose failure was the router's own, such as a database read of the 10DLC gate, answered 400 `invalid_request` with the database's words. It now answers 500 "something went wrong" and the log keeps the error with its stack. Work waiting on the deployment's own Stream app answers 503 with `Retry-After`. A request the client can change keeps its 400 `invalid_request` and its words: a search filter or a call term a vendor cannot take, a number that cannot be dialled, an unknown vendor, an app the customer cannot act in. A call or a transfer with an empty `from` says it needs one of the customer's numbers to dial from. A setting the deployment lacks is a 400 `not_configured`: a vendor's credentials or a setting it buys or calls with (such as a connection id, or the signalling addresses a trunk needs), a public url, sip trunks, and Stream credentials, which now answer "phone lines are not available: this deployment has no Stream app to make them in". A Bird, DIDWW, Plivo or Vonage request that failed is a vendor failure as for the other vendors: 503 `phone_vendor_failed` without the vendor's words, and a search skips that vendor with "The phone vendor could not complete the request." (AI-2056).
-
-### A scheduled text the organization may not pay for is not tried again
-
-A task due on SMS, WhatsApp or iMessage, or in the thread it was made in, whose organization is suspended, out of credit or past a spend limit, was tried up to three more times. A thread task's run also said `channel_unreachable`. The run now fails at once, under the refusal's code (`account_suspended`, `insufficient_credits`, `system_limit_reached` or `spend_limit_reached`), and the router logs a warning that names the customer. A refusal because the router could not check the money is still tried again.
-
-### Importing an export no longer writes over edits made on the target
-
-`POST /v1/data/import` wrote every row of an export, so a second import of an older export undid what had been done to those rows on the target since. An export for an app the target already holds is now refused with a 409 before any row is written, as `router replicate` refuses it; `?full=true` writes it anyway, and a batch of changes is applied as before (AI-2889).
-
-### A code run that prints a lot no longer fills the router's memory
-
-The router read everything a Daytona code run printed into memory, however much, and handed all of it to the model. It now keeps the first 1 MiB and ends it with a line telling the model the output was cut. The rest is dropped as it is read, so the router holds about 6 MiB of one output, a few times that while cutting, and never more as the answer grows. An output under 1 MiB reaches the model as before. A command's, a download's and an upload's answer from the sandbox are bounded too. (#1804)
-
-### git lfs push in a sandbox says why it is refused
-
-Under the proxy broker, `git lfs push` in a sandbox is refused at its first request, `locks/verify`, and git-lfs showed «Authentication error … Check that you have proper access to the repository». The proxy now answers every refused request under a Git LFS API (`/info/lfs/`) with an LFS error, so git-lfs prints the proxy's hint: code in the sandbox only reads through a connector, and writes with the connector's tools. Uploads stay refused, and the log says why (AI-2876, #1801).
-
-### A sandbox session cut while it opens leaves no Daytona secret
-
-When a session with sandbox grants was cut partway through opening, because its context was cancelled or past its deadline, the router deleted the secrets it had made on that same context, so every delete failed and the first grant's live token stayed at Daytona until the session closed. It now deletes them on a context that is not cancelled, bounded to 60 seconds (AI-2455, #1800).
-
-### A follower whose next changes were pruned is told to copy again
-
-A follower that read nothing after the source's recording started again kept its cursor there, and one whose every change after its cursor had aged out had none of its own kept. Either was answered the later changes, or none, with no refusal once those changes were pruned. Pruning now notes the last change of each app it drops, and a cursor below it is answered 410, so `router replicate` says to run with `--full` (AI-2918, #1806).
-
-### A move whose recording lapsed is told to copy again
-
-A move nobody followed for longer than the source's retention stopped recording the app's changes, and a follower back after that was answered the changes recorded since as if they were all: the writes made while nothing was recorded never reached the target. The source now answers 410 for a cursor from before its recording started again, so `router replicate` says to run with `--full`; the export it copies then carries on (AI-2815).
-
-### A repeatable read write is not lost by a move
-
-A repeatable read or serializable transaction that took its snapshot before an export started recording, and wrote after, was in neither the export nor its changes. Its write is now refused with a serialization failure, the error those levels are retried on, and the retry is recorded. An export waits up to 30 seconds for such a transaction that wrote before it started, then answers 503, as it does for any open write; a transaction that only reads holds no export (AI-2814).
-
-### A repeat `router replicate --once` brings only what changed since the last run
-
-A second `--once` for an app copied before wrote the whole export again, so every row edited on the target since the first copy went back to the source's older copy. A run now saves the source's cursor on the target, and the next run for the app follows the changes from it and writes no row of the export. An app the target already holds with no saved cursor, copied before this release, is refused, and so is one whose last run read the source longer ago than this deployment's `ROUTER_DATA_MOVE_RETENTION` (taken to be the source's own); pass `--as` on a repeat run so it opens no export; `--full` copies everything again, as before (AI-2864).
-
-### A Slack mention is answered when a reply that waited for it can no longer be read
-
-A Slack reply that is not to the bot, in a thread nobody linked yet, waits for the mention that starts the thread. When the connection was pinned meanwhile to a revision that does not read the reply, the mention failed with a 500 on every retry and was never answered. Now that reply is dropped and logged at warn, and the mention is answered. Any other failure to take a waiting reply still fails the mention, and Slack's retry takes both (AI-2743).
-
-### A repeat copy keeps a phone number attached where it moved to
-
-`router replicate --once`, `--follow` and `POST /v1/data/import` wrote the source's row of a phone number over the destination's, so a number attached on the destination lost its trunk, route, call and agent and stopped ringing it. A number on a trunk on the destination now keeps them, while its other columns still take the source's edits; a number not on a trunk there takes the source's row as before (AI-2844).
-
-### The agent passes on only an ID a source gave it as that kind
-
-A link a tool returns now gives an ID only of a kind that its line, the keys above it or the tool's name names. A person's profile link from a user lookup is no channel ID, and a message link's timestamp is no case ID; a channel search's permalink still gives the channel. A link or line that a tool reads back and that holds a line the agent wrote earlier, in a reply or in a message it posted, is no source for the IDs in it. An ID before its kind word counts only where that word ends its phrase. So `Ana Lind (U…) - channel owner` and `Owner U… channel admin` give no channel, while `#help (C…) - public_channel` and `C… (channel)` still do (AI-2852, AI-2853, AI-2854).
-
-### A link's address and a role's word name no ID's kind
-
-A link's own host and path no longer name what kind of thing its ID is: `see https://channels.example.com/u/U…` gives no channel. The words beside the link, the keys above it and the tool's name still do, so `Channel link: <link>` and a channel search's permalink still give the channel. A word between the kind and the ID is no longer read as the thing's name where a colon ends a label at it or the thing was named before its kind. So `Channel owner: U…` and `#help channel admin U…` give no channel, while `Channel #help: C…` and `channel help (C…)` still do. A link a tool writes twice, as `<link|host/path>`, names no kind by either copy (AI-2881, AI-2884, #1788).
-
-### What the agent wrote is no source when a tool reads it back
-
-A tool that reads back a note or a message the agent sent no longer gives a number in it, and one that reads back what the agent said or sent no longer gives a stand-in name in it. A near miss of the caller's number, a number to put the caller through to, or a name such as `John Doe` that the agent made up and a tool then read back is refused as before the read-back. A number the agent only said on the call, as when it reads one back to confirm it, still counts when a tool lists it. Only the agent's own lines are cut from a result, so a number or name the tool wrote beside them, on another line, or before the agent wrote it, still counts, a number in any of its written forms. A read-back message also gives no channel through a field of its own, as `"channel_id"` in its blocks, when its text is the agent's line with that ID; a field of any other result still does (AI-2886, AI-2883, #1795).
-
-### A number the agent sent is read as the number guards read one
-
-The guards that refuse a number nobody gave and a transfer to a number no tool gave read each line the agent sent as they read a number. A line holds the number only where it is written as one: `Booked at 10:56, 30 min` holds no 5630, so a tool line with a 5630 of its own where that line stands still gives it. A line read back with the number in another of its forms, `Sales: +1 5550100199` for the agent's `Sales: 5550100199`, is still the agent's and gives no number to put the caller through to. A result that writes back only the arguments of the call it answers, `{"last4":"5630"}` to `last4=5630`, gives no number either; a record or a listing with data of the tool's own beside it still does (AI-2925, AI-2926, AI-2927, #1831).
-
-### A short video is sampled into the frames it has
-
-`responses.create` with a video of fewer frames than `max_frames` (8 by default) failed with `video: reading the frame at 812.5ms` when the clip ended inside its last frame: a one second clip at 4 frames a second could not be sampled at its default. The router now picks the frame showing at each sampling moment, which it reads from the clip, and shows a frame once however many moments fall in it, so that clip gives its four frames. A clip with more frames than `max_frames` gives `max_frames` frames as before, each now the frame on screen at its time rather than the next to begin (AI-2658, #1767).
-
-### `git lfs pull` works in a sandbox behind the egress proxy
-
-Under `code_sandbox.broker: proxy`, Git LFS's batch request was refused as a write, so `git lfs pull` failed. GitHub's connector (revision 11) now lets a batch that asks to download through, and fetches the objects from the host GitHub names with no token; an upload is still refused (#1768).
-
-### A video question that would be refused is refused before its videos are fetched
-
-A response with videos that its conversation would refuse to begin, because an answer is still running, the conversation is not open or the text is past 1 MiB, was refused only after up to two videos of 50 MB each were fetched and sampled. It is now refused first, with the same error (AI-2657, #1764).
-
-### A linked user never reads what the number said before the link, whenever the cards were turned on
-
-A number linked to a user (`PUT /v1/agents/users/{user_id}`) under an agent with `episode_cards` off kept its earlier SMS and call episodes on the user's omni-channel. Once the agent turned the cards on, the user's app chat, their own device and the number's later calls and SMS read those cards. Now no session reads an episode that a linked number started before the link, and sending the same number again no longer moves the time of the link (#1772).
-
-### No app chat episode card in an app that checks no tokens
-
-With auth checks off, a Stream app lets any client send as any user, so an app chat message there no longer opens an episode or writes a card in that user's omni-channel. The same applies when Stream cannot say whether the app checks tokens. The message is answered as before (AI-2763, #1769).
-
-### An episode left open when its config turns the cards off still closes
-
-On a router with connectors off, the idle sweeper started only if a config had `episode_cards` on when the router started. A chat episode that was opened while the cards were on stayed in progress forever if its config turned them off and the router then restarted. It also got no summary. The sweeper now also starts for an episode still to close or summarize. Turning the cards off still opens no new call or app chat episode. A card is now also updated as its own author: a card written before its number was unlinked stayed in progress and lost its summary, because the update named a user Stream did not have (AI-2771, #1766).
-
-### An outbound call's episode card goes to who it rang, and a late caller still gets one
-
-Under an agent config with `episode_cards` on, a call placed through `POST /v1/phone/calls` filed its card under the line's own number, so every person the line rang shared one omni-channel. Its card now goes to the omni-channel of the number it rang. An inbound caller who joins the call after the agent now gets their card too; before, they got none. (#1770)
-
-### A custom connector deleted while a session opens no longer fails it with a 500
-
-When a custom connector was force-deleted while a session that binds it was opening, the session failed with a 500. Now an optional binding is left out, or opens with no sandbox access, and a required one is refused with `connection_unavailable`. A delete a moment earlier already got these answers. (#1765)
-
-### A router with shards refuses to be a move's source
-
-A router whose calls, sessions, responses, requests and stats are kept in shard databases recorded no changes to them after an export, so `router replicate` from it lost those writes and said nothing. `GET /v1/data/export` and `GET /v1/data/changes` on such a router now answer 400 `not_configured` and say that moving off a router with shards is not supported yet. An unsharded router moves as before, and a router with shards can still be a move's target (AI-2813).
-
-### An export no longer misses a write that was in progress when it started
-
-A write that was in progress when `GET /v1/data/export` started recording an app's changes could be in neither the export nor the changes after it, so `router replicate` never carried it. An export now waits for such writes to commit before it reads, and answers 503 if one is still open after 30 seconds (AI-2792).
-
-### The usage service filters its usage list by `api_key_id`
-
-The usage service's `listUsage` (`GET /v1/manage/accounts/{organization_id}/usage`) and its customer view `readAccountUsage` silently ignored `api_key_id`, and answered every key's events. Stream's staff gateway refuses `api_key` in the query, so staff could not filter by key at all. Both operations now take the key as `api_key_id`. `api_key` is still read for one release; given with `api_key_id`, it must name the same key, or the call is a 400 (AI-2797).
-
-### `router replicate` no longer misses a change that commits late
-
-`GET /v1/data/changes` and an export could hand out a cursor past a change whose transaction was still running, when a transaction that started earlier had committed a higher number, and that change never reached the new deployment. Pruning could also drop a newer change and keep an older one, so a cursor between them carried on past the gap without a 410. Now the cursor stops below every change still in flight, an open transaction that records no change no longer holds the feed back, and pruning drops only the oldest numbers (AI-2741).
-
-### A tool call with an ID pasted in a link, or listed by a tool, is no longer refused
-
-The agent refused a tool call whose ID the person had only pasted inside a link, such as a channel in a thread's link, unless they also named what the ID was. An ID that is a whole segment of a link's path, or a whole value of its query, in the person's own message now counts as theirs. An ID a tool wrote out in a text field of its JSON answer, as Slack's channel search lists `#help (C…) - public_channel` under `results`, now counts as returned when its line names what the ID is (`channel` for a `channel_id`) and the call that got the answer was not sent that ID. An ID the person or a tool never gave is still refused (AI-2791).
-
-### The ID guard takes a tool's links, and a kind's word only as a word of its own
-
-A link in a tool's result now gives its parts as an ID, as a link the person writes does, so a channel record that gives the channel only in its permalink lets the agent read that channel; a part the call itself was sent is still its own echo. The word for a kind counts only as a word of its own: `#ops-channel by U…` and `Ops-channel: Ana Lind (U…)` no longer give `U…` as a channel, and a channel's listed type `public_channel` is no channel ID. `public_channel` and `channel_id` still name a channel, and so does the plural `Channels:`. A field's label is named by its last word, so `Channel owner: Ana Lind (U…)` names an owner. An ID that a line labels as another thing, such as `From: Ana Lind (ID: U…)`, is no longer given by `Channel: Ana Lind (ID: U…)`; `Channel: Group DM (ID: C…)` still is. An ID written before a kind word counts only when nothing stands between them, so `U0… joined channel #help` gives no channel, while a list's `#name (C…)` does. The caller's own kind word is matched as a whole word, split at every mark: "the showcase number is 6631" gives no case, `case#6631` and `ticket-4521` do (AI-2820, AI-2821, AI-2822, AI-2823).
-
-### An ID guard reads links as written and takes a listed ID only beside its kind
-
-The agent's ID guard read a link the person wrote in a shared channel only up to its first `&`, because the channel passes their text on in JSON, which writes `&` as `\u0026`; a link escaped for HTML (`&amp;`) lost its query the same way. Both are now read as the person wrote them. A link part counts as an ID of any kind only when it mixes letters and digits: a page number, a year or a word in a link no longer passes as one, and a number still counts where the person's text names its kind (`…/cases/48213`). A line of a tool's text gives an ID only beside the word for its kind, with at most the thing's name and the word `ID` between: `Channel: #help (C…)` still gives the channel, and `Channel #x by U…` no longer gives `U…` as one. A query the model wrote with JSON escapes (`\u0043…`) and the tool wrote back is still its own echo, not an ID the tool returned (AI-2798, AI-2799, AI-2800, AI-2801).
-
-### Gmail, Google Calendar, Linear and Slack tools that only read sit beside a sensitive connector
-
-A config that binds a sensitive connector such as Nessy was refused when it also granted a tool of Gmail, Google Calendar, Linear or Slack, even one that only reads, because their manifests listed no `read_only_tools`. Gmail revision 4, Google Calendar revision 3, Linear revision 3 and Slack revision 7 now list the tools their vendor pages or tool descriptions say only read: Gmail's thread, message, draft and label reads, Calendar's event and calendar reads and `suggest_time`, Linear's get and list tools, and Slack's search, read and list tools. A binding granting only those by name is accepted. Any other tool, such as Gmail's `create_draft`, Linear's `extract_images` and Slack's `slack_send_message`, still needs the binding's `require_approval` (AI-2756).
-
-### Tools of nine more connectors that only read sit beside a sensitive connector
-
-A config that binds a sensitive connector such as Nessy was refused when it also granted a tool of Cal.com, Calendly, GitHub, Gong, HubSpot, Linear (own OAuth app), Metabase, Notion or Sentry, even one that only reads, because their manifests listed no `read_only_tools`. Cal.com revision 3, Calendly revision 3, GitHub revision 10, Gong revision 3, HubSpot revision 2, Linear (own OAuth app) revision 3, Metabase revision 3, Notion revision 2 and Sentry revision 2 now list the tools their vendor pages or server source say only read, such as Cal.com's `get_bookings`, GitHub's `get_file_contents`, Notion's `notion-fetch` and Sentry's `get_issue_details`. A binding granting only those by name is accepted. Any other tool still needs the binding's `require_approval`: one that writes, and one that can send data out of the account, such as Notion's `notion-connector-search`, Sentry's natural-language `search_issues`, HubSpot's `query_crm_data` and Calendly's `shares-create_share`. Instacart, Shopify and Salesforce list none: Instacart's and Shopify's tools all send data out, and Salesforce's tool reference could not be read (AI-2777).
-
-### A number whose Stream SIP rule or trunk is gone lines again
-
-A number whose stored Stream SIP routing rule had been deleted at Stream failed every call it placed and every `POST /v1/phone/numbers/{e164}/attach` with "can't be found". The router now makes the rule again on the number's trunk and keeps its id. A number whose trunk is gone joins a shared trunk, and a shared trunk Stream lost is replaced for the next number that joins it. Each of that trunk's other numbers moves to a working trunk on its next outbound call; calls to it reach an agent again only once it is detached and attached again. When Stream still routes the number through a rule or trunk this router did not store, the router makes no second one and fails with an error that says so (AI-2699).
-
-### A new phone link starts the number clean
-
-`PUT /v1/agents/users/{user_id}` linked a user to a number together with everything the number had said before: the user's app chat then read the SMS and call cards of the number's last holder, or of anyone who texted from it before the link. Now, under an agent config with `episode_cards` on, the number's earlier episodes stay on an omni-channel of their own, and only what the number says after the link reaches the user. The user's own texts from before the link are not joined either. The same link sent again changes nothing (AI-2716, #1728).
-
-### A linked user's chat reads none of the number's earlier texts through its next SMS
-
-After `PUT /v1/agents/users/{user_id}` linked a user to a number, the card of the number's next SMS episode joined the user. While that episode was in progress, its card still held the last 20 texts of the number's SMS thread, including those sent before the link. So the user's app chat could read them until the episode was summarized. A card in progress now holds only the lines of its own episode, as a call's card and a summary already did. An app chat card in progress no longer repeats the earlier runs of its channel either (AI-2716, #1741).
-
-### An app's first `router replicate --once` is not refused as expired
-
-`GET /v1/data/changes` answered 410 to the cursor of an app's own export when other apps that are moving had changes after it, so the first `--once` stopped with "the source no longer keeps the changes since that cursor" and only a rerun went on. Change numbers are shared by every app, so those numbers are not a sign of pruning. Now a cursor gets 410 only when it is older than the oldest change still kept and the app has a change kept (AI-2683).
-
-### A repeat copy keeps a connection authorized again where it moved to
-
-`router replicate --once` and `POST /v1/data/import` reset each connector connection to `needs_reauthorization`, even one the owner had authorized again on the destination, whose credentials then no longer opened. A connection that is `connected` on the destination now keeps its state and credentials: a rename, a disconnect or a soft delete at the source no longer reaches it, while a hard delete still does. A connection not authorized there still arrives needing it, with the source's edits (AI-2656).
-
-### A WhatsApp photo reaches the agent
-
-A WhatsApp photo now reaches the agent itself, with or without a caption, and the agent answers from the photo and its caption. Before, the agent read the caption alone, and a photo without one got no reply. The router downloads the photo with the business number's access token and stores a copy on the thread channel in Stream Chat. It sends that token to Graph and `lookaside.fbsbx.com` only. If the photo cannot be downloaded or stored, its caption is still answered, and a photo sent alone gets no reply. The router downloads no video or document; their captions are answered as before. A connection takes `whatsapp` revision 3 at its next credential save. A channel manifest can name a file by its id (`media.id`), give an `also` kind its own `media`, and say where such a file is with `messages.media_lookup` (AI-2740).
-
-### A WhatsApp photo tried again keeps its first copy
-
-When the router stored a WhatsApp photo in Stream Chat and then failed to write or answer the message, every retry downloaded and stored the photo again, which left extra copies on the thread channel. A photo sent alone could also get no reply: when the retry could no longer download it, the router took the message as one with nothing to answer. Now the router keeps where it stored the photo, and a retry answers with that copy without downloading it again (AI-2757).
-
-### A WhatsApp photo's, video's and document's caption is answered
-
-A WhatsApp photo, video or document sent with a caption reaches the agent as its caption, and the agent answers it; before, the whole message was dropped. A caption that is STOP, START or HELP is the keyword, as the same text is. A photo, video or document without a caption, and a voice note, sticker, reaction or location, still get no reply, and the file itself does not reach the agent yet. A connection takes `whatsapp` revision 2 at its next credential save; until then its captioned files are dropped, as before. A channel manifest reads another kind of message by its own text with `messages.also` (AI-2133).
-
-### A photo sent to a worker's running session reaches its model
-
-A message written in an agent channel whose worker's session is still open is answered by that session. Its photos were dropped: a photo sent alone became a turn with nothing in it, which Gemini refuses, and the person got an empty reply. The model now gets the photos with the text and with what a voice recording says. A model that cannot see is told of the photo, as a running session answering in writing is, and a photo that cannot be fetched is said so. A follow-up with no text and no photo, such as a message of blanks, is not answered (AI-2679).
-
-### A message reaches the worker that takes messages on another router
-
-A router that held only a customer's worker hosting tools kept an arriving message and failed it, with "nobody could answer an arriving message", while the customer's worker taking messages waited on another router. The same held for a call on a router whose worker took only messages. Now a router keeps a message or a call only when a worker connected to it takes that kind of work. Otherwise it hands the work to a router where a worker waits, as it did when no worker was connected to it. A router with such a worker still answers first. With no worker anywhere that takes the work, the error is the same as before (#1725, AI-2719).
-
-### Pausing a campaign stops its calls on every router
-
-`POST /v1/agents/campaigns/{id}/pause` stopped the campaign only on the router that answered it. A router behind the same load balancer that was running the campaign went on ringing people, and finished the campaign over the pause when nobody was left. Now no router takes another contact from a campaign that is not running. A router whose loop outlived a pause made elsewhere exits that loop at its next claim and writes no state. A start on that router before then runs the campaign again (AI-2681).
-
-### A moved campaign does not ring again a contact the source rang
-
-`router replicate --resume` told the operator to start each campaign that was running at the source, and a start rang again each contact the source had rung after the last `--once`, and each contact in a call at that moment. The cut-over now begins with a pause of the campaigns at the source and a wait for their calls to end, before the last `--once`. A campaign paused that way stays paused here and `--resume` does not name it. A campaign still running at the source at the last `--once` stays paused, and `--resume` says that a start here rings again the contacts rung there since then (AI-2428).
-
-### A typed message in a voice session is offered tools once the caller has spoken
-
-On a voice session where a speculative reply answered every spoken turn, a typed message was still treated as sent before anyone spoke, and its reply was offered no tools. It is now offered them, as after any other spoken turn. A speculative reply thrown away can no longer clear what was recorded for the answer asked for under the same turn id (AI-2543, AI-2541).
-
-### A session outside region us cannot ask for memory
-
-The memory provider (mem0, at `api.mem0.ai`) keeps everything in the US, and an agent's work is done in its own region only. A session in another region, such as an `eu` agent's, that asks for memory (`memory.user_id`) is now refused with a 400 naming the region, rather than sending what the user said to the US (AI-2187).
-
-### Two regions kept in one turbopuffer region are refused
-
-`knowledge.regions` (`ROUTER_KNOWLEDGE_REGIONS`) mapping two of the router's regions to one turbopuffer region, the default region's included (`TURBOPUFFER_REGION`, else `gcp-us-central1`), stops the router and `router usage storage` from starting. Its knowledge bases would be listed under both regions, and the hourly storage job billed each twice under different usage ids (AI-2187).
-
-### A voice session naming an unpriced backend or transcriber is refused
-
-`backend_model` (a GPT-Live session's text model) and `transcription_model` (OpenAI Realtime's transcriber) come from the caller's overwrites, and each is billed as a row of its own under that name. A name the price list does not cover was recorded at nothing. The session is now refused before the vendor is called, as a request error naming the model. `gpt-4o-transcribe` ($2.50 and $10 a million tokens in and out) and `whisper-1` ($0.006 a minute of audio) gain vendor prices, so they are accepted (AI-2187).
-
-### A Muse model answers a reply that may call no tool
-
-A reply that must not call a tool (an answer after a tool result, a reply with no tools offered, a question for a colleague) was sent to Meta's API with `tool_choice: "none"`, which it refuses with a 400. Those replies now go out with no tools and no tool choice, as they already did for Ollama. A request for `required` or a named tool on a Muse model is still refused before it is sent (AI-2542).
-
-### Respond says no cost for a voice note, as responses.create does
-
-`POST /v1/agents/sessions/{id}/respond` with a voice note answered with `X-Stream-Cost-Micros` holding only the note's transcription, while `POST /v1/agents/sessions/{id}/responses` with the same note sent no cost header. Both answer before their turn runs, so neither says a cost now; the transcription is still billed and recorded under the session. `X-Stream-Balance-Micros` is sent as before.
-
-### A session search matches the word still being typed
-
-A text search (`filter.text.$q` on `POST /v1/agents/sessions/query`, `sessions.search` in the SDKs) matched whole words only, so a search box that searched as the person typed showed nothing until a word was finished: `Lis` found no "Weekend in Lisbon". The last word now matches as the start of one. A word followed by a space, inside quotes or excluded with a minus is still matched as written (#1659).
-
-### A GPT-Live call hung up before its last report is billed its seconds
-
-A GPT-Live session is billed by the seconds OpenAI reports, the last of them as it closes. A session that ended without that last report, because the caller hung up and the vendor never answered the close, was billed only up to the report before it, often nothing. The seconds it was open beyond the last report are now billed on the router's clock, as one row marked `usage_estimated` and counted under `router_usage_estimated_total{reason="cancelled"}` (AI-1726).
-
-### A deleted session's call still reads its transcript
-
-`GET /v1/agents/calls/{id}/transcript` and `/timeline` read the conversation channel a new session is named after, also once the session is deleted. Deleting a session keeps its conversation in Stream Chat and its call, but the read found no session to name the channel and answered an empty list from the agent's channel. A call that was bound to an existing conversation reads that conversation once its session is deleted, as long as it started after the router recorded the conversation on the call. An older one still reads empty (AI-2473, AI-2565).
-
-### A photo sent with no text is answered without a request id
-
-`POST /v1/agents/sessions/{id}/responses` and the session socket's `respond`, on a session kept in Stream Chat, now answer a question of photos alone that carries no `request_id`, as they did with one: the photos are uploaded and shown on the person's message, as data URIs, at most 8. Before, such a question was a 400 "invalid command ID or text". A question with text and no `request_id` is unchanged.
-
-### A voice note's transcription is billed to its session and agent
-
-The usage record of a voice note sent with `POST /v1/agents/sessions/{id}/responses` now carries the session's id, its agent's id, its call's id and the session's attribution, as the records of the model work that answers it do. The note is also transcribed in the agent's region. When that region has no batch transcription instance for the session's languages, the note is refused before it is fetched with a 400 `not_configured`, on `responses` and on `respond`, which a client does not retry (AI-2567); before, it was transcribed wherever the deployment's default batch model is and named neither the session nor the agent (AI-2555).
-
-### Photos, voice notes and video clips are fetched under the router's own User-Agent
-
-The router fetches a photo, a voice note or a video clip sent by URL with the User-Agent `vision-agents (https://github.com/GetStream/Vision-Agents)`. Before, it sent Go's `Go-http-client/1.1`, which some hosts, Wikimedia among them, answer with 403, so the photo never reached the model (AI-2546).
-
-### A dispatched channel shows the person's first message once
-
-A dispatch worker's session on the channel a message was handed out from no longer writes a second copy of that message as `support-operator`. The copy came from the first question the worker asked with a `request_id`, which the Go SDK sends with every text-only question. Such a question is now answered with the reply alone, and the router uploads no photo again, as it already did for a question without a `request_id` and for a follow-up in the channel. Every other session still writes the question it is asked into its own channel (AI-2551).
-
-### A photo sent to a session's turn stays in its history as a note
-
-A turn with photos (`POST /v1/agents/sessions/{id}/responses` with `images`, or the socket's `respond`) is kept in the session's history as its text followed by `[sent with a photo, not shown again]`, as a written aside and a thread's history keep it, and a turn of photos alone as the note alone. The reply to the turn, and the replies after its tools, still get the photos with the words alone. Before, the history kept the text with no sign of the photo, and a photo alone as an empty message, so later replies did not know a photo had been sent (AI-2561).
-
-### A photo sent to a running session's chat channel stays in its history as a note
-
-A message with photos that a running session answers in writing is kept in the session's history as its text followed by `[sent with a photo, not shown again]`, as a thread's history keeps it. A message of photos alone is kept as the note alone. Before, the history kept the text with no sign of the photo, and for a photo alone the question the router asked about it, so later replies read a request to describe images they were not shown (AI-2548).
-
-### Closing an agent no longer waits on a stuck database for every queued row
-
-Closing an agent waited for every finished turn and every judgement still queued to be recorded, each write with its own five-second limit, so a stuck Redis or Postgres could hold a call's teardown for many minutes. The turn writer, the decision writer and the memory writer are each now bound by one deadline, ten seconds for the first two and twenty for the memory writer, whose calls may take ten seconds each. Rows not written by then are dropped and counted in one warning each, as rows are when a writer falls behind. A store that answers but is slow can also lose the tail of a full queue at the deadline. With a healthy database every queued row is still written (AI-2475).
-
-### Tool rounds are bound even when a model calls a tool it was not offered
-
-A reply that is offered no tools, because the tool rounds ran out or nobody has spoken yet, no longer runs or follows a tool call a model returns anyway. The call is dropped and logged once at warn, and the reply's text is the answer. Before, such a call was run and its result followed by another reply, so a model that ignored the limit chained past `max_tool_rounds` (AI-2477).
-
-### A text reply is no longer told there is no time
-
-The note given to a reply that is offered no more tools said there was no time for another tool. A written reply could pass that on to a reader who was not waiting. The note is now the same on a call and in text: no more tools this turn, answer from what the tools returned and say plainly what could not be got (AI-2478).
-
-### A dispatch worker's session answers in the channel the message was written in
-
-A text session that the customer's backend opens under the `agent_id` of a message the router just handed to its dispatch worker now answers in that message's channel. The Go SDK's `Dispatch.Conversation` opens its sessions this way. Before, the session wrote its reply into a new `agent:<session id>` channel, and the person saw nothing. The session writes only its replies: the person's message is already in the channel. A second message while that session runs is answered by the same session, and is not dispatched again. Every other session keeps a channel of its own, as before (AI-2505).
-
-### A login to a server named by URL never sends the deployment's client secret
-
-The login to an MCP server a config names under `mcp_servers` is made with the public client the router registers on that server, so the code exchange and every token refresh now go to its token endpoint without a client secret. Before, when the client id the server registered matched one the deployment holds for a plugin of the server's name, that client's secret was sent along. Catalog plugins still send the secret of the client the agent or the deployment registered in advance. The Shopify plugin logs in only at a shop host under `myshopify.com`: authorizing it for any other host is a 400, and a login stored for one is not opened. An `mcp_servers` entry named like a catalog plugin, which only a config saved before that name was refused can hold, is left out of every session (AI-2523).
-
-### A custom MCP connector without scopes asks for the scopes its server lists
-
-A new consent for a custom (`custom_`) `oauth2_code` connector whose definition lists no scopes now asks for every scope in its MCP server's protected resource metadata (`scopes_supported`), as the MCP authorization spec says and as a URL-named `mcp_servers` login already did. A server that lists none still gets no `scope`. The client the router registers for it asks for the same scopes. Built-in connectors and existing connections are unchanged (AI-2526).
-
-### A user whose own quota cannot be read is still counted
-
-When a user's own quota could not be read, what they spent was not counted at all if no app or organization limit was set, so the customer's own limit for that user lost the usage. A response is now counted in the user's bucket all the same, and a warning is logged for it, at most once a minute per customer. The request itself is still admitted, as before (AI-2483).
-
-### A scheduled task handed to another router is billed to its own key
-
-A router that runs a scheduled task for another router, because it holds the task's conversation, now takes the task's conversation, timezone, API key and usage categories from the stored task, and the occurrence's prompt and due time from its stored run, not from what the other router sent. It refuses a hand-off that names a run that is not the task's running run. A text it sends for the task is now recorded under the task's key, user and usage categories, as on the router that claimed the task. Before, it was recorded as `job:channel_notice` with no user (AI-2421).
-
-### Changing a live session's models waits for voice to start or stop
-
-A change to a running session's models, voice or overwrites (`PATCH /v1/agents/sessions/{id}`) and starting or stopping its voice now run one after the other. A change made while voice started or stopped could be applied to the agent being left and answer as done, while the agent that took over kept the earlier settings. The change now reaches the agent that holds the session once the move is done. An interrupt is not held back by either (AI-2500).
-
-### A video input is read only as a video
-
-The router reads a clip sent to `POST /v1/agents/sessions/{id}/responses` with ffmpeg only as MP4, MOV, 3GP, MKV or WebM, and only from the file it was written to. Before, ffmpeg chose the format from the bytes, so an HLS playlist or an ffmpeg concat list sent as the clip made it open the files the list named. Such a clip is now refused as `not a video ffmpeg can read`, as are clips in other containers (#1606).
-
-### Changing a live session's models keeps its labels
-
-Moving a running session onto other models or another voice (`PATCH /v1/agents/sessions/{id}`) wrote back the whole session as it was read before the move, so a title, custom data or a connector chosen while the models moved was lost. It now writes back only the models, voice and overwrites it changed, under the lock the session's other changes take, and the session's log rows, fan-out and API reads take the same lock (AI-2481).
-
-### A knowledge base whose delete failed can be deleted again
-
-`DELETE /v1/agents/knowledge` now drops the base at the provider before it deletes the base's documents and pages. Before, a drop that failed left the 500 with the documents and pages already gone, so the base was in no list while its passages were still searched and billed. Now its documents and pages stay listed, and deleting it again works (AI-2493).
-
-### A bought or attached number reaches its agent
-
-Buying a number (`POST /v1/phone/numbers`) or attaching one now points the Stream app's call hook at the router, when `ROUTER_PUBLIC_URL` is set and the app has none. Before, nothing did, so a call to an attached number connected to silence, and an outbound call's leg was never billed and its trunk never deleted. A hook that cannot be pointed fails the buy before the vendor is paid, and a first attach before anything is made, with a 503. A number already attached keeps answering (AI-2486).
-
-### A JavaScript question with photos is kept in its conversation
-
-`responses.create` in the JS SDK left out the request id whenever a question had images, so a photo asked about in a personal conversation kept in Stream Chat, which needs one, was refused. Every question now goes with one, as in Swift and Kotlin; only videos are refused beside it.
-
-### Naming a guest's id no longer hands out a token for that guest
-
-`POST /v1/agents/guests` with an `id` gave a fresh 24-hour token for any unclaimed guest of the app to whoever asked. A page holding only the app's key was enough, and the guest's name and custom data were replaced with whatever the request sent. A guest id is no secret: it is the author of the guest's messages and a member of their channels. So anyone who shared a channel with a guest could read that guest's conversations with the agent and carry on as them.
-
-An existing guest now gets a token only for one of these:
-- the app's backend;
-- the guest's own still-valid token;
-- the new `refresh_secret` the guest was last handed.
-
-Every guest response carries a `refresh_secret`. It works once, and each answer carries the next one. Any other caller that names an id is given a new guest, as if it had named none, rather than an error. That way a device holding a guest from before this change carries on as a new guest instead of being stuck, and the answer no longer tells a stranger which ids are guests. A guest coming back keeps their name and custom data; only the backend can change them. The secret's hash is kept on the user row (migration `20261207100000_users_refresh_secret`) and is never exported or imported with a customer's data (AI-2487).
-
-### A turn that offers tools is never answered by a model that ignores them
-
-`llm-fast` and `en-low-latency` no longer fail over or hedge to `moondream/moondream3-preview`, which takes the tools it is offered and never calls one. When Gemini 3.8 Flash was slow to start a reply, Moondream often answered the hedge first, and the agent on a call never transferred, ended the call or pressed a digit. A model in `router.yaml` declares `ignores_tools: true`, and a shortcut with `require_tools: true` leaves it out. Whatever the target, a response offering tools is failed over and hedged only to models that call them, and a session whose own model ignores tools asks the others first, keeping its own only when none of them answers. Moondream is still reached by naming it and through `vlm` (AI-2496).
-
-### A voice reply cut short is billed for what it generated
-
-A speech-to-speech reply the caller hung up on, one cut off by a dropped connection, and one a newer reply took the place of were recorded with no usage, so they cost nothing. On OpenAI Realtime, xAI and Qwen, closing the session mid-reply cancels the reply and waits up to a second for the vendor's count of it, and a reply a newer one took the place of is billed with its own count when it arrives. On Gemini Live an interrupted reply is billed with the usage the server sends when it ends the turn. A reply the vendor never counts is billed on an estimate, marked estimated and counted in `router_usage_estimated_total` with the reason `cancelled`: the input of the last reply the vendor counted in the session, output audio tokens at the session's own rate for the audio it streamed (before any reply is counted, 20 a second for OpenAI and Qwen, 50 for xAI, 25 for Gemini), and its transcript at four characters a token. An xAI reply estimated so also carries the audio it sent to the session's last row, unless a later xAI count already took it in. Qwen-Audio, which never reports usage, is not estimated (AI-1726).
-
-### A model response cut short is billed for what it generated
-
-A Claude response cut off before its final usage event was recorded with the one output token Anthropic counts as it opens. Its row now keeps Anthropic's prompt count and bills the output at least at what streamed, marked estimated; a deadline that ends one is a timeout, billed the same way, not a provider error. A response that fails after streaming output is billed on an estimate, as a cancelled one is, and counted in `router_usage_estimated_total` with the reason `failed`; one that fails before any output stays unbilled. A response its caller closed and never read to the end writes its row 5 seconds after the close instead of never (AI-1726).
-
-### A call into a held session with other custom data is refused
-
-A call placed with `POST /v1/phone/calls` into a `session_id` whose Stream call was already there left that call's custom data as it was, so the `custom` it sent never reached the agent, and no error said so. Such a call is now refused with a 400 before it rings or a trunk is made: omit `custom` or use a new session. A session's call that carries no custom of its own, as one `Agent.outbound_call` makes, is given the `custom` sent and places. A call with the same custom as the session's call, or with none, places as before. A dial that fails after its `custom` is on the session's call leaves it there, because Stream cannot take it off, so the `custom` doc now says to retry with the same custom or use a new session (AI-2471, AI-2485).
-
-### The session writer keeps its queue for rows
-
-Reads that wait for the session writer no longer take room in its queue. A wait after the router stopped its writer returns at once.
-
-### A response is counted on its user's daily limit when Redis or the policies are slow
-
-A finished response's debit waits at most 2 s, as before, but no longer gives up its write when that wait runs out. A response whose policies took that long to read, or whose router stalled past it, went uncounted on its user's day; it is now counted once the write reaches Redis.
-
-### Tool rounds are bounded in text replies
-
-A text conversation now limits the replies to tool results that follow one message, as a voice call does. After eight rounds the model is offered no tools and answers from what the tools returned. A model that kept asking for the same call was asked again on every reply before.
-
-### A call's transcript read right after the call has its conversation's lines
-
-`GET /v1/agents/calls/{id}/transcript` and `/timeline` find the conversation a call wrote into from its session's row, which is written just after the call's. A read in that moment found no row, read the agent's own channel and answered with no lines. It now waits for the row to be written, as reading a session does (AI-2469).
-
-### Unpriced work is refused or alarmed, never silently free
-
-Work with no price is recorded at nothing and reserves no spend. The router now lists every item a deployment bills (`billable.Items`): its routed models and their BYOK twins, knowledge and sandboxes in each region they run in with their twins, phone, texts, 10DLC fees and runtime. It names each unpriced one at start against the price list in force, not the price files alone, and the price list's `unpriced`, a change's preview and `router prices show --unpriced` list the same items. Work priced only per class or per country is no longer listed as unpriced. An agent's sync, or a config create or update, is refused with a 400 naming each item when its work in its region has no price. The usage jobs raise the `unpriced` alert for a row they record with no price, and a number's month the vendor quoted is no longer logged as unpriced (AI-2187).
-
-### A user's own quota holds from the next request on every router
-
-Saving the first policy of its own for one of an app's users dropped the app's cached decision only on the router that saved it, so another router could answer that user's next request with the app's quota. Every router now reads whether an app has users with a policy of their own through the shared configuration cache, which a write clears everywhere (AI-1918).
-
-### A Daytona credential refresh or file download that hangs no longer holds the sandbox
-
-In a Daytona sandbox with connector grants, the credential refresh before each `run_code`, the secrets made when the sandbox is made or made again, the files and setup written into a sandbox that has started, and the read of the state of one that may have stopped are now bounded at 60 seconds (30 for the read), as a file write is. So are the downloads of the files a run hands back, which on a sandbox with its own image waited up to 20 minutes. Before, a call Daytona never answered held the sandbox, and every other run of the session waited on it (AI-2393, AI-2394).
-
-### A report on an older placed call no longer ends the session a newer call rings into
-
-A session can have two calls placed into it. A vendor's report that the older one went unanswered (busy, no answer, failed) ended the session when the router that took the report held it, while the newer call still rang; a router holding it for another already refused. The router now checks the newest call stored for the session wherever the session is held, and ends it only when that call says nobody answered. A router that cannot read the stored call keeps the session, which ends at its start timeout (AI-2440).
-
-### Sandbox code says to reconnect a connection saved before its connector gave code access
-
-A session whose agent config binds a connection with `sandbox: true`, saved on a connector revision that gives the sandbox no access while a later revision does, now gets a `run_code` result that tells the model to ask the user to reconnect it, as a login during the chat does since AI-1980. Before, only the router's log said so, and code calling the provider got a 401 with no hint (AI-2390).
-
-### A video fetched by URL reaches only the public internet
-
-The router refuses a clip URL whose address is in a range that is not publicly reachable, by the same list as connector traffic: "this network" (0.0.0.0/8), IETF protocol assignments (192.0.0.0/24), benchmarking (198.18.0.0/15), reserved (240.0.0.0/4), the documentation ranges, and IPv6 addresses outside 2000::/3 or that carry an IPv4 address (6to4, Teredo, NAT64) (AI-2389).
-
-### A bad knowledge url or simulation in a Go agent folder names its line
-
-`agents.Load` now says which line of `knowledge/urls.yaml` a page that is not an http or https url is on, and which line of a `simulations/*.yaml` file a simulation with no name, scenario or assertion, a mode other than text or audio, or a name already taken is on. The same files are refused as before (AI-2417).
-
-### `router replicate --resume` does not deliver again what the source delivered
-
-The source goes on delivering between the last `router replicate --once` and its stop, and what it delivers then never reaches the copy, so a task's next run there was one the source had already delivered: the cut-over resumed it, and the destination delivered that occurrence a second time. The cut-over now resumes each moved task at its first occurrence after the cut-over, as any resume counts from now; a moved task with no occurrence left is completed, a one-shot with a `missed` run. An occurrence the source held for quiet hours past the cut-over keeps its time and is delivered here when the hold ends. Run `--resume` right after stopping the source: an occurrence due between the two is delivered by neither. Until the last `--once` the source is the truth: a change it makes to a row overwrites what was done to that row on the destination, a delete included, so a config deleted there comes back when the source edits it; once SDKs point at the destination, stop writing at the source (AI-2406, AI-2408).
-
-### A call that may have carried out a scheduled task no longer counts as a failure
-
-A scheduled task's run that ends `already_called` (a call was placed for the occurrence and its end was never recorded, as when the router holding the call stopped) no longer adds to the task's `consecutive_failures`, and the task moves on as after a run that did not fail: a one-shot is `completed`, not `failed`, and a repeat is not failed by five such runs in a row. The run is still `failed` with error `already_called` (AI-2404, AI-2405).
-
-### An occurrence failed at the attempt cap after its call keeps how the call went
-
-An occurrence whose workers were lost three times is failed without another delivery. Before, it was always failed `delivery_failed`, which counted toward the five failures in a row, even when one of those workers had placed the call. Now a run with a placed call keeps the reason that call ended under, such as `not_answered`. When no reason was recorded, the run is failed `already_called` and does not count, as after any other attempt that finds the call placed (AI-2426).
-
-### A .NET tool cancelled while it sends no longer ends the session
-
-In the .NET SDK a tool's `UpdateAsync` or `SayAsync`, or any session send, given a token that was cancelled while the frame was being written, aborted the whole WebSocket (`ClientWebSocket` does that), so a router `tool_cancel` that landed mid-send ended the session with nothing said. A send is now written whole once it starts; a token cancelled meanwhile only stops the caller from waiting for it.
-
-### A bad connector or knowledge page in a Go agent folder names its line
-
-`agents.Load` now says which line of `agent.yaml` or `knowledge/urls.yaml` a refused connector entry (no name, `tools: []`, an empty `connection`, `connectors` that is not a list) or knowledge page (an unknown key, `refresh_hours` below 1, an entry that is neither a url nor a mapping) is on, as it already did for an unknown connector key. The same files are refused as before (AI-2009).
-
-### A rescheduled task runs its whole COUNT from now
-
-`PATCH /v1/agents/scheduled-tasks/{id}` with a new `schedule`, and the agent's `update_scheduled_task` reschedule with `at` or `in`, count a repeat's `COUNT` from the next occurrence, as a create does. Before, a daily 09:00 task made at 12:00 with `COUNT=3` ran three times, but "make it 08:00" at 12:00 left it two, since the written start had passed (AI-2018).
-
-### Work a user's turn delegates is counted on that user's day
-
-In a session a backend opened, a user types a turn. The reply was counted on that user's daily limit, but the work the turn delegated (a skill, vision, the summary of a long conversation) was counted on the backend, which has no limit. It is now counted on the user as the reply is, so once the user's day is spent the work is refused with the daily-limit error. A turn a scheduled task fired is still the customer's (AI-2000).
-
-### A Daytona file write that hangs no longer holds the sandbox
-
-Writing a skill's files into a Daytona sandbox before `run_code` is now bounded as the check before a run is: by the sandbox's timeout, at most 60 seconds. Before, an upload Daytona never answered held the sandbox until the caller gave up, and every other run of the session waited on it (AI-2008).
-
-### Sandbox code says to reconnect a connection on an older connector revision
-
-A user who logs in during a chat with a connection saved on a connector revision that gives the sandbox no access, or other hosts, now gets a `run_code` result that tells the model to ask them to reconnect it, where the result said nothing before (AI-1980).
-
-### A scheduled call is not followed by a text after a router stops
-
-A task delivered on `phone` and then a text channel (`deliver_to: ["phone", "sms"]`) is not texted when the call was placed and the router that placed it stopped before it recorded the outcome. The router that takes the occurrence over records `already_called` and tries no later channel. A call that nobody answered still falls back to the next channel. Before, the user who was rung was also texted the task (AI-2021).
-
-### Work a scheduled turn hands over is counted as the turn after a barge-in
-
-On a speech-to-speech agent, work the model hands over (`delegate_skill`, or the vision skill looking at a tool's picture) in a reply to a scheduled turn is counted as that turn even when the caller starts speaking before the work runs, or before the model finishes asking for it. The same holds on a cascaded agent for the vision skill looking at a tool's picture that comes back after the next turn began. Before, it was counted as an unscheduled turn, on the caller (AI-2001).
-
-### The reply to the caller is not counted as a scheduled turn typed in just before it
-
-On a speech-to-speech agent, the reply the model gives to what the caller just said is the caller's, also when a scheduled turn was typed in between the caller stopping and that reply beginning. Work the model hands over in it is no longer counted as the scheduled turn, also when the model asks for the work before the caller's words are transcribed. On GPT-Live, work handed over in a reply to a scheduled turn is counted as that turn also when the backend asks for it after the caller spoke again, and work handed over in the reply to the caller stays the caller's when the backend asks for it during a scheduled turn. Before, it was counted on the caller (AI-2402, AI-2403).
-
-### An IP address in a sandbox's allowed domains is refused
-
-Saving an agent config or syncing an agent folder answers `400` when `sandbox_options.allowed_domains` holds an IP address, such as `203.0.113.7`, `203.0.113.7:443` or `[2001:db8::7]`. Behind the egress proxy a sandbox reaches host names only, so code in the sandbox never reached that address. A name such as `203.0.113.7.example.com` is still taken.
-
-### A user token works with the key the request was made with
-
-In an app called with more than one API key, `POST /v1/agents/guests`, `POST /v1/agents/calls/{id}/token` and `POST /v1/agents/chat-token` mint the token for the key of the request, so Stream accepts it with that key. The call and chat token responses name that key in `api_key`. Before, a token could be minted for another key of the app, and Stream refused it (AI-2327).
-
-### An id reused once its utterance has finished counts against credit
-
-On `/v1/tts/stream`, a `speak` frame for an id whose utterance has already finished, or was cut by a barge-in, is now a new utterance: it is held against credit before it is sent, refused once the account has no credit left, and billed once for the characters sent, as a new id is. Text for an utterance the voice is still speaking joins it, as before. Before, it was spoken with nothing held, or added to the finished utterance's hold, so it passed a credit limit (AI-2190).
-
-### A text or call whose limits cannot be checked is not sent
-
-When the router cannot read an organization's channel counters or the calls it has up, or a sandboxed app's counters, the text or call is refused with a server error rather than sent unchecked; in `shadow` mode it is still allowed, and logged with `reason=unread`. A text or a call minute of an app whose 10DLC use cases cannot be read is billed rather than given away as the sandbox's.
-
-### A recording callback is posted only to a public https address
-
-`POST /v1/stt/recordings` and `POST /v1/tts/recordings` refuse a `callback` that is not `https` or whose host does not resolve only to public addresses with a `400`: a private, loopback or link-local address, a name that does not resolve, userinfo, or plain `http`. A finished job is posted through the same client as connector traffic, so every connection and redirect is checked again when it is dialed, and a redirect to another host is not followed. The path and query of a public callback are kept as written. A job queued earlier with any other callback still finishes and can be read back, but its callback is not posted (AI-2298).
-
-### A guest who turns out to be a full user is no longer re-minted as a guest
-
-A user id first recorded from the app's own guest token (`role: guest`) is recorded as authenticated once that user calls with their own full token, so `POST /v1/agents/guests` refuses that id with `400`, as it refuses any account's. A guest seen only as a guest, and a guest the router minted, are re-minted and claimed as before. A backend naming a user does not change which kind they are recorded as (AI-1734).
-
-### A session list holds only the sessions the caller reaches by id
-
-`POST /v1/agents/sessions/query`, a list or a text search, answers an end user with ended and live sessions on the same terms as `GET /v1/agents/sessions/{id}`: the user id and the kind of caller both match, or a backend opened the session for a signed-in or guest user of that id. An anonymous caller is no longer listed the stored sessions of a verified user, a guest or a backend's session by naming the same user id, and a signed-in user and a guest of one id each list only their own. The rows are narrowed in the query, so a page is still full. A backend's list is unchanged (AI-1863).
-
-### Sandbox code tells a withdrawn credential from a failing host under Daytona
-
-Under the Daytona broker, a sandbox credential withdrawn mid-session (its connection revoked or needing a reconnect, or its binding dropped) left the placeholder in the env var, and every request with it got Daytona's `502 could not reach upstream host`, the answer a failing host gets. The secret now holds a value no host takes until the session ends, so the request reaches the host without a token and the host answers it, such as GitHub's `401 Bad credentials`. The proxy broker answers as before (AI-1876).
-
-### A call is reviewed when the review model thinks first
-
-A call's review, a simulation's ruling, a guardrail judgement, an episode summary, a conversation title, a simulated caller and a review analysis now leave a model that thinks before it answers room to do so: the thinking no longer spends the token cap meant for the answer. On Claude Opus 5.5, reviews of text sessions with no subagent were being cut off and lost as `decode review: unexpected end of JSON input`. A review or ruling that a cap still cuts off now says so, with its token counts, instead of failing to decode.
-
-### A chat message reaches only a running session of its channel's customer
-
-In the deployment's shared Stream app, a message written in an agent channel is answered by a running session only when the session's customer is the one the channel names (`support_customer_id`, which the router writes on each channel it creates); otherwise it goes on as on a channel nothing runs on. On a channel that names no customer, only the customer its last calls are, or else the customer holding the config it names (`agent_config_id`), answers with its session; with calls of more than one customer, or with neither a call nor a config to name its customer and sessions of more than one customer running there, no running session answers. A hook from a customer's own app is unchanged (AI-1857).
-
-### A session's Daytona sandbox goes when the run it was closed during ends
-
-A session that closed while code still ran in its sandbox had the sandbox deleted only once it had idled, 15 minutes by default, and billed until then. It is now deleted as soon as that run ends; one Daytona will not delete then is still tried again once it idles (AI-1875).
-
-### A file `run_code` hands back is read only up to its limit
-
-The router streams each file from a Daytona sandbox and stops reading one byte past 20 MiB, so a larger file is reported missing without being read whole. It writes no copy to its own disk. A path asked for twice, also when written differently (`/tmp//a.png`), is fetched and handed back once and takes one of the 4 slots. A file of 20 MiB or less comes back as before (AI-1861).
-
-### Work a refused turn handed over is cancelled
-
-A reply hands work to a skill (`<ask skill=...>`) as it streams, before the prompt injection screen's verdict on the turn. When the screen refuses the turn, that work is now cancelled: the session socket's `task_cancelled` frame carries `reason: refused`, and an answer it already brought back is never told to the model. This holds for a reply the caller talked over before the verdict too. A tag the refused reply writes after its turn was cancelled starts, replaces or drops nothing. Work an earlier, allowed turn handed over keeps running. Work the refused reply replaced or dropped before the verdict stays cancelled: it is not asked again. A tag of the refused reply that started no work (a skill or tool that does not exist, a tool's arguments missing) is not told to the model either. Work that finished before the verdict is kept from the model, but its result was already sent: the session socket's `task_settled` frame, a reply in the channel the conversation is on, and the files on the turn's message (AI-2303).
-
-### A refused turn stays withheld in a conversation kept in Chat
-
-A conversation kept in a Stream Chat channel kept what a refused reply had streamed before the verdict, and a resume or a fork that read the channel back handed the model what the refused turn asked, as is. The refused reply is now emptied and marked `refused: true`, and its state stays `failed`. A resume or a fork hands back every turn since the last reply before it as `[withheld: this read as a prompt injection]`, each a turn of its own, as the live agent does. The conversation title and a closed episode's summary read it the same way. The person's own message stays in the channel and in the call transcript as they typed it. A reply that failed for any other reason is read back as before (AI-2304).
-
-### A refused turn stays withheld after a rewind, a fork, the call review and the title
-
-A turn the prompt injection screen refused is recorded with status `refused` (`GET /v1/agents/sessions/{id}/responses`), not `failed`. A rewind or a fork carries what it asked forward as `[withheld: this read as a prompt injection]`, as the live agent does, with no answer after it. The call review and the conversation title quote it the same way, so the screen no longer refuses them and the review no longer fails with an error. A turn that failed for any other reason is recorded and carried forward as before (AI-2307).
-
-### A refusal by the prompt injection screen reads as a refusal
-
-A response the prompt injection screen refused while the model was still answering settled as `cancelled`, as if its caller had closed it. It now fails as refused: the session socket's and the `/stream` socket's `error` frame carries `code: prompt_injection`, the `/stream` socket's `complete` has status `failed`, and `model_call` reads `error_code: refused`. A refusal does not count against the provider's health, uptime or latency, and what the provider generated is still billed. The refused turn's `responded` has empty text: neither what streamed before the verdict nor what a voice says for the lost reply is recorded as the agent's answer, and nothing the agent was still holding of the reply is spoken or sent after the verdict. A run (`POST /v1/agents/runs`) whose input the screen refused answers a 400 `prompt_injection`, not a 503 `model_failed` a caller would retry. A response its caller closed still reads `cancelled` (AI-2308).
-
-### A response refused by the prompt injection screen acts on nothing
-
-With `prompt_injection` on, a response the screen refuses runs none of the tool calls it asked for, written as calls or as tags, and the input it refused is no longer read by the model: in the agent's history it stands as `[withheld: this read as a prompt injection]`, and no reply is recorded after it. The next turn is screened and answered on its own. A response that fails for any other reason also settles with no tool calls (`tool_calls` empty on the `/stream` socket's `complete` frame); the caller's turn is kept as before (AI-1855, AI-1856).
-
-### A guardrail webhook is posted only to a public https address
-
-A `type: webhook` guardrail's `url` must be `https`, and its host must resolve only to public addresses. Creating, replacing, patching or syncing an agent config refuses any other url with a `400`: a private, loopback or link-local address, a name that does not resolve, userinfo, or plain `http`. A session posts the check through the same client as connector traffic, so every connection and redirect is checked again when it is dialed, and a redirect to another host is not followed. The path and query of a public url are kept as written. A config saved earlier is not rewritten: one with a plain `http` webhook url now refuses every session, and one with a private `https` url still starts, but every check of its webhook fails and the turn is answered as on any other webhook failure (AI-1859).
-
-### The stats rollup takes the ops key and writes whole buckets
-
-`runRollup` recomputes every app's rollups, so it is Stream's maintenance job and not an app's: it moves from `POST /v1/stats/rollup` to `POST /v1/ops/stats/rollup`, reached with the ops key (`X-Ops-Key`) and no app (AI-1735). The Go, JavaScript and Python clients drop it; Ruby's and Rust's call the new path. Its window is widened to whole buckets (the start of the hour or day holding `from` to the end of the one holding `to`), so a window that starts or ends inside a bucket recomputes all of it rather than replacing its totals with part of them.
-
-### A dispatch worker's capacity is at most 1024
-
-`GET /v1/dispatch` refuses a `capacity` above 1024 with a 400 that names the limit, and the spec declares it as `maximum`. Before, any positive number was taken, and the router reserved room for that many calls when the worker connected. A worker asking for 1024 or less is unchanged; the SDKs ask for 4 (AI-1850).
-
-### The session socket takes only a bounded sample rate
-
-`/v1/agents/socket` takes a start frame's `sample_rate` only from 8000 to 192000, and 16000 when it is left out or 0, as before. A rate outside that range, a negative one included, is refused before a session is made, with an `error` frame carrying `code` and `error_type` `invalid_request`, and the socket closes with 1008. Before, any positive rate was taken and every frame of the caller's audio was resampled from it (AI-1852).
-
-### Call and chat tokens in a shared Stream app are bound to the customer
-
-In a Stream app the router shares between customers, `POST /v1/agents/calls/{id}/token` and `POST /v1/agents/chat-token` mint a token only for their default listener or reader, or for one of the customer's own guests; any other `user_id` is refused with `400`. `chat-token` refuses an agent channel the router opened for another customer, and stamps a channel it opens with the calling customer. A customer acting in its own Stream app names any `user_id`, as before (AI-1851).
-
-### A Flutter app's own tools run against a local proxy router
-
-A router in `proxy` mode without `ROUTER_AUTH_PROXY_DECLARES_KIND`, as every example runs, now reads a caller's auth type from the `stream-auth-type` query parameter, which is how a socket can send it when the `Stream-Auth-Type` header is absent, as `jwt` or `anonymous` only and never `server`. The Dart SDK sends `stream-auth-type=jwt` on a socket opened by customer id, so the socket is the device that created the session and the router asks it to run that device's tools, on iOS, Android, macOS and the web. Before, the header-less socket was taken for a backend and every tool the app declared failed at once, `nobody connected runs lookup_order`. The `api_key` and `noauth` modes, and a proxy that declares kinds, are unchanged (#1426).
-
-### The Dart SDK's session socket connects to the hosted router
-
-A Dart socket opened with a key now sends its token as `authorization` too, with `stream-auth-type=jwt`, which is how Stream's proxy reads a socket's credential. Before, the hosted router refused the handshake with `401 stream-auth-type missing or invalid`, so `chat()`, `attach` and `VoiceSession` all failed there, on every platform. A router in `api_key` mode reads `token` as before and ignores both (#1426).
-
-### Every agent knows the date and the hour
-
-Every turn's instructions end with the date and the hour in UTC, and in the user's timezone when it is known, so "tomorrow" or "next Wednesday at 8" is a date the agent works out rather than one it asks the user for. Before, only an agent offered the scheduling tools to a user whose timezone was known was told the day, and only the day the session started. The user's timezone is the session's `timezone`, else the one their earlier sessions named, else the agent config's `scheduling.default_timezone`. An agent that knows none of them takes a time of day the user gives in their own local time, and asks for their zone only when they bring up another one or a tool needs it. The line is accurate to the hour, so it resets a long conversation's prompt cache at most once an hour.
-
-### A Dart question with images is no longer refused in a saved conversation
-
-`Responses.create` in the Dart SDK sends a request id with every question, as Swift and Kotlin do. It left it out when the question had images, and the router refuses a question without one in a saved conversation with a 400. With a request id, a conversation kept in Stream Chat takes its images as data URIs only, so an `https` image that one without a user used to accept is now refused, as it is from Swift and Kotlin (FLU-1126).
-
-### The greeting is said when somebody joins the call, not when the agent does
-
-An agent's greeting is now said once the first participant other than the agent is in the call, when a session starts and when voice starts on a conversation. Somebody already in the call, such as an inbound caller, is greeted on joining as before. Before, an agent that joined first greeted an empty call: an outbound phone call played the greeting while it rang, and a user who joined after the agent never heard it. A call that cannot say who is in it, and a session in writing, are greeted on joining as before. A greeting that fails once somebody joined is logged and no longer fails the session (AI-2199).
-
-### A page removed while it is read stays out of its knowledge base
-
-The URL crawler wrote a page's passages even when the page was removed while it was read, so an agent went on answering out of a page no list showed. The crawler now looks for the page again before it writes and once it has written, and takes back what it wrote when the page is gone (AI-1996).
-
-### Go clients keep working with a region
-
-An explicit `Backend.Region` or `STREAM_ACCELERATION_REGION` no longer makes the first resource request or `SetUser` fail with `set a URL or a region, not both`. Resolving a backend again accepts the URL derived from its region, while a conflicting URL or invalid region is still refused.
-
-### A thread task's reply is texted as soon as the agent finishes it
-
-A scheduled task made in an SMS, WhatsApp or iMessage thread now looks at the agent's reply every 100 ms and sends it shortly after the reply finishes. A task's follow-up that meets a reply still being written starts within 100 ms of that reply finishing. Before, the delivery looked at the reply only every 2 seconds, so each reply left up to 2 seconds late and no thread task took less than 2 seconds (AI-2139).
-
-### A request that names its model outside the options is refused
-
-`POST /v1/tts/recordings`, `POST /v1/stt/recordings`, `POST /v1/search`, `POST /v1/detection` and `POST /v1/image/generations` now answer a top-level `model` with a 400 `invalid_request` that says to name the model in `options.target`. Before, the field was ignored: the request was served by the default model and billed for it (AI-2180).
-
-### A voice that speaks each sentence as its own request no longer goes silent when an id is reused
-
-On `/v1/tts/stream`, a `speak` frame for an id whose final text was already sent, before that utterance has finished, is now refused with an `error` frame (`tts: "<id>" is still being spoken; give the next utterance an id of its own`), and the utterances after it are still heard. An id is free again once its utterance has finished. Before, on a voice such as Gemini, Fish or Speechify, the reused id could leave every later utterance on the socket held and never heard. An utterance sent in pieces (`final: false`, then `final: true`) on such a voice could do the same, and no longer does (AI-2171).
-
-### A scheduled task's reply cut off as its provider fails is run again
-
-When a user cuts off a scheduled task's reply and the provider's stream fails at the same moment, the reply now ends cancelled, not failed, and the retry runs the turn again and delivers it. Before, the failure could end the reply as failed before the cut-off ended it, and a failed reply is never run again, so the reminder was not sent. The agent no longer reports a failure of a reply it already gave up on, so the session's `error` event, the recorded response and a run's outcome no longer show one either (AI-2113).
-
-### A deleted agent's scheduled tasks are paused when its caller hangs up after the delete
-
-`DELETE /v1/agents/configs/{id}` now pauses the deleted config's scheduled tasks even if the caller hangs up after the delete is made. Before, those tasks could stay active, and every occurrence failed because the config was gone (AI-2183).
-
-### An audit row is kept when its caller hangs up after the change
-
-A caller that hangs up right after a change is made no longer loses the change's audit row. In `GET /v1/agents/connector-audit` this is the `grant_revoked` row of a delete (a connection's, a user's or a connector's) and the `grant_created` row of a consent or a credentials save. In `POST /v1/audit/query` it is every configuration change. The OAuth client a consent's tokens were issued to is kept the same way (AI-2163).
-
-### A bad key a provider refuses after accepting the websocket handshake is counted as refused
-
-`router_keypool_refused_attempts_total` now counts, with `status` `invalid_key`, a key a provider accepts at the websocket handshake and refuses right after, once per connection: Gemini Live's close 1007 "API key not valid", OpenAI Realtime's and Together's `invalid_api_key` frame, AssemblyAI's Error 1008 "Invalid API key" or "API key is disabled", ElevenLabs Scribe's `auth_error`, ElevenLabs speech's `invalid_api_key` and Inworld's code 7 "API key does not exist or was deleted" or "Invalid authorization credentials". AssemblyAI's 1008 "Insufficient funds" and "No metronome account found" frames are counted with status `402`. Any other frame or close is not counted, and the key is not rested. OpenAI Realtime and Together Nemotron now report the provider's reason for refusing a session, not "expected session.created" (AI-2164).
-
-### ElevenLabs voices are priced at their current rates
-
-`eleven_flash_v2_5` and `eleven_v3_conversational` are $40, and `eleven_multilingual_v2` and `eleven_v3` $80, per 1M characters in `prices/vendor.json`, ElevenLabs' current API rates. A deployment whose database already holds these four keeps its prices until they are edited there.
-
-### A bad key that Gemini, xAI, Baseten or Inworld answer with a 400 or 403 is counted as refused
-
-`router_keypool_refused_attempts_total` now also counts a 400 or 403 whose body says the key is not valid, with `status` `400` or `403`: Google's `API_KEY_INVALID` (and the Gemini OpenAI-compatible endpoint's "Please pass a valid API key"), xAI's "Incorrect API key provided", Baseten's "please check the api-key you provided" and, for a dedicated deployment, "Authentication failed" (403 only), and Inworld's "Invalid authorization credentials" and "API key does not exist or was deleted". Any other 400 or 403 is still not counted, and which keys rest is unchanged (AI-2136).
-
-### A key refused while voices are listed or cloned is counted
-
-The voice library (ElevenLabs, Cartesia, Inworld) and voice cloning (ElevenLabs, Cartesia, Fish) send their requests on the provider's key pool, as speech does. A 401 or 402 on them is counted in `router_keypool_refused_attempts_total` under the provider's key variable, and a key the pool rests on them (a 429, a spent quota) rests for calls too. They still send on the provider's first key and never move to another, so a cloned voice is listed and deleted on the account that made it. Before, they sent on the first key outside the pool, so a refused key went uncounted there.
-
-### Every 401 and 402 on a pooled key is counted as refused
-
-`router_keypool_refused_attempts_total` now counts every 401 and 402 a provider answers on a pooled key, whatever the body says, with `status` `401` or `402`. Before, it counted one only when the body said `quota_exceeded`, so Gemini's 402 "prepayment credits are depleted" raised no `key_refused` alert. Which keys rest and when a request moves to the next key is unchanged (AI-2123).
-
-### Sandbox code can no longer write through a method-override header
-
-Under the egress proxy broker, a request from sandbox code to a connector's host that carries `X-HTTP-Method-Override`, `X-HTTP-Method` or `X-Method-Override` now gets the read-only 403 and reaches no host. Google runs a GET with `X-HTTP-Method-Override: POST` as the POST, so a read-only Google grant let code write with the connection's token (AI-2120).
-
-### An end user's device opens only its own memories
-
-A session created by an end user's device (`POST /v1/agents/sessions` or the session socket's start frame) with a `memory.user_id` other than the caller's own user id is refused with `403`, and an anonymous caller naming any `memory.user_id` is refused too. Before, a signed-in user could name another user of the same app, read that user's memories through the agent and add to them. A backend may still name any of its users. `MEM0_API_KEY` is read as one key: a comma-separated list or `MEM0_API_KEY_1` is no longer taken as a pool, since a mem0 key belongs to one project.
-
-### A saved policy applies at once and stays applied
-
-The router that saves a policy, an API key or an agent config now reads the new value on its very next request: before, about one read in four made right after the save still got the old value, for a few milliseconds. A save whose request was cancelled just after it committed also left the old value in place; it now clears it. A read that loaded the old value just before a save can no longer write it back to Redis afterwards, where every router kept reading it for up to an hour. The router now uses rueidis v1.0.79 (AI-2104).
-
-### An iMessage photo's caption is answered
-
-A Linq message's text is now every text part joined by a newline, not only the first part: a caption an iPhone sends after a photo got no reply before. A connection takes `linq` revision 2 at its next write. A channel manifest reads text in pieces with `messages.text_parts` (AI-2092).
-
-### OpenAI Realtime bills a caller turn's transcription when the session closes right after it
-
-A session closed as soon as the caller's transcript arrived could lose the row for that transcription: the transcript was passed on before its usage, and closing the session dropped the usage. The usage now goes first, so a transcript that was passed on always has its row (AI-2062).
-
-### A photo is still seen after the model calls a tool
-
-A question asked with photos was answered as though none came when the model called a tool before answering, such as loading the `vision` skill: the photos went only with the turn's first model call. They now go with every reply of that turn, the replies to its tool results included, on the person's message, and the next turn drops them.
-
-### A knowledge document no longer grows thousands of times when it is cut into passages
-
-Only the first 128 bytes of a heading, cut between characters, are now repeated at the top of each later passage of its section and in each passage's `source`; the first passage keeps the heading as written. A `chunk_size` under 500 on `POST /v1/agents/knowledge` is raised to 500, and so is the URL crawler's and `cmd/knowledge`'s. Before, a long heading over one-character paragraphs with `chunk_size` 1 turned 1 MiB into about 1 GB of passages, and an 8 MiB request could run a router out of memory (AI-1988).
-
-### A knowledge base can have any name
-
-A knowledge base named with a space, a slash or a letter outside A-Z, such as `my docs` or an agent synced from a directory called `Support Bot`, was refused by turbopuffer on every write and lookup. turbopuffer now stores a base as `<customer>__<slug>-<hash>`: a readable slug of the name and 16 hex characters of its SHA-256, so names that read alike, such as `Support Bot` and `support-bot`, stay two bases. Bases written before this release are under their old names and are not read; write them again (AI-1994).
-
-### A knowledge write is refused when its organization may not pay for it
-
-`POST /v1/agents/knowledge`, a directory sync with knowledge and the URL crawler are admitted as a model call is before they write: a suspended organization is a 403 `account_suspended`, no credit or a spent limit a 402, one end user's spent limit a 429 with Retry-After. Nothing is written. Deleting a document is never refused for money. The URL crawler does not read a page for an organization that is refused: the page fails with the reason and is retried like any other. A provider failure while writing is now a 500 "something went wrong" rather than a 400 carrying the provider's response (AI-1990).
-
-### The agent tells people apart in a group text chat
-
-In a thread several people write in, such as an iMessage group chat or a Slack thread with two people, the reply model is told who wrote each message once a second person has written: `Speaker 1: What are our names?`, each person under `Speaker N` in the order they first wrote, never their phone number or Slack id, with a note that several people are writing. It read every message as one person's, so it answered Kanat as Ana. A 1:1 chat and a session in writing from the dashboard or an SDK send the model what they did (AI-2014).
-
-### Scheduled calls ring only SMS numbers, and say why they ended
-
-A scheduled call rings only a number the user texts the agent from, from the agent's SMS line; a WhatsApp-only number is not rung (`no_phone_number`, `no_agent_number`). A call with less than its ring and call limit left in the occurrence, or a run by hand over 15 min late, is `missed`. A run taken over after its call keeps the call's reason, such as `not_answered`, and an edited one-shot whose call was placed is completed rather than rung again. A text channel's own failure, such as a store or line credential error, is `delivery_failed`, not `channel_unreachable`.
-
-### A repeat created with its start passed runs its whole COUNT from now
-
-A scheduled task created with a repeat whose start has passed, over `POST /v1/agents/scheduled-tasks` or the agent's `schedule_task` tool, now starts at its first occurrence after now: its stored `at` is that occurrence, and its COUNT counts from it. "Daily, three times, from three days ago" is three reminders from tomorrow; before, it was refused as `schedule_in_past`, and one from this morning ran twice. A task stored in the second pass of a fall-back hour keeps that instant when it is read back: its upcoming list starts at its `next_run_at`, and a one-shot paused and resumed inside that hour still runs. The prompt of a one-shot whose occurrence an edit re-dued states the time it was due and how late it is from then, not from the edit (AI-1563, AI-1564, AI-1597).
-
-### A scheduled task whose reply was cut off runs again once
-
-A scheduled task's reply that was cancelled or interrupted, such as by a router restart, made every retry of the occurrence fail with `reply_failed`, and the user got nothing. Its turn now runs again once, under a new command id (`st_<run>_r1`), on the retry or on the next channel. A reply that finished is still read back on a retry, not written again. A reply cut off a second time fails as before. A scheduled message on SMS, WhatsApp or iMessage now carries only the agent's reply, not the raw text of work it delegated, so the first attempt and a retry send the same words (AI-1558, AI-1559).
-
-### An error in an agent.yaml connector entry names its line in the file
-
-In the Go SDK, a connector entry with a key nobody knows, or a value of the wrong type, named a line counted from the start of the entry. It now names its line in `agent.yaml`, and a key nobody knows is refused with the keys a connector takes (AI-1767).
-
-### The check before a sandbox run no longer shortens the code's run
-
-Under the egress proxy broker with an `https://` proxy, the check of the TLS tunnel before each `run_code` used up part of the code's run timeout, so code that ended within its timeout could be cut short. The check is now bounded on its own, by the sandbox's timeout for any call to Daytona, and the code has its whole run timeout (AI-1777).
-
-### Code run again after the user connects a connector runs, instead of returning the old 401
-
-When sandbox code got a 401 because the user had not connected a connector, its result tells the model to run the code again once they connect. The agent's repeat-call guard answered that identical second `run_code` from the first result, so the turn ended on the old 401 although the connection was live. A `run_code` result that says a connector was just connected, or that it is not connected and the user has connected it since, no longer answers a repeat; while the user has not connected it, the repeat is still answered from that result. Every other repeated call is still answered from its earlier result (AI-1987).
-
-### An iMessage group stays silent while one of its people is opted out
-
-A reply to a Linq (iMessage) group reaches everyone in it, so after STOP from any person in the chat the agent sends the group nothing: no answer, no resend, no scheduled delivery, and the others' messages reach no agent (logged at INFO). That person's STOP and START are still confirmed in the group, and their START lifts the silence once nobody in it is opted out. An opt-out from elsewhere, such as STOP in their own chat, silences a group they write in. Linq refusing a keyword confirmation (403 after STOP) is logged at INFO, not as an error. Migration `20261117110000_channel_thread_members` adds the table `channel_thread_members` (AI-2015, AI-2016).
-
-### A thread message the session refuses is given up at once
-
-A message in a thread channel (Slack, SMS, WhatsApp, iMessage) whose session refuses the turn for any reason but a reply still being written is now given up at once and logged. Before, the router tried it again every 50 ms for up to two minutes, writing one more cancelled reply into the channel each time and holding the thread's turn. A message that arrives while a reply is running still waits for it. Only a scheduled task's follow-up now keeps a copy of its reply and files in memory, the one that is read back on a retry (AI-1556, AI-1557).
-
-### Work a scheduled turn hands to the subagent is the customer's spend
-
-Delegated work (a skill, a picture to look at, a summary of a long conversation) started by a turn a scheduled task fired was counted on the end user's daily quota, though the turn itself was not. It is now counted as the turn is: on nobody's day (AI-1560).
-
-### Scheduled tasks follow config deletes and guest claims
-
-Deleting an agent config now writes its tasks' occurrences still running, such as one held through quiet hours, `missed`, as pausing a task does; before, they stayed `running` (AI-1600). A task created, resumed or edited while its config is being deleted is refused with a 404 `agent_config_not_found` (REST) or `unknown_config` (the agent's tools), instead of being left active on the deleted config; the agent's `schedule_task` on a session whose config was deleted is refused the same way (AI-1598). Claiming a guest now moves the guest's scheduled tasks to the account, with their conversations (AI-1532).
-
-### A knowledge source and a subscribed page have a length limit
-
-A document's `source` longer than 256 characters is now a 400 `validation_failed` on `POST /v1/agents/knowledge` and in a sync's `knowledge`, and a page `url` longer than 2,048 characters is one on `POST /v1/agents/knowledge/urls` and in a sync's `knowledge_urls`. Before, both were taken at any length, and each passage of the document or page carries its source, so a long one multiplied what was written to the knowledge base (AI-1989).
-
-### A scheduled task's reply carries the files its code made
-
-A task delivered by SMS, WhatsApp or iMessage outside a thread now sends the files the turn's code made (`run_code` or delegated work), as an MMS or WhatsApp media after the words; before, only the words went out. A reply of files and no words is delivered on every channel, a thread's included, where it was a `no_reply` failure; a retry sends the same files without a second turn (AI-1951, AI-1950).
-
-### A draining router no longer waits out a scheduled task's retry
-
-A scheduled delivery that failed and was waiting to try again held the router's drain for up to 12.5 minutes, as long as the waits last. Once the router drains, the wait ends and the run is left to its lease: another router takes it up under the same run (AI-1561).
-
-### A tool_approval that reaches no call is answered
-
-A `tool_approval` on the session socket that no call waits for now gets a `tool_approval_ignored` frame with the `tool_call_id`, `request_id` and `turn_id` it named and a `reason`, and the socket stays open. This covers an approval sent twice, one for a call that already stopped, one naming a call nobody made, and one naming another `request_id` or `turn_id`. An approval of a durable command's call with its `request_id` and no `turn_id` gets one too, its `reason` naming the missing `turn_id`. Before, each was dropped without a word. Clients that do not know the frame ignore it; no `error` frame is sent. An approval sent before the `tool_result` of a call outside a durable command is answered as before: with nothing (AI-1881).
-
-### A Google Drive or Docs grant holding full Drive access no longer needs a consent
-
-`POST /v1/agents/connections/{id}/validate` answered `needs_scopes` for `drive.file` (Google Drive) or `documents` (Google Docs) when the grant held `https://www.googleapis.com/auth/drive`, which Google's tool pages take for `create_file`, `copy_file` and `update_doc`. A manifest's new `scopes.covered_by` names, per needed scope, the broader scopes that meet it; `google_drive` revision 6 and `google_docs` revision 5 say `drive` covers them. A connection moves to the new revision at its next consent.
-
-### A connection is outdated only when a later revision changes what it reads
-
-`definition_status` is `outdated` only when the connector's latest revision changes something the connection reads from the revision it pins: its scopes, auth, endpoints, tools or any other field. A revision that changes only `sensitive` or a source's `outbound` or `read_only_tools` leaves it `current`. The check of a config against a sensitive connector reads those fields from the latest revision. So BigQuery's revision 3 leaves a connection made on revision 1 or 2 `current`, and a connection made before Google Docs' or Google Drive's revision 3 was not outdated by that revision alone (AI-1878).
-
-### BigQuery's `execute_sql_readonly` needs approval beside a sensitive connector
-
-BigQuery revision 3 takes `execute_sql_readonly` out of `read_only_tools`. Its SELECT can call a remote function, whose code may send the rows anywhere. A config that binds it beside a sensitive connector such as Nessy is now refused unless the binding's `require_approval` holds it (AI-1877).
-
-### The Python and JavaScript SDKs read `sandbox` and `require_approval` on an agent.yaml connector
-
-A `connectors:` entry in agent.yaml may say `sandbox: true` and `require_approval: [...]` in the Python SDK (`plugins/stream`) and the JavaScript SDK, as it may in the Go SDK. Folder sync sends them on that binding. Before, both SDKs refused the keys. `sandbox` left out or `false` sends no key, and `require_approval` left out or null sends none, so the body is the one sent before. A `sandbox` that is not true or false, or a `require_approval` that is not a list, is refused when the folder is read (AI-1961).
-
-### A connector tool whose schema changed no longer breaks its whole binding
-
-When the provider lists a granted tool with another schema than the one approved, a session's binding now opens with its other tools (while it still offers one tool), also when the binding is required (reported in `connector_unavailable` as `tool_unavailable`) or has sandbox access (the sandbox keeps it), and when the person connects it in the conversation: that login no longer waits until its consent expires. A call of the left-out tool answers `tool_unavailable` with what gives it back: for a tool granted by name or by pattern, an admin's approval of the new schema (`POST /v1/agents/connections/{id}/tools/approve`); for a schema digest the agent config names, saving the config at the new schema. A login's `list_tools` names it under `left_out`. A granted tool the provider no longer lists is still unknown to the session, and still fails a required binding (AI-1932).
-
-### An app chat card's summary keeps the person's first message, and a group channel writes no card
-
-A chat episode now starts when Stream made the message that opened it. Before, it started when the router opened it, a moment later, so the summary left out that message: a one-message chat was summed up as "the user wrote nothing". A message in a channel with a member other than the person and the agent now opens no episode and writes no card, the rule a session already reads cards by. Without members in what Stream sends, the message opens none. A config with `episode_cards` off writes and reads nothing new (AI-2632).
-
-### Go SDK: phone numbers and end-user ids stay out of Info logs
-
-A dispatch worker's `answering a call` line and an agent's `ringing` line carry the last four characters of each number (`***0111`) where they carried the whole number. `answering a message` no longer says who wrote it; the user id is logged at Debug. The doc of `edge.MonitorURL` and `Session.MonitorURL` says the link carries a token and should be kept out of logs, and the voice example says it prints the caller's speech.
-
-### A member's message is no longer read as the agent's reply
-
-In an `agent` channel that people other than the session's caller can write in (a channel the router answers in on a dispatch, or a conversation shared with its members), a message carrying the custom data of the agent's reply was read as the agent's turn: the model saw it as its own words, an action on it was answered from it, a command was looked up in it, and an unfinished one was rewritten as interrupted. Now a reply counts as the agent's only when the agent wrote it; anybody else's message is read as their own. A person's turn the router wrote keeps its fields. In an app chat, a card line marked as the agent's counts as the agent's only when the agent wrote it (AI-3186).
-
-### An approval nobody answers in a group channel says so in the reply
-
-In a channel of a type an agent config answers in (`chat_channels`), a tool call waiting for its writer's approval when the router's two-minute turn ends no longer leaves an empty agent message: the reply ends with "The approval expired before anyone answered, so that step did not run. Ask again if you still need it." and the step shows "Not allowed in time" (AI-3302).
-
-### A member's line in a call's transcript is no longer read as the agent's
-
-A call's transcript, its timeline and a campaign's outcome read every line marked `source: agent` as the agent's, whoever wrote it, so a member of the channel the transcript is in could put words in the agent's mouth. A call now records the user the agent wrote as, and only that user's lines, or the agent id's, are the agent's; a person's typed turn reads as theirs too. A call from before this change reads as it did (AI-3265).
-
-### A database failure is a 500, not a 404
-
-When the router cannot read or change a row because the database failed, it now sends a 500 and logs the error. Before, it sent a 404, for example "no such session" or "no such agent config". A client then dropped a session that was still there, or a delete that failed looked done. A 404 now means only that the row does not exist. A session that names its agent by name gets a 500 for a database failure, not a 400 with the text of the database error. The voice socket sends "something went wrong" in its error frame when it cannot read the agent config, not the text of the error (AI-3491).
-
-## Breaking Changes
 - Swift SDK: `agents.chat` and `agents.voice` open as `sessions.create` does, watched by the time they return, and `agents.voice` returns a `VoiceSession` rather than an `AgentSession` (its `.session`). `VoiceSession.start(agents:_:)` takes `SessionOptions` (#2788).
 
 - Swift SDK: `setUser(_:token:)` takes Stream Chat's `TokenProvider`, the closure a `ChatClient` connects with, and the SDK's own `TokenProvider` is gone; naming `Token` needs `import StreamChat` (#2790).
@@ -2724,6 +1000,792 @@ no longer compiles. Pass `&app` for a variable holding the value, or leave the f
 The router reaches only MCP servers on a public https URL. Saving a config (create, replace, patch or `syncAgent`) now answers 400 `mcp_servers: <name>: only public https URLs are reachable` for a server whose host is on a private network (a Tailscale node included), loopback or link-local, or does not resolve. Such a server used to be saved, and then no session could reach it. A config already stored with one still reads.
 
 ## New Features
+
+### An agent can call a plain HTTP API as a connector
+
+A connector can now reach its tools over plain HTTP as well as through an MCP server. A file `connectors/http/<name>.yaml` names a public https `base_url` and the tools under it, a sync sends it as the `http` block of `POST /v1/agents/connectors`, and the agent calls those tools with the connection's credential. `Connector.sources` says how each connector's tools are reached, `mcp` or `http`. A `read_only` tool may only use GET or HEAD, and the model cannot change a tool's method, host or headers (#2312).
+
+### New models
+
+The router can now reach these models by name:
+
+- Claude Sonnet 5.5 and Haiku 5.5: `anthropic/claude-sonnet-5-5`, `anthropic/claude-haiku-5-5` (#789).
+- Claude Fable 5.2: `anthropic/claude-fable-5-2` (#2112).
+- OpenAI GPT-6.2 Sol and Astra: `openai/gpt-6.2-sol`, `openai/gpt-6.2-astra` (#2108).
+- Gemini 4 Neon: `gemini/gemini-4-neon` (#2105).
+- Meta's Muse Ember, in the fast tier: `meta/muse-ember-1.0` (#2106).
+- Kimi K3.1 Pro on Baseten and Together: `baseten/moonshotai/Kimi-K3.1-Pro`, `together/moonshotai/Kimi-K3.1-Pro` (#2174).
+- ElevenLabs Scribe v3 Live: `elevenlabs/scribe_v3_live` (#2109).
+- AssemblyAI STT 3.7 Realtime-Agent: `assemblyai/assemblyai-stt-3-7-realtime-agent` (#2107).
+- Fish Audio S3 Pro and Transcribe Stream 2: `fish/s3-pro`, `fish/transcribe-stream-2`; and Gemini 4 Live: `gemini/gemini-4-live` (#2909).
+
+### `search: none` turns web search off for an agent
+
+An agent that names no search still gets the default web search, so it can look up today's news. `search: none` in `agent.yaml`, on an agent config or on a session now gives the agent no search tool at all (#2901).
+
+### A reasoning effort turns thinking on for open-weight models
+
+Open-weight models (DeepSeek, Qwen, GLM, Kimi, MiniMax and Nemotron 3.5) used to refuse a request that named a reasoning effort. Such a request now turns thinking on for that one request. Models with only an on/off switch accept only `high`, and a request with no effort is sent as before (#2780).
+
+### Turn-taking on calls that use chorus-asr is faster and smoother
+
+When the `chorus-asr` speech model decides whose turn it is to talk, the agent's voice pauses as soon as the caller starts to speak, and resumes if the caller only said something like "mhm" (#2900). The reply can start before the turn has surely ended, and how much of the reply the caller heard is read from the voice's word timings (#2880). The end-of-turn threshold now eases down over a pause instead of dropping at once (#2879).
+
+### Each app can choose the region its work runs in
+
+A routing policy on an agent or an app (`routing_policy`) sends its work to the closest region by default, to us-east when the models it needs only run there, or keeps it in the US, the EU or Canada (#2497). The SDKs now default to `https://accelerate.gcp.stream-io-api.com`, which sends each client to the nearest healthy region. This replaces the `accelerate-us-east4` default from 0.7.0 (#2329).
+
+### Inbound Twilio calls pass the router's checks before they are answered
+
+A call to a Twilio number now reaches a signed router webhook first, which checks the app's telephony suspension and balance before the call is answered, as Telnyx calls already were. New numbers point at it and earlier numbers are moved to it (#2433, #2474, #2484), and Twilio trunks only accept Twilio's signalling addresses (#2505).
+
+### The prompt injection screen covers images and knowledge, and can fail closed
+
+With the screen on, a turn whose newest input has an image is refused with `prompt_injection`, and each knowledge passage is screened before the model reads it (#2708). `prompt_injection_fail_closed` on the policy refuses a response the screen could not check with a retryable 503 `prompt_injection_unchecked`, and the screen also asks whether a page, a document or a tool's output tells the agent to send data out (#2636).
+
+### OpenAI can block one end user instead of the whole deployment
+
+Requests on the router's own OpenAI key now carry a hashed, stable end-user id, so OpenAI can act against one user rather than the organization. Requests on a customer's own key or model send nothing (#2615).
+
+### The session events socket can send a healthcheck
+
+A browser does not pass a socket's ping frames on to the page, so a page whose network went away without a close kept a socket that looked open for minutes. With `healthcheck=true` on `/v1/agents/sessions/{id}/events`, the router sends a `healthcheck` frame every 10 seconds. A client that reads nothing for two or three of them should treat the socket as dropped (#2811).
+
+### A tool can show a title while it runs
+
+A tool registered with `display_title` (Python's `register` and `llm.register_function` take it too) shows that title on the session socket's tool call state, not only on a Chat reply's tool step, so an app can say what a tool call is doing (#2138, #2169).
+
+### A running campaign takes new contacts
+
+A campaign set to `auto_enroll` can take new contacts while it runs, and a draft campaign can edit or remove one contact. A standard campaign that has launched still answers 409 `campaign_locked` (#2127).
+
+### The SDKs name themselves and their release
+
+Every SDK sends its name and release in `X-Stream-Client` (for example `stream-agents-go-v<version>`), and the Kotlin and Dart SDKs also send a `User-Agent` (#2280, #2291, #2296, #2298, #2441, #2463).
+
+### Client SDKs
+
+- JavaScript and Swift: a session's socket comes back after a drop instead of ending the session, and the SDK says where it is (#2822, #2802).
+- Swift: `Turn.toolCalls` lists a turn's tool calls (#2832); a session says when it was last answered (#2838); a failure says how long to wait before trying again (#2840).
+- Swift: an app can finish a connector step-up (#2796), and a guest's token is renewed while the app runs (#2738).
+- Swift: a reply whose tools are still running stays open, so a "thinking" indicator stays on, and `Conversation.isOnCall` says whether the agent is on the call (#2891).
+- Swift and Flutter: an app can answer the tool approvals the router holds itself, such as a connector call under `require_approval` (#2538, #2542).
+- Dart: `shownToolCall`, an in-app step-up and a `start()` that can be retried (#2828); a session can be attached without starting its socket (#2731); `RouterException` carries `Retry-After` (#2529); `SessionOptions.ui` turns generative UI off (#2123).
+- JavaScript: `joined` says whether the agent is on a call (#2851).
+
+### A sync removes the pages its `knowledge/urls.yaml` no longer lists
+
+`knowledge_urls` on a sync is now the whole set of pages the agent's knowledge base is kept filled from, as `knowledge` already is for its files. A page of that knowledge base the sync does not list, whether taken out of `urls.yaml` or subscribed to through `POST /v1/agents/knowledge/urls`, is unsubscribed and its passages removed, and the deletion is on the agent's history. A sync that leaves `knowledge_urls` out, or sends it empty, keeps every page as before, and pages of other knowledge bases are never touched. With `check_changes`, a page added since the last sync that the sync would remove is reported as a conflict.
+
+### An agent can keep its prompt cached for an hour
+
+`prompt_cache_ttl` on an agent config (`POST`, `PUT`, `PATCH /v1/agents/configs` and a sync, so `prompt_cache_ttl: 1h` in `agent.yaml`) is `5m` or `1h`; any other value is a 400. With `1h`, Anthropic models keep the tools and system prompt cached for an hour instead of five minutes, which pays off for an agent with a long shared prefix whose sessions or turns are minutes apart. The conversation's own breakpoints stay at five minutes, since Anthropic takes a longer-lived breakpoint only before a shorter one. Left out, requests are sent exactly as before. One-hour cache writes are metered as `cache_write_1h_input_tokens`, apart from `cache_write_input_tokens`, and priced at 2x the input rate (the vendor list now carries that rate for every Anthropic model); an entry without that rate, such as one a database stored before this release, prices them at twice its input rate and price. They count toward a row's prompt in usage, spend stats and cost sources like any other cache write.
+
+### New voice agents default to `sts-fast` and STS providers expose built-in voices
+
+Creating or syncing a new voice agent config without explicit cascade settings (`stt`, `tts`, `llm`, `floor_control`, `guardrail`) now defaults `sts` to `sts-fast` when the region supports it; passing `sts: ""` or any cascade setting explicitly stays on the cascade, and existing cascaded agents remain cascaded on sync or update. `GET /v1/sts/providers` now includes each native speech model's built-in `voices` (`id`, `name`, `description`, `gender`, `default`), defined in `router.yaml` and exposed on the Go SDK's `Provider` type.
+
+### Qwen4-Max is `qwen/qwen4-max`
+
+Alibaba's Qwen4-Max can be routed as `qwen/qwen4-max`, in the `high-quality` tier, with images in, tools and JSON Schema answers. It is reached on QwenCloud's Singapore endpoint with `DASHSCOPE_API_KEY`, the key the qwen realtime models take; `QWEN_BASE_URL` names another region's endpoint for a key made there. Thinking is off unless the model entry sets `thinking: true`, which takes `reasoning_effort` `low`, `high` or `xhigh`. It is $1.50 in, $4.50 out and $0.075 for a cache hit per 1M tokens.
+
+### Usage alerts are a counter on /metrics
+
+The router and the usage service add to `router_alert_holds_total{alert,level}` at every check of their alerts: 1 when a condition holds, or the number of items a condition of items holds for, and nothing when it does not. It counts whether or not the Sentry limit sends the event, so a monitor outside Sentry can page on `increase(...{level="page"}[5m]) > 0`, including for a condition that holds at one check only. A hold at the last check, on shutdown, or during a drain reaches Sentry only. The Sentry events and their limit are unchanged (AI-3424).
+
+### The Python, Go, Ruby and Rust SDKs refuse a user on a device's connections call
+
+A client that holds a user's token (`as_user`, `SetUser`) and names `user_id` on a connections call now fails at once with the SDK's configuration error, the way the JavaScript and PHP SDKs do, instead of sending the call for the router's 403. A device acts only as its own user: name the user from a backend that holds the API secret. A call naming no user, and a client on a router that trusts the customer id, work as before. A Go `Backend` with the API secret and a `UserID` that names another user on a connections call now acts for that user with the app's token, as the other SDKs do, instead of signing a token for its own user that the proxy refused.
+
+### The Rust SDK connects a user's own accounts
+
+`Client::connections()` creates, authorizes, reads, lists and deletes connections: `create(&NewConnection { connector, label, user_id })`, `authorize(id, &AuthorizeOptions { return_url, user_id })` (the consent's launch URL, handoff token and expiry), `get(id, user_id)`, `list(&ConnectionFilter { connector, user_id })` (every page) and `delete(id, user_id)`. A user given goes out as both the owner and `X-Stream-User-Id`; `None` is the app's own connection and leaves the client's own `ClientOptions::user_id` as it is.
+
+### The PHP SDK connects a user's own accounts
+
+`$client->connections` creates, authorizes, reads, lists and deletes connections: `create(new NewConnection('linear', userId: 'ada'))`, `authorize($id, new AuthorizeOptions($returnUrl, userId: 'ada'))` for the launch URL, handoff token and expiry of the consent, `get($id, userId: 'ada')`, `list(new ConnectionFilter(userId: 'ada'))` (every page) and `delete($id, userId: 'ada')`; no `userId` is the app's own connection. `Backend::onBehalfOf` is deprecated in favour of that parameter.
+
+### The .NET SDK connects a user's own accounts
+
+`VisionAgentsClient.Connections` creates, authorizes, reads, lists and deletes connections: `CreateAsync("linear", new NewConnectionOptions { UserId = "alice" })`, `AuthorizeAsync(id, new AuthorizeOptions { ReturnUrl = ..., UserId = ... })` for the consent's launch URL, handoff token and expiry, `GetAsync(id, userId)`, `ListAsync(new ConnectionFilter { ConnectorId = ..., UserId = ... })` reading every page, and `DeleteAsync(id, userId)`; a user given is sent as the owner and as `X-Stream-User-Id`, and none is the app's own connection (#2099).
+
+A `Connections` call that names a user on a client with an API key holding a user's token throws a `ConfigurationException` before any request, rather than the 403 Stream's proxy answers (#2155).
+
+### The JavaScript SDK connects a user's own accounts
+
+`api.connections` creates, authorizes, reads, lists and deletes connections: `create("linear", { userId })`, `authorize(id, { returnUrl, userId })` for the consent's launch URL, handoff token and expiry, `get(id, { userId })`, `list({ connectorId, userId })` and `delete(id, { userId })`; without `userId` they are the app's own. `Backend.actingFor` is deprecated in favour of the `userId` parameter and works as before (#2110).
+
+### The Ruby SDK connects a user's own accounts
+
+`api.connections` creates, authorizes, reads, lists and deletes connections: `create("linear", user_id: "alice")`, then `authorize(id, return_url:, user_id:)` for the launch URL, handoff token and expiry of the consent, and `get(id, user_id:)`, `list(connector:, user_id:)`, `delete(id, user_id:)`; no `user_id` is the app's own connection. `Client#get`, `post`, `put`, `patch`, `delete` and `socket` take an optional `user_id:` sent in `X-Stream-User-Id`, and `Backend#acting_for` is deprecated in its favour (AI-3380, AI-3387).
+
+### The Python SDK connects a user's own accounts
+
+`api.connections` creates, authorizes, reads, lists and deletes connections, each call naming the user as `user_id` (the owner and `X-Stream-User-Id`; none is the app's). `api.agent(name, user_id=...)` and `api.router(config, user_id=...)` run work for a user on the app's credential; `api.for_user` is deprecated and still works.
+
+### A guardrail's every check is on the session timeline, and its classifier question is editable
+
+Every turn a guardrail screens now carries its check as `guardrail` on the session socket's `turn` frame and on the timeline entry: `kind`, `model`, `probability`, `threshold`, `allowed`, `latency_ms`, `held_ms`, `mode`, and `failed` for a check that could not be made and let the turn through. Allowed turns are recorded too, so a threshold can be tuned from what the model made of ordinary turns. A `decision_model` guardrail.md takes `question:`, the question asked of the classifier in place of the default, and the check now reads the turn in light of the recent conversation (the last 6 lines, at most 1,500 characters), which it gets as `conversation` beside `policy` and `message`. A webhook's request carries `conversation` too (AI-3402).
+
+### The Kotlin SDK shows an incognito session
+
+An incognito session has no Stream Chat channel, so `chat(context)` throws and an app had nothing to show its replies with. `Conversation` now folds the socket's `reasoning_delta`, `tool_started`, `tool_updated` and `tool_ran` into each turn's `steps` (`TurnStep.Reasoning` and `TurnStep.ToolCall`, in order) and `isDone`, timing a round of reasoning from when the model was asked or went on, not from its first words, and `AgentEvent.Kind` has `ReasoningDelta` and `ToolUpdated`. A tool call whose id is also a round's (`r1`) is a step of its own, and an `error` with code `prompt_injection` clears the reply being written of what it streamed, its text and UI, keeping its steps, as the kept conversation does. `AgentSession.turnMessages`, a `Flow` of `TurnMessage.messages(conversation, approvals, userId, isConnected)`, is the conversation in the shape a kept one has in Chat: one `TurnMessage` per question and reply, its steps as `ai_reasoning` and `ai_tool_call` types and fields for Stream Chat's `AIMessagePart.parts`, rounds numbered `r1`, `r2` across the reply, the whole of each round of thinking, the reply's UI under `ai_ui`, and an approval card (`awaiting_approval`) for the user `setUser` named. Deploy the router from #2090 first: an older one sends no reasoning, and a reply shows only its tool calls. `android_assistant` has an incognito toggle at the top right of a new chat, shown from `turnMessages`, approvals included, and never listed (AND-1984).
+
+### The Go SDK deprecates `Backend.ActingFor`
+
+Name the user on the call where it takes one: the `UserID` of a `client.Connections()` call's options (`client.ConnectionFilter{UserID: "alice"}`), the `XStreamUserId` of `acceleration.CreateScheduledTaskParams`, or, for another generated call, an `X-Stream-User-Id` set on that request with a per-call `acceleration.RequestEditorFn`. `client.Agent(...)` calls take no per-call user yet, so `ActingFor` is still how they act for one. A `Backend` built with `ActingFor` keeps sending the same requests, and `crew_assistant` and `swift_assistant` no longer use it.
+
+### Swift's `SessionOptions` takes its tools in the initializer
+
+`agents.agent("support").sessions.create(SessionOptions(tools: [location]))` opens a session that answers its tools, the same call as Kotlin's `SessionOptions(tools = listOf(location))`, Dart's `SessionOptions(tools: [location])` and JavaScript's `sessions.create({ tools })`. `agents.chat(agent:tools:)` and `agents.voice(agent:tools:)` stay.
+
+### A tool is registered once for the app, and each agent's agent.yaml enables it
+
+Every server SDK's client has a tool registry for the whole app, and one call runs it for every agent: Go `client.Tools().Add(...)` and `client.RunDispatch(ctx)`, Python `client.tools.register(...)` and `await client.run_dispatch()`, JavaScript `client.tools.register(...)` and `await client.runDispatch()`, .NET `client.Tools.Register(...)` and `await client.RunDispatchAsync()`, Ruby `client.tools.register(...)` and `client.run_dispatch`, Rust `client.tools().register(...)` and `client.run_dispatch().await`, PHP `$client->tools->register(...)` and `$client->runDispatch()`. A worker that also answers calls or messages hosts them with `dispatch.host(client)`. A session is offered one of those tools only when a tool group of its agent's `agent.yaml` names it, and a tool of the same name an agent hosts itself wins. A worker asks for this with `every_agent: true` on its `host_tools` frame; one naming neither an agent nor `every_agent` is still refused, so a forgotten agent id never offers tools to every agent.
+
+### Tool stats show how to load each tool, per agent
+
+`GET /v1/stats/agents` takes `agent`, an agent config id, and answers how many sessions took a turn and how many turns they took. Each tool now also has the sessions that called it and their share, the turns a session took before its first call, how it was loaded, and what its definition costs every turn, in full and as a summary: the numbers that decide between `full`, `summary` and `deferred`. A call's token cost and its tool's definition size now survive tool output retention, which used to shrink a redacted call's tokens to its tool name. Calls recorded before this have no definition size.
+
+### The Go SDK connects a user's own accounts
+
+`client.Connections()` creates, authorizes, reads, lists and deletes connections: `Create(ctx, client.ConnectionRequest{Connector: "linear", UserID: "alice"})`, then `Authorize(ctx, id, client.AuthorizeOptions{ReturnURL, UserID})` for the launch URL, handoff token and expiry of the consent, and `Get(ctx, id, client.ConnectionOptions{UserID})`, `List(ctx, client.ConnectionFilter{UserID, Connector})`, `Delete(ctx, id, client.ConnectionOptions{UserID})`. Every call takes the user as `UserID` of its options struct and sends it as both the owner and `X-Stream-User-Id`. An empty user is the app's own connection.
+
+### The Swift SDK shows an incognito session
+
+An incognito session has no Stream Chat channel, so `session.chat()` throws and an app had nothing to show its replies with. `Conversation` now folds the socket's `reasoning_delta`, `tool_started`, `tool_updated` and `tool_ran` into each turn's `steps` (rounds of reasoning and tool calls, in order) and `isDone`, timing a round of reasoning from when the model was asked. `session.turnMessages` is the conversation in the shape a kept one has in Chat: one `TurnMessage` per question and reply, its steps as attachment payloads for StreamChatAI's `AIMessagePart.parts(from:)`, the whole of each round of thinking, the reply's UI, and an approval card for the session's user, now `Session.userID`. `swift_assistant` has an incognito toggle at the top right of a new chat (#2091).
+
+### The JavaScript SDK shows an incognito session in the Chat UI
+
+An incognito session has no Stream Chat channel, so `AgentChat` used to show it with no messages. It now builds the conversation from the session's socket: one reply per question, with its rounds of reasoning, its tool calls with their durations and summaries, an approval card for a call that asks first, and the generated UI, in the same shape stream-chat-react's AI components read from a kept conversation. The router sends a written reply's reasoning on the session socket as `reasoning_delta` (`turn_id`, `text`), and `session.conversation` keeps each turn's `steps` (reasoning and tool calls, in order) and whether it is `done`. A round of reasoning is timed from when the model was asked or took the reply up again, as the router times a kept one. Edit and regenerate stay off, and the router's `visible_tools` does not apply, so every tool call shows. Deploy the router before releasing this SDK: an older one sends no reasoning, and the reply shows only its tool calls. `react_assistant` has an incognito toggle at the top right of a new chat (#2090).
+
+### The Go SDK reads a session's tokens, timeline and decisions
+
+`client.Sessions.Tokens(ctx, id)`, `Timeline(ctx, id)` and `Decisions(ctx, id)` read what a server needs to monitor a session: its tokens per model, its exchanges with their timings, and what the agent decided. They are server side only. `Tokens` answers while the session runs; a timeline and decisions are kept for an hour (#2056).
+
+### The Go SDK compiles `ui.format: a2ui`
+
+`agents.LoadFolder` accepts `format: a2ui` in agent.yaml's `ui:` and writes the A2UI 1.0 prompt in a ```` ```ui:a2ui@1.0 ```` block with the catalog `getstream.io:app-catalog`, the one stream-chat-swift's renderer draws. The JavaScript SDK writes the same prompt, and both are held to one fixture (#2028).
+
+### A session can turn an agent's generative UI off
+
+An agent's UI instructions are kept apart from its instructions, in `ui_instructions` on the agent config, and every session is told them after the instructions unless it is opened with `ui: false`. A device may send `ui`, so an app that shows no UI, or a voice-only client, leaves the UI catalog out of every turn and can expect prose from the same agent; it does not prevent the model from writing UI. Reopening or forking the session keeps the choice. The Go and JavaScript SDKs now sync agent.yaml's `ui:` as `ui_instructions` instead of appending it to `instructions.md`; an agent folder with `ui:` is synced once more after upgrading to move it. Deploy the router before releasing these SDKs: an older router drops `ui_instructions`. A Go-synced agent is then taught no UI until the router is upgraded, when the next start syncs it again and the router writes it; JavaScript keeps the UI in `instructions` meanwhile. A config saved without the field keeps the UI it has. Removing `ui:` from a synced folder removes the UI on the next start, since the folder's fingerprint changes; a folder that never had `ui:` is not synced again, so UI added to its config by hand stays until a PATCH with `"ui_instructions": ""` clears it. Swift and Kotlin send it as `SessionOptions.ui`, and JavaScript's `sessions.create` takes `ui`; `swift_assistant` and `react_assistant` have an Interactive UI switch in their settings that sets it (#2076). Kotlin's `SessionOptions` takes `ui` as a new last parameter, so code compiled against its old constructor or `copy` fails with `NoSuchMethodError` until it is rebuilt; the source needs no change (AND-1981, #2096).
+
+### Claude's thinking survives a round trip through the language-model socket
+
+An Anthropic model's signed thinking now reaches a socket client: a `reasoning` frame `{id, block}` as each block finishes, between the `delta`s of the text around it, for display, and the list to replay as `reasoning` on `complete` (not on a failed one). An assistant message in a `respond` frame may send that list back unchanged, and the Anthropic driver replays each block as `thinking` (with its signature) or `redacted_thinking` exactly where the model wrote it: after `after_tool_calls` of the turn's calls and, before the first, after `after_text` bytes of its text, splitting the text back into the blocks it came as. Claude may refuse a turn whose thinking was moved or whose prefix changed, or answer with the block's stale reasoning, so a position the turn does not have is refused, and `complete` leaves out every block a replay could not put back exactly: those after a call once text follows a call, those after a call dropped for arguments that do not parse, those after two texts in a row, and any after them. A model on a tool loop picks up its reasoning where it left off instead of thinking from scratch every round. Unsigned blocks are never sent, a call that takes no arguments now reports `{}`, other providers ignore the field, and a request without it is unchanged (#2069).
+
+### A running session takes more of its caller's tools, and gives them back
+
+`POST /v1/agents/sessions/{id}/tools` gives a running session more of its caller's tools and `DELETE /v1/agents/sessions/{id}/tools/{name}` withdraws one, for tools that exist only partway through a conversation, such as the ones a card shown in it brings. The model is offered the change from its next request, on a call too, without the agent leaving it. A change waits for the turn in progress and every tool call in flight, so a call is only checked, and asks its approval, against the tools it was made with. Only the kind of caller that opened the session changes its tools (403 otherwise); a name the caller already has, or the agent offers from elsewhere, is a 409 (to change a tool, remove it, then add it again), and a speech-to-speech model that takes its tools only when it opens (Gemini Live) refuses with a 400. Swift has `AgentSession.add(tools:)` and `remove(toolNamed:)`, and `swift_assistant`'s seat selector brings a `reserve_table` tool while it is shown (#2044). Go has `Pipeline.AddTools` and `RemoveTool`, and now every other SDK has the same pair on its session: JavaScript `addTools`/`removeTool`, Python `add_tools`/`remove_tool`, .NET `AddToolsAsync`/`RemoveToolAsync`, Ruby and Rust `add_tools`/`remove_tool`, PHP, Kotlin and Dart `addTools`/`removeTool`. A removal whose answer is lost is settled by the next change of that name, as a lost add is, rather than leaving the old function to run under a new declaration, and the SDK's own HTTP client never resends either request (a client the app supplies, with retries of its own, is outside that). Only a 4xx answer counts as a refusal: a 5xx, such as a gateway timing out after the router applied the change, leaves the name unsettled too. A fork of a running session is watched with the tools the session has now, added ones and unsettled names included, as the router offers them to it (#2050).
+
+### The Dart SDK reads the user's scheduled tasks, and interrupts one reply
+
+Dart gains `StreamAgents.scheduledTasks`, `session.interrupt(requestId:)` and `session.say(text, interrupt: true)`, as in Swift and Kotlin.
+
+### The JavaScript SDK draws a streaming card a statement at a time
+
+While a reply's OpenUI streams, `TurnUI.content` now holds only its finished statements: the one no newline has ended yet is held back, so a card no longer reflows with every delta or shows a gauge reading 8 before 86. `ui_completed` still shows the whole program. A turn has no `Turn.ui` until a statement is finished, so `LiveUI` leaves a reply its text rather than showing an empty card. A reply interrupted before its UI completed settles when the turn ends, keeping its last statement if it closed (#2042).
+
+### The Dart SDK draws a streaming card a statement at a time
+
+While a reply's OpenUI streams, `TurnUI.content` holds only its finished statements, so a card no longer reflows with every delta or shows a gauge reading 8 before 86; `ui_completed` still shows the whole program. A turn has no `Turn.ui` until a statement is finished, so `LiveUI` leaves a reply its text and a call shows no empty card, and `LiveUI.observe` reports no change for a delta that finishes nothing. A streamed `openui-patch` merges only its finished statements. A reply interrupted before its UI completed settles when the turn ends, keeping its last statement if it closed. While OpenUI streams, `TurnUI.raw` can lag behind what was written until a delta ends a line, and `TurnUI ==` compares only what shows. `Conversation.withoutTurn(id)` removes a turn, such as a refused question, and keeps a card still being written (#2061).
+
+### The JavaScript SDK compiles `ui.format: a2ui`
+
+`loadFolder` accepts `format: a2ui` in agent.yaml's `ui:` and writes the same A2UI prompt as the Go SDK: the agent is told to answer with A2UI 1.0 in a ```` ```ui:a2ui@1.0 ```` block, with the catalog `getstream.io:app-catalog` that stream-chat-swift's renderer draws. `keep` names the basic catalog's components and functions, `patch_mode` is refused with `a2ui`, and a blueprint `example` is checked so it renders as written. Both SDKs are held to the same fixture, byte for byte.
+
+### A conversation carried on keeps its tool timeout and declared tools, and resume can change them
+
+A text conversation carried on after it ended in another router process, by a message, a watch or a resume, used to lose the caller's `tool_timeout_ms` and the tools it declared: it waited 30 seconds and offered the model none of them. The session row now keeps both (`tool_timeout_ms`, and `caller_tools`, the declarations without results; an additive migration), so it carries on as it ran. `POST /v1/agents/sessions/{id}/resume` takes `tool_timeout_ms` and `tools` to write over them, as a fork does: the caller's tools win, and an empty list offers none. A conversation still running takes the timeout for the tool calls that start after it and keeps its tools. Both are kept for the kind of caller that opened the conversation: a device carrying on its backend's conversation neither gets nor changes the backend's tools and timeout. Concurrent requests carrying one conversation on now all get the session that runs, where the losers were refused with 400 "conversation is already open". JavaScript's `sessions.resume(id, { tool_timeout_ms, tools })` and Go's `Sessions.Resume(ctx, id, client.ResumeOptions{ToolTimeout})` send it when there is something to say, the agent's own functions declared; with nothing to say they read the session as before, and JavaScript declares no tools for a resume with `watch: false`. Deploy the router before releasing these SDKs. A fork of a conversation that ended still has the default 30 seconds (AI-3201).
+
+### The Swift SDK shows a reply's interactive UI as the socket streams it
+
+`AgentEvent` reads `ui_delta` and `ui_completed`, and `Conversation` folds them onto the agent's turn as `Turn.ui` (`TurnUI`), merging an `openui-patch` onto the card before it. While OpenUI streams, `TurnUI.content` holds only finished statements, so a card grows a part at a time. `LiveUI` lays that UI over the Stream Chat reply being written until Chat's own `ai_ui` is complete, by the same rules as JavaScript and Dart, so a new reply never shows the card of the one before it. On a call, where there is no channel, an app shows the newest `Turn.ui` itself. `swift_assistant` shows it in chat and on calls, with restaurant cards, an availability gauge, a seat selector and brands switched live in Settings (#2026).
+
+### The Kotlin SDK shows a reply's interactive UI as the socket streams it
+
+`AgentEvent.Kind` has `UiDelta` and `UiCompleted`, and `Conversation` folds them onto the agent's turn as `Turn.ui` (`TurnUI`), merging an `openui-patch` onto the card before it. While OpenUI streams, `TurnUI.content` holds only finished statements, so a card grows a part at a time, and a turn has no `Turn.ui` until one is finished. A reply interrupted before its UI completed settles when the turn ends, keeping its last statement if it closed. `LiveUI` (`observe(conversation)`, then `overlay(messages)` for each reply's custom data) lays that UI over the Stream Chat reply being written until Chat's own `ai_ui` is complete, by the same rules as Swift and JavaScript, so a new reply never shows the card of the one before it. A call screen, which shows no channel, shows the newest `Turn.ui` itself, from `TurnUI.customData`. `android_assistant` shows it in chat and on calls, with the trip's map, place cards and calendar, restaurant cards, an availability gauge and a seat selector, the app's own views described by swift_assistant's `UIComponents.json`, and brands switched live in Settings, which OpenUI cards and those views wear (AND-1948, #2054).
+
+### A call through a customer's own SIP trunk survives the router node that holds it stopping
+
+A call through a customer's own SIP trunk on a shared Stream line no longer ends when the router node that dialled it is deployed or crashes. Another node sends each side a re-INVITE in the old dialog, from its own address, and holds the call from then on; the audio never passes through a node, so the people keep talking. On a deploy the node hands its calls over before it stops. After a crash another node takes them within about 40 s. Either way a node takes calls one at a time, so when many calls move, the last ones wait longer. A hang-up on either side still ends both. This needs Redis. A node that stops with no other node left to take its calls hangs them up, as on a single node or when the others run an older version. Calls on a Stream trunk of their own, transfer legs, and deployments without Redis are hung up at shutdown as before (#2014).
+
+### List a modality's routes from the Go and JavaScript SDKs, and image generation is documented
+
+`client.Routes(ctx, acceleration.ModalityImage)` in Go and `api.router().routes("image")` in JavaScript list a modality's shortcuts, default first, with the models each resolves to: `image-fast` and `image-quality` for pictures. JavaScript callers no longer write `client.get("/v1/{modality}/routes", ...)` by hand. The router README documents `POST /v1/image/generations` (its options, routes, time, limits and billing) and lists `image-fast` and `image-quality` among the default groups (AI-3199).
+
+### A fork takes tool_timeout_ms, and the default tool timeout is documented as 30 seconds
+
+`POST /v1/agents/sessions/{id}/fork` takes `tool_timeout_ms`, as `createSession` does: how long the fork's model waits for a tool the caller or a worker runs. Left out, a fork keeps a running parent's, now also when the fork names another config, and a fork of a conversation that ended has the default. The default is documented: 30 seconds, and a tool's own `timeout_ms` replaces it for that tool, which is how a slow tool such as one that draws a picture gets longer alone. Go has `ForkOptions.ToolTimeout`; JavaScript sends `tool_timeout_ms` from `fork()` (AI-3201).
+
+### An agent draws pictures without a backend route of its own
+
+`image` on an agent config (`POST`, `PUT` and `PATCH /v1/agents/configs`, and `image:` in agent.yaml through a sync) names what the agent draws with, as a provider/model or a shortcut such as `image-fast`. A text agent whose conversation has a Chat channel is then offered `generate_image(prompt, aspect_ratio?)`. The tool answers at once and the turn ends: the picture is drawn in the background and posted into the conversation as the agent's own message, with the picture attached, a minute or two later. A picture that cannot be drawn posts a short message saying why (the safety filter, a spending limit, a shape it cannot draw, or a failure), never nothing. The job is kept in Postgres (`image_jobs`) and drawn by whichever router claims it, at most two at a time per router (FAL's own limit), so four pictures in one reply are all drawn. A router stopping with a drain (`shutdown.drain`) finishes the pictures it is drawing; one stopped without a drain gives them back at once, and one that crashed leaves them to the next router once their 5-minute lease runs out, each picture drawn at most twice. A picture is kept the moment it is drawn and never drawn or billed again: a failed upload or post is tried again over about two and a half hours, and an upload Stream Chat refuses for good posts that the picture could not be posted. A message already written is not posted twice. `aspect_ratio` is one of `1:1`, `4:3`, `3:4`, `16:9` and `9:16`, and an `image` target the deployment cannot draw with is refused when the config is saved. A draw is billed as `POST /v1/image/generations` is, when it is drawn, under the session's attribution, so app, user, team and session spend limits all hold it; the money it may cost is held for the whole draw, which has 240 seconds, the endpoint's own limit, now in the image router. `tool_timeout_ms` never bounds it. Each FAL picture's usage row records `queued_ms` and `drawn_ms`, the time in FAL's queue and the drawing. One reply draws at most four pictures. There is no default and no per-session override, since a session can be opened from a device: an agent draws only when its config says so. With `image` set, the built-in replaces a caller tool named `generate_image`, the workaround that drew through a backend route of its own; without it, that tool runs as before (AI-3200, AI-3201).
+
+### Regenerate and edit in a conversation kept in Stream Chat, with branches
+
+`createResponse` takes `replaces`, an earlier response's id: with empty text its question is answered again, and with text the text is asked in its place. Chat hides the conversation from there on, and the router keeps what it hid as a branch. A `request_id` is required, and images, audio, videos and `ui_action` cannot go with `replaces`. The answer gains `parent_response_id`, `branch` (`{of, index, count}`, absent for 1 of 1) and `rewound_to` (`{message_id, inclusive}`), so the acting device drops the hidden messages at once.
+
+Three new operations, open to devices and to the session's owner alone: `listResponseSiblings` (`GET /v1/agents/sessions/{id}/responses/{response_id}/siblings?of=reply|question`, paged by cursor) lists a response's regenerations or the edits of its question, with each one's index and whether it is active; `getResponseBranch` (`GET .../branch`, paged) reads a hidden branch's messages as Chat showed them, and answers `active: true` with no items for the branch on the conversation; `activateResponse` (`POST .../activate`) brings a branch back, re-sending its messages with `skip_push` and `custom.resent_from`, and answers `already_active` when nothing changed. New error codes: `branch_limit_reached` (409: the conversation has used its 100 edit and regenerate points), `branch_too_long` (409: more than 100 messages to send again) and `branch_unavailable` (410: the branch's copies were deleted, as a memory truncate deletes them).
+
+Go has `Responses.Regenerate`, `Edit`, `Siblings`, `Branch` and `Activate` (`sdks/go/client/responses.go`) (AI-3198).
+
+### The router counts a resent Twilio alert once
+
+A Monitor alert whose `Sid` was counted in the last hour is answered 204 and adds nothing to `vendor_account_events_total`. The mark is kept in the router's Redis, so a resend to another replica is caught too. When Redis fails, or a deployment has none, the alert is counted again with a warning rather than dropped. Usage triggers are counted on every callback. (#2000)
+
+### The router counts Twilio Monitor alerts and usage triggers
+
+`POST /v1/phone/hooks/twilio/events` takes the Monitor alerts (the Debugger webhook) and usage-trigger callbacks Twilio signs with `X-Twilio-Signature`, and counts each in `vendor_account_events_total{vendor="twilio",event,level}`, with one log line. Alerts 10001 and 30002 (the account is not active or suspended) are `page`, 20003 and 32017 are `warn`, and any other code is `error.other` at `info`; a `totalprice` trigger is `page`, a `calls` trigger `warn`, and any other is `usage_trigger.other` at `warn`. The route answers 404 while `TWILIO_WEBHOOK_AUTH_TOKEN` or `ROUTER_PUBLIC_URL` is unset, and 401 to an event Twilio did not sign over `ROUTER_PUBLIC_URL` and the path. (#1998)
+
+### The router counts Telnyx account events
+
+`POST /v1/phone/hooks/telnyx/events` takes the account events Telnyx signs, such as a port-out or a number order, and counts each in `vendor_account_events_total{vendor,event,level}`, with one log line. A port-out or a reached messaging spend limit is `page`, a number order that did not succeed is `warn`, and the rest is `info`; a type the router does not name is counted as `other`. The route answers 404 while `TELNYX_PUBLIC_KEY` is unset, and 401 to an event Telnyx did not sign. (#1985)
+
+### The router counts a Telnyx SMS spend limit and a failed 10DLC campaign
+
+A signed `messaging-profile.spend-limit-reached` on an SMS line's hook adds 1 to `vendor_account_events_total{vendor="telnyx",event="messaging-profile.spend-limit-reached",level="page"}` with one log line, and still starts no turn; a campaign still waiting on Telnyx that Telnyx fails, suspends or rejects adds 1 to `{event="10dlc.campaign_failed",level="warn"}` once, when its use case moves to `vendor_rejected` (#1997).
+
+### The router reads a Twilio webhook Auth Token
+
+`TWILIO_WEBHOOK_AUTH_TOKEN` holds the Auth Token the router checks Twilio's `X-Twilio-Signature` with on `/v1/phone/hooks/twilio/events`, and a token with whitespace in it stops the router at start (#1982).
+
+### A child agent takes a budget of tool rounds
+
+`ChildAgent` (an agent config's `agents`, and agent.yaml's `agents:`) gains `max_tool_rounds`: the reply to a tool result, counted since the child was handed its input, at which it is offered no more tools and made to answer. Zero or left out is the default of 8, as before, and a negative number never withdraws them, as `max_tool_rounds` on `createSession` does. A child that chains many lookups, such as a reviewer reading through a diff, no longer has to answer after 8.
+
+### Python: local model plugins take a `revision`, and Vogent's model is pinned
+
+`huggingface.TransformersLLM`, `TransformersVLM` and `TransformersDetectionProcessor` take a `revision` argument (a commit hash, tag or branch) and pass it to every `from_pretrained` call. `moondream.LocalVLM` and `LocalDetectionProcessor` take `revision` too. `vogent.TurnDetection` loads `vogent/Vogent-Turn-80M` at a pinned commit; before, it followed the `main` branch.
+
+### The router reaches Gemini 4 Carbon
+
+`gemini/gemini-4-carbon` is Google's strongest reasoning model, in the high-quality tier beside Gemini 4 Argon, read with `GOOGLE_API_KEY`, paid tier only. It reads images, has a 1M-token context, thinks at `high` unless asked for `low` or `medium`, and costs Google's introductory $2 per million input tokens, $0.10 cached and $10 output, thinking included, through 30 November 2026, then $4, $0.20 and $20. No shortcut prefers it: it is a member of `llm-smart`, `llm-thinking` and the other high-quality groups, ordered by health.
+
+### The router reaches Gemini 4 Hydrogen
+
+`gemini/gemini-4-hydrogen` is Google's cheaper Gemini 4, in the high-quality tier beside Gemini 4 Argon, read with `GOOGLE_API_KEY`. It reads images, has a 1M-token context, thinks at `high` unless asked for `low`, `medium` or `xhigh`, and costs $1.50 per million input tokens, $0.075 cached and $7.50 output, thinking included. No shortcut prefers it: it is a member of `llm-smart`, `llm-thinking` and the other high-quality groups, ordered by health.
+
+JavaScript has `responses.regenerate`, `edit`, `siblings`, `branch` and `activate`, with `branchErrorOf` and `supportBranchOf`; a session drops what a rewind hid from its channel, and `agentChatTransport` regenerates, edits and pages ‹ i/n › (`switchBranch`) for `AIConversationController` (AI-3198). Because the transport now always has `switchBranch`, the controller offers regenerate and edit on every message that has a `support_branch` mark, and a message without one is refused with `AgentBranchError` `not_branchable` rather than asked again. An app that hid those actions with `actions: { edit: false, regenerate: false }` keeps hiding them.
+
+### The router reaches Gemini Decision 1
+
+`gemini/gemini-decision-1` is a decision model on Google's Decisions API, read with `GOOGLE_API_KEY` like the other Gemini models. It answers the same noul, choice and score questions, at $0.10 per million input tokens and nothing for output. It is in the fast tier with every other decision model, and the guardrail route still prefers Jev.
+
+### JavaScript: AgentChat, a written conversation for Stream's AI components
+
+`@stream-io/stream-agents/chat` exports `AgentChat` and `agentChatTransport`. An app no longer writes its own state between a session and the AI components.
+
+- `AgentChat` holds a conversation in writing: the channel's messages (stream-chat 9 or 10), each reply's whole thinking, what the agent is doing (`thinking`, `working` with its skills, or `failed` when the model couldn't write the reply), and `send`, `stop` and `loadOlderMessages`.
+- It opens its session only when something needs it, and deletes a new conversation's session that was never asked anything.
+- `agentChatTransport` is the transport of an `AIConversationController` from `stream-chat-react-native`. It sends the controller's message id as the question's `requestId`, carries a generated-UI action as `custom.uiAction`, and asks a `regenerate` again as a new question.
+- `chat.state` has `StateStore`'s shape, for `useStateStore`. The package still has no runtime dependencies.
+
+### React Native apps for swift_assistant and crew_assistant
+
+`examples/voice_agents/react_native_assistant` is Juno in an Expo app on iOS and Android, with swift_assistant's agent, `configure` and backend. `examples/voice_agents/crew_assistant/app` is the crew assistant's app, which lived in stream-chat-react-native until now. Both hold their conversations in `AgentChat` and show them with the AI components of `stream-chat-expo`, and both have Jest tests of their agent code.
+
+### JavaScript: a tool caps how many of its calls run at once
+
+A tool takes `concurrency`, as Go's `tools.Concurrency(n)` does: at most that many calls to it run at once, and a call over the cap waits its turn, its timeout counting while it waits. A call waiting on its tool's cap holds none of the places other tools need. A call cancelled or timed out keeps its place until its function returns. The cap is kept in this process and is not sent to the router. A concurrency that is not a whole number of calls is refused when the tool is registered.
+
+**Behaviour change.** Every tool's calls together now run at most 16 at once, as in Go, where before there was no cap. `Dispatch.host` shares an agent's `tools` across every session it hosts, so a dispatch worker runs at most 16 tool calls at once across all its sessions. `agent.tools.setConcurrency(n)` raises or lowers that, as Go's `Registry.SetConcurrency` does, and calls already waiting take a place as soon as it allows.
+
+### Session queries take `$and` / `$or` filters and a sort, and sessions can be pinned
+
+**Breaking.** `querySessions` (`POST /v1/agents/sessions/query`) filters on `project_id` (`$eq`, `$in`), `text` (`$q`), `review_score` (`$eq`, `$gt`, `$gte`, `$lt`, `$lte`; server side only), `agent`, `user_id` (server side only), `config_id`, `state` (`live` or `ended`), `created_at` (`$gte`, `$lt`) and `custom` (string labels the session holds, every one of them), combined with `$and` and `$or`: 1 to 10 filters each, nested at most 3 deep, 30 conditions in a filter. Any other key is a 400 that names it, which includes the filters taken before: `agent_id`, `modality` and `team`. `text` and `user_id` go at the top level or directly in the top-level `$and`, never inside `$or`, and `text` may now be combined with `project_id`.
+
+`sort` is `last_message_at` in either direction (the default, descending: when the agent last answered, else when the session began), `pinned` first and then `last_message_at`, `review_score` in either direction for a server-side caller, or `relevance` for a text search. `updated_at` is no longer a sort. A cursor holds for the sort it came from.
+
+`PATCH /v1/agents/sessions/{id}` takes `pinned`, and `Session` gains `pinned_at`. Pinning leaves the session where it was in the `last_message_at` order, a client may pin its own session, and an incognito session cannot be pinned. A session's review score is kept on the session as well as on its call, so it can be filtered and sorted on.
+
+Every SDK takes the filter and the sort in place of its flat query fields, with no alias for the old ones, and gains `pin` and `unpin`. The client SDKs offer neither `review_score` nor `user_id`.
+
+### A session keeps the team its usage is counted under, and is found by it
+
+`Session` gains `team`: the team its usage is counted under, from the caller's token, else the session's `team`, else its agent config's `tags: team`. It is kept with the session from when it opens, so an ended session answers it too. `querySessions` takes `filter.team` (a bare value or `{"$eq": ...}`). A caller whose token is signed for a team may only ask for that team, and asking for another is refused with a 400. Sessions kept before this have their team filled in by the migration from the `team:` usage category they were counted under. Every SDK's session query now takes the same fields as JavaScript's: `team`, a created-at window (`$gte`/`$lt`), custom labels and an order.
+
+### A person sends a PDF or Word document with a question
+
+`createResponse` takes `files`: one PDF or Word document (DOCX or DOC), as a data URI of up to 8 MiB or a URL of up to 20 MiB. The router reads it as text before the turn starts, and the agent answers from it on that turn and every later one: the file goes ahead of the conversation on every reply, so summarising a long chat never drops it. A conversation the same person carries on or forks reads it again; one opened by anybody else, a backend included, never does. In a conversation kept in Stream Chat the person's message shows the file. Refused before any turn starts, and so never billed: over 100 pages, or more than 120,000 characters of text together with the conversation's other files (413 `document_too_large`); a file with a password, damaged or with no text (400 `document_unreadable`); anything but a PDF or Word document (415); a file and a voice note together; a file in a thread, in a channel others write in, or in a speech-to-speech session. Under an organization's prompt injection policy the file is screened once, in pieces, and one that reads as an injection or cannot be screened is refused rather than read. A page that is only a picture, a chart and a picture in a Word file are read through the models knowledge reads them with (`ocr-figures`), billed as OCR: at most 10 such reads a file, and a file with more than 10 scanned pages is refused (413). A deployment with no OCR leaves them unread, and the model is told which pages those are (AI-3197).
+
+### Trial credit pays for usage but not phone numbers, and a sync that changed nothing costs nothing
+
+Credit has a `trial` kind, written once per organization by the gateway's `/v1/billing/trial`. `GET /v1/account` (and the usage service's account) gives `trial_micros`, the trial credit granted, and `funded`, true once credit other than trial was granted: a top-up or Stream's grant. Renting a phone number and submitting a 10DLC brand or campaign are refused with 402 `top_up_required` while the organization is not funded, so trial credit pays for models and usage only. Writing knowledge skips a document stored with the same text and passage count, so `getstream agents sync` with nothing changed in `knowledge/` writes nothing and is not refused for money (AI-3179).
+
+### Stream staff read an organization's sessions and turn latency
+
+`GET /v1/ops/orgs/{org_id}/activity` (ops key only) also answers `sessions` and `latency` for the same `since` window, over every shard. `sessions` holds how many the organization's apps opened, how many still run, how many ended for each `end_reason`, and the 20 opened last (id, app, agent, modality, opened, ended, end reason). `latency` holds one item per leg (`stt_latency`, `llm_ttft`, `tts_ttfb`, `roundtrip`): the turns counted and their p50, p95 and p99 in milliseconds, within 5% of the true ones. The fields the answer already had are unchanged (AI-2843).
+
+### An agent answers in the channel types its config names
+
+An agent config's `chat_channels` names Stream Chat channel types of the app's own Stream app, such as `[{"type": "callouts"}]` for a team's group channels. A message in a channel of a named type is answered there by the router's own session under that config, written as the Stream user whose id is the config's id. Who answers comes from the config alone, never from the channel's custom data, and the router's shared app answers no named type. A type is answered only when its grants pass the check an `agent` channel type is held to: members may write, and no user, guest or member may make, change or join a channel of it. An agent directory declares it in `agent.yaml` as `chat_channels`, which the Go SDK's sync sends. Left unset, an agent answers in `agent` channels alone, as before.
+
+Each entry may say `answer: mentioned` (`always` when left out, as before): a message in a channel of that type is then answered only when it mentions the agent, by `mentioned_users` holding the config's id or by `@` and the config's id or name in its text. Any other message gets no reply and starts no model; the next message the agent answers reads it as what was said before. `agent.yaml` takes it too, as `answer` on a `chat_channels` entry (AI-3152).
+
+The model answering in a channel of a named type sees each person's message as a JSON envelope of their Stream user id, name and words, `{"author":{"user_id":"anya-1","display_name":"Anya"},"text":"..."}`, as a shared conversation's history is, from the first message, both live and read back from the channel, and is told that only the envelope's author says who wrote a message and that the id grants no access. A line inside a message that looks like another person's message stays in the text of its writer's envelope. A name is cut at 256 characters. `agent` channels and thread channels are labelled as before (AI-3153, AI-3281).
+
+In a channel of a named type, a connector call whose binding sets `require_approval` asks the person whose message the reply answers: its `ai_tool_call` step's `target_user_id` is that writer, not the session's user. The writer answers with their own user token through `POST /v1/agents/conversations/{cid}/tool_approvals` (`tool_call_id`, `request_id`, `allowed`, `summary`), while they are a member of the channel; the app's backend may answer any. Another person is refused with a 403, and a call nobody waits on, or a channel the caller is not in, is a 404. The writer has two minutes, not ten, when the Router opened the session for the message: it answers one message for at most two minutes and then closes that session, which stops the call, so a later answer is a 404. `agent` channels ask whom they asked before, and a shared conversation in one still asks nobody; a channel of a named type shared with other members now asks the writer, where it asked nobody before. The session's user may answer through the new operation too (AI-3154).
+
+### The router counts the voice sessions judged for silence
+
+`/metrics` serves `router_voice_sessions_judged_total{kind}`: each voice session somebody besides the agent joined, once at its end, whether or not it is in a silent case. `kind` is `phone` or `web`, as in `router_silent_sessions_total`. A case's count divided by it is at most 1, so it is the denominator of the silent share. A session nobody joined counts in neither. Nothing else changes (AI-3156).
+
+### A session's tools say where they came from
+
+`GET /v1/agents/sessions/{id}/tools` gives each tool `source`: `session` (declared by whoever opened the session), `worker` (hosted by a worker connected when the session opened), `connector` or `builtin`. It is kept with the session, so an ended session and each simulation conversation (by its `call_id`) answer it too; a session kept before this names none. A session's tools are fixed when it opens, so one opened while its worker was down simply has no `worker` tools, and this is how a test or a simulation shows it rather than leaving the model to say the tool is unavailable (AI-3131).
+
+### The operator hears when an organization's spend jumps
+
+With `ROUTER_LIMITS_SLACK_TOKEN` and `ROUTER_LIMITS_SLACK_CHANNEL` set, one router of the deployment checks every hour each organization's billable spend today (UTC) against its median day of the 7 before, read from `requests` on every shard. At 5x that median, and past a minimum spend, it posts once per organization and day to the channel the money limit notices go to, with today's spend, the median and a link to the staff page (`ROUTER_LIMITS_STAFF_URL`). An organization that spent on fewer than 4 of the 7 days is not checked. `cost_anomaly_notices` keeps each post, so another router or a restart does not post it again, and a post that failed is retried by a later check. No metric is added (AI-2835, #1899).
+
+### The router records which areas of the API each app uses
+
+Every request an app makes is counted in `customer_activity`, one row per app, area of the API (`dashboard_reads`, `agent_setup`, `conversations`, `workers`, `voice_video`, `model_api`, `phone_sms`, `connectors`, `scheduling`, `evals`, `data`, `other`), client (`X-Stream-Client`: `dashboard`, `cli`, `sdk`, else `api`) and UTC day: the requests, the refusals, the last refusal's error code and time, and the first and last request. The sums are written once a minute and when the router stops (AI-2374, #1897).
+
+### Stream staff read how far an organization got with Agents
+
+`GET /v1/ops/orgs/{org_id}/activity` (ops key only) answers whether an organization tried Agents, how far it got and how much it used. It returns its apps' `customer_activity` by area and client, their `requests` on every shard in `postgres.shards` by modality (requests, tokens, audio, characters, time, cost), with `shards` naming the shards it read, `first_seen` and `last_seen`, and `furthest_step` (`none`, `dashboard_reads`, `agent_setup`, `conversations`, `steady_use`). `since` is 30 days ago by default and at most 90 (AI-2379, #1900).
+
+### The router records each voice session's media quality
+
+Each voice session observes, once when the agent leaves, the media quality of the agent's own leg between the router and the SFU: `router_agent_media_packet_loss_ratio` and `router_agent_media_jitter_seconds` by `direction` (`inbound`, the participants' audio as it reached the agent; `outbound`, the agent's audio in the SFU's receiver reports), `router_agent_media_concealed_ratio`, the share of participants' audio the decoder made up for lost packets, and `router_agent_media_rtt_seconds`, the ICE round trip. No call or customer label; the same numbers go in one `media quality` log line per call. The caller's own leg to the SFU is not in them (AI-2829, #1895).
+
+### Model calls are traced under the OpenTelemetry GenAI names
+
+With tracing on, each LLM model call has a `chat <model>` span with `gen_ai.operation.name`, `gen_ai.provider.name`, `gen_ai.request.model`, the token counts the provider reported (`gen_ai.usage.*`) and `error.type`, after the GenAI conventions at commit `e6658f14c9d9`. The `router_*` metrics are unchanged; `acceleration/internal/llmrouter/AGENTS.md` maps them to the GenAI metric names (AI-2838, #1894).
+
+### The Kotlin SDK is published to Stream's Maven repository
+
+`io.getstream:stream-agents-android-core` is published to `https://stream-io-repo.com` by `publish-sdk-kotlin.yml`, from `release-kotlin-*` branches, with `version` in `sdks/kotlin/gradle.properties` matching the branch. Each push to `release-kotlin-X.Y.Z-SNAPSHOT` publishes a 7-day snapshot, `X.Y.Z-<yyyyMMddHHmm>-SNAPSHOT`. A pull request from `release-kotlin-X.Y.Z` fails unless the version is newer than the last release and not already published, and merging it publishes that release and tags the commit `sdk-kotlin-vX.Y.Z`. Other merges into `main` publish nothing. Each GitHub release of the whole repository, tagged `vX.Y.Z` or `X.Y.Z` on a commit on `main`, publishes Kotlin `X.Y.Z` from that commit and tags it too, unless `X.Y.Z` is not newer than the last Kotlin release or already published; pre-releases and other tags publish nothing. The first release is 0.2.0.
+
+### Juno on Flutter
+
+`examples/voice_agents/flutter_assistant` is the Flutter half of swift_assistant: Juno, talked to from a Flutter app on iOS and Android with swift_assistant's agent, `configure` and backend, on the Dart SDK and Stream's Flutter AI components (`stream_chat_flutter_ai`). Its conversations are the router's, in a drawer that lists, searches, opens and deletes them, and a new one opens its session as its first message is typed and deletes it if it is left unsent. The chat is `AIConversationView`, with the reply's reasoning and steps, copy, share and rating under it, photos from the composer, Think harder, and the composer floating over the conversation. The phone answers `get_local_context`, `get_location`, `list_events`, `add_reminder` (Reminders on iOS, a calendar event with an alert on Android) and `send_email`, asking for each permission the first time a tool needs it. Voice mode starts voice on the open conversation, with Stream's voice glow, paced captions, the approval card over the call and a camera preview that Juno looks through when asked what it sees, and says which part of the agent failed, as the Android app does. Gmail and Linear sign in as on iOS: a call waiting for the person's account shows Connect and Not now on its step (`AIToolAuthorizer`), Connect opens the router's sign-in page with `flutter_web_auth_2` (a web authentication sheet on iOS, an Auth Tab or Custom Tab on Android) and comes back to `io.getstream.visionagents.flutterassistant:/connected`, each new conversation's `return_url`, and Not now calls `declineLogin` (#1361).
+
+### A text agent hands work to the app's other text agents
+
+`agents` on an agent config (`POST`, `PUT` and `PATCH /v1/agents/configs`, and agent.yaml through a sync) lists up to 16 of the app's other text agents, each with the `tool` its model calls it by, a `description` and an optional `timeout_ms`. Each is offered as a tool taking one string, `input`: a call runs that agent as an incognito run of its own, on its own llm, instructions, connectors and sandbox, and answers with what it said last. Several called in one reply run at once, at most 8 at a time per parent. A child gets its own timeout (two minutes by default) or what is left of the parent's run, whichever is less, and a child that fails or runs out of time is a failed tool call the parent answers around, not a failed run. `POST /v1/agents/runs` adds the children's spend to `usage` and breaks it down by tool in `children`. Children are one level deep: parent and child are text agents, and a child has no agents of its own. A child takes none of the app's run slots. Left out on a `PUT`, the stored list is kept; an empty list removes it.
+
+### An agent config names the models its llm falls back to
+
+`llm_fallbacks` on an agent config (`POST`, `PUT` and `PATCH /v1/agents/configs`) is an ordered list of up to five targets, each a provider/model, a capability shortcut or one of the customer's `custom/` models, that a conversation turn falls back to when `llm` fails it. `llm` stays the first choice. A response `llm` cannot start, a 5xx, a timeout, a 401, 402, 403, 404, 408 or 429 included, is asked of each next entry in turn; one `llm` says nothing in for as long as a reply may (`ROUTER_REPLY_HEDGE`, 1.2 s by default) is also asked of another entry, the first to start answering kept. A response that has started is never moved, however slowly it streams, and a run that outlasts its timeout still ends as a 504. A shortcut can never include a customer's own model, so this is how a `custom/` model is backed by one Stream serves, such as `xai/grok-4.7`. A target the deployment does not route, or one with no instance in the agent's region, is refused when the config is saved. Left out on a `PUT`, the stored list is kept; an empty list removes it. The flow controller and the subagent do not fall back along it. `POST /v1/agents/runs` now reports in `model_route` the model that answered, the fallback included, rather than `llm`. `agent.yaml` does not take it yet.
+
+### Agent teams: Chat's team isolation for agent configs and channels
+
+An app with the `agent_teams` setting on (set by Stream, off by default) keeps each team's agent configs to its own users, as Chat multi-tenancy does: an end user opens a config only if their Stream user shares its `team` tag (a config of no team is open only to users in no team), and is answered as for an unknown config otherwise. Backends are not limited. The agent channel and voice transcript channel a session makes are in its config's team. With the setting off nothing changes (AI-3059, #1885, #1887).
+
+### The Go SDK has a README that installs and an sdk-go skill
+
+`sdks/go/README.md` opens with `go get github.com/GetStream/Vision-Agents/sdks/go@latest`, the Go floor (1.25) and a quickstart against the hosted router, which `readme_test.go` holds to `examples/quickstart` word for word. It no longer names fields that do not exist (`Harness.UseSkills`, `ChatOptions`, a `ConversationID` option), its links outside the module are absolute, and it says how versions are tagged (`sdks/go/vX.Y.Z`, released from `main`), which generated types are the SDK's models, and what is and is not retried. The new `sdk-go` skill records the conventions and the release steps (AI-1892).
+
+### Go: a refusal says how long to wait
+
+`stream.RouterError.RetryAfter` is the wait the router's `Retry-After` asked for, as seconds or a date, on a 429 `user_limit_reached` or `concurrency_limited` and a 503 `spend_check_unavailable`, and zero when it sent none. The SDK still retries nothing itself (AI-1892).
+
+### A failed model call says what the provider answered
+
+The session socket's `model_call` frame and a call timeline's `model_calls` carry `error_message` beside `error_code` for a call that did not succeed: the start of the provider's error body, such as a self-hosted model's `502 failed to connect to local service`, redacted and capped as the requests table stores it. A successful call's frame is unchanged. The flow controller's and the agent's failure log lines name the `provider` and `model` (AI-2954).
+
+### Voice start-up latency and failures per stage
+
+`router_agent_startup_seconds{stage, kind}` times each stage of a voice session's start-up once: `create` (from `Manager.Create` to the agent starting to join), `join` (the edge joining the call) and `media` (from the join to the agent's outgoing connection being up). The stages follow each other, so their sum is the wait until the agent can be heard. `kind` is `phone` or `web`. `router_agent_startup_failures_total{stage, kind, cause}` counts the stage a start-up stopped in: `error` where a session is counted under a `create_*` reason, `timeout` for an outgoing connection not up within 30 s. Only sessions on a Stream call the router joins are counted: not text sessions, audio sockets or simulations (AI-2832, #1794).
+
+### The router counts silent and one-way voice sessions
+
+`/metrics` serves `router_silent_sessions_total{case, kind}`: each voice session somebody besides the agent joined, once at its end under each case it is in. For the caller's side: `no_inbound_audio` (no audio frame came), `silent_inbound_audio` (frames came, none reached about -48 dBFS) or `no_words` (audible audio, but the transcriber wrote no word; not judged on a speech-to-speech model). For the agent's side: `no_audible_outbound` (the reply was queued at the call's track, which took no audible frame of it). `kind` is `phone` or `web`. A web caller whose microphone was off for the whole call counts as `no_inbound_audio` or `silent_inbound_audio`, like a broken media path. Calls are not ended or changed. The definition is in `acceleration/internal/agent/silence.go` (AI-2828, #1792).
+
+### The router counts how phone calls end
+
+`/metrics` serves `router_phone_call_outcomes_total{vendor, direction, outcome}`: each inbound and placed call once, when its leg first ends, under its stored outcome or as `dropped`, an answered call whose agent left it on the line (stopped, failed, or the router shut down) before the caller hung up. A network or vendor cut is not told apart from the caller hanging up. What a dropped call is, and what is not detected, is in `acceleration/internal/phone/outcome/AGENTS.md` (AI-2780, #1783).
+
+### The router counts carrier KPIs per phone vendor
+
+`/metrics` serves `router_phone_call_sip_responses_total{vendor, direction, code}`, each placed call's final SIP response where the vendor reports one (Twilio, Vonage, Bandwidth rejections, a customer's own SIP trunk), `router_phone_post_dial_delay_seconds{vendor, direction}` (Vonage's ringing event and the router's own SIP bridge), and `router_phone_short_calls_total{vendor, direction}`, answered calls under 6 s. A dial the vendor refuses is counted `refused` in `router_phone_call_outcomes_total`. What each vendor reports is in `acceleration/internal/phone/outcome/AGENTS.md` (AI-2830, AI-2905, #1793).
+
+### The router counts its sessions and how they end, whose fault it was and at which stage
+
+`/metrics` serves `router_sessions_active`, the sessions each router process holds, and `router_session_ends_total{reason, failed, fault, stage}`, each session end once, one series per reason. Every end reason is listed in `session.EndReasons` (`acceleration/internal/session/timeout.go`) with its fault (`none`, `caller`, `router`, `vendor`, `carrier`, `customer_config`, `customer_credit`) and stage (`starting`, `ringing`, `conversation`); `failed` is `true` for `start` and every `create_*`, `agent_failed` and `model_*` reason. A session's record gains `end_fault` and `end_stage`, and a session stopped through the API, ended by a shutdown or failed now keeps `closed`, `shutdown`, `agent_failed`, `model_failed`, `model_config_refused` or `model_no_credit` where it kept nothing; the six reasons kept before keep their values. A session that failed to open counts as `create_failed`, `create_vendor_failed`, `create_config_refused`, `create_no_credit`, `create_no_video`, `create_no_call_type` or `create_no_channel_type` (AI-2779, #1782; AI-2831, #1796; AI-2949).
+
+### Vendor rate limits per key: refusals and headroom
+
+`router_vendor_rate_limited_total{key_var,key}` counts every 429 a vendor answers on one of the router's own keys, on a request or a websocket handshake, by the variable the keys were read from and the key's place in the pool (never the key). Anthropic's 429 for a spent monthly cap is not counted. `router_vendor_ratelimit_remaining{key_var,key,limit}` holds the last headroom a vendor reported: OpenAI's `x-ratelimit-remaining-*` headers and its Realtime `rate_limits.updated` event, Anthropic's `anthropic-ratelimit-*-remaining` headers, and ElevenLabs' concurrency headers. A customer's own key is in neither. Headers are read from the responses the router already gets (AI-2833, #1781). Each key's 429 count is served at 0 from when its pool is built, and from start-up for OpenAI, Anthropic, ElevenLabs, Cerebras, xAI, Together, Fireworks, Deepgram, Google Gemini, Cartesia and OpenRouter, so an alert on it reads 0 before the first 429, not no data (AI-2930).
+
+A table variable the deployment leaves unset is served too, as one series at 0 under `key="none"` (AI-2940, #1810).
+
+### The router counts each vendor failover
+
+`router_failovers_total` counts each time the router moved work off a provider that failed, by `modality`, the `provider` that failed, `stage` (`start` and `use` at request start in the walk, `session` for an STT session, a voice or an LLM response another candidate took over mid-session) and `reason` (`vendor`, or `request`, `customer_key` (the customer's own key or `custom` model) and `cancelled` for failures that are not the vendor's). A failure nothing replaced is no failover (AI-2781, #1785).
+
+### Postgres pool and Redis saturation on /metrics
+
+`/metrics` serves `router_db_pool_in_use_connections`, `router_db_pool_idle_connections`, `router_db_pool_max_open_connections`, `router_db_pool_waits_total` and `router_db_pool_wait_seconds_total`, by `pool` (`shared`, `shard` when this shard has a database of its own, `peer` for another shard's) and `shard` (its name in `postgres.shards`). It also serves `router_redis_command_seconds{client}`, each round trip to Redis (one command or one pipeline), and `router_redis_command_errors_total{client}`, the ones that failed, where `client` is `shared` or `shard`. A missing key and a command its caller cancelled are not errors, and subscriptions are not timed. Only the router generation serving `/metrics` is read, so a hand-over never adds two generations up (AI-2827).
+
+### Turn latency on /metrics
+
+`router_agent_turn_latency_seconds{leg,pipeline}` is a histogram of how long a caller waited for the agent's reply. `leg` is `roundtrip` (last transcript revision to first audio published), `speech_end_to_audio` (that plus the transcriber's endpointing) or `speech_end_to_audible` (to the first frame the call's track took); `pipeline` is `cascade` or `native`, the one the turn started on; under `native`, `roundtrip` runs from the model's speech-stopped signal and `speech_end_to_audio` equals it. Only caller turns are observed, and a leg a turn never reached, such as a reply interrupted before its audio, is left out rather than counted as zero. Buckets run 200 ms to 10 s with a line at 1.2 s. `turn_latency_hourly` is unchanged (AI-2826, #1780).
+
+### The router's metrics show its own API requests
+
+`/metrics` has `router_http_requests_total{method,route,status}`, every request the API answered by route template and status class, and `router_http_request_seconds`, how long request/response answers took to begin. Sockets and streams are counted but not timed (#1786).
+
+### API latency on /metrics without the route label
+
+`router_api_latency_seconds{status}` is `router_http_request_seconds` with the `status` class as its only label and the same buckets, so a monitor or an SLO reads API latency at a few series per pod instead of one per route. The class is the API's own (`2xx` to `5xx`) or one a connection proxy passes on from a provider, so at most 8 classes are timed, 112 series per pod. The route-keyed histogram is unchanged (AI-3032).
+
+### A server sends a person's photos on respond
+
+`POST /v1/agents/sessions/{id}/respond` takes `images`, as `createResponse` and the session socket's `respond` already did. With a `request_id` they are data URIs, at most 8, uploaded to the conversation's channel and shown on the person's message, and the model sees them with that question alone. A retry with the same id, text and photos is the same question. Unlike `createResponse`, the answer is still the command's receipt with the person's and the reply's message ids, and `client_id` still addresses the install's tools, so a server that sends what a person typed on their behalf can now send what they photographed too. Text and photos together are held to the same 1 MiB as on `createResponse` when no voice note is sent. In the PHP and Python SDKs, whose generated request classes take positional arguments, `images` comes after `request_id`: their generators now keep each parameter where it was released and add new ones after, so `new RespondRequest('question', null, 'device-1', 'request-1')` and `RespondRequest("question", UNSET, "device-1", "request-1")` still mean what they did.
+
+### Work is sold at its cost × 1.08
+
+`pricing.PriceFactorBps` is 10800, down from 12000. Every entry written without a price of its own is priced at its vendor's rates × 1.08: a price list's first load and the items a release adds that the list has never priced. An amount a vendor quotes outright, such as a number's monthly rental, is charged at it × 1.08 too. A million tokens that cost the vendor $1 are $1.08, and still $0.20 on the customer's own key (`pricing.BYOKFeeBps` is unchanged). No price already in a list moves with the factor: each deployment's stored prices are lowered through the management API, by a price change of their own (AI-2946).
+
+### The link says how much of the number's past the user reads
+
+`PUT /v1/agents/users/{user_id}` takes `include_phone_history` and `phone_history_since`. `true` gives the user everything the number ever said. `false` gives what it says from the request on. A time gives what it said from then on. With neither field, a new link starts at the link, and the same number again keeps what was stored. The boundary covers the user's episode cards and the history a session on the number's SMS, WhatsApp or iMessage thread is handed, which until now held the whole thread. A conversation that started before it is left out whole. `true` with a time, or a time in the future, is a 400. `GET /v1/agents/users/{user_id}` answers the number and the boundary as stored. A thread whose number is linked to nobody is handed all of it, as before (AI-2861, #1790).
+
+### Usage reads name who started the work `origin`
+
+A usage row's "who started it" is a public API key or, for work no key started, an origin such as `hook:chat`, `phone:inbound` or `job:<name>`. The API called it `api_key` and `api_key_id`, so `api_key_id=hook:chat` read as a key that is not one. Its public name is now `origin`: `listUsageEvents` and `getSpend` take `origin` in the query, each `UsageEvent` answers `origin`, and `getSpend` groups by it with `group_by=who:origin`. The usage service's `listUsage` and `readAccountUsage` take `origin` and answer it on each event. The old names are gone (see Breaking Changes). Limits and grants keep `api_key_id`, since they only ever name a key (AI-2811). A query parameter tagged deprecated is marked `deprecated` on the parameter itself in both specs, so the generated JavaScript and Go clients flag it (AI-2812).
+
+### The operator hears of each organization's first money limit
+
+With `ROUTER_LIMITS_SLACK_TOKEN` and `ROUTER_LIMITS_SLACK_CHANNEL` set, the router posts to that Slack channel the first time each organization is refused at its credit, at Stream's spend hard limit for the day or the month, or at one of its own spend limits. In `shadow` it posts what would have been refused, and says the work was admitted. Each post names the organization, its tier, the app and the refusal as the caller was answered. It is sent once per organization and kind of limit across every router: the router that writes the organization's `limit_notices` row posts it, and one whose post failed is posted by the next router to sweep. A suspension, a user's own limit and a money check that could not be read are not posted (AI-1918). A post from anywhere but production starts with its `SENTRY_ENVIRONMENT` in capitals, such as `[STAGING]`; production's has no tag (AI-1918). `ROUTER_LIMITS_APP_URL` and `ROUTER_LIMITS_STAFF_URL` add links to the app's page and the operator's, as URLs in which `{organization}` and `{app}` stand for the ids (AI-1918).
+
+### The router reads a page into Markdown
+
+`POST /v1/ocr` takes a JPEG or PNG of a page, up to 10 MB, and answers with its text as Markdown, its headings, lists and tables kept. `ocr-default` asks Mistral OCR 4.1 first and fails over, after 45 seconds or an error, to gpt-6-luna and then gemini-3.8-flash. It never fails over to a model that cannot see a picture. `options.target` names another shortcut, `ocr-vision` among them, or one model, as the other modalities do, and `options.data_policy` applies the ZDR and region rules. Each page is one usage row with the model that read it: Mistral's is priced by the page at $4 per 1,000, and a vision model's by the tokens it took. A request is checked against the spend limits before the page is sent. A page every model failed is a 200 with `status: failed` and an `error_code`. `GET /v1/ocr/providers` and `GET /v1/ocr/routes` list the models and shortcuts (AI-2611).
+
+### Knowledge takes PDF and office files
+
+`POST /v1/agents/knowledge/files?namespace=…` takes a PDF, a Word document (DOCX or DOC), an Excel workbook (XLSX), an RTF or OpenDocument text file, or Markdown or plain text, up to 50 MB, as `multipart/form-data` in a part named `file`. It answers 202 with the document `pending`, and reads it in the background into Markdown that keeps its headings, lists and tables; each passage's source names the page it is from (`manual.pdf > p. 7`). A page that is only a scan is read from its picture through `ocr-figures` and billed as `POST /v1/ocr` is. A document now has a `state` (`pending`, `indexed` or `failed`), and a failed one an `error` that says why: a password, a damaged file, or no text at all. A file whose first bytes are no document, a photo say, is a 400 at once, one over 50 MB a 413, and one from a customer who may spend nothing a 402, as a text ingest is. Uploading the same source again replaces the document, whose old passages are still found until the new file is read. Text posted to `POST /v1/agents/knowledge` is unchanged and `indexed` at once. The files wait in the bucket `ROUTER_KNOWLEDGE_BUCKET_URL` names, and are deleted once read; a router without one answers 503 `not_configured` (AI-2600).
+
+### Knowledge reads the charts, diagrams and pictures in a file
+
+A file uploaded to a knowledge base is read for what its figures show as well as for its text. A PDF page that is a tenth or more charts, diagrams or pictures is drawn and read for them, and what was read follows the page's text: each figure's words, then a quote that opens with `> **Figure:**` and says what it shows. Words the page's text already has, such as a chart's labels or the page written out again, are not added twice. A table of text, a logo and a tinted page are not figures. A scanned page is read for its text and its figures together. The pictures in a Word, OpenDocument or Excel file (PNG, JPEG and GIF, 100 pixels a side or more, each once) are read the same way, and what was read stands where the picture was. Word's own EMF and WMF drawings, Excel's charts, and the pictures in DOC and RTF files are not read. The new `ocr-figures` shortcut asks GPT-6 Luna, Claude Haiku 5.5 and Gemini 3.8 Flash in that order, then Mistral OCR for a scan's text alone; Claude Haiku 5.5 is a new OCR model, at its LLM rates. At most 500 pages and pictures of a file are read, and each is billed as a `POST /v1/ocr` call. A figure no model could read is left out, and the file is still indexed. `POST /v1/ocr` takes `options.figures`, which has the page's figures summarised too and tries the vision models before Mistral OCR (AI-2600, AI-2611).
+
+### A reply can be UI the agent writes
+
+An agent can answer with UI rather than text, written in a fenced block of its reply whose info string is `ui:<format>` or `ui:<format>@<version>`, or OpenUI's `openui-lang`. The router knows no format: it sends the block to Stream Chat as the message's `custom.ai_ui` when it fits in the message's custom data, and the words around it as the text, which push notifications, external threads and clients that cannot show the UI show instead. A person's message keeps a block they wrote as their words. StreamChatAI's generative UI shows it in place of the text. What the person does in it comes back with their next message as `ui_action` on `POST /v1/agents/sessions/{id}/responses`, which their message carries as `custom.ai_ui_action` and the model is told after their words, with the opening words of the reply it was in. Go has `client.UIAction`, Swift `Responses.create(_:uiAction:)`, JavaScript `responses.create(text, { uiAction })`, Kotlin `Responses.create(text, uiAction = ...)`, whose SDK now depends on Stream Chat 7.18.0, and Dart `responses.create(text, uiAction: action.toJson())`.
+
+The `swift_assistant` example plans a trip as interactive UI, in A2UI or OpenUI, as its settings choose: a map, the person's own calendar for those days, a tab per day and a form to change the plan, drawn with the app's own components.
+
+### The app chat writes episode cards to the person's omni-channel
+
+Under an agent config with `episode_cards` on, a person's message in a plain `agent` channel of the app chat now opens an episode, as a call or a Slack thread does. Its card (source `chat`) goes to the person's omni-channel and names the channel the chat is in. The person is the Stream user who wrote, in the Stream app the message came from. One run of messages is one episode and one card; after `episodes.idle_after` without a message, the sweeper closes it and writes its summary. A thread channel, an omni-channel, an incognito session and a call's session open none. A config with `episode_cards` off writes nothing new; a message in a chat a session has answered before reads the config once, as a chat's first message did before (AI-2632, #1701).
+
+### The person's own device reads their app chat's cards
+
+Under an agent config with `episode_cards` on, a session the person's own app opens with their user token now starts with their episode cards, as the app chat's session does: the cards of that Stream user, in the session's Stream app, under that agent config. Text and voice sessions both read them, unless somebody else reads the answers: a conversation shared with its members or with any other member, or a call anybody else is on, reads none. A call with a phone number on it still reads the number's. A guest, an anonymous caller, a backend naming a user, and a scheduled task's session read none. Neither this session nor the app chat's reads any card in a Stream app whose auth checks are off, or one Stream cannot be asked about. A config with `episode_cards` off reads nothing new (AI-2709, #1727).
+
+### A personal conversation takes a video with a question
+
+`POST /v1/agents/sessions/{id}/responses` takes `videos` with a `request_id`, where it was a 400 ("a request id carries text and images, not videos"), so a session with a user can be shown a clip. The model gets the clip's frames with the question, each with the moment it was taken. The person's message shows only what they typed and their photos. A retry under the same `request_id` does not fetch or sample its videos again and does not reach the model again. Without a `request_id`, a personal conversation still refuses the question, now before any video is fetched. Go's `Responses.Create` now sends a request id with clips when no photos go with them. `VideoSource.url` names the containers it takes: MP4, MOV, 3GP, MKV and WebM (AI-2515, AI-2508).
+
+### Users behind one address each have their own quota
+
+A quota a customer set was also counted against the address a device called from, so every
+user of an app behind one IP address, an office or a carrier's NAT, shared one user's quota,
+and the refusal named a user who had not spent it. A customer's quota is now counted per user
+only. The address still answers for the router's own default limits, the guard against a
+backend minting a fresh user id per request (AI-2187).
+
+### A knowledge lookup is priced by the bytes it searched and returned
+
+A turbopuffer lookup was priced at a flat fee per request, turbopuffer's 1.28 GB query
+minimum, so a lookup over a larger base cost more than it was billed. It is now priced by the
+bytes turbopuffer billed it for searching, which include that minimum, and by the bytes it
+returned, at turbopuffer's list rates (AI-2187).
+
+### Cached speech-to-speech tokens the vendor did not split are billed at the cached rate
+
+A speech-to-speech reply whose vendor reports a cached total but no split of it by modality, such as an OpenAI-compatible realtime dialect without `cached_tokens_details`, now has the cached tokens shared out across text, audio and image in proportion, and priced at each modality's cached rate rather than its fresh one. A model with no cached rate, such as Gemini Live, keeps them at its modality rates, as Google bills them (AI-2187).
+
+### A sonar search keeps what Perplexity said it cost
+
+A search answered by a Perplexity sonar model now records the `usage.cost.total_cost` Perplexity sends, its tokens and request fee together, on the row as the vendor's cost (`vendor_cost_micros`), so the price list can be checked against it. The search is still priced by the request (AI-2187).
+
+### A user who has spent their day still reads their sessions
+
+A device caller whose daily quota is spent is no longer refused a read: `GET` of a session, its responses and the rest answer as before, with `X-Quota-Remaining: 0` and the other quota headers. Opening a session, a turn, a run and a socket are still a 429, as is any other write (AI-2187).
+
+### Releasing a number bought moments ago says to try again
+
+`DELETE /v1/phone/numbers/{e164}` answers a 409 `phone_number_settling` when the vendor refuses to give back a number bought in the last minute, which it is still setting up: Telnyx refused one 4 seconds after its purchase and took the same release 13 seconds later. The number stays held, so the same release can be sent again. Any other vendor failure is still a 503 `phone_vendor_failed`. Both are now listed on the operation (AI-2187).
+
+### A price change writes the BYOK price beside a new item
+
+`POST /v1/manage/price-lists/changes` now writes a new `llm`, `knowledge` or `sandbox` item's BYOK entry with it, at a fifth of the vendor's rates, as the price files do, so work done on the customer's own key is never left unpriced. An item withdrawn has its BYOK entry withdrawn too. A BYOK entry the change sets itself, or one already in force, is kept. A renamed item's BYOK entry keeps the old one's SKU. The preview shows the BYOK entries the change would write, and a change sent again under its idempotency key is still answered with the first (AI-2187).
+
+### Usage rows say where the work ran and whether on the customer's own key
+
+Every `requests` row and usage event now carries `region` and `byok`, the priced item's, whether or not an entry priced it, so spend splits by region and by the customer's own provider keys, and unpriced work, which has no SKU, still says where it ran. The organization's usage listing in the usage service shows both. Rows and events from before read empty and false. Migrations `20261207120000_requests_region_byok` (router) and `00006_usage_event_region_byok` (usage service) add the columns with constant defaults, rewriting no row (AI-2187).
+
+### A session's runtime is priced in its region
+
+Runtime rows (`modality: runtime`) are now priced by the entry of the session's region: an `eu` agent's time is priced by `runtime/stream/*` in `eu`, never by the `us` one. A price list with no `eu` runtime entries leaves an `eu` session's time unpriced, so add them, free or priced, before an `eu` agent opens a session (AI-2187).
+
+### A voice note sent with a question is transcribed and answered
+
+`POST /v1/agents/sessions/{id}/responses` takes `audio`, a voice note by URL or base64 data URI of at most 8 MiB, and `text` may then be empty. The router transcribes it in the session's languages before the turn starts, billed to the session's customer, and the agent answers what was said, after any text. In a conversation kept in Stream Chat the person's message carries the transcript and shows the voice note. A note that is not audio, is too big, holds no words, cannot be fetched or is refused for money is refused before any turn starts. Go: `client.VoiceNote{URL}` on `Responses.Create` (AI-2518). `POST /v1/agents/sessions/{id}/respond` takes the same `audio`, heard and refused the same way, and `text` may be empty with it. Empty text without `audio` there is now a 400 `invalid_request` ("there is nothing to answer"), as on `responses`, where it was a 400 `validation_failed` (AI-2549).
+
+### A photo sent in an agent's chat channel reaches the model
+
+A photo a person sends in a plain `agent` channel is now answered. A running session the router answers shows it to its model, with or without text, or tells the model to say it cannot see it. A dispatch worker gets a photo sent with text: its URLs come in `images` on the `message` frame (`stream.InboundMessage.Images` in Go), and Go's `Conversation.Respond(text, images...)` and `agents.Dispatch.Answer` pass them on to the model. A photo sent without text is not handed to a worker yet. A video or a file sent alone is still not answered (AI-2521, AI-2522).
+
+### A voice recording sent in an agent's chat channel is heard
+
+A voice recording (a `voiceRecording` or `audio` attachment) a person sends in a plain `agent` channel is now answered. The router transcribes it once per message, as it does a voice note sent with a question. The transcription is billed to the session that answers, or to the channel's agent and the person who sent it while no session runs. The recording then reaches the answering model or dispatch worker as text: what was typed, then what was said. A worker gets the transcript in `text` and needs no change. A recording that cannot be fetched or heard is answered with a short reply that the agent could not listen to it. Nothing is transcribed when no worker is connected to answer. A recording the agent shows on a message it wrote is never heard. In a thread channel (Slack, SMS) a recording alone is still not answered (AI-2570).
+A photo a person sends in a plain `agent` channel is now answered. A running session the router answers shows it to its model, with or without text, or tells the model to say it cannot see it. A dispatch worker gets a photo sent with text: its URLs come in `images` on the `message` frame (`stream.InboundMessage.Images` in Go), and Go's `Conversation.Respond(text, images...)` and `agents.Dispatch.Answer` pass them on to the model. Python and JS workers read them too, into `InboundMessage.images`, and `Dispatch.answer` in each passes them on under the message's request id (AI-2649). A photo sent without text is not handed to a worker yet. A voice note, a video or a file sent alone is still not answered (AI-2521, AI-2522).
+A photo a person sends in a plain `agent` channel is now answered. A running session the router answers shows it to its model, with or without text, or tells the model to say it cannot see it. A dispatch worker gets a photo sent with text: its URLs come in `images` on the `message` frame (`stream.InboundMessage.Images` in Go), and Go's `Conversation.Respond(text, images...)` and `agents.Dispatch.Answer` pass them on to the model. Python and JS workers read them too, into `InboundMessage.images`, and `Dispatch.answer` in each passes them on under the message's request id (AI-2649). A photo sent without text is handed to a worker too, with an empty `text` and the photo in `images`; a worker on an SDK from before this answers it with an empty text, which the router refuses, so the person gets no reply, as when the photo was never handed over (AI-2652). A voice note, a video or a file sent alone is still not answered (AI-2521, AI-2522).
+
+### Rust and PHP dispatch workers pass a message's photos to the model
+
+A message frame's `images` reach the Rust worker as `InboundMessage.images` (`InboundImage { url, mime_type }`) and the PHP worker as `InboundMessage->images` (`InboundImage`). An entry that is not an object or has no string `url` is dropped. `Dispatch::answer` (Rust) and `Dispatch->answer()` (PHP) send them as the response's images, on the message's own request id. `create` with images still sends no request id (AI-2651).
+
+### .NET and Ruby dispatch workers show a message's photos to the model
+
+A .NET or Ruby worker reads the photos of a dispatched message (`InboundMessage.Images` in .NET, `InboundMessage#images` in Ruby, each a URL and its MIME type), and `Dispatch.AnswerAsync` / `Dispatch#answer` pass them to the model with the message's request id, as Go does. A message of text alone is answered as before, and `Responses.CreateAsync` / `responses.create` with images still send no request id (AI-2650).
+
+### A custom connector's server instructions reach the agent
+
+The `instructions` a custom connector's MCP server (`custom_…`) sends when a session opens it are added after the agent config's own instructions, as for a server under `mcp_servers`: under a line naming the binding and its tools (`crm__*`), cut to 4000 bytes per server, and only when the session offers at least one of its tools. A built-in connector's are still left out. The instructions are read when the session opens; a binding the session opens later, after a login during the conversation, adds none (AI-2525).
+
+### A number or a 10DLC registration is paid for before it is bought
+
+`POST /v1/phone/numbers` books the number's first month out of the organization's credit before the vendor is asked, and the 10DLC brand fee, campaign fee and the campaign's first months are booked before each is registered. A use case whose fees the credit does not cover is not submitted. Credit short of the booking is a 402 `insufficient_credits`, in every `ROUTER_LIMITS_MODE`, `off` and `shadow` included, so it is not just logged. A number with no price in its offer needs some credit. What is booked counts against the credit and the spend hard limit of every router sharing the Redis until the purchase is billed, or is released when it fails. A booking left by a router that stopped expires after an hour and is counted in `router_bookings_expired_total`. `router_bookings_refused_total{reason}` counts refusals (AI-1884).
+
+### Juno on the web
+
+`examples/voice_agents/react_assistant` is Juno in a browser: React and Vite over the JS SDK and `stream-chat-react`'s AI components, with swift_assistant's agent, `configure` and backend, as the Android app has. Its conversations are the router's, in a drawer that lists, searches, opens and deletes them, and a new one has no session until it is first written to. The chat is `AIConversation`, with the reply's reasoning and steps, copy, share and rating under it, photos from the composer, Think harder, and the composer floating over the conversation. The page answers `get_local_context`, `get_location`, `list_events`, `add_reminder` and `send_email`, keeping its own calendar since a browser has none. Voice mode starts voice on the open conversation, with `VoiceGlow`, captions, a camera button with a preview of what Juno sees, and a line when the agent fails on the call. A connector's sign-in opens in a popup and comes back to `connected.html`, the session's `return_url`; Not now is `session.declineLogin`.
+
+### The JavaScript SDK catches up with the Swift and Kotlin client SDKs
+
+`session.conversation` follows a conversation the way Swift's and Kotlin's `conversation` does, beside `session.state` and with the same `get` and `subscribe`: its `turns` (what the page typed, what was transcribed on the call, the agent's replies as they were written), `failure` (what the agent last reported going wrong, with `failureContext` naming the part and `failureAt`, until it next hears, answers or speaks), `approvals` (the calls waiting for the person, now told when they change, a cancel by the model included), and `connected` with the `socketError` that stopped the socket; `session.failure` says the same. `session.declineLogin(toolCallId)` is the Not now of a connector's sign-in on its `awaiting_authorization` step, and `connectorScopeRequiredOf(event)` reads a `connector_scope_required` event. A voice session's snapshot keeps why joining, muting or the camera last failed as `failure`. A tool shows the model pictures by returning a `ToolOutput` (`text` and `images`). `sessions.query` and `search` take `createdSince`, `createdBefore`, `custom` and `sort`; `memory` on a new session is remembered for the user `setUser` named, never another a page names; `returnUrl` names where a sign-in goes back to, as on the phones; `sessions.update`, `startVoice`, `stopVoice`, `close` and `fork` take a session by its id; `VoiceSession.attach(api, sessionId)` joins a session's call by its id with a watcher of its own; `api.router({ config, tags }).search(query)` searches, the one routed modality a device may reach; `api.scheduledTasks` lists, reads, changes, pauses, resumes and deletes the user's scheduled tasks and reads their runs; and `api.clearUser()` signs out, while `api.setUser(guest)` acts as a guest. `session.events()` can now be read by several loops at once, each told everything from when it started, and one that falls 256 events behind is ended rather than left with a hole.
+
+A page that reaches a router by `customerId` and names its user with `setUser` is now that user: it says `stream-auth-type=jwt`, so the router lists only that user's conversations rather than every user's, and `serverSide` is false. A client given `userId` instead stays the app's backend acting for that user.
+
+### The JavaScript SDK works with stream-chat 9 and 10
+
+`@stream-io/stream-agents` takes `stream-chat` `^9.0.0 || ^10.0.0-0` as its optional peer, release candidates of 10 included, where `>=9.0.0` refused them with `ERESOLVE`. One build reads a Chat message by its shape, never by version: `LiveReasoning`, `session.speech.heard` and the check for a reply still being written read `reasoning`, `turn_id`, `generating`, `source` and `ai_generated` at the top level as 9 has them or under `custom` as 10 does, so on 10 a reply's thinking is whole again rather than its opening alone. `client.use({ chat })` takes 10's `StreamChat`, which names its user `userId`, and a client the SDK connects itself on 10 carries the user's own fields from `setUser` under `custom`, as 10 takes them.
+
+### A session sets how many tool rounds a reply may chain
+
+`max_tool_rounds` on a new session (`POST /v1/agents/sessions`, or `stream.Config.MaxToolRounds` in Go) is the reply to a tool result, counted since the user last spoke, that is offered no more tools and told to answer from what the tools returned. Left out or zero it is eight, on a call and in text alike. A negative number never withdraws them, for a written conversation that runs a long chain of lookups. An agent config and `POST /v1/agents/runs` do not take it yet.
+
+### A Flutter app on a call can show the agent its camera
+
+`VoiceSession.join(camera: true)` or `setCameraEnabled(true)` in `vision_agents_rtc` now lets the agent look through the phone's camera, as the Swift, Kotlin and JS SDKs do. When the agent's `vision` skill asks what the camera shows (`get_video_frames`), the session answers with pictures of the call's own video, taken then, as JPEGs. Nothing is taken until the agent asks. A camera with nothing to show is said as the answer, so the agent asks the person to show it again; with the camera off the session does not answer, leaving the call to a video worker in the backend. Unlike the other SDKs, which keep the last few seconds, the pictures are taken just after the question rather than just before it. `vision_agents_rtc` now depends on `image` (#1449).
+
+### First output latency by model
+
+`router_first_output_seconds` gains a `model` label, so one provider's models have their own latency. A custom model is labelled `custom`, as in `router_requests_total`. `router_request_seconds` is unchanged (AI-2443).
+
+### Where an LLM request's first token time goes
+
+`router_llm_stage_seconds{provider, model, stage}` splits it into `router` (from `Session.Create` to the provider call), `connect` (dial and TLS of a new connection), `wait` (request written to response headers) and `stream` (headers to first token); `router_llm_connections_total{provider, reused}` counts pooled and new connections (AI-2498).
+
+### The Python SDK sets spend limits, puts users in teams and tags their work
+
+`plugins/stream` gains `api.spend_limits` (create, update, delete, list, grant, revoke, usage and reset), `api.teams` (`set_limit` creates or updates a team's limit in one call, `remove_limit`, `usage`, `grant` and `list`), `api.account` (the balance and Stream's `spend_hard_limit`, and the credit history) and `api.usage.spend`. Amounts are dollars as a `Decimal`, an `int` or a `str`, never a float.
+
+A user is in the team its token names: `api.create_user_token("user-42", team="finance", usage_categories=["project:onboarding"])` for a device, `api.for_user("user-42", team="finance")` for a backend running work for that user, and `stream.Client(team=..., usage_categories=...)` for the client's own work. A team or category the router would refuse raises `ValueError` before anything is signed.
+
+Every request from `plugins/stream` sends `X-Stream-Client: sdk`, as the Go SDK does, so the audit log records its changes as `sdk` rather than `api`.
+
+### `router replicate --resume` cuts a move over
+
+`router replicate` marks each scheduled task it imports paused because it was active on the source, and imports a campaign running there as paused and marked too. A change carried later sets the mark again from the source's state, so a task the user paused there stays unmarked. A pause or resume here, by the user or the agent, clears the mark. The cut-over is three steps: a last `router replicate --once`; stop the source delivering (never by pausing its tasks before that last `--once`, which clears the marks); then `router replicate --resume --as <app id>`, which reads only this deployment and takes no `--from`. It resumes exactly the marked tasks, each from its first occurrence after the cut-over, and leaves the ones the user paused alone. A marked task whose agent config is deleted or missing here stays paused and loses the mark; the command prints how many. A user holds at most the config's `max_tasks_per_user` active tasks (25 when unset), as with a resume over the API: where tasks the user made here before the cut-over leave less room than the move brought, the oldest are resumed, the rest stay paused and marked, and the command prints how many; run it again once the user has made room (AI-2407). It lists each marked campaign with `POST /v1/agents/campaigns/{id}/start`: a campaign rings only from the router that started it, so it is started on the destination (AI-2025, AI-2026).
+
+### An iMessage photo reaches the agent
+
+A photo sent over Linq, with or without a caption, reaches the agent: the bridge writes it as an image attachment on the person's message in the thread channel, and the agent sees it. A video, an audio file or a document is not passed on; its caption is answered. A connection takes `linq` revision 3 when its API key is saved again (`PUT /v1/agents/connections/{id}/credentials`). A channel manifest reads a message's files with `messages.media` (`url` and `mime_type`) (AI-2094).
+
+### A photo in a thread channel reaches the agent
+
+A message in a `thread-` channel with an image attachment (`type: image`, `image_url` or `asset_url`), with or without text, is answered, and the agent sees the photo; an agent with no vision skill and a model that takes text alone says it cannot see it rather than staying silent (AI-2093).
+
+A later turn in the thread knows the photo was sent: the history it reads back says so beside the text, as chat history does (`[sent with a photo, not shown again]`), and keeps a message that was only a photo. The photo is not fetched or handed to the model again; the agent's reply to it says what it showed (AI-2095).
+
+### Every SDK tells the agent its callers' timezone
+
+A session can name the zone of the person on it, so the agent tells the date and the hour in that zone and a time the person gives is theirs. One agent serves callers in many zones, so the zone is named per session or call, over an optional agent-wide default:
+
+- **Python:** `Agent(timezone=...)`, and a `timezone` on `join`, `answer`, `outbound_call` and `chat` that wins over it. `SessionOptions.timezone` in `plugins/stream`. A pipeline that runs locally refuses one, since nothing there would tell the model.
+- **Go:** `agents.Options.Timezone`, under `SessionOptions.Timezone`.
+- **JavaScript:** `AgentOptions.timezone`, under a call's `timezone` (`CallOptions`). In a browser, `sessions.create` sends the device's zone when the app names none; `timezone: ""` sends none.
+- **Swift and Kotlin:** `SessionOptions.timezone` is now the device's zone unless the app sets one; `nil` (`null`) sends none.
+
+A device's zone is only sent when it is an IANA name, such as `Europe/Lisbon` or `UTC`: an offset such as `GMT+05:30` is left out rather than have the session refused. A zone the app names is sent as it is. With none, the router falls back on the user's stored zone, then the agent config's `scheduling.default_timezone`. Dart is unchanged: its standard library has no IANA zone name, so the app passes one, for example from `flutter_timezone`.
+
+### A Node.js tool's parameters can be a Zod schema
+
+`parameters` in the JS SDK takes a Zod 4 schema, or any schema implementing [Standard JSON Schema](https://standardschema.dev) such as ArkType's or Valibot's, beside a JSON Schema written out. The model is told the JSON Schema it describes, and each call's arguments are parsed by it before `run`, which is handed what it parsed, typed from the schema; arguments it refuses fail the call with each one and why, which the model is told. A schema that describes no object, or a Standard Schema with no JSON Schema, is refused when the tool is registered. The SDK does not depend on Zod.
+
+### Go holds a tool's arguments to its JSON Schema
+
+Every call's arguments are checked against the schema the model was told before the function runs, and arguments that do not fit fail the call with each one and why, such as `/seats: maximum: got 12, want 9`. Struct tags describe more than `schema`: `enum`, `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`, `minLength`, `maxLength`, `minItems`, `maxItems`, `pattern`, `format`, `default` and `example`, and an invopop-style `jsonschema:"..."` tag. `tools.RegisterSchema` takes the schema as a `map[string]any`, raw JSON or another library's schema type, and the new `tools.RegisterWithSchema` takes one the same way and decodes the arguments into a struct.
+
+### Python describes a tool's arguments with Pydantic
+
+A function registered with `register_function` is described to the model by Pydantic from its signature: a parameter can be any type Pydantic knows, and `Annotated` with a `Field` adds a description or a limit. A function that takes one Pydantic model is given the model's fields as its arguments, and is handed the parsed model. Each call's arguments are checked and converted before the function runs; arguments that do not fit raise `ToolArgumentsError`, a `TypeError`, naming each one and why, which the model is told. `parameters_schema=` is unchanged. `pydantic>=2.7` is now a dependency.
+
+### Sandbox code reads BigQuery
+
+A `bigquery` binding with `sandbox: true` lets code in the session's sandbox call BigQuery's REST API (`https://bigquery.googleapis.com`) with `Authorization: Bearer $BIGQUERY_TOKEN`. Behind the egress proxy, GETs pass, and a jobs.query POST (`client.query_and_wait`) passes only when BigQuery's own dry run of it says it is one `SELECT`; a script, DML, DDL, `EXPORT DATA` and jobs.insert (`client.query()`) get 403. A connection made at revision 3 or earlier gives the sandbox nothing until it connects again (AI-2114).
+
+### Sandbox code reads Linear
+
+A `linear_app` binding with `sandbox: true` lets code in the session's sandbox call Linear's GraphQL API (`https://api.linear.app/graphql`) and file storage (`https://uploads.linear.app`) with `Authorization: Bearer $LINEAR_ACCESS_TOKEN`. The sandbox holds a placeholder, never the token. Behind the egress proxy, a POST to `/graphql` passes only when every operation is a query; a mutation gets 403, so code writes through the connector's tools. A `linear_app` connection made at revision 1 gives the sandbox nothing until it connects again. A `linear` (DCR) connection gets no sandbox access: Linear's API refuses its token (AI-2082).
+
+### A 1:1 iMessage chat can schedule reminders
+
+An agent answering a Linq (iMessage) chat is now offered the scheduling tools when the chat is 1:1: the latest message says `data.chat.is_group` `false`. The task belongs to the person who wrote, and comes back into the chat, `delivered_to` `imessage`. A group chat, a chat whose message does not say, and a chat linked before this release get no tools; a chat that becomes a group loses them, and its tasks fail `thread_gone`. Migration `20261116100000_channel_thread_people` adds the table `channel_thread_people` (AI-1867).
+
+### Customers list their usage events
+
+`GET /v1/usage/events` (`listUsageEvents`, server-side only) pages the usage events of the calling app, or with `scope=organization` of every app of its organization (`app_id` narrows it to one), newest first by `occurred_at` then `usage_id`: `UsageEventPage` (`items`, `has_more`, `next_cursor`) of `UsageEvent`, each with its `usage_id`, `occurred_at`, `app_id`, `api_key` (or the origin of work no key started, such as `hook:chat`), `user_id`, `team` (read off its `team:<name>` category), `usage_categories`, `agent_id`, `call_id`, `session_id`, `meter`, `provider`, `model`, `purpose`, `quantities`, `attributes`, `cost_micros`, `billable`, `success`, `error_code` and `tags`; never the tier, the cost at the vendor's rates, the price version or the producer. It filters by `from` (inclusive), `to` (exclusive), `meter`, `api_key`, `user_id`, and `team` or `category`, up to 200 a page (`limit`, 50 by default) continued by `cursor`. With `scope=app`, the default, an `app_id` other than the caller's is a 400, as are `user_id` with `scope=organization` and no `app_id`, `team` with `category`, and a cursor this list did not answer; with no usage service, or for an app in no organization, it answers 404 `billing_not_enabled`. A server-side caller's `api_key` and `user_id` query parameters filter, as on `getSpend`. The usage service's customer view gains `GET /v1/accounts/{organization_id}/usage` (`readAccountUsage`), `listUsage`'s filters and cursor without what only the operator reads, which the router reads (AI-1985).
+
+### Customers read their account, credit, teams and prices
+
+`GET /v1/account` (`getAccount`) answers the caller's organization's status, tier, balance (its credit less what it spent and what work in flight holds, the figure `X-Stream-Balance-Micros` says), granted and spent, the balance warning threshold with `balance_warning_source` (`tier`, `account`, or `organization_policy`, which wins) and `balance_state` (`ok`, `low`, `exhausted`), the settings the operator allows (`limits`) with those set for this organization alone named in `own_limits`, and the operator's spend hard limit with this window's spend and room (`spend_hard_limit`, absent when there is none); never why it is suspended. `GET /v1/account/credits` (`listCredits`) pages its credit entries, newest first, without the actor or the note, and with a reference only on an entry the payment processor wrote. `GET /v1/teams` (`listTeams`, `app_id` to narrow it to one app) lists every team a spend limit names or this month's work carried, with the apps that carried it, its spend in each current window and its limits; staff read any organization's with `GET /v1/manage/teams?organization_id=` (`manageListTeams`). All three are server-side only; the first two answer 404 with the new code `billing_not_enabled` on a router with no usage service, or for an app in no organization. `GET /v1/prices` (`getPrices`, tag `Prices`, any credential, a device's included) answers the price list in force at the rates customers are charged, with the change behind each entry, and what scheduled changes will set; it names no vendor rate, markup, unpriced item, source or author. `getSpend` takes `scope=organization` (every app of the caller's organization) and groups by who asked with `group_by=who:app`, `who:api_key`, `who:user` (`<app_id>/<user_id>` across the organization), `who:team` or `who:category`; a cost label named `app` is still `group_by=app`. `getLimitUsage` and `manageGetLimitUsage` take up to 100 subjects of one kind, by repeating `app_id`, `api_key`, `user_id`, `team` or `category`, and answer a list of `SubjectUsage` in the order asked, a list of one for one subject; `room_micros` of the spend hard limit now subtracts what work in flight holds. The usage service gains a read-only customer view on the ingest token, `GET /v1/accounts/{organization_id}`, `/credits` and `/teams`, which the router reads (AI-1985).
+
+### Forgetting an end user in the usage records
+
+`router usage forget-user --app <app> --user <user id> --actor <who> [--dry-run] [--settle 2m]` replaces an app's end user id with `forgotten:` and 32 random hex characters wherever the usage records keep it: the requests of every shard, the usage service's events and windows (through its new `forgetUser` management operation, `POST /v1/manage/users/forget`, then again after `--settle` for a batch shipped in between), the user's spend counters, holds and quota buckets in Redis (deleted by name), and in the shared database the user's own policy and user-level limits (deleted, so the app's defaults apply) and the id on their limit resets, grants and campaigns. Usage and cost stay under the app. It prints each step's count and writes one `end_user` audit row (source `cli`) naming the replacement and the actor, never the id; `--dry-run` prints the counts and changes nothing, and `--replacement <the id a run printed>` finishes a run that stopped under the same replacement. It needs `ROUTER_USAGE_URL` and the usage service's manage key in `ROUTER_USAGE_MANAGE_KEY`. Sessions, conversation history and `agent_logs` keep their own retention (AI-1826, #1259).
+
+### Juno on Android
+
+`examples/voice_agents/android_assistant` is the Android half of swift_assistant: Juno, talked
+to from an Android app with swift_assistant's agent, `configure` and backend. Its conversations
+are the router's, in a drawer that lists, searches, opens and deletes them, and a new one has no
+session until it is first written to. The chat is Stream Chat's AI components, with the reply's
+reasoning and steps, copy, share and rating under it, photos from the picker, and the composer
+floating over the conversation. The phone answers `get_local_context`, `get_location`,
+`list_events`, `add_reminder` (a calendar event with an alert) and `send_email`, asking for each
+permission the first time a tool needs it. Voice mode starts voice on the open conversation,
+with Stream's voice glow, captions, and a camera button with a preview of what Juno sees. Each
+new conversation's session names `io.getstream.visionagents.androidassistant:/connected` as its
+`return_url`, and the app opens a connector's sign-in in an Auth Tab, though Stream's Android AI
+components have no sign-in card to start one from yet. CI builds it beside the Kotlin SDK.
+
+### Kotlin sessions read their channel as Stream Chat keeps it
+
+`AgentSession.channelState(context, scope)` in the Kotlin SDK watches the conversation's Stream
+Chat channel on the client `chat(context)` opens and answers Stream Chat's
+`StateFlow<ChannelState?>`: its messages, oldest first, kept live by the client and watched again
+after a reconnect while the flow is held. `ChatClient.loadOlderMessages(cid, limit)` pages back
+into it. An incognito session, or a client connected as somebody else, is refused as by `chat`.
+
+### Kotlin apps manage the user's scheduled tasks
+
+`agents.scheduledTasks` in the Kotlin SDK lists, reads, changes, pauses, resumes and deletes the
+tasks agents hold for the user `setUser` named, and reads their runs, as Swift's does: `list`
+(filtered by `ScheduledTaskQuery`'s `state`, `configId` and `sessionId`, paged by cursor), `get`,
+`update` (title, schedule, `next` to snooze or skip one occurrence, `deliverTo` and
+`quietHours`), `pause`, `resume`, `delete` and `runs`. A schedule's `in` is spelled `after`,
+`in` being a Kotlin keyword. Making a task and running one by hand stay server-side only.
+
+### Kotlin sessions name where a sign-in goes back to
+
+`SessionOptions.returnUrl` in the Kotlin SDK is sent as the session's `return_url`, as Swift's
+`returnURL` is: the app's own scheme in reverse domain form, such as
+`com.example.app:/connected`, which the router hands a connector's sign-in back to. Left null,
+nothing is sent and the sign-in goes back to the dashboard, as before.
+`AgentSession.declineLogin(toolCallId)` answers such a sign-in with Not now, as Swift's
+`declineLogin` does: the router ends the call, runs nothing and tells the agent the person did
+not connect.
+
+### A Dart tool can answer with pictures
+
+`AgentTool.withPictures` in the Dart SDK takes a tool whose `run` returns a `ToolOutput` (`text` and `images`, each an `AgentImage`, both empty by default), as Swift's and Kotlin's `ToolOutput` do. A result with pictures is sent as `text` and `image_url` parts; one without stays a plain string (FLU-1126).
+
+### Dart sessions name where a sign-in goes back to
+
+`SessionOptions.returnUrl` in the Dart SDK is sent as the session's `return_url`, as Swift's
+`returnURL` and Kotlin's `returnUrl` are. Left null or empty, nothing is sent and the sign-in
+goes back to the dashboard, as before. `AgentSession.declineLogin(toolCallId)` answers such a
+sign-in with Not now: the router ends the call, runs nothing and tells the agent the person did
+not connect.
+
+### Dart sessions remember the user, and are listed by when they started
+
+`SessionOptions.memory` in the Dart SDK (a `SessionMemory` with `filter` and `appId`) has the agent remember the user the client was built for, as Swift's and Kotlin's `memory` do: it is sent with the client's own user id, and a client with no user id remembers nothing. `SessionOptions.timezone` is the zone the agent reads dates in. `SessionQuery` filters by `createdSince`, `createdBefore` and `custom`, and orders by `sort` (`SessionSort.updatedAt` or `relevance`). Each pubspec's `repository` points at the `accelerate` branch, and the README shows the `dependency_overrides` an app needs until the packages are on pub.dev (FLU-1126).
+
+### The Swift SDK catches up with the other client SDKs
+
+`SessionOptions` takes `custom`, `modelOverwrites` (a public `ModelOverwrites`: models, thinking, temperature, output tokens, verbosity), `memory`, which remembers for the user `setUser` named, and `timezone`. `session.fork(_:)` forks with `ForkOptions`' new `configID`, `description`, `custom`, `modelOverwrites` and `incognito`. `SessionQuery` filters by `createdSince`, `createdBefore` and `custom`, and orders by `sort`. `session.events()` hands each caller its own `AsyncStream` of events, `responses.unwind()` reads every item a page at a time, `say(_:interrupt:)` stops the reply in flight first, and `interrupt(requestID:)` stops one request. `agents.scheduledTasks` lists, reads, changes, pauses, resumes and deletes the user's scheduled tasks, and reads their runs.
+
+### Kotlin sessions remember the user and name their timezone, lists filter by date and label, and say can interrupt
+
+`SessionOptions.memory` in the Kotlin SDK (a `SessionOptions.Memory` of `filter` and `appId`)
+sends `memory` with `user_id` set to the user `setUser` named, as Swift's `memory` does, so a
+phone's session recalls what the agent learned about them and keeps what it learns; an
+incognito session still remembers nothing. `SessionQuery` takes `createdSince` and
+`createdBefore` (`kotlin.time.Instant`, sent as `filter.created_at` `$gte` and `$lt`),
+`custom` (sent as `filter.custom`, every pair held) and `sort` (`SessionQuery.Sort.UpdatedAt`
+or `Relevance`, sent as `sort: [{"field": ...}]`). `AgentSession.say(text, interrupt = true)`
+sends `interrupt` and then `say`, so the reply in flight stops before the words are spoken. `SessionOptions.timezone`
+(an IANA zone, such as `TimeZone.getDefault().id`) is sent as `timezone`, so the agent reads dates
+in the user's zone and remembers it for the scheduled tasks that follow.
+
+### A tool on a speech-to-speech conversation can say how it is going
+
+`/v1/sts/stream` now takes `tool_update` (`tool_call_id`, `text`, `verbatim`) for a call the model is waiting on, and has the model say it the way an agent session does: once no reply is being spoken and the caller is not talking, a newer update for the call replacing one not yet said, and the call's `tool_result` dropping it. A status is said in the model's own words, `verbatim` words as written or close to them. An update for a call the model is not waiting on, or to a model that cannot be told about an open call, is dropped. `tool_hold` is answered with `tool_held` for an open call, and with `tool_cancel` for one the model cancelled or was answered for. In Python, `stream.STS` runs each function with `current_call()` set, so `update()`, `say()` and `disallow_interruptions()` work there as they do on `stream.Accelerated`; before, they did nothing.
+
+### Spend limits on every subject, through /v1/spend/limits
+
+`/v1/spend/limits` creates, lists, reads, changes and deletes the organization's spend limits, on the organization, an app, a key, an end user of an app, a usage category or a team, across the organization or within one app, over daily, weekly, biweekly or monthly UTC windows; a key's or a user's limit at organization or app level is a default for each one. `GET /v1/spend/limits/usage` answers what one subject spent in its current windows against its limits, with the operator's spend hard limit beside them, and `POST /v1/spend/limits/usage/reset` lets a subject spend its limits again until the windows end, leaving the usage records as they were. A limit above a parent's is a 400 `limit_above_parent`, a second on the same subject, level and interval a 409 `limit_exists`, a category starting `team:` a 400 `use_team`, a reset of a subject with no limit a 404 `no_limit`. Every operation is server-side only, and one server-side credential manages the whole organization. Stream staff reach the same operations under `/v1/manage/spend/limits` (AI-1918).
+
+### Daily quotas for named users and for a whole organization
+
+`PUT /v1/policies/users/{user_id}` gives one end user of the calling app a daily quota of their own (`quota`, messages and tokens per UTC day), which wins over the app's, the organization's and the router's default, each number on its own; `DELETE` removes it and the user falls back to the defaults, and `GET /v1/policies/users` lists the app's users with one, a page at a time. `GET /v1/policies/users/{user_id}` answers any user's own quota, the quota they are held to with who set each number (`user`, `app`, `organization` or `default`), and what they spent today toward a quota the customer set. An organization's policy now takes `quota` too (it was a 400), as the default for every user of its apps. The same user id in two apps is two users. A user's policy holds a quota only. Stream staff read and write an organization's, an app's or a user's policy under `/v1/manage/organizations/{organization_id}/policies/{scope}/{id}`, held to the customer's rules and audited with source `manage`. Migration `20261112130000_user_scope` lets a policy belong to a user (AI-1918).
+
+### One-time grants past a spent limit
+
+`POST /v1/spend/limits/grants` gives one subject (the organization, an app, a key, a user, a team or a category) a one-time amount it may spend once one of its own limits is spent, until it is used up, expires or is revoked (`POST /v1/spend/limits/grants/{grant_id}/revoke`); `GET /v1/spend/limits/grants` lists them with what each paid for and its state (`live`, `used`, `expired`, `revoked`). A grant lifts only its subject's limits: a parent's limit, credit and the operator's spend hard limit still refuse. Rows of work admitted on a grant name it in `requests.limit_grants` (migration `20261112121000_requests_limit_grants`, which builds its index concurrently). New codes `invalid_expiry`, `too_many_grants` and `grant_not_found` (AI-1918).
+
+### Money is set aside before work starts, and every router counts every other's
+
+Before billable work starts the router now reserves what it may cost: a search, an image, a detection, a knowledge or memory call or a text its estimate, an LLM response its prompt and its `max_output_tokens` (4,096 when unset), renewed while it streams, a TTS utterance its characters, and a stream (STT, STS, runtime, a sandbox) a minute at a time, renewed while it runs, priced with the attributes its rows carry (a sandbox's class among them). A speech-to-speech conversation whose renewal is refused because its money ran out refuses its next turn with that 402 (or 403 `account_suspended`) and closes, since nothing else stops a voice model replying; one refused because its money could not be checked (the 503 `spend_check_unavailable` below, or a balance unread for too long) refuses that turn and stays open, taking turns again once a renewal lands. A transcription keeps running. The reservation is checked against credit, the spend hard limit, spend limits and grants as admission is, answered from memory, and settled at what the work cost once it is recorded. Routers share what they hold through the deployment's Redis (`ROUTER_REDIS_ADDR`), so an organization spending on several routers at once is stopped on all of them within about a second. When a router cannot write to that Redis for 10 s, work that costs money is refused with `503 unavailable` and the new code `spend_check_unavailable`, with `Retry-After: 5`, until it can; a model that costs nothing is still served, and a router with no Redis keeps its holds to itself and never refuses for this. The router's alerts loop pages `holds_flush_failing` once a change has waited over 10 s unshared (`router_holds_unflushed_oldest_seconds`): customers' billable work is being refused, so restore the router's connection to `ROUTER_REDIS_ADDR`; it clears with the first write that lands. Every operation that declares the 402 now declares the 503 (`#/components/responses/Unavailable`) (AI-1884).
+
+### Sandbox code can ask a user who has not connected yet to connect
+
+A `session` binding with `sandbox: true` whose user has no connection yet, in a chat session, now gives the sandbox its env var at once. A request with it is refused with a 401 until the user connects; `run_code`'s description tells the model to call `<alias>__list_tools`, which shows the user the connect card and waits. After the consent, the next run sends the user's token, within about 20 seconds under the Daytona broker. A required binding still refuses the session, and a voice session gets nothing, as before (AI-1960). Each `run_code` result also names, until the user logs in, every such binding not yet connected and tells the model, if the code needed it (a 401 from its hosts), to call its `<alias>__list_tools`; under the Daytona broker the run that binds the login says to wait 20 seconds on a 401 (AI-1969). In a chat, a run of code that finds such a binding not connected now shows the user its connect card itself, without waiting and with no tool call by the model, once per open consent; once the user connects, the agent is told to carry on, and the next run sends their token (AI-1982).
+
+### Finished scheduled-task history is deleted after 90 days
+
+A daily job on every router deletes the runs of scheduled tasks that finished more than 90 days ago, and the tasks that completed or failed more than 90 days ago with their runs. An active or paused task is never deleted, however old; its old runs are. Each row copies the user's instructions, and a daily task added a run a day for good. `router replicate` now imports every scheduled task that is active on the source as paused, with its worker's claim cleared: the source goes on delivering it until the move is cut over, so the copy would have delivered it twice. Resume the tasks at cut-over. The prune reads each table through an index (migration `20261206100000`), so a batch no longer scans the whole table (AI-2024).
+
+### The knowledge passage limits are configurable
+
+`knowledge.min_chunk` (`ROUTER_KNOWLEDGE_MIN_CHUNK`, 500 by default) is the size in bytes a smaller `chunk_size` is raised to, and `knowledge.max_heading` (`ROUTER_KNOWLEDGE_MAX_HEADING`, 128 by default) is how many bytes of a heading are repeated in each later passage and in its `source`. They apply to `POST /v1/agents/knowledge`, a directory sync and the URL crawler; `cmd/knowledge` takes them as `-min-chunk` and `-max-heading`. A `min_chunk` of 0 is no minimum, and a `max_heading` of 0 repeats no heading (AI-1992). The router does not start with a negative value, or with a `max_heading` not less than a `min_chunk` above 0. It warns at startup when the limits let a document's passages be more than 4 times its size, with how much one 8 MiB ingest request can then write, and when there is no minimum, which bounds nothing (AI-1993).
+
+### A knowledge base can be deleted
+
+`DELETE /v1/agents/knowledge?namespace=<name>` deletes one of the caller's knowledge bases for good: everything turbopuffer holds of it, the documents it was filled with and the pages it was kept filled from, which are no longer read. A base an agent config reads is refused with a 409 `knowledge_base_in_use` naming those agents, and one the caller has nothing in is a 404 `knowledge_base_not_found`, whatever another app has under that name. The delete is one entry in the audit log. It is server-side only. Its name can then be filled again, in any region and account, as a base never written to (AI-1996).
+
+### GPT-6.1 Terra is `openai/gpt-6.1-terra`
+
+OpenAI's new middle tier can be routed as `openai/gpt-6.1-terra`, in the `high-quality` tier, with images in and `reasoning_effort` from `none` (its default) to `max`. It is $1.00 in and $5.00 out per 1M tokens, half of `gpt-5.6-terra`, with OpenAI's batch, flex, priority and over-272K rates. `openai/gpt-5.6-terra` is still served.
+
+### Fish Audio S2.1 Pro is `fish/s2.1-pro`
+
+Fish's successor to S2 Pro can be routed as `fish/s2.1-pro`, with the same `FISH_API_KEY` and voices, at $15 per 1M characters. `fish/s2-pro` is still served, and a `fish` target that names no model still gets `drama-3`.
+
+### Fish Audio's live transcriber is `fish/transcribe-stream-1`
+
+The router now streams to `fish/transcribe-stream-1`, reachable by name or by any shortcut whose terms it satisfies. It needs `FISH_API_KEY`, covers 29 languages, and declares `keyterms`, which can change on an open stream, and `endpointing`; `silence_ms` is its `silence_timeout_ms`, at least 3000 in its own turn detection. It ends a turn when the words read as finished, and a turn the server judges is not the caller's (noise, a television, another voice) is never reported. Sound tags such as `[laughter]` are taken out of the text. `eager_end_of_turn` turns on its early guess. `overwrites` takes `mode` (`auto`, `vad`) and `silence_timeout_ms`. $0.36 an audio hour.
+
+### The agent says why it stopped talking
+
+Every reply the agent abandons logs one INFO line, `the agent was interrupted`, with `cause` (`settled`, `talking`, `unheard`, `api`, `provider`, `voice_lost`, `voice_refused`), `ruler` (`primary`, `fallback`, `deadline`, `unusable`, `none`), `took_ms`, the caller's `words`, `played_ms` and `echo`: whether the words were the reply's own (`most` from two words in three, `some`, `none`, or `no_words` when there were no words to compare; `echo_share` gives the share). The same labels count in `router_agent_interruptions_total{cause,ruler,echo}` and are on the `agent.turn` span as `turn.interrupt.cause`, `.ruler` and `.echo`. A caller talking over the agent while no model ruled within 750 ms now counts as ruler `deadline`, and a controller answer that could not be read as ruler `unusable`, in `router_agent_flow_decisions_total` and `router_agent_flow_decision_seconds` too, where both were `none`. `finished speaking` logs `synthesis_cut` in place of `interrupted`, and `turn_abandoned` (AI-2207).
+
+### A connection's tools say which only read
+
+`GET /v1/agents/connections/{id}/tools` gives each tool `read_only`: true when, in the connector's latest revision, every source lists it in `read_only_tools` or says it sends nothing out (`outbound: false`); false when the connector is gone. A binding may grant such a tool by name beside a sensitive connector such as Nessy without `require_approval`; the config save refuses any other tool there unless `require_approval` holds it. It is the same rule the save checks, so an admin can preselect the tools that only read without guessing from their names: Linear's `list_issues` is `read_only`, its `search_documentation` and `save_issue` are not (AI-2788).
 
 - A session's tool (`SessionTool`) and a worker's hosted tool (`host_tools`) can set `interruptible` and `timeout_ms`. `interruptible: true` lets the caller interrupting the agent on a call cancel the tool's call in flight, which is sent `tool_cancel`; left out, the call goes on as before and its result is told when it comes. `timeout_ms` is how long one call to that tool may take, in place of the session's `tool_timeout_ms` or the worker's own `timeout_ms`.
 - The Go SDK's `tools.Register` and `Registry.Add` take options: `tools.Interruptible`, `tools.Timeout`, which are sent to the router, and `tools.Concurrency`. A registry runs at most 16 calls at once (`SetConcurrency`). A function's `ctx` is cancelled when the router sends `tool_cancel`, and `tools.CallFrom(ctx)` is the call it runs for, whose `ID` a function can key a change on. A call sent again is run once: a copy of one still running joins it, and one of a finished call is answered with its result (`SetReceipts` keeps them somewhere shared). Struct tags gain `enum`, `minimum`, `maximum`, `pattern`, `format` and `example`; a type can describe itself with `JSONSchema()`; and `tools.RegisterSchema` takes a JSON Schema as written. A process no longer answers a `tool_call` for a tool it does not hold, which raced the process that holds it; the JS, Python, Ruby, Rust, .NET and PHP SDKs leave such a call alone too.
@@ -4677,6 +3739,1206 @@ Deepgram TTS uses the Flux turn protocol (`Speak` / `Flush` / `SpeechMetadata`) 
 - `resume_history` on an app's or organization's policy, an agent config, or a server-side `POST /v1/agents/sessions` (the most specific winning field by field) sets how a conversation a session carries on is handed back to the model. `include_tools` replays each reply's recorded tool calls and their results, so a resumed agent does not run its tools again; over `max_characters` the oldest results are trimmed first and the conversation's first message is kept. `max_messages` (1 to 100) and `max_characters` (1,000 to 400,000) replace the 100-turn and 60,000-character caps. Left out, a resumed session is handed what it was before.
 
 ## Bug Fixes
+
+### Router: security and privacy
+
+- A caller's mistake is no longer reported as a router failure, and a priority list or fallback no longer reports a router failure as the caller's mistake (#2922, #2713).
+- Errors sent to callers name no internals: no internal error text and no operator settings (#2248, #2249, #2443, #2499).
+- A malformed request body is no longer echoed in the error or the log (#2875).
+- A request body that stops arriving is cut off, and a request answers at most one `100 Continue` (#2492, #2581).
+- A request carried to another node is read up to its own operation's size limit, and a dispatch worker's frame up to 5 MiB, where a longer frame fails only the call it answers (#2453, #2451).
+- The egress client caps the size of response headers, and the file fetch client bounds its TLS handshake, its wait for an answer and its idle connections (#2594, #2449).
+- A file or video that could not be fetched is refused with the same words whatever went wrong (#2447).
+- Image bytes that are not an image are refused (#2679).
+- Word and OpenDocument files nested too deep are refused, a workbook is read within limits on its rows, cells, text and nesting, and three crashes on bad DOCX, ODT and RTF files are fixed (#2706, #2550, #2600, #2674).
+- The sandbox proxy cuts off a client that never reads its refusals and an answer the sandbox stops reading, and no longer waits on the body of a request it refused (#2918, #2906, #2902).
+- A sandbox proxy credential ends with its run, or when the run's timeout passes if nothing ended it (#2318, #2503). One sandbox holds at most a set number of tunnels (#2311). A suspended or unpaid organization gets no sandbox (#2410).
+- A caller-defined Roboflow Workflow is not run (#2390).
+- The address a SIP TCP or TLS dial connects to is checked (#2373).
+- In a shared conversation, each member's tool results and connections stay private (#2681).
+- Continuing someone else's conversation answers 404, whether it is open or not (#2720).
+- An anonymous caller may not name a session's `conversation_id`, and a device may not name the user the agent joins and writes Chat as (#2362, #2393).
+- User ids Stream reserves (starting with `!`) are refused where a request names one (#2395).
+- A guest the router minted is a guest to scheduling, connectors, cards and `allow_guest`; guest refresh secrets expire, and a replayed one clears them (#2404, #2678).
+- One address mints at most 60 new guests of an app an hour, and a suspended organization mints none (#2363).
+- Another organization's app id is refused in teams and spend limits (#2383, #2372).
+- A device's fork or carry-on drops its backend's tools (#2374).
+- A device gets a generic refusal for connector rules, and validate answers a fixed sentence for a router fault (#2717, #2716).
+- The sensitive-connector rule holds across child agents, across agents in one config write and for imported configs; imported connector definitions get the API's limits (#2432, #2473, #2485, #2430).
+- A custom MCP server's instructions are pinned with its tools (#2631).
+- On a voice call, a tool with an approval question runs only on the caller's yes to that question, given after they heard it (#2431).
+- A connector call's approval counts only from the kind of caller that opened the session: a guest token with a signed-in user's id is not that user (#2436).
+- A scheduled task tool call that repeats needs the user's approval (#2533).
+- The agent does not transfer a call to a number it found only in outside text (#2637).
+- Agent messages ask Stream Chat and Slack for no link preview, so neither fetches the links the agent writes (#2613).
+- Approval and hold ids are capped in length like result ids (#2874).
+- Stored JSON stays valid when it is redacted, encoded keys and invalid-key messages are redacted, and logs mask an end user's email or phone id (#2297, #2238, #2300).
+- Every sealed secret uses a per-app data key, and line, model and API key secrets are bound to their row (#2628, #2573, #2572).
+- Parked bridge passwords are sealed, call tokens hashed, and expired bridges swept (#2195).
+- Link codes are per app and deleted once claimed, and wrong link codes are counted atomically (#2240, #2294).
+- A user's event subscriptions are deleted with the user, and MCP event subscriptions with their connection (#2180, #2244).
+- A forward uses the current secret when the previous one fails (#2413).
+- A webhook with an empty secret is not signed, a file named only by dots is called `document`, and a line's webhook check follows the connector handshake's rules (#2457, #2454).
+- A skill's name must be one its sandbox folder can have (#2448).
+- A user who left a team loses its tasks and live chats (#2411).
+
+### Router: voice and phone calls
+
+- Voice mode no longer hangs up as soon as voice starts, and closing a session while voice starts returns (#2845, #2850).
+- After a session moves from a speech-to-speech model back to a cascade, the caller's next turn is answered. It was sometimes dropped (#2607).
+- A refused voice start's late leave is not sent to a watcher (#2861).
+- A finished reply is reported before the agent closes (#2722).
+- The agent asks the model again once when the provider fails before the reply begins (#2456).
+- A per-utterance voice must be the session's, and voice ids are checked before vendor URLs (#2468, #2429).
+- The router waits for the first audible frame before judging a call (#2424).
+- The Cartesia socket is closed before its loss is reported (#2588).
+- A transcription's lease is renewed after each minute of audio (#2707).
+- The customer's SDP is checked and rebuilt before Stream gets it (#2426).
+- A call is routed only into its own customer's call (#2402).
+- Each Telnyx call is answered once, a call's release is sent again when the connection broke, and a released call hold stays released (#2709, #2632, #2712).
+- A session whose agent left by itself is ended at the hangup timeout, and a session ends when another customer holds its call (#2528, #2534).
+- An arriving call to a number with no agent, on a router with no dispatch, is refused (#2522).
+- A panic in a call stops only that call (#2222).
+- A contact whose dial can never be placed is ended; the campaign dialer stops ringing again on an unread outcome and caps `delay_minutes`; a campaign double dial renews its lease, and a take-over keeps the voicemail (#2394, #2263, #2543).
+- A tier's limit on calls at once holds when calls are placed together, as a campaign does (#2259).
+- One router settles a 10DLC campaign whose answer was lost (#2540).
+- A number keeps its first conversation. A line has one agent. An agent is no longer deleted while a number uses it (#2268).
+- An imported number keeps its agent only if the config is live here, a config delete takes the config off unattached numbers, and lining a number takes it off a line no row here has (#2539, #2648, #2461).
+- A number is held by one app per Stream app (#2412).
+- An opt-out stored as `12025550123` or `(202) 555-0123` never matched, so the person was still dialled and texted; opt-outs are now matched as E.164 (#2320). A data move now carries opt-outs, so a recipient who texted STOP is not reachable again at the destination (#2201). A STOP or START is recorded before the provider is told the message was taken, so a failed write is tried again (#2202).
+- Linq group chats are not answered as a one-to-one chat (#2427).
+- Sessions keyed by caller ID read and write none of a linked user's app chat cards (#2537).
+
+### Router: sessions, tools, knowledge and scheduled tasks
+
+- A tool call answered as the session closes is not put back in approvals, and out-of-order tool call ends and early approvals are handled (#2868, #2654).
+- A call for a tool the model was not offered is answered, and a `tool_result` sent with `id` is answered or says it reached no call (#2714, #2265).
+- Each generated response id gets its own stamp, and two turns started in the same instant are told apart (#2753, #2347).
+- A router whose only LLM is a customer's own `custom/` model could not open a text session; it now can (#2255).
+- A streamed answer has a bounded size (#2597).
+- A customer's own `custom/` model gets messages shaped for its weights' chat template (#2264).
+- A running session that was carried on is forked, a reopened fork keeps its parent's turns, and a fork keeps its recall when its cut is empty (#2467, #2680, #2683).
+- Deleting a message in Stream Chat now also deletes the router's copy of a hidden version of it (#2677). Editing a message makes mem0 forget what it learned from the old version (#2667). Switching to another version of a reply no longer reads someone else's message as the agent's (#2724).
+- A claimed guest's memories move to the account (#2668).
+- Opening a conversation ends only a session its caller reaches or shares as a member, and a conversation keeps its owner's kind (#2371, #2384).
+- A session carried on in another shard is listed once, not once per shard (#2279).
+- Only a project a backend names is the session's project cost tag (#2397).
+- A child agent keeps its parent's thread (#2423).
+- A relayed socket cut by its holder says the relay ended (#2419).
+- A session refused over its Stream app's keys is answered with the refusal, not a 500 (#2354).
+- The session recorder retries a write that can pass and keeps others' items (#2203, #2358).
+- Re-indexing a knowledge page reads it live, not from Exa's cache, and a knowledge URL must be a public page (#2814, #2870).
+- Writers of a knowledge document that meet write it again, removing a document takes the passages a read wrote meanwhile, and a knowledge lookup reserves what its queries cost (#2472, #2380, #2406).
+- Voice recordings, clones and previews are admitted as routed requests are (#2405).
+- A huge repeat `INTERVAL` is refused, and a scheduled run that panics only fails (#2873).
+- A turn that a scheduled task starts can no longer schedule another task, which let a chain of tasks run forever without counting on the user's daily limit (#2392). A scheduled delivery keeps its session open until the reply, so the session is no longer ended in the middle of the task's turn (#2555).
+- A device can move a scheduled run only later (#2516).
+- A scheduled reply wait never misses how the turn ended, and a retry's reason survives a worker takeover (#2278, #2272).
+- A scheduled call's turn refused for money fails the run, a scheduled call reads its stored money refusal, and a money refusal survives a session reopen (#2277, #2560, #2556).
+- A scheduled task save never undoes a write it did not read, and retried syncs and claims finish (#2229, #2276).
+- A manual run of a scheduled task whose router stopped midway used to stay `running` for good; it is now marked `missed` after 24 hours. A retried first run follows up in the one session it opened. A reminder is texted once (#2275).
+- An older read of grants, limits or a policy never replaces a newer one (#2482, #2515).
+- A guardrail webhook's verdict is read up to a few KiB (#2514).
+- A checked sync is refused over an edit made outside sync (#2434).
+- A question typed while an app adds a tool or the model changes was lost, and the app kept showing "thinking". It now gets its reply (#2831).
+
+### Router: limits, billing and statistics
+
+- The daily quota is reserved before model work and enforced on voice start, and it counts voice sockets, speech-to-speech replies and searches (#2531, #2369).
+- Money and suspension refusals apply to voices and transcriptions already under way (#2403).
+- A transcription's unsettled audio is billed at each renewal, and a sandboxed app's inbound calls and texts are billed (#2551, #2407).
+- Sandbox egress limits are counted per sandbox, not per run, and the sandbox's upload is left out of `upstream_seconds` (#2903, #2916).
+- A phone call leg, number purchase or 10DLC registration whose write or answer was lost is now recorded, so it is no longer left unbilled or paid for twice (#2284).
+- Statistics reads have a limited window, keep a window's whole buckets in UTC days and count the right rows (#2546, #2262, #2258).
+- A spend query grouped by a tag whose value is `other` keeps that row apart from the remainder. A call could be billed a second less when its join event reached the router before its arrival; both orders now bill the same (#2270). A price change that waited for the price list is stamped when written, not up to 5 seconds earlier (#2541).
+- Every use case a vendor holds is polled, not only the first page (#2254).
+
+### Router: stored data, imports and data moves
+
+- One unreachable shard no longer stops sessions and bridges on the others (#2256).
+- A webhook forward is given up after enough tries when the router sending it keeps dying, instead of being retried forever. A router that cannot open the destination's secret leaves the forward to another router, instead of deleting it (#2269).
+- Every serving statement is bounded on the server, and so is a cached read's wait on Redis (#2230).
+- Forgetting a user deletes their scheduled tasks and reaches their phone links, call legs, agent logs, channel codes and profile, and nothing of theirs stays in the recorded changes (#2232, #2361, #2299).
+- Deleting a session, or deleting or pruning a scheduled task, redacts the changes recorded of it, and replayed deletes redact the row's changes (#2321, #2385, #2477).
+- Renaming a user rewrites each recorded change once (#2348).
+- An app runs one import and one export at a time and a router at most four imports; an import line over 64 MiB is refused with a 413, and an import's line deadline no longer outlives the read (#2319, #2220, #2370).
+- An import naming another customer's row is refused, an imported row names only the importing app's rows, and a refused import row is named by its key (#2221, #2398, #2360).
+- Replaying a move's changes forgets the cached rows it changed, so a voice deleted at the source is no longer spoken in the destination (#2346). When the answer to an import's or a replay's commit is lost, the old row is no longer served for up to an hour (#2446, #2367). A delete replayed under another app's id now removes the row (#2227).
+- A move's cut-over could leave a user above the limit of active tasks when a create or resume ran at the same moment; it now counts under the same lock (#2314). `router replicate --resume` that fails part way prints what it did before the error (#2356).
+- After an app's organization or a user's settings are written, a read at the wrong moment could cache the old value for up to an hour; the write now forgets it again (#2301).
+- A moved guest keeps the role its tokens say, and a session's later writes name the app that owns it (#2470, #2197).
+- A queued inbound message is due on Postgres's clock (#2462).
+- An import or rename of a voice does not wait for a binding's insert (#2364).
+
+### Races in voice, turn and session lifecycles
+
+A review of the router's and SDKs' lifecycles replaced flags and locks with explicit state machines, which fixes races in the agent's turns and floor, voice approvals, the speech-to-speech and realtime providers, streamed speech, SIP calls and trunks, sandboxes, the chat log, the flow coalescer, the TUI and the Python agent (#2525, #2530, #2552, #2561, #2562, #2574, #2580, #2585, #2586, #2587, #2590, #2591, #2593, #2595, #2638, #2639, #2640, #2641, #2642, #2643, #2645, #2652, #2653, #2656, #2660, #2661).
+
+### Swift SDK
+
+- Signing out detaches the user's sessions and disconnects the Stream clients the SDK built, an app's Stream client is refused after sign-out, and a guest token renewal never writes a signed-out guest back (#2878, #2736, #2883, #2882).
+- A 401 is retried only for the user it was sent for (#2881).
+- A router behind a path, or an address ending in `/`, is reached by its socket (#2877, #2827).
+- A call's socket comes back after a drop, and a released session closes its socket (#2833, #2740).
+- A voice session runs on the chat's own session (#2837).
+- A question the router never took is taken back, repeated lines show, a stale failure clears, and tools work after a drop (#2741, #2742).
+- A session the router ended is not a failure (#2739).
+- Questions typed on a call show once each, and the agent's greeting on a call shows in the turns (#2829, #2795).
+- An OpenUI patch is merged onto the router's base (#2830).
+- A reply the prompt injection screen could not check, under a policy that fails closed, loses its text and UI as a refused one does (#2825).
+- A response item reads its payload, and an id that names nothing is not sent (#2839, #2841).
+- `isServerSideOnly` is true only for a `server_side_only` 403 (#2734).
+- A number too big for an `Int` no longer crashes the SDK (#2735).
+- History chats load at once and hold still, and `close` always stops a session (#2686, #2554).
+- The voice button uses the send button's blue (#2823).
+
+### Kotlin SDK
+
+- A cold start no longer freezes the app, a reconnect no longer runs twice, and reconnects are logged (#2876).
+- Signing out disconnects the Stream clients the SDK built (#2747).
+- A question the router never took is taken back, and repeated lines show (#2761).
+- Delegated work stays tracked by its task across replies (#2817).
+- `X-Stream-Client` names the OS and the device, and logs go to Logcat instead of stderr (#2821, #2820).
+- Kotlin `isServerSideOnly` was true for any 403, such as a suspended account; it is now true only for a `server_side_only` 403. A guest's token is renewed after a 401, and an id that is empty, `.` or `..` is refused before any request is sent (#2777, #2778).
+
+### Dart SDK
+
+- Signing out disconnects the Stream clients the SDK built, and a 401 drops only the token it refused (#2789, #2651).
+- A voice session keeps a mute and follows its session, and joining voice after leaving says why it failed (#2816, #2730).
+- Only a question that started nothing is taken back (#2815).
+- Dart showed a live UI patch merged onto the wrong card in a conversation that mixes OpenUI and A2UI or has an interrupted reply; it now merges onto the card the router used (#2199).
+- Dart showed the agent as idle while a skill it had started was still running after the reply; it now stays working until the skill settles (#2650).
+- Dart `close()` used to throw when the router was out of reach and kept the socket; it now lets go and returns. An empty, `.` or `..` id is an `ArgumentError` before any request, and a 403 that is not `server_side_only` is no longer `isServerSideOnly` (#2812).
+
+### JavaScript SDK
+
+- Signing out disconnects the Stream clients the SDK built (#2749).
+- A backend's sockets send `Stream-Auth-Type: server` (#2672).
+- Two `Session.close()` calls at once no longer send two stops. A browser's socket error no longer hides the close's real code. A question sent while another version of a reply is shown is refused with `branch_switched` instead of asked on the wrong one (#2549). A failed voice join no longer stays at "connecting". A camera that finished after a leave no longer comes back on (#2548).
+- A guest's token is renewed after a day instead of staying dead. A line the agent says on a call now shows in the turns, and two questions typed on a call show once each (#2846).
+- The build uses Vite and `VERSION` holds the published version (#2242).
+
+### Every SDK
+
+- An agent folder loads only the files inside it (#2365, #2409).
+- A close during an agent session's start could bring a closed session back or leave a socket open, and an unmute after a voice call was left kept the microphone on. Both are fixed (#2685, #2553). In Swift and Kotlin, two joins no longer both dial, and a leave during a join no longer leaves the microphone on (#2547).
+- The .NET, Rust and Kotlin models are regenerated from the spec (#2359).
+- Go: `stream.Version` is right for v0.5.1, and v0.5.0 is retracted (#2245).
+- Python: the Redis session key scan escapes glob characters (#2675).
+
+### The generated clients no longer fill in `user_id` and `user_name` on a new session
+
+`CreateSessionRequest`'s `user_id` and `user_name` had schema defaults (`vision-agent`, `Vision Agent`), which the generated Swift and Python clients filled in on every request. They are gone: left out, the router gives the user the agent config names, or `vision-agent` / `Vision Agent`, as it already did for a request that sent the defaults, so the session a request opens is unchanged. The docs of `user_id`, `user_name` and `agent_id` now say they are server-side: a device may send only the defaults, or for `user_id` its own user id (CHA-7262).
+
+### The router's `unowned` usage alert names the app and counts rows
+
+The `unowned` alert said only `usage alert: unowned`, with a number that counted every sweep passing over a waiting row, not the rows. It is now one alert per app, fingerprinted `usage_unowned:<app>`, so each app is its own Sentry issue. It warns once the app's oldest row waiting for an organization started 15 minutes ago, and says the app has joined no organization, so its rows are not billed, and to check `app_organizations` for it first, then what wrote the rows. It carries the app's waiting rows, their cost (`cost_micros`), when the oldest started, and the rows by `api_key`, modality, provider and model (`written_by`, the 10 groups with most rows, the rest counted in `other_groups` and `other_rows`), read from Postgres by every router's sweeper at each count. An app that has joined an organization is left out, since the next sweep ships its rows. `router_usage_unowned_total` keeps its name and now says what it counts: each time a sweep passes over such a row (#2118).
+### The `unowned` usage alert is sent once a day, not once a minute
+
+The router's `unowned` alert holds for as long as usage rows wait for an app to join an organization, which can be days, and was sent again every minute it held. It is now sent again at most once a day while it holds; it is still sent as soon as it starts holding, including when it holds again after it stopped. Every other usage alert is unchanged (#2115).
+### The JavaScript SDK's channel stops the agent's reply from the default stop button
+
+The default stop button of stream-chat-react's composer, `StopAIGenerationButton`, calls the channel's `stopAIResponse()`, as React Native's composer does, which only sent `ai_indicator.stop`, an event the agent does not act on, so the reply went on and apps replaced the button with one calling `session.interrupt()`. On the channel `session.chat()` opens, `stopAIResponse()` now interrupts the session's reply first and still sends the event, so the default button works and the override can go. The channel gets Stream Chat's own back when the session is closed.
+
+### A scheduled task whose turn is refused for money in an open conversation fails its run
+
+A task delivered in a conversation whose session is open settled its run `delivered` as soon as the agent was asked, even when the model then refused the turn for money and the user got nothing. The conversation channel now waits for the turn to end: refused for money, the run fails under the refusal's code, such as `insufficient_credits` or `spend_limit_reached`, and is not tried again, as on the text channels; `spend_check_unavailable` is still tried again, and the first retry now runs the turn once more, in the conversation or on a text channel, also when another router holds the session, or in a thread, so the user gets the reply once the money can be checked. A conversation turn refused again on that retry fails the run under `spend_check_unavailable` once its retries are spent, never `delivered`. A turn that ends any other way, failed for another reason included, is still `delivered` (AI-3183).
+
+### An inbound Slack message goes to the connection an agent binds
+
+With two app connections to the same workspace, the router now picks the connected one that a live agent config binds, instead of the newest (#2185).
+
+### JavaScript: a reply the model couldn't write keeps its error and Try again
+
+The router finishes a reply the model failed to write as an empty message in the channel. `agentChatTransport` fed it to the `AIConversationController`, which takes a finished reply as the answer and clears the error, so stream-chat-react's "couldn't answer" and Try again showed for a moment and went, leaving the question with no reply under it. While the reply has failed, the transport now leaves out an agent message that finished with no text, attachments or UI and was not cut off; it shows again once the agent answers.
+
+### The Go SDK syncs an agent's directory to a router it was never synced to
+
+`Agent.Sync` skipped a directory whose `.agent_sync` stamp matched it, whichever router the stamp came from, so a directory synced to a local router and then to the hosted one (`go run ./configure` with another `STREAM_ACCELERATION_URL`) answered the hosted router's old config and sent nothing. A matching stamp is now trusted only when the stored config's `sync_hash` is the same hash, as the JavaScript SDK does.
+
+### JavaScript: a live UI patch is merged onto the card the router merges it onto
+
+`Conversation` merges an OpenUI patch onto the UI of the latest earlier turn that completed and was not interrupted, whatever its format, as the router does and as Kotlin has since #2089. It used to take the latest OpenUI card it held, so with an A2UI card in between, or after an interrupted reply, the live preview showed a card Stream Chat's copy then replaced. A patch whose base is not OpenUI now shows no UI on its turn, even a preview already merged onto an older card, and Stream Chat's copy is the one that shows.
+
+### The assistant and demo sample apps open sessions with their tools again
+
+The sample apps' agents name their tools in a tool group (`swift_assistant`: the assistants' device tools and `reserve_table`; `swift_demo`: `lookup_order` and `issue_refund`), which the router has required of a session's tools since #2088. Sync them again with `go run ./configure`.
+
+### A hosted tool call in a group channel names the person who wrote
+
+In a channel an agent config answers through `chat_channels`, a call of a tool your backend hosts (a dispatch worker) named no user, so a backend acting for "the user who asked" (`tools.ToolCallContextFrom(ctx).User.ID`) got an empty id and had to refuse. Each call now names the writer of the message its turn answers, by user id and name: Anya's turn names Anya, and Ben's next one Ben, whether the config answers every message or only its mentions. A session opened with a user's token still names that user.
+
+### A connection keeps a rotated token when saving it fails once
+
+When a connector's provider rotates the refresh token on a refresh, and the save of the new tokens then fails briefly, for example on a dropped database connection, the router saves them again up to twice in the next 300 ms. Before, the connection stayed `needs_reauthorization` and the person had to reconnect the account. If every save fails, the router logs an error with the connection's id, and the connection still needs a reconnect (AI-3504).
+
+### The migrations after the baseline run on a live database without holding up its writes
+
+Every migration run in a transaction gives up a lock it waits more than 5 s for, so the router's next start tries again rather than queueing every write behind it. The move of calls onto sessions adds its key unchecked, backfills a thousand sessions a transaction, builds its indexes concurrently and checks the key, keeping the old session columns for the release before. A write through a data change trigger attached by the release before is recorded without its secrets rather than refused until the triggers are attached again. A leg two placed calls match goes to the one with its vendor call id, then to the nearest in time. A database that ran a migration the sets do not have is refused rather than adopted. The router and the usage service migrate on a pool with no read timeout, and the first shared migrations have Down sections (AI-3488).
+
+### An SMS reply sets its price aside before it is sent
+
+A text is priced by its direction and destination country, and its reservation is now priced with them too, as its billed row is. An SMS reply or notice sets aside what Telnyx will bill for it, its link and each MMS of up to ten files included, before Telnyx is asked, and one the organization's credit cannot cover is refused there, with no send and no row; before, it reserved nothing and was sent (AI-3182).
+
+### A Swift typed tool no longer crashes the app on deeply nested arguments
+
+An `AgentTool` declared with a `Decodable` arguments type decodes it from the arguments as the model wrote them, instead of turning them back into JSON first on the thread the tool runs on, which could run out of stack. Arguments nested more than 64 levels deep fail the call, and the model is told why, as with arguments that do not fit the type.
+
+### A custom connector never gets the deployment's own OAuth client
+
+Only a built-in connector takes the OAuth client the deployment keeps in its environment (`<client.env>_MCP_CLIENT_ID` and `_SECRET`) or a record of the operator's app: a custom connector's manifest is its customer's, whatever its `client.registration` and `client.env` say. A data import now holds each connector definition to the rules the API applies to a custom connector, and refuses one the API would refuse with a 400, as it refuses a phone number it cannot take (AI-3474).
+
+### An imported row is held to what the API holds it to
+
+`POST /v1/data/import` and change replays run each row's own validation before writing it, so an import is refused with a 400 naming the field where the API would refuse the same row: a campaign's concurrency above 50 or a config's sandbox over its CPU, memory or disk bounds, among the rest. A moved voice arrives with its id, name and description and without its samples or bindings, whose audio and clone stay with the deployment that made them: add a recording and prepare it again. An import that names `voice_samples` or `voice_bindings` is refused. An imported request is never billable here and counts against the importing app's organization: the one it was last seen under here, else the one it is registered under, else none.
+
+### Only a number on the customer's own trunk moves in an import
+
+`/v1/data/import`, and a change applied after it, writes a `phone_numbers` row only when its vendor is exactly `sip_trunk`; any other row is skipped without an error. A number bought at a vendor stays in the vendor account of the deployment that bought it, and its bills already move with the requests, so the destination neither holds it nor bills its months again. A customer that moves keeps a bought number by buying or porting it at the destination. A number bought here and still held is never updated or deleted by an imported row or a replayed change, whatever id it names. An imported `sip_trunk` number is held to the API's rules (E.164, a vendor, a cost that is not negative), and no imported number keeps its `dlc_use_case_id`, which names a use case of the source.
+
+### A request counts only toward its own organization's spend grants
+
+A request row's cost is added to a grant it names only when the grant belongs to the row's organization or to its app's (the organization the app is in, or the app itself for an app in none), both as the row is written and when the grant uses are reconciled. A grant scoped to an app, or to its key or user, counts only that app's rows. A use refused because the grant is not the row's is counted on `/metrics` as `router_usage_grant_uses_refused_total`. An imported request names no grant: it was drawn from the grants of the deployment that recorded it.
+
+### A customer can no longer list or speak in another customer's cloned voice
+
+Clones made through `/v1/agents/voices` sit in the deployment's shared provider account, which lists them all as its own. A voice id that another customer's voice was prepared as is now refused, whether it is the session's voice or the `voice_id` of TTS overwrites. The voice library lists only the caller's own clones besides the provider's published voices, previews another customer's clone as not found, and no longer suggests one as the closest voice.
+
+### A link code can no longer be guessed by texting one after another
+
+On a line whose agent identifies people by link code, a number gets 5 wrong codes in 15 minutes and the line 20 from every number together. Past that, a code is answered with "Too many codes did not match" and claims nothing until the window ends.
+
+### A document's pictures and reading time are bounded
+
+A DOCX or ODT keeps at most 64 MiB of pictures, and unpacks each picture part once however often the body names it, with 4x the unzip limit across all of them. Reading a DOCX, ODT, DOC, XLSX or RTF stops at the request's deadline instead of running on after the caller gave up. A DOC whose piece table goes back over text it already read is refused as corrupt, instead of holding its text once per piece.
+
+### Connecting one line twice at once no longer fails
+
+Two connects of the same channel line at the same moment could fail one of them on a unique violation. Both now get the same line.
+
+### A POST from a sandbox through a tunnel to an allowed domain no longer fails after a pause
+
+The router's sandbox proxy closed a tunnel to an allowed domain after 90 s with no traffic. That is also how long a Go client keeps a pooled connection, and the proxy's clock starts first. So a POST that a Go client sent on a kept connection near that limit could fail with `EOF`. The proxy now keeps such a tunnel for 4 min, as it keeps a connection to the proxy, so the client closes it first. The sandbox's TLS forwarder waits as long for a silent proxy (#2161, AI-2346).
+
+### A POST through the sandbox proxy no longer fails when the host closes an idle connection
+
+The sandbox egress proxy reused a kept-alive connection for every request. A host that closes idle connections sooner than the router's 90 s (Apache after 5 s by default) could close one just as a POST went out on it: the call failed, and the sandbox got a 502. The proxy now sends a request it cannot safely send twice, such as a POST, on a new HTTP/1.1 connection; HTTP/2 connections and GETs are still shared. Other outbound callers keep their connection pooling (#2160).
+
+### A guardrail is no longer shown a tool's output as the caller's words
+
+The `conversation` a guardrail's check reads (classifier, judge and webhook) left out tool calls but not the result of a call held over an interruption, which reaches the model on the caller's side once it is in: a lookup's JSON reached the next turn's check as a `user:` line. That result, the note that silence declined a call, a summary of the call so far, and the cards of earlier episodes are now left out. In a channel where several people write, each person's line is their name and words (`user: Anya: I'm sick`), not the JSON envelope with their user id, and the same goes for a line of history the caller kept with names (AI-3408).
+
+### An agent acting on chorus-asr never answers what chorus-asr ruled ignored
+
+With `unified_replies` on, chorus-asr's ruling on a turn was thrown away and the reply model decided from the transcript alone, so turns chorus-asr ignored (background speech, a TV, noise) were still answered. When an agent acts on chorus-asr, its ruling now decides every turn, and `unified_replies` applies only to agents without it.
+
+### A caller who goes on before hearing any of the reply is answered
+
+While a reply was still being written, with none of it heard, chorus-asr was told the agent was talking. It could then rule the caller's next words as said over the agent and let it talk through them, while the router dropped that reply as unheard: both turns went unanswered. A reply nobody has heard no longer counts as the agent talking.
+
+### A request the agent stopped for is answered
+
+When chorus-asr ruled a stop on a caller's whole sentence, such as "Okay. So can you tell me a story about Amsterdam?", the agent stopped and the sentence was set aside as the stop's own words: nobody answered it. The words a stop was ruled on are now put to the reply model, which answers them, or opens with `[ignore]` when they only told the agent to stop.
+
+### The reply model gives chorus-asr's ignores a second opinion
+
+Chorus-asr hears the audio but not the conversation, so with the agent quiet it can take a caller's short answer for background speech. Words chorus-asr ignored on a quiet floor are now put to the reply model, which is told what chorus-asr made of them and opens its reply with `[respond]` or `[ignore]`. A reply that opens with `[respond]` is what the caller hears, so no second request is made; one that opens with `[ignore]` says nothing, as before. The same holds over the agent: real words chorus-asr lets the agent talk through, such as "Can you stop?", are put to the reply model, and its `[respond]` stops the agent, which then answers them. A murmur is not asked about, nor anything said while the reply is still being written. Chorus-asr still decides alone when a turn ends and when to shorten the agent. `unified_replies` is not needed for this, and still applies only to agents without chorus-asr.
+
+### One `Sync` drops an agent's sandbox and a skill's scripts together
+
+The Go SDK's `Agent.Sync` and the Python SDK's `stream.define_agent` stored the config before its skills, so a sync that removed the sandbox and a skill's scripts at once was refused: the router still held the skill with its scripts. Each retry was refused the same way. When the stored config has a sandbox, the skills are now written first, then the config. Adding a sandbox and a skill's scripts in one sync still works (AI-3363). When the stored config has a sandbox and the router refuses the new config, the skill edits stay applied; a corrected Sync converges.
+
+### A tool's question survives the app being closed while it waits
+
+A tool call waiting for the person to allow it went to the channel only in live updates, and the call itself only to the socket of the app that asked. An app killed while the question was up and reopened showed "Thinking…" until the tool's timeout failed the call. The question and the person's answer are now stored on the call's step as soon as they happen, as a connector call's are, and a call still waiting for its answer is sent again, with its command, to a watcher that attaches later. A reopened app shows the question and can run the call when the person allows it, with each SDK's `decide` as it is (AI-3392).
+
+### The JavaScript SDK answers a tool's question from a reopened app
+
+`AgentChat.decide` reads the call's step under `custom` in stream-chat 10, where it found no call to answer. A call allowed from the conversation before it reached this session, such as one a reopened app shows from history, now runs once the router sends it, instead of failing because the conversation keeps no arguments for it (AI-3392).
+
+### The JavaScript SDK runs a tool call it already answered only once
+
+A call allowed from the conversation with its arguments ran at once, and ran again when the router sent the waiting call to the session's socket: twice for a call it sent as already approved, and asked about again otherwise. A declined one was asked about again too. A `Session` now skips a call it has answered, run or is running, or is already asking about, and runs a call allowed without its arguments once the router sends it, as before (#2144).
+
+### The JavaScript SDK keeps a guest in localStorage, not a cookie
+
+`guestUser` remembered the guest, its token and the secret that renews it in a cookie, which the browser sent with every request to the app's own site, into its server's and its CDN's logs, and over plain http. It now keeps the guest in localStorage. A guest remembered in the cookie by an earlier version is moved to localStorage the first time it is read, so it stays the same guest with the same history, and any guest written to localStorage clears the cookie, so a fresh guest for the next person at the keyboard never leaves the previous one's behind in it. The cookie is only a fallback, for a page whose localStorage is missing, blocked or full, and is `Secure` on an https page. A guest the router minted is handed back even when it cannot be remembered, so a full localStorage no longer loses a renewed guest whose old secret the router has already spent. `browserStore()` returns the new store, and a `GuestStore` passed in is used as before (#2144).
+
+### The JavaScript SDK keeps credentials and internal errors out of what it says and syncs
+
+- A tool's failure reaches the model as the `onError` of its `Tools` says, `new Tools({ onError })` or `client.tools.setOnError(...)` for the app's registry, and as its message otherwise, cut to 1,024 characters. The model may repeat it and the conversation keeps it, and an error from a library a tool calls can name an internal host, a table or a value from a record: a hook can pass on only the app's own errors and say something plain for the rest. A hook that throws tells the model only that the tool failed.
+- A request the router has not started answering within `timeoutMs` (60 seconds by default, 0 for no limit, at most what a timer holds) is given up as one that never arrived, `RouterError` status 0, and sent again only when it is safe to send twice. A connection that went quiet without closing left the call pending for good. An answer that has begun, an event stream included, is not timed.
+- A response that is not the router's error envelope, such as a proxy's HTML page, becomes an error message of at most 1,024 characters, not the whole body.
+- `console.log` and `JSON.stringify` of a `Client`, `Backend` or `Edge` no longer show the API secret, a token handed in, a token function's answer or a token minted from the secret.
+- `loadFolder` leaves hidden files and folders, `node_modules` and `__pycache__` out of knowledge, as it already did for skills, so `.github/` or a `.secrets.yaml` is no longer synced as something the agent can quote. A `node_modules` or hidden folder directly in `skills/` is left out rather than refused as a skill without a `SKILL.md`. A symbolic link that leads out of the agent directory is refused: a file in `skills/` or `knowledge/`, a skill's `SKILL.md`, or `skills/` or `knowledge/` itself. A link within the directory is read, and one to a directory is not followed (#2146).
+
+### Kotlin: a tool's failure and a printed credential keep internal details out
+
+- A tool's failure reaches the model as `StreamAgents.onToolError` says, `agents.onToolError = { call, error -> ... }`, for every session of that client, and as the error's message otherwise, cut to 1,024 characters with an ellipsis, as in JavaScript. The model may repeat it and the conversation keeps it, and an error from a library a tool calls can name an internal host, a table or a value from a record: a hook can pass on only the app's own errors and say something plain for the rest. A hook that throws tells the model only that the tool failed.
+- `StreamCredentials` and `Guest` no longer print their token in `toString()`; it shows as `[redacted]`. The generated `GuestUser` the SDK keeps a guest's store record in still prints its token and refresh secret: it is internal, never handed to the app or logged by the SDK, and the generator has no way to mask a field yet (AND-2019).
+
+### The Go SDK's `Agent.Sync` works for an agent with skills
+
+`Agent.Sync` stored the agent's skills before its config, with no config to name, and the router answered "a skill belongs to an agent config, so one has to be named". It now stores the config first and its skills under the config's id, as the Python SDK does, so a second `Sync` still edits the config and each skill rather than adding copies. An agent read from a directory was not affected (#2074).
+
+### The JavaScript SDK keeps an edited question with stream-chat 10
+
+stream-chat 10 times a `channel.rewound` event's `rewind.created_at` in unix nanoseconds, and the SDK read only a string. Without the moment of the rewind, the re-read that follows the event dropped every message after the rewound one, so the question an edit had just written disappeared from the device that sent it, and a reply to an edited first question was never shown as answered. The rewind's time is now read as a message's is, from a string, a `Date` or nanoseconds (AI-3198, #2057).
+
+### The JavaScript SDK edits a question while another version of its reply is shown
+
+With a reply's earlier version shown (‹ 1/2 ›), editing the question above it was refused with a 409 and nothing changed. The router reads a reply's other versions back without the question they share, so the question was the channel's own while the reply that answers it on screen, which an edit goes through, was the version's, not the conversation's. `agentChatTransport` now brings that version back first, as asking anything on it already does, and the edit goes through (AI-3198, #2084).
+
+### A customer's refused key no longer raises the operator's key_refused alert
+
+`router_keypool_refused_attempts_total` has a label `owner`: `ours` for a key the router read from its environment, `customer` for a customer's own, such as the key of their own model (`custom/<name>`) or the one they keep for a vendor (BYOK). The `key_refused` alert counts only `ours`: a customer's broken key is theirs to fix. An instance's `api_key_env` is read the way every key variable is (comma separated keys, then `NAME_1`, `NAME_2`), so its keys are the router's own: their refusals still alert, and their rate limits are kept in `router_vendor_rate_limited_total` and `router_vendor_ratelimit_remaining` under that variable (AI-2950).
+
+### The key_refused alert says why a key was refused
+
+The Sentry title of a `key_refused` alert now ends with the reason, such as `usage alert: key_refused GOOGLE_API_KEY/402: out of funds, top up the account`. The other statuses say `400`, `403` and `invalid_key` (key not valid, replace it), `401` (key not valid or its quota spent), `429` (rate limited or spend cap reached) and `quota_exceeded` (quota spent). A status with no reason keeps its title. The fingerprint and the `item` tag are unchanged, so existing Sentry issues and rules still match (AI-3301).
+
+### Each router usage alert says in plain words what it means
+
+The Sentry title of each of the router's eight usage alerts (`lost`, `rejected`, `write_failing`, `holds_flush_failing`, `ship_stale`, `unowned`, `pending_slow`, `unattributed`) now has a one-line summary after its name, such as `usage alert: unowned: usage rows of an app that has joined no organization keep waiting; ...`, and so has the Slack message that carries it. The fingerprint, the tags and the level are unchanged, so existing Sentry issues and the Slack routing rule still match (#2093).
+
+### OpenAI agents answer every turn on an account with Zero Data Retention
+
+An OpenAI organisation with Zero Data Retention answers `previous_response_id` with a 400, and an agent on an OpenAI model sent one on every turn after a stored reply, so about every other turn failed with "Previous response cannot be used for this organization due to Zero Data Retention". The OpenAI provider now sends the whole conversation every turn, as every other provider does, with `store: false`, so OpenAI keeps no response as application state; it is billed the same, since a continued response was billed for the whole chain. OpenAI's text models declare a 30-day retention, the abuse-monitoring logs that are left, instead of unspecified, so a data policy floor that accepts 30 days can now route to them. On the LLM socket, a `previous_response_id` or `conversation` sent to a model that keeps neither is refused, rather than answered from only the newest messages. Earlier turns' OpenAI reasoning items are no longer carried into the next turn (#2021).
+
+### `rewindSession` works on a conversation kept in Stream Chat
+
+Every session that is not incognito keeps its conversation in Stream Chat, and `rewindSession` (`POST /v1/agents/sessions/{id}/rewind`, `responses.rewind` in the SDKs) refused all of them with a 400. Such a conversation is now rewound in Chat as well, the way an edit of the turn after the named response is: the later messages are hidden from every read of the channel, so a reopen does not bring them back, and they are kept as a branch that `listResponseSiblings`, `getResponseBranch` and `activateResponse` read and bring back. It counts toward the conversation's 100 edit and regenerate points, needs the Chat app's agent rewind, and is refused as an edit is, including for a response whose messages carry no branch mark, such as a turn spoken on a call. An unknown response is now a 404, and the call can answer 409. The SDKs' doc comments no longer say to fork instead (AI-3209).
+
+### A tool call's approval is no longer changed while its reply is being written to Chat
+
+Answering a held tool call's approval changed it in place on the reply, which the router could at the same moment be writing to the Chat channel or sending to the conversation's socket. The queued write and the update now each keep their own copy of the approval, so neither is encoded while it changes (AI-3198).
+
+### JavaScript: an approval shown from a conversation's history can be answered
+
+`session.decide` answered only a call its own socket was asked, and did nothing for one an approval card showed from the channel, after `sessions.resume` or a restart, so the card waited forever. `AgentChat.decide(toolCallId, { allowed, summary })` answers such a call from what the reply shows: its `ai_tool_call` step, and the request and turn in `support_runtime`. Allowed, a call of one of the session's tools runs on this device, once however often it is answered; declined, the model is told so. A call whose arguments were too long for the reply to keep is failed rather than left waiting, and `AgentChat.decide` rejects when no loaded message shows the call waiting, so the card can offer to try again. `session.decide` takes the same as an optional `call`, and without it still leaves a call it wasn't asked alone.
+
+### Kotlin: an approval shown from a conversation's history can be answered
+
+`AgentSession.decide` answered only a call its own socket was asked, and did nothing for one an approval card showed from the channel, after the session was carried on or the app restarted, so the card waited forever. `decide(ShownToolCall, allowed, summary)` answers such a call from what the reply shows: its `ai_tool_call` step, and the request and turn in `support_runtime`. Allowed, a call of one of the session's tools runs on this device, once however often it is answered; declined, the model is told so. A call whose arguments were too long for the reply to keep runs once the router sends it, which it does to a session that attaches while the call waits, and a call the session holds is answered as `decide(id, ...)` answers it. A call answered or run here, from the conversation or not, is neither asked about nor run again when the router sends it again, and a declined one is not asked about again. `decide(id, ...)` is otherwise unchanged. `android_assistant`'s approval cards answer this way, reading the call's reply from the channel and answering only a step still `awaiting_approval`, as JavaScript's `AgentChat.decide` does (#2097).
+
+### Demo link token and phone numbers kept out of logs
+
+The demo join link was logged with its API key and a one-hour user token in the query string; it is now logged without the query string, and printed to the terminal in full only when the browser fails to open. `Agent.answer` and `twilio.TwilioCallRegistry` log the caller and called numbers masked down to their last four digits.
+
+### A call placed for a session that ends while it rings is hung up
+
+Ending a session while the outbound call it placed still rings now hangs that call up at Twilio and Telnyx, and the call's outcome is `canceled`. A session ends when it is closed or deleted, when its start timeout passes, or when the router shuts down. At Twilio the call is canceled, or completed if it was just answered. Before, the phone kept ringing, and a person who picked up joined a call with no agent and was billed until they hung up. A call already answered is left as it is. So is a call the session hands to the agent's next session in the same call. Other vendors cannot hang up a placed call yet: the router logs that, and the call rings until the vendor gives up (#1987).
+
+### Call minutes are priced for Twilio in the US and Canada, and for Telnyx calls to Canada
+
+Twilio is priced at $0.018 a minute outbound and $0.0125 inbound in both countries: its local rate plus the SIP leg to the Stream trunk. A Telnyx call placed to Canada is priced at $0.022 a minute. A database gets these with the next release's start, which adds the items it has never priced. Telnyx calls arriving on a Canadian number, other countries and toll-free numbers are not priced yet (#1965).
+
+### A knowledge write that fails part way leaves a document you can see and delete
+
+Posted text is listed as `pending` while its passages are written, then `indexed`, or `failed` with an `error` when the write stops part way. Before, the row was saved only after every passage was written, so a failed write left passages that lookups still found and no document to delete them by. A failed document is fixed by posting it again or deleting it, and deleting removes every passage either version wrote. An uploaded file whose last read fails is now deleted whole too; before, the passages its failed write left behind stayed (AI-2198, #1986).
+
+### Kotlin: the reply model failing ends the agent's turn, and a failure lasts until the agent works again
+
+`Conversation.reduce` in the Kotlin SDK sets `state` to `Idle` for an `error` event whose `context` is `llm` or `sts` while the agent is `Responding` or `Working`, and keeps `failure`. Before, only `failure` was set, so a reply that failed with no `responded` after it left an app showing the agent thinking. An error from anything else, a tool, the voice or the transcriber, still leaves `state` as it was, and an `Ended` conversation stays ended. `failure` is now cleared when the agent next hears, starts answering or speaks (`heard`, `responding`, `spoke`), as the JavaScript SDK's is; before, it stayed for the rest of the conversation.
+
+### A placed call with no agent in it is ended
+
+When the person a router-placed call rang answers, the router waits `phone.agent_join_timeout` (`ROUTER_PHONE_AGENT_JOIN_TIMEOUT`, 10 s by default, `0` turns the check off). Then it asks Stream once who is in the call. If only the person's phone is there, the router ends the call and logs "no agent joined the call; ending it". Before, the person heard silence until they hung up. A call with anyone else in it (an agent, an app user, another phone) continues. A call that Stream could not list continues too. This applies to calls from `POST /v1/phone/calls`, campaigns, scheduled calls and transfers. Calls that arrive are not changed (AI-800).
+
+### A custom connector cannot list oauth2_client_credentials
+
+`POST /v1/agents/connectors` answers 400 when `schemes` of a custom connector contains `oauth2_client_credentials`. That scheme reads its token URL from `endpoints.token`, which a custom connector has no way to set, so such a definition could be saved and never connected. Built-in connectors (Salesforce) are unchanged; a custom connector already stored keeps what it has (AI-3155).
+
+### A scheduled task refused for money is not retried, wherever it is refused
+
+A scheduled task whose session cannot open or be carried on, whose call the gate refuses, whose text is refused at its reservation, or whose turn the model refuses, in the session of a text channel, of the thread it was made in, or of the task, because the organization may not pay, is tried once and its run records the refusal's code, such as `insufficient_credits`. Before, only a text the gate refused was; the rest were retried and recorded `delivery_failed` or `reply_failed`. A refusal because the money could not be checked (`spend_check_unavailable`) is still tried again (AI-2941, AI-2942).
+
+### JavaScript: reliable configuration, shutdown and transport failures
+
+Agents respect an empty skill override and verify the remote sync fingerprint. Attaching a watcher no longer stops an existing conversation on failure. Closing a session after losing its socket stops it over HTTP, reports stop failures and ends unwatched sessions locally. Dispatch refuses ambiguous hosted tool names, cancels pending socket upgrades and settles pending tool holds on shutdown. Stream connections refuse tokens for a different signed-in user, and concurrent guest refreshes share one request. Safe requests retry truncated response bodies; text responses and event streams retain their formats. A `responses.create` retried after its answer was lost, which the router answers with no id, looks up the turn the first send started, so the response it returns names that turn. Socket receive queues are bounded. Folder loading propagates filesystem failures, preserves quoted hashes and rejects malformed durations. An ended voice session must be started or attached again before joining.
+
+### A search provider that fails answers 500, not 400
+
+`POST /v1/search` answers a question its provider could not answer, or a session it could not open with a provider, with a 500 `internal_error` that says only `something went wrong`, instead of a 400 `invalid_request` carrying the provider's own error text. The router API 5xx monitor now counts a search outage. A request the router refuses (an unknown target, a term nothing serves), a model the customer's policies do not allow, and a refusal about money keep their 400, 402, 403 and 429 answers. The provider's error is in the access log under the request id. A search whose caller hung up before it was answered is a 400 that says so, not a 500. A request asking for a term the named or listed models do not take, a data policy no candidate meets, an input kind no candidate accepts, or more tags than a row carries once the policies' tags are added is marked as the caller's to change: on a stream socket it now ends with 1008 instead of 1011 (AI-3080).
+
+### ship_stale counts only the usage rows a sweep can ship
+
+`router_usage_unshipped_rows` and `router_usage_unshipped_oldest_seconds` count only the waiting usage rows that name an organization. A row whose app has joined none is skipped by the sweeper until it does, and `router_usage_unowned_total` already reports it; before, it also held `ship_stale` raised for as long as it waited (AI-3044).
+
+### Go: leaving reports a stop the router refused
+
+When `stream.Pipeline.Leave` (and so `Session.Close`) stops a session over HTTP because its socket is gone, a refusal other than 404 is now returned as a `*stream.RouterError` instead of nil, since the session may still be running. A 404, a session the router no longer holds, still counts as left (AI-1892).
+
+### Go: leaving a session the router already ended succeeds
+
+`stream.Pipeline.Leave`, and so `Session.Close`, failed with `websocket: close sent` for a session whose socket the router had closed, because the closed socket still read as open. The pipeline now closes its socket when watching ends, and a close that finds the socket already closed, by the router ending the session at that moment, stops the session over HTTP instead. Either way leaving returns nil (AI-1892).
+
+### Go: a client made on another client's Backend reads each answer once
+
+`client.New(api.Backend())`, which `agents` and dispatch workers do with the backend they are given, wrapped the first client's money watcher in a second one. A balance warning the first client handed to `WithBalanceWarning` was then logged as well. A client given no callback of its own (no options, or only `WithLogger`) on a backend another client already reads now shares that client's watcher, so an agent or worker built on `api.Backend()` reports what its requests cost to `api`'s callbacks, once (AI-1892).
+
+### After a voice failover the kept reply no longer waits for the lost voice to close
+
+A reply or check-in kept for the voice that replaces a lost one goes to that voice as soon as it is open. Before, it waited for the lost voice to close first, up to 2 s for ElevenLabs. The agent still waits for that close when it stops (AI-2974).
+
+### A caller turn answered through the subagent or a tool counts in the turn latency
+
+A caller turn whose reply said nothing and handed the work to the subagent or a tool is timed to the first audio of the first line said for it: a hold or update line while the work runs, or the answer it came back with. `router_agent_turn_latency_seconds` observes it once, and its `SpeechEndToAudioMs` in the session's turn events shows the same wait; before, both left the slowest turns out. A filler in the turn's own reply still ends the wait, so the answer after it adds nothing. A turn a scheduled task or a reminder fires into the call is no longer observed, since nobody in the call waited on it; its turn event keeps its timings (AI-2969).
+
+### A reply the voice lost before any of it was heard is said in the next voice
+
+When a voice fails before any of a finished reply's audio went out (staging: ElevenLabs refusing the agent's voice on its first word), the voice that replaces it says the reply, and the turn is not abandoned. Before, the reply was dropped (`cause=voice_lost`, `turn_abandoned=true`) and the caller heard nothing. A greeting or a check-in none of which was heard is said the same way, and so is what the lost voice had of a reply the model is still writing. What the model writes while the next voice opens is said by that voice after it; before, it went to the lost voice and was never heard. A reply or line partly heard, and one with no voice left to say it, are still cut off as before (AI-2970).
+
+### A check-in the voice lost before any of it was heard is said in the next voice
+
+An agent not acting on chorus-asr says its check-ins, updates and hold lines as murmurs, and a lost voice let go of every murmur, so such a line refused on its first word was dropped and the caller heard nothing until the next check-in (staging: 2.8 s later). It is now said once in the voice that replaces the lost one, under its own id, as a greeting is; one partly heard, or one the caller starts talking over while that voice opens, is reported cut off and not said. A murmur ("mhm") is still never said again (AI-2973).
+
+### A call refused because the app has no Stream Video is the customer's setup, not the router's fault
+
+A voice session whose call Stream refuses with `video is not enabled for your account` or `video is not enabled on this server` (code 17) now counts in `router_session_ends_total` as `create_no_video`, fault `customer_config`, stage `starting`, where it counted as `create_failed`, fault `router`. A create refused because the customer's own Stream app has no agent call type counts as `create_no_call_type`, and one refused because it has no agent channel type, or one clients may rewrite, as `create_no_channel_type`, both fault `customer_config`, stage `starting`; they were not counted at all. Every other join refusal still counts as `create_failed`, and the 400 answers are unchanged (AI-2949).
+
+### A tool's error and a Sentry alert's details no longer keep a key a provider echoed
+
+A failed tool's error is now stored through the same redactor as its `tool_ran` frame: in the `tool_result` item that `GET /v1/agents/sessions/{id}/responses/items` lists, in a simulation transcript's tools, and in a device tool's step summary in Chat; a simulation case's `error` and each tool `result` in its transcript, a recording's `error` (stored, and in an inline answer) and a voice binding's `error` are redacted too. The router's and usage service's Sentry events now also redact their tags and every string in their contexts, such as the provider error a usage alert carries. Text with nothing to redact is unchanged, except that a tool or case error, a simulation transcript's tool result, a recording's error and a voice binding's error longer than 8192 bytes is cut to 2048 characters and `… [truncated]`, as the requests table cuts an error. Rows written before are not rewritten (AI-2975).
+
+### The router's log no longer prints a key a provider echoed in its error
+
+Every value the router, the usage service and the command-line tools log, the message included, goes through the redactor the requests table uses, uncapped, and so do the failures the tools print and the router's and usage service's Sentry events: a provider error that echoes `Authorization: Bearer <key>`, such as in the `agent failure` and `could not review the call` lines, keeps its text with the key shown as `[redacted]`. A line with nothing to redact is unchanged. The redactor now keeps a word after `bearer`, `secret` or `password`, as in "no bearer token" or a `Bearer error="insufficient_scope"` challenge, and takes a `key=` or `token=` that starts a quoted query (AI-2966, #1838).
+
+### A provider key in a URL is redacted from stored failures and stream socket errors
+
+The requests table, agent logs and socket error frames now redact a key sent as a `?key=` or `&token=` query parameter (Gemini Live, ipinfo), raw or percent-encoded, and a URL-encoded `Authorization` or `Cookie` header or bearer token. The stt, tts, sts and llm stream sockets now redact their error frames and close reasons the same way, as the session socket already did (AI-2958, AI-2959).
+
+### A session whose every reply was lost no longer counts as closed when the flow controller answered
+
+A flow controller or subagent request no longer stands in for a lost reply, so the session ends by whose fault the reply failed (AI-2939, #1811).
+
+### Photos an agent cannot see are refused before they are uploaded
+
+A question with photos and a `request_id`, on `createResponse` or the session socket's `respond`, sent to an agent with neither a vision skill nor a conversation model that accepts images, was refused only after its photos were uploaded and the person's message written, leaving a message in the channel that nothing would answer. It is now refused first, with the same 400 `not_configured`, and nothing is uploaded or written. A retry of a photo question already taken is still answered with its receipt, also after the session's model changed to one that cannot see, since it starts no turn.
+
+### The Python and Rust clients read an enum value they do not list
+
+A session that a newer router ended for a reason this client was not built with, such as `closed`, made `sessions.get` and `query` raise in Python (`ValueError`) and fail in Rust (`Error::Decode`). This was true of every enum in an answer. The value now reads as it was sent and is written back the same way: in Python as a member of the enum that carries it (`str(session.end_reason) == "closed"`), in Rust as the new `Unlisted(String)` variant. A listed value reads as before, and a value a caller builds or parses is still checked. In Rust these enums are no longer `Copy`, and a `match` on one needs an `Unlisted` arm (AI-2951).
+
+### A call that began before its number's link stays before it
+
+A call episode was dated by the router's clock while a number's link is dated by Postgres's, so with the router's clock ahead, a call that began just before the link counted as after it and the linked user's sessions read it. A call episode is now dated by Postgres's clock, from when its session began, also when its card is written later because the caller joined late (#1824).
+
+### A phone operation that fails on the router's side is a 500
+
+A phone operation (search, buy, release, attach, detach, a call, a transfer, pressing digits) whose failure was the router's own, such as a database read of the 10DLC gate, answered 400 `invalid_request` with the database's words. It now answers 500 "something went wrong" and the log keeps the error with its stack. Work waiting on the deployment's own Stream app answers 503 with `Retry-After`. A request the client can change keeps its 400 `invalid_request` and its words: a search filter or a call term a vendor cannot take, a number that cannot be dialled, an unknown vendor, an app the customer cannot act in. A call or a transfer with an empty `from` says it needs one of the customer's numbers to dial from. A setting the deployment lacks is a 400 `not_configured`: a vendor's credentials or a setting it buys or calls with (such as a connection id, or the signalling addresses a trunk needs), a public url, sip trunks, and Stream credentials, which now answer "phone lines are not available: this deployment has no Stream app to make them in". A Bird, DIDWW, Plivo or Vonage request that failed is a vendor failure as for the other vendors: 503 `phone_vendor_failed` without the vendor's words, and a search skips that vendor with "The phone vendor could not complete the request." (AI-2056).
+
+### A scheduled text the organization may not pay for is not tried again
+
+A task due on SMS, WhatsApp or iMessage, or in the thread it was made in, whose organization is suspended, out of credit or past a spend limit, was tried up to three more times. A thread task's run also said `channel_unreachable`. The run now fails at once, under the refusal's code (`account_suspended`, `insufficient_credits`, `system_limit_reached` or `spend_limit_reached`), and the router logs a warning that names the customer. A refusal because the router could not check the money is still tried again.
+
+### Importing an export no longer writes over edits made on the target
+
+`POST /v1/data/import` wrote every row of an export, so a second import of an older export undid what had been done to those rows on the target since. An export for an app the target already holds is now refused with a 409 before any row is written, as `router replicate` refuses it; `?full=true` writes it anyway, and a batch of changes is applied as before (AI-2889).
+
+### A code run that prints a lot no longer fills the router's memory
+
+The router read everything a Daytona code run printed into memory, however much, and handed all of it to the model. It now keeps the first 1 MiB and ends it with a line telling the model the output was cut. The rest is dropped as it is read, so the router holds about 6 MiB of one output, a few times that while cutting, and never more as the answer grows. An output under 1 MiB reaches the model as before. A command's, a download's and an upload's answer from the sandbox are bounded too. (#1804)
+
+### git lfs push in a sandbox says why it is refused
+
+Under the proxy broker, `git lfs push` in a sandbox is refused at its first request, `locks/verify`, and git-lfs showed «Authentication error … Check that you have proper access to the repository». The proxy now answers every refused request under a Git LFS API (`/info/lfs/`) with an LFS error, so git-lfs prints the proxy's hint: code in the sandbox only reads through a connector, and writes with the connector's tools. Uploads stay refused, and the log says why (AI-2876, #1801).
+
+### A sandbox session cut while it opens leaves no Daytona secret
+
+When a session with sandbox grants was cut partway through opening, because its context was cancelled or past its deadline, the router deleted the secrets it had made on that same context, so every delete failed and the first grant's live token stayed at Daytona until the session closed. It now deletes them on a context that is not cancelled, bounded to 60 seconds (AI-2455, #1800).
+
+### A follower whose next changes were pruned is told to copy again
+
+A follower that read nothing after the source's recording started again kept its cursor there, and one whose every change after its cursor had aged out had none of its own kept. Either was answered the later changes, or none, with no refusal once those changes were pruned. Pruning now notes the last change of each app it drops, and a cursor below it is answered 410, so `router replicate` says to run with `--full` (AI-2918, #1806).
+
+### A move whose recording lapsed is told to copy again
+
+A move nobody followed for longer than the source's retention stopped recording the app's changes, and a follower back after that was answered the changes recorded since as if they were all: the writes made while nothing was recorded never reached the target. The source now answers 410 for a cursor from before its recording started again, so `router replicate` says to run with `--full`; the export it copies then carries on (AI-2815).
+
+### A repeatable read write is not lost by a move
+
+A repeatable read or serializable transaction that took its snapshot before an export started recording, and wrote after, was in neither the export nor its changes. Its write is now refused with a serialization failure, the error those levels are retried on, and the retry is recorded. An export waits up to 30 seconds for such a transaction that wrote before it started, then answers 503, as it does for any open write; a transaction that only reads holds no export (AI-2814).
+
+### A repeat `router replicate --once` brings only what changed since the last run
+
+A second `--once` for an app copied before wrote the whole export again, so every row edited on the target since the first copy went back to the source's older copy. A run now saves the source's cursor on the target, and the next run for the app follows the changes from it and writes no row of the export. An app the target already holds with no saved cursor, copied before this release, is refused, and so is one whose last run read the source longer ago than this deployment's `ROUTER_DATA_MOVE_RETENTION` (taken to be the source's own); pass `--as` on a repeat run so it opens no export; `--full` copies everything again, as before (AI-2864).
+
+### A Slack mention is answered when a reply that waited for it can no longer be read
+
+A Slack reply that is not to the bot, in a thread nobody linked yet, waits for the mention that starts the thread. When the connection was pinned meanwhile to a revision that does not read the reply, the mention failed with a 500 on every retry and was never answered. Now that reply is dropped and logged at warn, and the mention is answered. Any other failure to take a waiting reply still fails the mention, and Slack's retry takes both (AI-2743).
+
+### A repeat copy keeps a phone number attached where it moved to
+
+`router replicate --once`, `--follow` and `POST /v1/data/import` wrote the source's row of a phone number over the destination's, so a number attached on the destination lost its trunk, route, call and agent and stopped ringing it. A number on a trunk on the destination now keeps them, while its other columns still take the source's edits; a number not on a trunk there takes the source's row as before (AI-2844).
+
+### The agent passes on only an ID a source gave it as that kind
+
+A link a tool returns now gives an ID only of a kind that its line, the keys above it or the tool's name names. A person's profile link from a user lookup is no channel ID, and a message link's timestamp is no case ID; a channel search's permalink still gives the channel. A link or line that a tool reads back and that holds a line the agent wrote earlier, in a reply or in a message it posted, is no source for the IDs in it. An ID before its kind word counts only where that word ends its phrase. So `Ana Lind (U…) - channel owner` and `Owner U… channel admin` give no channel, while `#help (C…) - public_channel` and `C… (channel)` still do (AI-2852, AI-2853, AI-2854).
+
+### A link's address and a role's word name no ID's kind
+
+A link's own host and path no longer name what kind of thing its ID is: `see https://channels.example.com/u/U…` gives no channel. The words beside the link, the keys above it and the tool's name still do, so `Channel link: <link>` and a channel search's permalink still give the channel. A word between the kind and the ID is no longer read as the thing's name where a colon ends a label at it or the thing was named before its kind. So `Channel owner: U…` and `#help channel admin U…` give no channel, while `Channel #help: C…` and `channel help (C…)` still do. A link a tool writes twice, as `<link|host/path>`, names no kind by either copy (AI-2881, AI-2884, #1788).
+
+### What the agent wrote is no source when a tool reads it back
+
+A tool that reads back a note or a message the agent sent no longer gives a number in it, and one that reads back what the agent said or sent no longer gives a stand-in name in it. A near miss of the caller's number, a number to put the caller through to, or a name such as `John Doe` that the agent made up and a tool then read back is refused as before the read-back. A number the agent only said on the call, as when it reads one back to confirm it, still counts when a tool lists it. Only the agent's own lines are cut from a result, so a number or name the tool wrote beside them, on another line, or before the agent wrote it, still counts, a number in any of its written forms. A read-back message also gives no channel through a field of its own, as `"channel_id"` in its blocks, when its text is the agent's line with that ID; a field of any other result still does (AI-2886, AI-2883, #1795).
+
+### A number the agent sent is read as the number guards read one
+
+The guards that refuse a number nobody gave and a transfer to a number no tool gave read each line the agent sent as they read a number. A line holds the number only where it is written as one: `Booked at 10:56, 30 min` holds no 5630, so a tool line with a 5630 of its own where that line stands still gives it. A line read back with the number in another of its forms, `Sales: +1 5550100199` for the agent's `Sales: 5550100199`, is still the agent's and gives no number to put the caller through to. A result that writes back only the arguments of the call it answers, `{"last4":"5630"}` to `last4=5630`, gives no number either; a record or a listing with data of the tool's own beside it still does (AI-2925, AI-2926, AI-2927, #1831).
+
+### A short video is sampled into the frames it has
+
+`responses.create` with a video of fewer frames than `max_frames` (8 by default) failed with `video: reading the frame at 812.5ms` when the clip ended inside its last frame: a one second clip at 4 frames a second could not be sampled at its default. The router now picks the frame showing at each sampling moment, which it reads from the clip, and shows a frame once however many moments fall in it, so that clip gives its four frames. A clip with more frames than `max_frames` gives `max_frames` frames as before, each now the frame on screen at its time rather than the next to begin (AI-2658, #1767).
+
+### `git lfs pull` works in a sandbox behind the egress proxy
+
+Under `code_sandbox.broker: proxy`, Git LFS's batch request was refused as a write, so `git lfs pull` failed. GitHub's connector (revision 11) now lets a batch that asks to download through, and fetches the objects from the host GitHub names with no token; an upload is still refused (#1768).
+
+### A video question that would be refused is refused before its videos are fetched
+
+A response with videos that its conversation would refuse to begin, because an answer is still running, the conversation is not open or the text is past 1 MiB, was refused only after up to two videos of 50 MB each were fetched and sampled. It is now refused first, with the same error (AI-2657, #1764).
+
+### A linked user never reads what the number said before the link, whenever the cards were turned on
+
+A number linked to a user (`PUT /v1/agents/users/{user_id}`) under an agent with `episode_cards` off kept its earlier SMS and call episodes on the user's omni-channel. Once the agent turned the cards on, the user's app chat, their own device and the number's later calls and SMS read those cards. Now no session reads an episode that a linked number started before the link, and sending the same number again no longer moves the time of the link (#1772).
+
+### No app chat episode card in an app that checks no tokens
+
+With auth checks off, a Stream app lets any client send as any user, so an app chat message there no longer opens an episode or writes a card in that user's omni-channel. The same applies when Stream cannot say whether the app checks tokens. The message is answered as before (AI-2763, #1769).
+
+### An episode left open when its config turns the cards off still closes
+
+On a router with connectors off, the idle sweeper started only if a config had `episode_cards` on when the router started. A chat episode that was opened while the cards were on stayed in progress forever if its config turned them off and the router then restarted. It also got no summary. The sweeper now also starts for an episode still to close or summarize. Turning the cards off still opens no new call or app chat episode. A card is now also updated as its own author: a card written before its number was unlinked stayed in progress and lost its summary, because the update named a user Stream did not have (AI-2771, #1766).
+
+### An outbound call's episode card goes to who it rang, and a late caller still gets one
+
+Under an agent config with `episode_cards` on, a call placed through `POST /v1/phone/calls` filed its card under the line's own number, so every person the line rang shared one omni-channel. Its card now goes to the omni-channel of the number it rang. An inbound caller who joins the call after the agent now gets their card too; before, they got none. (#1770)
+
+### A custom connector deleted while a session opens no longer fails it with a 500
+
+When a custom connector was force-deleted while a session that binds it was opening, the session failed with a 500. Now an optional binding is left out, or opens with no sandbox access, and a required one is refused with `connection_unavailable`. A delete a moment earlier already got these answers. (#1765)
+
+### A router with shards refuses to be a move's source
+
+A router whose calls, sessions, responses, requests and stats are kept in shard databases recorded no changes to them after an export, so `router replicate` from it lost those writes and said nothing. `GET /v1/data/export` and `GET /v1/data/changes` on such a router now answer 400 `not_configured` and say that moving off a router with shards is not supported yet. An unsharded router moves as before, and a router with shards can still be a move's target (AI-2813).
+
+### An export no longer misses a write that was in progress when it started
+
+A write that was in progress when `GET /v1/data/export` started recording an app's changes could be in neither the export nor the changes after it, so `router replicate` never carried it. An export now waits for such writes to commit before it reads, and answers 503 if one is still open after 30 seconds (AI-2792).
+
+### The usage service filters its usage list by `api_key_id`
+
+The usage service's `listUsage` (`GET /v1/manage/accounts/{organization_id}/usage`) and its customer view `readAccountUsage` silently ignored `api_key_id`, and answered every key's events. Stream's staff gateway refuses `api_key` in the query, so staff could not filter by key at all. Both operations now take the key as `api_key_id`. `api_key` is still read for one release; given with `api_key_id`, it must name the same key, or the call is a 400 (AI-2797).
+
+### `router replicate` no longer misses a change that commits late
+
+`GET /v1/data/changes` and an export could hand out a cursor past a change whose transaction was still running, when a transaction that started earlier had committed a higher number, and that change never reached the new deployment. Pruning could also drop a newer change and keep an older one, so a cursor between them carried on past the gap without a 410. Now the cursor stops below every change still in flight, an open transaction that records no change no longer holds the feed back, and pruning drops only the oldest numbers (AI-2741).
+
+### A tool call with an ID pasted in a link, or listed by a tool, is no longer refused
+
+The agent refused a tool call whose ID the person had only pasted inside a link, such as a channel in a thread's link, unless they also named what the ID was. An ID that is a whole segment of a link's path, or a whole value of its query, in the person's own message now counts as theirs. An ID a tool wrote out in a text field of its JSON answer, as Slack's channel search lists `#help (C…) - public_channel` under `results`, now counts as returned when its line names what the ID is (`channel` for a `channel_id`) and the call that got the answer was not sent that ID. An ID the person or a tool never gave is still refused (AI-2791).
+
+### The ID guard takes a tool's links, and a kind's word only as a word of its own
+
+A link in a tool's result now gives its parts as an ID, as a link the person writes does, so a channel record that gives the channel only in its permalink lets the agent read that channel; a part the call itself was sent is still its own echo. The word for a kind counts only as a word of its own: `#ops-channel by U…` and `Ops-channel: Ana Lind (U…)` no longer give `U…` as a channel, and a channel's listed type `public_channel` is no channel ID. `public_channel` and `channel_id` still name a channel, and so does the plural `Channels:`. A field's label is named by its last word, so `Channel owner: Ana Lind (U…)` names an owner. An ID that a line labels as another thing, such as `From: Ana Lind (ID: U…)`, is no longer given by `Channel: Ana Lind (ID: U…)`; `Channel: Group DM (ID: C…)` still is. An ID written before a kind word counts only when nothing stands between them, so `U0… joined channel #help` gives no channel, while a list's `#name (C…)` does. The caller's own kind word is matched as a whole word, split at every mark: "the showcase number is 6631" gives no case, `case#6631` and `ticket-4521` do (AI-2820, AI-2821, AI-2822, AI-2823).
+
+### An ID guard reads links as written and takes a listed ID only beside its kind
+
+The agent's ID guard read a link the person wrote in a shared channel only up to its first `&`, because the channel passes their text on in JSON, which writes `&` as `\u0026`; a link escaped for HTML (`&amp;`) lost its query the same way. Both are now read as the person wrote them. A link part counts as an ID of any kind only when it mixes letters and digits: a page number, a year or a word in a link no longer passes as one, and a number still counts where the person's text names its kind (`…/cases/48213`). A line of a tool's text gives an ID only beside the word for its kind, with at most the thing's name and the word `ID` between: `Channel: #help (C…)` still gives the channel, and `Channel #x by U…` no longer gives `U…` as one. A query the model wrote with JSON escapes (`\u0043…`) and the tool wrote back is still its own echo, not an ID the tool returned (AI-2798, AI-2799, AI-2800, AI-2801).
+
+### Gmail, Google Calendar, Linear and Slack tools that only read sit beside a sensitive connector
+
+A config that binds a sensitive connector such as Nessy was refused when it also granted a tool of Gmail, Google Calendar, Linear or Slack, even one that only reads, because their manifests listed no `read_only_tools`. Gmail revision 4, Google Calendar revision 3, Linear revision 3 and Slack revision 7 now list the tools their vendor pages or tool descriptions say only read: Gmail's thread, message, draft and label reads, Calendar's event and calendar reads and `suggest_time`, Linear's get and list tools, and Slack's search, read and list tools. A binding granting only those by name is accepted. Any other tool, such as Gmail's `create_draft`, Linear's `extract_images` and Slack's `slack_send_message`, still needs the binding's `require_approval` (AI-2756).
+
+### Tools of nine more connectors that only read sit beside a sensitive connector
+
+A config that binds a sensitive connector such as Nessy was refused when it also granted a tool of Cal.com, Calendly, GitHub, Gong, HubSpot, Linear (own OAuth app), Metabase, Notion or Sentry, even one that only reads, because their manifests listed no `read_only_tools`. Cal.com revision 3, Calendly revision 3, GitHub revision 10, Gong revision 3, HubSpot revision 2, Linear (own OAuth app) revision 3, Metabase revision 3, Notion revision 2 and Sentry revision 2 now list the tools their vendor pages or server source say only read, such as Cal.com's `get_bookings`, GitHub's `get_file_contents`, Notion's `notion-fetch` and Sentry's `get_issue_details`. A binding granting only those by name is accepted. Any other tool still needs the binding's `require_approval`: one that writes, and one that can send data out of the account, such as Notion's `notion-connector-search`, Sentry's natural-language `search_issues`, HubSpot's `query_crm_data` and Calendly's `shares-create_share`. Instacart, Shopify and Salesforce list none: Instacart's and Shopify's tools all send data out, and Salesforce's tool reference could not be read (AI-2777).
+
+### A number whose Stream SIP rule or trunk is gone lines again
+
+A number whose stored Stream SIP routing rule had been deleted at Stream failed every call it placed and every `POST /v1/phone/numbers/{e164}/attach` with "can't be found". The router now makes the rule again on the number's trunk and keeps its id. A number whose trunk is gone joins a shared trunk, and a shared trunk Stream lost is replaced for the next number that joins it. Each of that trunk's other numbers moves to a working trunk on its next outbound call; calls to it reach an agent again only once it is detached and attached again. When Stream still routes the number through a rule or trunk this router did not store, the router makes no second one and fails with an error that says so (AI-2699).
+
+### A new phone link starts the number clean
+
+`PUT /v1/agents/users/{user_id}` linked a user to a number together with everything the number had said before: the user's app chat then read the SMS and call cards of the number's last holder, or of anyone who texted from it before the link. Now, under an agent config with `episode_cards` on, the number's earlier episodes stay on an omni-channel of their own, and only what the number says after the link reaches the user. The user's own texts from before the link are not joined either. The same link sent again changes nothing (AI-2716, #1728).
+
+### A linked user's chat reads none of the number's earlier texts through its next SMS
+
+After `PUT /v1/agents/users/{user_id}` linked a user to a number, the card of the number's next SMS episode joined the user. While that episode was in progress, its card still held the last 20 texts of the number's SMS thread, including those sent before the link. So the user's app chat could read them until the episode was summarized. A card in progress now holds only the lines of its own episode, as a call's card and a summary already did. An app chat card in progress no longer repeats the earlier runs of its channel either (AI-2716, #1741).
+
+### An app's first `router replicate --once` is not refused as expired
+
+`GET /v1/data/changes` answered 410 to the cursor of an app's own export when other apps that are moving had changes after it, so the first `--once` stopped with "the source no longer keeps the changes since that cursor" and only a rerun went on. Change numbers are shared by every app, so those numbers are not a sign of pruning. Now a cursor gets 410 only when it is older than the oldest change still kept and the app has a change kept (AI-2683).
+
+### A repeat copy keeps a connection authorized again where it moved to
+
+`router replicate --once` and `POST /v1/data/import` reset each connector connection to `needs_reauthorization`, even one the owner had authorized again on the destination, whose credentials then no longer opened. A connection that is `connected` on the destination now keeps its state and credentials: a rename, a disconnect or a soft delete at the source no longer reaches it, while a hard delete still does. A connection not authorized there still arrives needing it, with the source's edits (AI-2656).
+
+### A WhatsApp photo reaches the agent
+
+A WhatsApp photo now reaches the agent itself, with or without a caption, and the agent answers from the photo and its caption. Before, the agent read the caption alone, and a photo without one got no reply. The router downloads the photo with the business number's access token and stores a copy on the thread channel in Stream Chat. It sends that token to Graph and `lookaside.fbsbx.com` only. If the photo cannot be downloaded or stored, its caption is still answered, and a photo sent alone gets no reply. The router downloads no video or document; their captions are answered as before. A connection takes `whatsapp` revision 3 at its next credential save. A channel manifest can name a file by its id (`media.id`), give an `also` kind its own `media`, and say where such a file is with `messages.media_lookup` (AI-2740).
+
+### A WhatsApp photo tried again keeps its first copy
+
+When the router stored a WhatsApp photo in Stream Chat and then failed to write or answer the message, every retry downloaded and stored the photo again, which left extra copies on the thread channel. A photo sent alone could also get no reply: when the retry could no longer download it, the router took the message as one with nothing to answer. Now the router keeps where it stored the photo, and a retry answers with that copy without downloading it again (AI-2757).
+
+### A WhatsApp photo's, video's and document's caption is answered
+
+A WhatsApp photo, video or document sent with a caption reaches the agent as its caption, and the agent answers it; before, the whole message was dropped. A caption that is STOP, START or HELP is the keyword, as the same text is. A photo, video or document without a caption, and a voice note, sticker, reaction or location, still get no reply, and the file itself does not reach the agent yet. A connection takes `whatsapp` revision 2 at its next credential save; until then its captioned files are dropped, as before. A channel manifest reads another kind of message by its own text with `messages.also` (AI-2133).
+
+### A photo sent to a worker's running session reaches its model
+
+A message written in an agent channel whose worker's session is still open is answered by that session. Its photos were dropped: a photo sent alone became a turn with nothing in it, which Gemini refuses, and the person got an empty reply. The model now gets the photos with the text and with what a voice recording says. A model that cannot see is told of the photo, as a running session answering in writing is, and a photo that cannot be fetched is said so. A follow-up with no text and no photo, such as a message of blanks, is not answered (AI-2679).
+
+### A message reaches the worker that takes messages on another router
+
+A router that held only a customer's worker hosting tools kept an arriving message and failed it, with "nobody could answer an arriving message", while the customer's worker taking messages waited on another router. The same held for a call on a router whose worker took only messages. Now a router keeps a message or a call only when a worker connected to it takes that kind of work. Otherwise it hands the work to a router where a worker waits, as it did when no worker was connected to it. A router with such a worker still answers first. With no worker anywhere that takes the work, the error is the same as before (#1725, AI-2719).
+
+### Pausing a campaign stops its calls on every router
+
+`POST /v1/agents/campaigns/{id}/pause` stopped the campaign only on the router that answered it. A router behind the same load balancer that was running the campaign went on ringing people, and finished the campaign over the pause when nobody was left. Now no router takes another contact from a campaign that is not running. A router whose loop outlived a pause made elsewhere exits that loop at its next claim and writes no state. A start on that router before then runs the campaign again (AI-2681).
+
+### A moved campaign does not ring again a contact the source rang
+
+`router replicate --resume` told the operator to start each campaign that was running at the source, and a start rang again each contact the source had rung after the last `--once`, and each contact in a call at that moment. The cut-over now begins with a pause of the campaigns at the source and a wait for their calls to end, before the last `--once`. A campaign paused that way stays paused here and `--resume` does not name it. A campaign still running at the source at the last `--once` stays paused, and `--resume` says that a start here rings again the contacts rung there since then (AI-2428).
+
+### A typed message in a voice session is offered tools once the caller has spoken
+
+On a voice session where a speculative reply answered every spoken turn, a typed message was still treated as sent before anyone spoke, and its reply was offered no tools. It is now offered them, as after any other spoken turn. A speculative reply thrown away can no longer clear what was recorded for the answer asked for under the same turn id (AI-2543, AI-2541).
+
+### A session outside region us cannot ask for memory
+
+The memory provider (mem0, at `api.mem0.ai`) keeps everything in the US, and an agent's work is done in its own region only. A session in another region, such as an `eu` agent's, that asks for memory (`memory.user_id`) is now refused with a 400 naming the region, rather than sending what the user said to the US (AI-2187).
+
+### Two regions kept in one turbopuffer region are refused
+
+`knowledge.regions` (`ROUTER_KNOWLEDGE_REGIONS`) mapping two of the router's regions to one turbopuffer region, the default region's included (`TURBOPUFFER_REGION`, else `gcp-us-central1`), stops the router and `router usage storage` from starting. Its knowledge bases would be listed under both regions, and the hourly storage job billed each twice under different usage ids (AI-2187).
+
+### A voice session naming an unpriced backend or transcriber is refused
+
+`backend_model` (a GPT-Live session's text model) and `transcription_model` (OpenAI Realtime's transcriber) come from the caller's overwrites, and each is billed as a row of its own under that name. A name the price list does not cover was recorded at nothing. The session is now refused before the vendor is called, as a request error naming the model. `gpt-4o-transcribe` ($2.50 and $10 a million tokens in and out) and `whisper-1` ($0.006 a minute of audio) gain vendor prices, so they are accepted (AI-2187).
+
+### A Muse model answers a reply that may call no tool
+
+A reply that must not call a tool (an answer after a tool result, a reply with no tools offered, a question for a colleague) was sent to Meta's API with `tool_choice: "none"`, which it refuses with a 400. Those replies now go out with no tools and no tool choice, as they already did for Ollama. A request for `required` or a named tool on a Muse model is still refused before it is sent (AI-2542).
+
+### Respond says no cost for a voice note, as responses.create does
+
+`POST /v1/agents/sessions/{id}/respond` with a voice note answered with `X-Stream-Cost-Micros` holding only the note's transcription, while `POST /v1/agents/sessions/{id}/responses` with the same note sent no cost header. Both answer before their turn runs, so neither says a cost now; the transcription is still billed and recorded under the session. `X-Stream-Balance-Micros` is sent as before.
+
+### A session search matches the word still being typed
+
+A text search (`filter.text.$q` on `POST /v1/agents/sessions/query`, `sessions.search` in the SDKs) matched whole words only, so a search box that searched as the person typed showed nothing until a word was finished: `Lis` found no "Weekend in Lisbon". The last word now matches as the start of one. A word followed by a space, inside quotes or excluded with a minus is still matched as written (#1659).
+
+### A GPT-Live call hung up before its last report is billed its seconds
+
+A GPT-Live session is billed by the seconds OpenAI reports, the last of them as it closes. A session that ended without that last report, because the caller hung up and the vendor never answered the close, was billed only up to the report before it, often nothing. The seconds it was open beyond the last report are now billed on the router's clock, as one row marked `usage_estimated` and counted under `router_usage_estimated_total{reason="cancelled"}` (AI-1726).
+
+### A deleted session's call still reads its transcript
+
+`GET /v1/agents/calls/{id}/transcript` and `/timeline` read the conversation channel a new session is named after, also once the session is deleted. Deleting a session keeps its conversation in Stream Chat and its call, but the read found no session to name the channel and answered an empty list from the agent's channel. A call that was bound to an existing conversation reads that conversation once its session is deleted, as long as it started after the router recorded the conversation on the call. An older one still reads empty (AI-2473, AI-2565).
+
+### A photo sent with no text is answered without a request id
+
+`POST /v1/agents/sessions/{id}/responses` and the session socket's `respond`, on a session kept in Stream Chat, now answer a question of photos alone that carries no `request_id`, as they did with one: the photos are uploaded and shown on the person's message, as data URIs, at most 8. Before, such a question was a 400 "invalid command ID or text". A question with text and no `request_id` is unchanged.
+
+### A voice note's transcription is billed to its session and agent
+
+The usage record of a voice note sent with `POST /v1/agents/sessions/{id}/responses` now carries the session's id, its agent's id, its call's id and the session's attribution, as the records of the model work that answers it do. The note is also transcribed in the agent's region. When that region has no batch transcription instance for the session's languages, the note is refused before it is fetched with a 400 `not_configured`, on `responses` and on `respond`, which a client does not retry (AI-2567); before, it was transcribed wherever the deployment's default batch model is and named neither the session nor the agent (AI-2555).
+
+### Photos, voice notes and video clips are fetched under the router's own User-Agent
+
+The router fetches a photo, a voice note or a video clip sent by URL with the User-Agent `vision-agents (https://github.com/GetStream/Vision-Agents)`. Before, it sent Go's `Go-http-client/1.1`, which some hosts, Wikimedia among them, answer with 403, so the photo never reached the model (AI-2546).
+
+### A dispatched channel shows the person's first message once
+
+A dispatch worker's session on the channel a message was handed out from no longer writes a second copy of that message as `support-operator`. The copy came from the first question the worker asked with a `request_id`, which the Go SDK sends with every text-only question. Such a question is now answered with the reply alone, and the router uploads no photo again, as it already did for a question without a `request_id` and for a follow-up in the channel. Every other session still writes the question it is asked into its own channel (AI-2551).
+
+### A photo sent to a session's turn stays in its history as a note
+
+A turn with photos (`POST /v1/agents/sessions/{id}/responses` with `images`, or the socket's `respond`) is kept in the session's history as its text followed by `[sent with a photo, not shown again]`, as a written aside and a thread's history keep it, and a turn of photos alone as the note alone. The reply to the turn, and the replies after its tools, still get the photos with the words alone. Before, the history kept the text with no sign of the photo, and a photo alone as an empty message, so later replies did not know a photo had been sent (AI-2561).
+
+### A photo sent to a running session's chat channel stays in its history as a note
+
+A message with photos that a running session answers in writing is kept in the session's history as its text followed by `[sent with a photo, not shown again]`, as a thread's history keeps it. A message of photos alone is kept as the note alone. Before, the history kept the text with no sign of the photo, and for a photo alone the question the router asked about it, so later replies read a request to describe images they were not shown (AI-2548).
+
+### Closing an agent no longer waits on a stuck database for every queued row
+
+Closing an agent waited for every finished turn and every judgement still queued to be recorded, each write with its own five-second limit, so a stuck Redis or Postgres could hold a call's teardown for many minutes. The turn writer, the decision writer and the memory writer are each now bound by one deadline, ten seconds for the first two and twenty for the memory writer, whose calls may take ten seconds each. Rows not written by then are dropped and counted in one warning each, as rows are when a writer falls behind. A store that answers but is slow can also lose the tail of a full queue at the deadline. With a healthy database every queued row is still written (AI-2475).
+
+### Tool rounds are bound even when a model calls a tool it was not offered
+
+A reply that is offered no tools, because the tool rounds ran out or nobody has spoken yet, no longer runs or follows a tool call a model returns anyway. The call is dropped and logged once at warn, and the reply's text is the answer. Before, such a call was run and its result followed by another reply, so a model that ignored the limit chained past `max_tool_rounds` (AI-2477).
+
+### A text reply is no longer told there is no time
+
+The note given to a reply that is offered no more tools said there was no time for another tool. A written reply could pass that on to a reader who was not waiting. The note is now the same on a call and in text: no more tools this turn, answer from what the tools returned and say plainly what could not be got (AI-2478).
+
+### A dispatch worker's session answers in the channel the message was written in
+
+A text session that the customer's backend opens under the `agent_id` of a message the router just handed to its dispatch worker now answers in that message's channel. The Go SDK's `Dispatch.Conversation` opens its sessions this way. Before, the session wrote its reply into a new `agent:<session id>` channel, and the person saw nothing. The session writes only its replies: the person's message is already in the channel. A second message while that session runs is answered by the same session, and is not dispatched again. Every other session keeps a channel of its own, as before (AI-2505).
+
+### A login to a server named by URL never sends the deployment's client secret
+
+The login to an MCP server a config names under `mcp_servers` is made with the public client the router registers on that server, so the code exchange and every token refresh now go to its token endpoint without a client secret. Before, when the client id the server registered matched one the deployment holds for a plugin of the server's name, that client's secret was sent along. Catalog plugins still send the secret of the client the agent or the deployment registered in advance. The Shopify plugin logs in only at a shop host under `myshopify.com`: authorizing it for any other host is a 400, and a login stored for one is not opened. An `mcp_servers` entry named like a catalog plugin, which only a config saved before that name was refused can hold, is left out of every session (AI-2523).
+
+### A custom MCP connector without scopes asks for the scopes its server lists
+
+A new consent for a custom (`custom_`) `oauth2_code` connector whose definition lists no scopes now asks for every scope in its MCP server's protected resource metadata (`scopes_supported`), as the MCP authorization spec says and as a URL-named `mcp_servers` login already did. A server that lists none still gets no `scope`. The client the router registers for it asks for the same scopes. Built-in connectors and existing connections are unchanged (AI-2526).
+
+### A user whose own quota cannot be read is still counted
+
+When a user's own quota could not be read, what they spent was not counted at all if no app or organization limit was set, so the customer's own limit for that user lost the usage. A response is now counted in the user's bucket all the same, and a warning is logged for it, at most once a minute per customer. The request itself is still admitted, as before (AI-2483).
+
+### A scheduled task handed to another router is billed to its own key
+
+A router that runs a scheduled task for another router, because it holds the task's conversation, now takes the task's conversation, timezone, API key and usage categories from the stored task, and the occurrence's prompt and due time from its stored run, not from what the other router sent. It refuses a hand-off that names a run that is not the task's running run. A text it sends for the task is now recorded under the task's key, user and usage categories, as on the router that claimed the task. Before, it was recorded as `job:channel_notice` with no user (AI-2421).
+
+### Changing a live session's models waits for voice to start or stop
+
+A change to a running session's models, voice or overwrites (`PATCH /v1/agents/sessions/{id}`) and starting or stopping its voice now run one after the other. A change made while voice started or stopped could be applied to the agent being left and answer as done, while the agent that took over kept the earlier settings. The change now reaches the agent that holds the session once the move is done. An interrupt is not held back by either (AI-2500).
+
+### A video input is read only as a video
+
+The router reads a clip sent to `POST /v1/agents/sessions/{id}/responses` with ffmpeg only as MP4, MOV, 3GP, MKV or WebM, and only from the file it was written to. Before, ffmpeg chose the format from the bytes, so an HLS playlist or an ffmpeg concat list sent as the clip made it open the files the list named. Such a clip is now refused as `not a video ffmpeg can read`, as are clips in other containers (#1606).
+
+### Changing a live session's models keeps its labels
+
+Moving a running session onto other models or another voice (`PATCH /v1/agents/sessions/{id}`) wrote back the whole session as it was read before the move, so a title, custom data or a connector chosen while the models moved was lost. It now writes back only the models, voice and overwrites it changed, under the lock the session's other changes take, and the session's log rows, fan-out and API reads take the same lock (AI-2481).
+
+### A knowledge base whose delete failed can be deleted again
+
+`DELETE /v1/agents/knowledge` now drops the base at the provider before it deletes the base's documents and pages. Before, a drop that failed left the 500 with the documents and pages already gone, so the base was in no list while its passages were still searched and billed. Now its documents and pages stay listed, and deleting it again works (AI-2493).
+
+### A bought or attached number reaches its agent
+
+Buying a number (`POST /v1/phone/numbers`) or attaching one now points the Stream app's call hook at the router, when `ROUTER_PUBLIC_URL` is set and the app has none. Before, nothing did, so a call to an attached number connected to silence, and an outbound call's leg was never billed and its trunk never deleted. A hook that cannot be pointed fails the buy before the vendor is paid, and a first attach before anything is made, with a 503. A number already attached keeps answering (AI-2486).
+
+### A JavaScript question with photos is kept in its conversation
+
+`responses.create` in the JS SDK left out the request id whenever a question had images, so a photo asked about in a personal conversation kept in Stream Chat, which needs one, was refused. Every question now goes with one, as in Swift and Kotlin; only videos are refused beside it.
+
+### Naming a guest's id no longer hands out a token for that guest
+
+`POST /v1/agents/guests` with an `id` gave a fresh 24-hour token for any unclaimed guest of the app to whoever asked. A page holding only the app's key was enough, and the guest's name and custom data were replaced with whatever the request sent. A guest id is no secret: it is the author of the guest's messages and a member of their channels. So anyone who shared a channel with a guest could read that guest's conversations with the agent and carry on as them.
+
+An existing guest now gets a token only for one of these:
+- the app's backend;
+- the guest's own still-valid token;
+- the new `refresh_secret` the guest was last handed.
+
+Every guest response carries a `refresh_secret`. It works once, and each answer carries the next one. Any other caller that names an id is given a new guest, as if it had named none, rather than an error. That way a device holding a guest from before this change carries on as a new guest instead of being stuck, and the answer no longer tells a stranger which ids are guests. A guest coming back keeps their name and custom data; only the backend can change them. The secret's hash is kept on the user row (migration `20261207100000_users_refresh_secret`) and is never exported or imported with a customer's data (AI-2487).
+
+### A turn that offers tools is never answered by a model that ignores them
+
+`llm-fast` and `en-low-latency` no longer fail over or hedge to `moondream/moondream3-preview`, which takes the tools it is offered and never calls one. When Gemini 3.8 Flash was slow to start a reply, Moondream often answered the hedge first, and the agent on a call never transferred, ended the call or pressed a digit. A model in `router.yaml` declares `ignores_tools: true`, and a shortcut with `require_tools: true` leaves it out. Whatever the target, a response offering tools is failed over and hedged only to models that call them, and a session whose own model ignores tools asks the others first, keeping its own only when none of them answers. Moondream is still reached by naming it and through `vlm` (AI-2496).
+
+### A voice reply cut short is billed for what it generated
+
+A speech-to-speech reply the caller hung up on, one cut off by a dropped connection, and one a newer reply took the place of were recorded with no usage, so they cost nothing. On OpenAI Realtime, xAI and Qwen, closing the session mid-reply cancels the reply and waits up to a second for the vendor's count of it, and a reply a newer one took the place of is billed with its own count when it arrives. On Gemini Live an interrupted reply is billed with the usage the server sends when it ends the turn. A reply the vendor never counts is billed on an estimate, marked estimated and counted in `router_usage_estimated_total` with the reason `cancelled`: the input of the last reply the vendor counted in the session, output audio tokens at the session's own rate for the audio it streamed (before any reply is counted, 20 a second for OpenAI and Qwen, 50 for xAI, 25 for Gemini), and its transcript at four characters a token. An xAI reply estimated so also carries the audio it sent to the session's last row, unless a later xAI count already took it in. Qwen-Audio, which never reports usage, is not estimated (AI-1726).
+
+### A model response cut short is billed for what it generated
+
+A Claude response cut off before its final usage event was recorded with the one output token Anthropic counts as it opens. Its row now keeps Anthropic's prompt count and bills the output at least at what streamed, marked estimated; a deadline that ends one is a timeout, billed the same way, not a provider error. A response that fails after streaming output is billed on an estimate, as a cancelled one is, and counted in `router_usage_estimated_total` with the reason `failed`; one that fails before any output stays unbilled. A response its caller closed and never read to the end writes its row 5 seconds after the close instead of never (AI-1726).
+
+### A call into a held session with other custom data is refused
+
+A call placed with `POST /v1/phone/calls` into a `session_id` whose Stream call was already there left that call's custom data as it was, so the `custom` it sent never reached the agent, and no error said so. Such a call is now refused with a 400 before it rings or a trunk is made: omit `custom` or use a new session. A session's call that carries no custom of its own, as one `Agent.outbound_call` makes, is given the `custom` sent and places. A call with the same custom as the session's call, or with none, places as before. A dial that fails after its `custom` is on the session's call leaves it there, because Stream cannot take it off, so the `custom` doc now says to retry with the same custom or use a new session (AI-2471, AI-2485).
+
+### The session writer keeps its queue for rows
+
+Reads that wait for the session writer no longer take room in its queue. A wait after the router stopped its writer returns at once.
+
+### A response is counted on its user's daily limit when Redis or the policies are slow
+
+A finished response's debit waits at most 2 s, as before, but no longer gives up its write when that wait runs out. A response whose policies took that long to read, or whose router stalled past it, went uncounted on its user's day; it is now counted once the write reaches Redis.
+
+### Tool rounds are bounded in text replies
+
+A text conversation now limits the replies to tool results that follow one message, as a voice call does. After eight rounds the model is offered no tools and answers from what the tools returned. A model that kept asking for the same call was asked again on every reply before.
+
+### A call's transcript read right after the call has its conversation's lines
+
+`GET /v1/agents/calls/{id}/transcript` and `/timeline` find the conversation a call wrote into from its session's row, which is written just after the call's. A read in that moment found no row, read the agent's own channel and answered with no lines. It now waits for the row to be written, as reading a session does (AI-2469).
+
+### Unpriced work is refused or alarmed, never silently free
+
+Work with no price is recorded at nothing and reserves no spend. The router now lists every item a deployment bills (`billable.Items`): its routed models and their BYOK twins, knowledge and sandboxes in each region they run in with their twins, phone, texts, 10DLC fees and runtime. It names each unpriced one at start against the price list in force, not the price files alone, and the price list's `unpriced`, a change's preview and `router prices show --unpriced` list the same items. Work priced only per class or per country is no longer listed as unpriced. An agent's sync, or a config create or update, is refused with a 400 naming each item when its work in its region has no price. The usage jobs raise the `unpriced` alert for a row they record with no price, and a number's month the vendor quoted is no longer logged as unpriced (AI-2187).
+
+### A user's own quota holds from the next request on every router
+
+Saving the first policy of its own for one of an app's users dropped the app's cached decision only on the router that saved it, so another router could answer that user's next request with the app's quota. Every router now reads whether an app has users with a policy of their own through the shared configuration cache, which a write clears everywhere (AI-1918).
+
+### A Daytona credential refresh or file download that hangs no longer holds the sandbox
+
+In a Daytona sandbox with connector grants, the credential refresh before each `run_code`, the secrets made when the sandbox is made or made again, the files and setup written into a sandbox that has started, and the read of the state of one that may have stopped are now bounded at 60 seconds (30 for the read), as a file write is. So are the downloads of the files a run hands back, which on a sandbox with its own image waited up to 20 minutes. Before, a call Daytona never answered held the sandbox, and every other run of the session waited on it (AI-2393, AI-2394).
+
+### A report on an older placed call no longer ends the session a newer call rings into
+
+A session can have two calls placed into it. A vendor's report that the older one went unanswered (busy, no answer, failed) ended the session when the router that took the report held it, while the newer call still rang; a router holding it for another already refused. The router now checks the newest call stored for the session wherever the session is held, and ends it only when that call says nobody answered. A router that cannot read the stored call keeps the session, which ends at its start timeout (AI-2440).
+
+### Sandbox code says to reconnect a connection saved before its connector gave code access
+
+A session whose agent config binds a connection with `sandbox: true`, saved on a connector revision that gives the sandbox no access while a later revision does, now gets a `run_code` result that tells the model to ask the user to reconnect it, as a login during the chat does since AI-1980. Before, only the router's log said so, and code calling the provider got a 401 with no hint (AI-2390).
+
+### A video fetched by URL reaches only the public internet
+
+The router refuses a clip URL whose address is in a range that is not publicly reachable, by the same list as connector traffic: "this network" (0.0.0.0/8), IETF protocol assignments (192.0.0.0/24), benchmarking (198.18.0.0/15), reserved (240.0.0.0/4), the documentation ranges, and IPv6 addresses outside 2000::/3 or that carry an IPv4 address (6to4, Teredo, NAT64) (AI-2389).
+
+### A bad knowledge url or simulation in a Go agent folder names its line
+
+`agents.Load` now says which line of `knowledge/urls.yaml` a page that is not an http or https url is on, and which line of a `simulations/*.yaml` file a simulation with no name, scenario or assertion, a mode other than text or audio, or a name already taken is on. The same files are refused as before (AI-2417).
+
+### `router replicate --resume` does not deliver again what the source delivered
+
+The source goes on delivering between the last `router replicate --once` and its stop, and what it delivers then never reaches the copy, so a task's next run there was one the source had already delivered: the cut-over resumed it, and the destination delivered that occurrence a second time. The cut-over now resumes each moved task at its first occurrence after the cut-over, as any resume counts from now; a moved task with no occurrence left is completed, a one-shot with a `missed` run. An occurrence the source held for quiet hours past the cut-over keeps its time and is delivered here when the hold ends. Run `--resume` right after stopping the source: an occurrence due between the two is delivered by neither. Until the last `--once` the source is the truth: a change it makes to a row overwrites what was done to that row on the destination, a delete included, so a config deleted there comes back when the source edits it; once SDKs point at the destination, stop writing at the source (AI-2406, AI-2408).
+
+### A call that may have carried out a scheduled task no longer counts as a failure
+
+A scheduled task's run that ends `already_called` (a call was placed for the occurrence and its end was never recorded, as when the router holding the call stopped) no longer adds to the task's `consecutive_failures`, and the task moves on as after a run that did not fail: a one-shot is `completed`, not `failed`, and a repeat is not failed by five such runs in a row. The run is still `failed` with error `already_called` (AI-2404, AI-2405).
+
+### An occurrence failed at the attempt cap after its call keeps how the call went
+
+An occurrence whose workers were lost three times is failed without another delivery. Before, it was always failed `delivery_failed`, which counted toward the five failures in a row, even when one of those workers had placed the call. Now a run with a placed call keeps the reason that call ended under, such as `not_answered`. When no reason was recorded, the run is failed `already_called` and does not count, as after any other attempt that finds the call placed (AI-2426).
+
+### A .NET tool cancelled while it sends no longer ends the session
+
+In the .NET SDK a tool's `UpdateAsync` or `SayAsync`, or any session send, given a token that was cancelled while the frame was being written, aborted the whole WebSocket (`ClientWebSocket` does that), so a router `tool_cancel` that landed mid-send ended the session with nothing said. A send is now written whole once it starts; a token cancelled meanwhile only stops the caller from waiting for it.
+
+### A bad connector or knowledge page in a Go agent folder names its line
+
+`agents.Load` now says which line of `agent.yaml` or `knowledge/urls.yaml` a refused connector entry (no name, `tools: []`, an empty `connection`, `connectors` that is not a list) or knowledge page (an unknown key, `refresh_hours` below 1, an entry that is neither a url nor a mapping) is on, as it already did for an unknown connector key. The same files are refused as before (AI-2009).
+
+### A rescheduled task runs its whole COUNT from now
+
+`PATCH /v1/agents/scheduled-tasks/{id}` with a new `schedule`, and the agent's `update_scheduled_task` reschedule with `at` or `in`, count a repeat's `COUNT` from the next occurrence, as a create does. Before, a daily 09:00 task made at 12:00 with `COUNT=3` ran three times, but "make it 08:00" at 12:00 left it two, since the written start had passed (AI-2018).
+
+### Work a user's turn delegates is counted on that user's day
+
+In a session a backend opened, a user types a turn. The reply was counted on that user's daily limit, but the work the turn delegated (a skill, vision, the summary of a long conversation) was counted on the backend, which has no limit. It is now counted on the user as the reply is, so once the user's day is spent the work is refused with the daily-limit error. A turn a scheduled task fired is still the customer's (AI-2000).
+
+### A Daytona file write that hangs no longer holds the sandbox
+
+Writing a skill's files into a Daytona sandbox before `run_code` is now bounded as the check before a run is: by the sandbox's timeout, at most 60 seconds. Before, an upload Daytona never answered held the sandbox until the caller gave up, and every other run of the session waited on it (AI-2008).
+
+### Sandbox code says to reconnect a connection on an older connector revision
+
+A user who logs in during a chat with a connection saved on a connector revision that gives the sandbox no access, or other hosts, now gets a `run_code` result that tells the model to ask them to reconnect it, where the result said nothing before (AI-1980).
+
+### A scheduled call is not followed by a text after a router stops
+
+A task delivered on `phone` and then a text channel (`deliver_to: ["phone", "sms"]`) is not texted when the call was placed and the router that placed it stopped before it recorded the outcome. The router that takes the occurrence over records `already_called` and tries no later channel. A call that nobody answered still falls back to the next channel. Before, the user who was rung was also texted the task (AI-2021).
+
+### Work a scheduled turn hands over is counted as the turn after a barge-in
+
+On a speech-to-speech agent, work the model hands over (`delegate_skill`, or the vision skill looking at a tool's picture) in a reply to a scheduled turn is counted as that turn even when the caller starts speaking before the work runs, or before the model finishes asking for it. The same holds on a cascaded agent for the vision skill looking at a tool's picture that comes back after the next turn began. Before, it was counted as an unscheduled turn, on the caller (AI-2001).
+
+### The reply to the caller is not counted as a scheduled turn typed in just before it
+
+On a speech-to-speech agent, the reply the model gives to what the caller just said is the caller's, also when a scheduled turn was typed in between the caller stopping and that reply beginning. Work the model hands over in it is no longer counted as the scheduled turn, also when the model asks for the work before the caller's words are transcribed. On GPT-Live, work handed over in a reply to a scheduled turn is counted as that turn also when the backend asks for it after the caller spoke again, and work handed over in the reply to the caller stays the caller's when the backend asks for it during a scheduled turn. Before, it was counted on the caller (AI-2402, AI-2403).
+
+### An IP address in a sandbox's allowed domains is refused
+
+Saving an agent config or syncing an agent folder answers `400` when `sandbox_options.allowed_domains` holds an IP address, such as `203.0.113.7`, `203.0.113.7:443` or `[2001:db8::7]`. Behind the egress proxy a sandbox reaches host names only, so code in the sandbox never reached that address. A name such as `203.0.113.7.example.com` is still taken.
+
+### A user token works with the key the request was made with
+
+In an app called with more than one API key, `POST /v1/agents/guests`, `POST /v1/agents/calls/{id}/token` and `POST /v1/agents/chat-token` mint the token for the key of the request, so Stream accepts it with that key. The call and chat token responses name that key in `api_key`. Before, a token could be minted for another key of the app, and Stream refused it (AI-2327).
+
+### An id reused once its utterance has finished counts against credit
+
+On `/v1/tts/stream`, a `speak` frame for an id whose utterance has already finished, or was cut by a barge-in, is now a new utterance: it is held against credit before it is sent, refused once the account has no credit left, and billed once for the characters sent, as a new id is. Text for an utterance the voice is still speaking joins it, as before. Before, it was spoken with nothing held, or added to the finished utterance's hold, so it passed a credit limit (AI-2190).
+
+### A text or call whose limits cannot be checked is not sent
+
+When the router cannot read an organization's channel counters or the calls it has up, or a sandboxed app's counters, the text or call is refused with a server error rather than sent unchecked; in `shadow` mode it is still allowed, and logged with `reason=unread`. A text or a call minute of an app whose 10DLC use cases cannot be read is billed rather than given away as the sandbox's.
+
+### A recording callback is posted only to a public https address
+
+`POST /v1/stt/recordings` and `POST /v1/tts/recordings` refuse a `callback` that is not `https` or whose host does not resolve only to public addresses with a `400`: a private, loopback or link-local address, a name that does not resolve, userinfo, or plain `http`. A finished job is posted through the same client as connector traffic, so every connection and redirect is checked again when it is dialed, and a redirect to another host is not followed. The path and query of a public callback are kept as written. A job queued earlier with any other callback still finishes and can be read back, but its callback is not posted (AI-2298).
+
+### A guest who turns out to be a full user is no longer re-minted as a guest
+
+A user id first recorded from the app's own guest token (`role: guest`) is recorded as authenticated once that user calls with their own full token, so `POST /v1/agents/guests` refuses that id with `400`, as it refuses any account's. A guest seen only as a guest, and a guest the router minted, are re-minted and claimed as before. A backend naming a user does not change which kind they are recorded as (AI-1734).
+
+### A session list holds only the sessions the caller reaches by id
+
+`POST /v1/agents/sessions/query`, a list or a text search, answers an end user with ended and live sessions on the same terms as `GET /v1/agents/sessions/{id}`: the user id and the kind of caller both match, or a backend opened the session for a signed-in or guest user of that id. An anonymous caller is no longer listed the stored sessions of a verified user, a guest or a backend's session by naming the same user id, and a signed-in user and a guest of one id each list only their own. The rows are narrowed in the query, so a page is still full. A backend's list is unchanged (AI-1863).
+
+### Sandbox code tells a withdrawn credential from a failing host under Daytona
+
+Under the Daytona broker, a sandbox credential withdrawn mid-session (its connection revoked or needing a reconnect, or its binding dropped) left the placeholder in the env var, and every request with it got Daytona's `502 could not reach upstream host`, the answer a failing host gets. The secret now holds a value no host takes until the session ends, so the request reaches the host without a token and the host answers it, such as GitHub's `401 Bad credentials`. The proxy broker answers as before (AI-1876).
+
+### A call is reviewed when the review model thinks first
+
+A call's review, a simulation's ruling, a guardrail judgement, an episode summary, a conversation title, a simulated caller and a review analysis now leave a model that thinks before it answers room to do so: the thinking no longer spends the token cap meant for the answer. On Claude Opus 5.5, reviews of text sessions with no subagent were being cut off and lost as `decode review: unexpected end of JSON input`. A review or ruling that a cap still cuts off now says so, with its token counts, instead of failing to decode.
+
+### A chat message reaches only a running session of its channel's customer
+
+In the deployment's shared Stream app, a message written in an agent channel is answered by a running session only when the session's customer is the one the channel names (`support_customer_id`, which the router writes on each channel it creates); otherwise it goes on as on a channel nothing runs on. On a channel that names no customer, only the customer its last calls are, or else the customer holding the config it names (`agent_config_id`), answers with its session; with calls of more than one customer, or with neither a call nor a config to name its customer and sessions of more than one customer running there, no running session answers. A hook from a customer's own app is unchanged (AI-1857).
+
+### A session's Daytona sandbox goes when the run it was closed during ends
+
+A session that closed while code still ran in its sandbox had the sandbox deleted only once it had idled, 15 minutes by default, and billed until then. It is now deleted as soon as that run ends; one Daytona will not delete then is still tried again once it idles (AI-1875).
+
+### A file `run_code` hands back is read only up to its limit
+
+The router streams each file from a Daytona sandbox and stops reading one byte past 20 MiB, so a larger file is reported missing without being read whole. It writes no copy to its own disk. A path asked for twice, also when written differently (`/tmp//a.png`), is fetched and handed back once and takes one of the 4 slots. A file of 20 MiB or less comes back as before (AI-1861).
+
+### Work a refused turn handed over is cancelled
+
+A reply hands work to a skill (`<ask skill=...>`) as it streams, before the prompt injection screen's verdict on the turn. When the screen refuses the turn, that work is now cancelled: the session socket's `task_cancelled` frame carries `reason: refused`, and an answer it already brought back is never told to the model. This holds for a reply the caller talked over before the verdict too. A tag the refused reply writes after its turn was cancelled starts, replaces or drops nothing. Work an earlier, allowed turn handed over keeps running. Work the refused reply replaced or dropped before the verdict stays cancelled: it is not asked again. A tag of the refused reply that started no work (a skill or tool that does not exist, a tool's arguments missing) is not told to the model either. Work that finished before the verdict is kept from the model, but its result was already sent: the session socket's `task_settled` frame, a reply in the channel the conversation is on, and the files on the turn's message (AI-2303).
+
+### A refused turn stays withheld in a conversation kept in Chat
+
+A conversation kept in a Stream Chat channel kept what a refused reply had streamed before the verdict, and a resume or a fork that read the channel back handed the model what the refused turn asked, as is. The refused reply is now emptied and marked `refused: true`, and its state stays `failed`. A resume or a fork hands back every turn since the last reply before it as `[withheld: this read as a prompt injection]`, each a turn of its own, as the live agent does. The conversation title and a closed episode's summary read it the same way. The person's own message stays in the channel and in the call transcript as they typed it. A reply that failed for any other reason is read back as before (AI-2304).
+
+### A refused turn stays withheld after a rewind, a fork, the call review and the title
+
+A turn the prompt injection screen refused is recorded with status `refused` (`GET /v1/agents/sessions/{id}/responses`), not `failed`. A rewind or a fork carries what it asked forward as `[withheld: this read as a prompt injection]`, as the live agent does, with no answer after it. The call review and the conversation title quote it the same way, so the screen no longer refuses them and the review no longer fails with an error. A turn that failed for any other reason is recorded and carried forward as before (AI-2307).
+
+### A refusal by the prompt injection screen reads as a refusal
+
+A response the prompt injection screen refused while the model was still answering settled as `cancelled`, as if its caller had closed it. It now fails as refused: the session socket's and the `/stream` socket's `error` frame carries `code: prompt_injection`, the `/stream` socket's `complete` has status `failed`, and `model_call` reads `error_code: refused`. A refusal does not count against the provider's health, uptime or latency, and what the provider generated is still billed. The refused turn's `responded` has empty text: neither what streamed before the verdict nor what a voice says for the lost reply is recorded as the agent's answer, and nothing the agent was still holding of the reply is spoken or sent after the verdict. A run (`POST /v1/agents/runs`) whose input the screen refused answers a 400 `prompt_injection`, not a 503 `model_failed` a caller would retry. A response its caller closed still reads `cancelled` (AI-2308).
+
+### A response refused by the prompt injection screen acts on nothing
+
+With `prompt_injection` on, a response the screen refuses runs none of the tool calls it asked for, written as calls or as tags, and the input it refused is no longer read by the model: in the agent's history it stands as `[withheld: this read as a prompt injection]`, and no reply is recorded after it. The next turn is screened and answered on its own. A response that fails for any other reason also settles with no tool calls (`tool_calls` empty on the `/stream` socket's `complete` frame); the caller's turn is kept as before (AI-1855, AI-1856).
+
+### A guardrail webhook is posted only to a public https address
+
+A `type: webhook` guardrail's `url` must be `https`, and its host must resolve only to public addresses. Creating, replacing, patching or syncing an agent config refuses any other url with a `400`: a private, loopback or link-local address, a name that does not resolve, userinfo, or plain `http`. A session posts the check through the same client as connector traffic, so every connection and redirect is checked again when it is dialed, and a redirect to another host is not followed. The path and query of a public url are kept as written. A config saved earlier is not rewritten: one with a plain `http` webhook url now refuses every session, and one with a private `https` url still starts, but every check of its webhook fails and the turn is answered as on any other webhook failure (AI-1859).
+
+### The stats rollup takes the ops key and writes whole buckets
+
+`runRollup` recomputes every app's rollups, so it is Stream's maintenance job and not an app's: it moves from `POST /v1/stats/rollup` to `POST /v1/ops/stats/rollup`, reached with the ops key (`X-Ops-Key`) and no app (AI-1735). The Go, JavaScript and Python clients drop it; Ruby's and Rust's call the new path. Its window is widened to whole buckets (the start of the hour or day holding `from` to the end of the one holding `to`), so a window that starts or ends inside a bucket recomputes all of it rather than replacing its totals with part of them.
+
+### A dispatch worker's capacity is at most 1024
+
+`GET /v1/dispatch` refuses a `capacity` above 1024 with a 400 that names the limit, and the spec declares it as `maximum`. Before, any positive number was taken, and the router reserved room for that many calls when the worker connected. A worker asking for 1024 or less is unchanged; the SDKs ask for 4 (AI-1850).
+
+### The session socket takes only a bounded sample rate
+
+`/v1/agents/socket` takes a start frame's `sample_rate` only from 8000 to 192000, and 16000 when it is left out or 0, as before. A rate outside that range, a negative one included, is refused before a session is made, with an `error` frame carrying `code` and `error_type` `invalid_request`, and the socket closes with 1008. Before, any positive rate was taken and every frame of the caller's audio was resampled from it (AI-1852).
+
+### Call and chat tokens in a shared Stream app are bound to the customer
+
+In a Stream app the router shares between customers, `POST /v1/agents/calls/{id}/token` and `POST /v1/agents/chat-token` mint a token only for their default listener or reader, or for one of the customer's own guests; any other `user_id` is refused with `400`. `chat-token` refuses an agent channel the router opened for another customer, and stamps a channel it opens with the calling customer. A customer acting in its own Stream app names any `user_id`, as before (AI-1851).
+
+### A Flutter app's own tools run against a local proxy router
+
+A router in `proxy` mode without `ROUTER_AUTH_PROXY_DECLARES_KIND`, as every example runs, now reads a caller's auth type from the `stream-auth-type` query parameter, which is how a socket can send it when the `Stream-Auth-Type` header is absent, as `jwt` or `anonymous` only and never `server`. The Dart SDK sends `stream-auth-type=jwt` on a socket opened by customer id, so the socket is the device that created the session and the router asks it to run that device's tools, on iOS, Android, macOS and the web. Before, the header-less socket was taken for a backend and every tool the app declared failed at once, `nobody connected runs lookup_order`. The `api_key` and `noauth` modes, and a proxy that declares kinds, are unchanged (#1426).
+
+### The Dart SDK's session socket connects to the hosted router
+
+A Dart socket opened with a key now sends its token as `authorization` too, with `stream-auth-type=jwt`, which is how Stream's proxy reads a socket's credential. Before, the hosted router refused the handshake with `401 stream-auth-type missing or invalid`, so `chat()`, `attach` and `VoiceSession` all failed there, on every platform. A router in `api_key` mode reads `token` as before and ignores both (#1426).
+
+### Every agent knows the date and the hour
+
+Every turn's instructions end with the date and the hour in UTC, and in the user's timezone when it is known, so "tomorrow" or "next Wednesday at 8" is a date the agent works out rather than one it asks the user for. Before, only an agent offered the scheduling tools to a user whose timezone was known was told the day, and only the day the session started. The user's timezone is the session's `timezone`, else the one their earlier sessions named, else the agent config's `scheduling.default_timezone`. An agent that knows none of them takes a time of day the user gives in their own local time, and asks for their zone only when they bring up another one or a tool needs it. The line is accurate to the hour, so it resets a long conversation's prompt cache at most once an hour.
+
+### A Dart question with images is no longer refused in a saved conversation
+
+`Responses.create` in the Dart SDK sends a request id with every question, as Swift and Kotlin do. It left it out when the question had images, and the router refuses a question without one in a saved conversation with a 400. With a request id, a conversation kept in Stream Chat takes its images as data URIs only, so an `https` image that one without a user used to accept is now refused, as it is from Swift and Kotlin (FLU-1126).
+
+### The greeting is said when somebody joins the call, not when the agent does
+
+An agent's greeting is now said once the first participant other than the agent is in the call, when a session starts and when voice starts on a conversation. Somebody already in the call, such as an inbound caller, is greeted on joining as before. Before, an agent that joined first greeted an empty call: an outbound phone call played the greeting while it rang, and a user who joined after the agent never heard it. A call that cannot say who is in it, and a session in writing, are greeted on joining as before. A greeting that fails once somebody joined is logged and no longer fails the session (AI-2199).
+
+### A page removed while it is read stays out of its knowledge base
+
+The URL crawler wrote a page's passages even when the page was removed while it was read, so an agent went on answering out of a page no list showed. The crawler now looks for the page again before it writes and once it has written, and takes back what it wrote when the page is gone (AI-1996).
+
+### Go clients keep working with a region
+
+An explicit `Backend.Region` or `STREAM_ACCELERATION_REGION` no longer makes the first resource request or `SetUser` fail with `set a URL or a region, not both`. Resolving a backend again accepts the URL derived from its region, while a conflicting URL or invalid region is still refused.
+
+### A thread task's reply is texted as soon as the agent finishes it
+
+A scheduled task made in an SMS, WhatsApp or iMessage thread now looks at the agent's reply every 100 ms and sends it shortly after the reply finishes. A task's follow-up that meets a reply still being written starts within 100 ms of that reply finishing. Before, the delivery looked at the reply only every 2 seconds, so each reply left up to 2 seconds late and no thread task took less than 2 seconds (AI-2139).
+
+### A request that names its model outside the options is refused
+
+`POST /v1/tts/recordings`, `POST /v1/stt/recordings`, `POST /v1/search`, `POST /v1/detection` and `POST /v1/image/generations` now answer a top-level `model` with a 400 `invalid_request` that says to name the model in `options.target`. Before, the field was ignored: the request was served by the default model and billed for it (AI-2180).
+
+### A voice that speaks each sentence as its own request no longer goes silent when an id is reused
+
+On `/v1/tts/stream`, a `speak` frame for an id whose final text was already sent, before that utterance has finished, is now refused with an `error` frame (`tts: "<id>" is still being spoken; give the next utterance an id of its own`), and the utterances after it are still heard. An id is free again once its utterance has finished. Before, on a voice such as Gemini, Fish or Speechify, the reused id could leave every later utterance on the socket held and never heard. An utterance sent in pieces (`final: false`, then `final: true`) on such a voice could do the same, and no longer does (AI-2171).
+
+### A scheduled task's reply cut off as its provider fails is run again
+
+When a user cuts off a scheduled task's reply and the provider's stream fails at the same moment, the reply now ends cancelled, not failed, and the retry runs the turn again and delivers it. Before, the failure could end the reply as failed before the cut-off ended it, and a failed reply is never run again, so the reminder was not sent. The agent no longer reports a failure of a reply it already gave up on, so the session's `error` event, the recorded response and a run's outcome no longer show one either (AI-2113).
+
+### A deleted agent's scheduled tasks are paused when its caller hangs up after the delete
+
+`DELETE /v1/agents/configs/{id}` now pauses the deleted config's scheduled tasks even if the caller hangs up after the delete is made. Before, those tasks could stay active, and every occurrence failed because the config was gone (AI-2183).
+
+### An audit row is kept when its caller hangs up after the change
+
+A caller that hangs up right after a change is made no longer loses the change's audit row. In `GET /v1/agents/connector-audit` this is the `grant_revoked` row of a delete (a connection's, a user's or a connector's) and the `grant_created` row of a consent or a credentials save. In `POST /v1/audit/query` it is every configuration change. The OAuth client a consent's tokens were issued to is kept the same way (AI-2163).
+
+### A bad key a provider refuses after accepting the websocket handshake is counted as refused
+
+`router_keypool_refused_attempts_total` now counts, with `status` `invalid_key`, a key a provider accepts at the websocket handshake and refuses right after, once per connection: Gemini Live's close 1007 "API key not valid", OpenAI Realtime's and Together's `invalid_api_key` frame, AssemblyAI's Error 1008 "Invalid API key" or "API key is disabled", ElevenLabs Scribe's `auth_error`, ElevenLabs speech's `invalid_api_key` and Inworld's code 7 "API key does not exist or was deleted" or "Invalid authorization credentials". AssemblyAI's 1008 "Insufficient funds" and "No metronome account found" frames are counted with status `402`. Any other frame or close is not counted, and the key is not rested. OpenAI Realtime and Together Nemotron now report the provider's reason for refusing a session, not "expected session.created" (AI-2164).
+
+### ElevenLabs voices are priced at their current rates
+
+`eleven_flash_v2_5` and `eleven_v3_conversational` are $40, and `eleven_multilingual_v2` and `eleven_v3` $80, per 1M characters in `prices/vendor.json`, ElevenLabs' current API rates. A deployment whose database already holds these four keeps its prices until they are edited there.
+
+### A bad key that Gemini, xAI, Baseten or Inworld answer with a 400 or 403 is counted as refused
+
+`router_keypool_refused_attempts_total` now also counts a 400 or 403 whose body says the key is not valid, with `status` `400` or `403`: Google's `API_KEY_INVALID` (and the Gemini OpenAI-compatible endpoint's "Please pass a valid API key"), xAI's "Incorrect API key provided", Baseten's "please check the api-key you provided" and, for a dedicated deployment, "Authentication failed" (403 only), and Inworld's "Invalid authorization credentials" and "API key does not exist or was deleted". Any other 400 or 403 is still not counted, and which keys rest is unchanged (AI-2136).
+
+### A key refused while voices are listed or cloned is counted
+
+The voice library (ElevenLabs, Cartesia, Inworld) and voice cloning (ElevenLabs, Cartesia, Fish) send their requests on the provider's key pool, as speech does. A 401 or 402 on them is counted in `router_keypool_refused_attempts_total` under the provider's key variable, and a key the pool rests on them (a 429, a spent quota) rests for calls too. They still send on the provider's first key and never move to another, so a cloned voice is listed and deleted on the account that made it. Before, they sent on the first key outside the pool, so a refused key went uncounted there.
+
+### Every 401 and 402 on a pooled key is counted as refused
+
+`router_keypool_refused_attempts_total` now counts every 401 and 402 a provider answers on a pooled key, whatever the body says, with `status` `401` or `402`. Before, it counted one only when the body said `quota_exceeded`, so Gemini's 402 "prepayment credits are depleted" raised no `key_refused` alert. Which keys rest and when a request moves to the next key is unchanged (AI-2123).
+
+### Sandbox code can no longer write through a method-override header
+
+Under the egress proxy broker, a request from sandbox code to a connector's host that carries `X-HTTP-Method-Override`, `X-HTTP-Method` or `X-Method-Override` now gets the read-only 403 and reaches no host. Google runs a GET with `X-HTTP-Method-Override: POST` as the POST, so a read-only Google grant let code write with the connection's token (AI-2120).
+
+### An end user's device opens only its own memories
+
+A session created by an end user's device (`POST /v1/agents/sessions` or the session socket's start frame) with a `memory.user_id` other than the caller's own user id is refused with `403`, and an anonymous caller naming any `memory.user_id` is refused too. Before, a signed-in user could name another user of the same app, read that user's memories through the agent and add to them. A backend may still name any of its users. `MEM0_API_KEY` is read as one key: a comma-separated list or `MEM0_API_KEY_1` is no longer taken as a pool, since a mem0 key belongs to one project.
+
+### A saved policy applies at once and stays applied
+
+The router that saves a policy, an API key or an agent config now reads the new value on its very next request: before, about one read in four made right after the save still got the old value, for a few milliseconds. A save whose request was cancelled just after it committed also left the old value in place; it now clears it. A read that loaded the old value just before a save can no longer write it back to Redis afterwards, where every router kept reading it for up to an hour. The router now uses rueidis v1.0.79 (AI-2104).
+
+### An iMessage photo's caption is answered
+
+A Linq message's text is now every text part joined by a newline, not only the first part: a caption an iPhone sends after a photo got no reply before. A connection takes `linq` revision 2 at its next write. A channel manifest reads text in pieces with `messages.text_parts` (AI-2092).
+
+### OpenAI Realtime bills a caller turn's transcription when the session closes right after it
+
+A session closed as soon as the caller's transcript arrived could lose the row for that transcription: the transcript was passed on before its usage, and closing the session dropped the usage. The usage now goes first, so a transcript that was passed on always has its row (AI-2062).
+
+### A photo is still seen after the model calls a tool
+
+A question asked with photos was answered as though none came when the model called a tool before answering, such as loading the `vision` skill: the photos went only with the turn's first model call. They now go with every reply of that turn, the replies to its tool results included, on the person's message, and the next turn drops them.
+
+### A knowledge document no longer grows thousands of times when it is cut into passages
+
+Only the first 128 bytes of a heading, cut between characters, are now repeated at the top of each later passage of its section and in each passage's `source`; the first passage keeps the heading as written. A `chunk_size` under 500 on `POST /v1/agents/knowledge` is raised to 500, and so is the URL crawler's and `cmd/knowledge`'s. Before, a long heading over one-character paragraphs with `chunk_size` 1 turned 1 MiB into about 1 GB of passages, and an 8 MiB request could run a router out of memory (AI-1988).
+
+### A knowledge base can have any name
+
+A knowledge base named with a space, a slash or a letter outside A-Z, such as `my docs` or an agent synced from a directory called `Support Bot`, was refused by turbopuffer on every write and lookup. turbopuffer now stores a base as `<customer>__<slug>-<hash>`: a readable slug of the name and 16 hex characters of its SHA-256, so names that read alike, such as `Support Bot` and `support-bot`, stay two bases. Bases written before this release are under their old names and are not read; write them again (AI-1994).
+
+### A knowledge write is refused when its organization may not pay for it
+
+`POST /v1/agents/knowledge`, a directory sync with knowledge and the URL crawler are admitted as a model call is before they write: a suspended organization is a 403 `account_suspended`, no credit or a spent limit a 402, one end user's spent limit a 429 with Retry-After. Nothing is written. Deleting a document is never refused for money. The URL crawler does not read a page for an organization that is refused: the page fails with the reason and is retried like any other. A provider failure while writing is now a 500 "something went wrong" rather than a 400 carrying the provider's response (AI-1990).
+
+### The agent tells people apart in a group text chat
+
+In a thread several people write in, such as an iMessage group chat or a Slack thread with two people, the reply model is told who wrote each message once a second person has written: `Speaker 1: What are our names?`, each person under `Speaker N` in the order they first wrote, never their phone number or Slack id, with a note that several people are writing. It read every message as one person's, so it answered Kanat as Ana. A 1:1 chat and a session in writing from the dashboard or an SDK send the model what they did (AI-2014).
+
+### Scheduled calls ring only SMS numbers, and say why they ended
+
+A scheduled call rings only a number the user texts the agent from, from the agent's SMS line; a WhatsApp-only number is not rung (`no_phone_number`, `no_agent_number`). A call with less than its ring and call limit left in the occurrence, or a run by hand over 15 min late, is `missed`. A run taken over after its call keeps the call's reason, such as `not_answered`, and an edited one-shot whose call was placed is completed rather than rung again. A text channel's own failure, such as a store or line credential error, is `delivery_failed`, not `channel_unreachable`.
+
+### A repeat created with its start passed runs its whole COUNT from now
+
+A scheduled task created with a repeat whose start has passed, over `POST /v1/agents/scheduled-tasks` or the agent's `schedule_task` tool, now starts at its first occurrence after now: its stored `at` is that occurrence, and its COUNT counts from it. "Daily, three times, from three days ago" is three reminders from tomorrow; before, it was refused as `schedule_in_past`, and one from this morning ran twice. A task stored in the second pass of a fall-back hour keeps that instant when it is read back: its upcoming list starts at its `next_run_at`, and a one-shot paused and resumed inside that hour still runs. The prompt of a one-shot whose occurrence an edit re-dued states the time it was due and how late it is from then, not from the edit (AI-1563, AI-1564, AI-1597).
+
+### A scheduled task whose reply was cut off runs again once
+
+A scheduled task's reply that was cancelled or interrupted, such as by a router restart, made every retry of the occurrence fail with `reply_failed`, and the user got nothing. Its turn now runs again once, under a new command id (`st_<run>_r1`), on the retry or on the next channel. A reply that finished is still read back on a retry, not written again. A reply cut off a second time fails as before. A scheduled message on SMS, WhatsApp or iMessage now carries only the agent's reply, not the raw text of work it delegated, so the first attempt and a retry send the same words (AI-1558, AI-1559).
+
+### An error in an agent.yaml connector entry names its line in the file
+
+In the Go SDK, a connector entry with a key nobody knows, or a value of the wrong type, named a line counted from the start of the entry. It now names its line in `agent.yaml`, and a key nobody knows is refused with the keys a connector takes (AI-1767).
+
+### The check before a sandbox run no longer shortens the code's run
+
+Under the egress proxy broker with an `https://` proxy, the check of the TLS tunnel before each `run_code` used up part of the code's run timeout, so code that ended within its timeout could be cut short. The check is now bounded on its own, by the sandbox's timeout for any call to Daytona, and the code has its whole run timeout (AI-1777).
+
+### Code run again after the user connects a connector runs, instead of returning the old 401
+
+When sandbox code got a 401 because the user had not connected a connector, its result tells the model to run the code again once they connect. The agent's repeat-call guard answered that identical second `run_code` from the first result, so the turn ended on the old 401 although the connection was live. A `run_code` result that says a connector was just connected, or that it is not connected and the user has connected it since, no longer answers a repeat; while the user has not connected it, the repeat is still answered from that result. Every other repeated call is still answered from its earlier result (AI-1987).
+
+### An iMessage group stays silent while one of its people is opted out
+
+A reply to a Linq (iMessage) group reaches everyone in it, so after STOP from any person in the chat the agent sends the group nothing: no answer, no resend, no scheduled delivery, and the others' messages reach no agent (logged at INFO). That person's STOP and START are still confirmed in the group, and their START lifts the silence once nobody in it is opted out. An opt-out from elsewhere, such as STOP in their own chat, silences a group they write in. Linq refusing a keyword confirmation (403 after STOP) is logged at INFO, not as an error. Migration `20261117110000_channel_thread_members` adds the table `channel_thread_members` (AI-2015, AI-2016).
+
+### A thread message the session refuses is given up at once
+
+A message in a thread channel (Slack, SMS, WhatsApp, iMessage) whose session refuses the turn for any reason but a reply still being written is now given up at once and logged. Before, the router tried it again every 50 ms for up to two minutes, writing one more cancelled reply into the channel each time and holding the thread's turn. A message that arrives while a reply is running still waits for it. Only a scheduled task's follow-up now keeps a copy of its reply and files in memory, the one that is read back on a retry (AI-1556, AI-1557).
+
+### Work a scheduled turn hands to the subagent is the customer's spend
+
+Delegated work (a skill, a picture to look at, a summary of a long conversation) started by a turn a scheduled task fired was counted on the end user's daily quota, though the turn itself was not. It is now counted as the turn is: on nobody's day (AI-1560).
+
+### Scheduled tasks follow config deletes and guest claims
+
+Deleting an agent config now writes its tasks' occurrences still running, such as one held through quiet hours, `missed`, as pausing a task does; before, they stayed `running` (AI-1600). A task created, resumed or edited while its config is being deleted is refused with a 404 `agent_config_not_found` (REST) or `unknown_config` (the agent's tools), instead of being left active on the deleted config; the agent's `schedule_task` on a session whose config was deleted is refused the same way (AI-1598). Claiming a guest now moves the guest's scheduled tasks to the account, with their conversations (AI-1532).
+
+### A knowledge source and a subscribed page have a length limit
+
+A document's `source` longer than 256 characters is now a 400 `validation_failed` on `POST /v1/agents/knowledge` and in a sync's `knowledge`, and a page `url` longer than 2,048 characters is one on `POST /v1/agents/knowledge/urls` and in a sync's `knowledge_urls`. Before, both were taken at any length, and each passage of the document or page carries its source, so a long one multiplied what was written to the knowledge base (AI-1989).
+
+### A scheduled task's reply carries the files its code made
+
+A task delivered by SMS, WhatsApp or iMessage outside a thread now sends the files the turn's code made (`run_code` or delegated work), as an MMS or WhatsApp media after the words; before, only the words went out. A reply of files and no words is delivered on every channel, a thread's included, where it was a `no_reply` failure; a retry sends the same files without a second turn (AI-1951, AI-1950).
+
+### A draining router no longer waits out a scheduled task's retry
+
+A scheduled delivery that failed and was waiting to try again held the router's drain for up to 12.5 minutes, as long as the waits last. Once the router drains, the wait ends and the run is left to its lease: another router takes it up under the same run (AI-1561).
+
+### A tool_approval that reaches no call is answered
+
+A `tool_approval` on the session socket that no call waits for now gets a `tool_approval_ignored` frame with the `tool_call_id`, `request_id` and `turn_id` it named and a `reason`, and the socket stays open. This covers an approval sent twice, one for a call that already stopped, one naming a call nobody made, and one naming another `request_id` or `turn_id`. An approval of a durable command's call with its `request_id` and no `turn_id` gets one too, its `reason` naming the missing `turn_id`. Before, each was dropped without a word. Clients that do not know the frame ignore it; no `error` frame is sent. An approval sent before the `tool_result` of a call outside a durable command is answered as before: with nothing (AI-1881).
+
+### A Google Drive or Docs grant holding full Drive access no longer needs a consent
+
+`POST /v1/agents/connections/{id}/validate` answered `needs_scopes` for `drive.file` (Google Drive) or `documents` (Google Docs) when the grant held `https://www.googleapis.com/auth/drive`, which Google's tool pages take for `create_file`, `copy_file` and `update_doc`. A manifest's new `scopes.covered_by` names, per needed scope, the broader scopes that meet it; `google_drive` revision 6 and `google_docs` revision 5 say `drive` covers them. A connection moves to the new revision at its next consent.
+
+### A connection is outdated only when a later revision changes what it reads
+
+`definition_status` is `outdated` only when the connector's latest revision changes something the connection reads from the revision it pins: its scopes, auth, endpoints, tools or any other field. A revision that changes only `sensitive` or a source's `outbound` or `read_only_tools` leaves it `current`. The check of a config against a sensitive connector reads those fields from the latest revision. So BigQuery's revision 3 leaves a connection made on revision 1 or 2 `current`, and a connection made before Google Docs' or Google Drive's revision 3 was not outdated by that revision alone (AI-1878).
+
+### BigQuery's `execute_sql_readonly` needs approval beside a sensitive connector
+
+BigQuery revision 3 takes `execute_sql_readonly` out of `read_only_tools`. Its SELECT can call a remote function, whose code may send the rows anywhere. A config that binds it beside a sensitive connector such as Nessy is now refused unless the binding's `require_approval` holds it (AI-1877).
+
+### The Python and JavaScript SDKs read `sandbox` and `require_approval` on an agent.yaml connector
+
+A `connectors:` entry in agent.yaml may say `sandbox: true` and `require_approval: [...]` in the Python SDK (`plugins/stream`) and the JavaScript SDK, as it may in the Go SDK. Folder sync sends them on that binding. Before, both SDKs refused the keys. `sandbox` left out or `false` sends no key, and `require_approval` left out or null sends none, so the body is the one sent before. A `sandbox` that is not true or false, or a `require_approval` that is not a list, is refused when the folder is read (AI-1961).
+
+### A connector tool whose schema changed no longer breaks its whole binding
+
+When the provider lists a granted tool with another schema than the one approved, a session's binding now opens with its other tools (while it still offers one tool), also when the binding is required (reported in `connector_unavailable` as `tool_unavailable`) or has sandbox access (the sandbox keeps it), and when the person connects it in the conversation: that login no longer waits until its consent expires. A call of the left-out tool answers `tool_unavailable` with what gives it back: for a tool granted by name or by pattern, an admin's approval of the new schema (`POST /v1/agents/connections/{id}/tools/approve`); for a schema digest the agent config names, saving the config at the new schema. A login's `list_tools` names it under `left_out`. A granted tool the provider no longer lists is still unknown to the session, and still fails a required binding (AI-1932).
+
+### An app chat card's summary keeps the person's first message, and a group channel writes no card
+
+A chat episode now starts when Stream made the message that opened it. Before, it started when the router opened it, a moment later, so the summary left out that message: a one-message chat was summed up as "the user wrote nothing". A message in a channel with a member other than the person and the agent now opens no episode and writes no card, the rule a session already reads cards by. Without members in what Stream sends, the message opens none. A config with `episode_cards` off writes and reads nothing new (AI-2632).
+
+### Go SDK: phone numbers and end-user ids stay out of Info logs
+
+A dispatch worker's `answering a call` line and an agent's `ringing` line carry the last four characters of each number (`***0111`) where they carried the whole number. `answering a message` no longer says who wrote it; the user id is logged at Debug. The doc of `edge.MonitorURL` and `Session.MonitorURL` says the link carries a token and should be kept out of logs, and the voice example says it prints the caller's speech.
+
+### A member's message is no longer read as the agent's reply
+
+In an `agent` channel that people other than the session's caller can write in (a channel the router answers in on a dispatch, or a conversation shared with its members), a message carrying the custom data of the agent's reply was read as the agent's turn: the model saw it as its own words, an action on it was answered from it, a command was looked up in it, and an unfinished one was rewritten as interrupted. Now a reply counts as the agent's only when the agent wrote it; anybody else's message is read as their own. A person's turn the router wrote keeps its fields. In an app chat, a card line marked as the agent's counts as the agent's only when the agent wrote it (AI-3186).
+
+### An approval nobody answers in a group channel says so in the reply
+
+In a channel of a type an agent config answers in (`chat_channels`), a tool call waiting for its writer's approval when the router's two-minute turn ends no longer leaves an empty agent message: the reply ends with "The approval expired before anyone answered, so that step did not run. Ask again if you still need it." and the step shows "Not allowed in time" (AI-3302).
+
+### A member's line in a call's transcript is no longer read as the agent's
+
+A call's transcript, its timeline and a campaign's outcome read every line marked `source: agent` as the agent's, whoever wrote it, so a member of the channel the transcript is in could put words in the agent's mouth. A call now records the user the agent wrote as, and only that user's lines, or the agent id's, are the agent's; a person's typed turn reads as theirs too. A call from before this change reads as it did (AI-3265).
+
+### A database failure is a 500, not a 404
+
+When the router cannot read or change a row because the database failed, it now sends a 500 and logs the error. Before, it sent a 404, for example "no such session" or "no such agent config". A client then dropped a session that was still there, or a delete that failed looked done. A 404 now means only that the row does not exist. A session that names its agent by name gets a 500 for a database failure, not a 400 with the text of the database error. The voice socket sends "something went wrong" in its error frame when it cannot read the agent config, not the text of the error (AI-3491).
 
 - A connector whose manifest says `revoke_on_delete` (Nessy) now has its grant revoked at the provider on three more paths that drop it: `DELETE /v1/agents/users/{user_id}/connections`, a consent refused as `account_mismatch` (the tokens it just got, which nothing stores), and `DELETE /v1/agents/connectors/{id}/oauth-client` (before the client goes, as the revoke needs its secret; the connections stay, moved to `needs_reauthorization` once their grant is revoked, so their token export answers the reconnect error rather than the revoked access token). A refusal is logged and the change stands. A provider's `error` member is redacted of what the request carried before it reaches a log line, as its `error_description` was (AI-1647, AI-1643, AI-1648, AI-1649).
 - A built-in connector made internal in a later revision is now hidden at every revision from an app whose settings do not say `internal_connectors`: the catalog, its latest revision, and a connection pinned to an earlier revision. Before, the earlier public revisions stayed listed and connectable. A built-in made public in a later revision is seen at every revision. A custom connector is unchanged (AI-1591).

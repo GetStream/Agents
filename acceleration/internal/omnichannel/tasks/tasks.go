@@ -1,22 +1,22 @@
-// Package tasks defines typed async tasks for omnichannel episode closing and summarization.
-package tasks
+// Package omnitasks defines typed async tasks for omnichannel episode closing and summarization.
+package omnitasks
 
 import (
 	"context"
 	"time"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 const (
 	// TypeSummarizeEpisode summarizes a single closed episode and updates its Stream Chat card.
-	TypeSummarizeEpisode = "omnichannel:summarize_episode"
+	TypeSummarizeEpisode tasks.TaskType = "omnichannel:summarize_episode"
 	// TypeCloseIdleEpisodes closes idle thread episodes and summarizes them.
-	TypeCloseIdleEpisodes = "omnichannel:close_idle_episodes"
+	TypeCloseIdleEpisodes tasks.TaskType = "omnichannel:close_idle_episodes"
 	// TypeWriteCard writes an opened episode's Stream Chat card off the request path.
-	TypeWriteCard = "omnichannel:write_card"
+	TypeWriteCard tasks.TaskType = "omnichannel:write_card"
 
 	summarizeTimeout = 2 * time.Minute
 	summarizeRetries = 3
@@ -35,26 +35,26 @@ type SummarizeEpisode struct {
 	Attribution routing.Attribution `json:"attribution,omitempty"`
 }
 
-func (SummarizeEpisode) TaskType() string   { return TypeSummarizeEpisode }
-func (SummarizeEpisode) Queue() async.Queue { return async.QueueMaintenance }
-func (SummarizeEpisode) Scope() async.Scope { return async.ScopeGlobal }
-func (SummarizeEpisode) TaskOptions() []async.Option {
-	return []async.Option{
-		async.WithTimeout(summarizeTimeout),
-		async.WithMaxRetry(summarizeRetries),
+func (SummarizeEpisode) TaskType() tasks.TaskType { return TypeSummarizeEpisode }
+func (SummarizeEpisode) Queue() tasks.Queue       { return tasks.QueueMaintenance }
+func (SummarizeEpisode) Scope() tasks.Scope       { return tasks.ScopeGlobal }
+func (SummarizeEpisode) TaskOptions() []tasks.Option {
+	return []tasks.Option{
+		tasks.WithTimeout(summarizeTimeout),
+		tasks.WithMaxRetry(summarizeRetries),
 	}
 }
 
 // CloseIdleEpisodes sweeps idle episodes and re-claims any whose summary lease expired.
 type CloseIdleEpisodes struct{}
 
-func (CloseIdleEpisodes) TaskType() string   { return TypeCloseIdleEpisodes }
-func (CloseIdleEpisodes) Queue() async.Queue { return async.QueueMaintenance }
-func (CloseIdleEpisodes) Scope() async.Scope { return async.ScopeGlobal }
-func (CloseIdleEpisodes) TaskOptions() []async.Option {
-	return []async.Option{
-		async.WithTimeout(sweepTimeout),
-		async.WithMaxRetry(sweepRetries),
+func (CloseIdleEpisodes) TaskType() tasks.TaskType { return TypeCloseIdleEpisodes }
+func (CloseIdleEpisodes) Queue() tasks.Queue       { return tasks.QueueMaintenance }
+func (CloseIdleEpisodes) Scope() tasks.Scope       { return tasks.ScopeGlobal }
+func (CloseIdleEpisodes) TaskOptions() []tasks.Option {
+	return []tasks.Option{
+		tasks.WithTimeout(sweepTimeout),
+		tasks.WithMaxRetry(sweepRetries),
 	}
 }
 
@@ -93,13 +93,13 @@ type WriteCard struct {
 	New       bool                  `json:"new"`
 }
 
-func (WriteCard) TaskType() string   { return TypeWriteCard }
-func (WriteCard) Queue() async.Queue { return async.QueueMedia }
-func (WriteCard) Scope() async.Scope { return async.ScopeShard }
-func (WriteCard) TaskOptions() []async.Option {
-	return []async.Option{
-		async.WithTimeout(writeCardTimeout),
-		async.WithMaxRetry(writeCardRetries),
+func (WriteCard) TaskType() tasks.TaskType { return TypeWriteCard }
+func (WriteCard) Queue() tasks.Queue       { return tasks.QueueMedia }
+func (WriteCard) Scope() tasks.Scope       { return tasks.ScopeShard }
+func (WriteCard) TaskOptions() []tasks.Option {
+	return []tasks.Option{
+		tasks.WithTimeout(writeCardTimeout),
+		tasks.WithMaxRetry(writeCardRetries),
 	}
 }
 

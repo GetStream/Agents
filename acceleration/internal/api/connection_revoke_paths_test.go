@@ -189,12 +189,11 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientEndsEachGrantIssuedToIt()
 func (s *AuthorizationsSuite) TestRemovingTheAppsClientReadsEachRevisionOnce() {
 	connector, _ := s.clientConnection(s.provider.URL+fakeprovider.PathRevoke, "")
 	s.clientUsersConnection(connector)
-	reads := &definitionReads{connector: connector}
-	s.store.GlobalDB().AddQueryHook(reads)
+	reads := s.definitionReads
 
-	reads.on.Store(true)
+	reads.connector.Store(&connector)
 	status := s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil)
-	reads.on.Store(false)
+	reads.connector.Store(nil)
 
 	s.Require().Equal(http.StatusNoContent, status)
 	s.Equal(int64(1), reads.reads.Load())
@@ -290,10 +289,10 @@ func (s *AuthorizationsSuite) assertRefusedAtTheProvider(stored core.StoredCrede
 	s.Equal(core.OutcomeInvalidGrant, refused.Outcome.Kind)
 }
 
-// definitionReads counts the reads of connector's definitions a pool sends while on.
+// definitionReads counts the queries that read the definitions of one connector, from the
+// moment its connector field is set.
 type definitionReads struct {
-	connector string
-	on        atomic.Bool
+	connector atomic.Pointer[string]
 	reads     atomic.Int64
 }
 
@@ -302,7 +301,8 @@ func (*definitionReads) BeforeQuery(ctx context.Context, _ *bun.QueryEvent) cont
 }
 
 func (r *definitionReads) AfterQuery(_ context.Context, event *bun.QueryEvent) {
-	if r.on.Load() && strings.Contains(event.Query, "connector_definitions") && strings.Contains(event.Query, r.connector) {
+	if connector := r.connector.Load(); connector != nil && strings.Contains(event.Query, "connector_definitions") &&
+		strings.Contains(event.Query, *connector) {
 		r.reads.Add(1)
 	}
 }

@@ -1,7 +1,7 @@
-package tasks
+package filestasks
 
 import (
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 // Deps supplies the service methods invoked by knowledge file tasks.
@@ -10,8 +10,8 @@ type Deps struct {
 }
 
 // Register binds knowledge file tasks to reg.
-func Register(reg *async.Registry, deps Deps) {
+func Register(reg *tasks.Registry, deps Deps) {
 	if deps.Reader != nil {
-		async.Register(reg, &ReadFileHandler{Reader: deps.Reader})
+		tasks.Register(reg, &ReadFileHandler{Reader: deps.Reader})
 	}
 }

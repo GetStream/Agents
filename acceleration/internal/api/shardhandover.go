@@ -35,7 +35,7 @@ var shardFallbacks = promauto.NewCounterVec(prometheus.CounterOpts{
 	Namespace: "router",
 	Name:      "shard_handover_fallbacks_total",
 	Help: "Work meant for another shard that was done on the router it landed on, because no node of that " +
-		"shard was up or reachable, by the shard meant and the work: call, message or request (api handedToShard, inPolicyShard)",
+		"shard was up or reachable, by the shard meant and the work: call, message, request (api handedToShard, inPolicyShard) or the type of a queued task (shardroute)",
 }, []string{"shard", "work"})
 
 // errResidencyDown is work kept in a geography no node of whose shards took it. It is done

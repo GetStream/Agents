@@ -1,4 +1,4 @@
-package async
+package tasks
 
 import (
 	"fmt"
@@ -89,13 +89,13 @@ func ParseQueues(entries []string, scope Scope) (map[Queue]int, error) {
 		q := Queue(strings.TrimSpace(name))
 		spec, ok := QueueCatalog[q]
 		if !ok {
-			return nil, fmt.Errorf("async: unknown queue %q", name)
+			return nil, fmt.Errorf("tasks: unknown queue %q", name)
 		}
 		weight := spec.DefaultWeight
 		if hasWeight {
 			parsed, err := strconv.Atoi(strings.TrimSpace(weightRaw))
 			if err != nil || parsed <= 0 {
-				return nil, fmt.Errorf("async: invalid weight %q for queue %q", weightRaw, q)
+				return nil, fmt.Errorf("tasks: invalid weight %q for queue %q", weightRaw, q)
 			}
 			weight = parsed
 		}

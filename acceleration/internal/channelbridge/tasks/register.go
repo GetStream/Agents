@@ -1,7 +1,7 @@
-package tasks
+package bridgetasks
 
 import (
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 // Deps supplies the handler dependencies for channelbridge tasks.
@@ -10,8 +10,8 @@ type Deps struct {
 }
 
 // Register binds channelbridge tasks to reg.
-func Register(reg *async.Registry, deps Deps) {
+func Register(reg *tasks.Registry, deps Deps) {
 	if deps.Sender != nil {
-		async.Register(reg, &SendReplyHandler{Sender: deps.Sender})
+		tasks.Register(reg, &SendReplyHandler{Sender: deps.Sender})
 	}
 }

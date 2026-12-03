@@ -7,13 +7,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/omnichannel"
-	omnitasks "github.com/GetStream/Vision-Agents/acceleration/internal/omnichannel/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/omnichannel/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 // chatCardTimeout bounds writing one chat episode's card: three Stream Chat writes, each of
@@ -106,13 +106,13 @@ func (s *Server) chatEpisode(ctx context.Context, origin hookOrigin, event messa
 	if !opened.New {
 		return
 	}
-	if s.async != nil {
-		if _, err := async.Enqueue(ctx, s.async, omnitasks.WriteCard{
+	if s.tasks != nil {
+		if _, err := s.tasks.Publish(ctx, omnitasks.WriteCard{
 			Episode:   opened.Episode,
 			Contact:   opened.Contact,
 			AgentName: opened.AgentName,
 			New:       opened.New,
-		}, async.WithTaskID("omni-card:"+opened.Episode.ID)); err != nil && !errors.Is(err, async.ErrTaskIDConflict) {
+		}, tasks.WithTaskID("omni-card:"+opened.Episode.ID)); err != nil && !errors.Is(err, tasks.ErrTaskIDConflict) {
 			s.logger.Error("could not enqueue episode card write", "channel", event.ChannelID,
 				"app_id", answering.CustomerID, "episode", opened.Episode.ID, "error", err)
 		}
