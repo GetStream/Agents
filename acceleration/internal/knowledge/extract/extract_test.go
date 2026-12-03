@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/xml"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -2083,4 +2085,157 @@ func (s *ExtractSuite) TestAWorkbookThatSaysItUnpacksPastTheLimitIsRefusedBefore
 		s.requireReason(err, TooLarge)
 		s.Contains(err.Error(), "unpacks to more than")
 	}
+}
+
+// wordTables is a Word document of these tables. A row with no cells is an empty row element, as
+// a file can hold one.
+func (s *ExtractSuite) wordTables(tables ...[][]string) []byte {
+	var body strings.Builder
+	body.WriteString(`<w:document><w:body>`)
+	for _, rows := range tables {
+		body.WriteString(`<w:tbl>`)
+		for _, row := range rows {
+			body.WriteString(`<w:tr>`)
+			for _, cell := range row {
+				body.WriteString(`<w:tc><w:p><w:r><w:t>` + cell + `</w:t></w:r></w:p></w:tc>`)
+			}
+			body.WriteString(`</w:tr>`)
+		}
+		body.WriteString(`</w:tbl>`)
+	}
+	body.WriteString(`</w:body></w:document>`)
+	return s.rezip(s.fixture("handbook.docx"), map[string][]byte{"word/document.xml": []byte(body.String())})
+}
+
+// openDocumentTable is an OpenDocument text of one table with these rows.
+func (s *ExtractSuite) openDocumentTable(rows [][]string) []byte {
+	var content strings.Builder
+	content.WriteString(`<office:document-content><office:body><office:text><table:table>`)
+	for _, row := range rows {
+		content.WriteString(`<table:table-row>`)
+		for _, cell := range row {
+			content.WriteString(`<table:table-cell><text:p>` + cell + `</text:p></table:table-cell>`)
+		}
+		content.WriteString(`</table:table-row>`)
+	}
+	content.WriteString(`</table:table></office:text></office:body></office:document-content>`)
+	return s.rezip(s.fixture("handbook.odt"), map[string][]byte{"content.xml": []byte(content.String())})
+}
+
+// richTextTable is an RTF document of one table with these rows. RTF drops a row with no cells.
+func (s *ExtractSuite) richTextTable(rows [][]string) []byte {
+	var b strings.Builder
+	b.WriteString(`{\rtf1\ansi `)
+	for _, row := range rows {
+		b.WriteString(`\trowd `)
+		for _, cell := range row {
+			b.WriteString(`\intbl ` + cell + `\cell `)
+		}
+		b.WriteString(`\row `)
+	}
+	b.WriteString(`}`)
+	return []byte(b.String())
+}
+
+// paddedRows is a table whose header has width cells, followed by rows rows of the given cells
+// and a last row of one cell, so that no row is dropped as a trailing empty one.
+func paddedRows(width, rows int, row []string) [][]string {
+	table := [][]string{slices.Repeat([]string{"h"}, width)}
+	for range rows {
+		table = append(table, row)
+	}
+	return append(table, []string{"end"})
+}
+
+// paddedWidth is the width of a table's header in the tests of the table budget: rows of no cells
+// under it are written as wide.
+const paddedWidth = 4096
+
+// paddedPastTheBudget is how many rows under a header of paddedWidth cells make a table twice as
+// long as maxDocumentTables.
+const paddedPastTheBudget = 2 * maxDocumentTables / (3*paddedWidth + 2)
+
+// requireRefusedWithinABudget reads a document of one table padded past the budget, and requires
+// that it is refused as too large for its format without the table being written.
+func (s *ExtractSuite) requireRefusedWithinABudget(format Format, data []byte) {
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	_, err := s.extractor.Extract(context.Background(), "padded", data)
+	runtime.ReadMemStats(&after)
+
+	s.requireReason(err, TooLarge)
+	var failed *Error
+	s.Require().ErrorAs(err, &failed)
+	s.Equal(format, failed.Format)
+	s.Contains(err.Error(), "tables of the document are longer than")
+	// Writing the table up to the budget and refusing it there allocates about six times the
+	// budget. Refused before any of it is written, the read allocates only for the rows the file
+	// holds, a small part of the budget.
+	s.Less(after.TotalAlloc-before.TotalAlloc, uint64(maxDocumentTables/2), format)
+}
+
+// A Word table pads every row to its widest, so a wide row over many empty row elements is a long
+// table from a small file.
+func (s *ExtractSuite) TestAWordTablePaddedPastTheBudgetIsRefusedBeforeItIsWritten() {
+	data := s.wordTables(paddedRows(paddedWidth, paddedPastTheBudget, nil))
+	s.Less(len(data), 64<<10, "the file is small")
+
+	s.requireRefusedWithinABudget(DOCX, data)
+}
+
+func (s *ExtractSuite) TestAnOpenDocumentTablePaddedPastTheBudgetIsRefusedBeforeItIsWritten() {
+	data := s.openDocumentTable(paddedRows(paddedWidth, paddedPastTheBudget, nil))
+	s.Less(len(data), 64<<10, "the file is small")
+
+	s.requireRefusedWithinABudget(ODT, data)
+}
+
+// RTF drops a row with no cells, so its short rows hold one empty cell.
+func (s *ExtractSuite) TestARichTextTablePaddedPastTheBudgetIsRefusedBeforeItIsWritten() {
+	data := s.richTextTable(paddedRows(paddedWidth, paddedPastTheBudget, []string{""}))
+	s.Less(len(data), 1<<20, "the file is small")
+
+	s.requireRefusedWithinABudget(RTF, data)
+}
+
+// An ordinary table reads as it did before tables had a budget: short rows padded, an empty
+// column dropped and a pipe escaped.
+func (s *ExtractSuite) TestAnOrdinaryTableReadsAsBefore() {
+	rows := [][]string{{"Shift length", "Break", ""}, {"6 hours", "30 minutes"}, {"", "45 | 60 minutes"}, {"8 hours"}}
+	want := "| Shift length | Break |\n| --- | --- |\n| 6 hours | 30 minutes |\n|  | 45 \\| 60 minutes |\n| 8 hours |  |"
+	for format, data := range map[Format][]byte{
+		DOCX: s.wordTables(rows),
+		ODT:  s.openDocumentTable(rows),
+		RTF:  s.richTextTable(rows),
+	} {
+		read, err := s.extractor.Extract(context.Background(), "ordinary", data)
+
+		s.Require().NoError(err, format)
+		s.Require().Len(read.Pages, 1, format)
+		s.Equal(want, read.Pages[0].Text, format)
+	}
+}
+
+// The budget is of the whole document: two tables that come to the budget are read as before,
+// and one more character in the second refuses the document.
+func (s *ExtractSuite) TestTheTablesOfADocumentMayBeAsLongAsTheBudgetAndNoLonger() {
+	first := paddedRows(paddedWidth, 2700, nil)
+	second := paddedRows(paddedWidth, 2751, nil)
+	second[len(second)-1] = []string{"end" + strings.Repeat("x", 9562)}
+
+	read, err := s.extractor.Extract(context.Background(), "budget.docx", s.wordTables(first, second))
+
+	s.Require().NoError(err)
+	s.Require().Len(read.Pages, 1)
+	text := read.Pages[0].Text
+	// The two tables are the budget, and the blank line between them is not a table's.
+	s.Len(text, maxDocumentTables+2)
+	// The same document read before tables had a budget.
+	s.Equal("1f7aeb50bc1da75369e65d27b7cf7b87be7dd89c0cdfb0960105fa7e7a31b0ac", fmt.Sprintf("%x", sha256.Sum256([]byte(text))))
+
+	second[len(second)-1] = []string{"end" + strings.Repeat("x", 9563)}
+	_, err = s.extractor.Extract(context.Background(), "budget.docx", s.wordTables(first, second))
+
+	s.requireReason(err, TooLarge)
 }
