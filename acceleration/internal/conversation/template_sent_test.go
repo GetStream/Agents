@@ -133,6 +133,22 @@ func (s *TemplateSentSuite) TestAReplyAnErrorEndedMaySendNoTemplate() {
 	s.False(may)
 }
 
+// A template that may have gone out for a reply that is no longer the one being written leaves the
+// next reply free to send one. Defect caught: a late answer for the earlier reply stopping the
+// next reply's template.
+func (s *TemplateSentSuite) TestAnUnconfirmedMarkForAnEarlierReplyLeavesTheNextOneAlone() {
+	c := s.opened()
+	reply := s.maySend(c)
+	c.Observe(agent.Responded{})
+	saved(s.T(), c)
+	_, err := c.BeginFollowUp(ReadBackPrefix+"run-b", "Remind them of the order", "")
+	s.Require().NoError(err)
+
+	c.MarkTemplateUnconfirmed(reply)
+
+	s.maySend(c)
+}
+
 // A template that may have gone out ends the reply's templates, but does not count as sent.
 // Defects caught: a second template after a send whose answer was lost, or that send recording a
 // scheduled run delivered though the person may not have got it.

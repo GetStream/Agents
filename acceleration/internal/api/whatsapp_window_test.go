@@ -267,6 +267,25 @@ func (s *WhatsAppChannelSuite) TestATaskPastTheWindowWhoseConfigIsGoneFailsOutsi
 	s.Zero(s.scheduledTurns())
 }
 
+// Past the window, a config the store fails to read is tried again, since the store may answer
+// the next attempt. Defect caught: the failure read as a config that lists no template, so the
+// run fails with outside_window for good.
+func (s *WhatsAppChannelSuite) TestATaskPastTheWindowWhoseConfigCannotBeReadIsTriedAgain() {
+	task, channel := s.templateTask(s.digits(), "16505551234", confirmationTemplate)
+	s.pastTheWindow(channel)
+	// The update drops the config from the cache, so the delivery reads it from Postgres.
+	s.Require().NoError(s.store.AgentConfigs.Update(context.Background(), &s.config))
+	s.failQueries(`FROM "agent_configs"`)
+
+	_, _, err := s.deliverTask(task)
+
+	s.Require().Error(err)
+	var failure *scheduling.Failure
+	s.False(errors.As(err, &failure) && failure.Final, "a final failure: %v", err)
+	s.Equal(scheduling.ReasonFailed, scheduling.ReasonOf(err))
+	s.Zero(s.scheduledTurns())
+}
+
 // holdTemplates has the test's Meta keep its answer to every template send until the returned
 // release is called, which the test's cleanup also does.
 func (s *WhatsAppChannelSuite) holdTemplates() (release func()) {
