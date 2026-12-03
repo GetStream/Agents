@@ -130,6 +130,21 @@ func (s *AgentSuite) TestANativeModelThatCannotBeAskedForNoToolsHasItsLaterCalls
 	s.Equal([]string{"call3", "call4"}, s.refusedAsSpent())
 }
 
+func (s *AgentSuite) TestTheSecondCallOfARefusedReplyIsRefusedToo() {
+	peer, runner := s.joinNativeLookingUp(openairealtime.XAI, 2)
+	s.chainNativeCalls(peer, 1, 2)
+
+	s.nativeSend(peer, `{"type":"response.created","response":{"id":"r3"}}`)
+	s.nativeSend(peer, lookupCall("r3", "call3a", "3a"))
+	s.nativeFrame(peer, "conversation.item.create")
+	s.nativeSend(peer, lookupCall("r3", "call3b", "3b"))
+	s.nativeSend(peer, `{"type":"response.done","response":{"id":"r3","status":"completed"}}`)
+	s.nativeFrame(peer, "conversation.item.create")
+
+	s.Equal([]string{"1", "2"}, ordersLookedUp(runner))
+	s.Equal([]string{"call3a", "call3b"}, s.refusedAsSpent())
+}
+
 // joinNativeLookingUp joins a native agent on vendor's realtime socket, offered lookup_order
 // and allowed rounds tool rounds per caller turn.
 func (s *AgentSuite) joinNativeLookingUp(vendor openairealtime.Vendor, rounds int) (*nativePeer, *stubToolRunner) {

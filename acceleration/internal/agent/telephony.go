@@ -848,7 +848,8 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 		if ctx.Err() == nil {
 			a.mu.Lock()
 			a.nativeAwaiting = true
-			answers := a.nativeToolRoundLocked(requested.TurnID)
+			// A call refused past the limit opens no round of its own, so the reply it came in stays refused.
+			answers := refusal == errToolRoundsSpent || a.nativeToolRoundLocked(requested.TurnID)
 			a.mu.Unlock()
 			// The reply after the turn's last tool round must answer, as the cascade's does
 			// (respondAfterTool). A model that cannot be asked that has its next calls refused.
