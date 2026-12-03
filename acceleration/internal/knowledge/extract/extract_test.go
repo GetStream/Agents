@@ -2169,7 +2169,7 @@ func (s *ExtractSuite) requireRefusedWithinABudget(format Format, data []byte) {
 	var failed *Error
 	s.Require().ErrorAs(err, &failed)
 	s.Equal(format, failed.Format)
-	s.Contains(err.Error(), "tables of the document are longer than")
+	s.Contains(err.Error(), "the document's tables are longer than")
 	// Writing the table up to the budget and refusing it there allocates about six times the
 	// budget. Refused before any of it is written, the read allocates only for the rows the file
 	// holds, a small part of the budget.

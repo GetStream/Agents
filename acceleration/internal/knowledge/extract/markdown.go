@@ -10,8 +10,9 @@ import (
 
 // maxDocumentTables is the most text the tables of one Word, OpenDocument or RTF document may be
 // written to. A table pads every row to its widest, so one wide row over many short ones is far
-// more text than its file. The text of a table is no longer than the part it is read from, which
-// unpacks to at most maxUnzipped, so only a table padded far past its file reaches the limit.
+// more text than its file. A table that writes out only the file's own cells is shorter than the
+// part they are read from, and a part unpacks to at most maxUnzipped, so only a table padded far
+// past its file reaches this limit.
 const maxDocumentTables = maxUnzipped
 
 // writer builds pages of Markdown out of what a word processor's file says, in order:
@@ -19,13 +20,14 @@ const maxDocumentTables = maxUnzipped
 type writer struct {
 	// numbered says the file records where its pages break, so its pages are numbered.
 	numbered bool
-	format   Format
+	// format names the document in the error of a table that is too long.
+	format Format
 
 	// ctx is the read's, so a table is written only until its deadline.
 	ctx context.Context
 	// left is how much more text the document's tables may be written to.
 	left int
-	// err is why a table could not be written, which pages returns.
+	// err is why a table could not be written. pages returns it.
 	err error
 
 	done   []Page
@@ -194,17 +196,18 @@ func (w *writer) flushPage() {
 	w.listing = false
 }
 
-// newWriter is a writer for a document of this format, whose tables are written within the read's
-// deadline and maxDocumentTables.
+// newWriter is a writer for a document of this format. Its tables are written within the read's
+// deadline, and within maxDocumentTables in all.
 func newWriter(ctx context.Context, format Format) writer {
 	return writer{format: format, ctx: ctx, left: maxDocumentTables}
 }
 
-// pages ends the last page and numbers them, when the file recorded its pages.
+// pages ends the last page and numbers them, when the file recorded its pages. It fails when a
+// table could not be written.
 func (w *writer) pages() ([]Page, error) {
 	w.flushPage()
 	if errors.Is(w.err, errTableTooLong) {
-		return nil, fail(TooLarge, w.format, fmt.Errorf("the tables of the document are longer than the %d bytes of text allowed. Split it into smaller documents", maxDocumentTables))
+		return nil, fail(TooLarge, w.format, fmt.Errorf("the document's tables are longer than the %d bytes of text allowed. Split it into smaller documents", maxDocumentTables))
 	}
 	if w.err != nil {
 		return nil, unreadable(w.ctx, w.format, w.err)
@@ -250,8 +253,8 @@ func tableWithin(ctx context.Context, rows [][]string, limit int) (string, error
 			}
 		}
 	}
-	// Each row is at least a pipe, a space either side of each cell and a line break, so a table
-	// padded far past its cells is refused before any of it is written.
+	// Each row is written as at least a pipe and a line break, and three bytes for each cell, so a
+	// table padded far past its cells is refused before any of it is written.
 	if len(rows)*(3*columns+2)-1 > limit {
 		return "", errTableTooLong
 	}
