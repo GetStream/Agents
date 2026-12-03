@@ -5,14 +5,16 @@ operations are declared and the `go-testing` skill for how suites are written, t
 the code to the rules below. Each rule names the code that enforces it and the test that
 proves it; a rule with no test is a finding even when the code is right.
 
-How a caller is classified lives in `internal/auth/auth.go` (`keyed.Authenticate`), and
-what the API does with that in `internal/api/server.go` (`ServerSideFrom`, `CallerFrom`,
-`KindFrom`, `OwnerFrom`). The model, in short:
+How a caller is classified lives in `internal/auth/auth.go` (`keyed`, `proxied` and `noAuth`,
+which all end in `principalFromClaims`), and what the API does with that in
+`internal/api/server.go` (`wrapAppHTTP`, `ServerSideFrom`, `CallerFrom`, `KindFrom`,
+`OwnerFrom`). [docs/auth.md](../../../acceleration/docs/auth.md) has the wire format. The model,
+in short:
 
-- **Server-side** is a backend: `Stream-Auth-Type: server` *and* a token with `server: true`
-  and no `user_id`. It may name the user it acts for in `X-Stream-User-Id`.
-- **Client-side** is an end user's device: a token naming a `user_id` (authenticated or
-  guest), or one naming nobody (anonymous). It reaches only operations marked
+- **Server-side** is a backend: a token whose `kind` claim is `server`. It may name the user
+  it acts for in the same token's `user_id`.
+- **Client-side** is an end user's device: a token with `kind` `authenticated` or `guest` and
+  a `user_id`, or `anonymous` and no `user_id`. It reaches only operations marked
   `x-client-accessible`, and only what it owns.
 - **Public** is an operation declaring `Security: []`: health, and hooks that prove their
   sender with a signature instead.
@@ -47,18 +49,14 @@ Every operation not marked `x-client-accessible` answers a client-side caller 40
   `server.go`), not by a list. Tested by
   `TestEveryOperationTheSpecDoesNotOpenIsRefusedToEveryDevice`.
 - The test calls with each client kind (`devices` in `posture_test.go`): an authenticated
-  user, a guest, an anonymous caller, and a server token presented with
-  `Stream-Auth-Type: jwt`, `anonymous` or no header at all, and with the `server` header a
-  user's token and a user's token that also says `server: true`. A new client kind is added
-  there.
-- `Stream-Auth-Type: server` with a user token, and a server token in a socket's query
-  string, are both client-side. Tested by `TestAPIKey` and
-  `TestAServerTokenInASocketsQueryStringIsNotABackend`.
-- The `stream-auth-type` query parameter (`auth.AuthTypeParam`) may only weaken a caller. It
-  is read only in `proxy` mode without declared kinds, where a caller that says nothing is a
-  backend, only when the header is absent, and only as `jwt` or `anonymous`. Report any path
-  that reads it in another mode, believes it over the header, or takes `server` from it.
-  Tested by `TestProxy` and `TestProxyThatDeclaresKinds`.
+  user, a guest and an anonymous caller. A new client kind is added there.
+- The kind is the verified token's `kind` claim and nothing else. Report any path that makes
+  a caller server-side from a header, a query parameter or a body field, or that reads a
+  token's claims without the mode's check (`verifyHS256` in `proxy`, the key's secret in
+  `api_key`). A missing or unknown `kind`, a `user_id` on an anonymous token and none on an
+  authenticated or guest one are all a 401 (`principalFromClaims`). `TestAPIKeyModeHS256`
+  tests an authenticated token naming no user, and `TestProxyModeHS256` the proxy's keys;
+  the other cases have no test yet.
 - A new `x-client-accessible` mark is a decision, not a default. The PR has to say why an
   end user's device needs it, and come with ownership tests (rule 3). Flag any mark on an
   operation that writes configuration, keys, policies, agents, phone numbers, connectors
@@ -68,25 +66,29 @@ Every operation not marked `x-client-accessible` answers a client-side caller 40
 
 ### 2. Client endpoints need an API key and a token
 
-In `api_key` mode a client-side operation is reached with both the `X-Api-Key` and a valid
-token signed with that key's secret, or with neither and a 401.
+In `api_key` mode a client-side operation is reached with both the `api_key` query parameter
+and a valid token signed with that key's secret, or with neither and a 401.
 
 - Missing key, missing token, unknown key, malformed key, wrong secret, expired token, no
   `exp`, `alg: none`, and an algorithm other than HS256 are all a 401, and the same 401 body
   (`assertRefusedAlike`), so a caller cannot learn which keys exist.
-- Tested in `internal/auth/auth_test.go` (`TestAPIKey`) for the authenticator and in
+- Tested in `internal/auth/auth_test.go` (`TestAPIKeyModeHS256`) for the authenticator and in
   `PostureSuite` for the wire. `PostureSuite` asks every operation but the public ones, sockets
   included, with no credential, a key alone and a token alone.
-- Sockets take `api_key` and `token` as query parameters. Check that the socket
-  authenticates before upgrading and that a failed check never upgrades.
-- `noauth` and `proxy` trust headers. Check that nothing makes them the default and that a
-  deployment cannot fall into `noauth` by leaving a variable unset (`auth.ParseMode`).
+- Sockets take `api_key` in the query and the token in `Sec-WebSocket-Protocol`, as
+  `stream-auth.<jwt>` beside `stream-agents.v1` (`ExtractWSToken`); `proxy` reads
+  `Authorization` on a socket too. The token is never read from the query. Check that the
+  socket authenticates before upgrading and that a failed check never upgrades.
+- `proxy` trusts what a key in `ROUTER_AUTH_SIGNING_KEYS` signed, and `noauth` trusts the
+  claims of an unsigned token as written. Check that nothing makes either the default, that a
+  deployment cannot fall into `noauth` by leaving a variable unset (`auth.ParseMode`), and that
+  `noauth` refuses to start without `DEVELOPMENT=true` (`TestNoAuthRequiresDevelopment`).
 - An app turning away a level (anonymous, guest) is a 403 at the door, for every operation.
 
 ### 3. A client cannot pose as another user
 
 Who a client-side caller is comes from its verified token and nowhere else: never from the
-body, a query parameter, a path segment or `X-Stream-User-Id`.
+body, a query parameter, a path segment or a header.
 
 - In handlers, the user is `CallerFrom(ctx).UserID` or `OwnerFrom(ctx)`. Flag any
   client-accessible handler that reads a `user_id`, `user`, `sender`, `owner`, `from`,
@@ -104,9 +106,9 @@ body, a query parameter, a path segment or `X-Stream-User-Id`.
   event — is attributed to the principal, not to a name in the payload. Test: a device sends
   a message naming another user, and the stored and broadcast message names the device's own
   user.
-- `X-Stream-User-Id` is believed only for a server-side caller. For an anonymous caller it is
-  a name kept apart from every verified user by its kind. Tested by
-  `TestClaimingAUsersNameWithoutATokenReachesNothing` and
+- A `user_id` a caller did not prove is believed only on a `server` token, the backend acting
+  for that user. An anonymous token naming one is a 401, so an anonymous caller is kept apart
+  from every verified user. Tested by `TestClaimingAUsersNameWithoutATokenReachesNothing` and
   `TestAGuestIsNotTheSignedInUserOfTheSameName`.
 - Ownership is checked on every read, write, list and socket of a resource a client can
   name by id, and a resource that is not theirs is a 404, not a 403
@@ -203,13 +205,13 @@ resolver, so never quote the egress error (`createEventDestination`, AI-3575).
   that shows deployment settings to a caller, or customer settings to a device. How to
   translate an error is in [errors.md «HTTP»](../go/errors.md#http).
 - Refused outbound URLs: see rule 6.
-- The ops key (`X-Ops-Key`) is compared in constant time and turns the paths off when empty.
-- The activity key (`X-Activity-Key`, `ROUTER_AUTH_ACTIVITY_KEY` and `_PREVIOUS`) is compared in
-  constant time, reaches only the operations under `activitySecurity` (`listActivity`,
-  `getOrganizationActivity`), is off when empty, and is never the ops or the manage key.
-- The manage key (`X-Manage-Key`) is compared in constant time, makes every `/v1/manage/*`
-  path a 404 `not_configured` when empty, is never the ops key, and every call with it must
-  name its actor in `X-Stream-Actor-Id` (`requireStaffKey`, `ManageSuite`).
+- A management token (`/v1/manage/*`, `auth.NewManage`) is HS256 signed with the key its
+  `kid` names in `ROUTER_AUTH_MANAGE_KEYS`, carries `iat` and `exp`, and has a `scope`. No
+  keys makes every `/v1/manage/*` path a 404 `not_configured`. `activity:read` reaches only
+  the operations under `activitySecurity` (`listActivity`, `getOrganizationActivity`) and is
+  a 403 elsewhere. The actor is the token's `actor_id` and `actor_name`, never a header.
+  Tested by `TestManageAuth` and `ManageSuite`. Nothing refuses a manage key that is also a
+  signing key at startup, so check a deployment keeps the two apart.
 
 ### 8. Input that reaches SQL, the shell or the filesystem
 

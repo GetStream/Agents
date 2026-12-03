@@ -117,6 +117,9 @@ the other commands that read them there.
 | `ROUTER_PHONE_CONFIG`   | Path to a vendor list; defaults to the built-in one        |
 | `ROUTER_PRICES_FILE`    | Path to a price file of the deployment's own (`router prices check --file` checks one), laid over the built-in `prices/vendor.json`: the router prices from both, the file's entry winning for an item, region, BYOK state and `when`, and loads both into its database. Every entry should name its `region`, such as `us`; for now an entry that names none is read as `us`, with a warning, because a router built before regions refuses the field. An entry may set its `prices`, `price_tiers` and `sku`. One without a price is priced at its rates times 1.08 when it is first loaded. Reading the file also adds a BYOK twin of each `llm`, `knowledge` and `sandbox` entry, priced at its rates times 0.2; a BYOK entry the file writes itself (`"byok": true`) wins over the twin. A top-level `markup_bps` is ignored, with a warning. Unset prices from and loads `vendor.json` alone. See [Prices](#prices) |
 | `ROUTER_AUTH_MODE`      | `api_key` (default), `proxy`, `noauth` or `custom`. See [Authentication](#authentication) |
+| `ROUTER_AUTH_SIGNING_KEYS` | The keys a proxy in front signs its tokens with, as `kid:secret,kid:secret`. `proxy` mode refuses to start without one |
+| `ROUTER_AUTH_MANAGE_KEYS` | The keys a management token (`/v1/manage/*`) is signed with, as `kid:secret,kid:secret`. Unset, every `/v1/manage/*` call is a 404 `not_configured`. See [Stream staff's operations](#stream-staffs-operations-v1manage) |
+| `DEVELOPMENT`           | `true` allows `ROUTER_AUTH_MODE=noauth`, which the router refuses to start in otherwise |
 | `ROUTER_DEV_KEK`        | The key encryption key in plain text, for a laptop or CI only: version 1 of the keyring. The keyring unseals the stored key secrets, so `api_key` needs it, and it is what a node's peers prove they are this deployment's with, so a deployment of more than one node needs it. Refused beside `ROUTER_AUTH_KMS_KEY` or any `ROUTER_AUTH_KEK_V<n>_WRAPPED`. `ROUTER_AUTH_KEK`, a plain `ROUTER_AUTH_KEK_V<n>` and `auth.kek` are no longer read, and a start that sets one is refused |
 | `ROUTER_AUTH_KEK_V<n>_WRAPPED` | Version `n` of the keyring on a hosted router, as base64 ciphertext a KMS wrapped with the AAD `router-kek-v<n>`. The router unwraps it at startup with `ROUTER_AUTH_KMS_KEY`. Keep an old version until every row sealed under it is rewrapped |
 | `ROUTER_AUTH_KMS_KEY`   | The Cloud KMS key that unwraps every `ROUTER_AUTH_KEK_V<n>_WRAPPED`, as `projects/<p>/locations/<l>/keyRings/<r>/cryptoKeys/<k>`. The router calls Cloud KMS once at startup, with Application Default Credentials. See «The key encryption key in Cloud KMS» |
@@ -420,10 +423,19 @@ key keep opening, and new ones go under the keyring.
 ## Authentication
 
 `ROUTER_AUTH_MODE` picks between the four deployments this serves.
+[docs/auth.md](docs/auth.md) has the wire format, an example for each SDK and a blueprint for
+a proxy of your own.
 
-`api_key`, the default, verifies the caller itself. `proxy` believes what something in
-front of it already decided. `noauth` asks for nothing and treats every caller as the
-customer's own backend. `custom` is an authenticator the deployment supplies in code.
+Every mode reads the same credential: a JWT in `Authorization: Bearer`. A socket in `api_key`
+or `noauth` mode carries it in `Sec-WebSocket-Protocol` instead, as `stream-auth.<jwt>` beside
+`stream-agents.v1`, since a browser WebSocket can set no other header. Its claims say who the
+caller is: `kind` (`server`, `authenticated`, `guest` or `anonymous`) and `user_id`, and in
+`proxy` and `noauth` the `app_id` and `organization_id` too. What differs between the modes is
+what checks the token.
+
+`api_key`, the default, verifies the caller itself. `proxy` verifies a token the proxy in
+front signed, and believes what that proxy decided. `noauth` verifies nothing and believes the
+claims as written. `custom` is an authenticator the deployment supplies in code.
 
 The default is the one that verifies something, because a default that trusts whatever
 reaches it is only correct when something else guarantees nothing does, and that guarantee
@@ -431,12 +443,12 @@ is a NetworkPolicy in one deployment and nothing at all in the next. `api_key` r
 start without a store and a key encryption key, and says which is missing, rather than
 starting and refusing every request for a reason only visible in a 401.
 
-`api_key` needs Postgres to look keys up in. A request
-carries the key in `X-Api-Key` and a token in `Authorization: Bearer`, signed HS256 with the
-secret belonging to that key; a socket takes the same two as `api_key` and `token`. The
-proxy headers are ignored entirely in this mode, since reading them would be a way around
-the key. Keys belong to apps and apps belong to organizations, and it is the app id that
-every other table's `customer_id` holds.
+`api_key` needs Postgres to look keys up in. A request carries the key in the `api_key` query
+parameter and a token signed HS256 with the secret belonging to that key, which must carry
+`exp`. The key decides the app and its organization, so the token's `app_id` and
+`organization_id` claims are ignored in this mode, since believing them would be a way around
+the key. Keys belong to apps and apps belong to organizations, and it is the app id that every
+other table's `customer_id` holds.
 
 A key is two values with different jobs. The id is public — `vak_live_…`, ending in a
 checksum so a truncated paste is rejected before the database is asked, and it is what a
@@ -450,18 +462,25 @@ Every failure is one 401 with one body, because a caller that could tell an unkn
 from a bad signature could use the difference to find out which keys exist. Revoking a key
 keeps the row: a year of request rows pointing at a deleted key is unattributable noise.
 
-`proxy` names the caller by `X-Stream-App-Id` and `X-Stream-Organization-Id`, the end user
-by `X-Stream-User-Id` and the sort of caller by `Stream-Auth-Type`. Nothing is verified, so
-it is only safe where a proxy in front has already authenticated the caller and nothing
-else can reach the router. That proxy owns rate limiting, and it has to overwrite all four
-rather than pass a caller's own through.
+`proxy` verifies an HS256 token signed with one of `ROUTER_AUTH_SIGNING_KEYS`: the one its
+`kid` names, or with no `kid` any of them. It must carry `exp`, and it reads it from
+`Authorization` on a socket too, since the proxy sets that header. The router believes the
+token's app, organization, kind and user, so it is only safe where the proxy in front has
+authenticated the caller itself, works those out rather than copying a caller's own, and is
+the only thing that can reach the router. That proxy owns rate limiting. An `api_key` query
+parameter it passes on only names the key in usage and the log.
 
-`noauth` reads `X-Customer-Id`, or a `customer_id` query parameter on a socket since a
-browser WebSocket carries no headers, and takes every caller for that customer's own
-backend. It deliberately reads neither the user nor the auth type: nothing here verified
-them, so believing them would only let a caller name itself anything it liked, and a user
-id is what one person's conversations are kept from another's by. It is for a laptop, and
-it says so in a warning at startup.
+`noauth` verifies nothing. It reads the claims of an unsigned token, one whose header leaves
+`alg` unset and whose signature is empty, and refuses a token with any `alg`, so a signed
+token is never read without its signature being checked. Nothing verified the kind or the
+user, so a caller is whatever it names itself. It is for a laptop: the router refuses to start
+in it without `DEVELOPMENT=true`, and says so in a warning at startup. An SDK given an app id
+and no key sends such a token; by hand:
+
+```bash
+b64() { printf '%s' "$1" | base64 | tr '+/' '-_' | tr -d '='; }
+TOKEN="$(b64 '{"typ":"JWT"}').$(b64 '{"kind":"server","app_id":"acme"}')."
+```
 
 `custom` builds nothing. A deployment embedding this module passes its own
 `auth.Authenticator` to `api.NewServer` through `api.WithAuthenticator`; `auth.Func` makes
@@ -492,44 +511,30 @@ handlers both read the same marks, so there is one answer rather than two that c
 Unauthenticated paths — health, for one — declare `security: []` and sit
 outside this entirely: there is no caller to classify.
 
-A server-side caller says so twice. `Stream-Auth-Type: server` is the declaration, and a
-token carrying `server: true` and no `user_id` claim is the proof; `jwt` and a `user_id` are
-what a token minted for an end user carries, and are what a caller that names neither is
-taken to be. Both are required because each fails closed in a different direction: nothing
-signs the header, so it cannot promote a request on its own, and a server token pasted into
-a browser that sends the client header is used by a browser and treated as one. Stream's own
-convention is the same one, so a token minted by a Stream server SDK already fits.
+A server-side caller is one whose token says `kind: server`, and nothing else makes a caller
+one: no header or query parameter is read for it. In `api_key` the app's secret signs that
+claim, so only a holder of the secret can make it, and a token minted for an end user says
+`authenticated` or `guest` and names its `user_id`. A browser holding such a token is that
+user, whatever else it sends.
 
-A browser WebSocket cannot set a header, so a socket in `proxy` mode, with no proxy that
-declares kinds, may name its auth type in the `stream-auth-type` query parameter instead. It
-is read only as `jwt` or `anonymous`, only when the header is absent, and only in that mode,
-where saying nothing already makes a caller a backend: the parameter can only make a socket
-weaker, never a backend. It is what lets a device's socket be the device that created its
-session, so the router asks it to run that device's tools. A plain request may send it too,
-and is read the same way.
+The refusal is a 403 `server_side_only` rather than a 401: the caller has already proved who
+it is, so a specific answer gives nothing away, and one told "unauthenticated" would go looking
+for a credential problem it does not have. In `proxy` the kind is believed the same way the app
+id is, since the proxy signed both. In `noauth` it is whatever the caller wrote.
 
-The refusal is a 403 rather than a 401: the caller has already proved who it is, so a
-specific answer gives nothing away, and one told "unauthenticated" would go looking for a
-credential problem it does not have. In `proxy` the auth type is believed the same way the
-app id is, and a caller that names none is taken to be a backend, since a proxy that has
-classified a caller says so. The gateway overwrites the header from the credential it
-verified, so a caller cannot name its own. In `noauth` there is nothing to declare: every
-caller is a backend because nothing there could make it anything else.
-
-A backend may still say which of its users it is working for, in `X-Stream-User-Id`. A
-server token names no user by definition, so the header is the only place to put it, and it
-is unsigned because a caller holding the secret could mint a token for that user anyway.
-What it buys is that the session the backend opens belongs to that user, so the user's own
-device can reach it afterwards. The caller is still server-side and still reaches
+A backend may still say which of its users it is working for: a `server` token may carry a
+`user_id`. What it buys is that the session the backend opens belongs to that user, so the
+user's own device can reach it afterwards. The caller is still server-side and still reaches
 everything. It is held only to the daily quotas the customer set for that user, never to the
 router's default, and is refused only work that asks a model for something (a session, a
 turn, a run, a socket), never a read.
 
-Beside it, a backend may say the email that user signs in with, in `X-Stream-User-Email`. The
-router keeps the latest one per user and reads it from a server-side caller only, since a
-device that could set it could claim another person's address. A connector whose manifest sets
-`owner_email` (nessy) refuses a user-owned connection's first consent, storing nothing, unless
-the provider's `id_token` names that email (AI-1543).
+A backend starting a consent for a user's connection may say the email that user signs in
+with, as `email` in the body of `POST /v1/agents/connections/{id}/authorizations`, a
+server-side operation, since a device that could set it could claim another person's address.
+The router keeps the latest one per user. A connector whose manifest sets `owner_email`
+(nessy) refuses a user-owned connection's first consent, storing nothing, unless the
+provider's `id_token` names that email (AI-1543).
 
 ### Who a session belongs to
 
@@ -541,17 +546,18 @@ A caller is one of four kinds, decided by the credential and not by the request:
 
 | Kind | How | Reaches |
 | --- | --- | --- |
-| server | `Stream-Auth-Type: server` and `server: true` | every session of its customer |
-| authenticated | a token naming a `user_id` | its own user's sessions |
-| guest | a token naming a `user_id` with the role `guest` | its own guest's sessions |
-| anonymous | no token, a user id merely claimed | the sessions opened under that claim |
+| server | a token with `kind: server` | every session of its customer |
+| authenticated | `kind: authenticated` and a `user_id` | its own user's sessions |
+| guest | `kind: guest` and a `user_id` | its own guest's sessions |
+| anonymous | `kind: anonymous` and no `user_id` | a session opened anonymously, by its id |
 
 The three that are not `server` are levels of end user, and an app may turn the bottom two
 away. That is a `settings` document on the app row — `allow_anonymous` and `allow_guest`,
 both defaulting to yes — read in the same query that resolves the API key. A level an app
 refuses is answered 403 at the door rather than given a narrower API, so a new endpoint
-cannot forget, and a missing key or a missing app row admits. `proxy` and `noauth` resolve no
-key, so there only `allow_guest` is enforced, in `proxy`, for the guests the router minted.
+cannot forget. `proxy` and `noauth` resolve no key. In `proxy` the router reads `allow_guest`
+from the app's settings for a guest, by kind or one it minted, and leaves `allow_anonymous` to
+the proxy; `noauth` turns no level away.
 
 A guest the router mints (`POST /v1/agents/guests`) holds a token that names no role, so its
 kind is `authenticated` and its sessions are kept as such. The router knows it by its row in
@@ -562,12 +568,11 @@ read. As for a guest by role, it is offered no scheduling tools, uses no
 connection of its own (a required one fails the session, or the scheduled run), does not run in
 its stored timezone, and the sessions its own device opens read no episode cards.
 
-The kind is part of the identity and not a property of it, which is what makes an anonymous
-claim harmless: an anonymous caller saying `user_id=alice` is stored as anonymous alice and
-never matches the alice a token proved, so claiming a name buys nothing. That is also why
-guest and authenticated are separate kinds rather than one "has a token" — a guest id is
-issued per device and reused by nobody, but nothing in a token distinguishes the two, so the
-declaration does.
+The kind is part of the identity and not a property of it. An anonymous token may name no
+user at all (one that does is a 401), so an anonymous session is reached by its random id
+alone and never matches a user a token proved. That is also why guest and authenticated are
+separate kinds rather than one "has a token" — a guest id is issued per device and reused by
+nobody, but nothing else in a token distinguishes the two, so the `kind` claim does.
 
 An anonymous caller naming no user at all is refused a listing rather than shown a customer's
 sessions: it has opened nothing that can be found again, and a caller that names nothing is
@@ -652,8 +657,8 @@ again; `DELETE /v1/policies/users/{user_id}` removes a user's own. A user's poli
 quota only. `GET /v1/policies/users/{user_id}` answers the user's own, what they are held to
 with who set each number, and what they spent today toward a quota the customer set, and
 `GET /v1/policies/users` lists the app's users with one. Stream staff read and write any of the
-three through `/v1/manage/organizations/{organization_id}/policies/{scope}/{id}` (manage key,
-audited with source `manage`); an app that is not the organization's answers 404. An app with
+three through `/v1/manage/organizations/{organization_id}/policies/{scope}/{id}` (a management
+token with scope `manage`, audited with source `manage`); an app that is not the organization's answers 404. An app with
 no user policies costs no lookup per user; once it has one, other routers see a change within
 5 s. A limit Stream
 sets on a whole app is the gateway's (AI-1253), a staff spend cap is AI-1254, and a history of
@@ -766,7 +771,7 @@ category in an app); lowering a parent is allowed, and every read shows
 `effective_limit_micros`, the lowest of the row's and its parents'. A second limit on the same
 subject, level and interval is a 409 `limit_exists` naming the first. Writes are audited as
 `limit`. The router that wrote a limit holds to it at once, the others within 5 s. Staff reach
-the same operations for support under `/v1/manage/spend/limits`, with the manage key and an
+the same operations for support under `/v1/manage/spend/limits`, with a management token and an
 `organization_id`; what they write is the customer's.
 
 A grant (`POST /v1/spend/limits/grants`, listed with `GET` and ended with
@@ -1398,8 +1403,11 @@ since a customer's key can be under an app's data key.
 `POST /v1/image/generations` draws pictures from a prompt and answers with them. It is server-side
 only, like every routed modality but search.
 
+With `$TOKEN` a local `noauth` token for the app `acme`, built as in
+[Authentication](#authentication) (the examples below use it too):
+
 ```bash
-curl -s localhost:8080/v1/image/generations -H 'X-Customer-Id: acme' \
+curl -s localhost:8080/v1/image/generations -H "Authorization: Bearer $TOKEN" \
   -d '{"prompt": "A yellow watering can beside a seedling, flat illustration, no text",
        "options": {"target": "image-fast", "aspect_ratio": "16:9"}}'
 ```
@@ -1780,7 +1788,7 @@ started per call becomes a session in a process that is already running.
 | `GET  /v1/agents/socket`               | WebSocket: a voice session with no call, its audio on the socket |
 
 ```bash
-curl -s localhost:8080/v1/agents/sessions -H 'X-Customer-Id: acme' \
+curl -s localhost:8080/v1/agents/sessions -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' -d '{
     "call_id": "demo-1",
     "instructions": "Keep your replies short.",
@@ -1823,7 +1831,7 @@ reported as not existing at all, since a forbidden would confirm it was real.
 joined, nothing is transcribed and nothing is spoken, so neither speech target is used:
 
 ```bash
-curl -s localhost:8080/v1/agents/sessions -H 'X-Customer-Id: acme' \
+curl -s localhost:8080/v1/agents/sessions -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' -d '{"text": true, "config_id": "..."}'
 ```
 
@@ -2082,7 +2090,7 @@ retried three times before the page is marked `failed`.
 
 ```bash
 curl -X POST localhost:8080/v1/agents/knowledge/urls \
-  -H "X-Customer-Id: acme" -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   -d '{"namespace":"docs","url":"https://example.com/pricing","refresh_hours":24}'
 ```
 
@@ -2116,7 +2124,7 @@ by the server, in `internal/knowledge/ingest`, so a file read off disk by the co
 posted over HTTP are cut the same way and replace each other.
 
 ```bash
-curl -s localhost:8080/v1/agents/knowledge -H 'X-Customer-Id: acme' \
+curl -s localhost:8080/v1/agents/knowledge -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' -d '{
     "namespace": "docs",
     "documents": [{"source": "pricing.md", "text": "# Pricing\n\nA call costs..."}]
@@ -2187,15 +2195,15 @@ the customer's own voices, cloned from recordings they uploaded:
 
 ```bash
 curl -s -X POST localhost:8080/v1/agents/voices \
-  -H "X-Customer-Id: acme" -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"name":"founder","description":"the one from the ad"}'
 
 curl -s -X POST localhost:8080/v1/agents/voices/$ID/samples \
-  -H "X-Customer-Id: acme" -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"audio":"'"$(base64 < clip.wav)"'","filename":"clip.wav","transcript":"..."}'
 
 curl -s -X POST localhost:8080/v1/agents/voices/$ID/prepare \
-  -H "X-Customer-Id: acme" -H 'Content-Type: application/json' -d '{}'
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{}'
 ```
 
 **The voice is ours and the ids are theirs.** Preparing sends the recordings to each
@@ -2407,7 +2415,8 @@ is left out when the request has none:
 | `error_code` | The `code` of the error the request was answered with |
 | `error` | Why the request failed. For a refused connection or consent it is a sentence the router wrote, such as `no OAuth client is set for the connector`, because the answer's message can quote what the caller or the provider sent. For any other failure it is the error behind the answer |
 | `connector` | The connector of a connection a request created or read, such as `slack_bot`. None when the router did not find the connector, or the connection is not one the caller may reach |
-| `x_stream_client`, `stream_auth_type`, `user_agent` | The `X-Stream-Client`, `Stream-Auth-Type` and `User-Agent` headers, each cut to 256 bytes. `stream_auth_type` falls back to a socket's `stream-auth-type` query (`jwt` or `anonymous`) |
+| `x_stream_client`, `user_agent` | The `X-Stream-Client` and `User-Agent` headers, each cut to 256 bytes |
+| `caller_kind` | The `kind` of the caller's token: `server`, `authenticated`, `guest` or `anonymous` |
 | `request_size` | The request's `Content-Length`. None for a chunked body |
 | `user_id` | The end user of a request from a user's device, cut to 256 bytes. None for a backend's request, even one that names a user |
 | `build_version` | The release the router was built from. None in a local build |
@@ -2434,37 +2443,51 @@ A `5xx` is logged
 at error instead, because an access log at a busy deployment is the one stream nobody reads
 all of. A preflight is not logged, nor is a `/health` probe answered below `400` with no error:
 the load balancer and kubelet ask every few seconds. A probe that fails is logged. The query
-string is never logged: a socket names its customer there and a telephony vendor names a token.
+string is never logged: a socket names its key there and a telephony vendor names a token.
 
-### Stream staff's operations (`/v1/ops`)
+### Stream staff's operations (`/v1/manage`)
 
-The routes under `/v1/ops` are Stream staff's: they take the ops key (`ROUTER_AUTH_OPS_KEY`) in
-`X-Ops-Key` and no app's credentials. An app's key, even its backend's, is answered 401, and so
-is every call on a deployment with no ops key. They are tagged `Staff` in the spec.
+The routes under `/v1/manage` are Stream staff's and the control plane's. They take no app's
+credentials, in any `ROUTER_AUTH_MODE`: they take a management token, an HS256 JWT signed with
+one of `ROUTER_AUTH_MANAGE_KEYS` (`kid:secret,kid:secret`), whose header names the key in `kid`,
+and which carries `iat`, `exp` and a `scope`. A token that does not verify is answered 401, and
+with no manage keys every call is a 404 `not_configured`. Its `actor_id` and `actor_name` claims
+are who the audit log records a change as made by. They are tagged `Staff` in the spec, and
+[docs/auth.md](docs/auth.md) has the token in full.
 
-The two activity routes also take the activity key (`ROUTER_AUTH_ACTIVITY_KEY`) in
-`X-Activity-Key`, for a job that reads activity every day. It reaches those two routes and no
-other: on any other route it is answered 401. To rotate it, set the new key in
-`ROUTER_AUTH_ACTIVITY_KEY` and the old one in `ROUTER_AUTH_ACTIVITY_KEY_PREVIOUS`; both work until
-you unset the old one. Unset, there is no activity key and the ops key still reads both routes. The
-router does not start when either activity key is under 32 bytes, has a space at either end, or is
-the ops key or the manage key. `openssl rand -hex 32` prints a key it takes.
+`scope: manage` reaches every route. `scope: activity:read`, for a job that reads activity every
+day, reaches the two activity routes and no other: on any other route it is answered 403. To
+rotate a key, add the new `kid` beside the old one, sign with it, and remove the old one once no
+token signed with it is left.
 
 | Route | What it is for |
 | ----- | -------------- |
-| `GET /v1/ops/activity` | Every organization's activity by UTC day, by cursor, with how far each got |
-| `GET /v1/ops/orgs/{org_id}/activity` | Whether an organization tried Agents, how far it got and how much it used |
-| `GET`, `PUT`, `DELETE /v1/ops/customers/{customer_id}/telephony-suspension` | Stop an app using the phone, and lift it |
-| `GET /v1/ops/use-cases`, `GET /v1/ops/use-cases/{id}`, `POST /v1/ops/use-cases/{id}/review` | Review 10DLC use cases |
-| `PUT`, `DELETE /v1/ops/customers/{customer_id}/connectors/{id}/provider-app` | Make Stream's own app a customer's provider app, and stop it |
-| `POST /v1/ops/stats/rollup` | Aggregate request rows into a rollup table |
+| `GET /v1/manage/activity` | Every organization's activity by UTC day, by cursor, with how far each got |
+| `GET /v1/manage/orgs/{org_id}/activity` | Whether an organization tried Agents, how far it got and how much it used |
+| `GET`, `PUT`, `DELETE /v1/manage/apps/{app_id}/telephony-suspension` | Stop an app using the phone, and lift it |
+| `GET /v1/manage/use-cases`, `GET /v1/manage/use-cases/{id}`, `POST /v1/manage/use-cases/{id}/review` | Review 10DLC use cases |
+| `PUT`, `DELETE /v1/manage/apps/{app_id}/connectors/{id}/provider-app` | Make Stream's own app a customer's provider app, and stop it |
+| `POST /v1/manage/stats/rollup` | Aggregate request rows into a rollup table |
+| `PUT /v1/manage/organizations/{organization_id}`, `PUT /v1/manage/apps/{app_id}` | Create or update an organization, and an app under it |
+| `GET /v1/manage/status` | Check a management call gets through, and who it was taken to be from |
+
+The examples below take a token in `$MANAGE_TOKEN`. One for an hour, with `KID` and `SECRET` an
+entry of `ROUTER_AUTH_MANAGE_KEYS`:
+
+```bash
+b64() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+now=$(date +%s)
+head=$(printf '{"alg":"HS256","typ":"JWT","kid":"%s"}' "$KID" | b64)
+claims=$(printf '{"scope":"manage","iat":%d,"exp":%d}' "$now" "$((now + 3600))" | b64)
+MANAGE_TOKEN="$head.$claims.$(printf '%s' "$head.$claims" | openssl dgst -sha256 -hmac "$SECRET" -binary | b64)"
+```
 
 An organization's activity reads `customer_activity` for every app of the organization and
 the requests every shard in `shards` shipped, from `since` (RFC 3339, at most 90 days ago, 30 days ago when left
 out):
 
 ```bash
-printf 'X-Ops-Key: %s\n' "$ROUTER_AUTH_OPS_KEY" | curl -H @- "localhost:8080/v1/ops/orgs/$ORG_ID/activity?since=2026-11-01T00:00:00Z"
+printf 'Authorization: Bearer %s\n' "$MANAGE_TOKEN" | curl -H @- "localhost:8080/v1/manage/orgs/$ORG_ID/activity?since=2026-11-01T00:00:00Z"
 ```
 
 Every organization's activity is a list by cursor of `customer_activity`'s rows from `from` to
@@ -2478,9 +2501,8 @@ the deployment has no usage service or it did not answer. Its description holds 
 definitions of tried, API calls, production and churned:
 
 ```bash
-printf 'X-Ops-Key: %s\n' "$ROUTER_AUTH_OPS_KEY" | curl -H @- "localhost:8080/v1/ops/activity?from=2026-11-01&to=2026-11-01"
-printf 'X-Ops-Key: %s\n' "$ROUTER_AUTH_OPS_KEY" | curl -H @- "localhost:8080/v1/ops/activity?from=2026-11-01&to=2026-11-07&org_id=$ORG_ID"
-printf 'X-Activity-Key: %s\n' "$ROUTER_AUTH_ACTIVITY_KEY" | curl -H @- "localhost:8080/v1/ops/activity?from=2026-11-01&to=2026-11-01"
+printf 'Authorization: Bearer %s\n' "$MANAGE_TOKEN" | curl -H @- "localhost:8080/v1/manage/activity?from=2026-11-01&to=2026-11-01"
+printf 'Authorization: Bearer %s\n' "$MANAGE_TOKEN" | curl -H @- "localhost:8080/v1/manage/activity?from=2026-11-01&to=2026-11-07&org_id=$ORG_ID"
 ```
 
 `areas` is one item per area and client, `meters` one per modality (requests, tokens, audio,
@@ -2545,8 +2567,8 @@ What each organization did with Agents lives in three places:
 | Where | What | Kept |
 | ----- | ---- | ---- |
 | `customer_activity` (Postgres) | One row per app, area, client and UTC day: requests, refusals, the last refusal's code | 400 days |
-| `GET /v1/ops/orgs/{org_id}/activity` | One organization: areas, `furthest_step`, `steps`, meters, sessions, latency | What the table keeps |
-| `GET /v1/ops/activity` | Every organization: one item per app, area, client and day from `from` to `to`, with each organization's `furthest_step`, `steps` and `funded` (read live from the usage service), by cursor | What the table keeps |
+| `GET /v1/manage/orgs/{org_id}/activity` | One organization: areas, `furthest_step`, `steps`, meters, sessions, latency | What the table keeps |
+| `GET /v1/manage/activity` | Every organization: one item per app, area, client and day from `from` to `to`, with each organization's `furthest_step`, `steps` and `funded` (read live from the usage service), by cursor | What the table keeps |
 | The activity digest (Slack, `ROUTER_LIMITS_SLACK_CHANNEL`) | Every organization, the UTC day before; `activity_digests` holds the days posted | 400 days |
 
 The router keeps activity for 400 days (`ActivityKeepDays` in `internal/store/activity.go`).

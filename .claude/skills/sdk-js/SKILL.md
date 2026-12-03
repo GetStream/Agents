@@ -130,13 +130,13 @@ dispatch, and the four modality streams.
   as done, so a `for await` ends rather than hanging: at once on `close()` or a close event, but
   after an error this side did not ask for, only on the close behind it, which says why, or after
   `CLOSE_AFTER_ERROR_MS` if none comes.
-- A page's credentials go in the query string, because a browser WebSocket carries no headers.
-  A backend holding the secret sends the same credential as upgrade headers instead
-  (`Backend.socketHeaders`, added by `Socket.open`), since its token speaks for the whole app
-  and a URL is written into access logs. **A socket never says it is a backend.** The router reads a `stream-auth-type` query
-  parameter only as `jwt` or `anonymous`, only in `proxy` mode without declared kinds, and
-  never over the header; the hosted proxy reads it only as `jwt`. That is what stops a
-  socket opened from a browser claiming to be a backend. Never send `server` there.
+- A socket's token goes in `Sec-WebSocket-Protocol` as `stream-auth.<jwt>` beside
+  `stream-agents.v1` (`Backend.socketProtocols`), because a browser WebSocket carries no other
+  header; only the public `api_key` is in the query. A backend holding the secret also sends it
+  as an `Authorization` upgrade header (`Backend.socketHeaders`), since a URL is written into
+  access logs. **A socket is the kind its token says.** The router reads the caller's kind
+  from the token's `kind` claim alone, so a socket opened from a browser holding a user's
+  token cannot claim to be a backend.
 - A page's socket names the SDK as the `X-Stream-Client` query parameter (`openSocket`), since it
   cannot send the header. The router reads that parameter on a socket route when the header is
   absent, only to count the socket under client `sdk` rather than `api`. A socket passed in as
@@ -382,8 +382,8 @@ Reject it if it:
 - copies a schema default into a request, or sends a field the caller did not set;
 - handles a tool call anywhere a caller must be iterating for it to run;
 - treats an unknown frame as fatal, or drops its payload;
-- adds reconnection, a `stream-auth-type` query parameter naming anything but `jwt` or
-  `anonymous`, or a `typeof window` branch;
+- adds reconnection, a `Stream-Auth-Type` header or `stream-auth-type` query parameter (the
+  router reads neither), or a `typeof window` branch;
 - opens two readers on one socket;
 - asserts that a method was called, or replaces the test server with a stubbed `fetch`;
 - hand-edits `src/generated/api.ts`.

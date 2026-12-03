@@ -20,9 +20,8 @@ The router holds no customer's secret. The gateway in front (`stream-accelerate`
 | `stream.mint_url` | `ROUTER_STREAM_MINT_URL` | empty | App mode only. The gateway's internal mint endpoint |
 | `stream.mint_token` | `ROUTER_STREAM_MINT_TOKEN` | empty | App mode only. The bearer that endpoint expects |
 | `chat.inbound_keys` | `ROUTER_CHAT_INBOUND_KEYS` | empty | The ed25519 public keys (standard base64 of 32 bytes, comma-separated, at most two while Stream rotates) that Stream Chat signs its delivery of agent-channel messages to `POST /v1/chat/internal/messages` with. Empty answers that endpoint 404. It queues each message in Postgres; without Postgres it answers 503 |
-| `auth.proxy_declares_kind` | `ROUTER_AUTH_PROXY_DECLARES_KIND` | false | Proxy mode: trust `Stream-Auth-Type` from the proxy, and read its absence as client-side (fail closed) |
 
-App mode needs Postgres, a keyring (`ROUTER_AUTH_KEK_V<n>_WRAPPED` with `ROUTER_AUTH_KMS_KEY` and `ROUTER_AUTH_KEK_VERSION`, or `ROUTER_DEV_KEK` on a laptop), `auth.mode=proxy` with `auth.proxy_declares_kind`, and the mint endpoint. It refuses `STREAM_USER_TOKEN`. The deployment's own customer keeps the env pair's identity in both modes.
+App mode needs Postgres, a keyring (`ROUTER_AUTH_KEK_V<n>_WRAPPED` with `ROUTER_AUTH_KMS_KEY` and `ROUTER_AUTH_KEK_VERSION`, or `ROUTER_DEV_KEK` on a laptop), `auth.mode=proxy`, and the mint endpoint. It refuses `STREAM_USER_TOKEN`. The deployment's own customer keeps the env pair's identity in both modes.
 
 ## How it works
 
@@ -31,9 +30,7 @@ App mode needs Postgres, a keyring (`ROUTER_AUTH_KEK_V<n>_WRAPPED` with `ROUTER_
   - `Forwarded` keeps tokens in `stream_app_tokens`, one per app, sealed with AES-GCM and bound to the app and its key. A token with under an hour left is refreshed at the mint endpoint.
   - `Clients` caches one Stream client per identity for 30 seconds, so a new token is used within that.
   - Nothing else in the router reads Stream credentials from the environment. A guard test keeps it that way.
-- **What the gateway sends.** Only in proxy mode with `auth.proxy_declares_kind`, which is what lets the router believe it:
-  - `X-Stream-Server-Token` and `X-Stream-Server-Token-Key` on every request it vouches for;
-  - `X-Stream-Hook-App` on a hook whose signature it checked with the app's secret.
+- **What the gateway sends.** `X-Stream-Hook-App` on a hook whose signature it checked with the app's secret. Since the auth rebuild the router reads no forwarded server token (`X-Stream-Server-Token`, `X-Stream-Server-Token-Key`) from a request: the caller is the gateway's signed JWT alone ([auth.md](auth.md)).
 - **Pins.** Sessions, calls, phone numbers and call resources record the app they were made in (`stream_app_pk`): NULL is the deployment's app, `-1` an imported row this deployment cannot place, anything else a customer's own app. Reads and later writes follow the pin, never the caller's current app. A pin that can no longer be written parks, and is never delivered elsewhere.
 - **Conversations.** Held in memory by customer and channel id, since a channel id is unique only within one app. One nobody holds finds its app from its session's pin.
 - **Status.** `GET /v1/settings/app` reports the mode, where the app's work is written, its `stream_app_id`, and whether the `agent` channel and call types exist and are safe. The router creates neither.
