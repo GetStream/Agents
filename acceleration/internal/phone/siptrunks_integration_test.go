@@ -260,7 +260,7 @@ func (s *SIPTrunkSuite) TestABoughtNumberStillGoesThroughTheRegistry() {
 func (s *SIPTrunkSuite) TestResumingATrunkCallOpensItsTrunkPassword() {
 	trunk := s.create("acme", customerTrunkPassword)
 
-	s.shareLine("stream-trunk-1", "+15125550100")
+	s.shareLine("stream-trunk-1")
 
 	resumed, err := s.service.ResumeTrunkCall(s.ctx, TrunkCallRef{
 		CustomerID: "acme", SIPTrunkID: trunk.ID, StreamTrunkID: "stream-trunk-1", From: "+15125550100",
@@ -296,7 +296,7 @@ var (
 
 // shareLine saves acme a shared Stream trunk for number, whose bridge password is
 // sharedBridgePassword.
-func (s *SIPTrunkSuite) shareLine(id, number string) {
+func (s *SIPTrunkSuite) shareLine(id string) {
 	sealed, err := s.service.sealer.SealWithAAD(sharedBridgePassword, trunkAAD("acme", id))
 	s.Require().NoError(err)
 	s.Require().NoError(s.store.StreamTrunks.InGroup(s.ctx, store.TrunkGroup{CustomerID: "acme", Vendor: SIPTrunkVendor},
@@ -311,7 +311,7 @@ func (s *SIPTrunkSuite) shareLine(id, number string) {
 
 func (s *SIPTrunkSuite) TestResumingACallOnASharedLineOpensItsBridgePassword() {
 	trunk := s.create("acme", customerTrunkPassword)
-	s.shareLine("stream-trunk-1", "+15125550100")
+	s.shareLine("stream-trunk-1")
 
 	resumed, err := s.service.ResumeTrunkCall(s.ctx, TrunkCallRef{
 		CustomerID: "acme", SIPTrunkID: trunk.ID, StreamTrunkID: "stream-trunk-1", From: "+15125550100",
@@ -331,7 +331,7 @@ func (s *SIPTrunkSuite) TestAResumedCallReportsHowItEndedWithItsToken() {
 		Vendor: SIPTrunkVendor, Reports: true,
 	})
 	s.Require().NoError(err)
-	s.shareLine("stream-trunk-1", "+15125550100")
+	s.shareLine("stream-trunk-1")
 	resumed, err := s.service.ResumeTrunkCall(s.ctx, TrunkCallRef{
 		CustomerID: "acme", SIPTrunkID: trunk.ID, StreamTrunkID: "stream-trunk-1", From: "+15125550100",
 		CallID: "session-resumed", Token: token,

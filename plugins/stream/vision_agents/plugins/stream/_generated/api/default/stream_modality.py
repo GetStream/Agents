@@ -122,18 +122,21 @@ def sync_detailed(
     cut off.
     Speech-to-speech takes binary PCM at the `sample_rate` the start frame named, 16 kHz mono by
     default, and returns the model's own voice as binary audio alongside JSON frames: `speech_started`
-    and `speech_stopped` when the model's own detector hears the caller begin and finish,
-    `input_transcript` and `output_transcript` for what it heard and said, `response_started` and
-    `response_complete` around each reply, and `tool_call` and `tool_cancel` when it wants a function
-    run. Each audio frame opens with a sixteen-byte little-endian header of a uint32 sample rate, a
-    uint16 channel count, a uint16 header version, a uint32 generation and a uint32 chunk index, so a
-    client can drop audio from a reply that `response_complete` has already reported interrupted. Mid-
-    stream it takes `text` to inject a typed turn, `instructions` and `tools` to change either where the
-    model allows it, `frame` with an `image_url` for a model that sees, `tool_result` with
-    `tool_call_id` and `output` or `error`, and `interrupt` with an optional `played_ms` saying how much
-    of the reply the listener heard. What the routed model cannot do is refused with an `error` frame
-    rather than dropped. All four report failures as `error` frames and end with `closed`. A refusal
-    about money also carries `code` and `error_type`, as an HTTP request is refused: `account_suspended`
+    and `speech_stopped` (with `segment_id` and optional audio offsets) when the model's own detector
+    hears the caller begin and finish, `input_transcript` and `output_transcript` (each carrying
+    `segment_id`, monotonic `revision`, `mode`, `text`, assembled `snapshot`, `provider_finality`,
+    `group_closed`, `capture_status`, and optional `event_id`, `generation`, `start_ms`, `end_ms`) for
+    what it heard and said, `response_started` and `response_complete` (with assembled `text` and
+    `cost_micros`) around each reply, and `tool_call` and `tool_cancel` when it wants a function run.
+    Each audio frame opens with a sixteen-byte little-endian header of a uint32 sample rate, a uint16
+    channel count, a uint16 header version, a uint32 generation and a uint32 chunk index, so a client
+    can drop audio from a reply that `response_complete` has already reported interrupted. Mid-stream it
+    takes `text` to inject a typed turn, `instructions` and `tools` to change either where the model
+    allows it, `frame` with an `image_url` for a model that sees, `tool_result` with `tool_call_id` and
+    `output` or `error`, and `interrupt` with an optional `played_ms` saying how much of the reply the
+    listener heard. What the routed model cannot do is refused with an `error` frame rather than
+    dropped. All four report failures as `error` frames and end with `closed`. A refusal about money
+    also carries `code` and `error_type`, as an HTTP request is refused: `account_suspended`
     (`permission`) for any model, and `insufficient_credits`, `system_limit_reached` or
     `spend_limit_reached` (`payment_required`) for a model that costs money, while one that costs
     nothing is still served; the socket then closes with 1008.
@@ -231,18 +234,21 @@ def sync(
     cut off.
     Speech-to-speech takes binary PCM at the `sample_rate` the start frame named, 16 kHz mono by
     default, and returns the model's own voice as binary audio alongside JSON frames: `speech_started`
-    and `speech_stopped` when the model's own detector hears the caller begin and finish,
-    `input_transcript` and `output_transcript` for what it heard and said, `response_started` and
-    `response_complete` around each reply, and `tool_call` and `tool_cancel` when it wants a function
-    run. Each audio frame opens with a sixteen-byte little-endian header of a uint32 sample rate, a
-    uint16 channel count, a uint16 header version, a uint32 generation and a uint32 chunk index, so a
-    client can drop audio from a reply that `response_complete` has already reported interrupted. Mid-
-    stream it takes `text` to inject a typed turn, `instructions` and `tools` to change either where the
-    model allows it, `frame` with an `image_url` for a model that sees, `tool_result` with
-    `tool_call_id` and `output` or `error`, and `interrupt` with an optional `played_ms` saying how much
-    of the reply the listener heard. What the routed model cannot do is refused with an `error` frame
-    rather than dropped. All four report failures as `error` frames and end with `closed`. A refusal
-    about money also carries `code` and `error_type`, as an HTTP request is refused: `account_suspended`
+    and `speech_stopped` (with `segment_id` and optional audio offsets) when the model's own detector
+    hears the caller begin and finish, `input_transcript` and `output_transcript` (each carrying
+    `segment_id`, monotonic `revision`, `mode`, `text`, assembled `snapshot`, `provider_finality`,
+    `group_closed`, `capture_status`, and optional `event_id`, `generation`, `start_ms`, `end_ms`) for
+    what it heard and said, `response_started` and `response_complete` (with assembled `text` and
+    `cost_micros`) around each reply, and `tool_call` and `tool_cancel` when it wants a function run.
+    Each audio frame opens with a sixteen-byte little-endian header of a uint32 sample rate, a uint16
+    channel count, a uint16 header version, a uint32 generation and a uint32 chunk index, so a client
+    can drop audio from a reply that `response_complete` has already reported interrupted. Mid-stream it
+    takes `text` to inject a typed turn, `instructions` and `tools` to change either where the model
+    allows it, `frame` with an `image_url` for a model that sees, `tool_result` with `tool_call_id` and
+    `output` or `error`, and `interrupt` with an optional `played_ms` saying how much of the reply the
+    listener heard. What the routed model cannot do is refused with an `error` frame rather than
+    dropped. All four report failures as `error` frames and end with `closed`. A refusal about money
+    also carries `code` and `error_type`, as an HTTP request is refused: `account_suspended`
     (`permission`) for any model, and `insufficient_credits`, `system_limit_reached` or
     `spend_limit_reached` (`payment_required`) for a model that costs money, while one that costs
     nothing is still served; the socket then closes with 1008.
@@ -335,18 +341,21 @@ async def asyncio_detailed(
     cut off.
     Speech-to-speech takes binary PCM at the `sample_rate` the start frame named, 16 kHz mono by
     default, and returns the model's own voice as binary audio alongside JSON frames: `speech_started`
-    and `speech_stopped` when the model's own detector hears the caller begin and finish,
-    `input_transcript` and `output_transcript` for what it heard and said, `response_started` and
-    `response_complete` around each reply, and `tool_call` and `tool_cancel` when it wants a function
-    run. Each audio frame opens with a sixteen-byte little-endian header of a uint32 sample rate, a
-    uint16 channel count, a uint16 header version, a uint32 generation and a uint32 chunk index, so a
-    client can drop audio from a reply that `response_complete` has already reported interrupted. Mid-
-    stream it takes `text` to inject a typed turn, `instructions` and `tools` to change either where the
-    model allows it, `frame` with an `image_url` for a model that sees, `tool_result` with
-    `tool_call_id` and `output` or `error`, and `interrupt` with an optional `played_ms` saying how much
-    of the reply the listener heard. What the routed model cannot do is refused with an `error` frame
-    rather than dropped. All four report failures as `error` frames and end with `closed`. A refusal
-    about money also carries `code` and `error_type`, as an HTTP request is refused: `account_suspended`
+    and `speech_stopped` (with `segment_id` and optional audio offsets) when the model's own detector
+    hears the caller begin and finish, `input_transcript` and `output_transcript` (each carrying
+    `segment_id`, monotonic `revision`, `mode`, `text`, assembled `snapshot`, `provider_finality`,
+    `group_closed`, `capture_status`, and optional `event_id`, `generation`, `start_ms`, `end_ms`) for
+    what it heard and said, `response_started` and `response_complete` (with assembled `text` and
+    `cost_micros`) around each reply, and `tool_call` and `tool_cancel` when it wants a function run.
+    Each audio frame opens with a sixteen-byte little-endian header of a uint32 sample rate, a uint16
+    channel count, a uint16 header version, a uint32 generation and a uint32 chunk index, so a client
+    can drop audio from a reply that `response_complete` has already reported interrupted. Mid-stream it
+    takes `text` to inject a typed turn, `instructions` and `tools` to change either where the model
+    allows it, `frame` with an `image_url` for a model that sees, `tool_result` with `tool_call_id` and
+    `output` or `error`, and `interrupt` with an optional `played_ms` saying how much of the reply the
+    listener heard. What the routed model cannot do is refused with an `error` frame rather than
+    dropped. All four report failures as `error` frames and end with `closed`. A refusal about money
+    also carries `code` and `error_type`, as an HTTP request is refused: `account_suspended`
     (`permission`) for any model, and `insufficient_credits`, `system_limit_reached` or
     `spend_limit_reached` (`payment_required`) for a model that costs money, while one that costs
     nothing is still served; the socket then closes with 1008.
@@ -442,18 +451,21 @@ async def asyncio(
     cut off.
     Speech-to-speech takes binary PCM at the `sample_rate` the start frame named, 16 kHz mono by
     default, and returns the model's own voice as binary audio alongside JSON frames: `speech_started`
-    and `speech_stopped` when the model's own detector hears the caller begin and finish,
-    `input_transcript` and `output_transcript` for what it heard and said, `response_started` and
-    `response_complete` around each reply, and `tool_call` and `tool_cancel` when it wants a function
-    run. Each audio frame opens with a sixteen-byte little-endian header of a uint32 sample rate, a
-    uint16 channel count, a uint16 header version, a uint32 generation and a uint32 chunk index, so a
-    client can drop audio from a reply that `response_complete` has already reported interrupted. Mid-
-    stream it takes `text` to inject a typed turn, `instructions` and `tools` to change either where the
-    model allows it, `frame` with an `image_url` for a model that sees, `tool_result` with
-    `tool_call_id` and `output` or `error`, and `interrupt` with an optional `played_ms` saying how much
-    of the reply the listener heard. What the routed model cannot do is refused with an `error` frame
-    rather than dropped. All four report failures as `error` frames and end with `closed`. A refusal
-    about money also carries `code` and `error_type`, as an HTTP request is refused: `account_suspended`
+    and `speech_stopped` (with `segment_id` and optional audio offsets) when the model's own detector
+    hears the caller begin and finish, `input_transcript` and `output_transcript` (each carrying
+    `segment_id`, monotonic `revision`, `mode`, `text`, assembled `snapshot`, `provider_finality`,
+    `group_closed`, `capture_status`, and optional `event_id`, `generation`, `start_ms`, `end_ms`) for
+    what it heard and said, `response_started` and `response_complete` (with assembled `text` and
+    `cost_micros`) around each reply, and `tool_call` and `tool_cancel` when it wants a function run.
+    Each audio frame opens with a sixteen-byte little-endian header of a uint32 sample rate, a uint16
+    channel count, a uint16 header version, a uint32 generation and a uint32 chunk index, so a client
+    can drop audio from a reply that `response_complete` has already reported interrupted. Mid-stream it
+    takes `text` to inject a typed turn, `instructions` and `tools` to change either where the model
+    allows it, `frame` with an `image_url` for a model that sees, `tool_result` with `tool_call_id` and
+    `output` or `error`, and `interrupt` with an optional `played_ms` saying how much of the reply the
+    listener heard. What the routed model cannot do is refused with an `error` frame rather than
+    dropped. All four report failures as `error` frames and end with `closed`. A refusal about money
+    also carries `code` and `error_type`, as an HTTP request is refused: `account_suspended`
     (`permission`) for any model, and `insufficient_credits`, `system_limit_reached` or
     `spend_limit_reached` (`payment_required`) for a model that costs money, while one that costs
     nothing is still served; the socket then closes with 1008.

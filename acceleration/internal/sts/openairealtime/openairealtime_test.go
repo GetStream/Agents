@@ -979,3 +979,95 @@ func (s *RealtimeSuite) TestCloseDeliversResponseCompleteWhenSlowReaderCatchesUp
 	s.Equal("resp_1", completes[0].ResponseID)
 	s.True(completes[0].Interrupted)
 }
+
+func (s *RealtimeSuite) TestAsyncCompletedForPriorTurnIsNotDowngradedWhileNextTurnSpeaks() {
+	provider := s.newProvider(OpenAI)
+	provider.participant = sts.Participant{ID: "alice"}
+
+	provider.handleMessage(serverEvent{Type: eventSpeechStarted, ItemID: "item-1"})
+	provider.handleMessage(serverEvent{Type: eventSpeechStopped, ItemID: "item-1"})
+	provider.handleMessage(serverEvent{Type: eventSpeechStarted, ItemID: "item-2"})
+	provider.handleMessage(serverEvent{
+		Type: eventInputCompleted, EventID: "ev-1", ItemID: "item-1", Transcript: "First turn.",
+	})
+	provider.handleMessage(serverEvent{Type: eventSpeechStopped, ItemID: "item-2"})
+	provider.handleMessage(serverEvent{
+		Type: eventInputCompleted, EventID: "ev-2", ItemID: "item-2", Transcript: "Second turn.",
+	})
+
+	var heard []sts.InputTranscript
+	for _, ev := range s.drain(provider) {
+		if typed, ok := ev.(sts.InputTranscript); ok {
+			heard = append(heard, typed)
+		}
+	}
+	s.Require().Len(heard, 2)
+	s.Equal(stt.ModeFinal, heard[0].Mode)
+	s.Equal("item-1", heard[0].SegmentID)
+	s.Equal("First turn.", heard[0].Text)
+	s.Equal(sts.FinalityFinal, heard[0].ProviderFinality)
+	s.Equal(stt.ModeFinal, heard[1].Mode)
+	s.Equal("item-2", heard[1].SegmentID)
+	s.Equal("Second turn.", heard[1].Text)
+}
+
+func (s *RealtimeSuite) TestXAIInProgressStatusStaysReplacementAcrossPause() {
+	provider := s.newProvider(XAI)
+	provider.participant = sts.Participant{ID: "alice"}
+
+	provider.handleMessage(serverEvent{Type: eventSpeechStarted, ItemID: "item-1"})
+	provider.handleMessage(serverEvent{Type: eventSpeechStopped, ItemID: "item-1"})
+	provider.handleMessage(serverEvent{
+		Type: eventInputCompleted, EventID: "ev-1", ItemID: "item-1", Status: "in_progress", Transcript: "Hi, I'd like",
+	})
+	provider.handleMessage(serverEvent{
+		Type: eventInputCompleted, EventID: "ev-2", ItemID: "item-1", Transcript: "Hi, I'd like a table.",
+	})
+
+	var heard []sts.InputTranscript
+	for _, ev := range s.drain(provider) {
+		if typed, ok := ev.(sts.InputTranscript); ok {
+			heard = append(heard, typed)
+		}
+	}
+	s.Require().Len(heard, 2)
+	s.Equal(stt.ModeReplacement, heard[0].Mode)
+	s.Equal(sts.FinalityProvisional, heard[0].ProviderFinality)
+	s.Equal(stt.ModeFinal, heard[1].Mode)
+	s.Equal(sts.FinalityFinal, heard[1].ProviderFinality)
+}
+
+func (s *RealtimeSuite) TestInputTranscriptionFailureEmitsError() {
+	provider := s.newProvider(OpenAI)
+	provider.handleMessage(serverEvent{Type: eventInputFailed, Error: &apiError{Code: "transcribe_failed", Message: "audio unreadable"}})
+
+	var errs []sts.Error
+	for _, ev := range s.drain(provider) {
+		if typed, ok := ev.(sts.Error); ok {
+			errs = append(errs, typed)
+		}
+	}
+	s.Require().Len(errs, 1)
+	s.Equal("input_transcription", errs[0].Context)
+	s.ErrorContains(errs[0].Err, "audio unreadable")
+}
+
+func (s *RealtimeSuite) TestToolCallFlushesPendingRestatement() {
+	provider := s.newProvider(XAI)
+	provider.participant = sts.Participant{ID: "alice"}
+
+	provider.handleMessage(serverEvent{Type: eventSpeechStarted, ItemID: "item-1"})
+	provider.handleMessage(serverEvent{Type: eventInputCompleted, ItemID: "item-1", Status: "in_progress", Transcript: "Check weather"})
+	provider.handleMessage(created("r1"))
+	provider.handleMessage(serverEvent{Type: eventArgumentsDone, ResponseID: "r1", CallID: "c1", Name: "weather", Arguments: `{}`})
+
+	var finals []sts.InputTranscript
+	for _, ev := range s.drain(provider) {
+		if typed, ok := ev.(sts.InputTranscript); ok && typed.Mode == stt.ModeFinal {
+			finals = append(finals, typed)
+		}
+	}
+	s.Require().Len(finals, 1)
+	s.Equal("Check weather", finals[0].Text)
+}
+
