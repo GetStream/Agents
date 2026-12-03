@@ -49,7 +49,7 @@ This section also covers 0.7.0 and v0.7.1, which shipped without one.
 - Kotlin SDK: `BuildConfig` is no longer generated, so `io.getstream.agents.android.core.BuildConfig` and its fields (`SDK_VERSION`, `DEBUG`, `BUILD_TYPE`, `LIBRARY_PACKAGE_NAME`) are gone from the public API; the SDK's release is an internal constant (#2884).
 - Kotlin SDK: `clearUser()`, and `setUser()` with another user's id or with the first user for sessions opened before one was set, detach every live `AgentSession` the client opened: its socket closes and its conversation and tools stop here, while the conversation goes on on the router. An app that kept a session running across a sign-out must open it again for the new user (#2884).
 - A router refuses to start when `ROUTER_POSTGRES_SHARDS` is set, since a router no longer opens another shard's database. Remove the variable, set `ROUTER_SHARDS` to every shard's name, this one's included, and keep this shard's own DSN in `ROUTER_POSTGRES_SHARD_DSN` (#2418).
-- `listSimulationRuns` answers a `limit` over 500 with a 400 `validation_failed`; it used to return the rows. A `limit` from 1 to 500 works as before, and an omitted one is still 50 (#2450).
+- `listSimulationRuns` answers a `limit` over 500 with a 400 `validation_failed`; it used to return the rows. A `limit` from 1 to 500 works as before, and an omitted one is still 50 `getCallEvents` does the same for a `limit` over 10,000 (#2450).
 
 ### `CustomConnectorRequest`'s endpoint is optional in the Go, Rust, PHP and Python SDKs
 
@@ -1027,7 +1027,7 @@ An agent that names no search still gets the default web search, so it can look 
 
 Open-weight models (DeepSeek, Qwen, GLM, Kimi, MiniMax and Nemotron 3.5) used to refuse a request that named a reasoning effort. Such a request now turns thinking on for that one request. Models with only an on/off switch accept only `high`, and a request with no effort is sent as before (#2780).
 
-### Turn-taking on calls with the chorus-asr floor is faster and smoother
+### Turn-taking on calls that use chorus-asr is faster and smoother
 
 When the `chorus-asr` speech model decides whose turn it is to talk, the agent's voice pauses as soon as the caller starts to speak, and resumes if the caller only said something like "mhm" (#2900). The reply can start before the turn has surely ended, and how much of the reply the caller heard is read from the voice's word timings (#2880). The end-of-turn threshold now eases down over a pause instead of dropping at once (#2879).
 
@@ -3752,7 +3752,7 @@ Deepgram TTS uses the Flux turn protocol (`Speak` / `Flush` / `SpeechMetadata`) 
 - Image bytes that are not an image are refused (#2679).
 - Word and OpenDocument files nested too deep are refused, a workbook is read within limits on its rows, cells, text and nesting, and three crashes on bad DOCX, ODT and RTF files are fixed (#2706, #2550, #2600, #2674).
 - The sandbox proxy cuts off a client that never reads its refusals and an answer the sandbox stops reading, and no longer waits on the body of a request it refused (#2918, #2906, #2902).
-- A sandbox proxy credential ends with its run (#2318). One sandbox holds at most a set number of tunnels (#2503). A suspended or unpaid organization gets no sandbox (#2311, #2410).
+- A sandbox proxy credential ends with its run, or when the run's timeout passes if nothing ended it (#2318, #2503). One sandbox holds at most a set number of tunnels (#2311). A suspended or unpaid organization gets no sandbox (#2410).
 - A caller-defined Roboflow Workflow is not run (#2390).
 - The address a SIP TCP or TLS dial connects to is checked (#2373).
 - In a shared conversation, each member's tool results and connections stay private (#2681).
@@ -3785,7 +3785,7 @@ Deepgram TTS uses the Flux turn protocol (`Speak` / `Flush` / `SpeechMetadata`) 
 ### Router: voice and phone calls
 
 - Voice mode no longer hangs up as soon as voice starts, and closing a session while voice starts returns (#2845, #2850).
-- A new transcriber's first utterance is answered, after a session moves from a speech-to-speech model back to a cascade (#2607).
+- After a session moves from a speech-to-speech model back to a cascade, the caller's next turn is answered. It was sometimes dropped (#2607).
 - A refused voice start's late leave is not sent to a watcher (#2861).
 - A finished reply is reported before the agent closes (#2722).
 - The agent asks the model again once when the provider fails before the reply begins (#2456).
@@ -3831,16 +3831,16 @@ Deepgram TTS uses the Flux turn protocol (`Speak` / `Flush` / `SpeechMetadata`) 
 - Writers of a knowledge document that meet write it again, removing a document takes the passages a read wrote meanwhile, and a knowledge lookup reserves what its queries cost (#2472, #2380, #2406).
 - Voice recordings, clones and previews are admitted as routed requests are (#2405).
 - A huge repeat `INTERVAL` is refused, and a scheduled run that panics only fails (#2873).
-- A turn that a scheduled task starts can no longer schedule another task, which let a chain of tasks run for ever without counting on the user's daily limit (#2392). A scheduled delivery keeps its session open until the reply, so the session is no longer ended in the middle of the task's turn (#2555).
+- A turn that a scheduled task starts can no longer schedule another task, which let a chain of tasks run forever without counting on the user's daily limit (#2392). A scheduled delivery keeps its session open until the reply, so the session is no longer ended in the middle of the task's turn (#2555).
 - A device can move a scheduled run only later (#2516).
 - A scheduled reply wait never misses how the turn ended, and a retry's reason survives a worker takeover (#2278, #2272).
 - A scheduled call's turn refused for money fails the run, a scheduled call reads its stored money refusal, and a money refusal survives a session reopen (#2277, #2560, #2556).
 - A scheduled task save never undoes a write it did not read, and retried syncs and claims finish (#2229, #2276).
-- A manual run of a scheduled task whose router stopped midway used to stay `running` for good; it is now marked `missed` after 24 hours. A retried first run follows up in the one session it opened, and a reminder is texted once (#2275).
+- A manual run of a scheduled task whose router stopped midway used to stay `running` for good; it is now marked `missed` after 24 hours. A retried first run follows up in the one session it opened. A reminder is texted once (#2275).
 - An older read of grants, limits or a policy never replaces a newer one (#2482, #2515).
 - A guardrail webhook's verdict is read up to a few KiB (#2514).
 - A checked sync is refused over an edit made outside sync (#2434).
-- A question or reply asked while a model or tool swap holds the floor, for example when an app adds a tool, is no longer dropped, and the turn gets its reply (#2831).
+- A question typed while an app adds a tool or the model changes was lost, and the app kept showing "thinking". It now gets its reply (#2831).
 
 ### Router: limits, billing and statistics
 
@@ -3850,13 +3850,13 @@ Deepgram TTS uses the Flux turn protocol (`Speak` / `Flush` / `SpeechMetadata`) 
 - Sandbox egress limits are counted per sandbox, not per run, and the sandbox's upload is left out of `upstream_seconds` (#2903, #2916).
 - A phone call leg, number purchase or 10DLC registration whose write or answer was lost is now recorded, so it is no longer left unbilled or paid for twice (#2284).
 - Statistics reads have a limited window, keep a window's whole buckets in UTC days and count the right rows (#2546, #2262, #2258).
-- A spend query grouped by a tag whose value is `other` keeps that row apart from the remainder. A call of 59 or 61 seconds is billed the same whichever event arrives first, and a price change that waited for the price list is stamped when written, not up to 5 seconds earlier (#2270, #2541).
+- A spend query grouped by a tag whose value is `other` keeps that row apart from the remainder. A call could be billed a second less when its join event reached the router before its arrival; both orders now bill the same (#2270). A price change that waited for the price list is stamped when written, not up to 5 seconds earlier (#2541).
 - Every use case a vendor holds is polled, not only the first page (#2254).
 
 ### Router: stored data, imports and data moves
 
 - One unreachable shard no longer stops sessions and bridges on the others (#2256).
-- A webhook forward is given up after enough tries when the router sending it keeps dying, instead of being retried for ever. A router that cannot open the destination's secret leaves the forward to another router, instead of deleting it (#2269).
+- A webhook forward is given up after enough tries when the router sending it keeps dying, instead of being retried forever. A router that cannot open the destination's secret leaves the forward to another router, instead of deleting it (#2269).
 - Every serving statement is bounded on the server, and so is a cached read's wait on Redis (#2230).
 - Forgetting a user deletes their scheduled tasks and reaches their phone links, call legs, agent logs, channel codes and profile, and nothing of theirs stays in the recorded changes (#2232, #2361, #2299).
 - Deleting a session, or deleting or pruning a scheduled task, redacts the changes recorded of it, and replayed deletes redact the row's changes (#2321, #2385, #2477).
@@ -3914,14 +3914,14 @@ A review of the router's and SDKs' lifecycles replaced flags and locks with expl
 
 - Signing out disconnects the Stream clients the SDK built (#2749).
 - A backend's sockets send `Stream-Auth-Type: server` (#2672).
-- Two `Session.close()` calls at once no longer send two stops, a browser's socket error no longer hides the close's real code, and a question sent while another version of a reply is shown is refused with `branch_switched` instead of asked on the wrong one (#2549). A failed voice join no longer stays at "connecting", and a camera that finished after a leave no longer comes back on (#2548).
+- Two `Session.close()` calls at once no longer send two stops. A browser's socket error no longer hides the close's real code. A question sent while another version of a reply is shown is refused with `branch_switched` instead of asked on the wrong one (#2549). A failed voice join no longer stays at "connecting". A camera that finished after a leave no longer comes back on (#2548).
 - A guest's token is renewed after a day instead of staying dead. A line the agent says on a call now shows in the turns, and two questions typed on a call show once each (#2846).
 - The build uses Vite and `VERSION` holds the published version (#2242).
 
 ### Every SDK
 
 - An agent folder loads only the files inside it (#2365, #2409).
-- Races when a voice call leaves, a branch is sent, and an agent session starts, closes or detaches are fixed (#2685, #2553). In Swift and Kotlin, two joins no longer both dial, and a leave during a join no longer leaves the microphone on (#2547).
+- A close during an agent session's start could bring a closed session back or leave a socket open, and an unmute after a voice call was left kept the microphone on. Both are fixed (#2685, #2553). In Swift and Kotlin, two joins no longer both dial, and a leave during a join no longer leaves the microphone on (#2547).
 - The .NET, Rust and Kotlin models are regenerated from the spec (#2359).
 - Go: `stream.Version` is right for v0.5.1, and v0.5.0 is retracted (#2245).
 - Python: the Redis session key scan escapes glob characters (#2675).
