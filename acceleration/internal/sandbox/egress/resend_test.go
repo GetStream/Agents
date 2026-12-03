@@ -152,6 +152,18 @@ func (s *ResendSuite) TestABodyPastItsSandboxsShareTakesNothing() {
 	s.EqualValues(20, budget.taken())
 }
 
+// TestABodyPastBothItsShareAndTheWholeIsRefusedAsTheSandboxs: when its sandbox's share and the whole budget are both
+// full, the body is refused as its sandbox's (429), since freeing the sandbox's own bodies is what lets it in.
+func (s *ResendSuite) TestABodyPastBothItsShareAndTheWholeIsRefusedAsTheSandboxs() {
+	budget := newKeptBudget(10, 10)
+	_, full := budget.take(sandboxA, 10)
+	s.Require().Equal(roomLeft, full)
+
+	_, full = budget.take(sandboxA, 1)
+
+	s.Equal(noSandboxRoom, full)
+}
+
 // TestABodyPastTheWholeBudgetOfASandboxHoldingSomeTakesNothing: every sandbox's bodies together hold the whole budget,
 // so a sandbox that holds some of it already is refused as the router's.
 func (s *ResendSuite) TestABodyPastTheWholeBudgetOfASandboxHoldingSomeTakesNothing() {

@@ -187,6 +187,28 @@ func (s *ProxySuite) TestACheckOfASandboxHoldingNothingGoesThroughWhenOthersFill
 	}
 }
 
+// TestASQLRequestNoCheckReadsTakesNoShare: a jobs.query POST with a method override header is refused as a write
+// before the SQL check reads its body, so it takes no share and gets the read-only 403 even when its sandbox's share
+// is full.
+func (s *ProxySuite) TestASQLRequestNoCheckReadsTakesNoShare() {
+	c := s.checkedRequests()[1]
+	c.grant(s.credential)
+	proxy := s.newProxy(s.store, func(options *egress.Options) {
+		options.KeptBodies, options.SandboxKeptBodies = 4*keptBody, keptBody
+	})
+	s.serve(proxy)
+	held := s.holdShare(proxy, s.credential, c, keptBody)
+	defer held.Close()
+	request := s.request(http.MethodPost, "https://"+c.host+c.target, "Bearer "+s.placeholder, c.body)
+	request.Header.Set("Content-Type", c.contentType)
+	request.Header.Set("X-HTTP-Method-Override", "GET")
+
+	response, _, err := s.send(s.sandbox(s.credential), request)
+
+	s.Require().NoError(err)
+	s.Equal(http.StatusForbidden, response.StatusCode)
+}
+
 // TestChecksUnderTheBudgetGoThroughAsOnBase is the control: with the default budget, a sandbox's check bodies go
 // through while another of its tunnels holds a stalled check body, and the budget is whole again afterwards. On the
 // base (ea080c136) the same requests got 200 too.
