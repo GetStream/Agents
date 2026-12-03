@@ -47,6 +47,7 @@ the HTTP response.
 - `Spec` is plain data and needs no runtime dependencies. It is the single declaration of
   the operation id, documentation, success status (`0` is 200), access and documented errors.
   `Spec.Events` is declared but nothing reads it yet.
+  Write its summary and description as "Descriptions" in `.claude/skills/go/api.md` tells.
 - `Spec.Name` is the operationId: camelCase verb and noun (`createSession`). The SDKs and the
   CLI key on it; the access log uses the PascalCased form (`CreateSession`). Never rename it.
 - Access is server-side by default; set `endpoint.AccessClientAccessible` explicitly when an
@@ -76,16 +77,20 @@ var _ endpoint.Controller[*payload.CreateSessionInput, *payload.CreateSessionOut
 // sessions/deps.go
 type Deps struct {
 	deps.Container
-	AudioFloorClient *audiofloor.Client
+	audioFloor *audiofloor.Client
 }
 
-func (d Deps) AudioFloor() *audiofloor.Client { return d.AudioFloorClient }
+func NewDeps(container deps.Container, audioFloor *audiofloor.Client) Deps {
+	return Deps{Container: container, audioFloor: audioFloor}
+}
+
+func (d Deps) AudioFloor() *audiofloor.Client { return d.audioFloor }
 
 var _ controller.Deps = Deps{}
 
 // sessions/routes.go
 func Register(api *humabind.API, d Deps) {
-	sessionsAPI := api.With(humabind.Require(d.SessionManager != nil, apierr.ErrNoSessions))
+	sessionsAPI := api.With(humabind.Require(d.Sessions() != nil, apierr.ErrNoSessions))
 	humabind.Post(sessionsAPI, "/v1/agents/sessions", controller.CreateSession{Deps: d})
 }
 ```
@@ -109,11 +114,19 @@ the constructors (`apierr.InvalidRequest`, `apierr.NotFound`) and the shared val
 cannot import them. Move the one you need to `apierr`, or to the package that owns the refusal.
 Never return `errors.New` for a client error, and never import `internal/api`.
 
+Write the message and select the code as "Messages for a caller" in `.claude/skills/go/errors.md`
+tells. An existing error keeps its code and status unless the task says to change them. One code
+has one status. A resource in the path that does not exist is a 404 `not_found`,
+except a session: `apierr.ErrUnknownSession` keeps `session_not_found`, because the SDKs use it.
+An ID in the request body that refers to nothing is a 400 `validation_failed`.
+
 ## Dependencies and package direction
 
 - Construct dependencies at registration and pass them into the controller. `Server.deps`
-  (`openapi.go`) builds `deps.Container` from the core process-wide layers (the session manager, the store, the Stream
-  clients, the user-teams resolver, the logger), and `Server.newAPI` passes it to each resource's `Register`.
+  (`openapi.go`) builds `deps.Container` via `deps.New(deps.Options{...})` from the core process-wide layers (the
+  session manager, the store, the Stream clients, the user-teams resolver, the logger), and `Server.newAPI` passes it
+  to each resource's `Register`. `Container`'s fields are unexported so callers always go through its getters and
+  facades.
 - Keep `deps.Container` limited to core process-wide components (`TestContainerImportsOnlyCorePackages`
   enforces its import allowlist). A resource that needs only core layers takes `deps.Container` directly.
   A resource that also needs feature- or resource-specific services (such as audio floor, DLC, voices,
@@ -129,8 +142,8 @@ Never return `errors.New` for a client error, and never import `internal/api`.
   workers (`cmd/router/async_worker.go`), has `Close()`/background work, or takes external keys/config
   is built in `cmd/router/main.go` and passed into `<feature>.Deps`; a pure stateless facade over
   `deps.Container` with no other consumers may be built inside `<feature>/routes.go`.
-- `Logger()` panics when the logger was not wired. It panics when it is called, never when `Container`
-  is built, because `openapi.yaml` is rendered from an empty `Server`.
+- `Logger()` returns `slog.Default()` when no logger was wired, the same fallback `NewServer` uses.
+  `openapi.yaml` is rendered from an empty `Server`, so building a `Container` never requires one.
 - Deployment layers (`Sessions`, `Store`, `Stream`, `AudioFloor`) return nil on a deployment without
   them, since optionality is per-operation rather than per-layer. Operations that require a layer guard
   their route in `routes.go` with `humabind.Require` (and pin the refusal with a test on a deployment
@@ -142,6 +155,14 @@ Never return `errors.New` for a client error, and never import `internal/api`.
   may delegate to the new owner; never copy the implementation into both packages.
 - Payload packages contain transport shapes and their schema validation. They do not import
   controllers or the parent `api` package.
+- A controller gets background work through a `tasks.Manager` (`internal/tasks`) in its `Deps`,
+  never the task dispatcher. It publishes a task itself only when publishing is all the step
+  does. When the task sits inside business logic (a condition, an error path, a transaction,
+  undoing a write when the publish fails), the domain service holds the `tasks.Manager` and
+  publishes it itself (`simulation.Runner` holds `Tasks` and publishes in `Start`). The task,
+  its handler and `Register` live in `<domain>/tasks/` (named `package <domain>tasks`, e.g.
+  `package simtasks`); the handler's dependencies are its `Deps`, never the controller's (see
+  `.claude/skills/go/async.md`, «Task Dependencies»).
 
 ## Validation
 

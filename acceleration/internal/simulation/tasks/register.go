@@ -1,7 +1,7 @@
-package tasks
+package simtasks
 
 import (
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 // Deps supplies the handler dependencies for simulation tasks.
@@ -10,8 +10,8 @@ type Deps struct {
 }
 
 // Register binds simulation tasks to reg.
-func Register(reg *async.Registry, deps Deps) {
+func Register(reg *tasks.Registry, deps Deps) {
 	if deps.Executor != nil {
-		async.Register(reg, &RunSimulationHandler{Executor: deps.Executor})
+		tasks.Register(reg, &RunSimulationHandler{Executor: deps.Executor})
 	}
 }

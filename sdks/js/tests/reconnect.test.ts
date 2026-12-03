@@ -9,12 +9,12 @@ import {
   Dispatch,
   Session,
   SocketClosedError,
-  SocketConnection,
   SocketSilentError,
   Tools,
   type ConnectionState,
   type ReconnectOptions,
   type SessionOptions,
+  isLive,
 } from "../src/index.js";
 import {
   HEALTHCHECK_INTERVAL_MS,
@@ -23,7 +23,7 @@ import {
   Watchdog,
   type Network,
 } from "../src/reconnect.js";
-import { useConnection } from "../src/react.js";
+import { useAgentChatSessionState, useDispatchState, useSessionState } from "../src/react.js";
 import { TestRouter, type Connection } from "./router.js";
 import { until } from "./stream-chat.js";
 
@@ -91,10 +91,31 @@ function refused(): unknown {
   };
 }
 
-/** Every state the store moves through from now on. */
-function record(connection: SocketConnection): ConnectionState[] {
+/** Every state a worker's connection moves through from now on. */
+function record(dispatch: Dispatch): ConnectionState[] {
   const seen: ConnectionState[] = [];
-  connection.subscribe(() => seen.push(connection.get()));
+  dispatch.state.subscribeWithSelector(
+    ({ connection }) => ({ connection }),
+    ({ connection }, before) => {
+      if (before) {
+        seen.push(connection);
+      }
+    },
+  );
+  return seen;
+}
+
+/** Every state a session's connection moves through from now on. */
+function connections(session: Session): ConnectionState[] {
+  const seen: ConnectionState[] = [];
+  session.state.subscribeWithSelector(
+    ({ connection }) => ({ connection }),
+    ({ connection }, before) => {
+      if (before) {
+        seen.push(connection);
+      }
+    },
+  );
   return seen;
 }
 
@@ -122,11 +143,33 @@ describe("Session reconnecting", () => {
     return [session, connection];
   }
 
+  it("stops asking after the last question once its reply is over, and not when the question is written", async () => {
+    router.serve("POST", "/v1/agents/sessions/sess_1/responses", { body: { id: "resp_1" } });
+    const [session, first] = await opened();
+    await session.responses.create("What's on today?");
+    const asked = (router.requestsTo("POST", "/v1/agents/sessions/sess_1/responses")[0]?.body as { request_id: string })
+      .request_id;
+
+    // The person's message is written complete at once: the question is not over.
+    first.send({ type: "conversation_updated", message: { request_id: asked, role: "user", state: "completed" }, cursor: "c1" });
+    first.socket.terminate();
+    const second = await router.socket();
+    assert.equal(second.query.get("request_id"), asked);
+
+    second.send({ type: "conversation_updated", message: { request_id: asked, role: "assistant", state: "completed" }, cursor: "c2" });
+    second.send({ type: "heard", text: "marker", cursor: "c3" });
+    await until(() => session.state.getLatestValue().turns.length === 1);
+    second.socket.terminate();
+    const third = await router.socket();
+    assert.equal(third.query.get("request_id"), null, "a receipt of a question answered long ago is no use");
+    await session.close();
+  });
+
   it("dials a dropped socket again after the last frame it read, and carries on reading", async () => {
     router.serve("POST", "/v1/agents/sessions/sess_1/responses", { body: { id: "resp_1" } });
     const [session, first] = await opened();
     assert.equal(first.query.get("resumable"), "true", "asked for a socket that can be resumed");
-    const seen = record(session.connection);
+    const seen = connections(session);
     const kinds: string[] = [];
     const reading = (async () => {
       for await (const event of session.events()) {
@@ -153,12 +196,12 @@ describe("Session reconnecting", () => {
     await reading;
 
     assert.deepEqual(kinds, ["responding", "hearing", "resumed", "responded"], "the first resumed is not an event");
-    assert.equal(session.live, true);
+    assert.equal(isLive(session.state.getLatestValue()), true);
     assert.deepEqual(
       seen.map((state) => state.kind),
       ["reconnecting", "connected", "connected"],
     );
-    assert.deepEqual(session.connection.get(), { kind: "connected", resumed: { complete: true } });
+    assert.deepEqual(session.state.getLatestValue().connection, { kind: "connected", resumed: { complete: true } });
     await session.close();
   });
 
@@ -207,7 +250,7 @@ describe("Session reconnecting", () => {
     const [ended, socket] = await opened();
     socket.socket.close(1000);
     await ended.wait();
-    assert.deepEqual(ended.connection.get(), { kind: "disconnected", reason: "ended" });
+    assert.deepEqual(ended.state.getLatestValue().connection, { kind: "disconnected", reason: "ended" });
     assert.equal(await router.socketWithin(100), undefined, "a conversation the router ended is not dialled");
   });
 
@@ -225,12 +268,25 @@ describe("Session reconnecting", () => {
       first.socket.terminate();
       await session.wait();
 
-      const state = session.connection.get();
+      const state = session.state.getLatestValue().connection;
       assert.equal(state.kind === "disconnected" && state.reason, reason);
-      assert.equal(session.live, false);
+      assert.equal(isLive(session.state.getLatestValue()), false);
       router.refuseSockets(() => false);
       router.serve("GET", "/v1/agents/sessions/sess_1", { body: LIVE });
     }
+  });
+
+  it("dials on for a session in a state it has never heard of, rather than take it for ended", async () => {
+    const [session, first] = await opened({ reconnect: { ...QUICK, windowMs: 60_000 } });
+    router.refuseSockets(() => true);
+    router.serve("GET", "/v1/agents/sessions/sess_1", { body: { ...LIVE, state: "paused" } });
+    first.socket.terminate();
+    await until(() => router.requestsTo("GET", "/v1/agents/sessions/sess_1").length >= 2, "never looked the session up");
+
+    assert.equal(session.state.getLatestValue().connection.kind, "reconnecting");
+    router.refuseSockets(() => false);
+    await until(() => session.state.getLatestValue().connection.kind === "connected", "never came back");
+    await session.close();
   });
 
   it("gives up once the window is out, saying why", async () => {
@@ -239,16 +295,16 @@ describe("Session reconnecting", () => {
     first.socket.terminate();
     await session.wait();
 
-    const state = session.connection.get();
+    const state = session.state.getLatestValue().connection;
     assert.equal(state.kind === "disconnected" && state.reason, "gave_up");
-    assert.match(session.failure?.message ?? "", /refused the socket/, "the last dial's failure");
-    assert.equal(session.live, false);
-    assert.equal(session.state.get().kind, "ended");
+    assert.match((state.kind === "disconnected" && state.cause?.message) || "", /refused the socket/, "the last dial's failure");
+    assert.equal(isLive(session.state.getLatestValue()), false);
+    assert.equal(session.state.getLatestValue().activity.kind, "idle");
   });
 
   it("waits longer each time a link accepts and drops at once, rather than dialling at the first wait", async () => {
     const [session, first] = await opened();
-    const seen = record(session.connection);
+    const seen = connections(session);
     first.socket.terminate();
     for (let drops = 0; drops < 3; drops++) {
       (await router.socket()).socket.terminate();
@@ -262,20 +318,20 @@ describe("Session reconnecting", () => {
 
   it("gives up on a link that takes the socket and drops it at once, counting the window from the first drop", async () => {
     const [session, first] = await opened({ reconnect: { ...QUICK, windowMs: 300 } });
-    const seen = record(session.connection);
+    const seen = connections(session);
     let flapping = true;
     void (async () => {
       while (flapping) (await router.socketWithin(50))?.socket.terminate();
     })();
     first.socket.terminate();
     try {
-      await until(() => session.connection.get().kind === "disconnected", "never gave up");
+      await until(() => session.state.getLatestValue().connection.kind === "disconnected", "never gave up");
     } finally {
       flapping = false;
       await session.close().catch(() => undefined);
     }
 
-    const state = session.connection.get();
+    const state = session.state.getLatestValue().connection;
     assert.equal(state.kind === "disconnected" && state.reason, "gave_up");
     const since = new Set(seen.flatMap((state) => (state.kind === "reconnecting" ? [state.since] : [])));
     assert.ok(seen.filter((state) => state.kind === "connected").length >= 2, "the link did take the socket");
@@ -284,7 +340,7 @@ describe("Session reconnecting", () => {
 
   it("starts the waits over once a connection lasted", async () => {
     const [session, first] = await opened({ reconnect: { ...QUICK, steadyMs: 20 } });
-    const seen = record(session.connection);
+    const seen = connections(session);
     first.socket.terminate();
     const second = await router.socket();
     await new Promise((resolve) => setTimeout(resolve, 60));
@@ -299,12 +355,12 @@ describe("Session reconnecting", () => {
   it("stops dialling at once when closed while it waits, and stops the conversation over HTTP", async () => {
     const [session, first] = await opened({ reconnect: { ...QUICK, baseDelayMs: 60_000, maxDelayMs: 60_000 } });
     first.socket.terminate();
-    await until(() => session.connection.get().kind === "reconnecting");
+    await until(() => session.state.getLatestValue().connection.kind === "reconnecting");
 
     const started = Date.now();
     await session.close();
     assert.ok(Date.now() - started < 1_000, "close waited out the wait before the next dial");
-    assert.deepEqual(session.connection.get(), { kind: "disconnected", reason: "closed" });
+    assert.deepEqual(session.state.getLatestValue().connection, { kind: "disconnected", reason: "closed" });
     assert.equal(router.requestsTo("POST", "/v1/agents/sessions/sess_1/stop").length, 1);
     assert.equal(await router.socketWithin(100), undefined);
   });
@@ -312,7 +368,7 @@ describe("Session reconnecting", () => {
   it("dials at once when asked, rather than waiting out the wait", async () => {
     const [session, first] = await opened({ reconnect: { ...QUICK, baseDelayMs: 60_000, maxDelayMs: 60_000 } });
     first.socket.terminate();
-    await until(() => session.connection.get().kind === "reconnecting");
+    await until(() => session.state.getLatestValue().connection.kind === "reconnecting");
 
     session.reconnect();
     assert.ok(await router.socketWithin(1_000), "Retry dials now");
@@ -330,7 +386,7 @@ describe("Session reconnecting", () => {
     first.send({ type: "tool_call", id: "call_1", name: "slow", arguments: "{}" });
     await until(() => finish !== undefined, "the tool never started");
     first.socket.terminate();
-    await until(() => session.connection.get().kind === "reconnecting");
+    await until(() => session.state.getLatestValue().connection.kind === "reconnecting");
 
     finish?.("done");
     await new Promise((resolve) => setTimeout(resolve, 10));
@@ -356,7 +412,7 @@ describe("Session reconnecting", () => {
     assert.deepEqual(answered.sort(), ["kept", "lost"]);
     // The router took one of them; the other went into a socket that was dropping.
     first.send({ type: "tool_call.finished", tool_call_id: "kept", status: "success" });
-    await until(() => session.toolCalls.get().has("kept"));
+    await until(() => session.state.getLatestValue().toolCalls.has("kept"));
     first.socket.terminate();
 
     const second = await router.socket();
@@ -404,7 +460,7 @@ describe("Session reconnecting", () => {
     first.socket.close(1012, "router restarting");
     await restarted.wait();
     assert.deepEqual(
-      [restarted.connection.get().kind, (restarted.connection.get() as { reason?: string }).reason],
+      [restarted.state.getLatestValue().connection.kind, (restarted.state.getLatestValue().connection as { reason?: string }).reason],
       ["disconnected", "ended"],
     );
     assert.equal(await router.socketWithin(100), undefined, "a restart took the agent off the call: not dialled");
@@ -414,7 +470,7 @@ describe("Session reconnecting", () => {
     router.serve("GET", "/v1/agents/sessions/sess_1", { body: { ...onCall, state: "ended" } });
     second.socket.terminate();
     await dropped.wait();
-    assert.equal((dropped.connection.get() as { reason?: string }).reason, "ended");
+    assert.equal((dropped.state.getLatestValue().connection as { reason?: string }).reason, "ended");
     assert.equal(await router.socketWithin(100), undefined, "dialling would have reopened it without the call");
   });
 
@@ -460,7 +516,7 @@ describe("Session reconnecting", () => {
     router.serve("POST", "/v1/agents/sessions/sess_1/commands/req_1/interrupt", { body: {} });
     const [session, first] = await opened({ reconnect: { ...QUICK, baseDelayMs: 60_000, maxDelayMs: 60_000 } });
     first.socket.terminate();
-    await until(() => session.connection.get().kind === "reconnecting");
+    await until(() => session.state.getLatestValue().connection.kind === "reconnecting");
 
     await session.interrupt();
     await session.interrupt({ requestId: "req_1" });
@@ -482,21 +538,117 @@ describe("Session reconnecting", () => {
     const [session, first] = await opened({ tools });
     first.send({ type: "responding", turn_id: "t1", cursor: "c1" });
     first.send({ type: "tool_call", id: "call_1", name: "refund", arguments: "{}", cursor: "c2" });
-    await until(() => session.approvals.length === 1);
-    assert.equal(session.state.get().kind, "responding");
+    await until(() => session.state.getLatestValue().approvals.length === 1);
+    assert.equal(session.state.getLatestValue().activity.kind, "responding");
     first.socket.terminate();
 
     const second = await router.socket();
     second.send({ type: "resumed", cursor: "c9", complete: false, command: { request_id: "r", state: "interrupted" } });
-    await until(() => session.connection.get().kind === "connected" && session.approvals.length === 0);
-    assert.equal(session.state.get().kind, "idle", "the responded that would have moved it may be gone");
-    const state = session.connection.get();
+    await until(() => session.state.getLatestValue().connection.kind === "connected" && session.state.getLatestValue().approvals.length === 0);
+    assert.equal(session.state.getLatestValue().activity.kind, "idle", "the responded that would have moved it may be gone");
+    const state = session.state.getLatestValue().connection;
     assert.equal(state.kind === "connected" && state.resumed?.complete, false);
     assert.equal(state.kind === "connected" && state.resumed?.command?.state, "interrupted");
 
     second.send({ type: "tool_call", id: "call_1", name: "refund", arguments: "{}" });
-    await until(() => session.approvals.length === 1, "the call still waiting is asked again");
+    await until(() => session.state.getLatestValue().approvals.length === 1, "the call still waiting is asked again");
     await session.close();
+  });
+
+  it("asks a question the router lost in a restart once more, under a new request id and with what it went with", async () => {
+    router.serve("POST", "/v1/agents/sessions/sess_1/responses", { body: { id: "resp_1" } });
+    const [session, first] = await opened();
+    await session.responses.create("Book the 9:40", { reasoningEffort: "low" });
+    const [asked] = router.requestsTo("POST", "/v1/agents/sessions/sess_1/responses");
+    const askedId = (asked?.body as { request_id: string }).request_id;
+    first.socket.terminate();
+
+    // The router never reruns an interrupted command itself: left alone, the question is
+    // shown asked and never answered.
+    const second = await router.socket();
+    second.send({ type: "resumed", cursor: "c9", complete: false, command: { request_id: askedId, state: "interrupted" } });
+    await until(() => router.requestsTo("POST", "/v1/agents/sessions/sess_1/responses").length === 2, "the question was never asked again");
+    const again = router.requestsTo("POST", "/v1/agents/sessions/sess_1/responses")[1]?.body as Record<string, unknown>;
+    assert.equal(again["text"], "Book the 9:40");
+    assert.equal(again["reasoning_effort"], "low");
+    assert.notEqual(again["request_id"], askedId, "the old id is answered once, and was");
+    assert.deepEqual(
+      session.state.getLatestValue().turns.filter((turn) => turn.speaker === "participant").map((turn) => turn.text),
+      ["Book the 9:40"],
+      "the question already shows",
+    );
+
+    // The next socket asks after the question as asked again, and a second loss asks nothing more.
+    second.socket.terminate();
+    const third = await router.socket();
+    assert.equal(third.query.get("request_id"), again["request_id"]);
+    // Even a receipt naming the first ask again, as a router that restarted twice may send.
+    third.send({ type: "resumed", cursor: "c10", complete: false, command: { request_id: askedId, state: "interrupted" } });
+    third.send({ type: "heard", text: "marker", cursor: "c11" });
+    await until(() => session.state.getLatestValue().turns.length === 2);
+    assert.equal(router.requestsTo("POST", "/v1/agents/sessions/sess_1/responses").length, 2, "asked again once only");
+    await session.close();
+  });
+
+  it("asks nothing again when the socket missed nothing, or the question lost was not this one's", async () => {
+    router.serve("POST", "/v1/agents/sessions/sess_1/responses", { body: { id: "resp_1" } });
+    const [session, first] = await opened();
+    await session.responses.create("Book the 9:40");
+    const askedId = (router.requestsTo("POST", "/v1/agents/sessions/sess_1/responses")[0]?.body as { request_id: string }).request_id;
+    first.socket.terminate();
+    const second = await router.socket();
+    second.send({ type: "resumed", cursor: "c1", complete: true, command: { request_id: askedId, state: "interrupted" } });
+    second.socket.terminate();
+    const third = await router.socket();
+    third.send({ type: "resumed", cursor: "c2", complete: false, command: { request_id: "another", state: "interrupted" } });
+    third.send({ type: "heard", text: "marker", cursor: "c3" });
+    await until(() => session.state.getLatestValue().turns.length === 2);
+    assert.equal(router.requestsTo("POST", "/v1/agents/sessions/sess_1/responses").length, 1);
+    await session.close();
+  });
+
+  it("closes only once the question asked again has reached the router, so the conversation it carries on is the one ended", async () => {
+    let answer: (reply: { body: unknown }) => void = () => undefined;
+    router.serve("POST", "/v1/agents/sessions/sess_1/responses", (_, calls) =>
+      calls === 0 ? { body: { id: "resp_1" } } : new Promise((resolve) => (answer = resolve)),
+    );
+    const [session, first] = await opened();
+    await session.responses.create("Book the 9:40");
+    const askedId = (router.requestsTo("POST", "/v1/agents/sessions/sess_1/responses")[0]?.body as { request_id: string }).request_id;
+    first.socket.terminate();
+    const second = await router.socket();
+    second.send({ type: "resumed", cursor: "c9", complete: false, command: { request_id: askedId, state: "interrupted" } });
+    await until(() => router.requestsTo("POST", "/v1/agents/sessions/sess_1/responses").length === 2);
+
+    let closed = false;
+    const closing = session.close().then(() => (closed = true));
+    const told = second.next();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(closed, false, "closed while the question was still on its way");
+    answer({ body: { id: "resp_2" } });
+    assert.deepEqual(await told, { type: "close" });
+    await closing;
+  });
+
+  it("closes without waiting out a question asked again that the router never answers", async () => {
+    router.serve("POST", "/v1/agents/sessions/sess_1/responses", (_, calls) =>
+      calls === 0 ? { body: { id: "resp_1" } } : new Promise(() => undefined),
+    );
+    const [session, first] = await opened();
+    session.askAgainCloseWaitMs = 100;
+    await session.responses.create("Book the 9:40");
+    const askedId = (router.requestsTo("POST", "/v1/agents/sessions/sess_1/responses")[0]?.body as { request_id: string }).request_id;
+    first.socket.terminate();
+    const second = await router.socket();
+    second.send({ type: "resumed", cursor: "c9", complete: false, command: { request_id: askedId, state: "interrupted" } });
+    await until(() => router.requestsTo("POST", "/v1/agents/sessions/sess_1/responses").length === 2);
+
+    // A router still down after its restart would otherwise hold close() for every retry.
+    const started = Date.now();
+    const told = second.next();
+    await session.close();
+    assert.ok(Date.now() - started < 2_000, "close() waited out the unanswered question");
+    assert.deepEqual(await told, { type: "close" });
   });
 
   it("waits for the network rather than dialling without one, and dials as soon as it is back", async () => {
@@ -505,12 +657,12 @@ describe("Session reconnecting", () => {
     session.network = network;
     network.down = true;
     first.socket.terminate();
-    await until(() => session.connection.get().kind === "offline");
+    await until(() => session.state.getLatestValue().connection.kind === "offline");
     assert.equal(await router.socketWithin(100), undefined, "nothing dialled while offline");
 
     network.online();
     assert.ok(await router.socketWithin(1_000), "dialled once the network was back, not after the wait");
-    await until(() => session.connection.get().kind === "connected");
+    await until(() => session.state.getLatestValue().connection.kind === "connected");
     await session.close();
   });
 
@@ -519,14 +671,14 @@ describe("Session reconnecting", () => {
     assert.equal(first.query.get("resumable"), null);
     first.socket.terminate();
     await session.wait();
-    assert.equal(session.connection.get().kind, "disconnected");
+    assert.equal(session.state.getLatestValue().connection.kind, "disconnected");
     assert.equal(await router.socketWithin(100), undefined);
   });
 
   it("takes a socket that went quiet past the router's healthchecks for dropped, and resumes it", async () => {
     const [session, first] = await opened();
     assert.equal(first.query.get("healthcheck"), "true", "asks for healthchecks");
-    const seen = record(session.connection);
+    const seen = connections(session);
     const kinds: string[] = [];
     void (async () => {
       for await (const event of session.events()) kinds.push(event.kind);
@@ -557,7 +709,7 @@ describe("Session reconnecting", () => {
       first.send({ type: "hearing", text: "uh" });
     }
     assert.equal(await router.socketWithin(0), undefined, "a socket that carries words is kept");
-    assert.equal(session.connection.get().kind, "connected");
+    assert.equal(session.state.getLatestValue().connection.kind, "connected");
     await session.close();
   });
 
@@ -570,7 +722,7 @@ describe("Session reconnecting", () => {
     // Dialled again onto a node from before healthchecks: quiet, and healthy.
     const second = await router.socket();
     assert.equal(await router.socketWithin(300), undefined, "a quiet socket that never sent a healthcheck is kept");
-    assert.equal(session.connection.get().kind, "connected");
+    assert.equal(session.state.getLatestValue().connection.kind, "connected");
 
     second.send({ type: "healthcheck", interval_ms: 40 });
     assert.ok(await router.socketWithin(1_000), "watched once it sent one, and dropped when it went quiet");
@@ -583,7 +735,7 @@ describe("Session reconnecting", () => {
     // A router that says it checks every millisecond, and then says nothing.
     first.send({ type: "healthcheck", interval_ms: 1 });
     assert.equal(await router.socketWithin(300), undefined, "not dropped within milliseconds");
-    assert.equal(session.connection.get().kind, "connected");
+    assert.equal(session.state.getLatestValue().connection.kind, "connected");
     await session.close();
   });
 
@@ -591,7 +743,7 @@ describe("Session reconnecting", () => {
     const [session, first] = await opened();
     first.send({ type: "healthcheck", interval_ms: 200 });
     await new Promise((resolve) => setTimeout(resolve, 10));
-    assert.equal(session.connection.get().kind, "connected");
+    assert.equal(session.state.getLatestValue().connection.kind, "connected");
     // Longer than an interval with nothing, short of the two and a half that drop it.
     await new Promise((resolve) => setTimeout(resolve, 300));
     await session.close();
@@ -616,7 +768,7 @@ describe("Session reconnecting", () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
     // Longer than an interval with nothing, short of the two and a half that drop it.
     await new Promise((resolve) => setTimeout(resolve, 300));
-    assert.equal(session.connection.get().kind, "connected");
+    assert.equal(session.state.getLatestValue().connection.kind, "connected");
 
     await session.interrupt();
     await session.say("One moment.");
@@ -635,7 +787,7 @@ describe("Session reconnecting", () => {
       const [session, first] = await opened();
       first.socket.terminate();
       assert.ok(await router.socketWithin(1_000), "dialled again");
-      await until(() => session.connection.get().kind === "connected");
+      await until(() => session.state.getLatestValue().connection.kind === "connected");
       await session.close();
     } finally {
       statics["timeout"] = timeout;
@@ -645,7 +797,7 @@ describe("Session reconnecting", () => {
 
   it("gives up on a dial nothing answers, and dials again", async () => {
     const [session, first] = await opened({ reconnect: { ...QUICK, dialTimeoutMs: 50 } });
-    const seen = record(session.connection);
+    const seen = connections(session);
     // The next dial goes into a network that answers nothing.
     const backend = api.backend;
     const openSocket = backend.openSocket.bind(backend);
@@ -654,7 +806,7 @@ describe("Session reconnecting", () => {
     first.socket.terminate();
 
     assert.ok(await router.socketWithin(1_000), "dialled again once the hung dial timed out");
-    await until(() => session.connection.get().kind === "connected");
+    await until(() => session.state.getLatestValue().connection.kind === "connected");
     const timedOut = seen.find(
       (state) => state.kind === "reconnecting" && /did not open the socket within 50 ms/.test(state.cause.message),
     );
@@ -681,15 +833,17 @@ describe("Session reconnecting", () => {
       reconnect: { ...QUICK, windowMs: 60_000, baseDelayMs: 300, maxDelayMs: 300 },
     });
     first.socket.terminate();
-    await until(() => session.connection.get().kind === "reconnecting");
+    await until(() => session.state.getLatestValue().connection.kind === "reconnecting");
 
     await assert.rejects(session.close(), "says the router was not told");
-    await until(() => session.connection.get().kind === "disconnected", "stopped watching");
-    assert.deepEqual(session.connection.get(), { kind: "disconnected", reason: "closed" });
+    await until(() => session.state.getLatestValue().connection.kind === "disconnected", "stopped watching");
+    // The conversation may still be going for everyone else: only this client let go of it.
+    assert.deepEqual(session.state.getLatestValue().connection, { kind: "disconnected", reason: "detached" });
     assert.equal(await router.socketWithin(500), undefined, "nothing dialled after it was closed");
 
     await session.close();
     assert.equal(router.requestsTo("POST", "/v1/agents/sessions/sess_1/stop").length, 2, "closing again asks again");
+    assert.deepEqual(session.state.getLatestValue().connection, { kind: "disconnected", reason: "closed" });
   });
 
   it("never fires before the router named its interval", async () => {
@@ -746,7 +900,7 @@ describe("Session reconnecting", () => {
     assert.equal(first.query.get("healthcheck"), "true");
     first.send({ type: "healthcheck", interval_ms: 40 });
     await session.wait();
-    const ended = session.connection.get();
+    const ended = session.state.getLatestValue().connection;
     assert.ok(ended.kind === "disconnected" && ended.reason === "ended" && ended.cause instanceof SocketSilentError);
     assert.equal(await router.socketWithin(100), undefined);
   });
@@ -772,7 +926,7 @@ describe("Session reconnecting", () => {
 
     await until(() => dials > 0, "dialled");
     await new Promise((resolve) => setTimeout(resolve, 100));
-    const state = session.connection.get();
+    const state = session.state.getLatestValue().connection;
     assert.ok(state.kind === "reconnecting" && /refused the socket/.test(state.cause.message), "the refusal, while the look-up waits");
     await session.close();
   });
@@ -804,7 +958,7 @@ describe("Session reconnecting", () => {
 
   it("is unwatched when nothing watches it", async () => {
     const session = await Session.open(api, {}, { watch: false });
-    assert.deepEqual(session.connection.get(), { kind: "disconnected", reason: "unwatched" });
+    assert.deepEqual(session.state.getLatestValue().connection, { kind: "disconnected", reason: "unwatched" });
     await session.close();
   });
 });
@@ -825,17 +979,74 @@ describe("AgentChat reconnecting", () => {
     await router.stop();
   });
 
+  it("answers a call that arrived in what a socket that came back missed, before that shows", async () => {
+    let opened: Session | undefined;
+    const tools = new Tools().register({
+      name: "refund",
+      description: "Refund an order",
+      approval: { title: "Refund it?" },
+      run: () => "refunded",
+    });
+    const chat = new AgentChat({
+      open: async () => (opened = await Session.open(api, {}, { reconnect: QUICK, tools })),
+    });
+    const preparing = chat.prepare();
+    const first = await router.socket();
+    await preparing;
+    first.send({ type: "resumed", cursor: "e1.0", complete: true });
+    first.send({ type: "responding", turn_id: "t1", cursor: "e1.1" });
+    await until(() => opened!.state.getLatestValue().activity.kind === "responding");
+    first.socket.terminate();
+    const second = await router.socket();
+    await until(() => opened!.state.getLatestValue().connection.kind === "connected");
+
+    // What it missed is still arriving, so none of it shows yet.
+    second.send({ type: "resumed", cursor: "e1.9", complete: true });
+    second.send({ type: "tool_call", id: "call_1", name: "refund", arguments: "{}", turn_id: "t1", cursor: "e1.2" });
+    await until(() => opened!.asks("call_1"));
+    assert.deepEqual(opened!.state.getLatestValue().approvals, []);
+
+    await chat.decide("call_1", { allowed: true });
+    assert.deepEqual(
+      [await second.next()].map((frame) => [frame["type"], frame["tool_call_id"], frame["allowed"]]),
+      [["tool_approval", "call_1", true]],
+    );
+    await chat.close();
+  });
+
+  it("reads the session's state through the conversation in React, and nothing before it opens", async () => {
+    const chat = new AgentChat({ open: () => Session.open(api, {}, { reconnect: QUICK }) });
+    const connected = ({ connection }: { connection: ConnectionState }) => ({ connection });
+    function Banner() {
+      const shown = useAgentChatSessionState(chat, connected);
+      return createElement("p", null, shown?.connection.kind ?? "no session");
+    }
+    assert.equal(renderToString(createElement(Banner)), "<p>no session</p>");
+
+    const preparing = chat.prepare();
+    await router.socket();
+    await preparing;
+    assert.equal(renderToString(createElement(Banner)), "<p>connected</p>");
+    await chat.close();
+  });
+
   it("says where the session's socket is, for a banner", async () => {
     const chat = new AgentChat({ open: () => Session.open(api, {}, { reconnect: QUICK }) });
     const preparing = chat.prepare();
     const first = await router.socket();
     await preparing;
-    assert.deepEqual(chat.state.getLatestValue().connection, { kind: "connected" });
+    // The session's own, followed through the conversation: it is kept nowhere else.
+    const kinds: string[] = [];
+    chat.subscribeToSession(
+      ({ connection }) => ({ connection }),
+      ({ connection }) => kinds.push(connection.kind),
+    );
+    assert.deepEqual(kinds, ["connected"]);
 
     first.socket.terminate();
-    await until(() => chat.state.getLatestValue().connection?.kind === "reconnecting");
+    await until(() => kinds.at(-1) === "reconnecting");
     await router.socket();
-    await until(() => chat.state.getLatestValue().connection?.kind === "connected");
+    await until(() => kinds.at(-1) === "connected");
     await chat.close();
   });
 });
@@ -855,7 +1066,7 @@ describe("Dispatch reconnecting", () => {
 
   it("says it is connecting, connected, reconnecting and connected again, and why it stopped", async () => {
     const dispatch = new Dispatch({ client: api, maxReconnects: 1 }).onCall(() => undefined);
-    const seen = record(dispatch.connection);
+    const seen = record(dispatch);
     const running = dispatch.run();
     const first = await router.socket();
     first.socket.close(1011, "router restarting");
@@ -871,7 +1082,7 @@ describe("Dispatch reconnecting", () => {
       seen.map((state) => state.kind),
       ["connecting", "connected", "reconnecting", "connected", "reconnecting", "disconnected"],
     );
-    const last = dispatch.connection.get();
+    const last = dispatch.state.getLatestValue().connection;
     assert.equal(last.kind === "disconnected" && last.reason, "gave_up");
   });
 
@@ -881,50 +1092,60 @@ describe("Dispatch reconnecting", () => {
     await router.socket();
     dispatch.stop();
     await running;
-    assert.deepEqual(dispatch.connection.get(), { kind: "disconnected", reason: "closed" });
+    assert.deepEqual(dispatch.state.getLatestValue().connection, { kind: "disconnected", reason: "closed" });
   });
 });
 
 /**
  * Rendered on the server, since this suite has no DOM to re-render in: what it checks is that
- * the hook reads where the socket is now, from the store it is given.
+ * a hook reads where the socket is now, from the state it is given.
  */
-describe("SocketConnection", () => {
-  it("reports a listener that throws, and still tells the listeners after it", () => {
-    const connection = new SocketConnection({ kind: "connecting" });
-    const reported: unknown[] = [];
-    const page = globalThis as { reportError?: (error: unknown) => void };
-    const before = page.reportError;
-    page.reportError = (error) => reported.push(error);
-    try {
-      const mistake = new Error("a page's mistake");
-      let told = 0;
-      connection.subscribe(() => {
-        throw mistake;
-      });
-      connection.subscribe(() => (told += 1));
-      connection.set({ kind: "connected" });
+describe("useDispatchState and useSessionState", () => {
+  let router: TestRouter;
 
-      assert.equal(told, 1);
-      assert.deepEqual(reported, [mistake], "reported where it happened, not thrown again from nowhere");
-    } finally {
-      if (before) {
-        page.reportError = before;
-      } else {
-        delete page.reportError;
-      }
-    }
+  beforeEach(async () => {
+    router = await TestRouter.start();
   });
-});
 
-describe("useConnection", () => {
-  it("reads where the socket is", () => {
-    const connection = new SocketConnection({ kind: "connected" });
-    connection.set({ kind: "reconnecting", attempt: 3, retryAt: 0, since: 0, cause: new Error("dropped") });
+  afterEach(async () => {
+    await router.stop();
+  });
+
+  const connected = ({ connection }: { connection: ConnectionState }) => ({ connection });
+
+  it("reads where a worker's socket is", async () => {
+    const api = new Client({ url: router.url, customerId: "local" });
+    const dispatch = new Dispatch({ client: api }).onCall(() => undefined);
     function Banner() {
-      const state = useConnection({ connection });
-      return createElement("p", null, state.kind === "reconnecting" ? `Reconnecting, attempt ${state.attempt}` : state.kind);
+      const { connection } = useDispatchState(dispatch, connected);
+      return createElement("p", null, connection.kind);
     }
-    assert.equal(renderToString(createElement(Banner)), "<p>Reconnecting, attempt 3</p>");
+    assert.equal(renderToString(createElement(Banner)), "<p>disconnected</p>");
+
+    const running = dispatch.run();
+    await router.socket();
+    await until(() => dispatch.state.getLatestValue().connection.kind === "connected");
+    assert.equal(renderToString(createElement(Banner)), "<p>connected</p>");
+    dispatch.stop();
+    await running;
+  });
+
+  it("reads where a session's socket is", async () => {
+    const api = new Client({ url: router.url, customerId: "local", maxRetries: 0 });
+    router.serve("POST", "/v1/agents/sessions", { status: 201, body: LIVE });
+    router.serve("GET", "/v1/agents/sessions/sess_1", { body: LIVE });
+    const opening = Session.open(api, {}, { reconnect: { ...QUICK, baseDelayMs: 60_000, maxDelayMs: 60_000 } });
+    const first = await router.socket();
+    const session = await opening;
+    function Banner() {
+      const { connection } = useSessionState(session, connected);
+      return createElement("p", null, connection.kind === "reconnecting" ? `Reconnecting, attempt ${connection.attempt}` : connection.kind);
+    }
+    assert.equal(renderToString(createElement(Banner)), "<p>connected</p>");
+
+    first.socket.terminate();
+    await until(() => session.state.getLatestValue().connection.kind === "reconnecting");
+    assert.equal(renderToString(createElement(Banner)), "<p>Reconnecting, attempt 1</p>");
+    await session.detach();
   });
 });

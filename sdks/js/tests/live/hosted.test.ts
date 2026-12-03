@@ -205,9 +205,9 @@ describe(
       });
       opened.push({ api: page, id: session.id });
 
-      assert.equal(session.created.text, true);
-      assert.equal(session.created.state, "live");
-      assert.equal(session.created.title, title);
+      assert.equal(session.state.getLatestValue().session.text, true);
+      assert.equal(session.state.getLatestValue().session.state, "live");
+      assert.equal(session.state.getLatestValue().session.title, title);
       assert.match(session.conversationId, /^agent:support-[0-9a-f-]{36}$/);
 
       const found = await agentOf(page).sessions.search(title, { limit: 50 });
@@ -356,8 +356,8 @@ describe(
       const forked = await parent.fork({ title: "asked again" });
       opened.push({ api: page, id: forked.id });
 
-      assert.equal(forked.created.forked_from, parent.id);
-      assert.equal(forked.created.title, "asked again");
+      assert.equal(forked.state.getLatestValue().session.forked_from, parent.id);
+      assert.equal(forked.state.getLatestValue().session.title, "asked again");
       assert.notEqual(
         forked.conversationId,
         parent.conversationId,

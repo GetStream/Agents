@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
-import { Backend, Client, RouterError, Socket, SocketClosedError } from "../src/index.js";
+import { Backend, Client, ConfigurationError, RouterError, Socket, SocketClosedError, forgetGuest, type Guest, type GuestStore } from "../src/index.js";
 import { TestRouter, claimsOf } from "./router.js";
+import { until } from "./stream-chat.js";
 import { signToken } from "../src/backend.js";
 
 /** A token function that answers token-1, token-2, … and counts how often it was asked. */
@@ -335,5 +336,122 @@ describe("a token function", () => {
     await pending;
 
     assert.equal((await backend.headers())["Authorization"], "Bearer token-for-ana");
+  });
+});
+
+describe("a guest from a store", () => {
+  let router: TestRouter;
+  let api: Client;
+  let stored: string;
+  const store: GuestStore = {
+    read: () => stored || undefined,
+    write: (value) => {
+      stored = value;
+    },
+    clear: () => {
+      stored = "";
+    },
+  };
+  const LATER = "2999-01-01T00:00:00Z";
+
+  beforeEach(async () => {
+    router = await TestRouter.start();
+    api = new Client({ url: router.url, apiKey: "vak_live_x" });
+    stored = JSON.stringify({ id: "g1", token: "old", expires_at: LATER, refresh_secret: "s1" });
+    // The router stops taking a guest's token a day after it was minted, whatever the page
+    // was told: the old one is refused from here on.
+    router.serve("GET", "/v1/agents/sessions/sess_1", (request) =>
+      request.headers["authorization"] === "Bearer old"
+        ? { status: 401, body: { error: { message: "token expired" } } }
+        : { body: { id: "sess_1" } },
+    );
+  });
+
+  afterEach(async () => {
+    await router.stop();
+  });
+
+  it("is renewed through the store once the router refuses their token, and the request goes through as them", async () => {
+    router.serve("POST", "/v1/agents/guests", { body: { id: "g1", token: "new", expires_at: LATER, refresh_secret: "s2" } });
+    await api.setUser(await api.guestUser({}, store));
+
+    const session = await api.get("/v1/agents/sessions/{id}", { path: { id: "sess_1" } });
+
+    assert.equal(session.id, "sess_1");
+    const [renewal] = router.requestsTo("POST", "/v1/agents/guests");
+    assert.deepEqual(renewal?.body, { id: "g1", refresh_secret: "s1" });
+    // The secret is the proof: carrying the refused token, the renewal would be refused too.
+    assert.equal(renewal?.headers["authorization"], undefined);
+    assert.equal(renewal?.headers["stream-auth-type"], "anonymous");
+    assert.deepEqual(
+      router.requestsTo("GET", "/v1/agents/sessions/sess_1").map((r) => r.headers["authorization"]),
+      ["Bearer old", "Bearer new"],
+    );
+    assert.equal(JSON.parse(stored).refresh_secret, "s2", "the next secret is kept for the next renewal");
+  });
+
+  it("is renewed once when requests are refused together, since a secret spent twice is read as stolen", async () => {
+    router.serve("POST", "/v1/agents/guests", { body: { id: "g1", token: "new", expires_at: LATER, refresh_secret: "s2" } });
+    await api.setUser(await api.guestUser({}, store));
+
+    await Promise.all([1, 2, 3].map(() => api.get("/v1/agents/sessions/{id}", { path: { id: "sess_1" } })));
+
+    assert.equal(router.requestsTo("POST", "/v1/agents/guests").length, 1);
+  });
+
+  it("is not acted as when the renewal is answered with somebody new", async () => {
+    router.serve("POST", "/v1/agents/guests", { body: { id: "stranger", token: "theirs", expires_at: LATER, refresh_secret: "x" } });
+    await api.setUser(await api.guestUser({}, store));
+
+    await assert.rejects(api.get("/v1/agents/sessions/{id}", { path: { id: "sess_1" } }), ConfigurationError);
+    assert.deepEqual(
+      router.requestsTo("GET", "/v1/agents/sessions/sess_1").map((r) => r.headers["authorization"]),
+      ["Bearer old"],
+    );
+  });
+
+  it("stays forgotten when signed out while their token is renewed, and nothing goes through as them", async () => {
+    let answer: (reply: { body: unknown }) => void = () => undefined;
+    router.serve("POST", "/v1/agents/guests", () => new Promise((resolve) => (answer = resolve)));
+    await api.setUser(await api.guestUser({}, store));
+
+    const asking = api.get("/v1/agents/sessions/{id}", { path: { id: "sess_1" } });
+    await until(() => router.requestsTo("POST", "/v1/agents/guests").length === 1);
+    forgetGuest(store);
+    answer({ body: { id: "g1", token: "new", expires_at: LATER, refresh_secret: "s2" } });
+
+    await assert.rejects(asking, ConfigurationError);
+    assert.equal(stored, "", "the renewed guest is not written back after the sign-out");
+    assert.equal(router.requestsTo("GET", "/v1/agents/sessions/sess_1").length, 1);
+  });
+
+  it("leaves the app's own ask for a guest to mint one when a renewal it waited on was refused", async () => {
+    let answer: (reply: { body: unknown }) => void = () => undefined;
+    router.serve("POST", "/v1/agents/guests", (_, calls) =>
+      calls === 0
+        ? new Promise((resolve) => (answer = resolve))
+        : { body: { id: "g2", token: "fresh", expires_at: LATER, refresh_secret: "t1" } },
+    );
+    await api.setUser(await api.guestUser({}, store));
+    const renewing = api.get("/v1/agents/sessions/{id}", { path: { id: "sess_1" } });
+    await until(() => router.requestsTo("POST", "/v1/agents/guests").length === 1);
+    // The day runs out meanwhile, so the app's own guestUser() means to renew too, and shares it.
+    stored = JSON.stringify({ id: "g1", token: "old", expires_at: "2000-01-01T00:00:00Z", refresh_secret: "s1" });
+
+    const asking = api.guestUser({}, store);
+    forgetGuest(store);
+    answer({ body: { id: "g1", token: "new", expires_at: LATER, refresh_secret: "s2" } });
+
+    await assert.rejects(renewing, ConfigurationError);
+    const guest = await asking;
+    assert.equal(guest.id, "g2", "the renewal's refusal was about the guest it renewed, not this ask");
+    assert.equal(router.requestsTo("POST", "/v1/agents/guests").length, 2);
+  });
+
+  it("keeps the token they were minted with when they came from no store", async () => {
+    await api.setUser({ id: "g1", token: "old", expires_at: LATER } as Guest);
+
+    await assert.rejects(api.get("/v1/agents/sessions/{id}", { path: { id: "sess_1" } }), RouterError);
+    assert.equal(router.requestsTo("POST", "/v1/agents/guests").length, 0);
   });
 });

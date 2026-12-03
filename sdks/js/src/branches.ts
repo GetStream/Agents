@@ -277,7 +277,39 @@ function prune(channel: unknown, hidden: Hidden): number | undefined {
     (hidden.only === undefined || hidden.only.has(id)),
   );
   remove(channel, drop);
+  if (drop.length > 0) {
+    told(channel);
+  }
   return from;
+}
+
+/** Per channel, who is told when a rewind dropped messages from its state. */
+const pruned = new WeakMap<object, Set<() => void>>();
+
+/**
+ * Calls `listener` each time a rewind drops messages from `channel`'s state, until the returned
+ * function is called. stream-chat 9 says nothing when a message leaves a channel's state this
+ * way, so whoever shows its messages would go on showing them until the channel's next event.
+ */
+export function onPruned(channel: unknown, listener: () => void): () => void {
+  if (typeof channel !== "object" || channel === null) {
+    return () => undefined;
+  }
+  const listeners = pruned.get(channel) ?? new Set<() => void>();
+  pruned.set(channel, listeners);
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+function told(channel: unknown): void {
+  if (typeof channel !== "object" || channel === null) {
+    return;
+  }
+  for (const listener of [...(pruned.get(channel) ?? [])]) {
+    listener();
+  }
 }
 
 /**
@@ -373,6 +405,7 @@ function reset(channel: unknown): void {
     return;
   }
   setsOf(channel)?.initMessages?.();
+  told(channel);
 }
 
 function paginatorOf(channel: unknown): PaginatedChannel["messagePaginator"] | undefined {

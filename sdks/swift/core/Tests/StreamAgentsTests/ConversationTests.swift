@@ -307,6 +307,144 @@ private func event(_ json: String) throws -> AgentEvent {
         #expect(conversation.state == .ended)
     }
 
+    /// A reply whose tools are still to come is not over: the agent is answering until the turn
+    /// that carries it on is done, whatever is said meanwhile, so an indicator does not go off in
+    /// between. That turn beginning is the reply done, or a view showing each turn would show it
+    /// being written for ever.
+    @Test func aReplyWithWorkStillToComeIsAnsweredUntilTheTurnThatCarriesItOnIsDone() throws {
+        var conversation = Conversation()
+
+        conversation.apply(try event(#"{"type":"responding","turn_id":"t1"}"#))
+        conversation.apply(
+            try event(
+                #"{"pending_work":true,"type":"responded","turn_id":"t1","text":"One moment.","time_to_first_token_ms":0}"#
+            ))
+        #expect(conversation.state == .responding)
+        #expect(conversation.turns.last?.isDone == false)
+
+        conversation.apply(try event(#"{"type":"hearing","text":"thanks"}"#))
+        #expect(conversation.state == .listening)
+        conversation.apply(try event(Self.heardTyped("Thanks.")))
+        #expect(conversation.state == .responding, "said while the tools ran")
+
+        conversation.apply(try event(#"{"type":"responding","turn_id":"t2","prompt":""}"#))
+        #expect(conversation.turns.filter(\.speaker.isAgent).map(\.isDone) == [true, false])
+        #expect(conversation.state == .responding)
+
+        conversation.apply(
+            try event(
+                #"{"pending_work":false,"type":"responded","turn_id":"t2","text":"Booked.","time_to_first_token_ms":900}"#
+            ))
+        #expect(conversation.turns.filter(\.speaker.isAgent).map(\.isDone) == [true, true])
+        #expect(conversation.state == .idle)
+    }
+
+    /// A reply whose tools the router stopped, as when the person stopped the reply while they
+    /// ran, is carried on by no turn: it ends once none of its calls is left.
+    @Test func aReplyWhoseCallsWereAllStoppedEnds() throws {
+        var conversation = Conversation()
+
+        conversation.apply(try event(#"{"type":"responding","turn_id":"t1"}"#))
+        conversation.apply(try event(Self.call("c1", "refund", "in_progress")))
+        conversation.apply(try event(Self.call("c2", "search", "in_progress")))
+        conversation.apply(
+            try event(
+                #"{"pending_work":true,"type":"responded","turn_id":"t1","text":"","time_to_first_token_ms":0}"#
+            ))
+        conversation.apply(try event(Self.call("c1", "refund", "cancelled", finished: true)))
+        #expect(conversation.state == .responding, "a call of the reply is still running")
+        #expect(conversation.turns.last?.isDone == false)
+
+        conversation.apply(try event(Self.call("c2", "search", "cancelled", finished: true)))
+        #expect(conversation.state == .idle)
+        #expect(conversation.turns.last?.isDone == true)
+    }
+
+    /// A call the person declined is not stopped but answered, by the model in a turn of its
+    /// own, so its reply stays open when it is the last of its calls to end.
+    @Test func aReplyWhoseLastCallThePersonDeclinedStaysOpen() throws {
+        var conversation = Conversation()
+
+        conversation.apply(try event(#"{"type":"responding","turn_id":"t1"}"#))
+        conversation.apply(try event(Self.call("c1", "refund", "waiting")))
+        conversation.apply(try event(Self.call("c2", "search", "in_progress")))
+        conversation.apply(
+            try event(
+                #"{"pending_work":true,"type":"responded","turn_id":"t1","text":"","time_to_first_token_ms":0}"#
+            ))
+        conversation.apply(try event(Self.call("c2", "search", "success", finished: true)))
+        conversation.apply(
+            try event(
+                Self.call("c1", "refund", "cancelled", finished: true, extra: #","rejected_at":"2026-11-19T10:00:08Z","error":"declined""#)
+            ))
+
+        #expect(conversation.state == .responding)
+        #expect(conversation.turns.last?.isDone == false)
+    }
+
+    /// A `tool_call.*` frame of turn `t1`, as `frameOf` writes one.
+    private static func call(
+        _ id: String, _ tool: String, _ status: String, finished: Bool = false, extra: String = ""
+    ) -> String {
+        #"{"type":"tool_call.\#(finished ? "finished" : "started")","tool_call_id":"\#(id)","tool":"\#(tool)","turn_id":"t1","status":"\#(status)","started_at":"2026-11-19T10:00:03Z","duration_ms":0\#(extra)}"#
+    }
+
+    /// The model failing ends the reply it was writing, since nothing more of it comes, keeping
+    /// what it wrote. Another part failing, such as a call's hearing, ends nothing, and the model
+    /// failing while somebody talks leaves them being listened to.
+    @Test func aModelFailureEndsTheReplyItCutShortAndAnotherFailureDoesNot() throws {
+        var conversation = Conversation()
+
+        conversation.apply(try event(#"{"type":"responding","turn_id":"t1"}"#))
+        conversation.apply(try event(#"{"type":"response_delta","turn_id":"t1","text":"Two meetings"}"#))
+        conversation.apply(try event(#"{"context":"stt","error":"no audio","type":"error"}"#))
+        #expect(conversation.turns.last?.isDone == false)
+        #expect(conversation.state == .responding)
+
+        conversation.apply(try event(#"{"context":"llm","error":"the model timed out","type":"error"}"#))
+        #expect(conversation.turns.last?.isDone == true)
+        #expect(conversation.turns.last?.text == "Two meetings")
+        #expect(conversation.state == .idle)
+
+        conversation.apply(try event(#"{"type":"responding","turn_id":"t2"}"#))
+        conversation.apply(try event(#"{"type":"hearing","text":"wait"}"#))
+        conversation.apply(try event(#"{"context":"llm","error":"the model timed out","type":"error"}"#))
+        #expect(conversation.turns.last?.isDone == true)
+        #expect(conversation.state == .listening)
+    }
+
+    /// `joined` says whether the agent is on the call each time voice starts or stops, wherever
+    /// it was started or stopped; one from a router that does not say changes nothing. Voice
+    /// stopping carries the conversation on in writing, so nothing ends.
+    @Test func joinedSaysWhetherTheAgentIsOnTheCall() throws {
+        var conversation = Conversation()
+
+        conversation.apply(try event(#"{"type":"joined","at":"2026-09-02T17:00:00Z","on_call":true}"#))
+        #expect(conversation.isOnCall)
+
+        conversation.apply(try event(#"{"type":"joined","at":"2026-09-02T17:01:00Z"}"#))
+        #expect(conversation.isOnCall, "a router that does not say")
+
+        conversation.apply(try event(#"{"type":"joined","at":"2026-09-02T17:05:00Z","on_call":false}"#))
+        #expect(!conversation.isOnCall)
+        #expect(conversation.state == .idle)
+    }
+
+    /// The session a request's answer brings back was read when the request arrived, so a
+    /// `joined` read since it was sent says more lately whether the agent is on the call. An
+    /// answer to a request sent after that `joined` says so itself.
+    @Test func aJoinedReadSinceARequestWasSentOutranksItsAnswer() throws {
+        var conversation = Conversation()
+        conversation.isOnCall = true
+        let asked = conversation.onCallReports
+
+        conversation.apply(try event(#"{"type":"joined","at":"2026-09-02T17:05:00Z","on_call":false}"#))
+
+        #expect(conversation.isOnCall(answering: "agent:s1", askedAfter: asked) == false)
+        #expect(conversation.isOnCall(answering: "agent:s1", askedAfter: conversation.onCallReports))
+        #expect(conversation.isOnCall(answering: "", askedAfter: conversation.onCallReports) == false)
+    }
+
     /// What `responses.create` shows goes through `asked`, and the router echoing it is not
     /// shown again either.
     @Test func aQuestionAskedIsNotShownTwiceWhenTheRouterEchoesIt() throws {

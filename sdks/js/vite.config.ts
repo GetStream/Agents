@@ -7,6 +7,7 @@ const manifest = JSON.parse(readFileSync(new URL("./package.json", import.meta.u
   version: string;
   exports: Record<string, { default: string }>;
   peerDependencies: Record<string, string>;
+  dependencies: Record<string, string>;
 };
 
 // One entry per subpath in `exports`: "./dist/chat.js" is built from "src/chat.ts".
@@ -17,8 +18,11 @@ const entries = Object.fromEntries(
   }),
 );
 
-// The peers stay the app's own copies, and Node's modules stay Node's.
-const peers = Object.keys(manifest.peerDependencies);
+// The peers stay the app's own copies, and Node's modules stay Node's. So does the one
+// dependency: `StateStore` is a class with protected members, which TypeScript tells apart by
+// where it was declared, so a copy built in here would not be the one Stream's other packages
+// hand to `useStateStore`.
+const peers = [...Object.keys(manifest.peerDependencies), ...Object.keys(manifest.dependencies)];
 
 export default defineConfig({
   define: { __SDK_VERSION__: JSON.stringify(manifest.version) },

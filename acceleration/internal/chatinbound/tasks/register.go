@@ -1,7 +1,7 @@
-package tasks
+package chatinboundtasks
 
 import (
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 // Deps supplies the handler dependencies for Stream Chat inbound tasks.
@@ -10,8 +10,8 @@ type Deps struct {
 }
 
 // Register binds Stream Chat inbound tasks to reg.
-func Register(reg *async.Registry, deps Deps) {
+func Register(reg *tasks.Registry, deps Deps) {
 	if deps.Dispatcher != nil {
-		async.Register(reg, &DispatchMessageHandler{Dispatcher: deps.Dispatcher})
+		tasks.Register(reg, &DispatchMessageHandler{Dispatcher: deps.Dispatcher})
 	}
 }

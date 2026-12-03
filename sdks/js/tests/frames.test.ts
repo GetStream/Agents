@@ -104,9 +104,10 @@ describe("get_video_frames", () => {
   it("answers with the frames the camera showed, and what they are", async () => {
     const [session, connection] = await opened();
     const now = Date.now();
-    session.cameraFrames = new CameraFrames();
-    session.cameraFrames.record("AAAA", now - 600);
-    session.cameraFrames.record("BBBB", now - 100);
+    const frames = new CameraFrames();
+    session.provideCameraFrames(frames);
+    frames.record("AAAA", now - 600);
+    frames.record("BBBB", now - 100);
 
     connection.send(asked(now, 2));
 
@@ -135,9 +136,30 @@ describe("get_video_frames", () => {
     await session.close();
   });
 
+  it("answers from whoever provided frames last, and an earlier one letting go changes nothing", async () => {
+    const [session, connection] = await opened();
+    const earlier = new CameraFrames();
+    const later = new CameraFrames();
+    const stopEarlier = session.provideCameraFrames(earlier);
+    const stopLater = session.provideCameraFrames(later);
+    later.record("BBBB", Date.now());
+
+    stopEarlier();
+    connection.send(asked(Date.now(), 1));
+    const shown = (await connection.next())["output"] as { type: string }[];
+    assert.equal(shown.filter((part) => part.type === "image_url").length, 1, "the later one's frame");
+
+    // Let go of, the session no longer answers: a video worker may be the one asked.
+    stopLater();
+    connection.send(asked(Date.now(), 1));
+    connection.send({ type: "tool_call", id: "marker", name: "nobody_runs_this", arguments: "{}" });
+    await session.close();
+    assert.deepEqual(await connection.next(), { type: "close" });
+  });
+
   it("says nothing recent was shown as the answer, not as an error", async () => {
     const [session, connection] = await opened();
-    session.cameraFrames = new CameraFrames();
+    session.provideCameraFrames(new CameraFrames());
 
     connection.send(asked(Date.now(), 1));
 
@@ -154,8 +176,9 @@ describe("get_video_frames", () => {
       run: () => "pong",
     });
     const [session, connection] = await opened(tools);
-    session.cameraFrames = new CameraFrames();
-    session.cameraFrames.record("AAAA", Date.now());
+    const frames = new CameraFrames();
+    session.provideCameraFrames(frames);
+    frames.record("AAAA", Date.now());
 
     connection.send({ ...asked(Date.now(), 1), run: false });
     connection.send({ type: "tool_call", id: "call_2", name: "ping", arguments: "{}" });

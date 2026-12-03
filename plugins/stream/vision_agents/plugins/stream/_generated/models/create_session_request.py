@@ -124,8 +124,9 @@ class CreateSessionRequest:
             may send it: a consent the chat asks for is only ever for the caller's own connection, shown to the caller
             alone, and bound to the first browser that hands it off, so the URL only decides where the caller's own consent
             lands.
-        search (str | Unset): Omit it and the config decides, or search-fast when there is no config. Server-side only:
-            a device sending it is refused with a 403.
+        search (str | Unset): The model that the session searches the web with, or none for no search tool. If you do
+            not send it, the session uses the value of the config, or search-fast without a config. Server-side only: a
+            device sending it is refused with a 403.
         start_voice (bool | Unset): Start voice as the session opens, as startSessionVoice does: the agent joins the
             call named in call, else agent:<session id>, which joining creates, and returns once it is there. Left out, the
             conversation is held in writing until voice is started. Default: False.

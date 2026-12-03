@@ -327,6 +327,34 @@ func (s *TransferSuite) TestAKnowledgeBaseOfPagesLeavesOnlyTheInstructionsToTran
 	}
 }
 
+// An agent whose config names no search goes without the tool on a deployment that routes
+// one, and the session does not count as one that searches.
+func (s *TransferSuite) TestAnAgentThatNamesNoSearchIsNotOfferedIt() {
+	s.searchesWeb = true
+	s.manager = s.manages()
+	s.model.calls = nil
+	spec := FromConfig(store.AgentConfig{ID: "cfg-1", Instructions: "Be brief.",
+		Models: store.AgentModels{Search: "none"},
+		Calls:  store.AgentCalls{Transfer: &store.TransferSettings{Enabled: true}}})
+	spec.CustomerID, spec.CallType, spec.CallID = s.customer, "default", "phone-"+uuid.NewString()
+	spec.LLMTarget, spec.STTTarget, spec.TTSTarget = "en-low-latency", "en-low-latency", "en-low-latency"
+	spec.Phone = &PhoneSpec{Number: s.number}
+	created, err := s.manager.Create(s.ctx, spec)
+	s.Require().NoError(err)
+	s.Require().Eventually(func() bool { return s.edge != nil }, settleFor, 10*time.Millisecond)
+	s.edge.inbound <- agent.InboundAudio{Participant: caller, Audio: audio.PcmData{Samples: make([]int16, 320), SampleRate: 16_000, Channels: 1}}
+	s.ears.emitter.Send(stt.Transcript{Participant: caller, Mode: stt.ModeFinal, Text: "hello", Language: "en", Confidence: 1})
+	s.Require().Eventually(func() bool { return len(s.model.requests()) == 1 && !created.Busy() },
+		settleFor, 10*time.Millisecond, "the caller was never answered")
+
+	offered := s.model.requests()[0].Tools
+	s.True(slices.ContainsFunc(offered, func(tool llm.Tool) bool { return tool.Name == "transfer" }),
+		"the agent was not offered the tools of its call")
+	s.False(slices.ContainsFunc(offered, func(tool llm.Tool) bool { return tool.Name == "search" }),
+		"an agent that names no search was offered it")
+	s.False(s.manager.searching(created.Spec()), "a session that names no search counts as one that searches")
+}
+
 // A session with no phone line is never offered transfer, so a database that cannot say
 // whether its knowledge base has pages does not stop it opening.
 func (s *TransferSuite) TestOnlyASessionOnAPhoneLineAsksWhetherItsKnowledgeBaseHasPages() {

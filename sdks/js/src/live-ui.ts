@@ -2,7 +2,7 @@ import type { Turn, TurnUI } from "./conversation.js";
 import { messageField } from "./message-field.js";
 
 /**
- * Overlays 0ms WebSocket `ui_delta` / `ui_completed` state from `session.conversation`
+ * Overlays 0ms WebSocket `ui_delta` / `ui_completed` state from the turns of `session.state`
  * onto Stream Chat assistant messages while they stream, handing off without a flicker
  * once Stream Chat's durable `custom.ai_ui` settles (`status: "complete"`).
  */
@@ -27,7 +27,7 @@ export class LiveUI {
   }
 
   /**
-   * @internal Folds the current `session.conversation` turns in and reports whether what it
+   * @internal Folds the current turns of `session.state` in and reports whether what it
    * overlays changed. A turn whose UI went, such as a reply the prompt injection screen refused,
    * or that is no longer there, loses its card here too: it would otherwise still show over the
    * reply, and be held for as long as this is.

@@ -1751,6 +1751,30 @@ func (s *SessionSuite) TestReconnectedVoiceToolHostReceivesOnlyPendingRequests()
 	}
 }
 
+// A hold that comes after the call stopped running, as when an interruption cancelled it first,
+// is answered with the call's cancel under its whole id, which a provider's may make longer than
+// an id repeated back: its runner matches it to the tool_call and stops.
+func (s *SessionSuite) TestAHoldTooLateCancelsAKnownCallUnderItsWholeID() {
+	s.manages()
+	created := s.joins(Spec{Tools: []harness.Tool{{Name: "lookup_order", Description: "find an order"}}})
+	events, detach := created.Watch()
+	defer detach()
+	ctx, cancel := context.WithCancel(s.ctx)
+	defer cancel()
+	long := "call-" + strings.Repeat("x", 200)
+	go func() {
+		_, _ = created.tools.Run(ctx, llm.ToolCall{ID: long, TurnID: "turn-one", Name: "lookup_order", Arguments: "{}"})
+	}()
+	s.Require().NotNil(awaitToolCall(events))
+
+	s.False(created.HoldTool(long, long[:128]), "the agent runs no such call")
+
+	cancelled := awaitToolCall(events)
+	s.Require().NotNil(cancelled)
+	s.True(cancelled.Cancel)
+	s.Equal(long, cancelled.ID)
+}
+
 func (s *SessionSuite) TestCancelledAndExpiredToolsAreNotPending() {
 	for _, expired := range []bool{false, true} {
 		ctx, cancel := context.WithCancel(context.Background())

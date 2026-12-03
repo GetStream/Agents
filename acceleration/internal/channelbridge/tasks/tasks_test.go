@@ -1,4 +1,4 @@
-package tasks_test
+package bridgetasks_test
 
 import (
 	"context"
@@ -7,10 +7,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async/asynctest"
-	bridgetasks "github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks/taskstest"
 )
 
 type fakeSender struct {
@@ -23,11 +23,11 @@ func (f *fakeSender) SendAsyncReply(_ context.Context, reply conversation.Finish
 }
 
 func TestSendReplyWithAsynctest(t *testing.T) {
-	tr := asynctest.New(t)
+	tr := taskstest.New(t)
 	fake := &fakeSender{}
 	bridgetasks.Register(tr.Registry(), bridgetasks.Deps{Sender: fake})
 
-	_, err := async.Enqueue(context.Background(), tr, bridgetasks.SendReply{
+	_, err := tasks.Enqueue(context.Background(), tr, bridgetasks.SendReply{
 		Customer:  "cust-1",
 		CID:       "messaging:thread-1",
 		MessageID: "m-1",
@@ -37,8 +37,8 @@ func TestSendReplyWithAsynctest(t *testing.T) {
 
 	require.Len(t, fake.sent, 1)
 	assert.Equal(t, "hello external", fake.sent[0].Text)
-	recs := asynctest.Recorded[bridgetasks.SendReply](tr)
+	recs := taskstest.Recorded[bridgetasks.SendReply](tr)
 	require.Len(t, recs, 1)
-	assert.Equal(t, async.QueueWebhooks, recs[0].Queue)
-	assert.Equal(t, async.ScopeGlobal, recs[0].Scope)
+	assert.Equal(t, tasks.QueueWebhooks, recs[0].Queue)
+	assert.Equal(t, tasks.ScopeGlobal, recs[0].Scope)
 }

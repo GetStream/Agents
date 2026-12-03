@@ -18,7 +18,7 @@ import (
 	"github.com/uptrace/bun"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
-	chatinboundtasks "github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation/chattest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
@@ -66,9 +66,9 @@ func (s *ChatEpisodesSuite) SetupSuite() {
 	s.chatInbounds.keys(&s.RouterSuite)
 	s.deploymentKnown = true
 	s.database = "chatcards"
-	s.RouterSuite.SetupSuite()
 	s.configReads = &configReads{}
-	s.store.GlobalDB().AddQueryHook(s.configReads)
+	s.queryHooks = append(s.queryHooks, s.configReads)
+	s.RouterSuite.SetupSuite()
 }
 
 func (s *ChatEpisodesSuite) SetupTest() {

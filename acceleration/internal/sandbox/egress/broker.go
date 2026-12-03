@@ -105,6 +105,9 @@ type Broker struct {
 	ttl time.Duration
 	// allowed are options.Allowed as a Record's hosts.
 	allowed []string
+	// sandbox is the Record's Sandbox in every run's record. It is one id per session sandbox, kept
+	// when Daytona makes the sandbox again, so the proxy's limits count all its runs together.
+	sandbox string
 
 	mu sync.Mutex
 	// held are the grants each run's record holds while recorded: from a Prepare that gave the
@@ -151,7 +154,7 @@ func NewBroker(o BrokerOptions) (*Broker, error) {
 		run = min(o.RunTimeout, sandbox.MaxTimeout)
 	}
 	ttl := run + runMargin
-	return &Broker{options: o, proxy: proxy, ttl: ttl, allowed: allowed}, nil
+	return &Broker{options: o, proxy: proxy, ttl: ttl, allowed: allowed, sandbox: rand.Text()}, nil
 }
 
 // allowedHost is a config's allowed domain as a Record's host: lower case, without a trailing
@@ -342,7 +345,7 @@ func (b *Broker) deadEnv() map[string]string {
 }
 
 func (b *Broker) record(grants []held) Record {
-	record := Record{Session: b.options.Session, Allowed: b.allowed}
+	record := Record{Session: b.options.Session, Sandbox: b.sandbox, Allowed: b.allowed}
 	for _, h := range grants {
 		record.Grants = append(record.Grants, h.entry)
 	}

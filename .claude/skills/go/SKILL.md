@@ -14,8 +14,8 @@ Before any change to Go code or Go tests, read the file for what you change, by 
 - A table, a column, a query, a model, a repository or a Redis key: `.claude/skills/go/store.md`.
 - A log line, or a value that you log: `.claude/skills/go/logging.md`.
 - A goroutine or background work: `.claude/skills/go/async.md`.
-- What an HTTP request accepts (a request field, a struct tag, a `Resolve` rule):
-  `.claude/skills/go/api.md`.
+- What an HTTP request accepts (a request field, a struct tag, a `Resolve` rule), or a
+  description of the API (a `doc:` tag, the summary of an operation): `.claude/skills/go/api.md`.
 - A test: `.claude/skills/go-testing/SKILL.md`, and also the file above for what the test checks.
 
 ## Rules

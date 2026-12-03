@@ -26,9 +26,14 @@ export interface Resumption {
  *   the last dial failed with.
  * - `offline`: it dropped while the device has no network. Nothing is dialled until it has.
  * - `disconnected`: it will not come back by itself. `reason` says why: `closed` by this side,
- *   `ended` by the router (or the conversation is over), `refused` by the router, `gave_up`
- *   after trying for as long as it was allowed to, or `unwatched`, a session opened with
- *   `watch: false`. `cause` is the error behind it, when there was one.
+ *   which ended the conversation, `detached`, this client let go of a conversation that goes
+ *   on, `ended` by the router (or the conversation is over), `refused` by the router,
+ *   `gave_up` after trying for as long as it was allowed to, or `unwatched`, a session opened
+ *   with `watch: false`. `cause` is the error behind it, when there was one. One more is named
+ *   and not yet given: `signed_out`, the person the session was opened as signed out.
+ *
+ * More kinds and reasons can be added in a minor release: a `switch` over either needs a
+ * `default`.
  */
 export type ConnectionState =
   | { readonly kind: "connecting" }
@@ -43,7 +48,7 @@ export type ConnectionState =
   | { readonly kind: "offline"; readonly since: number; readonly cause: Error }
   | {
       readonly kind: "disconnected";
-      readonly reason: "closed" | "ended" | "refused" | "gave_up" | "unwatched";
+      readonly reason: "closed" | "ended" | "refused" | "gave_up" | "unwatched" | "detached" | "signed_out";
       readonly cause?: Error;
     };
 
@@ -111,48 +116,6 @@ export function reconnectOptionsOf(given: false | ReconnectOptions | undefined):
     );
   }
   return resolved;
-}
-
-/**
- * Where a socket to the router is: `session.connection`, `dispatch.connection`.
- *
- * `get` and `subscribe` are bound, so a page can hand them over as they are:
- *
- * ```ts
- * const connection = useSyncExternalStore(session.connection.subscribe, session.connection.get);
- * ```
- */
-export class SocketConnection {
-  private snapshot: ConnectionState;
-  private readonly listeners = new Set<() => void>();
-
-  constructor(initial: ConnectionState) {
-    this.snapshot = Object.freeze(initial);
-  }
-
-  /** Where the socket is now. The same object until it changes. */
-  readonly get = (): ConnectionState => this.snapshot;
-
-  /** Calls `listener` whenever the state changes. It returns what stops it. */
-  readonly subscribe = (listener: () => void): (() => void) => {
-    this.listeners.add(listener);
-    return () => {
-      this.listeners.delete(listener);
-    };
-  };
-
-  /** @internal Moves to `next`. */
-  set(next: ConnectionState): void {
-    this.snapshot = Object.freeze(next);
-    for (const listener of [...this.listeners]) {
-      try {
-        listener();
-      } catch (cause) {
-        // Set on the socket's own read, which one listener's mistake must not stop.
-        reportListenerError(cause);
-      }
-    }
-  }
 }
 
 /**
