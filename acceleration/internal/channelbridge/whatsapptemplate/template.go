@@ -1,0 +1,225 @@
+// Package whatsapptemplate fills an approved WhatsApp message template with an agent's variables
+// and builds the body Meta's Cloud API sends it with. It makes no request itself.
+package whatsapptemplate
+
+import (
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
+)
+
+// Template is one message template as Meta's message_templates answers it
+// (https://developers.facebook.com/documentation/business-messaging/whatsapp/reference/whatsapp-business-account/message-template-api).
+type Template struct {
+	Name     string `json:"name"`
+	Language string `json:"language"`
+	// Status is one of Meta's template statuses; only APPROVED can be sent.
+	Status string `json:"status"`
+	// Category is MARKETING, UTILITY or AUTHENTICATION (templates/template-categorization).
+	Category   string      `json:"category"`
+	Components []component `json:"components"`
+}
+
+// component is a HEADER, BODY, FOOTER, BUTTONS or CAROUSEL of a template
+// (https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/components).
+type component struct {
+	Type    string   `json:"type"`
+	Format  string   `json:"format"`
+	Text    string   `json:"text"`
+	Buttons []button `json:"buttons"`
+}
+
+type button struct {
+	Type string `json:"type"`
+	URL  string `json:"url"`
+}
+
+// Refusal is a template the router does not send. Its message is written for the model and says
+// what to change.
+type Refusal struct{ message string }
+
+func (r *Refusal) Error() string { return r.message }
+
+func refuse(format string, args ...any) *Refusal {
+	return &Refusal{message: fmt.Sprintf(format, args...)}
+}
+
+// approved is the only status Meta sends a template in: "Templates must have a status of APPROVED
+// before they can be sent in template messages"
+// (https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/overview).
+const approved = "APPROVED"
+
+// headerKey prefixes the variable of a text header, since a positional header and the body both
+// number their parameters from {{1}}. A named parameter has only lowercase letters and
+// underscores (templates overview, «Named parameters»), so the dot cannot clash with a body name.
+const headerKey = "header."
+
+// placeholder is a parameter in a header or body text: {{1}} when positional, {{first_name}}
+// when named (templates overview, «Parameter formats»).
+var placeholder = regexp.MustCompile(`\{\{([a-z0-9_]+)\}\}`)
+
+// positional is a parameter Meta takes by its place in the text, with no parameter_name.
+var positional = regexp.MustCompile(`^[0-9]+$`)
+
+// shownValueLimit keeps a name the model made up short in a refusal, as the API does with
+// refusedValueLimit.
+const shownValueLimit = 200
+
+// Find returns the template called name in language from Meta's answer to
+// GET /{waba_id}/message_templates, which lists templates under data.
+func Find(answer []byte, name, language string) (Template, error) {
+	var list struct {
+		Data []Template `json:"data"`
+	}
+	if err := json.Unmarshal(answer, &list); err != nil {
+		return Template{}, stack.Wrap(fmt.Errorf("whatsapptemplate: read message_templates answer: %w", err))
+	}
+	for _, t := range list.Data {
+		if t.Name == name && t.Language == language {
+			return t, nil
+		}
+	}
+	return Template{}, stack.Wrap(refuse("the template %q in language %q does not exist on this WhatsApp account: "+
+		"check its name and language", cut(name), cut(language)))
+}
+
+// slot is one parameter the template needs: the key the agent gives its value under, and the
+// component Meta takes it in.
+type slot struct {
+	key       string
+	component string
+	name      string
+}
+
+// Fill checks variables against the template and returns the message that sends it to the
+// person's WhatsApp number. A body variable is keyed by its name ("1", "first_name"), the
+// variable of a text header by "header." and its name ("header.1").
+func (t Template) Fill(variables map[string]string, to string) (Message, error) {
+	if t.Status != approved {
+		return Message{}, stack.Wrap(refuse("the template %q has the status %q and cannot be sent: use an approved template",
+			t.Name, t.Status))
+	}
+	slots, refusal := t.slots()
+	if refusal != nil {
+		return Message{}, stack.Wrap(refusal)
+	}
+	if refusal := t.check(slots, variables); refusal != nil {
+		return Message{}, stack.Wrap(refusal)
+	}
+	return t.message(slots, variables, to), nil
+}
+
+// slots lists the template's parameters in the order Meta takes them, or refuses a template that
+// needs more than text: Meta's send body would need a media id, a URL part, a flow or a card.
+func (t Template) slots() ([]slot, *Refusal) {
+	var slots []slot
+	for _, c := range t.Components {
+		switch c.Type {
+		case "HEADER":
+			// A media header (IMAGE, VIDEO, GIF, DOCUMENT) or a LOCATION header takes a media id or a
+			// place in the send body (templates/components, «Media header», «Location header»).
+			if c.Format != "TEXT" {
+				return nil, refuse("the template %q has a header of type %q, and only a text header can be sent: "+
+					"use another template", t.Name, c.Format)
+			}
+			slots = append(slots, textSlots("header", headerKey, c.Text)...)
+		case "BODY":
+			slots = append(slots, textSlots("body", "", c.Text)...)
+		case "FOOTER":
+			// A footer is fixed text with no parameters (templates/components, «Footer»).
+		case "BUTTONS":
+			if refusal := t.buttons(c.Buttons); refusal != nil {
+				return nil, refusal
+			}
+		case "CAROUSEL":
+			return nil, refuse("the template %q is a carousel, which this tool cannot send: use another template", t.Name)
+		default:
+			return nil, refuse("the template %q has a component of type %q, which this tool cannot send: "+
+				"use another template", t.Name, c.Type)
+		}
+	}
+	return slots, nil
+}
+
+// buttons refuses a button that takes a value in the send body. A URL button with a fixed URL,
+// a phone number button and a quick reply button take none: Meta's utility template example has
+// all three and sends only the header and the body
+// (https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/utility-templates/utility-templates).
+func (t Template) buttons(buttons []button) *Refusal {
+	for _, b := range buttons {
+		switch b.Type {
+		case "URL":
+			if strings.Contains(b.URL, "{{") {
+				return refuse("the template %q has a URL button with a variable, which this tool cannot fill: "+
+					"use another template", t.Name)
+			}
+		case "PHONE_NUMBER", "QUICK_REPLY":
+		case "FLOW":
+			return refuse("the template %q opens a WhatsApp Flow, which this tool cannot send: use another template", t.Name)
+		default:
+			// COPY_CODE, OTP, CATALOG and MPM buttons take a value when sent, and a type Meta adds
+			// later may too, so any other button is refused rather than sent without it.
+			return refuse("the template %q has a button of type %q, which this tool cannot send: use another template",
+				t.Name, b.Type)
+		}
+	}
+	return nil
+}
+
+// textSlots lists the parameters of a header or body text in the order they appear, the order
+// Meta takes positional values in (templates overview, «Positional parameters»).
+func textSlots(component, prefix, text string) []slot {
+	var slots []slot
+	for _, m := range placeholder.FindAllStringSubmatch(text, -1) {
+		slots = append(slots, slot{key: prefix + m[1], component: component, name: m[1]})
+	}
+	return slots
+}
+
+// check refuses variables that do not match the template's parameters, naming each one to give and
+// each one to remove, so Meta never answers 132000 for a missing value.
+func (t Template) check(slots []slot, variables map[string]string) *Refusal {
+	var missing, extra []string
+	needed := map[string]bool{}
+	for _, s := range slots {
+		if needed[s.key] {
+			continue
+		}
+		needed[s.key] = true
+		if variables[s.key] == "" {
+			missing = append(missing, braced(s.key))
+		}
+	}
+	for key := range variables {
+		if !needed[key] {
+			extra = append(extra, braced(key))
+		}
+	}
+	slices.Sort(extra)
+	switch {
+	case len(missing) > 0 && len(extra) > 0:
+		return refuse("the variables do not match the template %q: give a value for %s and remove %s",
+			t.Name, strings.Join(missing, ", "), strings.Join(extra, ", "))
+	case len(missing) > 0:
+		return refuse("the variables do not match the template %q: give a value for %s", t.Name, strings.Join(missing, ", "))
+	case len(extra) > 0:
+		return refuse("the variables do not match the template %q: remove %s", t.Name, strings.Join(extra, ", "))
+	}
+	return nil
+}
+
+func braced(key string) string {
+	return "{{" + cut(key) + "}}"
+}
+
+// cut shortens a value the model made up to shownValueLimit characters.
+func cut(value string) string {
+	if runes := []rune(value); len(runes) > shownValueLimit {
+		return string(runes[:shownValueLimit])
+	}
+	return value
+}
