@@ -973,6 +973,10 @@ type ScheduledTaskOutcome struct {
 	NextRunAt           *time.Time
 	State               string
 	ConsecutiveFailures int
+	// OnlyRunning writes the run only while it is still running, for a writer that cannot
+	// tell what was written to it already, such as a worker recovering from a panic: a run a
+	// pause wrote missed, or one settled before the claim, is left as it is.
+	OnlyRunning bool
 }
 
 // Finish records an occurrence's outcome and, under the
@@ -1001,10 +1005,14 @@ func (r *ScheduledTasks) Finish(ctx context.Context, customerID, runID, leasedBy
 		} else {
 			run.Error = nil
 		}
-		if _, err := tx.NewUpdate().Model(&run).
+		update := tx.NewUpdate().Model(&run).
 			Column("state", "delivered_to", "session_id", "finished_at", "error").
-			Where("id = ?", run.ID).
-			Exec(ctx); err != nil {
+			Where("id = ?", run.ID)
+		if outcome.OnlyRunning {
+			// Checked by the update itself, under the task lock a pause writing the run missed takes.
+			update = update.Where("state = ?", ScheduledTaskRunRunning)
+		}
+		if _, err := update.Exec(ctx); err != nil {
 			return fmt.Errorf("store: finish scheduled task run: %w", err)
 		}
 

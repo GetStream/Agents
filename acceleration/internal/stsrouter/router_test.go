@@ -361,7 +361,7 @@ func (s *STSRouterSuite) TestBuiltProviderCannotClaimFullDuplexAtSessionStart() 
 	s.ErrorContains(err, "declares full_duplex, which its provider cannot express")
 }
 
-func (s *STSRouterSuite) TestFastConversationalLandsOnGemini38Live() {
+func (s *STSRouterSuite) TestFastConversationalLandsOnGemini4Live() {
 	var built []routing.Spec
 	router := s.newStubbedRouter(&built)
 
@@ -371,7 +371,7 @@ func (s *STSRouterSuite) TestFastConversationalLandsOnGemini38Live() {
 
 	s.Require().Len(built, 1)
 	s.Equal("gemini", session.Provider())
-	s.Equal("gemini-3.8-live", built[0].Model, "the conversation nobody picked a model for gets the one the pin names")
+	s.Equal("gemini-4-live", built[0].Model, "the conversation nobody picked a model for gets the one the pin names")
 }
 
 func (s *STSRouterSuite) TestAVoiceIdInAnOverwriteDoesNotNarrowTheShortcutAsOnBase() {
@@ -390,7 +390,7 @@ func (s *STSRouterSuite) TestAVoiceIdInAnOverwriteDoesNotNarrowTheShortcutAsOnBa
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = session.Close() })
 
-	s.Equal("gemini/gemini-3.8-live", session.Provider()+"/"+session.Model())
+	s.Equal("gemini/gemini-4-live", session.Provider()+"/"+session.Model())
 	s.Require().Len(built, 1)
 	s.Empty(built[0].Voice, "the overwrite is not the spec's voice for STS")
 }

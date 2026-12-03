@@ -123,7 +123,7 @@ private suspend fun Backend.attempt(
     val url = url(*path.toTypedArray(), query = query)
     leaving(true)
     return try {
-        http.request(url) {
+        http().request(url) {
             this.method = method
             headers.forEach { (name, value) -> header(name, value) }
             if (once) {

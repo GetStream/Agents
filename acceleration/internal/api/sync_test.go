@@ -14,6 +14,7 @@ import (
 
 	"github.com/uptrace/bun"
 
+	simulationpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/simulations/payload"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/providers"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -51,10 +52,10 @@ func TestSyncSuite(t *testing.T) {
 // one. Seeding is idempotent, so suites running beside this one see the same rows.
 func (s *SyncSuite) SetupSuite() {
 	s.speechToSpeech = true
+	s.between = &beforeQuery{}
+	s.queryHooks = append(s.queryHooks, s.between)
 	s.RouterSuite.SetupSuite()
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), providers.FS))
-	s.between = &beforeQuery{}
-	s.store.GlobalDB().AddQueryHook(s.between)
 }
 
 // SetupTest gives every test an app of its own, because a sync is named by what the agent
@@ -567,7 +568,7 @@ func (s *SyncSuite) TestASyncedDirectorysSimulationsAreFoundByNameAndForgottenWh
 	s.Require().Len(stored, 2)
 	changed := stored["change of order"]
 	s.Equal(3, changed.Variations)
-	s.Equal(SimulationModeText, changed.Mode)
+	s.Equal(simulationpayload.SimulationModeText, changed.Mode)
 
 	s.sync(map[string]any{
 		"name": "deli", "hash": "v2",
@@ -579,7 +580,7 @@ func (s *SyncSuite) TestASyncedDirectorysSimulationsAreFoundByNameAndForgottenWh
 	s.Require().Len(stored, 1, "a simulation no longer declared is deleted")
 	s.Equal(changed.Id, stored["change of order"].Id, "found by name, so its runs stay attached")
 	s.Equal("One wrap, no fries.", stored["change of order"].Assertion)
-	s.Equal(SimulationModeAudio, stored["change of order"].Mode)
+	s.Equal(simulationpayload.SimulationModeAudio, stored["change of order"].Mode)
 
 	s.sync(map[string]any{"name": "deli", "hash": "v3"})
 	s.Len(s.simulations(first.Config.Id), 1, "a directory with no simulations/ leaves them alone")
@@ -902,11 +903,11 @@ func (s *SyncSuite) sync(declaration map[string]any) SyncAgentResult {
 }
 
 // simulations are the app's simulations of one config, by name.
-func (s *SyncSuite) simulations(configID string) map[string]Simulation {
-	var listed []Simulation
+func (s *SyncSuite) simulations(configID string) map[string]simulationpayload.Simulation {
+	var listed []simulationpayload.Simulation
 	s.Require().Equal(http.StatusOK,
 		s.serverClient.do(http.MethodGet, "/v1/agents/simulations", nil, &listed))
-	named := map[string]Simulation{}
+	named := map[string]simulationpayload.Simulation{}
 	for _, simulation := range listed {
 		if simulation.ConfigId == configID {
 			named[simulation.Name] = simulation

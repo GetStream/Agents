@@ -86,8 +86,16 @@ public data class GuestOptions(
  * expiry says, and one holding another was renewed since, so it is handed back. Such a renewal
  * runs behind a request rather than for the app, so a store that no longer holds what it was
  * renewed from (the guest was forgotten meanwhile) is left as it is, and the renewal is refused.
+ *
+ * [anonymously] is whether the router is asked with no token, decided from who is set now unless
+ * the caller decided it already.
  */
-internal suspend fun Backend.guest(options: GuestOptions, store: GuestStore?, refused: String? = null): Guest {
+internal suspend fun Backend.guest(
+    options: GuestOptions,
+    store: GuestStore?,
+    refused: String? = null,
+    anonymously: Boolean = anonymous,
+): Guest {
     val stored = if (options.fresh) null else store?.read()
     val held = stored?.let(::remembered)
     if (held != null && held.token != refused) {
@@ -106,7 +114,6 @@ internal suspend fun Backend.guest(options: GuestOptions, store: GuestStore?, re
         name = options.name,
         custom = options.custom,
     )
-    val anonymously = anonymous
     val mint: suspend () -> GuestSchema = {
         post(listOf("v1", "agents", "guests"), GuestUserRequest.serializer(), request, GuestSchema.serializer(), anonymously)
     }

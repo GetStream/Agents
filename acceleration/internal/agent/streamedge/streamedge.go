@@ -302,6 +302,14 @@ func (e *Edge) SpeechPending() bool { return e.speaker.pending() }
 // agent.Playout.
 func (e *Edge) DropSpeech() { e.speaker.drop() }
 
+// PauseSpeech mutes outgoing audio without throwing away queued frames, satisfying
+// agent.PausablePlayout.
+func (e *Edge) PauseSpeech() { e.speaker.pause() }
+
+// ResumeSpeech resumes sending queued frames after PauseSpeech, satisfying
+// agent.PausablePlayout.
+func (e *Edge) ResumeSpeech() { e.speaker.resume() }
+
 // PlayoutStats counts what the outgoing queue has done with the agent's speech, satisfying
 // agent.PlayoutCounter.
 func (e *Edge) PlayoutStats() agent.PlayoutStats { return e.speaker.stats() }

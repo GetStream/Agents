@@ -1,7 +1,7 @@
-package tasks
+package urlstasks
 
 import (
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 // Deps supplies the service methods invoked by knowledge URL tasks.
@@ -11,13 +11,13 @@ type Deps struct {
 }
 
 // Register binds knowledge URL tasks and the periodic refresh sweep to reg.
-func Register(reg *async.Registry, deps Deps) error {
+func Register(reg *tasks.Registry, deps Deps) error {
 	if deps.Indexer != nil {
-		async.Register(reg, &IndexURLHandler{Indexer: deps.Indexer})
+		tasks.Register(reg, &IndexURLHandler{Indexer: deps.Indexer})
 	}
 	if deps.Refresher != nil {
-		async.Register(reg, &RefreshDueHandler{Refresher: deps.Refresher})
-		if err := async.RegisterPeriodic(reg, "@every 1m", RefreshDue{}); err != nil {
+		tasks.Register(reg, &RefreshDueHandler{Refresher: deps.Refresher})
+		if err := tasks.RegisterPeriodic(reg, "@every 1m", RefreshDue{}); err != nil {
 			return err
 		}
 	}

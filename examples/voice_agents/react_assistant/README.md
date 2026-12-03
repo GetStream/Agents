@@ -6,7 +6,7 @@ Stream token are all swift_assistant's, as they are for the [Android app](../and
 Only the page is here.
 
 ```
-package.json     React and Vite over @stream-io/stream-agents (linked from sdks/js, with
+package.json     React and Vite over @stream-io/stream-agents (0.7.0 and up, with
                  stream-chat 10) and stream-chat-react's AI components (15.0.1 and up)
 connected.html   where a connector's sign-in comes back to
 src/             the page
@@ -41,7 +41,6 @@ it answers no browser of another origin. Tell the page the Stream key in `.env.l
 git ignores:
 
 ```bash
-npm run sdk   # builds the SDK in sdks/js, which this app links
 echo "VITE_STREAM_API_KEY=<the router's STREAM_API_KEY>" > .env.local
 npm install
 npm run dev

@@ -18,6 +18,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channels"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/node"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
@@ -1029,7 +1030,7 @@ func (s *Server) deliverChainReopened(ctx context.Context, delivery scheduledDel
 			return "", "", unpaid(err)
 		}
 		events, detach := created.Watch()
-		go holdUntilAnswered(created, events, detach)
+		goroutine.Go(ctx, func() { holdUntilAnswered(created, events, detach) })
 		return s.deliverChain(ctx, delivery, created)
 	}
 	found, hold, err := s.carryOn(ctx, delivery.SessionID, unpaid, resumed{})

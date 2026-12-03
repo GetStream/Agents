@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,22 +25,26 @@ import (
 type LinkReleaseSuite struct {
 	suite.Suite
 	money *policytest.Money
+	cut   *cancelOnQuery
 }
 
 func TestLinkReleaseSuite(t *testing.T) { suite.Run(t, new(LinkReleaseSuite)) }
 
-func (s *LinkReleaseSuite) SetupSuite() { s.money = policytest.Start(s.T(), "channels_link_release") }
+func (s *LinkReleaseSuite) SetupSuite() {
+	s.cut = &cancelOnQuery{value: `"channel_links"`}
+	s.money = policytest.StartHooked(s.T(), "channels_link_release", []bun.QueryHook{s.cut})
+}
 
 // cancelOnQuery cancels a context when a query containing value starts, as a router shutting
-// down does while a code is being tried.
+// down does while a code is being tried. It cancels nothing until a test stores cancel.
 type cancelOnQuery struct {
 	value  string
-	cancel context.CancelFunc
+	cancel atomic.Pointer[context.CancelFunc]
 }
 
 func (c *cancelOnQuery) BeforeQuery(ctx context.Context, event *bun.QueryEvent) context.Context {
-	if strings.Contains(event.Query, c.value) {
-		c.cancel()
+	if cancel := c.cancel.Load(); cancel != nil && strings.Contains(event.Query, c.value) {
+		(*cancel)()
 	}
 	return ctx
 }
@@ -63,9 +68,8 @@ func (s *LinkReleaseSuite) TestACodeCountedThenCutOffByAShutdownIsGivenBack() {
 	message := Message{From: "+13479018418", Text: "123456"}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	hook := &cancelOnQuery{value: `"channel_links"`, cancel: cancel}
-	s.money.Store.GlobalDB().AddQueryHook(hook)
-	s.T().Cleanup(func() { hook.cancel = func() {} })
+	s.cut.cancel.Store(&cancel)
+	s.T().Cleanup(func() { s.cut.cancel.Store(nil) })
 
 	_, ok := service.identify(ctx, config, account, line, provider, message)
 

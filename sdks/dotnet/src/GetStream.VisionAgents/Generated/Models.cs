@@ -1475,7 +1475,7 @@ namespace GetStream.VisionAgents.Models
         public AgentScheduling? Scheduling { get; set; } = default!;
 
         /// <summary>
-        /// What the agent finds out today's answers with, as a provider/model or a capability shortcut. Empty leaves the default, and a deployment that routes no search offers the tool to nobody either way.
+        /// The model that the agent searches the web with, as a provider/model or a shortcut such as search-fast. Send none to give the agent no search tool. If you do not send it, the agent uses search-fast.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("search")]
         public string? Search { get; set; } = default!;
@@ -6940,7 +6940,7 @@ namespace GetStream.VisionAgents.Models
         public string? ReturnUrl { get; set; } = default!;
 
         /// <summary>
-        /// Omit it and the config decides, or search-fast when there is no config. Server-side only: a device sending it is refused with a 403.
+        /// The model that the session searches the web with, or none for no search tool. If you do not send it, the session uses the value of the config, or search-fast without a config. Server-side only: a device sending it is refused with a 403.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("search")]
         public string? Search { get; set; } = default!;

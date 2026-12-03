@@ -19,6 +19,8 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks/taskstest"
 )
 
 type ContainerSuite struct {
@@ -29,30 +31,36 @@ func TestContainerSuite(t *testing.T) {
 	suite.Run(t, new(ContainerSuite))
 }
 
-// A nil logger that got through would panic only on the rare path that logs.
-func (s *ContainerSuite) TestAMissingLoggerPanicsAndIsNamed() {
-	s.PanicsWithValue("deps: the logger is not wired: set Container.Log", func() { Container{}.Logger() })
+// A controller on a Container built without a logger must still log, not panic on the rare path that logs.
+func (s *ContainerSuite) TestAMissingLoggerFallsBackToTheDefault() {
+	s.Same(slog.Default(), Container{}.Logger())
 }
 
-// A deployment may run without sessions, a database or Stream. A panic here would break operations that handle nil
-// (such as querySessions on a models-only node).
+// A deployment may run without sessions, a database, Stream or a task queue. A panic here would break operations that
+// handle nil (such as querySessions on a models-only node).
 func (s *ContainerSuite) TestALayerADeploymentMayLackIsNil() {
 	s.Nil(Container{}.Sessions())
 	s.Nil(Container{}.Store())
 	s.Nil(Container{}.Stream())
+	s.Nil(Container{}.Tasks())
 }
 
 // A getter that answered nothing would turn a feature off on a deployment that has it.
 func (s *ContainerSuite) TestALayerIsTheOneThatWasWired() {
-	c := Container{
-		SessionManager: new(session.Manager), Database: new(store.Store), StreamClients: new(streamapp.Clients),
-		Log: slog.New(slog.DiscardHandler),
-	}
+	sessions := new(session.Manager)
+	db := new(store.Store)
+	stream := new(streamapp.Clients)
+	tm := tasks.NewManager(taskstest.New(s.T()))
+	logger := slog.New(slog.DiscardHandler)
+	c := New(Options{
+		Sessions: sessions, Store: db, Stream: stream, Tasks: tm, Logger: logger,
+	})
 
-	s.Same(c.SessionManager, c.Sessions())
-	s.Same(c.Database, c.Store())
-	s.Same(c.StreamClients, c.Stream())
-	s.Same(c.Log, c.Logger())
+	s.Same(sessions, c.Sessions())
+	s.Same(db, c.Store())
+	s.Same(stream, c.Stream())
+	s.Equal(tm, c.Tasks())
+	s.Same(logger, c.Logger())
 }
 
 // A feature-specific package imported here would grow Container into a god struct and pull every subsystem into
@@ -67,6 +75,7 @@ func (s *ContainerSuite) TestContainerImportsOnlyCorePackages() {
 		repoPrefix + "acceleration/internal/session":         true,
 		repoPrefix + "acceleration/internal/store":           true,
 		repoPrefix + "acceleration/internal/streamapp":       true,
+		repoPrefix + "acceleration/internal/tasks":           true,
 	}
 
 	names, err := filepath.Glob("*.go")
@@ -129,7 +138,7 @@ func (s *ContainerSuite) TestAnAgentIsLookedUpInTheWiredDatabase() {
 	id := "cfg_1"
 	device := routing.WithCaller(s.T().Context(), routing.Caller{UserID: "anya", Verified: true})
 
-	_, err := Container{Database: new(store.Store), UserTeams: new(userteams.Resolver)}.ConfigFor(device, "app-1", &id, nil)
+	_, err := New(Options{Store: new(store.Store), UserTeams: new(userteams.Resolver)}).ConfigFor(device, "app-1", &id, nil)
 
 	s.Equal(apierr.ErrTeamsUnreadable, err)
 }

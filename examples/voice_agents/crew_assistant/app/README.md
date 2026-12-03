@@ -66,7 +66,6 @@ The agent runs on Stream's hosted Agents.
 
    ```bash
    cd examples/voice_agents/crew_assistant/app
-   npm run sdk   # builds the SDK in sdks/js, which this app links
    npm install
    npx expo run:android   # or: npx expo run:ios
    ```

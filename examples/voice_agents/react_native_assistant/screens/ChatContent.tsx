@@ -28,7 +28,7 @@ import {
 } from 'stream-chat-expo/ai-components';
 import { AIConversation } from 'stream-chat-expo/ai-components/conversation';
 
-import { type Chat, type ChatState, chatStore, keyOf } from '../agent/conversation';
+import { type Chat, type ChatState, keyOf } from '../agent/conversation';
 import { chatOptions, STARTERS } from '../chatOptions';
 import { AnsweringContext, tripComponents } from '../components/TripComponents';
 import { VoiceMode } from '../components/VoiceMode';
@@ -108,7 +108,7 @@ const Starters = ({
   chat: Chat;
   conversation: AIConversationController;
 }) => {
-  const { isEmpty } = useStateStore(chatStore(chat), isEmptySelector);
+  const { isEmpty } = useStateStore(chat.state, isEmptySelector);
   const { pendingMessage } = useAIConversationState(conversation, pendingSelector);
   if (!isEmpty || pendingMessage) return null;
   const onSelect = (text: string) => {
@@ -129,7 +129,7 @@ const Conversation = ({
   conversation: AIConversationController;
 }) => {
   const { agentState } = useAppContext();
-  const { isLoaded } = useStateStore(chatStore(chat), loadedSelector);
+  const { isLoaded } = useStateStore(chat.state, loadedSelector);
 
   // The UI the agent writes for its replies, in A2UI, with the trip planner's own components. One
   // host per conversation, for as long as it shows, so what a reply's UI holds survives scrolling.

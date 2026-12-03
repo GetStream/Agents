@@ -24,7 +24,6 @@ import { AgentConfig } from '../agent/config';
 import {
   type Chat,
   type ChatState,
-  chatStore,
   isAgentReply,
   showsAgentReply,
   whenUsed,
@@ -237,7 +236,7 @@ export const AppProvider = ({ client, children }: PropsWithChildren<{ client: St
   const current = useRef<Opened | undefined>(undefined);
   const chat = opened?.chat;
 
-  const followed = useStateStore(chat ? chatStore(chat) : undefined, selector);
+  const followed = useStateStore(chat?.state, selector);
   const session = followed?.session;
   const awaitingAgent = chat !== undefined && chat === awaitedChat && !followed?.hasShownReply;
 

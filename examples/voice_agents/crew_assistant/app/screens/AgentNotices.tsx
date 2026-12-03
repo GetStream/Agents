@@ -1,17 +1,20 @@
 import { Pressable, StyleSheet, Text } from 'react-native';
 
-import type { Session, SessionState } from '@stream-io/stream-agents';
-import { useStateStore } from 'stream-chat-expo';
+import type { SessionState } from '@stream-io/stream-agents';
+import { useAgentChatSessionState } from '@stream-io/stream-agents/react';
 
-import { type Chat, type ChatState, chatStore } from '../agent/conversation';
+import type { Chat } from '../agent/conversation';
 import { useAppContext } from '../contexts/AppContext';
 
-const sessionSelector = ({ session }: ChatState) => ({ session });
 const failureSelector = ({ failure }: SessionState) => ({ failure });
 
-const Failure = ({ session }: { session: Session }) => {
+/**
+ * Why the open conversation's agent couldn't answer, above the composer, with a way to ask again.
+ * A call that asks first is asked on its step in the conversation, with the approver.
+ */
+export const AgentNotices = ({ chat }: { chat: Chat }) => {
   const { retry } = useAppContext();
-  const { failure } = useStateStore(session.state, failureSelector);
+  const failure = useAgentChatSessionState(chat, failureSelector)?.failure;
   if (!failure) return null;
   return (
     <Pressable accessibilityRole='button' onPress={retry} style={styles.failure}>
@@ -19,15 +22,6 @@ const Failure = ({ session }: { session: Session }) => {
       <Text style={styles.retryText}>Try again</Text>
     </Pressable>
   );
-};
-
-/**
- * Why the open conversation's agent couldn't answer, above the composer, with a way to ask again.
- * A call that asks first is asked on its step in the conversation, with the approver.
- */
-export const AgentNotices = ({ chat }: { chat: Chat }) => {
-  const { session } = useStateStore(chatStore(chat), sessionSelector);
-  return session ? <Failure session={session} /> : null;
 };
 
 const styles = StyleSheet.create({

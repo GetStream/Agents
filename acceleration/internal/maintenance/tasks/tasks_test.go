@@ -1,4 +1,4 @@
-package tasks_test
+package mainttasks_test
 
 import (
 	"context"
@@ -7,13 +7,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async/asynctest"
-	mainttasks "github.com/GetStream/Vision-Agents/acceleration/internal/maintenance/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/maintenance/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks/taskstest"
 )
 
 func TestMaintenanceTasksScopesAndSchedules(t *testing.T) {
-	tr := asynctest.New(t)
+	tr := taskstest.New(t)
 	var ran []string
 	record := func(name string) func(context.Context) error {
 		return func(context.Context) error {
@@ -36,20 +36,20 @@ func TestMaintenanceTasksScopesAndSchedules(t *testing.T) {
 	})
 
 	// Pin scopes and default schedules so shard tables are never swept globally.
-	want := map[string]struct {
-		scope async.Scope
+	want := map[tasks.TaskType]struct {
+		scope tasks.Scope
 		spec  string
 	}{
-		mainttasks.TypePruneDataChanges:       {async.ScopeGlobal, "@hourly"},
-		mainttasks.TypePruneScheduledTasks:    {async.ScopeGlobal, "@hourly"},
-		mainttasks.TypeRedactToolOutput:       {async.ScopeShard, "@every 10m"},
-		mainttasks.TypeSweepPhone:             {async.ScopeShard, "@every 10m"},
-		mainttasks.TypeSweepPhoneOrders:       {async.ScopeGlobal, "@every 10m"},
-		mainttasks.TypeSweepCallLegs:          {async.ScopeShard, "@every 10m"},
-		mainttasks.TypeHealOpenLegs:           {async.ScopeShard, "@every 1m"},
-		mainttasks.TypePollDLC:                {async.ScopeGlobal, "@every 15m"},
-		mainttasks.TypeSweepDaytonaSecrets:    {async.ScopeGlobal, "@hourly"},
-		mainttasks.TypeDrainLegacyChatInbound: {async.ScopeGlobal, "@every 1m"},
+		mainttasks.TypePruneDataChanges:       {tasks.ScopeGlobal, "@hourly"},
+		mainttasks.TypePruneScheduledTasks:    {tasks.ScopeGlobal, "@hourly"},
+		mainttasks.TypeRedactToolOutput:       {tasks.ScopeShard, "@every 10m"},
+		mainttasks.TypeSweepPhone:             {tasks.ScopeShard, "@every 10m"},
+		mainttasks.TypeSweepPhoneOrders:       {tasks.ScopeGlobal, "@every 10m"},
+		mainttasks.TypeSweepCallLegs:          {tasks.ScopeShard, "@every 10m"},
+		mainttasks.TypeHealOpenLegs:           {tasks.ScopeShard, "@every 1m"},
+		mainttasks.TypePollDLC:                {tasks.ScopeGlobal, "@every 15m"},
+		mainttasks.TypeSweepDaytonaSecrets:    {tasks.ScopeGlobal, "@hourly"},
+		mainttasks.TypeDrainLegacyChatInbound: {tasks.ScopeGlobal, "@every 1m"},
 	}
 
 	periodics := tr.Registry().Periodics("")
@@ -61,13 +61,13 @@ func TestMaintenanceTasksScopesAndSchedules(t *testing.T) {
 		assert.Equal(t, exp.spec, p.Spec, "schedule mismatch for %s", p.TaskType)
 	}
 
-	_, err := async.Enqueue(context.Background(), tr, mainttasks.RedactToolOutput{})
+	_, err := tasks.Enqueue(context.Background(), tr, mainttasks.RedactToolOutput{})
 	require.NoError(t, err)
-	_, err = async.Enqueue(context.Background(), tr, mainttasks.SweepPhone{})
+	_, err = tasks.Enqueue(context.Background(), tr, mainttasks.SweepPhone{})
 	require.NoError(t, err)
-	_, err = async.Enqueue(context.Background(), tr, mainttasks.SweepPhoneOrders{})
+	_, err = tasks.Enqueue(context.Background(), tr, mainttasks.SweepPhoneOrders{})
 	require.NoError(t, err)
-	_, err = async.Enqueue(context.Background(), tr, mainttasks.DrainLegacyChatInbound{})
+	_, err = tasks.Enqueue(context.Background(), tr, mainttasks.DrainLegacyChatInbound{})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"redact", "phone", "phone_orders", "legacy_chat"}, ran)
 }

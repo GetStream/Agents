@@ -5,6 +5,7 @@
 
 Stream Agents is a Go backend for building text, voice and video agents.
 You can build AI/agentic apps like Muse, Decagon and Harvey in a day.
+Built for speed & sovereign AI.
 
 #### It's faster to build agents:
 
@@ -20,9 +21,9 @@ You can build AI/agentic apps like Muse, Decagon and Harvey in a day.
 
 #### Sovereign AI
 
-The combination of routing, persistence and memory makes it easy to switch the underlying models.
-Stay in control of how costs scale.
-Start with the frontier models and run your own when it makes sense.
+1. The combination of routing, persistence and memory makes it easy to switch the underlying models.
+2. Stay in control of how costs scale.
+3. Start with the frontier models and run your own when it makes sense.
 
 ## Skill
 
@@ -87,13 +88,6 @@ getstream agents test my-agent
 
 Note that you can also configure agents through the SDKs or dashboard.
 
-### Simulations
-
-Simulations play scripted callers against your agent so you can catch regressions before you ship.
-
-
-https://github.com/user-attachments/assets/8b294cc6-e7cf-45c0-a2c9-122d91e131b5
-
 
 
 
@@ -157,12 +151,25 @@ asyncio.run(client.run_dispatch())
 
 ## Examples / What can you build
 
+Stream's [ask AI](https://getstream.io/) feature runs on this framework. It uses knowledge, skills, connectors and sandbox.
+The sandbox allows it to answer questions about the SDKs code. It replaces Inkeep and Zendesk for us:
+
+https://github.com/user-attachments/assets/c931c5ff-f7fc-4f72-8b18-89f181ddb08a
+
+[Nora is our moderation support agent](https://getstream.io/moderation/). Simple LLM, decision models and traditional classifier models spot abuse.
+Nora then reviews the context of a user's profile, past abuse etc to make a moderation decision.
+
+
+
+* Public and more advanced demos/tutorials coming soon
+
+## Simple Examples
+
 * Simple chat: text, knowledge, skills, function calling, a connector and an MCP server
 * [Simple voice](examples/voice_agents/simple_voice_ai)
 * [Inbound calling](examples/voice_agents/restaurant_orders): answers a restaurant's number and takes an order
 * [Outbound calling](examples/voice_agents/recruiter_voice): rings a candidate and screens them
 * Video: [security camera](examples/video_agents/security_camera), avatar
-* Artemis and Awesome No Moat: coming soon
 
 ## Features included
 
@@ -183,8 +190,10 @@ asyncio.run(client.run_dispatch())
 Agent [simulations](https://getstream.io/agents/docs/simulations-and-evals/) and [monitoring](https://getstream.io/agents/docs/agent-monitoring/) are built-in.
 
 
+Simulations play scripted callers against your agent so you can catch regressions before you ship.
 
-<!-- dashboard screenshot -->
+https://github.com/user-attachments/assets/8b294cc6-e7cf-45c0-a2c9-122d91e131b5
+
 
 ## Cost Transparency
 

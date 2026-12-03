@@ -1,17 +1,17 @@
-// Package tasks defines typed async tasks owned by internal/channels.
-package tasks
+// Package channelstasks defines typed async tasks owned by internal/channels.
+package channelstasks
 
 import (
 	"context"
 	"time"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 const (
 	// TypeAnswerMessage processes one inbound channel message (WhatsApp/SMS/iMessage)
 	// after the webhook request has acknowledged receipt with 202 Accepted.
-	TypeAnswerMessage = "channels:answer_message"
+	TypeAnswerMessage tasks.TaskType = "channels:answer_message"
 
 	// Exceeds channels.runTimeout (10m) so a long turn finishes cleanly instead of
 	// timing out the task and re-running.
@@ -35,13 +35,13 @@ type AnswerMessage struct {
 	Media     int    `json:"media,omitempty"`
 }
 
-func (AnswerMessage) TaskType() string   { return TypeAnswerMessage }
-func (AnswerMessage) Queue() async.Queue { return async.QueueEvents }
-func (AnswerMessage) Scope() async.Scope { return async.ScopeShard }
-func (AnswerMessage) TaskOptions() []async.Option {
-	return []async.Option{
-		async.WithTimeout(answerMessageTimeout),
-		async.WithMaxRetry(answerMessageRetries),
+func (AnswerMessage) TaskType() tasks.TaskType { return TypeAnswerMessage }
+func (AnswerMessage) Queue() tasks.Queue       { return tasks.QueueEvents }
+func (AnswerMessage) Scope() tasks.Scope       { return tasks.ScopeShard }
+func (AnswerMessage) TaskOptions() []tasks.Option {
+	return []tasks.Option{
+		tasks.WithTimeout(answerMessageTimeout),
+		tasks.WithMaxRetry(answerMessageRetries),
 	}
 }
 
