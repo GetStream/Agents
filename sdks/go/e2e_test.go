@@ -441,6 +441,11 @@ func TestAHardQuestionIsHandedToTheThinkingModel(t *testing.T) {
 	}
 }
 
+// sessionListedWithin is how long a new session may take to show up in the session list. A router
+// in another shard lists it from a copy that is shipped every 5 seconds (indexShipEvery in the
+// router's store package), so this leaves room for several shipments.
+const sessionListedWithin = 30 * time.Second
+
 func TestASessionIsRecordedAndCanBeReadBack(t *testing.T) {
 	backend := router(t)
 	agent := chatting(t, agents.Options{Instructions: "You are Jean. Be brief."})
@@ -455,20 +460,33 @@ func TestASessionIsRecordedAndCanBeReadBack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	listed, err := client.QuerySessionsWithResponse(t.Context(), acceleration.SessionQuery{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if listed.JSON200 == nil {
-		t.Fatalf("the router answered %s: %s", listed.Status(), listed.Body)
-	}
 
-	for _, running := range listed.JSON200.Items {
-		if running.Id == session.ID() {
-			return
+	// The router writes a session's row after the session opens, and a router in another shard
+	// lists it from a copy, so the first read can come before the session is in the list.
+	deadline := time.After(sessionListedWithin)
+	poll := time.NewTicker(time.Second)
+	defer poll.Stop()
+	for {
+		listed, err := client.QuerySessionsWithResponse(t.Context(), acceleration.SessionQuery{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if listed.JSON200 == nil {
+			t.Fatalf("the router answered %s: %s", listed.Status(), listed.Body)
+		}
+		for _, running := range listed.JSON200.Items {
+			if running.Id == session.ID() {
+				return
+			}
+		}
+
+		select {
+		case <-poll.C:
+		case <-deadline:
+			t.Fatalf("%s is not among the sessions the router lists, even %s after it opened (the last page held %d)",
+				session.ID(), sessionListedWithin, len(listed.JSON200.Items))
 		}
 	}
-	t.Errorf("%s is not among the sessions the router is holding", session.ID())
 }
 
 func TestSyncStoresTheAgentAndEditsItTheSecondTime(t *testing.T) {
