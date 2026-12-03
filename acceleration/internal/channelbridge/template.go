@@ -223,6 +223,7 @@ type graph struct {
 	scheme core.Scheme
 }
 
+// graphOf is the graph of connection, whose credential scheme puts on each request.
 func (b *Bridge) graphOf(connection store.ConnectorConnection, scheme core.Scheme) graph {
 	ref := core.ConnectionRef{CustomerID: connection.CustomerID, ConnectionID: connection.ID}
 	return graph{client: b.transports.Client(ref, scheme), ref: ref, scheme: scheme}

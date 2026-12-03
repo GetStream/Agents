@@ -410,8 +410,8 @@ func (s *WhatsAppChannelSuite) TestATokenInAPagingLinkIsNotSentAndNotTold() {
 
 // Meta refuses a token that does not work with HTTP 401 and code 190 (a probe of v25.0 with a
 // made-up token on December 3, 2026), and a read refused so moves the connection to
-// needs_reauthorization, as a send does. The control for the read's own check below: the
-// transport moves it on a 401 already, on the base too.
+// needs_reauthorization, as a send does. The transport moves the connection on a 401 by itself,
+// so this holds without the read's own check; the next test covers that check.
 func (s *WhatsAppChannelSuite) TestAReadMetaRefusesForItsTokenMovesTheConnection() {
 	s.refusedRead(&metaRefusal{status: http.StatusUnauthorized, challenge: `OAuth "Facebook Platform" "invalid_token" "synthetic"`,
 		body: `{"error": {"message": "synthetic", "type": "OAuthException", "code": 190}}`})
