@@ -35,7 +35,7 @@ func (s *ValidationDelegatesSuite) TestEveryFieldRefusalIsTheFielderrOneOfItsNam
 	s.Nil(blankProblem(&s.prefix, "name", "text", "is blank"))
 
 	first, second := invalid(&s.prefix, "a", "is wrong", nil), invalid(&s.prefix, "b", "is wrong", nil)
-	s.Equal(fielderr.List(first, nil, second), problems(first, nil, second))
+	s.Equal([]error{first, second}, problems(first, nil, second))
 }
 
 // A delegate pointed at another rule would let a reserved user id through, or refuse an ordinary one.
@@ -55,8 +55,6 @@ func (s *ValidationDelegatesSuite) TestEveryReservedUserIDRuleIsTheReservedidOne
 	ctx = routing.WithCaller(ctx, routing.Caller{UserID: "!anon", ServerSide: true})
 
 	s.True(reservedIDsApply(ctx, "CreateSession"))
-	s.Equal(s.refusal(reservedid.RefuseNewly(ctx, "CreateSession", "user_id", "!anon")),
-		s.refusal(refuseReservedNewly(ctx, "CreateSession", "user_id", "!anon")))
 	s.Equal(s.refusal(reservedid.RefuseActingFor(ctx, "CreateSession")),
 		s.refusal(refuseReservedActingFor(ctx, "CreateSession")))
 }

@@ -250,9 +250,6 @@ func reservedUserIDProblem(prefix *huma.PathBuffer, field, userID string) *huma.
 func refuseReservedActingFor(ctx context.Context, endpoint string) (APIError, bool) {
 	return reservedid.RefuseActingFor(ctx, endpoint)
 }
-func refuseReservedNewly(ctx context.Context, endpoint, field, userID string) (APIError, bool) {
-	return reservedid.RefuseNewly(ctx, endpoint, field, userID)
-}
 func reservedIDsApply(ctx context.Context, endpoint string) bool {
 	return reservedid.Applies(ctx, endpoint)
 }
