@@ -56,6 +56,20 @@ func (s *TemplateAnswersSuite) TestATokenInANextPageIsDropped() {
 	s.Equal("https://graph.facebook.com/v25.0/1/message_templates?after=MjQZD", next)
 }
 
+// A next page whose query cannot be read is refused, since the pair the reader would drop could
+// be the token, and the URL would then reach Meta, the error and the log with it. Defect caught:
+// the query is read with Query(), which drops an unreadable pair, so «access_token=...;x=1» keeps
+// the token.
+func (s *TemplateAnswersSuite) TestANextPageWhoseQueryCannotBeReadIsRefused() {
+	for _, query := range []string{"access_token=synthetic-token;x=1&after=b", "after=b&access_token=synthetic-token%zz", "after=b;access_token=synthetic-token"} {
+		next, err := nextPage([]byte(`{"paging": {"next": "https://graph.facebook.com/v25.0/1/message_templates?` + query + `"}}`))
+
+		s.Require().Error(err, query)
+		s.NotContains(err.Error(), "synthetic-token", query)
+		s.Empty(next, query)
+	}
+}
+
 // The line's token goes with the next page, so a next page anywhere but Graph over HTTPS is
 // refused: plain HTTP, another host, a host that only starts with Graph's, and a URL whose
 // Graph part is a user name.

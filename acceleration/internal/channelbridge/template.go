@@ -321,7 +321,13 @@ func nextPage(answer []byte) (string, error) {
 	if err != nil || next.Scheme != "https" || next.Host != templatesHost {
 		return "", stack.Wrap(errors.New("channelbridge: message_templates paging.next is not a Graph API URL"))
 	}
-	if query := next.Query(); query.Has(tokenParameter) {
+	// Query() silently drops a pair it cannot read, such as one split by a semicolon, and that
+	// pair could be the token: a query that does not parse is refused instead.
+	query, err := url.ParseQuery(next.RawQuery)
+	if err != nil {
+		return "", stack.Wrap(errors.New("channelbridge: message_templates paging.next has a query that cannot be read"))
+	}
+	if query.Has(tokenParameter) {
 		query.Del(tokenParameter)
 		next.RawQuery = query.Encode()
 	}
