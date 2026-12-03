@@ -6,26 +6,6 @@ import (
 	"strings"
 )
 
-// Codes a failure is told apart by when its type alone does not say enough. Other codes of
-// this kind are still in internal/api.
-const (
-	codeMissingCustomer   = "missing_customer"
-	CodeNotConfigured     = "not_configured"
-	CodeInvalidTimezone   = "invalid_timezone"
-	CodeCallUnanswered    = "call_unanswered"
-	codeToolNotConfigured = "tool_not_configured"
-	// Admission's refusals about money.
-	CodeAccountSuspended    = "account_suspended"
-	CodeInsufficientCredits = "insufficient_credits"
-	CodeTopUpRequired       = "top_up_required"
-	CodeSystemLimitReached  = "system_limit_reached"
-	CodeSpendLimitReached   = "spend_limit_reached"
-	CodeUserLimitReached    = "user_limit_reached"
-	// CodeSpendCheckUnavailable is billable work refused while this router cannot share what it
-	// holds with the others.
-	CodeSpendCheckUnavailable = "spend_check_unavailable"
-)
-
 // New is a failure of errorType with the code of its type. A failure a client
 // tells apart by more than its type is an APIError value of its own, with a code of its own.
 func New(errorType ErrorType, message string) APIError {

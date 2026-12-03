@@ -11,6 +11,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
@@ -18,8 +19,8 @@ import (
 
 // The codes the grant operations answer beside the limits' own.
 const (
-	codeInvalidExpiry  = "invalid_expiry"
-	codeTooManyGrants  = "too_many_grants"
+	codeInvalidExpiry  = apierr.CodeInvalidExpiry
+	codeTooManyGrants  = apierr.CodeTooManyGrants
 	longestGrant       = 366 * 24 * time.Hour
 	grantReasonMaximum = 500
 )
