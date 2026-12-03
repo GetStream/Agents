@@ -1,5 +1,7 @@
-import type { ToolApprovalRequest, Turn } from "@stream-io/stream-agents";
-import type { VoiceSnapshot } from "@stream-io/stream-agents/video";
+import { StateStore } from "@stream-io/state-store";
+import type { SessionState, ToolApprovalRequest, Turn } from "@stream-io/stream-agents";
+import { useSessionState, useStateStore } from "@stream-io/stream-agents/react";
+import type { VoiceState } from "@stream-io/stream-agents/video";
 import type { Call, StreamVideoParticipant } from "@stream-io/video-client";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -20,8 +22,8 @@ import { createOpenUIRenderer } from "stream-chat-react/openui";
 import type { Session } from "@stream-io/stream-agents";
 import { Captions, type Caption } from "./captions";
 import { CameraIcon, CameraOffIcon, CloseIcon, HangUpIcon, MicIcon, MicOffIcon } from "./icons";
-import type { ChatScreen } from "./chatScreen";
-import { Store, useSelected, useStore } from "./store";
+import { latestCallUITurn, type ChatScreen } from "./chatScreen";
+import { useStore } from "./store";
 import { tripComponents } from "./tripComponents";
 import { VoiceMeter } from "./voiceMeter";
 import { Presence, phaseLabel, troubleText, type Phase } from "./voicePresence";
@@ -29,7 +31,20 @@ import { Presence, phaseLabel, troubleText, type Phase } from "./voicePresence";
 /** The colors the glow takes while the person is talking. The agent's are Stream's. */
 const PERSON_COLORS = ["#ff2626"];
 
-const NOT_JOINED = new Store<VoiceSnapshot>({ muted: false, cameraEnabled: false, status: "connecting" });
+const NOT_JOINED = new StateStore<VoiceState>({
+  call: undefined,
+  client: undefined,
+  status: "connecting",
+  isMuted: false,
+  isCameraEnabled: false,
+  failure: undefined,
+});
+
+/** The parts of the call this shows. */
+const callShown = ({ call, isMuted, isCameraEnabled, failure }: VoiceState) => ({ call, isMuted, isCameraEnabled, failure });
+
+/** What the agent asks and what it reports going wrong, so a reply streaming into the transcript redraws none of it. */
+const asksAndFails = ({ approvals, failure }: SessionState) => ({ approvals, failure });
 
 /**
  * Talking to Juno, over the conversation that was open: in its pane beside the sidebar on a wide
@@ -43,29 +58,19 @@ const NOT_JOINED = new Store<VoiceSnapshot>({ muted: false, cameraEnabled: false
  * skill's requests to look with what the camera showed, and the preview is that view.
  */
 export function VoiceMode({ screen, session }: { screen: ChatScreen; session: Session }) {
-  const chat = { session };
-  const { voice, voiceFailure, voiceOpenedAt } = useStore(screen);
-  const snapshot = useStore<VoiceSnapshot>(voice ?? NOT_JOINED);
+  // The same object while the session is, so the glow and captions are not started afresh on
+  // every redraw, which would count what is said on this call as said before it.
+  const chat = useMemo(() => ({ session }), [session]);
+  const { voice, voiceFailure, voiceOpenedAt, turnsBeforeCall } = useStore(screen);
+  const snapshot = useStateStore(voice?.state ?? NOT_JOINED, callShown);
   // Only the parts this shows, so the reply streaming into the transcript redraws none of it.
-  const conversation = chat.session.conversation;
-  const approvals = useSelected(conversation, (each) => each.approvals);
-  const failureAt = useSelected(conversation, (each) => each.failureAt);
-  const failureContext = useSelected(conversation, (each) => each.failureContext);
-  const latestVoiceTurn = useSelected(conversation, (each) => {
-    for (let i = each.turns.length - 1; i >= 0; i--) {
-      const turn = each.turns[i]!;
-      if (turn.speaker === "agent" && "ui" in turn && turn.ui) {
-        return turn as Turn & {
-          readonly ui: { readonly format: string; readonly version?: string; readonly status: string; readonly content: string };
-        };
-      }
-    }
-    return undefined;
-  });
+  const { approvals, failure } = useSessionState(session, asksAndFails);
+  // The UI of what is said on the call: the chat's, from before it, the chat showed already.
+  const [latestVoiceTurn] = useSessionState(session, ({ turns }) => [latestCallUITurn(turns, turnsBeforeCall)] as const);
   // What the agent cannot do on the call right now: the call stays up when it fails, so without
   // this voice mode would go on saying it is listening to someone it cannot hear. A failure from
   // before voice mode opened belongs to the chat.
-  const trouble = failureAt > 0 && failureAt >= voiceOpenedAt ? troubleText(failureContext) : undefined;
+  const trouble = failure && failure.at >= voiceOpenedAt ? troubleText(failure.context) : undefined;
   const call = snapshot.call;
 
   const root = useRef<HTMLDivElement>(null);
@@ -98,7 +103,7 @@ export function VoiceMode({ screen, session }: { screen: ChatScreen; session: Se
           <CloseIcon />
         </button>
       </div>
-      {call && snapshot.cameraEnabled && <CameraPreview call={call} />}
+      {call && snapshot.isCameraEnabled && <CameraPreview call={call} />}
       <AgentPresence call={call} chat={chat} isStarting={!voice && !voiceFailure} />
       {latestVoiceTurn && <VoiceLiveUICard session={session} turn={latestVoiceTurn} />}
       {request && <ApprovalCard chat={chat} key={request.id} request={request} />}
@@ -108,19 +113,19 @@ export function VoiceMode({ screen, session }: { screen: ChatScreen; session: Se
         <div className="call-controls">
           <CallControl
             disabled={!call}
-            isOn={snapshot.cameraEnabled}
-            label={snapshot.cameraEnabled ? "Stop showing Juno" : "Show Juno the camera"}
-            onClick={() => void screen.setCameraEnabled(!snapshot.cameraEnabled)}
+            isOn={snapshot.isCameraEnabled}
+            label={snapshot.isCameraEnabled ? "Stop showing Juno" : "Show Juno the camera"}
+            onClick={() => void screen.setCameraEnabled(!snapshot.isCameraEnabled)}
           >
-            {snapshot.cameraEnabled ? <CameraIcon /> : <CameraOffIcon />}
+            {snapshot.isCameraEnabled ? <CameraIcon /> : <CameraOffIcon />}
           </CallControl>
           <CallControl
             disabled={!call}
-            isOn={snapshot.muted}
-            label={snapshot.muted ? "Unmute" : "Mute"}
-            onClick={() => void screen.setMuted(!snapshot.muted)}
+            isOn={snapshot.isMuted}
+            label={snapshot.isMuted ? "Unmute" : "Mute"}
+            onClick={() => void screen.setMuted(!snapshot.isMuted)}
           >
-            {snapshot.muted ? <MicOffIcon /> : <MicIcon />}
+            {snapshot.isMuted ? <MicOffIcon /> : <MicIcon />}
           </CallControl>
           <CallControl className="hang-up" label="Hang up" onClick={() => screen.hangUp()}>
             <HangUpIcon />
@@ -204,7 +209,7 @@ function AgentPresence({ call, chat, isStarting }: { call: Call | undefined; cha
     const captions = new Captions();
     // The call carries on the chat's conversation, so what was written before it is already
     // there. Only what is said on the call moves the glow and the captions.
-    const before = new Set(chat.session.conversation.get().turns.map((turn) => turn.id));
+    const before = new Set(chat.session.state.getLatestValue().turns.map((turn) => turn.id));
     let last = performance.now();
     let shown: Phase = presence.phase;
 
@@ -212,17 +217,16 @@ function AgentPresence({ call, chat, isStarting }: { call: Call | undefined; cha
       const now = performance.now();
       const agent = agentMeter.read(agentLevel(), now);
       const person = personMeter.read(personLevel(), now);
-      const turns = chat.session.conversation.get().turns;
+      const { turns, activity } = chat.session.state.getLatestValue();
       const latest: Turn | undefined = turns[turns.length - 1];
       const turn = latest && !before.has(latest.id) ? latest : undefined;
-      const state = chat.session.state.get();
 
       const next = presence.step({
         now,
         agentAudible: agent !== undefined,
         personSpeaking: call.state.localParticipant?.isSpeaking === true,
-        state: state.kind,
-        skills: state.skills,
+        state: activity.kind,
+        skills: activity.skills,
         turn,
       });
       if (next !== shown) {
@@ -234,7 +238,7 @@ function AgentPresence({ call, chat, isStarting }: { call: Call | undefined; cha
       captions.update({
         turn,
         agentIsAudible: agent !== undefined,
-        agentIsAnswering: state.kind === "responding" || state.kind === "working",
+        agentIsAnswering: activity.kind === "responding" || activity.kind === "working",
         now,
         elapsed: now - last,
       });

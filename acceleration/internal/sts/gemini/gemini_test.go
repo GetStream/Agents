@@ -606,6 +606,7 @@ func (s *GeminiSuite) TestAModelThatWillNotOpenWithoutAThinkingLevelIsGivenItsFl
 		"gemini-3.8-live-extended-thinking": "LOW",
 		"gemini-3.8-live":                   "",
 		"gemini-3.1-flash-live-preview":     "",
+		"gemini-4-live":                     "",
 	} {
 		provider, err := New(Options{APIKey: "test-key", Model: model})
 		s.Require().NoError(err)
@@ -621,6 +622,17 @@ func (s *GeminiSuite) TestAModelThatWillNotOpenWithoutAThinkingLevelIsGivenItsFl
 	provider, err := New(Options{APIKey: "test-key", Model: "gemini-3.8-live-extended-thinking", ThinkingLevel: "HIGH"})
 	s.Require().NoError(err)
 	s.Equal("HIGH", provider.setup("").GenerationConfig.ThinkingConfig.ThinkingLevel, "a level the caller asked for is kept")
+}
+
+// TestFourLiveTakesNonBlockingToolsOnlyAtItsFastDefault: thinking at LOW or above, 4 Live
+// closes the socket on the scheduling a NON_BLOCKING answer carries (probed 2026-12-02).
+func (s *GeminiSuite) TestFourLiveTakesNonBlockingToolsOnlyAtItsFastDefault() {
+	s.True(TakesNonBlocking("gemini-4-live", ""))
+	s.True(TakesNonBlocking("gemini-4-live", "minimal"), "the level is read whatever its case")
+	for _, level := range []string{"LOW", "medium", "HIGH"} {
+		s.False(TakesNonBlocking("gemini-4-live", level), level)
+	}
+	s.False(TakesNonBlocking("gemini-3.8-live-extended-thinking", ""))
 }
 
 func (s *GeminiSuite) TestTheServerWarnsBeforeItHangsUpAndLeavesAHandle() {

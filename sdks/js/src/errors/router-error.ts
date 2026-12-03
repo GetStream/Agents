@@ -27,6 +27,12 @@ export class RouterError extends StreamAgentsError {
    * "something went wrong", and this is how the rest of it is found.
    */
   readonly requestId: string | undefined;
+  /**
+   * How long the router asked to be left before the call is made again, in milliseconds, from
+   * its `Retry-After`: a 429 for too many guests minted from one address, a concurrency or user
+   * limit, or a 503 while spend cannot be checked. Undefined when it named no wait.
+   */
+  readonly retryAfterMs: number | undefined;
   /** Whether making the call again repeats nothing it did. */
   private readonly idempotent: boolean;
 
@@ -39,6 +45,7 @@ export class RouterError extends StreamAgentsError {
       readonly code?: string | undefined;
       readonly docUrl?: string | undefined;
       readonly requestId?: string | undefined;
+      readonly retryAfterMs?: number | undefined;
       /**
        * Whether making the call again repeats nothing it did, as the request that failed said.
        * Left out, it is read from the method: a GET, a PUT or a DELETE is, a POST is not.
@@ -56,6 +63,7 @@ export class RouterError extends StreamAgentsError {
     this.code = detail.code;
     this.docUrl = detail.docUrl;
     this.requestId = detail.requestId;
+    this.retryAfterMs = detail.retryAfterMs;
     this.idempotent = detail.idempotent ?? /^(GET|HEAD|PUT|DELETE) /.test(operation);
   }
 
@@ -68,6 +76,15 @@ export class RouterError extends StreamAgentsError {
       return true;
     }
     return this.idempotent && (this.status === 0 || this.status === 408 || this.status >= 500);
+  }
+
+  /**
+   * The router's `server_side_only` refusal: a path, or a field, that only a backend may
+   * send. Not every 403: a suspended account, a tier limit and an app that admits no guests
+   * are 403s with codes of their own.
+   */
+  get isServerSideOnly(): boolean {
+    return this.status === 403 && this.code === "server_side_only";
   }
 }
 
@@ -87,6 +104,7 @@ export async function errorOf(
   idempotent?: boolean,
 ): Promise<RouterError> {
   const requestId = response.headers.get("X-Request-Id") || undefined;
+  const retryAfter = retryAfterMs(response);
   const text = await response.text().catch(() => "");
   const error = envelopeOf(text);
   const message = stringOf(error?.["message"]);
@@ -95,7 +113,7 @@ export async function errorOf(
       response.status,
       operation,
       clipped(text.trim()) || `${answeredBy} answered ${response.status}`,
-      { requestId, idempotent },
+      { requestId, retryAfterMs: retryAfter, idempotent },
     );
   }
   return new RouterError(response.status, operation, message, {
@@ -103,8 +121,23 @@ export async function errorOf(
     code: stringOf(error["code"]),
     docUrl: stringOf(error["doc_url"]),
     requestId,
+    retryAfterMs: retryAfter,
     idempotent,
   });
+}
+
+/** What the response's `Retry-After` asks for, in milliseconds, as seconds or as a date. */
+export function retryAfterMs(response: Response): number | undefined {
+  const header = response.headers.get("Retry-After");
+  if (!header) {
+    return undefined;
+  }
+  const seconds = Number(header);
+  if (Number.isFinite(seconds)) {
+    return Math.max(0, seconds * 1000);
+  }
+  const at = Date.parse(header);
+  return Number.isNaN(at) ? undefined : Math.max(0, at - Date.now());
 }
 
 /** The envelope's `error` object, or undefined when the body is anything else. */

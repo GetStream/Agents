@@ -8,6 +8,7 @@ Every command below runs from `acceleration/`.
 
 - **Inside the repo, this package imports only `internal/api/schema` and `internal/auth`.** Check it with `go list -f '{{join .Imports "\n"}}' ./internal/api/apierr | grep Vision-Agents`, which must print those two packages and nothing else. `internal/auth` is there for the name of the customer header.
 - **Code that must also find a type that embeds an `APIError` calls `Of`.** `errors.AsType[APIError]` finds a wrapped `APIError`, but not a type that embeds one. `Of` finds the embedding type, but not a wrapped error. Do not declare an interface with the method `apiError()` outside this package: it compiles, but no `APIError` implements it, because Go treats an unexported method as a different one in each package. Check it with `grep -rlE '\bapiError\(\)' --include='*.go' .`, which must print `./internal/api/apierr/apierr.go` and nothing else.
+- **Add a code only for a failure that the caller handles in a different way.** Each code has one status. The rules are in "Messages for a caller" in `.claude/skills/go/errors.md`.
 
 ## Tests
 

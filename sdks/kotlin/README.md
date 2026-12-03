@@ -56,8 +56,9 @@ chat.startVoice()
 val onCall = VoiceSession.of(context, chat)
 onCall.join()
 
-// Signing out: forgets the user, so nothing more is done for them, and closes the Stream Chat
-// and Video clients the SDK built.
+// Signing out: forgets the user, so nothing more is done for them, detaches their live
+// sessions (each socket closes and its tools stop answering; the conversations stay on the
+// router) and closes the Stream Chat and Video clients the SDK built.
 agents.clearUser()
 agents.disconnect()
 ```
@@ -78,7 +79,10 @@ session to ask for `chat()` or `join()` builds the client, and every session aft
 that one, so the user is one connection and one presence to Stream however many conversations
 are open. Leaving a call or closing a session disconnects nothing. Signing out (`clearUser` or
 `forgetGuest`), or setting another user, disconnects the clients built for the last one, and so
-does `agents.disconnect()`. The next user's clients open once those are gone, waiting no longer
+does `agents.disconnect()`. It also detaches every session still following a conversation for
+the last user, as `detach()` does: the socket closes, `conversation` stops changing and the
+tools stop answering, while the conversation stays on the router. The same user with a new
+token keeps all of it. The next user's clients open once those are gone, waiting no longer
 than the `OkHttpClient`'s connect and read timeouts for one that is still opening.
 
 An app that already has a `ChatClient` or a `StreamVideo` hands it over, connected as the same
@@ -162,15 +166,15 @@ waiting for the person or how it ended, with its title, progress and custom data
 `turn.toolCalls` is a turn's calls in the order the agent made them, for a view under a reply. A round of thinking is timed from when the model was asked or
 went on after writing, not from its first words.
 
-`say(text)` has the agent speak words as written, without the model; `say(text, interrupt = true)`
-stops what it is saying first rather than waiting for it to finish.
+There is no `say`: the router takes it only from a backend and refuses it from an end user's
+device (`server_side_only`), so have the agent speak fixed words from your backend.
 
 `sessions.create` opens a conversation and watches it. `SessionOptions(startVoice = true)` puts
 the agent on the session's call as well; `agents.agent("docs").chat(...)` and `.voice(...)` are
 the same call with `startVoice` false and true, and `.voice(...)` always watches, since the call's
 transcript and tools are what it is for. `SessionOptions(watch = false)` opens one with no
 socket and declares no tools: its turns go through `responses.create` and come back from
-`responses.items()`, and `say`, `interrupt`, `decide` and `addTools` throw
+`responses.items()`, and `interrupt`, `decide` and `addTools` throw
 `AgentsException.Configuration`. The router's row is `.session` either way.
 
 ### Remembering the user

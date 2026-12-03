@@ -140,7 +140,9 @@ func (c CreateSession) createFailure(ctx context.Context, appID string, err erro
 	// Everything that can go wrong here is the caller's spec, a provider that would not
 	// start, or a refusal about money, and each is worth reading rather than a 500 with
 	// the detail in a log the caller cannot see.
-	return refusal.RefusedRequest(refusal.RefusalFor(reqctx.ServerSideFrom(ctx), err))
+	answer := refusal.RefusedRequest(refusal.RefusalFor(reqctx.ServerSideFrom(ctx), err))
+	logCallerMistake(ctx, c.Deps.Logger(), err, answer)
+	return answer
 }
 
 // callUnanswered refuses a phone session whose placed call already ended, nobody having

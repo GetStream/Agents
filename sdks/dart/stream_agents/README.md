@@ -40,7 +40,7 @@ Add this to your `pubspec.yaml`, using the latest version
 
 ```yaml
 dependencies:
-  stream_agents: ^0.7.0
+  stream_agents: ^0.8.0
   stream_chat: ^10.4.0 # for the Channel, Message and client types
   stream_chat_flutter_ai: ^0.3.0 # the conversation's UI
 ```
@@ -186,6 +186,12 @@ first time a session asks, and reuses it for that user's sessions on the same `S
 Signing out (`clearUser` or `forgetGuest`), or `setUser` with another user, disconnects the
 client the SDK connected for the last user, and so does `agents.disconnect()`; the same user with
 a new token keeps it. The app's own is left alone.
+
+An approval card tapped in that channel is answered with
+`session.decideShown(shown, allowed: allowed)`, where `shown` is
+`session.shownToolCall(channel.state!.messages, toolCallId)`. `shownToolCall` reads the call
+only from a reply the agent wrote, still waiting and asking this user, since anybody in the
+channel can post a card, and an allowed call runs with the arguments it shows.
 
 Asking an incognito session for its channel throws a `StateError`, since it keeps none.
 

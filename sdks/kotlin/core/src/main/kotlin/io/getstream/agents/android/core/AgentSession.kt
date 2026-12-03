@@ -59,6 +59,9 @@ private val FIRST_RETRY = 1.seconds
 /** The code the router closes a resumable socket with when it goes down. */
 private const val ROUTER_RESTARTING = 1012
 
+/** What a connection lost with no close frame reads as, which RFC 6455 keeps from the wire. */
+private const val CONNECTION_LOST = 1006
+
 /** The longest wait between two attempts to open a dropped socket again. */
 private val LAST_RETRY = 25.seconds
 
@@ -95,6 +98,7 @@ private val RESUMABLE = listOf("resumable" to "true", "healthcheck" to "true")
  * for its other watchers. Nothing ends it for you: one that is dropped without either keeps its
  * socket open, opened again when it drops, and its scope running, and the
  * router counts it as watching the conversation, until the session ends or the process does.
+ * Signing out, or setting another user, detaches it.
  *
  * One opened with [SessionOptions.watch] false has no socket: its turns go in through
  * [responses] and come back out of [Responses.items], and what needs the socket throws
@@ -327,6 +331,8 @@ public class AgentSession internal constructor(
         synchronized(lifecycle) {
             if (phase != Phase.Idle) return
             phase = Phase.Connecting
+            // Before the socket opens, so a change of user while it opens lets go of it too.
+            backend.following(this)
         }
         // Whether it is on a call is decided now: a text session moved onto one later keeps the
         // rules of one in writing, as its conversation outlives the call.
@@ -338,6 +344,7 @@ public class AgentSession internal constructor(
         } catch (e: Throwable) {
             // Nothing was opened, so it can be started again, unless it was closed meanwhile.
             synchronized(lifecycle) { if (phase == Phase.Connecting) phase = Phase.Idle }
+            backend.left(this)
             unwatch()
             throw e
         }
@@ -351,16 +358,6 @@ public class AgentSession internal constructor(
         openedAt = TimeSource.Monotonic.markNow()
         letGoIfAway()
         following = scope.launch { follow(events, call) }
-    }
-
-    /**
-     * Speaks this without going through the model. [interrupt] stops what the agent is saying
-     * first, rather than waiting for it to finish.
-     */
-    public suspend fun say(text: String, interrupt: Boolean = false) {
-        val socket = held()
-        if (interrupt) socket.send(Command.Interrupt())
-        socket.send(Command.Say(text))
     }
 
     /** Abandons the reply in flight, or stops the request named. */
@@ -581,6 +578,8 @@ public class AgentSession internal constructor(
      * [on] handlers and the tool calls still running. Then the router is told, over the socket
      * while it is carrying the conversation, and over HTTP when it is not, such as before
      * [start], while it starts or is opened again, after [detach], or once the socket stopped.
+     * A socket the router has sent nothing on for one and a half of its healthcheck intervals, a
+     * healthcheck missed, may be gone unnoticed, so the router is told over both.
      * A question being asked again once the socket was, and an attempt to open it again, are
      * over first, since the router carries an ended conversation on when it is asked something
      * or watched again. Telling it is a best
@@ -597,9 +596,14 @@ public class AgentSession internal constructor(
         // Not cancellable, so a caller that goes away while closing still lets go of all of it.
         val told = withContext(NonCancellable) {
             askingAgain?.join()
+            // A socket the router has missed a healthcheck on may be gone without anything here
+            // having heard: a close sent on it would be taken without ever arriving, so the
+            // session is stopped over HTTP as well. Should the close arrive after all, the router
+            // answers that stop with a 404, which is not warned about below.
+            val quiet = socket?.isQuiet == true
             val sent = socket != null && was == Phase.Connected && try {
                 socket.send(Command.Close)
-                true
+                !quiet
             } catch (_: Exception) {
                 false
             }
@@ -700,6 +704,7 @@ public class AgentSession internal constructor(
             phase = Phase.Closed
             connected.value = false
         }
+        backend.left(this)
         unwatch()
         hasStopped.value = true
         finishReaders()
@@ -726,6 +731,11 @@ public class AgentSession internal constructor(
                 // The router closed it normally, which is how it says the session ended.
                 return stopped(null)
             } catch (e: AgentsException.SocketClosed) {
+                // The reason of a close the router sent, or of a drop decided here (0), says why. A
+                // connection lost with none has only the transport's message, which can name the
+                // router's host, so its code goes alone.
+                val why = e.reason.takeIf { e.code != CONNECTION_LOST && it.isNotEmpty() }
+                info("session ${session.id}: socket dropped (${e.code}${why?.let { ": $it" }.orEmpty()})")
                 if (call && e.code == ROUTER_RESTARTING) return stopped(e)
                 events = reconnect(call) ?: return
                 reconnected = true
@@ -754,6 +764,7 @@ public class AgentSession internal constructor(
         val at = event.string("cursor")
         if (at.isNotEmpty() && (!resumed || !reconnected || event.missedSome)) cursor = at
         if (resumed && !reconnected) return
+        if (resumed) info("session ${session.id}: resumed, complete=${!event.missedSome}")
         apply(event)
         // Before the frames after it, which answer the question if it is asked.
         if (resumed) askAgain(event)
@@ -786,13 +797,19 @@ public class AgentSession internal constructor(
         // A socket that stayed open a while was working, so this starts over from no failures,
         // at once. One dropped soon after it opened is one more failure, and waits longer.
         if (openedAt?.let { it.elapsedNow() >= STEADY_AFTER } != false) retryWait = Duration.ZERO
+        var attempt = 0
         while (true) {
+            attempt++
             // Somewhere in the second half of the wait, so phones a restart dropped together
             // don't all ask again at the same moment.
             val pause = retryWait * Random.nextDouble(0.5, 1.0)
+            info("session ${session.id}: reconnect attempt $attempt in ${pause.inWholeMilliseconds} ms")
             if (recovery == null) delay(pause) else recovery.pause(pause)
             // None while the network is gone or the app is in the background, unless a call keeps
             // it running: the first after either is back is at once.
+            if (recovery?.mayTry(onCall) == false) {
+                info("session ${session.id}: reconnect held until the network or the app is back")
+            }
             recovery?.untilMayTry { onCall }
             retryWait = (retryWait * 2).coerceIn(FIRST_RETRY, LAST_RETRY)
             if (call) {
@@ -822,14 +839,17 @@ public class AgentSession internal constructor(
             } catch (e: AgentsException.Http) {
                 // Who is asking or what the session is, which the router would say again.
                 if (e.status in 400..499 && e.status != 429) return gaveUp(e)
+                info("session ${session.id}: reconnect attempt $attempt failed (HTTP ${e.status})")
                 continue
             } catch (e: AgentsException.Configuration) {
                 // Nobody to act for any more, or closed meanwhile: no attempt would get through.
                 return gaveUp(e)
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 // No answer at all, or no token to be had, such as with no network: tried again.
+                // The type only: a message can name the host.
+                info("session ${session.id}: reconnect attempt $attempt failed (${e::class.java.simpleName})")
                 continue
             }
             val again = synchronized(lifecycle) {
@@ -890,6 +910,7 @@ public class AgentSession internal constructor(
             if (phase != Phase.Connected) return
             opening
         }
+        info("session ${session.id}: letting the socket go, as $reason")
         socket.drop(open, reason)
     }
 
@@ -902,6 +923,12 @@ public class AgentSession internal constructor(
 
     /** Stops following the conversation over [error], unless it was closed or let go of meanwhile. */
     private fun gaveUp(error: AgentsException): Flow<AgentEvent>? {
+        warn(
+            "session ${session.id}: stopped reconnecting, " + when (error) {
+                is AgentsException.Http -> "the router refused it (HTTP ${error.status})"
+                else -> "no attempt could get through (${error::class.java.simpleName})"
+            },
+        )
         if (synchronized(lifecycle) { phase == Phase.Reconnecting }) stopped(error)
         return null
     }
@@ -1011,6 +1038,7 @@ public class AgentSession internal constructor(
             phase = Phase.Closed
             connected.value = false
         }
+        backend.left(this)
         unwatch()
         hasStopped.value = true
         held.value = emptyList()

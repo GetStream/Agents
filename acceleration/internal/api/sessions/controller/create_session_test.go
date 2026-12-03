@@ -17,6 +17,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/outcome"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -60,7 +61,7 @@ func (d controllerDeps) AudioFloor() *audiofloor.Client {
 
 // controller runs on a deployment that has only a logger.
 func (s *CreateSessionControllerSuite) controller() CreateSession {
-	return CreateSession{Deps: controllerDeps{Container: deps.Container{Log: s.logger}}}
+	return CreateSession{Deps: controllerDeps{Container: deps.New(deps.Options{Logger: s.logger})}}
 }
 
 // A request without a customer would open a session that nobody pays for and nobody owns.
@@ -92,7 +93,7 @@ func (s *CreateSessionControllerSuite) TestASessionThatNamesNoCallIsNotRefusedFo
 func (s *CreateSessionControllerSuite) TestACallWhoseAppCannotBeReadIsAFailure() {
 	call := payload.CreateSessionRequest{Call: &payload.SessionCall{Type: "default", Id: "call-1"}, StartVoice: new(true)}
 
-	err := CreateSession{Deps: controllerDeps{Container: deps.Container{Database: s.closedStore()}}}.refuseCall(s.server, "app-1", call)
+	err := CreateSession{Deps: controllerDeps{Container: deps.New(deps.Options{Store: s.closedStore()})}}.refuseCall(s.server, "app-1", call)
 
 	s.Error(err)
 	_, answered := apierr.Of(err)
@@ -183,6 +184,48 @@ func (s *CreateSessionControllerSuite) TestAnUnkeptSessionIsLoggedWithWhatStream
 		`app_id=app-1 request_id=request-1`)
 	s.Contains(s.logged.String(), `cause="no such key: session: not configured"`)
 	s.Equal(1, strings.Count(s.logged.String(), "\n"), "an unkept session is logged once")
+}
+
+// Without the line nobody can tell which part of a refused request was wrong, since the access line names only the code.
+func (s *CreateSessionControllerSuite) TestACallersMistakeIsAnsweredAsBeforeAndLoggedOnce() {
+	s.answers(s.server, session.ErrInvalid, 400, "invalid_request", "invalid_request", "outer: session: invalid request")
+
+	s.Equal(`level=INFO msg="a session create was refused for a mistake in the request" request_id=request-1 `+
+		`code=invalid_request error="outer: session: invalid request"`+"\n", s.logged.String())
+}
+
+// A device is told fixed words about the app's bindings, and the log is where the app's developer reads the reason.
+func (s *CreateSessionControllerSuite) TestADeviceRefusedOverAConnectorBindingHasTheFullReasonLogged() {
+	refused := fmt.Errorf("binding crm is not connected: %w: %w", session.ErrInvalid, session.ErrConnectorSetup)
+
+	s.answers(s.device, refused, 400, "invalid_request", "invalid_request",
+		"This agent's setup does not allow this session. "+
+			"Your app's developer can see the reason by creating the session from the app's server.")
+
+	s.Contains(s.logged.String(), `code=invalid_request error="outer: binding crm is not connected: session: invalid request`)
+	s.Equal(1, strings.Count(s.logged.String(), "\n"))
+}
+
+// Only a mistake of the caller's is logged this way: a refusal about money, a taken id and a setting the
+// deployment lacks each have their own answer, and the last has its own line.
+func (s *CreateSessionControllerSuite) TestARefusalThatIsNotTheCallersMistakeIsNotLoggedAsOne() {
+	s.answers(s.server, policy.ErrNoCredits, 402, "payment_required", "insufficient_credits", "outer: "+policy.ErrNoCredits.Error())
+	s.answers(s.server, session.ErrSessionExists, 409, "conflict", "conflict", "outer: "+session.ErrSessionExists.Error())
+	// A router failure that also wraps a caller's mistake is answered as the failure, not as the mistake.
+	s.answers(s.server, errors.Join(session.ErrInvalid, policy.ErrSpendCheckUnavailable), 503, "unavailable", "spend_check_unavailable",
+		"could not share spend with the other routers; retry shortly")
+
+	s.Empty(s.logged.String())
+}
+
+// A client-side caller sets how long the refused text is, so the line holds a cut of it and not the whole.
+func (s *CreateSessionControllerSuite) TestALongRefusalIsCutInTheLog() {
+	long := strings.Repeat("a", 512*1024)
+	s.answers(s.server, fmt.Errorf("tool %s: %w", long, session.ErrInvalid), 400, "invalid_request", "invalid_request",
+		"outer: tool "+long+": session: invalid request")
+
+	s.Contains(s.logged.String(), `msg="a session create was refused for a mistake in the request"`)
+	s.Less(len(s.logged.String()), 4096)
 }
 
 // spoke is a session whose zone is remembered, opened by a signed-in user.

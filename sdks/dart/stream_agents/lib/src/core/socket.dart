@@ -28,6 +28,9 @@ final class SessionSocket {
   /// The stream is returned rather than kept as a property so it cannot be listened to twice:
   /// two readers of one socket take half the frames each. It ends when the router closes the
   /// socket normally, and ends with a [SocketClosedException] when the connection is lost.
+  ///
+  /// Throws a [TransportException] when it cannot open: the router refused the upgrade, it
+  /// could not be reached, or it did not answer in time.
   Future<Stream<AgentEvent>> open() async {
     if (_socket != null) {
       throw StateError('the socket is already open');
@@ -44,6 +47,10 @@ final class SessionSocket {
       );
     } on WebSocketException catch (error) {
       // Its message is the whole URL, token and all.
+      throw TransportException(RefusedUpgrade(withoutCredentials('$error')));
+    } on Exception catch (error) {
+      // Off the web, a router that cannot be reached at all fails with the platform's own
+      // exception, such as a refused connection or a failed TLS handshake.
       throw TransportException(withoutCredentials('$error'));
     }
     _socket = socket;
@@ -133,3 +140,17 @@ const _opening = Duration(seconds: 15);
 
 /// The largest frame read, well past the router's own 5 MiB.
 const _largestFrame = 16 * 1024 * 1024;
+
+/// Why a socket did not open, when the router answered its upgrade with something else: the
+/// [TransportException.cause] that tells a refusal apart, which a token that expired is the
+/// likeliest reason for. A browser says no more than that the socket failed, so there it is
+/// also the cause of a router that could not be reached. Not exported.
+final class RefusedUpgrade {
+  const RefusedUpgrade(this.message);
+
+  /// What the platform said, without the credentials in the URL.
+  final String message;
+
+  @override
+  String toString() => message;
+}

@@ -14,8 +14,9 @@ public struct Turn: Sendable, Hashable, Identifiable {
     /// thinking on a written reply, and each tool it called. Empty on a participant's turn.
     public var steps: [TurnStep] = []
     /// Whether the agent is done with the turn: it answered with no tools or work left to come,
-    /// or it was interrupted. A turn whose tools are still running is not. Never set on a
-    /// participant's turn.
+    /// the turn that carries it on after them began, every call of it was stopped, it was
+    /// interrupted, or the model failed writing it. A turn whose tools are still running is not.
+    /// Never set on a participant's turn.
     public var isDone = false
 
     /// The tools the agent called in this turn, in the order it called them: the `.toolCall`
@@ -80,6 +81,15 @@ public struct Conversation: Sendable, Hashable {
     /// What the agent is doing.
     public var state: State = .idle
 
+    /// Whether the agent is on the session's call, as the session and its socket last said it:
+    /// a `joined` says so each time voice starts or stops, on this device or any other. False
+    /// for a conversation in writing, and for one folded here with nothing to say so.
+    public internal(set) var isOnCall = false
+
+    /// How many `joined` frames said whether the agent is on the call. A request's answer
+    /// brings back the session as it was before the ones read since the request was sent.
+    private(set) var onCallReports = 0
+
     /// What the agent reported going wrong, as `AgentsError.reported`, or nil. Errors arrive as
     /// events rather than being thrown, because nobody is awaiting the socket. The next question,
     /// or the next reply, clears it.
@@ -114,6 +124,11 @@ public struct Conversation: Sendable, Hashable {
     /// from `state`, which a reply or somebody talking changes while they run.
     private var delegated: [Delegation] = []
 
+    /// The agent's replies that ended with tools or work still to come, by turn id: the agent is
+    /// still on them, until the turn that carries them on begins, or until none of their calls
+    /// is left, since no turn carries on a call the router stopped.
+    private var owed: Set<String> = []
+
     /// What each agent turn's UI block wrote so far, by turn id: the deltas, or a patch before
     /// it is merged. Kept apart from `Turn.ui`, which is what shows and is left unchanged by a
     /// delta that shows nothing new.
@@ -134,7 +149,8 @@ public struct Conversation: Sendable, Hashable {
         case idle
         /// Somebody is talking and being transcribed.
         case listening
-        /// The model is answering.
+        /// The model is answering, which a reply waiting on its tools or work is still doing
+        /// until the turn that carries it on is done.
         case responding
         /// Skills are thinking, named here so a view can say what about.
         case working([String])
@@ -206,6 +222,10 @@ public struct Conversation: Sendable, Hashable {
             } else if !prompt.isEmpty, let typed = typedAndUnheard(prompt) {
                 unheard.remove(typed)
             }
+            // The turn that carries on the replies still owed their work: they are done with.
+            for turnID in owed where turnID != event.turnID {
+                close(turnID, at: now)
+            }
             turns.append(Turn(id: event.turnID, speaker: .agent, text: "", at: now))
             resumedAt[event.turnID] = now
 
@@ -230,6 +250,12 @@ public struct Conversation: Sendable, Hashable {
             // Only a call's first frame starts a turn this never saw begin, as any other event
             // that begins something does; a later one for such a turn is left alone.
             amend(call.turnID, startingAt: event.kind == .toolCallStarted ? now : nil) { $0.track(call, at: now) }
+            // Stopped rather than declined, which the model answers: the router asks for no reply
+            // to a call it stopped, so once none of the reply's calls is out, no turn carries it on.
+            if call.status == .cancelled, call.rejectedAt == nil, owed.contains(call.turnID), !isCalling(call.turnID) {
+                close(call.turnID, at: now)
+                if state != .listening, state != .ended { state = resting }
+            }
 
         case .uiDelta:
             let delta = event.string("delta")
@@ -258,12 +284,18 @@ public struct Conversation: Sendable, Hashable {
             if !event.text.isEmpty {
                 write(event.text, to: event.turnID, at: now) { $0 = event.text }
             }
-            // A reply whose tools or work are still to come is carried on by a turn of its own.
+            // A reply whose tools or work are still to come is carried on by a turn of its own,
+            // and stays open until that turn begins: the agent is still on it.
             let isDone = event["pending_work"].boolValue != true
             resumedAt[event.turnID] = nil
             amend(event.turnID) {
                 $0.settle(at: now)
                 if isDone { $0.isDone = true }
+            }
+            if isDone {
+                owed.remove(event.turnID)
+            } else if turns.contains(where: { $0.id == event.turnID && $0.speaker.isAgent }) {
+                owed.insert(event.turnID)
             }
             state = resting
 
@@ -302,11 +334,7 @@ public struct Conversation: Sendable, Hashable {
                 turns.removeAll { $0.id == event.turnID && $0.speaker.isAgent }
                 return
             }
-            resumedAt[event.turnID] = nil
-            amend(event.turnID) {
-                $0.settle(at: now)
-                $0.isDone = true
-            }
+            close(event.turnID, at: now)
             if turns.contains(where: { $0.id == event.turnID && $0.speaker.isAgent && $0.ui != nil }) {
                 cut.insert(event.turnID)
             }
@@ -321,13 +349,7 @@ public struct Conversation: Sendable, Hashable {
             guard event["complete"].boolValue == false,
                 asked.map({ ["completed", "failed", "cancelled", "interrupted"].contains($0) }) ?? true
             else { return }
-            for index in turns.indices where turns[index].speaker.isAgent && !turns[index].isDone {
-                turns[index].settle(at: now)
-                turns[index].ui?.isStreaming = false
-                turns[index].isDone = true
-                uiWritten[turns[index].id] = nil
-                resumedAt[turns[index].id] = nil
-            }
+            endOpenReplies(at: now)
             state = resting
 
         case .error:
@@ -336,10 +358,29 @@ public struct Conversation: Sendable, Hashable {
             if ["prompt_injection", "prompt_injection_unchecked"].contains(event.string("code")) {
                 refuseReplyInFlight()
             }
+            // The model failed writing the reply, so nothing more of it comes. Another part
+            // failing, such as a call's hearing or voice, ends no reply, and neither does an
+            // error with no part named, which is the router refusing a frame it could not read
+            // before it closes the socket: the reply carries on in the frames a resumed one reads.
+            if event.string("context") == "llm" {
+                endOpenReplies(at: now)
+                if state != .listening, state != .ended { state = resting }
+            }
             reported = Reported(code: event.string("code"), context: event.string("context"), message: event.errorText)
 
+        case .joined:
+            // Sent each time voice starts or stops, `on_call` saying which: the one frame that
+            // says so of a change made on another device. A router from before it sends none.
+            if let onCall = event["on_call"].boolValue {
+                isOnCall = onCall
+                onCallReports += 1
+            }
+
         case .left:
+            // The router sends only the `left` of the agent the session is on, never that of
+            // one a switch of voice moved off, so this is the agent leaving the conversation.
             delegated = []
+            owed = []
             state = .ended
 
         default:
@@ -347,10 +388,48 @@ public struct Conversation: Sendable, Hashable {
         }
     }
 
-    /// What the agent is doing between replies: working on what it handed to skills, or waiting
-    /// to be spoken to.
+    /// Whether the agent is on the call as the session's record says it, in the answer to a
+    /// request sent when `onCallReports` was `reports`: what `isOnCall` is to be once it comes.
+    /// A `joined` read since says so more lately, so it stands.
+    func isOnCall(answering callID: String, askedAfter reports: Int) -> Bool {
+        onCallReports == reports ? !callID.isEmpty : isOnCall
+    }
+
+    /// What the agent is doing between replies: working on what it handed to skills, still on a
+    /// reply whose tools or work are to come, or waiting to be spoken to.
     private var resting: State {
-        delegated.isEmpty ? .idle : .working(delegated.map(\.skill))
+        if !delegated.isEmpty { return .working(delegated.map(\.skill)) }
+        return owed.isEmpty ? .idle : .responding
+    }
+
+    /// Ends the agent turn `turnID`: nothing more of it is waited for.
+    private mutating func close(_ turnID: String, at now: Date) {
+        owed.remove(turnID)
+        resumedAt[turnID] = nil
+        amend(turnID) {
+            $0.settle(at: now)
+            $0.isDone = true
+        }
+    }
+
+    /// Ends every agent turn still open, with what its UI had written so far: none of them is
+    /// carried on.
+    private mutating func endOpenReplies(at now: Date) {
+        for index in turns.indices where turns[index].speaker.isAgent && !turns[index].isDone {
+            turns[index].settle(at: now)
+            turns[index].ui?.isStreaming = false
+            turns[index].isDone = true
+            uiWritten[turns[index].id] = nil
+            resumedAt[turns[index].id] = nil
+        }
+        owed = []
+    }
+
+    /// Whether a call of the agent turn `turnID` is still running or waiting for the person.
+    private func isCalling(_ turnID: String) -> Bool {
+        turns.last { $0.id == turnID && $0.speaker.isAgent }?.toolCalls.contains {
+            $0.status == .inProgress || $0.status == .waiting
+        } == true
     }
 
     /// The oldest question typed here, not heard back yet, that `text` is. Not only the last

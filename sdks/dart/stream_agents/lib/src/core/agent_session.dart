@@ -142,8 +142,8 @@ final class AgentSession {
   Future<void>? _starting;
   Future<void>? _closing;
 
-  /// Where the conversation is in its life. It starts once, unless it never got as far as the
-  /// socket, and once closed or detached it stays so.
+  /// Where the conversation is in its life. It starts once, unless its socket never opened,
+  /// and once closed or detached it stays so.
   _Phase _phase = _Phase.idle;
 
   /// What the router holds this session by, which addresses it and its socket.
@@ -183,8 +183,12 @@ final class AgentSession {
   /// Opens the socket and starts following the conversation. Calling it again, even while it
   /// is opening, opens nothing more, and after [close] it opens nothing at all.
   ///
-  /// Throws, and reports it on [connection], when the socket cannot be opened, and throws a
-  /// [StateError] for a session opened with `watch: false`.
+  /// Throws a [TransportException] when the socket cannot be opened, and a [StateError] for a
+  /// session opened with `watch: false`. A socket that never opened, such as one the router
+  /// refused, leaves the conversation as it was, so calling this again tries again. A refused
+  /// socket is dialled once more with a fresh token before this throws, since an expired token
+  /// is the likeliest reason for it. One that stopped once open is not opened again: nothing
+  /// resumes where it left off, so attach to the session again instead.
   Future<void> start() {
     _watched();
     return _starting ??= _start();
@@ -196,35 +200,23 @@ final class AgentSession {
       return;
     }
     _phase = _Phase.connecting;
-    final Uri uri;
+    final Stream<AgentEvent>? events;
     try {
-      uri = await _backend.socketUri('/v1/agents/sessions/${Uri.encodeComponent(id)}/events', {
-        // Decisions arrive several times a second and are for somebody watching a call, not
-        // for an app holding one.
-        'decisions': 'false',
-      });
+      events = await _open();
     } on Object {
       // Nothing was opened, so starting again may work.
       _starting = null;
       if (_phase == _Phase.connecting) {
         _phase = _Phase.idle;
+        _socket = null;
       }
       rethrow;
     }
-    if (_phase != _Phase.connecting) {
+    if (events == null) {
       return;
     }
-    final socket = _socket = SessionSocket(uri);
-
-    final Stream<AgentEvent> events;
-    try {
-      events = await socket.open();
-    } on AgentsException catch (error) {
-      _stopped(error);
-      rethrow;
-    }
     if (_phase != _Phase.connecting) {
-      await socket.close();
+      await _socket?.close();
       return;
     }
     _phase = _Phase.connected;
@@ -235,6 +227,40 @@ final class AgentSession {
           _stopped(error is AgentsException ? error : TransportException(error)),
       onDone: () => _stopped(null),
     );
+  }
+
+  /// Opens the socket, or returns null when the session was closed or detached while its
+  /// token was fetched.
+  ///
+  /// A refused upgrade is dialled once more, unless the session was closed meanwhile, with the
+  /// token it sent dropped so a fresh one is asked for. A second refusal is not the token's age.
+  Future<Stream<AgentEvent>?> _open({bool redialled = false}) async {
+    // Read before the token is: a refusal is dialled again only while they are still the one
+    // set.
+    final sentFor = _backend.user?.id;
+    final uri = await _backend.socketUri('/v1/agents/sessions/${Uri.encodeComponent(id)}/events', {
+      // Decisions arrive several times a second and are for somebody watching a call, not
+      // for an app holding one.
+      'decisions': 'false',
+    });
+    if (_phase != _Phase.connecting) {
+      return null;
+    }
+    final socket = _socket = SessionSocket(uri);
+    try {
+      return await socket.open();
+    } on TransportException catch (error) {
+      final sent = {'Authorization': 'Bearer ${uri.queryParameters['token']}'};
+      if (redialled ||
+          error.cause is! RefusedUpgrade ||
+          _phase != _Phase.connecting ||
+          !expireBackendToken(_backend, sent, sentFor: sentFor)) {
+        rethrow;
+      }
+      // Commands sent while the fresh token is asked for are refused as before a start.
+      _socket = null;
+      return _open(redialled: true);
+    }
   }
 
   /// Everything the conversation did from now on, until it ends.
@@ -344,7 +370,33 @@ final class AgentSession {
   /// neither asked about nor run again when the router sends it. Answer only a call whose step
   /// is `awaiting_approval`: the router ignores an answer to one that is not, but an allowed
   /// one would still run here. If the answer cannot be sent, it can be answered again.
+  ///
+  /// Read [call] from the channel with `session.shownToolCall(messages, toolCallId)`, which
+  /// takes it only from a reply the agent wrote, still waiting and asking this user: anybody in
+  /// the channel can post a card, and an allowed call runs with the arguments it shows. A call
+  /// written by anybody but the agent, [Session.agentId], or waiting for another user than
+  /// [Backend.user] is refused with an [ArgumentError], and nothing is sent or run. On a
+  /// session that names no agent no reply is the agent's, so every call is refused there, with
+  /// a [StateError].
   void decideShown(ShownToolCall call, {required bool allowed, String summary = ''}) {
+    if (session.agentId.isEmpty) {
+      throw StateError(
+        'this session names no agent, so no tool call shown in the conversation is known to be '
+        'the agent\'s',
+      );
+    }
+    if (call.writtenBy != session.agentId) {
+      throw ArgumentError(
+        'tool call ${call.id} is shown on a message ${call.writtenBy} wrote, not on the agent\'s '
+        'reply: only the agent asks for a tool',
+      );
+    }
+    if (call.targetUserId.isNotEmpty && call.targetUserId != _backend.user?.id) {
+      throw ArgumentError(
+        'tool call ${call.id} waits for ${call.targetUserId}, whose it is to answer, not '
+        '${_backend.user?.id}',
+      );
+    }
     final socket = _held();
     if (_cancelled.contains(call.id) || _answered.contains(call.id)) {
       return;
@@ -655,7 +707,10 @@ final class AgentSession {
     _watched();
     final socket = _socket;
     if (socket == null) {
-      throw StateError('start() the session before talking to it');
+      throw StateError(
+        'start() the session before talking to it: it has not started, or its last start() '
+        'failed',
+      );
     }
     return socket;
   }
@@ -892,6 +947,8 @@ final class ShownToolCall {
     required this.id,
     required this.name,
     required this.arguments,
+    required this.writtenBy,
+    this.targetUserId = '',
     this.requestId = '',
     this.turnId = '',
   });
@@ -902,8 +959,17 @@ final class ShownToolCall {
   /// The tool's name, the step's `name`.
   final String name;
 
-  /// The arguments as JSON, or null when they were too long for the step to keep.
+  /// The arguments as JSON, or null when the step keeps none, such as when they were too long.
   final String? arguments;
+
+  /// Who wrote the message that shows the call, its author's user id. Anybody in the channel can
+  /// post a step, and one they posted would run a tool here with arguments they chose, so
+  /// [AgentSession.decideShown] answers only a call the agent wrote, [Session.agentId].
+  final String writtenBy;
+
+  /// Whom the call waits for, the step's `target_user_id`. Empty when the step names nobody,
+  /// which is the user the conversation is with.
+  final String targetUserId;
 
   /// The request the call is part of, `support_runtime.command_id`. Empty when the reply has
   /// none.

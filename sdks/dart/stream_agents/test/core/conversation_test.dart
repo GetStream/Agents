@@ -1205,6 +1205,33 @@ void main() {
       expect(frame('{"type":"tool_ran"}').connectorScopeRequired, isNull);
     });
 
+    test('a step-up is opened with its handoff token in the fragment', () {
+      final asked = frame(
+        '{"type":"connector_scope_required","name":"crm","connector_id":"custom_crm",'
+        '"connection_id":"conn-1","scopes":[],"authorization_id":"attempt-1",'
+        '"launch_url":"https://router.example/v1/agents/connectors/oauth/launch/attempt-1",'
+        '"handoff_token":"q5Xn0dZJb9C2_4bKzWm-Y1t3o8pLr6vHs7aEeUiFgQw",'
+        '"expires_at":"2026-10-07T12:00:00Z"}',
+      ).connectorScopeRequired!;
+
+      final url = asked.authorizationUrl!;
+
+      expect(
+        '$url',
+        'https://router.example/v1/agents/connectors/oauth/launch/attempt-1'
+            '#handoff_token=q5Xn0dZJb9C2_4bKzWm-Y1t3o8pLr6vHs7aEeUiFgQw',
+      );
+      expect(url.hasQuery, isFalse);
+    });
+
+    test('a step-up without a launch URL has no authorization URL', () {
+      final asked = frame(
+        '{"type":"connector_scope_required","name":"crm","handoff_token":"handoff"}',
+      ).connectorScopeRequired!;
+
+      expect(asked.authorizationUrl, isNull);
+    });
+
     test('arguments that are not an object decode to nothing rather than throwing', () {
       const call = ToolCall(id: 'c1', name: 'x', arguments: 'not json');
 

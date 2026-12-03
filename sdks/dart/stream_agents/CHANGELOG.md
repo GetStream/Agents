@@ -1,4 +1,6 @@
-## Upcoming
+## 0.8.0
+
+Released with the repository's v0.8.0.
 
 💥 Breaking
 
@@ -99,6 +101,13 @@
 
 🔄 Changed
 
+- `session.start()` - a socket the router refused leaves the session as it was: the conversation
+  does not end, `connection` stays not started with no `failure`, `events()` listeners stay, and
+  calling `start()` again tries again. `say`, `interrupt` and the other commands throw a
+  `StateError` meanwhile, as before `start()`, where they threw a `SocketClosedException`.
+  Before, it ended the conversation and every later `start()` threw the same error. A refused
+  socket is dialled once more with a fresh token before `start()` throws, since an expired token
+  is the likeliest reason for it.
 - `session.on(kind, handler)` calls its handler for every event of its kind, however far a
   paused subscription fell behind, where it used to stop once 256 events of any kind waited.
 - `forgetGuest` also clears the user, so signing a guest out is one call, and `Backend.forgetGuest`
@@ -151,9 +160,22 @@
   while it runs, such as "Comparing 40 flights", otherwise its display title, such as "Checking
   the weather", falling back to the tool's name.
 - `session.toolCallsForTurn(turnId)` - the calls one agent turn made, to show under its message.
+- `session.shownToolCall(messages, toolCallId)` - the tool call the agent's own reply in the
+  channel shows waiting for this user, for `decideShown`. A card another member posted, or one
+  asking somebody else, is never read, so its arguments never reach a tool on this device.
+- `ShownToolCall.writtenBy` and `targetUserId` - who wrote the message showing the call, and
+  whom its step waits for. `writtenBy` is required. `decideShown` throws an `ArgumentError`, and
+  sends and runs nothing, for a call written by anybody but `Session.agentId` or waiting for
+  another user than `backend.user`, and a `StateError` on a session whose `agentId` is empty.
+- `ConnectorScopeRequired.authorizationUrl` - what an app opens to finish a connector step-up, in
+  a session opened with a `returnUrl` in the app's own scheme.
 
 🐞 Fixed
 
+- `session.start()` - off the web, a router that cannot be reached throws a `TransportException`
+  and can be started again. It threw the platform's own exception, the session never started,
+  and `chat` and `voice` left the session they had opened running on the router; they now stop
+  it, as for a refused socket.
 - A guest from `guestUser(store:)` kept working only a day: once the router refused their token,
   every request failed until the app restarted, and asking for the guest again sent the expired
   token. `setGuest` now renews the token through the store when the router refuses it, a guest

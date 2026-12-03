@@ -9,8 +9,8 @@ import (
 
 func (s *AgentSuite) TestPreEOTSpeculationStartsEarlyAndIsAdoptedOnFinalWithSameText() {
 	s.speculates = true
-	s.model.reply = []string{"Your order ships tomorrow."}
 	s.join(true)
+	s.model.reply = []string{"Your order ships tomorrow."}
 
 	participant := stt.Participant{ID: "caller", Name: "Caller"}
 	s.speak(participant)
@@ -29,7 +29,9 @@ func (s *AgentSuite) TestPreEOTSpeculationStartsEarlyAndIsAdoptedOnFinalWithSame
 	s.eventually(func() bool { return countOf[Responded](s.reported()) == 1 },
 		"the adopted pre-EOT reply never finished")
 	s.Len(s.model.requests(), 1, "adopting a matching pre-EOT speculation must not start a second LLM request")
-	s.NotEmpty(s.edge.heard(), "the adopted reply must be spoken")
+	// Responded is reported by the reply goroutine; the audio reaches the edge from the TTS goroutine,
+	// so it may land a moment later.
+	s.eventually(func() bool { return len(s.edge.heard()) > 0 }, "the adopted reply must be spoken")
 	responding, ok := firstOf[Responding](s.reported())
 	s.Require().True(ok)
 	responded, ok := firstOf[Responded](s.reported())
@@ -94,8 +96,8 @@ func (s *AgentSuite) TestPreEOTSpeculationCancelsWhenCallerResumes() {
 
 func (s *AgentSuite) TestPreEOTSpeculationIsDroppedWhenFinalTextDiffers() {
 	s.speculates = true
-	s.model.reply = []string{"Let me check Tuesday's order."}
 	s.join(true)
+	s.model.reply = []string{"Let me check Tuesday's order."}
 
 	participant := stt.Participant{ID: "caller", Name: "Caller"}
 	s.speak(participant)

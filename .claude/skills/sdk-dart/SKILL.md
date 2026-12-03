@@ -142,6 +142,12 @@ happens inside `AgentSession`'s own read loop.
 - **No automatic reconnection.** `respond` and `tool_result` are not idempotent and the protocol
   has nothing to resume from. `AgentSession.connection` reports `Disconnected(failure)` and the
   caller decides.
+- A socket that never opened is not a stopped one: a refused upgrade, or a router that cannot be
+  reached, leaves the session as it was (`connection` not started, the conversation and
+  `events()` listeners kept) and `start()` tries again. A refused upgrade is dialled once more
+  first, with the token it sent dropped, unless the session was closed meanwhile: with no
+  status to read (see Errors), every refusal is taken for an expired token, as Kotlin takes a
+  401. A socket of a customer-id router, which sends no token, is dialled once.
 - A tool result echoes `request_id` and `turn_id` only when the call carried a `request_id`; a
   bare `turn_id` routes to a path that fails for a persisted session.
 - `StreamAgents.attach` returns once the socket is open, and throws if it cannot;
@@ -187,7 +193,9 @@ and `retryAfterSeconds`, the `Retry-After` header as whole seconds (null for a d
 success schemas; any other body keeps its trimmed text (at most 1000 characters) or the
 status phrase as the message, with the request id and the wait and nothing else. A refused socket
 handshake stays a `TransportException`: `package:web_socket` gives a message only, no status,
-headers or body.
+headers or body. Its `cause` is a `RefusedUpgrade`, hidden from the barrel, which is how
+`AgentSession` tells a refusal from a router it could not reach (off the web, the platform's
+own exception, also wrapped in a `TransportException`).
 
 ## Public API
 
@@ -237,10 +245,15 @@ is kept working. What the router writes is what it renders:
 - A reasoning step stores only its opening. The whole of it comes a window at a time on the
   `message.updated` events; `LiveReasoning` in `chat` puts it back together, and the demo's
   `AIMessage.reasoningText` reads it.
-- A tool that asks first is answered by an `AIToolApprover` whose `decide` finds the reply
-  showing the call `awaiting_approval` and calls `session.decideShown` with its step and the
-  reply's `support_runtime` (`command_id`, `turn_id`), or `session.decide` for a call only the
-  session holds; on a call, by an `AIToolApprovalCard` over `session.approvals`. A call the
+- A tool that asks first is answered by an `AIToolApprover` whose `decide` asks
+  `session.shownToolCall(messages, id)` for the reply showing the call `awaiting_approval` and
+  calls `session.decideShown` with it, or `session.decide` for a call only the session holds.
+  `shownToolCall` (in `chat`) reads only a reply whose author is `Session.agentId`, and a step
+  whose `target_user_id` is empty or `backend.user`'s id: anybody in the channel can post a card.
+  `decideShown` checks the same on the `ShownToolCall` it is handed (`writtenBy`,
+  `targetUserId`) and throws an `ArgumentError` before sending anything, or a `StateError` when `Session.agentId` is empty. "This user" is
+  `backend.user?.id`, never `Session.userId`: the router fills that with the name the agent joined
+  the call as (`vision-agent` by default), for a text session too; on a call, by an `AIToolApprovalCard` over `session.approvals`. A call the
   router holds itself (a connector's under `require_approval`, the agent's scheduling tools for a repeating task, #2533) never
   reaches `approvals`, so only `decideShown` answers it.
 - An incognito session has no channel, and `chat()` throws. `Conversation` folds

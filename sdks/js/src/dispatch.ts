@@ -1,12 +1,17 @@
+import { StateStore } from "@stream-io/state-store";
+
 import type { Agent } from "./agent.js";
 import { speakingFor, type BackendOptions } from "./backend.js";
 import { Client } from "./client.js";
 import { ConfigurationError, HostingRefusedError, SocketClosedError } from "./errors/index.js";
 import { callOf, messageOf, type InboundCall, type InboundMessage } from "./inbound.js";
-import { SocketConnection, type ConnectionState, reconnectDelay, wait } from "./reconnect.js";
+import { type ConnectionState, reconnectDelay, wait } from "./reconnect.js";
+import { publishChanged } from "./publish.js";
 import { createResponse, type AgentResponse } from "./responses.js";
 import type { Session } from "./session.js";
+import { isLive } from "./session-state.js";
 import { Socket, number as numberOf, text, type Frame } from "./socket.js";
+import type { DispatchState } from "./state-types.js";
 import { Holds, socketLine, toolCallContextOf } from "./tool_line.js";
 import { anySignal, type Tools } from "./tools.js";
 
@@ -101,23 +106,33 @@ export class Dispatch {
   readonly client: Client;
   readonly capacity: number;
 
-  private worker = "";
-
   /**
-   * Where the worker's connection to the router is: `connecting` once `run` starts, `connected`,
-   * `reconnecting` while a dropped one is dialled again, and `disconnected` once `run` is over:
-   * `closed` by `stop`, `ended` by the router, `gave_up` after `maxReconnects`, or `refused`.
-   * For a health check or an alert, without parsing logs.
+   * The worker as one value, for a health check or an alert, without parsing logs:
+   *
+   * - `connection`: where its connection to the router is. `connecting` once `run` starts,
+   *   `connected`, `reconnecting` while a dropped one is dialled again, and `disconnected` once
+   *   `run` is over: `closed` by `stop`, `ended` by the router, `gave_up` after `maxReconnects`,
+   *   or `refused`.
+   * - `workerId`: what the router calls this connection, for matching a log line here against
+   *   one there.
+   * - `activeCount`: how much work is being handled right now.
    */
-  readonly connection = new SocketConnection({ kind: "disconnected", reason: "closed" });
+  readonly state = new StateStore<DispatchState>(
+    Object.freeze({
+      connection: Object.freeze({ kind: "disconnected", reason: "closed" }),
+      workerId: undefined,
+      activeCount: 0,
+    }),
+  );
 
   private readonly reportEveryMs: number;
   private readonly maxReconnects: number;
   private readonly running = new Set<Promise<void>>();
-  /** The hosted calls running, by session and id, which is what `tool_cancel` names. */
-  private readonly hostedCalls = new Map<string, AbortController>();
-  /** The hosted calls' work, which `stop` waits on before it lets the connection go. */
-  private readonly hostedRunning = new Set<Promise<void>>();
+  /**
+   * The hosted calls running, by session and id, which is what `tool_cancel` names: what
+   * cancels each, and its work, which `stop` waits on before it lets the connection go.
+   */
+  private readonly hostedCalls = new Map<string, { readonly cancel: AbortController; readonly work: Promise<void> }>();
   /** The stop under way while hosted calls finish, which a second `stop` leaves alone. */
   private draining: Promise<void> | undefined;
   private readonly holds = new Holds();
@@ -156,16 +171,6 @@ export class Dispatch {
     }
     this.client =
       options.client instanceof Client ? options.client : new Client(options.client ?? {});
-  }
-
-  /** What the router calls this connection, for matching a log line here against one there. */
-  get workerId(): string {
-    return this.worker;
-  }
-
-  /** How much work is being handled right now. */
-  get active(): number {
-    return this.running.size;
   }
 
   /**
@@ -234,7 +239,7 @@ export class Dispatch {
         break;
       }
       const open = await pending.catch(() => undefined);
-      if (open?.live) {
+      if (open && isLive(open.state.getLatestValue())) {
         return open;
       }
       // Ended or failed. Another message waiting on the same one may already have replaced it,
@@ -310,13 +315,13 @@ export class Dispatch {
     const hostedSignal = signal ?? new AbortController().signal;
     const reporting = setInterval(() => void this.report(), this.reportEveryMs);
     let ended: Extract<ConnectionState, { kind: "disconnected" }> = { kind: "disconnected", reason: "closed" };
-    this.connection.set({ kind: "connecting" });
+    this.change({ connection: { kind: "connecting" } });
 
     try {
       let socket = await Socket.dial(this.client.backend, "/v1/dispatch", this.waiting(), stopping);
       let failures = 0;
       while (true) {
-        this.connection.set({ kind: "connected" });
+        this.change({ connection: { kind: "connected" } });
         if (await this.serve(socket, stopping, hostedSignal)) {
           failures = 0;
         }
@@ -337,7 +342,9 @@ export class Dispatch {
           }
           failures += 1;
           const delay = reconnectDelay(failures);
-          this.connection.set({ kind: "reconnecting", attempt: failures, retryAt: Date.now() + delay, since, cause: failure });
+          this.change({
+            connection: { kind: "reconnecting", attempt: failures, retryAt: Date.now() + delay, since, cause: failure },
+          });
           await wait(delay, stopping);
           if (stopping.aborted) {
             return;
@@ -362,7 +369,7 @@ export class Dispatch {
         throw cause;
       }
     } finally {
-      this.connection.set(ended);
+      this.change({ connection: ended });
       clearInterval(reporting);
       await this.drain();
       this.answering.clear();
@@ -393,7 +400,7 @@ export class Dispatch {
       stopper.abort();
       this.socket?.close();
     };
-    if (this.hostedRunning.size === 0 || !this.socket?.open) {
+    if (this.hostedCalls.size === 0 || !this.socket?.open) {
       now();
       return;
     }
@@ -403,13 +410,13 @@ export class Dispatch {
       const late = new Promise<void>((resolve) => (timer = setTimeout(resolve, graceMs)));
       const answered = (async () => {
         // A call that arrived while the others finished is waited for too.
-        while (this.hostedRunning.size > 0) {
-          await Promise.all([...this.hostedRunning]);
+        while (this.hostedCalls.size > 0) {
+          await Promise.all([...this.hostedCalls.values()].map(({ work }) => work));
         }
       })();
       await Promise.race([answered, late, new Promise<void>((resolve) => stopper.signal.addEventListener("abort", () => resolve(), { once: true }))]);
       clearTimeout(timer);
-      for (const cancel of this.hostedCalls.values()) {
+      for (const { cancel } of this.hostedCalls.values()) {
         cancel.abort();
       }
       now();
@@ -448,7 +455,7 @@ export class Dispatch {
             break;
           case "ready":
             ready = true;
-            this.worker = typeof message["worker_id"] === "string" ? message["worker_id"] : "";
+            this.change({ workerId: typeof message["worker_id"] === "string" ? message["worker_id"] : undefined });
             this.declare();
             break;
           case "tool_call":
@@ -461,7 +468,7 @@ export class Dispatch {
             const id = text(message, "id");
             this.holds.answer(id, false);
             if (!this.holds.held(id)) {
-              this.hostedCalls.get(hostedKey(message))?.abort();
+              this.hostedCalls.get(hostedKey(message))?.cancel.abort();
             }
             break;
           }
@@ -601,11 +608,9 @@ export class Dispatch {
 
     const key = hostedKey(frame);
     const cancel = new AbortController();
-    this.hostedCalls.set(key, cancel);
     const line = socketLine((sent) => this.tell(sent), this.holds);
     const toolCallContext = toolCallContextOf(frame, "", line, signal);
-    this.trackHosted(
-      (async () => {
+    const work = (async () => {
         const result: Record<string, unknown> = { type: "tool_result", tool_call_id: id, id };
         try {
           result["output"] = await offer.tools.call(
@@ -618,23 +623,22 @@ export class Dispatch {
           // What the model is told is the tools' own choice (`onError`), since it may repeat it.
           result["error"] = offer.tools.failure(name, id, cause);
         } finally {
-          this.hostedCalls.delete(key);
           this.holds.forget(id);
         }
         // A call the router cancelled has no answer to give: the router gave up on it.
         if (!cancel.signal.aborted) {
           this.tell(result);
         }
-      })(),
-    );
-  }
-
-  /** Tracks a hosted call as work in flight, and as one `stop` waits to answer. */
-  private trackHosted(work: Promise<void>): void {
-    const held = work.catch(() => undefined);
-    this.hostedRunning.add(held);
-    void held.finally(() => this.hostedRunning.delete(held));
-    this.track(held);
+      })().catch(() => undefined);
+    // Held until it has answered, which is what `stop` waits for.
+    const held = { cancel, work };
+    this.hostedCalls.set(key, held);
+    void work.finally(() => {
+      if (this.hostedCalls.get(key) === held) {
+        this.hostedCalls.delete(key);
+      }
+    });
+    this.track(work);
   }
 
   private track(work: Promise<void>): void {
@@ -642,7 +646,16 @@ export class Dispatch {
     // rejection; whether it threw is already decided by whoever created the promise.
     const held = work.catch(() => undefined);
     this.running.add(held);
-    void held.finally(() => this.running.delete(held));
+    this.change({ activeCount: this.running.size });
+    void held.finally(() => {
+      this.running.delete(held);
+      this.change({ activeCount: this.running.size });
+    });
+  }
+
+  /** Publishes the worker's state with `patch` applied, unless nothing in it moved. */
+  private change(patch: Partial<DispatchState>): void {
+    publishChanged(this.state, { ...this.state.getLatestValue(), ...patch });
   }
 
   /**
@@ -657,7 +670,7 @@ export class Dispatch {
     await this.measure();
     this.tell({
       type: "load",
-      active_agents: this.active,
+      active_agents: this.running.size,
       latency_ms: this.latencyMs,
     });
   }

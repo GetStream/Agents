@@ -98,3 +98,20 @@ func Register(api *humabind.API, d deps.Container) {
 	humabind.Post(api, "/v1/projects/{project_id}/widgets", controller.CreateWidget{Deps: d})
 }
 ```
+
+## Descriptions
+
+The `doc:` tag of a field, the description of a type (`TransformSchema`), the values of an enum (`namedEnum`) and the summary and description of an operation go into `openapi.yaml`, into each SDK and into the API reference.
+
+- Write one or two sentences in ASD-STE100. Try to use 200 characters or less.
+- For a field, give the data that applies: what the value is, its unit or format, and what the router does if the caller does not send the field. `The maximum duration of the call, in seconds. If you do not send it, the call has no limit.` For a required ID, the first part is sufficient: `The ID of the voice.`
+- For an optional field, the last sentence tells what occurs if the caller does not send it.
+- Do not tell what the router does not do yet.
+- Start the description of a field with a noun phrase. For a boolean, start with `If true, ...`.
+- Do not repeat the data of a tag: required, `default`, `minimum`, `maximum`, `enum`, `pattern`, `readOnly`.
+- Write the names of other fields as they are in the JSON.
+- Do not give history or reasons. If the router does not read a field, give it the `deprecated` tag and one sentence: `Deprecated: use connectors.`
+- Do not give internal details: no Go package, table, Redis key, or how the router calculates the value.
+- A type: one sentence about what the object is. An enum value: one short phrase.
+- An operation: the summary is a verb and an object (`Create a voice`). The description tells, in one to three sentences, what the operation does, whether a client device can call it, and what it changes.
+- One exception: the description of the `code` field of `APIError` keeps its list of codes until a docs page holds that list. Until then, it is the only list that a client has. When you add a code, add it to this list.
