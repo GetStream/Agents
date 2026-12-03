@@ -2,10 +2,13 @@ package channelbridge
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
@@ -68,6 +71,24 @@ func (s *TemplateAnswersSuite) TestANextPageWhoseQueryCannotBeReadIsRefused() {
 		s.NotContains(err.Error(), "synthetic-token", query)
 		s.Empty(next, query)
 	}
+}
+
+// A request that fails names the host alone, whatever net/http says about the failure. Defect
+// caught: a redirect to a Location header that cannot be parsed, which net/http quotes in its
+// error, reaches the error, the log and the model's tool result.
+func (s *TemplateAnswersSuite) TestARequestThatFailsNamesOnlyTheHost() {
+	badLocation := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "https://other.example/%zz?marker=synthetic-marker")
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer badLocation.Close()
+
+	_, _, err := (&Bridge{}).metaRequest(context.Background(), http.DefaultClient, http.MethodGet, badLocation.URL+"/page?after=b", nil)
+
+	s.Require().Error(err)
+	s.NotContains(err.Error(), "synthetic-marker")
+	s.NotContains(err.Error(), "other.example")
+	s.Contains(err.Error(), strings.TrimPrefix(badLocation.URL, "http://"))
 }
 
 // The line's token goes with the next page, so a next page anywhere but Graph over HTTPS is

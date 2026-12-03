@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge/whatsapptemplate"
@@ -352,6 +353,11 @@ func (b *Bridge) metaRequest(ctx context.Context, client *http.Client, method, t
 		var failed *url.Error
 		if errors.As(err, &failed) {
 			err = failed.Err
+			// net/http quotes a Location header it cannot parse in its error, and the header is
+			// Meta's to write: that error is replaced, so the host is the only part of a URL named.
+			if strings.HasPrefix(err.Error(), "failed to parse Location header") {
+				err = errors.New("the redirect's Location header cannot be read")
+			}
 		}
 		return nil, nil, stack.Wrap(fmt.Errorf("channelbridge: %s on %s: %w", method, request.URL.Host, err))
 	}
