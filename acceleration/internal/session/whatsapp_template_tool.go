@@ -129,8 +129,10 @@ type templateRunner struct {
 	next    agent.ToolRunner
 }
 
-// settle returns once no template is being sent. The send is bounded by the connector client's
-// timeout on each request to Meta.
+// settle returns once no template is being sent. It has no context of its own: the wait ends when
+// the send does. A send reads the template (up to maxTemplatePages requests) and then posts it,
+// and each request is bounded by sendTimeout (20 s, channelbridge), so the longest wait is 11 x 20 s,
+// 220 s. That can outlast the thread's turn lease (threadTurnLease, 2m30s).
 func (r *templateRunner) settle() {
 	r.sending.Lock()
 	defer r.sending.Unlock()
