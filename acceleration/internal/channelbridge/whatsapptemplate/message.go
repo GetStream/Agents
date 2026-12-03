@@ -76,7 +76,7 @@ type Failure struct {
 	Message string
 }
 
-// sendNoMore is the next step for a code that no other template gets past.
+// sendNoMore is the next step for a code where any other template fails the same way.
 const sendNoMore = "do not send another template"
 
 // checkEachValue is the next step for a code that says a value is wrong.

@@ -53,20 +53,12 @@ func refuse(format string, args ...any) *Refusal {
 // (https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/overview).
 const approved = "APPROVED"
 
-// utility is the only category the router sends. A refusal of a marketing template arrives only in a
-// status webhook, which the router does not read, so the send would look delivered while it was not:
-//   - a person who stopped marketing messages gets nothing, and the API still accepts the request
-//     (code 131050, templates/marketing-templates),
-//   - a person who got too many marketing messages gets nothing (131049, sent in the messages webhook:
-//     templates/marketing-templates/per-user-limits),
-//   - WhatsApp does not currently deliver a marketing template to a US number
-//     (templates/marketing-templates/per-user-limits, «United States phone numbers»),
-//   - Cloud API stops sending marketing messages on October 13, 2027 (marketing-messages/overview).
-//
-// The pages are under https://developers.facebook.com/documentation/business-messaging/whatsapp/.
+// utility is the only category the router sends, because Meta reports a refusal of a marketing template
+// only in a status webhook, which the router does not read (templates/marketing-templates; the pages are
+// under https://developers.facebook.com/documentation/business-messaging/whatsapp/).
 const utility = "UTILITY"
 
-// marketing is the category of a template WhatsApp sells as promotion (templates/template-categorization).
+// marketing is the category of a template that promotes something (templates/template-categorization).
 const marketing = "MARKETING"
 
 // headerKey prefixes the variable of a text header, since a positional header and the body both
