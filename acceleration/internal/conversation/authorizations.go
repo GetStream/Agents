@@ -132,6 +132,14 @@ func (c *Conversation) MarkTemplateSent() {
 	}
 }
 
+// TemplateSentInReply is whether the reply being written has sent its person a WhatsApp template
+// (MarkTemplateSent). A new turn starts a new reply, so it can send one again.
+func (c *Conversation) TemplateSentInReply() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.data.Current != nil && c.data.Current.templateSent
+}
+
 // FollowUpSentTemplate is whether the turn of the follow-up under id sent its person a WhatsApp
 // template (MarkTemplateSent). A conversation opened again reads it back from the reply's message.
 func (c *Conversation) FollowUpSentTemplate(id string) bool {

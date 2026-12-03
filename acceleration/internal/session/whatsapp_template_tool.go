@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	persistent "github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
@@ -48,7 +49,9 @@ func (m *Manager) templateRunner(ctx context.Context, spec Spec, offered []harne
 	m.mu.Unlock()
 	// ThreadDelivery holds the connector id of the thread's connector (see api.personalThreads), so
 	// this is true only on a WhatsApp thread.
-	if templates == nil || spec.ThreadDelivery != store.WhatsAppConnector || spec.ThreadChannel == "" ||
+	// A session without a conversation has no reply to hold the template mark, so nothing would
+	// stop a turn from sending one template after another.
+	if templates == nil || conv == nil || spec.ThreadDelivery != store.WhatsAppConnector || spec.ThreadChannel == "" ||
 		slices.ContainsFunc(offered, func(tool harness.Tool) bool { return tool.Name == SendTemplateTool }) {
 		return nil, nil, nil
 	}
@@ -99,9 +102,12 @@ type templateRunner struct {
 	// allowed are the templates the line's binding lists.
 	allowed []store.WhatsAppTemplate
 	// conversation is told of each template sent, so a scheduled delivery knows its turn reached
-	// the person (persistent.Conversation.MarkTemplateSent). It is nil for a session without one.
+	// the person (persistent.Conversation.MarkTemplateSent), and so a turn sends only one.
 	conversation *persistent.Conversation
-	next         agent.ToolRunner
+	// sending is held from the check of the mark to the mark itself, since the calls of one
+	// round run at the same time and would all pass the check before the first one is marked.
+	sending sync.Mutex
+	next    agent.ToolRunner
 }
 
 func (r *templateRunner) Run(ctx context.Context, call llm.ToolCall) ([]llm.ContentPart, error) {
@@ -120,12 +126,17 @@ func (r *templateRunner) Run(ctx context.Context, call llm.ToolCall) ([]llm.Cont
 		return nil, harness.Correctable(errors.New("this template is not allowed on this line: send one of the templates " +
 			"this tool lists, with its language"))
 	}
+	// Meta bills every template, so a person who asks for it again, or text a tool returned, must
+	// not make one turn send it over and over.
+	r.sending.Lock()
+	defer r.sending.Unlock()
+	if r.conversation.TemplateSentInReply() {
+		return nil, harness.Correctable(errors.New("you already sent this person a template in this turn: do not send another one"))
+	}
 	id, err := r.templates.SendTemplate(ctx, r.customerID, r.channel, args.Name, args.Language, args.Variables)
 	if err != nil {
 		return nil, err
 	}
-	if r.conversation != nil {
-		r.conversation.MarkTemplateSent()
-	}
+	r.conversation.MarkTemplateSent()
 	return result(map[string]any{"sent": args.Name, "message_id": id}), nil
 }
