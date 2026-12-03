@@ -43,7 +43,7 @@ var (
 	ErrInstructionsFixed = errors.New("sts: this model takes its instructions only when the session opens")
 	ErrToolsFixed        = errors.New("sts: this model takes its tools only when the session opens")
 	ErrNoCallUpdates     = errors.New("sts: this model cannot be told how an open tool call is going")
-	ErrNoToolChoice      = errors.New("sts: this model cannot be asked for a reply that calls no tool")
+	ErrNoToolChoice      = errors.New("sts: this model cannot be asked for a reply that calls no tool; check AnswersWithoutTools before calling AnswerWithoutTools")
 )
 
 // Capabilities is what one model can be asked for.
