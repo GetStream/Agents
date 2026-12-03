@@ -175,7 +175,7 @@ func (a *Agent) SetSettings(ctx context.Context, next Settings) error {
 		failures = a.swapCascade(current, next, prep)
 	}
 	if !restart {
-		a.swapDelegation(current, next, prep)
+		a.swapDelegation(next, prep)
 	}
 	for _, failure := range failures {
 		a.logger.Warn("closing a replaced session failed", "error", failure)
@@ -487,7 +487,7 @@ func (a *Agent) swapCascade(current, next Settings, prep *prepared) []error {
 
 // swapDelegation moves delegated work onto the prepared subagent and new overwrites.
 // Tasks already running finish on the model they started on.
-func (a *Agent) swapDelegation(current, next Settings, prep *prepared) {
+func (a *Agent) swapDelegation(next Settings, prep *prepared) {
 	a.mu.Lock()
 	conversation := a.harness
 	a.mu.Unlock()
@@ -767,7 +767,7 @@ func (a *Agent) openNative(s Settings) (*prepared, error) {
 // Both transcripts are asked for, and asked for as terms: what the caller said and what
 // the model said back are what the history, the chat log, the review and memory are all
 // built on, so a model that cannot write them down is not a candidate.
-func (a *Agent) openSpeech(ctx context.Context, s Settings, delegating bool) (*stsrouter.Session, error) {
+func (a *Agent) openSpeech(ctx context.Context, s Settings, delegating bool, failed ...string) (*stsrouter.Session, error) {
 	tools, err := a.nativeTools(delegating)
 	if err != nil {
 		return nil, err
@@ -786,6 +786,7 @@ func (a *Agent) openSpeech(ctx context.Context, s Settings, delegating bool) (*s
 		Tags:          a.options.Tags,
 		Target:        s.STSTarget,
 		LanguageHints: a.options.LanguageHints,
+		Failed:        failed,
 		Tools:         tools,
 		Options: options.STS{
 			Instructions:     instructions,

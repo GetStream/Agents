@@ -186,6 +186,7 @@ type Transcriber struct {
 	// transcriber for the final of the run it has open. Nil has the server write the words.
 	words    *spoken
 	finalize func() (bool, error)
+	closeMu  sync.Mutex
 	closed   atomic.Bool
 
 	// The checks of the pause going on, asked for asker, the agent's (AskOnPauses) or the
@@ -333,10 +334,19 @@ func (t *Transcriber) ProcessAudio(pcm stt.PcmData, participant stt.Participant)
 // speech that came since they were last asked for, once more at its end, and while the
 // caller talks on (interim).
 func (t *Transcriber) step(speech bool, participant stt.Participant) {
-	if at, ok := t.endedOnCheck(); ok {
+	if at, rFrom, rLast, rTalked, ok := t.endedOnCheck(); ok {
 		// A pause check ended the utterance on its words: the next begins after its audio.
+		// Preserve any voiced frames that arrived while the previous turn waited for its words.
 		t.utterance++
-		t.start, t.ended, t.voiced, t.fresh, t.quiet, t.spoken, t.talked = at, at, false, false, 0, 0, 0
+		t.start, t.ended = at, at
+		if rTalked > 0 {
+			t.voiced, t.fresh = true, true
+			t.voicedFrom = rFrom
+			t.spoken, t.talked = rTalked, rTalked
+			t.quiet = time.Duration(max(t.heard.Frames()-1-rLast, 0)) * frame
+		} else {
+			t.voiced, t.fresh, t.quiet, t.spoken, t.talked = false, false, 0, 0, 0
+		}
 	}
 	onset := false
 	if speech {
@@ -347,7 +357,7 @@ func (t *Transcriber) step(speech bool, participant stt.Participant) {
 		t.voiced, t.fresh, t.quiet = true, true, 0
 		t.spoken++
 		t.talked++
-		t.resumed()
+		t.resumed(t.heard.Frames())
 	} else {
 		t.quiet += frame
 	}
@@ -553,9 +563,23 @@ func (t *Transcriber) transcribe() {
 // Events carries the transcripts back.
 func (t *Transcriber) Events() <-chan stt.Event { return t.emitter.Events() }
 
+// startRunning reserves a slot in t.running unless Close has started, serializing
+// WaitGroup.Add against Close's WaitGroup.Wait.
+func (t *Transcriber) startRunning() bool {
+	t.closeMu.Lock()
+	defer t.closeMu.Unlock()
+	if t.closed.Load() {
+		return false
+	}
+	t.running.Add(1)
+	return true
+}
+
 // Close stops a request still out and waits for it.
 func (t *Transcriber) Close() error {
+	t.closeMu.Lock()
 	t.closed.Store(true)
+	t.closeMu.Unlock()
 	if t.cancel != nil {
 		t.cancel()
 		<-t.done

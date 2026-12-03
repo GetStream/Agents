@@ -48,6 +48,7 @@ func DefaultRegistry() *Registry {
 		return gemini.New(gemini.Options{
 			Model:            spec.Model,
 			Voice:            spec.Voice,
+			Language:         firstLanguage(spec),
 			Instructions:     spec.STS.Instructions,
 			Tools:            spec.Tools,
 			NonBlocking:      gemini.TakesNonBlocking(spec.Model, settings.ThinkingLevel),
@@ -79,6 +80,7 @@ func realtime(vendor openairealtime.Vendor) routing.Factory[sts.STS] {
 			Vendor:             vendor,
 			Model:              spec.Model,
 			Voice:              spec.Voice,
+			Language:           firstLanguage(spec),
 			Instructions:       spec.STS.Instructions,
 			Tools:              spec.Tools,
 			TurnDetection:      spec.STS.TurnDetection,
@@ -146,4 +148,19 @@ type geminiSettings struct {
 	MediaResolution  string `json:"media_resolution"`
 }
 
-func on(flag *bool) bool { return flag != nil && *flag }
+func on(flag *bool) bool  { return flag != nil && *flag }
+func off(flag *bool) bool { return flag != nil && !*flag }
+
+func firstLanguage(spec routing.Spec) string {
+	for _, lang := range spec.LanguageHints {
+		if lang != "" {
+			return lang
+		}
+	}
+	for _, lang := range spec.STS.Languages {
+		if lang != "" {
+			return lang
+		}
+	}
+	return ""
+}

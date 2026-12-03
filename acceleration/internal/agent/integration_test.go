@@ -24,10 +24,6 @@ const (
 	redisEnvVar = "ROUTER_REDIS_ADDR"
 )
 
-// writeGrace is how long the asynchronous turn writer is given to drain, since a
-// conversation hands turns over rather than waiting on the database.
-const writeGrace = 10 * time.Second
-
 // TurnRecordingSuite runs a whole exchange through the in-process loopback edge and
 // checks what it leaves behind, which is the part unit tests cannot reach.
 type TurnRecordingSuite struct {

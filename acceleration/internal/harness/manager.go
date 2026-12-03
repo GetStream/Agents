@@ -541,21 +541,6 @@ func (m *manager) liveLocked() int {
 	return live
 }
 
-// forget drops a task that never reached the provider, so nothing waits on a completion
-// that will not arrive.
-func (m *manager) forget(taskID string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	if running, ok := m.running[taskID]; ok {
-		running.deadline.Stop()
-		if m.bySkill[running.skill] == taskID {
-			delete(m.bySkill, running.skill)
-		}
-		delete(m.running, taskID)
-	}
-}
-
 // drain follows one task for the whole of its life, code it runs included, and reports what
 // became of it.
 func (m *manager) drain(running *task, stream *llm.Stream) {
