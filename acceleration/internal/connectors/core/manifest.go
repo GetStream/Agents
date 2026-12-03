@@ -603,7 +603,7 @@ type manifestFields Manifest
 // and the decoder takes tool_sources too.
 type manifestWithOtherName struct {
 	manifestFields `yaml:",inline"`
-	// OtherName is the name ToolSources's own tag does not give in each format.
+	// OtherName holds the same list under the other name: `sources` in a manifest file, `tool_sources` in stored JSON.
 	OtherName []SourceRule `yaml:"sources" json:"tool_sources"`
 }
 
