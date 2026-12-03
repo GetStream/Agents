@@ -65,7 +65,7 @@ func (s *Server) getConversationCommand(ctx context.Context, req *getConversatio
 }
 
 // errNoApprovalHeld answers an approval no call of a running session waits for.
-var errNoApprovalHeld = notFound("no call in this conversation waits for this approval: it was answered or " +
+var errNoApprovalHeld = conflict("no call in this conversation waits for this approval: it was answered or " +
 	"stopped already, its tool_call_id or request_id names none, or the channel is not one the caller is in")
 
 // errApprovalAskedOfAnother answers a person answering a call held for another to allow.

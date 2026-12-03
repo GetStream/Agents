@@ -502,7 +502,7 @@ func (s *CallsSuite) TestTokensAreStillReadUnderTheCallsPathTheyMovedFrom() {
 	s.Contains(string(body), `"code":"not_found"`)
 	status, body = s.serverClient.call(http.MethodGet, "/v1/agents/calls/nobody/tokens", nil)
 	s.Equal(http.StatusNotFound, status)
-	s.Contains(string(body), `"code":"not_found"`, "the old path answers as it did")
+	s.Contains(string(body), `"code":"not_found"`, "the old path answers a missing call with not_found")
 }
 
 func (s *CallsSuite) TestAConversationRecordsWhatItsPromptsWereMadeOf() {

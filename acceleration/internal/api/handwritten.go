@@ -423,9 +423,9 @@ func documentHandWritten(api huma.API) {
 		},
 		Responses: map[string]*huma.Response{
 			"101": {Description: "The socket is open"},
+			"400": {Ref: "#/components/responses/BadRequest"},
 			"401": {Ref: "#/components/responses/Unauthorized"},
 			"403": {Ref: "#/components/responses/Forbidden"},
-			"404": {Ref: "#/components/responses/NotFound"},
 		},
 	})
 	document.AddOperation(&huma.Operation{
@@ -467,7 +467,6 @@ func documentHandWritten(api huma.API) {
 			"400": {Ref: "#/components/responses/BadRequest"},
 			"401": {Ref: "#/components/responses/Unauthorized"},
 			"403": {Ref: "#/components/responses/Forbidden"},
-			"404": {Ref: "#/components/responses/NotFound"},
 		},
 	})
 	// The consent flow's browser routes (authorizations.go). Unauthenticated: a browser
@@ -774,16 +773,16 @@ func documentHandWritten(api huma.API) {
 		Method:      http.MethodPost,
 		Path:        telnyxCallHookPath,
 		Summary:     "Receive a Telnyx call",
-		Description: "Where Telnyx asks what to do with a call to a number on this router's TeXML " +
-			"application. Unauthenticated because Telnyx is not a customer: each call is checked " +
-			"against the account's Ed25519 signature, and the answer dials that number's own trunk " +
-			"and no other. A deployment with no Telnyx key answers 404, so the path never hands out " +
-			"trunk credentials unsigned.",
+		Description: "Telnyx sends a call to a number on the TeXML application of this router here, and " +
+			"gets the instructions for the call. The operation has no authentication because Telnyx " +
+			"is not a customer. The router checks the Ed25519 signature of the account on each call. " +
+			"The answer dials only the trunk of that number. A deployment without a Telnyx key " +
+			"answers 400. Thus the path never gives trunk credentials to an unsigned request.",
 		Security: []map[string][]string{},
 		Responses: map[string]*huma.Response{
 			"200": {Description: "TeXML dialling the number's trunk, or hanging up", Content: map[string]*huma.MediaType{"application/xml": {Schema: &huma.Schema{Type: huma.TypeString}}}},
+			"400": {Description: "Telnyx calls are not configured"},
 			"401": {Description: "The call is not signed by Telnyx"},
-			"404": {Description: "Telnyx calls are not configured"},
 			"413": {Description: "The call is over 64 KiB"},
 		},
 	})
@@ -792,17 +791,17 @@ func documentHandWritten(api huma.API) {
 		Method:      http.MethodPost,
 		Path:        telnyxEventsHookPath,
 		Summary:     "Receive a Telnyx account event",
-		Description: "Where the Telnyx account's notification channel sends account events, such as a " +
-			"port-out or a number order. Unauthenticated because Telnyx is not a customer: each " +
-			"event is checked against the account's Ed25519 signature, then logged and counted in " +
-			"vendor_account_events_total by its type and level. A deployment with no Telnyx key " +
-			"answers 404, so nobody else can raise the count.",
+		Description: "The notification channel of the Telnyx account sends account events here, such as " +
+			"a port-out or a number order. The operation has no authentication because Telnyx is not " +
+			"a customer. The router checks the Ed25519 signature of the account on each event. Then " +
+			"the router logs the event. It counts the event in vendor_account_events_total by its type " +
+			"and level. A deployment without a Telnyx key answers 400. Thus nobody else can increase " +
+			"the count.",
 		Security: []map[string][]string{},
 		Responses: map[string]*huma.Response{
 			"204": {Description: "The event is counted"},
-			"400": {Description: "The signed body is not a Telnyx event"},
+			"400": {Description: "Telnyx events are not configured, or the signed body is not a Telnyx event"},
 			"401": {Description: "The event is not signed by Telnyx"},
-			"404": {Description: "Telnyx events are not configured"},
 			"413": {Description: "The event is over 64 KiB"},
 		},
 	})
@@ -811,19 +810,19 @@ func documentHandWritten(api huma.API) {
 		Method:      http.MethodPost,
 		Path:        twilioCallHookPath,
 		Summary:     "Receive a Twilio call",
-		Description: "Where Twilio asks what to do with a call to one of this router's Twilio numbers. " +
-			"Unauthenticated because Twilio is not a customer: each call is checked against " +
-			"X-Twilio-Signature, made with the account's Auth Token over ROUTER_PUBLIC_URL and this " +
-			"path, and must name TWILIO_ACCOUNT_SID. The call then passes the checks a Telnyx call " +
-			"passes, and the answer dials that number's own trunk and no other, or rejects or hangs " +
-			"up the call. A deployment with no Twilio webhook token or no public URL answers 404, so " +
-			"the path never hands out trunk credentials unsigned.",
+		Description: "Twilio sends a call to a Twilio number of this router here, and gets the " +
+			"instructions for the call. The operation has no authentication because Twilio is not a " +
+			"customer. The router checks X-Twilio-Signature on each call. Twilio makes this signature " +
+			"with the Auth Token of the account, over ROUTER_PUBLIC_URL and this path. The call must " +
+			"name TWILIO_ACCOUNT_SID. Then the call gets the same checks as a Telnyx call. The answer " +
+			"dials only the trunk of that number, or it rejects the call or hangs up. A deployment " +
+			"without a Twilio webhook token or a public URL answers 400. Thus the path never gives " +
+			"trunk credentials to an unsigned request.",
 		Security: []map[string][]string{},
 		Responses: map[string]*huma.Response{
 			"200": {Description: "TwiML dialling the number's trunk, rejecting the call, or hanging up", Content: map[string]*huma.MediaType{"application/xml": {Schema: &huma.Schema{Type: huma.TypeString}}}},
-			"400": {Description: "The body is not a form"},
+			"400": {Description: "Twilio calls are not configured, or the body is not a form"},
 			"401": {Description: "The call is not signed by Twilio"},
-			"404": {Description: "Twilio calls are not configured"},
 			"413": {Description: "The call is over 64 KiB"},
 		},
 	})
@@ -832,20 +831,20 @@ func documentHandWritten(api huma.API) {
 		Method:      http.MethodPost,
 		Path:        twilioEventsHookPath,
 		Summary:     "Receive a Twilio account event",
-		Description: "Where the Twilio account sends its Monitor alerts (the Debugger webhook) and its " +
-			"usage triggers' callbacks, as form posts. Unauthenticated because Twilio is not a " +
-			"customer: each event is checked against X-Twilio-Signature, made with the account's " +
-			"Auth Token over ROUTER_PUBLIC_URL and this path, then logged and counted in " +
-			"vendor_account_events_total by its error code or usage category and its level. An " +
-			"alert whose Sid was counted in the last hour is answered 204 and not counted again. A " +
-			"deployment with no Twilio webhook token or no public URL answers 404, so nobody else " +
-			"can raise the count.",
+		Description: "The Twilio account sends its Monitor alerts (the Debugger webhook) and the callbacks " +
+			"of its usage triggers here, as form posts. The operation has no authentication because " +
+			"Twilio is not a customer. The router checks X-Twilio-Signature on each event. Twilio " +
+			"makes this signature with the Auth Token of the account, over ROUTER_PUBLIC_URL and this " +
+			"path. Then the router logs the event. It counts the event in vendor_account_events_total " +
+			"by its error code or usage category and level. An alert with a Sid that the router " +
+			"counted in the last hour gets a 204. The router does not count it again. A deployment " +
+			"without a Twilio webhook token or a public URL answers 400. Thus nobody else can " +
+			"increase the count.",
 		Security: []map[string][]string{},
 		Responses: map[string]*huma.Response{
 			"204": {Description: "The event is counted, or is an alert already counted in the last hour"},
-			"400": {Description: "The signed form is not a Monitor alert or a usage trigger"},
+			"400": {Description: "Twilio events are not configured, or the signed form is not a Monitor alert or a usage trigger"},
 			"401": {Description: "The event is not signed by Twilio"},
-			"404": {Description: "Twilio events are not configured"},
 			"413": {Description: "The event is over 1 MiB"},
 		},
 	})
@@ -854,23 +853,24 @@ func documentHandWritten(api huma.API) {
 		Method:      http.MethodPost,
 		Path:        chatInboundPath,
 		Summary:     "Receive a message Stream Chat delivers",
-		Description: "Where Stream Chat delivers each message written in an agent channel. The router " +
-			"queues the message and answers 200 once the queue holds it; a worker answers it after " +
-			"that, as the message webhook would, and a message the webhook or an earlier delivery " +
-			"already brought is not queued again. The body is the message.new event with " +
-			"the app_id it was written in. A message.deleted event is not queued: the router " +
-			"deletes the copies it keeps of the message, hidden branches' included, and answers " +
-			"200, or 503 when it could not, for Stream to deliver it again. Unauthenticated because Stream is not a customer: each " +
-			"delivery is signed as Standard Webhooks signs with a public key (webhook-id, " +
-			"webhook-timestamp within 5 minutes, webhook-signature v1a, ed25519 over " +
-			"id.timestamp.body) with a key only Stream holds, so no app's API secret, token or key " +
-			"is enough. A deployment with no delivery key answers 404.",
+		Description: "Stream Chat delivers each message that a person writes in an agent channel here. " +
+			"The router puts the message in a queue and answers 200 when the queue holds it. Then a " +
+			"worker answers the message, as for the message webhook. The router does not queue a " +
+			"message again if the webhook or an earlier delivery brought it. The body is the " +
+			"message.new event with the app_id of the app where the person wrote the message. The " +
+			"router does not queue a message.deleted event. It deletes its copies of the message, " +
+			"also the copies in hidden branches, and answers 200. If it cannot delete them, it " +
+			"answers 503, and Stream delivers the event again. The operation has no authentication " +
+			"because Stream is not a customer. Stream signs each delivery as Standard Webhooks signs " +
+			"with a public key. The headers are webhook-id, webhook-timestamp (within 5 minutes) and " +
+			"webhook-signature v1a. The signature is ed25519 over id.timestamp.body. Only Stream " +
+			"holds the key. Thus the API secret, a token or the key of an app is not sufficient. A " +
+			"deployment without a delivery key answers 400.",
 		Security: []map[string][]string{},
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The message is queued, or was already delivered, or its copies are deleted, or is not one to act on"},
-			"400": {Description: "The signed body is not a message event naming its app, or is a new message without an id"},
+			"400": {Description: "Deliveries are not configured, or this router does not serve the app. Or the signed body is not a message event with its app, or it is a new message without an id"},
 			"401": {Description: "The delivery is not signed by Stream"},
-			"404": {Description: "Deliveries are not configured, or the app is not served here"},
 			"413": {Description: "The delivery is too large"},
 			"503": {Description: "The router does not know its own Stream app yet, or could not queue the message or delete its copies; Stream retries"},
 		},
@@ -889,8 +889,8 @@ func documentHandWritten(api huma.API) {
 		},
 		Responses: map[string]*huma.Response{
 			"204": {Description: "The status is recorded"},
-			"400": {Description: "The status could not be read"},
-			"404": {Description: "No placed call is waiting for its status at this token"},
+			"400": {Description: "Telephony is not configured, or the router could not read the status"},
+			"409": {Description: "No placed call waits for its status at this token"},
 			"413": {Description: "The status is over 64 KiB"},
 		},
 	})
@@ -908,8 +908,8 @@ func documentHandWritten(api huma.API) {
 		},
 		Responses: map[string]*huma.Response{
 			"204": {Description: "The report is taken"},
-			"400": {Description: "The report could not be read"},
-			"404": {Description: "No placed call is waiting at this token"},
+			"400": {Description: "Telephony is not configured, or the router could not read the report"},
+			"409": {Description: "No placed call waits at this token"},
 			"413": {Description: "The report is over 64 KiB"},
 		},
 	})

@@ -53,10 +53,10 @@ func (s *StreamsSuite) SetupTest() {
 	s.useFixture("standard")
 }
 
-func (s *StreamsSuite) TestAModalityThisDeploymentDoesNotRouteIsNotFound() {
+func (s *StreamsSuite) TestAModalityThisDeploymentDoesNotRouteIsNotConfigured() {
 	_, status := s.serverClient.watch("/v1/nonsense/stream")
 
-	s.Equal(http.StatusNotFound, status)
+	s.Equal(http.StatusBadRequest, status)
 }
 
 func (s *StreamsSuite) TestAudioSentUpComesBackTranscribed() {

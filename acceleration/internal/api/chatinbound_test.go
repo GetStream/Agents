@@ -212,13 +212,13 @@ func (s *ChatInboundRefusalSuite) TestAMessageWithNoDatabaseToQueueItInAsksForAR
 
 // A router in deployment mode acts in its own app alone.
 func (s *ChatInboundRefusalSuite) TestAMessageInAnotherAppIsNotServedHere() {
-	s.Equal(http.StatusNotFound, s.send(s.signed(s.message(deliveryApp+1), s.current)))
+	s.Equal(http.StatusBadRequest, s.send(s.signed(s.message(deliveryApp+1), s.current)))
 }
 
-func (s *ChatInboundRefusalSuite) TestNoKeyAnswers404() {
+func (s *ChatInboundRefusalSuite) TestNoKeyAnswersNotConfigured() {
 	s.router = s.serve(deliveryApp)
 
-	s.Equal(http.StatusNotFound, s.send(s.signed(s.message(deliveryApp), s.current)))
+	s.Equal(http.StatusBadRequest, s.send(s.signed(s.message(deliveryApp), s.current)))
 }
 
 // Until the deployment learns which app is its own, it cannot tell its own app's message from
@@ -248,7 +248,7 @@ func (s *ChatInboundRefusalSuite) TestARouterWithNoStreamAppServesNone() {
 	s.router = httptest.NewServer(server.Handler())
 	s.T().Cleanup(s.router.Close)
 
-	s.Equal(http.StatusNotFound, s.send(s.signed(s.message(deliveryApp), s.current)))
+	s.Equal(http.StatusBadRequest, s.send(s.signed(s.message(deliveryApp), s.current)))
 }
 
 // namesTheDeliveryApp is a line that names deliveryApp as its app.
@@ -292,7 +292,7 @@ func (s *ChatInboundRefusalSuite) TestTheAccessLineOfAnUnverifiedDeliveryNamesNo
 		status  int
 	}{
 		"another key's signature":           {s.signed(s.message(deliveryApp), stranger), http.StatusUnauthorized},
-		"an app this router does not serve": {s.signed(s.message(deliveryApp+1), s.current), http.StatusNotFound},
+		"an app this router does not serve": {s.signed(s.message(deliveryApp+1), s.current), http.StatusBadRequest},
 	} {
 		status, line := s.logLine(refused.request)
 
