@@ -4369,7 +4369,7 @@ type AgentConnectorBinding struct {
 	// Sandbox Whether code in the session's sandbox may call the connector's API with the binding's connection. The sandbox gets the env var the connector's sandbox block names, holding a placeholder that the sandbox's egress swaps for the credential only in a request to one of its hosts. Refused for a connector without a sandbox block, for a config that sets no sandbox, and for two sandbox bindings whose connectors name the same env var. Omitted is false.
 	Sandbox *bool `json:"sandbox,omitempty"`
 
-	// Templates The approved WhatsApp message templates the agent may send through this binding. Use it only on a binding of the whatsapp connector that names one connection, and only when that connection has a waba_id: the config is refused otherwise. Omitted, the agent sends no template.
+	// Templates The approved WhatsApp message templates the agent may send through this binding. The agent sends utility templates only: it cannot send a listed template of another category, such as marketing. Use it only on a binding of the whatsapp connector that names one connection, and only when that connection has a waba_id: the config is refused otherwise. Omitted, the agent sends no template.
 	Templates *[]WhatsAppTemplate `json:"templates,omitempty"`
 
 	// TimeoutMs How long one tool call may take, in milliseconds. Omitted, the session's default applies.

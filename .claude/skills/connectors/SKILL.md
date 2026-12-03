@@ -210,6 +210,9 @@ A session on a WhatsApp thread gets the tool `send_whatsapp_template` when the b
 thread's line lists templates (`session/whatsapp_template_tool.go`). The model names a listed
 template and gives its variables. The channel bridge reads the template from Meta, fills it and sends it to the
 person, after the opt-out and sandbox checks a reply passes (`channelbridge/template.go`).
+Only a template in the `UTILITY` category is sent: Meta reports the refusals of a marketing template (a person who stopped
+marketing messages, a per-user limit) only in a status webhook the router does not read, so the tool refuses
+a marketing template and tells the model to use a utility one.
 A turn sends at most one template, since Meta bills each one: the tool refuses a second call in the
 same turn, and the person's next message starts a turn that may send one again.
 When the person taps a quick-reply button of a template, the agent gets the button's label as

@@ -19,7 +19,7 @@ type Template struct {
 	Language string `json:"language"`
 	// Status is one of Meta's template statuses; only APPROVED can be sent.
 	Status string `json:"status"`
-	// Category is MARKETING, UTILITY or AUTHENTICATION (templates/template-categorization).
+	// Category is MARKETING, UTILITY or AUTHENTICATION (templates/template-categorization); only UTILITY is sent.
 	Category   string      `json:"category"`
 	Components []component `json:"components"`
 }
@@ -52,6 +52,14 @@ func refuse(format string, args ...any) *Refusal {
 // before they can be sent in template messages"
 // (https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/overview).
 const approved = "APPROVED"
+
+// utility is the only category the router sends, because Meta reports a refusal of a marketing template
+// only in a status webhook, which the router does not read (templates/marketing-templates; the pages are
+// under https://developers.facebook.com/documentation/business-messaging/whatsapp/).
+const utility = "UTILITY"
+
+// marketing is the category of a template that promotes something (templates/template-categorization).
+const marketing = "MARKETING"
 
 // headerKey prefixes the variable of a text header, since a positional header and the body both
 // number their parameters from {{1}}. A named parameter has only lowercase letters and
@@ -97,11 +105,15 @@ type slot struct {
 
 // Fill checks variables against the template and returns the message that sends it to the
 // person's WhatsApp number. A body variable is keyed by its name ("1", "first_name"), the
-// variable of a text header by "header." and its name ("header.1").
+// variable of a text header by "header." and its name ("header.1"). It refuses a template that is
+// not approved and one that is not a utility template.
 func (t Template) Fill(variables map[string]string, to string) (Message, error) {
 	if t.Status != approved {
 		return Message{}, stack.Wrap(refuse("the template %q has the status %q and cannot be sent: use an approved template",
 			t.Name, t.Status))
+	}
+	if t.Category != utility {
+		return Message{}, stack.Wrap(t.notUtility())
 	}
 	slots, refusal := t.slots()
 	if refusal != nil {
@@ -111,6 +123,23 @@ func (t Template) Fill(variables map[string]string, to string) (Message, error) 
 		return Message{}, stack.Wrap(refusal)
 	}
 	return t.message(slots, variables, to), nil
+}
+
+// onlyUtility and useUtility are what a refused category tells the model, in both its texts.
+const (
+	onlyUtility = "only utility templates can be sent"
+	useUtility  = "use a utility template"
+)
+
+// notUtility refuses a template that is not a utility one. Any category but UTILITY is refused,
+// including one Meta adds later, so a category this package does not know is never sent.
+func (t Template) notUtility() *Refusal {
+	if t.Category == marketing {
+		return refuse("the template %q is a marketing template, and "+onlyUtility+", since "+
+			"WhatsApp can refuse a marketing message after it accepts the send, and this tool never learns of it: "+
+			useUtility, t.Name)
+	}
+	return refuse("the template %q is in the category %q, and "+onlyUtility+": "+useUtility, t.Name, t.Category)
 }
 
 // slots lists the template's parameters in the order Meta takes them, or refuses a template that
