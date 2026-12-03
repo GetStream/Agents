@@ -68,12 +68,13 @@ func (s *PhoneSuite) TestEveryVendorSaysWhichOperationsItSupports() {
 }
 
 func (s *PhoneSuite) TestSearchingAtAVendorNobodyHasWrittenYetIsNotConfigured() {
-	status, failure := s.serverClient.failure(http.MethodGet,
+	status, body := s.serverClient.call(http.MethodGet,
 		"/v1/phone/numbers/available?vendor=bics&country=US", nil)
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "not implemented")
-	s.Contains(failure, "bics")
+	s.Contains(string(body), `"code":"not_configured"`)
+	s.Contains(string(body), "not implemented")
+	s.Contains(string(body), "bics")
 }
 
 func (s *PhoneSuite) TestSearchingAtAVendorThatIsNotOneIsRefused() {

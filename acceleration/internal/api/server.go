@@ -191,7 +191,7 @@ type Options struct {
 	// OpsKey is what Stream staff's review paths are reached with. Empty turns them off.
 	OpsKey string
 	// ManageKey is the key for the billing paths of Stream staff, under /v1/manage. If it is
-	// empty, these paths are off and answer 400 not_configured.
+	// empty, these paths answer 400 not_configured.
 	ManageKey string
 	// ActivityKeys are what a job reads the two activity paths with, and nothing else: the
 	// current key and the one being rotated out. An empty one is no key.

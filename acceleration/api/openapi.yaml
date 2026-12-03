@@ -22431,13 +22431,13 @@ paths:
       summary: List the changes made to the app's configuration
   /v1/chat/internal/messages:
     post:
-      description: Stream Chat delivers each message that a person writes in an agent channel here. The router puts the message in a queue and answers 200 when the queue holds it. Then a worker answers the message, as for the message webhook. The router does not queue a message again if the webhook or an earlier delivery brought it. The body is the message.new event with the app_id of the app where the person wrote the message. The router does not queue a message.deleted event. It deletes its copies of the message, also the copies in hidden branches, and answers 200. If it cannot delete them, it answers 503, and Stream delivers the event again. The operation has no authentication because Stream is not a customer. Stream signs each delivery as Standard Webhooks signs with a public key. The headers are webhook-id, webhook-timestamp (within 5 minutes) and webhook-signature v1a. The signature is ed25519 over id.timestamp.body. Only Stream holds the key. Thus the API secret, a token or the key of an app is not sufficient. A deployment without a delivery key answers 400.
+      description: Stream Chat delivers each message that a person writes in an agent channel here. The router puts the message in a queue. It answers 200 when the queue holds the message. Then a worker answers the message, as for the message webhook. The router does not queue a message again if the webhook or an earlier delivery brought it. The body is the message.new event with the app_id of the app where the person wrote the message. The router does not queue a message.deleted event. It deletes its copies of the message, also the copies in hidden branches. Then it answers 200. If it cannot delete them, it answers 503. Then Stream delivers the event again. The operation has no authentication because Stream is not a customer. Stream signs each delivery as Standard Webhooks signs with a public key. The headers are webhook-id, webhook-timestamp (within 5 minutes) and webhook-signature v1a. The signature is ed25519 over id.timestamp.body. Only Stream holds the key. Thus the API secret, a token or the key of an app is not sufficient. A deployment without a delivery key answers 400.
       operationId: receiveChatDelivery
       responses:
         "200":
           description: The message is queued, or was already delivered, or its copies are deleted, or is not one to act on
         "400":
-          description: Deliveries are not configured, or this router does not serve the app. Or the signed body is not a message event with its app, or it is a new message without an id
+          description: 'Deliveries are not configured, or this router does not serve the app. The body can also be incorrect: not a message event with its app, or a new message without an id'
         "401":
           description: The delivery is not signed by Stream
         "413":
@@ -24783,7 +24783,7 @@ paths:
       summary: Receive a 10DLC registration report
   /v1/phone/hooks/telnyx:
     post:
-      description: Telnyx sends a call to a number on the TeXML application of this router here, and gets the instructions for the call. The operation has no authentication because Telnyx is not a customer. The router checks the Ed25519 signature of the account on each call. The answer dials only the trunk of that number. A deployment without a Telnyx key answers 400. Thus the path never gives trunk credentials to an unsigned request.
+      description: Telnyx sends each call to a number on the TeXML application of this router here. The answer tells Telnyx what to do with the call. The operation has no authentication because Telnyx is not a customer. The router checks the Ed25519 signature of the account on each call. The answer dials only the trunk of that number. A deployment without a Telnyx key answers 400. Thus the path never gives trunk credentials to an unsigned request.
       operationId: receiveTelnyxCall
       responses:
         "200":
@@ -24821,7 +24821,7 @@ paths:
       summary: Receive a Telnyx account event
   /v1/phone/hooks/twilio:
     post:
-      description: Twilio sends a call to a Twilio number of this router here, and gets the instructions for the call. The operation has no authentication because Twilio is not a customer. The router checks X-Twilio-Signature on each call. Twilio makes this signature with the Auth Token of the account, over ROUTER_PUBLIC_URL and this path. The call must name TWILIO_ACCOUNT_SID. Then the call gets the same checks as a Telnyx call. The answer dials only the trunk of that number, or it rejects the call or hangs up. A deployment without a Twilio webhook token or a public URL answers 400. Thus the path never gives trunk credentials to an unsigned request.
+      description: Twilio sends each call to a Twilio number of this router here. The answer tells Twilio what to do with the call. The operation has no authentication because Twilio is not a customer. The router checks X-Twilio-Signature on each call. Twilio makes this signature with the Auth Token of the account, over ROUTER_PUBLIC_URL and this path. The call must name TWILIO_ACCOUNT_SID. Then the call gets the same checks as a Telnyx call. The answer dials only the trunk of that number, or it rejects the call or hangs up. A deployment without a Twilio webhook token or a public URL answers 400. Thus the path never gives trunk credentials to an unsigned request.
       operationId: receiveTwilioCall
       responses:
         "200":
@@ -24842,7 +24842,7 @@ paths:
       summary: Receive a Twilio call
   /v1/phone/hooks/twilio/events:
     post:
-      description: The Twilio account sends its Monitor alerts (the Debugger webhook) and the callbacks of its usage triggers here, as form posts. The operation has no authentication because Twilio is not a customer. The router checks X-Twilio-Signature on each event. Twilio makes this signature with the Auth Token of the account, over ROUTER_PUBLIC_URL and this path. Then the router logs the event. It counts the event in vendor_account_events_total by its error code or usage category and level. An alert with a Sid that the router counted in the last hour gets a 204. The router does not count it again. A deployment without a Twilio webhook token or a public URL answers 400. Thus nobody else can increase the count.
+      description: The Twilio account sends its Monitor alerts (the Debugger webhook) here as form posts. It also sends the callbacks of its usage triggers here. The operation has no authentication because Twilio is not a customer. The router checks X-Twilio-Signature on each event. Twilio makes this signature with the Auth Token of the account, over ROUTER_PUBLIC_URL and this path. Then the router logs the event. It counts the event in vendor_account_events_total by its error code or usage category and level. An alert with a Sid that the router counted in the last hour gets a 204. The router does not count it again. A deployment without a Twilio webhook token or a public URL answers 400. Thus nobody else can increase the count.
       operationId: receiveTwilioEvent
       responses:
         "204":

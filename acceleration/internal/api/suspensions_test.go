@@ -63,21 +63,26 @@ func (s *SuspensionSuite) TestStaffSeeWhyAnAppIsSuspendedUntilTheyLiftIt() {
 	s.False(suspension.SuspendedAt.IsZero())
 
 	s.Require().Equal(http.StatusNoContent, s.staff.do(http.MethodDelete, s.path(), nil, nil))
-	s.Equal(http.StatusConflict, s.staff.do(http.MethodGet, s.path(), nil, nil))
+	s.Equal(http.StatusNotFound, s.staff.do(http.MethodGet, s.path(), nil, nil))
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/phone/calls",
 		PlaceCallRequest{From: "+15125551234", To: "+15550001111"})
 	s.Equal(http.StatusBadRequest, status, "a lifted app gets past the suspension, then fails for want of Stream")
 	s.Contains(failure, "no Stream app")
 }
 
-func (s *SuspensionSuite) TestLiftingAnAppThatIsNotSuspendedIsAConflict() {
-	s.Equal(http.StatusConflict, s.staff.do(http.MethodDelete, s.path(), nil, nil))
+func (s *SuspensionSuite) TestTheSuspensionOfAnAppThatIsNotSuspendedIsNotFound() {
+	for _, method := range []string{http.MethodGet, http.MethodDelete} {
+		status, body := s.staff.call(method, s.path(), nil)
+
+		s.Equal(http.StatusNotFound, status, method)
+		s.Contains(string(body), `"code":"not_found"`, method)
+	}
 }
 
 func (s *SuspensionSuite) TestASuspensionSaysWhyAndWhoMadeIt() {
 	s.Equal(http.StatusBadRequest, s.staff.do(http.MethodPut, s.path(),
 		SuspendTelephonyRequest{Reason: " ", SuspendedBy: "ops@getstream.io"}, nil))
-	s.Equal(http.StatusConflict, s.staff.do(http.MethodGet, s.path(), nil, nil))
+	s.Equal(http.StatusNotFound, s.staff.do(http.MethodGet, s.path(), nil, nil))
 }
 
 func (s *SuspensionSuite) TestAnAppCannotLiftItsOwnSuspension() {

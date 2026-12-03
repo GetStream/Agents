@@ -1053,9 +1053,9 @@ func (s *ConnectionProxyOffSuite) SetupTest() {
 }
 
 // TestTheConnectionEndpointsAnswerAsOnBase: with connectors off, the connection endpoints
-// answer as at commit ad3fffd0, but with one code for a missing resource. A missing connection
-// is a 404 not_found. A list without owner_type shows the connections of the app, as a list
-// with owner_type=app does.
+// answer as at commit ad3fffd0. Only the code for a missing resource is different. A missing
+// connection is a 404 not_found. A list without owner_type shows the connections of the app. A
+// list with owner_type=app shows the same connections.
 func (s *ConnectionProxyOffSuite) TestTheConnectionEndpointsAnswerAsOnBase() {
 	// An app of its own with one connection: the fixture's app is shared, and a connection
 	// another suite made there was validated between the two lists below, so they differed.

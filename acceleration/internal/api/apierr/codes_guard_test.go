@@ -31,7 +31,7 @@ func (s *APIErrSuite) TestA404HasNoCodeButNotFound() {
 		}
 	}
 	slices.Sort(found)
-	s.Empty(found, "a 404 has only the code not_found: use not_configured (400) for a feature that is off, or a 409 for a wrong state")
+	s.Empty(found, "a 404 has only the code not_found. A feature that is off is a 400 not_configured. A wrong state is a 409")
 }
 
 // A client selects what to do by the code. The same code with two statuses gives the client two answers for one case.
@@ -57,11 +57,11 @@ func (s *APIErrSuite) TestACodeHasOneType() {
 		}
 	}
 	slices.Sort(found)
-	s.Empty(found, "a code has one type, so it has one status in all locations")
+	s.Empty(found, "a code has only one type in all locations")
 }
 
-// codeUses reads the router source for each APIError literal with a Type and a Code, and each
-// call to PaymentRequired. It skips a code that is not a constant, such as a parameter.
+// codeUses finds each APIError literal with a Type and a Code in the router source. It also finds
+// each call to PaymentRequired. It skips a code that is not a constant, such as a parameter.
 func (s *APIErrSuite) codeUses() []codeUse {
 	root := filepath.Join("..", "..")
 	apierrDir := filepath.Join(root, "api", "apierr")
@@ -97,7 +97,7 @@ func (s *APIErrSuite) codeUses() []codeUse {
 	})
 	s.Require().NoError(err)
 
-	// resolve returns the string that a code expression has, following constants and aliases.
+	// resolve returns the string value of a code expression. It follows constants and aliases.
 	var resolve func(dir string, expr ast.Expr) (string, bool)
 	resolve = func(dir string, expr ast.Expr) (string, bool) {
 		switch expr := expr.(type) {
@@ -188,6 +188,6 @@ func (s *APIErrSuite) codeUses() []codeUse {
 	}
 	s.Require().True(slices.ContainsFunc(uses, func(use codeUse) bool {
 		return use.code == "missing_customer" && use.errorType == "Authentication"
-	}), "the guard did not find ErrMissingCustomer, so it reads no source")
+	}), "the guard did not find ErrMissingCustomer in the source")
 	return uses
 }

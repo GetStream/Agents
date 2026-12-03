@@ -115,10 +115,10 @@ func staffOperation(operation *huma.Operation) bool {
 }
 
 // requireStaffKey refuses a staff operation without its key with a 401. A customer credential
-// does not change this: the keys are not interchangeable, and the key of an app is not a staff key.
+// does not change this. The keys are not interchangeable. The key of an app is not a staff key.
 // The activity key gives access only to the operations under activitySecurity. On a deployment
-// without an ops key, an ops operation gets the same 401, because nobody is staff there. On a
-// deployment without a manage key, a management operation gets a 400 not_configured. Other
+// without an ops key, an ops operation gets the same 401. Nobody is staff on that deployment. On
+// a deployment without a manage key, a management operation gets a 400 not_configured. Other
 // features that the deployment does not have get the same answer. A management operation with
 // the key must name its actor. ActorFrom and managedBy then give that actor.
 func (s *Server) requireStaffKey() func(huma.Context, func(huma.Context)) {
