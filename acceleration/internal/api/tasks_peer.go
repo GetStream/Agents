@@ -34,10 +34,10 @@ func (s *Server) acceptTaskForPeer(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, accepted)
 }
 
-// queueTasksWith has the router queue its tasks with local, so that a task published with
-// tasks.InShards is queued by a router of its shard. A task that falls back here is counted
-// in shardFallbacks.
-func (s *Server) queueTasksWith(local tasks.Manager) {
+// setTasks sets the manager the router publishes tasks with. It wraps local in shard
+// routing, so a task published with tasks.InShards is queued by a router of its shard. A
+// task that falls back here is counted in shardFallbacks.
+func (s *Server) setTasks(local tasks.Manager) {
 	options := shardroute.Options{
 		Logger: s.logger,
 		OnFallback: func(shard, address string, task tasks.Task, err error) {
