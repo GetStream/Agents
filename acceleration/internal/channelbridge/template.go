@@ -19,12 +19,9 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
-// wabaInput is the whatsapp.yaml input that names the WhatsApp Business Account (WABA) a
+// WABAInput is the whatsapp.yaml input that names the WhatsApp Business Account (WABA) a
 // connection's number belongs to. The account holds the number's message templates.
-const wabaInput = "waba_id"
-
-// whatsAppConnector is the id of the WhatsApp connector (whatsapp.yaml).
-const whatsAppConnector = "whatsapp"
+const WABAInput = "waba_id"
 
 // templatesURL is where a WABA's message templates are listed: «GET
 // /<WHATSAPP_BUSINESS_ACCOUNT_ID>/message_templates»
@@ -54,7 +51,7 @@ func (b *Bridge) Templates(ctx context.Context, customerID, channelID string, bi
 		return nil, nil
 	}
 	thread, err := b.customersThread(ctx, customerID, channelID)
-	if err != nil || thread.ConnectorID != whatsAppConnector {
+	if err != nil || thread.ConnectorID != store.WhatsAppConnector {
 		return nil, err
 	}
 	connection, err := b.store.ConnectorConnections.Get(ctx, thread.CustomerID, thread.ConnectionID)
@@ -66,7 +63,7 @@ func (b *Bridge) Templates(ctx context.Context, customerID, channelID string, bi
 
 // lineTemplates are the templates bindings let an agent send through connection (Templates).
 func lineTemplates(connection store.ConnectorConnection, bindings []store.ConnectorBinding) []store.WhatsAppTemplate {
-	if connection.Inputs[wabaInput] == "" {
+	if connection.Inputs[WABAInput] == "" {
 		return nil
 	}
 	for _, binding := range bindings {
@@ -79,7 +76,7 @@ func lineTemplates(connection store.ConnectorConnection, bindings []store.Connec
 
 // listsTemplates is whether a binding is a WhatsApp line's with templates the agent may send.
 func listsTemplates(binding store.ConnectorBinding) bool {
-	return binding.ConnectorID == whatsAppConnector && len(binding.Templates) > 0
+	return binding.ConnectorID == store.WhatsAppConnector && len(binding.Templates) > 0
 }
 
 // SendTemplate sends an approved WhatsApp template to the person on a thread channel and returns
@@ -93,7 +90,7 @@ func (b *Bridge) SendTemplate(ctx context.Context, customerID, channelID, name, 
 	if err != nil {
 		return "", err
 	}
-	if thread.ConnectorID != whatsAppConnector {
+	if thread.ConnectorID != store.WhatsAppConnector {
 		return "", stack.Wrap(fmt.Errorf("channelbridge: %s is a %s thread, not a WhatsApp one", channelID, thread.ConnectorID))
 	}
 	if err := b.refusesReply(ctx, thread); err != nil {
@@ -103,9 +100,9 @@ func (b *Bridge) SendTemplate(ctx context.Context, customerID, channelID, name, 
 	if err != nil {
 		return "", err
 	}
-	waba := connection.Inputs[wabaInput]
+	waba := connection.Inputs[WABAInput]
 	if waba == "" {
-		return "", stack.Wrap(fmt.Errorf("channelbridge: connection %s has no %s to read templates from", connection.ID, wabaInput))
+		return "", stack.Wrap(fmt.Errorf("channelbridge: connection %s has no %s to read templates from", connection.ID, WABAInput))
 	}
 	ref := core.ConnectionRef{CustomerID: connection.CustomerID, ConnectionID: connection.ID}
 	client := b.transports.Client(ref, scheme)

@@ -1863,10 +1863,13 @@ func TestSyncSendsRequireApprovalOnEachBindingThatSetsIt(t *testing.T) {
 // templates key, or one that sends an empty templates list on a binding without any.
 func TestSyncSendsTemplatesOnlyOnTheBindingThatListsThem(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "concierge")
-	write(t, root, "agent.yaml", "name: concierge\nconnectors:\n  - name: whatsapp\n    templates:\n"+
+	write(t, root, "agent.yaml", "name: concierge\nconnectors:\n  - name: whatsapp\n    connection: line\n    templates:\n"+
 		"      - {name: appointment_reminder, language: en_US}\n      - {name: appointment_reminder, language: pt_BR}\n"+
 		"  - linear\n")
 	router := newBackend(t)
+	router.answerConnections(func(*http.Request) acceleration.ConnectionPage {
+		return connectionPage("", listedConnection("line", "support"))
+	})
 	agent := agentOn(t, router, Options{Dir: root})
 
 	if _, err := agent.Sync(t.Context()); err != nil {

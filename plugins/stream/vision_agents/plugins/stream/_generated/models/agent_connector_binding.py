@@ -76,8 +76,8 @@ class AgentConnectorBinding:
                 back on the turns they record, as a tool group's output_retention. Omitted or empty, it is kept as long as the
                 session. Example: 30d.
             templates (list[WhatsAppTemplate] | Unset): The approved WhatsApp message templates that the agent may send
-                through this binding. Only a binding of the whatsapp connector can have templates. If you do not send it, the
-                agent can send no template.
+                through this binding. Only a fixed binding of the whatsapp connector can have templates, and its connection must
+                have a waba_id. If you do not send it, the agent can send no template.
     """
 
     connection: AgentConnectorSelection

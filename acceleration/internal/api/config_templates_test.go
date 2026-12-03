@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -34,16 +35,19 @@ func sessionWhatsApp(templates ...map[string]any) map[string]any {
 	return binding
 }
 
+// fixedWhatsApp binds the whatsapp connector to the app's connection with that id, the only
+// binding that can list templates.
+func fixedWhatsApp(connection string, templates ...map[string]any) map[string]any {
+	binding := sessionWhatsApp(templates...)
+	binding["connection"] = map[string]any{"type": "fixed", "connection_id": connection}
+	return binding
+}
+
 // TestAWhatsAppBindingsTemplatesAreReadBackAsWritten catches templates dropped on the way into
 // the row or out of it.
 func (s *ConfigsSuite) TestAWhatsAppBindingsTemplatesAreReadBackAsWritten() {
-	binding := map[string]any{
-		"name": "whatsapp", "connector_id": "whatsapp",
-		"connection": map[string]any{"type": "fixed", "connection_id": s.appWhatsApp()},
-		"tools":      []map[string]any{},
-		"required":   false,
-		"templates":  []map[string]any{orderConfirmation, {"name": "appointment_reminder", "language": "pt_BR"}},
-	}
+	binding := fixedWhatsApp(s.appWhatsApp("1234567890"), orderConfirmation,
+		map[string]any{"name": "appointment_reminder", "language": "pt_BR"})
 	created := s.createConfig(map[string]any{"name": "support", "connectors": []map[string]any{binding}})
 
 	read, stored := s.readConnectors(created.Id)
@@ -54,38 +58,90 @@ func (s *ConfigsSuite) TestAWhatsAppBindingsTemplatesAreReadBackAsWritten() {
 		`{"name": "appointment_reminder", "language": "pt_BR"}]`)
 }
 
-// appWhatsApp is an app connection to the whatsapp connector, whose one scheme is bearer.
-func (s *ConfigsSuite) appWhatsApp() string {
+// appWhatsApp is an app connection to the whatsapp connector, whose one scheme is bearer, made
+// with waba as its waba_id, or with none when waba is empty.
+func (r *RouterSuite) appWhatsApp(waba string) string {
 	ctx := context.Background()
-	definition, err := s.store.ConnectorDefinitions.Latest(ctx, s.customerID(), "whatsapp")
-	s.Require().NoError(err)
+	definition, err := r.store.ConnectorDefinitions.Latest(ctx, r.customerID(), "whatsapp")
+	r.Require().NoError(err)
 	connection := &store.ConnectorConnection{
-		CustomerID: s.customerID(), ConnectorID: definition.ID, DefinitionRevision: definition.Revision,
+		CustomerID: r.customerID(), ConnectorID: definition.ID, DefinitionRevision: definition.Revision,
 		OwnerType: store.OwnerApp, AuthScheme: "bearer",
 	}
-	s.Require().NoError(s.store.ConnectorConnections.Insert(ctx,
+	if waba != "" {
+		connection.Inputs = map[string]string{channelbridge.WABAInput: waba}
+	}
+	r.Require().NoError(r.store.ConnectorConnections.Insert(ctx,
 		core.Registry{Schemes: map[string]core.Scheme{"bearer": namedScheme("bearer")}}, connection))
 	return connection.ID
+}
+
+// TestTemplatesOnASessionBindingAreRefused catches templates stored where no line reads them: a
+// session binding names no connection until a session opens, so the agent would never be
+// offered them.
+func (s *ConfigsSuite) TestTemplatesOnASessionBindingAreRefused() {
+	s.refusedEverywhere(sessionWhatsApp(orderConfirmation), `connector binding "whatsapp" lists templates and is `+
+		`chosen per session: bind it to the WhatsApp line's connection with connection.type fixed`)
+}
+
+// TestTemplatesOnALineWithoutAWABAAreRefused catches templates stored on a connection the bridge
+// cannot read templates from: the agent would never be offered them.
+func (s *ConfigsSuite) TestTemplatesOnALineWithoutAWABAAreRefused() {
+	connection := s.appWhatsApp("")
+	kept := s.createConfig(map[string]any{"name": "kept-" + s.utils.uuid()})
+	for _, write := range []struct{ method, path string }{
+		{http.MethodPost, "/v1/agents/configs"},
+		{http.MethodPut, "/v1/agents/configs/" + kept.Id},
+		{http.MethodPatch, "/v1/agents/configs/" + kept.Id},
+	} {
+		name := "refused-" + s.utils.uuid()
+		status, answered := s.refusalOf(write.method, write.path,
+			map[string]any{"name": name, "connectors": []map[string]any{fixedWhatsApp(connection, orderConfirmation)}})
+		s.Equal(http.StatusBadRequest, status, write.method)
+		s.Equal("invalid_request", answered.Code, write.method)
+		s.Equal(fmt.Sprintf(`connector binding "whatsapp" lists templates, and connection %q has no waba_id: bind a `+
+			`WhatsApp connection created with waba_id`, connection), answered.Message, write.method)
+		s.Empty(s.configsNamed(name), write.method)
+	}
+	s.Empty(value(s.read(kept.Id).Connectors), "a refused write left the kept config's bindings alone")
+}
+
+// TestALineWithoutAWABAIsBoundWithoutTemplates is the control for the rule above: a fixed binding
+// that lists no templates, or an empty list, is stored as before whatever the connection holds.
+func (s *ConfigsSuite) TestALineWithoutAWABAIsBoundWithoutTemplates() {
+	for _, templates := range []any{nil, []map[string]any{}} {
+		// A line answers for one agent, so each config binds a connection of its own.
+		connection := s.appWhatsApp("")
+		binding := fixedWhatsApp(connection)
+		if templates != nil {
+			binding["templates"] = templates
+		}
+		created := s.createConfig(map[string]any{"name": "support-" + s.utils.uuid(), "connectors": []map[string]any{binding}})
+		read, _ := s.readConnectors(created.Id)
+		s.JSONEq(`[{"name":"whatsapp","connector_id":"whatsapp","connection":{"type":"fixed","connection_id":"`+connection+
+			`"},"tools":[],"required":false}]`, string(read))
+	}
 }
 
 // TestAnUpdateOrAPatchReplacesTheTemplates catches a write path that keeps the stored templates,
 // or one that drops them: the update and the patch each send their own list, and a patch whose
 // binding has none leaves the binding without templates.
 func (s *ConfigsSuite) TestAnUpdateOrAPatchReplacesTheTemplates() {
-	created := s.createConfig(map[string]any{"name": "support", "connectors": []map[string]any{sessionWhatsApp(orderConfirmation)}})
+	line := s.appWhatsApp("1234567890")
+	created := s.createConfig(map[string]any{"name": "support", "connectors": []map[string]any{fixedWhatsApp(line, orderConfirmation)}})
 	reminder := map[string]any{"name": "appointment_reminder", "language": "en"}
 
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/configs/"+created.Id,
-		map[string]any{"name": "support", "connectors": []map[string]any{sessionWhatsApp(reminder)}}, nil))
+		map[string]any{"name": "support", "connectors": []map[string]any{fixedWhatsApp(line, reminder)}}, nil))
 	s.Equal([]WhatsAppTemplate{{Name: "appointment_reminder", Language: "en"}}, value(s.read(created.Id).Connectors)[0].Templates)
 
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPatch, "/v1/agents/configs/"+created.Id,
-		map[string]any{"connectors": []map[string]any{sessionWhatsApp(orderConfirmation, reminder)}}, nil))
+		map[string]any{"connectors": []map[string]any{fixedWhatsApp(line, orderConfirmation, reminder)}}, nil))
 	s.Equal([]WhatsAppTemplate{{Name: "jaspers_market_order_confirmation_v1", Language: "en_US"},
 		{Name: "appointment_reminder", Language: "en"}}, value(s.read(created.Id).Connectors)[0].Templates)
 
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPatch, "/v1/agents/configs/"+created.Id,
-		map[string]any{"connectors": []map[string]any{sessionWhatsApp()}}, nil))
+		map[string]any{"connectors": []map[string]any{fixedWhatsApp(line)}}, nil))
 	read, stored := s.readConnectors(created.Id)
 	s.NotContains(string(read), "templates")
 	s.NotContains(stored, "templates")
@@ -94,9 +150,10 @@ func (s *ConfigsSuite) TestAnUpdateOrAPatchReplacesTheTemplates() {
 // TestATemplateNameMetaWouldNotTakeIsRefusedAtTheField catches a name stored that Meta never
 // approves, so the agent could never send it: Meta takes lowercase letters, digits and _ only.
 func (s *ConfigsSuite) TestATemplateNameMetaWouldNotTakeIsRefusedAtTheField() {
+	line := s.appWhatsApp("1234567890")
 	for _, name := range []any{"Bad Name!", "Order_confirmation", "order-confirmation", "order confirmation", "",
 		strings.Repeat("a", 513), 7, nil} {
-		s.refusedEverywhere(sessionWhatsApp(map[string]any{"name": name, "language": "en_US"}),
+		s.refusedEverywhere(fixedWhatsApp(line, map[string]any{"name": name, "language": "en_US"}),
 			"body.connectors[0].templates[0].name")
 	}
 }
@@ -104,8 +161,9 @@ func (s *ConfigsSuite) TestATemplateNameMetaWouldNotTakeIsRefusedAtTheField() {
 // TestALanguageThatIsNotAMetaCodeIsRefusedAtTheField catches a language stored in a form Meta
 // does not list, such as a BCP 47 tag with a hyphen or a region in lowercase.
 func (s *ConfigsSuite) TestALanguageThatIsNotAMetaCodeIsRefusedAtTheField() {
+	line := s.appWhatsApp("1234567890")
 	for _, language := range []any{"en-US", "en_us", "EN", "english", "engl", "e", "en_USA", "", 1, nil} {
-		s.refusedEverywhere(sessionWhatsApp(orderConfirmation, map[string]any{"name": "appointment_reminder", "language": language}),
+		s.refusedEverywhere(fixedWhatsApp(line, orderConfirmation, map[string]any{"name": "appointment_reminder", "language": language}),
 			"body.connectors[0].templates[1].language")
 	}
 }
@@ -113,9 +171,10 @@ func (s *ConfigsSuite) TestALanguageThatIsNotAMetaCodeIsRefusedAtTheField() {
 // TestATemplatesListOfAnotherShapeIsRefused catches a list read in some other way than as a list
 // of objects that each name a template and a language.
 func (s *ConfigsSuite) TestATemplatesListOfAnotherShapeIsRefused() {
+	line := s.appWhatsApp("1234567890")
 	for _, templates := range []any{"jaspers_market_order_confirmation_v1", map[string]any{}, []any{"en_US"},
 		[]any{map[string]any{}}, []any{map[string]any{"name": "appointment_reminder"}}, []any{map[string]any{"language": "en"}}} {
-		binding := sessionWhatsApp()
+		binding := fixedWhatsApp(line)
 		binding["templates"] = templates
 		s.refusedEverywhere(binding, "body.connectors[0].templates")
 	}
@@ -127,7 +186,8 @@ func (s *ConfigsSuite) TestTheLongestNameAndEachLanguageShapeMetaListsAreAccepte
 	longest := strings.Repeat("a1_", 170) + "ab"
 	templates := []map[string]any{{"name": longest, "language": "en"}, {"name": "reminder", "language": "fil"},
 		{"name": "reminder", "language": "zh_HK"}}
-	created := s.createConfig(map[string]any{"name": "support", "connectors": []map[string]any{sessionWhatsApp(templates...)}})
+	created := s.createConfig(map[string]any{"name": "support",
+		"connectors": []map[string]any{fixedWhatsApp(s.appWhatsApp("1234567890"), templates...)}})
 
 	s.Len(longest, 512)
 	s.Equal([]WhatsAppTemplate{{Name: longest, Language: "en"}, {Name: "reminder", Language: "fil"},
@@ -140,10 +200,11 @@ func (s *ConfigsSuite) TestMoreThan32TemplatesAreRefused() {
 	for index := range templates {
 		templates[index] = map[string]any{"name": fmt.Sprintf("reminder_%d", index), "language": "en"}
 	}
-	created := s.createConfig(map[string]any{"name": "support", "connectors": []map[string]any{sessionWhatsApp(templates[:32]...)}})
+	line := s.appWhatsApp("1234567890")
+	created := s.createConfig(map[string]any{"name": "support", "connectors": []map[string]any{fixedWhatsApp(line, templates[:32]...)}})
 	s.Len(value(s.read(created.Id).Connectors)[0].Templates, 32)
 
-	s.refusedEverywhere(sessionWhatsApp(templates...), "body.connectors[0].templates")
+	s.refusedEverywhere(fixedWhatsApp(line, templates...), "body.connectors[0].templates")
 }
 
 // TestTemplatesOnABindingOfAnotherConnectorAreRefused catches templates stored on a connector
@@ -163,7 +224,7 @@ func (s *ConfigsSuite) TestTheConnectorNotTheAliasDecidesWhereTemplatesAreAllowe
 	binding["templates"] = []map[string]any{orderConfirmation}
 	s.refusedEverywhere(binding, `connector binding "whatsapp" is to connector "slack"`)
 
-	aliased := sessionWhatsApp(orderConfirmation)
+	aliased := fixedWhatsApp(s.appWhatsApp("1234567890"), orderConfirmation)
 	aliased["name"] = "support_line"
 	created := s.createConfig(map[string]any{"name": "support", "connectors": []map[string]any{aliased}})
 	s.Equal([]WhatsAppTemplate{{Name: "jaspers_market_order_confirmation_v1", Language: "en_US"}},
@@ -173,11 +234,12 @@ func (s *ConfigsSuite) TestTheConnectorNotTheAliasDecidesWhereTemplatesAreAllowe
 // TestATemplateListedTwiceIsRefused catches the same name and language stored twice, which tools
 // and events already refuse. The same name in another language is a different template.
 func (s *ConfigsSuite) TestATemplateListedTwiceIsRefused() {
-	s.refusedEverywhere(sessionWhatsApp(orderConfirmation, map[string]any{"name": "appointment_reminder", "language": "en"}, orderConfirmation),
+	line := s.appWhatsApp("1234567890")
+	s.refusedEverywhere(fixedWhatsApp(line, orderConfirmation, map[string]any{"name": "appointment_reminder", "language": "en"}, orderConfirmation),
 		`connector binding "whatsapp" lists template "jaspers_market_order_confirmation_v1" in language "en_US" twice`)
 
 	otherLanguage := map[string]any{"name": "jaspers_market_order_confirmation_v1", "language": "pt_BR"}
-	created := s.createConfig(map[string]any{"name": "support", "connectors": []map[string]any{sessionWhatsApp(orderConfirmation, otherLanguage)}})
+	created := s.createConfig(map[string]any{"name": "support", "connectors": []map[string]any{fixedWhatsApp(line, orderConfirmation, otherLanguage)}})
 	s.Len(value(s.read(created.Id).Connectors)[0].Templates, 2)
 }
 
@@ -241,7 +303,7 @@ func (r *RouterSuite) refusalOf(method, path string, body any) (int, ErrorDetail
 // TestASyncStoresAWhatsAppBindingsTemplates catches agent.yaml's templates dropped by the sync.
 func (s *SyncSuite) TestASyncStoresAWhatsAppBindingsTemplates() {
 	synced := s.sync(map[string]any{"name": "support", "hash": "v1",
-		"connectors": []map[string]any{sessionWhatsApp(orderConfirmation)}})
+		"connectors": []map[string]any{fixedWhatsApp(s.appWhatsApp("1234567890"), orderConfirmation)}})
 
 	want := []WhatsAppTemplate{{Name: "jaspers_market_order_confirmation_v1", Language: "en_US"}}
 	s.Equal(want, value(synced.Config.Connectors)[0].Templates)
@@ -260,5 +322,23 @@ func (s *SyncSuite) TestASyncWithTemplatesOnAnotherConnectorIsRefused() {
 	s.Equal(http.StatusBadRequest, status)
 	s.Equal("validation_failed", answered.Code)
 	s.Contains(answered.Message, `connector binding "inbox" is to connector "slack", and only a binding of connector "whatsapp" can have templates`)
+	s.Empty(s.configsNamed("support"))
+}
+
+// TestASyncWithTemplatesNoLineReadsIsRefused catches the session and waba_id rules missing from
+// the sync: agent.yaml's templates without connection: make a session binding.
+func (s *SyncSuite) TestASyncWithTemplatesNoLineReadsIsRefused() {
+	status, answered := s.refusalOf(http.MethodPost, "/v1/agents/sync",
+		map[string]any{"name": "support", "hash": "v1", "connectors": []map[string]any{sessionWhatsApp(orderConfirmation)}})
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal("validation_failed", answered.Code)
+	s.Contains(answered.Message, `connector binding "whatsapp" lists templates and is chosen per session`)
+
+	connection := s.appWhatsApp("")
+	status, answered = s.refusalOf(http.MethodPost, "/v1/agents/sync", map[string]any{"name": "support", "hash": "v1",
+		"connectors": []map[string]any{fixedWhatsApp(connection, orderConfirmation)}})
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal("invalid_request", answered.Code)
+	s.Contains(answered.Message, fmt.Sprintf(`connection %q has no waba_id`, connection))
 	s.Empty(s.configsNamed("support"))
 }

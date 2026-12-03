@@ -66,8 +66,6 @@ func (t Template) message(slots []slot, variables map[string]string, to string) 
 type Failure struct {
 	// Message says what went wrong and what to do. It never repeats Meta's own text.
 	Message string
-	// Retry is true when sending the same template again later could succeed.
-	Retry bool
 }
 
 // SendFailure maps the code of Meta's error answer ({"error": {"code": ...}}) to a Failure.
@@ -114,7 +112,7 @@ func SendFailure(code int) Failure {
 	case 4, 80007, 130429, 131056, 131000, 131016:
 		// Rate limits, an unknown error and a service that is down for a while. Meta says to try again later for
 		// all of them.
-		return Failure{Message: "WhatsApp could not send the template now: try again in a few minutes", Retry: true}
+		return Failure{Message: "WhatsApp could not send the template now: try again in a few minutes"}
 	}
 	return Failure{Message: fmt.Sprintf("WhatsApp refused the template with error code %d", code)}
 }

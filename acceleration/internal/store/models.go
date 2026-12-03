@@ -128,6 +128,11 @@ type ConnectorBinding struct {
 	Templates []WhatsAppTemplate `json:"templates,omitempty"`
 }
 
+// WhatsAppConnector is the id of the built-in WhatsApp connector
+// (internal/connectors/providers/whatsapp.yaml). Only its bindings can have templates, since
+// Meta's message templates exist on WhatsApp alone.
+const WhatsAppConnector = "whatsapp"
+
 // WhatsAppTemplate is one approved WhatsApp message template, named as Meta names it: the
 // template's name and the language code of one of its translations.
 type WhatsAppTemplate struct {
