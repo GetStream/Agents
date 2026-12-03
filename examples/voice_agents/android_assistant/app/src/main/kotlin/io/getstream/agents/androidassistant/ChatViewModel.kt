@@ -111,7 +111,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private val calling = MutableStateFlow<VoiceSession?>(null)
     private val voiceShown = MutableStateFlow(false)
     private val voiceFailed = MutableStateFlow<String?>(null)
-    private var voiceJob: Job? = null
+    /** Starting or holding the call, set on the main thread and read by a hang-up retrying off it. */
+    @Volatile private var voiceJob: Job? = null
 
     /** Whether voice mode is up, over the chat. */
     val isVoiceShown: StateFlow<Boolean> = voiceShown.asStateFlow()
@@ -341,13 +342,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
      * nobody. Offline, or with the router busy or briefly down, it is asked again, a little later
      * each time, for as long as the app runs. Stopping voice that is already off answers as a
      * success; a 404 is a session the router no longer has, which took the agent off with it; any
-     * other refusal would be answered the same again. Once voice mode is up again it gives up, as
-     * a stop arriving late would end the call just started.
+     * other refusal would be answered the same again. Once voice is started again on this same
+     * conversation it gives up, as a stop arriving late would end the call just started; voice on
+     * another conversation is another call, and this one is still stopped.
      */
     private suspend fun takeOffCall(session: AgentSession) {
         var wait = 1.seconds
         while (true) {
-            if (voiceShown.value) return
+            if (this.session.value?.id == session.id && (voiceJob != null || calling.value != null)) return
             try {
                 withContext(NonCancellable) { session.stopVoice() }
                 return
