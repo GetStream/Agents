@@ -120,7 +120,7 @@ has one status. A resource in the path that does not exist is a 404 `not_found`.
 A feature that the deployment does not have is a 400 `not_configured`. A wrong state is a 409:
 `conflict`, or a code of its own when the caller must act first.
 Declare a new code in `internal/api/apierr/codes.go`, and give it a short alias name in `apierror.go`.
-`TestA404HasOnlyTheCodeNotFound` and `TestACodeHasOneType` in `apierr` enforce these rules.
+`TestA404HasOnlyTheCodeNotFound`, `TestACodeHasOneType` and `TestACodeIsDeclaredInCodesGo` in `apierr` enforce these rules.
 An ID in the request body that refers to nothing is a 400 `validation_failed`.
 
 ## Dependencies and package direction

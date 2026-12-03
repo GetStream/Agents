@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"io/fs"
 	"path/filepath"
 	"slices"
@@ -15,16 +16,24 @@ import (
 // module is the import path of the directory above internal.
 const module = "github.com/GetStream/Vision-Agents/acceleration/"
 
-// codesElsewhere are the code uses that the guard does not check against codes.go, by position.
-// Each one has a reason.
-var codesElsewhere = map[string]string{
-	"api/apierr/constructors.go:35": "PaymentRequired sends the code that its caller gives. The guard checks each call",
-	"api/scheduled_tasks.go:52":     "a scheduling.Error has its code from internal/scheduling. Those codes stay in that package",
+// codeSource is a code expression in one file.
+type codeSource struct {
+	file string
+	expr string
+}
+
+// codesElsewhere are the code uses that the guard does not check against codes.go, by file and
+// by code expression. Each one has a reason.
+var codesElsewhere = map[codeSource]string{
+	{"api/apierr/constructors.go", "code"}:     "PaymentRequired sends the code that its caller gives. The guard checks each call",
+	{"api/scheduled_tasks.go", "failure.Code"}: "a scheduling.Error has its code from internal/scheduling. Those codes stay in that package",
 }
 
 // codeUse is one failure in the router source that names a code.
 type codeUse struct {
 	position string
+	// source is the file and the code expression, without the line.
+	source codeSource
 	// errorType is empty when the guard cannot read the type.
 	errorType string
 	code      string
@@ -121,7 +130,7 @@ func (s *APIErrSuite) TestACodeIsDeclaredInCodesGo() {
 
 	var found []string
 	for _, use := range s.codeUses() {
-		if _, ok := codesElsewhere[use.position]; ok {
+		if _, ok := codesElsewhere[use.source]; ok {
 			continue
 		}
 		switch {
@@ -309,15 +318,16 @@ func (s *APIErrSuite) codeUses() []codeUse {
 	var uses []codeUse
 	for name, file := range parsed {
 		in := scopes[name]
-		at := func(pos token.Pos) string {
-			position := files.Position(pos)
-			relative, err := filepath.Rel(root, position.Filename)
-			s.Require().NoError(err)
-			return fmt.Sprintf("%s:%d", filepath.ToSlash(relative), position.Line)
-		}
+		relative, err := filepath.Rel(root, name)
+		s.Require().NoError(err)
+		relative = filepath.ToSlash(relative)
 		use := func(pos token.Pos, kind string, codeExpr ast.Expr) {
 			code, resolved := resolve(in, codeExpr)
-			uses = append(uses, codeUse{position: at(pos), errorType: kind, code: code, resolved: resolved})
+			uses = append(uses, codeUse{
+				position:  fmt.Sprintf("%s:%d", relative, files.Position(pos).Line),
+				source:    codeSource{file: relative, expr: types.ExprString(codeExpr)},
+				errorType: kind, code: code, resolved: resolved,
+			})
 		}
 		// assignments finds each failure that a function body gives a name, and each Code that
 		// the body then sets on that name. A function literal in the body is a body of its own.
