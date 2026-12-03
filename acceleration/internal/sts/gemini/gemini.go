@@ -17,6 +17,7 @@ package gemini
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -1475,6 +1476,8 @@ func (s *STS) spoke(turn content) {
 func (s *STS) asked(call toolCall) {
 	s.finishHearing()
 	turn := s.currentTurn()
+	// One reply can chain several toolCall messages, so each message is a round of its own.
+	round := rand.Text()
 
 	for _, function := range call.FunctionCalls {
 		s.mu.Lock()
@@ -1485,7 +1488,7 @@ func (s *STS) asked(call toolCall) {
 		if arguments == "" {
 			arguments = "{}"
 		}
-		s.emitter.Send(sts.ToolCall{ResponseID: turn.ID, CallID: function.ID, Name: function.Name, Arguments: arguments})
+		s.emitter.Send(sts.ToolCall{ResponseID: turn.ID, Round: round, CallID: function.ID, Name: function.Name, Arguments: arguments})
 	}
 }
 

@@ -225,12 +225,13 @@ func (a *Agent) receiveSTS(p *pipeline, source <-chan sts.Event, events chan<- s
 			switch {
 			case a.toolsChanging || (known && !certain):
 				refusal = harness.Correctable(fmt.Errorf("agent: the model's tools were changing as it called %s; call it again", call.Name))
-			case a.nativeRoundsOverLocked(typed.ResponseID):
+			case a.nativeRoundsOverLocked(typed.Round):
 				refusal = errToolRoundsSpent
 			}
 			a.mu.Unlock()
 			requested := harness.ToolRequested{
 				TurnID: typed.ResponseID,
+				Round:  typed.Round,
 				Call:   call,
 			}
 			// Taken as it arrives, so a change of tools while it runs leaves it its approval.

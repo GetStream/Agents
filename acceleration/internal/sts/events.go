@@ -222,9 +222,13 @@ func (ResponseComplete) isSTSEvent() {}
 // STS.Answer against the same CallID.
 type ToolCall struct {
 	ResponseID string
-	CallID     string
-	Name       string
-	Arguments  string
+	// Round is the same for the calls a model makes together and new for each batch after
+	// a tool result, since the agent limits how many batches a turn may chain. An empty
+	// Round makes the call a batch of its own.
+	Round     string
+	CallID    string
+	Name      string
+	Arguments string
 }
 
 func (ToolCall) isSTSEvent() {}

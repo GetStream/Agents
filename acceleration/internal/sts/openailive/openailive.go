@@ -375,6 +375,9 @@ type STS struct {
 	// delegations is the reply each delegation was made in, by its ID. Kept for the session:
 	// the backend can call a tool again after each answer.
 	delegations map[string]string
+	// backendResponses is the backend response each delegation is in now, by the delegation's
+	// ID. The calls of one delegation all belong to one reply, so they are told apart by it.
+	backendResponses map[string]string
 	// carrying is whether silence is going up to move the session clock along, which only
 	// happens while waiting for something appended to be spoken.
 	carrying bool
@@ -1031,6 +1034,12 @@ func (s *STS) delegated(envelope serverEvent) {
 	case nestedCreated:
 		s.mu.Lock()
 		s.unconfirmed = false
+		if nested.Response != nil {
+			if s.backendResponses == nil {
+				s.backendResponses = map[string]string{}
+			}
+			s.backendResponses[envelope.DelegationID] = nested.Response.ID
+		}
 		s.mu.Unlock()
 	case nestedCompleted, nestedIncomplete:
 		s.backendBilled(nested.Response)
@@ -1047,8 +1056,9 @@ func (s *STS) delegated(envelope serverEvent) {
 		if !known && s.turn != nil {
 			responseID = s.turn.ID
 		}
+		round := s.backendResponses[envelope.DelegationID]
 		s.mu.Unlock()
-		s.emitter.Send(sts.ToolCall{ResponseID: responseID, CallID: nested.Item.CallID, Name: nested.Item.Name, Arguments: arguments})
+		s.emitter.Send(sts.ToolCall{ResponseID: responseID, Round: round, CallID: nested.Item.CallID, Name: nested.Item.Name, Arguments: arguments})
 	case nestedFailed, nestedError:
 		s.emitter.Send(sts.Error{
 			Provider: ProviderName,

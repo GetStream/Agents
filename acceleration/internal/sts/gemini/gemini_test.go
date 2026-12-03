@@ -330,6 +330,30 @@ func (s *GeminiSuite) TestWhatTheModelSaidIsForwardedAsDeltas() {
 	s.Equal(started.ResponseID, said.ResponseID)
 }
 
+func (s *GeminiSuite) TestTheCallsOfOneToolCallMessageAreOneRound() {
+	// Gemini keeps one reply open while the model chains calls, so each toolCall message is
+	// a round of its own even though all of them belong to that reply.
+	provider := s.newProvider()
+
+	provider.handleMessage(serverMessage{ToolCall: &toolCall{FunctionCalls: []functionCall{
+		{ID: "call_1", Name: "get_weather"},
+		{ID: "call_2", Name: "get_time"},
+	}}})
+	provider.handleMessage(serverMessage{ToolCall: &toolCall{FunctionCalls: []functionCall{{ID: "call_3", Name: "get_weather"}}}})
+
+	var calls []sts.ToolCall
+	for _, event := range s.drain(provider) {
+		if typed, ok := event.(sts.ToolCall); ok {
+			calls = append(calls, typed)
+		}
+	}
+	s.Require().Len(calls, 3)
+	s.Equal(calls[0].ResponseID, calls[2].ResponseID, "all three calls are of one reply")
+	s.NotEmpty(calls[0].Round)
+	s.Equal(calls[0].Round, calls[1].Round, "the calls of one message are one round")
+	s.NotEqual(calls[1].Round, calls[2].Round, "the next message is the next round")
+}
+
 func (s *GeminiSuite) TestAToolCallRemembersTheNameItsAnswerNeeds() {
 	provider := s.newProvider()
 

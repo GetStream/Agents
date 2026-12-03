@@ -1481,8 +1481,11 @@ func (s *STS) handleMessage(event serverEvent) {
 
 	case eventArgumentsDone:
 		s.settleHeard(false, time.Time{})
+		responseID := s.responseID(event.ResponseID)
+		// The model makes its calls in one response and answers their results in the next.
 		s.emitter.Send(sts.ToolCall{
-			ResponseID: s.responseID(event.ResponseID),
+			ResponseID: responseID,
+			Round:      responseID,
 			CallID:     event.CallID,
 			Name:       event.Name,
 			Arguments:  event.Arguments,

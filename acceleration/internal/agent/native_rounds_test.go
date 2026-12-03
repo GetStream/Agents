@@ -4,8 +4,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"time"
+
+	"github.com/gorilla/websocket"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/sts"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/sts/gemini"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/sts/openailive"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sts/openairealtime"
 )
 
@@ -145,11 +153,116 @@ func (s *AgentSuite) TestTheSecondCallOfARefusedReplyIsRefusedToo() {
 	s.Equal([]string{"call3a", "call3b"}, s.refusedAsSpent())
 }
 
+func (s *AgentSuite) TestGeminiChainingCallsInOneReplyRunsNoMoreToolRoundsThanItsLimit() {
+	// Gemini keeps the reply open while the model chains its calls, with no turnComplete
+	// between a call and what the model does with its result.
+	peer, runner := s.joinGeminiLookingUp(2)
+
+	for n := 1; n <= 4; n++ {
+		s.nativeSend(peer, geminiLookupCall(n))
+		s.geminiToolResponse(peer)
+	}
+
+	s.Equal([]string{"1", "2"}, ordersLookedUp(runner))
+	s.Equal([]string{"call3", "call4"}, s.refusedAsSpent())
+}
+
+func (s *AgentSuite) TestGeminiChainingCallsAcrossUnfinishedTurnsRunsNoMoreToolRoundsThanItsLimit() {
+	// A turnComplete marked IN_PROGRESS leaves the reply open, so the next call is still of it.
+	peer, runner := s.joinGeminiLookingUp(2)
+
+	for n := 1; n <= 4; n++ {
+		s.nativeSend(peer, geminiLookupCall(n))
+		s.geminiToolResponse(peer)
+		s.nativeSend(peer, geminiAudio())
+		s.nativeSend(peer, `{"serverContent":{"turnComplete":true,"interactionStatus":"IN_PROGRESS"}}`)
+	}
+
+	s.Equal([]string{"1", "2"}, ordersLookedUp(runner))
+	s.Equal([]string{"call3", "call4"}, s.refusedAsSpent())
+}
+
+func (s *AgentSuite) TestGPTLiveChainingBackendResponsesRunsNoMoreToolRoundsThanItsLimit() {
+	// Every call of one delegation belongs to the reply that handed it over.
+	peer, runner := s.joinLiveLookingUp(2)
+
+	for n := 1; n <= 4; n++ {
+		s.nativeSend(peer, fmt.Sprintf(`{"type":"response.event","delegation_id":"d1","event":{"type":"response.created","response":{"id":"b%d"}}}`, n))
+		s.nativeSend(peer, liveLookupCall(n))
+		s.nativeFrame(peer, "response.item.create")
+	}
+
+	s.Equal([]string{"1", "2"}, ordersLookedUp(runner))
+	s.Equal([]string{"call3", "call4"}, s.refusedAsSpent())
+}
+
+func (s *AgentSuite) TestGPTLiveCallsWithNoBackendResponseAreEachAToolRound() {
+	peer, runner := s.joinLiveLookingUp(2)
+
+	for n := 1; n <= 4; n++ {
+		s.nativeSend(peer, liveLookupCall(n))
+		s.nativeFrame(peer, "response.item.create")
+	}
+
+	s.Equal([]string{"1", "2"}, ordersLookedUp(runner))
+	s.Equal([]string{"call3", "call4"}, s.refusedAsSpent())
+}
+
 // joinNativeLookingUp joins a native agent on vendor's realtime socket, offered lookup_order
 // and allowed rounds tool rounds per caller turn.
 func (s *AgentSuite) joinNativeLookingUp(vendor openairealtime.Vendor, rounds int) (*nativePeer, *stubToolRunner) {
 	runner := &stubToolRunner{result: "it ships tomorrow"}
-	configure := func(options *Options) {
+	peer := s.joinRealtimeWith(vendor, lookingUp(runner, rounds))
+	s.nativeFrame(peer, "session.update")
+	return peer, runner
+}
+
+// joinGeminiLookingUp is joinNativeLookingUp on Gemini's Live socket.
+func (s *AgentSuite) joinGeminiLookingUp(rounds int) (*nativePeer, *stubToolRunner) {
+	handshake := func(conn *websocket.Conn, frames chan map[string]json.RawMessage) bool {
+		var setup map[string]json.RawMessage
+		if conn.ReadJSON(&setup) != nil {
+			return false
+		}
+		frames <- setup
+		return conn.WriteMessage(websocket.TextMessage, []byte(`{"setupComplete":{}}`)) == nil
+	}
+	adapter := func(url string, spec routing.Spec) (sts.STS, error) {
+		return gemini.New(gemini.Options{APIKey: "test", URL: url, Model: spec.Model, Tools: spec.Tools, Instructions: spec.STS.Instructions})
+	}
+	runner := &stubToolRunner{result: "it ships tomorrow"}
+	return s.joinNativeOver(handshake, adapter, "gemini/gemini-3.8-live", lookingUp(runner, rounds)), runner
+}
+
+// joinLiveLookingUp is joinNativeLookingUp on GPT-Live, with a reply open that handed the
+// delegation d1 over.
+func (s *AgentSuite) joinLiveLookingUp(rounds int) (*nativePeer, *stubToolRunner) {
+	handshake := func(conn *websocket.Conn, frames chan map[string]json.RawMessage) bool {
+		var start map[string]json.RawMessage
+		if conn.ReadJSON(&start) != nil {
+			return false
+		}
+		frames <- start
+		return conn.WriteJSON(map[string]any{"type": "session.started", "session": map[string]any{"id": "test-live", "model": "gpt-live-1"}}) == nil
+	}
+	adapter := func(url string, spec routing.Spec) (sts.STS, error) {
+		return openailive.New(openailive.Options{
+			APIKey: "test-key", URL: url, Model: spec.Model, Tools: spec.Tools,
+			Instructions: spec.STS.Instructions, ReplyGap: 50 * time.Millisecond, HandshakeTimeout: 5 * time.Second,
+		})
+	}
+	runner := &stubToolRunner{result: "it ships tomorrow"}
+	peer := s.joinNativeOver(handshake, adapter, "openai/gpt-live-1", lookingUp(runner, rounds))
+	_, err := s.agent.RespondTo(s.ctx, "Where are my orders?", nil, options.LLM{})
+	s.Require().NoError(err)
+	s.nativeFrame(peer, "response.create")
+	s.nativeSend(peer, `{"type":"session.delegation.created","delegation":{"id":"d1","type":"responses","target":"responses"}}`)
+	return peer, runner
+}
+
+// lookingUp offers lookup_order, run by runner, and allows rounds tool rounds per caller turn.
+func lookingUp(runner *stubToolRunner, rounds int) func(*Options) {
+	return func(options *Options) {
 		options.ToolRunner = runner
 		options.MaxToolRounds = rounds
 		options.Tools = harness.Tools{Tools: []harness.Tool{{
@@ -157,9 +270,30 @@ func (s *AgentSuite) joinNativeLookingUp(vendor openairealtime.Vendor, rounds in
 			Parameters: map[string]any{"type": "object"},
 		}}}
 	}
-	peer := s.joinRealtimeWith(vendor, configure)
-	s.nativeFrame(peer, "session.update")
-	return peer, runner
+}
+
+// geminiLookupCall is a toolCall message of Gemini's for lookup_order with order n.
+func geminiLookupCall(n int) string {
+	return fmt.Sprintf(`{"toolCall":{"functionCalls":[{"id":"call%d","name":"lookup_order","args":{"order":"%d"}}]}}`, n, n)
+}
+
+// liveLookupCall is GPT-Live's backend asking, in the delegation d1, for lookup_order with order n.
+func liveLookupCall(n int) string {
+	return fmt.Sprintf(`{"type":"response.event","delegation_id":"d1","event":{"type":"response.output_item.done","item":{"type":"function_call","call_id":"call%d","name":"lookup_order","arguments":"{\"order\":\"%d\"}"}}}`, n, n)
+}
+
+// geminiToolResponse waits for the agent to answer a call on Gemini, whose frames carry no type.
+func (s *AgentSuite) geminiToolResponse(peer *nativePeer) {
+	for {
+		select {
+		case frame := <-peer.frames:
+			if _, ok := frame["toolResponse"]; ok {
+				return
+			}
+		case <-time.After(settleFor):
+			s.FailNow("missing toolResponse frame")
+		}
+	}
 }
 
 // chainNativeCalls has replies first to last each call lookup_order for an order of their

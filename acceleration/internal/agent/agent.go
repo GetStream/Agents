@@ -587,9 +587,10 @@ type Agent struct {
 	// toolRounds is how many replies to tool results have been started since the caller
 	// last spoke (maxToolRounds).
 	toolRounds int
-	// nativeRoundReply is the native reply whose calls the last counted tool round answers.
-	// All the calls of one reply are answered in one round, as the cascade answers them.
-	nativeRoundReply string
+	// nativeRound is the sts.ToolCall Round of the batch of native calls that the last
+	// counted tool round answered. The calls of one batch count as one round, as the
+	// cascade counts the calls of one reply.
+	nativeRound string
 	// heardCaller is set once a turn has come from somebody speaking rather than a typed
 	// instruction; until then replies are offered no tools.
 	heardCaller bool
