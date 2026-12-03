@@ -79,7 +79,9 @@ func (s *ProxySuite) holdShare(proxy *egress.Proxy, credential string, c checked
 func (s *ProxySuite) sendChecked(credential string, c checkedRequest) (int, string) {
 	request := s.request(http.MethodPost, "https://"+c.host+c.target, "Bearer "+s.placeholder, c.body)
 	request.Header.Set("Content-Type", c.contentType)
-	response, answer, err := s.send(s.sandbox(credential), request)
+	client := s.sandbox(credential)
+	defer client.CloseIdleConnections()
+	response, answer, err := s.send(client, request)
 	s.Require().NoError(err, c.name)
 	return response.StatusCode, answer
 }
@@ -185,6 +187,8 @@ func (s *ProxySuite) TestACheckOfASandboxHoldingNothingGoesThroughWhenOthersFill
 		s.Eventually(func() bool { return proxy.KeptBodies() == keptBody }, 5*time.Second, 10*time.Millisecond,
 			"%s: its body gave its share back", c.name)
 		_ = held.Close()
+		s.Eventually(func() bool { return proxy.KeptBodies() == 0 }, 5*time.Second, 10*time.Millisecond,
+			"%s: the stalled body gave its share back once closed", c.name)
 	}
 }
 
@@ -209,13 +213,15 @@ func (s *ProxySuite) TestTheNextRunOfASandboxSharesItsShareOfTheBudget() {
 		})
 		s.serve(proxy)
 		conn := s.holdShare(proxy, first, held, keptBody)
-		defer conn.Close()
 		s.Require().NoError(s.store.Delete(s.ctx, first), held.name)
 
 		status, answer := s.sendChecked(next, graphQL)
 
 		s.Equal(http.StatusTooManyRequests, status, "%s: the next run of the sandbox gets what is left of its share", held.name)
 		s.Equal(shareAnswer(keptBody)+"\n", answer, held.name)
+		_ = conn.Close()
+		s.Eventually(func() bool { return proxy.KeptBodies() == 0 }, 5*time.Second, 10*time.Millisecond,
+			held.name)
 	}
 }
 
@@ -224,21 +230,29 @@ func (s *ProxySuite) TestTheNextRunOfASandboxSharesItsShareOfTheBudget() {
 // is full.
 func (s *ProxySuite) TestASQLRequestNoCheckReadsTakesNoShare() {
 	c := s.checkedRequests()[1]
+	open := s.metric("router_sandbox_egress_tunnels_open", nil)
 	c.grant(s.credential)
 	proxy := s.newProxy(s.store, func(options *egress.Options) {
 		options.KeptBodies, options.SandboxKeptBodies = 4*keptBody, keptBody
 	})
 	s.serve(proxy)
 	held := s.holdShare(proxy, s.credential, c, keptBody)
-	defer held.Close()
 	request := s.request(http.MethodPost, "https://"+c.host+c.target, "Bearer "+s.placeholder, c.body)
 	request.Header.Set("Content-Type", c.contentType)
 	request.Header.Set("X-HTTP-Method-Override", "GET")
 
-	response, _, err := s.send(s.sandbox(s.credential), request)
+	client := s.sandbox(s.credential)
+	defer client.CloseIdleConnections()
+	response, _, err := s.send(client, request)
 
 	s.Require().NoError(err)
 	s.Equal(http.StatusForbidden, response.StatusCode)
+	_ = held.Close()
+	s.Eventually(func() bool { return proxy.KeptBodies() == 0 }, 5*time.Second, 10*time.Millisecond,
+		"the stalled body gave its share back once closed")
+	client.CloseIdleConnections()
+	s.Eventually(func() bool { return s.metric("router_sandbox_egress_tunnels_open", nil) == open }, 5*time.Second,
+		10*time.Millisecond, "the tunnels are closed")
 }
 
 // TestChecksUnderTheBudgetGoThroughAsOnBase is the control: with the default budget, a sandbox's check bodies go

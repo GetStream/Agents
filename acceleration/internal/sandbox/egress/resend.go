@@ -180,7 +180,7 @@ const (
 )
 
 // keptBudget is how much request body the proxy holds in memory: every sandbox's bodies hold at most max together,
-// and one sandbox's at most perSandbox. A sandbox is keyed as sandboxTunnels keys it (Record.owner).
+// except the first body of a sandbox that holds none (see take), and one sandbox's at most perSandbox. A sandbox is keyed as sandboxTunnels keys it (Record.owner).
 type keptBudget struct {
 	max, perSandbox int64
 	mu              sync.Mutex
