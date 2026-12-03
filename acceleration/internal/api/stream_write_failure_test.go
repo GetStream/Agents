@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"net"
+	"strings"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -14,6 +15,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sts"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 )
 
 // blockingSamples is a reply chunk far larger than the kernel buffers of a loopback socket
@@ -50,12 +52,9 @@ func (s *StreamsSuite) TestRepliesCompletedAfterAFailedWriteAreStillBilled() {
 	s.Require().Eventually(func() bool { return len(model.emitter.Events()) == cap(model.emitter.Events()) },
 		settleFor, 10*time.Millisecond, "the writer never blocked on the caller")
 
-	// A reset fails the write in flight and the caller's next read at once.
-	tcp := conversation.NetConn().(*net.TCPConn)
-	s.Require().NoError(tcp.SetLinger(0))
-	s.Require().NoError(tcp.Close())
+	s.reset(conversation)
 
-	rows := s.conversationRows(call, 2)
+	rows := s.callRows(routing.STS, call, 2)
 	s.Equal([]int64{11, 17}, []int64{rows[0].InputTokens, rows[1].InputTokens})
 	s.Equal([]int64{13, 19}, []int64{rows[0].OutputTokens, rows[1].OutputTokens})
 	s.Contains(s.closeLine(id), " close_reason=client_gone ", "the socket's handler returned")
@@ -75,10 +74,50 @@ func (s *StreamsSuite) TestAReplyHeardInFullIsBilledOnce() {
 		websocket.FormatCloseMessage(websocket.CloseNormalClosure, "")))
 	_, _ = s.ending(conversation)
 
-	rows := s.conversationRows(call, 1)
+	rows := s.callRows(routing.STS, call, 1)
 	s.EqualValues(11, rows[0].InputTokens)
 	s.EqualValues(13, rows[0].OutputTokens)
 	s.Contains(s.closeLine(id), " close_reason=client_closed close_code=1000 ")
+}
+
+func (s *StreamsSuite) TestTurnsSettledAfterAFailedWriteAreStillBilled() {
+	call := rand.Text()
+	listening, id := s.startNamed("/v1/stt/stream", frame{"target": "en-low-latency", "call_id": call})
+	s.Require().Equal("started", s.nextFrame(listening)["type"])
+	ears := s.ears()
+
+	// As with a conversation: a large first transcript holds the writer, the session's
+	// buffer, the event it holds and the transcriber's buffer fill behind it, and the first
+	// turn settles in the transcriber's buffer.
+	const buffered = 64
+	heard := []stt.Event{stt.Transcript{Text: strings.Repeat("a", 2*blockingSamples), Mode: stt.ModeReplacement}}
+	for index := range 2 * buffered {
+		if index == 3*buffered/2 {
+			heard = append(heard, stt.Transcript{Text: "first", Mode: stt.ModeFinal, AudioDurationMs: 1100})
+			continue
+		}
+		heard = append(heard, stt.Transcript{Text: "still talking", Mode: stt.ModeReplacement})
+	}
+	heard = append(heard, stt.Transcript{Text: "second", Mode: stt.ModeFinal, AudioDurationMs: 1300})
+	for _, event := range heard {
+		s.Require().True(ears.emitter.SendWithin(event, settleFor), "the turns do not fit between the transcriber and the writer")
+	}
+	s.Require().Eventually(func() bool { return len(ears.emitter.Events()) == cap(ears.emitter.Events()) },
+		settleFor, 10*time.Millisecond, "the writer never blocked on the caller")
+
+	s.reset(listening)
+
+	rows := s.callRows(routing.STT, call, 2)
+	s.Equal([]int64{1100, 1300}, []int64{rows[0].AudioMs, rows[1].AudioMs})
+	s.Contains(s.closeLine(id), " close_reason=client_gone ", "the socket's handler returned")
+}
+
+// reset drops the caller's connection with a reset, which fails the router's write in flight
+// and its next read at once.
+func (s *StreamsSuite) reset(connection *websocket.Conn) {
+	tcp := connection.NetConn().(*net.TCPConn)
+	s.Require().NoError(tcp.SetLinger(0))
+	s.Require().NoError(tcp.Close())
 }
 
 // converseOnACall is converse on a call of its own, whose rows are the test's alone. It also
@@ -99,13 +138,13 @@ func (s *StreamsSuite) converseOnACall() (*websocket.Conn, string, string, *stub
 	}
 }
 
-// conversationRows waits for the speech-to-speech rows of the call to number n, oldest first,
-// and then for a moment more, so a row recorded twice is seen as a row too many.
-func (s *StreamsSuite) conversationRows(call string, n int) []store.Request {
+// callRows waits for the call's rows of the modality to number n, oldest first, and then for
+// a moment more, so a row recorded twice is seen as a row too many.
+func (s *StreamsSuite) callRows(modality routing.Modality, call string, n int) []store.Request {
 	read := func() []store.Request {
 		var rows []store.Request
 		s.Require().NoError(s.store.ShardDB().NewSelect().Model(&rows).
-			Where("customer_id = ? AND modality = ? AND call_id = ?", s.customerID(), string(routing.STS), call).
+			Where("customer_id = ? AND modality = ? AND call_id = ?", s.customerID(), string(modality), call).
 			Order("started_at").Scan(context.Background()))
 		return rows
 	}

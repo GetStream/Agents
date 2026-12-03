@@ -327,6 +327,7 @@ func (s *Server) streamSTT(
 	writing.Add(1)
 	go func() {
 		defer writing.Done()
+		var unwritable error
 		for event := range session.Events() {
 			if failover, ok := event.(stt.Failover); ok {
 				// The caller hears only of the next model; the vendor's reason is said here.
@@ -334,14 +335,14 @@ func (s *Server) streamSTT(
 					"app_id", request.CustomerID, "call", request.CallID, "from", failover.From,
 					"provider", failover.Provider, "model", failover.Model, "error", failover.Err)
 			}
-			if encoded, ok := sttFrame(event); ok {
+			// After a failed write the events are still read and dropped, because the session
+			// bills each turn as it passes it on and stops at the first one nobody takes.
+			if encoded, ok := sttFrame(event); ok && unwritable == nil {
 				// A settled transcript ends a turn, which is the unit a transcriber bills.
 				if transcript, settled := event.(stt.Transcript); settled && transcript.Final() {
 					cost.stamp(encoded)
 				}
-				if err := out.frame(encoded); err != nil {
-					return
-				}
+				unwritable = out.frame(encoded)
 			}
 		}
 	}()
