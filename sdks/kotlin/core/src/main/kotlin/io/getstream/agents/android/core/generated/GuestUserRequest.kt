@@ -36,14 +36,20 @@ import kotlinx.serialization.encoding.Encoder
 /**
  * 
  *
+ * @param appId The app to mint the guest in when called unauthenticated behind a proxy. Ignored when authenticated.
  * @param custom 
  * @param id A guest coming back, to be given a fresh token as the same guest. Only honoured for a caller that proves it is that guest: the app's backend, the guest's own still-valid token, or the refresh_secret they were last handed. Any other caller is minted a new guest, as if no id had been sent, because a guest id is no secret: it is the author of their messages. Omitted mints a new guest.
  * @param name What to call a new guest, for a transcript a person reads later. A guest coming back keeps their name unless the app's backend renames them.
+ * @param organizationId The organization owning the app when called unauthenticated behind a proxy. Ignored when authenticated.
  * @param refreshSecret The refresh_secret this guest was last handed, sent with their id once their token has expired. Spent by being used. One that is wrong, already spent or handed out more than 30 days ago mints a new guest instead.
  */
 @Serializable
 
 internal data class GuestUserRequest (
+
+    /* The app to mint the guest in when called unauthenticated behind a proxy. Ignored when authenticated. */
+    @SerialName(value = "app_id")
+    val appId: kotlin.String? = null,
 
     @Contextual @SerialName(value = "custom")
     val custom: kotlin.collections.Map<kotlin.String, kotlinx.serialization.json.JsonElement>? = null,
@@ -55,6 +61,10 @@ internal data class GuestUserRequest (
     /* What to call a new guest, for a transcript a person reads later. A guest coming back keeps their name unless the app's backend renames them. */
     @SerialName(value = "name")
     val name: kotlin.String? = null,
+
+    /* The organization owning the app when called unauthenticated behind a proxy. Ignored when authenticated. */
+    @SerialName(value = "organization_id")
+    val organizationId: kotlin.String? = null,
 
     /* The refresh_secret this guest was last handed, sent with their id once their token has expired. Spent by being used. One that is wrong, already spent or handed out more than 30 days ago mints a new guest instead. */
     @SerialName(value = "refresh_secret")
