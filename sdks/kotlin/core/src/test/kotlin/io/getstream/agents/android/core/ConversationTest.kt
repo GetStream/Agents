@@ -746,15 +746,19 @@ class ConversationTest {
         assertEquals(Conversation.State.Listening, conversation.state)
     }
 
+    /** Nothing says a reply goes on after an error naming no part, so it ends as the model failing does. */
     @Test
-    fun `an error naming no part leaves the reply going`() {
+    fun `an error naming no part ends the open replies`() {
         val conversation = Conversation().after(
             """{"type":"responding","turn_id":"t1"}""",
+            """{"type":"response_delta","turn_id":"t1","text":"One moment."}""",
             """{"type":"error","error":"could not read the frame"}""",
         )
 
-        assertEquals(Conversation.State.Responding, conversation.state)
-        assertEquals(false, conversation.turns.single().isDone)
+        assertEquals(Conversation.State.Idle, conversation.state)
+        assertTrue(conversation.turns.single().isDone)
+        assertEquals("One moment.", conversation.turns.single().text)
+        assertEquals("could not read the frame", conversation.failure?.message)
     }
 
     @Test

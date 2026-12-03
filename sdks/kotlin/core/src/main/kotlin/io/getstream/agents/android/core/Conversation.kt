@@ -520,15 +520,14 @@ public class Conversation private constructor(
             // never be reported as responded, so each is done as an interrupted one is, and the
             // router no more takes its UI as the base of a patch than an interrupted one's.
             // Work handed to skills goes on, and settles as usual, and somebody talking is still
-            // listened to. Anything else that fails, a tool, the voice, the transcriber or a
-            // model speaking, leaves the reply going, and so does an error naming no part, which
-            // is the router refusing a frame it could not read: the reply carries on in the
-            // frames a resumed socket reads.
+            // listened to. An error naming no part ends them too: nothing says the reply goes on.
+            // Anything else that fails, a tool, the voice, the transcriber or a model speaking,
+            // leaves the reply going.
             AgentEvent.Kind.Error -> {
                 // Refused by the screen, or held because the screen could not check it in time, as
                 // a policy that fails closed holds it: either way it is not the answer.
                 (if (event.string("code") in unscreened) refused() else this)
-                    .let { if (event.string("context") == replyModel) it.endedOpenReplies(at) else it }
+                    .let { if (event.string("context") in replyFailures) it.endedOpenReplies(at) else it }
                     .copy(failure = AgentsException.Reported(event.string("code"), event.string("context"), event.errorText))
             }
 
@@ -604,8 +603,11 @@ public class Conversation private constructor(
             .let { if (it.state == State.Listening || it.state == State.Ended) it else it.copy(state = it.resting) }
 
     private companion object {
-        /** The `context` of an error from the model writing the reply. */
-        val replyModel = "llm"
+        /**
+         * The `context`s of an error that ends the reply being written: the model writing it
+         * failed, or the error names no part.
+         */
+        val replyFailures = setOf("llm", "")
 
         /**
          * The `code`s of an error for a reply the prompt injection screen refused, or could not
