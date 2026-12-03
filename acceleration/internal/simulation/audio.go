@@ -66,12 +66,7 @@ type spoken struct {
 }
 
 // converse opens a conversation out loud against the agent under test.
-func (r *Runner) converse(
-	ctx context.Context,
-	spec session.Spec,
-	simulation store.Simulation,
-	kase store.SimulationCase,
-) (transport, error) {
+func (r *Runner) converse(ctx context.Context, spec session.Spec, simulation store.Simulation) (transport, error) {
 	if r.tts == nil || r.stt == nil {
 		return nil, &told{"simulation: this deployment cannot give the caller a voice or ears"}
 	}
@@ -128,7 +123,7 @@ func (r *Runner) converse(
 	go held.collect(events)
 
 	if greeting != "" {
-		if err := created.Say(ctx, greeting); err != nil {
+		if err := created.Greet(ctx, greeting); err != nil {
 			held.Close()
 			return nil, fmt.Errorf("simulation: greet: %w", err)
 		}

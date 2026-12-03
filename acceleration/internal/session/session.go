@@ -833,6 +833,12 @@ func (s *Session) Say(ctx context.Context, text string) error {
 	return s.current().Say(ctx, text)
 }
 
+// Greet opens a conversation with greeting: verbatim via TTS on a cascade and prompted on
+// a speech-to-speech model.
+func (s *Session) Greet(ctx context.Context, greeting string) error {
+	return s.current().Greet(ctx, greeting, false)
+}
+
 // Respond answers a piece of text through the model, as though a participant had said it.
 // Images attach to that turn as content parts.
 // It returns the id the turn was recorded as, which is the handle a caller follows one

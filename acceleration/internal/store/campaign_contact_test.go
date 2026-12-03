@@ -418,7 +418,7 @@ func (s *StoreSuite) TestADialMustSayWhenItStarted() {
 
 // answered dials a contact, ends the dial as answered with its outcome to read at classifyAfter,
 // and settles the contact to wait for it.
-func (s *StoreSuite) answered(owner string, campaign Campaign, contact Contact, startedAt, classifyAfter time.Time) CampaignAttempt {
+func (s *StoreSuite) answered(campaign Campaign, contact Contact, startedAt, classifyAfter time.Time) CampaignAttempt {
 	attempt := CampaignAttempt{CampaignID: campaign.ID, ContactID: contact.ID, StepID: "step_1", Attempt: 1, Dial: 1, StartedAt: startedAt}
 	s.Require().NoError(s.store.CampaignAttempts.Insert(s.ctx, &attempt))
 	s.Require().NoError(s.store.CampaignAttempts.End(s.ctx, campaign.CustomerID, attempt.ID, "", "completed", "call-"+attempt.ID, "", startedAt, &classifyAfter))
@@ -428,7 +428,7 @@ func (s *StoreSuite) answered(owner string, campaign Campaign, contact Contact, 
 func (s *StoreSuite) TestAContactStoppedMidCallStaysStoppedOnceItsOutcomeIsKnown() {
 	campaign := s.runningCampaign(5, "+15550001")
 	contact := s.claimDue("a", s.base, 10)[0].Contact
-	s.answered("a", campaign, contact, s.base, s.base.Add(time.Minute))
+	s.answered(campaign, contact, s.base, s.base.Add(time.Minute))
 	s.Require().NoError(s.store.CampaignContacts.Stop(s.ctx, campaign.ID, contact.ID))
 	s.Require().NoError(s.store.CampaignContacts.Settle(s.ctx, "a", contact.ID, Settle{Stage: AwaitingOutcome, Attempt: 1}))
 	s.Equal("stopped", s.contactByNumber(campaign, "+15550001").Reason, "waiting for the outcome keeps the stop")
@@ -449,8 +449,8 @@ func (s *StoreSuite) TestOnlyTheLatestAnsweredDialOfAContactIsClassified() {
 	campaign := s.runningCampaign(5, "+15550001")
 	contact := s.claimDue("a", s.base, 10)[0].Contact
 	classifyAfter := s.base.Add(5 * time.Minute)
-	older := s.answered("a", campaign, contact, s.base, classifyAfter)
-	latest := s.answered("a", campaign, contact, s.base.Add(time.Minute), classifyAfter)
+	older := s.answered(campaign, contact, s.base, classifyAfter)
+	latest := s.answered(campaign, contact, s.base.Add(time.Minute), classifyAfter)
 	s.Require().NoError(s.store.CampaignContacts.Settle(s.ctx, "a", contact.ID, Settle{Stage: AwaitingOutcome, Attempt: 1}))
 
 	claimed, err := s.store.CampaignAttempts.ClaimClassifications(s.ctx, "a", classifyAfter, time.Minute, 10)
@@ -477,7 +477,7 @@ func (s *StoreSuite) TestOnlyADialOfTheContactsCampaignIsClassified() {
 	due := s.claimDue("a", s.base, 10)
 	s.Require().Len(due, 2)
 	answered, stray := due[0].Contact, due[1].Contact
-	dial := s.answered("a", campaign, answered, s.base, s.base)
+	dial := s.answered(campaign, answered, s.base, s.base)
 	for _, contact := range []Contact{answered, stray} {
 		s.strayDial(contact, s.base.Add(time.Minute))
 		s.Require().NoError(s.store.CampaignContacts.Settle(s.ctx, "a", contact.ID, Settle{Stage: AwaitingOutcome, Attempt: 1}))
@@ -535,7 +535,7 @@ func (s *StoreSuite) TestSettlingAContactLeavesAnotherCampaignsDial() {
 func (s *StoreSuite) TestADialWhoseContactAnotherRunnerHoldsIsNotClassified() {
 	campaign := s.runningCampaign(5, "+15550001")
 	contact := s.claimDue("a", s.base, 10)[0].Contact
-	attempt := s.answered("a", campaign, contact, s.base, s.base.Add(time.Minute))
+	attempt := s.answered(campaign, contact, s.base, s.base.Add(time.Minute))
 	s.Require().NoError(s.store.CampaignContacts.Settle(s.ctx, "a", contact.ID, Settle{Stage: AwaitingOutcome, Attempt: 1}))
 	held, err := s.store.CampaignAttempts.ClaimClassifications(s.ctx, "a", s.base.Add(time.Minute), 10*time.Minute, 10)
 	s.Require().NoError(err)
@@ -557,7 +557,7 @@ func (s *StoreSuite) TestADialWhoseContactAnotherRunnerHoldsIsNotClassified() {
 func (s *StoreSuite) TestAContactStoppedMidCallThatFailsKeepsWhyItFailed() {
 	campaign := s.runningCampaign(5, "+15550001")
 	contact := s.claimDue("a", s.base, 10)[0].Contact
-	s.answered("a", campaign, contact, s.base, s.base.Add(time.Minute))
+	s.answered(campaign, contact, s.base, s.base.Add(time.Minute))
 	s.Require().NoError(s.store.CampaignContacts.Stop(s.ctx, campaign.ID, contact.ID))
 	s.Require().NoError(s.store.CampaignContacts.Settle(s.ctx, "a", contact.ID, Settle{Stage: AwaitingOutcome, Attempt: 1}))
 	_, err := s.store.CampaignAttempts.ClaimClassifications(s.ctx, "a", s.base.Add(time.Minute), time.Minute, 10)
@@ -574,8 +574,8 @@ func (s *StoreSuite) TestAContactStoppedMidCallThatFailsKeepsWhyItFailed() {
 func (s *StoreSuite) TestALateClassificationChangesNothing() {
 	campaign := s.runningCampaign(5, "+15550001")
 	contact := s.claimDue("a", s.base, 10)[0].Contact
-	older := s.answered("a", campaign, contact, s.base, s.base.Add(time.Minute))
-	latest := s.answered("a", campaign, contact, s.base.Add(time.Minute), s.base.Add(time.Minute))
+	older := s.answered(campaign, contact, s.base, s.base.Add(time.Minute))
+	latest := s.answered(campaign, contact, s.base.Add(time.Minute), s.base.Add(time.Minute))
 	s.Require().NoError(s.store.CampaignContacts.Settle(s.ctx, "a", contact.ID, Settle{Stage: AwaitingOutcome, Attempt: 1}))
 	_, err := s.store.CampaignAttempts.ClaimClassifications(s.ctx, "a", s.base.Add(time.Minute), time.Minute, 10)
 	s.Require().NoError(err)
@@ -604,7 +604,7 @@ func (s *StoreSuite) TestALateClassificationChangesNothing() {
 func (s *StoreSuite) TestAClassificationPutOffIsReadAgainAtItsTimeByAnyRunner() {
 	campaign := s.runningCampaign(1, "+15550001")
 	claimed := s.claimDue("a", s.base, 10)[0]
-	attempt := s.answered("a", campaign, claimed.Contact, s.base, s.base)
+	attempt := s.answered(campaign, claimed.Contact, s.base, s.base)
 	s.Require().NoError(s.store.CampaignContacts.Settle(s.ctx, "a", claimed.Contact.ID, Settle{Stage: AwaitingOutcome, Attempt: 1}))
 	read, err := s.store.CampaignAttempts.ClaimClassifications(s.ctx, "a", s.base, 20*time.Minute, 10)
 	s.Require().NoError(err)
@@ -626,7 +626,7 @@ func (s *StoreSuite) TestAClassificationPutOffIsReadAgainAtItsTimeByAnyRunner() 
 func (s *StoreSuite) TestOnlyTheRunnerReadingAClassificationPutsItOff() {
 	campaign := s.runningCampaign(1, "+15550001")
 	claimed := s.claimDue("a", s.base, 10)[0]
-	attempt := s.answered("a", campaign, claimed.Contact, s.base, s.base)
+	attempt := s.answered(campaign, claimed.Contact, s.base, s.base)
 	s.Require().NoError(s.store.CampaignContacts.Settle(s.ctx, "a", claimed.Contact.ID, Settle{Stage: AwaitingOutcome, Attempt: 1}))
 	_, err := s.store.CampaignAttempts.ClaimClassifications(s.ctx, "a", s.base, 20*time.Minute, 10)
 	s.Require().NoError(err)
@@ -641,7 +641,7 @@ func (s *StoreSuite) TestOnlyTheRunnerReadingAClassificationPutsItOff() {
 func (s *StoreSuite) TestAClassificationWhoseContactCannotSettleStaysPending() {
 	campaign := s.runningCampaign(1, "+15550001")
 	claimed := s.claimDue("a", s.base, 10)[0]
-	attempt := s.answered("a", campaign, claimed.Contact, s.base, s.base)
+	attempt := s.answered(campaign, claimed.Contact, s.base, s.base)
 	s.Require().NoError(s.store.CampaignContacts.Settle(s.ctx, "a", claimed.Contact.ID, Settle{Stage: AwaitingOutcome, Attempt: 1}))
 	_, err := s.store.CampaignAttempts.ClaimClassifications(s.ctx, "b", s.base, time.Minute, 10)
 	s.Require().NoError(err)
@@ -660,7 +660,7 @@ func (s *StoreSuite) TestAClassificationWhoseContactCannotSettleStaysPending() {
 func (s *StoreSuite) TestAClassificationAndItsContactSettleTogether() {
 	campaign := s.runningCampaign(1, "+15550001")
 	claimed := s.claimDue("a", s.base, 10)[0]
-	attempt := s.answered("a", campaign, claimed.Contact, s.base, s.base)
+	attempt := s.answered(campaign, claimed.Contact, s.base, s.base)
 	s.Require().NoError(s.store.CampaignContacts.Settle(s.ctx, "a", claimed.Contact.ID, Settle{Stage: AwaitingOutcome, Attempt: 1}))
 	_, err := s.store.CampaignAttempts.ClaimClassifications(s.ctx, "a", s.base, time.Minute, 10)
 	s.Require().NoError(err)
@@ -678,7 +678,7 @@ func (s *StoreSuite) TestAClassificationAndItsContactSettleTogether() {
 func (s *StoreSuite) TestASilentCallThatCannotSettleStaysAnswered() {
 	campaign := s.runningCampaign(1, "+15550001")
 	claimed := s.claimDue("a", s.base, 10)[0]
-	attempt := s.answered("a", campaign, claimed.Contact, s.base, s.base)
+	attempt := s.answered(campaign, claimed.Contact, s.base, s.base)
 	s.Require().NoError(s.store.CampaignContacts.Settle(s.ctx, "a", claimed.Contact.ID, Settle{Stage: AwaitingOutcome, Attempt: 1}))
 	_, err := s.store.CampaignAttempts.ClaimClassifications(s.ctx, "b", s.base, time.Minute, 10)
 	s.Require().NoError(err)
@@ -697,7 +697,7 @@ func (s *StoreSuite) TestASilentCallThatCannotSettleStaysAnswered() {
 func (s *StoreSuite) TestASilentCallSettlesAsUnanswered() {
 	campaign := s.runningCampaign(1, "+15550001")
 	claimed := s.claimDue("a", s.base, 10)[0]
-	attempt := s.answered("a", campaign, claimed.Contact, s.base, s.base)
+	attempt := s.answered(campaign, claimed.Contact, s.base, s.base)
 	s.Require().NoError(s.store.CampaignContacts.Settle(s.ctx, "a", claimed.Contact.ID, Settle{Stage: AwaitingOutcome, Attempt: 1}))
 	_, err := s.store.CampaignAttempts.ClaimClassifications(s.ctx, "a", s.base, time.Minute, 10)
 	s.Require().NoError(err)
@@ -758,7 +758,7 @@ func (s *StoreSuite) TestCampaignContactQueryBudgets() {
 		s.Require().NoError(s.store.CampaignContacts.Settle(s.ctx, "b", contact.ID, Settle{Stage: Enrolled, Attempt: 1, NextAttemptAt: &next}))
 	}), "Settle settles the contact and abandons its pending classifications")
 	other := claimed[1].Contact
-	attempt := s.answered("b", running[0], other, s.base, s.base.Add(time.Minute))
+	attempt := s.answered(running[0], other, s.base, s.base.Add(time.Minute))
 	s.Equal(3+2, s.countQueries(func() {
 		s.Require().NoError(s.store.CampaignContacts.ClassifyAndSettle(s.ctx, "b",
 			Classification{AttemptID: attempt.ID, Outcome: "callback"}, other.ID, Settle{Stage: Completed, Attempt: 1}))
