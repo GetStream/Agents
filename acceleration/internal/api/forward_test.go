@@ -343,6 +343,61 @@ func (s *ForwardedSessionSuite) TestAMessageNamingNoCustomerIsAnsweredByNeitherT
 		"the session where the message landed answered before the directory did")
 }
 
+// A request about a session that does not run here is refused in time while Redis hangs. Answered
+// here instead, it would be told the session does not exist.
+func (s *ForwardedSessionSuite) TestASessionRequestIsRefusedInTimeWhenTheDirectoryHangs() {
+	proxy, hung, _ := s.nodeOverProxiedDirectory(s.other, nil)
+	proxy.hung.Store(true)
+
+	started := time.Now()
+	status, answered := s.sent(s.serverClient.on(hung), http.MethodGet, "/v1/agents/sessions/"+s.utils.uuid(), nil)
+
+	s.Less(time.Since(started), 1500*time.Millisecond)
+	s.Equal(http.StatusServiceUnavailable, status)
+	s.Contains(answered, errDirectorySlow.Message)
+}
+
+// The same for an answer to a call held for approval, which names a conversation.
+func (s *ForwardedSessionSuite) TestAnApprovalIsRefusedInTimeWhenTheDirectoryHangs() {
+	proxy, hung, _ := s.nodeOverProxiedDirectory(s.other, nil)
+	proxy.hung.Store(true)
+	body, err := json.Marshal(anApproval)
+	s.Require().NoError(err)
+
+	started := time.Now()
+	status, answered := s.sent(s.serverClient.on(hung), http.MethodPost, approvalsIn("messaging:"+s.utils.uuid()), bytes.NewReader(body))
+
+	s.Less(time.Since(started), 1500*time.Millisecond)
+	s.Equal(http.StatusServiceUnavailable, status)
+	s.Contains(answered, errDirectorySlow.Message)
+}
+
+// The same for a read of another region's rows, which asks the directory for a node of that region.
+func (s *ForwardedSessionSuite) TestARegionsLogsAreRefusedInTimeWhenTheDirectoryHangs() {
+	proxy, hung, _ := s.nodeOverProxiedDirectory(s.other, nil, func(options *Options) { options.Shards = []string{"there"} })
+	proxy.hung.Store(true)
+
+	started := time.Now()
+	status, answered := s.sent(s.serverClient.on(hung), http.MethodGet, "/v1/agents/logs?region=there", nil)
+
+	s.Less(time.Since(started), 1500*time.Millisecond)
+	s.Equal(http.StatusServiceUnavailable, status)
+	s.Contains(answered, errDirectorySlow.Message)
+}
+
+// A directory that is slow to answer is waited for: the request still reaches the node running the
+// session.
+func (s *ForwardedSessionSuite) TestASessionIsReadBackThroughANodeWhoseDirectoryIsSlow() {
+	opened := s.onTheOtherNode(CreateSessionRequest{})
+	proxy, slow, asOtherNode := s.nodeOverProxiedDirectory(s.other, nil)
+	asOtherNode.Hold(s.T().Context(), s.customerID(), 0, opened.Id, "", "")
+	proxy.lag.Store(int64(700 * time.Millisecond))
+
+	read := s.serverClient.on(slow).getSession(opened.Id)
+
+	s.Equal(opened.Id, read.Id)
+}
+
 // A channel stamped with its customer is answered in the hook's app: that customer's session
 // writing as the agent in another app is not where the message goes, and with nothing of theirs
 // running in this app, their worker here is handed it.
@@ -851,6 +906,21 @@ func (s *RouterSuite) directoryOver(redis rueidis.Client, address string) *node.
 	s.Require().NoError(err)
 	s.T().Cleanup(directory.Close)
 	return directory
+}
+
+// nodeOverProxiedDirectory is another node, dispatching to workers, whose directory reaches Redis
+// through a proxy the test can make hang or lag. Each of adjust changes the node's options.
+//
+// The proxy reaches another Redis database than the one the suite's nodes say where they are in,
+// so asOtherNode is the directory of the node other in that database.
+func (s *RouterSuite) nodeOverProxiedDirectory(other *httptest.Server, workers *dispatch.Pool, adjust ...func(*Options)) (proxy *redisProxy, at *httptest.Server, asOtherNode *node.Directory) {
+	proxy, redis := newRedisProxy(s.T())
+	directory := s.directoryOver(redis, "proxied")
+	adjust = append(adjust, func(options *Options) { options.Directory = directory })
+	at, _, _ = s.otherNodeHolding(workers, s.sealer, slog.New(slog.DiscardHandler), adjust...)
+	// A request that waits on a hung directory fails the test rather than holding it up.
+	at.Client().Timeout = 10 * time.Second
+	return proxy, at, s.directoryOver(redis, other.Listener.Addr().String())
 }
 
 // signedlyOn is signedly delivered to the node at rather than the suite's own.

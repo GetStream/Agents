@@ -184,7 +184,12 @@ func (s *Server) nodeFor(r *http.Request) (string, bool, error) {
 				return "", false, nil
 			}
 		}
-		address, err := s.directory.NodeByConversation(r.Context(), customer, cid)
+		address, err := inDirectoryTime(r.Context(), func(ctx context.Context) (string, error) {
+			return s.directory.NodeByConversation(ctx, customer, cid)
+		})
+		if errors.Is(err, errDirectorySlow) {
+			return "", false, err
+		}
 		if err != nil {
 			s.logger.Warn("could not find out which node is answering in a conversation",
 				"app_id", customer, "conversation", cid, "error", err)
@@ -206,7 +211,12 @@ func (s *Server) nodeFor(r *http.Request) (string, bool, error) {
 		return "", false, nil
 	}
 
-	address, err := s.directory.Node(r.Context(), customer, id)
+	address, err := inDirectoryTime(r.Context(), func(ctx context.Context) (string, error) {
+		return s.directory.Node(ctx, customer, id)
+	})
+	if errors.Is(err, errDirectorySlow) {
+		return "", false, err
+	}
 	if err != nil {
 		s.logger.Warn("could not find out which node is running a session",
 			"app_id", customer, "session", id, "error", err)
@@ -216,6 +226,29 @@ func (s *Server) nodeFor(r *http.Request) (string, bool, error) {
 		return s.homeNode(r.Context(), customer, id)
 	}
 	return address, true, nil
+}
+
+// errDirectorySlow is a request whose node the directory did not name in time. Answered here
+// instead, a request about a session another node runs would be told the session does not exist.
+var errDirectorySlow = unavailable("could not find out in time which router answers this request: try again shortly")
+
+// inDirectoryTime is what read answers within directoryTimeout, and errDirectorySlow once that
+// passes, so a Redis that takes the command and never answers does not hold the caller.
+func inDirectoryTime[T any](ctx context.Context, read func(context.Context) (T, error)) (T, error) {
+	bounded, cancel := context.WithTimeout(ctx, directoryTimeout)
+	defer cancel()
+	answer, err := node.InTime(bounded, func() (T, error) { return read(bounded) })
+	// rueidis puts the deadline on the connection, so it can give up a moment before bounded ends
+	// (pipe.go, v1.0.79). A caller that left first is not told the directory was slow.
+	if err != nil && ctx.Err() == nil && (bounded.Err() != nil || errors.Is(err, context.DeadlineExceeded)) {
+		return answer, errDirectorySlow
+	}
+	return answer, err
+}
+
+// nodeInShard is a node of shard (node.Directory.NodeInShard), read within directoryTimeout.
+func (s *Server) nodeInShard(ctx context.Context, shard string) (string, error) {
+	return inDirectoryTime(ctx, func(ctx context.Context) (string, error) { return s.directory.NodeInShard(ctx, shard) })
 }
 
 // errHomeShardDown is a session whose shard has no node answering. Its rows are there alone,
@@ -237,7 +270,7 @@ func (s *Server) homeNode(ctx context.Context, customer, id string) (string, boo
 	if err != nil || home == "" {
 		return "", false, err
 	}
-	address, err := s.directory.NodeInShard(ctx, home)
+	address, err := s.nodeInShard(ctx, home)
 	if err != nil {
 		return "", false, err
 	}
@@ -277,7 +310,7 @@ func (s *Server) regionNode(r *http.Request, customer string) (string, bool, err
 	if !slices.Contains(s.shardNames, region) {
 		return "", false, errUnknownRegion
 	}
-	address, err := s.directory.NodeInShard(r.Context(), region)
+	address, err := s.nodeInShard(r.Context(), region)
 	if err != nil {
 		return "", false, err
 	}
@@ -297,7 +330,7 @@ func (s *Server) callNode(ctx context.Context, customer, id string) (string, boo
 	if err != nil || home == "" {
 		return "", false, err
 	}
-	address, err := s.directory.NodeInShard(ctx, home)
+	address, err := s.nodeInShard(ctx, home)
 	if err != nil {
 		return "", false, err
 	}
@@ -488,7 +521,10 @@ func (s *Server) forwardedToWorkers(ctx context.Context, handOver func(context.C
 		return false, false
 	}
 
-	addresses, err := s.directory.Waiting(ctx, customerID)
+	// A read that times out falls through to the workers here, as a read that fails does.
+	addresses, err := inDirectoryTime(ctx, func(ctx context.Context) ([]string, error) {
+		return s.directory.Waiting(ctx, customerID)
+	})
 	if err != nil {
 		s.logger.Warn("could not find out which nodes have a customer's workers",
 			"app_id", customerID, "error", err)

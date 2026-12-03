@@ -678,7 +678,7 @@ func (s *Server) liveSessionOn(ctx context.Context, origin hookOrigin, event mes
 	return found, running, nil
 }
 
-// directoryTimeout bounds asking which nodes write as an agent: the message waits for the answer.
+// directoryTimeout bounds a read of the node directory that a message, a hook or a request waits for.
 const directoryTimeout = time.Second
 
 // writesElsewhere reports whether the directory says a session admits takes, by its customer and
