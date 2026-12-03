@@ -150,7 +150,7 @@ final class StreamAgents {
   ///
   /// Pass it to [setGuest] to act as them. With an api key and no user set, or acting for a
   /// guest from a store, it is asked for anonymously, which a router must admit; one that does
-  /// not throws a [StateError], and the guest is minted by your backend instead.
+  /// not throws a [ConfigurationException], and the guest is minted by your backend instead.
   /// Throws a [RouterException] with status 403 when the app does not admit guests, or with
   /// code `account_suspended` when its organization is suspended. One address minting too many
   /// new guests in an hour is a 429 `rate_limited`: wait [RouterException.retryAfterSeconds]

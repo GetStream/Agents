@@ -183,8 +183,9 @@ final class AgentSession {
   /// Opens the socket and starts following the conversation. Calling it again, even while it
   /// is opening, opens nothing more, and after [close] it opens nothing at all.
   ///
-  /// Throws a [TransportException] when the socket cannot be opened, and a [StateError] for a
-  /// session opened with `watch: false`. A socket that never opened, such as one the router
+  /// Throws a [TransportException] when the socket cannot be opened, a [StateError] for a
+  /// session opened with `watch: false`, and a [ConfigurationException] for a session whose id
+  /// is empty, `.` or `..`. A socket that never opened, such as one the router
   /// refused, leaves the conversation as it was, so calling this again tries again. A refused
   /// socket is dialled once more with a fresh token before this throws, since an expired token
   /// is the likeliest reason for it. One that stopped once open is not opened again: nothing
@@ -223,8 +224,7 @@ final class AgentSession {
     _connection.value = Connection.connected;
     _pump = events.listen(
       _apply,
-      onError: (Object error) =>
-          _stopped(error is AgentsException ? error : TransportException(error)),
+      onError: (Object error) => _stopped(AgentsException.reporting(error)),
       onDone: () => _stopped(null),
     );
   }
@@ -375,26 +375,26 @@ final class AgentSession {
   /// takes it only from a reply the agent wrote, still waiting and asking this user: anybody in
   /// the channel can post a card, and an allowed call runs with the arguments it shows. A call
   /// written by anybody but the agent, [Session.agentId], or waiting for another user than
-  /// [Backend.user] is refused with an [ArgumentError], and nothing is sent or run. On a
-  /// session that names no agent no reply is the agent's, so every call is refused there, with
-  /// a [StateError].
+  /// [Backend.user] is refused with a [ConfigurationException], and nothing is sent or run. On
+  /// a session that names no agent no reply is the agent's, so every call is refused there, in
+  /// the same way.
   void decideShown(ShownToolCall call, {required bool allowed, String summary = ''}) {
     if (session.agentId.isEmpty) {
-      throw StateError(
+      throw const ConfigurationException(
         'this session names no agent, so no tool call shown in the conversation is known to be '
         'the agent\'s',
       );
     }
     if (call.writtenBy != session.agentId) {
-      throw ArgumentError(
+      throw ConfigurationException(
         'tool call ${call.id} is shown on a message ${call.writtenBy} wrote, not on the agent\'s '
         'reply: only the agent asks for a tool',
       );
     }
     if (call.targetUserId.isNotEmpty && call.targetUserId != _backend.user?.id) {
-      throw ArgumentError(
+      throw ConfigurationException(
         'tool call ${call.id} waits for ${call.targetUserId}, whose it is to answer, not '
-        '${_backend.user?.id}',
+        '${_backend.user?.id ?? 'no user'}',
       );
     }
     final socket = _held();

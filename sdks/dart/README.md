@@ -259,7 +259,7 @@ final answer = await agents.router(config: 'healthcare').search('perioperative a
 
 `StreamAgents(apiKey: ...)` with no user set asks for a guest anonymously and may do nothing else
 until `setGuest` or `setUser`. A router that admits no anonymous callers, Stream's hosted one
-for now, throws a `StateError`, and your backend mints the guest instead.
+for now, throws a `ConfigurationException`, and your backend mints the guest instead.
 
 A guest is kept in the `GuestStore` you hand it (shared preferences, secure storage) and reused
 until it expires, then comes back as the same guest with the refresh secret kept beside it. It

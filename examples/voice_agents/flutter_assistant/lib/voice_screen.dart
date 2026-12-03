@@ -386,7 +386,7 @@ class _VoiceScreenState extends State<VoiceScreen> with WidgetsBindingObserver {
     final text = context.streamTextTheme;
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
     final request = widget.session.approvals.value.firstOrNull;
-    final failure = _failure ?? voiceState?.failure?.toString() ?? _trouble;
+    final failure = _failure ?? voiceState?.failure?.message ?? _trouble;
 
     return Scaffold(
       body: SafeArea(

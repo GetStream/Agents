@@ -55,7 +55,7 @@ void main() {
       client.state.currentUser = stream.OwnUser(id: 'bob');
       agents.useChat(client);
 
-      await expectLater(sessionOf(agents).chat(), throwsStateError);
+      await expectLater(sessionOf(agents).chat(), throwsA(isA<ConfigurationException>()));
       await client.dispose();
     });
 
@@ -86,7 +86,7 @@ void main() {
     });
 
     test('a session that keeps no transcript has no channel', () async {
-      expect(sessionOf(agents, conversationId: '').chat(), throwsStateError);
+      expect(sessionOf(agents, conversationId: '').chat(), throwsA(isA<ConfigurationException>()));
     });
 
     test('needs the Stream app\'s key, which a customer id alone is not', () async {

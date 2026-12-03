@@ -379,11 +379,12 @@ final class Responses {
 
   /// One page of what happened, oldest first, across every turn or within [responseId].
   ///
-  /// An empty [responseId], the id of a turn the router named none for, throws an
-  /// [ArgumentError] before anything is sent, rather than reading every turn as that one's.
+  /// An empty [responseId], the id of a turn the router named none for, throws a
+  /// [ConfigurationException] before anything is sent, rather than reading every turn as that
+  /// one's.
   Future<ListPage<ResponseItem>> items({String? responseId, int? limit, String? cursor}) async {
     if (responseId?.isEmpty == true) {
-      throw ArgumentError.value(responseId, 'responseId', _unnamedTurn);
+      throw const ConfigurationException(_unnamedTurn);
     }
     final page = await _operations.listResponseItems(
       id: sessionId,
@@ -401,8 +402,8 @@ final class Responses {
   /// Every item, oldest first, a page at a time.
   ///
   /// Paging is inside rather than outside because a conversation's length is not something
-  /// the caller chose. An empty [responseId] fails the stream with an [ArgumentError], as
-  /// [items] does.
+  /// the caller chose. An empty [responseId] fails the stream with a [ConfigurationException],
+  /// as [items] does.
   Stream<ResponseItem> unwind({String? responseId, int pageSize = _itemPage}) async* {
     String? cursor;
     while (true) {
@@ -420,10 +421,11 @@ final class Responses {
   /// The model forgets the later turns and they drop out of [list] and [items]. A transcript
   /// an [AgentSession] is showing still has them, so read it back after this. A conversation
   /// kept in Stream Chat is rewound there too: the later turns are hidden in the channel and
-  /// kept as a branch that can be brought back.
+  /// kept as a branch that can be brought back. An empty [responseId] throws a
+  /// [ConfigurationException] before anything is sent.
   Future<void> rewind(String responseId) {
     if (responseId.isEmpty) {
-      throw ArgumentError.value(responseId, 'responseId', 'a response that was never recorded');
+      throw const ConfigurationException('a response that was never recorded cannot be rewound to');
     }
     return _operations.rewindSession(
       id: sessionId,
@@ -467,6 +469,8 @@ bool _startedNothing(Object error) => switch (error) {
   RouterException(:final status, :final operation) =>
     operation != 'createResponse' || status >= 400 && status < 500,
   TransportException(:final sent) || UnreadableException(:final sent) => !sent,
+  // Refused here, or its token's renewal refused, before the question was sent.
+  ConfigurationException() || GuestRenewalException() => true,
   AgentsException() => false,
   // The app's token provider, or an argument refused before anything was sent.
   _ => true,

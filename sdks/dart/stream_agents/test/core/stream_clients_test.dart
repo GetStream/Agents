@@ -144,7 +144,7 @@ void main() {
 
       final refused = expectLater(
         backend.shared('chat', open: peers.open, disconnect: peers.disconnect),
-        throwsStateError,
+        throwsA(isA<ConfigurationException>()),
       );
       await backend.disconnectStream();
 
@@ -282,7 +282,7 @@ void main() {
 
       final jane = expectLater(
         backend.shared('chat', open: open, disconnect: disconnect),
-        throwsStateError,
+        throwsA(isA<ConfigurationException>()),
       );
       backend.setUser(const StreamUser(id: 'bob'), token: () async => 'token-for-bob');
       final bob = await backend.shared('chat', open: open, disconnect: disconnect);
@@ -452,7 +452,7 @@ void main() {
       final waiting = backend.shared('chat', open: peers.open, disconnect: peers.disconnect);
       backend.setUser(const StreamUser(id: 'jane'), token: () async => 'token-for-jane');
 
-      await expectLater(waiting, throwsStateError);
+      await expectLater(waiting, throwsA(isA<ConfigurationException>()));
     });
 
     test('a client opening as the user changes is disconnected once it opens', () async {
@@ -472,7 +472,7 @@ void main() {
       final waiting = backend.shared('chat', open: peers.open, disconnect: peers.disconnect);
       backend.clearUser();
 
-      await expectLater(waiting, throwsStateError);
+      await expectLater(waiting, throwsA(isA<ConfigurationException>()));
     });
 
     test('a client opening as the user signs out is disconnected once it opens', () async {
