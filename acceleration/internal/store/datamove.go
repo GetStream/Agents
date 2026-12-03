@@ -988,7 +988,8 @@ func (s *Store) importRow(ctx context.Context, db bun.IDB, customerID, table str
 			return err
 		}
 		locked, through = fmt.Sprintf("WITH was AS (SELECT (SELECT %s FROM %s AS h"+
-			" WHERE h.id::text = ?::jsonb ->> 'id' AND h.customer_id = ? FOR NO KEY UPDATE) AS prior) ", cachedRow(table, "h"), spec.name), "was, "
+			" WHERE h.id::text = ?::jsonb ->> 'id' AND h.customer_id = ? FOR NO KEY UPDATE) AS prior) ",
+			cachedRow(table, "h"), spec.name), "was, "
 		args = append([]any{string(id), customerID}, args...)
 		returning = " RETURNING (SELECT prior FROM was), " + cachedRow(table, spec.name)
 	}
@@ -1124,7 +1125,7 @@ func rowKey(table string, keys []string, row json.RawMessage) (string, error) {
 	return table + ":" + string(key), nil
 }
 
-// keyOf is the object of an imported row's values of keys, as {"id":"config-1"}.
+// keyOf is the JSON object that holds only the key columns of an imported row, as {"id":"config-1"}.
 func keyOf(table string, keys []string, row json.RawMessage) (json.RawMessage, error) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(row, &fields); err != nil {

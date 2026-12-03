@@ -18,7 +18,8 @@ func (s *DataMoveSuite) TestALargeImportedConfigGoesToPostgresOnlyForItsCheckAnd
 	const size = 8 << 20
 	from, to := "large-"+newID(), "moved-"+newID()
 	id := s.seedAgentConfig(s.source, from, "greeter")
-	_, err := s.source.GlobalDB().ExecContext(s.ctx, "UPDATE agent_configs SET instructions = repeat('x', ?) WHERE id = ?", size, id)
+	_, err := s.source.GlobalDB().ExecContext(s.ctx,
+		"UPDATE agent_configs SET instructions = repeat('x', ?) WHERE id = ?", size, id)
 	s.Require().NoError(err)
 	row, err := json.Marshal(s.export(from).of("agent_configs")[0])
 	s.Require().NoError(err)
@@ -45,8 +46,8 @@ type wireCount struct {
 	received atomic.Int64
 }
 
-// countingProxy passes every connection to the database of dsn on, and counts the bytes. It
-// answers with the DSN of the same database through it.
+// countingProxy starts a proxy in front of the database of dsn that counts the bytes each way. It
+// returns the counts and a DSN that connects through the proxy.
 func (s *DataMoveSuite) countingProxy(dsn string) (*wireCount, string) {
 	target, err := url.Parse(dsn)
 	s.Require().NoError(err)
