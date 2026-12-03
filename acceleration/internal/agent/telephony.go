@@ -335,13 +335,6 @@ func (a *Agent) nativeRoundsOverLocked(reply string) bool {
 	return a.toolRoundsSpentLocked() && (reply == "" || reply != a.nativeRoundReply)
 }
 
-// resetToolRoundsLocked starts the count of tool rounds again for a new caller turn. The
-// caller holds the lock.
-func (a *Agent) resetToolRoundsLocked() {
-	a.toolRounds = 0
-	a.nativeRoundReply = ""
-}
-
 // lateResult introduces the result of a call answered with stillRunning. It comes after
 // other turns, where a tool result answering an earlier call is refused, so it is the
 // caller's message, which every provider takes anywhere.

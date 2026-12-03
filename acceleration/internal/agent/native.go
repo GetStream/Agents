@@ -105,7 +105,8 @@ func (a *Agent) respondNative(ctx context.Context, text string, images []llm.Ima
 		a.heardLocked(drained)
 	}
 	a.history = append(a.history, llm.Message{Role: llm.User, Content: harness.Defang(text)})
-	a.resetToolRoundsLocked()
+	// A typed turn is a turn of the caller's, so it starts the count of tool rounds again as respondTurn does.
+	a.toolRounds = 0
 	a.heardText = text
 	a.nativeLastLineID = lineID
 	a.lastParticipant = caller
@@ -295,7 +296,8 @@ func (a *Agent) receiveSTS(p *pipeline, source <-chan sts.Event, events chan<- s
 			a.nativeListening = false
 			a.nativeAnswerDue = !typed.Answered
 			a.heardLocked(drained)
-			a.resetToolRoundsLocked()
+			// The caller had their turn, so the tool rounds of the reply to it are counted from zero.
+			a.toolRounds = 0
 			a.mu.Unlock()
 		case sts.AudioChunk:
 			a.goodbyeBegan(typed.ResponseID)

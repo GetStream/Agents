@@ -834,6 +834,20 @@ func (s *AgentSuite) TestANativeCallMadeWhileTheToolsChangeIsRefused() {
 	s.Empty(runner.asked(), "a call that may be of either set of tools was run")
 }
 
+func (s *AgentSuite) TestANativeCallOfAnUnofferedToolWhileTheToolsChangeIsToldToCallAgain() {
+	// The tool may be in the set that is coming, so the model is told to call again rather
+	// than that the tool is not one of its own.
+	peer, _ := s.joinNativeWithALookup()
+	s.agent.mu.Lock()
+	s.agent.toolsChanging = true
+	s.agent.mu.Unlock()
+
+	s.nativeSend(peer, `{"type":"response.created","response":{"id":"r1"}}`)
+	s.nativeSend(peer, `{"type":"response.function_call_arguments.done","response_id":"r1","call_id":"call1","name":"refund_order","arguments":"{}"}`)
+
+	s.ErrorContains(s.awaitToolRan().Err, "changing")
+}
+
 func (s *AgentSuite) TestANativeCallOfAReplyOpenedWhileTheToolsChangedIsRefusedAfter() {
 	peer, runner := s.joinNativeWithALookup()
 	s.agent.mu.Lock()

@@ -2786,7 +2786,7 @@ func (a *Agent) respondTurn(
 
 	a.speakingTurn = turnID
 	a.generating = true
-	a.resetToolRoundsLocked()
+	a.toolRounds = 0
 	a.toolReply = false
 	a.asked = asked
 	a.sender = sender
