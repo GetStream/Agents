@@ -209,22 +209,25 @@ func (s *WhatsAppChannelSuite) TestAPageOnAnotherHostIsNotFollowed() {
 	s.Empty(s.templatesSent())
 }
 
-// Meta's refusal of a send reaches the model as the text for its code. Meta's own message is
-// logged with the code for the operator and never told to the model.
-func (s *WhatsAppChannelSuite) TestMetasRefusalIsToldByItsCodeAndLoggedWithItsMessage() {
+// Meta's refusal of a send reaches the model as the text for its code. The log gets Meta's code,
+// error_subcode and fbtrace_id, and neither the log nor the model gets Meta's message or details.
+func (s *WhatsAppChannelSuite) TestMetasRefusalIsToldByItsCodeAndLoggedWithoutItsMessage() {
 	waba := s.digits()
 	unit := s.templateLine(waba, confirmationTemplate)
 	s.meta.templates[waba] = [][]map[string]any{s.testWABATemplates()}
 	s.meta.refusal = &metaRefusal{status: http.StatusBadRequest,
-		body: `{"error": {"message": "(#131049) synthetic meta text", "type": "OAuthException", "code": 131049, "error_data": {"details": "synthetic details"}}}`}
+		body: `{"error": {"message": "(#131049) synthetic meta text", "type": "OAuthException", "code": 131049, "error_subcode": 2494073, "fbtrace_id": "synthetic-trace", "error_data": {"details": "synthetic details"}}}`}
 	s.planTool("send_whatsapp_template", orderCall(map[string]string{"1": "Kanat", "2": "1234", "3": "tomorrow"}))
 
 	s.templateTurn(unit, "16505551234", 1)
 
 	s.toldTheModel("do not send it again for 24 hours")
 	s.False(s.heardAny("synthetic meta text", "synthetic details"))
-	s.Contains(s.logged.String(), "synthetic meta text")
+	s.NotContains(s.logged.String(), "synthetic meta text")
+	s.NotContains(s.logged.String(), "synthetic details")
 	s.Contains(s.logged.String(), "code=131049")
+	s.Contains(s.logged.String(), "error_subcode=2494073")
+	s.Contains(s.logged.String(), "fbtrace_id=synthetic-trace")
 	s.Empty(s.templatesSent())
 }
 
@@ -463,4 +466,23 @@ func (s *WhatsAppChannelSuite) TestALineWithTemplatesStillSchedules() {
 
 	s.customersTasks(1)
 	s.Contains(s.everyToolOffered(), "send_whatsapp_template")
+}
+
+// A config that binds two WhatsApp lines with templates offers on each thread the templates of its
+// own line: a template only the other line lists is refused, even when that line's binding comes first.
+func (s *WhatsAppChannelSuite) TestEachLineOffersOnlyItsOwnTemplates() {
+	unit := s.templateLine(s.digits(), confirmationTemplate)
+	_, first := s.connectNumber(s.digits())
+	s.config.Connectors = append([]store.ConnectorBinding{{
+		Name: "whatsapp_first", ConnectorID: "whatsapp", Templates: []store.WhatsAppTemplate{{Name: "hello_world", Language: "en_US"}},
+		Connection: store.ConnectionBinding{Type: "fixed", ConnectionID: first},
+	}}, s.config.Connectors...)
+	s.schedulingModelOn(&s.config)
+	s.planTool("send_whatsapp_template", `{"name": "hello_world", "language": "en_US"}`)
+
+	s.templateTurn(unit, "16505551234", 1)
+
+	s.toldTheModel("this template is not allowed on this line")
+	s.toldTheTool("send_whatsapp_template", "jaspers_market_order_confirmation_v1 (en_US)")
+	s.Empty(s.meta.reads())
 }

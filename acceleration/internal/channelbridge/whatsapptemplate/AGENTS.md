@@ -47,7 +47,7 @@ cannot clash with a body name.
   or a card is refused, and so is any button or component type this package does not know, so a
   type Meta adds later is never sent without its value.
 - **A `Failure` never repeats Meta's text.** It is a fixed message for each code Meta documents.
-  The caller logs Meta's `message` and `details` itself.
+  The caller logs only Meta's `code`, `error_subcode` and `fbtrace_id`, never its `message` or `details`.
 - **No value and no number in a log line.** The package logs nothing; the variables and `to` are
   a person's.
 
