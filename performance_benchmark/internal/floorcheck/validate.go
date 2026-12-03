@@ -45,10 +45,11 @@ type StepReport struct {
 
 // ScenarioReport is the machine-readable report written to report.json for CI and replay.
 type ScenarioReport struct {
-	Name   string       `json:"name"`
-	CallID string       `json:"call_id,omitempty"`
-	Passed bool         `json:"passed"`
-	Steps  []StepReport `json:"steps"`
+	Name      string       `json:"name"`
+	CallID    string       `json:"call_id,omitempty"`
+	AudioPath string       `json:"audio_path,omitempty"`
+	Passed    bool         `json:"passed"`
+	Steps     []StepReport `json:"steps"`
 }
 
 // ReadTrace loads events.jsonl for offline replay validation.

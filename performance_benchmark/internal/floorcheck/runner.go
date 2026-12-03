@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sync"
 	"time"
@@ -27,6 +28,7 @@ const (
 type RunOptions struct {
 	OutDir        string
 	Cache         *ClipCache
+	WriteMP3      bool
 	STTOverride   string
 	LLMOverride   string
 	TTSOverride   string
@@ -233,8 +235,16 @@ func Run(ctx context.Context, sc Scenario, opts RunOptions) (ScenarioReport, err
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return report, err
 		}
-		if err := audio.WriteStereoWAV(filepath.Join(dir, "call_stereo.wav"), audio.Rate, p.left, p.right); err != nil {
+		wavPath := filepath.Join(dir, "call_stereo.wav")
+		if err := audio.WriteStereoWAV(wavPath, audio.Rate, p.left, p.right); err != nil {
 			return report, fmt.Errorf("write stereo wav: %w", err)
+		}
+		report.AudioPath = wavPath
+		if opts.WriteMP3 {
+			mp3Path := filepath.Join(dir, "call_stereo.mp3")
+			if err := exec.Command("ffmpeg", "-y", "-i", wavPath, "-b:a", "128k", mp3Path).Run(); err == nil {
+				report.AudioPath = mp3Path
+			}
 		}
 		if err := writeTrace(filepath.Join(dir, "events.jsonl"), traceCopy); err != nil {
 			return report, fmt.Errorf("write trace: %w", err)

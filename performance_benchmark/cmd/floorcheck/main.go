@@ -42,6 +42,7 @@ func runCmd(args []string) int {
 	filter := fs.String("filter", "", "substring filter on scenario name")
 	outDir := fs.String("out", "out/floorcheck", "output directory for recordings, traces, and reports")
 	cacheDir := fs.String("cache", ".cache/floorcheck/clips", "content-addressed WAV clip cache directory")
+	writeMP3 := fs.Bool("mp3", true, "also encode call_stereo.mp3 via ffmpeg when available")
 	sttOverride := fs.String("stt", "", "override scenario STT target")
 	llmOverride := fs.String("llm", "", "override scenario LLM target")
 	ttsOverride := fs.String("tts", "", "override scenario TTS target")
@@ -62,6 +63,7 @@ func runCmd(args []string) int {
 		report, err := floorcheck.Run(ctx, sc, floorcheck.RunOptions{
 			OutDir:      *outDir,
 			Cache:       cache,
+			WriteMP3:    *writeMP3,
 			STTOverride: *sttOverride,
 			LLMOverride: *llmOverride,
 			TTSOverride: *ttsOverride,
@@ -120,6 +122,11 @@ func replayCmd(args []string) int {
 		}
 		total++
 		report := floorcheck.Evaluate(sc, "", events)
+		if _, err := os.Stat(filepath.Join(dir, "call_stereo.mp3")); err == nil {
+			report.AudioPath = filepath.Join(dir, "call_stereo.mp3")
+		} else if _, err := os.Stat(filepath.Join(dir, "call_stereo.wav")); err == nil {
+			report.AudioPath = filepath.Join(dir, "call_stereo.wav")
+		}
 		printReport(report)
 		if !report.Passed {
 			failed++
@@ -143,6 +150,9 @@ func printReport(r floorcheck.ScenarioReport) {
 		status = "FAIL"
 	}
 	fmt.Printf("[%s] %s (call=%s)\n", status, r.Name, r.CallID)
+	if r.AudioPath != "" {
+		fmt.Printf("  audio: %s\n", r.AudioPath)
+	}
 	for _, st := range r.Steps {
 		mark := "OK"
 		if !st.Passed {
