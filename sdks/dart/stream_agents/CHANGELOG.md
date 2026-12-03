@@ -54,7 +54,14 @@
 - A question the router stopped answering while it restarted is asked once more, if it was asked
   in the last five minutes; a conversation kept in Stream Chat shows the person's message twice.
 - `close()` while the socket is opened again stops the session with a request, once an opening
-  under way is over.
+  under way is over. A socket that drops while `close()` waits for the router to hang up no
+  longer sets `failure`, and the session is stopped with a request, since the close may not
+  have arrived.
+- `clearUser()`, `forgetGuest()` and `setUser()` with another user detach every session opened
+  as the last one, as `detach()` does: its socket closes and its tools stop answering, while the
+  conversation stays on the router. The first user set detaches a session opened before any
+  was. The same user with a new token keeps them. They used to go on following the
+  conversation with the last user's token.
 - A frame over 16 MiB ends the conversation with an `UnreadableException` rather than a
   `SocketClosedException`.
 - The package depends on `connectivity_plus` (`^7.0.0`), which Stream Video already brought, to

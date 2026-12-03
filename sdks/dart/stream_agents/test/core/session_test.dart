@@ -3273,6 +3273,66 @@ void main() {
         expect(router.upgrades, hasLength(attempts));
       });
 
+      test(
+        'closing a socket that drops before the router hangs up stops it with a request',
+        () async {
+          router.answer('POST /v1/agents/sessions/s1/stop', const Answer(204));
+          final chat = await agents.chat();
+          final socket = await router.socket();
+          socket.onClose = () async => socket.drop();
+
+          await chat.close();
+
+          expect((chat.hasStopped, chat.failure.value), (true, null));
+          expect(router.last('POST /v1/agents/sessions/s1/stop').method, 'POST');
+        },
+      );
+
+      test('a tool result finished while closing still reaches the router', () async {
+        final answer = Completer<String>();
+        final chat = await agents.chat(
+          SessionOptions(
+            tools: [AgentTool(name: 'lookup', description: 'Looks up.', run: (_) => answer.future)],
+          ),
+        );
+        final socket = await router.socket();
+        final called = chat.events().first;
+        socket.send('{"type":"tool_call","id":"c1","name":"lookup","arguments":"{}"}');
+        await called;
+        // The router keeps the socket for a moment after the close, as one finishing a turn.
+        socket.onClose = () async {
+          await Future<void>.delayed(const Duration(milliseconds: 300));
+          await socket.close(1000, 'the session ended');
+        };
+
+        final closing = chat.close();
+        answer.complete('shipped');
+        await closing;
+
+        expect(await socket.next(), {'type': 'close'});
+        expect(await socket.next(), containsPair('output', 'shipped'));
+      });
+
+      test('closing waits for a question asked again only so long', () async {
+        router.answer('POST /v1/agents/sessions/s1/responses', Answer(202, responseJson('r1')));
+        final chat = await agents.chat();
+        chat.reconnection = const Reconnection(askingAgainLimit: Duration(milliseconds: 200));
+        final first = await router.socket();
+        await chat.responses.create('Where is order 1042?');
+        final asked = router.last('POST /v1/agents/sessions/s1/responses').json as Map;
+        router.hold('POST /v1/agents/sessions/s1/responses', Completer<void>().future);
+        first.drop();
+        (await router.socket(1)).send(
+          '{"type":"resumed","cursor":"r1","complete":false,'
+          '"command":{"request_id":"${asked['request_id']}","state":"interrupted"}}',
+        );
+        await until(() => router.happened.where((r) => r.endsWith('/responses')).length == 2);
+
+        await chat.close().timeout(const Duration(seconds: 3));
+
+        expect(chat.hasStopped, isTrue);
+      });
+
       test('detaching while it is opened again tells the router nothing', () async {
         final chat = await agents.chat();
         final first = await router.socket();
@@ -3353,6 +3413,29 @@ void main() {
           await router.socket(1);
           await until(() => chat.isConnected.value);
           await chat.close();
+        });
+
+        test('a start tried again hears the app afresh', () async {
+          final held = AgentSession(
+            Session(id: 's1', createdAt: DateTime.utc(2026), modality: SessionModality.text),
+            backend: agents.backend,
+            sessions: agents.sessions,
+          );
+          router.refuseSockets = true;
+          final starting = held.start();
+          // Heard while the first start was opening, and missed once the app came back.
+          device
+            ..signal(const Background())
+            ..signal(const GraceOver());
+          await expectLater(starting, throwsA(isA<TransportException>()));
+          router.refuseSockets = false;
+
+          await held.start();
+          // Long enough for a socket let go to be, which would happen as it opens.
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+
+          expect(held.isConnected.value, isTrue);
+          await held.close();
         });
 
         test('a brief time in the background keeps the socket', () async {

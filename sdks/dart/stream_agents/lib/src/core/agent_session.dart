@@ -40,6 +40,7 @@ final class Reconnection {
     this.lastRetry = const Duration(seconds: 25),
     this.steadyAfter = const Duration(seconds: 10),
     this.askAgainWithin = const Duration(minutes: 5),
+    this.askingAgainLimit = const Duration(seconds: 30),
   });
 
   /// The wait before the second attempt; the first is at once. Each wait doubles after it.
@@ -55,6 +56,10 @@ final class Reconnection {
   /// How recently a question must have been asked to be asked again once the router says it
   /// stopped answering it on its way down.
   final Duration askAgainWithin;
+
+  /// How long closing waits for a question being asked again: as long as a request has to be
+  /// answered.
+  final Duration askingAgainLimit;
 }
 
 /// What a dropped socket opens again with: resumable, and with the router's healthchecks.
@@ -174,6 +179,9 @@ final class AgentSession {
   /// The attempts to open a dropped socket again, while they run.
   Future<void>? _reconnecting;
 
+  /// Whether the router closed the socket normally, which is how it says it read a close.
+  bool _hungUp = false;
+
   /// The wait before the next attempt, carried from one drop to the next.
   Duration _retryWait = Duration.zero;
 
@@ -189,7 +197,8 @@ final class AgentSession {
   /// Completed with why the conversation stopped being followed here, once it has.
   final _stopped = Completer<AgentsException?>();
 
-  final _recovery = Recovery();
+  /// What the device said of its network and the app, since the watch began.
+  Recovery _recovery = Recovery();
   DeviceWatch? _deviceWatch;
 
   /// What the router holds this session by, which addresses it and its socket.
@@ -314,7 +323,10 @@ final class AgentSession {
         _dropping(socket, error, call: call);
       },
       onDone: () {
-        if (!failed && identical(_socket, socket)) _stopFollowing(null);
+        if (!failed && identical(_socket, socket)) {
+          _hungUp = true;
+          _stopFollowing(null);
+        }
       },
     );
     _letGoIfAway();
@@ -390,6 +402,11 @@ final class AgentSession {
   /// carry the conversation on in writing.
   void _dropping(SessionSocket? socket, Object error, {required bool call}) {
     if (!identical(_socket, socket)) {
+      return;
+    }
+    // Being closed here, which says nothing went wrong.
+    if (_phase == _Phase.closing) {
+      _stopFollowing(null);
       return;
     }
     if (_phase == _Phase.connected &&
@@ -520,6 +537,9 @@ final class AgentSession {
   /// opens.
   void _watchDevice() {
     if (_deviceWatch != null) return;
+    // Afresh for each watch: what an earlier one heard, such as the app going away, may have
+    // changed unheard since.
+    _recovery = Recovery();
     final watch = _deviceWatch = DeviceWatch(_recovery, onCall: () => _onCall, lost: _lost);
     watch.start();
   }
@@ -895,15 +915,18 @@ final class AgentSession {
   Future<void> _close() async {
     final was = _phase;
     _phase = _Phase.closing;
-    await _askingAgain;
+    await _askingAgain?.timeout(reconnection.askingAgainLimit, onTimeout: () {});
+    // Reading waits for a question being asked again; closing reads on, to hear the router hang up.
+    if (_pump case final pump? when pump.isPaused) pump.resume();
     final socket = _socket;
     var told = false;
     if (was == _Phase.connected && socket != null) {
       try {
         socket.send(const CloseCommand());
-        // Only a router that hung up is known to have read the frame.
+        // Only a router that hung up is known to have read the frame: a socket that dropped
+        // meanwhile may have lost it.
         told = await _stopped.future
-            .then((_) => true)
+            .then((_) => _hungUp)
             .timeout(_routerHangsUp, onTimeout: () => false);
       } on SocketClosedException {
         // Gone before the frame left, so only a request reaches the router.
@@ -1241,6 +1264,10 @@ final class AgentSession {
   /// socket is opened again, or on one that was dropping, it goes on the socket that carries
   /// on. Once the conversation stopped being followed here there is nobody left to tell.
   void _deliver(ToolResultCommand result) {
+    // Closing, the router may still read it until it hangs up.
+    if (_phase == _Phase.closing) {
+      return _send(result);
+    }
     if (_phase != _Phase.connected && _phase != _Phase.reconnecting) {
       return;
     }

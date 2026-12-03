@@ -183,7 +183,8 @@ final class SessionSocket {
   /// too short to keep up with, or too long to notice anything by, is held to [_shortest] and
   /// [_longest].
   void _healthcheck(Object? intervalMs) {
-    if (intervalMs is! num || intervalMs.isNaN) {
+    // One with no interval says nothing to time by.
+    if (intervalMs is! num || intervalMs.isNaN || intervalMs <= 0) {
       return;
     }
     final ms = intervalMs.clamp(_shortest.inMilliseconds, _longest.inMilliseconds).toInt();
