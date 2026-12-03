@@ -118,6 +118,73 @@ func (s *TemplateSuite) TestARepeatedPlaceholderIsListedOnce() {
 		s.refused(s.find(answer, "twice", "en_US"), nil))
 }
 
+// oneComponent is a utility template whose only component is c, as Meta's answer lists it.
+func (s *TemplateSuite) oneComponent(c string) Template {
+	answer := []byte(`{"data":[{"name":"made_up","language":"en_US","status":"APPROVED","category":"UTILITY","components":[` + c + `]}]}`)
+	return s.find(answer, "made_up", "en_US")
+}
+
+// Meta fills {{n}} with the n-th value of the list. Defect caught: the values sent in the order
+// the placeholders appear, so the person reads «Order Kanat for 1234».
+func (s *TemplateSuite) TestPositionalValuesAreSentInTheOrderOfTheirNumbers() {
+	body := s.sent(s.oneComponent(`{"type":"BODY","text":"Order {{2}} for {{1}}"}`), map[string]string{"1": "Kanat", "2": "1234"})
+
+	s.Contains(body, `"components":[{"type":"body","parameters":[{"type":"text","text":"Kanat"},{"type":"text","text":"1234"}]}]`)
+}
+
+// {{10}} comes after {{9}}. Defect caught: the numbers sorted as text, which puts {{10}} second.
+func (s *TemplateSuite) TestATwoDigitNumberComesAfterTheOneDigitOnes() {
+	text, variables := "", map[string]string{}
+	for n := 1; n <= 10; n++ {
+		text += " {{" + strconv.Itoa(n) + "}}"
+		variables[strconv.Itoa(n)] = "v" + strconv.Itoa(n)
+	}
+	body := s.sent(s.oneComponent(`{"type":"BODY","text":"`+text+`"}`), variables)
+
+	var parameters []string
+	for n := 1; n <= 10; n++ {
+		parameters = append(parameters, `{"type":"text","text":"v`+strconv.Itoa(n)+`"}`)
+	}
+	s.Contains(body, `"parameters":[`+strings.Join(parameters, ",")+`]`)
+}
+
+// A variable written twice is one variable, so it gets one value. Defect caught: two values,
+// which Meta refuses with 132000 since their number does not match the template's.
+func (s *TemplateSuite) TestAVariableWrittenTwiceIsSentOnce() {
+	body := s.sent(s.oneComponent(`{"type":"BODY","text":"Hi {{1}}, bye {{1}}"}`), map[string]string{"1": "Kanat"})
+
+	s.Contains(body, `"components":[{"type":"body","parameters":[{"type":"text","text":"Kanat"}]}]`)
+}
+
+// A named variable written twice gets one value too.
+func (s *TemplateSuite) TestANamedVariableWrittenTwiceIsSentOnce() {
+	body := s.sent(s.oneComponent(`{"type":"BODY","text":"Hi {{first_name}}, bye {{first_name}}"}`),
+		map[string]string{"first_name": "Kanat"})
+
+	s.Contains(body, `"parameters":[{"type":"text","parameter_name":"first_name","text":"Kanat"}]`)
+}
+
+// A text header numbers its own variables, and they go in the order of their numbers as the
+// body's do.
+func (s *TemplateSuite) TestAHeadersValuesAreSentInTheOrderOfTheirNumbers() {
+	t := s.oneComponent(`{"type":"HEADER","format":"TEXT","text":"{{2}} for {{1}}"},{"type":"BODY","text":"Thanks, {{1}}"}`)
+	body := s.sent(t, map[string]string{"header.1": "Kanat", "header.2": "1234", "1": "Kanat"})
+
+	s.Contains(body, `"components":[{"type":"header","parameters":[{"type":"text","text":"Kanat"},{"type":"text","text":"1234"}]},`+
+		`{"type":"body","parameters":[{"type":"text","text":"Kanat"}]}]`)
+}
+
+// Meta gives a template one parameter format, so a text that mixes them is not expected. Such a
+// text still sends each value once: the numbered ones by number, then the named ones. Defect
+// caught: an order that depends on where the named one stands.
+func (s *TemplateSuite) TestANamedVariableGoesAfterTheNumberedOnes() {
+	body := s.sent(s.oneComponent(`{"type":"BODY","text":"{{2}} {{first_name}} {{1}}"}`),
+		map[string]string{"1": "a", "2": "b", "first_name": "c"})
+
+	s.Contains(body, `"parameters":[{"type":"text","text":"a"},{"type":"text","text":"b"},`+
+		`{"type":"text","parameter_name":"first_name","text":"c"}]`)
+}
+
 func (s *TemplateSuite) TestAnExtraVariableIsRefusedNamingIt() {
 	s.Equal(`the variables do not match the template "jaspers_market_order_confirmation_v1": remove {{4}}, {{name}}`,
 		s.refused(s.orderConfirmation(),

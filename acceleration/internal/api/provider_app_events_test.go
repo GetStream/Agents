@@ -978,6 +978,31 @@ func (s *SlackChannelSuite) TestAReplySlackRefusesForItsTokenMovesTheConnection(
 	s.Empty(s.slack.Posts())
 }
 
+// A reply whose connection cannot be read is not claimed, so the next hand-off sends it once the
+// store reads it again. Defect caught: the claim is taken before the connection is read, and the
+// reply is never sent.
+func (s *SlackChannelSuite) TestAReplyWhoseConnectionCannotBeReadIsSentByTheNextHandOff() {
+	ctx := context.Background()
+	channel := s.messaged("U0000ALICE", "is the build green?", "1759740000.000100", "")
+	s.Require().Equal(http.StatusOK, s.streamDelivers(channel, 0))
+	s.posted(1)
+	var revision int
+	s.Require().NoError(s.store.GlobalDB().QueryRowContext(ctx,
+		"SELECT definition_revision FROM connector_connections WHERE customer_id = ? AND deleted_at IS NULL LIMIT 1", s.customerID()).Scan(&revision))
+	_, err := s.store.GlobalDB().ExecContext(ctx, "UPDATE connector_connections SET definition_revision = 9999 WHERE customer_id = ?", s.customerID())
+	s.Require().NoError(err)
+	bridge := s.bridge.(*channelbridge.Bridge)
+	finished := conversation.FinishedReply{Customer: s.customerID(), CID: "agent:" + channel, MessageID: "later-reply", Text: "Later."}
+
+	s.Require().Error(bridge.Send(finished))
+	s.Equal(1, s.claimed(channel, "reply"), "only the first reply is kept as sent")
+
+	_, err = s.store.GlobalDB().ExecContext(ctx, "UPDATE connector_connections SET definition_revision = ? WHERE customer_id = ?", revision, s.customerID())
+	s.Require().NoError(err)
+	s.Require().NoError(bridge.Send(finished))
+	s.Len(s.slack.Posts(), 2)
+}
+
 // messaged is the thread channel a Slack message lands in, once the bridge wrote it there.
 func (s *SlackChannelSuite) messaged(user, text, ts, threadTS string) string {
 	s.deliver(s.message(user, text, ts, threadTS), 0)

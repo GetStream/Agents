@@ -15,7 +15,9 @@ import (
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/bearer"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
@@ -380,6 +382,90 @@ func (s *WhatsAppChannelSuite) TestAPageOnAnotherHostIsNotFollowed() {
 	s.toldTheModel("the tool failed")
 	s.Len(s.meta.reads(), 2, "the tool's description and the send each read the first page only")
 	s.Empty(s.templatesSent())
+}
+
+// A token in Meta's paging.next is not sent back with the next page, and a later page whose
+// connection is reset leaves the token in no log line and no text the model reads. Defect caught:
+// the error of page 2 names its URL with the line's token, and the tool's failure takes it to the
+// router's log.
+func (s *WhatsAppChannelSuite) TestATokenInAPagingLinkIsNotSentAndNotTold() {
+	waba := s.digits()
+	unit := s.templateLine(waba, confirmationTemplate)
+	s.meta.templates[waba] = [][]map[string]any{s.testWABATemplates()[:1], s.testWABATemplates()}
+	s.meta.pagingToken, s.meta.dropFrom = s.token, 1
+	s.planTool("send_whatsapp_template", orderCall(map[string]string{"1": "Kanat", "2": "1234", "3": "tomorrow"}))
+
+	s.templateTurn(unit, "16505551234", 1)
+
+	s.toldTheModel("the tool failed")
+	s.Empty(s.templatesSent())
+	reads := s.meta.reads()
+	s.Require().Greater(len(reads), 2, "the tool's description and the send each asked for page 2")
+	for _, read := range reads {
+		s.False(read.Has("access_token"), "a read sent the token in its query: %v", read)
+	}
+	s.NotContains(s.logged.String(), s.token)
+	s.False(s.heardAny(s.token))
+}
+
+// Meta refuses a token that does not work with HTTP 401 and code 190 (a probe of v25.0 with a
+// made-up token on December 3, 2026), and a read refused so moves the connection to
+// needs_reauthorization, as a send does. The transport moves the connection on a 401 by itself,
+// so this holds without the read's own check; the next test covers that check.
+func (s *WhatsAppChannelSuite) TestAReadMetaRefusesForItsTokenMovesTheConnection() {
+	s.refusedRead(&metaRefusal{status: http.StatusUnauthorized, challenge: `OAuth "Facebook Platform" "invalid_token" "synthetic"`,
+		body: `{"error": {"message": "synthetic", "type": "OAuthException", "code": 190}}`})
+}
+
+// A refusal only the scheme reads, a 403 that asks for a scope the grant lacks, moves the
+// connection too. The transport does not end a grant on a 403. Defect caught: the read ignores
+// the refusal that postTemplate hands to the resolver, so the line keeps showing connected.
+func (s *WhatsAppChannelSuite) TestAReadRefusedForAScopeMovesTheConnection() {
+	s.refusedRead(&metaRefusal{status: http.StatusForbidden, challenge: `Bearer error="insufficient_scope", scope="whatsapp_business_management"`,
+		body: `{"error": {"message": "synthetic", "type": "OAuthException", "code": 200}}`})
+}
+
+// refusedRead has Meta refuse every read of the templates with refusal, and waits until a turn
+// that sends a template has moved the line's connection to needs_reauthorization.
+func (s *WhatsAppChannelSuite) refusedRead(refusal *metaRefusal) {
+	waba, person := s.digits(), "16505551234"
+	unit := s.templateLine(waba, confirmationTemplate)
+	s.meta.readRefusal = refusal
+	s.planTool("send_whatsapp_template", orderCall(map[string]string{"1": "Kanat", "2": "1234", "3": "tomorrow"}))
+
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(unit, person, "Please confirm my order")))
+
+	connection := s.config.Connectors[0].Connection.ConnectionID
+	s.Require().Eventually(func() bool {
+		stored, err := s.store.ConnectorConnections.Get(context.Background(), s.customerID(), connection)
+		return err == nil && stored.Status == store.ConnectionNeedsReauthorization
+	}, settleFor, 10*time.Millisecond)
+	s.threadTurnIsFree(s.threadChannel(person))
+	s.Empty(s.templatesSent())
+}
+
+// A reply reads its connection's definition once, and the connector's latest one for the
+// reply's flags. Defect caught: the window check and the send each read the connection and its
+// definition, two more store reads for every WhatsApp reply.
+func (s *WhatsAppChannelSuite) TestAReplyReadsItsConnectionsDefinitionOnce() {
+	person := "16505551234"
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "Is it open on Sunday?")))
+	s.took(1)
+	channel := s.threadChannel(person)
+	s.threadTurnIsFree(channel)
+	bridge, built := s.bridge.(*channelbridge.Bridge)
+	s.Require().True(built)
+	connector := "whatsapp"
+	before := s.definitionReads.reads.Load()
+	s.definitionReads.connector.Store(&connector)
+
+	err := bridge.Send(conversation.FinishedReply{Customer: s.customerID(), CID: chatlog.ChannelType + ":" + channel,
+		MessageID: s.utils.uuid(), Text: "Yes, from 10 to 4."})
+	s.definitionReads.connector.Store(nil)
+
+	s.Require().NoError(err)
+	s.took(2)
+	s.Equal(int64(2), s.definitionReads.reads.Load()-before)
 }
 
 // Meta's refusal of a send reaches the model as the text for its code. The log gets Meta's code,

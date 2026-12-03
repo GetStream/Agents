@@ -43,8 +43,8 @@ func (b *Bridge) Reachable(ctx context.Context, thread store.ChannelThread, bind
 	if err := b.refusesReply(ctx, thread); err != nil {
 		return false, err
 	}
-	closed, err := b.windowClosed(ctx, thread, connection)
-	if err != nil || !closed {
+	resolved, err := b.resolve(ctx, connection)
+	if err != nil || !windowClosed(thread, resolved) {
 		return false, err
 	}
 	if len(lineTemplates(connection, bindings)) == 0 {
@@ -53,18 +53,11 @@ func (b *Bridge) Reachable(ctx context.Context, thread store.ChannelThread, bind
 	return true, nil
 }
 
-// windowClosed is whether free text to the person of a thread on connection is past the
-// provider's window now (pastWindow).
-func (b *Bridge) windowClosed(ctx context.Context, thread store.ChannelThread, connection store.ConnectorConnection) (bool, error) {
-	definition, err := b.store.ConnectorDefinitions.Get(ctx, connection.CustomerID, connection.ConnectorID, connection.DefinitionRevision)
-	if err != nil {
-		return false, err
-	}
-	resolved, err := definition.Resolve(connection.AuthScheme, connection.Inputs, connection.Metadata)
-	if err != nil {
-		return false, stack.Wrap(err)
-	}
-	return resolved.Channel != nil && pastWindow(thread.ConnectorID, resolved.Channel.Reply, time.Since(thread.LastInboundAt)), nil
+// windowClosed says whether free text to the person of a thread is past the provider's window.
+// The window length comes from the episode source of the thread's connector (see pastWindow). It is
+// false when the manifest of the thread's connection has a template to send past the window instead.
+func windowClosed(thread store.ChannelThread, resolved core.ResolvedManifest) bool {
+	return resolved.Channel != nil && pastWindow(thread.ConnectorID, resolved.Channel.Reply, time.Since(thread.LastInboundAt))
 }
 
 // pastWindow is whether free text to a person who last wrote since ago is past the
