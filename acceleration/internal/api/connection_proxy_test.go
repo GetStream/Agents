@@ -226,7 +226,7 @@ func (s *ConnectionProxySuite) TestTheProviderGetsTheRequestAsItCameWithTheConne
 	s.Equal(body, got.Body)
 	s.True(got.Header.Get("X-Provider-Key") == key, "the provider got the connection's key")
 	s.Equal("kept", got.Header.Get("X-Custom"))
-	for _, name := range []string{"Authorization", "X-Hop", "X-Forwarded-For", "Proxy-Authorization"} {
+	for _, name := range []string{"Authorization", "X-Api-Key", "Stream-Auth-Type", "X-Stream-User-Id", "X-Hop", "X-Forwarded-For", "Proxy-Authorization"} {
 		s.Empty(got.Header.Values(name), name)
 	}
 }
@@ -236,7 +236,9 @@ func (s *ConnectionProxySuite) TestTheProviderGetsTheRequestAsItCameWithTheConne
 // escaped on the wire as well, since the router reads names unescaped.
 func (s *ConnectionProxySuite) TestNoneOfTheRoutersCredentialsOrCallerNamesReachTheProvider() {
 	id := s.connected(s.connector(""), bearer.Name)
-	router := []string{"Authorization", auth.HookAppHeader}
+	router := []string{"Authorization", auth.HookAppHeader, "X-Api-Key", "Stream-Auth-Type",
+		"X-Stream-Organization-Id", "X-Stream-App-Id", "X-Customer-Id", "X-Stream-User-Id",
+		"X-Stream-User-Email", "X-Stream-Server-Token", "X-Stream-Server-Token-Key"}
 	extra := http.Header{}
 	for _, name := range router[1:] {
 		extra.Set(name, "router-"+name)
@@ -340,7 +342,7 @@ func (s *ConnectionProxySuite) TestAnErrorAnswerToACallWithOnlyPlainHeadersIsLog
 func (s *ConnectionProxySuite) TestAnErrorAnswerToACallThatSentABodyIsLoggedWithoutItsStart() {
 	id := s.connected(s.connector(""), bearer.Name)
 	body := "brew-" + s.utils.uuid()
-	request, err := http.NewRequest(http.MethodPost, s.server.URL+proxy(id, echoNotFoundPath),
+	request, err := http.NewRequest(http.MethodPost, s.server.URL+keyed(s.serverClient, proxy(id, echoNotFoundPath)),
 		io.NopCloser(strings.NewReader(body)))
 	s.Require().NoError(err)
 	request.Header = s.serverClient.header.Clone()
@@ -429,7 +431,7 @@ func (s *ConnectionProxySuite) TestAStalled5xxReachesTheCallerAsItComes() {
 	key, release := s.utils.uuid(), make(chan struct{})
 	s.stalls.Store(key, release)
 	defer s.stalls.Delete(key)
-	request, err := http.NewRequest(http.MethodGet, s.server.URL+proxy(id, "stall"), nil)
+	request, err := http.NewRequest(http.MethodGet, s.server.URL+keyed(s.serverClient, proxy(id, "stall")), nil)
 	s.Require().NoError(err)
 	request.Header = s.serverClient.header.Clone()
 	request.Header.Set(echoStallHeader, key)
@@ -833,7 +835,7 @@ func (s *ConnectionProxySuite) send(as *testClient, method, path, body string, e
 }
 
 func (s *ConnectionProxySuite) sendRaw(as *testClient, method, path, body string, extra http.Header) (*http.Response, []byte) {
-	request, err := http.NewRequest(method, s.server.URL+path, bytes.NewReader([]byte(body)))
+	request, err := http.NewRequest(method, s.server.URL+keyed(as, path), bytes.NewReader([]byte(body)))
 	s.Require().NoError(err)
 	request.Header = as.header.Clone()
 	for name, values := range extra {
@@ -845,6 +847,20 @@ func (s *ConnectionProxySuite) sendRaw(as *testClient, method, path, body string
 	answer, err := io.ReadAll(response.Body)
 	s.Require().NoError(err)
 	return response, answer
+}
+
+// keyed is path with the client's API key first in its query, where the client's own calls
+// carry it, so a key a test sends later in the query is not the one the router reads.
+func keyed(as *testClient, path string) string {
+	if as.apiKey == "" {
+		return path
+	}
+	base, query, found := strings.Cut(path, "?")
+	path = base + "?" + auth.APIKeyParam + "=" + url.QueryEscape(as.apiKey)
+	if found {
+		path += "&" + query
+	}
+	return path
 }
 
 func (s *ConnectionProxySuite) echoed(answer []byte) echoed {
