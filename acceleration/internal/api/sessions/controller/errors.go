@@ -34,7 +34,7 @@ func LogNotConfigured(ctx context.Context, logger *slog.Logger, appID string, er
 // It logs only when the caller gets invalid_request. Usually the log has the same error text as the
 // message to the caller. In two cases, the caller gets a fixed message and the log has the full error:
 //   - the connector bindings of the app refuse a device,
-//   - the Stream app of the call has no video.
+//   - Stream Video is not enabled for the Stream app of the call.
 //
 // store.SafeLogText redacts and cuts the text, because a client-side caller sets its size. It logs
 // at info level, because the router did its work correctly. It never logs the request body.
