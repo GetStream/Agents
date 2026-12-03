@@ -13,6 +13,8 @@ import (
 	"github.com/danielgtaylor/huma/v2/humatest"
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/require"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 )
 
 // limitsAPI serves the limits, grants, account and user policy operations with no store, so a
@@ -21,10 +23,13 @@ import (
 func limitsAPI(t *testing.T) humatest.TestAPI {
 	t.Helper()
 	// The router the service serves with, which puts /v1/spend/limits/usage before {limit_id}.
-	api := humatest.Wrap(t, humachi.New(chi.NewRouter(), huma.DefaultConfig("limits", "1")))
-	api.UseMiddleware(func(ctx huma.Context, next func(huma.Context)) {
-		next(huma.WithValue(ctx, customerContextKey{}, "app-1"))
+	router := chi.NewRouter()
+	router.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(reqctx.WithCustomer(r.Context(), "app-1")))
+		})
 	})
+	api := humatest.Wrap(t, humachi.New(router, huma.DefaultConfig("limits", "1")))
 	s := &Server{}
 	s.registerLimits(api)
 	s.registerLimitGrants(api)
