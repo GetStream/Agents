@@ -77,6 +77,15 @@ export class RouterError extends StreamAgentsError {
     }
     return this.idempotent && (this.status === 0 || this.status === 408 || this.status >= 500);
   }
+
+  /**
+   * The router's `server_side_only` refusal: a path, or a field, that only a backend may
+   * send. Not every 403: a suspended account, a tier limit and an app that admits no guests
+   * are 403s with codes of their own.
+   */
+  get isServerSideOnly(): boolean {
+    return this.status === 403 && this.code === "server_side_only";
+  }
 }
 
 /**

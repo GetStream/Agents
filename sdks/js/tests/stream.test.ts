@@ -312,6 +312,62 @@ describe("signing out", () => {
     assert.equal(disconnects, 0, "the app's client is the app's to disconnect");
   });
 
+  it("builds no client while a disconnect is still under way", async () => {
+    const { chat } = counted({ ms: 30 });
+    const api = await signedIn("john");
+    await api.peers.chat();
+
+    const disconnecting = api.disconnect();
+    await api.peers.chat();
+
+    assert.equal(chat.overlapped, false, "a second chat client opened while the first was disconnecting");
+    await disconnecting;
+  });
+
+  it("takes a clearUser with nobody signed in for no sign-out, and keeps the app's own client", async () => {
+    const api = new Client({ url: "http://127.0.0.1:9", customerId: "local", apiKey: "key" });
+    const given = {
+      userID: "kiosk",
+      channel: (type: string, id: string) => ({ type, id }),
+      connectUser: async () => undefined,
+      disconnectUser: async () => undefined,
+    };
+    api.use({ chat: given });
+
+    api.clearUser();
+
+    assert.equal(await api.peers.chat(), given);
+  });
+
+  it("refuses the app's own clients still connected as the last user once nobody is set", async () => {
+    counted();
+    const api = await signedIn("john");
+    api.use({
+      chat: {
+        userID: "john",
+        channel: (type: string, id: string) => ({ type, id }),
+        connectUser: async () => undefined,
+        disconnectUser: async () => undefined,
+      },
+      video: {
+        streamClient: { userID: "john" },
+        call: (type: string, id: string) => ({ type, id }),
+        disconnectUser: async () => undefined,
+      },
+    });
+    await api.peers.chat();
+
+    api.clearUser();
+
+    for (const opening of [api.peers.chat(), api.peers.video()]) {
+      await assert.rejects(opening, (error: Error) => {
+        assert.equal(error.name, "ConfigurationError");
+        assert.match(error.message, /connected as john but no user is set/);
+        return true;
+      });
+    }
+  });
+
   it("disconnects a client still fetching its token once it has opened", async () => {
     const { chat } = counted();
     const api = new Client({ url: "http://127.0.0.1:9", customerId: "local", apiKey: "key" });
