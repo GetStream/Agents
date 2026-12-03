@@ -50,13 +50,13 @@ func (s *DocumentFailureSuite) TestAFileRefusedForItsNestingIsNotToldItHasTooMan
 func (s *DocumentFailureSuite) TestADamagedFileIsRefusedInNoneOfTheReadersWords() {
 	pdf, err := os.ReadFile("../knowledge/extract/testdata/corrupt.pdf")
 	s.Require().NoError(err)
-	_, pdfErr := NewDocumentReader(extract.Options{}).Extract(context.Background(), "corrupt.pdf", pdf)
+	_, pdfErr := NewDocumentReader(extract.Options{}).Extract(s.T().Context(), "corrupt.pdf", pdf)
 	_, zipErr := extract.Detect([]byte("PK\x03\x04 this is no archive"))
 
 	for _, damaged := range []error{pdfErr, zipErr} {
 		s.Require().Error(damaged)
 		var refused APIError
-		s.Require().ErrorAs(documentFailure(context.Background(), damaged), &refused)
+		s.Require().ErrorAs(documentFailure(s.T().Context(), damaged), &refused)
 		s.Equal(codeDocumentUnreadable, refused.Code)
 		s.Equal("the file could not be read: it is damaged", refused.Message)
 	}

@@ -20,6 +20,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/outcome"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -489,8 +490,9 @@ func (s *Server) setSessionSettings(ctx context.Context, request *setSessionSett
 }
 
 // settingsRefused turns an error from a settings move into the answer sent to the caller.
-// Opening a model reads the customer's model from the database and asks the vendor for a word, so a failure there is the router's and not the caller's.
-// Any other failure means the move itself was refused.
+// A network, vendor or database failure is the router's and is returned unchanged, a 500.
+// A model that fails the test request, other than with a money or quota refusal, is answered with a fixed message, and the cause goes to the request log.
+// Any other failure means the move itself was refused and keeps its text.
 // A key under the app's data key that cannot be opened gets the same 503 as in refusedRequest.
 func settingsRefused(ctx context.Context, err error) error {
 	failed, cannotAnswer := errors.AsType[*agent.CannotAnswerError](err)
@@ -502,7 +504,7 @@ func settingsRefused(ctx context.Context, err error) error {
 		return errProviderKeyUnavailable
 	case dependencyFailed(err), errors.Is(err, llmrouter.ErrCustomModelKey):
 		return err
-	case cannotAnswer && !moneyRefused:
+	case cannotAnswer && !moneyRefused && !errors.Is(err, quota.ErrExhausted):
 		recordFailure(ctx, err, "")
 		return invalidRequest(fmt.Sprintf("the model %q cannot answer", failed.Target))
 	default:

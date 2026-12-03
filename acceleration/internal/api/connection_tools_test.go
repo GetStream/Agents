@@ -261,7 +261,7 @@ func (s *ConnectionToolsSuite) TestAnImportedGrantConnectsWithTheConnectorsEndpo
 func (s *ConnectionToolsSuite) TestAStoredClientThatDoesNotOpenIsTheRoutersOwnFailure() {
 	connector := s.connector(oauth2code.Name, "")
 	id := s.connectionTo(connector)
-	_, err := s.store.ConnectorOAuthClients.Upsert(context.Background(), &store.ConnectorOAuthClient{
+	_, err := s.store.ConnectorOAuthClients.Upsert(s.T().Context(), &store.ConnectorOAuthClient{
 		CustomerID: s.customerID(), ConnectorID: connector, Registration: core.ClientCustomer,
 		ClientID: s.provider.ClientID, SecretSealed: []byte("not sealed"), KEKVersion: 1})
 	s.Require().NoError(err)

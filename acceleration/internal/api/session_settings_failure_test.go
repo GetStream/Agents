@@ -14,6 +14,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
@@ -49,20 +50,30 @@ func TestAModelThatCouldNotBeReachedIsNoRefusalOfTheCaller(t *testing.T) {
 	unreached := &agent.CannotAnswerError{Target: "openai/gpt-4.1",
 		Err: &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connect: connection refused")}}
 
-	answered := settingsRefused(context.Background(), unreached)
+	answered := settingsRefused(t.Context(), unreached)
 
 	_, refused := errors.AsType[APIError](answered)
 	require.False(t, refused, "a model the router could not reach is its own failure, not a 400")
 }
 
 func TestAModelRefusedForMoneyIsRefusedWithThePolicysWords(t *testing.T) {
-	answered := settingsRefused(context.Background(),
+	answered := settingsRefused(t.Context(),
 		&agent.CannotAnswerError{Target: "openai/gpt-4.1", Err: stack.Wrap(policy.ErrNoCredits)})
 
 	refusal, refused := errors.AsType[APIError](answered)
 	require.True(t, refused)
 	require.Equal(t, http.StatusBadRequest, refusal.GetStatus())
 	require.Contains(t, refusal.Message, "no credit left")
+}
+
+func TestAModelRefusedForTheDailyQuotaIsRefusedWithTheQuotasWords(t *testing.T) {
+	answered := settingsRefused(t.Context(),
+		&agent.CannotAnswerError{Target: "openai/gpt-4.1", Err: stack.Wrap(fmt.Errorf("%w: 50 messages a day, for the user", quota.ErrExhausted))})
+
+	refusal, refused := errors.AsType[APIError](answered)
+	require.True(t, refused)
+	require.Equal(t, http.StatusBadRequest, refusal.GetStatus())
+	require.Contains(t, refusal.Message, "the daily limit is spent")
 }
 
 func TestAProviderKeyThatKMSCannotOpenIsAnswered503WithoutSayingWhy(t *testing.T) {
