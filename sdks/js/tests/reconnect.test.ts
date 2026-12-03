@@ -587,6 +587,18 @@ describe("Session reconnecting", () => {
     assert.throws(() => ended.interrupt(), SocketClosedError);
   });
 
+  it("refuses say from a page before sending anything, since the router lets only a backend put words in the agent's mouth", async () => {
+    const page = new Client({ url: router.url, customerId: "local", maxRetries: 0 });
+    await page.setUser({ id: "ada" }, "token-for-ada");
+    const session = await Session.open(page, {}, { watch: false });
+
+    assert.throws(() => session.say("anything"), ConfigurationError);
+    assert.throws(() => session.say("anything", { interrupt: true }), /server side only/);
+    assert.equal(router.requestsTo("POST", "/v1/agents/sessions/sess_1/say").length, 0);
+    assert.equal(router.requestsTo("POST", "/v1/agents/sessions/sess_1/interrupt").length, 0);
+    await session.close();
+  });
+
   it("refuses reconnect options that would dial with no wait or never give up, before dialling", async () => {
     for (const reconnect of [{ baseDelayMs: 0 }, { windowMs: Number.NaN }, { maxDelayMs: -1 }, { baseDelayMs: 50, maxDelayMs: 10 }]) {
       await assert.rejects(() => Session.open(api, {}, { reconnect }), ConfigurationError);

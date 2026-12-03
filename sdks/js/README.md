@@ -303,6 +303,13 @@ const poor = await support.sessions.query({
 const again = await support.sessions.attach(session.id);
 ```
 
+Watching a conversation that ended carries it on, which takes the router a few seconds before
+the socket opens. `sessions.attach(id, { start: false })` returns the session as soon as it is
+read, so a page can show the channel meanwhile, and `session.start()` opens the socket, first
+declaring the `tools` and `tool_timeout_ms` given to `attach`, which carries the conversation on. A
+socket that cannot be opened rejects `start()` and leaves `state.connection` `disconnected`
+with the reason `unwatched` and the error as its `cause`; calling `start()` again tries again.
+
 A filter is written with the router's own keys, typed as `SessionFilter`: `project_id` (a
 string, `{ $eq }` or `{ $in: [...] }` of up to 50), `agent`, `text` (`{ $q }`, which `search`
 sets), and for a server-side caller `user_id` and `review_score` (a number from 1 to 5, or
@@ -675,6 +682,9 @@ A setting left out leaves whatever is stored — a model chosen in the dashboard
 sync that says nothing about it. The harness (`harness`, subagent, sandbox and skills) is
 stored on the config this way too, never on a session: a session runs its config's.
 
+`prompt_cache_ttl: 1h` keeps the agent's tools and instructions cached by the model for an hour
+between requests, rather than the provider's default (`5m`). Left out, the stored one stays.
+
 `region: eu` (or `us`) is where the agent's work is done: every model it runs, its knowledge
 base and its sandbox are there and nowhere else. Left out, the stored region stays, and a new
 agent is in `us`. The router refuses a sync naming a model with no instance in the region,
@@ -762,7 +772,7 @@ Every object keeps what a page shows in one store, `state`, a `StateStore` from
 | `session.state` | `session`, `connection`, `turns`, `toolCalls`, `approvals`, `activity`, `failure`, `isOnCall`, `speech`, `isAwaitingSpeech` |
 | `chat.state` | `session`, `messages`, `hasOlderMessages`, `isLoaded`, `activity`, `reasoning`, `isUsed`, `failure` |
 | `voice.state` | `call`, `client`, `status`, `isMuted`, `isCameraEnabled`, `failure` |
-| `dispatch.state` | `connection`, `workerId`, `activeCount` |
+| `dispatch.state` | `connection`, `workerId`, `activeCount`, `refusal` |
 | `client.state` | `user` |
 
 Read it with `state.getLatestValue()`, and follow the part you show with a selector, which is
@@ -1216,6 +1226,8 @@ until a session opens, and `chat.subscribeToSession(connected, handler)` outside
 While the socket is away:
 
 - `responses.create`, `interrupt()` and `say()` go over HTTP, so a stop button works through a drop.
+  `say()` is server side only: from a page it throws a `ConfigurationError`, since the router
+  lets only a backend put words in the agent's mouth.
 - A tool that finishes, or an approval given, is sent once the socket is back.
 - The waits between dials double from half a second to 30 seconds, half of each random. A browser
   that comes back online, or a tab shown again, dials at once.
@@ -1251,7 +1263,9 @@ the person's message.
 The window is counted from the first of drops in a row: a link that takes the socket and drops it
 at once, again and again, gives up once it is out, rather than be given the whole window on each.
 The `connection` of `dispatch.state` says the same of a dispatch worker's own socket, for a
-health check, beside its `workerId` and `activeCount`.
+health check, beside its `workerId` and `activeCount`. Its `refusal` is the router's last word
+that it dropped a frame the worker sent, such as one over 5 MiB (`payload_too_large`): the
+connection stays open, and a dropped tool result fails that call.
 
 ## Sockets
 

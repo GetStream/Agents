@@ -350,6 +350,30 @@ describe("Dispatch", () => {
     await running;
   });
 
+  it("keeps the router's word that it dropped a frame from here, and stays connected", async () => {
+    const dispatch = new Dispatch({ client: api }).onCall(() => undefined);
+
+    const running = dispatch.run();
+    const connection = await router.socket();
+    connection.send({ type: "ready", worker_id: "worker_7" });
+    connection.send({
+      type: "error",
+      error: "frame too large",
+      code: "payload_too_large",
+      error_type: "payload_too_large",
+    });
+    await settle();
+
+    assert.deepEqual(dispatch.state.getLatestValue().refusal, {
+      code: "payload_too_large",
+      message: "frame too large",
+    });
+    assert.equal(dispatch.state.getLatestValue().connection.kind, "connected");
+
+    dispatch.stop();
+    await running;
+  });
+
   it("frees the room taken by work it has no handler for, rather than ending the connection", async () => {
     const written: InboundMessage[] = [];
     const dispatch = new Dispatch({ client: api }).onMessage((message) => {

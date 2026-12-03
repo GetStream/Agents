@@ -116,12 +116,15 @@ export class Dispatch {
    * - `workerId`: what the router calls this connection, for matching a log line here against
    *   one there.
    * - `activeCount`: how much work is being handled right now.
+   * - `refusal`: the router's last word that it dropped a frame sent from here, as when one is
+   *   over 5 MiB (`payload_too_large`).
    */
   readonly state = new StateStore<DispatchState>(
     Object.freeze({
       connection: Object.freeze({ kind: "disconnected", reason: "closed" }),
       workerId: undefined,
       activeCount: 0,
+      refusal: undefined,
     }),
   );
 
@@ -479,6 +482,12 @@ export class Dispatch {
             throw new HostingRefusedError(text(message, "reason"));
           case "pong":
             this.pong?.(numberOf(message, "at"));
+            break;
+          case "error":
+            // A frame from here the router dropped, such as one over 5 MiB. The connection stays.
+            this.change({
+              refusal: Object.freeze({ code: text(message, "code"), message: text(message, "error") }),
+            });
             break;
           default:
             break;

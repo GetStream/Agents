@@ -544,7 +544,9 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
         since: state.failure?.at ?? 0,
         unkept: session.conversationId
           ? undefined
-          : new TurnMessages(state.session.user_id, (message) => void this.think(message)),
+          : // A waiting call is shown to the person signed in, as a kept reply's step is: the
+            // session's own user_id is the name the agent joined the call as.
+            new TurnMessages(session.openedAs || state.session.user_id, (message) => void this.think(message)),
         connection: state.connection,
       };
     }
