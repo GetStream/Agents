@@ -133,16 +133,21 @@ func (t Template) Fill(variables map[string]string, to string) (Message, error) 
 	return t.message(slots, variables, to), nil
 }
 
+// onlyUtility and useUtility are what a refused category tells the model, in both its texts.
+const (
+	onlyUtility = "only utility templates can be sent"
+	useUtility  = "use a utility template"
+)
+
 // notUtility refuses a template that is not a utility one. Any category but UTILITY is refused,
 // including one Meta adds later, so a category this package does not know is never sent.
 func (t Template) notUtility() *Refusal {
 	if t.Category == marketing {
-		return refuse("the template %q is a marketing template, and only utility templates can be sent, since "+
+		return refuse("the template %q is a marketing template, and "+onlyUtility+", since "+
 			"WhatsApp can refuse a marketing message after it accepts the send, and this tool never learns of it: "+
-			"use a utility template", t.Name)
+			useUtility, t.Name)
 	}
-	return refuse("the template %q is in the category %q, and only utility templates can be sent: use a utility template",
-		t.Name, t.Category)
+	return refuse("the template %q is in the category %q, and "+onlyUtility+": "+useUtility, t.Name, t.Category)
 }
 
 // slots lists the template's parameters in the order Meta takes them, or refuses a template that

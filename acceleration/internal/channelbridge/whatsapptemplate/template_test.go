@@ -62,7 +62,7 @@ func (s *TemplateSuite) refused(t Template, variables map[string]string) string 
 // rule, which refuses first, so the tests of those checks use the real and made-up templates they
 // need, whatever category Meta gave them.
 func (s *TemplateSuite) utility(t Template) Template {
-	t.Category = "UTILITY"
+	t.Category = utility
 	return t
 }
 

@@ -79,6 +79,9 @@ type Failure struct {
 // sendNoMore is the next step for a code that no other template gets past.
 const sendNoMore = "do not send another template"
 
+// checkEachValue is the next step for a code that says a value is wrong.
+const checkEachValue = "read the template again and check each value"
+
 // SendFailure maps the code of Meta's error answer ({"error": {"code": ...}}) to a Failure.
 // Meta asks callers to handle errors by this code rather than the HTTP status. The codes and what
 // they mean are on https://developers.facebook.com/documentation/business-messaging/whatsapp/support/error-codes.
@@ -118,8 +121,7 @@ func SendFailure(code int) Failure {
 			"that they can use WhatsApp and have its latest version"}
 	case 132018:
 		// "There's an issue with the parameters in your template": Meta says to review the errors and resend.
-		return Failure{Message: "WhatsApp found an issue with the values sent for the template: read the template " +
-			"again and check each value"}
+		return Failure{Message: "WhatsApp found an issue with the values sent for the template: " + checkEachValue}
 	case 368, 131031:
 		// The WhatsApp Business Account is restricted or disabled for breaking a platform policy
 		// (support/error-codes, «Integrity errors»). Every later send is refused too.
@@ -140,8 +142,7 @@ func SendFailure(code int) Failure {
 		return Failure{Message: "WhatsApp says the content of the template breaks one of its policies: " + sendNoMore}
 	case 132012:
 		// "Variable parameter values formatted incorrectly" (support/error-codes, «Other errors»).
-		return Failure{Message: "WhatsApp says a value does not have the format the template needs: read the template " +
-			"again and check each value"}
+		return Failure{Message: "WhatsApp says a value does not have the format the template needs: " + checkEachValue}
 	case 4, 80007, 130429, 131056, 131000, 131016:
 		// Rate limits, an unknown error and a service that is down for a while. Meta says to try again later for
 		// all of them.
