@@ -385,6 +385,10 @@ export class Client {
    * Remembered in a cookie or in localStorage where there is one, so reloading the page is
    * the same guest with the same history rather than a stranger. Nothing is remembered on a
    * server, where there is no "this person" to remember.
+   *
+   * Called from a page, it asks anonymously, which Stream's hosted router refuses with a
+   * `ConfigurationError`: there the app's backend calls it with its secret and hands the page
+   * the guest for `setUser`.
    */
   guestUser(options: GuestUserOptions = {}, store?: GuestStore): Promise<Guest> {
     return store === undefined
