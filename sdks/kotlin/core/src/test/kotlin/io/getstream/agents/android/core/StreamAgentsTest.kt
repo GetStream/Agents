@@ -1,5 +1,6 @@
 package io.getstream.agents.android.core
 
+import io.ktor.http.HttpMethod
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicInteger
@@ -240,6 +241,75 @@ class VisionAgentsTest {
         keyed.sessions.query()
 
         assertEquals(listOf("Bearer token-1", "Bearer token-2"), router.requests.map { it.header("Authorization") })
+        keyed.close()
+    }
+
+    /**
+     * Another user set after the refusal was checked, as the retry is about to go out, with their
+     * token already held: the retry is not sent, and the provider of the user signed out is not
+     * asked again, which for a guest with a store would renew the guest who left.
+     */
+    @Test
+    fun `a request refused as another user signs in before its retry is not retried`() = runTest {
+        val keyed = StreamAgents(url = router.url, apiKey = "key-1")
+        val adaAsked = AtomicInteger()
+        keyed.setUser(User("ada")) { adaAsked.incrementAndGet(); "ada" }
+        router.answer = {
+            if (it.header("Authorization") == "Bearer ada" && router.requests.size == 1) {
+                Reply(401, envelope("authentication", "unauthenticated", "expired"))
+            } else {
+                Reply(200, EMPTY_PAGE)
+            }
+        }
+
+        val refused = assertFailsWith<AgentsException.Http> {
+            keyed.backend.send<Unit>(HttpMethod.Get, listOf("v1", "agents", "sessions"), null, leaving = { sending ->
+                if (!sending) {
+                    keyed.setUser(User("bob")) { "bob" }
+                    runBlocking { keyed.backend.headers() }
+                }
+            })
+        }
+
+        assertEquals(401, refused.status)
+        assertEquals(1, adaAsked.get())
+        assertEquals(listOf("Bearer ada"), router.requests.map { it.header("Authorization") })
+        keyed.close()
+    }
+
+    @Test
+    fun `a request refused after another user signed in is not sent again as them`() = runTest {
+        val keyed = StreamAgents(url = router.url, apiKey = "key-1")
+        keyed.setUser(User("ada")) { "ada" }
+        router.answer = {
+            // Bob signs in while Ada's request is being refused.
+            keyed.setUser(User("bob")) { "bob" }
+            Reply(401, envelope("authentication", "unauthenticated", "expired"))
+        }
+
+        val refused = assertFailsWith<AgentsException.Http> { keyed.sessions.query() }
+
+        assertEquals(401, refused.status)
+        assertEquals(listOf("Bearer ada"), router.requests.map { it.header("Authorization") })
+        keyed.close()
+    }
+
+    @Test
+    fun `a request refused while its user is set again with a new token is retried with it`() = runTest {
+        val keyed = StreamAgents(url = router.url, apiKey = "key-1")
+        keyed.setUser(User("ada")) { "first" }
+        router.answer = {
+            if (it.header("Authorization") == "Bearer first") {
+                keyed.setUser(User("ada")) { "second" }
+                Reply(401, envelope("authentication", "unauthenticated", "expired"))
+            } else {
+                Reply(200, EMPTY_PAGE)
+            }
+        }
+
+        keyed.sessions.query()
+
+        assertEquals(listOf("Bearer first", "Bearer second"), router.requests.map { it.header("Authorization") })
         keyed.close()
     }
 

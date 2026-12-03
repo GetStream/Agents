@@ -91,6 +91,12 @@ export class StreamPeers {
   private readonly videos = new Map<string, Built<VideoClient>>();
   /** Disconnecting the clients of whoever signed out or was replaced, which one built next waits for. */
   private leaving: Promise<void> = Promise.resolve();
+  /** Somebody was signed in and nobody is now: an app's own client still connected is theirs. */
+  private signedOut = false;
+  /** Who `followUser` last saw signed in, so a `clearUser` with nobody signed in is no sign-out. */
+  private followed = "";
+  /** Bumped each time clients built here are let go, so whatever holds one knows to ask again. */
+  private generationValue = 0;
 
   constructor(backend: Backend) {
     this.backend = backend;
@@ -147,8 +153,28 @@ export class StreamPeers {
     const opened = [...this.chats.values(), ...this.videos.values()];
     this.chats.clear();
     this.videos.clear();
-    await this.leaving;
-    await Promise.all(opened.map(async ({ opening }) => (await opening).disconnectUser()));
+    this.generationValue += 1;
+    const before = this.leaving;
+    const gone = (async () => {
+      await before;
+      await Promise.all(opened.map(async ({ opening }) => (await opening).disconnectUser()));
+    })();
+    // A client built next waits for this as for a sign-out, so two of a kind never overlap.
+    // Its failure is the caller's to see, not the next client's.
+    const { timeoutMs } = this.backend;
+    this.leaving = atMost(
+      gone.catch(() => undefined),
+      timeoutMs,
+    );
+    await gone;
+  }
+
+  /**
+   * @internal How many times clients built here were let go. A session holding a channel or a
+   * call opened on one asks again once this has moved: the client under it was disconnected.
+   */
+  get generation(): number {
+    return this.generationValue;
   }
 
   /**
@@ -159,10 +185,14 @@ export class StreamPeers {
    */
   followUser(): void {
     const user = this.backend.userId;
+    // Nobody now after somebody, or still nobody after a sign-out.
+    this.signedOut = !user && (this.followed !== "" || this.signedOut);
+    this.followed = user;
     const left = [...leave(this.chats, user), ...leave(this.videos, user)];
     if (left.length === 0) {
       return;
     }
+    this.generationValue += 1;
     const gone = Promise.all(
       left.map(async ({ opening }) => {
         // One that never opened has nothing to disconnect, and its opener was told why. A
@@ -175,9 +205,20 @@ export class StreamPeers {
     this.leaving = this.leaving.then(() => atMost(gone, timeoutMs));
   }
 
-  /** The app's client, unless it is connected as somebody other than the user `setUser` named. */
+  /**
+   * The app's client, unless it is connected as somebody other than the user `setUser` named.
+   * One still connected once the user signed out and nobody else signed in is the last user's:
+   * used, it would open their conversation and join their call. An app that never calls
+   * `setUser`, which only a local router allows, has nobody to compare it with and is let be.
+   */
   private sameUser<T>(what: string, client: T, connected: string | undefined): T {
     const user = this.backend.userId;
+    if (connected && !user && this.signedOut) {
+      throw new ConfigurationError(
+        `the ${what} client is connected as ${connected} but no user is set: call setUser ` +
+          `before using the app's own client, or disconnect it when the user signs out`,
+      );
+    }
     if (connected && user && connected !== user) {
       throw new ConfigurationError(
         `the ${what} client is connected as ${connected} but setUser named ${user}: connect it ` +

@@ -73,8 +73,9 @@ export type Guest = Schemas["GuestUser"];
  * server nothing is remembered, because there is no "this person" there to remember: a
  * process handling two visitors would hand them each other's conversations.
  *
- * A page with only the app's key asks anonymously, which the router must admit; one that does
- * not throws a `ConfigurationError`, and the guest is minted by the app's backend instead.
+ * A page with only the app's key asks anonymously, which the router must admit. Stream's hosted
+ * router admits no anonymous callers, so there a page's call throws a `ConfigurationError`: the
+ * app's backend calls this with its secret and hands the page the guest for `setUser`.
  *
  * A remembered guest whose `expires_at` has passed comes back with their id and the
  * `refresh_secret` they were last handed, which the router answers with the same guest, a fresh
@@ -194,9 +195,11 @@ async function obtain(
         ...(options.custom ? { custom: options.custom } : {}),
       },
     });
-    if (renewing && read(store)?.id !== renewing.id) {
-      // Signed out while this was asked: the guest stays forgotten, and nothing goes on as them.
-      throw forgotten(renewing);
+    // Signed out while this was asked: the guest stays forgotten, and nothing goes on as them.
+    // Read again rather than counted, since a sign-out clears through a store of its own.
+    const returning = renewing ?? comingBack;
+    if (returning && read(store)?.id !== returning.id) {
+      throw forgotten(returning);
     }
     try {
       store?.write(JSON.stringify(minted));
@@ -310,7 +313,7 @@ function read(store: GuestStore | undefined): Guest | undefined {
   }
 }
 
-function forgotten(renewing: Renewing): ConfigurationError {
+function forgotten(renewing: { readonly id: string }): ConfigurationError {
   return new ConfigurationError(`${renewing.id} was forgotten while their token was renewed, so nothing goes on as them`);
 }
 
