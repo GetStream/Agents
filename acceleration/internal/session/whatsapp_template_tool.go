@@ -112,6 +112,13 @@ type templateRunner struct {
 	next    agent.ToolRunner
 }
 
+// settle returns once no template is being sent. The send is bounded by the connector client's
+// timeout on each request to Meta.
+func (r *templateRunner) settle() {
+	r.sending.Lock()
+	defer r.sending.Unlock()
+}
+
 func (r *templateRunner) Run(ctx context.Context, call llm.ToolCall) ([]llm.ContentPart, error) {
 	if call.Name != SendTemplateTool {
 		return r.next.Run(ctx, call)
@@ -132,18 +139,19 @@ func (r *templateRunner) Run(ctx context.Context, call llm.ToolCall) ([]llm.Cont
 	// must not make the model send the same template many times in one turn.
 	r.sending.Lock()
 	defer r.sending.Unlock()
-	if !r.conversation.MaySendTemplate() {
+	reply, may := r.conversation.MaySendTemplate()
+	if !may {
 		return nil, harness.Correctable(errors.New("this turn can send no more templates: do not try again until the person writes"))
 	}
 	id, err := r.templates.SendTemplate(ctx, r.customerID, r.channel, args.Name, args.Language, args.Variables)
 	// Meta may have sent and billed this template though no answer says so, so the turn sends no
 	// other one.
 	if errors.Is(err, whatsapptemplate.ErrUnconfirmed) {
-		r.conversation.MarkTemplateUnconfirmed()
+		r.conversation.MarkTemplateUnconfirmed(reply)
 	}
 	if err != nil {
 		return nil, err
 	}
-	r.conversation.MarkTemplateSent()
+	r.conversation.MarkTemplateSent(reply)
 	return result(map[string]any{"sent": args.Name, "message_id": id}), nil
 }

@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"errors"
-	"slices"
 
 	"github.com/google/uuid"
 
@@ -23,18 +22,19 @@ import (
 // every reply in a thread channel does (conversation.Service.OnFinishedReply).
 //
 //	the thread's row, the task's customer's and its user's     else thread_gone, final
-//	the task's config
-//	ChannelBridge.Reachable with the config's bindings          before the turn is paid for
+//	ChannelBridge.Reachable                                     before the turn is paid for
 //	  connection removed                                        connection_removed, final
 //	  opted out                                                 channel_unreachable, final
 //	  sandbox gate                                              channel_unreachable
 //	  the organization may not pay (dlc.ErrUnpaid)              its code, such as insufficient_credits, final
-//	  past WhatsApp's 24 h, the line has no template            outside_window, final
-//	    (the whatsapp binding lists none, or no waba_id)
-//	  past WhatsApp's 24 h, the line has templates              the prompt says only a template reaches them
+//	  past WhatsApp's 24 h: the task's config, Reachable again with its bindings
+//	    the line has no template                                outside_window, final
+//	    (the whatsapp binding lists none, no waba_id, or the config is gone)
+//	    the line has templates                                  the prompt says only a template reaches them
 //	lease the thread's turn (store.ChannelTurns.Take)           another turn: wait
 //	the session on the channel, else threadSpec on the task's config
-//	  past the window, the session has no send_whatsapp_template  outside_window, final, no turn
+//	  past the window, the session does not send templates      outside_window, final, no turn
+//	    (Session.SendsTemplates)
 //	  the organization may not pay                              its code, final
 //	  held to the end of the delivery (Session.Hold)
 //	Session.FollowUp("st_<run>"), wait for its reply            no_reply, reply_failed
@@ -71,11 +71,7 @@ func (s *Server) deliverOnThread(ctx context.Context, delivery scheduledDelivery
 	if thread.CustomerID != delivery.CustomerID || person != delivery.UserID {
 		return "", "", undeliveredFinally(scheduling.ReasonThreadGone, errors.New("the task's thread is not its user's thread"))
 	}
-	config, err := s.store.AgentConfigs.Get(ctx, delivery.CustomerID, delivery.ConfigID)
-	if err != nil {
-		return "", "", unpaid(err)
-	}
-	templateOnly, err := s.channelBridge.Reachable(ctx, thread, config.Connectors)
+	templateOnly, err := s.threadTemplateOnly(ctx, delivery, thread)
 	if err != nil {
 		return "", "", threadUnreachable(err)
 	}
@@ -96,7 +92,7 @@ func (s *Server) deliverOnThread(ctx context.Context, delivery scheduledDelivery
 	// A thread's turn has a turn's budget, which its lease outlasts (threadTurnLease).
 	turn, cancelTurn := context.WithTimeout(ctx, askTimeout)
 	defer cancelTurn()
-	found, opened, err := s.taskThreadSession(turn, delivery, thread, config)
+	found, opened, err := s.taskThreadSession(turn, delivery, thread)
 	if err != nil {
 		return "", "", unpaid(err)
 	}
@@ -111,9 +107,10 @@ func (s *Server) deliverOnThread(ctx context.Context, delivery scheduledDelivery
 			}
 		}()
 	}
-	// Past the window only the template tool reaches the person, and a session the backend keeps
-	// on the thread is not offered it, so its turn would be paid for and reach nobody.
-	if templateOnly && !slices.Contains(found.Tools(), session.SendTemplateTool) {
+	// Past the window only the router's template tool reaches the person. A session the backend
+	// keeps on the thread does not have it, even when its caller declared a tool of the same name,
+	// so its turn would be paid for and reach nobody.
+	if templateOnly && !found.SendsTemplates() {
 		return "", "", undeliveredFinally(scheduling.ReasonOutsideWindow, stack.Wrap(channelbridge.ErrOutsideWindow))
 	}
 	delivery.CommandID = replyCommand(found, delivery.CommandID, delivery.Earlier)
@@ -168,12 +165,32 @@ func (s *Server) deliverOnThread(ctx context.Context, delivery scheduledDelivery
 const windowClosedNote = "\n\nThe person last wrote on WhatsApp more than 24 hours ago, so WhatsApp will not deliver " +
 	"the text you write now. Only a template you send with " + session.SendTemplateTool + " reaches them."
 
+// threadTemplateOnly is whether only a template reaches the person of a task's thread now, or the
+// reason Reachable gives that nothing does. Reachable is asked with no bindings first, so its final
+// reasons win even when the task's config is gone. With no bindings it answers ErrOutsideWindow
+// past the window, and only then is the config read for the templates its binding lists. A config
+// that is gone lists none.
+func (s *Server) threadTemplateOnly(ctx context.Context, delivery scheduledDelivery, thread store.ChannelThread) (bool, error) {
+	_, err := s.channelBridge.Reachable(ctx, thread, nil)
+	if !errors.Is(err, channelbridge.ErrOutsideWindow) {
+		return false, err
+	}
+	config, configErr := s.store.AgentConfigs.Get(ctx, delivery.CustomerID, delivery.ConfigID)
+	if errors.Is(configErr, store.ErrNoAgentConfig) {
+		return false, err
+	}
+	if configErr != nil {
+		return false, configErr
+	}
+	return s.channelBridge.Reachable(ctx, thread, config.Connectors)
+}
+
 // taskThreadSession is the session a task's occurrence is carried out in on its thread: one a
 // caller opened on the channel and keeps, or one opened for the turn on the task's config,
 // answering the task's user as the thread's person, so the turn reaches their tasks (it sets
 // no run going: session.armedByTask).
 // opened says the delivery opened it, and so closes it.
-func (s *Server) taskThreadSession(ctx context.Context, delivery scheduledDelivery, thread store.ChannelThread, config store.AgentConfig) (*session.Session, bool, error) {
+func (s *Server) taskThreadSession(ctx context.Context, delivery scheduledDelivery, thread store.ChannelThread) (*session.Session, bool, error) {
 	cid := chatlog.ChannelType + ":" + thread.ChannelID
 	// Only the thread's customer opens a session on its channel today (threadConversation);
 	// the filter keeps another customer's session off the task should that ever change.
@@ -182,6 +199,10 @@ func (s *Server) taskThreadSession(ctx context.Context, delivery scheduledDelive
 	})
 	if running {
 		return found, false, nil
+	}
+	config, err := s.store.AgentConfigs.Get(ctx, delivery.CustomerID, delivery.ConfigID)
+	if err != nil {
+		return nil, false, err
 	}
 	spec := threadSpec(config, thread)
 	spec.ThreadPerson, spec.ThreadChannel, spec.ThreadDelivery = delivery.UserID, thread.ChannelID, personalThreads[thread.ConnectorID]

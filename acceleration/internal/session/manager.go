@@ -828,12 +828,16 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 	}
 	templates, offered, err := m.templateRunner(ctx, spec, tools, conv)
 	if err != nil {
-		return nil, stack.Wrap(err)
+		// The template tool is optional, so a failed lookup opens the session without it rather
+		// than leave the person's message unanswered.
+		m.logger.Warn("could not read the WhatsApp templates of a thread's line; the session opens without send_whatsapp_template",
+			"session", created.id, "channel", spec.ThreadChannel, "error", err)
 	}
 	if templates != nil {
 		tools = append(tools, offered...)
 		templates.next = runner
 		runner = templates
+		created.templates = templates
 	}
 	// The dispatcher goes in front, so the names it opened are its own whatever else the
 	// session offers.

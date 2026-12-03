@@ -115,45 +115,53 @@ func (c *Conversation) FollowUpFinished(id string) FinishedReply {
 		Text: record.Reply, Files: append([]sandbox.Attachment(nil), record.Files...)}
 }
 
-// MarkTemplateSent records that the reply being written sent its person a WhatsApp template.
-// Past WhatsApp's 24-hour window a template is the only message that reaches the person, so a
-// scheduled delivery reads the mark to know its turn reached them (FollowUpSentTemplate).
-func (c *Conversation) MarkTemplateSent() {
+// TemplateReply is the reply a WhatsApp template is sent for, as MaySendTemplate let it send one.
+type TemplateReply struct {
+	message, command string
+}
+
+// MarkTemplateSent records that reply sent its person a WhatsApp template. Past WhatsApp's 24-hour
+// window a template is the only message that reaches the person, so a scheduled delivery reads the
+// mark to know its turn reached them (FollowUpSentTemplate). An error can end the reply while the
+// template is still being sent, and the person gets the template all the same, so the reply's
+// command keeps the mark even then. The message itself is marked only while it is open, because a
+// finished one was already saved.
+func (c *Conversation) MarkTemplateSent(reply TemplateReply) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	m := c.data.Current
-	if m == nil || m.FinishedAt != nil {
-		return
+	if m := c.data.Current; m != nil && m.ID == reply.message && m.FinishedAt == nil {
+		m.templateSent = true
 	}
-	m.templateSent = true
-	if record, ok := c.data.Commands[m.CommandID]; ok {
+	if record, ok := c.data.Commands[reply.command]; ok {
 		record.TemplateSent = true
-		c.data.Commands[m.CommandID] = record
+		c.data.Commands[reply.command] = record
 	}
 }
 
-// MarkTemplateUnconfirmed records that the reply being written may have sent its person a WhatsApp
-// template: the send went out, and no answer says what Meta did with it. The reply sends no other
-// template, but a scheduled delivery does not count this one as reaching the person
-// (FollowUpSentTemplate), since the person may not have got it.
-func (c *Conversation) MarkTemplateUnconfirmed() {
+// MarkTemplateUnconfirmed records that reply may have sent its person a WhatsApp template: the
+// send went out, and no answer says what Meta did with it. The reply sends no other template, but
+// a scheduled delivery does not count this one as reaching the person (FollowUpSentTemplate),
+// since the person may not have got it.
+func (c *Conversation) MarkTemplateUnconfirmed(reply TemplateReply) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if m := c.data.Current; m != nil {
+	if m := c.data.Current; m != nil && m.ID == reply.message {
 		m.templateUnconfirmed = true
 	}
 }
 
-// MaySendTemplate is whether the reply being written may still send its person a WhatsApp
+// MaySendTemplate returns the reply being written when it may still send its person a WhatsApp
 // template: it has sent none (MarkTemplateSent), and none may have gone out
 // (MarkTemplateUnconfirmed). A new turn starts a new reply, so it can send one again. A reply that
-// has ended may send none, because its turn can still run tools after an error ended it, and
-// MarkTemplateSent does not record a template on an ended reply.
-func (c *Conversation) MaySendTemplate() bool {
+// has ended may send none, because its turn can still run tools after an error ended it.
+func (c *Conversation) MaySendTemplate() (TemplateReply, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	m := c.data.Current
-	return m != nil && m.FinishedAt == nil && !m.templateSent && !m.templateUnconfirmed
+	if m == nil || m.FinishedAt != nil || m.templateSent || m.templateUnconfirmed {
+		return TemplateReply{}, false
+	}
+	return TemplateReply{message: m.ID, command: m.CommandID}, true
 }
 
 // FollowUpSentTemplate is whether the turn of the follow-up under id sent its person a WhatsApp
