@@ -33,7 +33,7 @@ import Testing
             .subtracting(["tool_call."])
             .union(phases)
         let named: [AgentEvent.Kind] = [
-            .joined, .participantJoined, .participantLeft, .hearing, .heard, .decision, .responding,
+            .joined, .participantJoined, .participantLeft, .speechStarted, .speechStopped, .hearing, .heard, .decision, .responding,
             .responseDelta, .reasoningDelta, .uiDelta, .uiCompleted, .responded, .spoke, .turn,
             .delegated, .taskSettled, .taskCancelled, .toolCall, .toolCancel, .toolHeld, .toolStarted,
             .toolUpdated, .toolRan, .toolCallStarted, .toolCallProgress, .toolCallFinished,

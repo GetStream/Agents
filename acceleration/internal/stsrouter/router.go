@@ -72,6 +72,9 @@ type Request struct {
 	Target string
 	// LanguageHints narrow multilingual models.
 	LanguageHints []string
+	// Failed lists "provider/model" candidates already tried and known broken for this call,
+	// so recovery moves on to another candidate instead of redialling the same one.
+	Failed []string
 	// Tools are what the model may call. They are given as the session opens because
 	// some models take them then and never again.
 	Tools []llm.Tool
@@ -175,6 +178,7 @@ func (r *Router) Start(ctx context.Context, request Request) (*Session, error) {
 		Providers:       request.Options.Providers,
 		Realtime:        &streaming,
 		LanguageHints:   request.LanguageHints,
+		Failed:          request.Failed,
 		InputModalities: request.Options.InputModalities(),
 		Voice:           request.Options.Voice,
 		Tools:           request.Tools,
@@ -186,7 +190,8 @@ func (r *Router) Start(ctx context.Context, request Request) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	return newSession(ctx, provider, config, core.Owner(), r.Recorder(), r.backend, r.quota), nil
+	return newSessionWithSuppression(ctx, provider, config, core.Owner(), r.Recorder(), r.backend, r.quota,
+		off(request.Options.InputTranscript), off(request.Options.OutputTranscript)), nil
 }
 
 // declared reports the first thing a config promises of a model that the code behind it

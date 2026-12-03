@@ -48,6 +48,8 @@ public struct AgentEvent: Sendable, Hashable {
         public static let joined = Kind(rawValue: "joined")
         public static let participantJoined = Kind(rawValue: "participant_joined")
         public static let participantLeft = Kind(rawValue: "participant_left")
+        public static let speechStarted = Kind(rawValue: "speech_started")
+        public static let speechStopped = Kind(rawValue: "speech_stopped")
         public static let hearing = Kind(rawValue: "hearing")
         public static let heard = Kind(rawValue: "heard")
         public static let decision = Kind(rawValue: "decision")

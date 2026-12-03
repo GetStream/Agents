@@ -718,7 +718,7 @@ endpoints:
   token: ` + s.provider.URL + fakeprovider.PathToken + `
   mcp: ` + s.provider.URL + fakeprovider.PathMCP + `
 schemes: [` + scheme + `]
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
 ` + extra))
@@ -738,7 +738,7 @@ name: Fake
 endpoints:
   mcp: ` + s.provider.URL + fakeprovider.PathMCP + `
 schemes: [bearer]
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
 ` + extra)}}))

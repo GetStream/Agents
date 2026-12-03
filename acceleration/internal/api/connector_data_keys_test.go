@@ -49,7 +49,7 @@ category: Testing
 endpoints:
   mcp: https://mcp.datakeys.example/mcp
 schemes: [bearer]
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
 `)}}))

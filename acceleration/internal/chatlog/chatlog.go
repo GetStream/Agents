@@ -247,6 +247,8 @@ type message struct {
 	search bool
 	// pending says the model finished a reply with tools or delegated work still to come.
 	pending bool
+	// replace says text supersedes the reply accumulated so far rather than appending to it.
+	replace bool
 	// continues is the turn whose tools or delegated work a reply being started delivers.
 	continues string
 	artifacts []conversation.ArtifactAttachment
@@ -339,9 +341,9 @@ func (l *Log) Start(ctx context.Context) error {
 	return nil
 }
 
-// Record stores the speech in an agent event. Events that are not something somebody
+// Publish stores the speech in an agent event. Events that are not something somebody
 // said are ignored, so a caller can hand it every event without filtering.
-func (l *Log) Record(event agent.Event) {
+func (l *Log) Publish(event agent.Event) {
 	switch typed := event.(type) {
 	case agent.Responding:
 		if typed.TurnID != "" {
@@ -375,7 +377,7 @@ func (l *Log) Record(event agent.Event) {
 			l.enqueue(message{author: participantUser(typed.Participant), lineID: typed.LineID, kind: ignored, source: SourceSpeech})
 		}
 	case agent.ResponseDelta:
-		l.enqueue(message{author: l.agent, text: typed.Text, turnID: typed.TurnID, kind: piece, source: SourceAgent})
+		l.enqueue(message{author: l.agent, text: typed.Text, turnID: typed.TurnID, kind: piece, source: SourceAgent, replace: typed.Replace})
 	case agent.UIDelta:
 		if typed.TurnID != "" && typed.Delta != "" {
 			l.enqueue(message{author: l.agent, text: typed.Delta, turnID: typed.TurnID, kind: uiPiece, source: SourceAgent, uiFormat: typed.Format, uiVersion: typed.Version, uiMode: typed.Mode})
@@ -435,7 +437,7 @@ func (l *Log) Say(author User, text string) {
 
 // Reply queues something the agent wrote rather than said.
 //
-// It is separate from Record because a written answer is not an agent event: nothing was
+// It is separate from Publish because a written answer is not an agent event: nothing was
 // spoken, so no turn was started and no reply streamed. It is marked as the agent's all the
 // same, so answering a message in the channel does not read as a new message to answer.
 func (l *Log) Reply(text string) {
@@ -511,6 +513,7 @@ type replyState int
 
 const (
 	// replyStreaming is a reply receiving text or UI deltas while the model is still running.
+	//lint:ignore U1000 the zero value a new reply starts in, named for the states after it.
 	replyStreaming replyState = iota
 	// replyWaitingSpeech is a reply whose model text is finished, waiting for TTS to finish.
 	replyWaitingSpeech
@@ -559,7 +562,10 @@ type writer struct {
 	writing          map[string]*reply
 	interrupted      map[string]struct{}
 	interruptedOrder []string
-	lastUIFormat     string
+	// abandonedMessages remembers the Stream Chat message ID of an interrupted reply that
+	// was already written, so a trailing Responded updates it instead of posting a duplicate.
+	abandonedMessages map[string]string
+	lastUIFormat      string
 	lastUIContent    string
 	// listening is each line still being said, by listenKey, until it settles.
 	listening map[string]*reply
@@ -603,10 +609,11 @@ func newWriter(ctx context.Context, l *Log) *writer {
 		log: l,
 		// Server-side sends name their author, so a user the app has never seen has to
 		// exist before their first message.
-		known:       map[string]struct{}{l.agent.ID: {}},
-		writing:     map[string]*reply{},
-		interrupted: map[string]struct{}{},
-		listening:   map[string]*reply{},
+		known:             map[string]struct{}{l.agent.ID: {}},
+		writing:           map[string]*reply{},
+		interrupted:       map[string]struct{}{},
+		abandonedMessages: map[string]string{},
+		listening:         map[string]*reply{},
 		recent:      map[string]*turnRecord{},
 		heardLines:  map[string]heardLine{},
 		tools:       map[string]bool{},
@@ -628,7 +635,11 @@ func (w *writer) handle(queued message) {
 			return
 		}
 		writing := w.ensure(queued)
-		writing.text += queued.text
+		if queued.replace {
+			writing.text = queued.text
+		} else {
+			writing.text += queued.text
+		}
 	case uiPiece:
 		if w.isInterrupted(queued.turnID) {
 			return
@@ -999,7 +1010,9 @@ func (w *writer) markInterrupted(turnID string) {
 	w.interrupted[turnID] = struct{}{}
 	w.interruptedOrder = append(w.interruptedOrder, turnID)
 	for len(w.interruptedOrder) > interruptedKept {
-		delete(w.interrupted, w.interruptedOrder[0])
+		oldest := w.interruptedOrder[0]
+		delete(w.interrupted, oldest)
+		delete(w.abandonedMessages, oldest)
 		w.interruptedOrder = slices.Delete(w.interruptedOrder, 0, 1)
 	}
 }
@@ -1052,12 +1065,22 @@ func (w *writer) abandon(turnID, spoken string) {
 		more[purposeField] = named.purpose
 	}
 	if spoken != "" {
+		var target *reply
 		if started && writing.messageID != "" {
-			w.patchWith(writing, spoken, true, SourceAgent, more)
-			w.keep(turnID, posted{id: writing.messageID, author: writing.author, text: spoken, interrupted: true})
+			target = writing
+		} else if existingID := w.abandonedMessages[turnID]; existingID != "" {
+			target = &reply{messageID: existingID, author: w.log.agent, named: named}
+		}
+		if target != nil {
+			w.abandonedMessages[turnID] = target.messageID
+			w.patchWith(target, spoken, true, SourceAgent, more)
+			w.keep(turnID, posted{id: target.messageID, author: target.author, text: spoken, interrupted: true})
 			return
 		}
 		id := w.store(w.log.agent, spoken, SourceAgent, true, named)
+		if id != "" {
+			w.abandonedMessages[turnID] = id
+		}
 		w.keep(turnID, posted{id: id, author: w.log.agent, text: spoken, interrupted: true})
 		return
 	}
@@ -1066,6 +1089,7 @@ func (w *writer) abandon(turnID, spoken string) {
 	}
 	// Emptied and told what it was going to say in one write, so a transcript read between
 	// the two never finds the reply missing.
+	w.abandonedMessages[turnID] = writing.messageID
 	more[interruptedTextField] = cmp.Or(writing.generated, writing.text)
 	w.patchWith(writing, "", true, SourceAgent, more)
 	w.keep(turnID, posted{id: writing.messageID, author: writing.author, interrupted: true})

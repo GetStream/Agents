@@ -55,7 +55,7 @@ func (s *EventDestinationDataKeysSuite) TestACreateAndARotationSealTheSecretUnde
 	s.Equal(new(1), stored.SecretDataKeyVersion, "the rotation seals under the data key")
 	s.Equal(new(1), stored.PreviousSecretDataKeyVersion)
 
-	s.Require().NoError(s.forwarder.Forward(context.Background(), eventforward.Event{
+	s.Require().NoError(s.forwarder.Enqueue(context.Background(), eventforward.Event{
 		CustomerID: s.customerID(), ConnectorID: "slack_bot", Body: []byte(`{"type":"event_callback"}`),
 	}))
 	s.Require().Eventually(func() bool { return len(target.requests()) == 1 }, 5*time.Second, 10*time.Millisecond)

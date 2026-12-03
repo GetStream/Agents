@@ -595,7 +595,7 @@ inputs:
 schemes: [oauth2_code, test_key, test_absent]
 client:
   registration: [dcr]
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
 `))
