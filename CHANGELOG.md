@@ -10,6 +10,16 @@
 
 `RouterError.isServerSideOnly` says the router refused a path or field only a backend may send (403 `server_side_only`), as Swift's `AgentsError.isServerSideOnly` and Kotlin's `AgentsException.isServerSideOnly` do; another 403, such as a suspended account, is not. The README's snooze example counts 15 minutes from the task's pending `next_run_at` rather than from now, which the router refuses with `interval_too_short` when the run is further off, and it says to rename `Message`, `User`, `Call` and `RequestOptions` on import in an app that also imports them from `stream-chat` or `@stream-io/video-client`. `Branching`, the type the public `Responses` constructor takes, is exported; an app still reads a session's turns from `session.responses`.
 
+## Bug Fixes
+
+### JavaScript: a request, a Stream client or a guest goes only to the user it belongs to
+
+- **A 401 is retried only for the user the request was sent for.** Before, a request refused while `setUser` switched from Ada to Bob was sent again as Bob, with Ada's body. Now the 401 is final once another user is set, or none, on requests and on the session socket alike. The same user set again with a new token is still retried (Swift #2881).
+- **The app's own Stream Chat or Video client is refused after a sign-out.** Once the user signed out and nobody else signed in, `session.chat()`, `session.video()` and `VoiceSession` refuse a client still connected as the last user, with a `ConfigurationError`, rather than open their channel or join their call. An app that never calls `setUser`, as on a local router, is unaffected (Swift #2883).
+- **A guest signed out during a renewal stays signed out.** When `forgetGuest(store)` runs while `guestUser(store)` renews an expired guest, the renewed guest is not written back, and `guestUser` throws a `ConfigurationError` (Swift #2882).
+- **After `client.disconnect()`, a session opens its channel and call again** on connected clients rather than handing out the disconnected ones. A client built while a disconnect is still under way waits for it.
+- **A session opened before anybody signed in** (a local router) lets go with `reason: "signed_out"` once somebody does, as Swift's does.
+
 # v0.8.0
 
 This section also covers 0.7.0 and v0.7.1, which shipped without one.

@@ -479,9 +479,12 @@ export class Client {
       }
     }
 
-    // The token the last attempt carried, so a 401 forgets that one and not a newer one.
+    // The token the last attempt carried, so a 401 forgets that one and not a newer one, and
+    // the user it was sent for, read before the token, so a 401 is retried only as them.
     let sent: string | undefined;
+    let sentFor = "";
     const attempt = async (): Promise<Response> => {
+      sentFor = this.backend.userId;
       const credentials = await this.backend.headers(anonymously);
       sent = credentials["Authorization"]?.replace(/^Bearer /, "");
       const request: RequestInit = {
@@ -552,7 +555,7 @@ export class Client {
       // is asked for a fresh one and the request sent once more. Once: a second refusal is the
       // token being wrong rather than old, and asking again would only ask the app's backend
       // the same question in a loop.
-      if (response.status === 401 && !refreshed && !anonymously && this.backend.expireToken(sent)) {
+      if (response.status === 401 && !refreshed && !anonymously && this.backend.expireToken(sent, sentFor)) {
         refreshed = true;
         await response.body?.cancel();
         continue;
