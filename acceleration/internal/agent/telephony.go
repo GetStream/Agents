@@ -1084,8 +1084,9 @@ func (a *Agent) callTool(ctx context.Context, call llm.ToolCall) ([]llm.ContentP
 	return result, false, err
 }
 
-// errToolRoundsSpent refuses a native call made after the turn's last tool round, with the
-// note the cascade's last reply is given.
+// errToolRoundsSpent refuses a native call made after the turn's last tool round. It gives the
+// model the same AnswerNow note the cascade's last reply gets, without its final period, since
+// executeTool adds a sentence of its own after it.
 var errToolRoundsSpent = harness.Correctable(errors.New(strings.TrimSuffix(harness.AnswerNow, ".")))
 
 // notOffered is the refusal of a call for a tool the model was not offered. It names only the

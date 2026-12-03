@@ -187,8 +187,8 @@ type CallUpdater interface {
 type ToolFreeAnswerer interface {
 	// AnswersWithoutTools reports whether this session takes AnswerWithoutTools.
 	AnswersWithoutTools() bool
-	// AnswerWithoutTools is Answer, but the reply it asks for may call no tool. One that takes
-	// none returns ErrNoToolChoice.
+	// AnswerWithoutTools is Answer, but the reply it asks for may call no tool. A model that
+	// cannot do this returns ErrNoToolChoice.
 	AnswerWithoutTools(callID string, output string, err error) error
 }
 

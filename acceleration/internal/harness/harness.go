@@ -211,8 +211,8 @@ type Turn struct {
 	Generation uint64
 }
 
-// AnswerNow is the note a reply that Answers is given. A speech-to-speech model reads it as
-// the refusal of a call past the limit, since it has no note of its own.
+// AnswerNow tells the model to answer now without more tools. The cascade adds it to its last
+// reply; a speech-to-speech model gets it as the refusal of a tool call past the limit.
 const AnswerNow = "No more tools this turn: answer now from what the tools returned, " +
 	"and say plainly what you could not get."
 

@@ -869,8 +869,8 @@ func (s *STS) AnswerWithoutTools(callID string, output string, err error) error 
 	return s.answerCall(callID, output, err, &responseRequest{ToolChoice: "none"})
 }
 
-// answerCall returns what a tool produced and asks for the reply to it. A nil response leaves
-// that reply the session's tools and instructions.
+// answerCall sends what a tool produced and asks for the reply to it. With a nil response, that
+// reply keeps the session's tools and instructions.
 func (s *STS) answerCall(callID string, output string, err error, response *responseRequest) error {
 	if !s.capabilities.Tools {
 		return sts.ErrNoTools
