@@ -81,13 +81,13 @@ func SendFailure(code int) Failure {
 			"send an approved template instead"}
 	case 131049:
 		// Meta held back a marketing message to keep engagement healthy and says to wait at least 24 hours.
-		return Failure{Message: "WhatsApp did not deliver the template so that the person does not get too many " +
-			"marketing messages: do not send it again for 24 hours"}
+		return Failure{Message: "WhatsApp held the template back to protect the person from too many marketing messages: " +
+			"do not send it again for 24 hours"}
 	case 132000:
 		// The number of values did not match the template's parameters. Fill checked them, so the template most
 		// likely changed on Meta after it was read.
-		return Failure{Message: "the variables do not match the template on WhatsApp: read the template again and " +
-			"send its variables"}
+		return Failure{Message: "WhatsApp says the number of variables does not match the template: read the template again, " +
+			"then send a value for each of its variables"}
 	case 132001:
 		// The template does not exist in this language or is not approved.
 		return Failure{Message: "the template does not exist on WhatsApp in this language or is not approved: " +
@@ -99,9 +99,21 @@ func SendFailure(code int) Failure {
 		// The template was paused too many times and is disabled for good.
 		return Failure{Message: "the template is disabled on WhatsApp for good because of its low quality: " +
 			"use another template"}
+	case 131050:
+		// The person opted out of marketing messages from the business; Meta says not to retry.
+		return Failure{Message: "the person has chosen to stop receiving marketing messages from this business on " +
+			"WhatsApp: do not send this person a marketing template again"}
+	case 131026:
+		// Meta lists reasons on the recipient's side: not a WhatsApp number, terms not accepted, an old app.
+		return Failure{Message: "WhatsApp could not deliver the message to this person: ask them another way to check " +
+			"that they can use WhatsApp and have its latest version"}
+	case 132018:
+		// "There's an issue with the parameters in your template": Meta says to review the errors and resend.
+		return Failure{Message: "WhatsApp found an issue with the values sent for the template: read the template " +
+			"again and check each value"}
 	case 4, 80007, 130429, 131056, 131000, 131016:
-		// Rate limits (4 for the app, 80007 for the account, 130429 throughput, 131056 the same person too
-		// often), an unknown error (131000) and a service down for a while (131016): Meta says to try again later.
+		// Rate limits, an unknown error and a service that is down for a while. Meta says to try again later for
+		// all of them.
 		return Failure{Message: "WhatsApp could not send the template now: try again in a few minutes", Retry: true}
 	}
 	return Failure{Message: fmt.Sprintf("WhatsApp refused the template with error code %d", code)}

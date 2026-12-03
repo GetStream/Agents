@@ -20,13 +20,13 @@ func (s *SendFailureSuite) TestAClosedWindowIsNotRetried() {
 }
 
 func (s *SendFailureSuite) TestAMarketingMessageHeldBackWaitsADay() {
-	s.Equal(Failure{Message: "WhatsApp did not deliver the template so that the person does not get too many " +
-		"marketing messages: do not send it again for 24 hours"}, SendFailure(131049))
+	s.Equal(Failure{Message: "WhatsApp held the template back to protect the person from too many marketing messages: " +
+		"do not send it again for 24 hours"}, SendFailure(131049))
 }
 
 func (s *SendFailureSuite) TestAVariableCountMetaRefusesAsksToReadTheTemplateAgain() {
-	s.Equal(Failure{Message: "the variables do not match the template on WhatsApp: read the template again and " +
-		"send its variables"}, SendFailure(132000))
+	s.Equal(Failure{Message: "WhatsApp says the number of variables does not match the template: read the template again, " +
+		"then send a value for each of its variables"}, SendFailure(132000))
 }
 
 func (s *SendFailureSuite) TestATemplateMetaDoesNotHaveAsksForAnotherTemplate() {
@@ -51,6 +51,21 @@ func (s *SendFailureSuite) TestARateLimitOrAnOutageCanBeRetried() {
 	}
 }
 
+func (s *SendFailureSuite) TestAPersonWhoOptedOutOfMarketingIsNotMessagedAgain() {
+	s.Equal(Failure{Message: "the person has chosen to stop receiving marketing messages from this business on " +
+		"WhatsApp: do not send this person a marketing template again"}, SendFailure(131050))
+}
+
+func (s *SendFailureSuite) TestAMessageWhatsAppCannotDeliverAsksToCheckThePersonsWhatsApp() {
+	s.Equal(Failure{Message: "WhatsApp could not deliver the message to this person: ask them another way to check " +
+		"that they can use WhatsApp and have its latest version"}, SendFailure(131026))
+}
+
+func (s *SendFailureSuite) TestATemplateParameterIssueAsksToCheckEachValue() {
+	s.Equal(Failure{Message: "WhatsApp found an issue with the values sent for the template: read the template " +
+		"again and check each value"}, SendFailure(132018))
+}
+
 func (s *SendFailureSuite) TestAnyOtherCodeIsNamedAndNotRetried() {
-	s.Equal(Failure{Message: "WhatsApp refused the template with error code 131026"}, SendFailure(131026))
+	s.Equal(Failure{Message: "WhatsApp refused the template with error code 131037"}, SendFailure(131037))
 }
