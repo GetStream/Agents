@@ -192,7 +192,20 @@ func (s *ShardRouteSuite) TestNegativeOptionsAreRefused() {
 func (s *ShardRouteSuite) TestATaskLargerThanTheLimitIsRefusedBeforeItIsQueued() {
 	prefix := `{"task_type":"test:peer_event","pad":"`
 	suffix := `","payload":{"id":"1"}}`
-	s.refused(prefix + strings.Repeat("a", bodyLimit+1-len(prefix)-len(suffix)) + suffix)
+	body := prefix + strings.Repeat("a", bodyLimit+1-len(prefix)-len(suffix)) + suffix
+	s.refused(body)
+
+	_, err := s.accept(body)
+	refused, _ := errors.AsType[*RefusedError](err)
+	s.Require().NotNil(refused)
+	s.Equal("the task is larger than 2097152 bytes", refused.Message)
+}
+
+func (s *ShardRouteSuite) TestARefusedOptionNamesTheRangeItMustBeIn() {
+	_, err := s.accept(`{"task_type":"test:peer_event","max_retry":21,"payload":{"id":"1"}}`)
+	refused, _ := errors.AsType[*RefusedError](err)
+	s.Require().NotNil(refused)
+	s.Equal("max_retry must be between 0 and 20", refused.Message)
 }
 
 func (s *ShardRouteSuite) TestATaskTheBrokerCannotTakeIsAFailureNotARefusal() {

@@ -1,6 +1,6 @@
 // Package shardroute queues a task in the shard it belongs to. NewManager wraps a
 // tasks.Manager so that a task published with tasks.InShards for another shard is sent to
-// a router of that shard, and Receiver is what that router queues it with.
+// a router of that shard, and Receiver accepts the task on that router.
 package shardroute
 
 import (
@@ -11,11 +11,10 @@ import (
 )
 
 const (
-	// TaskEnqueuePath is the peer-only RPC for queueing a shard-scoped or global
-	// async task on the receiving shard's broker.
+	// TaskEnqueuePath is where a router of another shard sends a task, unless the task
+	// is on the events queue. Only peers (node.Forwarded) reach it.
 	TaskEnqueuePath = "/internal/tasks/enqueue"
-	// EventDispatchPath is the peer-only RPC alias for dispatching events onto the
-	// receiving shard's events queue.
+	// EventDispatchPath is the same route for a task on the events queue.
 	EventDispatchPath = "/internal/events/dispatch"
 
 	bodyLimit = 2 << 20

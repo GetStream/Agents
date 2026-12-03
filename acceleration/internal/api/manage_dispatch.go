@@ -18,7 +18,7 @@ func (s *Server) acceptTaskForPeer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.taskReceiver == nil {
-		writeError(w, unavailable("this router has no async dispatcher, so it cannot take the task; send it to a router in the shard that runs async tasks"))
+		writeError(w, unavailable("this router does not accept tasks from other shards; send the task to another router of this shard"))
 		return
 	}
 	accepted, err := s.taskReceiver.Accept(r.Context(), r.Body)
@@ -27,8 +27,8 @@ func (s *Server) acceptTaskForPeer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		s.logger.ErrorContext(r.Context(), "internal async enqueue failed", "error", err)
-		writeError(w, unavailable("could not enqueue the task; try again, and if it keeps failing check that the shard's Redis is reachable"))
+		s.logger.ErrorContext(r.Context(), "could not queue a task another shard sent", "error", err)
+		writeError(w, unavailable("this router could not queue the task; send it again"))
 		return
 	}
 	writeJSON(w, accepted)

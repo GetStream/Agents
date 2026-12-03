@@ -134,7 +134,7 @@ func (m *manager) forward(ctx context.Context, shard, path string, body []byte) 
 
 // encode is the request that queues t with resolved on another shard, and its path.
 func encode(t tasks.Task, resolved tasks.EnqueueOptions) (string, []byte, error) {
-	// A router queues what it receives with the receiver's default retention.
+	// The request has no field for a retention, so the router of the other shard would drop it.
 	if resolved.Retention > 0 {
 		return "", nil, stack.Wrap(fmt.Errorf("shardroute: task %s sets a retention, and a task sent to another shard cannot carry one", t.TaskType()))
 	}

@@ -352,8 +352,9 @@ type Options struct {
 	// events, post-call hooks, episode cards, controller tasks). Nil falls back to legacy
 	// inline/SQL paths in unit tests that do not supply a task manager.
 	Tasks tasks.Manager
-	// TaskReceiver queues the tasks that routers of other shards send here
-	// (/internal/tasks/enqueue and /internal/events/dispatch). Nil answers them 503.
+	// TaskReceiver accepts the tasks that routers of other shards send to this one
+	// (/internal/tasks/enqueue and /internal/events/dispatch). Without it, this router
+	// answers them 503.
 	TaskReceiver *shardroute.Receiver
 	Logger       *slog.Logger
 }
