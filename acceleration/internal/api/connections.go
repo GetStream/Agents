@@ -104,7 +104,7 @@ func (*Connection) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.S
 // ConnectionOwner is whose a connection is.
 type ConnectionOwner struct {
 	Type   ConnectionOwnerType `json:"type"`
-	UserID string              `json:"user_id,omitempty" doc:"The user, for a user-owned connection only. It must be the user the backend acts for, named by X-Stream-User-Id."`
+	UserID string              `json:"user_id,omitempty" doc:"The user, for a user-owned connection only. It must be the user the backend acts for, named in user_id in its token."`
 }
 
 func (*ConnectionOwner) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
@@ -182,11 +182,11 @@ func (*ConnectionRequest) TransformSchema(_ huma.Registry, schema *huma.Schema) 
 type ConnectionPage struct {
 	Items      []Connection `json:"items"`
 	HasMore    bool         `json:"has_more"`
-	NextCursor *string      `json:"next_cursor,omitempty" doc:"Pass as cursor for the next page, with the same owner_type and connector_id (an omitted owner_type is app) and the same X-Stream-User-Id, or again none. Absent on the last one."`
+	NextCursor *string      `json:"next_cursor,omitempty" doc:"Pass as cursor for the next page, with the same owner_type and connector_id (an omitted owner_type is app) and a token naming the same user_id, or again none. Absent on the last one."`
 }
 
 type listConnectionsRequest struct {
-	OwnerType   optionalParam[ConnectionOwnerType] `query:"owner_type" doc:"app lists the app's own; user lists those of the user the backend acts for, named by X-Stream-User-Id, or every user's when it names none. Omitted is app."`
+	OwnerType   optionalParam[ConnectionOwnerType] `query:"owner_type" doc:"app lists the app's own; user lists those of the user the backend acts for, named in user_id in its token, or every user's when it names none. Omitted is app."`
 	ConnectorID string                             `query:"connector_id" doc:"Keeps one connector's."`
 	// 200 and 25 are store.ConnectionLimit's.
 	Limit  int    `query:"limit" minimum:"1" maximum:"200" doc:"Up to 200. Omitted is 25."`
@@ -228,7 +228,7 @@ func (s *Server) registerConnections(api huma.API) {
 		Description: "A pending connection to one account at a connector, made from the " +
 			"connector's newest revision. An app-owned connection is the app's, for any of its " +
 			"agents. A user-owned one is the user's the backend acts for: owner.user_id must be " +
-			"the user X-Stream-User-Id names. Credentials are added afterwards. A deployment " +
+			"the user_id its token names. Credentials are added afterwards. A deployment " +
 			"with connectors off refuses every create.\n\n" +
 			"Server-side only: it needs a server-side token, so it cannot be reached from an " +
 			"end user's device.",

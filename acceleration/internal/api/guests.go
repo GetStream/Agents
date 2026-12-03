@@ -61,7 +61,7 @@ const newGuestsPrefix = "guests:new:"
 // gives a guest coming back a fresh token.
 //
 // Called by the app's backend. Stream's hosted gateway answers a caller with no token
-// (Stream-Auth-Type: anonymous) with a 401 on every route, this one included, so a page cannot
+// with a 401 on every route, this one included, so a page cannot
 // mint its own guest there: it asks its backend, which mints the guest with the app's secret
 // and hands the page the token (CHA-7265). A router reached without that gateway still takes
 // the call from a page holding only the app's key, unless the app turned anonymous callers

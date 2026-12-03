@@ -1731,7 +1731,7 @@ pub struct AuditEntry {
     ///Who made it, as their client named them. Absent for a change nobody signed, such as a process syncing on startup.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub actor_id: ::std::option::Option<::std::string::String>,
-    ///Their name, as their client named them. Never an email address: the only one the router keeps is the one a backend says its user signs in with, X-Stream-User-Email, which no audit entry names.
+    ///Their name, as their client named them. Never an email address: the only one the router keeps is the email a connection's authorization is started with, which no audit entry names.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub actor_name: ::std::option::Option<::std::string::String>,
     ///The agent the change was to or under. Absent for a resource that belongs to no agent, such as a router.
@@ -3758,7 +3758,7 @@ pub struct ConnectionLastValidation {
 pub struct ConnectionOwner {
     #[serde(rename = "type")]
     pub type_: ConnectionOwnerType,
-    ///The user, for a user-owned connection only. It must be the user the backend acts for, named by X-Stream-User-Id.
+    ///The user, for a user-owned connection only. It must be the user the backend acts for, named in user_id in its token.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub user_id: ::std::option::Option<::std::string::String>,
 }
@@ -3814,7 +3814,7 @@ pub struct ConnectionPage {
     pub has_more: bool,
     #[serde(deserialize_with = "::std::option::Option::deserialize")]
     pub items: ::std::option::Option<::std::vec::Vec<Connection>>,
-    ///Pass as cursor for the next page, with the same owner_type and connector_id (an omitted owner_type is app) and the same X-Stream-User-Id, or again none. Absent on the last one.
+    ///Pass as cursor for the next page, with the same owner_type and connector_id (an omitted owner_type is app) and a token naming the same user_id, or again none. Absent on the last one.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub next_cursor: ::std::option::Option<::std::string::String>,
 }
@@ -5163,7 +5163,7 @@ pub struct CreateSessionRequest {
     ///An agent config to start from. Everything else in this request overrides what the config says, so a caller can reuse a configuration and still change one thing about this call.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub config_id: ::std::option::Option<::std::string::String>,
-    ///The connection to use for each of the agent config's connector bindings chosen per session (connection.type session), by its alias. Each must be the verified caller's own connection to the binding's connector: an end user's, or the one a backend names with X-Stream-User-Id, never an anonymous caller's or a guest's. A binding with a fixed connection cannot be given one here, and an alias the config does not declare is refused. A session binding given none here uses the caller's own connection to its connector when exactly one of theirs is connected. Otherwise, with none connected or more than one, a required binding fails the session; an optional one is left out and reported with a connector_unavailable event (no_selection). A fork chooses the same connections again, against the config as it is then and the caller asking for the fork.
+    ///The connection to use for each of the agent config's connector bindings chosen per session (connection.type session), by its alias. Each must be the verified caller's own connection to the binding's connector: an end user's, or that of the user a backend's token names in user_id, never an anonymous caller's or a guest's. A binding with a fixed connection cannot be given one here, and an alias the config does not declare is refused. A session binding given none here uses the caller's own connection to its connector when exactly one of theirs is connected. Otherwise, with none connected or more than one, a required binding fails the session; an optional one is left out and reported with a connector_unavailable event (no_selection). A fork chooses the same connections again, against the config as it is then and the caller asking for the fork.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub connector_bindings: ::std::option::Option<::std::vec::Vec<SessionConnectorBinding>>,
     ///Older history was omitted from the model context.

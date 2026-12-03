@@ -632,9 +632,9 @@ func documentHandWritten(api huma.API) {
 				"with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash " +
 				"(%5C), which a provider could resolve to leave api_base, is refused. The body is at " +
 				"most 1 MiB. Point a provider's own SDK at this URL as its base " +
-				"URL, with a server-side token as its token and X-Api-Key and Stream-Auth-Type as extra " +
-				"headers. An app-owned connection is the app's backend's; a user-owned one is reached " +
-				"only by a backend acting for that user (X-Stream-User-Id). Each call that is sent " +
+				"URL, with a server-side token as its token and api_key in the query where the router " +
+				"asks for one. An app-owned connection is the app's backend's; a user-owned one is reached " +
+				"only by a backend acting for that user (user_id in its token). Each call that is sent " +
 				"leaves one proxy_call audit row.\n\n" +
 				"Server-side only: it needs a server-side token, so it cannot be reached from an end " +
 				"user's device.",

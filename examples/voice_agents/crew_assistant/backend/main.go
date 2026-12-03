@@ -144,8 +144,12 @@ var events = map[string]struct{ title, instructions string }{
 // agentSpeaksFirst has the agent say what instructions ask for in userID's conversation, about an
 // event or a decision, by creating a scheduled task in it and running it now.
 func agentSpeaksFirst(ctx context.Context, userID, sessionID, title, instructions, timezone string) (string, error) {
-	// The create names the user; running and deleting the task reach it as the backend.
+	// The create names the user in its token; running and deleting the task reach it as the backend.
 	client, err := stream.Backend{}.Client()
+	if err != nil {
+		return "", err
+	}
+	forUser, err := stream.Backend{ActingFor: userID}.Client() //nolint:staticcheck // SA1019: no SDK call creates a task
 	if err != nil {
 		return "", err
 	}
@@ -154,8 +158,7 @@ func agentSpeaksFirst(ctx context.Context, userID, sessionID, title, instruction
 	if timezone != "" {
 		zone = &timezone
 	}
-	created, err := client.CreateScheduledTaskWithResponse(ctx,
-		&acceleration.CreateScheduledTaskParams{XStreamUserId: &userID},
+	created, err := forUser.CreateScheduledTaskWithResponse(ctx,
 		acceleration.CreateScheduledTaskJSONRequestBody{
 			Title:        title,
 			Instructions: instructions,
