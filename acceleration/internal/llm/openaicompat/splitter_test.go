@@ -404,6 +404,101 @@ func (s *SplitterSuite) TestBareCallFollowedByPartialCloseMarkerAtEOFConfirmsCal
 	}
 }
 
+// streamToolCalls feeds input to a splitter size bytes at a time. It returns the most text the splitter held back at any
+// point (what it was given less what it returned), then what came out in total.
+func (s *SplitterSuite) streamToolCalls(tools []string, input string, size int) (held int, text string, calls []string) {
+	splitter := newToolCallSplitter(tools)
+	var out strings.Builder
+	for fed := 0; fed < len(input); {
+		end := min(fed+size, len(input))
+		t, c := splitter.Write(input[fed:end])
+		out.WriteString(t)
+		calls = append(calls, c...)
+		fed = end
+		held = max(held, fed-out.Len())
+	}
+	t, c, unfinished := splitter.Flush()
+	s.Empty(unfinished)
+	out.WriteString(t)
+	return held, out.String(), append(calls, c...)
+}
+
+// longestHeld is the most the splitter holds while it waits for the end of a tool name: the open marker, a call prefix
+// and a name of the longest length.
+var longestHeld = len(toolCallOpen) + len("call:") + maxToolNameLen
+
+func (s *SplitterSuite) TestALongToolNameWithNoBraceIsNotHeldBack() {
+	input := toolCallOpen + "call:" + strings.Repeat("a", 64<<10)
+	held, text, calls := s.streamToolCalls([]string{"get_weather"}, input, 4)
+	s.LessOrEqual(held, longestHeld)
+	s.Equal(input, text)
+	s.Empty(calls)
+}
+
+func (s *SplitterSuite) TestManySpacesAfterTheOpenMarkerAreNotHeldBack() {
+	input := toolCallOpen + "call:" + strings.Repeat(" ", 64<<10)
+	held, text, calls := s.streamToolCalls([]string{"get_weather"}, input, 4)
+	s.LessOrEqual(held, longestHeld)
+	s.Equal(input, text)
+	s.Empty(calls)
+}
+
+func (s *SplitterSuite) TestManySpacesAfterACallPrefixWithNoMarkerAreNotHeldBack() {
+	input := "call:" + strings.Repeat(" ", 64<<10)
+	held, text, calls := s.streamToolCalls([]string{"get_weather"}, input, 4)
+	s.LessOrEqual(held, len("call:")+maxToolNameLen)
+	s.Equal(input, text)
+	s.Empty(calls)
+}
+
+func (s *SplitterSuite) TestAToolCallSplitAcrossChunksIsStillMade() {
+	input := `<|tool_call>call:get_weather{city:<|"|>Paris<|"|>}<tool_call|> and then some text`
+	for _, size := range []int{1, 3, len(input)} {
+		_, text, calls := s.streamToolCalls([]string{"get_weather"}, input, size)
+		s.Equal([]string{`get_weather{city:<|"|>Paris<|"|>}`}, calls)
+		s.Equal(" and then some text", text)
+	}
+}
+
+func (s *SplitterSuite) TestAToolNameAtTheCapIsStillACall() {
+	name := strings.Repeat("a", maxToolNameLen)
+	for _, input := range []string{
+		toolCallOpen + "call:" + name + "{x:1}",
+		toolCallOpen + "call:" + strings.Repeat(" ", 20) + name[:maxToolNameLen-20] + "{x:1}",
+	} {
+		for _, size := range []int{1, 7, len(input)} {
+			_, text, calls := s.streamToolCalls([]string{"get_weather"}, input, size)
+			s.Equal([]string{strings.TrimLeft(input[len(toolCallOpen+"call:"):], " ")}, calls)
+			s.Empty(text)
+		}
+	}
+}
+
+func (s *SplitterSuite) TestAToolNameOverTheCapIsTextHoweverItIsChunked() {
+	for _, input := range []string{
+		toolCallOpen + "call:" + strings.Repeat("a", maxToolNameLen+1) + "{x:1}",
+		toolCallOpen + "call:" + strings.Repeat(" ", 100) + strings.Repeat("a", 40) + "{x:1}",
+	} {
+		for _, size := range []int{1, 7, len(input)} {
+			_, text, calls := s.streamToolCalls([]string{"get_weather"}, input, size)
+			s.Equal(input, text)
+			s.Empty(calls)
+		}
+	}
+}
+
+func (s *SplitterSuite) TestAnOfferedToolLongerThanTheCapIsStillCalled() {
+	tool := strings.Repeat("b", maxToolNameLen+72)
+	for _, input := range []string{
+		toolCallOpen + "call:" + tool + "{x:1}",
+		"call:" + tool + "{x:1}",
+	} {
+		_, text, calls := s.streamToolCalls([]string{tool}, input, 1)
+		s.Equal([]string{tool + "{x:1}"}, calls)
+		s.Empty(text)
+	}
+}
+
 func (s *SplitterSuite) TestChannelHeaderSplitAcrossAnyBoundaryStripsThoughtHeader() {
 	input := "Hi <|channel>thought\nsecret plan<channel|>Done"
 
