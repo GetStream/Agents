@@ -140,14 +140,20 @@ func (s *Server) deliverOnThread(ctx context.Context, delivery scheduledDelivery
 			return "", "", turn.Err()
 		}
 	}
+	var sendErr error
 	if err == nil {
-		if err = s.channelBridge.Send(reply); err != nil {
-			err = threadUnreachable(err)
+		if sendErr = s.channelBridge.Send(reply); sendErr != nil {
+			err = threadUnreachable(sendErr)
 		}
 	}
 	// A template the turn sent reached the person even when its text did not: past WhatsApp's
 	// window the bridge sends no text, and a turn may write none besides the template.
 	if err != nil && found.FollowUpSentTemplate(delivery.CommandID) {
+		// Past the window the text is never sent, so only another refusal is worth a line.
+		if sendErr != nil && !errors.Is(sendErr, channelbridge.ErrOutsideWindow) {
+			s.logger.Warn("a scheduled task's template went out, but its reply could not be sent",
+				"task", delivery.TaskID, "run", delivery.RunID, "error", sendErr)
+		}
 		return personalThreads[thread.ConnectorID], found.ID(), nil
 	}
 	if err != nil {

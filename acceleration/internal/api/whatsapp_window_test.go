@@ -5,6 +5,7 @@ package api
 import (
 	"context"
 	"errors"
+	"net/http"
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge"
@@ -61,6 +62,7 @@ func (s *WhatsAppChannelSuite) TestATaskPastTheWindowReachesThePersonAsATemplate
 	s.toldTheModel("WhatsApp will not deliver the text you write now. Only a template you send with send_whatsapp_template reaches them.")
 	s.Never(func() bool { return len(s.meta.sent()) > 2 }, dropped, 20*time.Millisecond,
 		"the reply to the schedule and the template, and not the turn's text")
+	s.NotContains(s.logged.String(), unsentAfterTemplate, "a text the window keeps back is no failure")
 }
 
 // An attempt tried again after one whose turn sent the template reads that back, and is delivered
@@ -154,6 +156,28 @@ func (s *WhatsAppChannelSuite) TestATaskInsideTheWindowOnALineWithTemplatesSends
 	s.Equal("whatsapp", deliveredTo)
 	s.Equal("Done.", s.took(2)[1].text)
 	s.False(s.heardAny("WhatsApp will not deliver"))
+}
+
+// unsentAfterTemplate is the warning for a scheduled turn whose template went out and whose
+// text the line refused.
+const unsentAfterTemplate = "a scheduled task's template went out, but its reply could not be sent"
+
+// Inside the window a turn may send a template and text. When Meta refuses the text, the run is
+// still delivered, since the template reached the person, and the refusal is logged. Defect caught:
+// the refusal dropped with no trace.
+func (s *WhatsAppChannelSuite) TestATemplateThatWentOutWithATextMetaRefusedIsDeliveredAndLogged() {
+	task, _ := s.templateTask(s.digits(), "16505551234", confirmationTemplate)
+	s.planTool("send_whatsapp_template", orderCall(orderVariables))
+	s.meta.mu.Lock()
+	s.meta.textRefusal = &metaRefusal{status: http.StatusBadRequest, body: `{"error": {"message": "synthetic refusal", "code": 100}}`}
+	s.meta.mu.Unlock()
+
+	_, deliveredTo, err := s.deliverTask(task)
+
+	s.Require().NoError(err)
+	s.Equal("whatsapp", deliveredTo)
+	s.Len(s.templatesSent(), 1)
+	s.Contains(s.logged.String(), unsentAfterTemplate)
 }
 
 // A reply past the window, such as one in a session a caller keeps open on the thread, is not sent
