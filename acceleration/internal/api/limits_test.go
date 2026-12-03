@@ -636,9 +636,9 @@ func TestSelfHostedLimitsSuite(t *testing.T) {
 }
 
 func (s *SelfHostedLimitsSuite) SetupSuite() {
-	s.RouterSuite.SetupSuite()
 	s.between = &beforeQuery{}
-	s.store.GlobalDB().AddQueryHook(s.between)
+	s.queryHooks = append(s.queryHooks, s.between)
+	s.RouterSuite.SetupSuite()
 }
 
 func (s *SelfHostedLimitsSuite) SetupTest() {

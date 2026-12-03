@@ -65,7 +65,7 @@ One word, one meaning, in code, docs and API alike.
 | reason | The short code a failed or missed run records; the full error goes to the logs only | `Reason*` constants (`scheduler.go:105`), `Failure.Reason` | `user_on_call`, `not_answered`, `task_paused` |
 | final | A failure another attempt would only repeat, or that would ring the user again: not retried | `Failure.Final`, `undeliveredFinally` | `not_answered`, `already_called` |
 | quiet hours | The part of the user's local day an occurrence is held through: `{start, end}` as "22:00", read in the task's zone; an end that does not read after the start (earlier or equal) wraps midnight | `QuietEnd` (`quiet.go:46`), `ScheduledTaskQuietHours` | `{"start": "22:00", "end": "07:00"}` |
-| schedule, RRULE subset | `at` or `in`, an optional `repeat` (FREQ DAILY, WEEKLY, MONTHLY, YEARLY; INTERVAL; BYDAY; BYMONTHDAY; COUNT ≤ 1000) and `until`, an inclusive local date. `start_local` is stored as the wall clock with no zone; a `next_run_at` that reads as it is its instant, so a fall-back hour's second pass survives `FromStored` (AI-1563). A repeat created with its start passed starts at its first occurrence after now, COUNT counted from there (`FromNow`, AI-1564); a reschedule that moves the start counts the same way, one that sends the stored start back (a reword, a repeat or until edit) keeps counting from it; a time of day alone (`09:00`) equal to the stored one is the stored start (`StoredClock`), a different one is a move (`MovesStartFrom`, AI-2018: `TestAStartMovesOnlyWhenItsClockReadingDiffers`, `TestARescheduleToAStartPassedRunsItsWholeCountFromNow`, `TestAnEditThatSendsTheStartBackKeepsCountingFromIt`, `TestAnEditResendingTheStoredTimeOfDayKeepsCountingFromTheStoredStart`, `TestTheAgentResendingTheStoredTimeOfDayKeepsCountingFromTheStoredStart`) | `Input`, `Schedule`, `Parse`, `FromStored`, `parseRepeat` (`scheduling.go:436`) | `at: "09:00"`, `repeat: "FREQ=MONTHLY;BYDAY=-1FR"`: last Friday of every month |
+| schedule, RRULE subset | `at` or `in`, an optional `repeat` (FREQ DAILY, WEEKLY, MONTHLY, YEARLY; INTERVAL ≤ 1000 when written, see Rules; BYDAY; BYMONTHDAY; COUNT ≤ 1000) and `until`, an inclusive local date. `start_local` is stored as the wall clock with no zone; a `next_run_at` that reads as it is its instant, so a fall-back hour's second pass survives `FromStored` (AI-1563). A repeat created with its start passed starts at its first occurrence after now, COUNT counted from there (`FromNow`, AI-1564); a reschedule that moves the start counts the same way, one that sends the stored start back (a reword, a repeat or until edit) keeps counting from it; a time of day alone (`09:00`) equal to the stored one is the stored start (`StoredClock`), a different one is a move (`MovesStartFrom`, AI-2018: `TestAStartMovesOnlyWhenItsClockReadingDiffers`, `TestARescheduleToAStartPassedRunsItsWholeCountFromNow`, `TestAnEditThatSendsTheStartBackKeepsCountingFromIt`, `TestAnEditResendingTheStoredTimeOfDayKeepsCountingFromTheStoredStart`, `TestTheAgentResendingTheStoredTimeOfDayKeepsCountingFromTheStoredStart`) | `Input`, `Schedule`, `Parse`, `FromStored`, `parseRepeat` (`scheduling.go:592`) | `at: "09:00"`, `repeat: "FREQ=MONTHLY;BYDAY=-1FR"`: last Friday of every month |
 | zone resolution | Which IANA zone a new task takes, first match wins: the call's argument, the session's, `users.timezone`, the config's `default_timezone`; none is `timezone_unknown`. `Local` is refused | `ResolveZone` (`scheduling.go:153`), `LoadZone` | Session opened with `timezone: "America/New_York"`, no argument: the task is in New York time |
 | due | When an occurrence came due, or when the hold on it ended; the worker's missed check and the call grace count lateness from it. The prompt's `due=` and `late=` count from the run's `scheduled_for` instead, or for a one-shot's scheduled run from its one occurrence, so a run an edit re-dued still states when it was due (`scheduledPrompt`, AI-1597) | `scheduledDelivery.Due`, `Scheduler.missed` | Held until 07:00: a 07:05 delivery is 5 min late to the worker, not 7 h 35 min |
 | command id | The id the follow-up turn is sent under, so a conversation runs it once | `"st_" + run.ID` (`DeliverScheduledTask`); a call's turn adds `_call`; a turn run again adds `_r1` (`replyCommand`) | `st_01JB...`, `st_01JB..._r1` |
@@ -137,6 +137,38 @@ Each rule names the test that fails when it breaks. Suites: `SchedulerSuite`
   `TestSchedulerSuite/TestARunWhoseCallMayHaveCarriedItOutKeepsTheFailureStreak`,
   `TestSchedulerSuite/TestAOneShotWhoseCallMayHaveCarriedItOutIsCompletedNotFailed`,
   `TestSchedulerSuite/TestAnOccurrenceSettledAsCalledAlreadyBeforeItsAdvanceKeepsTheFailureStreak`.
+- **A run that panics is recorded, and the worker goes on.** The occurrence is failed and the
+  panic counts as one more failure; the task moves on as after any other failure: a repeat to
+  its next occurrence, failed at the fifth in a row, a one-shot failed. The recover writes only a
+  run still running, so a run a pause wrote missed meanwhile keeps it. A run by hand that panics
+  is recorded failed; one whose outcome was written first keeps it.
+  `TestAPanicInARunIsLoggedUnderItsTaskAndDoesNotEndTheProcess` (unit),
+  `TestSchedulerSuite/TestARunThatPanicsFailsLikeAnyFailureAndTheWorkerDeliversTheOthers`,
+  `TestSchedulerSuite/TestAFifthFailureInARowThatPanicsFailsTheTask`,
+  `TestSchedulerSuite/TestAOneShotWhoseRunPanicsFails`,
+  `TestSchedulerSuite/TestARunThatPanicsAfterAPauseWroteItMissedStaysMissed`,
+  `TestScheduledTasksSuite/TestARunByHandThatPanicsIsRecordedFailed`,
+  `TestStoreSuite/TestARunByHandFinishedAlreadyKeepsItsOutcome`.
+- **INTERVAL is capped at 1000 where it is written, not where it is read.** `Parse` (a create, an
+  edit, the agent's tools) refuses more than `maxInterval`. `FromStored` reads up to
+  `maxStoredInterval` (MaxInt32, exact with a 64-bit int), so a task stored before the cap keeps
+  running at its interval; past that, where rrule-go's month sum overflows and panics or its
+  weekly step wraps round, the task does not read and is paused as unreadable. An edit that
+  leaves the repeat as it is (the agent's update with no `repeat`, or a PATCH that sends the
+  stored one back) passes it as `Input.StoredRepeat`, and `Parse` reads that same rule up to
+  `maxStoredInterval`, so a task stored past the cap can still be moved; a repeat that differs is
+  held to the cap.
+  `TestAnIntervalOfAThousandIsTheMostANewRepeatTakes`,
+  `TestAMonthlyIntervalNearTheIntegerLimitIsRefused`,
+  `TestAStoredRepeatWithAnIntervalPastTheNewCapStillRuns`,
+  `TestAnEditKeepingAStoredIntervalPastTheCapTakesItAndANewOneIsRefused`,
+  `TestAStoredIntervalUpToTheMostExpandsForEveryFrequency`,
+  `TestAStoredIntervalThatWouldOverflowDoesNotRead` (unit),
+  `TestSchedulerSuite/TestATaskStoredWithAnIntervalPastTheNewCapIsDeliveredAndMovesOn`,
+  `TestSchedulerSuite/TestATaskStoredWithAnIntervalThatWouldOverflowIsPausedAsUnreadable`,
+  `TestScheduledTasksSuite/TestATaskStoredWithAnIntervalPastTheCapReadsBackAndANewOneIsRefused`,
+  `TestScheduledTasksSuite/TestTheAgentMovesATaskStoredWithAnIntervalPastTheCap`,
+  `TestScheduledTasksSuite/TestTheAgentGivingANewRepeatPastTheIntervalCapIsRefused`.
 - **A final failure is not retried.** `TestSchedulerSuite/TestAFinalFailureIsNotRetried`,
   `TestScheduledTasksSuite/TestAnOccurrenceIsFinalOnlyWhenEveryChannelsFailureIs`.
 - **Quiet hours hold, never fail, and age counts from the hold's end.** A run made by hand is

@@ -125,8 +125,8 @@ class AgentConfigRequest:
             run.
         scheduling (AgentScheduling | Unset): Whether the agent may schedule tasks for its users, and the defaults those
             tasks take.
-        search (str | Unset): What the agent finds out today's answers with, as a provider/model or a capability
-            shortcut. Empty leaves the default, and a deployment that routes no search offers the tool to nobody either way.
+        search (str | Unset): The model that the agent searches the web with, as a provider/model or a shortcut such as
+            search-fast. Send none to give the agent no search tool. If you do not send it, the agent uses search-fast.
         skills (list[str] | Unset): Skill names, either the customer's own or one of the built-in think, recall and
             explain. Omit for the built-in set.
         sts (str | Unset): A speech-to-speech target: one native audio model that hears the caller and speaks back.

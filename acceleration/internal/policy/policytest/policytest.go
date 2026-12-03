@@ -38,6 +38,12 @@ type Money struct {
 // settings changed. It skips the test without Postgres.
 func Start(t testing.TB, name string, change ...func(*policy.Settings)) *Money {
 	t.Helper()
+	return start(t, name, nil, change...)
+}
+
+// start is Start with migrated called on the store before anything queries it.
+func start(t testing.TB, name string, migrated func(*store.Store), change ...func(*policy.Settings)) *Money {
+	t.Helper()
 	dsn := os.Getenv("ROUTER_POSTGRES_DSN")
 	if dsn == "" {
 		t.Skip("ROUTER_POSTGRES_DSN not set")
@@ -46,6 +52,9 @@ func Start(t testing.TB, name string, change ...func(*policy.Settings)) *Money {
 	opened, err := store.Open(testenv.Database(dsn, name))
 	require.NoError(t, err)
 	require.NoError(t, opened.Migrate(ctx))
+	if migrated != nil {
+		migrated(opened)
+	}
 	t.Cleanup(func() { _ = opened.Close() })
 	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
 	service := usagetest.Start(t, usagetest.Options{

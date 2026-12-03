@@ -40,7 +40,7 @@ and billing as a direct API call.
 | `internal/phone/didww`  | Sells numbers and cannot dial: it has no call control API at all    |
 | `internal/store`     | Postgres and Redis state, one repository per model; migrations in `migrations/global` and `migrations/shard` |
 | `internal/live`      | Redis via rueidis: provider health and live per-customer counters   |
-| `internal/async`     | Background tasks on asynq, or in-process when no Redis is configured, and the `asynctest` test helpers; how to use them is in `.claude/skills/go/async.md` |
+| `internal/tasks`     | Background tasks on asynq, or in-process when no Redis is configured, and the `taskstest` test helpers; how to use them is in `.claude/skills/go/async.md` |
 | `internal/api`       | HTTP layer: Huma operations on chi, rendered into `api/openapi.yaml` |
 | `cmd/router`         | Serves the HTTP API                                                 |
 | `cmd/say`            | Types a line, hears it                                              |
@@ -109,7 +109,8 @@ the other commands that read them there.
 | `ROUTER_NODE_ADVERTISE` | `host:port` this node's peers reach it at. Unset works it out from this host's own address and `ROUTER_ADDR`'s port, which is right wherever a pod is reachable from its peers. See [More than one node](#more-than-one-node) |
 | `ROUTER_NODE_LISTEN`    | A second listen address, for this node's peers only. Unset means they use `ROUTER_ADDR`. Set it when two routers share one `ROUTER_ADDR`, so a request for a draining router's session still reaches it |
 | `ROUTER_LISTEN_FD`      | A listening socket inherited from a supervisor, served instead of `ROUTER_ADDR`, so an old and a new router take connections from one queue |
-| `ROUTER_SHUTDOWN_DRAIN` | How long a stopping router keeps its sessions after it stops taking work, e.g. `1h`. Unset ends them once HTTP has drained (10s). A second signal ends the wait. A draining router serves metrics until it exits; in an overlap deploy (`ROUTER_LISTEN_FD`) it stops when the drain starts, so the router started beside it on the same `ROUTER_METRICS_ADDR` serves them |
+| `ROUTER_SHUTDOWN_DRAIN` | How long a stopping router keeps its sessions after it stops taking work, e.g. `1h`. Unset ends them once HTTP has drained (10s). A second signal ends the wait. A draining router keeps serving `/metrics` until it exits. In an overlap deploy (`ROUTER_LISTEN_FD`) it closes `/metrics` when the drain starts, so the router started beside it on the same `ROUTER_METRICS_ADDR` is the one scraped. `ROUTER_METRICS_OWN` turns that off |
+| `ROUTER_METRICS_OWN`    | Set to `true` when no other router serves this router's `ROUTER_METRICS_ADDR`, as when a supervisor gives each router a port of its own. A draining router then keeps serving `/metrics` until it exits. Once it has ended its sessions, including any still running when the drain ran out, and finished its last writes, it waits 30s (two 15s scrapes) before it exits, so the last counts get scraped. A second signal ends the wait. Default `false` |
 | `ROUTER_VOICES_BUCKET_URL` | Bucket for voice recordings, e.g. `s3://voices?region=eu-west-1` or `gs://voices`. Without it, voices of your own are unavailable |
 | `ROUTER_KNOWLEDGE_BUCKET_URL` | Bucket a file uploaded to a knowledge base waits in until it is read, e.g. `gs://knowledge`; each file is deleted once read. Each shard needs its own, in its own region, as the files are read by its workers alone. Without it, `POST /v1/agents/knowledge/files` answers 503 |
 | `ROUTER_CONFIG`         | Path to a capability config; defaults to the built-in one  |
@@ -1036,7 +1037,7 @@ vendor rates in `prices/vendor.json`; customers are charged each entry's price, 
 | `openai/gpt-6.2-sol`              | high-quality | $2.00  | $0.10   | $10.00  |
 | `openai/gpt-6-astra`              | high-quality | $10.00 | $1.00   | $50.00  |
 | `openai/gpt-6.2-astra`            | high-quality | $8.00  | $0.40   | $40.00  |
-| `gemini/gemini-4-argon`          | high-quality | $2.00  | $0.10   | $10.00  |
+| `gemini/gemini-4-argon`          | high-quality | $4.00  | $0.20   | $20.00  |
 
 Gemma is self-hosted, so its rates are an estimate of what the deployment costs rather than
 a published price: Baseten's H100 rate divided by an assumed throughput. Cached prompt tokens
@@ -1049,7 +1050,7 @@ turns it back on and the reasoning then arrives as `ReasoningDelta` events, sepa
 the answer.
 
 Speech to speech has three shortcuts of its own. `sts-fast` is the model quickest to answer,
-pinned to `gemini/gemini-3.8-live`; `sts-vision` is a conversation the model can watch as
+pinned to `gemini/gemini-4-live`; `sts-vision` is a conversation the model can watch as
 well as hear, pinned to `openai/gpt-realtime-2.1`; and `sts-duplex` requires a model that can
 listen while producing audio. Realtime transport, barge-in or asynchronous tools alone do
 not establish full duplex. A native speech model owns transcription, turn-taking and speech,
@@ -1101,6 +1102,7 @@ target. The agent's `llm` field and its optional `subagent` do not select that b
 | `gemini/gemini-3.8-live`                  | low-latency  | tokens: $3.00 in, $12.00 out per million     |
 | `gemini/gemini-3.1-flash-live-preview`    | low-latency  | tokens: $3.00 in, $12.00 out per million     |
 | `gemini/gemini-3.8-live-extended-thinking` | high-quality | tokens: $3.00 in, $12.00 out per million    |
+| `gemini/gemini-4-live`                    | low-latency  | tokens: $3.00 in, $12.00 out per million     |
 | `xai/grok-voice-3.0`                      | low-latency  | the caller's audio: $4.80 an hour            |
 | `xai/grok-voice-think-fast-2.0`           | low-latency  | the caller's audio: $3.00 an hour            |
 | `qwen/qwen3.5-omni-plus-realtime`         | low-latency  | the caller's audio: $0.03 an hour            |
@@ -2060,7 +2062,8 @@ between:
 | `tavily/advanced`     | Crawls the pages it finds rather than trusting the snippet        |
 | `perplexity/sonar`    | A model searches the web and writes the answer                    |
 
-A session that names nothing gets `search-fast`. Sonar is a target rather than a fork:
+A session that names nothing gets `search-fast`, and one that names `none` gets no search
+tool. Sonar is a target rather than a fork:
 because it is a language model in the middle of a conversation, whether it is worth its
 latency is a routing decision.
 
@@ -2724,7 +2727,7 @@ Each alerts loop, the router's two and the service's, adds to the counter
 so a monitor outside Sentry can page on `level="page"`. A condition that holds adds 1 at a
 check; a condition of items (`missing`, `unpriced`) adds the number of items it
 holds for; one that does not hold adds nothing, and the counter is never reset. It counts
-whether or not the Sentry limit sends the event, and names no item. A hold at the last check or on shutdown reaches Sentry only: by then the process has closed `/metrics`. So does one during an overlap deploy's drain, which hands `/metrics` over to the router taking over; a plain rollout's drain is still served, but a scrape through a Service's endpoints does not reach a terminating pod. A counter, not a gauge,
+whether or not the Sentry limit sends the event, and names no item. A hold at the last check or on shutdown reaches Sentry only, because the process has closed `/metrics` by then. A draining router with `ROUTER_METRICS_OWN` is the exception: it serves `/metrics` for 30s after its last check. A hold during an overlap deploy's drain also reaches Sentry only, since the draining router hands `/metrics` to the router taking over; with `ROUTER_METRICS_OWN` it does not, as each router has its own address. A plain rollout's drain is still served, but a scrape through a Service's endpoints does not reach a terminating pod. A counter, not a gauge,
 because a condition that holds on a rise (`lost`, `rejected`, `service_rejected`,
 `batch_refused`) holds at one check only, which a scrape between two checks would miss. Page on
 `increase(router_alert_holds_total{level="page"}[5m]) > 0`. `lost`, `rejected` and `unattributed`

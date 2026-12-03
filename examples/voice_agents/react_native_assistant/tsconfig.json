@@ -2,12 +2,6 @@
   "extends": "expo/tsconfig.base",
   "compilerOptions": {
     "strict": true,
-    // @stream-io/stream-agents is linked from sdks/js, which has its own node_modules: what it
-    // imports is this app's, so there is one copy of each. StateStore is nominal.
-    "paths": {
-      "@stream-io/state-store": ["./node_modules/@stream-io/state-store"],
-      "stream-chat": ["./node_modules/stream-chat"]
-    },
     "types": [
       "jest"
     ]

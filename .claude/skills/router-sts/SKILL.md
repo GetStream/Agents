@@ -83,7 +83,10 @@ the older id still answers but is not what Google points at. `gemini-3.8-live` h
 superseded 3.1 and makes tools non-blocking by default, and `gemini-3.8-live-extended-thinking`
 is a separate id, not a setting: it refuses a setup without a `thinkingLevel` and sends
 `turnComplete` with `interactionStatus: IN_PROGRESS` after a filler, which is not the end of
-the reply. The table's Gemini column describes 3.1. `gpt-realtime-2` is the
+the reply. `gemini-4-live` folds both into one id: without a `thinkingLevel` (or at
+`MINIMAL`) it behaves as 3.8 Live, and at `LOW`, `MEDIUM` or `HIGH` as Extended Thinking, where
+it closes the socket on a function response that carries `scheduling`, so its tools are not
+declared NON_BLOCKING there. The table's Gemini column describes 3.1. `gpt-realtime-2` is the
 family; dated snapshots and `gpt-realtime-2.1` share its capabilities. `grok-voice-3.0`
 replaced `grok-voice-think-fast-2.0` on the same socket and events. Check the Artificial Analysis
 speech-to-speech board before adding a model: quality and time-to-first-audio move

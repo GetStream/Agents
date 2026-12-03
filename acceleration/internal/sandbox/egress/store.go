@@ -20,10 +20,13 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
 
-// Record is what one sandbox's proxy credential lets it reach: the session it belongs to, its
+// Record is what one run's proxy credential lets its sandbox reach: the session it belongs to, its
 // grants, and the config's allowed domains, which the proxy tunnels to as they are.
 type Record struct {
-	Session string  `json:"session"`
+	Session string `json:"session"`
+	// Sandbox is the sandbox the run is in. Each run has a credential of its own and the same
+	// Sandbox, so the proxy counts a sandbox's tunnels and kept certificates once for all its runs.
+	Sandbox string  `json:"sandbox,omitempty"`
 	Grants  []Grant `json:"grants"`
 	// Allowed are the agent config's allowed_domains as hosts: exact hosts, or *. and a domain,
 	// in lower case without a trailing dot.
@@ -157,6 +160,16 @@ func (r Record) hostLabel(host string) string {
 		}
 	}
 	return otherHost
+}
+
+// owner is the key the proxy counts the sandbox's tunnels and kept certificates by: its Sandbox.
+// A record that a router of an earlier release wrote has no Sandbox, so its run's credential is
+// the key, as it was in that release.
+func (r Record) owner(credential string) string {
+	if r.Sandbox == "" {
+		return credential
+	}
+	return r.Sandbox
 }
 
 // allowed says whether host is one of the config's allowed domains.

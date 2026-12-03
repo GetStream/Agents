@@ -800,9 +800,76 @@ stt:
         trains_on_data: "yes"
         retention: unspecified
 
-    # Fish Audio's transcribe-stream-1, their realtime transcriber for voice agents. It
-    # ends a turn when the words read as finished rather than on a silence alone, and
-    # tells the caller's turns from noise and other voices, which are never reported. No
+    # Fish Audio's transcribe-stream-2, launched 2026-12-02 to follow transcribe-stream-1 on
+    # the same socket, messages and limits; only the model header differs, and the
+    # provider refuses a session the server opened on another model, since it opens an
+    # unknown header on transcribe-stream-1. Fish's own benchmarks give it 401 ms to first
+    # text against 730 ms for stream-1 (docs.fish.audio, Transcribe 2, read 2026-12-02).
+    # No benchmark line: Artificial Analysis have not measured it. No shortcut names either
+    # Fish model; a request naming the provider fish ranks the two by health, and being
+    # declared first only breaks a tie.
+    #
+    # The languages are the 29 it labels a transcript with, the same as stream-1's. Its
+    # language_hints take at most one code and a code it does not know closes the session,
+    # so a request's hints are not sent; text_format and primary_speaker are not sent
+    # either, since no router option asks for them.
+    #
+    # $0.26 an hour from 2027-01-01 08:00 UTC, billed per second of session time, the
+    # connection open or the audio sent if longer. Until then Fish charge a launch price of
+    # $0.12; vendor.json holds $0.26, since a deployment's price is seeded once and never
+    # moved, and a seeded $0.12 would bill below cost from January. A hosted environment
+    # passes the launch price on with two price changes: $0.12 now and $0.26 on that date.
+    - provider: fish
+      model: transcribe-stream-2
+      description: "Fish Audio's newer live transcriber: finds the turn's end from the words and ignores sounds that are not the caller."
+      languages:
+        [
+          ar,
+          cs,
+          da,
+          de,
+          el,
+          en,
+          es,
+          fa,
+          fi,
+          fr,
+          hi,
+          hu,
+          id,
+          it,
+          ja,
+          ko,
+          mk,
+          ms,
+          nl,
+          pl,
+          pt,
+          ro,
+          ru,
+          sv,
+          th,
+          tl,
+          tr,
+          vi,
+          zh,
+        ]
+      realtime: true
+      tier: low-latency
+      # What transcribe-stream-1 declares, for the same reason: the same context.terms and
+      # silence_timeout_ms are all this package sends of what the model can do.
+      supports: [keyterms, endpointing]
+      # The same account and terms as transcribe-stream-1 (fish.audio/terms and
+      # fish.audio/privacy, read 2026-12-02).
+      data_policy:
+        trains_on_data: "yes"
+        retention: unspecified
+
+    # Fish Audio's transcribe-stream-1, their realtime transcriber for voice agents, which
+    # transcribe-stream-2 above follows. It stays declared for callers who name it; Fish
+    # list it as legacy with no end date. It ends a turn when the words read as finished
+    # rather than on a silence alone, and tells the caller's turns from noise and other
+    # voices, which are never reported. No
     # benchmark line: Artificial Analysis have not measured it yet. On the shared fixture
     # it settled about a second after the last word and got every word.
     #
@@ -1953,6 +2020,41 @@ tts:
         trains_on_data: "yes"
         retention: unspecified
 
+    # Fish's hosted S3 Pro (2026-12-02), which Fish now recommend over S2.1 Pro, at the same
+    # price. 68 languages, fewer than S2.1 Pro's 83; every one listed here is among them.
+    # The same terms as S2 Pro above.
+    - provider: fish
+      model: s3-pro
+      description: "Fish's hosted S3 Pro, S2.1 Pro's successor, in 68 languages."
+      languages:
+        [
+          ar,
+          de,
+          en,
+          es,
+          fi,
+          fr,
+          hi,
+          id,
+          it,
+          ja,
+          ko,
+          nl,
+          pl,
+          pt,
+          ru,
+          sv,
+          th,
+          tr,
+          vi,
+          zh,
+        ]
+      realtime: true
+      tier: high-quality
+      data_policy:
+        trains_on_data: "yes"
+        retention: unspecified
+
     # The same weights on our own Baseten deployment, where the price is the GPU.
     - provider: s2pro
       model: s2-pro
@@ -2302,8 +2404,8 @@ tts:
 sts:
   providers:
     # Gemini 3.8 Live, generally available since September 2026 and what Google now point
-    # a voice agent at, so it is what sts-fast prefers. Artificial Analysis time it at
-    # 1.18s to first audio against 0.96s for 3.1 Flash Live on minimal thinking, and put
+    # a voice agent at, and what sts-fast preferred until Gemini 4 Live. Artificial
+    # Analysis time it at 1.18s to first audio against 0.96s for 3.1 Flash Live on minimal thinking, and put
     # it twelve points higher on quality; timed from the caller's last word against the
     # live API from here, VAD wait included, it came in a tenth of a second quicker.
     # Tools are non-blocking by default: the model closes its turn when it calls one, so a
@@ -2421,6 +2523,63 @@ sts:
     - provider: gemini
       model: gemini-3.1-flash-live-preview
       description: "The previous Gemini live voice, now a legacy preview. Under a second to first audio. Tools run synchronously, so a slow tool holds the conversation."
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      voices:
+        - { id: Zephyr, name: Zephyr, description: "Bright", gender: female }
+        - { id: Puck, name: Puck, description: "Upbeat", gender: male }
+        - { id: Charon, name: Charon, description: "Informative", gender: male }
+        - { id: Kore, name: Kore, description: "Firm", gender: female }
+        - { id: Fenrir, name: Fenrir, description: "Excitable", gender: male }
+        - { id: Leda, name: Leda, description: "Youthful", gender: female }
+        - { id: Orus, name: Orus, description: "Firm", gender: male }
+        - { id: Aoede, name: Aoede, description: "Breezy", gender: female }
+        - { id: Callirrhoe, name: Callirrhoe, description: "Easy-going", gender: female }
+        - { id: Autonoe, name: Autonoe, description: "Bright", gender: female }
+        - { id: Enceladus, name: Enceladus, description: "Breathy", gender: male }
+        - { id: Iapetus, name: Iapetus, description: "Clear", gender: male }
+        - { id: Umbriel, name: Umbriel, description: "Easy-going", gender: male }
+        - { id: Algieba, name: Algieba, description: "Smooth", gender: male }
+        - { id: Despina, name: Despina, description: "Smooth", gender: female }
+        - { id: Erinome, name: Erinome, description: "Clear", gender: female }
+        - { id: Algenib, name: Algenib, description: "Gravelly", gender: male }
+        - { id: Rasalgethi, name: Rasalgethi, description: "Informative", gender: male }
+        - { id: Laomedeia, name: Laomedeia, description: "Upbeat", gender: female }
+        - { id: Achernar, name: Achernar, description: "Soft", gender: female }
+        - { id: Alnilam, name: Alnilam, description: "Firm", gender: male }
+        - { id: Schedar, name: Schedar, description: "Even", gender: male }
+        - { id: Gacrux, name: Gacrux, description: "Mature", gender: female }
+        - { id: Pulcherrima, name: Pulcherrima, description: "Forward", gender: female }
+        - { id: Achird, name: Achird, description: "Friendly", gender: male }
+        - { id: Zubenelgenubi, name: Zubenelgenubi, description: "Casual", gender: male }
+        - { id: Vindemiatrix, name: Vindemiatrix, description: "Gentle", gender: female }
+        - { id: Sadachbia, name: Sadachbia, description: "Lively", gender: male }
+        - { id: Sadaltager, name: Sadaltager, description: "Knowledgeable", gender: male }
+        - { id: Sulafat, name: Sulafat, description: "Warm", gender: female }
+      realtime: true
+      tier: low-latency
+      supports: [endpointing, tools, text, input_transcript, output_transcript]
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: unspecified
+
+    # Gemini 4 Live, released 2 December 2026 and what Google now name as the replacement
+    # for all three entries above, none of which has a shutdown date. One id covers both
+    # 3.8 models: left without a thinking level it answers the way 3.8 Live does, with
+    # non-blocking tools, and overwrites of thinking_level LOW, MEDIUM or HIGH make it think
+    # the way 3.8 Live Extended Thinking does, a filler first and its tools run in the
+    # background. Artificial Analysis put it at 83.4 on their speech-to-speech index and
+    # 0.39s to first audio, at high thinking. Timed from here over five runs of one clip
+    # without thinking, it began a median 1.0s after the caller's last word against 1.1s
+    # for 3.8 Live, and the first reply cost a third less: it counts about half the audio
+    # tokens for the same speech. Same rates as 3.8 Live, per million tokens:
+    # text in at $0.75, images and video at $1, audio at $3; text out at $4.50, thinking
+    # included, and audio at $12, with no cached rate since it has no context caching
+    # (aistudio.google.com/docs/pricing, read 2026-12-02). Same data terms. Its library
+    # has over 2,000 voices; these are the 3.8 ones, which it keeps.
+    - provider: gemini
+      model: gemini-4-live
+      description: "Google's newest live voice: answers like 3.8 Live by default, and thinks like 3.8 Extended Thinking when asked to. Sees images."
       languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
       voices:
         - { id: Zephyr, name: Zephyr, description: "Bright", gender: female }
@@ -2705,14 +2864,14 @@ sts:
   # the one a conversation gets by default comes first.
   aliases:
     # The shorthand a conversation gets when nobody said which model they wanted: the one
-    # quickest to answer, pinned to Gemini 3.8 Live for as long as it is up, with the rest
+    # quickest to answer, pinned to Gemini 4 Live for as long as it is up, with the rest
     # of the tier behind it.
     sts-fast:
       title: Fast conversational
-      description: "The quickest realtime voice. Prefers Gemini 3.8 Live and fails over to the rest of the fast tier."
+      description: "The quickest realtime voice. Prefers Gemini 4 Live and fails over to the rest of the fast tier."
       require_realtime: true
       tier: low-latency
-      prefer: gemini/gemini-3.8-live
+      prefer: gemini/gemini-4-live
 
     sts-duplex:
       title: Full duplex
@@ -3511,9 +3670,10 @@ llm:
     # prefers it. The million-token context is shared between input and output, and the
     # API reports 32,768 output tokens a response, half the 65,536 Google's docs give.
     #
-    # Caching is implicit only. These are Google's introductory rates, and they double on
-    # 1 December 2026 to $4 in, $0.20 cached and $20 out, thinking billed as output. Google
-    # do not use paid-tier traffic to improve their products and log it "for a limited
+    # Caching is implicit only. $4 in, $0.20 cached and $20 out per 1M tokens, flat across
+    # the context, thinking billed as output, since Google's introductory rates of $2, $0.10
+    # and $10 ended on 30 November 2026 (aistudio.google.com/docs/pricing, read 2026-12-02).
+    # Google do not use paid-tier traffic to improve their products and log it "for a limited
     # period of time" with no figure, with no zero-retention path on the Developer API.
     - provider: gemini
       model: gemini-4-argon
@@ -3578,11 +3738,10 @@ llm:
     # is for work nobody waits on. The same unified 1M-token context as Argon, and the API
     # reports 32,768 output tokens a response.
     #
-    # Caching is implicit only. $2 in, $0.10 cached and $10 out per 1M tokens, flat across
-    # the context, thinking billed as output, are Google's introductory rates through 30
-    # November 2026; from 1 December they double to $4, $0.20 and $20
-    # (aistudio.google.com/docs/pricing, read 2026-11-22). The data terms are the paid
-    # Developer API's, as for Argon above.
+    # Caching is implicit only. $4 in, $0.20 cached and $20 out per 1M tokens, flat across
+    # the context, thinking billed as output, since Google's introductory rates of $2, $0.10
+    # and $10 ended on 30 November 2026 (aistudio.google.com/docs/pricing, read 2026-12-02).
+    # The data terms are the paid Developer API's, as for Argon above.
     - provider: gemini
       model: gemini-4-carbon
       description: "Google's strongest Gemini 4, for the hardest reasoning. Reads images, thinks longest and is slow to answer."
