@@ -328,8 +328,8 @@ func (s *Server) readWorker(ctx context.Context, connection *websocket.Conn, wor
 	connection.SetPongHandler(func(string) error {
 		return connection.SetReadDeadline(time.Now().Add(pongWait))
 	})
-	// Each hold answers from a goroutine that waits for the writer, so a worker that sends holds faster than it
-	// reads would otherwise grow one goroutine per frame. A full set of slots makes the reader wait instead.
+	// Each hold is answered from its own goroutine, which waits for the writer. A worker that sends holds faster
+	// than it reads the answers would otherwise add one goroutine per frame, so the reader waits for a free slot.
 	holding := make(chan struct{}, maxCapacity)
 
 	for {

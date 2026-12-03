@@ -84,7 +84,8 @@ func holdsInFlight() int {
 	if err := pprof.Lookup("goroutine").WriteTo(&stacks, 2); err != nil {
 		panic(err)
 	}
-	return strings.Count(stacks.String(), "created by github.com/GetStream/Vision-Agents/acceleration/internal/api.(*Server).readWorker in ")
+	const startedByTheReader = "created by github.com/GetStream/Vision-Agents/acceleration/internal/api.(*Server).readWorker in "
+	return strings.Count(stacks.String(), startedByTheReader)
 }
 
 // sendsHolds sends holds for calls nobody made, then one for the running call held, without reading anything back.
@@ -110,7 +111,8 @@ func (runningCall) ToolUpdate(string, string, bool, map[string]any) {}
 
 // runs makes one call to a tool the worker hosts, and returns once the worker has been handed it.
 func (s *DispatchHoldSuite) runs(id string) {
-	s.Require().NoError(s.pool.Host(s.worker, "an-agent", []dispatch.Tool{{Name: "a-tool", Description: "does a thing"}}, time.Minute))
+	hosted := []dispatch.Tool{{Name: "a-tool", Description: "does a thing"}}
+	s.Require().NoError(s.pool.Host(s.worker, "an-agent", hosted, time.Minute))
 	go func() {
 		_, _ = s.pool.RunHosted(s.T().Context(), "a-customer", "an-agent",
 			dispatch.ToolCall{ID: id, SessionID: "a-session", Name: "a-tool", Progress: runningCall{}})
