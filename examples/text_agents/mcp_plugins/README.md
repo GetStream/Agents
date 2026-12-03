@@ -155,9 +155,9 @@ for the person on the dashboard first, under Library › Connectors › Connecti
 session opens on it with no sign-in. Asked before that, the call waits until the sign-in
 expires, ten minutes later. A login belongs to one person on one agent and is never used for anybody
 else, so the router has to know who that person is: `api_key` mode with the app's key and
-secret naming them, or `proxy` mode. A `noauth` router treats every caller as the app's own
-backend, and an anonymous caller goes by a name nobody checked, so neither is offered the
-calendar.
+secret naming them, or `proxy` mode. A `noauth` router believes whichever user a token names,
+so it is for a laptop only, and an anonymous caller goes by a name nobody checked, so it is not
+offered the calendar.
 
 Google registers no client on the fly, so the router needs the app's OAuth client or the
 operator's. In a Google Cloud project, enable `calendarmcp.googleapis.com`, create an OAuth
@@ -209,7 +209,8 @@ Sentry and Google Calendar are in the router's catalog, which is what lets `agen
 them under `connectors`. Any other MCP server becomes a custom connector of your own: your
 backend creates it once, for the server's URL, and `agent.yaml` binds it like a catalog one.
 [Custom connectors](https://getstream.io/agents/docs/python/connectors/mcp/) has the calls in
-full, with the auth headers (`$SERVER_TOKEN` is a server token).
+full. `$SERVER_TOKEN` is a token signed with the app's secret that says `kind: server`, and
+the key goes in the query as `api_key`.
 
 [TableJourney](https://tablejourney.com/agents/) is a public server of verified restaurants,
 food festivals and food tours, and needs no login, so its connector takes `"schemes": ["none"]`.
@@ -217,21 +218,18 @@ Create the connector, then the app's connection to it, then connect that with em
 credentials:
 
 ```bash
-curl -X POST "$STREAM_ACCELERATION_URL/v1/agents/connectors" \
-  -H "api_key: $STREAM_API_KEY" -H "stream-auth-type: jwt" \
+curl -X POST "$STREAM_ACCELERATION_URL/v1/agents/connectors?api_key=$STREAM_API_KEY" \
   -H "Authorization: Bearer $SERVER_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"id": "custom_tablejourney", "name": "TableJourney",
        "description": "Verified restaurants, food festivals and food tours",
        "endpoint": "https://tablejourney.com/mcp", "schemes": ["none"]}'
-curl -X POST "$STREAM_ACCELERATION_URL/v1/agents/connections" \
-  -H "api_key: $STREAM_API_KEY" -H "stream-auth-type: jwt" \
+curl -X POST "$STREAM_ACCELERATION_URL/v1/agents/connections?api_key=$STREAM_API_KEY" \
   -H "Authorization: Bearer $SERVER_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"connector_id": "custom_tablejourney", "owner": {"type": "app"}, "label": "tablejourney"}'
 # the response is the connection, pending, with its id: use it as $CONNECTION_ID
-curl -X PUT "$STREAM_ACCELERATION_URL/v1/agents/connections/$CONNECTION_ID/credentials" \
-  -H "api_key: $STREAM_API_KEY" -H "stream-auth-type: jwt" \
+curl -X PUT "$STREAM_ACCELERATION_URL/v1/agents/connections/$CONNECTION_ID/credentials?api_key=$STREAM_API_KEY" \
   -H "Authorization: Bearer $SERVER_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"expected_revision": 1}'
@@ -273,8 +271,13 @@ steps and the third is the only one in `agent.yaml`.
 and answers with the URL that provider should deliver to. They are sealed under the router's
 key encryption key (`ROUTER_DEV_KEK` locally) and never read back, so a deployment without one refuses to hold them.
 
+A local router in `noauth` mode reads who is calling from an unsigned token, so the two calls
+below send one that says they come from the app's backend:
+
 ```bash
-curl -X POST -H "X-Customer-Id: $STREAM_ACCELERATION_CUSTOMER_ID" \
+jwt64() { printf '%s' "$1" | base64 | tr '+/' '-_' | tr -d '=\n'; }
+AUTH="Authorization: Bearer $(jwt64 '{"typ":"JWT"}').$(jwt64 "{\"kind\":\"server\",\"app_id\":\"$STREAM_ACCELERATION_CUSTOMER_ID\"}")."
+curl -X POST -H "$AUTH" \
   -H "Content-Type: application/json" $STREAM_ACCELERATION_URL/v1/agents/channels \
   -d '{"kind": "whatsapp", "number": "+15556325550",
        "account_id": "'$WHATSAPP_PHONE_NUMBER_ID'", "token": "'$WHATSAPP_ACCESS_TOKEN'",
@@ -329,7 +332,7 @@ this example's TableJourney questions want.
 for a code, show it to them, and the number they text it from is theirs from then on:
 
 ```bash
-curl -X POST -H "X-Customer-Id: $STREAM_ACCELERATION_CUSTOMER_ID" \
+curl -X POST -H "$AUTH" \
   -H "Content-Type: application/json" $STREAM_ACCELERATION_URL/v1/agents/channels/links \
   -d '{"config_id": "'$CONFIG_ID'", "user_id": "on-call-engineer"}'
 # {"code":"418702","expires_at":"..."}

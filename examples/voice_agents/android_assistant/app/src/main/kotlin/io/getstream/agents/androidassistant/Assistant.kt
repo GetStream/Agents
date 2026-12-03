@@ -20,9 +20,9 @@ import okhttp3.RequestBody.Companion.toRequestBody
  * Where the router is, where the token backend is, and who this phone is.
  *
  * There is no sign-in. The router runs in the mode where it trusts the customer and user ids it
- * is given, `ROUTER_AUTH_MODE=proxy`, so these are the whole of the configuration. In front of a
- * real deployment the router is reached by the key and the same token, and nothing else here
- * would change.
+ * is given, `ROUTER_AUTH_MODE=noauth` with `DEVELOPMENT=true`, so these are the whole of the
+ * configuration. In front of a real deployment the router is reached by the key and the same
+ * token, and nothing else here would change.
  */
 object Assistant {
     /** The router. The addresses and the key come from `local.properties`; see the README. */

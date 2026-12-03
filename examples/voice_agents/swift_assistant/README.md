@@ -22,7 +22,7 @@ app/                 the phone half: SwiftUI over StreamAgents and StreamAgentsU
 
 ## Run it
 
-Start the router in proxy mode, as in the [Swift demo](../swift_demo/README.md#run-it), so it
+Start the router in noauth mode, as in the [Swift demo](../swift_demo/README.md#run-it), so it
 trusts the customer and user ids the phone sends.
 
 Store the agent:

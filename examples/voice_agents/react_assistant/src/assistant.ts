@@ -7,9 +7,9 @@ import { StreamChat } from "stream-chat";
  * Where the router is, where the token backend is, and who this page is.
  *
  * There is no sign-in. The router runs in the mode where it trusts the customer and user ids it
- * is given, `ROUTER_AUTH_MODE=proxy`, so these are the whole of the configuration. In front of a
- * real deployment the router is reached by the key and the same token, and nothing else here
- * would change.
+ * is given, `ROUTER_AUTH_MODE=noauth` with `DEVELOPMENT=true`, so these are the whole of the
+ * configuration. In front of a real deployment the router is reached by the key and the same
+ * token, and nothing else here would change.
  */
 export const Assistant = {
   /** The router. */

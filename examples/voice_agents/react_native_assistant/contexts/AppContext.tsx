@@ -61,7 +61,7 @@ export type AppContextValue = {
   /** Why the last conversation couldn't be opened. */
   failure: string | undefined;
   /**
-   * Whether the router knows who this is. Until then a request has no user, and in proxy mode the
+   * Whether the router knows who this is. Until then a request has no user, and in noauth mode the
    * router takes it for the backend's, which sees everybody's conversations.
    */
   isReady: boolean;

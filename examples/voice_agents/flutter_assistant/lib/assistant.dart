@@ -8,7 +8,8 @@ import 'device_tools.dart';
 /// Where the router is, where the token backend is, and who this phone is.
 ///
 /// There is no sign-in. A local router runs in the mode where it trusts the customer and user
-/// ids it is given, `ROUTER_AUTH_MODE=proxy`, so these constants are the whole configuration.
+/// ids it is given, `ROUTER_AUTH_MODE=noauth` with `DEVELOPMENT=true`, so these constants are
+/// the whole configuration.
 /// Stream's hosted router is reached by the key and the same token instead, with no customer
 /// id: `--dart-define=CUSTOMER_ID=` and its address as `ROUTER_URL`.
 abstract final class Assistant {
