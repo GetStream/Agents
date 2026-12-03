@@ -220,7 +220,7 @@ func (s *LimitsSuite) TestAnotherOrganizationCannotUnrevokeAGrant() {
 	status, failure := s.refusal(s.data.backendOfAnotherApp(), http.MethodPost, grantPath(made.Id, "unrevoke"), map[string]any{"reason": "x"})
 
 	s.Equal(http.StatusNotFound, status)
-	s.Equal(codeGrantNotFound, failure.Code)
+	s.Equal("not_found", failure.Code)
 	s.Equal(GrantRevoked, s.grants("")[0].State)
 }
 

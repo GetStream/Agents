@@ -24,11 +24,8 @@ import (
 // campaign is a phone call, a conversation and a row, so it needs all three.
 var (
 	errNoCampaigns     = notConfigured("campaigns are not available: this deployment has no database, telephony or sessions")
-	errUnknownCampaign = APIError{
-		Type: ErrorTypeNotFound, Code: codeCampaignNotFound,
-		Message: "no such campaign",
-	}
-	errCampaignLocked = APIError{
+	errUnknownCampaign = notFound("no such campaign")
+	errCampaignLocked  = APIError{
 		Type: ErrorTypeConflict, Code: codeCampaignLocked,
 		Message: "this campaign has been launched; only its name, number and concurrency can change",
 	}

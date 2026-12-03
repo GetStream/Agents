@@ -314,7 +314,7 @@ export type paths = {
         /**
          * What a call's models read and wrote, and what their prompts were made of
          * @deprecated
-         * @description Deprecated: read getSessionTokens, GET /v1/agents/sessions/{id}/tokens, which answers the same for a session held in writing or on a call. An unknown id is answered here as call_not_found rather than session_not_found.
+         * @description Deprecated: read getSessionTokens, GET /v1/agents/sessions/{id}/tokens. It answers the same for a session held in writing or on a call. An unknown id is a 404 `not_found`.
          */
         readonly get: operations["getCallTokens"];
         readonly put?: never;

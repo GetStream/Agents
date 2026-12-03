@@ -259,7 +259,7 @@ func (s *ConnectionTokenSuite) TestAnUnknownConnectionIsNotFound() {
 	status, body := s.serverClient.call(http.MethodPost, tokenPath("nope"), nil)
 
 	s.Equal(http.StatusNotFound, status)
-	s.Contains(string(body), `"code":"connection_not_found"`)
+	s.Contains(string(body), `"code":"not_found"`)
 }
 
 // connector stores a connector of the suite's app taking scheme, whose consent may use the

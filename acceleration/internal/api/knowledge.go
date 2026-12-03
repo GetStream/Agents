@@ -34,17 +34,11 @@ var errNoKnowledgeDocuments = notConfigured("knowledge documents are not availab
 
 // errUnknownKnowledgeDocument is what a caller is told about a document that is not theirs,
 // which is the same thing they are told about one that never existed.
-var errUnknownKnowledgeDocument = APIError{
-	Type: ErrorTypeNotFound, Code: codeKnowledgeDocNotFound,
-	Message: "no such knowledge document",
-}
+var errUnknownKnowledgeDocument = notFound("no such knowledge document")
 
 // errUnknownKnowledgeBase is what a caller is told about a knowledge base they have nothing
 // in, which is the same thing another customer's base of that name is.
-var errUnknownKnowledgeBase = APIError{
-	Type: ErrorTypeNotFound, Code: codeKnowledgeBaseNotFound,
-	Message: "no such knowledge base",
-}
+var errUnknownKnowledgeBase = notFound("no such knowledge base")
 
 // ingestKnowledge fills a knowledge base with what the business wrote down.
 //

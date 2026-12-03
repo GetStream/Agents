@@ -20,10 +20,7 @@ var errNoRouterConfigs = notConfigured("router configs are not available: no dat
 
 // errUnknownRouterConfig is what a caller is told about a config that is not theirs, which is
 // the same thing they are told about one that never existed.
-var errUnknownRouterConfig = APIError{
-	Type: ErrorTypeNotFound, Code: codeRouterConfigNotFound,
-	Message: "no such router config",
-}
+var errUnknownRouterConfig = notFound("no such router config")
 
 // errRouterNameTaken is a create or a rename to a name another of the customer's router
 // configs has.
