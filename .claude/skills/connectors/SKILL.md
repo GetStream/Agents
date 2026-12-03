@@ -210,6 +210,8 @@ A session on a WhatsApp thread gets the tool `send_whatsapp_template` when the b
 thread's line lists templates (`session/whatsapp_template_tool.go`). The model names a listed
 template and gives its variables. The channel bridge reads the template from Meta, fills it and sends it to the
 person, after the opt-out and sandbox checks a reply passes (`channelbridge/template.go`).
+A turn sends at most one template, since Meta bills each one: the tool refuses a second call in the
+same turn, and the person's next message starts a turn that may send one again.
 
 For a session your backend creates, pass the end user's connection in
 `connector_bindings: [{"name": "linear", "connection_id": "…"}]`. Leave it out and the

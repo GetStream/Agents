@@ -12,11 +12,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/bearer"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -114,6 +116,146 @@ func (s *WhatsAppChannelSuite) TestTheAgentSendsAnApprovedTemplateWithItsVariabl
 	s.Equal([]url.Values{{"name": {confirmationTemplate.Name}, "language": {"en_US"}, "fields": {"name,language,status,category,components"}}},
 		s.meta.reads())
 	s.toldTheModel(`"message_id":"wamid.sent"`)
+}
+
+// anotherTemplate is what the model is told when a turn asks for a second template.
+const anotherTemplate = "this turn can send no more templates: do not try again until the person writes"
+
+// Three calls for the template in one round, which run at the same time, send it once, and the
+// model is told the others were refused. Defect caught: each call checking for a template before
+// any of them is marked, so all three go out and Meta bills each.
+func (s *WhatsAppChannelSuite) TestTemplatesAskedForInOneRoundGoOutOnce() {
+	waba := s.digits()
+	unit := s.templateLine(waba, confirmationTemplate)
+	s.meta.templates[waba] = [][]map[string]any{s.testWABATemplates()}
+	call := orderCall(orderVariables)
+	s.schedulingScript.plan(
+		llm.ToolCall{ID: store.NewID(), Name: "send_whatsapp_template", Arguments: call},
+		llm.ToolCall{ID: store.NewID(), Name: "send_whatsapp_template", Arguments: call},
+		llm.ToolCall{ID: store.NewID(), Name: "send_whatsapp_template", Arguments: call})
+
+	s.templateTurn(unit, "16505551234", 2)
+
+	s.Never(func() bool { return len(s.meta.sent()) > 2 }, dropped, 20*time.Millisecond, "the template and the reply")
+	s.Len(s.templatesSent(), 1)
+	s.toldTheModel(anotherTemplate)
+}
+
+// A template asked for in a later round of the turn, with other values, is refused once the first
+// went out. Defect caught: only calls of the same round, or the same exact call, held to one.
+func (s *WhatsAppChannelSuite) TestATemplateAskedForInALaterRoundOfTheTurnIsRefused() {
+	waba := s.digits()
+	unit := s.templateLine(waba, confirmationTemplate)
+	s.meta.templates[waba] = [][]map[string]any{s.testWABATemplates()}
+	s.planTool("send_whatsapp_template", orderCall(orderVariables))
+	s.schedulingScript.planRound(llm.ToolCall{ID: store.NewID(), Name: "send_whatsapp_template",
+		Arguments: orderCall(map[string]string{"1": "Sam", "2": "5678", "3": "today"})})
+
+	s.templateTurn(unit, "16505551234", 2)
+
+	s.Never(func() bool { return len(s.meta.sent()) > 2 }, dropped, 20*time.Millisecond, "the template and the reply")
+	sent := s.templatesSent()
+	s.Require().Len(sent, 1)
+	s.Contains(sent[0].template, orderVariables["1"], "the first call's template went out")
+	s.toldTheModel(anotherTemplate)
+}
+
+// The person's next message starts a new turn, which may send a template again. Defect caught: the
+// limit kept for the whole session, so the agent can never send a second template to the person.
+func (s *WhatsAppChannelSuite) TestTheNextTurnMaySendATemplateAgain() {
+	waba, person := s.digits(), "16505551234"
+	unit := s.templateLine(waba, confirmationTemplate)
+	s.meta.templates[waba] = [][]map[string]any{s.testWABATemplates()}
+	s.planTool("send_whatsapp_template", orderCall(orderVariables))
+	channel := s.templateTurn(unit, person, 2)
+	s.planTool("send_whatsapp_template", orderCall(orderVariables))
+
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(unit, person, "Please send it once more")))
+	s.took(4)
+	s.threadTurnIsFree(channel)
+
+	s.Len(s.templatesSent(), 2)
+}
+
+// loseTheNextAnswer has the test's Meta take the next template but answer with no message id, so
+// the bridge cannot tell whether the template went out.
+func (s *WhatsAppChannelSuite) loseTheNextAnswer() {
+	s.meta.mu.Lock()
+	defer s.meta.mu.Unlock()
+	s.meta.lostAnswers = 1
+}
+
+// A template whose answer from Meta was lost is not sent again in a later round of the turn: Meta
+// may have sent and billed it. Defect caught: no mark after a send with an unknown outcome, so the
+// model's retry sends a second template.
+func (s *WhatsAppChannelSuite) TestATemplateWhoseAnswerWasLostIsNotSentAgainInALaterRound() {
+	waba := s.digits()
+	unit := s.templateLine(waba, confirmationTemplate)
+	s.meta.templates[waba] = [][]map[string]any{s.testWABATemplates()}
+	s.loseTheNextAnswer()
+	s.planTool("send_whatsapp_template", orderCall(orderVariables))
+	s.schedulingScript.planRound(llm.ToolCall{ID: store.NewID(), Name: "send_whatsapp_template", Arguments: orderCall(orderVariables)})
+
+	s.templateTurn(unit, "16505551234", 2)
+
+	s.Never(func() bool { return len(s.meta.sent()) > 2 }, dropped, 20*time.Millisecond, "the template and the reply")
+	s.Len(s.templatesSent(), 1)
+	s.toldTheModel(anotherTemplate)
+}
+
+// A template whose connection dropped after the POST is not sent again in a later round: Meta may
+// have taken and billed it. Defect caught: a transport error of the POST counted as "not sent", so
+// the model's retry sends a second template.
+func (s *WhatsAppChannelSuite) TestATemplateWhoseConnectionDroppedIsNotSentAgainInALaterRound() {
+	waba := s.digits()
+	unit := s.templateLine(waba, confirmationTemplate)
+	s.meta.templates[waba] = [][]map[string]any{s.testWABATemplates()}
+	s.meta.mu.Lock()
+	s.meta.dropAnswers = 1
+	s.meta.mu.Unlock()
+	s.planTool("send_whatsapp_template", orderCall(orderVariables))
+	s.schedulingScript.planRound(llm.ToolCall{ID: store.NewID(), Name: "send_whatsapp_template", Arguments: orderCall(orderVariables)})
+
+	s.templateTurn(unit, "16505551234", 2)
+
+	s.Never(func() bool { return len(s.meta.sent()) > 2 }, dropped, 20*time.Millisecond, "the template and the reply")
+	s.Len(s.templatesSent(), 1)
+	s.toldTheModel(anotherTemplate)
+}
+
+// A call that waited in the same round for a send whose answer was lost sends nothing. Defect
+// caught: the waiting call finding no mark and sending a second template at once.
+func (s *WhatsAppChannelSuite) TestATemplateWhoseAnswerWasLostIsNotSentAgainByACallOfTheSameRound() {
+	waba := s.digits()
+	unit := s.templateLine(waba, confirmationTemplate)
+	s.meta.templates[waba] = [][]map[string]any{s.testWABATemplates()}
+	s.loseTheNextAnswer()
+	call := orderCall(orderVariables)
+	s.schedulingScript.plan(
+		llm.ToolCall{ID: store.NewID(), Name: "send_whatsapp_template", Arguments: call},
+		llm.ToolCall{ID: store.NewID(), Name: "send_whatsapp_template", Arguments: call})
+
+	s.templateTurn(unit, "16505551234", 2)
+
+	s.Never(func() bool { return len(s.meta.sent()) > 2 }, dropped, 20*time.Millisecond, "the template and the reply")
+	s.Len(s.templatesSent(), 1)
+	s.toldTheModel(anotherTemplate)
+}
+
+// A template Meta refused with an error code was not sent, so a later round of the turn may send
+// it. Defect caught: Meta's refusal counted as a template that may have gone out.
+func (s *WhatsAppChannelSuite) TestATemplateMetaRefusedMayBeSentInALaterRound() {
+	waba := s.digits()
+	unit := s.templateLine(waba, confirmationTemplate)
+	s.meta.templates[waba] = [][]map[string]any{s.testWABATemplates()}
+	s.meta.refuseOnce = &metaRefusal{status: http.StatusServiceUnavailable, body: `{"error": {"message": "synthetic outage", "code": 131016}}`}
+	s.planTool("send_whatsapp_template", orderCall(orderVariables))
+	s.schedulingScript.planRound(llm.ToolCall{ID: store.NewID(), Name: "send_whatsapp_template", Arguments: orderCall(orderVariables)})
+
+	s.templateTurn(unit, "16505551234", 2)
+
+	s.Len(s.templatesSent(), 1)
+	s.toldTheModel("try again in a few minutes")
 }
 
 // A call with two of the template's three variables sends nothing, and the model is told which

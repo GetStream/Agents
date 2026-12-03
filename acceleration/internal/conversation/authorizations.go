@@ -132,6 +132,30 @@ func (c *Conversation) MarkTemplateSent() {
 	}
 }
 
+// MarkTemplateUnconfirmed records that the reply being written may have sent its person a WhatsApp
+// template: the send went out, and no answer says what Meta did with it. The reply sends no other
+// template, but a scheduled delivery does not count this one as reaching the person
+// (FollowUpSentTemplate), since the person may not have got it.
+func (c *Conversation) MarkTemplateUnconfirmed() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if m := c.data.Current; m != nil {
+		m.templateUnconfirmed = true
+	}
+}
+
+// MaySendTemplate is whether the reply being written may still send its person a WhatsApp
+// template: it has sent none (MarkTemplateSent), and none may have gone out
+// (MarkTemplateUnconfirmed). A new turn starts a new reply, so it can send one again. A reply that
+// has ended may send none, because its turn can still run tools after an error ended it, and
+// MarkTemplateSent does not record a template on an ended reply.
+func (c *Conversation) MaySendTemplate() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	m := c.data.Current
+	return m != nil && m.FinishedAt == nil && !m.templateSent && !m.templateUnconfirmed
+}
+
 // FollowUpSentTemplate is whether the turn of the follow-up under id sent its person a WhatsApp
 // template (MarkTemplateSent). A conversation opened again reads it back from the reply's message.
 func (c *Conversation) FollowUpSentTemplate(id string) bool {

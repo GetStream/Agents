@@ -11,6 +11,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/scheduling"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -102,6 +103,25 @@ func (s *WhatsAppChannelSuite) TestATaskPastTheWindowWhoseTurnOnlySendsTheTempla
 	s.Len(s.templatesSent(), 1)
 }
 
+// A scheduled turn past the window that asks for the template twice sends it once and is
+// delivered. Defects caught: both templates sent, or the refused second call failing the run,
+// though the person got the template.
+func (s *WhatsAppChannelSuite) TestATaskWhoseTurnAsksForTwoTemplatesSendsOneAndIsDelivered() {
+	waba := s.digits()
+	task, channel := s.templateTask(waba, "16505551234", confirmationTemplate)
+	s.pastTheWindow(channel)
+	s.planTool("send_whatsapp_template", orderCall(orderVariables))
+	s.schedulingScript.planRound(llm.ToolCall{ID: store.NewID(), Name: "send_whatsapp_template",
+		Arguments: orderCall(map[string]string{"1": "Sam", "2": "5678", "3": "today"})})
+
+	_, deliveredTo, err := s.deliverTask(task)
+
+	s.Require().NoError(err)
+	s.Equal("whatsapp", deliveredTo)
+	s.Len(s.templatesSent(), 1)
+	s.toldTheModel(anotherTemplate)
+}
+
 // A turn past the window that sends no template reaches nobody: its text is not sent, and the run
 // fails with outside_window for good. Defect caught: the text sent to Meta, or the run recorded
 // delivered.
@@ -129,6 +149,21 @@ func (s *WhatsAppChannelSuite) TestARefusedTemplateDoesNotDeliverTheRun() {
 	s.failedAs(err, scheduling.ReasonOutsideWindow, true)
 	s.Equal(1, s.scheduledTurns(), "the turn ran")
 	s.Empty(s.templatesSent())
+}
+
+// A template whose answer from Meta was lost does not deliver the run, since the person may not
+// have got it. Defect caught: the unknown outcome recorded as a template sent, so the run is
+// delivered.
+func (s *WhatsAppChannelSuite) TestATemplateWhoseAnswerWasLostDoesNotDeliverTheRun() {
+	task, channel := s.templateTask(s.digits(), "16505551234", confirmationTemplate)
+	s.pastTheWindow(channel)
+	s.loseTheNextAnswer()
+	s.planTool("send_whatsapp_template", orderCall(orderVariables))
+
+	_, _, err := s.deliverTask(task)
+
+	s.failedAs(err, scheduling.ReasonOutsideWindow, true)
+	s.Len(s.templatesSent(), 1)
 }
 
 // The control: a line whose binding lists templates, but whose connection names no waba_id, is

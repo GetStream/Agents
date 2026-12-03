@@ -2,6 +2,7 @@ package conversation
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	getstream "github.com/GetStream/getstream-go/v5"
@@ -76,6 +77,40 @@ func (s *TemplateSentSuite) TestAMarkAfterTheReplyFinishedIsNotKept() {
 
 	c.MarkTemplateSent()
 
+	s.False(c.FollowUpSentTemplate(templateRun))
+}
+
+// An open reply may send one template, and no other once it is marked. Defect caught: the check
+// reading a reply as able to send after its template went out.
+func (s *TemplateSentSuite) TestAnOpenReplyMaySendOneTemplate() {
+	c := s.opened()
+	s.True(c.MaySendTemplate(), "before the template")
+
+	c.MarkTemplateSent()
+
+	s.False(c.MaySendTemplate())
+}
+
+// A reply that an error ended while its turn still runs tools may send no template, as the
+// turn goes on after a failed compaction (agent.fail). Defect caught: the ended reply never
+// marked, so each later call of the turn sends one more template.
+func (s *TemplateSentSuite) TestAReplyAnErrorEndedMaySendNoTemplate() {
+	c := s.opened()
+
+	c.Observe(agent.Error{Err: errors.New("harness: compact conversation: 4 tasks are already running"), Context: "compaction"})
+
+	s.False(c.MaySendTemplate())
+}
+
+// A template that may have gone out ends the reply's templates, but does not count as sent.
+// Defects caught: a second template after a send whose answer was lost, or that send recording a
+// scheduled run delivered though the person may not have got it.
+func (s *TemplateSentSuite) TestAnUnconfirmedTemplateEndsTheRepliesTemplatesButIsNotSent() {
+	c := s.opened()
+
+	c.MarkTemplateUnconfirmed()
+
+	s.False(c.MaySendTemplate())
 	s.False(c.FollowUpSentTemplate(templateRun))
 }
 
