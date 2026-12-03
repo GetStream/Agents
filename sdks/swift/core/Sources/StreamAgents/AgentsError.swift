@@ -159,7 +159,7 @@ extension AgentsError {
 
 extension AgentsError {
     /// The router's `server_side_only` refusal: a path, or a field, that only a backend may
-    /// send. Not every 403: a suspended account, a tier limit and an app that admits no guests
+    /// send. Not every 403: a suspended account and an app that admits no guests
     /// are 403s with codes of their own.
     public var isServerSideOnly: Bool {
         if case .http(let failure) = self { return failure.status == 403 && failure.code == "server_side_only" }

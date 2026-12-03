@@ -105,8 +105,8 @@ public sealed class AgentsException(message: String, cause: Throwable? = null) :
 
     /**
      * A 403 whose code is `server_side_only`: what a device gets for a path or a field only a
-     * backend may send. The router also answers 403 for a suspended account, a tier limit and an
-     * app that admits no guests, which a backend would not get past either, so those are not this.
+     * backend may send. The router also answers 403 for a suspended account and an app that
+     * admits no guests, which a backend would not get past either, so those are not this.
      */
     public val isServerSideOnly: Boolean
         get() = this is Http && status == 403 && code == "server_side_only"
