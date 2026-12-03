@@ -216,8 +216,9 @@ export class Sessions {
             ...(declared.length > 0 ? { tools: declared } : {}),
           };
     // The resume POST carries the conversation on before it answers, which for one that ended
-    // takes seconds: not started, it is sent by `start()`, so this returns at once.
-    if (start === false) {
+    // takes seconds: not started, it is sent by `start()`, so this returns at once. Unwatched,
+    // there is nothing to start, so `start` is ignored and it is sent here.
+    if (start === false && rest.watch !== false) {
       return Session.unstarted(this.client, await this.get(id), watching(rest), resume);
     }
     const resumed = resume

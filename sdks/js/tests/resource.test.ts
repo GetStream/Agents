@@ -283,6 +283,23 @@ describe("sessions", () => {
       await assert.rejects(() => held.start(), SocketClosedError);
     });
 
+    it("still carries an unwatched one on with its tool timeout, start: false being ignored", async () => {
+      router.serve("POST", "/v1/agents/sessions/session-4/resume", {
+        body: session({ id: "session-4", conversation_id: "agent:support-4", state: "live" }),
+      });
+      const held = await api.agent("docs").sessions.attach("session-4", {
+        watch: false,
+        tool_timeout_ms: 180_000,
+        start: false,
+      });
+
+      assert.deepEqual(router.requestsTo("POST", "/v1/agents/sessions/session-4/resume")[0]?.body, {
+        tool_timeout_ms: 180_000,
+      });
+      assert.equal(held.state.getLatestValue().session.state, "live");
+      await held.close();
+    });
+
     it("has nothing to start when it is not watched", async () => {
       const held = await api.agent("docs").sessions.attach("session-4", { start: false, watch: false });
 
