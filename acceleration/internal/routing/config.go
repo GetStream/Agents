@@ -193,11 +193,11 @@ type Usage struct {
 	Requests int64
 }
 
-// tagLimit caps how many labels one request may carry, and tagValueLimit how long each
+// TagLimit caps how many labels one request may carry, and tagValueLimit how long each
 // one may be. Every label becomes a row in the tag rollups, so an unbounded map would
 // turn the aggregates back into one row per request.
 const (
-	tagLimit      = 16
+	TagLimit      = 16
 	tagValueLimit = 256
 )
 
@@ -214,8 +214,8 @@ type Tags map[string]string
 
 // Validate reports the first label the rollups could not carry.
 func (t Tags) Validate() error {
-	if len(t) > tagLimit {
-		return stack.Wrap(fmt.Errorf("routing: at most %d tags are allowed, got %d", tagLimit, len(t)))
+	if len(t) > TagLimit {
+		return stack.Wrap(fmt.Errorf("routing: at most %d tags are allowed, got %d", TagLimit, len(t)))
 	}
 	// Sorted so a request with two bad labels always reports the same one.
 	for _, key := range slices.Sorted(maps.Keys(t)) {

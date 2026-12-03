@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -778,14 +779,19 @@ func (s Spec) ownTags() routing.Tags {
 	return tags
 }
 
-// KeepTags puts the tags a session's row keeps over the ones its config has now.
+// KeepTags puts the tags a session's row keeps over the ones its config has now. The config's
+// other tags fill only the room routing.TagLimit leaves, in key order, so a config edited since
+// the session opened cannot get its reopen refused.
 func (s *Spec) KeepTags(row store.AgentSession) {
 	if len(row.Tags) == 0 {
 		return
 	}
-	tags := routing.Tags{}
-	maps.Copy(tags, s.Tags)
-	maps.Copy(tags, row.Tags)
+	tags := routing.Tags(maps.Clone(row.Tags))
+	for _, key := range slices.Sorted(maps.Keys(s.Tags)) {
+		if _, kept := tags[key]; !kept && len(tags) < routing.TagLimit {
+			tags[key] = s.Tags[key]
+		}
+	}
 	s.Tags = tags
 }
 
