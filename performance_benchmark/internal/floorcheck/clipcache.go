@@ -111,15 +111,18 @@ func (c *ClipCache) synthesizeElevenLabs(ctx context.Context, voiceID, text stri
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.HTTPClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("elevenlabs synthesize %q: %w", text, err)
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("elevenlabs synthesize %q: %w", text, ctx.Err())
+		}
+		return nil, fmt.Errorf("elevenlabs synthesize %q: http request failed", text)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("elevenlabs synthesize %q: HTTP status %d", text, resp.StatusCode)
+	}
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("elevenlabs synthesize %q: status %d: %s", text, resp.StatusCode, string(raw))
+		return nil, fmt.Errorf("elevenlabs synthesize %q: failed to read audio response", text)
 	}
 	return audio.FromPCM16LE(raw, audio.Rate).Samples, nil
 }

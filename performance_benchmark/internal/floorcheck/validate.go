@@ -101,12 +101,26 @@ func Evaluate(sc Scenario, callID string, events []TraceEvent) ScenarioReport {
 	}
 
 	for _, step := range sc.Steps {
-		startMs := starts[step.ID]
-		endMs := ends[step.ID]
-		if endMs == 0 && len(events) > 0 {
+		startMs, hasStart := starts[step.ID]
+		if !hasStart {
+			report.Passed = false
+			report.Steps = append(report.Steps, StepReport{
+				ID:     step.ID,
+				Passed: false,
+				Assertions: []AssertionResult{{
+					Name:    "step_start",
+					Passed:  false,
+					Details: "missing step_start marker in trace",
+				}},
+			})
+			continue
+		}
+		endMs, hasEnd := ends[step.ID]
+		if !hasEnd && len(events) > 0 {
 			endMs = events[len(events)-1].AtMs
 		}
-		sr := evaluateStep(step, startMs, endMs, callerStarts[step.ID], events)
+		callerStartMs, hasCallerStart := callerStarts[step.ID]
+		sr := evaluateStep(step, startMs, endMs, callerStartMs, hasCallerStart, events)
 		if !sr.Passed {
 			report.Passed = false
 		}
@@ -115,7 +129,7 @@ func Evaluate(sc Scenario, callID string, events []TraceEvent) ScenarioReport {
 	return report
 }
 
-func evaluateStep(step Step, startMs, endMs, callerStartMs int64, events []TraceEvent) StepReport {
+func evaluateStep(step Step, startMs, endMs, callerStartMs int64, hasCallerStart bool, events []TraceEvent) StepReport {
 	sr := StepReport{
 		ID:      step.ID,
 		Passed:  true,
@@ -124,6 +138,8 @@ func evaluateStep(step Step, startMs, endMs, callerStartMs int64, events []Trace
 	}
 
 	var floorActive bool
+	var preSpeechInterrupts int
+	var postSpeechInterrupts int
 	for _, ev := range events {
 		if ev.AtMs < startMs || ev.AtMs > endMs {
 			continue
@@ -143,12 +159,17 @@ func evaluateStep(step Step, startMs, endMs, callerStartMs int64, events []Trace
 			}
 		case "interrupted":
 			sr.Interrupts++
-			if sr.Interrupts == 1 {
-				base := startMs
-				if callerStartMs > 0 {
-					base = callerStartMs
+			if hasCallerStart && ev.AtMs < callerStartMs {
+				preSpeechInterrupts++
+			} else {
+				postSpeechInterrupts++
+				if postSpeechInterrupts == 1 {
+					base := startMs
+					if hasCallerStart {
+						base = callerStartMs
+					}
+					sr.FirstIntMs = ev.AtMs - base
 				}
-				sr.FirstIntMs = max(ev.AtMs-base, 0)
 			}
 		case "decision":
 			if kind, ok := ev.Frame["kind"].(string); ok && kind != "" {
@@ -174,14 +195,14 @@ func evaluateStep(step Step, startMs, endMs, callerStartMs int64, events []Trace
 
 	exp := step.Expect
 	if exp.MustInterrupt {
-		add("must_interrupt", sr.Interrupts > 0, fmt.Sprintf("interrupts=%d", sr.Interrupts))
+		add("must_interrupt", postSpeechInterrupts > 0, fmt.Sprintf("interrupts=%d pre_speech=%d", postSpeechInterrupts, preSpeechInterrupts))
 	}
 	if exp.MustNotInterrupt {
 		add("must_not_interrupt", sr.Interrupts == 0, fmt.Sprintf("interrupts=%d", sr.Interrupts))
 	}
 	if exp.MaxInterruptMs > 0 {
-		ok := sr.Interrupts > 0 && sr.FirstIntMs <= int64(exp.MaxInterruptMs)
-		add("max_interrupt_ms", ok, fmt.Sprintf("first_interrupt_ms=%d limit=%d", sr.FirstIntMs, exp.MaxInterruptMs))
+		ok := postSpeechInterrupts > 0 && sr.FirstIntMs <= int64(exp.MaxInterruptMs)
+		add("max_interrupt_ms", ok, fmt.Sprintf("first_interrupt_ms=%d limit=%d pre_speech=%d", sr.FirstIntMs, exp.MaxInterruptMs, preSpeechInterrupts))
 	}
 
 	allHeard := strings.ToLower(strings.Join(sr.Heard, " "))

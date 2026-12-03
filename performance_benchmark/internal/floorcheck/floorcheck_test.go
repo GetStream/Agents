@@ -1,10 +1,14 @@
 package floorcheck
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/GetStream/Vision-Agents/performance_benchmark/internal/rtc/transport"
 	"github.com/stretchr/testify/suite"
 )
 
@@ -131,4 +135,106 @@ func (s *FloorcheckSuite) TestCommittedScenariosLoadAndValidate() {
 	scenarios, err := LoadDir(filepath.Join("..", "..", "scenarios"), "")
 	s.Require().NoError(err)
 	s.GreaterOrEqual(len(scenarios), 8)
+}
+
+func (s *FloorcheckSuite) TestEvaluateFailsWhenStepStartMarkerIsMissing() {
+	sc := Scenario{
+		Name: "missing-marker",
+		Steps: []Step{
+			{
+				ID:     "never_started",
+				Speak:  "hello",
+				Expect: Expect{MustNotInterrupt: true},
+			},
+		},
+	}
+	report := Evaluate(sc, "call-missing", []TraceEvent{
+		{AtMs: 500, Kind: "heard", Text: "something else"},
+	})
+	s.False(report.Passed)
+	s.Require().Len(report.Steps, 1)
+	s.False(report.Steps[0].Passed)
+	s.Require().Len(report.Steps[0].Assertions, 1)
+	s.Equal("step_start", report.Steps[0].Assertions[0].Name)
+}
+
+func (s *FloorcheckSuite) TestEvaluateRejectsPreSpeechInterruptAsZeroLatency() {
+	sc := Scenario{
+		Name: "pre-speech-int",
+		Steps: []Step{
+			{
+				ID:    "barge_in",
+				Speak: "Wait, stop.",
+				Expect: Expect{
+					MustInterrupt:  true,
+					MaxInterruptMs: 1500,
+				},
+			},
+		},
+	}
+	trace := []TraceEvent{
+		{AtMs: 1000, Kind: "step_start", Step: "barge_in"},
+		{AtMs: 1100, Kind: "interrupted"},
+		{AtMs: 1500, Kind: "caller_start", Step: "barge_in"},
+		{AtMs: 2500, Kind: "step_end", Step: "barge_in"},
+	}
+	report := Evaluate(sc, "call-pre", trace)
+	s.False(report.Passed)
+	s.False(report.Steps[0].Passed, "interrupt before caller_start must not satisfy must_interrupt/max_interrupt_ms")
+}
+
+type fakeMedia struct {
+	recv    chan transport.Frame
+	sendErr error
+}
+
+func (f *fakeMedia) Send([]int16) error               { return f.sendErr }
+func (f *fakeMedia) Recv() <-chan transport.Frame     { return f.recv }
+func (f *fakeMedia) WaitForAgent(context.Context) error { return nil }
+func (f *fakeMedia) Dropped() int                     { return 0 }
+func (f *fakeMedia) Close() error                     { return nil }
+
+func (s *FloorcheckSuite) TestPlayerPreservesBurstInboundFramesAndPropagatesErrors() {
+	fm := &fakeMedia{recv: make(chan transport.Frame, 8)}
+	for i := int16(1); i <= 3; i++ {
+		pcm := make([]int16, FrameSamples)
+		for j := range pcm {
+			pcm[j] = i * 5000
+		}
+		fm.recv <- transport.Frame{PCM: pcm}
+	}
+
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	p := &player{
+		ctx:    context.Background(),
+		peer:   fm,
+		mixer:  NewAcousticMixer(),
+		t0:     time.Now(),
+		ticker: ticker,
+	}
+
+	for range 3 {
+		loud, err := p.step(nil)
+		s.Require().NoError(err)
+		s.True(loud)
+	}
+	s.Equal(3*FrameSamples, len(p.left))
+	s.Equal(3*FrameSamples, len(p.right))
+	s.Equal(int16(5000), p.right[0])
+	s.Equal(int16(10000), p.right[FrameSamples])
+	s.Equal(int16(15000), p.right[2*FrameSamples])
+
+	// Send error must propagate immediately.
+	fm.sendErr = errors.New("webrtc closed")
+	_, err := p.step(nil)
+	s.ErrorContains(err, "webrtc closed")
+
+	// Cancelled context must fail step immediately.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	fm.sendErr = nil
+	p.ctx = ctx
+	_, err = p.step(nil)
+	s.ErrorIs(err, context.Canceled)
 }

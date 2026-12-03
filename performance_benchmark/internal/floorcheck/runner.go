@@ -26,15 +26,13 @@ const (
 
 // RunOptions configures a live WebRTC scenario execution.
 type RunOptions struct {
-	OutDir        string
-	Cache         *ClipCache
-	WriteMP3      bool
-	STTOverride   string
-	LLMOverride   string
-	TTSOverride   string
-	APIKey        string
-	APISecret     string
-	Logger        *slog.Logger
+	OutDir      string
+	Cache       *ClipCache
+	WriteMP3    bool
+	STTOverride string
+	LLMOverride string
+	TTSOverride string
+	Logger      *slog.Logger
 }
 
 // Run executes a single Scenario over real WebRTC against the router pointed to by
@@ -142,12 +140,10 @@ func Run(ctx context.Context, sc Scenario, opts RunOptions) (ScenarioReport, err
 
 	call := sess.Call()
 	peer, err := streamrtc.Join(ctx, streamrtc.Options{
-		APIKey:    firstNonEmpty(opts.APIKey, os.Getenv("STREAM_API_KEY")),
-		APISecret: firstNonEmpty(opts.APISecret, os.Getenv("STREAM_API_SECRET")),
-		CallType:  call.Type,
-		CallID:    call.ID,
-		UserID:    "floorcheck-caller",
-		Logger:    logger,
+		CallType: call.Type,
+		CallID:   call.ID,
+		UserID:   "floorcheck-caller",
+		Logger:   logger,
 	})
 	if err != nil {
 		return ScenarioReport{}, fmt.Errorf("streamrtc join: %w", err)
@@ -155,6 +151,7 @@ func Run(ctx context.Context, sc Scenario, opts RunOptions) (ScenarioReport, err
 	defer peer.Close()
 
 	p := &player{
+		ctx:    ctx,
 		peer:   peer,
 		mixer:  NewAcousticMixer(),
 		t0:     t0,
@@ -163,61 +160,93 @@ func Run(ctx context.Context, sc Scenario, opts RunOptions) (ScenarioReport, err
 	defer p.ticker.Stop()
 
 	// Wait for greeting to play and finish cleanly.
-	p.waitForAgentSpeech(10 * time.Second)
-	p.waitForAgentQuiet(10 * time.Second)
-	_ = p.sendSilence(500 * time.Millisecond)
+	if err := p.waitForAgentSpeech(10 * time.Second); err != nil {
+		return ScenarioReport{}, fmt.Errorf("greeting speech: %w", err)
+	}
+	if err := p.waitForAgentQuiet(10 * time.Second); err != nil {
+		return ScenarioReport{}, fmt.Errorf("greeting quiet: %w", err)
+	}
+	if err := p.sendSilence(500 * time.Millisecond); err != nil {
+		return ScenarioReport{}, fmt.Errorf("post-greeting silence: %w", err)
+	}
 
 	for _, step := range sc.Steps {
 		if step.WaitAgentQuiet {
-			p.waitForAgentQuiet(durationOr(step.MaxWaitMs, 15*time.Second))
+			if err := p.waitForAgentQuiet(durationOr(step.MaxWaitMs, 15*time.Second)); err != nil {
+				return ScenarioReport{}, fmt.Errorf("step %s wait_agent_quiet: %w", step.ID, err)
+			}
 		}
 		if step.AfterAgentSpeechMs > 0 {
 			if !p.isSpeaking() {
-				p.waitForAgentSpeech(durationOr(step.MaxWaitMs, 12*time.Second))
+				if err := p.waitForAgentSpeech(durationOr(step.MaxWaitMs, 12*time.Second)); err != nil {
+					return ScenarioReport{}, fmt.Errorf("step %s after_agent_speech_ms: %w", step.ID, err)
+				}
 			}
-			_ = p.sendSilence(time.Duration(step.AfterAgentSpeechMs) * time.Millisecond)
+			if err := p.sendSilence(time.Duration(step.AfterAgentSpeechMs) * time.Millisecond); err != nil {
+				return ScenarioReport{}, fmt.Errorf("step %s after_agent_speech_ms delay: %w", step.ID, err)
+			}
 		}
 		if step.DelayMs > 0 {
-			_ = p.sendSilence(time.Duration(step.DelayMs) * time.Millisecond)
+			if err := p.sendSilence(time.Duration(step.DelayMs) * time.Millisecond); err != nil {
+				return ScenarioReport{}, fmt.Errorf("step %s delay: %w", step.ID, err)
+			}
 		}
 
 		p.mixer.SetAcoustics(step.Acoustics)
 		recordEvent(TraceEvent{AtMs: time.Since(t0).Milliseconds(), Kind: "step_start", Step: step.ID})
 
 		if step.SilenceMs > 0 {
-			_ = p.sendSilence(time.Duration(step.SilenceMs) * time.Millisecond)
+			if err := p.sendSilence(time.Duration(step.SilenceMs) * time.Millisecond); err != nil {
+				return ScenarioReport{}, fmt.Errorf("step %s silence: %w", step.ID, err)
+			}
 		} else if len(step.Segments) > 0 {
 			for i, seg := range step.Segments {
 				recordEvent(TraceEvent{AtMs: time.Since(t0).Milliseconds(), Kind: "caller_start", Step: step.ID, Text: seg.Speak})
-				_ = p.speak(clips[step.ID][i])
+				if err := p.speak(clips[step.ID][i]); err != nil {
+					return ScenarioReport{}, fmt.Errorf("step %s segment %d speak: %w", step.ID, i, err)
+				}
 				recordEvent(TraceEvent{AtMs: time.Since(t0).Milliseconds(), Kind: "caller_end", Step: step.ID})
 				if seg.PauseAfterMs > 0 {
-					_ = p.sendSilence(time.Duration(seg.PauseAfterMs) * time.Millisecond)
+					if err := p.sendSilence(time.Duration(seg.PauseAfterMs) * time.Millisecond); err != nil {
+						return ScenarioReport{}, fmt.Errorf("step %s segment %d pause: %w", step.ID, i, err)
+					}
 				}
 			}
 		} else {
 			recordEvent(TraceEvent{AtMs: time.Since(t0).Milliseconds(), Kind: "caller_start", Step: step.ID, Text: step.Speak})
-			_ = p.speak(clips[step.ID][0])
+			if err := p.speak(clips[step.ID][0]); err != nil {
+				return ScenarioReport{}, fmt.Errorf("step %s speak: %w", step.ID, err)
+			}
 			recordEvent(TraceEvent{AtMs: time.Since(t0).Milliseconds(), Kind: "caller_end", Step: step.ID})
 		}
 
 		if step.WaitResponseAfter {
-			p.waitForAgentSpeech(durationOr(step.MaxWaitMs, 12*time.Second))
+			if err := p.waitForAgentSpeech(durationOr(step.MaxWaitMs, 12*time.Second)); err != nil {
+				return ScenarioReport{}, fmt.Errorf("step %s wait_response_after: %w", step.ID, err)
+			}
 		}
 		if step.WaitQuietAfter {
-			p.waitForAgentQuiet(durationOr(step.MaxWaitMs, 30*time.Second))
+			if err := p.waitForAgentQuiet(durationOr(step.MaxWaitMs, 30*time.Second)); err != nil {
+				return ScenarioReport{}, fmt.Errorf("step %s wait_quiet_after: %w", step.ID, err)
+			}
 			// Let the router flush the completed turn metrics (floor_checks, roundtrip_ms) before closing the step window.
-			_ = p.sendSilence(350 * time.Millisecond)
+			if err := p.sendSilence(350 * time.Millisecond); err != nil {
+				return ScenarioReport{}, fmt.Errorf("step %s post-quiet flush: %w", step.ID, err)
+			}
 		}
 		if step.ObserveAfterMs > 0 {
-			_ = p.sendSilence(time.Duration(step.ObserveAfterMs) * time.Millisecond)
+			if err := p.sendSilence(time.Duration(step.ObserveAfterMs) * time.Millisecond); err != nil {
+				return ScenarioReport{}, fmt.Errorf("step %s observe_after_ms: %w", step.ID, err)
+			}
 		}
 
 		recordEvent(TraceEvent{AtMs: time.Since(t0).Milliseconds(), Kind: "step_end", Step: step.ID})
 	}
 
 	// Give final turn metrics a brief beat to flush before closing.
-	_ = p.sendSilence(600 * time.Millisecond)
+	if err := p.sendSilence(600 * time.Millisecond); err != nil {
+		return ScenarioReport{}, fmt.Errorf("final flush silence: %w", err)
+	}
 	_ = sess.Close(context.WithoutCancel(ctx))
 	select {
 	case <-eventsDone:
@@ -260,50 +289,67 @@ func Run(ctx context.Context, sc Scenario, opts RunOptions) (ScenarioReport, err
 }
 
 type player struct {
-	peer     transport.Media
-	mixer    *AcousticMixer
-	t0       time.Time
-	ticker   *time.Ticker
-	left     []int16
-	right    []int16
-	speaking bool
-	lastLoud time.Time
+	ctx          context.Context
+	peer         transport.Media
+	mixer        *AcousticMixer
+	t0           time.Time
+	ticker       *time.Ticker
+	left         []int16
+	right        []int16
+	inboundQueue [][]int16
+	speaking     bool
+	lastLoud     time.Time
 }
 
 func (p *player) step(dryCaller []int16) (bool, error) {
-	<-p.ticker.C
+	select {
+	case <-p.ctx.Done():
+		return false, p.ctx.Err()
+	case <-p.ticker.C:
+	}
 	mixed := p.mixer.Mix(dryCaller)
 	if err := p.peer.Send(mixed); err != nil {
 		return false, err
 	}
-	agentFrame := make([]int16, FrameSamples)
-	loud := false
-	for {
+	const maxQueuedInbound = 64
+	drainDone := false
+	for !drainDone {
 		select {
-		case af := <-p.peer.Recv():
-			agentFrame = af.PCM
-			if FrameRMS(af.PCM) > voiceRMSThreshold {
-				loud = true
+		case af, ok := <-p.peer.Recv():
+			if !ok {
+				drainDone = true
+				continue
+			}
+			frame := make([]int16, FrameSamples)
+			copy(frame, af.PCM)
+			if len(p.inboundQueue) < maxQueuedInbound {
+				p.inboundQueue = append(p.inboundQueue, frame)
 			}
 		default:
-			p.mixer.FeedAgent(agentFrame)
-			now := time.Now()
-			if loud {
-				p.speaking = true
-				p.lastLoud = now
-			} else if p.speaking && now.Sub(p.lastLoud) >= agentQuietGap {
-				p.speaking = false
-			}
-			p.left = append(p.left, mixed...)
-			if len(agentFrame) < FrameSamples {
-				padded := make([]int16, FrameSamples)
-				copy(padded, agentFrame)
-				agentFrame = padded
-			}
-			p.right = append(p.right, agentFrame[:FrameSamples]...)
-			return loud, nil
+			drainDone = true
 		}
 	}
+
+	var agentFrame []int16
+	if len(p.inboundQueue) > 0 {
+		agentFrame = p.inboundQueue[0]
+		p.inboundQueue = p.inboundQueue[1:]
+	} else {
+		agentFrame = make([]int16, FrameSamples)
+	}
+
+	loud := FrameRMS(agentFrame) > voiceRMSThreshold
+	p.mixer.FeedAgent(agentFrame)
+	now := time.Now()
+	if loud {
+		p.speaking = true
+		p.lastLoud = now
+	} else if p.speaking && now.Sub(p.lastLoud) >= agentQuietGap {
+		p.speaking = false
+	}
+	p.left = append(p.left, mixed...)
+	p.right = append(p.right, agentFrame...)
+	return loud, nil
 }
 
 func (p *player) isSpeaking() bool { return p.speaking }
@@ -328,31 +374,31 @@ func (p *player) speak(samples []int16) error {
 	return nil
 }
 
-func (p *player) waitForAgentSpeech(timeout time.Duration) bool {
+func (p *player) waitForAgentSpeech(timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		loud, err := p.step(nil)
 		if err != nil {
-			return false
+			return err
 		}
 		if loud {
-			return true
+			return nil
 		}
 	}
-	return false
+	return fmt.Errorf("timed out waiting for agent speech after %s", timeout)
 }
 
-func (p *player) waitForAgentQuiet(timeout time.Duration) bool {
+func (p *player) waitForAgentQuiet(timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		if _, err := p.step(nil); err != nil {
-			return false
+			return err
 		}
 		if !p.speaking && !p.lastLoud.IsZero() && time.Since(p.lastLoud) >= agentQuietGap {
-			return true
+			return nil
 		}
 	}
-	return false
+	return fmt.Errorf("timed out waiting for agent quiet after %s", timeout)
 }
 
 func writeTrace(path string, events []TraceEvent) error {
