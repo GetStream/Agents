@@ -17,7 +17,7 @@ export const AGENT_CHAT_PAGE_SIZE = 30;
 
 /**
  * Opens a conversation's session: carries on `sessionId`, or starts a new conversation without
- * one. Usually `sessions.resume(id, { tools })` or `sessions.create({ tools, … })`.
+ * one. Usually `sessions.attach(id, { tools })` or `sessions.create({ tools, … })`.
  */
 export type OpenAgentSession = (sessionId: string | undefined) => Promise<Session>;
 

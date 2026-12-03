@@ -40,7 +40,9 @@ private const val MAX_ERROR_BODY = 512
  * Sends one request and reads its answer.
  *
  * A request refused with a 401 is sent once more with a fresh token, because the likeliest
- * reason is that the one held expired. A failure to reach the router is [AgentsException.Transport];
+ * reason is that the one held expired, but only while the user it was sent for is still the one
+ * set: its body was written for them, and sent again after another signed in it would act as
+ * that one. A failure to reach the router is [AgentsException.Transport];
  * an answer is [AgentsException.Http], whatever it says. One sent [anonymously] carries only the
  * app's key, and a 401 to it means the router admits no anonymous callers.
  *
@@ -61,13 +63,19 @@ internal suspend fun <T> Backend.send(
     once: Boolean = false,
     leaving: (Boolean) -> Unit = {},
 ): T? {
-    var response = attempt(method, path, query, body, anonymously, once, leaving)
+    // Read once, before the token is: both attempts go as this user, so a refusal is tried again
+    // only for whoever it was refused for, and never as somebody set in between.
+    val who = acting
+    var response = attempt(method, path, query, body, anonymously, once, leaving, who)
     if (anonymously && response.status.value == 401) {
         throw AgentsException.Configuration(ANONYMOUS_GUEST_REFUSED)
     }
-    if (response.status.value == 401 && expireToken(response.call.request.headers[HttpHeaders.Authorization].orEmpty())) {
+    if (response.status.value == 401 && expireToken(response.call.request.headers[HttpHeaders.Authorization].orEmpty(), who?.user?.id)) {
         leaving(false)
-        response = attempt(method, path, query, body, anonymously, once, leaving)
+        // Checked again as the retry goes out: a user set since the refusal was checked leaves it
+        // the answer, rather than a token asked of the user signed out.
+        val again = againAs(who)
+        if (again != null) response = attempt(method, path, query, body, anonymously, once, leaving, again)
     }
 
     val text = try {
@@ -110,6 +118,7 @@ private suspend fun Backend.attempt(
     anonymously: Boolean,
     once: Boolean,
     leaving: (Boolean) -> Unit,
+    who: Backend.Identity?,
 ): HttpResponse {
     val headers = if (anonymously) {
         mapOf(
@@ -118,7 +127,7 @@ private suspend fun Backend.attempt(
             "User-Agent" to Backend.USER_AGENT,
         )
     } else {
-        headers()
+        headers(who)
     }
     val url = url(*path.toTypedArray(), query = query)
     leaving(true)

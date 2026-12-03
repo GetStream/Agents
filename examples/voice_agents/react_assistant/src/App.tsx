@@ -292,7 +292,7 @@ function screenDeps(tools: Tools, incognito: boolean): ChatScreenDeps {
         });
       }
       try {
-        // What `sessions.resume` does, with the row the messages may already have read.
+        // What `sessions.attach` does, with the row the messages may already have read.
         return await Session.watching(agents, await read(sessionId), { tools });
       } finally {
         reading.delete(sessionId);
