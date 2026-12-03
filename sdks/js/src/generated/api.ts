@@ -11019,12 +11019,31 @@ export type components = {
             readonly voice?: string;
         };
         readonly SyncAgentResult: {
+            /** @description What the sync added, changed or removed, sorted by kind and then name. A first sync adds each part of the directory. Empty when unchanged is true. */
+            readonly changes?: readonly components["schemas"]["SyncChange"][];
             readonly config: components["schemas"]["AgentConfig"];
             /** @description True when the hash matched and nothing was written. */
             readonly unchanged: boolean;
             /** @description What was stored but will not work yet, such as a channel line the app has not connected. */
             readonly warnings?: readonly string[] | null;
         };
+        /** @description One part of an agent that a sync added, changed or removed. */
+        readonly SyncChange: {
+            readonly action: components["schemas"]["SyncChangeAction"];
+            readonly kind: components["schemas"]["SyncChangeKind"];
+            /** @description The setting as the config names it, the name of the skill or simulation, the source of the knowledge file, or the URL of the page. */
+            readonly name: string;
+        };
+        /**
+         * @description What the sync did to the part.
+         * @enum {string}
+         */
+        readonly SyncChangeAction: "added" | "changed" | "removed";
+        /**
+         * @description setting for a field of the config, such as instructions or guardrail. skill, knowledge, knowledge_url and simulation for one item of skills/, knowledge/, knowledge/urls.yaml and simulations/.
+         * @enum {string}
+         */
+        readonly SyncChangeKind: "setting" | "skill" | "knowledge" | "knowledge_url" | "simulation";
         readonly TagKeySummary: {
             /** Format: int64 */
             readonly cost_micros_total: number;

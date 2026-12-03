@@ -11119,6 +11119,11 @@ components:
       type: object
     SyncAgentResult:
       properties:
+        changes:
+          description: What the sync added, changed or removed, sorted by kind and then name. A first sync adds each part of the directory. Empty when unchanged is true.
+          items:
+            $ref: '#/components/schemas/SyncChange'
+          type: array
         config:
           $ref: '#/components/schemas/AgentConfig'
         unchanged:
@@ -11134,6 +11139,37 @@ components:
         - unchanged
         - config
       type: object
+    SyncChange:
+      description: One part of an agent that a sync added, changed or removed.
+      properties:
+        action:
+          $ref: '#/components/schemas/SyncChangeAction'
+        kind:
+          $ref: '#/components/schemas/SyncChangeKind'
+        name:
+          description: The setting as the config names it, the name of the skill or simulation, the source of the knowledge file, or the URL of the page.
+          type: string
+      required:
+        - kind
+        - name
+        - action
+      type: object
+    SyncChangeAction:
+      description: What the sync did to the part.
+      enum:
+        - added
+        - changed
+        - removed
+      type: string
+    SyncChangeKind:
+      description: setting for a field of the config, such as instructions or guardrail. skill, knowledge, knowledge_url and simulation for one item of skills/, knowledge/, knowledge/urls.yaml and simulations/.
+      enum:
+        - setting
+        - skill
+        - knowledge
+        - knowledge_url
+        - simulation
+      type: string
     TagKeySummary:
       properties:
         cost_micros_total:
