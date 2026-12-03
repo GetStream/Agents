@@ -46,11 +46,11 @@ const maxTemplatePages = 10
 // it has not read by name only, and a send reads its template itself.
 const describeTimeout = 3 * time.Second
 
-// Templates are the approved templates an agent with bindings may send to the person of a thread
-// channel: the ones listed by its whatsapp binding of the thread's connection, when that connection
-// names its WhatsApp Business Account (waba_id). There are none on any other thread. The session
-// offers send_whatsapp_template with them, and Reachable lets a scheduled turn past the window run
-// only when there are some. Each template comes with its text as Meta lists it, and a template Meta
+// Templates are the approved templates an agent may send to the person of a thread channel. They
+// are the ones its whatsapp binding of the thread's connection lists, and only when that connection
+// names its WhatsApp Business Account (waba_id); on any other thread there are none. The session
+// offers send_whatsapp_template with them, and Reachable lets a scheduled turn past WhatsApp's
+// 24-hour window run only when there are some. Each comes with its text as Meta lists it; one Meta
 // did not answer for has only its name and language.
 func (b *Bridge) Templates(ctx context.Context, customerID, channelID string, bindings []store.ConnectorBinding) ([]whatsapptemplate.Template, error) {
 	// Most configs list no template, so the store is read only for one that does.
@@ -86,8 +86,8 @@ func (b *Bridge) described(ctx context.Context, thread store.ChannelThread, conn
 	return templates
 }
 
-// readText replaces each of templates, which hold a name and a language, with the template Meta
-// lists. It returns how many it could not read and the last error.
+// readText reads each of templates (which hold only a name and a language) from Meta and replaces
+// it with what Meta lists. It returns how many it could not read, and the last error.
 func (b *Bridge) readText(ctx context.Context, thread store.ChannelThread, connection store.ConnectorConnection,
 	templates []whatsapptemplate.Template) (int, error) {
 	scheme, found := b.schemes[connection.AuthScheme]
