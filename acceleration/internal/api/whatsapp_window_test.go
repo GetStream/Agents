@@ -319,6 +319,7 @@ func (s *WhatsAppChannelSuite) TestATaskWhoseConfigIsGoneWithNoSessionIsTriedAga
 	_, _, err := s.deliverTask(task)
 
 	s.Require().Error(err)
+	s.ErrorIs(err, store.ErrNoAgentConfig, "the run fails on the gone config, not on a session opened without one")
 	var failure *scheduling.Failure
 	s.False(errors.As(err, &failure) && failure.Final, "a final failure: %v", err)
 	s.Zero(s.scheduledTurns())
