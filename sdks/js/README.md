@@ -18,6 +18,10 @@ runtime. `session.chat()` works with `stream-chat` 9 or 10
 loads stream-chat; an app that hands its own `StreamChat` to `client.use({ chat })` needs no
 such import.
 
+`Message`, `User`, `Call` and `RequestOptions` share their names with types in `stream-chat` and
+`@stream-io/video-client`, so an app importing both renames ours on import:
+`import { type Message as AgentMessage } from "@stream-io/stream-agents"`.
+
 ## The three ways to say who is calling
 
 Which one a deployment uses is a property of the deployment rather than a choice.
@@ -90,8 +94,10 @@ renewal answered with another guest, or one finishing after `forgetGuest`, fails
 comes from no store and keeps its token. `api.state` holds
 who that is, as `user`, for whatever must change with them. Signing out, or signing in as
 somebody else, lets go of the sessions opened as the last person: a guest who becomes an account
-is another person here, so carry their conversation on with `sessions.resume(id)`, which
-`AgentChat` does on the next question. A page remembers
+is another person here, so carry their conversation on with `sessions.attach(id)`, which
+`AgentChat` does on the next question. A page with only the app's key asks for its guest anonymously; a router that admits no anonymous
+callers, Stream's hosted one for now, throws a `ConfigurationError`, and your backend mints the
+guest with `guestUser` and hands it to the page instead. A page remembers
 its guest in localStorage, one per app (router, key and customer), so two apps served from one
 site are two guests, and its tabs renew it once between them rather than each spending its
 refresh secret. Before claiming a guest for the account that signed in, a backend checks the
@@ -105,7 +111,9 @@ and `setUser` with somebody else does the same for the last user's. The next use
 those have gone, so two are never connected at once, waiting no longer than `timeoutMs` for one
 that is still opening. A session asked for `chat()` or `video()` again opens them on the new
 clients. A new token for the same user keeps them, and the clients handed over with `api.use()`
-are the app's, so they stay connected.
+are the app's, so they stay connected. Once the user signed out and nobody else signed in, a
+handed-over client still connected as them is refused rather than used: disconnect it on
+sign-out, or call `setUser` first.
 
 A secret belongs on a server. A browser holding one could rewrite every agent in the app,
 which is why the browser passes a token instead — and why the operations that configure an
@@ -294,7 +302,7 @@ const poor = await support.sessions.query({
 });
 
 // Carry one on, running or ended, by the id of the session it was held in.
-const again = await support.sessions.resume(session.id);
+const again = await support.sessions.attach(session.id);
 ```
 
 A filter is written with the router's own keys, typed as `SessionFilter`: `project_id` (a
@@ -342,12 +350,21 @@ and the app's backend can make one in their name; a device cannot.
 
 ```ts
 const page = await api.scheduledTasks.list({ state: "active" });
-await api.scheduledTasks.update(page.items[0].id, { next: { in: "PT15M" } }); // snooze
-await api.scheduledTasks.pause(id);
-await api.scheduledTasks.resume(id);
-const runs = await api.scheduledTasks.runs(id);
-await api.scheduledTasks.delete(id);
+const task = page.items[0];
+if (task.next_run_at) {
+  // Snooze: 15 minutes past the run still to come.
+  const seconds = Math.ceil((Date.parse(task.next_run_at) - Date.now()) / 1000) + 15 * 60;
+  await api.scheduledTasks.update(task.id, { next: { in: `PT${seconds}S` } });
+}
+await api.scheduledTasks.pause(task.id);
+await api.scheduledTasks.resume(task.id);
+const runs = await api.scheduledTasks.runs(task.id);
+await api.scheduledTasks.delete(task.id);
 ```
+
+A device moves a run only later: `next`, or a new `schedule`, that lands before the run still to
+come is refused with a 400 whose code is `interval_too_short`, and so is `next` on a task with no
+run to come. So a snooze is counted from when the run is due, not from now.
 
 ## An agent
 
@@ -892,7 +909,7 @@ import { AgentChat, agentChatTransport } from "@stream-io/stream-agents/chat";
 const sessions = api.agent("my-agent").sessions;
 const chat = new AgentChat({
   sessionId, // undefined for a new conversation
-  open: (id) => (id ? sessions.resume(id, { tools }) : sessions.create({ tools })),
+  open: (id) => (id ? sessions.attach(id, { tools }) : sessions.create({ tools })),
 });
 const conversation = new AIConversationController({
   transport: agentChatTransport(chat, {
@@ -1160,7 +1177,9 @@ A session on a call comes back from a network drop the same way: the call's audi
 Video and never stops. A router going down takes the agent off its calls, though, and a call
 dialled again on the next router would be reopened in writing, without the agent. So a call the
 router ended (closed with 1012, or found ended when it is looked up before each dial) ends here
-too, with `disconnected` and `ended`, rather than come back as something else.
+too, with `disconnected` and `ended` and no `cause`, rather than come back as something else, and a
+`VoiceSession` on it leaves the call. A 1012 ends only a call the session opened on: a chat moved
+onto a call with `startVoice()` is carried on in writing after it, as on Swift and Kotlin.
 
 The `connection` of `session.state` says where the socket is, to show a banner by:
 
@@ -1203,7 +1222,7 @@ While the socket is away:
 - The waits between dials double from half a second to 30 seconds, half of each random. A browser
   that comes back online, or a tab shown again, dials at once.
 - After five minutes it gives up: `disconnected` with `gave_up`, and the session ends. Carry the
-  conversation on with `sessions.resume(session.id)`. `AgentChat` does that by itself on the next
+  conversation on with `sessions.attach(session.id)`. `AgentChat` does that by itself on the next
   question.
 - A browser is never told why a socket was refused, so after each failed dial the session is
   looked up over HTTP. One the router has ended, or one this caller may no longer watch, stops

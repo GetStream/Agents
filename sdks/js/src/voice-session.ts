@@ -177,7 +177,7 @@ export class VoiceSession {
 
   /**
    * Joins the call of a session that already has voice on: one switched over with
-   * `session.voice.start()`, or carried on with `sessions.resume(id)`. Leaving it leaves the
+   * `session.voice.start()`, or carried on with `sessions.attach(id)`. Leaving it leaves the
    * session running; `end` closes it.
    */
   static of(session: Session): VoiceSession {
@@ -640,7 +640,7 @@ function ended({ connection }: Pick<SessionState, "connection">): ConfigurationE
   if (connection.kind === "disconnected" && connection.reason === "signed_out") {
     return new ConfigurationError(
       "the person this session was opened as signed out, so this device left its call, which " +
-        "goes on for their other devices: carry the conversation on with sessions.resume(id) " +
+        "goes on for their other devices: carry the conversation on with sessions.attach(id) " +
         "as whoever is signed in now",
     );
   }

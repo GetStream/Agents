@@ -1053,14 +1053,15 @@ stt:
         retention: none
 
     # A chorus-asr server this deployment runs (internal/audiofloor), built only where
-    # ROUTER_CHORUS_ASR_URL names one. Its words come at each pause and the flow controller
-    # says whether the caller has finished, which a shortcut's caller would not expect, so
-    # it declares zxx as the mock below does and is reached only by naming it outright.
+    # ROUTER_CHORUS_ASR_URL names one. Exposed for English for now so it appears in the
+    # STT provider list and dashboard model picker, with explicit_only keeping it out of
+    # shortcuts until named outright.
     - provider: stream
       model: chorus-asr
-      description: "The chorus-asr model writing what was said, on the server that rules on the floor."
+      description: "Alpha: Stream's built-in English speech-to-text model (Chorus ASR)."
       local: true
-      languages: [zxx]
+      explicit_only: true
+      languages: [en]
       realtime: true
       data_policy:
         trains_on_data: "no"

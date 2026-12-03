@@ -290,6 +290,10 @@ type ProviderConfig struct {
 	// Local is a model this deployment runs itself. With no price it is free rather than
 	// unpriced.
 	Local bool `yaml:"local"`
+	// ExplicitOnly keeps a model out of capability shortcuts unless an alias names it
+	// outright in Only, so it can declare its real languages and appear in the provider
+	// list while still being reached only by name.
+	ExplicitOnly bool `yaml:"explicit_only"`
 	// Region is where this instance runs its work, such as pricing.RegionUS, which picks the
 	// entries it is priced by. A parsed config always names one: parsing sets
 	// pricing.DefaultRegion where router.yaml leaves it out. Empty, in a config built in code,
@@ -411,7 +415,11 @@ type Alias struct {
 
 // matches reports whether a provider satisfies the alias.
 func (a Alias) matches(provider ProviderConfig) bool {
-	if len(a.Only) > 0 && !slices.Contains(a.Only, provider.Name()) {
+	if len(a.Only) > 0 {
+		if !slices.Contains(a.Only, provider.Name()) {
+			return false
+		}
+	} else if provider.ExplicitOnly {
 		return false
 	}
 	if a.RequireRealtime && !provider.Realtime {

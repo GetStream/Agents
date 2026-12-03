@@ -8,6 +8,8 @@ import io.getstream.video.android.core.Call
 import io.getstream.video.android.core.CameraDirection
 import io.getstream.video.android.core.StreamVideo
 import io.getstream.video.android.core.StreamVideoBuilder
+import io.getstream.video.android.core.logging.HttpLoggingLevel
+import io.getstream.video.android.core.logging.LoggingLevel
 import io.getstream.video.android.core.notifications.internal.service.DefaultCallConfigurations
 import io.getstream.video.android.core.permission.android.StreamPermissionCheck
 import io.getstream.video.android.core.socket.common.token.TokenProvider
@@ -132,7 +134,9 @@ public class VoiceSession private constructor(
      * agent can look through it: see [setCameraEnabled].
      *
      * It joins on the client handed over with [use], or else on one built from the agents' key,
-     * user and token, which every voice session then shares.
+     * user and token, which every voice session then shares. A client handed over and connected as
+     * somebody else than the user set is refused, and so is one once no user is set, as after
+     * signing out: it can only be the last user's.
      *
      * A join while one is under way, or after the call is joined, does nothing. One after [leave]
      * or [end], which are for good, joins nothing either, and says so in [failure]. Leaving while
@@ -369,13 +373,7 @@ public class VoiceSession private constructor(
             open = { build(backend, it) },
             disconnect = { StreamVideo.removeClient() },
         )
-        val user = backend.user
-        if (user != null && video.user.id != user.id) {
-            throw AgentsException.Configuration(
-                "the video client is connected as ${video.user.id} but setUser named ${user.id}: " +
-                    "connect it as the same user, or the call is somebody else's",
-            )
-        }
+        backend.checkConnectedAs("video", video.user.id, "call")
         return video
     }
 
@@ -393,6 +391,9 @@ public class VoiceSession private constructor(
             user = User(id = credentials.user.id, name = credentials.user.name),
             token = credentials.token,
             tokenProvider = refresh,
+            // Video logs every request's URL by default, the key in its query included, in release
+            // builds too. Its own log level is left as it is.
+            loggingLevel = LoggingLevel(httpLoggingLevel = HttpLoggingLevel.NONE),
             permissionCheck = VoicePermissions,
         ).build().also { builtHere = it }
     }

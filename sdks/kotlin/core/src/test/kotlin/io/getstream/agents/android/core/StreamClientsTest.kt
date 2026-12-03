@@ -65,7 +65,66 @@ class StreamClientsTest {
         assertEquals("", backend.refreshedStreamToken(refused = ""))
 
         val said = Log.logged.drop(before).single()
-        assertEquals(Log.Entry(Log.WARN, "StreamAgents", "a token for Stream Chat or Video could not be had, so it is empty", refusal), said)
+        assertEquals(
+            Log.Entry(Log.WARN, "StreamAgents", "a token for Stream Chat or Video could not be had, so it is empty (Configuration: pass the new guest to setUser)", null),
+            said,
+        )
+    }
+
+    @Test
+    fun `the app's own client must be connected as the user set, and is refused once nobody is`() {
+        val backend = signedIn("john")
+
+        backend.checkConnectedAs("chat", "john", "conversation")
+        val another = assertFailsWith<AgentsException.Configuration> {
+            backend.checkConnectedAs("chat", "jane", "conversation")
+        }
+        backend.clearUser()
+        // Still connected as the user who signed out.
+        val signedOut = assertFailsWith<AgentsException.Configuration> {
+            backend.checkConnectedAs("video", "john", "call")
+        }
+
+        assertTrue("setUser named john" in another.message.orEmpty(), another.message)
+        assertTrue("no user is set" in signedOut.message.orEmpty(), signedOut.message)
+    }
+
+    @Test
+    fun `a token Chat or Video cannot be had for want of the network names no host in logcat`() = runTest {
+        val backend = Backend(apiKey = "key")
+        // OkHttp's message for a router it could not reach names its host and port.
+        backend.setUser(User("john")) { throw AgentsException.Transport(java.net.ConnectException("Failed to connect to /10.0.2.2:8080")) }
+        val before = Log.logged.size
+
+        backend.refreshedStreamToken(refused = "")
+
+        val said = Log.logged.drop(before).single()
+        assertEquals("a token for Stream Chat or Video could not be had, so it is empty (Transport)", said.message)
+        assertEquals(null, said.throwable, "a throwable prints its stack trace, and its causes' messages with it")
+    }
+
+    /**
+     * What the app's own code threw keeps its message, which is the app's; a failure to reach the
+     * network, or one it caused, is its type alone, since OkHttp's message names the host.
+     */
+    @Test
+    fun `a failure is logged with its message unless the network failed under it`() {
+        val connecting = java.net.ConnectException("Failed to connect to /10.0.2.2:8080")
+
+        assertEquals("IllegalStateException: no account for this user", described(IllegalStateException("no account for this user")))
+        assertEquals("Configuration: pass the new guest to setUser", described(AgentsException.Configuration("pass the new guest to setUser")))
+        assertEquals("Transport", described(AgentsException.Transport(connecting)))
+        assertEquals("ConnectException", described(connecting))
+        assertEquals("RuntimeException", described(RuntimeException(connecting.toString(), connecting)))
+        assertEquals("HTTP 500, request r1", described(AgentsException.Http(500, "boom", requestId = "r1")))
+        assertEquals("IllegalStateException", described(IllegalStateException()))
+    }
+
+    @Test
+    fun `an anonymous exception is named by the type it extends`() {
+        val anonymous = object : IllegalArgumentException("the card was declined") {}
+
+        assertEquals("IllegalArgumentException: the card was declined", described(anonymous))
     }
 
     @Test
@@ -91,7 +150,7 @@ class StreamClientsTest {
         val chat = backend.streamCredentials().token
 
         // A router request was refused for it, and renewed it.
-        backend.expireToken("Bearer $chat")
+        backend.expireToken("Bearer $chat", "john")
         backend.headers()
 
         assertEquals("token-2", backend.refreshedStreamToken(refused = chat))
@@ -312,8 +371,8 @@ class StreamClientsTest {
         val said = Log.logged.drop(before).filter { it.tag == "StreamAgents" }
         assertEquals(
             setOf(
-                Log.Entry(Log.WARN, "StreamAgents", "a Stream client could not be disconnected", gone),
-                Log.Entry(Log.WARN, "StreamAgents", "a Stream client could not be disconnected", offline),
+                Log.Entry(Log.WARN, "StreamAgents", "a Stream client could not be disconnected (CancellationException: the socket was already gone)", null),
+                Log.Entry(Log.WARN, "StreamAgents", "a Stream client could not be disconnected (IOException)", null),
             ),
             said.toSet(),
         )
