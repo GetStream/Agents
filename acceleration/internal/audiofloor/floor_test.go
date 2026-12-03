@@ -1259,6 +1259,46 @@ func (s *FloorSuite) TestFlushReturnsFalseWhenEmpty() {
 	s.noFinal()
 }
 
+// When giveUp ended a run on partial words (spentText), a later interim may add a word to
+// w.open and then ModeFinal may revise back to spentText (pastWords == ""). That ModeFinal
+// must still clear w.open so the retracted word does not leak into the next utterance.
+func (s *FloorSuite) TestPastWordsEmptyFinalClearsOpenPartial() {
+	participant := stt.Participant{ID: "p"}
+	s.transcriber.words.mu.Lock()
+	s.transcriber.words.spent = 1
+	s.transcriber.words.spentText = "I want to book"
+	s.transcriber.words.mu.Unlock()
+
+	s.True(s.transcriber.Heard(stt.Transcript{
+		Participant: participant, Mode: stt.ModeReplacement, Utterance: 1, Text: "I want to book a",
+	}))
+	s.True(s.transcriber.Heard(stt.Transcript{
+		Participant: participant, Mode: stt.ModeFinal, Utterance: 1, Text: "I want to book",
+	}))
+
+	s.transcriber.words.mu.Lock()
+	open, run := s.transcriber.words.open, s.transcriber.words.run
+	s.transcriber.words.mu.Unlock()
+	s.Empty(open, "retracted partial must be cleared when its run finalizes with no new words")
+	s.Zero(run)
+}
+
+// Close running concurrently with ProcessAudio must not race WaitGroup.Add against
+// WaitGroup.Wait or panic.
+func (s *FloorSuite) TestCloseDuringConcurrentProcessAudioDoesNotRaceWaitGroup() {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 10 {
+			s.say(200, true)
+			s.say(240, false)
+		}
+	}()
+	time.Sleep(5 * time.Millisecond)
+	s.Require().NoError(s.transcriber.Close())
+	<-done
+}
+
 // bareWords is text as its words, lower case and without punctuation.
 func bareWords(text string) []string {
 	var out []string

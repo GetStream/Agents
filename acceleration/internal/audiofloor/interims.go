@@ -245,7 +245,10 @@ func (t *Transcriber) interim(participant stt.Participant, heard int64) {
 	}
 	t.interimOut.Store(true)
 	talked, last := t.talked, t.heard.Last(length)
-	t.running.Add(1)
+	if !t.startRunning() {
+		t.interimOut.Store(false)
+		return
+	}
 	goroutine.Go(t.call, func() { t.writeInterim(participant, utterance, heard, talked, last, languages, spoken) })
 }
 

@@ -173,8 +173,9 @@ func (t *Transcriber) force() {
 // has settled them (settle). t.mu is held.
 func (t *Transcriber) cutLocked(c pauseCheck, stopped time.Time) {
 	said, force := t.words.end(c.utterance, stopped)
-	t.running.Add(1)
-	goroutine.Go(t.call, func() { t.settle(c, said, force) })
+	if t.startRunning() {
+		goroutine.Go(t.call, func() { t.settle(c, said, force) })
+	}
 }
 
 // settle keeps the words of the utterance check c ended, once the transcriber writing them
@@ -212,7 +213,9 @@ func (t *Transcriber) wordsEnded() bool {
 func (t *Transcriber) endOnWords(participant stt.Participant, heard int64) {
 	utterance, length, asked := t.utterance+1, time.Duration(heard-t.start)*frame, time.Now()
 	said, force := t.words.end(utterance, asked.Add(-t.quiet))
-	t.running.Add(1)
+	if !t.startRunning() {
+		return
+	}
 	goroutine.Go(t.call, func() {
 		defer t.running.Done()
 		if force {
@@ -377,9 +380,9 @@ func (t *Transcriber) checked(err error, deadline time.Duration, participant stt
 	t.logger.Warn("the chorus-asr server can't rule on this participant's floor, so the transcriber writing the words ends their turns until it answers again",
 		"error", err)
 	t.emitter.Send(stt.Disconnected{Provider: ProviderName, Model: t.model, Reason: stack.Wrap(err).Error(), At: time.Now()})
-	// Asked from a check, itself one of t.running: Close has not begun to wait on it.
-	t.running.Add(1)
-	goroutine.Go(t.call, func() { t.probe(participant) })
+	if t.startRunning() {
+		goroutine.Go(t.call, func() { t.probe(participant) })
+	}
 }
 
 // pauseDeadline is how long a check at a pause has for its ruling (harness.HearDeadline): a
@@ -603,10 +606,13 @@ func (w *spoken) heard(transcript stt.Transcript) (interim stt.Transcript, show,
 			if text == "" {
 				w.logger.Debug("words of a run the floor ended an utterance in, after it gave up waiting for its final, say nothing more than it ended on",
 					"provider", transcript.Provider, "run", run, "mode", transcript.Mode, "text", transcript.Text)
-				return stt.Transcript{}, false, false
+				if !transcript.Final() {
+					return stt.Transcript{}, false, false
+				}
+			} else {
+				w.logger.Debug("words of a run the floor ended an utterance in came after it gave up waiting for its final: the ones past those it ended on are the next utterance's",
+					"provider", transcript.Provider, "run", run, "mode", transcript.Mode, "ended_on", w.spentText, "kept", text)
 			}
-			w.logger.Debug("words of a run the floor ended an utterance in came after it gave up waiting for its final: the ones past those it ended on are the next utterance's",
-				"provider", transcript.Provider, "run", run, "mode", transcript.Mode, "ended_on", w.spentText, "kept", text)
 		}
 	}
 	if c := w.cut; c != nil && c.run != 0 && run != 0 && run != c.run {

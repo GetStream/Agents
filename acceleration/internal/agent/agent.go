@@ -2062,12 +2062,16 @@ func (a *Agent) consumeSTT(participant stt.Participant, session *sttrouter.Sessi
 	for event := range session.Events() {
 		switch typed := event.(type) {
 		case stt.Transcript:
-			if strings.TrimSpace(typed.Text) == "" {
+			empty := strings.TrimSpace(typed.Text) == ""
+			if empty && (floor == nil || !typed.Final()) {
 				a.logger.Debug("the transcriber sent nothing but silence",
 					"provider", typed.Provider, "participant", typed.Participant.ID, "mode", typed.Mode)
 				continue
 			}
 			if floor != nil && floor.Heard(typed) {
+				if empty {
+					continue
+				}
 				// The floor's to settle into its utterances: the words, not when the turn ends.
 				count(typed)
 				a.logger.Debug("transcribed, for the floor",
@@ -2079,6 +2083,9 @@ func (a *Agent) consumeSTT(participant stt.Participant, session *sttrouter.Sessi
 				a.lastParticipant = typed.Participant
 				a.lastWriter = writer{}
 				a.mu.Unlock()
+				continue
+			}
+			if empty {
 				continue
 			}
 			typed.Utterance = a.numberOf(participantID, session, typed.Utterance)
@@ -2190,6 +2197,7 @@ func (a *Agent) consumeFloor(participantID string, session *sttrouter.Session, f
 			}
 			asideSince = typed.At
 			a.pausesAsked.Store(false)
+			a.converse.renumbered(participantID)
 			a.logger.Warn("chorus-asr no longer rules on a participant's floor, the transcriber writing the words ends their turns",
 				"participant", participantID, "reason", typed.Reason)
 		case stt.Connected:
@@ -2198,6 +2206,7 @@ func (a *Agent) consumeFloor(participantID string, session *sttrouter.Session, f
 				continue
 			}
 			a.pausesAsked.Store(true)
+			a.converse.renumbered(participantID)
 			a.logger.Info("chorus-asr rules on a participant's floor again",
 				"participant", participantID, "out_ms", typed.At.Sub(asideSince).Milliseconds())
 			asideSince = time.Time{}

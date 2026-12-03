@@ -645,7 +645,7 @@ func (s *CadenceSuite) TestGlimpsedNewerUtteranceDefersStaleRetry() {
 	// Caller begins speaking utterance 3: interims arrive every 50ms for 250ms (> retry).
 	for range 5 {
 		time.Sleep(50 * time.Millisecond)
-		patient.Speaking(alice.ID, 3)
+		patient.Speaking(alice, 3)
 		select {
 		case stale := <-patient.Ready():
 			s.FailNowf("stale retry fired while caller was speaking utterance 3", "got %+v", stale)
@@ -661,6 +661,27 @@ func (s *CadenceSuite) TestGlimpsedNewerUtteranceDefersStaleRetry() {
 	case <-time.After(time.Second):
 		s.Fail("utterance 3 was never delivered")
 	}
+}
+
+// Under audiofloor, in-progress words arrive via Glimpsed -> cadence.Speaking rather than
+// Observe. Active() must report the participant as speaking so Listening()/Undecided() do
+// not let queued or unsolicited turns talk over them, and Observe must clear glimpsedAt.
+func (s *CadenceSuite) TestSpeakingMarksParticipantActiveForListeningAndClearsOnObserve() {
+	alice := stt.Participant{ID: "alice"}
+	_, _, active := s.cadence.Active()
+	s.False(active)
+
+	s.cadence.Speaking(alice, 1)
+	who, when, active := s.cadence.Active()
+	s.True(active)
+	s.Equal(alice.ID, who.ID)
+	s.False(when.IsZero())
+
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 1, Text: "Hello there.", Floor: true})
+	ready := s.ready()
+	s.True(s.cadence.Resolve(ready.ID, false))
+	_, _, active = s.cadence.Active()
+	s.False(active, "glimpsedAt must be cleared once the utterance is observed and resolved")
 }
 
 func (s *CadenceSuite) TestWaitingRetriesUnchangedWords() {
