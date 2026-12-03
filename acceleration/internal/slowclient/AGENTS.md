@@ -1,6 +1,6 @@
 # internal/slowclient
 
-Limits on HTTP clients that stall, for the servers the router runs in `cmd/router`: the API, peer, pprof, metrics and async-worker health servers.
+Limits on HTTP clients that stall, for the servers the router runs in `cmd/router` (the API, peer, pprof, metrics and async-worker health servers) and the usage service in `cmd/usage` (its API and metrics servers).
 
 ## API
 

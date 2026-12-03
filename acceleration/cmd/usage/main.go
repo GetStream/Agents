@@ -350,6 +350,8 @@ func serve(ctx context.Context, settings settings, logger *slog.Logger) error {
 		alerts.New(alerts.Options{Logger: logger, Source: "usage/" + host}, server.Conditions()...).Run(background)
 	})
 	wg.Go(func() { prune(background, opened, logger) })
+	// An unread request body waits readTimeout, the same 30 s the API server allows a whole request, since a client
+	// still sending after that would have been cut off by ReadTimeout had the handler read the body.
 	if settings.MetricsAddr != "" {
 		metrics := &http.Server{Addr: settings.MetricsAddr, Handler: slowclient.UnreadBodies(metricsHandler(), readTimeout),
 			ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: metricsIdleTimeout}
