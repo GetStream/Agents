@@ -8,11 +8,10 @@ import (
 	"strings"
 )
 
-// maxDocumentTables is the most text the tables of one Word, OpenDocument or RTF document may be
-// written to. A table pads every row to its widest, so one wide row over many short ones is far
-// more text than its file. A table that writes out only the file's own cells is shorter than the
-// part they are read from, and a part unpacks to at most maxUnzipped, so only a table padded far
-// past its file reaches this limit.
+// maxDocumentTables is the most text, in bytes, that all the tables of one Word, OpenDocument or
+// RTF document may be written to. A table pads every row to its widest, so one wide row over many
+// short ones is far longer than its file, and this limit stops that. An ordinary table is far
+// shorter than this.
 const maxDocumentTables = maxUnzipped
 
 // writer builds pages of Markdown out of what a word processor's file says, in order:
@@ -261,8 +260,8 @@ func tableWithin(ctx context.Context, rows [][]string, limit int) (string, error
 		}
 	}
 	columns := len(kept)
-	// Each row is written as at least a pipe and a line break, and three bytes for each cell, so a
-	// table padded far past its cells is refused before any of it is written.
+	// Each row takes at least three bytes for every kept column, plus a pipe and a line break. A table
+	// padded far past its cells is refused by this count, before any of it is written.
 	if len(rows)*(3*columns+2)-1 > limit {
 		return "", errTableTooLong
 	}
