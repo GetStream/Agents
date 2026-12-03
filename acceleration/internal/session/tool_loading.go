@@ -11,7 +11,6 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -58,13 +57,12 @@ func (l toolLoading) grouped(name string) bool {
 	return named
 }
 
-// ungrouped are the names among tools the session may not offer, each cut as a message may
-// repeat it.
+// ungrouped are the names among tools the session may not offer.
 func (l toolLoading) ungrouped(tools []harness.Tool) []string {
 	var names []string
 	for _, tool := range tools {
 		if !l.grouped(tool.Name) {
-			names = append(names, quote.Value(tool.Name))
+			names = append(names, tool.Name)
 		}
 	}
 	return names

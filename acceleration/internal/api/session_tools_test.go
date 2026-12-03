@@ -13,6 +13,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -268,14 +269,11 @@ func (s *SessionToolsSuite) TestAToolTheCallerAlreadyHasIsNotAddedAgain() {
 	s.Equal([]string{"find an order by its number"}, descriptions)
 }
 
-// refusedToolNameLimit is the most of a caller's tool name an error repeats, as errors.md says.
-const refusedToolNameLimit = 200
-
 // aLongToolName is a tool name far past what an answer should repeat, and its start: the part
 // an answer may carry.
 func aLongToolName() (name, kept string) {
-	name = "tool_" + strings.Repeat("n", 4000)
-	return name, name[:refusedToolNameLimit]
+	name = "tool_" + strings.Repeat("n", 20*quote.Limit)
+	return name, name[:quote.Limit]
 }
 
 // A guest can send a tool name of any length, so the answer that refuses the tool repeats
@@ -329,6 +327,31 @@ func (s *SessionToolsSuite) TestToolsGivenToARunningSessionAreRefusedWithOnlyThe
 		s.NotContains(string(body), kept+"nn", label)
 		s.Less(len(body), 1000, label)
 	}
+}
+
+// A guest is the caller a refusal is most worth bounding for: anyone may open a guest session.
+func (s *SessionToolsSuite) TestAGuestSendingAToolWithALongNameIsToldOnlyTheStartOfIt() {
+	name, kept := aLongToolName()
+	request := textSession(nil)
+	request.Tools = &[]SessionTool{{Name: name}}
+
+	status, body := s.guestClient.call(http.MethodPost, "/v1/agents/sessions", request)
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Contains(string(body), kept)
+	s.NotContains(string(body), kept+"n")
+	s.Less(len(body), 1000)
+
+	request.Tools = &[]SessionTool{{Name: name, Description: "mine"}}
+	opened := s.guestClient.createSession(request)
+
+	status, body = s.guestClient.call(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/tools",
+		AddSessionToolsRequest{Tools: []SessionTool{{Name: name, Description: "again"}}})
+
+	s.Equal(http.StatusConflict, status)
+	s.Contains(string(body), kept)
+	s.NotContains(string(body), kept+"n")
+	s.Less(len(body), 1000)
 }
 
 func (s *SessionToolsSuite) TestAShortNameOfAToolTheCallerAlreadyHasIsToldWhole() {
