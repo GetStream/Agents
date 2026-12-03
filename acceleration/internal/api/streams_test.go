@@ -24,6 +24,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/live"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sts"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
@@ -627,6 +628,36 @@ func (s *StreamsSuite) TestAPriorityListOfModelsTheCustomerDoesNotHoldIsRefusedW
 	s.Equal("error", refused["type"])
 	s.Contains(refused["error"], "custom/"+first+`" is not one of this customer's models`)
 	s.Contains(refused["error"], "custom/"+second+`" is not one of this customer's models`)
+}
+
+func (s *StreamsSuite) TestAStartFrameWhosePriorityListIsTooLongIsRefusedBeforeAnyModelIsRead() {
+	// No query fails here: s.failing.left only counts down once for each read of a custom model.
+	s.failFirstQueries("custom_models", 0)
+	providers := append(slices.Repeat([]string{"custom/not-there-" + s.utils.uuid()}, routing.MaxPriorityList),
+		"echo/echo-model")
+
+	read, ended := s.ending(s.start("/v1/llm/stream", frame{"llm": frame{"target": "echo/echo-model", "providers": providers}}))
+
+	s.Require().Len(read, 2)
+	s.Equal("providers has 17 entries: send at most 16", read[0]["error"])
+	s.Equal("closed", read[1]["type"])
+	var closed *websocket.CloseError
+	s.Require().ErrorAs(ended, &closed)
+	s.Equal(websocket.ClosePolicyViolation, closed.Code, "the caller's to change, not the router's failure")
+	s.Zero(s.failing.left.Load(), "no custom model was read")
+}
+
+func (s *StreamsSuite) TestAStartFrameWhosePriorityListIsAtTheLimitStarts() {
+	s.failFirstQueries("custom_models", 0)
+	providers := append(slices.Repeat([]string{"custom/not-there-" + s.utils.uuid()}, routing.MaxPriorityList-1),
+		"echo/echo-model")
+
+	answering := s.start("/v1/llm/stream", frame{"llm": frame{"target": "echo/echo-model", "providers": providers}})
+
+	started := s.nextFrame(answering)
+	s.Equal("started", started["type"])
+	s.Equal("echo-model", started["model"])
+	s.Negative(s.failing.left.Load(), "the custom models were read, so the count above sees a read")
 }
 
 func (s *StreamsSuite) TestAPictureAModelCannotSeeIsRefusedRatherThanSentAnyway() {
