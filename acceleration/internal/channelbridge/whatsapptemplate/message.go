@@ -76,6 +76,9 @@ type Failure struct {
 	Message string
 }
 
+// sendNoMore is the next step for a code that no other template gets past.
+const sendNoMore = "do not send another template"
+
 // SendFailure maps the code of Meta's error answer ({"error": {"code": ...}}) to a Failure.
 // Meta asks callers to handle errors by this code rather than the HTTP status. The codes and what
 // they mean are on https://developers.facebook.com/documentation/business-messaging/whatsapp/support/error-codes.
@@ -117,10 +120,35 @@ func SendFailure(code int) Failure {
 		// "There's an issue with the parameters in your template": Meta says to review the errors and resend.
 		return Failure{Message: "WhatsApp found an issue with the values sent for the template: read the template " +
 			"again and check each value"}
+	case 368, 131031:
+		// The WhatsApp Business Account is restricted or disabled for breaking a platform policy
+		// (support/error-codes, «Integrity errors»). Every later send is refused too.
+		return Failure{Message: "WhatsApp has restricted this WhatsApp Business Account for breaking one of its " +
+			"policies: " + sendNoMore}
+	case 131042:
+		// "There was an error related to your payment method" (support/error-codes, «Other errors»).
+		// Only the account's owner can fix it, so a different template fails the same way.
+		return Failure{Message: "WhatsApp refused the template because of a problem with the payment method of this " +
+			"WhatsApp Business Account: " + sendNoMore}
+	case 131048:
+		// The phone number is restricted because too many of its messages were blocked or flagged as spam
+		// (support/error-codes, «Throttling errors»).
+		return Failure{Message: "WhatsApp limits how many messages this phone number may send, because too many of " +
+			"them were blocked or flagged as spam: " + sendNoMore}
+	case 132007:
+		// "Template content violates a WhatsApp policy" (support/error-codes, «Other errors»).
+		return Failure{Message: "WhatsApp says the content of the template breaks one of its policies: " + sendNoMore}
+	case 132012:
+		// "Variable parameter values formatted incorrectly" (support/error-codes, «Other errors»).
+		return Failure{Message: "WhatsApp says a value does not have the format the template needs: read the template " +
+			"again and check each value"}
 	case 4, 80007, 130429, 131056, 131000, 131016:
 		// Rate limits, an unknown error and a service that is down for a while. Meta says to try again later for
 		// all of them.
 		return Failure{Message: "WhatsApp could not send the template now: try again in a few minutes"}
 	}
-	return Failure{Message: fmt.Sprintf("WhatsApp refused the template with error code %d", code)}
+	// Meta documents more codes than this package maps. A different template may fail for the same reason, so
+	// the model is told to stop.
+	return Failure{Message: fmt.Sprintf("WhatsApp refused the template with error code %d, and the cause is not known: %s",
+		code, sendNoMore)}
 }

@@ -66,6 +66,34 @@ func (s *SendFailureSuite) TestATemplateParameterIssueAsksToCheckEachValue() {
 		"again and check each value"}, SendFailure(132018))
 }
 
-func (s *SendFailureSuite) TestAnyOtherCodeIsNamed() {
-	s.Equal(Failure{Message: "WhatsApp refused the template with error code 131037"}, SendFailure(131037))
+func (s *SendFailureSuite) TestARestrictedAccountAsksToSendNoMoreTemplates() {
+	for _, code := range []int{368, 131031} {
+		s.Equal(Failure{Message: "WhatsApp has restricted this WhatsApp Business Account for breaking one of its policies: " +
+			"do not send another template"}, SendFailure(code), "code %d", code)
+	}
+}
+
+func (s *SendFailureSuite) TestAPaymentProblemAsksToSendNoMoreTemplates() {
+	s.Equal(Failure{Message: "WhatsApp refused the template because of a problem with the payment method of this " +
+		"WhatsApp Business Account: do not send another template"}, SendFailure(131042))
+}
+
+func (s *SendFailureSuite) TestASpamLimitAsksToSendNoMoreTemplates() {
+	s.Equal(Failure{Message: "WhatsApp limits how many messages this phone number may send, because too many of them " +
+		"were blocked or flagged as spam: do not send another template"}, SendFailure(131048))
+}
+
+func (s *SendFailureSuite) TestATemplateThatBreaksAPolicyAsksToSendNoMoreTemplates() {
+	s.Equal(Failure{Message: "WhatsApp says the content of the template breaks one of its policies: " +
+		"do not send another template"}, SendFailure(132007))
+}
+
+func (s *SendFailureSuite) TestAValueInTheWrongFormatAsksToCheckEachValue() {
+	s.Equal(Failure{Message: "WhatsApp says a value does not have the format the template needs: read the template " +
+		"again and check each value"}, SendFailure(132012))
+}
+
+func (s *SendFailureSuite) TestAnyOtherCodeIsNamedAndAsksToSendNoMoreTemplates() {
+	s.Equal(Failure{Message: "WhatsApp refused the template with error code 131037, and the cause is not known: " +
+		"do not send another template"}, SendFailure(131037))
 }

@@ -272,6 +272,38 @@ func (s *WhatsAppChannelSuite) TestACallMissingAVariableSendsNothingAndNamesIt()
 	s.Empty(s.templatesSent())
 }
 
+// A marketing template the line lists is read from Meta and then refused: nothing is sent, and the
+// model is told to use a utility template. Defect caught: the bridge sends marketing templates, whose
+// refusals arrive only in a status webhook it does not read, so the run counts as delivered.
+func (s *WhatsAppChannelSuite) TestAMarketingTemplateSendsNothingAndAsksForAUtilityOne() {
+	waba := s.digits()
+	marketing := store.WhatsAppTemplate{Name: "jaspers_market_plain_text_v1", Language: "en_US"}
+	unit := s.templateLine(waba, marketing)
+	s.meta.templates[waba] = [][]map[string]any{s.testWABATemplates()}
+	s.planTool("send_whatsapp_template", `{"name": "jaspers_market_plain_text_v1", "language": "en_US"}`)
+
+	s.templateTurn(unit, "16505551234", 1)
+
+	s.toldTheModel("is a marketing template, and only utility templates can be sent")
+	s.Empty(s.templatesSent())
+}
+
+// A code the bridge once answered with a bare number now tells the model what to do. Defect caught:
+// the model retrying other templates after Meta limited the phone number for spam.
+func (s *WhatsAppChannelSuite) TestASpamLimitTellsTheModelToSendNoMoreTemplates() {
+	waba := s.digits()
+	unit := s.templateLine(waba, confirmationTemplate)
+	s.meta.templates[waba] = [][]map[string]any{s.testWABATemplates()}
+	s.meta.refusal = &metaRefusal{status: http.StatusBadRequest,
+		body: `{"error": {"message": "(#131048) synthetic meta text", "type": "OAuthException", "code": 131048}}`}
+	s.planTool("send_whatsapp_template", orderCall(orderVariables))
+
+	s.templateTurn(unit, "16505551234", 1)
+
+	s.toldTheModel("flagged as spam: do not send another template")
+	s.Empty(s.templatesSent())
+}
+
 // A template the line's binding does not list is refused before Meta is asked about it, even
 // one the account has.
 func (s *WhatsAppChannelSuite) TestATemplateTheLineDoesNotListIsRefusedBeforeMeta() {
