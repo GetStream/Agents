@@ -133,7 +133,7 @@ func (r *templateRunner) Run(ctx context.Context, call llm.ToolCall) ([]llm.Cont
 	r.sending.Lock()
 	defer r.sending.Unlock()
 	if !r.conversation.MaySendTemplate() {
-		return nil, harness.Correctable(errors.New("a template may already have reached this person in this turn: do not send another one"))
+		return nil, harness.Correctable(errors.New("this turn can send no more templates: do not try again until the person writes"))
 	}
 	id, err := r.templates.SendTemplate(ctx, r.customerID, r.channel, args.Name, args.Language, args.Variables)
 	// Meta may have sent and billed this template though no answer says so, so the turn sends no

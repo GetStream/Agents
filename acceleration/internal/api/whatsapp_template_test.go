@@ -119,7 +119,7 @@ func (s *WhatsAppChannelSuite) TestTheAgentSendsAnApprovedTemplateWithItsVariabl
 }
 
 // anotherTemplate is what the model is told when a turn asks for a second template.
-const anotherTemplate = "a template may already have reached this person in this turn: do not send another one"
+const anotherTemplate = "this turn can send no more templates: do not try again until the person writes"
 
 // Three calls for the template in one round, which run at the same time, send it once, and the
 // model is told the others were refused. Defect caught: each call checking for a template before
