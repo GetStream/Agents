@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -57,6 +58,14 @@ func (s *TemplateSuite) refused(t Template, variables map[string]string) string 
 	return refusal.Error()
 }
 
+// utility returns t as a utility template. The checks of a template's parts are no part of the category
+// rule, which refuses first, so the tests of those checks use the real and made-up templates they
+// need, whatever category Meta gave them.
+func (s *TemplateSuite) utility(t Template) Template {
+	t.Category = utility
+	return t
+}
+
 func (s *TemplateSuite) orderConfirmation() Template {
 	return s.find(s.testWABA, "jaspers_market_order_confirmation_v1", "en_US")
 }
@@ -103,7 +112,7 @@ func (s *TemplateSuite) TestAnEmptyValueIsRefusedAsMissing() {
 }
 
 func (s *TemplateSuite) TestARepeatedPlaceholderIsListedOnce() {
-	answer := []byte(`{"data":[{"name":"twice","language":"en_US","status":"APPROVED","components":[` +
+	answer := []byte(`{"data":[{"name":"twice","language":"en_US","status":"APPROVED","category":"UTILITY","components":[` +
 		`{"type":"BODY","text":"Hi {{1}}, yes {{1}}"}]}]}`)
 	s.Equal(`the variables do not match the template "twice": give a value for {{1}}`,
 		s.refused(s.find(answer, "twice", "en_US"), nil))
@@ -163,7 +172,7 @@ func (s *TemplateSuite) TestAHeaderVariableIsKeyedUnderHeader() {
 }
 
 func (s *TemplateSuite) TestAPositionalHeaderAndBodyEachHaveTheirOwnFirstVariable() {
-	t := s.find(s.madeUp, "seasonal_promotion", "en_US")
+	t := s.utility(s.find(s.madeUp, "seasonal_promotion", "en_US"))
 	body := s.sent(t, map[string]string{"header.1": "Summer Sale", "1": "the end of August", "2": "25OFF", "3": "25%"})
 
 	s.JSONEq(`{
@@ -187,7 +196,7 @@ func (s *TemplateSuite) TestAPositionalHeaderAndBodyEachHaveTheirOwnFirstVariabl
 }
 
 func (s *TemplateSuite) TestATemplateIsFoundInItsOwnLanguage() {
-	t := s.find(s.madeUp, "seasonal_promotion", "de")
+	t := s.utility(s.find(s.madeUp, "seasonal_promotion", "de"))
 	body := s.sent(t, map[string]string{"1": "Ende August", "2": "25OFF", "3": "25%"})
 
 	s.JSONEq(`{
@@ -263,25 +272,63 @@ func (s *TemplateSuite) TestTheStatusIsCheckedBeforeTheVariables() {
 	s.Contains(s.refused(t, nil), `has the status "PAUSED"`)
 }
 
+func (s *TemplateSuite) TestAMarketingTemplateIsRefusedWithAReasonAndAnAlternative() {
+	// Plain text and no variables: nothing but its category stops this real template of the test account.
+	t := s.find(s.testWABA, "jaspers_market_plain_text_v1", "en_US")
+	s.Equal("MARKETING", t.Category)
+	s.Equal(`the template "jaspers_market_plain_text_v1" is a marketing template, and only utility templates can be `+
+		`sent, since WhatsApp can refuse a marketing message after it accepts the send, and this tool never learns of it: `+
+		`use a utility template`, s.refused(t, nil))
+}
+
+func (s *TemplateSuite) TestAMarketingTemplateWithEveryValueIsRefused() {
+	t := s.find(s.madeUp, "seasonal_promotion", "en_US")
+	s.Contains(s.refused(t, map[string]string{"header.1": "Summer Sale", "1": "August", "2": "25OFF", "3": "25%"}),
+		"is a marketing template")
+}
+
+func (s *TemplateSuite) TestAnotherCategoryIsRefusedNamingIt() {
+	// "" is what a template with no category key decodes to, since Meta answers a category for every template.
+	for _, category := range []string{"AUTHENTICATION", "TRANSACTIONAL", "utility", ""} {
+		answer := []byte(`{"data":[{"name":"plain","language":"en_US","status":"APPROVED","category":` +
+			strconv.Quote(category) + `,"components":[{"type":"BODY","text":"Hello."}]}]}`)
+		s.Equal(`the template "plain" is in the category "`+category+`", and only utility templates can be sent: `+
+			`use a utility template`, s.refused(s.find(answer, "plain", "en_US"), nil), "category %q", category)
+	}
+}
+
+func (s *TemplateSuite) TestTheCategoryIsCheckedBeforeTheTemplatesParts() {
+	// The real carousel is a marketing template: the model should hear to use a utility template, not
+	// be sent to another marketing template that has no carousel.
+	t := s.find(s.testWABA, "jaspers_market_media_carousel_v1", "en_US")
+	s.Contains(s.refused(t, nil), "is a marketing template")
+}
+
+func (s *TemplateSuite) TestTheStatusIsCheckedBeforeTheCategory() {
+	answer := []byte(`{"data":[{"name":"promo","language":"en_US","status":"PAUSED","category":"MARKETING","components":[` +
+		`{"type":"BODY","text":"Hello."}]}]}`)
+	s.Contains(s.refused(s.find(answer, "promo", "en_US"), nil), `has the status "PAUSED"`)
+}
+
 func (s *TemplateSuite) TestAnImageHeaderIsRefused() {
-	t := s.find(s.testWABA, "jaspers_market_image_cta_v1", "en_US")
+	t := s.utility(s.find(s.testWABA, "jaspers_market_image_cta_v1", "en_US"))
 	s.Equal(`the template "jaspers_market_image_cta_v1" has a header of type "IMAGE", and only a text header can be `+
 		`sent: use another template`, s.refused(t, nil))
 }
 
 func (s *TemplateSuite) TestAVideoHeaderIsRefused() {
-	t := s.find(s.madeUp, "video_welcome", "en_US")
+	t := s.utility(s.find(s.madeUp, "video_welcome", "en_US"))
 	s.Contains(s.refused(t, map[string]string{"1": "Kanat"}), `has a header of type "VIDEO"`)
 }
 
 func (s *TemplateSuite) TestADocumentHeaderIsRefused() {
-	answer := []byte(`{"data":[{"name":"invoice","language":"en_US","status":"APPROVED","components":[` +
+	answer := []byte(`{"data":[{"name":"invoice","language":"en_US","status":"APPROVED","category":"UTILITY","components":[` +
 		`{"type":"HEADER","format":"DOCUMENT"},{"type":"BODY","text":"Your invoice {{1}}."}]}]}`)
 	s.Contains(s.refused(s.find(answer, "invoice", "en_US"), map[string]string{"1": "42"}), `has a header of type "DOCUMENT"`)
 }
 
 func (s *TemplateSuite) TestAGIFHeaderIsRefused() {
-	answer := []byte(`{"data":[{"name":"clip","language":"en_US","status":"APPROVED","components":[` +
+	answer := []byte(`{"data":[{"name":"clip","language":"en_US","status":"APPROVED","category":"UTILITY","components":[` +
 		`{"type":"HEADER","format":"GIF"},{"type":"BODY","text":"Hi {{1}}."}]}]}`)
 	s.Contains(s.refused(s.find(answer, "clip", "en_US"), map[string]string{"1": "Kanat"}), `has a header of type "GIF"`)
 }
@@ -298,7 +345,7 @@ func (s *TemplateSuite) TestAURLButtonWithAVariableIsRefused() {
 }
 
 func (s *TemplateSuite) TestACarouselIsRefused() {
-	t := s.find(s.testWABA, "jaspers_market_media_carousel_v1", "en_US")
+	t := s.utility(s.find(s.testWABA, "jaspers_market_media_carousel_v1", "en_US"))
 	s.Equal(`the template "jaspers_market_media_carousel_v1" is a carousel, which this tool cannot send: `+
 		`use another template`, s.refused(t, nil))
 }
@@ -310,13 +357,13 @@ func (s *TemplateSuite) TestAFlowButtonIsRefused() {
 }
 
 func (s *TemplateSuite) TestAButtonThatTakesAValueIsRefused() {
-	t := s.find(s.madeUp, "coupon", "en_US")
+	t := s.utility(s.find(s.madeUp, "coupon", "en_US"))
 	s.Equal(`the template "coupon" has a button of type "COPY_CODE", which this tool cannot send: use another template`,
 		s.refused(t, nil))
 }
 
 func (s *TemplateSuite) TestAComponentThisPackageDoesNotKnowIsRefused() {
-	t := s.find(s.madeUp, "flash_sale", "en_US")
+	t := s.utility(s.find(s.madeUp, "flash_sale", "en_US"))
 	s.Equal(`the template "flash_sale" has a component of type "LIMITED_TIME_OFFER", which this tool cannot send: `+
 		`use another template`, s.refused(t, nil))
 }
