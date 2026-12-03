@@ -245,8 +245,8 @@ func inDirectoryTime[T any](ctx context.Context, read func(context.Context) (T, 
 	bounded, cancel := context.WithTimeout(ctx, directoryTimeout)
 	defer cancel()
 	answer, err := node.InTime(bounded, func() (T, error) { return read(bounded) })
-	// We check the error rather than bounded.Err(), since rueidis puts the deadline on the connection
-	// and can give up a moment before bounded ends (pipe.go, v1.0.79).
+	// We test err and not bounded.Err(): rueidis sets the deadline on the connection and can give up a
+	// moment before bounded ends (pipe.go, v1.0.79).
 	if errors.Is(err, context.DeadlineExceeded) {
 		return answer, errDirectorySlow
 	}
