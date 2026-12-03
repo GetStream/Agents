@@ -8,12 +8,12 @@ import (
 	"sync"
 )
 
-// maxKeptBodies is how much request body the proxy keeps in memory across every tunnel at once, 64 MiB: a sixteenth
-// of the router container's 1 GiB memory limit (infra/charts/accelerate/values.yaml:402 in GetStream/chat, master
-// deaa400660; its goMemLimit, :406, is 900 MiB). A tunnel's body counts from before it is read, by its declared
-// length (maxResentBody when it has none), until its request has gone to the host or is answered, so a sandbox that
-// stalls its bodies pins no more than this. Past it a body streams, as it did before AI-3463, and a body a GraphQL,
-// SQL or LFS check must read is refused.
+// maxKeptBodies is how much request body the proxy holds in memory across all tunnels at once, 64 MiB: a sixteenth of
+// the router container's 1 GiB memory limit.
+// A body counts from before it is read, by its declared length (maxResentBody when it has none), until its request has
+// gone to the host or is answered, so stalled bodies pin no more than this, plus the first body of each sandbox that
+// holds none (keptBudget.take).
+// Past it a body streams, and a body a GraphQL, SQL or LFS check must read is refused.
 const maxKeptBodies = 64 << 20
 
 // maxSandboxKeptBodies is how much of maxKeptBodies the bodies of one sandbox may hold, 8 MiB. It is 32 KiB for each
@@ -27,18 +27,11 @@ const maxSandboxKeptBodies = maxKeptBodies / 8
 // host as it comes.
 const maxResentBody = 1 << 20
 
-// resendable keeps r's body in memory, with a GetBody that hands the bytes out again, when the body is at most
-// maxResentBody and the budget of kept bodies has room for it, both owner's share and the whole. After an HTTP/2
-// GOAWAY, Go's transport sends a later request again on a new connection only if its body has a GetBody or is empty
-// (RFC 9113 section 6.8; shouldRetryRequest in net/http/internal/http2/transport.go, go1.27.0), and without one the
-// sandbox gets a 502.
-// The bytes and the budget share go back once the request has gone to the host (keptBody). The returned func gives
-// the share back too: the caller runs it on every path, so a request that never reaches the host gives it back.
-// A request goes on as it came, with no GetBody, when it has one already (the GraphQL, SQL and LFS checks keep their
-// body and took its share), or its body is larger, was cut short, or finds no room in the budget. A larger body, or
-// one cut short, gives its share back once the transport has closed it (rest).
-// The trailer stays as the checks left it, because reading a body to its end fills r.Trailer and no trailer the
-// proxy did not check may reach the host.
+// resendable keeps r's body in memory with a GetBody, so Go's transport can send the request again after an HTTP/2
+// GOAWAY; without one the sandbox gets a 502.
+// The body is kept only when it is at most maxResentBody, arrives whole, has no GetBody yet, and owner's share and the
+// whole budget have room.
+// The returned func gives the share back, and the caller runs it on every path.
 func (p *Proxy) resendable(r *http.Request, owner string) (release func()) {
 	release = func() {}
 	if r.GetBody != nil {
@@ -52,6 +45,7 @@ func (p *Proxy) resendable(r *http.Request, owner string) (release func()) {
 	if full != roomLeft {
 		return release
 	}
+	// Reading the body to its end fills r.Trailer, and no trailer the proxy did not check may reach the host.
 	checked := r.Trailer.Clone()
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxResentBody+1))
 	r.Trailer = checked
