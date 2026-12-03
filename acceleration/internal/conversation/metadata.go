@@ -251,6 +251,7 @@ func messageFromWire(id, text string, custom map[string]any) (Message, error) {
 	}
 	message.Branch = branchFrom(custom[BranchField])
 	message.refusal = moneyRefusalOf(custom[moneyRefusalField])
+	message.templateSent = custom[templateSentField] == true
 	return message, nil
 }
 

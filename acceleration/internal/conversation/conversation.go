@@ -105,6 +105,8 @@ type Message struct {
 	mentioned []string
 	// refusal is the refusal for money a reply failed on (moneyRefusalField).
 	refusal error
+	// templateSent is a reply whose turn sent its person a WhatsApp template (templateSentField).
+	templateSent bool
 }
 type Page struct {
 	memoryScope memory.Scope
@@ -166,6 +168,9 @@ type commandRecord struct {
 	// Heard is what the voice note sent with the command said, for a retry to carry rather
 	// than hear it again (CheckBegin).
 	Heard string `json:",omitempty"`
+	// TemplateSent is whether the command's turn sent its person a WhatsApp template
+	// (FollowUpSentTemplate).
+	TemplateSent bool `json:",omitempty"`
 	// Failure is the error the agent.Error that failed the command's reply carried
 	// (FollowUpFailure). A conversation opened again reads back a refusal for money alone,
 	// which the reply's message keeps (moneyRefusalField), and none of a regenerated reply.
@@ -580,6 +585,11 @@ const RefusedField = "refused"
 // opened again reads the failure back (commandsIn): a scheduled delivery retried after a reopen
 // ends under the money as the attempt that ran the turn would have.
 const moneyRefusalField = "support_money_refusal"
+
+// templateSentField marks a reply whose turn sent its person a WhatsApp template
+// (MarkTemplateSent). The mark stays on the message, so a scheduled delivery tried again after a
+// reopen still knows the person got the template (commandsIn).
+const templateSentField = "support_template_sent"
 
 // ownerKindField is the channel field saying what sort of caller support_owner_id was when the
 // conversation was made. A channel made before the field has none (ownedBy).
@@ -1261,7 +1271,8 @@ func commandsIn(messages []Message) map[string]commandRecord {
 			continue
 		}
 		if !ok {
-			record = commandRecord{CommandReceipt: CommandReceipt{CommandID: m.CommandID, AssistantMessageID: m.ID, State: m.State}, Failure: m.refusal}
+			record = commandRecord{CommandReceipt: CommandReceipt{CommandID: m.CommandID, AssistantMessageID: m.ID, State: m.State}, Failure: m.refusal,
+				TemplateSent: m.templateSent}
 			if readBack(m.CommandID) {
 				record.Reply, record.Files = m.Text, m.Files
 			}
@@ -1271,6 +1282,8 @@ func commandsIn(messages []Message) map[string]commandRecord {
 		record.AssistantMessageID = m.ID
 		record.State = m.State
 		record.Failure = m.refusal
+		// A template an earlier message of the command sent reached the person too.
+		record.TemplateSent = record.TemplateSent || m.templateSent
 		// Only a follow-up, which has no message of a person's, is read back; its
 		// latest message is the one a retry after an abandoned turn answered with.
 		if record.UserMessageID == "" && readBack(m.CommandID) {
@@ -2517,6 +2530,9 @@ func (c *Conversation) sendWith(ctx context.Context, client *getstream.Stream, o
 	}
 	if m.refusal != nil {
 		fields[moneyRefusalField] = map[string]any{"code": policy.Code(m.refusal), "unchecked": policy.Transient(m.refusal)}
+	}
+	if m.templateSent {
+		fields[templateSentField] = true
 	}
 	if m.Branch != nil {
 		fields[BranchField] = m.Branch

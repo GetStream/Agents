@@ -451,8 +451,8 @@ func (d *deliveries) failing(t *testing.T, failure error) {
 }
 
 // Reachable keeps no threads, so it reaches none, and neither holds nor sends a reply.
-func (d *deliveries) Reachable(context.Context, store.ChannelThread) error {
-	return errors.New("deliveries keeps no threads")
+func (d *deliveries) Reachable(context.Context, store.ChannelThread, []store.ConnectorBinding) (bool, error) {
+	return false, errors.New("deliveries keeps no threads")
 }
 
 func (d *deliveries) Hold(string) (<-chan conversation.FinishedReply, func()) {

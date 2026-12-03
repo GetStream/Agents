@@ -44,9 +44,11 @@ debug it: `.claude/skills/scheduled-tasks/SKILL.md`. Paths are under `accelerati
         deliverOnThread (a task made in an SMS, WhatsApp or 1:1 iMessage thread; deliver_to is not read):
           channel_threads row, the task's customer's and user's   else thread_gone
           channelbridge.Bridge.Reachable: connection, opt-out, sandbox gate, WhatsApp 24 h
+            (past it, only a line that can send a template: the turn is told so)
           lease the thread's turn (store.ChannelTurns.Take)
           the session on the thread channel, else one opened as answerThread opens it
           Session.FollowUp("st_<run id>" or "_r1"), wait for the reply   -> Bridge.Reply texts it
+            (past WhatsApp's window no text goes; a template the turn sent delivers the run)
           delivered_to sms (telnyx) | whatsapp
 ```
 
@@ -394,9 +396,14 @@ Each rule names the test that fails when it breaks. Suites: `SchedulerSuite`
   Before the turn,
   `Bridge.Reachable` refuses: a removed connection (`connection_removed`, final), an opted-out
   person (`channel_unreachable`, final), the sandbox gate (`channel_unreachable`), a tier limit (`tier_limit_reached`), WhatsApp
-  past 24 h since the person last wrote with no `after_window` template in the manifest
-  (`outside_window`, final). A thread row that is gone, of another customer, or of another person is
-  `thread_gone`, final. A task without `channel_thread` is delivered as before.
+  past 24 h since the person last wrote on a line that cannot send a template: no `after_window`
+  template in the manifest, and no `templates` on the config's `whatsapp` binding of the thread's
+  connection or no `waba_id` on it (`outside_window`, final). On a line that can, the turn runs and
+  is told that only `send_whatsapp_template` reaches the person; its text is not sent, and the run
+  is `delivered_to` `whatsapp` when the turn sent a template (`Session.FollowUpSentTemplate`, read
+  back on a retry) and `outside_window`, final, when it did not (AI-4558). A thread row that is
+  gone, of another customer, or of another person is `thread_gone`, final. A task without
+  `channel_thread` is delivered as before.
   `TestTelnyxChannelSuite/TestATaskMadeInAnSMSThreadIsTextedBackOnTheThread`,
   `TestTelnyxChannelSuite/TestATaskReplyIsTextedAsSoonAsItsTurnEnds`,
   `TestTelnyxChannelSuite/TestARetriedOccurrenceIsNotTextedTwice`,
@@ -420,6 +427,10 @@ Each rule names the test that fails when it breaks. Suites: `SchedulerSuite`
   `TestTelnyxSandboxSuite/TestATaskPastTheSandboxsDailyLimitIsHeldBack`,
   `TestWhatsAppChannelSuite/TestAWhatsAppThreadTaskWithinTheWindowIsSentOnTheThread`,
   `TestWhatsAppChannelSuite/TestAWhatsAppThreadTaskPastTheWindowIsNotSent`,
+  `TestWhatsAppChannelSuite/TestATaskPastTheWindow*` (four tests),
+  `TestWhatsAppChannelSuite/TestARetriedTaskReadsBackTheTemplateItsTurnSent`,
+  `TestWhatsAppChannelSuite/TestATaskInsideTheWindowOnALineWithTemplatesSendsItsText`,
+  `TestTemplateSentSuite` (internal/conversation),
   `TestBridgeSuite/TestAWhatsAppReplyPastTheDayIsPastTheWindowUnlessTheManifestHasATemplate` (unit).
 - **A caller's own tool with a scheduling name keeps the name.**
   `TestScheduledTasksSuite/TestACallersOwnScheduleTaskKeepsTheName`.

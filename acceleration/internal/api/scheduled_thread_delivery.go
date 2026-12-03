@@ -21,12 +21,15 @@ import (
 // every reply in a thread channel does (conversation.Service.OnFinishedReply).
 //
 //	the thread's row, the task's customer's and its user's     else thread_gone, final
-//	ChannelBridge.Reachable                                     before the turn is paid for
+//	the task's config
+//	ChannelBridge.Reachable with the config's bindings          before the turn is paid for
 //	  connection removed                                        connection_removed, final
 //	  opted out                                                 channel_unreachable, final
 //	  sandbox gate                                              channel_unreachable
 //	  the organization may not pay (dlc.ErrUnpaid)              its code, such as insufficient_credits, final
-//	  past WhatsApp's 24 h, no template                         outside_window, final
+//	  past WhatsApp's 24 h, the line has no template            outside_window, final
+//	    (the whatsapp binding lists none, or no waba_id)
+//	  past WhatsApp's 24 h, the line has templates              the prompt says only a template reaches them
 //	lease the thread's turn (store.ChannelTurns.Take)           another turn: wait
 //	the session on the channel, else threadSpec on the task's config
 //	  the organization may not pay                              its code, final
@@ -38,6 +41,9 @@ import (
 //	                                                            may not pay: its code, final
 //	                                                            thread removed meanwhile: thread_gone, final
 //	                                                            refused: delivery_failed
+//	  past the window (nothing sent)                            outside_window, final
+//	any failure after the turn, when it sent a template         delivered_to whatsapp
+//	  (Session.FollowUpSentTemplate)
 //	close the session it opened; let go of the lease
 //	delivered_to sms | whatsapp | imessage
 
@@ -62,8 +68,16 @@ func (s *Server) deliverOnThread(ctx context.Context, delivery scheduledDelivery
 	if thread.CustomerID != delivery.CustomerID || person != delivery.UserID {
 		return "", "", undeliveredFinally(scheduling.ReasonThreadGone, errors.New("the task's thread is not its user's thread"))
 	}
-	if err := s.channelBridge.Reachable(ctx, thread); err != nil {
+	config, err := s.store.AgentConfigs.Get(ctx, delivery.CustomerID, delivery.ConfigID)
+	if err != nil {
+		return "", "", unpaid(err)
+	}
+	templateOnly, err := s.channelBridge.Reachable(ctx, thread, config.Connectors)
+	if err != nil {
 		return "", "", threadUnreachable(err)
+	}
+	if templateOnly {
+		delivery.Text += windowClosedNote
 	}
 	holder := uuid.NewString()
 	if err := s.takeThreadTurn(ctx, thread, holder); err != nil {
@@ -79,7 +93,7 @@ func (s *Server) deliverOnThread(ctx context.Context, delivery scheduledDelivery
 	// A thread's turn has a turn's budget, which its lease outlasts (threadTurnLease).
 	turn, cancelTurn := context.WithTimeout(ctx, askTimeout)
 	defer cancelTurn()
-	found, opened, err := s.taskThreadSession(turn, delivery, thread)
+	found, opened, err := s.taskThreadSession(turn, delivery, thread, config)
 	if err != nil {
 		return "", "", unpaid(err)
 	}
@@ -111,28 +125,40 @@ func (s *Server) deliverOnThread(ctx context.Context, delivery scheduledDelivery
 	// for a follow-up that finished on an earlier attempt. A turn refused for money fails under
 	// the money (readBackReply).
 	reply, err := s.readBackReply(turn, found, delivery.CommandID)
-	if err != nil {
-		return "", "", err
-	}
-	if !retried {
+	if err == nil && !retried {
 		select {
 		case reply = <-replies:
 		case <-turn.Done():
 			return "", "", turn.Err()
 		}
 	}
-	if err := s.channelBridge.Send(reply); err != nil {
-		return "", "", threadUnreachable(err)
+	if err == nil {
+		if err = s.channelBridge.Send(reply); err != nil {
+			err = threadUnreachable(err)
+		}
+	}
+	// A template the turn sent reached the person even when its text did not: past WhatsApp's
+	// window the bridge sends no text, and a turn may write none besides the template.
+	if err != nil && found.FollowUpSentTemplate(delivery.CommandID) {
+		return personalThreads[thread.ConnectorID], found.ID(), nil
+	}
+	if err != nil {
+		return "", "", err
 	}
 	return personalThreads[thread.ConnectorID], found.ID(), nil
 }
+
+// windowClosedNote is added to a scheduled turn's prompt on a WhatsApp thread past the 24-hour
+// window, so the model knows its text will not reach the person and sends a template instead.
+const windowClosedNote = "\n\nThe person last wrote on WhatsApp more than 24 hours ago, so WhatsApp will not deliver " +
+	"the text you write now. Only a template you send with " + session.SendTemplateTool + " reaches them."
 
 // taskThreadSession is the session a task's occurrence is carried out in on its thread: one a
 // caller opened on the channel and keeps, or one opened for the turn on the task's config,
 // answering the task's user as the thread's person, so the turn reaches their tasks (it sets
 // no run going: session.armedByTask).
 // opened says the delivery opened it, and so closes it.
-func (s *Server) taskThreadSession(ctx context.Context, delivery scheduledDelivery, thread store.ChannelThread) (*session.Session, bool, error) {
+func (s *Server) taskThreadSession(ctx context.Context, delivery scheduledDelivery, thread store.ChannelThread, config store.AgentConfig) (*session.Session, bool, error) {
 	cid := chatlog.ChannelType + ":" + thread.ChannelID
 	// Only the thread's customer opens a session on its channel today (threadConversation);
 	// the filter keeps another customer's session off the task should that ever change.
@@ -141,10 +167,6 @@ func (s *Server) taskThreadSession(ctx context.Context, delivery scheduledDelive
 	})
 	if running {
 		return found, false, nil
-	}
-	config, err := s.store.AgentConfigs.Get(ctx, delivery.CustomerID, delivery.ConfigID)
-	if err != nil {
-		return nil, false, err
 	}
 	spec := threadSpec(config, thread)
 	spec.ThreadPerson, spec.ThreadChannel, spec.ThreadDelivery = delivery.UserID, thread.ChannelID, personalThreads[thread.ConnectorID]

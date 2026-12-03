@@ -22,35 +22,50 @@ var (
 	// customer's daily limit or to a number outside its recipients.
 	ErrHeldBack = errors.New("channelbridge: the sandbox gate holds replies to this person back")
 	// ErrOutsideWindow is a person who last wrote longer ago than the provider takes free text
-	// (episodeSource.window), on a manifest with no after_window template.
-	ErrOutsideWindow = errors.New("channelbridge: the person last wrote outside the reply window, and the manifest has no template for after it")
+	// (episodeSource.window), on a manifest with no after_window template. Reachable answers it
+	// when the agent has no template of its own to send either (Templates); Send and Reply answer
+	// it for a reply's free text, which they do not send.
+	ErrOutsideWindow = errors.New("channelbridge: the person last wrote outside the reply window, so free text does not reach them")
 )
 
 // Reachable says whether a reply on a thread would go out now, the words aside, so a reply
 // nobody asked for, such as a scheduled task's, is refused before the turn that writes it is
 // paid for. It asks what Reply asks (refusesReply), and what the provider would refuse: a
 // connection that was removed (store.ErrNoConnectorConnection), and free text past the
-// provider's window (ErrOutsideWindow, pastWindow).
-func (b *Bridge) Reachable(ctx context.Context, thread store.ChannelThread) error {
+// provider's window (ErrOutsideWindow, pastWindow). bindings are the connector bindings of the
+// agent that would write the reply. Past the window the thread is still reachable when they let
+// the agent send a template (Templates), and templateOnly says that only a template reaches the
+// person.
+func (b *Bridge) Reachable(ctx context.Context, thread store.ChannelThread, bindings []store.ConnectorBinding) (templateOnly bool, err error) {
 	connection, err := b.store.ConnectorConnections.Get(ctx, thread.CustomerID, thread.ConnectionID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := b.refusesReply(ctx, thread); err != nil {
-		return err
+		return false, err
 	}
+	closed, err := b.windowClosed(ctx, thread, connection)
+	if err != nil || !closed {
+		return false, err
+	}
+	if len(lineTemplates(connection, bindings)) == 0 {
+		return false, stack.Wrap(ErrOutsideWindow)
+	}
+	return true, nil
+}
+
+// windowClosed is whether free text to the person of a thread on connection is past the
+// provider's window now (pastWindow).
+func (b *Bridge) windowClosed(ctx context.Context, thread store.ChannelThread, connection store.ConnectorConnection) (bool, error) {
 	definition, err := b.store.ConnectorDefinitions.Get(ctx, connection.CustomerID, connection.ConnectorID, connection.DefinitionRevision)
 	if err != nil {
-		return err
+		return false, err
 	}
 	resolved, err := definition.Resolve(connection.AuthScheme, connection.Inputs, connection.Metadata)
 	if err != nil {
-		return stack.Wrap(err)
+		return false, stack.Wrap(err)
 	}
-	if resolved.Channel != nil && pastWindow(thread.ConnectorID, resolved.Channel.Reply, time.Since(thread.LastInboundAt)) {
-		return stack.Wrap(ErrOutsideWindow)
-	}
-	return nil
+	return resolved.Channel != nil && pastWindow(thread.ConnectorID, resolved.Channel.Reply, time.Since(thread.LastInboundAt)), nil
 }
 
 // pastWindow is whether free text to a person who last wrote since ago is past the

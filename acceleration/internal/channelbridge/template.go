@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge/whatsapptemplate"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
@@ -21,6 +22,9 @@ import (
 // wabaInput is the whatsapp.yaml input that names the WhatsApp Business Account (WABA) a
 // connection's number belongs to. The account holds the number's message templates.
 const wabaInput = "waba_id"
+
+// whatsAppConnector is the id of the WhatsApp connector (whatsapp.yaml).
+const whatsAppConnector = "whatsapp"
 
 // templatesURL is where a WABA's message templates are listed: «GET
 // /<WHATSAPP_BUSINESS_ACCOUNT_ID>/message_templates»
@@ -39,19 +43,43 @@ const templateFields = "name,language,status,category,components"
 // templates. So the template asked for can be on a later page. The bound of 10 is our choice.
 const maxTemplatePages = 10
 
-// TemplateConnection is the connection of a WhatsApp thread channel when that connection can send
-// templates, because it names its WhatsApp Business Account (waba_id). It is empty for any other
-// thread, and for a connection made without waba_id.
-func (b *Bridge) TemplateConnection(ctx context.Context, customerID, channelID string) (string, error) {
+// Templates are the approved templates an agent with bindings may send to the person of a thread
+// channel: the ones listed by its whatsapp binding of the thread's connection, when that connection
+// names its WhatsApp Business Account (waba_id). There are none on any other thread. The session
+// offers send_whatsapp_template with them, and Reachable lets a scheduled turn past the window run
+// only when there are some.
+func (b *Bridge) Templates(ctx context.Context, customerID, channelID string, bindings []store.ConnectorBinding) ([]store.WhatsAppTemplate, error) {
+	// Most configs list no template, so the store is read only for one that does.
+	if !slices.ContainsFunc(bindings, listsTemplates) {
+		return nil, nil
+	}
 	thread, err := b.customersThread(ctx, customerID, channelID)
-	if err != nil || thread.ConnectorID != "whatsapp" {
-		return "", err
+	if err != nil || thread.ConnectorID != whatsAppConnector {
+		return nil, err
 	}
 	connection, err := b.store.ConnectorConnections.Get(ctx, thread.CustomerID, thread.ConnectionID)
-	if err != nil || connection.Inputs[wabaInput] == "" {
-		return "", err
+	if err != nil {
+		return nil, err
 	}
-	return connection.ID, nil
+	return lineTemplates(connection, bindings), nil
+}
+
+// lineTemplates are the templates bindings let an agent send through connection (Templates).
+func lineTemplates(connection store.ConnectorConnection, bindings []store.ConnectorBinding) []store.WhatsAppTemplate {
+	if connection.Inputs[wabaInput] == "" {
+		return nil
+	}
+	for _, binding := range bindings {
+		if listsTemplates(binding) && binding.Connection.ConnectionID == connection.ID {
+			return binding.Templates
+		}
+	}
+	return nil
+}
+
+// listsTemplates is whether a binding is a WhatsApp line's with templates the agent may send.
+func listsTemplates(binding store.ConnectorBinding) bool {
+	return binding.ConnectorID == whatsAppConnector && len(binding.Templates) > 0
 }
 
 // SendTemplate sends an approved WhatsApp template to the person of a thread channel and returns
@@ -65,7 +93,7 @@ func (b *Bridge) SendTemplate(ctx context.Context, customerID, channelID, name, 
 	if err != nil {
 		return "", err
 	}
-	if thread.ConnectorID != "whatsapp" {
+	if thread.ConnectorID != whatsAppConnector {
 		return "", stack.Wrap(fmt.Errorf("channelbridge: %s is a %s thread, not a WhatsApp one", channelID, thread.ConnectorID))
 	}
 	if err := b.refusesReply(ctx, thread); err != nil {

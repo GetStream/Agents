@@ -115,6 +115,31 @@ func (c *Conversation) FollowUpFinished(id string) FinishedReply {
 		Text: record.Reply, Files: append([]sandbox.Attachment(nil), record.Files...)}
 }
 
+// MarkTemplateSent records that the reply being written sent its person a WhatsApp template.
+// Past WhatsApp's 24-hour window a template is the only message that reaches the person, so a
+// scheduled delivery reads the mark to know its turn reached them (FollowUpSentTemplate).
+func (c *Conversation) MarkTemplateSent() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	m := c.data.Current
+	if m == nil || m.FinishedAt != nil {
+		return
+	}
+	m.templateSent = true
+	if record, ok := c.data.Commands[m.CommandID]; ok {
+		record.TemplateSent = true
+		c.data.Commands[m.CommandID] = record
+	}
+}
+
+// FollowUpSentTemplate is whether the turn of the follow-up under id sent its person a WhatsApp
+// template (MarkTemplateSent). A conversation opened again reads it back from the reply's message.
+func (c *Conversation) FollowUpSentTemplate(id string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.data.Commands[id].TemplateSent
+}
+
 // rememberAsked keeps a finished reply that asked for a login, to mark it once the login is
 // made. Only the latest few are kept: an older button is one nobody is waiting on.
 func (c *Conversation) rememberAsked(m Message) {

@@ -9,13 +9,14 @@ import (
 	"strings"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
+	persistent "github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
-// sendTemplateTool is the name the model calls the WhatsApp template tool by.
-const sendTemplateTool = "send_whatsapp_template"
+// SendTemplateTool is the name the model calls the WhatsApp template tool by.
+const SendTemplateTool = "send_whatsapp_template"
 
 // whatsAppConnector is the connector id of a WhatsApp line, and the delivery of a WhatsApp
 // thread (Spec.ThreadDelivery).
@@ -25,9 +26,9 @@ const whatsAppConnector = "whatsapp"
 // channel bridge implements it (channelbridge.Bridge), and cmd/router hands it to the manager
 // with SetWhatsAppTemplates, since session does not import channelbridge.
 type WhatsAppTemplates interface {
-	// TemplateConnection is the id of the thread channel's connection when that connection can
-	// send templates, and empty when it cannot.
-	TemplateConnection(ctx context.Context, customerID, channelID string) (string, error)
+	// Templates are the templates an agent with bindings may send on the thread channel, and
+	// none when its line cannot send templates.
+	Templates(ctx context.Context, customerID, channelID string, bindings []store.ConnectorBinding) ([]store.WhatsAppTemplate, error)
 	// SendTemplate sends the template called name in language, filled with variables, and
 	// returns Meta's id for the message. An error the model can act on is harness.Correctable.
 	SendTemplate(ctx context.Context, customerID, channelID, name, language string, variables map[string]string) (string, error)
@@ -43,35 +44,23 @@ func (m *Manager) SetWhatsAppTemplates(templates WhatsAppTemplates) {
 
 // templateRunner builds the runner of send_whatsapp_template for a session, and the tool, or nil
 // when the session does not get it. A session gets it on a WhatsApp thread of one person when the
-// config's whatsapp binding of the thread's connection lists templates, and that connection names
-// its WhatsApp Business Account. A caller that declared a tool with this name keeps theirs.
-func (m *Manager) templateRunner(ctx context.Context, spec Spec, offered []harness.Tool) (*templateRunner, []harness.Tool, error) {
+// line can send templates (WhatsAppTemplates.Templates). A caller that declared a tool with this
+// name keeps theirs. conv is the session's conversation, which the runner tells of each template
+// it sends.
+func (m *Manager) templateRunner(ctx context.Context, spec Spec, offered []harness.Tool, conv *persistent.Conversation) (*templateRunner, []harness.Tool, error) {
 	m.mu.Lock()
 	templates := m.templates
 	m.mu.Unlock()
 	if templates == nil || spec.ThreadDelivery != whatsAppConnector || spec.ThreadChannel == "" ||
-		slices.ContainsFunc(offered, func(tool harness.Tool) bool { return tool.Name == sendTemplateTool }) ||
-		!slices.ContainsFunc(spec.ConnectorBindings, listsTemplates) {
+		slices.ContainsFunc(offered, func(tool harness.Tool) bool { return tool.Name == SendTemplateTool }) {
 		return nil, nil, nil
 	}
-	connection, err := templates.TemplateConnection(ctx, spec.CustomerID, spec.ThreadChannel)
-	if err != nil || connection == "" {
+	allowed, err := templates.Templates(ctx, spec.CustomerID, spec.ThreadChannel, spec.ConnectorBindings)
+	if err != nil || len(allowed) == 0 {
 		return nil, nil, err
 	}
-	index := slices.IndexFunc(spec.ConnectorBindings, func(binding store.ConnectorBinding) bool {
-		return listsTemplates(binding) && binding.Connection.ConnectionID == connection
-	})
-	if index < 0 {
-		return nil, nil, nil
-	}
-	allowed := spec.ConnectorBindings[index].Templates
-	runner := &templateRunner{templates: templates, customerID: spec.CustomerID, channel: spec.ThreadChannel, allowed: allowed}
+	runner := &templateRunner{templates: templates, customerID: spec.CustomerID, channel: spec.ThreadChannel, allowed: allowed, conversation: conv}
 	return runner, []harness.Tool{templateTool(allowed)}, nil
-}
-
-// listsTemplates is whether a binding is a WhatsApp line's with templates the agent may send.
-func listsTemplates(binding store.ConnectorBinding) bool {
-	return binding.ConnectorID == whatsAppConnector && len(binding.Templates) > 0
 }
 
 // templateTool is send_whatsapp_template, offering the templates allowed on the line.
@@ -81,7 +70,7 @@ func templateTool(allowed []store.WhatsAppTemplate) harness.Tool {
 		listed = append(listed, fmt.Sprintf("%s (%s)", template.Name, template.Language))
 	}
 	return harness.Tool{
-		Name: sendTemplateTool,
+		Name: SendTemplateTool,
 		Description: "Send the person on this WhatsApp thread an approved message template. WhatsApp delivers only a " +
 			"template to a person who last wrote more than 24 hours ago. You can send only these templates, by name " +
 			"and language: " + strings.Join(listed, ", ") + ". Give a value for each variable of the template: a body " +
@@ -112,11 +101,14 @@ type templateRunner struct {
 	channel string
 	// allowed are the templates the line's binding lists.
 	allowed []store.WhatsAppTemplate
-	next    agent.ToolRunner
+	// conversation is told of each template sent, so a scheduled delivery knows its turn reached
+	// the person (persistent.Conversation.MarkTemplateSent). It is nil for a session without one.
+	conversation *persistent.Conversation
+	next         agent.ToolRunner
 }
 
 func (r *templateRunner) Run(ctx context.Context, call llm.ToolCall) ([]llm.ContentPart, error) {
-	if call.Name != sendTemplateTool {
+	if call.Name != SendTemplateTool {
 		return r.next.Run(ctx, call)
 	}
 	var args struct {
@@ -134,6 +126,9 @@ func (r *templateRunner) Run(ctx context.Context, call llm.ToolCall) ([]llm.Cont
 	id, err := r.templates.SendTemplate(ctx, r.customerID, r.channel, args.Name, args.Language, args.Variables)
 	if err != nil {
 		return nil, err
+	}
+	if r.conversation != nil {
+		r.conversation.MarkTemplateSent()
 	}
 	return result(map[string]any{"sent": args.Name, "message_id": id}), nil
 }
