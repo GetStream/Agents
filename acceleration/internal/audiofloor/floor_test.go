@@ -1225,6 +1225,34 @@ func (s *FloorSuite) TestFlushResolvesPendingCutBeforeClose() {
 	s.Equal(int64(1), final.Utterance)
 }
 
+// If an over-agent check already populated over.words on a pending cut, Flush must emit the
+// final exactly once rather than letting finish(epoch) resurrect over.words as a duplicate.
+func (s *FloorSuite) TestFlushDoesNotDuplicateOverAgentWordsOnPendingCut() {
+	participant := stt.Participant{ID: "p"}
+	s.say(1000, true)
+	s.True(s.writes(1, stt.ModeReplacement, "Tell me in Japanese"))
+	s.say(220, false)
+	s.Eventually(func() bool { return s.askedForFinals() == 1 }, 5*time.Second, 10*time.Millisecond, "the floor never cut the utterance")
+
+	// Simulate an over-agent check having recorded words for utterance 1.
+	s.transcriber.mu.Lock()
+	s.transcriber.over.utterance = 1
+	s.transcriber.over.words = "Tell me"
+	s.transcriber.mu.Unlock()
+
+	s.True(s.transcriber.Flush(participant))
+	s.Require().NoError(s.transcriber.Close())
+
+	var finals []stt.Transcript
+	for event := range s.transcriber.Events() {
+		if said, ok := event.(stt.Transcript); ok && said.Mode == stt.ModeFinal {
+			finals = append(finals, said)
+		}
+	}
+	s.Require().Len(finals, 1, "expected exactly one flushed final, got %+v", finals)
+	s.Equal("Tell me in Japanese", finals[0].Text)
+}
+
 // Flush is a no-op when the floor has no buffered words.
 func (s *FloorSuite) TestFlushReturnsFalseWhenEmpty() {
 	s.False(s.transcriber.Flush(stt.Participant{ID: "p"}))

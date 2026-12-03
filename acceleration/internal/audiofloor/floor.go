@@ -285,6 +285,16 @@ func (t *Transcriber) Flush(participant stt.Participant) bool {
 		return false
 	}
 	utterance, words, ok := t.words.flush()
+	if ok {
+		// Prevent a pending finish(epoch) waiter from resurrecting over.words as a duplicate
+		// final after w.flush() resolves its cut channel with empty Words{}.
+		if t.pause.state == pauseEndedAwaitingWords {
+			t.pause.state = pauseDone
+		}
+		if t.over.utterance == utterance {
+			t.over.words = ""
+		}
+	}
 	t.mu.Unlock()
 	if !ok {
 		return false
