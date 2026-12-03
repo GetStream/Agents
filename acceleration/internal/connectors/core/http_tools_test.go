@@ -29,8 +29,8 @@ func forecast() HTTPTool {
 // httpManifest is a valid manifest whose one source is an http one with tools.
 func httpManifest(tools ...HTTPTool) Manifest {
 	return Manifest{ID: "example", Revision: 1, Name: "Example", Schemes: []string{"bearer"},
-		Endpoints: map[string]string{SourceKindHTTP: "https://api.example.com/v1"},
-		Sources:   []SourceRule{{Kind: SourceKindHTTP, Endpoint: SourceKindHTTP, HTTPTools: tools}}}
+		Endpoints:   map[string]string{SourceKindHTTP: "https://api.example.com/v1"},
+		ToolSources: []SourceRule{{Kind: SourceKindHTTP, Endpoint: SourceKindHTTP, HTTPTools: tools}}}
 }
 
 // withTool is httpManifest with forecast changed by change.
@@ -43,7 +43,7 @@ func withTool(change func(tool *HTTPTool)) Manifest {
 // withSource is httpManifest with forecast and its source changed by change.
 func withSource(change func(source *SourceRule)) Manifest {
 	m := httpManifest(forecast())
-	change(&m.Sources[0])
+	change(&m.ToolSources[0])
 	return m
 }
 
@@ -96,15 +96,15 @@ func (s *HTTPSourceSuite) TestAValidHTTPSourceIsAccepted() {
 			return m
 		}(),
 		"an mcp source with an override header": {ID: "example", Revision: 1, Name: "Example", Schemes: []string{"bearer"},
-			Endpoints: map[string]string{SourceKindMCP: "https://api.example.com/mcp"},
-			Sources:   []SourceRule{{Kind: SourceKindMCP, Endpoint: SourceKindMCP, Headers: map[string]string{"X-HTTP-Method-Override": "POST"}}}},
+			Endpoints:   map[string]string{SourceKindMCP: "https://api.example.com/mcp"},
+			ToolSources: []SourceRule{{Kind: SourceKindMCP, Endpoint: SourceKindMCP, Headers: map[string]string{"X-HTTP-Method-Override": "POST"}}}},
 	} {
 		s.NoError(m.Validate(), name)
 	}
 }
 
 func (s *HTTPSourceSuite) TestAnHTTPSourceBreakingARuleIsRefused() {
-	noTool := func(change func(r *SourceRule)) Manifest { m := httpManifest(); change(&m.Sources[0]); return m }
+	noTool := func(change func(r *SourceRule)) Manifest { m := httpManifest(); change(&m.ToolSources[0]); return m }
 	for name, test := range map[string]struct {
 		manifest Manifest
 		refusal  string
@@ -169,30 +169,34 @@ func (s *HTTPSourceSuite) TestAnHTTPSourceBreakingARuleIsRefused() {
 		}(), `endpoints.http: is over 2048 bytes`},
 		"65 parameters": {withTool(func(t *HTTPTool) { t.Parameters = parameters(65) }), `http_tools[0].parameters: has 65 parameters, over 64`},
 		"an override header": {withSource(func(r *SourceRule) { r.Headers = map[string]string{"x-HTTP-method-OVERRIDE": "POST"} }),
-			`sources[0].headers.x-HTTP-method-OVERRIDE: names a method override`},
-		"read_only_tools":   {withSource(func(r *SourceRule) { r.ReadOnlyTools = []string{"get_forecast"} }), `sources[0].read_only_tools: is not set on an http source`},
-		"needs_scopes":      {withSource(func(r *SourceRule) { r.Tools = []ToolRule{{Name: "get_forecast", NeedsScopes: []string{"read"}}} }), `sources[0].tools: is not set on an http source`},
-		"outbound false":    {withSource(func(r *SourceRule) { r.Outbound = new(false) }), `sources[0].outbound: is not false on an http source`},
+			`tool_sources[0].headers.x-HTTP-method-OVERRIDE: names a method override`},
+		"read_only_tools":   {withSource(func(r *SourceRule) { r.ReadOnlyTools = []string{"get_forecast"} }), `tool_sources[0].read_only_tools: is not set on an http source`},
+		"needs_scopes":      {withSource(func(r *SourceRule) { r.Tools = []ToolRule{{Name: "get_forecast", NeedsScopes: []string{"read"}}} }), `tool_sources[0].tools: is not set on an http source`},
+		"outbound false":    {withSource(func(r *SourceRule) { r.Outbound = new(false) }), `tool_sources[0].outbound: is not false on an http source`},
 		"no tool name":      {withTool(func(t *HTTPTool) { t.Name = "" }), `http_tools[0].name: "" is not 1 to 63 letters, digits, _ or -`},
 		"a dot":             {withTool(func(t *HTTPTool) { t.Name = "forecast.get" }), `"forecast.get" is not 1 to 63`},
 		"a space in a name": {withTool(func(t *HTTPTool) { t.Name = "get forecast" }), `"get forecast" is not 1 to 63`},
 		"a name of 64":      {withTool(func(t *HTTPTool) { t.Name = strings.Repeat("x", 64) }), `is not 1 to 63`},
 		"a name twice":      {httpManifest(forecast(), forecast()), `http_tools[1].name: "get_forecast" is named twice`},
 		"a description of 1001 bytes in 501 characters": {withTool(func(t *HTTPTool) { t.Description = strings.Repeat("é", 500) + "d" }), `http_tools[0].description: is over 1000 bytes`},
-		"outbound false on a source with no tool":       {noTool(func(r *SourceRule) { r.Outbound = new(false) }), `sources[0].outbound: is not false on an http source`},
-		"needs_scopes on a source with no tool":         {noTool(func(r *SourceRule) { r.Tools = []ToolRule{{Name: "x", NeedsScopes: []string{"read"}}} }), `sources[0].tools: is not set on an http source`},
-		"read_only_tools on a source with no tool":      {noTool(func(r *SourceRule) { r.ReadOnlyTools = []string{"x"} }), `sources[0].read_only_tools: is not set on an http source`},
+		"outbound false on a source with no tool":       {noTool(func(r *SourceRule) { r.Outbound = new(false) }), `tool_sources[0].outbound: is not false on an http source`},
+		"needs_scopes on a source with no tool":         {noTool(func(r *SourceRule) { r.Tools = []ToolRule{{Name: "x", NeedsScopes: []string{"read"}}} }), `tool_sources[0].tools: is not set on an http source`},
+		"read_only_tools on a source with no tool":      {noTool(func(r *SourceRule) { r.ReadOnlyTools = []string{"x"} }), `tool_sources[0].read_only_tools: is not set on an http source`},
 		"an override header on a source with no tool":   {noTool(func(r *SourceRule) { r.Headers = map[string]string{"X-HTTP-Method": "PUT"} }), `names a method override`},
 		"no description":          {withTool(func(t *HTTPTool) { t.Description = "" }), `http_tools[0].description: is empty`},
 		"a description over 1000": {withTool(func(t *HTTPTool) { t.Description = strings.Repeat("d", 1001) }), `http_tools[0].description: is over 1000 bytes`},
-		"129 tools":               {httpManifest(tools(129)...), `sources[0].http_tools: has 129 tools, over 128`},
+		"129 tools":               {httpManifest(tools(129)...), `tool_sources[0].http_tools: has 129 tools, over 128`},
 		"http_tools on an mcp source": {Manifest{ID: "example", Revision: 1, Name: "Example", Schemes: []string{"bearer"},
-			Endpoints: map[string]string{SourceKindMCP: "https://api.example.com/mcp"},
-			Sources:   []SourceRule{{Kind: SourceKindMCP, Endpoint: SourceKindMCP, HTTPTools: []HTTPTool{forecast()}}}},
-			`sources[0].http_tools: is set only on a source of kind http`},
-		"a second http source": {func() Manifest { m := httpManifest(forecast()); m.Sources = append(m.Sources, m.Sources[0]); return m }(),
-			`sources[1].kind: is http a second time`},
-		"http_tools on another kind": {withSource(func(r *SourceRule) { r.Kind = "rest" }), `sources[0].http_tools: is set only on a source of kind http`},
+			Endpoints:   map[string]string{SourceKindMCP: "https://api.example.com/mcp"},
+			ToolSources: []SourceRule{{Kind: SourceKindMCP, Endpoint: SourceKindMCP, HTTPTools: []HTTPTool{forecast()}}}},
+			`tool_sources[0].http_tools: is set only on a source of kind http`},
+		"a second http source": {func() Manifest {
+			m := httpManifest(forecast())
+			m.ToolSources = append(m.ToolSources, m.ToolSources[0])
+			return m
+		}(),
+			`tool_sources[1].kind: is http a second time`},
+		"http_tools on another kind": {withSource(func(r *SourceRule) { r.Kind = "rest" }), `tool_sources[0].http_tools: is set only on a source of kind http`},
 	} {
 		s.ErrorContains(test.manifest.Validate(), test.refusal, name)
 	}
@@ -210,13 +214,13 @@ func (s *HTTPSourceSuite) TestEveryToolIsChecked() {
 }
 
 func (s *HTTPSourceSuite) TestAnHTTPSourceParsesFromYAML() {
-	parsed, err := ParseManifest(minimal("endpoints:\n  http: https://api.example.com/v1\nsources:\n  - kind: http\n    endpoint: http\n" +
+	parsed, err := ParseManifest(minimal("endpoints:\n  http: https://api.example.com/v1\ntool_sources:\n  - kind: http\n    endpoint: http\n" +
 		"    http_tools:\n      - name: get_forecast\n        description: The forecast for a city.\n        method: GET\n        path: /forecast/{city}\n        read_only: true\n" +
 		"        parameters:\n          city: {type: string, required: true}\n"))
 	s.Require().NoError(err)
 
 	s.Equal([]HTTPTool{{Name: "get_forecast", Description: "The forecast for a city.", Method: "GET", Path: "/forecast/{city}", ReadOnly: true,
-		Parameters: map[string]HTTPParameter{"city": {Type: "string", Required: true}}}}, HTTPSource(parsed.Sources).HTTPTools)
+		Parameters: map[string]HTTPParameter{"city": {Type: "string", Required: true}}}}, HTTPSource(parsed.ToolSources).HTTPTools)
 }
 
 // A read_only http tool is one its source does not send out, as a name in read_only_tools is
@@ -225,7 +229,7 @@ func (s *HTTPSourceSuite) TestAReadOnlyHTTPToolSendsNothingOut() {
 	writes := forecast()
 	writes.Name, writes.Method, writes.ReadOnly = "create_forecast", "POST", false
 	m := httpManifest(forecast(), writes)
-	source := HTTPSource(m.Sources)
+	source := HTTPSource(m.ToolSources)
 
 	s.False(source.SendsOutTool("get_forecast"))
 	s.True(source.SendsOutTool("create_forecast"))
@@ -242,5 +246,5 @@ func (s *HTTPSourceSuite) TestARevisionChangingOnlyReadOnlyReadsAsTheOneBefore()
 	s.True(pinned.ReadsAsConnection(withTool(func(t *HTTPTool) { t.ReadOnly = false })))
 	s.False(pinned.ReadsAsConnection(withTool(func(t *HTTPTool) { t.Method = "HEAD" })))
 	s.False(pinned.ReadsAsConnection(withTool(func(t *HTTPTool) { t.Path = "/forecasts/{city}" })))
-	s.True(HTTPSource(pinned.Sources).HTTPTools[0].ReadOnly, "the comparison leaves the manifest as it was")
+	s.True(HTTPSource(pinned.ToolSources).HTTPTools[0].ReadOnly, "the comparison leaves the manifest as it was")
 }

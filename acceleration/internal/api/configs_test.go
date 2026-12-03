@@ -1514,7 +1514,7 @@ func (s *ConfigsSuite) TestAFixedBindingGrantingAToolItsConnectorLeavesOutIsRefu
 // TestAGrantIsJudgedByTheMCPSourceAlone: a source of another kind carrying a rule for the
 // tool does not leave it out, as the mcp source's filter reads the mcp source only.
 func (s *ConfigsSuite) TestAGrantIsJudgedByTheMCPSourceAlone() {
-	manifest := core.Manifest{Sources: []core.SourceRule{
+	manifest := core.Manifest{ToolSources: []core.SourceRule{
 		{Kind: "rest", Tools: []core.ToolRule{{Name: "execute_sql", NeedsScopes: []string{"agent:sql:run"}}}},
 		{Kind: core.SourceKindMCP},
 	}}
@@ -1529,8 +1529,8 @@ func (s *ConfigsSuite) TestAGrantIsJudgedByTheMCPSourceAlone() {
 // which the manifest says covers the agent:sql:run execute_sql needs, so a consent grants it.
 func (s *ConfigsSuite) TestAGrantOfAToolWhoseScopeAnAskedScopeCoversIsStored() {
 	manifest := core.Manifest{
-		Scopes:  core.ScopePolicy{List: []string{"agent:sql:all"}, CoveredBy: map[string][]string{"agent:sql:run": {"agent:sql:all"}}},
-		Sources: []core.SourceRule{{Kind: core.SourceKindMCP, Tools: []core.ToolRule{{Name: "execute_sql", NeedsScopes: []string{"agent:sql:run"}}}}},
+		Scopes:      core.ScopePolicy{List: []string{"agent:sql:all"}, CoveredBy: map[string][]string{"agent:sql:run": {"agent:sql:all"}}},
+		ToolSources: []core.SourceRule{{Kind: core.SourceKindMCP, Tools: []core.ToolRule{{Name: "execute_sql", NeedsScopes: []string{"agent:sql:run"}}}}},
 	}
 	binding := AgentConnectorBinding{Name: "metabase", ConnectorId: "metabase", Tools: []ConnectorToolGrant{{Name: "execute_sql"}}}
 
@@ -1546,7 +1546,7 @@ func (s *ConfigsSuite) TestAGrantOfAToolWhoseScopeAnAskedScopeCoversIsStored() {
 // TestAGrantOnAConnectorWithNoMCPSourceIsStored: linq, slack_bot, whatsapp and telnyx have
 // no mcp source, so no filter leaves a tool out and the grant is not refused.
 func (s *ConfigsSuite) TestAGrantOnAConnectorWithNoMCPSourceIsStored() {
-	manifest := core.Manifest{Sources: []core.SourceRule{{Kind: "rest"}}}
+	manifest := core.Manifest{ToolSources: []core.SourceRule{{Kind: "rest"}}}
 	binding := AgentConnectorBinding{Name: "chat", ConnectorId: "linq", Tools: []ConnectorToolGrant{{Name: "send"}}}
 
 	complaint, ok := leftOutGrant(binding, manifest)
@@ -2232,9 +2232,9 @@ func (s *ConfigsSuite) TestNessyBesideAConnectorWithOneOutboundSourceAmongSevera
 	manifest, err := core.ParseManifest(source)
 	s.Require().NoError(err)
 	manifest.ID = "custom_" + strings.ReplaceAll(s.utils.uuid(), "-", "")
-	readOnly := manifest.Sources[0]
+	readOnly := manifest.ToolSources[0]
 	readOnly.Outbound = new(false)
-	manifest.Sources = []core.SourceRule{readOnly, manifest.Sources[0]}
+	manifest.ToolSources = []core.SourceRule{readOnly, manifest.ToolSources[0]}
 	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
 	s.Require().NoError(err)
 	custom := sessionGitHubGranting("code", "create_issue")
@@ -2446,11 +2446,11 @@ func (s *ConfigsSuite) TestReadOnlyIsTheConnectorsLatestRevisionsAsAConfigSaveCh
 	s.Require().NoError(err)
 	manifest := linear.Manifest
 	manifest.ID = "custom_t" + strings.ReplaceAll(s.utils.uuid(), "-", "")
-	manifest.Sources = []core.SourceRule{{Kind: "mcp", Endpoint: "mcp", ReadOnlyTools: []string{"list_issues"}}}
+	manifest.ToolSources = []core.SourceRule{{Kind: "mcp", Endpoint: "mcp", ReadOnlyTools: []string{"list_issues"}}}
 	_, err = s.store.ConnectorDefinitions.Revise(ctx, s.customerID(), manifest)
 	s.Require().NoError(err)
 	id := s.connectionTo(manifest.ID, "")
-	manifest.Sources = []core.SourceRule{{Kind: "mcp", Endpoint: "mcp",
+	manifest.ToolSources = []core.SourceRule{{Kind: "mcp", Endpoint: "mcp",
 		ReadOnlyTools: []string{"list_issues", "search_documentation"}}}
 	revised, err := s.store.ConnectorDefinitions.Revise(ctx, s.customerID(), manifest)
 	s.Require().NoError(err)
@@ -2490,7 +2490,7 @@ func (s *ConfigsSuite) TestAnHTTPToolReadsOnlyAtTheDigestItsGrantPins() {
 		manifest.ID = id
 		manifest.Endpoints = maps.Clone(manifest.Endpoints)
 		manifest.Endpoints[core.SourceKindHTTP] = "https://8.8.8.8/api"
-		manifest.Sources = []core.SourceRule{{Kind: core.SourceKindHTTP, Endpoint: core.SourceKindHTTP, HTTPTools: []core.HTTPTool{
+		manifest.ToolSources = []core.SourceRule{{Kind: core.SourceKindHTTP, Endpoint: core.SourceKindHTTP, HTTPTools: []core.HTTPTool{
 			{Name: "y", Description: "Calls the API.", Method: http.MethodGet, Path: "/y", ReadOnly: true}, tool}}}
 		definition, err := s.store.ConnectorDefinitions.Revise(ctx, s.customerID(), manifest)
 		s.Require().NoError(err)
@@ -2539,7 +2539,7 @@ func (s *ConfigsSuite) TestReadOnlyOfAConnectorWithSeveralSourcesNeedsEverySourc
 	s.Require().NoError(err)
 	manifest := linear.Manifest
 	manifest.ID = "custom_t" + strings.ReplaceAll(s.utils.uuid(), "-", "")
-	manifest.Sources = []core.SourceRule{
+	manifest.ToolSources = []core.SourceRule{
 		{Kind: "mcp", Endpoint: "mcp", ReadOnlyTools: []string{"list_issues", "get_issue", "search_documentation"}},
 		{Kind: "mcp", Endpoint: "mcp", ReadOnlyTools: []string{"list_issues", "get_issue"}},
 		{Kind: "mcp", Endpoint: "mcp", Outbound: new(false)}}

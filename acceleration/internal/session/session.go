@@ -32,6 +32,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/publish"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -189,7 +190,6 @@ type Session struct {
 	// the work the session starts on its own (a hang-up, a voicemail, its close) is traced
 	// and attributed under it.
 	ctx     context.Context
-	logs    *logRecorder
 	id      string
 	spec    Spec
 	created time.Time
@@ -197,6 +197,10 @@ type Session struct {
 	// UTC and Truncate: how long the session has run, whatever the wall clock does meanwhile.
 	began  time.Time
 	logger *slog.Logger
+	// events takes every event the session sends out; logOnly takes the ones only the
+	// agent log keeps (a Left from an agent the session no longer uses).
+	events  publish.Publisher[Event]
+	logOnly publish.Publisher[Event]
 
 	persisted *persistent.Conversation
 	// held is the agent holding the conversation: one on the call while voice is started,
@@ -1043,7 +1047,7 @@ func (s *Session) RespondCommandWithAction(ctx context.Context, id, text, client
 	if err != nil {
 		return receipt, "", stack.Wrap(err)
 	}
-	s.broadcast(receipt)
+	s.events.Publish(receipt)
 	if receipt.Duplicate {
 		// A command handed to a dispatch worker was accepted without being answered, so
 		// the server asking about it again is the one time a repeat reaches the model.
@@ -1207,7 +1211,7 @@ func (s *Session) FollowUp(ctx context.Context, id, text string, images []llm.Im
 
 // followUp is FollowUp under commandMu, with asked changing this reply alone. It returns the
 // follow-up's receipt and the id the turn was recorded as, as RespondCommand does. accepted
-// broadcasts the receipt before the turn starts, as RespondCommand does for a command.
+// publishes the receipt before the turn starts, as RespondCommand does for a command.
 func (s *Session) followUp(ctx context.Context, id, text string, images []llm.ImagePart, asked options.LLM, accepted bool) (persistent.CommandReceipt, string, error) {
 	if s.persisted == nil {
 		return persistent.CommandReceipt{}, "", stack.Wrap(errors.New("a follow-up needs a persistent text conversation"))
@@ -1223,7 +1227,7 @@ func (s *Session) followUp(ctx context.Context, id, text string, images []llm.Im
 		return receipt, "", stack.Wrap(err)
 	}
 	if accepted {
-		s.broadcast(receipt)
+		s.events.Publish(receipt)
 	}
 	if receipt.Duplicate {
 		return receipt, "", nil
@@ -1290,7 +1294,7 @@ func (s *Session) AwaitCommand(ctx context.Context, id, text, clientID string) (
 	if err != nil {
 		return receipt, err
 	}
-	s.broadcast(receipt)
+	s.events.Publish(receipt)
 	if !receipt.Duplicate {
 		if s.awaiting == nil {
 			s.awaiting = map[string]struct{}{}
@@ -1307,19 +1311,19 @@ func (s *Session) Report(err error, context string) {
 		return
 	}
 	s.logger.Warn("a failure reported to the session's watchers", "session", s.id, "context", context, "error", err)
-	s.broadcast(agent.Error{Err: err, Context: context})
+	s.events.Publish(agent.Error{Err: err, Context: context})
 }
 
 // IgnoreApproval tells the watchers a tool_approval reached no call, naming the ids it sent so
 // its sender can tell which of its answers it is.
 func (s *Session) IgnoreApproval(id, commandID, turnID string, reason error) {
-	s.broadcast(ToolApprovalIgnored{ID: id, CommandID: commandID, TurnID: turnID, Reason: reason.Error()})
+	s.events.Publish(ToolApprovalIgnored{ID: id, CommandID: commandID, TurnID: turnID, Reason: reason.Error()})
 }
 
 // IgnoreToolResult tells the watchers a tool_result reached no call, naming the ids it sent so
 // its sender can tell which of its results it is.
 func (s *Session) IgnoreToolResult(id, commandID, turnID string, reason error) {
-	s.broadcast(ToolResultIgnored{ID: id, CommandID: commandID, TurnID: turnID, Reason: reason.Error()})
+	s.events.Publish(ToolResultIgnored{ID: id, CommandID: commandID, TurnID: turnID, Reason: reason.Error()})
 }
 
 // WaitsForResult reports whether the call id waits for a watcher's tool_result.
@@ -1511,7 +1515,7 @@ func (s *Session) InterruptCommand(id string) (persistent.CommandReceipt, error)
 // published: the caller holding the stop is the one that has to retry it.
 func (s *Session) stopped(receipt persistent.CommandReceipt, err error) (persistent.CommandReceipt, error) {
 	if err == nil {
-		s.broadcast(CommandStopped{CommandReceipt: receipt})
+		s.events.Publish(CommandStopped{CommandReceipt: receipt})
 	}
 	return receipt, stack.Wrap(err)
 }
@@ -2006,13 +2010,13 @@ func (s *Session) Describe(ctx context.Context, labels Labels) {
 func (s *Session) HoldTool(id, echoed string) bool {
 	name, waiting := s.tools.nameOf(id)
 	if waiting && s.current().HoldTool(id) {
-		s.broadcast(ToolHeld{ID: id})
+		s.events.Publish(ToolHeld{ID: id})
 		return true
 	}
 	if waiting {
 		echoed = id
 	}
-	s.broadcast(ToolCall{ID: echoed, Name: name, Cancel: true})
+	s.events.Publish(ToolCall{ID: echoed, Name: name, Cancel: true})
 	return false
 }
 
@@ -2184,7 +2188,7 @@ func (s *Session) consume(held *agent.Agent, transcript Transcript, run *presenc
 			s.persisted.Observe(event)
 		}
 		if transcript != nil && !typed {
-			transcript.Record(event)
+			transcript.Publish(event)
 		}
 		if _, ok := event.(agent.Transferred); ok {
 			s.noteEnd(EndTransferred)
@@ -2198,9 +2202,9 @@ func (s *Session) consume(held *agent.Agent, transcript Transcript, run *presenc
 		// start) is only logged, even if it arrives after Close began, since a watcher reads a
 		// left as the conversation ending and the conversation goes on with the current agent.
 		if _, left := event.(agent.Left); left && s.current() != held {
-			s.recordLog(event)
+			s.logOnly.Publish(event)
 		} else {
-			s.broadcast(event)
+			s.events.Publish(event)
 		}
 		s.trackToolCall(event)
 		s.name(event)
@@ -2629,9 +2633,20 @@ func (s *Session) conversation() []spoken {
 	return append([]spoken(nil), s.said...)
 }
 
-// broadcast sends one event to every watcher, dropping it for any that has fallen behind.
-func (s *Session) broadcast(event Event) {
-	s.recordLog(event)
+// usePublishers gives the session its publishers: its log row first, then its watchers.
+func (s *Session) usePublishers(agentLog func(*Session) publish.Publisher[Event]) {
+	s.logOnly = noLog{}
+	if agentLog != nil {
+		s.logOnly = agentLog(s)
+	}
+	s.events = publish.Fanout[Event]{s.logOnly, watcherPublisher{s}}
+}
+
+// watcherPublisher sends one event to every watcher, dropping it for any that has fallen behind.
+type watcherPublisher struct{ s *Session }
+
+func (p watcherPublisher) Publish(event Event) {
+	s := p.s
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -2646,7 +2661,7 @@ func (s *Session) broadcast(event Event) {
 
 // askingPerson is the calls still waiting for the person to allow them, on the step of the
 // conversation's reply, each with its command as askTool sends it. It is read without s.mu,
-// since the conversation broadcasts to the session under its own lock.
+// since the conversation publishes to the session under its own lock.
 func (s *Session) askingPerson() []ToolCall {
 	if s.persisted == nil || s.tools == nil {
 		return nil

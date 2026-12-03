@@ -339,9 +339,9 @@ func (l *Log) Start(ctx context.Context) error {
 	return nil
 }
 
-// Record stores the speech in an agent event. Events that are not something somebody
+// Publish stores the speech in an agent event. Events that are not something somebody
 // said are ignored, so a caller can hand it every event without filtering.
-func (l *Log) Record(event agent.Event) {
+func (l *Log) Publish(event agent.Event) {
 	switch typed := event.(type) {
 	case agent.Responding:
 		if typed.TurnID != "" {
@@ -435,7 +435,7 @@ func (l *Log) Say(author User, text string) {
 
 // Reply queues something the agent wrote rather than said.
 //
-// It is separate from Record because a written answer is not an agent event: nothing was
+// It is separate from Publish because a written answer is not an agent event: nothing was
 // spoken, so no turn was started and no reply streamed. It is marked as the agent's all the
 // same, so answering a message in the channel does not read as a new message to answer.
 func (l *Log) Reply(text string) {

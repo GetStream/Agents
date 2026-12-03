@@ -152,7 +152,7 @@ refresh:
   # opened October 2, 2026.
   rotating: true
   refresh_ttl: 4416h
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
     # [toolsets] «Optional Headers»: «X-MCP-Toolsets: Comma-separated list of toolsets to

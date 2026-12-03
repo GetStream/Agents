@@ -1013,7 +1013,7 @@ func (s *Server) unboundConnectors(ctx context.Context, customerID string, bindi
 // needs a scope the connector never asks for: no session would be offered it. A pattern
 // matches only what the connector lists, so tool_patterns never reach one.
 func leftOutGrant(binding AgentConnectorBinding, manifest core.Manifest) (string, bool) {
-	source := core.MCPSource(manifest.Sources)
+	source := core.MCPSource(manifest.ToolSources)
 	if source == nil {
 		return "", true
 	}

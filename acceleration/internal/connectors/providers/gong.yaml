@@ -51,7 +51,7 @@ scopes:
 # lifetimes or rotation. # unverified
 # [setup]'s personal and shared authorization are set on the integration in Gong, not in the
 # request (docs/connector-design.md:149 at cf62af0d).
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
     # The tools that only read: the three [about] (opened again 2026-11-05) names under «MCP

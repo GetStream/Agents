@@ -148,7 +148,7 @@ rate_limit:
   # a minute across all its users (NES-499: [n]:docs/mcp.md:102), which this per-user limit does
   # not model.
   per: user
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
     # /mcp offers only agenttools.DefaultTools, «a write tool is refused at startup», and its

@@ -102,7 +102,7 @@ func (s *ChatLogSuite) TestABoundConversationStoresTheTranscriptOnThatChannel() 
 }
 
 func (s *ChatLogSuite) TestAParticipantIsTheAuthorOfWhatTheySaid() {
-	s.log.Record(agent.Heard{
+	s.log.Publish(agent.Heard{
 		Participant: stt.Participant{ID: "session-9", UserID: "alice", Name: "Alice"},
 		Text:        "hello",
 	})
@@ -115,7 +115,7 @@ func (s *ChatLogSuite) TestAParticipantIsTheAuthorOfWhatTheySaid() {
 }
 
 func (s *ChatLogSuite) TestAParticipantWithoutAUserIdFallsBackToTheirSession() {
-	s.log.Record(agent.Heard{Participant: stt.Participant{ID: "session-9"}, Text: "hello"})
+	s.log.Publish(agent.Heard{Participant: stt.Participant{ID: "session-9"}, Text: "hello"})
 
 	waiting := s.queued()
 	s.Require().Len(waiting, 1)
@@ -123,7 +123,7 @@ func (s *ChatLogSuite) TestAParticipantWithoutAUserIdFallsBackToTheirSession() {
 }
 
 func (s *ChatLogSuite) TestTheAgentIsTheAuthorOfItsOwnReplies() {
-	s.log.Record(agent.Responded{TurnID: "turn-1", Text: "hi there"})
+	s.log.Publish(agent.Responded{TurnID: "turn-1", Text: "hi there"})
 
 	waiting := s.queued()
 	s.Require().Len(waiting, 1)
@@ -133,7 +133,7 @@ func (s *ChatLogSuite) TestTheAgentIsTheAuthorOfItsOwnReplies() {
 }
 
 func (s *ChatLogSuite) TestSpeechFinishingStoresTheSpokenReply() {
-	s.log.Record(agent.Spoke{TurnID: "turn-1"})
+	s.log.Publish(agent.Spoke{TurnID: "turn-1"})
 
 	waiting := s.queued()
 	s.Require().Len(waiting, 1)
@@ -142,14 +142,14 @@ func (s *ChatLogSuite) TestSpeechFinishingStoresTheSpokenReply() {
 }
 
 func (s *ChatLogSuite) TestOnlySpeechIsStored() {
-	s.log.Record(agent.Joined{At: time.Now()})
-	s.log.Record(agent.Turn{TurnID: "turn-1", RoundtripMs: 120})
+	s.log.Publish(agent.Joined{At: time.Now()})
+	s.log.Publish(agent.Turn{TurnID: "turn-1", RoundtripMs: 120})
 
 	s.Empty(s.queued(), "a transcript is what was said, not how the agent worked")
 }
 
 func (s *ChatLogSuite) TestAReplyIsWrittenAsItStreams() {
-	s.log.Record(agent.ResponseDelta{TurnID: "turn-1", Text: "hi"})
+	s.log.Publish(agent.ResponseDelta{TurnID: "turn-1", Text: "hi"})
 
 	waiting := s.queued()
 	s.Require().Len(waiting, 1, "a caller should not have to wait for the reply to finish")
@@ -179,7 +179,7 @@ func (s *ChatLogSuite) TestARepliesPiecesAreKeptApartFromAnothers() {
 }
 
 func (s *ChatLogSuite) TestAnInterruptedReplyIsClosedOut() {
-	s.log.Record(agent.Interrupted{TurnID: "turn-1"})
+	s.log.Publish(agent.Interrupted{TurnID: "turn-1"})
 
 	waiting := s.queued()
 	s.Require().Len(waiting, 1, "a reply nobody finished would say it was still coming forever")
@@ -226,7 +226,7 @@ func (s *ChatLogSuite) TestALimitedAppIsNotAskedAgainOnEveryTick() {
 func (s *ChatLogSuite) TestASavedArtifactIsStoredEvenWithoutASpokenReply() {
 	s.useChat()
 	s.log.visible = []string{"save_*"}
-	s.log.Record(agent.ToolRan{ID: "tool-one", TurnID: "turn-one", Tool: "save_canvas", Result: `{"schema_version":1,"status":"stored","publication":"pending","attachment":{"type":"canvas","artifact_id":"canvas-one","revision":2,"title":"Lilacs","sha256":"saved"}}`})
+	s.log.Publish(agent.ToolRan{ID: "tool-one", TurnID: "turn-one", Tool: "save_canvas", Result: `{"schema_version":1,"status":"stored","publication":"pending","attachment":{"type":"canvas","artifact_id":"canvas-one","revision":2,"title":"Lilacs","sha256":"saved"}}`})
 	queued := s.queued()
 	s.Require().NotEmpty(queued)
 	s.Require().Equal(artifact, queued[0].kind, "the card goes before the tool is done")
@@ -259,7 +259,7 @@ func (s *ChatLogSuite) TestOnlyAShownToolsSuccessfulStoredReceiptMakesACard() {
 		{ID: "three", TurnID: "turn", Tool: "save_canvas", Result: `{"status":"not_stored"}`},
 		{ID: "four", Tool: "save_canvas", Result: valid},
 	} {
-		s.log.Record(event)
+		s.log.Publish(event)
 	}
 
 	for _, queued := range s.queued() {
@@ -310,8 +310,8 @@ func (s *ChatLogSuite) TestAnInterruptedReplyIsReadBackAsTalkedOver() {
 func (s *ChatLogSuite) TestAScriptedLineIsStoredOnceItIsSaid() {
 	// A greeting is said without asking the model, and was in no transcript at all.
 	s.useChat()
-	s.log.Record(agent.Said{TurnID: "say-1", Text: "Hi, thanks for getting in touch."})
-	s.log.Record(agent.Spoke{TurnID: "say-1"})
+	s.log.Publish(agent.Said{TurnID: "say-1", Text: "Hi, thanks for getting in touch."})
+	s.log.Publish(agent.Spoke{TurnID: "say-1"})
 	writer := newWriter(s.T().Context(), s.log)
 	for _, queued := range s.queued() {
 		writer.handle(queued)
@@ -352,7 +352,7 @@ func (s *ChatLogSuite) TestSilenceIsNotStored() {
 func (s *ChatLogSuite) TestSpeechIsStoredAsSpeech() {
 	// The channel is a way in as well as a record, so what the agent answered as it was
 	// said has to be tellable from a question somebody has just written.
-	s.log.Record(agent.Heard{
+	s.log.Publish(agent.Heard{
 		Participant: stt.Participant{ID: "session-9", UserID: "alice"},
 		Text:        "hello",
 	})
@@ -363,9 +363,9 @@ func (s *ChatLogSuite) TestSpeechIsStoredAsSpeech() {
 }
 
 func (s *ChatLogSuite) TestEverythingTheAgentSaysIsStoredAsTheAgents() {
-	s.log.Record(agent.ResponseDelta{TurnID: "turn-1", Text: "hi"})
-	s.log.Record(agent.Responded{TurnID: "turn-1", Text: "hi there"})
-	s.log.Record(agent.Interrupted{TurnID: "turn-2"})
+	s.log.Publish(agent.ResponseDelta{TurnID: "turn-1", Text: "hi"})
+	s.log.Publish(agent.Responded{TurnID: "turn-1", Text: "hi there"})
+	s.log.Publish(agent.Interrupted{TurnID: "turn-2"})
 
 	waiting := s.queued()
 	s.Require().Len(waiting, 3)
@@ -573,7 +573,7 @@ func (s *ChatLogSuite) written(events ...agent.Event) []getstream.MessageRespons
 	s.useChat()
 	writer := newWriter(s.T().Context(), s.log)
 	for _, event := range events {
-		s.log.Record(event)
+		s.log.Publish(event)
 		for _, queued := range s.queued() {
 			writer.handle(queued)
 		}
@@ -713,10 +713,10 @@ func (s *ChatLogSuite) TestAWrittenReplyNamesNoTurn() {
 
 func (s *ChatLogSuite) TestALineSaidUnaskedIsReadBackWithWhatItWasFor() {
 	s.useChat()
-	s.log.Record(agent.Said{TurnID: "say-1", Text: "Hi there.", Purpose: agent.PurposeGreeting})
-	s.log.Record(agent.Spoke{TurnID: "say-1"})
-	s.log.Record(agent.Responded{TurnID: "back-1", Text: "Are you still there?", Purpose: agent.PurposeCheckIn})
-	s.log.Record(agent.Spoke{TurnID: "back-1"})
+	s.log.Publish(agent.Said{TurnID: "say-1", Text: "Hi there.", Purpose: agent.PurposeGreeting})
+	s.log.Publish(agent.Spoke{TurnID: "say-1"})
+	s.log.Publish(agent.Responded{TurnID: "back-1", Text: "Are you still there?", Purpose: agent.PurposeCheckIn})
+	s.log.Publish(agent.Spoke{TurnID: "back-1"})
 	writer := newWriter(s.T().Context(), s.log)
 	for _, queued := range s.queued() {
 		writer.handle(queued)
@@ -845,9 +845,9 @@ func (s *ChatLogSuite) TestEveryWriteNamesTheChannelsType() {
 		s.Require().NoError(err)
 
 		s.Require().NoError(log.Start(context.Background()))
-		log.Record(agent.Heard{Participant: stt.Participant{ID: "session-9", UserID: "anya"}, Text: "I'm sick"})
-		log.Record(agent.Responding{TurnID: "turn-1"})
-		log.Record(agent.ToolRan{ID: "tool-1", TurnID: "turn-1", Tool: "save_canvas", Result: `{"schema_version":1,"status":"stored",` +
+		log.Publish(agent.Heard{Participant: stt.Participant{ID: "session-9", UserID: "anya"}, Text: "I'm sick"})
+		log.Publish(agent.Responding{TurnID: "turn-1"})
+		log.Publish(agent.ToolRan{ID: "tool-1", TurnID: "turn-1", Tool: "save_canvas", Result: `{"schema_version":1,"status":"stored",` +
 			`"publication":"pending","attachment":{"type":"canvas","artifact_id":"canvas-1","revision":1,"title":"Rota","sha256":"saved"}}`})
 		log.Close()
 
@@ -1072,9 +1072,9 @@ func (s *ChatLogSuite) useTimings() {
 	s.log.timings = true
 }
 
-// timing turns a turn into what the writer is handed for it, the way Record queues it.
+// timing turns a turn into what the writer is handed for it, the way Publish queues it.
 func (s *ChatLogSuite) timing(turn agent.Turn) message {
-	s.log.Record(turn)
+	s.log.Publish(turn)
 	waiting := s.queued()
 	s.Require().Len(waiting, 1)
 	return waiting[0]
@@ -1082,7 +1082,7 @@ func (s *ChatLogSuite) timing(turn agent.Turn) message {
 
 func (s *ChatLogSuite) TestTimingsAreOffUnlessAsked() {
 	s.useChat()
-	s.log.Record(agent.Turn{TurnID: "turn-1", RoundtripMs: 500, STTLatencyMs: 6})
+	s.log.Publish(agent.Turn{TurnID: "turn-1", RoundtripMs: 500, STTLatencyMs: 6})
 	s.Empty(s.queued(), "a developer's option is not something every transcript carries")
 
 	writer := newWriter(s.T().Context(), s.log)
@@ -1328,7 +1328,7 @@ func (s *ChatLogSuite) TestWhatIsHeldForTimingsIsBounded() {
 // play hands the log events as a session does, and the writer what they queued.
 func (s *ChatLogSuite) play(writer *writer, events ...agent.Event) {
 	for _, event := range events {
-		s.log.Record(event)
+		s.log.Publish(event)
 	}
 	for _, queued := range s.queued() {
 		writer.handle(queued)
@@ -1577,7 +1577,7 @@ func (s *ChatLogSuite) TestClosingClearsAnIndicatorLeftUp() {
 	chat := s.useChat()
 	s.Require().NoError(s.log.Start(context.Background()))
 
-	s.log.Record(agent.Responding{TurnID: "turn-1"})
+	s.log.Publish(agent.Responding{TurnID: "turn-1"})
 	s.log.Close()
 
 	s.Equal([]string{"AI_STATE_THINKING turn-1", "clear turn-1"}, s.trail(chat, "turn-1"))
@@ -2034,7 +2034,7 @@ func (s *ChatLogSuite) TestConcurrentEnqueueAndCloseDoesNotRaceOrPanic() {
 			defer wg.Done()
 			<-start
 			for j := range 200 {
-				s.log.Record(agent.ResponseDelta{TurnID: fmt.Sprintf("turn-%d", id), Text: "x"})
+				s.log.Publish(agent.ResponseDelta{TurnID: fmt.Sprintf("turn-%d", id), Text: "x"})
 				s.log.Say(User{ID: "alice"}, fmt.Sprintf("hi %d", j))
 				s.log.Reply("note")
 			}
@@ -2052,7 +2052,7 @@ func (s *ChatLogSuite) TestConcurrentEnqueueAndCloseDoesNotRaceOrPanic() {
 	wg.Wait()
 
 	// Enqueuing after Close is a safe no-op.
-	s.log.Record(agent.ResponseDelta{TurnID: "after", Text: "x"})
+	s.log.Publish(agent.ResponseDelta{TurnID: "after", Text: "x"})
 	s.log.Say(User{ID: "alice"}, "after")
 	s.log.Reply("after")
 }

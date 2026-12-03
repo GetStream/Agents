@@ -54,7 +54,7 @@ category: Testing
 endpoints:
   mcp: https://mcp.datakeys.example/mcp
 schemes: [bearer]
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
 `
@@ -235,7 +235,7 @@ client:
   auth_method: client_secret_post
 scopes:
   list: [read]
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
 `))
@@ -346,7 +346,7 @@ name: Data keys
 endpoints:
   mcp: https://mcp.datakeys.example/mcp
 schemes: [api_key]
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
 `))
