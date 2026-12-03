@@ -242,7 +242,8 @@ type Manager struct {
 	// kickScheduler wakes the scheduled-task worker after a scheduling tool
 	// makes or changes a task (SetSchedulerKick); nil where no worker runs.
 	kickScheduler func()
-	// templates sends a WhatsApp thread's templates (SetWhatsAppTemplates); nil offers none.
+	// templates sends WhatsApp templates for a thread. It is set with SetWhatsAppTemplates; while it
+	// is nil, no session offers the tool.
 	templates WhatsAppTemplates
 	closed    bool
 	// stopping is set as Shutdown starts.

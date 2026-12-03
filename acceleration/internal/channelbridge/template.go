@@ -82,12 +82,12 @@ func listsTemplates(binding store.ConnectorBinding) bool {
 	return binding.ConnectorID == whatsAppConnector && len(binding.Templates) > 0
 }
 
-// SendTemplate sends an approved WhatsApp template to the person of a thread channel and returns
-// the id Meta gave the message. The template is read from Meta by name and language and filled
-// with variables (whatsapptemplate). It passes the checks a reply passes (refusesReply), so a person
-// who opted out gets nothing. A refusal the model can act on is harness.Correctable, and Meta's own
-// error text goes only to the log. It does not check Meta's 24-hour window, since a template is the
-// one message WhatsApp delivers past it.
+// SendTemplate sends an approved WhatsApp template to the person on a thread channel and returns
+// the id Meta gave the message. It reads the template from Meta by name and language and fills it
+// with variables (whatsapptemplate). It does not check Meta's 24-hour window, because WhatsApp
+// delivers a template after it. It does pass the checks a reply passes (refusesReply), so a person
+// who opted out gets nothing. A refusal the model can act on is a harness.Correctable; Meta's own
+// error text goes only to the log.
 func (b *Bridge) SendTemplate(ctx context.Context, customerID, channelID, name, language string, variables map[string]string) (string, error) {
 	thread, err := b.customersThread(ctx, customerID, channelID)
 	if err != nil {
@@ -155,7 +155,8 @@ func (b *Bridge) SendTemplate(ctx context.Context, customerID, channelID, name, 
 	return sent.Messages[0].ID, nil
 }
 
-// customersThread is the thread of channelID, which must be customerID's.
+// customersThread returns the thread of channelID, and fails when that thread belongs to a
+// customer other than customerID.
 func (b *Bridge) customersThread(ctx context.Context, customerID, channelID string) (store.ChannelThread, error) {
 	thread, err := b.store.ChannelThreads.Get(ctx, channelID)
 	if err != nil {
@@ -243,19 +244,17 @@ func (b *Bridge) metaRequest(ctx context.Context, client *http.Client, method, t
 }
 
 // metaRefusal is what the model is told of an answer in which Meta refused to read or send a
-// template. Meta's error code picks the text (whatsapptemplate.SendFailure). Meta's own message
-// is logged for the operator, never told to the model. An answer with no code is the router's
-// failure.
+// template. Meta's error code picks the text (whatsapptemplate.SendFailure). The log gets only
+// Meta's code, error_subcode and fbtrace_id: Meta's message and details can hold a person's text
+// or a URL with a token. An answer with no code is the router's failure.
 func (b *Bridge) metaRefusal(thread store.ChannelThread, step string, response *http.Response, answer []byte) error {
 	// Meta's error answer: {"error": {"message", "type", "code", "error_data": {"details"}}}
 	// (https://developers.facebook.com/documentation/business-messaging/whatsapp/support/error-codes).
 	var refused struct {
 		Error struct {
 			Code      int    `json:"code"`
-			Message   string `json:"message"`
-			ErrorData struct {
-				Details string `json:"details"`
-			} `json:"error_data"`
+			Subcode   int    `json:"error_subcode"`
+			FbtraceID string `json:"fbtrace_id"`
 		} `json:"error"`
 	}
 	if json.Unmarshal(answer, &refused) != nil || refused.Error.Code == 0 {
@@ -263,7 +262,7 @@ func (b *Bridge) metaRefusal(thread store.ChannelThread, step string, response *
 	}
 	b.logger.Warn("WhatsApp refused a template", "step", step, "app_id", thread.CustomerID, "connection", thread.ConnectionID,
 		"channel", thread.ChannelID, "status", response.StatusCode, "code", refused.Error.Code,
-		"meta_message", refused.Error.Message, "meta_details", refused.Error.ErrorData.Details)
+		"error_subcode", refused.Error.Subcode, "fbtrace_id", refused.Error.FbtraceID)
 	return harness.Correctable(errors.New(whatsapptemplate.SendFailure(refused.Error.Code).Message))
 }
 

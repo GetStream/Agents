@@ -3,13 +3,17 @@ package channelbridge
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -68,20 +72,24 @@ func (s *TemplateAnswersSuite) TestAnAnswerItCannotReadIsAnError() {
 	}
 }
 
-// Meta's error answer is told to the model by its code, in whatsapptemplate's words, and its
-// own message and details go only to the log.
+// Meta's error answer is told to the model by its code, in whatsapptemplate's words. The log gets
+// Meta's code, error_subcode and fbtrace_id, and never its message or details, which can hold a
+// person's text or a URL with a token.
 func (s *TemplateAnswersSuite) TestMetasErrorIsToldByItsCode() {
 	var logged bytes.Buffer
 	bridge := &Bridge{logger: slog.New(slog.NewTextHandler(&logged, nil))}
 
 	err := bridge.metaRefusal(store.ChannelThread{}, "send", &http.Response{StatusCode: http.StatusBadRequest},
-		[]byte(`{"error": {"message": "synthetic meta text", "code": 132001, "error_data": {"details": "synthetic details"}}}`))
+		[]byte(`{"error": {"message": "synthetic meta text https://graph.example/cb?access_token=synthetic-secret", "code": 132001, "error_subcode": 2494073, "fbtrace_id": "synthetic-trace", "error_data": {"details": "synthetic details"}}}`))
 
 	s.True(errors.Is(err, harness.ErrCorrectable))
 	s.Equal("the template does not exist on WhatsApp in this language or is not approved: use another template", err.Error())
-	s.Contains(logged.String(), "synthetic meta text")
-	s.Contains(logged.String(), "synthetic details")
+	s.NotContains(logged.String(), "synthetic meta text")
+	s.NotContains(logged.String(), "synthetic-secret")
+	s.NotContains(logged.String(), "synthetic details")
 	s.Contains(logged.String(), "code=132001")
+	s.Contains(logged.String(), "error_subcode=2494073")
+	s.Contains(logged.String(), "fbtrace_id=synthetic-trace")
 }
 
 // An answer with no error code, such as a gateway's 502 page, an empty body or an error with
@@ -94,4 +102,31 @@ func (s *TemplateAnswersSuite) TestAnAnswerWithNoErrorCodeIsNotTheModels() {
 		s.Error(err, answer)
 		s.False(errors.Is(err, harness.ErrCorrectable), answer)
 	}
+}
+
+// An organization that may not pay is held back as the sandbox holds a person back: the model is
+// told not to send the template again, not that the tool failed.
+func (s *TemplateAnswersSuite) TestAnUnpaidOrganizationIsToldAsHeldBack() {
+	err := templateHeldBack(fmt.Errorf("%w: %w", dlc.ErrUnpaid, policy.ErrNoCredits))
+
+	s.True(errors.Is(err, harness.ErrCorrectable), "%v", err)
+	s.Contains(err.Error(), "this WhatsApp line cannot send to this person now")
+}
+
+// A store that fails while the opt-out and sandbox checks read is the router's failure: the
+// model is told only that the tool failed, never the store's text.
+func (s *TemplateAnswersSuite) TestAStoreThatFailsTheChecksIsNotTheModels() {
+	err := templateHeldBack(stack.Wrap(errors.New("dial tcp 10.0.0.5:5432: connection refused")))
+
+	s.False(errors.Is(err, harness.ErrCorrectable))
+	s.Equal("the tool failed", harness.ToolFailure(err))
+}
+
+// An error that is not a whatsapptemplate refusal, such as an answer from Meta that is not
+// JSON, stays the router's.
+func (s *TemplateAnswersSuite) TestOnlyATemplateRefusalIsTheModels() {
+	err := correctable(fmt.Errorf("whatsapptemplate: read message_templates: %w", errors.New("invalid character '<'")))
+
+	s.False(errors.Is(err, harness.ErrCorrectable))
+	s.Equal("the tool failed", harness.ToolFailure(err))
 }
