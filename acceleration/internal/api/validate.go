@@ -11,6 +11,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/fielderr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/humabind"
 )
 
@@ -212,29 +213,15 @@ func collectServerSideFields(t reflect.Type, at string, visiting map[reflect.Typ
 	return found
 }
 
-// invalid is a refusal of one field of a request, for a Resolve to return. prefix is the
-// path Huma gives the Resolve (body, or body.items[2]) and field the name inside it, which
-// may be empty for the value at prefix itself. The value is what the caller sent: it is
-// left out of the answer when it is long, structured or may be a secret
-// (withoutRefusedValues).
-func invalid(prefix *huma.PathBuffer, field, message string, value any) *huma.ErrorDetail {
-	location := prefix.String()
-	if field != "" {
-		location = prefix.With(field)
-	}
-	return &huma.ErrorDetail{Message: message, Location: location, Value: value}
-}
+// The field refusals live in fielderr, so a payload package can use them too. These delegates spare the call sites
+// here.
 
-// problems is the errors a Resolve returns for the refusals among details, which are nil for
-// a field that is fine.
-func problems(details ...*huma.ErrorDetail) []error {
-	var found []error
-	for _, detail := range details {
-		if detail != nil {
-			found = append(found, detail)
-		}
-	}
-	return found
+func invalid(prefix *huma.PathBuffer, field, message string, value any) *huma.ErrorDetail {
+	return fielderr.Invalid(prefix, field, message, value)
+}
+func problems(details ...*huma.ErrorDetail) []error { return fielderr.List(details...) }
+func blankProblem(prefix *huma.PathBuffer, field, text, message string) *huma.ErrorDetail {
+	return fielderr.Blank(prefix, field, text, message)
 }
 
 // topLevelModelProblem refuses a model named beside the options rather than in them. The
@@ -262,13 +249,4 @@ func problemOf(prefix *huma.PathBuffer, field string, err error) *huma.ErrorDeta
 		return nil
 	}
 	return invalid(prefix, field, err.Error(), nil)
-}
-
-// blankProblem refuses a required text that is empty or only spaces, which minLength counts
-// as there and the stored value would not.
-func blankProblem(prefix *huma.PathBuffer, field, text, message string) *huma.ErrorDetail {
-	if strings.TrimSpace(text) != "" {
-		return nil
-	}
-	return invalid(prefix, field, message, nil)
 }

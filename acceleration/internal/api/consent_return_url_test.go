@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/returnurl"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -277,7 +278,7 @@ func (s *AuthorizationsSuite) TestAReturnURLWhoseQueryIsNotKeyValuePairsIsRefuse
 
 func (s *AuthorizationsSuite) TestAReturnURLOf2048BytesIsTakenAndALongerOneRefused() {
 	prefix := "https://app.example/"
-	longest := prefix + strings.Repeat("a", maxReturnURLBytes-len(prefix))
+	longest := prefix + strings.Repeat("a", returnurl.MaxBytes-len(prefix))
 	s.startReturningTo(s.connection(""), longest)
 
 	s.assertReturnURLRefused("longer than 2048 bytes", longest+"a")

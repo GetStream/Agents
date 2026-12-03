@@ -23,6 +23,9 @@ New HTTP operations are controllers grouped by resource. They replace `register`
 - `callapp/`: which Stream app a call is in, and whether a session acting in an app may name that call.
 - `userteams/`: reads an end user's teams from Stream, and says which agent configs those teams let them open.
 - `agentconfig/`: finds the agent config a request names, and reads config fields from a request.
+- `fielderr/`: the refusals of one field that a request type's `Resolve` returns.
+- `reservedid/`: refuses the user ids Stream keeps for itself (`!anon`) where a request names one.
+- `returnurl/`: checks the `return_url` a consent or a session goes back to.
 
 ## Controllers
 
