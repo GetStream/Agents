@@ -204,6 +204,48 @@ class AgentSessionTest {
         chat.close()
     }
 
+    /**
+     * A socket that resumes without some of what it missed may have missed the `joined` saying
+     * voice stopped on another device, so the session is read again for whether it still is.
+     */
+    @Test
+    fun `a resume that missed frames reads again whether the agent is on the call`() = runBlocking {
+        val chat = agents.agent("docs").chat()
+        router.script.send(Script.Send("""{"type":"joined","at":"2026-10-02T17:00:00Z","on_call":true}"""))
+        until { chat.isOnCall }
+        val before = router.requests.size
+
+        router.script.send(Script.Close(1012, "the router is restarting"))
+        until { router.handshakes.size == 2 }
+        router.script.send(Script.Send("""{"type":"resumed","cursor":"c2","complete":false}"""))
+
+        until { !chat.isOnCall }
+        assertTrue(router.requests.drop(before).any { it.method == "GET" && it.path.endsWith("/sessions/s1") })
+        chat.close()
+    }
+
+    @Test
+    fun `a joined read while the session is read again after a resume outranks it`() = runBlocking {
+        val chat = agents.agent("docs").chat()
+        val answering = CountDownLatch(1)
+        router.answer = {
+            if (it.method == "GET") answering.await(5, TimeUnit.SECONDS)
+            Reply(200, SESSION)
+        }
+        router.script.send(Script.Close(1012, "the router is restarting"))
+        until { router.handshakes.size == 2 }
+        router.script.send(Script.Send("""{"type":"resumed","cursor":"c2","complete":false}"""))
+        until { router.requests.any { it.method == "GET" } }
+
+        router.script.send(Script.Send("""{"type":"joined","at":"2026-10-02T17:00:00Z","on_call":true}"""))
+        until { chat.conversation.value.onCallReports == 1 }
+        answering.countDown()
+        delay(200)
+
+        assertTrue(chat.isOnCall)
+        chat.close()
+    }
+
     @Test
     fun `what is typed shows at once and the reply streams into the same transcript`() = runBlocking {
         val chat = agents.agent("docs").chat()

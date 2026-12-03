@@ -804,8 +804,32 @@ public class AgentSession internal constructor(
         if (resumed && !reconnected) return
         if (resumed) info("session ${session.id}: resumed, complete=${!event.missedSome}")
         apply(event)
+        if (resumed && event.missedSome) readOnCall()
         // Before the frames after it, which answer the question if it is asked.
         if (resumed) askAgain(event)
+    }
+
+    /**
+     * Reads the session again after a socket resumed without some of the frames it missed, one of
+     * which may have been a `joined` saying voice stopped or started on another device, and takes
+     * from it whether the agent is on the call, unless a `joined` read since says so more lately.
+     * Not read, as with no network, it stays as it was until the next `joined`.
+     */
+    private fun readOnCall() {
+        val reports = state.value.onCallReports
+        synchronized(lifecycle) {
+            if (closing) return
+            scope.launch {
+                val now = try {
+                    Sessions(backend).get(session.id)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    return@launch
+                }
+                state.update { it.onCall(it.isOnCall(answering = now.callId, askedAfter = reports)) }
+            }
+        }
     }
 
     /**
