@@ -175,11 +175,12 @@ func New(options Options) (*Bus, error) {
 // Node is this process's identity on the bus.
 func (b *Bus) Node() string { return b.node }
 
-// Events is the channel a session's frames travel on.
-func (b *Bus) Events() string { return b.events }
+// EventChannel is the name of the Redis channel the node holding a session answers on: the
+// session's frames, and its answers to attaches and refreshes.
+func (b *Bus) EventChannel() string { return b.events }
 
-// Commands is the channel a watcher's requests travel on.
-func (b *Bus) Commands() string { return b.commands }
+// CommandChannel is the name of the Redis channel a watcher's requests travel on.
+func (b *Bus) CommandChannel() string { return b.commands }
 
 // Publish sends one message, which every node subscribed to the channel receives.
 func (b *Bus) Publish(ctx context.Context, channel string, message any) error {

@@ -108,6 +108,10 @@ type cadenceSpeaker struct {
 	generation  int64
 	timer       *time.Timer
 	revisedAt   time.Time
+	// glimpsedAt is when an interim transcript (Glimpsed) last reported active speech
+	// from this participant under a turn-ending transcriber like audiofloor. Cleared
+	// once Observe takes over the utterance.
+	glimpsedAt time.Time
 	// utterance is the run of speech the words being gathered came from.
 	utterance int64
 	// held is a queued candidate removed from the active transcript until it is answered
@@ -282,6 +286,7 @@ func (c *cadence) Observe(transcript stt.Transcript) (superseded string, saying 
 	}
 
 	current.participant = transcript.Participant
+	current.glimpsedAt = time.Time{}
 	// A transcriber names the voice part way through a turn, so the last word on it is
 	// the one to keep: an early revision that had nothing to say about who was talking
 	// should not erase what a later one worked out.
@@ -361,6 +366,29 @@ func (c *cadence) Resolve(candidateID string, wait bool) bool {
 // rather than the usual retry, when it is set.
 func (c *cadence) Retry(candidateID string, again time.Duration) bool {
 	return c.resolve(candidateID, true, again)
+}
+
+// Speaking records that participant is actively speaking an interim utterance (Glimpsed)
+// under a turn-ending transcriber. It marks the participant active for Listening/Undecided
+// checks and defers any pending retry timer on an older utterance so stale words are not
+// retried repeatedly while the caller is speaking a new turn.
+func (c *cadence) Speaking(participant stt.Participant, utterance int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return
+	}
+	current := c.speakers[participant.ID]
+	if current == nil {
+		current = &cadenceSpeaker{participant: participant}
+		c.speakers[participant.ID] = current
+	} else {
+		current.participant = participant
+	}
+	current.glimpsedAt = time.Now()
+	if current.timer != nil && current.candidateID == "" && utterance != 0 && utterance != current.utterance {
+		c.scheduleLocked(current, c.retry)
+	}
 }
 
 func (c *cadence) resolve(candidateID string, wait bool, again time.Duration) bool {
@@ -511,19 +539,28 @@ func (c *cadence) Active() (stt.Participant, time.Time, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	now := time.Now()
 	var latest *cadenceSpeaker
+	var latestAt time.Time
 	for _, current := range c.speakers {
+		at := current.revisedAt
 		if current.text == "" {
-			continue
+			if current.glimpsedAt.IsZero() || now.Sub(current.glimpsedAt) >= callerHold {
+				continue
+			}
+			at = current.glimpsedAt
+		} else if !current.glimpsedAt.IsZero() && now.Sub(current.glimpsedAt) < callerHold && current.glimpsedAt.After(at) {
+			at = current.glimpsedAt
 		}
-		if latest == nil || current.revisedAt.After(latest.revisedAt) {
+		if latest == nil || at.After(latestAt) {
 			latest = current
+			latestAt = at
 		}
 	}
 	if latest == nil {
 		return stt.Participant{}, time.Time{}, false
 	}
-	return latest.participant, latest.revisedAt, true
+	return latest.participant, latestAt, true
 }
 
 func (c *cadence) Ready() <-chan candidate { return c.ready }

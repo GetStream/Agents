@@ -15,6 +15,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/publish"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -212,7 +213,8 @@ type money struct {
 	kick, kickLimits, kickGrants chan struct{}
 	// due is the warnings the last pass found due that the notices loop has not taken yet, and
 	// kickNotices wakes it.
-	due         []notice
+	due         []BalanceWarning
+	notices     publish.Enqueuer[BalanceWarning]
 	kickNotices chan struct{}
 	// ctx is the loops', which the first reads an admission waits on run under too (reads);
 	// stopping says stop has begun, after which no first read starts.
@@ -368,6 +370,7 @@ func (m *money) start(e *Enforcer) {
 	}
 	m.kick, m.kickLimits, m.kickGrants = make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{}, 1)
 	m.kickNotices = make(chan struct{}, 1)
+	m.notices = e.settings.BalanceNotices
 	ctx, cancel := context.WithCancel(context.Background())
 	m.ctx, m.cancel = ctx, cancel
 	m.firstSlots = make(chan struct{}, firstBatches)
@@ -522,11 +525,11 @@ func (m *money) pass(ctx context.Context) {
 
 // landed keeps the standings a pass read, lets go of the holds they count, and returns the
 // warnings now due.
-func (m *money) landed(keys []string, standings map[string]usage.Standing, landed map[string]time.Time, unread map[string]bool, readFrom time.Time) []notice {
+func (m *money) landed(keys []string, standings map[string]usage.Standing, landed map[string]time.Time, unread map[string]bool, readFrom time.Time) []BalanceWarning {
 	now := time.Now()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	var due []notice
+	var due []BalanceWarning
 	for _, key := range keys {
 		acct := m.accounts[key]
 		if acct == nil {
@@ -680,7 +683,7 @@ func seenOf(acct *account) seen {
 		balance: acct.standing.BalanceMicros, held: acct.held, read: acct.read}
 }
 
-// limitKind is the kind of money limit a refusal's reason is, for Settings.LimitHit, or ""
+// limitKind is the kind of money limit a refusal's reason is, for Settings.LimitHits, or ""
 // for a refusal that is not of one.
 func limitKind(reason string) string {
 	switch {
@@ -694,13 +697,13 @@ func limitKind(reason string) string {
 	return ""
 }
 
-// limitHit tells Settings.LimitHit of a refusal at a money limit of a billed organization.
+// limitHit tells Settings.LimitHits of a refusal at a money limit of a billed organization.
 func (e *Enforcer) limitHit(organization, appID, tier, reason string, enforced bool, refusal error) {
 	kind := limitKind(reason)
-	if e.settings.LimitHit == nil || kind == "" || refusal == nil || !billed(organization) {
+	if e.settings.LimitHits == nil || kind == "" || refusal == nil || !billed(organization) {
 		return
 	}
-	e.settings.LimitHit(LimitHit{
+	e.settings.LimitHits.Publish(LimitHit{
 		OrganizationID: organization, AppID: appID, Tier: tier, Kind: kind, Enforced: enforced, Message: refusal.Error(),
 	})
 }

@@ -1,0 +1,66 @@
+name: hesitation-and-self-correction
+description: "Mid-sentence hesitation pauses, wait-a-second thinking pause over agent, and false-start self-correction must merge cleanly without premature answers."
+agent:
+  instructions: "You are a warm, natural voice assistant. Keep answers clear and concise."
+  greeting: "Hey! Ready whenever you are."
+  stt: "en-high-accuracy"
+  llm: "deepseek/DeepSeek-V4.1-Flash"
+  tts: "en-low-latency"
+steps:
+  - id: ask_dinner
+    speak: "Give me three dinner ideas for tonight."
+    voice: caller_male
+    wait_response_after: true
+    expect:
+      heard_contains: ["dinner"]
+      responded: true
+
+  - id: wait_a_second_then_vegetarian
+    after_agent_speech_ms: 1000
+    segments:
+      - speak: "Wait a second"
+        pause_after_ms: 1200
+      - speak: "make them vegetarian."
+    voice: caller_male
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      must_interrupt: true
+      max_interrupt_ms: 2000
+      heard_contains: ["vegetarian"]
+      responded: true
+      response_contains: ["vegetarian"]
+
+  - id: triple_hesitation_lisbon
+    delay_ms: 600
+    segments:
+      - speak: "I want to ask you"
+        pause_after_ms: 650
+      - speak: "about what the capital"
+        pause_after_ms: 650
+      - speak: "of Portugal is."
+    voice: caller_male
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      max_heard_turns: 1
+      heard_contains: ["capital", "portugal"]
+      responded: true
+      response_contains: ["lisbon"]
+      floor_active: true
+
+  - id: digit_dictation_with_pauses
+    delay_ms: 600
+    segments:
+      - speak: "My confirmation code is"
+        pause_after_ms: 500
+      - speak: "four eight two"
+        pause_after_ms: 600
+      - speak: "nine one zero."
+    voice: caller_male
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      max_heard_turns: 1
+      responded: true
+      floor_active: true

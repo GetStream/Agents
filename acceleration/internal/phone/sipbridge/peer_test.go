@@ -158,19 +158,6 @@ func (p *peer) allRequests(method sip.RequestMethod) []*sip.Request {
 	return reqs
 }
 
-// methods is the method of every request in the dialog callID.
-func (p *peer) methods(callID string) []sip.RequestMethod {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	var methods []sip.RequestMethod
-	for _, req := range p.reqs {
-		if req.CallID().Value() == callID {
-			methods = append(methods, req.Method)
-		}
-	}
-	return methods
-}
-
 // sendBye hangs up the dialog callID, sending BYE back over the connection its last INVITE
 // came in on, as a trunk does to a bridge with no listening port.
 func (p *peer) sendBye(callID string) {

@@ -271,16 +271,24 @@ func (s *MeteredSuite) TestARunningSandboxRunsOnWhileOtherWorkHoldsMoreThanItsOr
 	s.Equal([]string{"sandbox-1"}, server.Created())
 }
 
+// hitsTo keeps every hit Settings.LimitHits is told of.
+type hitsTo struct {
+	mu   *sync.Mutex
+	hits *[]policy.LimitHit
+}
+
+func (h hitsTo) Publish(hit policy.LimitHit) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	*h.hits = append(*h.hits, hit)
+}
+
 func (s *MeteredSuite) TestInShadowASandboxOfAnOrganizationWithNoCreditIsMadeAndCountedAsWouldRefuse() {
 	var mu sync.Mutex
 	var hits []policy.LimitHit
 	money := s.money(func(settings *policy.Settings) {
 		settings.Mode = config.LimitsShadow
-		settings.LimitHit = func(hit policy.LimitHit) {
-			mu.Lock()
-			defer mu.Unlock()
-			hits = append(hits, hit)
-		}
+		settings.LimitHits = hitsTo{mu: &mu, hits: &hits}
 	})
 	heard := func() []policy.LimitHit {
 		mu.Lock()

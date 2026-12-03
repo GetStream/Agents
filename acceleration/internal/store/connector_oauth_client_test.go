@@ -27,7 +27,7 @@ endpoints:
 schemes: [oauth2_code]
 client:
   registration: [%s]
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
 `, id, registrations))}}))
