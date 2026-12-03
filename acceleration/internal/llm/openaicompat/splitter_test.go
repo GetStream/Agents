@@ -486,7 +486,7 @@ func (s *SplitterSuite) TestAToolNameAtTheCapIsStillACall() {
 func (s *SplitterSuite) TestAToolNameOverTheCapIsTextHoweverItIsChunked() {
 	for _, input := range []string{
 		toolCallOpen + "call:" + strings.Repeat("a", maxToolNameLen+1) + "{x:1}",
-		toolCallOpen + "call:" + strings.Repeat(" ", 100) + strings.Repeat("a", 40) + "{x:1}",
+		toolCallOpen + "call:" + strings.Repeat(" ", maxToolNameLen+1) + "a{x:1}",
 	} {
 		for _, size := range []int{1, 7, len(input)} {
 			_, text, calls := s.streamToolCalls([]string{"get_weather"}, input, size)
@@ -496,16 +496,42 @@ func (s *SplitterSuite) TestAToolNameOverTheCapIsTextHoweverItIsChunked() {
 	}
 }
 
-func (s *SplitterSuite) TestAnOfferedToolLongerThanTheCapIsStillCalled() {
+func (s *SplitterSuite) TestAnOfferedToolLongerThanTheCapIsText() {
 	tool := strings.Repeat("b", maxToolNameLen+72)
 	for _, input := range []string{
 		toolCallOpen + "call:" + tool + "{x:1}",
 		"call:" + tool + "{x:1}",
 	} {
 		_, text, calls := s.streamToolCalls([]string{tool}, input, 1)
-		s.Equal([]string{tool + "{x:1}"}, calls)
-		s.Empty(text)
+		s.Equal(input, text)
+		s.Empty(calls)
 	}
+}
+
+func (s *SplitterSuite) TestAnOfferedLongNameDoesNotLiftTheHoldCap() {
+	tool := strings.Repeat("a", 64<<10)
+	held, _, _ := s.streamToolCalls([]string{tool}, toolCallOpen+"call:"+tool, 4)
+	s.LessOrEqual(held, longestHeld)
+}
+
+func (s *SplitterSuite) TestAnOfferedToolAtTheCapAfterASpaceIsStillACall() {
+	tool := strings.Repeat("a", maxToolNameLen)
+	for _, input := range []string{
+		toolCallOpen + "call: " + tool + "{x:1}" + toolCallClose + " done",
+		"call: " + tool + "{x:1}" + toolCallClose + " done",
+	} {
+		for _, size := range []int{1, 7, len(input)} {
+			_, text, calls := s.streamToolCalls([]string{tool}, input, size)
+			s.Equal([]string{tool + "{x:1}"}, calls)
+			s.Equal(" done", text)
+		}
+	}
+}
+
+func (s *SplitterSuite) TestHeldTextDoesNotGrowWithTheName() {
+	short, _, _ := s.streamToolCalls([]string{"get_weather"}, toolCallOpen+"call:"+strings.Repeat("a", 4<<10), 4)
+	long, _, _ := s.streamToolCalls([]string{"get_weather"}, toolCallOpen+"call:"+strings.Repeat("a", 16<<10), 4)
+	s.Equal(short, long)
 }
 
 func (s *SplitterSuite) TestChannelHeaderSplitAcrossAnyBoundaryStripsThoughtHeader() {

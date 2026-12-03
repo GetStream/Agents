@@ -54,11 +54,7 @@ const (
 type toolCallSplitter struct {
 	// tools are the names offered on this request. A bare `call:` starts a call only when the
 	// name after it is one of them, so "call: me back" is still spoken.
-	tools map[string]bool
-	// nameCap is how much text the splitter holds after a call prefix while it waits for the name to end: the longest
-	// name offered, or maxToolNameLen if that is longer. Past it the held text is answer text, so a model that never
-	// closes a name cannot make every chunk rescan all that came before.
-	nameCap int
+	tools   map[string]bool
 	state   toolCallState
 	pending string
 	// body holds the text of the call being read, from its name on.
@@ -86,12 +82,14 @@ type toolCallSplitter struct {
 
 func newToolCallSplitter(tools []string) *toolCallSplitter {
 	names := make(map[string]bool, len(tools))
-	nameCap := maxToolNameLen
 	for _, tool := range tools {
-		names[tool] = true
-		nameCap = max(nameCap, len(tool))
+		// A name longer than maxToolNameLen is never a call, however it is offered: holding the start of one would let a
+		// model that never closes the name make every chunk rescan all that came before.
+		if len(tool) <= maxToolNameLen {
+			names[tool] = true
+		}
 	}
-	return &toolCallSplitter{tools: names, nameCap: nameCap}
+	return &toolCallSplitter{tools: names}
 }
 
 func (c *toolCallSplitter) startCall() {
@@ -411,14 +409,15 @@ const (
 
 // callName says whether rest, the text after a call prefix, starts with spaces and a callable
 // name and its opening brace or parenthesis, could still grow into one, or cannot. It also
-// returns how many spaces come first. Spaces and name together longer than nameCap are not a
-// call, whether or not the brace has arrived, so a call reads the same however it is chunked.
+// returns how many spaces come first. More than maxToolNameLen spaces, or a name longer than that,
+// is not a call whether or not the brace has arrived. The splitter therefore holds at most
+// twice that much after a call prefix, and a call reads the same however it is chunked.
 func (c *toolCallSplitter) callName(rest string, opened bool) (match nameMatch, spaces int) {
 	name := strings.TrimLeft(rest, " ")
 	spaces = len(rest) - len(name)
 	brace := strings.IndexAny(name, "{(")
 	if brace < 0 {
-		if len(rest) > c.nameCap || !isName(name) {
+		if spaces > maxToolNameLen || len(name) > maxToolNameLen || !isName(name) {
 			return nameNone, spaces
 		}
 		if opened {
@@ -432,7 +431,7 @@ func (c *toolCallSplitter) callName(rest string, opened bool) (match nameMatch, 
 		return nameNone, spaces
 	}
 	name = name[:brace]
-	if spaces+len(name) <= c.nameCap && name != "" && isName(name) && (opened || c.tools[name]) {
+	if spaces <= maxToolNameLen && len(name) <= maxToolNameLen && name != "" && isName(name) && (opened || c.tools[name]) {
 		return nameFound, spaces
 	}
 	return nameNone, spaces
