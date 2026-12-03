@@ -509,7 +509,9 @@ func (p pauseAsker) Hearing(participant stt.Participant) {
 	p.a.mu.Lock()
 	p.a.lastHeardAt = time.Now()
 	p.a.mu.Unlock()
-	p.a.converse.cadence.Speaking(participant, 0)
+	if p.a.converse != nil && p.a.converse.cadence != nil {
+		p.a.converse.cadence.Speaking(participant, 0)
+	}
 }
 
 // Speaking says the agent is talking, as Moment tells the model.

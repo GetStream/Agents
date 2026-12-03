@@ -539,16 +539,17 @@ func (c *cadence) Active() (stt.Participant, time.Time, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	now := time.Now()
 	var latest *cadenceSpeaker
 	var latestAt time.Time
 	for _, current := range c.speakers {
 		at := current.revisedAt
 		if current.text == "" {
-			if current.glimpsedAt.IsZero() {
+			if current.glimpsedAt.IsZero() || now.Sub(current.glimpsedAt) >= callerHold {
 				continue
 			}
 			at = current.glimpsedAt
-		} else if current.glimpsedAt.After(at) {
+		} else if !current.glimpsedAt.IsZero() && now.Sub(current.glimpsedAt) < callerHold && current.glimpsedAt.After(at) {
 			at = current.glimpsedAt
 		}
 		if latest == nil || at.After(latestAt) {

@@ -682,6 +682,15 @@ func (s *CadenceSuite) TestSpeakingMarksParticipantActiveForListeningAndClearsOn
 	s.True(s.cadence.Resolve(ready.ID, false))
 	_, _, active = s.cadence.Active()
 	s.False(active, "glimpsedAt must be cleared once the utterance is observed and resolved")
+
+	// A brief noise (Hearing/Glimpsed) that never produces an Observe transcript must expire
+	// after callerHold so Tick does not treat a silent line as active speech forever.
+	s.cadence.Speaking(alice, 0)
+	s.cadence.mu.Lock()
+	s.cadence.speakers[alice.ID].glimpsedAt = time.Now().Add(-callerHold - time.Millisecond)
+	s.cadence.mu.Unlock()
+	_, _, active = s.cadence.Active()
+	s.False(active, "expired glimpsedAt must not keep Active() true indefinitely")
 }
 
 func (s *CadenceSuite) TestWaitingRetriesUnchangedWords() {
