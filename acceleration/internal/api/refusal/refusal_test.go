@@ -182,7 +182,7 @@ func (s *RefusalSuite) TestACallersMistakeIsAnsweredInItsOwnWords() {
 		{tts.ErrIDSpoken, "give the next utterance an id of its own"},
 		{conversation.RefusedRead("conversation belongs to another"), "conversation belongs to another"},
 	} {
-		s.True(CallerMistake(row.err), row.message)
+		s.True(session.CallerMistake(row.err), row.message)
 		s.answers(RefusedRequest(fmt.Errorf("outer: %w", row.err)), 400, "invalid_request", "invalid_request", "outer: "+row.message, "")
 	}
 }
@@ -194,7 +194,7 @@ func (s *RefusalSuite) TestAnyOtherErrorGoesOnUnchanged() {
 		errors.New("dial tcp 10.0.0.7"), session.ErrSessionExists, session.ErrNoAgentCallType,
 		streamapp.ErrDeploymentAppUnknown, session.ErrConnectorSetup, session.ErrConnectorAccount, policy.ErrPromptInjection,
 	} {
-		s.False(CallerMistake(err), "%v", err)
+		s.False(session.CallerMistake(err), "%v", err)
 		s.Same(err, RefusedRequest(err))
 	}
 }

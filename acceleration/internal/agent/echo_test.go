@@ -407,3 +407,37 @@ func publishLine(a *Agent, at time.Time, chunks []audio.PcmData, queue time.Dura
 		queued = returned
 	}
 }
+
+func TestPausedSpeechWindowShiftsVoiceOutOnResumeAndClampsOnDrop(t *testing.T) {
+	t0 := time.Now()
+	var v voiceOut
+	// Publish two separate runs (> echoRun = 1s apart) so v.before tracks the earlier run.
+	chunk := audio.PcmData{Samples: loudFor(16000, ms(300)), SampleRate: 16000, Channels: 1}
+	v.published(t0, t0, chunk)
+	v.published(t0.Add(ms(1400)), t0.Add(ms(1400)), chunk)
+	require.Equal(t, [2]time.Time{t0, t0.Add(ms(300))}, v.before)
+	require.Equal(t, t0.Add(ms(1400)), v.from)
+	require.Equal(t, t0.Add(ms(1700)), v.to)
+	require.Equal(t, t0.Add(ms(1700)), v.until)
+
+	// Pausing from +200 ms to +600 ms shifts pending end of before and all later windows by 400 ms.
+	v.resumed(t0.Add(ms(200)), t0.Add(ms(600)))
+	require.Equal(t, [2]time.Time{t0, t0.Add(ms(700))}, v.before)
+	require.Equal(t, t0.Add(ms(1800)), v.from)
+	require.Equal(t, t0.Add(ms(2100)), v.to)
+	require.Equal(t, t0.Add(ms(2100)), v.until)
+
+	// Dropping at +1000 ms promotes the shifted before window rather than keeping an unshifted bound.
+	v.dropped(t0.Add(ms(1000)))
+	require.Equal(t, t0, v.from)
+	require.Equal(t, t0.Add(ms(700)), v.to)
+
+	// Dropping while muted must clamp voiceOut to when playout was muted, not later drop time.
+	edge := newLoopbackEdge()
+	a := &Agent{options: Options{Edge: edge}}
+	a.voiceOut = voiceOut{from: t0, to: t0.Add(ms(1000)), until: t0.Add(ms(1000))}
+	a.playoutPaused = true
+	a.playoutPausedFrom = t0.Add(ms(150))
+	a.dropSpeech()
+	require.False(t, a.voiceOut.to.After(t0.Add(ms(150))))
+}

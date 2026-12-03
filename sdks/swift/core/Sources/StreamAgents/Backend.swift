@@ -54,7 +54,7 @@ public struct Backend: Sendable {
 
     /// The release this is: the repository's `v` tag a Swift app depends on. A literal, set by
     /// each release, since SwiftPM gives a package no way to read its own version.
-    static let version = "0.7.1"
+    static let version = "0.8.0"
 
     /// This SDK and its release, as the router reads it: any client named stream-agents- is an SDK.
     static let client = "stream-agents-swift-v\(version)"

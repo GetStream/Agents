@@ -986,7 +986,7 @@ func (s *BrokerSuite) TestABeforeRunThatCannotEndTheLastCredentialFails() {
 
 // TestAConfigWithoutLateGrantsIsServedAsBefore is the control: with a Bind and no late grant,
 // the record, the env and the tokens asked for through Prepare and a run are a probe of base
-// 8e132bd37, and Bind is never called.
+// 8e132bd37, and Bind is never called. The record has the sandbox's random id on top of that probe.
 func (s *BrokerSuite) TestAConfigWithoutLateGrantsIsServedAsBefore() {
 	var asked []string
 	tokens := func(_ context.Context, grant sandbox.Grant) (sandbox.Token, error) {
@@ -1015,7 +1015,8 @@ func (s *BrokerSuite) TestAConfigWithoutLateGrantsIsServedAsBefore() {
 	env, err := json.Marshal(mount.Env)
 	s.Require().NoError(err)
 	placeholder := regexp.MustCompile(`va_ph_[A-Z2-7]{26}`)
-	s.Equal(`{"session":"session-control","grants":[{"connection":{"CustomerID":"app","ConnectionID":"connection-github"},`+
+	raw = regexp.MustCompile(`"sandbox":"[A-Z2-7]{26}"`).ReplaceAll(raw, []byte(`"sandbox":"ID"`))
+	s.Equal(`{"session":"session-control","sandbox":"ID","grants":[{"connection":{"CustomerID":"app","ConnectionID":"connection-github"},`+
 		`"binding":"github","config":"","connector":"","selection":"","scheme":"bearer","placeholder":"PH","hosts":["api.github.com","uploads.github.com"]},`+
 		`{"connection":{"CustomerID":"app","ConnectionID":"connection-gitlab"},"binding":"gitlab","config":"config-1","connector":"gitlab",`+
 		`"selection":"session","scheme":"bearer","placeholder":"PH","hosts":["gitlab.com"]}]}`, placeholder.ReplaceAllString(string(raw), "PH"))

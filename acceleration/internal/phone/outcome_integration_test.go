@@ -52,6 +52,9 @@ type OutcomeSuite struct {
 	e164         string
 	// asked is every (customer, session) the service asked to end because nobody answered.
 	asked [][2]string
+	// blip fails as many reads of phone_numbers as a test sets. It is on the store from the
+	// start, since bun adds a hook with no lock.
+	blip *failingNumberRead
 }
 
 func TestOutcomeSuite(t *testing.T) { suite.Run(t, new(OutcomeSuite)) }
@@ -67,6 +70,8 @@ func (s *OutcomeSuite) SetupSuite() {
 	opened, err := store.Open(s.dsn)
 	s.Require().NoError(err)
 	s.Require().NoError(opened.Migrate(s.ctx))
+	s.blip = &failingNumberRead{}
+	opened.GlobalDB().AddQueryHook(s.blip)
 	s.store = opened
 	s.T().Cleanup(func() { s.Require().NoError(opened.Close()) })
 	s.redis, err = redisready.NewClient(rueidis.ClientOption{InitAddress: []string{address}, DisableCache: true})
@@ -316,9 +321,7 @@ func (s *OutcomeSuite) TestACallCancelledBeforeItWasSentWasNeverPlaced() {
 // A call that fails before the vendor is asked, on a database blip, rang nobody, which a
 // campaign needs to know to try the person again without using an attempt.
 func (s *OutcomeSuite) TestACallThatFailedBeforeItWasSentWasNeverDialed() {
-	blip := &failingNumberRead{}
-	blip.left.Store(1)
-	s.store.GlobalDB().AddQueryHook(blip)
+	s.blip.left.Store(1)
 
 	_, err := s.service.Call(s.ctx, CallRequest{Owner: routing.Owner{CustomerID: s.customer}, From: s.e164, To: "+15125550123"})
 
