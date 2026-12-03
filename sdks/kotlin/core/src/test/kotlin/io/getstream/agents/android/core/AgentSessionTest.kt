@@ -2,6 +2,9 @@ package io.getstream.agents.android.core
 
 import android.content.ContextWrapper
 import android.util.Log
+import io.getstream.chat.android.models.Attachment
+import io.getstream.chat.android.models.Message
+import io.getstream.chat.android.models.User as ChatUser
 import io.ktor.websocket.CloseReason
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -1056,6 +1059,7 @@ class AgentSessionTest {
         "c1",
         "issue_refund",
         """{"order_id":"A-1042","reason":"it arrived unopened"}""",
+        writtenBy = "a1",
         requestId = "m1",
         turnId = "t1",
     )
@@ -1095,6 +1099,80 @@ class AgentSessionTest {
             router.nextSent(),
         )
         assertEquals(emptyList(), ran)
+        chat.close()
+    }
+
+    @Test
+    fun `a call shown on a message somebody else wrote is refused and nothing is sent`() = runBlocking {
+        val ran = CopyOnWriteArrayList<String>()
+        val chat = agents.chat(SessionOptions(tools = listOf(refund(ran))))
+
+        val refused = assertFailsWith<AgentsException.Configuration> { chat.decide(shownRefund.copy(writtenBy = "mallory"), allowed = true) }
+        chat.interrupt("still-there")
+
+        assertTrue(refused.message.orEmpty().contains("only the agent asks for a tool"), refused.message)
+        assertEquals("""{"type":"interrupt","request_id":"still-there"}""", router.nextSent())
+        assertEquals(emptyList(), ran)
+        chat.close()
+    }
+
+    @Test
+    fun `a call shown waiting for somebody else is refused and nothing is sent`() = runBlocking {
+        agents.setUser(User("ana"), "token-for-ana")
+        val ran = CopyOnWriteArrayList<String>()
+        val chat = agents.chat(SessionOptions(tools = listOf(refund(ran))))
+
+        val refused = assertFailsWith<AgentsException.Configuration> { chat.decide(shownRefund.copy(targetUserId = "bob"), allowed = true) }
+        chat.interrupt("still-there")
+
+        assertTrue(refused.message.orEmpty().contains("waits for bob"), refused.message)
+        assertEquals("""{"type":"interrupt","request_id":"still-there"}""", router.nextSent())
+        assertEquals(emptyList(), ran)
+        chat.close()
+    }
+
+    @Test
+    fun `a call read from the agent's reply in the channel is answered and runs here`() = runBlocking {
+        agents.setUser(User("ana"), "token-for-ana")
+        val ran = CopyOnWriteArrayList<String>()
+        val chat = agents.chat(SessionOptions(tools = listOf(refund(ran))))
+        val reply = Message(
+            id = "m1",
+            user = ChatUser(id = "a1"),
+            attachments = listOf(
+                Attachment(
+                    type = "ai_tool_call",
+                    name = "issue_refund",
+                    extraData = mapOf(
+                        "id" to "c1",
+                        "status" to "awaiting_approval",
+                        "target_user_id" to "ana",
+                        "arguments" to mapOf("order_id" to "A-1042", "reason" to "it arrived unopened"),
+                    ),
+                ),
+            ),
+            extraData = mapOf("support_runtime" to mapOf("command_id" to "m1", "turn_id" to "t1")),
+        )
+
+        chat.decide(assertNotNull(chat.shownToolCall(listOf(reply), "c1")), allowed = true)
+
+        assertEquals(
+            """{"type":"tool_approval","tool_call_id":"c1","allowed":true,"request_id":"m1","turn_id":"t1"}""",
+            router.nextSent(),
+        )
+        assertEquals(JsonPrimitive("Refunded A-1042"), Json.parseToJsonElement(router.nextSent()).jsonObject["output"])
+        assertEquals(listOf("A-1042"), ran)
+        chat.close()
+    }
+
+    @Test
+    fun `a call shown waiting for this person is answered`() = runBlocking {
+        agents.setUser(User("ana"), "token-for-ana")
+        val chat = agents.chat(SessionOptions(tools = listOf(refund(CopyOnWriteArrayList()))))
+
+        chat.decide(shownRefund.copy(targetUserId = "ana"), allowed = false)
+
+        assertEquals(JsonPrimitive("tool_approval"), Json.parseToJsonElement(router.nextSent()).jsonObject["type"])
         chat.close()
     }
 

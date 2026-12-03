@@ -452,10 +452,28 @@ public class AgentSession internal constructor(
      * Read [call] with [shownToolCall], which takes it only from a reply the agent wrote and only
      * from a step still `awaiting_approval` that asks this person: anybody in the channel can post
      * a message carrying a step, and an allowed call runs here with the arguments it shows. A call
-     * built any other way is answered as given, so it must have been checked the same way.
+     * built any other way must have been checked the same way.
+     *
+     * Only the agent's own reply asks for a tool: a call whose [ShownToolCall.writtenBy] is not the
+     * session's agent, [Session.agentId], is refused with [AgentsException.Configuration], and so
+     * is one whose [ShownToolCall.targetUserId] names another person than the user
+     * [StreamAgents.setUser] set.
      */
     public suspend fun decide(call: ShownToolCall, allowed: Boolean, summary: String = "") {
         val socket = held()
+        val agentId = session.agentId
+        if (agentId.isEmpty() || call.writtenBy != agentId) {
+            throw AgentsException.Configuration(
+                "tool call ${call.id} is shown on a message ${call.writtenBy.ifEmpty { "nobody" }} wrote, not on the " +
+                    "agent's reply: only the agent asks for a tool",
+            )
+        }
+        val userId = backend.user?.id.orEmpty()
+        if (call.targetUserId.isNotEmpty() && call.targetUserId != userId) {
+            throw AgentsException.Configuration(
+                "tool call ${call.id} waits for ${call.targetUserId}, whose it is to answer, not ${userId.ifEmpty { "a user not set" }}",
+            )
+        }
         if (call.id in cancelled || !answered.add(call.id)) return
         if (decideHeld(call.id, allowed, summary) || call.id in cancelled) return
         try {
@@ -1265,6 +1283,17 @@ public data class ShownToolCall(
     val name: String,
     /** The arguments as JSON, or null when they were too long for the step to keep. */
     val arguments: String?,
+    /**
+     * Who wrote the message that shows the call: its author's user id. A channel can hold other
+     * people, and a step one of them posted would run a tool here with arguments they chose, so
+     * only a call on the agent's own reply, [Session.agentId], is answered.
+     */
+    val writtenBy: String,
+    /**
+     * Whom the call waits for, the step's `target_user_id`. Empty when the step names nobody,
+     * which is the person the conversation is with.
+     */
+    val targetUserId: String = "",
     /** The request the call is part of, `support_runtime.command_id`. Empty when the reply has none. */
     val requestId: String = "",
     /** The turn the call is part of, `support_runtime.turn_id`. Empty when the reply has none. */
