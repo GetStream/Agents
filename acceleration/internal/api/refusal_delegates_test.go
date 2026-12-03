@@ -45,8 +45,8 @@ func (s *RefusalDelegatesSuite) TestACallersMistakeIsAnsweredThroughTheDelegates
 
 	s.Equal(apierr.InvalidRequest("session: invalid request"), refusedRequest(session.ErrInvalid))
 	s.Same(failed, refusedRequest(failed))
-	s.True(callerMistake(session.ErrInvalid))
-	s.False(callerMistake(failed))
+	s.True(session.CallerMistake(session.ErrInvalid))
+	s.False(session.CallerMistake(failed))
 }
 
 // A delegate that swaps the two sides would tell a device the app's connector bindings. A request with no

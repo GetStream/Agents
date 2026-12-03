@@ -47,8 +47,11 @@ type utterance struct {
 	// publishedUs is how much of its audio went to the edge, in microseconds.
 	publishedUs atomic.Int64
 	// pulledAt is when the track took its first audible frame, in Unix nanoseconds, zero
-	// until it has. The edge may report that more than once.
-	pulledAt atomic.Int64
+	// until it has. The edge may report that more than once. pausedAtStart snapshots the
+	// agent's cumulative soft-pause duration when pulledAt is set so earlier pauses are not
+	// subtracted from later sentences.
+	pulledAt      atomic.Int64
+	pausedAtStart time.Duration
 	// mu is held while Speaking is sent, so the Spoke after it cannot overtake it.
 	mu        sync.Mutex
 	announced bool
@@ -59,9 +62,22 @@ func (u *utterance) FirstFrameQueued(time.Time) {}
 // FirstAudiblePulled runs on the track's goroutine, or the voice's for an edge that cannot
 // say, and neither may wait on a consumer, so Speaking is sent from a goroutine of its own.
 func (u *utterance) FirstAudiblePulled(at time.Time) {
-	if u.pulledAt.CompareAndSwap(0, at.UnixNano()) {
-		goroutine.Go(u.agent.ctx, func() { u.agent.announce(u, at, 0) })
+	if u.pulledAt.Load() != 0 {
+		return
 	}
+	if u.agent == nil {
+		u.pulledAt.CompareAndSwap(0, at.UnixNano())
+		return
+	}
+	u.agent.mu.Lock()
+	if u.pulledAt.Load() != 0 {
+		u.agent.mu.Unlock()
+		return
+	}
+	u.pausedAtStart = u.agent.pausedTotalAtLocked(at)
+	u.pulledAt.Store(at.UnixNano())
+	u.agent.mu.Unlock()
+	goroutine.Go(u.agent.ctx, func() { u.agent.announce(u, at, 0) })
 }
 
 // marks is what the edge is told to report the utterance's first frames to, nil once the
@@ -84,8 +100,8 @@ func (u *utterance) sent(durationMs float64) (first bool) {
 }
 
 // heardBy is how much of it had been heard by now, in milliseconds: from when the track
-// took its first audible frame, but never more than was published. False for one the track
-// has not started on.
+// took its first audible frame, excluding any muted pause intervals, and never more than was
+// published. False for one the track has not started on. Agent.mu must be held.
 func (u *utterance) heardBy(now time.Time) (float64, bool) {
 	if u == nil {
 		return 0, false
@@ -94,7 +110,11 @@ func (u *utterance) heardBy(now time.Time) (float64, bool) {
 	if pulled == 0 {
 		return 0, false
 	}
-	heard := float64(now.UnixNano()-pulled) / 1e6
+	elapsed := now.Sub(time.Unix(0, pulled))
+	if u.agent != nil {
+		elapsed -= u.agent.pausedSinceLocked(u.pausedAtStart, now)
+	}
+	heard := float64(elapsed) / 1e6
 	return max(0, min(heard, float64(u.publishedUs.Load())/1000)), true
 }
 

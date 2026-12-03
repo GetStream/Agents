@@ -945,6 +945,7 @@ func (a *Agent) loseVoice(p *pipeline, lost *ttsrouter.Session) string {
 		a.dropUnheard(stt.Participant{ID: greeter}, greeted, interruption{cause: causeUnheard})
 	}
 	if cut != "" {
+		a.resumePlayout()
 		a.lostWith(cut, current, outstanding, cutShort)
 	}
 	if !replace {
@@ -1174,6 +1175,7 @@ func (a *Agent) unsay(held *heldReply) {
 	current := a.harness
 	a.mu.Unlock()
 	if owed {
+		a.resumePlayout()
 		a.lostWith(held.turnID, current, true, cutShort{})
 	}
 }

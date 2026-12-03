@@ -1,11 +1,12 @@
 //go:build integration
 
-package async_test
+package asynqbackend_test
 
 import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"runtime/pprof"
@@ -15,13 +16,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hibiken/asynq"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async/asynctest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks/asynqbackend"
 	_ "github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
 )
 
@@ -42,13 +44,89 @@ func redisAddrOrSkip(t *testing.T) string {
 	return addr
 }
 
+// redisBackend is a started Backend whose queues carry a prefix of their own, so tests
+// sharing one Redis (standalone or Cluster) never see each other's tasks.
+type redisBackend struct {
+	backend *asynqbackend.Backend
+	prefix  string
+}
+
+// startRedisBackend stops the backend and deletes its queues when the test ends.
+func startRedisBackend(t testing.TB, addr string, reg *tasks.Registry) *redisBackend {
+	t.Helper()
+	prefix := "test-" + rand.Text() + ":"
+	cfg := config.Defaults().Async
+	cfg.Backend = config.AsyncBackendAsynq
+	cfg.Worker.Enabled = true
+	cfg.Worker.Queues = []string{"all"}
+	cfg.Worker.Concurrency = 4
+	cfg.Worker.ShutdownTimeout = 5 * time.Second
+	cfg.Scheduler.Enabled = false
+
+	conn := asynqbackend.QueueRedis(config.Redis{Addr: addr}, nil)
+	backend, err := asynqbackend.New(asynqbackend.Options{
+		Config:        cfg,
+		Registry:      reg,
+		GlobalRedis:   conn,
+		ShardRedis:    conn,
+		QueuePrefix:   prefix,
+		CheckInterval: 50 * time.Millisecond,
+		Metrics:       tasks.NewMetrics(nil),
+	})
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	if err := backend.Start(ctx); err != nil {
+		cancel()
+		_ = backend.Close()
+		t.Fatalf("start the backend: %v", err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		if insp := backend.Inspector(tasks.ScopeShard); insp != nil {
+			for q := range tasks.QueueCatalog {
+				_ = insp.DeleteQueue(prefix+string(q), true)
+			}
+		}
+		_ = backend.Close()
+	})
+	return &redisBackend{backend: backend, prefix: prefix}
+}
+
+// waitIdle waits until the queue has no pending and no active task.
+func (r *redisBackend) waitIdle(ctx context.Context, queue tasks.Queue) error {
+	insp := r.backend.Inspector(tasks.ScopeShard)
+	if insp == nil {
+		return fmt.Errorf("no inspector")
+	}
+	wireQ := r.prefix + string(queue)
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		info, err := insp.GetQueueInfo(wireQ)
+		if err == asynq.ErrQueueNotFound {
+			return nil
+		}
+		if err == nil && info.Pending == 0 && info.Active == 0 {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("wait idle %s: %w", queue, ctx.Err())
+		case <-ticker.C:
+		}
+	}
+}
+
+const typeAsynqFailing tasks.TaskType = "test:asynq_failing"
+
 type asynqFailingTask struct {
 	ID string `json:"id"`
 }
 
-func (asynqFailingTask) TaskType() string   { return "test:asynq_failing" }
-func (asynqFailingTask) Queue() async.Queue { return async.QueueMaintenance }
-func (asynqFailingTask) Scope() async.Scope { return async.ScopeShard }
+func (asynqFailingTask) TaskType() tasks.TaskType { return typeAsynqFailing }
+func (asynqFailingTask) Queue() tasks.Queue       { return tasks.QueueMaintenance }
+func (asynqFailingTask) Scope() tasks.Scope       { return tasks.ScopeShard }
 
 type asynqFailingHandler struct {
 	fail atomic.Bool
@@ -58,55 +136,101 @@ type asynqFailingHandler struct {
 func (h *asynqFailingHandler) Handle(_ context.Context, _ asynqFailingTask) error {
 	h.ran.Add(1)
 	if h.fail.Load() {
-		return async.SkipRetry(errors.New("permanent test failure"))
+		return tasks.SkipRetry(errors.New("permanent test failure"))
 	}
 	return nil
 }
 
 func TestAsynqTerminalFailureDoesNotArchiveAndAllowsTaskIDReuse(t *testing.T) {
 	addr := redisAddrOrSkip(t)
-	reg := async.NewRegistry()
+	reg := tasks.NewRegistry()
 	h := &asynqFailingHandler{}
 	h.fail.Store(true)
-	async.Register(reg, h)
+	tasks.Register(reg, h)
 
-	rt := asynctest.Redis(t, config.Redis{Addr: addr}, nil, reg)
+	rt := startRedisBackend(t, addr, reg)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
 	// Enqueue unknown task type is rejected before hitting Redis.
-	_, err := rt.Dispatcher().EnqueueRaw(ctx, "test:does_not_exist", []byte(`{}`), async.ScopeShard, async.EnqueueOptions{
-		Queue: async.QueueMaintenance,
+	_, err := rt.backend.EnqueueRaw(ctx, "test:does_not_exist", []byte(`{}`), tasks.ScopeShard, tasks.EnqueueOptions{
+		Queue: tasks.QueueMaintenance,
 	})
-	require.ErrorIs(t, err, async.ErrUnknownTaskType)
+	require.ErrorIs(t, err, tasks.ErrUnknownTaskType)
 
 	// Terminal failure via SkipRetry must not archive the task payload in Redis
 	// and must let a later enqueue reuse the same TaskID.
-	_, err = async.Enqueue(ctx, rt.Dispatcher(), asynqFailingTask{ID: "1"},
-		async.WithTaskID("reuse-id-1"), async.WithMaxRetry(0))
+	_, err = tasks.Enqueue(ctx, rt.backend, asynqFailingTask{ID: "1"},
+		tasks.WithTaskID("reuse-id-1"), tasks.WithMaxRetry(0))
 	require.NoError(t, err)
-	require.NoError(t, rt.WaitIdle(ctx, async.QueueMaintenance))
+	require.NoError(t, rt.waitIdle(ctx, tasks.QueueMaintenance))
 	require.Eventually(t, func() bool { return h.ran.Load() == 1 }, 5*time.Second, 25*time.Millisecond)
 
-	insp := rt.Backend.Inspector(async.ScopeShard)
+	insp := rt.backend.Inspector(tasks.ScopeShard)
 	require.NotNil(t, insp)
-	info, err := insp.GetQueueInfo(rt.Prefix + string(async.QueueMaintenance))
+	info, err := insp.GetQueueInfo(rt.prefix + string(tasks.QueueMaintenance))
 	require.NoError(t, err)
 	assert.Equal(t, 0, info.Archived, "terminal failure must not archive task payload in Redis")
 
 	h.fail.Store(false)
-	_, err = async.Enqueue(ctx, rt.Dispatcher(), asynqFailingTask{ID: "2"},
-		async.WithTaskID("reuse-id-1"), async.WithMaxRetry(0))
+	_, err = tasks.Enqueue(ctx, rt.backend, asynqFailingTask{ID: "2"},
+		tasks.WithTaskID("reuse-id-1"), tasks.WithMaxRetry(0))
 	require.NoError(t, err)
-	require.NoError(t, rt.WaitIdle(ctx, async.QueueMaintenance))
+	require.NoError(t, rt.waitIdle(ctx, tasks.QueueMaintenance))
 	require.Eventually(t, func() bool { return h.ran.Load() == 2 }, 5*time.Second, 25*time.Millisecond)
+}
+
+// Code outside the backend matches tasks's errors, so asynq's must arrive as those.
+func TestAsynqPublishedTasksConflictWithTheErrorsOfTask(t *testing.T) {
+	addr := redisAddrOrSkip(t)
+	reg := tasks.NewRegistry()
+	tasks.Register(reg, &asynqFailingHandler{})
+	rt := startRedisBackend(t, addr, reg)
+	ctx := t.Context()
+	mgr := tasks.NewManager(rt.backend)
+	later := tasks.WithProcessIn(time.Hour)
+
+	_, err := mgr.Publish(ctx, asynqFailingTask{ID: "1"}, tasks.WithTaskID("conflict-id"), later)
+	require.NoError(t, err)
+	_, err = mgr.Publish(ctx, asynqFailingTask{ID: "1"}, tasks.WithTaskID("conflict-id"), later)
+	require.ErrorIs(t, err, tasks.ErrTaskIDConflict)
+
+	_, err = mgr.Publish(ctx, asynqFailingTask{ID: "2"}, tasks.WithUnique(time.Minute), later)
+	require.NoError(t, err)
+	_, err = mgr.Publish(ctx, asynqFailingTask{ID: "2"}, tasks.WithUnique(time.Minute), later)
+	require.ErrorIs(t, err, tasks.ErrDuplicateTask)
+}
+
+func TestAsynqACancelledTaskFreesItsID(t *testing.T) {
+	addr := redisAddrOrSkip(t)
+	reg := tasks.NewRegistry()
+	tasks.Register(reg, &asynqFailingHandler{})
+	rt := startRedisBackend(t, addr, reg)
+	ctx := t.Context()
+	mgr := tasks.NewManager(rt.backend)
+	later := tasks.WithProcessIn(time.Hour)
+
+	id, err := mgr.Publish(ctx, asynqFailingTask{ID: "1"}, tasks.WithTaskID("cancelled-id"), later)
+	require.NoError(t, err)
+	state, err := mgr.State(ctx, typeAsynqFailing, id)
+	require.NoError(t, err)
+	require.Equal(t, tasks.StateScheduled, state)
+
+	_, err = mgr.State(ctx, "test:does_not_exist", id)
+	require.ErrorIs(t, err, tasks.ErrUnknownTaskType)
+	require.ErrorIs(t, mgr.Cancel(ctx, "test:does_not_exist", id), tasks.ErrUnknownTaskType)
+
+	require.NoError(t, mgr.Cancel(ctx, typeAsynqFailing, id))
+
+	_, err = mgr.Publish(ctx, asynqFailingTask{ID: "1"}, tasks.WithTaskID("cancelled-id"), later)
+	require.NoError(t, err)
 }
 
 type asynqPeriodicTask struct{}
 
-func (asynqPeriodicTask) TaskType() string   { return "test:asynq_periodic" }
-func (asynqPeriodicTask) Queue() async.Queue { return async.QueueMaintenance }
-func (asynqPeriodicTask) Scope() async.Scope { return async.ScopeShard }
+func (asynqPeriodicTask) TaskType() tasks.TaskType { return "test:asynq_periodic" }
+func (asynqPeriodicTask) Queue() tasks.Queue       { return tasks.QueueMaintenance }
+func (asynqPeriodicTask) Scope() tasks.Scope       { return tasks.ScopeShard }
 
 type asynqPeriodicHandler struct {
 	ran atomic.Int32
@@ -119,10 +243,10 @@ func (h *asynqPeriodicHandler) Handle(_ context.Context, _ asynqPeriodicTask) er
 
 func TestAsynqSchedulerRunsStartupPassImmediately(t *testing.T) {
 	addr := redisAddrOrSkip(t)
-	reg := async.NewRegistry()
+	reg := tasks.NewRegistry()
 	h := &asynqPeriodicHandler{}
-	async.Register(reg, h)
-	async.RegisterPeriodic(reg, "@every 24h", asynqPeriodicTask{})
+	tasks.Register(reg, h)
+	tasks.RegisterPeriodic(reg, "@every 24h", asynqPeriodicTask{})
 
 	cfg := config.Defaults().Async
 	cfg.Backend = config.AsyncBackendAsynq
@@ -133,15 +257,15 @@ func TestAsynqSchedulerRunsStartupPassImmediately(t *testing.T) {
 	cfg.Scheduler.Enabled = true
 
 	prefix := "test-sched-" + time.Now().Format("150405.000") + ":"
-	conn := async.QueueRedis(config.Redis{Addr: addr}, nil)
-	backend, err := async.NewAsynqBackend(async.AsynqOptions{
+	conn := asynqbackend.QueueRedis(config.Redis{Addr: addr}, nil)
+	backend, err := asynqbackend.New(asynqbackend.Options{
 		Config:        cfg,
 		Registry:      reg,
 		GlobalRedis:   conn,
 		ShardRedis:    conn,
 		QueuePrefix:   prefix,
 		CheckInterval: 50 * time.Millisecond,
-		Metrics:       async.NewMetrics(nil),
+		Metrics:       tasks.NewMetrics(nil),
 	})
 	require.NoError(t, err)
 
@@ -150,8 +274,8 @@ func TestAsynqSchedulerRunsStartupPassImmediately(t *testing.T) {
 	t.Cleanup(func() {
 		cancel()
 		_ = backend.StopWorkers()
-		if insp := backend.Inspector(async.ScopeShard); insp != nil {
-			_ = insp.DeleteQueue(prefix+string(async.QueueMaintenance), true)
+		if insp := backend.Inspector(tasks.ScopeShard); insp != nil {
+			_ = insp.DeleteQueue(prefix+string(tasks.QueueMaintenance), true)
 		}
 		_ = backend.Close()
 	})
@@ -162,21 +286,21 @@ func TestAsynqSchedulerRunsStartupPassImmediately(t *testing.T) {
 
 type asynqHeldShardTask struct{}
 
-func (asynqHeldShardTask) TaskType() string   { return "test:asynq_held_shard" }
-func (asynqHeldShardTask) Queue() async.Queue { return async.QueueImageDraw }
-func (asynqHeldShardTask) Scope() async.Scope { return async.ScopeShard }
+func (asynqHeldShardTask) TaskType() tasks.TaskType { return "test:asynq_held_shard" }
+func (asynqHeldShardTask) Queue() tasks.Queue       { return tasks.QueueImageDraw }
+func (asynqHeldShardTask) Scope() tasks.Scope       { return tasks.ScopeShard }
 
 type asynqHeldGlobalTask struct{}
 
-func (asynqHeldGlobalTask) TaskType() string   { return "test:asynq_held_global" }
-func (asynqHeldGlobalTask) Queue() async.Queue { return async.QueueKnowledge }
-func (asynqHeldGlobalTask) Scope() async.Scope { return async.ScopeGlobal }
+func (asynqHeldGlobalTask) TaskType() tasks.TaskType { return "test:asynq_held_global" }
+func (asynqHeldGlobalTask) Queue() tasks.Queue       { return tasks.QueueKnowledge }
+func (asynqHeldGlobalTask) Scope() tasks.Scope       { return tasks.ScopeGlobal }
 
 // AsynqStopSuite stops a backend where every queue has its own worker pool. A pool sleeps for up
 // to idleSleep after it polls an empty queue, and it can only stop when that sleep ends.
 type AsynqStopSuite struct {
 	suite.Suite
-	backend *async.AsynqBackend
+	backend *asynqbackend.Backend
 	// releaseShard and releaseGlobal let the held task of a scope end.
 	releaseShard, releaseGlobal func()
 }
@@ -192,35 +316,35 @@ func TestAsynqStopSuite(t *testing.T) {
 }
 
 func (s *AsynqStopSuite) SetupTest() {
-	conn := async.QueueRedis(config.Redis{Addr: redisAddrOrSkip(s.T())}, nil)
+	conn := asynqbackend.QueueRedis(config.Redis{Addr: redisAddrOrSkip(s.T())}, nil)
 	shard, global := make(chan struct{}), make(chan struct{})
 	s.releaseShard = sync.OnceFunc(func() { close(shard) })
 	s.releaseGlobal = sync.OnceFunc(func() { close(global) })
-	reg := async.NewRegistry()
-	async.RegisterFunc(reg, func(context.Context, asynqHeldShardTask) error {
+	reg := tasks.NewRegistry()
+	tasks.RegisterFunc(reg, func(context.Context, asynqHeldShardTask) error {
 		<-shard
 		return nil
 	})
-	async.RegisterFunc(reg, func(context.Context, asynqHeldGlobalTask) error {
+	tasks.RegisterFunc(reg, func(context.Context, asynqHeldGlobalTask) error {
 		<-global
 		return nil
 	})
 	cfg := config.Defaults().Async
 	cfg.Scheduler.Enabled = false
-	for q := range async.QueueCatalog {
+	for q := range tasks.QueueCatalog {
 		cfg.Worker.QueueConcurrency[string(q)] = 1
 	}
 	prefix := "test-stop-" + rand.Text() + ":"
-	backend, err := async.NewAsynqBackend(async.AsynqOptions{
+	backend, err := asynqbackend.New(asynqbackend.Options{
 		Config: cfg, Registry: reg, GlobalRedis: conn, ShardRedis: conn, QueuePrefix: prefix,
-		CheckInterval: checkInterval, Metrics: async.NewMetrics(nil),
+		CheckInterval: checkInterval, Metrics: tasks.NewMetrics(nil),
 	})
 	s.Require().NoError(err)
 	s.T().Cleanup(func() {
 		s.releaseShard()
 		s.releaseGlobal()
-		for q := range async.QueueCatalog {
-			_ = backend.Inspector(async.ScopeShard).DeleteQueue(prefix+string(q), true)
+		for q := range tasks.QueueCatalog {
+			_ = backend.Inspector(tasks.ScopeShard).DeleteQueue(prefix+string(q), true)
 		}
 		s.NoError(backend.Close())
 	})
@@ -257,9 +381,9 @@ func (s *AsynqStopSuite) TestOnlyStopWorkersWaitsForARunningShardTask() {
 }
 
 func (s *AsynqStopSuite) stopsOnlyAfterBothTasksEnd(releaseFirst, releaseLast func()) {
-	_, err := async.Enqueue(s.T().Context(), s.backend, asynqHeldShardTask{})
+	_, err := tasks.Enqueue(s.T().Context(), s.backend, asynqHeldShardTask{})
 	s.Require().NoError(err)
-	_, err = async.Enqueue(s.T().Context(), s.backend, asynqHeldGlobalTask{})
+	_, err = tasks.Enqueue(s.T().Context(), s.backend, asynqHeldGlobalTask{})
 	s.Require().NoError(err)
 	s.Require().Eventually(func() bool { return s.backend.Running() == 2 }, 2*idleSleep, 10*time.Millisecond)
 
@@ -284,9 +408,9 @@ func (s *AsynqStopSuite) stopsOnlyAfterBothTasksEnd(releaseFirst, releaseLast fu
 // started earlier would pass without timing the wait.
 func (s *AsynqStopSuite) waitUntilEveryPoolSleeps() {
 	pools := 0
-	for q := range async.QueueCatalog {
-		for _, scope := range []async.Scope{async.ScopeShard, async.ScopeGlobal} {
-			if async.QueueSupportsScope(q, scope) {
+	for q := range tasks.QueueCatalog {
+		for _, scope := range []tasks.Scope{tasks.ScopeShard, tasks.ScopeGlobal} {
+			if tasks.QueueSupportsScope(q, scope) {
 				pools++
 			}
 		}
@@ -325,29 +449,29 @@ func TestAsynqSchedulerStopSuite(t *testing.T) {
 // Defect: StopClaiming leaves the scheduler running, so a router that was told to stop keeps
 // putting its periodic tasks into the queue.
 func (s *AsynqSchedulerStopSuite) TestStopClaimingStopsTheScheduler() {
-	reg := async.NewRegistry()
+	reg := tasks.NewRegistry()
 	h := &asynqPeriodicHandler{}
-	async.Register(reg, h)
-	s.Require().NoError(async.RegisterPeriodic(reg, "@every 1s", asynqPeriodicTask{}))
+	tasks.Register(reg, h)
+	s.Require().NoError(tasks.RegisterPeriodic(reg, "@every 1s", asynqPeriodicTask{}))
 	cfg := config.Defaults().Async
 	cfg.Scheduler.Enabled = true
-	conn := async.QueueRedis(config.Redis{Addr: redisAddrOrSkip(s.T())}, nil)
+	conn := asynqbackend.QueueRedis(config.Redis{Addr: redisAddrOrSkip(s.T())}, nil)
 	prefix := "test-sched-stop-" + rand.Text() + ":"
-	queue := prefix + string(async.QueueMaintenance)
-	backend, err := async.NewAsynqBackend(async.AsynqOptions{
+	queue := prefix + string(tasks.QueueMaintenance)
+	backend, err := asynqbackend.New(asynqbackend.Options{
 		Config: cfg, Registry: reg, GlobalRedis: conn, ShardRedis: conn, QueuePrefix: prefix,
-		CheckInterval: 50 * time.Millisecond, Metrics: async.NewMetrics(nil),
+		CheckInterval: 50 * time.Millisecond, Metrics: tasks.NewMetrics(nil),
 	})
 	s.Require().NoError(err)
 	s.T().Cleanup(func() {
-		_ = backend.Inspector(async.ScopeShard).DeleteQueue(queue, true)
+		_ = backend.Inspector(tasks.ScopeShard).DeleteQueue(queue, true)
 		s.NoError(backend.Close())
 	})
 	s.Require().NoError(backend.Start(s.T().Context()))
 	s.Require().Eventually(func() bool { return h.ran.Load() >= 1 }, 5*time.Second, 10*time.Millisecond)
 
 	backend.StopClaiming()
-	insp := backend.Inspector(async.ScopeShard)
+	insp := backend.Inspector(tasks.ScopeShard)
 	_, err = insp.DeleteAllPendingTasks(queue)
 	s.Require().NoError(err)
 	s.Never(func() bool {

@@ -338,9 +338,11 @@ func (t *Transcriber) step(speech bool, participant stt.Participant) {
 		t.utterance++
 		t.start, t.ended, t.voiced, t.fresh, t.quiet, t.spoken, t.talked = at, at, false, false, 0, 0, 0
 	}
+	onset := false
 	if speech {
 		if !t.voiced {
 			t.voicedFrom = t.heard.Frames()
+			onset = true
 		}
 		t.voiced, t.fresh, t.quiet = true, true, 0
 		t.spoken++
@@ -348,6 +350,9 @@ func (t *Transcriber) step(speech bool, participant stt.Participant) {
 		t.resumed()
 	} else {
 		t.quiet += frame
+	}
+	if onset {
+		t.pausePlayout()
 	}
 	heard := t.heard.Frames()
 	if t.voiced && t.stillOf != t.utterance+1 {
@@ -402,6 +407,7 @@ func (t *Transcriber) nextUtterance(heard int64) {
 	t.mu.Lock()
 	t.newUtteranceLocked()
 	t.mu.Unlock()
+	t.resumePlayout()
 	t.reportDroppedStops()
 }
 
@@ -555,6 +561,7 @@ func (t *Transcriber) Close() error {
 		<-t.done
 		t.running.Wait()
 	}
+	t.resumePlayout()
 	t.emitter.Send(stt.Disconnected{Provider: ProviderName, Model: t.model, Clean: true, At: time.Now()})
 	t.emitter.Close()
 	return nil

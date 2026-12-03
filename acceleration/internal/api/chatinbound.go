@@ -16,13 +16,13 @@ import (
 	"github.com/redis/rueidis"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound"
-	chatinboundtasks "github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/node"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 // chatInboundPath is where Stream Chat delivers the messages written in agent channels
@@ -200,11 +200,11 @@ func (s *Server) receiveChatInbound(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
-// queueChatInbound dispatches a Stream Chat delivery onto the owning shard's events queue
-// (via local asynq or peer-forwarded internal RPC) with TaskID deduplication.
+// queueChatInbound queues a Stream Chat delivery in its shard (tasks.InShards), once for each
+// message: the task id is the message's.
 func (s *Server) queueChatInbound(ctx context.Context, origin hookOrigin, delivery chatInbound, body []byte) error {
-	if s.async == nil {
-		return stack.Wrap(errors.New("api: no async dispatcher configured to queue Stream Chat deliveries"))
+	if s.tasks == nil {
+		return stack.Wrap(errors.New("api: no task manager configured to queue Stream Chat deliveries"))
 	}
 	return s.queueChatInboundAsync(ctx, origin, delivery, body)
 }
@@ -241,14 +241,17 @@ func (s *Server) queueChatInboundAsync(ctx context.Context, origin hookOrigin, d
 		APIKey:      origin.apiKey,
 		Body:        body,
 	}
-	return s.DispatchToShard(ctx, place, "", "chat inbound", task, async.WithTaskID(chatInboundTaskID(origin.app, delivery.Message.ID)))
+	_, err := s.tasks.Publish(ctx, task,
+		tasks.WithTaskID(chatInboundTaskID(origin.app, delivery.Message.ID)),
+		tasks.InShards(place.shards, place.strict))
+	return queueFailure(err)
 }
 
 // DrainLegacyChatInbound drains any rows left in the legacy chat_inbound Postgres queue
 // (written by older pods before a rolling deploy) into the shared async events queue and
 // prunes expired rows.
 func (s *Server) DrainLegacyChatInbound(ctx context.Context) error {
-	if s.store == nil || s.async == nil {
+	if s.store == nil || s.tasks == nil {
 		return nil
 	}
 	const batchSize = 50
@@ -292,7 +295,7 @@ func (s *Server) DrainLegacyChatInbound(ctx context.Context) error {
 func (s *Server) AnswerAsyncChatInbound(ctx context.Context, task chatinboundtasks.DispatchMessage) error {
 	var event chatInbound
 	if err := json.Unmarshal(task.Body, &event); err != nil {
-		return async.SkipRetry(fmt.Errorf("api: read async chat inbound message: %w", err))
+		return tasks.SkipRetry(fmt.Errorf("api: read async chat inbound message: %w", err))
 	}
 	queued := queuedChatInbound{
 		StreamApp:  task.StreamAppPK,

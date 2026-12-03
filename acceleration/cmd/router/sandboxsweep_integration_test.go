@@ -17,11 +17,12 @@ import (
 
 	"github.com/stretchr/testify/suite"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/live"
-	maintenancetasks "github.com/GetStream/Vision-Agents/acceleration/internal/maintenance/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/maintenance/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/node"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks/asynqbackend"
 	_ "github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv/redisready"
 )
@@ -123,21 +124,21 @@ func (s *SecretSweepSuite) TestTheRouterStartsTheSweeper() {
 	s.Require().NoError(err)
 	s.Require().NotNil(sweeper)
 
-	reg := async.NewRegistry()
-	maintenancetasks.Register(reg, maintenancetasks.Deps{
+	reg := tasks.NewRegistry()
+	mainttasks.Register(reg, mainttasks.Deps{
 		SweepDaytona: sweeper.Sweep,
 	})
 	cfg := config.Defaults().Async
 	cfg.Backend = config.AsyncBackendInProcess
 	cfg.Worker.Enabled = true
-	cfg.Worker.Queues = []string{string(async.QueueMaintenance)}
+	cfg.Worker.Queues = []string{string(tasks.QueueMaintenance)}
 	cfg.Scheduler.Enabled = false
-	rt, err := async.New(async.RuntimeOptions{Config: cfg, Registry: reg, Logger: s.logger})
+	rt, err := asynqbackend.NewRuntime(asynqbackend.RuntimeOptions{Config: cfg, Registry: reg, Logger: s.logger})
 	s.Require().NoError(err)
 	s.Require().NoError(rt.Start(ctx))
 	defer rt.Close()
 
-	_, err = async.Enqueue(ctx, rt.Dispatcher(), maintenancetasks.SweepDaytonaSecrets{})
+	_, err = tasks.Enqueue(ctx, rt.Dispatcher(), mainttasks.SweepDaytonaSecrets{})
 	s.Require().NoError(err)
 
 	s.Eventually(func() bool { return slices.Contains(s.asking(), "/api/secret/paginated va_"+s.prefix+"_") },

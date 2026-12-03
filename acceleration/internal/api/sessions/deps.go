@@ -9,12 +9,17 @@ import (
 // Deps holds what the session feature runs on: the core process container plus the session-specific layers.
 type Deps struct {
 	deps.Container
-	AudioFloorClient *audiofloor.Client
+	audioFloor *audiofloor.Client
+}
+
+// NewDeps builds the session feature's Deps. audioFloor may be nil.
+func NewDeps(container deps.Container, audioFloor *audiofloor.Client) Deps {
+	return Deps{Container: container, audioFloor: audioFloor}
 }
 
 // AudioFloor is the chorus-asr client, or nil on a deployment that has no chorus-asr server.
 func (d Deps) AudioFloor() *audiofloor.Client {
-	return d.AudioFloorClient
+	return d.audioFloor
 }
 
 var _ controller.Deps = Deps{}

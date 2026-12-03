@@ -24,7 +24,7 @@ An app depends on it from [pub.dev](https://pub.dev/packages/stream_agents):
 
 ```yaml
 dependencies:
-  stream_agents: ^0.7.0
+  stream_agents: ^0.8.0
 ```
 
 ## Using it
