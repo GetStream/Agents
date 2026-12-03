@@ -1259,7 +1259,7 @@ export class Session {
       try {
         await this.client.post("/v1/agents/sessions/{id}/stop", { path: { id: this.id } });
       } catch (cause) {
-        if (!(cause instanceof RouterError) || cause.status !== 404 || cause.code !== "session_not_found") {
+        if (!(cause instanceof RouterError) || cause.status !== 404 || cause.code !== "not_found") {
           // The conversation may still be going, and closing again asks again. But a session
           // told to close stops watching now: one whose socket is away would otherwise keep
           // dialling, and come back, after the app was done with it. Its socket then says this

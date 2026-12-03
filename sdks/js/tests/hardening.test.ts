@@ -109,7 +109,7 @@ describe("production hardening", () => {
     const session = await Session.open(api, {}, { watch: false });
     router.serve("POST", "/v1/agents/sessions/session-1/stop", {
       status: 404,
-      body: { error: { message: "no such session", code: "session_not_found" } },
+      body: { error: { message: "no such session", type: "not_found", code: "not_found" } },
     });
     await session.close();
     assert.equal(isLive(session.state.getLatestValue()), false);
