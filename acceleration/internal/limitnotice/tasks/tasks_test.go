@@ -1,4 +1,4 @@
-package tasks_test
+package lntasks_test
 
 import (
 	"context"
@@ -8,10 +8,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async/asynctest"
-	lntasks "github.com/GetStream/Vision-Agents/acceleration/internal/limitnotice/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/limitnotice/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks/taskstest"
 )
 
 type fakeSender struct {
@@ -39,20 +39,20 @@ func (f *fakeChecker) CheckOnce(_ context.Context) error {
 }
 
 func TestLimitNoticeTasksWithAsynctest(t *testing.T) {
-	tr := asynctest.New(t)
+	tr := taskstest.New(t)
 	sender := &fakeSender{}
 	checker := &fakeChecker{}
 	lntasks.Register(tr.Registry(), lntasks.Deps{Sender: sender, Checker: checker})
 
-	_, err := async.Enqueue(context.Background(), tr, lntasks.PostNotice{
+	_, err := tasks.Enqueue(context.Background(), tr, lntasks.PostNotice{
 		OrganizationID: "org-1",
 		Kind:           store.LimitSpendLimit,
 		Payload:        json.RawMessage(`{"limit":100}`),
 	})
 	require.NoError(t, err)
-	_, err = async.Enqueue(context.Background(), tr, lntasks.SweepNotices{})
+	_, err = tasks.Enqueue(context.Background(), tr, lntasks.SweepNotices{})
 	require.NoError(t, err)
-	_, err = async.Enqueue(context.Background(), tr, lntasks.CheckAnomalies{})
+	_, err = tasks.Enqueue(context.Background(), tr, lntasks.CheckAnomalies{})
 	require.NoError(t, err)
 
 	require.Len(t, sender.sent, 1)

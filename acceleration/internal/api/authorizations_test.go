@@ -66,6 +66,8 @@ type AuthorizationsSuite struct {
 	endpointRefused atomic.Pointer[error]
 	// clientKeys, when set, are the data keys the scheme's client lookup opens secrets with.
 	clientKeys atomic.Pointer[appkeys.Keys]
+	// definitionReads counts the reads of one connector's definitions.
+	definitionReads *definitionReads
 }
 
 func TestAuthorizationsSuite(t *testing.T) {
@@ -111,6 +113,8 @@ func (s *AuthorizationsSuite) SetupSuite() {
 	s.mcpEventsOn = true
 	s.logged = &lockedLog{}
 	s.logs = s.logged
+	s.definitionReads = &definitionReads{}
+	s.queryHooks = append(s.queryHooks, s.definitionReads)
 	s.RouterSuite.SetupSuite()
 }
 

@@ -1,4 +1,6 @@
-## Upcoming
+## 0.8.0
+
+Released with the repository's v0.8.0.
 
 💥 Breaking
 

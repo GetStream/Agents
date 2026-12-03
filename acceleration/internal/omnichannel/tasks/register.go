@@ -1,7 +1,7 @@
-package tasks
+package omnitasks
 
 import (
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 // Deps supplies the handler dependencies for omnichannel tasks.
@@ -13,15 +13,15 @@ type Deps struct {
 
 // Register binds omnichannel tasks and (when SweepPeriodic is true) the periodic
 // idle-episode sweep to reg.
-func Register(reg *async.Registry, deps Deps) {
+func Register(reg *tasks.Registry, deps Deps) {
 	if deps.Closer != nil {
-		async.Register(reg, &SummarizeEpisodeHandler{Closer: deps.Closer})
-		async.Register(reg, &CloseIdleEpisodesHandler{Closer: deps.Closer})
+		tasks.Register(reg, &SummarizeEpisodeHandler{Closer: deps.Closer})
+		tasks.Register(reg, &CloseIdleEpisodesHandler{Closer: deps.Closer})
 		if deps.SweepPeriodic {
-			_ = async.RegisterPeriodic(reg, "@every 1m", CloseIdleEpisodes{})
+			_ = tasks.RegisterPeriodic(reg, "@every 1m", CloseIdleEpisodes{})
 		}
 	}
 	if deps.Cards != nil {
-		async.Register(reg, &WriteCardHandler{Writer: deps.Cards})
+		tasks.Register(reg, &WriteCardHandler{Writer: deps.Cards})
 	}
 }

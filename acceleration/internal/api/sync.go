@@ -11,6 +11,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	simulationpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/simulations/payload"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/urls"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -559,12 +560,12 @@ func (s *Server) replaceSimulations(ctx context.Context, customerID, configID st
 	}
 
 	for _, declaration := range declared {
-		simulation := storedSimulation(SimulationRequest{
+		simulation := simulationpayload.SimulationRequest{
 			Name:         declaration.Name,
 			ConfigId:     configID,
 			Scenario:     declaration.Scenario,
 			Assertion:    declaration.Assertion,
-			Mode:         (*SimulationRequestMode)(declaration.Mode),
+			Mode:         (*simulationpayload.SimulationRequestMode)(declaration.Mode),
 			Variations:   declaration.Variations,
 			MaxTurns:     declaration.MaxTurns,
 			CallerTarget: declaration.CallerTarget,
@@ -573,7 +574,7 @@ func (s *Server) replaceSimulations(ctx context.Context, customerID, configID st
 			CallerTts:    declaration.CallerTts,
 			CallerVoice:  declaration.CallerVoice,
 			Tags:         declaration.Tags,
-		}, customerID)
+		}.Stored(customerID)
 		existing, ok := stored[simulation.Name]
 		delete(stored, simulation.Name)
 		if ok {
@@ -745,25 +746,4 @@ func (s *Server) upsertSkills(ctx context.Context, customerID, configID string, 
 		})
 	}
 	return nil
-}
-
-// SimulationRequestMode is the SimulationRequestMode schema.
-type SimulationRequestMode string
-
-// Defines values for SimulationRequestMode.
-const (
-	SimulationRequestModeAudio SimulationRequestMode = "audio"
-	SimulationRequestModeText  SimulationRequestMode = "text"
-)
-
-// Valid indicates whether the value is a known member of the SimulationRequestMode enum.
-func (e SimulationRequestMode) Valid() bool {
-	switch e {
-	case SimulationRequestModeAudio:
-		return true
-	case SimulationRequestModeText:
-		return true
-	default:
-		return false
-	}
 }

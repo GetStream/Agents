@@ -1,4 +1,4 @@
-package async
+package tasks
 
 import (
 	"container/heap"
@@ -29,7 +29,7 @@ type InProcOptions struct {
 
 type inProcTask struct {
 	id         string
-	taskType   string
+	taskType   TaskType
 	payload    []byte
 	scope      Scope
 	queue      Queue
@@ -106,7 +106,7 @@ type InProcBackend struct {
 // NewInProcBackend constructs an in-process worker backend.
 func NewInProcBackend(opts InProcOptions) (*InProcBackend, error) {
 	if opts.Registry == nil {
-		return nil, errors.New("async: registry is required")
+		return nil, errors.New("tasks: registry is required")
 	}
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
@@ -155,7 +155,7 @@ func NewInProcBackend(opts InProcOptions) (*InProcBackend, error) {
 
 func taskKey(q Queue, id string) string { return string(q) + ":" + id }
 
-func uniqueDigest(q Queue, taskType string, payload []byte) string {
+func uniqueDigest(q Queue, taskType TaskType, payload []byte) string {
 	h := sha256.New()
 	h.Write([]byte(q))
 	h.Write([]byte{0})
@@ -166,17 +166,17 @@ func uniqueDigest(q Queue, taskType string, payload []byte) string {
 }
 
 // EnqueueRaw implements Dispatcher.
-func (b *InProcBackend) EnqueueRaw(_ context.Context, taskType string, payload []byte, scope Scope, opts EnqueueOptions) (TaskInfo, error) {
+func (b *InProcBackend) EnqueueRaw(_ context.Context, taskType TaskType, payload []byte, scope Scope, opts EnqueueOptions) (TaskInfo, error) {
 	if !b.registry.Has(taskType) {
 		return TaskInfo{}, fmt.Errorf("%w: %q", ErrUnknownTaskType, taskType)
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.closed {
-		return TaskInfo{}, errors.New("async: in-process backend is closed")
+		return TaskInfo{}, errors.New("tasks: in-process backend is closed")
 	}
 	if !b.cfg.Worker.Enabled || !b.allowed[opts.Queue] {
-		return TaskInfo{}, fmt.Errorf("async: in-process backend does not run queue %q", opts.Queue)
+		return TaskInfo{}, fmt.Errorf("tasks: in-process backend does not run queue %q", opts.Queue)
 	}
 
 	now := time.Now()
@@ -248,7 +248,11 @@ func (b *InProcBackend) EnqueueRaw(_ context.Context, taskType string, payload [
 }
 
 // TaskState implements Dispatcher.
-func (b *InProcBackend) TaskState(_ context.Context, _ Scope, queue Queue, taskID string) (TaskState, error) {
+func (b *InProcBackend) TaskState(_ context.Context, taskType TaskType, taskID string) (TaskState, error) {
+	_, _, queue, ok := b.registry.Lookup(taskType)
+	if !ok {
+		return StateUnknown, fmt.Errorf("%w: %q", ErrUnknownTaskType, taskType)
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	item, ok := b.tasks[taskKey(queue, taskID)]
@@ -259,7 +263,11 @@ func (b *InProcBackend) TaskState(_ context.Context, _ Scope, queue Queue, taskI
 }
 
 // Cancel implements Dispatcher.
-func (b *InProcBackend) Cancel(_ context.Context, _ Scope, queue Queue, taskID string) error {
+func (b *InProcBackend) Cancel(_ context.Context, taskType TaskType, taskID string) error {
+	_, _, queue, ok := b.registry.Lookup(taskType)
+	if !ok {
+		return fmt.Errorf("%w: %q", ErrUnknownTaskType, taskType)
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	key := taskKey(queue, taskID)
@@ -348,7 +356,7 @@ func (b *InProcBackend) collectPeriodicsLocked() ([]scheduledPeriodic, error) {
 		for _, entry := range b.registry.Periodics(sc) {
 			interval, ok := parseSimpleInterval(entry.Spec)
 			if !ok {
-				return nil, fmt.Errorf("async: unsupported periodic spec %q for %s in in_process mode (want @every, @hourly, or @daily)",
+				return nil, fmt.Errorf("tasks: unsupported periodic spec %q for %s in in_process mode (want @every, @hourly, or @daily)",
 					entry.Spec, entry.TaskType)
 			}
 			out = append(out, scheduledPeriodic{entry: entry, interval: interval})
@@ -504,7 +512,7 @@ func (b *InProcBackend) runOne(parent context.Context, item *inProcTask) {
 	handler, _, _, ok := b.registry.Lookup(item.taskType)
 	var err error
 	if !ok {
-		err = SkipRetry(fmt.Errorf("async: no handler registered for %q", item.taskType))
+		err = SkipRetry(fmt.Errorf("tasks: no handler registered for %q", item.taskType))
 	} else {
 		meta := Meta{
 			TaskID:   item.id,
@@ -514,7 +522,7 @@ func (b *InProcBackend) runOne(parent context.Context, item *inProcTask) {
 			Retried:  item.retried,
 			MaxRetry: item.maxRetry,
 		}
-		err = execute(runCtx, handler, item.payload, meta, b.logger, b.metrics)
+		err = Execute(runCtx, handler, item.payload, meta, b.logger, b.metrics)
 	}
 
 	b.mu.Lock()
@@ -615,7 +623,7 @@ func (b *InProcBackend) Healthy(_ context.Context) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.closed {
-		return errors.New("async: in-process backend is closed")
+		return errors.New("tasks: in-process backend is closed")
 	}
 	return nil
 }
@@ -672,7 +680,7 @@ func (b *InProcBackend) StopWorkers() error {
 		if taskCancel != nil {
 			taskCancel()
 		}
-		return fmt.Errorf("async: in-process shutdown timed out after %s with %d tasks running", timeout, b.Running())
+		return fmt.Errorf("tasks: in-process shutdown timed out after %s with %d tasks running", timeout, b.Running())
 	}
 }
 

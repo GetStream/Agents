@@ -1,16 +1,16 @@
-// Package tasks defines the typed async tasks for Stream Chat inbound message dispatching.
-package tasks
+// Package chatinboundtasks defines the typed async tasks for Stream Chat inbound message dispatching.
+package chatinboundtasks
 
 import (
 	"context"
 	"time"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 const (
 	// TypeDispatchMessage is the stable wire name for answering a Stream Chat message.new event.
-	TypeDispatchMessage = "chatinbound:dispatch_message"
+	TypeDispatchMessage tasks.TaskType = "chatinbound:dispatch_message"
 
 	dispatchTimeout = 5 * time.Minute
 	dispatchRetries = 5
@@ -27,13 +27,13 @@ type DispatchMessage struct {
 	Body        []byte `json:"body"`
 }
 
-func (DispatchMessage) TaskType() string   { return TypeDispatchMessage }
-func (DispatchMessage) Queue() async.Queue { return async.QueueEvents }
-func (DispatchMessage) Scope() async.Scope { return async.ScopeShard }
-func (DispatchMessage) TaskOptions() []async.Option {
-	return []async.Option{
-		async.WithTimeout(dispatchTimeout),
-		async.WithMaxRetry(dispatchRetries),
+func (DispatchMessage) TaskType() tasks.TaskType { return TypeDispatchMessage }
+func (DispatchMessage) Queue() tasks.Queue       { return tasks.QueueEvents }
+func (DispatchMessage) Scope() tasks.Scope       { return tasks.ScopeShard }
+func (DispatchMessage) TaskOptions() []tasks.Option {
+	return []tasks.Option{
+		tasks.WithTimeout(dispatchTimeout),
+		tasks.WithMaxRetry(dispatchRetries),
 	}
 }
 

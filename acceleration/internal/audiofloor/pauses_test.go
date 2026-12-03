@@ -40,6 +40,34 @@ type asking struct {
 	// CancelPreSpeculate calls.
 	preSpeculated []string
 	preCancelled  int
+	// pausedCh and resumedCh record PlayoutPauser lifecycle signals in tests.
+	pausedCh  chan struct{}
+	resumedCh chan struct{}
+}
+
+func (a *asking) PausePlayout() {
+	a.mu.Lock()
+	speaking, ch := a.speaking, a.pausedCh
+	a.mu.Unlock()
+	if !speaking || ch == nil {
+		return
+	}
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+func (a *asking) ResumePlayout() {
+	a.mu.Lock()
+	ch := a.resumedCh
+	a.mu.Unlock()
+	if ch != nil {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
 }
 
 func (a *asking) PreSpeculate(_ stt.Participant, text string) {
@@ -1762,4 +1790,77 @@ func (s *AloneSuite) TestACheckThatFailsLeavesThePauseToTheWordsAloneAndTheNextA
 	defer s.server.mu.Unlock()
 	s.Len(s.server.turns, 1, "the second utterance's check, answered")
 	s.Equal(1, s.server.withWords)
+}
+
+func (s *PausesSuite) TestSoftPauseDecisionsAndErrorRecovery() {
+	initPaused := func() {
+		s.agent.mu.Lock()
+		s.agent.pausedCh, s.agent.resumedCh = make(chan struct{}, 4), make(chan struct{}, 4)
+		s.agent.speaking, s.agent.reply = true, "reply-1"
+		s.agent.mu.Unlock()
+	}
+
+	// Continue resumes immediately on line 1 while words remain gated.
+	initPaused()
+	gate := make(chan struct{})
+	closeGate := func() {
+		select {
+		case <-gate:
+		default:
+			close(gate)
+		}
+	}
+	defer closeGate()
+	s.server.mu.Lock()
+	s.server.wordsGate, s.server.words = gate, "Uh huh."
+	s.server.unfinishedDecision = `{"answer":"continue","answer_probability":0.95,"options":[],"decide_ms":1,"ruling":{"disposition":"ignore","floor":"continue"}}`
+	s.server.mu.Unlock()
+	s.say(220, false)
+	s.say(20, true)
+	<-s.agent.pausedCh
+	s.say(340, true)
+	<-s.agent.resumedCh
+	closeGate()
+	s.Empty(s.agent.overheardSoFar())
+
+	// Stop stays muted while line-2 words arrive for Overheard; errors resume with raw PCM intact.
+	s.SetupTest()
+	initPaused()
+	stopGate := make(chan struct{})
+	closeStop := func() {
+		select {
+		case <-stopGate:
+		default:
+			close(stopGate)
+		}
+	}
+	defer closeStop()
+	s.server.mu.Lock()
+	s.server.wordsGate, s.server.words = stopGate, "Stop right there."
+	s.server.unfinishedDecision = `{"answer":"stop","answer_probability":0.95,"options":[],"decide_ms":1,"ruling":{"disposition":"respond","floor":"stop"}}`
+	s.server.mu.Unlock()
+	s.say(220, false)
+	s.say(360, true)
+	<-s.agent.pausedCh
+	s.answered()
+	select {
+	case <-s.agent.resumedCh:
+		s.Require().Fail("premature resume while Stop awaits words")
+	case <-time.After(40 * time.Millisecond):
+	}
+	closeStop()
+	s.Require().Eventually(func() bool { return len(s.agent.overheardSoFar()) == 1 }, 2*time.Second, time.Millisecond)
+	s.Empty(s.agent.resumedCh)
+
+	s.SetupTest()
+	initPaused()
+	s.server.mu.Lock()
+	s.server.failDecide = true
+	s.server.mu.Unlock()
+	before := s.transcriber.heard.Frames()
+	s.say(220, false)
+	s.say(360, true)
+	<-s.agent.pausedCh
+	<-s.agent.resumedCh
+	s.Equal(before+int64((220+360)/20), s.transcriber.heard.Frames())
 }

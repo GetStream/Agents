@@ -15,48 +15,49 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge"
-	bridgetasks "github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channels"
-	channelstasks "github.com/GetStream/Vision-Agents/acceleration/internal/channels/tasks"
-	chatinboundtasks "github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/channels/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/eventforward"
-	eftasks "github.com/GetStream/Vision-Agents/acceleration/internal/eventforward/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/eventforward/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/imagejobs"
-	imgtasks "github.com/GetStream/Vision-Agents/acceleration/internal/imagejobs/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/imagejobs/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/files"
-	filestasks "github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/files/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/files/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/urls"
-	urlstasks "github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/urls/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/urls/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/limitnotice"
-	lntasks "github.com/GetStream/Vision-Agents/acceleration/internal/limitnotice/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/limitnotice/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/live"
-	mainttasks "github.com/GetStream/Vision-Agents/acceleration/internal/maintenance/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/maintenance/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/mcpevents"
-	mcptasks "github.com/GetStream/Vision-Agents/acceleration/internal/mcpevents/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/mcpevents/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/omnichannel"
-	omnitasks "github.com/GetStream/Vision-Agents/acceleration/internal/omnichannel/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/omnichannel/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox/daytona"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/simulation"
-	simtasks "github.com/GetStream/Vision-Agents/acceleration/internal/simulation/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/simulation/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks/asynqbackend"
 )
 
 // asyncWorkerDefaultQueues are the queues a dedicated `router async-worker` serves when
 // async.worker.queues is left at "all". QueueEvents is excluded because its handlers can
 // open live sessions and `router async-worker` does not serve the peer listener.
 var asyncWorkerDefaultQueues = []string{
-	string(async.QueueWebhooks),
-	string(async.QueueMedia),
-	string(async.QueueMaintenance),
-	string(async.QueueKnowledge),
-	string(async.QueueKnowledgeFiles),
-	string(async.QueueImageDraw),
-	string(async.QueueSimulations),
+	string(tasks.QueueWebhooks),
+	string(tasks.QueueMedia),
+	string(tasks.QueueMaintenance),
+	string(tasks.QueueKnowledge),
+	string(tasks.QueueKnowledgeFiles),
+	string(tasks.QueueImageDraw),
+	string(tasks.QueueSimulations),
 }
 
 // runAsyncWorker runs the router in dedicated background worker mode (`router async-worker`):
@@ -118,29 +119,29 @@ func validateAsyncWorkerSettings(settings *config.Config) error {
 		if name == "all" {
 			return errors.New(`async-worker: cannot combine "all" with explicit queues`)
 		}
-		if name == string(async.QueueEvents) {
+		if name == string(tasks.QueueEvents) {
 			return errors.New("async-worker: queue \"events\" hosts live sessions and must run on `router serve`")
 		}
 	}
 	return nil
 }
 
-func buildAsyncRuntime(settings config.Config, liveClient *live.Client, reg *async.Registry, workerOnly bool, logger *slog.Logger) (*async.Runtime, error) {
+func buildAsyncRuntime(settings config.Config, liveClient *live.Client, reg *tasks.Registry, workerOnly bool, logger *slog.Logger) (*asynqbackend.Runtime, error) {
 	cfg := settings.Async
 	if workerOnly && cfg.Backend == config.AsyncBackendInProcess {
 		return nil, errors.New("async-worker: in_process backend is not supported (configure asynq with Redis)")
 	}
 	var globalOpt, shardOpt asynq.RedisConnOpt
 	if liveClient != nil {
-		globalOpt = async.QueueRedis(settings.Redis, liveClient.Redis())
+		globalOpt = asynqbackend.QueueRedis(settings.Redis, liveClient.Redis())
 		if settings.Redis.Shard.Addr != "" {
-			shardOpt = async.QueueRedis(async.ShardRedis(settings.Redis), liveClient.ShardRedis())
+			shardOpt = asynqbackend.QueueRedis(asynqbackend.ShardRedis(settings.Redis), liveClient.ShardRedis())
 		}
 	} else if !workerOnly && cfg.Backend == config.AsyncBackendAsynq {
 		logger.Warn("no redis configured, falling back to in-process async runtime", "setting", "async.backend")
 		cfg.Backend = config.AsyncBackendInProcess
 	}
-	return async.New(async.RuntimeOptions{
+	return asynqbackend.NewRuntime(asynqbackend.RuntimeOptions{
 		Config:      cfg,
 		Registry:    reg,
 		GlobalRedis: globalOpt,
@@ -174,7 +175,7 @@ type asyncTaskDeps struct {
 	logger         *slog.Logger
 }
 
-func registerAsyncTasks(reg *async.Registry, deps asyncTaskDeps) {
+func registerAsyncTasks(reg *tasks.Registry, deps asyncTaskDeps) {
 	if deps.server != nil {
 		chatinboundtasks.Register(reg, chatinboundtasks.Deps{Dispatcher: deps.server})
 		deps.server.RegisterCallSiteTasks(reg)
@@ -289,7 +290,7 @@ func registerAsyncTasks(reg *async.Registry, deps asyncTaskDeps) {
 	mainttasks.Register(reg, maint)
 }
 
-func serveWorkerHealth(addr string, rt *async.Runtime, settings config.Config, logger *slog.Logger) (*http.Server, chan error, error) {
+func serveWorkerHealth(addr string, rt *asynqbackend.Runtime, settings config.Config, logger *slog.Logger) (*http.Server, chan error, error) {
 	mux := http.NewServeMux()
 	healthHandler := func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
