@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"net"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sts"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 )
 
 // blockingSamples is a reply chunk far larger than the kernel buffers of a loopback socket
@@ -110,6 +112,38 @@ func (s *StreamsSuite) TestTurnsSettledAfterAFailedWriteAreStillBilled() {
 
 	rows := s.callRows(routing.STT, call, 2)
 	s.Equal([]int64{1100, 1300}, []int64{rows[0].AudioMs, rows[1].AudioMs})
+	s.Contains(s.closeLine(id), " close_reason=client_gone ", "the socket's handler returned")
+}
+
+// TestASpeakAfterAFailedWriteDoesNotHoldTheSocketOpen holds the writer with a caller that reads
+// nothing, so the voice's events fill the session and the voice. The next speak makes the voice
+// emit from inside Synthesize, on the goroutine that reads the caller, and so blocks it. The
+// handler returns only if the writer keeps reading after the reset fails its write.
+func (s *StreamsSuite) TestASpeakAfterAFailedWriteDoesNotHoldTheSocketOpen() {
+	speaking, id := s.startNamed("/v1/tts/stream", frame{"target": "en-low-latency"})
+	s.Require().Equal("started", s.nextFrame(speaking)["type"])
+	voice := s.speaking()
+
+	s.Require().True(voice.emitter.SendWithin(tts.AudioChunk{SynthesisID: "s0",
+		Audio: audio.PcmData{Samples: make([]int16, blockingSamples), SampleRate: 24_000, Channels: 1}}, settleFor))
+	// The relay, the voice's emitter and the session's events hold some 130 events between
+	// them: send until the voice's own buffer stays full.
+	for range 400 {
+		if !voice.emitter.SendWithin(tts.AudioChunk{SynthesisID: "s0",
+			Audio: audio.PcmData{Samples: []int16{1}, SampleRate: 24_000, Channels: 1}}, 300*time.Millisecond) {
+			break
+		}
+	}
+	s.Require().Eventually(func() bool { return len(voice.emitter.Events()) == cap(voice.emitter.Events()) },
+		settleFor, 10*time.Millisecond, "the writer never blocked on the caller")
+
+	line := "one more " + s.utils.uuid()
+	s.Require().NoError(speaking.WriteJSON(frame{"type": "speak", "id": "s1", "text": line}))
+	s.Require().Eventually(func() bool { return slices.Contains(s.voice.spoken(), line) },
+		settleFor, 10*time.Millisecond, "the reader never reached Synthesize")
+
+	s.reset(speaking)
+
 	s.Contains(s.closeLine(id), " close_reason=client_gone ", "the socket's handler returned")
 }
 
