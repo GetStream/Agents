@@ -6513,7 +6513,7 @@ export type components = {
             readonly auth_scheme?: string;
             /** @description A built-in, such as slack, or one of the app's own. */
             readonly connector_id: string;
-            /** @description Values for the connector's inputs, such as a region. One without a default is required, and each must match the connector's enum or pattern. */
+            /** @description Values for the connector's inputs, such as a region. An input without a default is required, unless the connector marks it optional. Each value must match the input's enum or pattern. */
             readonly inputs?: {
                 readonly [key: string]: string;
             };
@@ -6815,11 +6815,13 @@ export type components = {
          */
         readonly ConnectorEventForward: "unhandled" | "all";
         readonly ConnectorInput: {
-            /** @description Used when the connection gives no value. An input without one is required. */
+            /** @description Used when the connection gives no value. An input without a default is required, unless optional is true. */
             readonly default?: string;
             /** @description The values it may take. Absent when a pattern decides. */
             readonly enum?: readonly string[] | null;
             readonly name: string;
+            /** @description If true, a connection can be created without this input. Such a connection has no value for it. */
+            readonly optional?: boolean;
             /** @description A regular expression the whole value must match. */
             readonly pattern?: string;
         };

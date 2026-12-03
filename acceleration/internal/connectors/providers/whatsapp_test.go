@@ -84,7 +84,8 @@ func (s *WhatsAppSuite) TestAPhotoIsReadWithItsFileAndNothingElseNew() {
 // test there (TestAPhotoIsReadByItsCaptionAndNothingElseNew), with no file. The old build is
 // this rule without kind media and without media_lookup.
 func (s *WhatsAppSuite) TestABuildWithoutKindMediaReadsRevision3AsRevision2() {
-	s.Require().Equal(3, s.manifest.Revision)
+	// Revision 4 changed only the inputs, so its channel block is revision 3's.
+	s.Require().Equal(4, s.manifest.Revision)
 	older := *s.manifest.Channel
 	older.Messages.Also = append([]core.MessageKind(nil), older.Messages.Also...)
 	for i := range older.Messages.Also {
@@ -181,4 +182,34 @@ func (s *WhatsAppSuite) TestAReplyIsTextFromTheBusinessNumberToThePerson() {
 func (s *WhatsAppSuite) TestTheEventsURLAnswersMetasHandshake() {
 	s.Equal(core.HandshakeHubChallenge, s.manifest.Channel.Handshake)
 	s.Equal(core.SecretProviderApp, s.manifest.Channel.Verifier.Secret)
+}
+
+// Revision 4 takes the WhatsApp Business Account's id beside the number, or no id at all. The
+// account id stays the number either way, so the bridge finds the same connection for an
+// event to that number.
+func (s *WhatsAppSuite) TestRevision4TakesAWABAIDOrNone() {
+	s.Equal(4, s.manifest.Revision)
+
+	without, err := s.manifest.Resolve("bearer", map[string]string{"phone_number_id": "200000000000001"}, nil)
+	s.Require().NoError(err)
+	s.Equal(map[string]string{"phone_number_id": "200000000000001"}, without.Inputs)
+
+	with, err := s.manifest.Resolve("bearer", map[string]string{"phone_number_id": "200000000000001", "waba_id": "400000000000001"}, nil)
+	s.Require().NoError(err)
+	s.Equal(map[string]string{"phone_number_id": "200000000000001", "waba_id": "400000000000001"}, with.Inputs)
+
+	for _, resolved := range []core.ResolvedManifest{without, with} {
+		account, err := resolved.Apply(nil, nil)
+		s.Require().NoError(err)
+		s.Equal("200000000000001", account.AccountID)
+	}
+}
+
+// A WABA id is digits in Meta's pages, so anything else is refused when the connection is made.
+// "abc123" and the 33 digits keep the pattern at digits and at most 32 of them.
+func (s *WhatsAppSuite) TestAWABAIDThatIsNotDigitsIsRefused() {
+	for _, value := range []string{"", "waba-1", "4000 0001", "../4000", "abc123", strings.Repeat("4", 33)} {
+		_, err := s.manifest.Resolve("bearer", map[string]string{"phone_number_id": "200000000000001", "waba_id": value}, nil)
+		s.ErrorContains(err, `input "waba_id"`, value)
+	}
 }

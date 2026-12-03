@@ -12,13 +12,15 @@ final readonly class ConnectorInput
 {
     public function __construct(
         public string $name,
-        // Used when the connection gives no value. An input without one is required.
+        // Used when the connection gives no value. An input without a default is required, unless optional is true.
         public ?string $default = null,
         // The values it may take. Absent when a pattern decides.
         /** @var list<string>|null */
         public ?array $enum = null,
         // A regular expression the whole value must match.
         public ?string $pattern = null,
+        // If true, a connection can be created without this input. Such a connection has no value for it.
+        public ?bool $optional = null,
     ) {
     }
 
@@ -32,6 +34,7 @@ final readonly class ConnectorInput
             default: array_key_exists('default', $data) && $data['default'] !== null ? Json::string($data, 'default') : null,
             enum: array_key_exists('enum', $data) && $data['enum'] !== null ? Json::strings($data, 'enum') : null,
             pattern: array_key_exists('pattern', $data) && $data['pattern'] !== null ? Json::string($data, 'pattern') : null,
+            optional: array_key_exists('optional', $data) && $data['optional'] !== null ? Json::bool($data, 'optional') : null,
         );
     }
 
@@ -52,6 +55,9 @@ final readonly class ConnectorInput
         }
         if ($this->pattern !== null) {
             $out['pattern'] = $this->pattern;
+        }
+        if ($this->optional !== null) {
+            $out['optional'] = $this->optional;
         }
         return $out;
     }
