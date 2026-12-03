@@ -1019,7 +1019,8 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 	}
 	built, err := created.build(ctx, spec)
 	if err != nil {
-		// A session with no agent is never closed, so its closers do not run.
+		// The guardrail is closed here, since a session with no agent is never closed and its
+		// closers never run.
 		if screening != nil {
 			closeScreening()
 		}

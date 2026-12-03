@@ -21,7 +21,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 )
 
-// judged is a guardrail that asks a model, so the session holds a model session of its own for it.
+// judged is a guardrail that asks a model, so a session that has it opens one more model.
 const judged = "---\ntype: llm\n---\nNever promise a refund."
 
 // A second Create of an id still being opened is refused before it writes anything, so the
@@ -46,7 +46,8 @@ func (s *RecordedCreateSuite) TestASecondCreateOfAnIDBeingOpenedLeavesTheFirstsR
 		_, err := m.Create(s.ctx, spec)
 		refused <- err
 	}()
-	// The second Create is refused either at once or after it joined; both are waited for.
+	// The second Create may be refused at once, or join its call first and be refused later, so
+	// the test waits for either.
 	select {
 	case <-second.joining:
 	case err := <-refused:
@@ -138,8 +139,8 @@ func (s *RecordedCreateSuite) joined(edge gatedEdge) {
 	}
 }
 
-// judging has m's sessions converse on stub models, with a guardrail's model session, the
-// first a session opens, reported by the returned judge.
+// judging routes m's models to stubs. The first model a session opens is its guardrail's, and
+// the returned judge reports on it.
 func (s *RecordedCreateSuite) judging(m *Manager) *judgeLLM {
 	logger := slog.New(slog.DiscardHandler)
 	config := stubConfig()
@@ -161,8 +162,8 @@ func (s *RecordedCreateSuite) judging(m *Manager) *judgeLLM {
 	return judge
 }
 
-// judgeLLM is a guardrail's model, which reports being closed and can hold its close until
-// hold is closed.
+// judgeLLM is a guardrail's model. It reports whether it was opened and closed, and with hold
+// set its Close waits until hold is closed.
 type judgeLLM struct {
 	*stubLLM
 	opened, closed atomic.Bool
