@@ -112,16 +112,20 @@ def sync_detailed(
     `type` and the fields of that event.
     The server sends what the conversation did: `joined` (on_call: whether the agent is on the session's
     call, false for one holding the conversation in writing; sent again each time voice starts or stops,
-    and the only frame that says it did), `heard`, `responding`, `response_delta`, `reasoning_delta`
-    (turn_id and text: the next piece of the model's thinking on a written reply, never spoken),
-    `responded` (pending_work remains true while tools or delegated work are outstanding), `said` (a
-    line the agent says as written rather than asking the model, such as its greeting, with the purpose
-    it has), `speaking` (an utterance started being heard: turn_id, synthesis_id, the text the voice had
-    been sent for it by then, at, when the call's track took its first audible frame, and delay_ms, for
-    an utterance reported before the track got to it, how long after at it is expected to be heard, from
-    the speech queued ahead of it, and message_start and message_end, where that text is in the reply's
-    Chat message, whose text is not the voice's: directions a voice acts, digits it is told the count of
-    and sentences held back are in one and not the other; a streaming voice's grows as it is sent more),
+    and the only frame that says it did), `speech_started` and `speech_stopped` (participant, line_id
+    and at, anchoring a caller's utterance chronologically ahead of any overlapping reply), `heard`
+    (carrying line_id and optional revision, provider_finality and capture_status), `responding`
+    (carrying optional in_reply_to naming the caller's line_id), `response_delta` (carrying optional
+    replace: true when superseding accumulated text and revision), `reasoning_delta` (turn_id and text:
+    the next piece of the model's thinking on a written reply, never spoken), `responded` (pending_work
+    remains true while tools or delegated work are outstanding), `said` (a line the agent says as
+    written rather than asking the model, such as its greeting, with the purpose it has), `speaking` (an
+    utterance started being heard: turn_id, synthesis_id, the text the voice had been sent for it by
+    then, at, when the call's track took its first audible frame, and delay_ms, for an utterance
+    reported before the track got to it, how long after at it is expected to be heard, from the speech
+    queued ahead of it, and message_start and message_end, where that text is in the reply's Chat
+    message, whose text is not the voice's: directions a voice acts, digits it is told the count of and
+    sentences held back are in one and not the other; a streaming voice's grows as it is sent more),
     `spoke` (an utterance finished being synthesised: turn_id, synthesis_id, characters (Unicode code
     points, as every character count on this socket is), audio_duration_ms, time_to_first_byte_ms, and
     message_start and message_end for all of it; it follows the utterance's `speaking`), `turn`,
@@ -371,16 +375,20 @@ def sync(
     `type` and the fields of that event.
     The server sends what the conversation did: `joined` (on_call: whether the agent is on the session's
     call, false for one holding the conversation in writing; sent again each time voice starts or stops,
-    and the only frame that says it did), `heard`, `responding`, `response_delta`, `reasoning_delta`
-    (turn_id and text: the next piece of the model's thinking on a written reply, never spoken),
-    `responded` (pending_work remains true while tools or delegated work are outstanding), `said` (a
-    line the agent says as written rather than asking the model, such as its greeting, with the purpose
-    it has), `speaking` (an utterance started being heard: turn_id, synthesis_id, the text the voice had
-    been sent for it by then, at, when the call's track took its first audible frame, and delay_ms, for
-    an utterance reported before the track got to it, how long after at it is expected to be heard, from
-    the speech queued ahead of it, and message_start and message_end, where that text is in the reply's
-    Chat message, whose text is not the voice's: directions a voice acts, digits it is told the count of
-    and sentences held back are in one and not the other; a streaming voice's grows as it is sent more),
+    and the only frame that says it did), `speech_started` and `speech_stopped` (participant, line_id
+    and at, anchoring a caller's utterance chronologically ahead of any overlapping reply), `heard`
+    (carrying line_id and optional revision, provider_finality and capture_status), `responding`
+    (carrying optional in_reply_to naming the caller's line_id), `response_delta` (carrying optional
+    replace: true when superseding accumulated text and revision), `reasoning_delta` (turn_id and text:
+    the next piece of the model's thinking on a written reply, never spoken), `responded` (pending_work
+    remains true while tools or delegated work are outstanding), `said` (a line the agent says as
+    written rather than asking the model, such as its greeting, with the purpose it has), `speaking` (an
+    utterance started being heard: turn_id, synthesis_id, the text the voice had been sent for it by
+    then, at, when the call's track took its first audible frame, and delay_ms, for an utterance
+    reported before the track got to it, how long after at it is expected to be heard, from the speech
+    queued ahead of it, and message_start and message_end, where that text is in the reply's Chat
+    message, whose text is not the voice's: directions a voice acts, digits it is told the count of and
+    sentences held back are in one and not the other; a streaming voice's grows as it is sent more),
     `spoke` (an utterance finished being synthesised: turn_id, synthesis_id, characters (Unicode code
     points, as every character count on this socket is), audio_duration_ms, time_to_first_byte_ms, and
     message_start and message_end for all of it; it follows the utterance's `speaking`), `turn`,
@@ -625,16 +633,20 @@ async def asyncio_detailed(
     `type` and the fields of that event.
     The server sends what the conversation did: `joined` (on_call: whether the agent is on the session's
     call, false for one holding the conversation in writing; sent again each time voice starts or stops,
-    and the only frame that says it did), `heard`, `responding`, `response_delta`, `reasoning_delta`
-    (turn_id and text: the next piece of the model's thinking on a written reply, never spoken),
-    `responded` (pending_work remains true while tools or delegated work are outstanding), `said` (a
-    line the agent says as written rather than asking the model, such as its greeting, with the purpose
-    it has), `speaking` (an utterance started being heard: turn_id, synthesis_id, the text the voice had
-    been sent for it by then, at, when the call's track took its first audible frame, and delay_ms, for
-    an utterance reported before the track got to it, how long after at it is expected to be heard, from
-    the speech queued ahead of it, and message_start and message_end, where that text is in the reply's
-    Chat message, whose text is not the voice's: directions a voice acts, digits it is told the count of
-    and sentences held back are in one and not the other; a streaming voice's grows as it is sent more),
+    and the only frame that says it did), `speech_started` and `speech_stopped` (participant, line_id
+    and at, anchoring a caller's utterance chronologically ahead of any overlapping reply), `heard`
+    (carrying line_id and optional revision, provider_finality and capture_status), `responding`
+    (carrying optional in_reply_to naming the caller's line_id), `response_delta` (carrying optional
+    replace: true when superseding accumulated text and revision), `reasoning_delta` (turn_id and text:
+    the next piece of the model's thinking on a written reply, never spoken), `responded` (pending_work
+    remains true while tools or delegated work are outstanding), `said` (a line the agent says as
+    written rather than asking the model, such as its greeting, with the purpose it has), `speaking` (an
+    utterance started being heard: turn_id, synthesis_id, the text the voice had been sent for it by
+    then, at, when the call's track took its first audible frame, and delay_ms, for an utterance
+    reported before the track got to it, how long after at it is expected to be heard, from the speech
+    queued ahead of it, and message_start and message_end, where that text is in the reply's Chat
+    message, whose text is not the voice's: directions a voice acts, digits it is told the count of and
+    sentences held back are in one and not the other; a streaming voice's grows as it is sent more),
     `spoke` (an utterance finished being synthesised: turn_id, synthesis_id, characters (Unicode code
     points, as every character count on this socket is), audio_duration_ms, time_to_first_byte_ms, and
     message_start and message_end for all of it; it follows the utterance's `speaking`), `turn`,
@@ -882,16 +894,20 @@ async def asyncio(
     `type` and the fields of that event.
     The server sends what the conversation did: `joined` (on_call: whether the agent is on the session's
     call, false for one holding the conversation in writing; sent again each time voice starts or stops,
-    and the only frame that says it did), `heard`, `responding`, `response_delta`, `reasoning_delta`
-    (turn_id and text: the next piece of the model's thinking on a written reply, never spoken),
-    `responded` (pending_work remains true while tools or delegated work are outstanding), `said` (a
-    line the agent says as written rather than asking the model, such as its greeting, with the purpose
-    it has), `speaking` (an utterance started being heard: turn_id, synthesis_id, the text the voice had
-    been sent for it by then, at, when the call's track took its first audible frame, and delay_ms, for
-    an utterance reported before the track got to it, how long after at it is expected to be heard, from
-    the speech queued ahead of it, and message_start and message_end, where that text is in the reply's
-    Chat message, whose text is not the voice's: directions a voice acts, digits it is told the count of
-    and sentences held back are in one and not the other; a streaming voice's grows as it is sent more),
+    and the only frame that says it did), `speech_started` and `speech_stopped` (participant, line_id
+    and at, anchoring a caller's utterance chronologically ahead of any overlapping reply), `heard`
+    (carrying line_id and optional revision, provider_finality and capture_status), `responding`
+    (carrying optional in_reply_to naming the caller's line_id), `response_delta` (carrying optional
+    replace: true when superseding accumulated text and revision), `reasoning_delta` (turn_id and text:
+    the next piece of the model's thinking on a written reply, never spoken), `responded` (pending_work
+    remains true while tools or delegated work are outstanding), `said` (a line the agent says as
+    written rather than asking the model, such as its greeting, with the purpose it has), `speaking` (an
+    utterance started being heard: turn_id, synthesis_id, the text the voice had been sent for it by
+    then, at, when the call's track took its first audible frame, and delay_ms, for an utterance
+    reported before the track got to it, how long after at it is expected to be heard, from the speech
+    queued ahead of it, and message_start and message_end, where that text is in the reply's Chat
+    message, whose text is not the voice's: directions a voice acts, digits it is told the count of and
+    sentences held back are in one and not the other; a streaming voice's grows as it is sent more),
     `spoke` (an utterance finished being synthesised: turn_id, synthesis_id, characters (Unicode code
     points, as every character count on this socket is), audio_duration_ms, time_to_first_byte_ms, and
     message_start and message_end for all of it; it follows the utterance's `speaking`), `turn`,

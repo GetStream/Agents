@@ -141,10 +141,6 @@ func (s *ReplicateRepeatSuite) once(as string, full bool) error {
 	return s.onceWithin(as, full, time.Hour)
 }
 
-func (s *ReplicateRepeatSuite) deployment() *deployment {
-	return &deployment{url: s.server.URL, key: sourceKey, secret: sourceSecret, authType: auth.AuthTypeServer, client: s.server.Client()}
-}
-
 // copiedBefore is a first copy of acme made by a run that saved no cursor, with numbers 1 and 2,
 // number 2 then edited here.
 func (s *ReplicateRepeatSuite) copiedBefore() {

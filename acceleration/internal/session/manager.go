@@ -2022,8 +2022,14 @@ func (m *Manager) leaveVoicemail(found *Session, spec Spec, message string) {
 		ctx, cancel := context.WithTimeout(found.ctx, voicemailWithin)
 		// Whatever the agent was saying to the greeting is not for the recording.
 		found.Interrupt()
-		if err := found.Say(ctx, message); err != nil && !found.closingNow() {
-			m.logger.Warn("could not leave a voicemail", "session", found.id, "error", err)
+		var sayErr error
+		if spec.Native() {
+			sayErr = found.current().Prompt(ctx, "An answering machine picked up. Leave this voicemail message now: "+message)
+		} else {
+			sayErr = found.Say(ctx, message)
+		}
+		if sayErr != nil && !found.closingNow() {
+			m.logger.Warn("could not leave a voicemail", "session", found.id, "error", store.SafeLogText(sayErr.Error()))
 		} else if err := found.current().Finish(ctx); err != nil && !found.closingNow() {
 			m.logger.Warn("hung up on an answering machine before the voicemail was heard out",
 				"session", found.id, "error", err)

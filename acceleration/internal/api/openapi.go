@@ -332,8 +332,8 @@ func (s *Server) newAPI(router chi.Router) huma.API {
 	api := humabind.New(humachi.New(router, config), validators...)
 	// First, so a request its next middleware refuses still names its operation.
 	api.UseMiddleware(nameHumaOperation)
-	api.UseMiddleware(s.requireStaffKey(api))
-	api.UseMiddleware(requireCustomer(api))
+	api.UseMiddleware(s.requireStaffKey())
+	api.UseMiddleware(requireCustomer())
 	s.registerHealth(api)
 	s.registerPolicies(api)
 	s.registerUserPolicies(api)
@@ -423,7 +423,7 @@ func (s *Server) simulationDeps() simulations.Deps {
 // requireCustomer answers a request nobody authenticated with a 401 before its input is
 // read, so a caller with no credential is told that rather than what is wrong with its body.
 // An operation declaring no security at all is reached before there is a caller to ask for.
-func requireCustomer(api huma.API) func(huma.Context, func(huma.Context)) {
+func requireCustomer() func(huma.Context, func(huma.Context)) {
 	return func(ctx huma.Context, next func(huma.Context)) {
 		// A staff operation is answered for no customer: requireStaffKey let it through.
 		public := ctx.Operation().Security != nil && len(ctx.Operation().Security) == 0 || staffOperation(ctx.Operation())
@@ -590,14 +590,4 @@ func tidy(value any) any {
 		return float
 	}
 	return value
-}
-
-// object returns the mapping under key, adding an empty one when there is none.
-func object(parent map[string]any, key string) map[string]any {
-	if child, ok := parent[key].(map[string]any); ok {
-		return child
-	}
-	child := map[string]any{}
-	parent[key] = child
-	return child
 }

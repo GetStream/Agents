@@ -66,6 +66,15 @@ const (
 	// (https://nginx.org/en/docs/http/ngx_http_core_module.html#client_body_timeout). A body whose bytes keep coming
 	// keeps going, however long it takes.
 	bodyTimeout = 60 * time.Second
+	// bodyRate and bodyGrace cut off a request body in a grant's tunnel that arrives slower than 240 bytes a second
+	// once its first 5 s have passed, even when each of its bytes comes within bodyTimeout. These are the defaults of
+	// Kestrel's MinRequestBodyDataRate
+	// (https://learn.microsoft.com/en-us/dotnet/api/microsoft.aspnetcore.server.kestrel.core.kestrelserverlimits.minrequestbodydatarate).
+	// Kestrel gives the grace so that a body can start slowly under TCP slow start, and it also answers 408. A body
+	// that sends faster than the rate saves the extra time for a later pause, up to bodyTimeout, so a short pause in a
+	// steady upload is not cut, and a body that once ran fast cannot trickle for long after it.
+	bodyRate  = 240
+	bodyGrace = 5 * time.Second
 	// sendTimeout closes a grant's tunnel when a write of the answer waits this long with the sandbox taking none of its
 	// bytes: nginx's send_timeout default, which closes the connection when the client takes nothing for that long, not
 	// when the whole answer takes longer (https://nginx.org/en/docs/http/ngx_http_core_module.html#send_timeout). A
@@ -105,9 +114,12 @@ type Options struct {
 	// public addresses only.
 	Dial   func(ctx context.Context, network, address string) (net.Conn, error)
 	Logger *slog.Logger
-	// HandshakeTimeout, KeepAliveTimeout, HeaderTimeout, DryRunTimeout, BodyTimeout and SendTimeout replace
-	// handshakeTimeout, keepAliveTimeout, headerTimeout, dryRunTimeout, bodyTimeout and sendTimeout when set, for tests.
-	HandshakeTimeout, KeepAliveTimeout, HeaderTimeout, DryRunTimeout, BodyTimeout, SendTimeout time.Duration
+	// HandshakeTimeout, KeepAliveTimeout, HeaderTimeout, DryRunTimeout, BodyTimeout, BodyGrace and SendTimeout replace
+	// handshakeTimeout, keepAliveTimeout, headerTimeout, dryRunTimeout, bodyTimeout, bodyGrace and sendTimeout when
+	// set, for tests.
+	HandshakeTimeout, KeepAliveTimeout, HeaderTimeout, DryRunTimeout, BodyTimeout, BodyGrace, SendTimeout time.Duration
+	// BodyRate replaces bodyRate, in bytes a second, when set, for tests.
+	BodyRate int
 	// Now replaces time.Now when set, for tests: it dates a certificate and tells when a kept
 	// one is renewed.
 	Now func() time.Time
@@ -130,7 +142,9 @@ type Proxy struct {
 	dial      func(ctx context.Context, network, address string) (net.Conn, error)
 	logger    *slog.Logger
 
-	handshakeTimeout, keepAliveTimeout, dryRunTimeout, bodyTimeout, sendTimeout time.Duration
+	handshakeTimeout, keepAliveTimeout, dryRunTimeout, bodyTimeout, bodyGrace, sendTimeout time.Duration
+	// bodyRate is the bytes a second a request body in a grant's tunnel must keep up once bodyGrace has passed.
+	bodyRate int
 
 	now func() time.Time
 	// keptBodies is the bytes reserved for bodies kept to send again, of keptBudget at most (resendable).
@@ -197,7 +211,8 @@ func New(options Options) (*Proxy, error) {
 		keepAliveTimeout: cmp.Or(options.KeepAliveTimeout, keepAliveTimeout),
 		dryRunTimeout:    cmp.Or(options.DryRunTimeout, dryRunTimeout), now: now, keptBudget: cmp.Or(options.KeptBodies, maxKeptBodies), leaves: leaves{max: cmp.Or(options.MaxLeaves, maxLeaves), byHost: map[string]keptLeaf{}, owned: map[string]int{}},
 		tunnels:     sandboxTunnels{max: cmp.Or(options.MaxTunnels, maxTunnels), open: map[string]int{}},
-		bodyTimeout: cmp.Or(options.BodyTimeout, bodyTimeout), sendTimeout: cmp.Or(options.SendTimeout, sendTimeout)}, nil
+		bodyTimeout: cmp.Or(options.BodyTimeout, bodyTimeout), sendTimeout: cmp.Or(options.SendTimeout, sendTimeout),
+		bodyGrace: cmp.Or(options.BodyGrace, bodyGrace), bodyRate: cmp.Or(options.BodyRate, bodyRate)}, nil
 }
 
 // ServeHTTP opens a tunnel to port 443 of a host the sandbox's grants or allowed domains cover,
@@ -429,7 +444,8 @@ func (p *Proxy) tunnel(conn net.Conn, t tunnel) {
 // after Delete no request goes out on a tunnel the credential opened.
 func (p *Proxy) inner(t tunnel) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		// Every read of the body, by a check, resendable or the forward, waits bodyTimeout at most for a byte.
+		// Every read of the body, by a check, resendable or the forward, waits bodyTimeout at most for a byte, and less
+		// once the body has fallen behind bodyRate.
 		body := p.timeBody(w, r)
 		defer body.stop()
 		host := strings.ToLower(r.Host)

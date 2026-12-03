@@ -654,12 +654,17 @@ type Agent struct {
 	// caller stopped and has not been answered, which a native reply is timed from; zero
 	// when nothing is owed. hearing is what the model has written down of the turn so far,
 	// and heardText the last turn it settled, which is what the reply is a reply to.
-	bound           stt.Participant
-	arrivals        map[string]struct{}
-	waitingSince    time.Time
-	hearing         strings.Builder
-	heardText       string
-	nativeListening bool
+	bound              stt.Participant
+	arrivals           map[string]struct{}
+	waitingSince       time.Time
+	hearing            strings.Builder
+	heardText          string
+	nativeLineID       string
+	nativeLastLineID   string
+	nativeKeptLineID   string
+	nativeHearingShown map[string]bool
+	nativeReplyLine    map[string]string
+	nativeListening    bool
 	nativeAwaiting  bool
 	nativeCalls     map[string]llm.ToolCall
 	// nativeResponses are the native model's replies open as receiveSTS saw them, each true
@@ -2639,11 +2644,6 @@ var requests = []string{
 // as said, and if the voice dropped during it, the replacement voice would not say it again.
 func turnStamp() string {
 	return llm.Stamp()
-}
-
-// respond asks the harness to reply to a turn.
-func (a *Agent) respond(participant stt.Participant, text string, listened heard, images []llm.ImagePart) error {
-	return a.respondTurn(replyPrefix+turnStamp(), participant, text, listened, "", images, options.LLM{}, routing.Caller{}, false, "")
 }
 
 // respondCandidate answers a settled turn. The note is what the conversation decided the
@@ -5075,10 +5075,10 @@ func (a *Agent) abandonReply(participant stt.Participant, still func(turnID stri
 			a.fail(err, "tts")
 		}
 	}
-	// A native model is told to stop the reply it is speaking. It has no word for how
-	// much the caller heard beyond what it sent, so the router's own count stands in.
+	// A native model is told to stop the reply it is speaking, along with how many ms of
+	// it played out so models supporting truncation cut their context where the caller heard.
 	if model != nil {
-		if err := model.Interrupt(0); err != nil {
+		if err := model.Interrupt(int(cut.heardMs)); err != nil {
 			a.fail(err, "sts")
 		}
 	}
