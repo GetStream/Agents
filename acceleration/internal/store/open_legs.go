@@ -33,10 +33,10 @@ const openLegsStale = time.Minute
 // HealOpenLegsEvery is how often each router writes its shard's counts again.
 const HealOpenLegsEvery = 5 * time.Second
 
-// placeOpenLeg writes this shard's count (ARGV[2]) of the organization's open legs, and adds
-// the leg being placed to it when the counts of every shard not older than ARGV[5] leave room
-// under ARGV[3], answering 1, or 0 when they do not. It touches KEYS[1] alone: on a Redis
-// Cluster a script's keys must share a slot.
+// placeOpenLeg writes this shard's count of the organization's open legs (ARGV[2]) and decides
+// whether one more leg fits. It returns 1 and adds the leg to the count when the counts of all
+// shards written since ARGV[5] are below the limit (ARGV[3]). Otherwise it returns 0. It touches
+// KEYS[1] only, because the keys of a script must share one slot on a Redis Cluster.
 var placeOpenLeg = redisscript.New(`
 local now = tonumber(ARGV[4])
 local own = tonumber(ARGV[2])
@@ -90,10 +90,10 @@ func (r *OpenLegs) elsewhere(ctx context.Context, organization string) (int, err
 	return total, nil
 }
 
-// place reports whether the organization's open legs, own of them this shard's, leave room
-// for another under limit, and counts it in this shard's when they do. When the count is
-// written and the SADD fails, Heal never rewrites the count, and other shards ignore it once
-// openLegsStale passes.
+// place reports whether the organization has room for one more open leg under limit. own is the
+// count of this shard. The counts of other shards come from Redis. If there is room, it adds the
+// leg to this shard's count. If the count is written but the SADD fails, Heal does not rewrite
+// the count, so other shards ignore it once openLegsStale passes.
 func (r *OpenLegs) place(ctx context.Context, organization string, own, limit int) (bool, error) {
 	if !r.shared() {
 		return own < limit, nil

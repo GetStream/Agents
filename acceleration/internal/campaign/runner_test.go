@@ -267,6 +267,30 @@ func (s *RunnerSuite) TestAPanicInOneDialLeavesTheOtherContactsCall() {
 	s.Len(s.dialer.dialed(), 2, "the contact whose dial panicked waits out its lease, not rung again at once")
 }
 
+// A panic in a tick itself, outside a dial or a reading, ends that tick alone: the router keeps
+// running, and the next tick dials the due contact.
+func (s *RunnerSuite) TestAPanicInATickLeavesTheNextTickDialing() {
+	s.dialer.answer("+15550000001")
+	s.launched(s.single(), 1, "UTC", "+15550000001")
+	var calls atomic.Int64
+	runner, err := New(Options{
+		Store: s.store, Dialer: s.dialer, Transcripts: s.transcripts, Classifier: s.classifier,
+		Owner: "router-b", Tick: 10 * time.Millisecond, Logger: slog.New(slog.DiscardHandler),
+		Now: func() time.Time {
+			if calls.Add(1) == 1 {
+				panic("a clock that panics")
+			}
+			return s.clock.now()
+		},
+	})
+	s.Require().NoError(err)
+	s.T().Cleanup(runner.Close)
+
+	s.Require().NoError(runner.Start(s.ctx))
+
+	s.Eventually(func() bool { return len(s.dialer.dialed()) == 1 }, 5*time.Second, 10*time.Millisecond)
+}
+
 // A panic while an answered call is read stops that reading alone, not the router.
 func (s *RunnerSuite) TestAPanicInAReadingLeavesTheRouterRunning() {
 	s.dialer.answer("+15550000001")

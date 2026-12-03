@@ -264,7 +264,7 @@ func (r *Runner) loop(ctx context.Context) {
 	ticker := time.NewTicker(r.every)
 	defer ticker.Stop()
 	for {
-		// A panic in one tick ends that tick alone, so the next one still claims.
+		// A panic in one tick ends only that tick, so the loop still runs the next one.
 		ticked := make(chan struct{})
 		goroutine.Go(ctx, func() {
 			defer close(ticked)

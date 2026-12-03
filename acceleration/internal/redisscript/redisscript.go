@@ -31,10 +31,10 @@ func (s *Script) Exec(ctx context.Context, client rueidis.Client, keys, args []s
 	return s.lua.Exec(ctx, client, keys, args)
 }
 
-// ExecAlong runs the script once in the same round trip as along, which runs whether or not
-// the script does, and a second round trip only when Redis did not have the script. The answers
-// are the script's, then along's in order. On a Redis Cluster the script's keys share a slot,
-// and along may write keys of any slot.
+// ExecAlong runs the script and the along commands in one round trip. The along commands run even
+// if the script fails. Redis gets the script source in a second round trip only when it does not
+// have the script yet. The answers are the script's first, then one per along command. On a Redis
+// Cluster the script's keys must share one slot. The along commands may use keys in any slot.
 func (s *Script) ExecAlong(ctx context.Context, client rueidis.Client, keys, args []string, along ...rueidis.Completed) []rueidis.RedisResult {
 	commands := append(rueidis.Commands{
 		client.B().Evalsha().Sha1(s.sha1).Numkeys(int64(len(keys))).Key(keys...).Arg(args...).Build(),
