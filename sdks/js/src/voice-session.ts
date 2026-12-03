@@ -153,7 +153,7 @@ export class VoiceSession {
    * ```
    */
   static async start(agent: AgentHandle, options: CreateSessionOptions = {}): Promise<VoiceSession> {
-    const session = await agent.sessions.create({ ...options, start_voice: true });
+    const session = await agent.sessions.create({ interim: true, ...options, start_voice: true });
     return new VoiceSession(session, "owned");
   }
 
@@ -163,9 +163,13 @@ export class VoiceSession {
    * session with a socket of its own that runs no tools, so the chat's watcher stays the one
    * that runs them. Leaving stops that watcher and leaves the session running; `end` closes it.
    */
-  static async attach(client: Client, sessionId: string): Promise<VoiceSession> {
+  static async attach(
+    client: Client,
+    sessionId: string,
+    options: { readonly interim?: boolean } = {},
+  ): Promise<VoiceSession> {
     const created = await client.get("/v1/agents/sessions/{id}", { path: { id: sessionId } });
-    const session = await Session.watching(client, created);
+    const session = await Session.watching(client, created, { interim: options.interim ?? true });
     if (!session.state.getLatestValue().isOnCall) {
       await session.detach();
       throw new ConfigurationError(

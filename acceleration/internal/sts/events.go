@@ -53,12 +53,34 @@ func (e Error) Unwrap() error { return e.Err }
 
 func (Error) isSTSEvent() {}
 
+// Finality describes what the provider itself asserted about a transcript update.
+// It is kept separate from GroupClosed so consumers do not mistake a local pause or
+// assistant reply onset for provider recognition finality.
+type Finality string
+
+const (
+	FinalityUnspecified Finality = "unspecified"
+	FinalityProvisional Finality = "provisional"
+	FinalityFinal       Finality = "final"
+)
+
+// CaptureStatus describes whether transcript capture has any known gap or incomplete drain.
+type CaptureStatus string
+
+const (
+	CaptureCompleteSoFar CaptureStatus = "complete_so_far"
+	CaptureGapDetected   CaptureStatus = "gap_detected"
+	CaptureIncomplete    CaptureStatus = "incomplete"
+)
+
 // SpeechStarted means the model's own voice activity detector heard the participant
 // begin. It says nothing about the response in flight: whether that was cut off is what
 // ResponseComplete says, and only it.
 type SpeechStarted struct {
-	Participant Participant
-	At          time.Time
+	Participant  Participant
+	ItemID       string
+	AudioStartMs *int64
+	At           time.Time
 }
 
 func (SpeechStarted) isSTSEvent() {}
@@ -67,6 +89,8 @@ func (SpeechStarted) isSTSEvent() {}
 // caller starts waiting, and what a response's time to first byte is measured from.
 type SpeechStopped struct {
 	Participant Participant
+	ItemID      string
+	AudioEndMs  *int64
 	At          time.Time
 	// Answered says a reply already open takes the stop, so no reply follows for it.
 	Answered bool
@@ -77,19 +101,38 @@ func (SpeechStopped) isSTSEvent() {}
 // InputTranscript is what the model heard the participant say. Mode says whether the text
 // adds to, replaces or settles what came before, in the same words a transcriber uses.
 type InputTranscript struct {
-	Participant Participant
-	Mode        stt.Mode
-	Text        string
-	Language    string
+	Participant      Participant
+	Mode             stt.Mode
+	Text             string
+	Language         string
+	SegmentID        string
+	EventID          string
+	Revision         int
+	Snapshot         string
+	ProviderFinality Finality
+	GroupClosed      bool
+	CaptureStatus    CaptureStatus
+	StartMs          *int64
+	EndMs            *int64
 }
 
 func (InputTranscript) isSTSEvent() {}
 
 // OutputTranscript is what the model said, for the response it said it in.
 type OutputTranscript struct {
-	ResponseID string
-	Mode       stt.Mode
-	Text       string
+	ResponseID       string
+	Generation       int
+	Mode             stt.Mode
+	Text             string
+	SegmentID        string
+	EventID          string
+	Revision         int
+	Snapshot         string
+	ProviderFinality Finality
+	GroupClosed      bool
+	CaptureStatus    CaptureStatus
+	StartMs          *int64
+	EndMs            *int64
 }
 
 func (OutputTranscript) isSTSEvent() {}
@@ -168,7 +211,9 @@ type ResponseComplete struct {
 	TimeToFirstByteMs float64
 	// ResponseTimeMs is the whole reply, first event to last.
 	ResponseTimeMs float64
-	Usage          Usage
+	// Text is the assembled spoken transcript of this response, when available.
+	Text  string
+	Usage Usage
 }
 
 func (ResponseComplete) isSTSEvent() {}

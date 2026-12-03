@@ -180,7 +180,7 @@ func (s *Store) indexedSince(ctx context.Context, table indexed) (time.Time, err
 // and orders the query, from this shard's own rows and from the shared copy of every other
 // shard's: one query each, so a list pays no more than one trip to the shared database. A store
 // whose lists are not indexed reads this shard alone.
-func indexedLists[T any](ctx context.Context, s *Store, table indexed, customerID string, build func(*bun.SelectQuery) *bun.SelectQuery, region func(*T, string)) ([][]T, error) {
+func indexedLists[T any](ctx context.Context, s *Store, table indexed, build func(*bun.SelectQuery) *bun.SelectQuery, region func(*T, string)) ([][]T, error) {
 	var own []T
 	if err := build(s.shard.NewSelect().Model((*T)(nil))).Scan(ctx, &own); err != nil {
 		return nil, err

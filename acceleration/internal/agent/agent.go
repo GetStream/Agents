@@ -654,12 +654,17 @@ type Agent struct {
 	// caller stopped and has not been answered, which a native reply is timed from; zero
 	// when nothing is owed. hearing is what the model has written down of the turn so far,
 	// and heardText the last turn it settled, which is what the reply is a reply to.
-	bound           stt.Participant
-	arrivals        map[string]struct{}
-	waitingSince    time.Time
-	hearing         strings.Builder
-	heardText       string
-	nativeListening bool
+	bound              stt.Participant
+	arrivals           map[string]struct{}
+	waitingSince       time.Time
+	hearing            strings.Builder
+	heardText          string
+	nativeLineID       string
+	nativeLastLineID   string
+	nativeKeptLineID   string
+	nativeHearingShown map[string]bool
+	nativeReplyLine    map[string]string
+	nativeListening    bool
 	nativeAwaiting  bool
 	nativeCalls     map[string]llm.ToolCall
 	// nativeResponses are the native model's replies open as receiveSTS saw them, each true
@@ -1730,12 +1735,12 @@ func (a *Agent) consumeEdge() {
 			tallies[inbound.Participant.ID] = tally
 		}
 		tally.heardAudio(inbound.Audio)
-		a.audioFloor.heard(inbound)
 		if a.switching.Load() {
 			continue
 		}
 		// A native model hears one stream rather than one per participant.
 		if a.native() {
+			a.audioFloor.heard(inbound)
 			a.carried.native.Store(true)
 			a.hear(inbound)
 			continue
@@ -1744,6 +1749,7 @@ func (a *Agent) consumeEdge() {
 		if errors.Is(err, errDeparted) || errors.Is(err, errUnheard) {
 			continue
 		}
+		a.audioFloor.heard(inbound)
 		opened := err == nil
 		if opened {
 			err = listener.ProcessAudio(inbound.Audio, inbound.Participant)
@@ -1994,7 +2000,7 @@ func (a *Agent) listen(participant stt.Participant) (*sttrouter.Session, error) 
 	a.mu.Unlock()
 
 	a.running.Add(1)
-	goroutine.Go(a.ctx, func() { a.consumeSTT(participant.ID, session, floor) })
+	goroutine.Go(a.ctx, func() { a.consumeSTT(participant, session, floor) })
 	return session, nil
 }
 
@@ -2036,12 +2042,21 @@ func (a *Agent) closeListener(session *sttrouter.Session) {
 // consumeSTT feeds transcript revisions to the cadence controller, or, where a floor of
 // chorus-asr's own rules on the participant's turns (audioFloor.rules), to that floor, whose
 // utterances the cadence controller is fed instead (consumeFloor).
-func (a *Agent) consumeSTT(participantID string, session *sttrouter.Session, floor *audiofloor.Transcriber) {
+func (a *Agent) consumeSTT(participant stt.Participant, session *sttrouter.Session, floor *audiofloor.Transcriber) {
+	participantID := participant.ID
 	defer a.running.Done()
 	defer a.dropListener(participantID, session)
 	defer a.keepRefusals(participantID, session)
 	if floor != nil {
-		defer a.audioFloor.drop(participantID, floor)
+		defer func() {
+			a.mu.Lock()
+			closed := a.closed
+			a.mu.Unlock()
+			if !closed {
+				floor.Flush(participant)
+			}
+			a.audioFloor.drop(participantID, floor)
+		}()
 		a.running.Add(1)
 		goroutine.Go(a.ctx, func() { a.consumeFloor(participantID, session, floor) })
 	}
@@ -2053,12 +2068,16 @@ func (a *Agent) consumeSTT(participantID string, session *sttrouter.Session, flo
 	for event := range session.Events() {
 		switch typed := event.(type) {
 		case stt.Transcript:
-			if strings.TrimSpace(typed.Text) == "" {
+			empty := strings.TrimSpace(typed.Text) == ""
+			if empty && (floor == nil || !typed.Final()) {
 				a.logger.Debug("the transcriber sent nothing but silence",
 					"provider", typed.Provider, "participant", typed.Participant.ID, "mode", typed.Mode)
 				continue
 			}
 			if floor != nil && floor.Heard(typed) {
+				if empty {
+					continue
+				}
 				// The floor's to settle into its utterances: the words, not when the turn ends.
 				count(typed)
 				a.logger.Debug("transcribed, for the floor",
@@ -2070,6 +2089,9 @@ func (a *Agent) consumeSTT(participantID string, session *sttrouter.Session, flo
 				a.lastParticipant = typed.Participant
 				a.lastWriter = writer{}
 				a.mu.Unlock()
+				continue
+			}
+			if empty {
 				continue
 			}
 			typed.Utterance = a.numberOf(participantID, session, typed.Utterance)
@@ -2181,6 +2203,7 @@ func (a *Agent) consumeFloor(participantID string, session *sttrouter.Session, f
 			}
 			asideSince = typed.At
 			a.pausesAsked.Store(false)
+			a.converse.renumbered(participantID)
 			a.logger.Warn("chorus-asr no longer rules on a participant's floor, the transcriber writing the words ends their turns",
 				"participant", participantID, "reason", typed.Reason)
 		case stt.Connected:
@@ -2189,6 +2212,7 @@ func (a *Agent) consumeFloor(participantID string, session *sttrouter.Session, f
 				continue
 			}
 			a.pausesAsked.Store(true)
+			a.converse.renumbered(participantID)
 			a.logger.Info("chorus-asr rules on a participant's floor again",
 				"participant", participantID, "out_ms", typed.At.Sub(asideSince).Milliseconds())
 			asideSince = time.Time{}
@@ -2620,11 +2644,6 @@ var requests = []string{
 // as said, and if the voice dropped during it, the replacement voice would not say it again.
 func turnStamp() string {
 	return llm.Stamp()
-}
-
-// respond asks the harness to reply to a turn.
-func (a *Agent) respond(participant stt.Participant, text string, listened heard, images []llm.ImagePart) error {
-	return a.respondTurn(replyPrefix+turnStamp(), participant, text, listened, "", images, options.LLM{}, routing.Caller{}, false, "")
 }
 
 // respondCandidate answers a settled turn. The note is what the conversation decided the
@@ -5056,10 +5075,10 @@ func (a *Agent) abandonReply(participant stt.Participant, still func(turnID stri
 			a.fail(err, "tts")
 		}
 	}
-	// A native model is told to stop the reply it is speaking. It has no word for how
-	// much the caller heard beyond what it sent, so the router's own count stands in.
+	// A native model is told to stop the reply it is speaking, along with how many ms of
+	// it played out so models supporting truncation cut their context where the caller heard.
 	if model != nil {
-		if err := model.Interrupt(0); err != nil {
+		if err := model.Interrupt(int(cut.heardMs)); err != nil {
 			a.fail(err, "sts")
 		}
 	}

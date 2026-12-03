@@ -319,7 +319,7 @@ func (s *SessionSuite) TestTheSpecIsReadWhileItChanges() {
 	s.manages()
 	s.manager.records = &heldRecorder{}
 	logs := make(chan store.AgentLog, 4096)
-	s.manager.logs = &logRecorder{queue: logs, store: &store.Store{}}
+	s.manager.options.AgentLog = queuedLog(logs)
 	created := s.joins(Spec{})
 	events, detach := created.Watch()
 	defer detach()
@@ -365,7 +365,7 @@ func (s *SessionSuite) TestTheSpecIsReadWhileVoiceStartsAndStops() {
 	s.conversations = service
 	s.manages()
 	logs := make(chan store.AgentLog, 4096)
-	s.manager.logs = &logRecorder{queue: logs, store: &store.Store{}}
+	s.manager.options.AgentLog = queuedLog(logs)
 	created := s.writes(Spec{PersistConversation: true})
 	events, detach := created.Watch()
 	defer detach()

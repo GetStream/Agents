@@ -1257,3 +1257,77 @@ func (s *StreamsSuite) TestThinkingComesBackToTheModelWhereItWasWritten() {
 		{Redacted: "enc-1", AfterToolCalls: 1},
 	}, asked[len(asked)-1].Input[1].ReasoningBlocks)
 }
+
+func (s *StreamsSuite) TestSTSStreamEmitsStandardizedTranscriptMetadataAndClosingOutput() {
+	conversation, model := s.converse(frame{"target": "stub/stub-sts"})
+
+	startMs, endMs := int64(200), int64(600)
+	model.emitter.Send(sts.SpeechStarted{Participant: sts.Participant{ID: "caller"}, ItemID: "item-1", AudioStartMs: &startMs, At: time.Now()})
+	model.emitter.Send(sts.InputTranscript{
+		Participant: sts.Participant{ID: "caller"}, Mode: stt.ModeDelta, Text: "Book a ",
+		SegmentID: "item-1", EventID: "ev-1", ProviderFinality: sts.FinalityProvisional, StartMs: &startMs, EndMs: &endMs,
+	})
+	model.emitter.Send(sts.InputTranscript{
+		Participant: sts.Participant{ID: "caller"}, Mode: stt.ModeFinal, Text: "Book a table.",
+		SegmentID: "item-1", EventID: "ev-2", ProviderFinality: sts.FinalityFinal, GroupClosed: true,
+	})
+	model.emitter.Send(sts.ResponseStarted{ResponseID: "r1", Generation: 1, At: time.Now()})
+	model.emitter.Send(sts.OutputTranscript{
+		ResponseID: "r1", Generation: 1, Mode: stt.ModeDelta, Text: "Booked ", EventID: "ev-3",
+	})
+	model.emitter.Send(sts.OutputTranscript{
+		ResponseID: "r1", Generation: 1, Mode: stt.ModeDelta, Text: "for four.", EventID: "ev-4",
+	})
+	model.emitter.Send(sts.ResponseComplete{ResponseID: "r1", Generation: 1})
+
+	speechStarted := s.nextConversationFrame(conversation)
+	s.Equal("speech_started", speechStarted["type"])
+	s.Equal("item-1", speechStarted["segment_id"])
+	s.EqualValues(200, speechStarted["audio_start_ms"])
+
+	inDelta := s.nextConversationFrame(conversation)
+	s.Equal("input_transcript", inDelta["type"])
+	s.Equal("item-1", inDelta["segment_id"])
+	s.EqualValues(1, inDelta["revision"])
+	s.Equal("Book a ", inDelta["snapshot"])
+	s.Equal("provisional", inDelta["provider_finality"])
+	s.Equal(false, inDelta["group_closed"])
+	s.Equal("complete_so_far", inDelta["capture_status"])
+	s.EqualValues(200, inDelta["start_ms"])
+	s.EqualValues(600, inDelta["end_ms"])
+
+	inFinal := s.nextConversationFrame(conversation)
+	s.Equal("input_transcript", inFinal["type"])
+	s.Equal("item-1", inFinal["segment_id"])
+	s.EqualValues(2, inFinal["revision"])
+	s.Equal("Book a table.", inFinal["snapshot"])
+	s.Equal("final", inFinal["provider_finality"])
+	s.Equal(true, inFinal["group_closed"])
+
+	s.Equal("response_started", s.nextConversationFrame(conversation)["type"])
+
+	out1 := s.nextConversationFrame(conversation)
+	s.Equal("output_transcript", out1["type"])
+	s.EqualValues(1, out1["generation"])
+	s.EqualValues(1, out1["revision"])
+	s.Equal("Booked ", out1["snapshot"])
+	s.Equal(false, out1["group_closed"])
+
+	out2 := s.nextConversationFrame(conversation)
+	s.Equal("output_transcript", out2["type"])
+	s.EqualValues(2, out2["revision"])
+	s.Equal("Booked for four.", out2["snapshot"])
+
+	outFinal := s.nextConversationFrame(conversation)
+	s.Equal("output_transcript", outFinal["type"])
+	s.Equal("final", outFinal["mode"])
+	s.EqualValues(3, outFinal["revision"])
+	s.Equal("Booked for four.", outFinal["snapshot"])
+	s.Equal(true, outFinal["group_closed"])
+	s.Equal("unspecified", outFinal["provider_finality"])
+
+	complete := s.nextConversationFrame(conversation)
+	s.Equal("response_complete", complete["type"])
+	s.Equal("Booked for four.", complete["text"])
+}
+

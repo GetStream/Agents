@@ -233,7 +233,10 @@ type content struct {
 // serverEvent is a frame sent by the Live API. Only the fields this package reads are here.
 type serverEvent struct {
 	Type         string          `json:"type"`
+	EventID      string          `json:"event_id"`
 	Delta        string          `json:"delta"`
+	StartMs      *int64          `json:"start_ms"`
+	EndMs        *int64          `json:"end_ms"`
 	Reason       string          `json:"reason"`
 	DelegationID string          `json:"delegation_id"`
 	Delegation   json.RawMessage `json:"delegation"`
@@ -715,6 +718,7 @@ func (s *STS) Close() error {
 		s.mu.Unlock()
 
 		s.finishTurn(turn, true, false)
+		s.flushIncompleteHearing(func(ev sts.Event) { _ = s.emitter.SendWithin(ev, closeGrace) })
 		if conn != nil {
 			conn.Close()
 		}
@@ -737,6 +741,7 @@ func (s *STS) Close() error {
 			s.awaitSessionClosed()
 		}
 		s.finishTurn(turn, true, false)
+		s.flushIncompleteHearing(func(ev sts.Event) { _ = s.emitter.SendWithin(ev, closeGrace) })
 		if conn != nil {
 			conn.Close()
 		}
@@ -934,6 +939,7 @@ func (s *STS) handleReadError(err error) {
 	s.mu.Unlock()
 
 	s.settleTurn(true)
+	s.flushIncompleteHearing(s.emitter.Send)
 	if websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
 		s.emitter.Send(sts.Disconnected{Provider: ProviderName, Model: s.options.Model, Clean: true, At: time.Now()})
 		return
@@ -952,14 +958,25 @@ func (s *STS) handleMessage(event serverEvent) {
 		s.spoke(raw)
 	case eventInputTranscript:
 		if event.Delta != "" {
-			s.heard(event.Delta)
+			s.heard(event)
 		}
 	case eventOutputTranscript:
 		// The rest of a reply the caller cut off is dropped, as in spoke, before it can
 		// end the caller's turn or open a reply.
 		if event.Delta != "" {
 			if turn := s.replying(); turn != nil {
-				s.emitter.Send(sts.OutputTranscript{ResponseID: turn.ID, Mode: stt.ModeDelta, Text: event.Delta})
+				turn.Said(event.Delta)
+				s.emitter.Send(sts.OutputTranscript{
+					ResponseID:       turn.ID,
+					Generation:       turn.Generation,
+					Mode:             stt.ModeDelta,
+					Text:             event.Delta,
+					SegmentID:        turn.ID,
+					EventID:          event.EventID,
+					ProviderFinality: sts.FinalityUnspecified,
+					StartMs:          event.StartMs,
+					EndMs:            event.EndMs,
+				})
 			}
 		}
 	case eventResponseEvent:
@@ -981,6 +998,7 @@ func (s *STS) handleMessage(event serverEvent) {
 		s.stopQuietLocked()
 		s.mu.Unlock()
 		s.settleTurn(true)
+		s.flushIncompleteHearing(s.emitter.Send)
 		s.billed(event.Usage, true)
 		s.emitter.Send(sts.Disconnected{
 			Provider: ProviderName,
@@ -1101,41 +1119,79 @@ func (s *STS) backendBilled(response *backendResponse) {
 
 // heard is a piece of what the caller is saying. The first piece since the model last
 // spoke is also the only word this API gives that the caller started talking.
-func (s *STS) heard(text string) {
+func (s *STS) heard(event serverEvent) {
 	s.mu.Lock()
 	first := !s.listening
 	s.listening = true
 	s.lastHeardAt = time.Now()
-	s.hearing.WriteString(text)
+	s.hearing.WriteString(event.Delta)
 	participant := s.participant
 	s.mu.Unlock()
 
 	if first {
-		s.emitter.Send(sts.SpeechStarted{Participant: participant, At: time.Now()})
+		s.emitter.Send(sts.SpeechStarted{Participant: participant, AudioStartMs: event.StartMs, At: time.Now()})
 	}
-	s.emitter.Send(sts.InputTranscript{Participant: participant, Mode: stt.ModeDelta, Text: text})
+	s.emitter.Send(sts.InputTranscript{
+		Participant:      participant,
+		Mode:             stt.ModeDelta,
+		Text:             event.Delta,
+		EventID:          event.EventID,
+		ProviderFinality: sts.FinalityUnspecified,
+		StartMs:          event.StartMs,
+		EndMs:            event.EndMs,
+	})
+}
+
+func (s *STS) drainHearingLocked() (text string, stoppedAt time.Time, participant sts.Participant, ok bool) {
+	if !s.listening {
+		return "", time.Time{}, sts.Participant{}, false
+	}
+	s.listening = false
+	text = s.hearing.String()
+	s.hearing.Reset()
+	return text, s.lastHeardAt, s.participant, true
 }
 
 // finishHearing settles the caller's turn: the transcript so far becomes the final one, and
 // the last piece of it is taken for the moment they stopped, since nothing else says.
 func (s *STS) finishHearing() {
 	s.mu.Lock()
-	if !s.listening {
-		s.mu.Unlock()
+	text, stoppedAt, participant, ok := s.drainHearingLocked()
+	if ok {
+		s.heardAt = stoppedAt
+	}
+	s.mu.Unlock()
+	if !ok {
 		return
 	}
-	s.listening = false
-	text := s.hearing.String()
-	s.hearing.Reset()
-	stoppedAt := s.lastHeardAt
-	s.heardAt = stoppedAt
-	participant := s.participant
-	s.mu.Unlock()
-
 	if text != "" {
-		s.emitter.Send(sts.InputTranscript{Participant: participant, Mode: stt.ModeFinal, Text: text})
+		s.emitter.Send(sts.InputTranscript{
+			Participant:      participant,
+			Mode:             stt.ModeFinal,
+			Text:             text,
+			ProviderFinality: sts.FinalityUnspecified,
+			GroupClosed:      true,
+		})
 	}
 	s.emitter.Send(sts.SpeechStopped{Participant: participant, At: stoppedAt})
+}
+
+// flushIncompleteHearing drains any buffered caller transcript when the session ends
+// before a reply settled it, marking capture incomplete so no caller words are lost.
+func (s *STS) flushIncompleteHearing(send func(sts.Event)) {
+	s.mu.Lock()
+	text, _, participant, ok := s.drainHearingLocked()
+	s.mu.Unlock()
+	if ok && text != "" {
+		send(sts.InputTranscript{
+			Participant:      participant,
+			Mode:             stt.ModeFinal,
+			Text:             text,
+			ProviderFinality: sts.FinalityUnspecified,
+			GroupClosed:      true,
+			CaptureStatus:    sts.CaptureIncomplete,
+		})
+	}
 }
 
 // spoke forwards a piece of the model's speech, opening a reply if none is in flight.
