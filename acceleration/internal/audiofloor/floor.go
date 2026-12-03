@@ -287,11 +287,11 @@ func (t *Transcriber) Flush(participant stt.Participant) bool {
 		t.mu.Unlock()
 		return false
 	}
-	utterance, words, ok := t.words.flush()
+	utterance, words, resolvedCut, ok := t.words.flush()
 	if ok {
 		// Prevent a pending finish(epoch) waiter from resurrecting over.words as a duplicate
-		// final after w.flush() resolves its cut channel with empty Words{}.
-		if t.pause.state == pauseEndedAwaitingWords {
+		// final when flush resolved its cut (or flushed the same utterance the pause ended on).
+		if t.pause.state == pauseEndedAwaitingWords && (resolvedCut || (t.pause.ended != nil && t.pause.ended.Utterance == utterance)) {
 			t.pause.state = pauseDone
 		}
 		if t.over.utterance == utterance {
@@ -638,7 +638,7 @@ func (w *spoken) heard(transcript stt.Transcript) (interim stt.Transcript, show,
 	if w.began.IsZero() && text != "" {
 		w.began = time.Now()
 	}
-	if last := len(w.settled) - 1; last >= 0 && run != 0 && w.settled[last].run == run && w.open == "" {
+	if last := len(w.settled) - 1; last >= 0 && run != 0 && w.settled[last].run == run && w.open == "" && !(transcript.Final() && text == "") {
 		// The run its last final settled carries on, restated whole, as a transcriber that took
 		// the end of a run back does, or its final came again: these are its words now.
 		w.settled = w.settled[:last]
@@ -784,7 +784,7 @@ func (w *spoken) take(utterance int64) (Words, bool) {
 // revision alike — for a transcriber session ending before the floor ended the utterance.
 // An in-flight cut waiting for its final is resolved with empty words so its waiter sends
 // nothing, and its utterance number and words are returned for synchronous delivery.
-func (w *spoken) flush() (utterance int64, words Words, ok bool) {
+func (w *spoken) flush() (utterance int64, words Words, resolvedCut, ok bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	utterance = w.utterance
@@ -794,16 +794,17 @@ func (w *spoken) flush() (utterance int64, words Words, ok bool) {
 		}
 		utterance = c.utterance
 		w.cut = nil
+		resolvedCut = true
 		c.said <- Words{}
 	}
 	text := w.textLocked()
 	if text == "" {
-		return 0, Words{}, false
+		return 0, Words{}, resolvedCut, false
 	}
 	words = Words{Text: text, Language: w.language}
 	w.settled, w.open, w.run, w.began = nil, "", 0, time.Time{}
 	w.utterance = utterance + 1
-	return utterance, words, true
+	return utterance, words, resolvedCut, true
 }
 
 // stray says the transcriber has settled words of the utterance being heard, has nothing

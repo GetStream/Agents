@@ -1283,6 +1283,41 @@ func (s *FloorSuite) TestPastWordsEmptyFinalClearsOpenPartial() {
 	s.Zero(run)
 }
 
+// An empty final for the same run number as the last settled run must not erase the
+// already-settled words.
+func (s *FloorSuite) TestEmptyFinalForSameRunPreservesSettledWords() {
+	s.True(s.writes(5, stt.ModeFinal, "hello there"))
+	s.True(s.writes(5, stt.ModeFinal, ""))
+	s.transcriber.words.mu.Lock()
+	got := s.transcriber.words.textLocked()
+	s.transcriber.words.mu.Unlock()
+	s.Equal("hello there", got, "empty final for an already-settled run must not pop settled words")
+}
+
+// When an earlier utterance's cut was already delivered (w.cut == nil) while finish(epoch)
+// is still awaiting settle, Flush of the next utterance must not mark the earlier pause done
+// and swallow the already-cut utterance's final.
+func (s *FloorSuite) TestFlushOfNextUtteranceDoesNotSwallowAlreadyCutPause() {
+	participant := stt.Participant{ID: "p"}
+	s.transcriber.mu.Lock()
+	s.transcriber.pause.state = pauseEndedAwaitingWords
+	s.transcriber.pause.ended = &Ruled{Utterance: 1}
+	s.transcriber.mu.Unlock()
+
+	s.transcriber.words.mu.Lock()
+	s.transcriber.words.utterance = 2
+	s.transcriber.words.settled = []settledRun{{run: 2, text: "next turn words"}}
+	s.transcriber.words.mu.Unlock()
+
+	s.True(s.transcriber.Flush(participant))
+	s.Equal("next turn words", s.final().Text)
+
+	s.transcriber.mu.Lock()
+	state := s.transcriber.pause.state
+	s.transcriber.mu.Unlock()
+	s.Equal(pauseEndedAwaitingWords, state, "flushing utterance 2 must not mark utterance 1's pause done")
+}
+
 // Close running concurrently with ProcessAudio must not race WaitGroup.Add against
 // WaitGroup.Wait or panic.
 func (s *FloorSuite) TestCloseDuringConcurrentProcessAudioDoesNotRaceWaitGroup() {
