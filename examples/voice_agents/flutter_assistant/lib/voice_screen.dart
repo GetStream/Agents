@@ -189,7 +189,7 @@ class _VoiceScreenState extends State<VoiceScreen> with WidgetsBindingObserver {
         // The card over the call shows the chat session's first question.
         ..add(session.approvals.stream.listen((_) => setState(() {})))
         ..add(voice.call.stream.listen(_callChanged))
-        ..add(voice.isMuted.stream.listen((_) => setState(() {})))
+        // The camera's preview and the failure line come and go in this screen's layout.
         ..add(voice.isCameraEnabled.stream.listen((_) => setState(() {})))
         ..add(voice.failure.stream.listen((_) => setState(() {})));
       // The call's session is attached: the controls and the status read it.
@@ -601,29 +601,42 @@ class _CallControls extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // Rebuilt by the screen when the call is joined or left.
     final joined = voice.call.value != null;
-    final muted = voice.isMuted.value;
-    final camera = voice.isCameraEnabled.value;
     final icons = context.streamIcons;
     return Row(
       mainAxisAlignment: MainAxisAlignment.center,
       spacing: 24,
       children: [
-        StreamButton.icon(
-          style: .secondary,
-          size: .large,
-          isSelected: camera,
-          tooltip: camera ? 'Stop showing Juno' : 'Show Juno the camera',
-          onPressed: joined ? onCamera : null,
-          icon: Icon(camera ? icons.videoFill : icons.videoOffFill),
+        StreamBuilder(
+          stream: voice.isCameraEnabled.stream,
+          initialData: voice.isCameraEnabled.value,
+          builder: (context, snapshot) {
+            final camera = snapshot.requireData;
+            return StreamButton.icon(
+              style: .secondary,
+              size: .large,
+              isSelected: camera,
+              tooltip: camera ? 'Stop showing Juno' : 'Show Juno the camera',
+              onPressed: joined ? onCamera : null,
+              icon: Icon(camera ? icons.videoFill : icons.videoOffFill),
+            );
+          },
         ),
-        StreamButton.icon(
-          style: .secondary,
-          size: .large,
-          isSelected: muted,
-          tooltip: muted ? 'Unmute' : 'Mute',
-          onPressed: joined ? () => voice.setMuted(!muted) : null,
-          icon: Icon(muted ? icons.voiceOffFill : icons.voiceFill),
+        StreamBuilder(
+          stream: voice.isMuted.stream,
+          initialData: voice.isMuted.value,
+          builder: (context, snapshot) {
+            final muted = snapshot.requireData;
+            return StreamButton.icon(
+              style: .secondary,
+              size: .large,
+              isSelected: muted,
+              tooltip: muted ? 'Unmute' : 'Mute',
+              onPressed: joined ? () => voice.setMuted(!muted) : null,
+              icon: Icon(muted ? icons.voiceOffFill : icons.voiceFill),
+            );
+          },
         ),
         StreamButton.icon(
           style: .destructive,
