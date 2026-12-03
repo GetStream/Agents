@@ -224,7 +224,7 @@ type graph struct {
 	scheme core.Scheme
 }
 
-// graphOf is the graph of connection, whose credential scheme puts on each request.
+// graphOf returns the graph of connection, using scheme to put its credential on each request.
 func (b *Bridge) graphOf(connection store.ConnectorConnection, scheme core.Scheme) graph {
 	ref := core.ConnectionRef{CustomerID: connection.CustomerID, ConnectionID: connection.ID}
 	return graph{client: b.transports.Client(ref, scheme), ref: ref, scheme: scheme}
@@ -298,14 +298,14 @@ func (b *Bridge) readTemplate(ctx context.Context, line graph, thread store.Chan
 		name, language, maxTemplatePages))
 }
 
-// nextPage is the URL of the page after answer, or "" on the last page. Meta writes it as a whole
-// URL, and the token goes with it, so only Graph's own host over HTTPS is followed.
-//
-// Graph's paging links repeat the request's query, such as its limit
-// (https://developers.facebook.com/docs/graph-api/results), and Graph's own examples send the token
-// as access_token in the query. The bridge sends it in the Authorization header, and Meta's links
-// then hold no token, but an access_token in one is dropped anyway, so no error or log line that
-// names the URL can hold a token.
+// nextPage is the URL of the page after answer, or "" on the last page.
+// Meta writes it as a whole URL and the bridge sends its token to it, so only Graph's own host
+// over HTTPS is followed.
+// Graph's paging links repeat the request's query (https://developers.facebook.com/docs/graph-api/results),
+// and Graph's own examples put the token in it as access_token. The bridge sends the token in the
+// Authorization header, so Meta's links should hold none.
+// An access_token in a link is dropped anyway, and a query that cannot be read is refused, so no
+// error or log line that names the URL can hold a token.
 func nextPage(answer []byte) (string, error) {
 	var page struct {
 		Paging struct {
