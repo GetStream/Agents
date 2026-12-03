@@ -876,7 +876,7 @@ func documentHandWritten(api huma.API) {
 		Security: []map[string][]string{},
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The message is queued, or was already delivered, or its copies are deleted, or is not one to act on"},
-			"400": {Description: "Deliveries are not configured, or this router does not serve the app. The body is not a message event with its app, or it is a new message without an id"},
+			"400": {Description: "The router refuses the delivery. Deliveries are not configured, this router does not serve the app, or the body is not correct. A correct body is a message event with its app, and a new message has an id"},
 			"401": {Description: "The delivery is not signed by Stream"},
 			"413": {Description: "The delivery is too large"},
 			"503": {Description: "The router does not know its own Stream app yet, or could not queue the message or delete its copies; Stream retries"},

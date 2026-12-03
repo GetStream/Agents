@@ -116,7 +116,7 @@ Never return `errors.New` for a client error, and never import `internal/api`.
 
 Write the message and select the code as "Messages for a caller" in `.claude/skills/go/errors.md`
 tells. An existing error keeps its code and status unless the task says to change them. One code
-has one status. A resource that does not exist is a 404 `not_found`. A 404 has no other code.
+has one status. A resource in the path that does not exist is a 404 `not_found`. A 404 has no other code.
 A feature that the deployment does not have is a 400 `not_configured`. A wrong state is a 409:
 `conflict`, or a code of its own when the caller must act first.
 Declare a new code in `internal/api/apierr/codes.go`, and give it a short alias name in `apierror.go`.

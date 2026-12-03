@@ -19595,7 +19595,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Deliveries are not configured, or this router does not serve the app. The body is not a message event with its app, or it is a new message without an id */
+            /** @description The router refuses the delivery. Deliveries are not configured, this router does not serve the app, or the body is not correct. A correct body is a message event with its app, and a new message has an id */
             readonly 400: {
                 headers: {
                     readonly [name: string]: unknown;
