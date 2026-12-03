@@ -1622,8 +1622,7 @@ func (c Config) validateShard() error {
 // and their keys live in Postgres. A fixed user token is the deployment's own, and the voice
 // edge would prefer it to a token of the app a session is in. And the customer picks whose
 // stored Stream secret mints a caller's tokens, so it has to be one nobody could name for
-// themselves: noauth, and a proxy that does not declare kinds, take it from the caller's own
-// X-Customer-Id.
+// themselves: noauth takes it from the app_id of a token the caller writes itself.
 func (c Config) validateAppTenancy() error {
 	if c.Postgres.DSN == "" {
 		return fmt.Errorf("config: stream.tenancy=%s keeps every app's server token in Postgres: set postgres.dsn", TenancyApp)
