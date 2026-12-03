@@ -723,7 +723,7 @@ func (r *Runner) classify(ctx context.Context, claimed store.Classifying) error 
 // unanswered settles an answered call nobody spoke on like a dial nobody picked up: the next
 // attempt goes on schedule.
 func (r *Runner) unanswered(ctx context.Context, sequence Sequence, hours CallingHours, zone *time.Location, contact store.Contact, attempt store.CampaignAttempt) error {
-	settle := afterSilence(sequence, hours, zone, contact, attempt.StartedAt, r.now())
+	settle := afterSilence(sequence, hours, zone, contact, attempt.StartedAt)
 	settle.LeaseUntil = contact.LeaseUntil
 	return r.store.CampaignContacts.ClassifyAndSettle(ctx, r.owner, store.Classification{AttemptID: attempt.ID, Outcome: OutcomeNoResponse},
 		contact.ID, settle)

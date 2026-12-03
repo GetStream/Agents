@@ -67,15 +67,10 @@ const (
 	// defaultQueue is a queue of its own: an asynq worker given a task it has no handler for
 	// fails it, so the files and the urls are not read from one queue.
 	defaultQueue = "knowledge-files"
-	// readTimeout is reading the file, then every picture in it four at a time.
-	readTimeout = 30 * time.Minute
 	// overtakenTimeout bounds what a read does with passages of a document that was removed.
 	overtakenTimeout = 30 * time.Second
 	// writeAttempts bounds a read whose passages are met by removals or by older reads.
 	writeAttempts = 3
-	// maxRetry is how many more times a read that failed for a reason that may pass is tried
-	// before the document is marked failed.
-	maxRetry = 3
 	// concurrency is how many files are read at once. A PDF is read in an engine of its own
 	// with up to 512 MiB, so few.
 	concurrency = 2

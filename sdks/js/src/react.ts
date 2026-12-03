@@ -23,11 +23,23 @@ import { useStateStore } from "@stream-io/state-store/react-bindings";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { AgentChat, AgentChatMessage } from "./agent-chat.js";
+import type { Turn } from "./conversation.js";
 import type { Session, SessionEvent } from "./session.js";
 import type { SessionState, ToolCall } from "./state-types.js";
 import { Tools, type Tool } from "./tools.js";
 
 export { useStateStore };
+
+const EMPTY_TURNS: readonly Turn[] = Object.freeze([]);
+const turnsOf = ({ turns }: SessionState) => ({ turns });
+
+/**
+ * The live conversation transcript — both the caller's speech as it arrives (`interim: true`,
+ * then settled) and the agent's streaming replies — in chronological order.
+ */
+export function useTranscript(session: Session | undefined): readonly Turn[] {
+  return useStateStore(session?.state, turnsOf)?.turns ?? EMPTY_TURNS;
+}
 
 /** What a selector picks: an object or an array of values, each compared by identity. */
 type Selection = Readonly<Record<string, unknown>> | readonly unknown[];

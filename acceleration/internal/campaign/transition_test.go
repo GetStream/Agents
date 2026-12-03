@@ -108,12 +108,12 @@ func (s *TransitionSuite) TestAnAnsweredCallWaitsForItsOutcome() {
 }
 
 func (s *TransitionSuite) TestSilenceIsUnansweredWithoutADoubleDial() {
-	settle := afterSilence(s.sequence(true), s.hours, s.chicago, s.contact(1), s.at(2, 10, 0), s.at(2, 10, 1))
+	settle := afterSilence(s.sequence(true), s.hours, s.chicago, s.contact(1), s.at(2, 10, 0))
 	s.Equal(store.Enrolled, settle.Stage)
 	s.Equal(2, settle.Attempt)
 	s.True(s.at(5, 10, 0).Equal(*settle.NextAttemptAt))
 
-	last := afterSilence(s.sequence(true), s.hours, s.chicago, s.contact(4), s.at(2, 10, 0), s.at(2, 10, 1))
+	last := afterSilence(s.sequence(true), s.hours, s.chicago, s.contact(4), s.at(2, 10, 0))
 	s.Equal(store.ContactCompleted, last.Stage)
 	s.Equal(OutcomeNoResponse, last.Outcome)
 }
