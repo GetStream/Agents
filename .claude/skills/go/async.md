@@ -195,8 +195,10 @@ _, err := c.tasks.Publish(ctx, omnitasks.SummarizeEpisode{
 ```
 
 New and existing domain services publish, inspect, and cancel tasks through `tasks.Manager`
-(`asyncRuntime.Manager()` or `tasks.NewManager(dispatcher)`). `tasks.RawEnqueuer` is reserved
-for peer-forwarded shard dispatch (`internal/tasks/taskpeer`, mounted on `/internal/tasks/enqueue`).
+(`asyncRuntime.Manager()` or `tasks.NewManager(dispatcher)`). To queue a task in the shard it
+belongs in, publish it with `tasks.InShards(shards, strict)`: the router's manager is wrapped by
+`internal/tasks/shardroute`, which sends it to a router of that shard. `tasks.RawEnqueuer` is
+reserved for that router's side (`shardroute.Receiver`, mounted on `/internal/tasks/enqueue`).
 `internal/tasks` does not import asynq: the Redis backend and `Runtime` live in `internal/tasks/asynqbackend`, which only
 `cmd/router` and tests build.
 

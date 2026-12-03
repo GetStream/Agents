@@ -98,6 +98,12 @@ type EnqueueOptions struct {
 	ProcessAt time.Time
 	UniqueTTL time.Duration
 	Retention time.Duration
+	// Shards are the shards the task belongs in, tried in order; empty is this node's
+	// shard. Only a Manager that routes by shard (internal/tasks/shardroute) reads them.
+	Shards []string
+	// Strict refuses the task with ErrShardUnavailable when none of Shards takes it,
+	// instead of queuing it on this node's shard.
+	Strict bool
 }
 
 // Option configures a single task enqueue or task defaults.
@@ -106,6 +112,14 @@ type Option func(*EnqueueOptions)
 // WithQueue overrides the task's default queue.
 func WithQueue(q Queue) Option {
 	return func(o *EnqueueOptions) { o.Queue = q }
+}
+
+// InShards places the task in the first of shards that takes it (EnqueueOptions.Shards).
+func InShards(shards []string, strict bool) Option {
+	return func(o *EnqueueOptions) {
+		o.Shards = shards
+		o.Strict = strict
+	}
 }
 
 // WithTaskID sets a deterministic task ID; enqueueing a second pending, scheduled,
@@ -223,6 +237,9 @@ var (
 	ErrUnknownTaskType = errors.New("tasks: unknown task type")
 	// ErrTaskNotFound is returned when inspecting or cancelling an unknown task ID.
 	ErrTaskNotFound = errors.New("tasks: task not found")
+	// ErrShardUnavailable is returned for a task placed with InShards(..., true) that none
+	// of its shards could take.
+	ErrShardUnavailable = errors.New("tasks: no shard the task belongs in could take it")
 
 	errSkipRetry = errors.New("skip retry for the task")
 )

@@ -5,7 +5,6 @@ package api
 import (
 	"context"
 	"log/slog"
-	"net/http/httptest"
 	"testing"
 
 	"github.com/google/uuid"
@@ -14,58 +13,74 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/node"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks/taskpeer"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks/shardroute"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks/taskstest"
 )
 
-// TaskDispatchSuite runs DispatchToShard against a real node directory.
-type TaskDispatchSuite struct {
+// TaskShardSuite queues tasks through a router's own task manager, on a real node directory.
+type TaskShardSuite struct {
 	RouterSuite
 }
 
-func TestTaskDispatchSuite(t *testing.T) {
-	runSuite(t, new(TaskDispatchSuite))
+func TestTaskShardSuite(t *testing.T) {
+	runSuite(t, new(TaskShardSuite))
 }
 
-// queuesHere has the suite's router queue its own tasks on a runner the test reads.
-func (s *TaskDispatchSuite) queuesHere() *taskstest.Runner {
-	local := taskstest.New(s.T(), taskstest.Manual())
-	tasks.RegisterFunc(local.Registry(), func(context.Context, chatinboundtasks.DispatchMessage) error { return nil })
-	original := s.router.tasks
-	s.router.tasks = tasks.NewManager(local)
-	s.T().Cleanup(func() { s.router.tasks = original })
-	return local
+// queue is a runner that takes chat messages.
+func (s *TaskShardSuite) queue() *taskstest.Runner {
+	runner := taskstest.New(s.T(), taskstest.Manual())
+	tasks.RegisterFunc(runner.Registry(), func(context.Context, chatinboundtasks.DispatchMessage) error { return nil })
+	return runner
 }
 
-func (s *TaskDispatchSuite) TestATaskForAnotherShardIsQueuedByARouterOfThatShard() {
-	local := s.queuesHere()
-	remote := taskstest.New(s.T(), taskstest.Manual())
-	tasks.RegisterFunc(remote.Registry(), func(context.Context, chatinboundtasks.DispatchMessage) error { return nil })
-	peer, err := NewServer(Options{Routers: s.modalities, TaskPeer: taskpeer.NewHandler(remote), Logger: slog.New(slog.DiscardHandler)})
-	s.Require().NoError(err)
+// nodeIn is a router in shard that queues its own tasks on runner, and whose task route
+// queues what other routers send it on received.
+func (s *TaskShardSuite) nodeIn(shard string, runner, received *taskstest.Runner) *Server {
+	logger := slog.New(slog.DiscardHandler)
+	listener := s.unstartedNode()
+	options := Options{
+		Routers:   s.modalities,
+		Tasks:     tasks.NewManager(runner),
+		Directory: s.nodeDirectory(listener, shard, logger),
+		Secrets:   s.sealer,
+		Logger:    logger,
+	}
+	if received != nil {
+		options.TaskReceiver = shardroute.NewReceiver(received)
+	}
+	server := s.newNode(shard, logger, options)
 	_, accepted := s.sealer.Derive(node.CredentialPurpose)
-	listener := httptest.NewServer(node.Serve(peer.Handler(), accepted))
+	listener.Config.Handler = node.Serve(server.Handler(), accepted)
+	listener.Start()
 	s.T().Cleanup(listener.Close)
-	shard := "taskpeer-" + uuid.NewString()
-	s.nodeDirectory(listener, shard, slog.New(slog.DiscardHandler))
+	return server
+}
 
-	err = s.router.DispatchToShard(s.T().Context(), placement{shards: []string{shard}, strict: true}, "chat inbound",
-		chatinboundtasks.DispatchMessage{StreamAppPK: 1, MessageID: "m1"})
+func (s *TaskShardSuite) TestAMessageForAnotherShardIsQueuedByARouterOfThatShard() {
+	local, remote := s.queue(), s.queue()
+	here := s.nodeIn("here-"+uuid.NewString(), local, nil)
+	there := "there-" + uuid.NewString()
+	s.nodeIn(there, s.queue(), remote)
+
+	_, err := here.tasks.Publish(s.T().Context(), chatinboundtasks.DispatchMessage{StreamAppPK: 1, MessageID: "m1"},
+		tasks.InShards([]string{there}, true))
 
 	s.Require().NoError(err)
 	s.Equal(1, remote.PendingCount())
 	s.Equal(0, local.PendingCount())
 }
 
-func (s *TaskDispatchSuite) TestATaskForAShardWithNoRouterUpIsQueuedHereAndCounted() {
-	local := s.queuesHere()
-	shard := "taskpeer-" + uuid.NewString()
-	before := testutil.ToFloat64(shardFallbacks.WithLabelValues(shard, "chat inbound"))
+func (s *TaskShardSuite) TestAMessageForAShardWithNoRouterUpIsQueuedHereAndCounted() {
+	local := s.queue()
+	here := s.nodeIn("here-"+uuid.NewString(), local, nil)
+	nowhere := "nowhere-" + uuid.NewString()
+	work := string(chatinboundtasks.TypeDispatchMessage)
+	before := testutil.ToFloat64(shardFallbacks.WithLabelValues(nowhere, work))
 
-	err := s.router.DispatchToShard(s.T().Context(), placement{shards: []string{shard}}, "chat inbound",
-		chatinboundtasks.DispatchMessage{StreamAppPK: 1, MessageID: "m2"})
+	_, err := here.tasks.Publish(s.T().Context(), chatinboundtasks.DispatchMessage{StreamAppPK: 1, MessageID: "m2"},
+		tasks.InShards([]string{nowhere}, false))
 
 	s.Require().NoError(err)
 	s.Equal(1, local.PendingCount())
-	s.Equal(before+1, testutil.ToFloat64(shardFallbacks.WithLabelValues(shard, "chat inbound")))
+	s.Equal(before+1, testutil.ToFloat64(shardFallbacks.WithLabelValues(nowhere, work)))
 }

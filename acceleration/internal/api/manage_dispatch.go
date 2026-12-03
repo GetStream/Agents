@@ -1,13 +1,12 @@
 package api
 
 import (
-	"context"
 	"errors"
 	"net/http"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/node"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks/taskpeer"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks/shardroute"
 )
 
 // serveTaskPeer queues a task that a router of another shard forwarded here. Only
@@ -18,12 +17,12 @@ func (s *Server) serveTaskPeer(w http.ResponseWriter, r *http.Request) {
 		writeError(w, notFound("no such route"))
 		return
 	}
-	if s.taskPeer == nil {
+	if s.taskReceiver == nil {
 		writeError(w, unavailable("this router has no async dispatcher, so it cannot take the task; send it to a router in the shard that runs async tasks"))
 		return
 	}
-	enqueued, err := s.taskPeer.Enqueue(r.Context(), r.Body)
-	if refused, ok := errors.AsType[*taskpeer.RefusedError](err); ok {
+	enqueued, err := s.taskReceiver.Enqueue(r.Context(), r.Body)
+	if refused, ok := errors.AsType[*shardroute.RefusedError](err); ok {
 		writeError(w, invalidRequest(refused.Message))
 		return
 	}
@@ -35,21 +34,13 @@ func (s *Server) serveTaskPeer(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, enqueued)
 }
 
-// DispatchToShard queues task onto the target shard's broker: directly via s.tasks when the
-// target matches this shard, or via a peer-forwarded RPC to a router in the target shard.
-func (s *Server) DispatchToShard(ctx context.Context, place placement, work string, task tasks.Task, opts ...tasks.Option) error {
-	d := taskpeer.Dispatcher{
-		Tasks:      s.tasks,
-		Forwarder:  s.forwarder,
-		Logger:     s.logger,
-		OnFallback: s.doneHere,
-	}
-	// A nil *node.Directory in the interface would not compare equal to nil.
-	if s.directory != nil {
-		d.Directory = s.directory
-	}
-	err := d.Dispatch(ctx, taskpeer.Placement{Shards: place.shards, Strict: place.strict}, work, task, opts...)
-	if errors.Is(err, taskpeer.ErrResidencyDown) {
+// queued is a hook's outcome of queuing a message: one already queued is done, and one
+// that no shard of its residency could take is errResidencyDown.
+func queued(err error) error {
+	switch {
+	case errors.Is(err, tasks.ErrTaskIDConflict), errors.Is(err, tasks.ErrDuplicateTask):
+		return nil
+	case errors.Is(err, tasks.ErrShardUnavailable):
 		return errResidencyDown
 	}
 	return err
