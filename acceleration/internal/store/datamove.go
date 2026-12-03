@@ -1126,6 +1126,8 @@ func rowKey(table string, keys []string, row json.RawMessage) (string, error) {
 }
 
 // keyOf is the JSON object that holds only the key columns of an imported row, as {"id":"config-1"}.
+// rowKey puts it in the error that names a row. The upsert sends it to Postgres in place of the
+// row, to look up the row it replaces, since the row can be as large as an import line.
 func keyOf(table string, keys []string, row json.RawMessage) (json.RawMessage, error) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(row, &fields); err != nil {
@@ -1142,10 +1144,39 @@ func keyOf(table string, keys []string, row json.RawMessage) (json.RawMessage, e
 	return encoded, nil
 }
 
+// cachedColumns are, for each table whose rows are cached by their id and something else they
+// hold, the columns of a row that cachedKeys reads, and the keys it names from them. A write
+// forgets those keys, so it must read back exactly these columns: cachedRow is built from the
+// same list. binding_providers is not a column but the providers of a voice's bindings, whose ids
+// are cached under the voice (VoiceBindings.GetReady) and read only while it is not deleted.
+var cachedColumns = map[string]struct {
+	columns []string
+	keys    func(customerID string, fields map[string]any) []string
+}{
+	"agent_configs": {[]string{"id", "name"}, func(customerID string, fields map[string]any) []string {
+		return []string{agentConfigKey(customerID, textOf(fields, "id")), agentConfigNameKey(customerID, textOf(fields, "name"))}
+	}},
+	"router_configs": {[]string{"id", "name"}, func(customerID string, fields map[string]any) []string {
+		return []string{routerConfigKey(customerID, textOf(fields, "id")), routerConfigNameKey(customerID, textOf(fields, "name"))}
+	}},
+	"skills": {[]string{"config_id"}, func(customerID string, fields map[string]any) []string {
+		return []string{skillsKey(customerID, textOf(fields, "config_id"))}
+	}},
+	"voices": {[]string{"id", "name", "binding_providers"}, func(customerID string, fields map[string]any) []string {
+		keys := []string{voiceKey(customerID, textOf(fields, "id")), voiceNameKey(customerID, textOf(fields, "name"))}
+		providers, _ := fields["binding_providers"].([]any)
+		for _, provider := range providers {
+			keys = append(keys, voiceBindingKey(customerID, textOf(fields, "id"), fmt.Sprint(provider)))
+		}
+		return keys
+	}},
+}
+
 // cachedByID is whether a moved table's rows are cached by their id and something else they
 // hold, which a write can change.
 func cachedByID(table string) bool {
-	return slices.Contains([]string{"agent_configs", "router_configs", "skills", "voices"}, table)
+	_, cached := cachedColumns[table]
+	return cached
 }
 
 // readCached is whether a moved table's rows are read through a cache (cachedKeys). Every such
@@ -1154,20 +1185,30 @@ func readCached(table string) bool {
 	return cachedByID(table) || table == "policies" || table == "users"
 }
 
-// cachedRow is the part of a row of a cachedByID table, as relation names it in a write, that
-// cachedKeys reads. It leaves the rest of the row out, since an agent config's instructions can be
-// as large as an import line and would come back from Postgres twice for nothing. A voice's carries
-// the providers of its bindings, whose ids are cached under the voice (VoiceBindings.GetReady) and
-// read only while it is not deleted.
+// cachedRow is the SQL for the part of a row of a cachedByID table that cachedKeys reads, which is
+// the columns listed in cachedColumns. A write returns this instead of the whole row, because an
+// agent config's instructions can be as large as an import line, and the row would come back from
+// Postgres twice for nothing. relation is the table or alias the row is read from.
 func cachedRow(table, relation string) string {
-	switch table {
-	case "skills":
-		return fmt.Sprintf("jsonb_build_object('config_id', %s.config_id)", relation)
-	case "voices":
-		return fmt.Sprintf("jsonb_build_object('id', %[1]s.id, 'name', %[1]s.name, 'binding_providers',"+
-			" ARRAY(SELECT vb.provider FROM voice_bindings AS vb WHERE vb.voice_id = %[1]s.id))", relation)
+	parts := make([]string, 0, 2*len(cachedColumns[table].columns))
+	for _, column := range cachedColumns[table].columns {
+		value := relation + "." + column
+		if column == "binding_providers" {
+			value = fmt.Sprintf("ARRAY(SELECT vb.provider FROM voice_bindings AS vb WHERE vb.voice_id = %s.id)", relation)
+		}
+		parts = append(parts, "'"+column+"'", value)
 	}
-	return fmt.Sprintf("jsonb_build_object('id', %[1]s.id, 'name', %[1]s.name)", relation)
+	return "jsonb_build_object(" + strings.Join(parts, ", ") + ")"
+}
+
+// textOf is the text a column of a decoded row is written as, which is empty when it is absent or
+// null. The columns are text, which jsonb_populate_record also fills from a number, so a number
+// is read as the text it is written as.
+func textOf(fields map[string]any, column string) string {
+	if value, found := fields[column]; found && value != nil {
+		return fmt.Sprint(value)
+	}
+	return ""
 }
 
 // cachedKeys are the cached values a row of a moved table, as row reads under customerID, is read
@@ -1184,37 +1225,17 @@ func cachedKeys(customerID, table string, row []byte) []string {
 	if len(row) == 0 {
 		return nil
 	}
-	// The columns are text, which jsonb_populate_record also fills from a number, so a value is
-	// read as the text it is written as. A row that is not a JSON object was refused before it
-	// was written.
+	// A row that is not a JSON object was refused before it was written.
 	var fields map[string]any
 	decoder := json.NewDecoder(bytes.NewReader(row))
 	decoder.UseNumber()
 	if decoder.Decode(&fields) != nil {
 		return nil
 	}
-	text := func(column string) string {
-		if value, found := fields[column]; found && value != nil {
-			return fmt.Sprint(value)
-		}
-		return ""
+	if table == "users" {
+		return []string{userKey(customerID, textOf(fields, "id")), mintedKey(customerID, textOf(fields, "id"))}
 	}
-	switch table {
-	case "agent_configs":
-		return []string{agentConfigKey(customerID, text("id")), agentConfigNameKey(customerID, text("name"))}
-	case "router_configs":
-		return []string{routerConfigKey(customerID, text("id")), routerConfigNameKey(customerID, text("name"))}
-	case "voices":
-		keys := []string{voiceKey(customerID, text("id")), voiceNameKey(customerID, text("name"))}
-		providers, _ := fields["binding_providers"].([]any)
-		for _, provider := range providers {
-			keys = append(keys, voiceBindingKey(customerID, text("id"), fmt.Sprint(provider)))
-		}
-		return keys
-	case "users":
-		return []string{userKey(customerID, text("id")), mintedKey(customerID, text("id"))}
-	}
-	return []string{skillsKey(customerID, text("config_id"))}
+	return cachedColumns[table].keys(customerID, fields)
 }
 
 // validated is a model that refuses a row the API would not store.
