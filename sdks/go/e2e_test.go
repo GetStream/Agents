@@ -462,14 +462,16 @@ func TestASessionIsRecordedAndCanBeReadBack(t *testing.T) {
 	}
 
 	// The router writes a session's row after the session opens, and a router in another shard
-	// lists it from a copy, so the first read can come before the session is in the list.
-	deadline := time.After(sessionListedWithin)
+	// lists it from a copy, so the first read can come before the session is in the list. The
+	// deadline covers the reads too: a read that hangs ends the test at the deadline.
+	ctx, cancel := context.WithTimeout(t.Context(), sessionListedWithin)
+	defer cancel()
 	poll := time.NewTicker(time.Second)
 	defer poll.Stop()
 	for {
-		listed, err := client.QuerySessionsWithResponse(t.Context(), acceleration.SessionQuery{})
+		listed, err := client.QuerySessionsWithResponse(ctx, acceleration.SessionQuery{})
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("%s was not found in the session list within %s: %v", session.ID(), sessionListedWithin, err)
 		}
 		if listed.JSON200 == nil {
 			t.Fatalf("the router answered %s: %s", listed.Status(), listed.Body)
@@ -482,7 +484,7 @@ func TestASessionIsRecordedAndCanBeReadBack(t *testing.T) {
 
 		select {
 		case <-poll.C:
-		case <-deadline:
+		case <-ctx.Done():
 			t.Fatalf("%s is not among the sessions the router lists, even %s after it opened (the last page held %d)",
 				session.ID(), sessionListedWithin, len(listed.JSON200.Items))
 		}
