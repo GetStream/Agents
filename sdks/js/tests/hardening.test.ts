@@ -116,6 +116,17 @@ describe("production hardening", () => {
     assert.deepEqual(session.state.getLatestValue().connection, { kind: "disconnected", reason: "closed" });
   });
 
+  it("accepts shutdown when a router that is not updated already stopped the session", async () => {
+    const session = await Session.open(api, {}, { watch: false });
+    router.serve("POST", "/v1/agents/sessions/session-1/stop", {
+      status: 404,
+      body: { error: { message: "no such session", type: "not_found", code: "session_not_found" } },
+    });
+    await session.close();
+    assert.equal(isLive(session.state.getLatestValue()), false);
+    assert.deepEqual(session.state.getLatestValue().connection, { kind: "disconnected", reason: "closed" });
+  });
+
   it("does not take a proxy's 404 for the router having stopped the session", async () => {
     const session = await Session.open(api, {}, { watch: false });
     router.serve("POST", "/v1/agents/sessions/session-1/stop", {
