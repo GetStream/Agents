@@ -607,6 +607,56 @@ func (s *SessionCreateSuite) TestAPriorityListOfModelsTheCustomerDoesNotHoldIsRe
 	s.Contains(failure, "custom/"+second+`" is not one of this customer's models`)
 }
 
+func (s *SessionCreateSuite) TestARequestRefusedForACallersMistakeIsAnsweredAsBeforeAndLogsWhy() {
+	logged := &lockedLog{}
+	node, _, _ := s.otherNodeHolding(nil, s.sealer, slog.New(NewLogHandler(slog.NewTextHandler(logged, nil))))
+	first, second := "not-there-"+s.utils.uuid(), "gone-"+s.utils.uuid()
+	request := textSession(nil)
+	request.ConfigId = s.priorityListAgent("custom/"+first, "custom/"+second)
+	secret := "brief-" + s.utils.uuid()
+	request.Instructions = &secret
+
+	status, failure := s.serverClient.on(node).failure(http.MethodPost, "/v1/agents/sessions", request)
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Contains(failure, "custom/"+first+`" is not one of this customer's models`)
+	line := ""
+	for _, candidate := range strings.Split(logged.String(), "\n") {
+		if strings.Contains(candidate, `msg="a session create was refused for a mistake in the request"`) {
+			s.Empty(line, "the refusal is logged once")
+			line = candidate
+		}
+	}
+	s.Require().NotEmpty(line, "the refusal is not logged")
+	s.Contains(line, " app_id="+s.customerID()+" ")
+	s.Contains(line, " code=invalid_request ")
+	s.Regexp(` request_id=\S+ `, line)
+	s.Contains(line, "custom/"+first)
+	s.NotContains(logged.String(), secret, "a request body is never logged")
+}
+
+// A guest sets the length of a tool's name, and the refusal quotes it, so the line holds a cut of it.
+func (s *SessionCreateSuite) TestAGuestsLongToolNameIsCutInTheRefusalLine() {
+	logged := &lockedLog{}
+	node, _, _ := s.otherNodeHolding(nil, s.sealer, slog.New(slog.NewTextHandler(logged, nil)))
+	name := "t" + strings.Repeat("a", 512*1024)
+
+	status, _ := s.guestClient.on(node).failure(http.MethodPost, "/v1/agents/sessions", map[string]any{
+		"text": true, "incognito": true,
+		"tools": []map[string]any{{"name": name, "description": ""}},
+	})
+
+	s.Equal(http.StatusBadRequest, status)
+	line := ""
+	for _, candidate := range strings.Split(logged.String(), "\n") {
+		if strings.Contains(candidate, `msg="a session create was refused for a mistake in the request"`) {
+			line = candidate
+		}
+	}
+	s.Require().NotEmpty(line, "the refusal is not logged")
+	s.Less(len(line), 8192)
+}
+
 func (s *SessionCreateSuite) TestARoleOutsideUserAndAssistantIsRefused() {
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/sessions", map[string]any{
 		"text": true, "incognito": true, "llm": "recites/recites-model",

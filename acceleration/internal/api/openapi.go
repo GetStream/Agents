@@ -402,28 +402,22 @@ func (s *Server) newAPI(router chi.Router) huma.API {
 
 // deps is what this server's controllers run on.
 func (s *Server) deps() deps.Container {
-	return deps.Container{
-		SessionManager: s.sessions,
-		Database:       s.store,
-		StreamClients:  s.stream,
-		UserTeams:      s.userTeams,
-		TaskManager:    s.tasks,
-		Log:            s.logger,
-	}
+	return deps.New(deps.Options{
+		Sessions:  s.sessions,
+		Store:     s.store,
+		Stream:    s.stream,
+		UserTeams: s.userTeams,
+		Tasks:     s.tasks,
+		Logger:    s.logger,
+	})
 }
 
 func (s *Server) sessionDeps() sessions.Deps {
-	return sessions.Deps{
-		Container:        s.deps(),
-		AudioFloorClient: s.audioFloor,
-	}
+	return sessions.NewDeps(s.deps(), s.audioFloor)
 }
 
 func (s *Server) simulationDeps() simulations.Deps {
-	return simulations.Deps{
-		Container:        s.deps(),
-		SimulationRunner: s.simulations,
-	}
+	return simulations.NewDeps(s.deps(), s.simulations)
 }
 
 // requireCustomer answers a request nobody authenticated with a 401 before its input is

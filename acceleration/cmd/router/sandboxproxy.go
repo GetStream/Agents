@@ -111,6 +111,10 @@ func serveSandboxProxy(proxy *egress.Proxy, addr string, fd int, publicURL strin
 	// start serves on listener; mu is held.
 	start := func(listener net.Listener) {
 		serving = listener
+		// A client that does not read what the listener writes must not hold its connection: a write that waits the
+		// proxy's send timeout with no byte taken ends it, until the connection's tunnel opens. It sits below TLS, so
+		// it also times what TLS writes on its own.
+		listener = proxy.Listener(listener)
 		if secure {
 			listener = tls.NewListener(listener, proxy.ListenerTLS(public.Hostname()))
 		}

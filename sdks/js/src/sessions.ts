@@ -2,7 +2,7 @@ import type { Client, Schemas } from "./client.js";
 import { checkTeam } from "./backend.js";
 import { ConfigurationError, NoCallError } from "./errors/index.js";
 import { Responses } from "./responses.js";
-import { Session, type ForkOptions, type ResumeOptions, type SessionOptions } from "./session.js";
+import { Session, type ForkOptions, type AttachOptions, type SessionOptions } from "./session.js";
 
 /**
  * What a session can be opened with, beyond which agent is holding it.
@@ -197,7 +197,7 @@ export class Sessions {
    * tool, so none is declared, and only a `tool_timeout_ms` asks the router to carry it on;
    * otherwise it is read as it is. Needs a router that has `resumeSession`.
    */
-  async resume(id: string, options: ResumeOptions = {}): Promise<Session> {
+  async attach(id: string, options: AttachOptions = {}): Promise<Session> {
     const { tool_timeout_ms, ...rest } = options;
     // Unwatched, no tool is run here, so none is declared.
     const declared = rest.watch === false ? [] : (rest.tools?.declared() ?? []);
@@ -230,7 +230,7 @@ export class Sessions {
    *
    * What comes back are the rows rather than live handles: reading a conversation back is
    * not the same as holding one, and most of these are over. `responses` reads the turns of
-   * one, and `resume` carries one on. A `cursor` is only good with the sort it came from.
+   * one, and `attach` carries one on. A `cursor` is only good with the sort it came from.
    */
   query(query: SessionQuery = {}): Promise<Schemas["SessionPage"]> {
     return this.client.post("/v1/agents/sessions/query", { body: this.queryOf(query) });

@@ -98,6 +98,14 @@ type EnqueueOptions struct {
 	ProcessAt time.Time
 	UniqueTTL time.Duration
 	Retention time.Duration
+	// Shards are the shards the task belongs in, in order. An empty list, or an empty
+	// shard, is this router's shard. Only a Manager that routes by shard
+	// (internal/tasks/shardroute) reads them.
+	Shards []string
+	// Strict tries every one of Shards and fails with ErrShardUnavailable when none takes
+	// the task. A task that is not strict is queued on this router's shard as soon as the
+	// first of Shards does not take it.
+	Strict bool
 }
 
 // Option configures a single task enqueue or task defaults.
@@ -106,6 +114,14 @@ type Option func(*EnqueueOptions)
 // WithQueue overrides the task's default queue.
 func WithQueue(q Queue) Option {
 	return func(o *EnqueueOptions) { o.Queue = q }
+}
+
+// InShards places the task in shards. EnqueueOptions.Shards and Strict say how.
+func InShards(shards []string, strict bool) Option {
+	return func(o *EnqueueOptions) {
+		o.Shards = shards
+		o.Strict = strict
+	}
 }
 
 // WithTaskID sets a deterministic task ID; enqueueing a second pending, scheduled,
@@ -177,7 +193,8 @@ func ResolveOptions(task Task, opts ...Option) EnqueueOptions {
 }
 
 // RawEnqueuer submits pre-serialized tasks by wire name and raw JSON payload.
-// Only peer-forwarded shard dispatch uses it; application code uses Manager.
+// Only the router that accepts a task from another shard uses it
+// (internal/tasks/shardroute); application code uses Manager.
 type RawEnqueuer interface {
 	EnqueueRaw(ctx context.Context, taskType TaskType, payload []byte, scope Scope, opts EnqueueOptions) (TaskInfo, error)
 }
@@ -223,6 +240,9 @@ var (
 	ErrUnknownTaskType = errors.New("tasks: unknown task type")
 	// ErrTaskNotFound is returned when inspecting or cancelling an unknown task ID.
 	ErrTaskNotFound = errors.New("tasks: task not found")
+	// ErrShardUnavailable is returned for a task placed with InShards(..., true) that none
+	// of its shards could take.
+	ErrShardUnavailable = errors.New("tasks: no shard the task belongs in could take it")
 
 	errSkipRetry = errors.New("skip retry for the task")
 )

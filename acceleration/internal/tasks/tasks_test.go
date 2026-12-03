@@ -262,8 +262,16 @@ func TestInProcUniqueReleasedOnCompletionAndRefusesUnservedQueue(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "u1", <-ran)
 
-	_, err = tasks.Enqueue(context.Background(), rt.Dispatcher(), sampleTask{ID: "u1"}, tasks.WithUnique(time.Minute))
-	require.NoError(t, err)
+	// The handler sends on ran while it is still running, and the backend releases the lock after the handler
+	// returns (InProcBackend.runOne). So the second enqueue may see the lock held for a moment. It retries
+	// until the lock is released. The 5s deadline is far below the 1 minute lock TTL, so a backend that
+	// releases the lock only at the TTL fails here.
+	var second error
+	require.Eventually(t, func() bool {
+		_, second = tasks.Enqueue(context.Background(), rt.Dispatcher(), sampleTask{ID: "u1"}, tasks.WithUnique(time.Minute))
+		return !errors.Is(second, tasks.ErrDuplicateTask)
+	}, 5*time.Second, time.Millisecond)
+	require.NoError(t, second)
 	assert.Equal(t, "u1", <-ran)
 }
 

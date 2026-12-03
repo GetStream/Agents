@@ -200,8 +200,8 @@ func (s *Server) receiveChatInbound(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
-// queueChatInbound dispatches a Stream Chat delivery onto the owning shard's events queue
-// (via local asynq or peer-forwarded internal RPC) with TaskID deduplication.
+// queueChatInbound queues a Stream Chat delivery in its shard (tasks.InShards), once for each
+// message: the task id is the message's.
 func (s *Server) queueChatInbound(ctx context.Context, origin hookOrigin, delivery chatInbound, body []byte) error {
 	if s.tasks == nil {
 		return stack.Wrap(errors.New("api: no task manager configured to queue Stream Chat deliveries"))
@@ -241,7 +241,10 @@ func (s *Server) queueChatInboundAsync(ctx context.Context, origin hookOrigin, d
 		APIKey:      origin.apiKey,
 		Body:        body,
 	}
-	return s.DispatchToShard(ctx, place, "", "chat inbound", task, tasks.WithTaskID(chatInboundTaskID(origin.app, delivery.Message.ID)))
+	_, err := s.tasks.Publish(ctx, task,
+		tasks.WithTaskID(chatInboundTaskID(origin.app, delivery.Message.ID)),
+		tasks.InShards(place.shards, place.strict))
+	return queueFailure(err)
 }
 
 // DrainLegacyChatInbound drains any rows left in the legacy chat_inbound Postgres queue

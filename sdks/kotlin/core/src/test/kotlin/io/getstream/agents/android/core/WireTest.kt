@@ -163,7 +163,6 @@ class WireTest {
         assertEquals("""{"type":"interrupt"}""", Command.Interrupt().encode())
         assertEquals("""{"type":"interrupt","request_id":"cmd-1"}""", Command.Interrupt("cmd-1").encode())
         assertEquals("""{"type":"close"}""", Command.Close.encode())
-        assertEquals("""{"type":"say","text":"one moment"}""", Command.Say("one moment").encode())
 
         val result = frame(Command.ToolResult("c1", output = "done", turnId = "t1"))
         assertEquals(JsonPrimitive("tool_result"), result["type"])

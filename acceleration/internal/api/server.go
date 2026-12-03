@@ -78,6 +78,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks/shardroute"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tracing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/voices"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
@@ -349,12 +350,15 @@ type Options struct {
 	Release string
 	// Tasks publishes, inspects, and cancels durable background tasks (Stream Chat inbound
 	// events, post-call hooks, episode cards, controller tasks). Nil falls back to legacy
-	// inline/SQL paths in unit tests that do not supply a task manager.
+	// inline/SQL paths in unit tests that do not supply a task manager. NewServer wraps it
+	// (setTasks), so a task published with tasks.InShards is queued by a router of
+	// its shard.
 	Tasks tasks.Manager
-	// RawTasks accepts pre-serialized tasks forwarded from another shard's router
-	// (/internal/tasks/enqueue). Nil refuses peer-forwarded enqueues with 503.
-	RawTasks tasks.RawEnqueuer
-	Logger   *slog.Logger
+	// TaskReceiver accepts the tasks that routers of other shards send to this one
+	// (/internal/tasks/enqueue and /internal/events/dispatch). Without it, this router
+	// answers them 503.
+	TaskReceiver *shardroute.Receiver
+	Logger       *slog.Logger
 }
 
 // Server serves the router's HTTP API.
@@ -459,7 +463,7 @@ type Server struct {
 	// Set by the process wiring (SetSchedulerKick); nil where no worker runs.
 	kickScheduler func()
 	tasks         tasks.Manager
-	rawTasks      tasks.RawEnqueuer
+	taskReceiver  *shardroute.Receiver
 	asyncSettled  asyncTTLMap // answer markers of queued deliveries, used when s.live is nil (single node, tests)
 	asyncHeard    asyncTTLMap // cached speech-to-text transcripts of queued deliveries, used when s.live is nil
 	mcpEvents     *mcpevents.Service
@@ -687,8 +691,7 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 		eventSecrets:       options.ConnectorEventSecrets,
 		channelBridge:      options.ChannelBridge,
 		eventForwarder:     options.EventForwarder,
-		tasks:              options.Tasks,
-		rawTasks:           options.RawTasks,
+		taskReceiver:       options.TaskReceiver,
 		mcpEvents:          options.MCPEvents,
 		episodes:           options.Episodes,
 		readCallStats:      streamCallStats,
@@ -786,6 +789,7 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 			options.Directory.KeepWithin(server.workerShards)
 		}
 	}
+	server.setTasks(options.Tasks)
 	if server.phone != nil {
 		server.phone.OnUnanswered(server.endUnanswered)
 		server.phone.OnMachine(server.tellMachine)
@@ -865,8 +869,8 @@ func (s *Server) Handler() http.Handler {
 	handle(mux, "GET /v1/data/changes", "ListDataChanges", s.listDataChanges)
 	handle(mux, "POST "+scheduledPeerPath, "ScheduledTaskDeliver", s.deliverScheduledForPeer)
 	handle(mux, "POST "+chatInboundPeerPath, "ChatInboundAnswer", s.answerChatInboundForPeer)
-	handle(mux, "POST "+internalTaskEnqueuePath, "InternalTaskEnqueue", s.handleInternalEnqueue)
-	handle(mux, "POST "+internalEventDispatchPath, "InternalEventDispatch", s.handleInternalEnqueue)
+	handle(mux, "POST "+shardroute.TaskEnqueuePath, "InternalTaskEnqueue", s.acceptTaskForPeer)
+	handle(mux, "POST "+shardroute.EventDispatchPath, "InternalEventDispatch", s.acceptTaskForPeer)
 	handle(mux, "POST "+threadTurnPeerPath, "ThreadTurnAnswer", s.answerThreadTurnForPeer)
 	handle(mux, "POST "+unansweredPeerPath, "PhoneEndUnanswered", s.endUnansweredForPeer)
 	handle(mux, "POST "+machinePeerPath, "PhoneMachine", s.tellMachineForPeer)

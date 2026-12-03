@@ -49,7 +49,7 @@ Examples by pattern:
    a custom backoff (e.g. per-destination fairness or per-thread FIFO lock).
 5. **Respect shard isolation.** Any task touching shard Postgres or a shard bucket MUST declare
    `Scope() tasks.Scope { return tasks.ScopeShard }` and be enqueued on the owning shard's
-   Redis (locally or via the peer-forwarded internal shard RPC).
+   Redis: publish it with `tasks.InShards(...)` when it belongs in another shard.
 6. **Expect deleted or changed rows at write time.** A handler that writes after a long step
    (crawl, OCR, LLM call) can find its rows deleted or changed since it read them, for
    example a knowledge base deleted during a crawl.
@@ -195,10 +195,13 @@ _, err := c.tasks.Publish(ctx, omnitasks.SummarizeEpisode{
 ```
 
 New and existing domain services publish, inspect, and cancel tasks through `tasks.Manager`
-(`asyncRuntime.Manager()` or `tasks.NewManager(dispatcher)`). `tasks.RawEnqueuer` is reserved
-for peer-forwarded shard dispatch (`/internal/tasks/enqueue`). `internal/tasks` does not import
-asynq: the Redis backend and `Runtime` live in `internal/tasks/asynqbackend`, which only
-`cmd/router` and tests build.
+(`asyncRuntime.Manager()` or `tasks.NewManager(dispatcher)`). To queue a task in the shard it
+belongs in, publish it with `tasks.InShards(shards, strict)`. The router's manager is wrapped
+by `internal/tasks/shardroute`, which sends the task to a router of that shard.
+`tasks.RawEnqueuer` is used only by the router that receives such a task
+(`shardroute.Receiver`, served on `/internal/tasks/enqueue` and `/internal/events/dispatch`).
+`internal/tasks` does not import asynq: the Redis backend and `Runtime` live in
+`internal/tasks/asynqbackend`, which only `cmd/router` and tests build.
 
 ---
 

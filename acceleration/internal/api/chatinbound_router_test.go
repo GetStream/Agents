@@ -28,6 +28,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks/asynqbackend"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks/shardroute"
 )
 
 // ChatInboundSuite is Stream Chat delivering the messages written in agent channels to a
@@ -527,8 +528,8 @@ func (d *chatInbounds) newAsyncRuntime(router *RouterSuite, start bool) *asynqba
 	})
 	router.Require().NoError(err)
 	counting := &countingAsyncDispatcher{Dispatcher: rt.Dispatcher(), count: &d.queuedCount}
-	router.router.tasks = tasks.NewManager(counting)
-	router.router.rawTasks = counting
+	router.router.setTasks(tasks.NewManager(counting))
+	router.router.taskReceiver = shardroute.NewReceiver(counting)
 	if start {
 		router.Require().NoError(rt.Start(context.Background()))
 	}

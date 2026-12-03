@@ -641,7 +641,7 @@ func (s *RouterSuite) queuesMessages() *taskstest.Runner {
 	runner := taskstest.New(s.T())
 	chatinboundtasks.Register(runner.Registry(), chatinboundtasks.Deps{Dispatcher: s.router})
 	original := s.router.tasks
-	s.router.tasks = tasks.NewManager(runner)
+	s.router.setTasks(tasks.NewManager(runner))
 	s.T().Cleanup(func() { s.router.tasks = original })
 	return runner
 }
