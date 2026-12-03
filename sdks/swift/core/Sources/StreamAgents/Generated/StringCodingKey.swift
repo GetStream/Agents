@@ -129,6 +129,7 @@ extension StringCodingKey {
     static let options: StringCodingKey = "options"
     static let or: StringCodingKey = "$or"
     static let ordinal: StringCodingKey = "ordinal"
+    static let organizationId: StringCodingKey = "organization_id"
     static let outcome: StringCodingKey = "outcome"
     static let outputSchema: StringCodingKey = "output_schema"
     static let outputTokens: StringCodingKey = "output_tokens"

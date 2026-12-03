@@ -266,7 +266,7 @@ func reservedUserIDProblem(prefix *huma.PathBuffer, field, userID string) *huma.
 }
 
 // refuseReservedActingFor refuses a backend's session, run, task or connection made for a user
-// id Stream keeps for itself, named in X-Stream-User-Id or ?user_id=. The router stores what it
+// id Stream keeps for itself, named in the user_id claim of its token. The router stores what it
 // writes under that id and acts as it in Chat.
 //
 // Why: the Chat proxy refuses such an id, but the router is reachable by other ways too. Reads

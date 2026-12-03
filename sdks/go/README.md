@@ -740,8 +740,8 @@ mine, err := connections.List(ctx, client.ConnectionFilter{UserID: "alice"})
 err = connections.Delete(ctx, *connection.Id, client.ConnectionOptions{UserID: "alice"})
 ```
 
-Each call takes the user, and the SDK sends it as the owner and as `X-Stream-User-Id`, so the
-two never differ. Another user's connection is not found, the same as one that does not exist.
+Each call takes the user, and the SDK sends it as the owner and as the token's `user_id`, so
+the two never differ. Another user's connection is not found, the same as one that does not exist.
 An app's connection is reached by every call of a backend, one naming a user included, but
 `List` with a `UserID` lists only that user's. Leave the user empty for the app's own
 connection, which any of its agents may be bound to.

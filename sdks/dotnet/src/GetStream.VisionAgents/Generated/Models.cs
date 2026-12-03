@@ -2413,7 +2413,7 @@ namespace GetStream.VisionAgents.Models
         public string? ActorId { get; set; } = default!;
 
         /// <summary>
-        /// Their name, as their client named them. Never an email address: the only one the router keeps is the one a backend says its user signs in with, X-Stream-User-Email, which no audit entry names.
+        /// Their name, as their client named them. Never an email address: the only one the router keeps is the email a connection's authorization is started with, which no audit entry names.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("actor_name")]
         public string? ActorName { get; set; } = default!;
@@ -5013,7 +5013,7 @@ namespace GetStream.VisionAgents.Models
         public string Type { get; set; } = default!;
 
         /// <summary>
-        /// The user, for a user-owned connection only. It must be the user the backend acts for, named by X-Stream-User-Id.
+        /// The user, for a user-owned connection only. It must be the user the backend acts for, named in user_id in its token.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("user_id")]
         public string? UserId { get; set; } = default!;
@@ -5031,7 +5031,7 @@ namespace GetStream.VisionAgents.Models
         public System.Collections.Generic.List<Connection>? Items { get; set; } = default!;
 
         /// <summary>
-        /// Pass as cursor for the next page, with the same owner_type and connector_id (an omitted owner_type is app) and the same X-Stream-User-Id, or again none. Absent on the last one.
+        /// Pass as cursor for the next page, with the same owner_type and connector_id (an omitted owner_type is app) and a token naming the same user_id, or again none. Absent on the last one.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("next_cursor")]
         public string? NextCursor { get; set; } = default!;
@@ -6811,7 +6811,7 @@ namespace GetStream.VisionAgents.Models
         public string? ConfigId { get; set; } = default!;
 
         /// <summary>
-        /// The connection to use for each of the agent config's connector bindings chosen per session (connection.type session), by its alias. Each must be the verified caller's own connection to the binding's connector: an end user's, or the one a backend names with X-Stream-User-Id, never an anonymous caller's or a guest's. A binding with a fixed connection cannot be given one here, and an alias the config does not declare is refused. A session binding given none here uses the caller's own connection to its connector when exactly one of theirs is connected. Otherwise, with none connected or more than one, a required binding fails the session; an optional one is left out and reported with a connector_unavailable event (no_selection). A fork chooses the same connections again, against the config as it is then and the caller asking for the fork.
+        /// The connection to use for each of the agent config's connector bindings chosen per session (connection.type session), by its alias. Each must be the verified caller's own connection to the binding's connector: an end user's, or that of the user a backend's token names in user_id, never an anonymous caller's or a guest's. A binding with a fixed connection cannot be given one here, and an alias the config does not declare is refused. A session binding given none here uses the caller's own connection to its connector when exactly one of theirs is connected. Otherwise, with none connected or more than one, a required binding fails the session; an optional one is left out and reported with a connector_unavailable event (no_selection). A fork chooses the same connections again, against the config as it is then and the caller asking for the fork.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("connector_bindings")]
         public System.Collections.Generic.List<SessionConnectorBinding>? ConnectorBindings { get; set; } = default!;

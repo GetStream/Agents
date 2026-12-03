@@ -94,7 +94,7 @@ def sync_detailed(
 
      A pending connection to one account at a connector, made from the connector's newest revision. An
     app-owned connection is the app's, for any of its agents. A user-owned one is the user's the backend
-    acts for: owner.user_id must be the user X-Stream-User-Id names. Credentials are added afterwards. A
+    acts for: owner.user_id must be the user_id its token names. Credentials are added afterwards. A
     deployment with connectors off refuses every create.
 
     Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
@@ -131,7 +131,7 @@ def sync(
 
      A pending connection to one account at a connector, made from the connector's newest revision. An
     app-owned connection is the app's, for any of its agents. A user-owned one is the user's the backend
-    acts for: owner.user_id must be the user X-Stream-User-Id names. Credentials are added afterwards. A
+    acts for: owner.user_id must be the user_id its token names. Credentials are added afterwards. A
     deployment with connectors off refuses every create.
 
     Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
@@ -163,7 +163,7 @@ async def asyncio_detailed(
 
      A pending connection to one account at a connector, made from the connector's newest revision. An
     app-owned connection is the app's, for any of its agents. A user-owned one is the user's the backend
-    acts for: owner.user_id must be the user X-Stream-User-Id names. Credentials are added afterwards. A
+    acts for: owner.user_id must be the user_id its token names. Credentials are added afterwards. A
     deployment with connectors off refuses every create.
 
     Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
@@ -198,7 +198,7 @@ async def asyncio(
 
      A pending connection to one account at a connector, made from the connector's newest revision. An
     app-owned connection is the app's, for any of its agents. A user-owned one is the user's the backend
-    acts for: owner.user_id must be the user X-Stream-User-Id names. Credentials are added afterwards. A
+    acts for: owner.user_id must be the user_id its token names. Credentials are added afterwards. A
     deployment with connectors off refuses every create.
 
     Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.

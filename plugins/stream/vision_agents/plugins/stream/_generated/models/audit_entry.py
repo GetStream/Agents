@@ -50,7 +50,7 @@ class AuditEntry:
             actor_id (str | Unset): Who made it, as their client named them. Absent for a change nobody signed, such as a
                 process syncing on startup.
             actor_name (str | Unset): Their name, as their client named them. Never an email address: the only one the
-                router keeps is the one a backend says its user signs in with, X-Stream-User-Email, which no audit entry names.
+                router keeps is the email a connection's authorization is started with, which no audit entry names.
             agent_id (str | Unset): The agent the change was to or under. Absent for a resource that belongs to no agent,
                 such as a router.
             request_id (str | Unset): The X-Request-Id of the request that made it.
