@@ -237,6 +237,24 @@ func (s *SkillsSuite) TestLoadToolOffersEachSkillByNameAndDescription() {
 	s.NoError(Tools{Tools: []Tool{tool}}.Validate())
 }
 
+func (s *SkillsSuite) TestTheLastSkillsDescriptionIsNotToldToAskTheCallerForAPath() {
+	skills := Skills{Skills: []Skill{{Name: "escalation", Description: "Hand over to a person."}, {Name: "refunds", Description: "Money back."}}}
+
+	offered := Tools{Tools: []Tool{skills.LoadTool()}}.Requests()[0]
+
+	s.True(strings.HasSuffix(offered.Description, "- refunds: Money back."), offered.Description)
+	s.NotContains(offered.Parameters["properties"], "path", "no skill brought a file to read")
+}
+
+func (s *SkillsSuite) TestASkillWithFilesIsOfferedAPathToReadOne() {
+	skills := Skills{Skills: []Skill{{Name: "pdf", Description: "Fill PDF forms.", Files: []string{"reference/forms.md"}}}}
+
+	offered := skills.LoadTool()
+
+	s.Contains(offered.Parameters["properties"], "path")
+	s.Contains(offered.Description, "load it again with path")
+}
+
 func (s *SkillsSuite) TestTextSkillsAcceptCompleteWrittenRequests() {
 	skills := Skills{Skills: []Skill{{Name: "sales-chat", Description: "Chat product evaluation"}, {Name: "sales-video", Description: "Video product evaluation"}}}
 	prompt := skills.TextPrompt()

@@ -1180,7 +1180,7 @@ func (a *Agent) loadSkill(ctx context.Context, call llm.ToolCall) (string, error
 	if err != nil {
 		return "", err
 	}
-	instructions := loaded.Instructions
+	instructions := fmt.Sprintf(loadedSkill, name) + loaded.Instructions
 	if len(loaded.Files) > 0 {
 		instructions += "\n\n" + harness.Listing(name, slices.Sorted(maps.Keys(loaded.Files)), a.runsCode())
 		a.mu.Lock()
@@ -1190,9 +1190,16 @@ func (a *Agent) loadSkill(ctx context.Context, call llm.ToolCall) (string, error
 		a.skillFiles[name] = loaded.Files
 		a.mu.Unlock()
 	}
-	result, err := json.Marshal(map[string]string{"name": name, "instructions": instructions})
-	return string(result), err
+	return instructions, nil
 }
+
+// loadedSkill opens a loaded skill, which goes to the model as text rather than JSON: JSON is
+// how tool output that is only data reaches it (harness's channel). It takes what the caller
+// already said as given, because the use policy has the model ask for any detail it lacks, and
+// a skill saying to ask for one "if the customer has not said" was otherwise asked again.
+const loadedSkill = "Instructions of the %s skill. Follow them for this request now, taking what " +
+	"the caller has already said as given: ask only for what they require and the caller has " +
+	"not said.\n\n"
 
 // runsCode reports whether the model holding a written conversation runs code itself: it
 // has a sandbox and no subagent to hand code to. A tool of the caller's own by the same

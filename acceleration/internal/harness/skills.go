@@ -339,29 +339,53 @@ func readFileTool(paths []string) llm.Tool {
 
 // LoadTool is load_skill as the model is offered it: each skill by name and by the
 // description that is the only thing it can choose one by.
+//
+// path is offered only when a skill brought files. An optional argument has Tools.Requests
+// append a note telling the model to ask the caller for it, which lands after the last skill
+// and reads as part of that skill's description.
 func (s Skills) LoadTool() Tool {
 	names := make([]string, 0, len(s.Skills))
+	properties := map[string]any{}
 	var description strings.Builder
 	description.WriteString("Load a skill's instructions and follow them yourself. When a request " +
 		"matches a skill's description, load it before any other tool: it says how to answer " +
-		"and which sources to use. When no description matches, load none. A skill that lists " +
-		"files of its own: load it again with path to read one, only when you need it. Skills:")
+		"and which sources to use. When no description matches, load none.")
+	if slices.ContainsFunc(s.Skills, func(skill Skill) bool { return len(skill.Files) > 0 }) {
+		description.WriteString(" A skill that lists files of its own: load it again with path to " +
+			"read one, only when you need it.")
+		properties["path"] = map[string]any{"type": "string", "description": "One of the files the skill listed, to read it instead of the instructions."}
+	}
+	description.WriteString(" Skills:")
 	for _, skill := range s.Skills {
 		names = append(names, skill.Name)
 		fmt.Fprintf(&description, "\n- %s: %s", skill.Name, skill.Description)
 	}
+	properties["name"] = map[string]any{"type": "string", "enum": names}
 	return Tool{
 		Name:        LoadSkillTool,
 		Description: description.String(),
 		Parameters: map[string]any{
-			"type":     "object",
-			"required": []string{"name"},
-			"properties": map[string]any{
-				"name": map[string]any{"type": "string", "enum": names},
-				"path": map[string]any{"type": "string", "description": "One of the files the skill listed, to read it instead of the instructions."},
-			},
+			"type":       "object",
+			"required":   []string{"name"},
+			"properties": properties,
 		},
 	}
+}
+
+// Catalog lists the skills a model loads itself with load_skill, for its instructions.
+// Listed in load_skill's description alone, a skill is weighed only once the model is already
+// choosing a tool, and a request whose words are not the description's goes to the next
+// source instead.
+func (s Skills) Catalog() string {
+	if len(s.Skills) == 0 {
+		return ""
+	}
+	var catalog strings.Builder
+	catalog.WriteString("Skills you can load with " + LoadSkillTool + ":")
+	for _, skill := range s.Skills {
+		fmt.Fprintf(&catalog, "\n- %s: %s", skill.Name, skill.Description)
+	}
+	return catalog.String()
 }
 
 // TextPrompt offers native skills for matching written requests, including complete questions.

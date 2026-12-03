@@ -3227,13 +3227,16 @@ func (a *Agent) instructionsFor(people int) string {
 }
 
 // prompted is what the agent is, the same on every turn of the call: what the operator wrote,
-// what it recalled, how it opened the call and how to write for the voice. A reply through
-// the harness is sent this as its instructions and told what moves on (tellLocked) instead,
-// because a provider caches a prompt by its prefix.
+// the skills it loads itself, what it recalled, how it opened the call and how to write for
+// the voice. A reply through the harness is sent this as its instructions and told what moves
+// on (tellLocked) instead, because a provider caches a prompt by its prefix.
 func (a *Agent) prompted() string {
-	parts := make([]string, 0, 4)
+	parts := make([]string, 0, 5)
 	if a.prompt != "" {
 		parts = append(parts, a.prompt)
+	}
+	if a.loadsSkills() {
+		parts = append(parts, a.options.Skills.Catalog())
 	}
 	if a.recalled != "" {
 		parts = append(parts, a.recalled)

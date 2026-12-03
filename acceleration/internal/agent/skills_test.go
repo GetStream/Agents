@@ -10,6 +10,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 )
 
@@ -17,10 +18,10 @@ import (
 // description, its instructions read when one is loaded.
 func salesSkills() harness.Skills {
 	return harness.Skills{
-		Skills: []harness.Skill{{Name: "sales-moderation", Description: "Moderation pricing and positioning"}},
+		Skills: []harness.Skill{{Name: "sales-moderation", Description: "Moderation pricing and positioning", Files: []string{"reference/tiers.md"}}},
 		Load: func(_ context.Context, name string) (harness.Loaded, error) {
 			return harness.Loaded{
-				Instructions: "Quote the pricing page for " + name,
+				Instructions: "Quote the pricing page for " + name + ".\nAsk for the volume if they have not said.",
 				Files:        map[string]string{"reference/tiers.md": "Tier 1 is per item."},
 			}, nil
 		},
@@ -58,12 +59,53 @@ func (s *AgentSuite) TestAWrittenConversationLoadsItsSkillsItself() {
 
 	ran := s.loadsSkill("sales-moderation")
 	s.Require().NoError(ran.Err)
-	var loaded map[string]string
-	s.Require().NoError(json.Unmarshal([]byte(ran.Result), &loaded))
-	s.Equal("sales-moderation", loaded["name"])
-	s.True(strings.HasPrefix(loaded["instructions"], "Quote the pricing page for sales-moderation"))
-	s.Contains(loaded["instructions"], "- reference/tiers.md", "the files are listed, not handed over")
-	s.NotContains(loaded["instructions"], "Tier 1 is per item.")
+	s.Contains(ran.Result, "- reference/tiers.md", "the files are listed, not handed over")
+	s.NotContains(ran.Result, "Tier 1 is per item.")
+}
+
+// TestALoadedSkillIsInstructionsToFollowNotData: JSON is how tool output that is only data
+// reaches the model, and handed a skill that way, a small model asked again for a date and an
+// amount the user had given, because the skill said to ask for them "if they have not said".
+func (s *AgentSuite) TestALoadedSkillIsInstructionsToFollowNotData() {
+	s.skills = salesSkills()
+	s.joinText()
+
+	ran := s.loadsSkill("sales-moderation")
+
+	s.Require().NoError(ran.Err)
+	s.False(json.Valid([]byte(ran.Result)))
+	s.Contains(ran.Result, "sales-moderation skill")
+	s.Contains(ran.Result, "\n\nQuote the pricing page for sales-moderation.\nAsk for the volume if they have not said.", "as written, line by line")
+	s.Contains(ran.Result, "taking what the caller has already said as given")
+}
+
+// TestAWrittenConversationListsItsSkillsInItsInstructions: listed only in load_skill's
+// description, a skill is weighed once the model is already picking a tool, and a request
+// whose words are not the description's goes to the knowledge base instead.
+func (s *AgentSuite) TestAWrittenConversationListsItsSkillsInItsInstructions() {
+	s.skills = salesSkills()
+	s.joinText()
+
+	_, err := s.agent.RespondTo(s.ctx, "what would 2 million items a month cost?", nil, options.LLM{})
+	s.Require().NoError(err)
+
+	s.eventually(func() bool { return len(s.model.requests()) == 1 }, "the turn never reached the model")
+	instructions := s.model.requests()[0].Instructions
+	s.True(strings.HasPrefix(instructions, "be brief\n\n"), "what the operator wrote still comes first")
+	s.Contains(instructions, "load_skill:\n- sales-moderation: Moderation pricing and positioning")
+}
+
+func (s *AgentSuite) TestACallersOwnLoadSkillIsNotListedAsTheAgentsSkills() {
+	s.ownsTools("the caller's own")
+	s.tools.Tools = append(s.tools.Tools, harness.Tool{Name: harness.LoadSkillTool, Description: "mine"})
+	s.skills = salesSkills()
+	s.joinText()
+
+	_, err := s.agent.RespondTo(s.ctx, "what would 2 million items a month cost?", nil, options.LLM{})
+	s.Require().NoError(err)
+
+	s.eventually(func() bool { return len(s.model.requests()) == 1 }, "the turn never reached the model")
+	s.NotContains(s.model.requests()[0].Instructions, "sales-moderation", "load_skill is the caller's, which loads none of these")
 }
 
 func (s *AgentSuite) TestAWrittenConversationReadsASkillsFileWhenItAsksForOne() {
