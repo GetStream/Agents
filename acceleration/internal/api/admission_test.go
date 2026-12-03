@@ -60,6 +60,7 @@ func TestAdmissionSuite(t *testing.T) {
 
 func (s *AdmissionSuite) SetupSuite() {
 	s.limited = true
+	s.withKnowledgeFiles = true
 	// The campaign dialer a test runs claims every running campaign in its database.
 	s.database = "admission"
 	s.sharing, s.holds = newRedisProxy(s.T())

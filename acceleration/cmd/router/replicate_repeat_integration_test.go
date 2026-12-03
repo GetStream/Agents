@@ -13,7 +13,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -22,7 +21,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store/storetest"
 )
 
 // ReplicateRepeatSuite runs `router replicate` more than once between two real stores: a source
@@ -47,6 +46,7 @@ type ReplicateRepeatSuite struct {
 }
 
 func TestReplicateRepeatSuite(t *testing.T) {
+	t.Parallel()
 	suite.Run(t, new(ReplicateRepeatSuite))
 }
 
@@ -60,22 +60,18 @@ func (s *ReplicateRepeatSuite) SetupTest() {
 	s.T().Cleanup(s.server.Close)
 }
 
-// emptyStore is a migrated store on a database of this suite's own, emptied first.
+// emptyStore is a migrated store on a database of this suite's own, freshly cloned from the
+// pre-migrated template.
 func (s *ReplicateRepeatSuite) emptyStore(name string) *store.Store {
 	dsn := os.Getenv(dsnEnvVar)
 	if dsn == "" {
 		s.T().Skipf("%s not set", dsnEnvVar)
 	}
-	own := testenv.Database(dsn, name)
+	own, err := storetest.FreshDatabase(s.ctx, dsn, name)
+	s.Require().NoError(err)
 	opened, err := store.Open(own)
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { opened.Close() })
-	var database string
-	s.Require().NoError(opened.GlobalDB().QueryRowContext(s.ctx, "SELECT current_database()").Scan(&database))
-	s.Require().True(strings.HasSuffix(database, "_test"), "refusing to drop the schema of %s, which is not a test database", database)
-	_, err = opened.GlobalDB().ExecContext(s.ctx, "DROP SCHEMA public CASCADE; CREATE SCHEMA public")
-	s.Require().NoError(err)
-	s.Require().NoError(opened.Migrate(s.ctx))
 	return opened
 }
 

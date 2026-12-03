@@ -40,6 +40,7 @@ type KnowledgeScreenSuite struct {
 }
 
 func TestKnowledgeScreenSuite(t *testing.T) {
+	t.Parallel()
 	suite.Run(t, new(KnowledgeScreenSuite))
 }
 
@@ -51,7 +52,7 @@ func (s *KnowledgeScreenSuite) SetupSuite() {
 	s.ctx = context.Background()
 	db, err := store.Open(testenv.Database(dsn, "knowledge_screen"))
 	s.Require().NoError(err)
-	s.Require().NoError(db.Migrate(s.ctx))
+	s.Require().NoError(migrateSharedOnce(s.ctx, db))
 	s.store = db
 	s.T().Cleanup(func() { s.Require().NoError(db.Close()) })
 

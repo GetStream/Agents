@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/uptrace/bun"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
 )
 
 // namingRow is a row of a moved table and the row of another table it names.
@@ -37,6 +39,10 @@ func (s *DataMoveSuite) layouts(check func(destination *Store, rows []namingRow)
 }
 
 func (s *DataMoveSuite) shardedDestination() *Store {
+	if s.shardedDest != nil {
+		s.Require().NoError(testenv.CleanDirtyTables(s.ctx, s.shardedDest.ShardDB().DB))
+		return s.shardedDest
+	}
 	dsn := os.Getenv(DSNEnvVar)
 	shard := s.open(elsewhere(dsn, "moved_shard"))
 	var sharded []string

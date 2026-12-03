@@ -39,8 +39,11 @@ type StoreSuite struct {
 	// and countRedis.
 	queries    queryCount
 	roundTrips roundTrips
-	// seededDSN is the database the EXPLAIN checks read, seeded on the suite's first use.
-	seededDSN string
+	// redisDB isolates this suite's Redis keys from parallel suites, and dirtyTracked uses
+	// _test_meta.dirty instead of deleting every table before each test.
+	redisDB      int
+	workerName   string
+	dirtyTracked bool
 }
 
 // insertRequest writes one request as the writer does, through InsertMany, giving it a usage
@@ -56,7 +59,13 @@ func insertRequest(ctx context.Context, db *Store, request *Request) error {
 }
 
 func TestStoreSuite(t *testing.T) {
-	suite.Run(t, new(StoreSuite))
+	if os.Getenv(DSNEnvVar) == "" {
+		t.Skipf("%s not set", DSNEnvVar)
+	}
+	t.Parallel()
+	testenv.RunParallelSuite(t, 4, func(worker int) *StoreSuite {
+		return &StoreSuite{redisDB: 1 + worker, workerName: fmt.Sprintf("w%d", worker)}
+	})
 }
 
 // ShardedStoreSuite runs every store test again with the shared tables in one database, this
@@ -70,13 +79,27 @@ type ShardedStoreSuite struct {
 }
 
 func TestShardedStoreSuite(t *testing.T) {
-	suite.Run(t, new(ShardedStoreSuite))
+	if os.Getenv(DSNEnvVar) == "" {
+		t.Skipf("%s not set", DSNEnvVar)
+	}
+	t.Parallel()
+	testenv.RunParallelSuite(t, 4, func(worker int) *ShardedStoreSuite {
+		return &ShardedStoreSuite{StoreSuite: StoreSuite{redisDB: 5 + worker, workerName: fmt.Sprintf("sw%d", worker)}}
+	})
+}
+
+func (s *StoreSuite) dbName(base string) string {
+	if s.workerName == "" {
+		return base
+	}
+	return base + "_" + s.workerName
 }
 
 func (s *StoreSuite) SetupSuite() {
 	s.ctx = context.Background()
-	s.dsn = s.emptyDatabase("store")
+	s.dsn = s.dirtyTrackedDatabase(s.dbName("store"), "all")
 	s.shardDSN = s.dsn
+	s.dirtyTracked = true
 	store, err := OpenShards(Options{DSN: s.dsn, Redis: s.redis(), redisHook: &s.roundTrips})
 	s.Require().NoError(err)
 	s.store = store
@@ -88,9 +111,10 @@ func (s *StoreSuite) SetupSuite() {
 
 func (s *ShardedStoreSuite) SetupSuite() {
 	s.ctx = context.Background()
-	s.dsn = s.emptyDatabase("store_global")
-	shard, peer := s.emptyDatabase("store_shard"), s.emptyDatabase("store_peer")
+	s.dsn = s.dirtyTrackedDatabase(s.dbName("store_global"), "global")
+	shard, peer := s.dirtyTrackedDatabase(s.dbName("store_shard"), "shard"), s.dirtyTrackedDatabase(s.dbName("store_peer"), "shard")
 	s.shardDSN = shard
+	s.dirtyTracked = true
 
 	shards := []string{"here", "there"}
 	store, err := OpenShards(Options{DSN: s.dsn, ShardDSN: shard, Shard: "here", Shards: shards, Redis: s.redis(), redisHook: &s.roundTrips})
@@ -121,7 +145,7 @@ func (s *StoreSuite) emptyDatabase(name string) string {
 	if dsn == "" {
 		s.T().Skipf("%s not set", DSNEnvVar)
 	}
-	own := testenv.Database(dsn, name)
+	own := testenv.Database(dsn, s.dbName(name))
 	db, err := Open(own)
 	s.Require().NoError(err)
 	defer db.Close()
@@ -132,6 +156,49 @@ func (s *StoreSuite) emptyDatabase(name string) string {
 	_, err = db.GlobalDB().ExecContext(s.ctx, "DROP SCHEMA public CASCADE; CREATE SCHEMA public")
 	s.Require().NoError(err)
 	return own
+}
+
+func (s *StoreSuite) dirtyTrackedDatabase(name, kind string) string {
+	dsn := os.Getenv(DSNEnvVar)
+	if dsn == "" {
+		s.T().Skipf("%s not set", DSNEnvVar)
+	}
+	tpl, err := storeTemplate(s.ctx, dsn, kind, true)
+	s.Require().NoError(err)
+	own, err := testenv.CloneDatabase(s.ctx, dsn, name, tpl, true)
+	s.Require().NoError(err)
+	return own
+}
+
+func storeTemplate(ctx context.Context, baseDSN, kind string, dirtyTracked bool) (string, error) {
+	suffix := "tpl_" + kind + "_" + MigrationHash()
+	if dirtyTracked {
+		suffix = "tpl_" + kind + "d2_" + MigrationHash()
+	}
+	return testenv.EnsureTemplate(ctx, baseDSN, suffix, func(tplDSN string) error {
+		db, err := Open(tplDSN)
+		if err != nil {
+			return err
+		}
+		defer db.Close()
+		switch kind {
+		case "all":
+			err = db.Migrate(ctx)
+		case "global":
+			err = db.MigrateGlobal(ctx)
+		case "shard":
+			err = db.MigrateShard(ctx)
+		default:
+			return fmt.Errorf("unknown template kind %q", kind)
+		}
+		if err != nil {
+			return err
+		}
+		if dirtyTracked {
+			return testenv.EnableDirtyTracking(ctx, db.GlobalDB().DB)
+		}
+		return nil
+	})
 }
 
 // openRouter opens another router on the suite's databases, laid out as the suite's are.
@@ -165,7 +232,11 @@ func (s *StoreSuite) TearDownSuite() {
 // The replica role stops foreign-key checks and row triggers during the DELETE. This gives the
 // same result as TRUNCATE, which does not run row triggers. Without the replica role, the
 // trigger on price_changes refuses the DELETE.
-func (s *StoreSuite) emptyTables(db bun.IDB) {
+func (s *StoreSuite) emptyTables(db *bun.DB) {
+	if s.dirtyTracked {
+		s.Require().NoError(testenv.CleanDirtyTables(s.ctx, db.DB))
+		return
+	}
 	var tables []string
 	s.Require().NoError(db.NewRaw(`SELECT tablename FROM pg_tables
 		WHERE schemaname = 'public' AND tablename NOT LIKE 'goose\_%' ORDER BY tablename`).Scan(s.ctx, &tables))
@@ -954,10 +1025,15 @@ func (s *StoreSuite) TestALimitTheDSNSetsIsKeptOverTheDefault() {
 	}
 }
 
+var writeBatchMu sync.Mutex
+
 // inSmallBatches makes every batched prune and rename take one row per statement for the
 // test, so a backlog of a few rows is more than one statement's worth.
 func (s *StoreSuite) inSmallBatches() {
-	kept := writeBatch
-	writeBatch = 1
-	s.T().Cleanup(func() { writeBatch = kept })
+	writeBatchMu.Lock()
+	kept := writeBatch.Swap(1)
+	s.T().Cleanup(func() {
+		writeBatch.Store(kept)
+		writeBatchMu.Unlock()
+	})
 }

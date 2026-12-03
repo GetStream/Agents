@@ -77,7 +77,7 @@ func (s *Server) deliverOnThread(ctx context.Context, delivery scheduledDelivery
 		}
 	}()
 	// A thread's turn has a turn's budget, which its lease outlasts (threadTurnLease).
-	turn, cancelTurn := context.WithTimeout(ctx, askTimeout)
+	turn, cancelTurn := context.WithTimeout(ctx, s.askTimeout)
 	defer cancelTurn()
 	found, opened, err := s.taskThreadSession(turn, delivery, thread)
 	if err != nil {

@@ -58,6 +58,7 @@ type RingingSuite struct {
 }
 
 func TestRingingSuite(t *testing.T) {
+	t.Parallel()
 	suite.Run(t, new(RingingSuite))
 }
 
@@ -69,7 +70,7 @@ func (s *RingingSuite) SetupSuite() {
 	s.ctx = context.Background()
 	db, err := store.Open(testenv.Database(dsn, "session_ringing"))
 	s.Require().NoError(err)
-	s.Require().NoError(db.Migrate(s.ctx))
+	s.Require().NoError(migrateSharedOnce(s.ctx, db))
 	s.store = db
 	s.T().Cleanup(func() { s.Require().NoError(db.Close()) })
 }

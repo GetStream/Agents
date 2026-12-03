@@ -308,7 +308,9 @@ func (s *SessionSuite) TestASessionWhoseSpeechModelDroppedOutEndsAtTheHangupTime
 	speech := s.dropsOut()
 	s.manages()
 	// The start timeouts are far past the hangup timeout, so only the hangup timeout can end it.
+	inbound, outbound := inboundStartTimeout, outboundStartTimeout
 	inboundStartTimeout, outboundStartTimeout = time.Hour, time.Hour
+	s.T().Cleanup(func() { inboundStartTimeout, outboundStartTimeout = inbound, outbound })
 	active, before := s.active(), s.allEnds()
 	created := s.joins(Spec{STSTarget: "en-low-latency"})
 	s.eventually(func() bool { return speech.opened() }, "the speech-to-speech model was never opened")

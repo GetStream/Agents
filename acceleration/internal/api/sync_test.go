@@ -52,6 +52,7 @@ func TestSyncSuite(t *testing.T) {
 // one. Seeding is idempotent, so suites running beside this one see the same rows.
 func (s *SyncSuite) SetupSuite() {
 	s.speechToSpeech = true
+	s.withKnowledgeURLs = true
 	s.between = &beforeQuery{}
 	s.queryHooks = append(s.queryHooks, s.between)
 	s.RouterSuite.SetupSuite()

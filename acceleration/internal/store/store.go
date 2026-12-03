@@ -197,21 +197,26 @@ func boundTransaction(ctx context.Context, tx bun.Tx, statement, lock, idle time
 // worked through in statements of this many, each well inside the statement limit: one
 // statement over all of it would run out of time and roll back, every time, while the backlog
 // grew.
-var writeBatch = 5000
+var writeBatch atomic.Int64
+
+func init() { writeBatch.Store(5000) }
+
+func currentWriteBatch() int { return int(writeBatch.Load()) }
 
 // deleteInBatches deletes the rows of table that where matches, writeBatch of them per
 // statement, and returns how many it deleted.
 func deleteInBatches(ctx context.Context, db bun.IDB, table, where string, args ...any) (int64, error) {
 	var deleted int64
 	for {
-		batch := db.NewSelect().TableExpr(table).Column("ctid").Where(where, args...).Limit(writeBatch)
+		limit := currentWriteBatch()
+		batch := db.NewSelect().TableExpr(table).Column("ctid").Where(where, args...).Limit(limit)
 		result, err := db.NewDelete().TableExpr(table).Where("ctid IN (?)", batch).Exec(ctx)
 		if err != nil {
 			return deleted, err
 		}
 		n, err := result.RowsAffected()
 		deleted += n
-		if err != nil || n < int64(writeBatch) {
+		if err != nil || n < int64(limit) {
 			return deleted, err
 		}
 	}

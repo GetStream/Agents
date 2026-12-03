@@ -205,18 +205,27 @@ type sessionRecorder struct {
 	// row is not there: their later items are dropped as they arrive, rather than failing every
 	// batch they are in. Kept by the writer alone, and each until its turn ends.
 	missing map[string]struct{}
+
+	// retryFor, retryFirst and retryMost override the default transient-failure retry budget
+	// in tests.
+	retryFor   time.Duration
+	retryFirst time.Duration
+	retryMost  time.Duration
 }
 
 func newSessionRecorder(pgStore *store.Store, logger *slog.Logger) *sessionRecorder {
 	r := &sessionRecorder{
-		store:   pgStore,
-		logger:  logger,
-		queue:   make(chan recordWrite, recordQueueSize),
-		flushes: make(chan chan (<-chan struct{})),
-		done:    make(chan struct{}),
-		refused: map[string]struct{}{},
-		taken:   map[[2]string]struct{}{},
-		missing: map[string]struct{}{},
+		store:      pgStore,
+		logger:     logger,
+		queue:      make(chan recordWrite, recordQueueSize),
+		flushes:    make(chan chan (<-chan struct{})),
+		done:       make(chan struct{}),
+		refused:    map[string]struct{}{},
+		taken:      map[[2]string]struct{}{},
+		missing:    map[string]struct{}{},
+		retryFor:   recordRetryFor,
+		retryFirst: recordRetryFirst,
+		retryMost:  recordRetryMost,
 	}
 	go r.run()
 	return r
@@ -634,8 +643,8 @@ func (r *sessionRecorder) writeItems(items []store.AgentResponseItem) {
 // key of every later row of its conversation, and the queue's order is what keeps those
 // keys whole. While failing, a write is tried once.
 func (r *sessionRecorder) attempt(do func(context.Context) error) error {
-	deadline := time.Now().Add(recordRetryFor)
-	wait := recordRetryFirst
+	deadline := time.Now().Add(r.retryFor)
+	wait := r.retryFirst
 	for {
 		ctx, cancel := context.WithTimeout(context.Background(), min(time.Until(deadline), recordWriteTimeout))
 		err := do(ctx)
@@ -652,7 +661,7 @@ func (r *sessionRecorder) attempt(do func(context.Context) error) error {
 			return err
 		}
 		time.Sleep(wait)
-		wait = min(2*wait, recordRetryMost)
+		wait = min(2*wait, r.retryMost)
 	}
 }
 

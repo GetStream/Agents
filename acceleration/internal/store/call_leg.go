@@ -1135,8 +1135,9 @@ func (r *CallLegs) RenameUser(ctx context.Context, appID, userID, replacement st
 	db := r.store.shard
 	var renamed int64
 	for {
+		limit := currentWriteBatch()
 		batch := db.NewSelect().Model((*CallLeg)(nil)).Column("id").
-			Where("customer_id = ? AND user_id = ?", appID, userID).Limit(writeBatch)
+			Where("customer_id = ? AND user_id = ?", appID, userID).Limit(limit)
 		result, err := db.NewUpdate().Model((*CallLeg)(nil)).Set("user_id = ?", replacement).Where("id IN (?)", batch).Exec(ctx)
 		if err != nil {
 			return renamed, stack.Wrap(fmt.Errorf("store: rename user call legs: %w", err))
@@ -1146,7 +1147,7 @@ func (r *CallLegs) RenameUser(ctx context.Context, appID, userID, replacement st
 		if err != nil {
 			return renamed, stack.Wrap(fmt.Errorf("store: rename user call legs: %w", err))
 		}
-		if n < int64(writeBatch) {
+		if n < int64(limit) {
 			return renamed, nil
 		}
 	}

@@ -101,6 +101,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/simulation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/simulation/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store/storetest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stsrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
@@ -120,7 +121,7 @@ import (
 
 // suiteActivityInterval is how often a suite's activity record is written: a router writes it
 // once a minute, which no test waits for.
-const suiteActivityInterval = 50 * time.Millisecond
+const suiteActivityInterval = 250 * time.Millisecond
 
 // suiteConnections caps each suite's pool, so ten suites at once stay well inside the
 // hundred connections Postgres allows.
@@ -457,6 +458,11 @@ type RouterSuite struct {
 	// knowledgeLimits is how documents are cut, for a suite about knowledge limits to set
 	// before it starts the harness. Zero is ingest.DefaultLimits.
 	knowledgeLimits ingest.Limits
+	// withKnowledgeURLs and withKnowledgeFiles opt a suite into the asynq-backed background
+	// workers for URL crawling and uploaded file ingestion. Suites that do not exercise those
+	// endpoints leave them off to avoid spinning up idle Redis polling workers per suite.
+	withKnowledgeURLs  bool
+	withKnowledgeFiles bool
 	// eventSecrets and bridge are the connector events endpoint's secrets and channel
 	// bridge, for a suite about connector events to set before it starts the harness. Nil
 	// takes no events and drops messages, as a deployment without them does.
@@ -661,13 +667,16 @@ func (s *RouterSuite) SetupSuite() {
 
 	// A shard database and Redis run the suite as a hosted shard runs: the shared rows in one
 	// place and the calls, sessions and requests in another.
-	options := store.Options{DSN: testDatabase(s.T(), dsn), Redis: store.Redis{Address: redisAddr},
+	baseDSN := testDatabase(s.T(), dsn)
+	options := store.Options{DSN: baseDSN, Redis: store.Redis{Address: redisAddr},
 		ShardRedis: store.Redis{Address: os.Getenv("ROUTER_REDIS_SHARD_ADDR")}}
 	if s.channelProvider != nil && s.database == "" {
 		s.T().Fatal("a suite with the real channel bridge needs a database of its own: its inbound worker takes every queued message there")
 	}
 	if s.database != "" {
-		options.DSN = testenv.Database(options.DSN, s.database)
+		freshDSN, err := storetest.FreshDatabase(ctx, baseDSN, s.database)
+		s.Require().NoError(err)
+		options.DSN = freshDSN
 	}
 	if shardDSN := os.Getenv("ROUTER_POSTGRES_SHARD_DSN"); shardDSN != "" {
 		options.ShardDSN = testDatabase(s.T(), shardDSN)
@@ -677,7 +686,9 @@ func (s *RouterSuite) SetupSuite() {
 	pgStore, err := store.OpenShards(options)
 	s.Require().NoError(err)
 	pgStore.GlobalDB().SetMaxOpenConns(suiteConnections)
-	s.Require().NoError(migrate(ctx, pgStore, options.DSN))
+	if s.database == "" {
+		s.Require().NoError(migrate(ctx, pgStore, options.DSN))
+	}
 	s.store = pgStore
 	s.failing = &failingQueries{}
 	s.failing.hook(pgStore)
@@ -690,7 +701,9 @@ func (s *RouterSuite) SetupSuite() {
 		otherOptions := options
 		otherOptions.Shard = s.otherShard
 		if s.otherShardApart {
-			otherOptions.ShardDSN = testenv.Database(options.DSN, "othershard")
+			otherDSN, err := storetest.MigratedDatabase(ctx, baseDSN, "othershard")
+			s.Require().NoError(err)
+			otherOptions.ShardDSN = otherDSN
 		}
 		s.otherStore, err = store.OpenShards(otherOptions)
 		s.Require().NoError(err)
@@ -865,6 +878,14 @@ func (s *RouterSuite) SetupSuite() {
 	s.activity.Start()
 	s.T().Cleanup(s.activity.Close)
 	knowledgeBase := s.knowledgeWriter(policies)
+	var knowledgeURLs *urls.Service
+	if s.withKnowledgeURLs {
+		knowledgeURLs = s.pages(redisAddr)
+	}
+	var knowledgeFiles *files.Service
+	if s.withKnowledgeFiles {
+		knowledgeFiles = s.knowledgeFiles(redisAddr, knowledgeBase, streams.OCR)
+	}
 	server := s.newNode(s.shard, logger, Options{
 		Routers:   s.modalities,
 		Pricer:    s.serverPricer(logger),
@@ -892,8 +913,8 @@ func (s *RouterSuite) SetupSuite() {
 		Secrets:           s.sealer,
 		Knowledge:         knowledgeBase,
 		KnowledgeLimits:   s.knowledgeLimits,
-		KnowledgeURLs:     s.pages(redisAddr),
-		KnowledgeFiles:    s.knowledgeFiles(redisAddr, knowledgeBase, streams.OCR),
+		KnowledgeURLs:     knowledgeURLs,
+		KnowledgeFiles:    knowledgeFiles,
 		Voices:            s.voiceService(policies),
 		VoiceLibrary:      s.library,
 		Dispatch:          s.dispatch,

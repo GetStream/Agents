@@ -36,7 +36,7 @@ type KnowledgeFilesSuite struct {
 }
 
 func TestKnowledgeFilesSuite(t *testing.T) {
-	runSuite(t, new(KnowledgeFilesSuite))
+	runSuite(t, &KnowledgeFilesSuite{RouterSuite: RouterSuite{withKnowledgeFiles: true}})
 }
 
 func (s *KnowledgeFilesSuite) SetupTest() {

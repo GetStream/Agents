@@ -5,7 +5,6 @@ package policy
 import (
 	"context"
 	"log/slog"
-	"os"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -35,7 +34,7 @@ type tiered struct {
 }
 
 func (s *PolicySuite) tiered() *tiered {
-	db, err := store.Open(os.Getenv("ROUTER_POSTGRES_DSN"))
+	db, err := store.Open(s.dsn)
 	s.Require().NoError(err)
 	reads := &tierReads{}
 	db.GlobalDB().AddQueryHook(reads)

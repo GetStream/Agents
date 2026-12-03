@@ -67,10 +67,12 @@ type Redis struct {
 	Address  string
 	Username string
 	Password string
+	// selectDB isolates parallel test suites on the same Redis server.
+	selectDB int
 }
 
 func (r Redis) option() rueidis.ClientOption {
-	return rueidis.ClientOption{InitAddress: []string{r.Address}, Username: r.Username, Password: r.Password}
+	return rueidis.ClientOption{InitAddress: []string{r.Address}, Username: r.Username, Password: r.Password, SelectDB: r.selectDB}
 }
 
 // openRedis connects the store to its Redis servers: the shared one, where rows read on every

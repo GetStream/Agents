@@ -119,12 +119,20 @@ func (s *TunnelSuite) SetupTest() {
 // local is a command or URL of the sandbox as it runs here: under root, with the forwarder on
 // port and the proxy at the wire.
 func (s *TunnelSuite) local(command string) string {
+	return s.localAt(s.root, command)
+}
+
+func (s *TunnelSuite) localAt(root, command string) string {
 	_, wirePort, _ := net.SplitHostPort(s.wire.listener.Addr().String())
-	return strings.NewReplacer("/tmp/", s.root+"/tmp/", "3128", s.port, "203.0.113.7 8091", "127.0.0.1 "+wirePort).Replace(command)
+	return strings.NewReplacer("/tmp/", root+"/tmp/", "3128", s.port, "203.0.113.7 8091", "127.0.0.1 "+wirePort).Replace(command)
 }
 
 func (s *TunnelSuite) sh(command string) (string, error) {
-	cmd := exec.Command("/bin/sh", "-c", s.local(command))
+	return s.shAt(s.root, command)
+}
+
+func (s *TunnelSuite) shAt(root, command string) (string, error) {
+	cmd := exec.Command("/bin/sh", "-c", s.localAt(root, command))
 	cmd.Env = append(os.Environ(), "PATH="+s.path)
 	out, err := cmd.CombinedOutput()
 	return string(out), err
@@ -482,36 +490,45 @@ func (s *TunnelSuite) TestACheckWhoseForwarderLostThePortFindsTheWinnerUp() {
 	out, err := s.sh(s.mount.EachRun[0])
 	s.Require().Error(err, out)
 	span := time.Since(start)
+	sem := make(chan struct{}, 8)
+	var wg sync.WaitGroup
 	for step := range 41 {
 		// A sandbox of its own, so a forwarder of an earlier check that has yet to lose the port
 		// writes to that check's log.
-		s.root = s.T().TempDir()
+		root := s.T().TempDir()
 		for name, data := range s.mount.Files {
-			s.Require().NoError(os.MkdirAll(filepath.Dir(s.root+name), 0o755))
-			s.Require().NoError(os.WriteFile(s.root+name, data, 0o600))
+			s.Require().NoError(os.MkdirAll(filepath.Dir(root+name), 0o755))
+			s.Require().NoError(os.WriteFile(root+name, data, 0o600))
 		}
-		pidFile, logFile := s.root+"/tmp/va-egress-tunnel.pid", s.root+"/tmp/va-egress-tunnel.log"
 		delay := span * time.Duration(step) / 40
-		// beforeLoss is whether the pid file was there before the forwarder wrote that it lost the
-		// port, so before it exited and the check looked once more.
-		var beforeLoss bool
-		done := make(chan struct{})
-		timer := time.AfterFunc(delay, func() {
-			defer close(done)
-			_ = os.WriteFile(pidFile, []byte(strconv.Itoa(os.Getpid())), 0o600)
-			log, _ := os.ReadFile(logFile)
-			beforeLoss = len(log) == 0
-		})
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(root string, delay time.Duration) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			pidFile, logFile := root+"/tmp/va-egress-tunnel.pid", root+"/tmp/va-egress-tunnel.log"
+			// beforeLoss is whether the pid file was there before the forwarder wrote that it lost the
+			// port, so before it exited and the check looked once more.
+			var beforeLoss bool
+			done := make(chan struct{})
+			timer := time.AfterFunc(delay, func() {
+				defer close(done)
+				_ = os.WriteFile(pidFile, []byte(strconv.Itoa(os.Getpid())), 0o600)
+				log, _ := os.ReadFile(logFile)
+				beforeLoss = len(log) == 0
+			})
 
-		out, err := s.sh(s.mount.EachRun[0])
+			out, err := s.shAt(root, s.mount.EachRun[0])
 
-		if !timer.Stop() {
-			<-done
-		}
-		if beforeLoss {
-			s.NoError(err, "pid file written after %s of %s: %s", delay, span, out)
-		}
+			if !timer.Stop() {
+				<-done
+			}
+			if beforeLoss {
+				s.NoError(err, "pid file written after %s of %s: %s", delay, span, out)
+			}
+		}(root, delay)
 	}
+	wg.Wait()
 }
 
 // TestAnImageWithoutPython3FailsTheSetup: and Daytona runs no code after a failed setup.

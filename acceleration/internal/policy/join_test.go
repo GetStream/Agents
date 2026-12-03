@@ -5,7 +5,6 @@ package policy
 import (
 	"fmt"
 	"net/url"
-	"os"
 	"time"
 
 	"github.com/google/uuid"
@@ -160,7 +159,7 @@ func (s *PolicySuite) TestCloseWaitsForAMembershipBeingWritten() {
 
 func (s *PolicySuite) TestCloseStopsWaitingForAMembershipAfterJoinTimeout() {
 	// A lock wait past the serving default, so only the store's write timeout ends the write.
-	dsn, err := url.Parse(os.Getenv("ROUTER_POSTGRES_DSN"))
+	dsn, err := url.Parse(s.dsn)
 	s.Require().NoError(err)
 	query := dsn.Query()
 	query.Set("lock_timeout", "60000")
