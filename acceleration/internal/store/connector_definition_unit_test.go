@@ -35,13 +35,13 @@ tool_sources:
 `
 
 // acmeReformatted says what acmeManifest says at the same revision, written differently:
-// comments, key order, block lists, quotes and the old name of tool_sources.
+// comments, key order, block lists and quotes.
 const acmeReformatted = `
 # The same connector, written by somebody else.
 name: "Acme"
 id: acme
 revision: 1
-sources:
+tool_sources:
   - endpoint: mcp
     kind: mcp
 category: 'Testing'

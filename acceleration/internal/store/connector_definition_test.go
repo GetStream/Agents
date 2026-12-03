@@ -547,9 +547,9 @@ func (s *StoreSuite) TestTheRenameToToolSourcesSeedsOverTheRevisionsTheBuildBefo
 		if len(manifest.ToolSources) == 0 {
 			continue
 		}
-		// The file the build before shipped: the old name, one revision down.
-		was := strings.Replace(string(raw), "\ntool_sources:\n", "\nsources:\n", 1)
-		was = strings.Replace(was, fmt.Sprintf("\nrevision: %d\n", manifest.Revision), fmt.Sprintf("\nrevision: %d\n", manifest.Revision-1), 1)
+		// The file the build before shipped says the same, one revision down. The rows it stored are rewritten
+		// below to the old name, as that build wrote them.
+		was := strings.Replace(string(raw), fmt.Sprintf("\nrevision: %d\n", manifest.Revision), fmt.Sprintf("\nrevision: %d\n", manifest.Revision-1), 1)
 		before[file.Name()] = &fstest.MapFile{Data: []byte(was)}
 		renamed[manifest.ID] = manifest.Revision
 	}
