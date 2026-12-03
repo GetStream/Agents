@@ -92,8 +92,9 @@ func (r *OpenLegs) elsewhere(ctx context.Context, organization string) (int, err
 
 // place reports whether the organization has room for one more open leg under limit. own is the
 // count of this shard. The counts of other shards come from Redis. If there is room, it adds the
-// leg to this shard's count. If the count is written but the SADD fails, Heal does not rewrite
-// the count, so other shards ignore it once openLegsStale passes.
+// leg to this shard's count. If the count is written but the SADD fails, Heal keeps the count
+// up to date only while this shard has an open leg of the organization. After that, other shards
+// ignore it once openLegsStale passes.
 func (r *OpenLegs) place(ctx context.Context, organization string, own, limit int) (bool, error) {
 	if !r.shared() {
 		return own < limit, nil
