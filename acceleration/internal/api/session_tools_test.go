@@ -329,6 +329,21 @@ func (s *SessionToolsSuite) TestToolsGivenToARunningSessionAreRefusedWithOnlyThe
 	}
 }
 
+// Any refusal of a request field repeats the value as it was sent, up to the limit, and drops a
+// longer one: a field that is not a tool name has the same bound.
+func (s *SessionToolsSuite) TestARefusedValueLongerThanTheLimitIsNotRepeated() {
+	refused := func(value string) string {
+		request := map[string]any{"tools": []any{map[string]any{"name": "a", "description": "b", "executor": value}}}
+		status, body := s.serverClient.call(http.MethodPost, "/v1/agents/sessions", request)
+		s.Equal(http.StatusBadRequest, status)
+		return string(body)
+	}
+	atLimit := strings.Repeat("x", quote.Limit)
+
+	s.Contains(refused(atLimit), atLimit)
+	s.NotContains(refused(atLimit+"x"), atLimit)
+}
+
 // A guest is the caller a refusal is most worth bounding for: anyone may open a guest session.
 func (s *SessionToolsSuite) TestAGuestSendingAToolWithALongNameIsToldOnlyTheStartOfIt() {
 	name, kept := aLongToolName()
