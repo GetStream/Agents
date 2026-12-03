@@ -2042,7 +2042,7 @@ func importableDefinition(ctx context.Context, row json.RawMessage) (json.RawMes
 	}
 	// Before AsCustom, whose rules would answer an http:// one in their own words: one answer for every base URL
 	// refused, as the API answers (an app imports its own export).
-	if core.HTTPSource(manifest.Sources) != nil {
+	if core.HTTPSource(manifest.ToolSources) != nil {
 		if err := core.CheckBaseURL(ctx, manifest.Endpoints[core.SourceKindHTTP]); err != nil {
 			return nil, fmt.Errorf("store: imported connector definition %q: %w: %w", id, ErrNotACustomConnector, err)
 		}

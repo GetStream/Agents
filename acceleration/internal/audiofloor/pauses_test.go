@@ -1670,6 +1670,64 @@ func (s *PausesSuite) TestAwaitFailingDuringStandsOverPollDoesNotLaunchRecheck()
 	s.Equal(pauseFailedFallback, state, "standsOver must not overwrite pauseFailedFallback")
 }
 
+// Speech that begins and ends while the previous utterance is in pauseEndedAwaitingWords
+// must be carried into the next utterance rather than wiped when endedOnCheck runs.
+func (s *PausesSuite) TestShortSpeechDuringPauseEndedAwaitingWordsIsNotDropped() {
+	wordsGate := make(chan struct{})
+	releaseWords := sync.OnceFunc(func() { close(wordsGate) })
+	s.T().Cleanup(releaseWords)
+	s.server.mu.Lock()
+	s.server.wordsGate = wordsGate
+	s.server.mu.Unlock()
+	s.ending(0.999)
+
+	// Utterance 1 speaks and pauses: check ends utterance 1 and blocks in await() on wordsGate.
+	s.say(300, true)
+	s.say(240, false)
+	s.Require().Eventually(func() bool {
+		s.transcriber.mu.Lock()
+		defer s.transcriber.mu.Unlock()
+		return s.transcriber.pause.state == pauseEndedAwaitingWords
+	}, 2*time.Second, time.Millisecond)
+
+	// Caller says a short utterance ("Yes", 260ms) and stops while utterance 1 still awaits words.
+	s.say(260, true)
+	s.say(80, false)
+
+	// Release utterance 1's words; utterance 1 finishes, then utterance 2 must still be heard.
+	s.server.mu.Lock()
+	s.server.wordsGate = nil
+	s.server.mu.Unlock()
+	releaseWords()
+
+	first := next[stt.Transcript](&s.transcribing)
+	s.Equal(stt.ModeFinal, first.Mode)
+	s.Equal(int64(1), first.Utterance)
+
+	// Quiet frames complete utterance 2's pause; utterance 2 must be emitted rather than dropped.
+	s.say(300, false)
+	second := next[stt.Transcript](&s.transcribing)
+	s.Equal(stt.ModeFinal, second.Mode)
+	s.Equal(int64(2), second.Utterance)
+}
+
+// A stale checkOver from an earlier utterance finishing after a new utterance has started
+// its own checkOver must not clear the newer utterance's inFlight flag.
+func (s *PausesSuite) TestStaleCheckOverDoesNotClearNextUtteranceInFlight() {
+	s.agent.speaks(false) // causes checkOver to return immediately without hitting the server
+	s.transcriber.mu.Lock()
+	s.transcriber.over = overChecks{utterance: 2, inFlight: true}
+	s.transcriber.mu.Unlock()
+
+	s.transcriber.running.Add(1)
+	s.transcriber.checkOver(s.agent, overCheck{participant: stt.Participant{ID: "p"}, utterance: 1})
+
+	s.transcriber.mu.Lock()
+	inFlight := s.transcriber.over.inFlight
+	s.transcriber.mu.Unlock()
+	s.True(inFlight, "checkOver for utterance 1 must not clear utterance 2's inFlight flag")
+}
+
 // AloneSuite is a transcriber no agent asks on behalf of: transcription alone, or an agent
 // that acts on nothing the model says. It asks about each pause for an agent of its own.
 type AloneSuite struct{ transcribing }

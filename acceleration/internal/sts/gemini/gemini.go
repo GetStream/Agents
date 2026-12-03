@@ -312,17 +312,19 @@ type voiceActivity struct {
 }
 
 type serverContent struct {
-	ModelTurn           *content       `json:"modelTurn"`
-	InputTranscription  *transcription `json:"inputTranscription"`
-	OutputTranscription *transcription `json:"outputTranscription"`
-	TurnComplete        bool           `json:"turnComplete"`
-	GenerationComplete  bool           `json:"generationComplete"`
-	Interrupted         bool           `json:"interrupted"`
-	InteractionStatus   string         `json:"interactionStatus"`
+	ModelTurn               *content       `json:"modelTurn"`
+	InputTranscription      *transcription `json:"inputTranscription"`
+	InterimInputTranscription *transcription `json:"interimInputTranscription"`
+	OutputTranscription     *transcription `json:"outputTranscription"`
+	TurnComplete            bool           `json:"turnComplete"`
+	GenerationComplete      bool           `json:"generationComplete"`
+	Interrupted             bool           `json:"interrupted"`
+	InteractionStatus       string         `json:"interactionStatus"`
 }
 
 type transcription struct {
-	Text string `json:"text"`
+	Text     string `json:"text"`
+	Finished *bool  `json:"finished,omitempty"`
 }
 
 type toolCall struct {
@@ -391,6 +393,7 @@ type STS struct {
 	// the caller stopped, which lastHeardAt stands in for when it said nothing.
 	hearing     strings.Builder
 	listening   bool
+	interimSent bool
 	lastHeardAt time.Time
 	endedAt     time.Time
 	heardAt     time.Time
@@ -403,6 +406,8 @@ type STS struct {
 	// spans several cost, since the server reports each turn on its own.
 	turn       *sts.Turn
 	generation int
+	said       strings.Builder
+	saidClosed bool
 	usage      sts.Usage
 	carried    sts.Usage
 	// muted drops the rest of a reply the caller cut off from this side, since the API
@@ -716,6 +721,12 @@ func (s *STS) Close() error {
 	quiet := s.quiet
 	s.mu.Unlock()
 
+	if prev == stateConnected && conn != nil {
+		if err := s.trySendCloseFrame(conn, clientMessage{RealtimeInput: &realtimeInput{AudioStreamEnd: true}}, time.Now().Add(closeGrace)); err != nil {
+			s.logger.Debug("could not signal audio stream end on close", "error", err)
+		}
+	}
+
 	if quiet != nil {
 		grace := time.NewTimer(closeGrace)
 		select {
@@ -734,6 +745,9 @@ func (s *STS) Close() error {
 	// Give a behind consumer up to closeGrace to accept the final billing event without
 	// deadlocking on one that stopped reading, then close the emitter before waiting for
 	// readLoop so a readLoop blocked in emitter.Send unblocks.
+	s.flushHearing(sts.CaptureIncomplete, func(ev sts.Event) {
+		_ = s.emitter.SendWithin(ev, closeGrace)
+	})
 	s.settle(true, func(ev sts.Event) {
 		if !s.emitter.SendWithin(ev, closeGrace) {
 			s.logger.Warn("the reply open at close was not billed: its events were not read")
@@ -917,12 +931,35 @@ func (s *STS) send(frame clientMessage) error {
 		return stack.Wrap(errors.New("gemini: not started"))
 	}
 
+	return s.sendOn(conn, frame)
+}
+
+func (s *STS) sendOn(conn *websocket.Conn, frame clientMessage) error {
 	payload, err := json.Marshal(frame)
 	if err != nil {
 		return stack.Wrap(err)
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	if err := conn.WriteMessage(websocket.TextMessage, payload); err != nil {
+		return stack.Wrap(fmt.Errorf("gemini: write: %w", err))
+	}
+	return nil
+}
+
+// trySendCloseFrame sends a best-effort frame during Close without blocking behind a
+// stalled audio write: if writeMu is already held, Close skips straight to conn.Close(),
+// which unblocks the stuck writer immediately without racing on conn.SetWriteDeadline.
+func (s *STS) trySendCloseFrame(conn *websocket.Conn, frame clientMessage, deadline time.Time) error {
+	payload, err := json.Marshal(frame)
+	if err != nil {
+		return stack.Wrap(err)
+	}
+	if !s.writeMu.TryLock() {
+		return nil
+	}
+	defer s.writeMu.Unlock()
+	_ = conn.SetWriteDeadline(deadline)
 	if err := conn.WriteMessage(websocket.TextMessage, payload); err != nil {
 		return stack.Wrap(fmt.Errorf("gemini: write: %w", err))
 	}
@@ -970,6 +1007,11 @@ func (s *STS) handleReadError(err error) *websocket.Conn {
 	}
 	s.mu.Unlock()
 
+	if handle != "" {
+		s.flushHearing(sts.CaptureGapDetected, s.emitter.Send)
+	} else {
+		s.flushHearing(sts.CaptureIncomplete, s.emitter.Send)
+	}
 	s.settleTurn(true)
 	// Clear mute after settling the turn: s.turn is now nil so a concurrent Interrupt
 	// cannot re-mute before the resumed connection opens a new reply.
@@ -1089,11 +1131,24 @@ func (s *STS) handleMessage(message serverMessage) {
 	}
 }
 
+func finalityOf(t transcription) sts.Finality {
+	if t.Finished != nil && *t.Finished {
+		return sts.FinalityFinal
+	}
+	return sts.FinalityUnspecified
+}
+
 // handleContent is where the conversation happens: what the caller said, what the model
 // said back, and where each turn ended.
 func (s *STS) handleContent(server serverContent) {
+	heardInFrame := false
+	if server.InterimInputTranscription != nil && server.InterimInputTranscription.Text != "" {
+		s.heardInterim(server.InterimInputTranscription.Text)
+		heardInFrame = true
+	}
 	if server.InputTranscription != nil && server.InputTranscription.Text != "" {
-		s.heard(server.InputTranscription.Text)
+		s.heard(*server.InputTranscription)
+		heardInFrame = true
 	}
 	if server.OutputTranscription != nil && server.OutputTranscription.Text != "" {
 		// The words can come before the audio, so they settle the caller's turn first,
@@ -1107,11 +1162,26 @@ func (s *STS) handleContent(server serverContent) {
 			s.finishHearing()
 			turn := s.currentTurn()
 			turn.Said(server.OutputTranscription.Text)
-			s.emitter.Send(sts.OutputTranscript{ResponseID: turn.ID, Mode: stt.ModeDelta, Text: server.OutputTranscription.Text})
+			s.mu.Lock()
+			s.said.WriteString(server.OutputTranscription.Text)
+			s.mu.Unlock()
+			s.emitter.Send(sts.OutputTranscript{
+				ResponseID:       turn.ID,
+				Generation:       turn.Generation,
+				Mode:             stt.ModeDelta,
+				Text:             server.OutputTranscription.Text,
+				SegmentID:        turn.ID,
+				ProviderFinality: finalityOf(*server.OutputTranscription),
+			})
 		}
 	}
 	if server.ModelTurn != nil {
 		s.spoke(*server.ModelTurn)
+	}
+	// Only close output transcripts on generationComplete when the reply is not an
+	// IN_PROGRESS extended-thinking filler whose final answer is still to come on the same turn.
+	if server.GenerationComplete && server.InteractionStatus != interactionInProgress {
+		s.finishGeneratedOutput()
 	}
 	// Either boundary is the model's turn ending, so whatever was being dropped after a
 	// local interrupt has now all arrived, and the next turn starts unmuted.
@@ -1122,18 +1192,52 @@ func (s *STS) handleContent(server serverContent) {
 	// A turn that ends with the interaction still in progress is a filler spoken while
 	// the model reasons or waits on a tool, so the reply stays open and a local interrupt
 	// in the pause still has something to cut off.
-	if server.TurnComplete && server.InteractionStatus == interactionInProgress {
-		s.finishHearing()
-		s.carryUsage()
-	} else if server.TurnComplete {
-		s.finishHearing()
-		// A reply muted here was cut off, whether or not the model noticed before it ended.
-		s.mu.Lock()
-		cut := s.muted
-		s.mu.Unlock()
-		s.settleTurn(cut)
-		s.unmute()
+	// If the caller just barged in inside the same frame (Interrupted + InputTranscription),
+	// do not close their fresh speech with the old reply's turnComplete.
+	if server.TurnComplete {
+		if !(server.Interrupted && heardInFrame) {
+			s.finishHearing()
+		}
+		if server.InteractionStatus == interactionInProgress {
+			s.carryUsage()
+		} else {
+			// A reply muted here was cut off, whether or not the model noticed before it ended.
+			s.mu.Lock()
+			cut := s.muted
+			s.mu.Unlock()
+			s.settleTurn(cut)
+			s.unmute()
+		}
 	}
+}
+
+// finishGeneratedOutput closes the current reply's output transcript as soon as the model
+// reports generationComplete, which can arrive seconds before turnComplete.
+func (s *STS) finishGeneratedOutput() {
+	s.mu.Lock()
+	if s.turn == nil || s.muted || s.saidClosed {
+		s.mu.Unlock()
+		return
+	}
+	text := strings.TrimSpace(s.said.String())
+	if text == "" {
+		s.mu.Unlock()
+		return
+	}
+	s.saidClosed = true
+	turnID := s.turn.ID
+	gen := s.turn.Generation
+	s.mu.Unlock()
+
+	s.emitter.Send(sts.OutputTranscript{
+		ResponseID:       turnID,
+		Generation:       gen,
+		Mode:             stt.ModeFinal,
+		Text:             text,
+		SegmentID:        turnID,
+		ProviderFinality: sts.FinalityFinal,
+		GroupClosed:      true,
+	})
 }
 
 // carryUsage keeps what the turn that just ended cost for the reply it belongs to.
@@ -1141,6 +1245,7 @@ func (s *STS) carryUsage() {
 	s.mu.Lock()
 	if s.turn != nil {
 		s.carried = sumUsage(s.carried, s.usage)
+		s.saidClosed = false
 	}
 	s.usage = sts.Usage{}
 	s.mu.Unlock()
@@ -1152,32 +1257,85 @@ func (s *STS) unmute() {
 	s.mu.Unlock()
 }
 
-// heard is a piece of what the caller is saying. The first piece of a turn is also the
-// only word this API gives that the caller started talking.
-func (s *STS) heard(text string) {
+// heardInterim forwards a provisional during-speech hypothesis only before committed
+// deltas have started accumulating, so it never wipes already-committed prefix text.
+func (s *STS) heardInterim(text string) {
 	s.mu.Lock()
 	first := !s.listening
 	s.listening = true
 	s.lastHeardAt = time.Now()
-	s.hearing.WriteString(text)
+	hasCommitted := s.hearing.Len() > 0
+	if !hasCommitted {
+		s.interimSent = true
+	}
 	participant := s.participant
 	s.mu.Unlock()
 
 	if first {
 		s.emitter.Send(sts.SpeechStarted{Participant: participant, At: time.Now()})
 	}
-	s.emitter.Send(sts.InputTranscript{Participant: participant, Mode: stt.ModeDelta, Text: text})
+	if !hasCommitted {
+		s.emitter.Send(sts.InputTranscript{
+			Participant:      participant,
+			Mode:             stt.ModeReplacement,
+			Text:             text,
+			ProviderFinality: sts.FinalityProvisional,
+		})
+	}
 }
 
-// detected keeps the moment the server's detector says the caller stopped: the wall time the
-// audio at its offset was sent. A start clears an end the turn before left unused.
+// heard is a piece of what the caller is saying. The first piece of a turn opens speech
+// when the server's voice activity detector did not already announce ACTIVITY_START.
+func (s *STS) heard(t transcription) {
+	s.mu.Lock()
+	first := !s.listening
+	s.listening = true
+	s.lastHeardAt = time.Now()
+	replacingInterim := s.interimSent && s.hearing.Len() == 0
+	s.interimSent = false
+	s.hearing.WriteString(t.Text)
+	participant := s.participant
+	s.mu.Unlock()
+
+	if first {
+		s.emitter.Send(sts.SpeechStarted{Participant: participant, At: time.Now()})
+	}
+	mode := stt.ModeDelta
+	if replacingInterim {
+		mode = stt.ModeReplacement
+	}
+	s.emitter.Send(sts.InputTranscript{
+		Participant:      participant,
+		Mode:             mode,
+		Text:             t.Text,
+		ProviderFinality: finalityOf(t),
+	})
+}
+
+// detected keeps the moment the server's detector says the caller started or stopped: the
+// wall time the audio at its offset was sent. ACTIVITY_START opens speech immediately (even
+// before any transcript arrives or when input transcription is off) and clears any stale
+// timing from the turn before.
 func (s *STS) detected(activity voiceActivity) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if activity.Type == activityStart {
 		s.endedAt = time.Time{}
+		s.lastHeardAt = time.Time{}
+		first := !s.listening
+		s.listening = true
+		participant := s.participant
+		s.mu.Unlock()
+		if first {
+			var startMs *int64
+			if offset, err := time.ParseDuration(activity.AudioOffset); err == nil {
+				ms := offset.Milliseconds()
+				startMs = &ms
+			}
+			s.emitter.Send(sts.SpeechStarted{Participant: participant, AudioStartMs: startMs, At: time.Now()})
+		}
 		return
 	}
+	defer s.mu.Unlock()
 	if activity.Type != activityEnd {
 		return
 	}
@@ -1192,21 +1350,35 @@ func (s *STS) detected(activity voiceActivity) {
 	s.endedAt = s.sentAt.Add(-time.Duration(behindMs * float64(time.Millisecond)))
 }
 
+func (s *STS) drainHearingLocked() (text string, interimOnly bool, stoppedAt time.Time, participant sts.Participant, ok bool) {
+	if !s.listening {
+		return "", false, time.Time{}, sts.Participant{}, false
+	}
+	s.listening = false
+	text = strings.TrimSpace(s.hearing.String())
+	s.hearing.Reset()
+	interimOnly = text == "" && s.interimSent
+	s.interimSent = false
+	stoppedAt = s.lastHeardAt
+	s.lastHeardAt = time.Time{}
+	if !s.endedAt.IsZero() {
+		stoppedAt = s.endedAt
+		s.endedAt = time.Time{}
+	}
+	if stoppedAt.IsZero() {
+		stoppedAt = time.Now()
+	}
+	return text, interimOnly, stoppedAt, s.participant, true
+}
+
 // finishHearing settles the caller's turn: the transcript so far becomes the final one, and
 // the detector's end of speech, or else the last piece heard, is the moment they stopped.
 func (s *STS) finishHearing() {
 	s.mu.Lock()
-	if !s.listening {
+	text, interimOnly, stoppedAt, participant, ok := s.drainHearingLocked()
+	if !ok {
 		s.mu.Unlock()
 		return
-	}
-	s.listening = false
-	text := strings.TrimSpace(s.hearing.String())
-	s.hearing.Reset()
-	stoppedAt := s.lastHeardAt
-	if !s.endedAt.IsZero() {
-		stoppedAt = s.endedAt
-		s.endedAt = time.Time{}
 	}
 	// A reply already open takes the stop: none that follows answers it.
 	answered := s.turn != nil
@@ -1215,17 +1387,61 @@ func (s *STS) finishHearing() {
 	} else {
 		s.heardAt = stoppedAt
 	}
-	participant := s.participant
 	s.mu.Unlock()
 
 	if text != "" {
-		s.emitter.Send(sts.InputTranscript{Participant: participant, Mode: stt.ModeFinal, Text: text})
+		s.emitter.Send(sts.InputTranscript{
+			Participant:      participant,
+			Mode:             stt.ModeFinal,
+			Text:             text,
+			ProviderFinality: sts.FinalityUnspecified,
+			GroupClosed:      true,
+		})
+	} else if interimOnly {
+		s.emitter.Send(sts.InputTranscript{
+			Participant:      participant,
+			Mode:             stt.ModeFinal,
+			Text:             "",
+			ProviderFinality: sts.FinalityProvisional,
+			GroupClosed:      true,
+		})
 	}
 	s.emitter.Send(sts.SpeechStopped{Participant: participant, At: stoppedAt, Answered: answered})
 }
 
+// flushHearing drains any uncommitted caller transcript across a disconnect, resume or
+// close so buffered words are not silently dropped or merged into a later utterance.
+func (s *STS) flushHearing(status sts.CaptureStatus, send func(sts.Event)) {
+	s.mu.Lock()
+	text, interimOnly, _, participant, ok := s.drainHearingLocked()
+	s.mu.Unlock()
+
+	if !ok {
+		return
+	}
+	if text != "" {
+		send(sts.InputTranscript{
+			Participant:      participant,
+			Mode:             stt.ModeFinal,
+			Text:             text,
+			ProviderFinality: sts.FinalityUnspecified,
+			GroupClosed:      true,
+			CaptureStatus:    status,
+		})
+	} else if interimOnly {
+		send(sts.InputTranscript{
+			Participant:      participant,
+			Mode:             stt.ModeFinal,
+			Text:             "",
+			ProviderFinality: sts.FinalityProvisional,
+			GroupClosed:      true,
+			CaptureStatus:    status,
+		})
+	}
+}
+
 // spoke forwards the audio in a model turn. Text parts are the model's thoughts and are
-// not spoken, so they are not forwarded as anything.
+// not spoken, so they are not forwarded as anything and must not prematurely close caller speech.
 func (s *STS) spoke(turn content) {
 	// The rest of a reply the caller cut off from this side is not a new reply, so it is
 	// dropped before it can end the caller's turn or open one.
@@ -1235,11 +1451,14 @@ func (s *STS) spoke(turn content) {
 	if muted {
 		return
 	}
-	s.finishHearing()
-
+	finishedHearing := false
 	for _, piece := range turn.Parts {
 		if piece.InlineData == nil || !strings.HasPrefix(piece.InlineData.MimeType, "audio/") {
 			continue
+		}
+		if !finishedHearing {
+			s.finishHearing()
+			finishedHearing = true
 		}
 		raw, err := base64.StdEncoding.DecodeString(piece.InlineData.Data)
 		if err != nil {
@@ -1283,6 +1502,8 @@ func (s *STS) currentTurn() *sts.Turn {
 	turn := sts.NewTurn("", s.generation, s.heardAt)
 	s.heardAt = time.Time{}
 	s.turn = turn
+	s.said.Reset()
+	s.saidClosed = false
 	s.mu.Unlock()
 
 	s.emitter.Send(sts.ResponseStarted{ResponseID: turn.ID, Generation: turn.Generation, At: time.Now()})

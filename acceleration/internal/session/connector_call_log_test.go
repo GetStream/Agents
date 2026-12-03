@@ -646,7 +646,7 @@ schemes: [bearer]
 identity: [account]
 rate_limit:
   per: app
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
 `, s.connectorID, s.provider.URL)))

@@ -32,6 +32,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/metered"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/vendors"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/publish"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sttrouter"
@@ -298,6 +299,7 @@ func run(options options, logger *slog.Logger) error {
 
 	// A voice call leaves nothing behind, so what was said is stored in a chat channel
 	// named after the agent. Without Stream credentials the conversation just is not kept.
+	var published publish.Publisher[agent.Event]
 	transcript, err := chatlog.New(chatlog.Options{
 		AgentID:   options.agent(),
 		Agent:     chatlog.User{ID: options.userID, Name: "Vision Agent"},
@@ -313,9 +315,9 @@ func run(options options, logger *slog.Logger) error {
 			return err
 		}
 		defer transcript.Close()
+		published = transcript
 	}
-
-	go report(voiceAgent.Events(), transcript, os.Stderr)
+	go report(voiceAgent.Events(), published, os.Stderr)
 
 	if err := voiceAgent.Join(ctx); err != nil {
 		return err
@@ -441,10 +443,10 @@ func openBrowser(link string) error {
 // report prints the conversation as it happens and stores it, its failures to stderr with
 // any key a provider echoed in them taken out. Interim work is left to -verbose logging: what
 // a reader wants is what was said.
-func report(events <-chan agent.Event, transcript *chatlog.Log, stderr io.Writer) {
+func report(events <-chan agent.Event, transcript publish.Publisher[agent.Event], stderr io.Writer) {
 	for event := range events {
 		if transcript != nil {
-			transcript.Record(event)
+			transcript.Publish(event)
 		}
 
 		switch typed := event.(type) {

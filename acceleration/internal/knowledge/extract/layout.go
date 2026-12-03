@@ -63,8 +63,6 @@ func (l line) center() float64 { return (l.top + l.bottom) / 2 }
 
 func (l line) left() float64 { return l.runs[0].left }
 
-func (l line) right() float64 { return l.runs[len(l.runs)-1].right }
-
 func (l line) text() string { return joinRuns(l.runs) }
 
 // layoutPages turns what each page holds into Markdown pages.

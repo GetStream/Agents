@@ -131,7 +131,7 @@ func bindingSendsOut(binding store.ConnectorBinding, manifest core.Manifest) ([]
 	}
 	var unheld []string
 	if binding.ToolPatterns != nil {
-		if !slices.ContainsFunc(manifest.Sources, core.SourceRule.SendsOut) {
+		if !slices.ContainsFunc(manifest.ToolSources, core.SourceRule.SendsOut) {
 			return nil, false
 		}
 		for _, pattern := range *binding.ToolPatterns {
@@ -159,7 +159,7 @@ func bindingSendsOut(binding store.ConnectorBinding, manifest core.Manifest) ([]
 // mcp tool is judged at the latest revision alone, as its read_only_tools say what the server's
 // tool does, whatever revision lists it.
 func GrantSendsOut(manifest core.Manifest, grant store.ToolGrant) bool {
-	if source := core.HTTPSource(manifest.Sources); source != nil {
+	if source := core.HTTPSource(manifest.ToolSources); source != nil {
 		for _, tool := range source.HTTPTools {
 			if tool.Name != grant.Name {
 				continue

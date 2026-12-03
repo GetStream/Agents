@@ -415,7 +415,7 @@ func (s *Server) claimGuestUser(ctx context.Context, request *claimGuestUserRequ
 	// The conversations have already moved, which is the part that matters; a membership that
 	// could not be added leaves the person able to find the conversation and unable to read
 	// it, and answering with an error would have them try again against rows already moved.
-	if err := s.addToGuestChannels(ctx, customerID, guestID, userID); err != nil {
+	if err := s.addToGuestChannels(ctx, customerID, userID); err != nil {
 		s.logger.Error("claimed a guest but could not add the account to their channels",
 			"guest", guestID, "user", userID, "error", err)
 	}
@@ -438,7 +438,7 @@ func (s *Server) claimGuestUser(ctx context.Context, request *claimGuestUserRequ
 
 // addToGuestChannels puts the real account into the transcripts the guest was talking in, so
 // the conversations a claim just moved are readable by the person they moved to.
-func (s *Server) addToGuestChannels(ctx context.Context, customerID, guestID, userID string) error {
+func (s *Server) addToGuestChannels(ctx context.Context, customerID, userID string) error {
 	if s.stream == nil {
 		return nil
 	}

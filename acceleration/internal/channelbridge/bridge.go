@@ -37,6 +37,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/eventforward"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/omnichannel"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/publish"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -243,10 +244,10 @@ type Options struct {
 	// DownloadTimeout bounds downloading one message's photos (download). Zero is
 	// downloadTimeout. Tests shorten it.
 	DownloadTimeout time.Duration
-	// Unanswered queues a delivery for the customer's event destinations of unhandled events
-	// (eventforward.Forwarder.ForwardUnanswered), for a queued message the worker gave up. Nil
+	// Unhandled queues a delivery for the customer's event destinations of unhandled events
+	// (eventforward.Forwarder.Unhandled), for a queued message the worker gave up. Nil
 	// forwards nothing.
-	Unanswered func(ctx context.Context, event eventforward.Event) error
+	Unhandled publish.Enqueuer[eventforward.Event]
 	// Tasks enqueues outbound reply deliveries on the shared async runtime. When nil,
 	// Reply falls back to an untracked local goroutine (legacy tests).
 	Tasks  tasks.Manager
@@ -279,7 +280,7 @@ type Bridge struct {
 	// inboundRetries, inboundPoll and unanswered are the worker's (Options).
 	inboundRetries []time.Duration
 	inboundPoll    time.Duration
-	unanswered     func(ctx context.Context, event eventforward.Event) error
+	unanswered     publish.Enqueuer[eventforward.Event]
 	// answer hands the agent each message the worker writes (Start).
 	answer Answer
 	// queueTimeout bounds the claim and queue transaction Deliver finishes off the request
@@ -349,14 +350,14 @@ func New(options Options) (*Bridge, error) {
 		resolver:   options.Resolver,
 		cards:      cards,
 		retries:    retries,
-		gate:    options.Gate,
-		tasks:   options.Tasks,
-		logger:  logger,
+		gate:       options.Gate,
+		tasks:      options.Tasks,
+		logger:     logger,
 		held:       map[string]chan conversation.FinishedReply{},
 
 		inboundRetries:  inboundRetries,
 		inboundPoll:     inboundPoll,
-		unanswered:      options.Unanswered,
+		unanswered:      options.Unhandled,
 		queueTimeout:    queueTimeout,
 		downloadTimeout: downloading,
 		kick:            make(chan struct{}, 1),

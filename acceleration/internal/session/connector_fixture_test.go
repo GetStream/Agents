@@ -135,7 +135,7 @@ inputs:
 endpoints:
   mcp: %s/{account}/mcp
 schemes: [bearer, none]
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
 `, id, revision, s.provider.URL)

@@ -85,7 +85,8 @@ export class TurnMessages {
   ): Record<string, unknown> {
     const first = turns[0]!;
     if (first.speaker === "participant") {
-      return messageOf(first.id, first.text, [], first.at, { user: { id: first.participant?.userId || this.userId } }, {}, custom);
+      const fields = first.interim ? { generating: true, source: "speech" } : {};
+      return messageOf(first.id, first.text, [], first.at, { user: { id: first.participant?.userId || this.userId } }, fields, custom);
     }
     let rounds = 0;
     const steps: Record<string, unknown>[] = [];
@@ -106,6 +107,7 @@ export class TurnMessages {
     const fields = {
       ai_generated: true,
       generating,
+      turn_id: first.id,
       ...(ui
         ? {
             ai_ui: {
