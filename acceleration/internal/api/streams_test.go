@@ -435,15 +435,15 @@ func (s *StreamsSuite) TestASecondUtteranceUnderAnIdStillBeingSpokenIsRefusedAnd
 }
 
 func (s *StreamsSuite) TestAnUtteranceIdOverTheLimitIsRefusedBeforeTheVoiceHearsIt() {
-	refusal := fmt.Sprintf("the id of a speak frame is longer than %d bytes: send a shorter id", maxUtteranceIDLength)
+	const refusal = "the id of a speak frame is longer than 128 bytes: send a shorter id"
 	for name, test := range map[string]struct {
 		id      string
 		refused bool
 	}{
-		"at the limit":               {id: strings.Repeat("a", maxUtteranceIDLength)},
-		"one byte over the limit":    {id: strings.Repeat("a", maxUtteranceIDLength+1), refused: true},
+		"at the limit":               {id: strings.Repeat("a", 128)},
+		"one byte over the limit":    {id: strings.Repeat("a", 129), refused: true},
 		"far over the limit":         {id: strings.Repeat("a", 1<<20), refused: true},
-		"few characters, many bytes": {id: strings.Repeat("é", maxUtteranceIDLength/2+1), refused: true},
+		"few characters, many bytes": {id: strings.Repeat("é", 65), refused: true},
 		"no id":                      {},
 	} {
 		s.Run(name, func() {
@@ -475,7 +475,7 @@ func (s *StreamsSuite) TestASocketThatSentAnUtteranceIdOverTheLimitStillSpeaksTh
 	refused, next := "refused "+s.utils.uuid(), "next "+s.utils.uuid()
 
 	s.Require().NoError(speaking.WriteJSON(frame{
-		"type": "speak", "id": strings.Repeat("a", maxUtteranceIDLength+1), "text": refused}))
+		"type": "speak", "id": strings.Repeat("a", 129), "text": refused}))
 	s.Equal("error", s.nextFrame(speaking)["type"])
 	s.Require().NoError(speaking.WriteJSON(frame{"type": "speak", "id": "s2", "text": next}))
 
