@@ -3638,7 +3638,6 @@ components:
         - schemes
         - inputs
         - scopes
-        - tool_sources
         - sources
         - client
         - channel

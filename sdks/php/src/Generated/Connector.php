@@ -41,8 +41,8 @@ final readonly class Connector
         /** @var list<ConnectorSource> */
         public array $sources,
         // How the connector's tools are reached, one entry per source, by kind only: never a URL, a path or a credent...
-        /** @var list<ConnectorSource> */
-        public array $toolSources,
+        /** @var list<ConnectorSource>|null */
+        public ?array $toolSources = null,
         public ?string $category = null,
         public ?string $description = null,
         // The redirect URI an OAuth client registered for this connector has to list: where every consent of this dep...
@@ -73,7 +73,7 @@ final readonly class Connector
             schemes: Json::strings($data, 'schemes'),
             scopes: Json::strings($data, 'scopes'),
             sources: array_map(ConnectorSource::fromArray(...), Json::objects($data, 'sources')),
-            toolSources: array_map(ConnectorSource::fromArray(...), Json::objects($data, 'tool_sources')),
+            toolSources: array_key_exists('tool_sources', $data) && $data['tool_sources'] !== null ? array_map(ConnectorSource::fromArray(...), Json::objects($data, 'tool_sources')) : null,
             category: array_key_exists('category', $data) && $data['category'] !== null ? Json::string($data, 'category') : null,
             description: array_key_exists('description', $data) && $data['description'] !== null ? Json::string($data, 'description') : null,
             redirectUri: array_key_exists('redirect_uri', $data) && $data['redirect_uri'] !== null ? Json::string($data, 'redirect_uri') : null,
@@ -102,7 +102,9 @@ final readonly class Connector
         $out['schemes'] = $this->schemes;
         $out['scopes'] = $this->scopes;
         $out['sources'] = array_map(static fn (ConnectorSource $each): array => $each->toArray(), $this->sources);
-        $out['tool_sources'] = array_map(static fn (ConnectorSource $each): array => $each->toArray(), $this->toolSources);
+        if ($this->toolSources !== null) {
+            $out['tool_sources'] = array_map(static fn (ConnectorSource $each): array => $each->toArray(), $this->toolSources);
+        }
         if ($this->category !== null) {
             $out['category'] = $this->category;
         }

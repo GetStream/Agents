@@ -47,7 +47,7 @@ type Connector struct {
 	Schemes     []string          `json:"schemes" doc:"How a connection may authenticate, such as oauth2_code."`
 	Inputs      []ConnectorInput  `json:"inputs" doc:"What a connection is created with, such as a region or a shop."`
 	Scopes      []string          `json:"scopes" doc:"The scopes a consent asks for."`
-	ToolSources []ConnectorSource `json:"tool_sources" nullable:"false" doc:"How the connector's tools are reached, one entry per source, by kind only: never a URL, a path or a credential. A custom connector made from an endpoint is mcp, one made from http is http."`
+	ToolSources []ConnectorSource `json:"tool_sources" required:"false" nullable:"false" doc:"How the connector's tools are reached, one entry per source, by kind only: never a URL, a path or a credential. A custom connector made from an endpoint is mcp, one made from http is http."`
 	Sources     []ConnectorSource `json:"sources" nullable:"false" deprecated:"true" doc:"Deprecated: use tool_sources, which has the same value. This old name will be removed."`
 	Client      ConnectorClient   `json:"client"`
 	Setup       *ConnectorSetup   `json:"setup,omitempty" doc:"What a person does at the provider before the first consent, such as registering an OAuth client. Absent when the manifest says nothing."`

@@ -20,6 +20,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/none"
 	httpsource "github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sources/http"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"gopkg.in/yaml.v3"
 )
 
 // ConnectorsSuite is about the connector catalog: the built-ins, an app's own custom MCP
@@ -230,6 +231,28 @@ func (s *ConnectorsSuite) TestABuiltInReadsAsBeforeOnARouterWithoutAPublicURL() 
 		s.Equal([]string{"category", "channel", "client", "created_at", "custom", "description", "duration", "id", "inputs",
 			"name", "revision", "schemes", "scopes", "sources", "tool_sources"}, slices.Sorted(maps.Keys(shown)), id)
 	}
+}
+
+// TestTheSpecDoesNotRequireToolSources is about a client generated from the spec reading an
+// answer from a router built before tool_sources existed: the field must not be required, or
+// that client fails on the answer, while sources, which every build sends, stays required.
+func (s *ConnectorsSuite) TestTheSpecDoesNotRequireToolSources() {
+	rendered, err := Spec()
+	s.Require().NoError(err)
+	var document struct {
+		Components struct {
+			Schemas map[string]struct {
+				Required   []string       `yaml:"required"`
+				Properties map[string]any `yaml:"properties"`
+			} `yaml:"schemas"`
+		} `yaml:"components"`
+	}
+	s.Require().NoError(yaml.Unmarshal(rendered, &document))
+
+	connector := document.Components.Schemas["Connector"]
+	s.Contains(connector.Properties, "tool_sources")
+	s.NotContains(connector.Required, "tool_sources")
+	s.Contains(connector.Required, "sources")
 }
 
 func (s *ConnectorsSuite) TestACustomMCPConnectorIsStoredAndReadBack() {

@@ -5452,7 +5452,7 @@ namespace GetStream.VisionAgents.Models
         /// How the connector's tools are reached, one entry per source, by kind only: never a URL, a path or a credential. A custom connector made from an endpoint is mcp, one made from http is http.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("tool_sources")]
-        public System.Collections.Generic.List<ConnectorSource> ToolSources { get; set; } = new System.Collections.Generic.List<ConnectorSource>();
+        public System.Collections.Generic.List<ConnectorSource>? ToolSources { get; set; } = default!;
 
         private System.Collections.Generic.IDictionary<string, object>? _additionalProperties;
 
