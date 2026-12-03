@@ -880,4 +880,27 @@ func (s *GeminiSuite) TestInterimOnlyTurnEmitsEmptyProvisionalFinalToCloseSegmen
 	s.True(finals[0].GroupClosed)
 }
 
+func (s *GeminiSuite) TestFirstCommittedDeltaAfterInterimReplacesInsteadOfAppending() {
+	provider := s.newProvider()
+	provider.participant = sts.Participant{ID: "alice"}
+
+	provider.handleMessage(serverMessage{ServerContent: &serverContent{
+		InterimInputTranscription: &transcription{Text: "uh"},
+	}})
+	provider.handleMessage(heard("hello "))
+	provider.handleMessage(heard("world"))
+
+	asm := sts.NewTranscriptAssembler()
+	var snapshots []string
+	for _, ev := range s.drain(provider) {
+		if typed, ok := ev.(sts.InputTranscript); ok {
+			out, kept := asm.ObserveInput(typed)
+			s.Require().True(kept)
+			snapshots = append(snapshots, out.Snapshot)
+		}
+	}
+	s.Equal([]string{"uh", "hello ", "hello world"}, snapshots)
+}
+
+
 

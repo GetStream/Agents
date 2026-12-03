@@ -722,7 +722,7 @@ func (s *STS) Close() error {
 	s.mu.Unlock()
 
 	if prev == stateConnected && conn != nil {
-		if err := s.sendOnWithDeadline(conn, clientMessage{RealtimeInput: &realtimeInput{AudioStreamEnd: true}}, time.Now().Add(closeGrace)); err != nil {
+		if err := s.trySendCloseFrame(conn, clientMessage{RealtimeInput: &realtimeInput{AudioStreamEnd: true}}, time.Now().Add(closeGrace)); err != nil {
 			s.logger.Debug("could not signal audio stream end on close", "error", err)
 		}
 	}
@@ -935,19 +935,31 @@ func (s *STS) send(frame clientMessage) error {
 }
 
 func (s *STS) sendOn(conn *websocket.Conn, frame clientMessage) error {
-	return s.sendOnWithDeadline(conn, frame, time.Time{})
-}
-
-func (s *STS) sendOnWithDeadline(conn *websocket.Conn, frame clientMessage, deadline time.Time) error {
 	payload, err := json.Marshal(frame)
 	if err != nil {
 		return stack.Wrap(err)
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	if !deadline.IsZero() {
-		_ = conn.SetWriteDeadline(deadline)
+	if err := conn.WriteMessage(websocket.TextMessage, payload); err != nil {
+		return stack.Wrap(fmt.Errorf("gemini: write: %w", err))
 	}
+	return nil
+}
+
+// trySendCloseFrame sends a best-effort frame during Close without blocking behind a
+// stalled audio write: if writeMu is already held, Close skips straight to conn.Close(),
+// which unblocks the stuck writer immediately without racing on conn.SetWriteDeadline.
+func (s *STS) trySendCloseFrame(conn *websocket.Conn, frame clientMessage, deadline time.Time) error {
+	payload, err := json.Marshal(frame)
+	if err != nil {
+		return stack.Wrap(err)
+	}
+	if !s.writeMu.TryLock() {
+		return nil
+	}
+	defer s.writeMu.Unlock()
+	_ = conn.SetWriteDeadline(deadline)
 	if err := conn.WriteMessage(websocket.TextMessage, payload); err != nil {
 		return stack.Wrap(fmt.Errorf("gemini: write: %w", err))
 	}
@@ -1279,6 +1291,8 @@ func (s *STS) heard(t transcription) {
 	first := !s.listening
 	s.listening = true
 	s.lastHeardAt = time.Now()
+	replacingInterim := s.interimSent && s.hearing.Len() == 0
+	s.interimSent = false
 	s.hearing.WriteString(t.Text)
 	participant := s.participant
 	s.mu.Unlock()
@@ -1286,9 +1300,13 @@ func (s *STS) heard(t transcription) {
 	if first {
 		s.emitter.Send(sts.SpeechStarted{Participant: participant, At: time.Now()})
 	}
+	mode := stt.ModeDelta
+	if replacingInterim {
+		mode = stt.ModeReplacement
+	}
 	s.emitter.Send(sts.InputTranscript{
 		Participant:      participant,
-		Mode:             stt.ModeDelta,
+		Mode:             mode,
 		Text:             t.Text,
 		ProviderFinality: finalityOf(t),
 	})
