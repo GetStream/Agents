@@ -32,7 +32,7 @@ func LogNotConfigured(ctx context.Context, logger *slog.Logger, appID string, er
 // request that the router refused.
 //
 // It logs only when the caller gets invalid_request. Usually the log has the same error text as the
-// answer to the caller. In two cases, the caller gets a fixed message and the log has the full error:
+// message to the caller. In two cases, the caller gets a fixed message and the log has the full error:
 //   - the connector bindings of the app refuse a device,
 //   - the Stream app of the call has no video.
 //

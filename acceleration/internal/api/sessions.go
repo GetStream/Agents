@@ -489,7 +489,7 @@ func (s *Server) setSessionSettings(ctx context.Context, request *setSessionSett
 	return &setSessionSettingsResponse{Body: sessionOf(ctx, found)}, nil
 }
 
-// settingsRefused changes the error of a settings change into the answer for the caller.
+// settingsRefused changes the error of a settings change into the error for the caller.
 //
 // A network, vendor or database failure is a failure of the router. settingsRefused returns it
 // unchanged, and the caller gets a 500. A provider key of the app that the router cannot open gets

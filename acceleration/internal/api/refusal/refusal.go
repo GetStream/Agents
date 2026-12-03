@@ -172,8 +172,8 @@ var ErrUnkept = apierr.NotConfigured("a session that is not incognito cannot be 
 // setting of the deployment, so the router logs it and the caller does not read it.
 var ErrSessionNotConfigured = apierr.NotConfigured("this deployment is not set up for this session")
 
-// errNoVideo is the answer when Stream refuses the join because the Stream app of the call has no
-// video. The caller does not get the text of the Stream error.
+// errNoVideo is the error for the caller when Stream refuses the join because the Stream app of the
+// call has no video. The caller does not get the text of the Stream error.
 var errNoVideo = apierr.InvalidRequest("the Stream app of the call has no video").
 	Because("Stream refused the join of the agent: the Stream app of the call has no video")
 
