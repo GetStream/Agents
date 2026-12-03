@@ -355,7 +355,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 return
             } catch (e: AgentsException.Http) {
                 if (e.status != 429 && e.status < 500) return
-                e.retryAfterSeconds?.let { wait = maxOf(wait, it.seconds) }
+                e.retryAfterSeconds?.let { wait = maxOf(wait, minOf(it.seconds, 30.seconds)) }
             } catch (_: AgentsException.Transport) {
                 // Never reached the router: asked again once it may be back.
             } catch (_: AgentsException) {
