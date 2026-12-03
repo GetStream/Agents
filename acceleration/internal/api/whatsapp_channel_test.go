@@ -1352,6 +1352,9 @@ type fakeMeta struct {
 	// dropAnswers is how many of the next template sends the fake takes but then closes the
 	// connection on, as a send whose answer never arrived.
 	dropAnswers int
+	// held, when set, keeps the answer to each template send the fake takes until it is closed,
+	// as a send Meta is slow to answer.
+	held chan struct{}
 }
 
 // metaRefusal is an answer in which Meta refuses a send: its status and body.
@@ -1542,7 +1545,15 @@ func (f *fakeMeta) send(w http.ResponseWriter, r *http.Request) {
 	if drop {
 		f.dropAnswers--
 	}
+	held := f.held
 	f.mu.Unlock()
+	if held != nil && sent.Type == "template" {
+		select {
+		case <-held:
+		case <-r.Context().Done():
+			return
+		}
+	}
 	if drop {
 		conn, _, err := w.(http.Hijacker).Hijack()
 		if err == nil {

@@ -38,9 +38,9 @@ func (s *ScheduledTasksSuite) TestARunByHandThatPanicsIsRecordedFailed() {
 	}
 	_, err = s.store.ChannelThreads.Link(ctx, &thread)
 	s.Require().NoError(err)
-	// The task's thread is its user's and its config is there, so the delivery goes as far as the
-	// bridge.
-	task.ChannelThread = thread.ChannelID
+	// The task's thread is its user's, so the delivery goes as far as the bridge, which it asks
+	// before it reads the task's config.
+	task.ChannelThread, task.ConfigID = thread.ChannelID, ""
 	task.UserID = channelbridge.AuthorUserID(thread.CustomerID, thread.ConnectorID, thread.ProviderUnitID, thread.ThreadKey)
 	now := time.Now().UTC()
 	run := store.ScheduledTaskRun{

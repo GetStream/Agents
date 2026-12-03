@@ -50,7 +50,7 @@ func (s *TemplateSentSuite) reopened(cid string) *Conversation {
 // memory, and a retried run failing with outside_window after the template went out.
 func (s *TemplateSentSuite) TestATemplateSentIsReadBackAfterAReopen() {
 	c := s.opened()
-	c.MarkTemplateSent()
+	c.MarkTemplateSent(s.maySend(c))
 	s.True(c.FollowUpSentTemplate(templateRun), "the attempt that ran the turn knows at once")
 	c.Observe(agent.Responded{})
 	saved(s.T(), c)
@@ -68,27 +68,57 @@ func (s *TemplateSentSuite) TestAReplyWithoutATemplateReadsAsNone() {
 	s.False(s.reopened(c.CID()).FollowUpSentTemplate(templateRun))
 }
 
-// A mark after the reply finished belongs to no turn of this follow-up, so it is not kept.
-// Defect caught: a late tool result marking a reply whose turn never sent the template.
-func (s *TemplateSentSuite) TestAMarkAfterTheReplyFinishedIsNotKept() {
+// maySend is the reply of c that may send a template, and fails the test when there is none.
+func (s *TemplateSentSuite) maySend(c *Conversation) TemplateReply {
+	reply, may := c.MaySendTemplate()
+	s.Require().True(may, "the open reply may send a template")
+	return reply
+}
+
+// A template whose send began while the reply was open, and went out after an error ended the
+// reply, is kept on the follow-up: the person got it. The ended reply still sends no other one.
+// Defect caught: the mark dropped because the reply had finished, so a scheduled run fails with
+// outside_window for good though the person got the template.
+func (s *TemplateSentSuite) TestATemplateThatWentOutAfterAnErrorEndedTheReplyIsKept() {
 	c := s.opened()
+	reply := s.maySend(c)
+	c.Observe(agent.Error{Err: errors.New("harness: compact conversation: 4 tasks are already running"), Context: "compaction"})
+
+	c.MarkTemplateSent(reply)
+
+	s.True(c.FollowUpSentTemplate(templateRun))
+	_, may := c.MaySendTemplate()
+	s.False(may, "the ended reply sends no other template")
+}
+
+// A template marked for a reply that is no longer the one being written marks only its own
+// follow-up. Defect caught: a late tool result marking the next reply, which then may send no
+// template and reads as delivered.
+func (s *TemplateSentSuite) TestAMarkForAnEarlierReplyLeavesTheNextOneAlone() {
+	c := s.opened()
+	reply := s.maySend(c)
 	c.Observe(agent.Responded{})
 	saved(s.T(), c)
+	next := ReadBackPrefix + "run-b"
+	_, err := c.BeginFollowUp(next, "Remind them of the order", "")
+	s.Require().NoError(err)
 
-	c.MarkTemplateSent()
+	c.MarkTemplateSent(reply)
 
-	s.False(c.FollowUpSentTemplate(templateRun))
+	s.True(c.FollowUpSentTemplate(templateRun))
+	s.False(c.FollowUpSentTemplate(next))
+	s.maySend(c)
 }
 
 // An open reply may send one template, and no other once it is marked. Defect caught: the check
 // reading a reply as able to send after its template went out.
 func (s *TemplateSentSuite) TestAnOpenReplyMaySendOneTemplate() {
 	c := s.opened()
-	s.True(c.MaySendTemplate(), "before the template")
 
-	c.MarkTemplateSent()
+	c.MarkTemplateSent(s.maySend(c))
 
-	s.False(c.MaySendTemplate())
+	_, may := c.MaySendTemplate()
+	s.False(may)
 }
 
 // A reply that an error ended while its turn still runs tools may send no template, as the
@@ -99,7 +129,8 @@ func (s *TemplateSentSuite) TestAReplyAnErrorEndedMaySendNoTemplate() {
 
 	c.Observe(agent.Error{Err: errors.New("harness: compact conversation: 4 tasks are already running"), Context: "compaction"})
 
-	s.False(c.MaySendTemplate())
+	_, may := c.MaySendTemplate()
+	s.False(may)
 }
 
 // A template that may have gone out ends the reply's templates, but does not count as sent.
@@ -108,9 +139,10 @@ func (s *TemplateSentSuite) TestAReplyAnErrorEndedMaySendNoTemplate() {
 func (s *TemplateSentSuite) TestAnUnconfirmedTemplateEndsTheRepliesTemplatesButIsNotSent() {
 	c := s.opened()
 
-	c.MarkTemplateUnconfirmed()
+	c.MarkTemplateUnconfirmed(s.maySend(c))
 
-	s.False(c.MaySendTemplate())
+	_, may := c.MaySendTemplate()
+	s.False(may)
 	s.False(c.FollowUpSentTemplate(templateRun))
 }
 
@@ -119,7 +151,7 @@ func (s *TemplateSentSuite) TestAnUnconfirmedTemplateEndsTheRepliesTemplatesButI
 // message's missing mark overwriting the earlier one after a reopen.
 func (s *TemplateSentSuite) TestATemplateAnEarlierTurnOfTheFollowUpSentIsKept() {
 	c := s.opened()
-	c.MarkTemplateSent()
+	c.MarkTemplateSent(s.maySend(c))
 	c.Observe(agent.Responded{})
 	saved(s.T(), c)
 	c.AbandonFollowUp(templateRun)
