@@ -1636,6 +1636,17 @@ func (s *ExtractSuite) TestTheOpenDocumentBodyReaderRefusesABodyNestedPastTheLim
 	s.Contains(err.Error(), "nested")
 }
 
+// The body of an OpenDocument text is guarded by its own reader too, whatever the list styles read
+// of it before.
+func (s *ExtractSuite) TestTheOpenDocumentBodyReaderRefusesATagOfMoreAttributesThanTheLimit() {
+	body := `<office:document-content ` + odfNS + `><office:body><office:text><text:p` + strings.Repeat(` a="1"`, maxAttributes+1) + `/></office:text></office:body></office:document-content>`
+
+	err := (&odtReader{}).read(context.Background(), []byte(body))
+
+	s.Require().ErrorAs(err, new(overLimit))
+	s.Contains(err.Error(), "attributes")
+}
+
 // A reader that went on after the limit was passed would read the rest of the part as if the
 // elements that follow were within it.
 func (s *ExtractSuite) TestAPartStaysRefusedOnceItIsNestedPastTheLimit() {
@@ -1772,10 +1783,12 @@ func (s *ExtractSuite) TestAWordOrOpenDocumentTagMayBeAsLongAndHaveAsManyAttribu
 			// refused is what the error of a refused file says; one that is not reads its text.
 			refused string
 		}{
-			"a tag as long as the limit":      {attributes: func(name string) string { return long(name, maxTagBytes) }},
-			"a tag longer than the limit":     {attributes: func(name string) string { return long(name, maxTagBytes+1) }, refused: "bytes"},
-			"as many attributes as the limit": {attributes: func(string) string { return many(maxAttributes) }},
-			"more attributes than the limit":  {attributes: func(string) string { return many(maxAttributes + 1) }, refused: "attributes"},
+			"a tag as long as the limit":  {attributes: func(name string) string { return long(name, maxTagBytes) }},
+			"a tag longer than the limit": {attributes: func(name string) string { return long(name, maxTagBytes+1) }, refused: "bytes, longer than a word processor writes one"},
+			// The limit is passed in the middle of a character of two bytes.
+			"a tag longer than the limit inside a character": {attributes: func(string) string { return ` a="` + strings.Repeat("é", maxTagBytes/2) + `"` }, refused: "bytes"},
+			"as many attributes as the limit":                {attributes: func(string) string { return many(maxAttributes) }},
+			"more attributes than the limit":                 {attributes: func(string) string { return many(maxAttributes + 1) }, refused: "attributes, more than a word processor writes"},
 		} {
 			read, err := s.extractor.Extract(context.Background(), test.file, test.data(tag.attributes))
 
@@ -1847,7 +1860,7 @@ func (s *ExtractSuite) TestATagOfMoreAttributesThanTheLimitIsRefusedBeforeItIsRe
 		runtime.ReadMemStats(&after)
 
 		s.requireReason(err, TooLarge)
-		s.Contains(err.Error(), "attributes", name)
+		s.Contains(err.Error(), "attributes, more than a spreadsheet program writes", name)
 		// The refused read allocates for the attributes up to the limit, a few KiB, and reading
 		// every one allocates many times its length. The length of its attributes is far between.
 		s.Less(after.TotalAlloc-before.TotalAlloc, uint64(len(attributes)), name)
@@ -1875,7 +1888,7 @@ func (s *ExtractSuite) TestATagMayBeAsLongAndHaveAsManyAttributesAsTheLimit() {
 		refused string
 	}{
 		"a tag as long as the limit":  {after: long(maxTagBytes)},
-		"a tag longer than the limit": {after: long(maxTagBytes + 1), refused: "bytes"},
+		"a tag longer than the limit": {after: long(maxTagBytes + 1), refused: "bytes, longer than a spreadsheet program writes one"},
 		// The limit is past in the middle of a character of two bytes.
 		"a tag longer than the limit inside a character": {after: `<x a="` + strings.Repeat("é", maxTagBytes/2) + `"/>`, refused: "bytes"},
 		"as many attributes as the limit":                {after: attributes(maxAttributes, "1")},

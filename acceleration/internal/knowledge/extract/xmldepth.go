@@ -48,9 +48,9 @@ func (d *depthTokens) Token() (xml.Token, error) {
 	}
 	token, err := d.raw.RawToken()
 	if d.guard.err != nil {
-		// Keep this error: the decoder may report it as the syntax error of a character it cut.
-		d.err = d.guard.err
-		return nil, d.err
+		// The guard's error is returned, since the decoder may report it as the syntax error of a
+		// character the guard cut.
+		return nil, d.guard.err
 	}
 	switch token.(type) {
 	case xml.StartElement:
