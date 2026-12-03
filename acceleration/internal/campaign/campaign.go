@@ -26,6 +26,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/outcome"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
@@ -222,10 +223,10 @@ func (r *Runner) Start(ctx context.Context) error {
 	r.stop = stop
 	r.stopped = ticking.Done()
 	r.ticking.Add(1)
-	go func() {
+	goroutine.Go(ticking, func() {
 		defer r.ticking.Done()
 		r.loop(ticking)
-	}()
+	})
 	return nil
 }
 
@@ -244,10 +245,10 @@ func (r *Runner) Close() {
 	r.reading.Wait()
 
 	over := make(chan struct{})
-	go func() {
+	goroutine.Go(r.calls, func() {
 		r.dialing.Wait()
 		close(over)
-	}()
+	})
 	deadline := time.NewTimer(callTimeout)
 	defer deadline.Stop()
 	select {
@@ -263,7 +264,13 @@ func (r *Runner) loop(ctx context.Context) {
 	ticker := time.NewTicker(r.every)
 	defer ticker.Stop()
 	for {
-		r.tick(ctx)
+		// A panic in one tick ends only that tick, so the loop still runs the next one.
+		ticked := make(chan struct{})
+		goroutine.Go(ctx, func() {
+			defer close(ticked)
+			r.tick(ctx)
+		})
+		<-ticked
 		select {
 		case <-ctx.Done():
 			return
@@ -309,7 +316,7 @@ func (r *Runner) claim(ctx context.Context) {
 	r.mu.Unlock()
 	for _, one := range claimed {
 		r.dialing.Add(1)
-		go func() {
+		goroutine.Go(r.calls, func() {
 			defer r.dialing.Done()
 			defer func() {
 				r.mu.Lock()
@@ -317,7 +324,7 @@ func (r *Runner) claim(ctx context.Context) {
 				r.mu.Unlock()
 			}()
 			r.attempt(r.calls, one)
-		}()
+		})
 	}
 }
 
@@ -628,7 +635,9 @@ func (r *Runner) classifyDue(ctx context.Context) {
 	r.classifying += len(claimed)
 	r.mu.Unlock()
 	for _, one := range claimed {
-		r.reading.Go(func() {
+		r.reading.Add(1)
+		goroutine.Go(ctx, func() {
+			defer r.reading.Done()
 			defer func() {
 				r.mu.Lock()
 				r.classifying--
