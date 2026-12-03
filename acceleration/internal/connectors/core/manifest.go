@@ -597,8 +597,8 @@ type manifestFields Manifest
 
 // manifestWithOldName is a manifest as it may be written: with its tool sources under
 // tool_sources or under sources, the name they had before. Every built-in revision and custom
-// definition stored before the rename holds sources, and so does a manifest file written
-// then, so both names are read for good.
+// definition stored before the rename holds sources, and so does a manifest file written then,
+// so the old name stays readable.
 type manifestWithOldName struct {
 	manifestFields `yaml:",inline"`
 	Sources        []SourceRule `yaml:"sources" json:"sources"`

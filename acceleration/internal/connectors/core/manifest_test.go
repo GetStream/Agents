@@ -1118,10 +1118,10 @@ func (s *ManifestSuite) TestAManifestWithTheOldNameSourcesReadsAsOneWithToolSour
 
 func (s *ManifestSuite) TestAManifestWithBothSourcesAndToolSourcesIsRefused() {
 	for name, extra := range map[string]string{
-		"both lists":           toolSources("tool_sources") + "sources:\n  - kind: mcp\n    endpoint: mcp\n",
-		"an empty new list":    toolSources("sources") + "tool_sources: []\n",
-		"an empty old list":    toolSources("tool_sources") + "sources: []\n",
-		"the old name first":   toolSources("sources") + "tool_sources:\n  - kind: mcp\n    endpoint: mcp\n",
+		"both lists":         toolSources("tool_sources") + "sources:\n  - kind: mcp\n    endpoint: mcp\n",
+		"an empty new list":  toolSources("sources") + "tool_sources: []\n",
+		"an empty old list":  toolSources("tool_sources") + "sources: []\n",
+		"the old name first": toolSources("sources") + "tool_sources:\n  - kind: mcp\n    endpoint: mcp\n",
 	} {
 		_, err := ParseManifest(minimal(extra))
 		s.EqualError(err, "manifest: sources and tool_sources are both set: sources is the old name, so keep only tool_sources", name)

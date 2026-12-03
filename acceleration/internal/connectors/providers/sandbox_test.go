@@ -31,7 +31,7 @@ func TestSandboxSuite(t *testing.T) {
 // the host its answer names, which gets no token.
 func (s *SandboxSuite) TestGitHubGivesASandboxItsTokenForTheRESTAPIAndGitHosts() {
 	github := s.manifest("github")
-	s.Equal(11, github.Revision)
+	s.Equal(12, github.Revision)
 
 	for _, scheme := range github.Schemes {
 		resolved, err := github.Resolve(scheme, nil, nil)
@@ -54,7 +54,7 @@ func (s *SandboxSuite) TestGitHubsReadsNeedNoReconnect() {
 	s.Require().NoError(err)
 	before, _, found := strings.Cut(string(raw), "  reads:\n")
 	s.Require().True(found)
-	seven, err := core.ParseManifest([]byte(strings.Replace(before, "revision: 11\n", "revision: 7\n", 1)))
+	seven, err := core.ParseManifest([]byte(strings.Replace(before, "revision: 12\n", "revision: 7\n", 1)))
 	s.Require().NoError(err)
 	s.Equal(7, seven.Revision)
 	s.Nil(seven.Sandbox.Reads)
@@ -65,7 +65,7 @@ func (s *SandboxSuite) TestGitHubsReadsNeedNoReconnect() {
 // From revision 5, Google Drive's REST API host (AI-1958).
 func (s *SandboxSuite) TestGoogleDriveGivesASandboxItsTokenForTheRESTAPIHost() {
 	drive := s.manifest("google_drive")
-	s.Equal(6, drive.Revision)
+	s.Equal(7, drive.Revision)
 	s.Require().NotEmpty(drive.Schemes)
 
 	for _, scheme := range drive.Schemes {
@@ -81,7 +81,7 @@ func (s *SandboxSuite) TestGoogleDriveGivesASandboxItsTokenForTheRESTAPIHost() {
 // (AI-2082). Revision 3 keeps them.
 func (s *SandboxSuite) TestLinearAppGivesASandboxItsTokenForQueriesOfTheGraphQLAPI() {
 	linear := s.manifest("linear_app")
-	s.Equal(3, linear.Revision)
+	s.Equal(4, linear.Revision)
 	s.Require().NotEmpty(linear.Schemes)
 
 	for _, scheme := range linear.Schemes {
@@ -101,7 +101,7 @@ func (s *SandboxSuite) TestALinearAppConnectionOfRevisionOneNeedsAReconnect() {
 	s.Require().NoError(err)
 	before, _, found := strings.Cut(string(raw), "\nsandbox:\n")
 	s.Require().True(found)
-	one, err := core.ParseManifest([]byte(strings.Replace(before, "revision: 3\n", "revision: 1\n", 1)))
+	one, err := core.ParseManifest([]byte(strings.Replace(before, "revision: 4\n", "revision: 1\n", 1)))
 	s.Require().NoError(err)
 	s.Equal(1, one.Revision)
 	s.Nil(one.Sandbox)
@@ -116,7 +116,7 @@ func (s *SandboxSuite) TestALinearAppConnectionOfRevisionOneNeedsAReconnect() {
 // POST (AI-2114).
 func (s *SandboxSuite) TestBigQueryGivesASandboxItsTokenForSELECTsOfTheRESTAPI() {
 	bigquery := s.manifest("bigquery")
-	s.Equal(4, bigquery.Revision)
+	s.Equal(5, bigquery.Revision)
 	s.Require().NotEmpty(bigquery.Schemes)
 
 	for _, scheme := range bigquery.Schemes {
@@ -136,7 +136,7 @@ func (s *SandboxSuite) TestABigQueryConnectionOfRevisionThreeNeedsAReconnect() {
 	s.Require().NoError(err)
 	before, _, found := strings.Cut(string(raw), "\nsandbox:\n")
 	s.Require().True(found)
-	three, err := core.ParseManifest([]byte(strings.Replace(before, "revision: 4\n", "revision: 3\n", 1)))
+	three, err := core.ParseManifest([]byte(strings.Replace(before, "revision: 5\n", "revision: 3\n", 1)))
 	s.Require().NoError(err)
 	s.Equal(3, three.Revision)
 	s.Nil(three.Sandbox)

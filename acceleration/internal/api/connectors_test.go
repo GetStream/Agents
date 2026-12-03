@@ -85,7 +85,7 @@ func (s *ConnectorsSuite) TestOnlyAConnectorThatReadsMessagesIsAChannel() {
 func (s *ConnectorsSuite) TestGitHubShowsWhatASandboxGetsForItsAPI() {
 	want := &ConnectorSandbox{Env: "GITHUB_TOKEN", Hosts: []string{"api.github.com", "uploads.github.com", "github.com"}}
 	github := s.get("github")
-	s.Equal(11, github.Revision)
+	s.Equal(12, github.Revision)
 	s.Equal(want, github.Sandbox)
 	for _, item := range s.list("").Items {
 		if item.ID == "github" {
@@ -193,7 +193,8 @@ func (s *ConnectorsSuite) TestWhatTheRouterReadsToConnectIsNeverShown() {
 	} {
 		s.NotContains(shown, withheld)
 	}
-	// The sources are shown by kind alone (TestAConnectorShowsItsSourceKindAndNoAddress).
+	// The sources are shown by kind alone (TestAConnectorShowsItsSourceKindAndNoAddress), under both names.
+	s.Equal([]any{map[string]any{"kind": "mcp"}}, shown["tool_sources"])
 	s.Equal([]any{map[string]any{"kind": "mcp"}}, shown["sources"])
 	// The manifest's channel block stays withheld; AI-1053 shows only whether there is one.
 	s.IsType(false, shown["channel"])
@@ -218,8 +219,8 @@ func (s *ConnectorsSuite) TestACustomConnectorsEndpointIsNeverShown() {
 
 // TestABuiltInReadsAsBeforeOnARouterWithoutAPublicURL is the control for AI-1046 and AI-1047:
 // the keys a built-in is answered with are the ones accelerate at 26051062 answered with,
-// probed there with this suite (pr-w7/author-1.md), plus channel (AI-1053) and sources
-// (AI-3871). Without ROUTER_PUBLIC_URL there is no redirect URI.
+// probed there with this suite (pr-w7/author-1.md), plus channel (AI-1053), sources
+// (AI-3871) and tool_sources (AI-4574). Without ROUTER_PUBLIC_URL there is no redirect URI.
 func (s *ConnectorsSuite) TestABuiltInReadsAsBeforeOnARouterWithoutAPublicURL() {
 	for _, id := range []string{"slack", "linear", "telnyx"} {
 		status, raw := s.serverClient.call(http.MethodGet, "/v1/agents/connectors/"+id, nil)
@@ -227,7 +228,7 @@ func (s *ConnectorsSuite) TestABuiltInReadsAsBeforeOnARouterWithoutAPublicURL() 
 		var shown map[string]any
 		s.Require().NoError(json.Unmarshal(raw, &shown))
 		s.Equal([]string{"category", "channel", "client", "created_at", "custom", "description", "duration", "id", "inputs",
-			"name", "revision", "schemes", "scopes", "sources"}, slices.Sorted(maps.Keys(shown)), id)
+			"name", "revision", "schemes", "scopes", "sources", "tool_sources"}, slices.Sorted(maps.Keys(shown)), id)
 	}
 }
 
@@ -249,6 +250,30 @@ func (s *ConnectorsSuite) TestACustomMCPConnectorIsStoredAndReadBack() {
 	s.Equal(ConnectorClientAuthMethod("client_secret_basic"), created.Client.AuthMethod)
 
 	s.Equal(created, s.get(id), "the answer to the create is the stored row")
+}
+
+// A custom connector stored before the rename holds its tool sources under sources. It reads with them under both
+// names, and sending it again stores no new revision, since it still says the same.
+func (s *ConnectorsSuite) TestACustomConnectorStoredUnderTheOldNameSourcesReadsAsBefore() {
+	id := s.customID()
+	s.create(s.customConnector(id))
+	_, err := s.store.GlobalDB().ExecContext(context.Background(), `
+UPDATE connector_definitions SET manifest = manifest - 'tool_sources' || jsonb_build_object('sources', manifest->'tool_sources')
+WHERE customer_id = ? AND id = ?`, s.customerID(), id)
+	s.Require().NoError(err)
+	var stored string
+	s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),
+		`SELECT manifest::text FROM connector_definitions WHERE customer_id = ? AND id = ?`, s.customerID(), id).Scan(&stored))
+	s.Require().Contains(stored, `"sources": [{"kind": "mcp", "endpoint": "mcp"}]`)
+	s.Require().NotContains(stored, "tool_sources")
+
+	read := s.get(id)
+	s.Equal([]ConnectorSource{{Kind: "mcp"}}, read.ToolSources)
+	s.Equal([]ConnectorSource{{Kind: "mcp"}}, read.Sources)
+
+	again := s.create(s.customConnector(id))
+	s.Equal(1, again.Revision, "the stored revision says the same")
+	s.Equal([]ConnectorSource{{Kind: "mcp"}}, again.ToolSources)
 }
 
 func (s *ConnectorsSuite) TestAnIdThatWouldShadowABuiltInIsRefused() {
@@ -966,8 +991,8 @@ WHERE datname = current_database() AND wait_event_type = 'Lock'
 
 // TestAnMCPConnectorIsAnsweredAsBefore is the control for AI-3676: a custom MCP connector's
 // create, and the refusals of its endpoint, answer as on 5a798ad5d, probed there with this
-// request (AI-3676/base-probe.txt): the same keys and values, and the same messages. The one
-// change is AI-3871's sources.
+// request (AI-3676/base-probe.txt): the same keys and values, and the same messages. The
+// changes are AI-3871's sources and AI-4574's tool_sources, which holds the same.
 func (s *ConnectorsSuite) TestAnMCPConnectorIsAnsweredAsBefore() {
 	id := s.customID()
 	status, raw := s.serverClient.call(http.MethodPost, "/v1/agents/connectors", s.customConnector(id))
@@ -975,14 +1000,14 @@ func (s *ConnectorsSuite) TestAnMCPConnectorIsAnsweredAsBefore() {
 	s.Require().Equal(http.StatusOK, status)
 	var shown map[string]any
 	s.Require().NoError(json.Unmarshal(raw, &shown))
-	s.Equal([]string{"channel", "client", "created_at", "custom", "duration", "id", "inputs", "name", "revision", "schemes", "scopes", "sources"},
-		slices.Sorted(maps.Keys(shown)))
+	s.Equal([]string{"channel", "client", "created_at", "custom", "duration", "id", "inputs", "name", "revision", "schemes", "scopes", "sources",
+		"tool_sources"}, slices.Sorted(maps.Keys(shown)))
 	for _, key := range []string{"created_at", "duration"} {
 		delete(shown, key)
 	}
 	s.Equal(map[string]any{"channel": false, "client": map[string]any{"registration": []any{"dcr"}}, "custom": true, "id": id,
 		"inputs": []any{}, "name": "Our CRM", "revision": float64(1), "schemes": []any{"oauth2_code"}, "scopes": []any{},
-		"sources": []any{map[string]any{"kind": "mcp"}}}, shown)
+		"sources": []any{map[string]any{"kind": "mcp"}}, "tool_sources": []any{map[string]any{"kind": "mcp"}}}, shown)
 
 	for endpoint, message := range map[string]string{
 		"https://10.0.0.7/mcp":    "endpoint must be a public https URL without userinfo, query or fragment",
@@ -1270,7 +1295,8 @@ func (s *ConnectorsSuite) TestAConnectorShowsItsSourceKindAndNoAddress() {
 	sourcesOf := func(raw string) any {
 		var shown map[string]any
 		s.Require().NoError(json.Unmarshal([]byte(raw), &shown), raw)
-		return shown["sources"]
+		s.Equal(shown["tool_sources"], shown["sources"], "the deprecated name holds the same")
+		return shown["tool_sources"]
 	}
 	httpKind, mcpKind := []any{map[string]any{"kind": "http"}}, []any{map[string]any{"kind": "mcp"}}
 
@@ -1285,6 +1311,7 @@ func (s *ConnectorsSuite) TestAConnectorShowsItsSourceKindAndNoAddress() {
 	}
 	listed := map[string][]ConnectorSource{}
 	for _, item := range s.list("").Items {
+		s.Equal(item.ToolSources, item.Sources, item.ID)
 		listed[item.ID] = item.ToolSources
 	}
 	s.Equal([]ConnectorSource{{Kind: "http"}}, listed[httpID])

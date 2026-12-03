@@ -109,7 +109,7 @@ func (s *StoreSuite) seedingANewBuiltInLeavesTheOthersAsTheyWere(id string) {
 // tools that need a scope revision 1 never asks for (AI-1394). testdata/metabase-revision-1.yaml
 // is the file a database already holds. Revision 1 stays, unmarked, for the connections pinned
 // to it until they consent again, and every other built-in stays. Revision 3 keeps the tools and
-// lists the ones that only read (AI-2777).
+// lists the ones that only read (AI-2777), and 4 renames sources to tool_sources.
 func (s *StoreSuite) TestMetabaseRevisionTwoSeedsOverTheRevisionOneTheBuildBeforeStored() {
 	one, err := os.ReadFile("testdata/metabase-revision-1.yaml")
 	s.Require().NoError(err)
@@ -138,7 +138,7 @@ func (s *StoreSuite) TestMetabaseRevisionTwoSeedsOverTheRevisionOneTheBuildBefor
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, providers.FS))
 
 	now := latest()
-	s.Equal(3, now["metabase"])
+	s.Equal(4, now["metabase"])
 	delete(was, "metabase")
 	delete(now, "metabase")
 	s.Equal(was, now)
@@ -151,8 +151,8 @@ func (s *StoreSuite) TestMetabaseRevisionTwoSeedsOverTheRevisionOneTheBuildBefor
 }
 
 // TestGoogleDriveRevisionSixSeedsOverTheRevisionFourTheBuildBeforeStored: revision 6 takes a
-// grant of drive in place of drive.file (AI-1935). testdata/google_drive-revision-4.yaml is the
-// file a database already holds.
+// grant of drive in place of drive.file (AI-1935), and 7 renames sources to tool_sources.
+// testdata/google_drive-revision-4.yaml is the file a database already holds.
 func (s *StoreSuite) TestGoogleDriveRevisionSixSeedsOverTheRevisionFourTheBuildBeforeStored() {
 	four, err := os.ReadFile("testdata/google_drive-revision-4.yaml")
 	s.Require().NoError(err)
@@ -165,7 +165,7 @@ func (s *StoreSuite) TestGoogleDriveRevisionSixSeedsOverTheRevisionFourTheBuildB
 
 	now, err := s.store.ConnectorDefinitions.LatestBuiltin(s.ctx, "google_drive")
 	s.Require().NoError(err)
-	s.Equal(6, now.Revision)
+	s.Equal(7, now.Revision)
 	s.NotEmpty(now.Manifest.Scopes.CoveredBy)
 }
 
@@ -175,7 +175,7 @@ func (s *StoreSuite) TestGoogleDriveRevisionSixSeedsOverTheRevisionFourTheBuildB
 // TestSlackRevisionSixSeedsOverTheRevisionFiveTheBuildBeforeStored: revision 6 says what 5
 // says and marks 1 to 4 broken, which is a change, so it is a new revision rather than an
 // edit the seeder refuses. The marks are stored with it, and every other built-in stays.
-// Revision 7 keeps the marks and lists the tools that only read (AI-2756).
+// Revision 7 keeps the marks and lists the tools that only read (AI-2756), and 8 renames sources to tool_sources.
 func (s *StoreSuite) TestSlackRevisionSixSeedsOverTheRevisionFiveTheBuildBeforeStored() {
 	before := fstest.MapFS{}
 	files, err := fs.ReadDir(providers.FS, ".")
@@ -190,7 +190,7 @@ func (s *StoreSuite) TestSlackRevisionSixSeedsOverTheRevisionFiveTheBuildBeforeS
 	s.Require().True(found)
 	_, rest, found := strings.Cut(marks, "\n# [proto]:3-5\n")
 	s.Require().True(found)
-	five = strings.Replace(five, "\nrevision: 7\n", "\nrevision: 5\n", 1) + "\n# [proto]:3-5\n" + rest
+	five = strings.Replace(five, "\nrevision: 8\n", "\nrevision: 5\n", 1) + "\n# [proto]:3-5\n" + rest
 	before["slack.yaml"] = &fstest.MapFile{Data: []byte(five)}
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, before))
 	latest := func() map[string]int {
@@ -211,11 +211,11 @@ func (s *StoreSuite) TestSlackRevisionSixSeedsOverTheRevisionFiveTheBuildBeforeS
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, providers.FS), "the marks are a new revision, not refused")
 
 	now := latest()
-	s.Equal(7, now["slack"])
+	s.Equal(8, now["slack"])
 	delete(was, "slack")
 	delete(now, "slack")
 	s.Equal(was, now)
-	for revision, want := range map[int]bool{1: true, 2: true, 3: true, 4: true, 5: false, 6: false, 7: false} {
+	for revision, want := range map[int]bool{1: true, 2: true, 3: true, 4: true, 5: false, 6: false, 7: false, 8: false} {
 		reason, broken, err := s.store.ConnectorBrokenRevisions.Get(s.ctx, "slack", revision)
 		s.Require().NoError(err)
 		s.Equal(want, broken, "revision %d", revision)
@@ -228,12 +228,13 @@ func (s *StoreSuite) TestSlackRevisionSixSeedsOverTheRevisionFiveTheBuildBeforeS
 // TestTheReadOnlyToolsSeedOverTheRevisionsTheBuildBeforeStored (AI-2777): each of these files
 // lists read_only_tools at the revision here, which is a change, so a new revision rather than
 // an edit the seeder refuses. The build before held each file without the list, one revision
-// down. Every other built-in stays. github's list came at 10 and its file is at 11 (an LFS read),
-// so its build before is taken as 11 without the list, at 10: the table is emptied for each test,
-// and a list added at a new revision is what this checks.
+// down. Every other built-in stays. Each file is now past its list (github's by an LFS read, and
+// all of them by the rename to tool_sources), so its build before is taken as the file without the
+// list, one revision down: the table is emptied for each test, and a list added at a new revision is
+// what this checks.
 func (s *StoreSuite) TestTheReadOnlyToolsSeedOverTheRevisionsTheBuildBeforeStored() {
-	listed := map[string]int{"calcom": 3, "calendly": 3, "github": 11, "gong": 3, "hubspot": 2, "linear_app": 3,
-		"metabase": 3, "notion": 2, "sentry": 2}
+	listed := map[string]int{"calcom": 4, "calendly": 4, "github": 12, "gong": 4, "hubspot": 3, "linear_app": 4,
+		"metabase": 4, "notion": 3, "sentry": 3}
 	before := fstest.MapFS{}
 	files, err := fs.ReadDir(providers.FS, ".")
 	s.Require().NoError(err)
@@ -291,7 +292,8 @@ func (s *StoreSuite) TestTheReadOnlyToolsSeedOverTheRevisionsTheBuildBeforeStore
 // TestShopifyRevisionTwoSeedsOverTheRevisionOneTheBuildBeforeStored: revision 1 sent the
 // browser to log in. The storefront MCP at /api/mcp needs none, so revision 2 says that and
 // marks 1 broken. testdata/shopify-revision-1.yaml is the file a database already holds.
-// The marks are stored with revision 2, and every other built-in stays.
+// The marks are stored with revision 2, which 3 keeps when it renames sources to tool_sources, and
+// every other built-in stays.
 func (s *StoreSuite) TestShopifyRevisionTwoSeedsOverTheRevisionOneTheBuildBeforeStored() {
 	one, err := os.ReadFile("testdata/shopify-revision-1.yaml")
 	s.Require().NoError(err)
@@ -323,7 +325,7 @@ func (s *StoreSuite) TestShopifyRevisionTwoSeedsOverTheRevisionOneTheBuildBefore
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, providers.FS))
 
 	now := latest()
-	s.Equal(2, now["shopify"])
+	s.Equal(3, now["shopify"])
 	delete(was, "shopify")
 	delete(now, "shopify")
 	s.Equal(was, now)
@@ -529,12 +531,66 @@ func (s *StoreSuite) TestAConnectionIsComparedWithItsOwnCustomersRevisionsOnly()
 	s.Equal(map[string]DefinitionStatus{"one": {Status: DefinitionCurrent}}, statuses)
 }
 
+// The build before the rename stored every built-in with its tool sources under sources. A router that renames them
+// stores each one's next revision, holding tool_sources, keeps the one before for the connections pinned to it, and
+// leaves those connections current, since both revisions say the same.
+func (s *StoreSuite) TestTheRenameToToolSourcesSeedsOverTheRevisionsTheBuildBeforeStored() {
+	before, renamed := fstest.MapFS{}, map[string]int{}
+	files, err := fs.ReadDir(providers.FS, ".")
+	s.Require().NoError(err)
+	for _, file := range files {
+		raw, err := fs.ReadFile(providers.FS, file.Name())
+		s.Require().NoError(err)
+		before[file.Name()] = &fstest.MapFile{Data: raw}
+		manifest, err := core.ParseManifest(raw)
+		s.Require().NoError(err)
+		if len(manifest.ToolSources) == 0 {
+			continue
+		}
+		// The file the build before shipped: the old name, one revision down.
+		was := strings.Replace(string(raw), "\ntool_sources:\n", "\nsources:\n", 1)
+		was = strings.Replace(was, fmt.Sprintf("\nrevision: %d\n", manifest.Revision), fmt.Sprintf("\nrevision: %d\n", manifest.Revision-1), 1)
+		before[file.Name()] = &fstest.MapFile{Data: []byte(was)}
+		renamed[manifest.ID] = manifest.Revision
+	}
+	s.Require().Len(renamed, 20)
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, before))
+	var pinned []ConnectorConnection
+	for id, revision := range renamed {
+		// What the build before stored, under the old name.
+		_, err := s.store.GlobalDB().NewUpdate().Table("connector_definitions").
+			Set("manifest = manifest - 'tool_sources' || jsonb_build_object('sources', manifest->'tool_sources')").
+			Where("customer_id = ? AND id = ? AND revision = ?", BuiltinCustomer, id, revision-1).Exec(s.ctx)
+		s.Require().NoError(err)
+		pinned = append(pinned, pinnedTo(id, id, revision-1))
+	}
+
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, providers.FS), "the rename is a new revision of each")
+
+	statuses, err := s.store.ConnectorDefinitions.Statuses(s.ctx, "acme-app", pinned)
+	s.Require().NoError(err)
+	for id, revision := range renamed {
+		latest, err := s.store.ConnectorDefinitions.LatestBuiltin(s.ctx, id)
+		s.Require().NoError(err)
+		s.Equal(revision, latest.Revision, id)
+		var stored string
+		s.Require().NoError(s.store.GlobalDB().NewSelect().Table("connector_definitions").ColumnExpr("manifest::text").
+			Where("customer_id = ? AND id = ? AND revision = ?", BuiltinCustomer, id, revision-1).Scan(s.ctx, &stored))
+		s.Contains(stored, `"sources": [`, id)
+		s.NotContains(stored, `"tool_sources"`, id)
+		s.Equal(DefinitionCurrent, statuses[id].Status, id)
+	}
+	// This build reads each revision stored under the old name as what the file of the build before says, so seeding
+	// those files again, as when an older pod restarts during a deploy, refuses none of them.
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, before), "an older build's files at their own revisions")
+}
+
 // bigquery.yaml revision 3 takes execute_sql_readonly out of read_only_tools, which only the
 // sensitive-connector check reads, from the latest revision. A router that ships it, on a
 // database the build before it seeded with revision 2, stores 3 as the latest, keeps 2
 // unmarked, moves no other built-in, and leaves a connection pinned to 2 current.
 // testdata/bigquery-revision-2.yaml is the file the base, 8e132bd37, shipped; revision 3 is
-// today's file without the sandbox block revision 4 adds.
+// today's file without the sandbox block revision 4 adds, at 3.
 func (s *StoreSuite) TestBigQueryRevisionThreeLeavesAConnectionOnRevisionTwoCurrent() {
 	two, err := os.ReadFile("testdata/bigquery-revision-2.yaml")
 	s.Require().NoError(err)
@@ -550,7 +606,7 @@ func (s *StoreSuite) TestBigQueryRevisionThreeLeavesAConnectionOnRevisionTwoCurr
 	before["bigquery.yaml"] = &fstest.MapFile{Data: two}
 	threeAndFour, _, found := strings.Cut(string(after["bigquery.yaml"].Data), "\nsandbox:\n")
 	s.Require().True(found)
-	after["bigquery.yaml"] = &fstest.MapFile{Data: []byte(strings.Replace(threeAndFour, "revision: 4\n", "revision: 3\n", 1))}
+	after["bigquery.yaml"] = &fstest.MapFile{Data: []byte(strings.Replace(threeAndFour, "revision: 5\n", "revision: 3\n", 1))}
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, before))
 	latest := func() map[string]int {
 		revisions := map[string]int{}
