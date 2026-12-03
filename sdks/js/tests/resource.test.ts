@@ -156,7 +156,7 @@ describe("sessions", () => {
     router.serve("GET", "/v1/agents/sessions/session-4", {
       body: session({ id: "session-4", conversation_id: "agent:support-4", state: "ended" }),
     });
-    const resuming = api.agent("docs").sessions.resume("session-4");
+    const resuming = api.agent("docs").sessions.attach("session-4");
     const connection = await router.socket();
     const held = await resuming;
 
@@ -181,7 +181,7 @@ describe("sessions", () => {
       body: session({ id: "session-4", conversation_id: "agent:support-4", state: "live" }),
     });
     const tools = new Tools().register({ name: "lookup_order", description: "Finds an order", run: () => "found" });
-    const resuming = api.agent("docs").sessions.resume("session-4", { tools, tool_timeout_ms: 180_000 });
+    const resuming = api.agent("docs").sessions.attach("session-4", { tools, tool_timeout_ms: 180_000 });
     const connection = await router.socket();
     const held = await resuming;
 
@@ -198,7 +198,7 @@ describe("sessions", () => {
     router.serve("POST", "/v1/agents/sessions/session-4/resume", {
       body: session({ id: "session-4", conversation_id: "agent:support-4", state: "live" }),
     });
-    const resuming = api.agent("docs").sessions.resume("session-4", { tool_timeout_ms: 0 });
+    const resuming = api.agent("docs").sessions.attach("session-4", { tool_timeout_ms: 0 });
     await router.socket();
     const held = await resuming;
 
@@ -213,7 +213,7 @@ describe("sessions", () => {
       body: session({ id: "session-4", conversation_id: "agent:support-4", state: "ended" }),
     });
     const tools = new Tools().register({ name: "lookup_order", description: "Finds an order", run: () => "found" });
-    const held = await api.agent("docs").sessions.resume("session-4", { tools, watch: false });
+    const held = await api.agent("docs").sessions.attach("session-4", { tools, watch: false });
 
     assert.equal(held.id, "session-4");
     assert.equal(router.requestsTo("POST", "/v1/agents/sessions/session-4/resume").length, 0);

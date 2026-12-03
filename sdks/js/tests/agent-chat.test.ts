@@ -1330,7 +1330,7 @@ describe("AgentChat over an incognito session", () => {
         created_at: "2026-11-18T09:00:00Z",
       },
     });
-    const chat = new AgentChat<Message>({ sessionId: "sess_1", open: (id) => api.agent("trips").sessions.resume(id ?? "") });
+    const chat = new AgentChat<Message>({ sessionId: "sess_1", open: (id) => api.agent("trips").sessions.attach(id ?? "") });
     assert.equal(chat.state.getLatestValue().isLoaded, false);
 
     const preparing = chat.prepare();

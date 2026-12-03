@@ -72,6 +72,8 @@ export class Socket {
     signal?: AbortSignal,
   ): Promise<Socket> {
     signal?.throwIfAborted();
+    // Read before the token is: a socket refused for one user is never dialled again as the next.
+    const sentFor = backend.userId;
     const url = await backend.socketURL(path, query);
     const headers = await backend.socketHeaders();
     try {
@@ -80,7 +82,7 @@ export class Socket {
       signal?.throwIfAborted();
       const carried =
         headers?.["Authorization"]?.replace(/^Bearer /, "") ?? new URL(url).searchParams.get("token") ?? undefined;
-      if (!backend.expireToken(carried)) {
+      if (!backend.expireToken(carried, sentFor)) {
         throw cause;
       }
       return Socket.open(backend, await backend.socketURL(path, query), signal, await backend.socketHeaders());

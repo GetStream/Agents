@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 	"testing/synctest"
 
@@ -1279,4 +1280,52 @@ func TestContinuingKeepsWhichResultsWereHandedBack(t *testing.T) {
 	require.NotNil(t, next.transferCallersTool())
 	assert.True(t, next.transferCallersTool()("c1", "find_department"))
 	assert.False(t, next.transferCallersTool()("c2", "find_department"))
+}
+
+// A model that asks again for a call whose result was handed back, before the caller says
+// anything in this session, is answered from that result rather than the tool running again
+// (answeredSinceCaller). The repeat's result is the handed-back result's words under a new
+// call id, so it is no more a source of a number than the result it repeats (CHA-7533). The
+// devices func stands for the CHA-7261 switch: off, CallersTool reports no result as the
+// device's, and a number from either result is a source as before.
+func TestARepeatOfAResultHandedBackIsHandedBackToo(t *testing.T) {
+	restored := []llm.Message{
+		{Role: llm.Assistant, ToolCalls: []llm.ToolCall{{ID: "c1", Name: "find_department", Arguments: `{"name":"sales"}`}}},
+		{Role: llm.ToolResult, ToolCallID: "c1", Content: `{"name":"sales","phone":"+15550100199"}`},
+	}
+	again := llm.ToolCall{ID: "c2", Name: "find_department", Arguments: `{"name":"sales"}`}
+	transfer := llm.ToolCall{Name: toolTransfer, Arguments: `{"to":"+15550100199"}`}
+	repeat := func(a *Agent) {
+		a.mu.Lock()
+		a.history = append(a.history, llm.Message{Role: llm.Assistant, ToolCalls: []llm.ToolCall{again}})
+		a.mu.Unlock()
+		earlier, repeated := a.answeredBefore(again)
+		require.True(t, repeated, "the same call with nothing said since is answered from the first")
+		a.mu.Lock()
+		a.history = append(a.history, llm.Message{Role: llm.ToolResult, ToolCallID: again.ID, Content: alreadyCalled + earlier})
+		a.mu.Unlock()
+	}
+
+	for _, on := range []bool{true, false} {
+		devices := func(_ string, handedBack bool) bool { return on && handedBack }
+
+		a := &Agent{options: Options{CallersTool: devices}}
+		a.RestoreHistory(restored)
+		repeat(a)
+		_, unsourced := unsourcedTransfer(a.record(), transfer, "", a.transferCallersTool())
+		assert.Equal(t, on, unsourced, "switch on=%v: the repeat of a result handed back", on)
+
+		// Taken over by the next agent of the session, the repeat stays handed back.
+		next := &Agent{options: Options{CallersTool: devices}}
+		next.Continue(a)
+		_, unsourced = unsourcedTransfer(next.record(), transfer, "", next.transferCallersTool())
+		assert.Equal(t, on, unsourced, "switch on=%v: the repeat, after Continue", on)
+
+		// A repeat of a result this session ran is still a source.
+		ran := &Agent{options: Options{CallersTool: devices}}
+		ran.history = slices.Clone(restored)
+		repeat(ran)
+		_, unsourced = unsourcedTransfer(ran.record(), transfer, "", ran.transferCallersTool())
+		assert.False(t, unsourced, "switch on=%v: the repeat of a result this session ran", on)
+	}
 }
