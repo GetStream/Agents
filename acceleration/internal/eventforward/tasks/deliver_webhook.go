@@ -1,16 +1,16 @@
-// Package tasks defines typed async tasks for outbound customer webhook forwarding.
-package tasks
+// Package eftasks defines typed async tasks for outbound customer webhook forwarding.
+package eftasks
 
 import (
 	"context"
 	"time"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 const (
 	// TypeDeliverDue drains due webhook deliveries from the eventforward store.
-	TypeDeliverDue = "eventforward:deliver_due"
+	TypeDeliverDue tasks.TaskType = "eventforward:deliver_due"
 
 	deliverDueTimeout = 2 * time.Minute
 	deliverDueRetries = 3
@@ -22,13 +22,13 @@ type DeliverDue struct {
 	DestinationID string `json:"destination_id,omitempty"`
 }
 
-func (DeliverDue) TaskType() string   { return TypeDeliverDue }
-func (DeliverDue) Queue() async.Queue { return async.QueueWebhooks }
-func (DeliverDue) Scope() async.Scope { return async.ScopeGlobal }
-func (DeliverDue) TaskOptions() []async.Option {
-	return []async.Option{
-		async.WithTimeout(deliverDueTimeout),
-		async.WithMaxRetry(deliverDueRetries),
+func (DeliverDue) TaskType() tasks.TaskType { return TypeDeliverDue }
+func (DeliverDue) Queue() tasks.Queue       { return tasks.QueueWebhooks }
+func (DeliverDue) Scope() tasks.Scope       { return tasks.ScopeGlobal }
+func (DeliverDue) TaskOptions() []tasks.Option {
+	return []tasks.Option{
+		tasks.WithTimeout(deliverDueTimeout),
+		tasks.WithMaxRetry(deliverDueRetries),
 	}
 }
 

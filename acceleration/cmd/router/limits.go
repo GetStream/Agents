@@ -9,11 +9,11 @@ import (
 	"github.com/redis/rueidis"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/limitnotice"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 	usageservice "github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 )
 
@@ -88,15 +88,15 @@ func newPolicies(settings config.Config, configs *store.Store, usageClient *usag
 // noticeSender is what posts the notices to ROUTER_LIMITS_SLACK_CHANNEL, or nil when that or
 // its token is unset or there is no Postgres to keep the notices in.
 func noticeSender(settings config.Config, db *store.Store, logger *slog.Logger) *limitnotice.Sender {
-	return noticeSenderWithAsync(settings, db, nil, logger)
+	return noticeSenderWithTasks(settings, db, nil, logger)
 }
 
-func noticeSenderWithAsync(settings config.Config, db *store.Store, dispatcher async.Dispatcher, logger *slog.Logger) *limitnotice.Sender {
+func noticeSenderWithTasks(settings config.Config, db *store.Store, taskManager tasks.Manager, logger *slog.Logger) *limitnotice.Sender {
 	options, ok := noticeSenderOptions(settings, db, logger)
 	if !ok {
 		return nil
 	}
-	options.Dispatcher = dispatcher
+	options.Tasks = taskManager
 	return limitnotice.NewSender(options)
 }
 

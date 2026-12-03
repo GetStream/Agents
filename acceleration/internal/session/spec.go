@@ -280,7 +280,7 @@ type Spec struct {
 	ControllerTarget string
 	// SearchTarget routes what the agent finds out about today. Unlike the three above it
 	// is not needed for a conversation to happen, so a deployment that routes no search
-	// simply leaves the tool unoffered.
+	// simply leaves the tool unoffered, and so does an agent that names noSearch.
 	SearchTarget string
 	// ImageTarget routes the pictures the agent draws. Unlike SearchTarget it has no
 	// default and no per-session override: a picture costs enough that only the agent's

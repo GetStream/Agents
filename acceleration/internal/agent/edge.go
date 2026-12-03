@@ -93,6 +93,19 @@ type Playout interface {
 	DropSpeech()
 }
 
+// PausablePlayout is a Playout that can mute outgoing speech without throwing away queued
+// frames, so playback resumes seamlessly on backchannels and drops cleanly if the caller
+// takes the floor.
+//
+// Separate from Playout so edges without a paced playout buffer do not have to implement it.
+type PausablePlayout interface {
+	Playout
+	// PauseSpeech silences outgoing audio immediately while preserving queued speech.
+	PauseSpeech()
+	// ResumeSpeech lifts a pause so preserved queued speech continues playing.
+	ResumeSpeech()
+}
+
 // PlayoutStats is what an edge's outgoing queue has done with the agent's speech since the
 // edge was made. Queued frames went in, Sent ones were taken by the track, and Dropped ones were
 // thrown away before it got to them, on an interruption or on leaving.

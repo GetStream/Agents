@@ -1,7 +1,7 @@
-package tasks
+package eftasks
 
 import (
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 // Deps supplies the handler dependencies for eventforward tasks.
@@ -10,9 +10,9 @@ type Deps struct {
 }
 
 // Register binds eventforward tasks and periodic due-delivery sweep to reg.
-func Register(reg *async.Registry, deps Deps) {
+func Register(reg *tasks.Registry, deps Deps) {
 	if deps.Processor != nil {
-		async.Register(reg, &DeliverDueHandler{Processor: deps.Processor})
-		async.RegisterPeriodic(reg, "@every 1m", DeliverDue{})
+		tasks.Register(reg, &DeliverDueHandler{Processor: deps.Processor})
+		tasks.RegisterPeriodic(reg, "@every 1m", DeliverDue{})
 	}
 }

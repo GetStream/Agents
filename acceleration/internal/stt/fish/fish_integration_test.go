@@ -14,25 +14,30 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt/sttsuite"
 )
 
-// FishIntegrationSuite inherits what every provider owes a call from sttsuite. It is fed
-// 20 ms at a time, which is how a call arrives. audio_done settles the turn in progress,
-// so ending the audio stream keeps the tail.
+// FishIntegrationSuite inherits what every provider owes a call from sttsuite, once for
+// each model routed. It is fed 20 ms at a time, which is how a call arrives. audio_done
+// settles the turn in progress, so ending the audio stream keeps the tail.
 type FishIntegrationSuite struct {
 	sttsuite.Suite
+	model string
 }
 
 func TestFishIntegrationSuite(t *testing.T) {
-	suite.Run(t, &FishIntegrationSuite{Suite: sttsuite.Suite{
-		New: func() stt.STT {
-			provider, err := New(Options{})
-			require.NoError(t, err)
-			return provider
-		},
-		Requires:       []string{"FISH_API_KEY"},
-		ChunkMs:        20,
-		SettlesOnClose: true,
-		ClockFixture:   "saturday_seven_thirty.wav",
-	}})
+	for _, model := range []string{"transcribe-stream-1", "transcribe-stream-2"} {
+		t.Run(model, func(t *testing.T) {
+			suite.Run(t, &FishIntegrationSuite{model: model, Suite: sttsuite.Suite{
+				New: func() stt.STT {
+					provider, err := New(Options{Model: model})
+					require.NoError(t, err)
+					return provider
+				},
+				Requires:       []string{"FISH_API_KEY"},
+				ChunkMs:        20,
+				SettlesOnClose: true,
+				ClockFixture:   "saturday_seven_thirty.wav",
+			}})
+		})
+	}
 }
 
 // TestEverythingThisPackageSendsIsAccepted opens a session with each setting the config
@@ -41,6 +46,7 @@ func TestFishIntegrationSuite(t *testing.T) {
 // reports no error and still hears the caller is one that read them all.
 func (s *FishIntegrationSuite) TestEverythingThisPackageSendsIsAccepted() {
 	provider, err := New(Options{
+		Model:            s.model,
 		Keyterms:         []string{"Mia", "hues of gold"},
 		Mode:             ModeVAD,
 		SilenceTimeoutMs: 900,

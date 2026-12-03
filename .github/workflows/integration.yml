@@ -54,7 +54,7 @@ jobs:
         # It applies to every package in the group.
         include:
           - group: agent
-            packages: ./internal/agent ./internal/async
+            packages: ./internal/agent ./internal/tasks ./internal/tasks/asynqbackend
           - group: store
             packages: >-
               ./internal/store ./internal/concurrency ./internal/connectors/core ./internal/usage

@@ -12,13 +12,13 @@ import (
 
 	getstream "github.com/GetStream/getstream-go/v5"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 // TypeLogCallSites is the async task type that reads Stream SFU stats for an ended phone call.
-const TypeLogCallSites = "api:log_call_sites"
+const TypeLogCallSites tasks.TaskType = "api:log_call_sites"
 
 // LogCallSitesTask reads where Stream ran an ended phone call and records a call_sites log row.
 type LogCallSitesTask struct {
@@ -30,22 +30,22 @@ type LogCallSitesTask struct {
 	SipHost       string `json:"sip_host,omitempty"`
 }
 
-func (LogCallSitesTask) TaskType() string   { return TypeLogCallSites }
-func (LogCallSitesTask) Queue() async.Queue { return async.QueueMaintenance }
-func (LogCallSitesTask) Scope() async.Scope { return async.ScopeShard }
-func (LogCallSitesTask) TaskOptions() []async.Option {
-	return []async.Option{
-		async.WithTimeout(2 * time.Minute),
-		async.WithMaxRetry(1),
+func (LogCallSitesTask) TaskType() tasks.TaskType { return TypeLogCallSites }
+func (LogCallSitesTask) Queue() tasks.Queue       { return tasks.QueueMaintenance }
+func (LogCallSitesTask) Scope() tasks.Scope       { return tasks.ScopeShard }
+func (LogCallSitesTask) TaskOptions() []tasks.Option {
+	return []tasks.Option{
+		tasks.WithTimeout(2 * time.Minute),
+		tasks.WithMaxRetry(1),
 	}
 }
 
 // RegisterCallSiteTasks binds the call_sites lookup task to reg.
-func (s *Server) RegisterCallSiteTasks(reg *async.Registry) {
+func (s *Server) RegisterCallSiteTasks(reg *tasks.Registry) {
 	if s == nil {
 		return
 	}
-	async.RegisterFunc(reg, func(ctx context.Context, task LogCallSitesTask) error {
+	tasks.RegisterFunc(reg, func(ctx context.Context, task LogCallSitesTask) error {
 		s.runLogCallSites(ctx, endedCall{
 			customer:      task.CustomerID,
 			app:           task.AppID,
@@ -262,22 +262,22 @@ func (s *Server) endedPhoneCall(r *http.Request, origin hookOrigin, event callEv
 }
 
 // logCallSites reads where Stream ran an ended phone call and keeps it as a call_sites row.
-// When s.async is configured, it enqueues a durable task onto QueueMaintenance so the HTTP
+// When s.tasks is configured, it enqueues a durable task onto QueueMaintenance so the HTTP
 // pod does not hold a 2-minute sleeping goroutine across restarts.
 func (s *Server) logCallSites(ctx context.Context, call endedCall) {
-	if s.async != nil {
-		var opts []async.Option
+	if s.tasks != nil {
+		var opts []tasks.Option
 		if call.callID != "" && call.streamSession != "" {
-			opts = append(opts, async.WithTaskID("call-sites:"+call.callID+":"+call.streamSession))
+			opts = append(opts, tasks.WithTaskID("call-sites:"+call.callID+":"+call.streamSession))
 		}
-		if _, err := async.Enqueue(ctx, s.async, LogCallSitesTask{
+		if _, err := s.tasks.Publish(ctx, LogCallSitesTask{
 			CustomerID:    call.customer,
 			AppID:         call.app,
 			CallType:      call.callType,
 			CallID:        call.callID,
 			StreamSession: call.streamSession,
 			SipHost:       call.sipHost,
-		}, opts...); err != nil && !errors.Is(err, async.ErrTaskIDConflict) {
+		}, opts...); err != nil && !errors.Is(err, tasks.ErrTaskIDConflict) {
 			s.logger.Warn("could not enqueue phone call sites lookup", "session_id", call.callID, "error", err)
 		}
 		return

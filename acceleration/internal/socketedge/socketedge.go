@@ -85,6 +85,7 @@ type Edge struct {
 	// drained is closed and replaced whenever the queue shrinks, which is what a publisher
 	// waiting for room waits on.
 	drained chan struct{}
+	paused  bool
 	state   edgeState
 
 	stop   chan struct{}
@@ -192,11 +193,31 @@ func (e *Edge) DropSpeech() {
 	e.mu.Lock()
 	dropped := len(e.queue) > 0
 	e.queue = nil
+	e.paused = false
 	e.signalLocked()
 	e.mu.Unlock()
 	if dropped && e.cleared != nil {
 		e.cleared()
 	}
+}
+
+// PauseSpeech holds queued frames so outgoing speech stops immediately while keeping unsent
+// frames to resume or drop cleanly, satisfying agent.PausablePlayout.
+func (e *Edge) PauseSpeech() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.state == stateClosing || e.state == stateClosed {
+		return
+	}
+	e.paused = true
+}
+
+// ResumeSpeech releases a playout pause so preserved queued speech continues playing,
+// satisfying agent.PausablePlayout.
+func (e *Edge) ResumeSpeech() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.paused = false
 }
 
 // Hear takes one frame of the caller's audio, PCM16 mono at the socket's rate.
@@ -238,6 +259,7 @@ func (e *Edge) Leave() error {
 func (e *Edge) startClosingLocked() {
 	e.state = stateClosing
 	e.queue = nil
+	e.paused = false
 }
 
 func (e *Edge) finishClose(waitPlayout bool) {
@@ -270,7 +292,7 @@ func (e *Edge) playout() {
 		case <-ticker.C:
 		}
 		e.mu.Lock()
-		if len(e.queue) == 0 {
+		if e.paused || len(e.queue) == 0 {
 			e.mu.Unlock()
 			continue
 		}

@@ -11,15 +11,7 @@
     "noEmit": true,
     "isolatedModules": true,
     "resolveJsonModule": true,
-    "types": ["vite/client"],
-    // @stream-io/stream-agents is linked from sdks/js, which has its own node_modules: what it
-    // imports is this app's, so there is one copy of each. StateStore is nominal.
-    "paths": {
-      "@stream-io/state-store": ["./node_modules/@stream-io/state-store"],
-      "@stream-io/video-client": ["./node_modules/@stream-io/video-client"],
-      "stream-chat": ["./node_modules/stream-chat"],
-      "react": ["./node_modules/@types/react"]
-    }
+    "types": ["vite/client"]
   },
   "include": ["src", "tests", "vite.config.ts"]
 }
