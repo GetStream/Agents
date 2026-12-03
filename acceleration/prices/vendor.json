@@ -152,6 +152,7 @@
     {"modality":"stt","provider":"fish","model":"transcribe-stream-1","region":"us","rates":{"audio_ms":{"usd":0.36,"per":3600000}}},
     {"modality":"stt","provider":"fish","model":"transcribe-stream-2","region":"us","rates":{"audio_ms":{"usd":0.26,"per":3600000}}},
     {"modality":"stt","provider":"microsoft","model":"MAI-Transcribe-2-Streaming","region":"us","rates":{"audio_ms":{"usd":0.54,"per":3600000}}},
+    {"modality":"stt","provider":"microsoft","model":"MAI-Transcribe-2.5","region":"us","rates":{"audio_ms":{"usd":0.1,"per":3600000}}},
     {"modality":"stt","provider":"deepgram","model":"nova-3","region":"us","rates":{"audio_ms":{"usd":0.258,"per":3600000}}},
     {"modality":"tts","provider":"cartesia","model":"sonic-preview","region":"us","rates":{"characters":{"usd":50,"per":1000000}}},
     {"modality":"tts","provider":"inworld","model":"inworld-tts-2-flash","region":"us","rates":{"characters":{"usd":15,"per":1000000}}},
