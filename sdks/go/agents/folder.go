@@ -329,6 +329,17 @@ type ConnectorSettings struct {
 	// given and gave back: none, or a duration such as 12h or 30d. Empty is as long as the
 	// session.
 	OutputRetention string `yaml:"output_retention"`
+	// Templates are the approved WhatsApp message templates the agent may send through the
+	// whatsapp connector. The router refuses them on any other connector. Nil sends no
+	// templates key. It is a pointer so that ConnectorSettings stays comparable with ==.
+	Templates *[]TemplateSettings `yaml:"templates"`
+}
+
+// TemplateSettings is one approved WhatsApp message template, by the name it has in WhatsApp
+// Manager and the language code of its translation, such as en_US.
+type TemplateSettings struct {
+	Name     string `yaml:"name"`
+	Language string `yaml:"language"`
 }
 
 // connectorKeys are the keys a connector entry may hold: the yaml tags of ConnectorSettings.

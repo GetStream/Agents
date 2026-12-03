@@ -4369,6 +4369,9 @@ type AgentConnectorBinding struct {
 	// Sandbox Whether code in the session's sandbox may call the connector's API with the binding's connection. The sandbox gets the env var the connector's sandbox block names, holding a placeholder that the sandbox's egress swaps for the credential only in a request to one of its hosts. Refused for a connector without a sandbox block, for a config that sets no sandbox, and for two sandbox bindings whose connectors name the same env var. Omitted is false.
 	Sandbox *bool `json:"sandbox,omitempty"`
 
+	// Templates The approved WhatsApp message templates that the agent may send through this binding. Only a binding of the whatsapp connector can have templates. If you do not send it, the agent can send no template.
+	Templates *[]WhatsAppTemplate `json:"templates,omitempty"`
+
 	// TimeoutMs How long one tool call may take, in milliseconds. Omitted, the session's default applies.
 	TimeoutMs *int64 `json:"timeout_ms,omitempty"`
 
@@ -11966,6 +11969,15 @@ type WhatsAppProfile struct {
 
 	// VerificationMethod sms or voice.
 	VerificationMethod *string `json:"verification_method,omitempty"`
+}
+
+// WhatsAppTemplate An approved WhatsApp message template, by its name and language.
+type WhatsAppTemplate struct {
+	// Language The language code of the template's approved translation, such as en_US.
+	Language string `json:"language"`
+
+	// Name The name of the template in WhatsApp Manager, such as appointment_reminder.
+	Name string `json:"name"`
 }
 
 // WindowSpend defines model for WindowSpend.

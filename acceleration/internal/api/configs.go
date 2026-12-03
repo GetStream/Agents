@@ -839,6 +839,11 @@ func identityOf(identity *AgentIdentity) store.AgentIdentity {
 // internal/session/connector_tools.go:167 there. An alias holding one would be split in the wrong place.
 const aliasSeparator = "__"
 
+// whatsAppConnector is the id of the built-in WhatsApp connector
+// (internal/connectors/providers/whatsapp.yaml). Only its bindings can have templates, since
+// Meta's message templates exist on WhatsApp alone.
+const whatsAppConnector = "whatsapp"
+
 // connectorBindingsComplaint reports what is wrong with a config's connector bindings as
 // written that their schema cannot say, naming the binding. The alias pattern, the caps, the
 // connection type, the timeout and the digest are tags on AgentConnectorBinding, which Huma
@@ -917,6 +922,10 @@ func connectorBindingsComplaint(bindings *[]AgentConnectorBinding) (string, bool
 		}
 		if complaint, ok := approvalComplaint(binding); !ok {
 			return complaint, false
+		}
+		if len(binding.Templates) > 0 && binding.ConnectorId != whatsAppConnector {
+			return fmt.Sprintf("connector binding %q is to connector %q, and only a binding of connector %q can "+
+				"have templates: remove templates from it", alias, binding.ConnectorId, whatsAppConnector), false
 		}
 	}
 	return "", true
@@ -1132,7 +1141,18 @@ func storedBindings(bindings []AgentConnectorBinding) []store.ConnectorBinding {
 			RequireApproval: binding.RequireApproval,
 			Loading:         string(value(binding.Loading)),
 			OutputRetention: options.Retention(value(binding.OutputRetention)),
+			Templates:       storedTemplates(binding.Templates),
 		})
+	}
+	return stored
+}
+
+// storedTemplates is the templates a caller listed on a binding, as a config stores them, or
+// nil for none, so a binding without templates is stored as it was before they existed.
+func storedTemplates(templates []WhatsAppTemplate) []store.WhatsAppTemplate {
+	var stored []store.WhatsAppTemplate
+	for _, template := range templates {
+		stored = append(stored, store.WhatsAppTemplate{Name: template.Name, Language: template.Language})
 	}
 	return stored
 }
@@ -1196,6 +1216,9 @@ func bindingsOf(bindings []store.ConnectorBinding) []AgentConnectorBinding {
 			Sandbox:         binding.Sandbox,
 			RequireApproval: binding.RequireApproval,
 			OutputRetention: optional(string(binding.OutputRetention)),
+		}
+		for _, template := range binding.Templates {
+			one.Templates = append(one.Templates, WhatsAppTemplate{Name: template.Name, Language: template.Language})
 		}
 		if binding.Loading != "" {
 			loading := ToolLoading(binding.Loading)
@@ -2493,6 +2516,26 @@ type AgentConnectorBinding struct {
 	Loading         *ToolLoading             `json:"loading,omitempty" doc:"How the binding's tools are offered to the model. Omitted is full."`
 	OutputRetention *string                  `json:"output_retention,omitempty" pattern:"^(|none|[1-9][0-9]*[hd])$" patternDescription:"none, a number of hours such as 12h, or a number of days such as 30d" example:"30d" doc:"How long the agent's sessions keep what the binding's tools were given and gave back on the turns they record, as a tool group's output_retention. Omitted or empty, it is kept as long as the session."`
 	RequireApproval []string                 `json:"require_approval,omitempty" maxItems:"128" nullable:"false" doc:"Names or path.Match patterns of the binding's tools whose every call waits for a person to allow it before the router sends it, such as create_issue or delete_*. The step of the call asks the session's user in its conversation, who answers with the session socket's tool_approval. Declined, or not answered in 10 minutes, the call is not sent and the model is told so. A session with nobody to ask, such as an incognito one or one opened by an MCP event, refuses the call at once. Each entry must match a tool the binding grants, or one of its tool_patterns. Refused with sandbox, whose code calls the API with nobody asked. At most 128, the cap tools has."`
+	Templates       []WhatsAppTemplate       `json:"templates,omitempty" maxItems:"32" nullable:"false" doc:"The approved WhatsApp message templates that the agent may send through this binding. Only a binding of the whatsapp connector can have templates. If you do not send it, the agent can send no template."`
+}
+
+// WhatsAppTemplate is one approved WhatsApp message template a binding allows. Meta's rules for
+// both fields are on https://developers.facebook.com/docs/whatsapp/business-management-api/message-templates:
+// a name is at most 512 lowercase letters, digits and underscores. Every language code on
+// .../message-templates/supported-languages is two or three lowercase letters, with an optional
+// _ and a two-letter region in capitals, such as en, fil or en_US.
+//
+// A binding lists at most 32 templates (the maxItems on templates), since the agent is shown every
+// template it may send and a long list makes every turn's prompt longer. Meta allows 250 templates
+// on an account, or 6,000 once the business is verified. The 32 is a choice and was not measured.
+type WhatsAppTemplate struct {
+	Name     string `json:"name" maxLength:"512" pattern:"^[a-z0-9_]+$" patternDescription:"lowercase letters, digits and _, such as appointment_reminder" doc:"The name of the template in WhatsApp Manager, such as appointment_reminder."`
+	Language string `json:"language" pattern:"^[a-z]{2,3}(_[A-Z]{2})?$" patternDescription:"a language code such as en or en_US" doc:"The language code of the template's approved translation, such as en_US."`
+}
+
+func (*WhatsAppTemplate) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
+	schema.Description = "An approved WhatsApp message template, by its name and language."
+	return schema
 }
 
 // ConnectorBindingPolicy is a binding's policy envelope, read back as it was written.

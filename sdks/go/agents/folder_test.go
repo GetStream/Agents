@@ -920,7 +920,8 @@ func TestAConnectorEntryRefusedAfterItReadsNamesItsLine(t *testing.T) {
 func TestAConnectorEntryWithKnownKeysAloneLoads(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "concierge")
 	write(t, root, "agent.yaml", "name: concierge\nconnectors:\n  - name: issues\n    connector: linear\n    tools: [list_*]\n"+
-		"    connection: work\n    required: true\n    sandbox: true\n    require_approval: [delete_*]\n")
+		"    connection: work\n    required: true\n    sandbox: true\n    require_approval: [delete_*]\n"+
+		"    templates:\n      - name: appointment_reminder\n        language: en_US\n")
 
 	folder, err := Load(root)
 	if err != nil {
@@ -928,8 +929,9 @@ func TestAConnectorEntryWithKnownKeysAloneLoads(t *testing.T) {
 	}
 
 	tools, connection, required, approval := []string{"list_*"}, "work", true, []string{"delete_*"}
+	templates := []TemplateSettings{{Name: "appointment_reminder", Language: "en_US"}}
 	want := ConnectorSettings{Name: "issues", Connector: "linear", Tools: &tools, Connection: &connection, Required: &required,
-		Sandbox: true, RequireApproval: &approval}
+		Sandbox: true, RequireApproval: &approval, Templates: &templates}
 	if got := folder.Settings.Connectors; len(got) != 1 || !reflect.DeepEqual(got[0], want) {
 		t.Errorf("the connectors read as %#v", got)
 	}

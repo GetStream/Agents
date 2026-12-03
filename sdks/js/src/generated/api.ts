@@ -5242,6 +5242,8 @@ export type components = {
             readonly required?: boolean;
             /** @description Whether code in the session's sandbox may call the connector's API with the binding's connection. The sandbox gets the env var the connector's sandbox block names, holding a placeholder that the sandbox's egress swaps for the credential only in a request to one of its hosts. Refused for a connector without a sandbox block, for a config that sets no sandbox, and for two sandbox bindings whose connectors name the same env var. Omitted is false. */
             readonly sandbox?: boolean;
+            /** @description The approved WhatsApp message templates that the agent may send through this binding. Only a binding of the whatsapp connector can have templates. If you do not send it, the agent can send no template. */
+            readonly templates?: readonly components["schemas"]["WhatsAppTemplate"][];
             /**
              * Format: int64
              * @description How long one tool call may take, in milliseconds. Omitted, the session's default applies.
@@ -12072,6 +12074,13 @@ export type components = {
             readonly phone_number?: string;
             /** @description sms or voice. */
             readonly verification_method?: string;
+        };
+        /** @description An approved WhatsApp message template, by its name and language. */
+        readonly WhatsAppTemplate: {
+            /** @description The language code of the template's approved translation, such as en_US. */
+            readonly language: string;
+            /** @description The name of the template in WhatsApp Manager, such as appointment_reminder. */
+            readonly name: string;
         };
         readonly WindowSpend: {
             readonly interval: components["schemas"]["LimitInterval"];

@@ -1616,6 +1616,12 @@ namespace GetStream.VisionAgents.Models
         public bool? Sandbox { get; set; } = default!;
 
         /// <summary>
+        /// The approved WhatsApp message templates that the agent may send through this binding. Only a binding of the whatsapp connector can have templates. If you do not send it, the agent can send no template.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("templates")]
+        public System.Collections.Generic.List<WhatsAppTemplate>? Templates { get; set; } = default!;
+
+        /// <summary>
         /// How long one tool call may take, in milliseconds. Omitted, the session's default applies.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("timeout_ms")]
@@ -19085,6 +19091,36 @@ namespace GetStream.VisionAgents.Models
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("verification_method")]
         public string? VerificationMethod { get; set; } = default!;
+
+        private System.Collections.Generic.IDictionary<string, object>? _additionalProperties;
+
+        [System.Text.Json.Serialization.JsonExtensionData]
+        public System.Collections.Generic.IDictionary<string, object> AdditionalProperties
+        {
+            get { return _additionalProperties ?? (_additionalProperties = new System.Collections.Generic.Dictionary<string, object>()); }
+            set { _additionalProperties = value; }
+        }
+
+    }
+
+    /// <summary>
+    /// An approved WhatsApp message template, by its name and language.
+    /// </summary>
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.7.1.0 (NJsonSchema v11.6.1.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class WhatsAppTemplate
+    {
+
+        /// <summary>
+        /// The language code of the template's approved translation, such as en_US.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("language")]
+        public string Language { get; set; } = default!;
+
+        /// <summary>
+        /// The name of the template in WhatsApp Manager, such as appointment_reminder.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("name")]
+        public string Name { get; set; } = default!;
 
         private System.Collections.Generic.IDictionary<string, object>? _additionalProperties;
 

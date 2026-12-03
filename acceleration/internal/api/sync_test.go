@@ -917,7 +917,7 @@ func (s *SyncSuite) simulations(configID string) map[string]simulationpayload.Si
 }
 
 // configsNamed lists the app's configs called name.
-func (s *SyncSuite) configsNamed(name string) []AgentConfig {
+func (s *RouterSuite) configsNamed(name string) []AgentConfig {
 	var listed []AgentConfig
 	s.Require().Equal(http.StatusOK,
 		s.serverClient.do(http.MethodGet, "/v1/agents/configs?name="+name, nil, &listed))
