@@ -483,6 +483,15 @@ func (s *SplitterSuite) TestAToolNameAtTheCapIsStillACall() {
 	}
 }
 
+func (s *SplitterSuite) TestASpaceRunAtTheCapBeforeAToolNameIsStillACall() {
+	input := toolCallOpen + "call:" + strings.Repeat(" ", maxToolNameLen) + "a{x:1}" + toolCallClose + " done"
+	for _, size := range []int{1, 7, len(input)} {
+		_, text, calls := s.streamToolCalls([]string{"get_weather"}, input, size)
+		s.Equal([]string{"a{x:1}"}, calls)
+		s.Equal(" done", text)
+	}
+}
+
 func (s *SplitterSuite) TestAToolNameOverTheCapIsTextHoweverItIsChunked() {
 	for _, input := range []string{
 		toolCallOpen + "call:" + strings.Repeat("a", maxToolNameLen+1) + "{x:1}",
