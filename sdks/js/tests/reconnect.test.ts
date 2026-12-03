@@ -22,8 +22,8 @@ import {
   Watchdog,
   type Network,
 } from "../src/reconnect.js";
-import { useAgentChatSessionState, useDispatchState, useSessionState } from "../src/react.js";
-import { rendered } from "./rendered.js";
+import { useAgentChatSessionState, useStateStore } from "../src/react.js";
+import { mounted } from "./mounted.js";
 import { TestRouter, type Connection } from "./router.js";
 import { until } from "./stream-chat.js";
 
@@ -1110,12 +1110,17 @@ describe("AgentChat reconnecting", () => {
       const shown = useAgentChatSessionState(chat, connected);
       return createElement("p", null, shown?.connection.kind ?? "no session");
     }
-    assert.equal(rendered(createElement(Banner)), "<p>no session</p>");
+    const shown = mounted(createElement(Banner));
+    try {
+      assert.equal(shown.html(), "<p>no session</p>");
 
-    const preparing = chat.prepare();
-    await router.socket();
-    await preparing;
-    assert.equal(rendered(createElement(Banner)), "<p>connected</p>");
+      const preparing = chat.prepare();
+      await router.socket();
+      await preparing;
+      await shown.settle(() => shown.html() === "<p>connected</p>");
+    } finally {
+      await shown.unmount();
+    }
     await chat.close();
   });
 
@@ -1189,7 +1194,7 @@ describe("Dispatch reconnecting", () => {
  * Rendered on the server, since this suite has no DOM to re-render in: what it checks is that
  * a hook reads where the socket is now, from the state it is given.
  */
-describe("useDispatchState and useSessionState", () => {
+describe("a state read with useStateStore", () => {
   let router: TestRouter;
 
   beforeEach(async () => {
@@ -1206,15 +1211,20 @@ describe("useDispatchState and useSessionState", () => {
     const api = new Client({ url: router.url, customerId: "local" });
     const dispatch = new Dispatch({ client: api }).onCall(() => undefined);
     function Banner() {
-      const { connection } = useDispatchState(dispatch, connected);
+      const { connection } = useStateStore(dispatch.state, connected);
       return createElement("p", null, connection.kind);
     }
-    assert.equal(rendered(createElement(Banner)), "<p>disconnected</p>");
+    const shown = mounted(createElement(Banner));
+    let running: Promise<void>;
+    try {
+      assert.equal(shown.html(), "<p>disconnected</p>");
 
-    const running = dispatch.run();
-    await router.socket();
-    await until(() => dispatch.state.getLatestValue().connection.kind === "connected");
-    assert.equal(rendered(createElement(Banner)), "<p>connected</p>");
+      running = dispatch.run();
+      await router.socket();
+      await shown.settle(() => shown.html() === "<p>connected</p>");
+    } finally {
+      await shown.unmount();
+    }
     dispatch.stop();
     await running;
   });
@@ -1227,14 +1237,18 @@ describe("useDispatchState and useSessionState", () => {
     const first = await router.socket();
     const session = await opening;
     function Banner() {
-      const { connection } = useSessionState(session, connected);
+      const { connection } = useStateStore(session.state, connected);
       return createElement("p", null, connection.kind === "reconnecting" ? `Reconnecting, attempt ${connection.attempt}` : connection.kind);
     }
-    assert.equal(rendered(createElement(Banner)), "<p>connected</p>");
+    const shown = mounted(createElement(Banner));
+    try {
+      assert.equal(shown.html(), "<p>connected</p>");
 
-    first.socket.terminate();
-    await until(() => session.state.getLatestValue().connection.kind === "reconnecting");
-    assert.equal(rendered(createElement(Banner)), "<p>Reconnecting, attempt 1</p>");
+      first.socket.terminate();
+      await shown.settle(() => shown.html() === "<p>Reconnecting, attempt 1</p>");
+    } finally {
+      await shown.unmount();
+    }
     await session.detach();
   });
 });

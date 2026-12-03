@@ -7,48 +7,49 @@ import { Window } from "happy-dom";
 export interface Mounted {
   html(): string;
   render(element: ReactElement): void;
-  /** Lets what the component started, such as an effect's request, land and be shown. */
+  /** Waits for the component to show what `until` looks for, as after a store changed. */
   settle(until: () => boolean): Promise<void>;
-  unmount(): void;
+  unmount(): Promise<void>;
 }
 
 /**
- * Renders `element` in a browser's document until `unmount`: the hooks read a store through
- * `@stream-io/state-store`'s `useStateStore`, which has nothing to give a server render.
+ * Renders `element` in a browser's document until `unmount`: `useStateStore` of
+ * `@stream-io/state-store` has nothing to give a server render.
  */
 export function mounted(element: ReactElement): Mounted {
   const window = new Window();
   const globals = globalThis as Record<string, unknown>;
-  const before = { window: globals["window"], document: globals["document"], act: globals["IS_REACT_ACT_ENVIRONMENT"] };
-  Object.assign(globals, { window, document: window.document, IS_REACT_ACT_ENVIRONMENT: true });
+  const before = { window: globals["window"], document: globals["document"] };
+  Object.assign(globals, { window, document: window.document });
+  /** Runs `change` and what it makes React do, at once. A store changing later is React's to schedule. */
+  const acting = (change: () => void): void => {
+    globals["IS_REACT_ACT_ENVIRONMENT"] = true;
+    try {
+      act(change);
+    } finally {
+      globals["IS_REACT_ACT_ENVIRONMENT"] = false;
+    }
+  };
   const container = window.document.createElement("div");
   const root = createRoot(container as unknown as Element);
-  act(() => root.render(element));
+  acting(() => root.render(element));
   return {
     html: () => container.innerHTML,
-    render: (next) => act(() => root.render(next)),
+    render: (next) => acting(() => root.render(next)),
     settle: async (until) => {
       const deadline = Date.now() + 2000;
       while (!until()) {
         if (Date.now() > deadline) {
           throw new Error(`never settled: ${container.innerHTML}`);
         }
-        await act(() => new Promise<void>((resolve) => setTimeout(resolve, 5)));
+        await new Promise((resolve) => setTimeout(resolve, 5));
       }
     },
-    unmount: () => {
-      act(() => root.unmount());
-      Object.assign(globals, { window: before.window, document: before.document, IS_REACT_ACT_ENVIRONMENT: before.act });
+    unmount: async () => {
+      acting(() => root.unmount());
+      // What React scheduled for a change it was not shown reads the window when it runs.
+      await new Promise((resolve) => setImmediate(resolve));
+      Object.assign(globals, { window: before.window, document: before.document, IS_REACT_ACT_ENVIRONMENT: undefined });
     },
   };
-}
-
-/** The HTML `element` renders to in a browser's document. */
-export function rendered(element: ReactElement): string {
-  const shown = mounted(element);
-  try {
-    return shown.html();
-  } finally {
-    shown.unmount();
-  }
 }

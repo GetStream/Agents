@@ -743,8 +743,8 @@ with why kept as `failure`, until it is tried again. Speaking comes from the cal
 because a reply is written before it is spoken. Playing the agent is the page's:
 `<ParticipantsAudio />` from `@stream-io/video-react-sdk`, or `call.bindAudioElement` per
 remote participant. Start from a click, since a browser plays audio and asks for the
-microphone only after one. In React, `useVoiceState(voice, selector)` from the `/react` entry
-reads it. On the call, `isMuted` and `isCameraEnabled` are what the call says, so a control of
+microphone only after one. In React, `useStateStore(voice.state, selector)` from the `/react`
+entry reads it. On the call, `isMuted` and `isCameraEnabled` are what the call says, so a control of
 the Video SDK's own moves them too.
 
 With the camera on, the agent can look through it: the page keeps a frame twice a second, and
@@ -776,23 +776,23 @@ const stop = session.state.subscribeWithSelector(
 ```
 
 ```tsx
-import { useSessionState } from "@stream-io/stream-agents/react";
+import { useStateStore } from "@stream-io/stream-agents/react";
 
 const shown = ({ turns, approvals, failure }: SessionState) => ({ turns, approvals, failure });
 
 function Transcript({ session }: { session: Session }) {
-  const { turns, approvals, failure } = useSessionState(session, shown);
+  const { turns, approvals, failure } = useStateStore(session.state, shown);
 }
 ```
 
 Have a selector return the state's own fields: each field is the same object until it changes,
 so a selector that returns them as they are stays quiet. Declare it outside the component, or
-memoise it: the hooks are `useStateStore` from `@stream-io/state-store/react-bindings`, which
-subscribes again when it is handed another selector. They need `use-sync-external-store`
-installed, and read the store in the browser only: a server render of a component using one
+memoise it: `useStateStore` is the hook of `@stream-io/state-store/react-bindings`, which
+subscribes again when it is handed another selector. It needs `use-sync-external-store`
+installed, and reads the store in the browser only: a server render of a component using it
 throws.
-`useAgentChatState`, `useVoiceState` and `useDispatchState` do the same for the other stores,
-`useAgentChatSessionState` for the session an `AgentChat` is held in,
+It reads `chat.state`, `voice.state` and `dispatch.state` the same way. From the same entry,
+`useAgentChatSessionState` reads the session an `AgentChat` is held in,
 and `useToolCall(session, id)` and `useTurnToolCalls(session, turnId)` read one call or one
 turn's. Outside React, `turnToolCalls(state, turn)` is a turn's calls in the order it called
 them, each as last reported.
@@ -865,9 +865,10 @@ message and the original as `cause`.
 | `voice.get().muted`, `.cameraEnabled` | `voice.state` → `isMuted`, `isCameraEnabled` |
 | `dispatch.connection.get()`, `dispatch.active`, `dispatch.workerId` | `dispatch.state` → `connection`, `activeCount`, `workerId` |
 | `client.backend.userId` | `client.state` → `user` |
-| `useSyncExternalStore(store.subscribe, store.get)` | `useSessionState(session, selector)` and its siblings |
-| `useConnection(session)`, `useToolCalls` | `useSessionState(session, selector)` |
-| `useConnection(dispatch)` | `useDispatchState(dispatch, selector)` |
+| `useSyncExternalStore(store.subscribe, store.get)` | `useStateStore(session.state, selector)` from the `/react` entry, for any `state` |
+| `useConnection(session)`, `useToolCalls` | `useStateStore(session.state, selector)` |
+| `useConnection(dispatch)` | `useStateStore(dispatch.state, selector)` |
+| `useSessionState`, `useAgentChatState`, `useVoiceState`, `useDispatchState` | `useStateStore(session.state, selector)`, and so for `chat`, `voice` and `dispatch` |
 | `SocketConnection`, `ConversationState`, `Conversation`, `ToolCalls` | gone: each is a field of a state |
 
 What reads differently, not only elsewhere:
@@ -1192,12 +1193,12 @@ The `connection` of `session.state` says where the socket is, to show a banner b
 | `disconnected` | It will not come back by itself. `reason` is `closed`, `detached`, `signed_out`, `ended`, `refused`, `gave_up` or `unwatched`. |
 
 ```tsx
-import { useSessionState } from "@stream-io/stream-agents/react";
+import { useStateStore } from "@stream-io/stream-agents/react";
 
 const connected = ({ connection }: SessionState) => ({ connection });
 
 function ConnectionBanner({ session }: { session: Session }) {
-  const { connection } = useSessionState(session, connected);
+  const { connection } = useStateStore(session.state, connected);
   switch (connection.kind) {
     case "reconnecting":
       return <Banner>Reconnecting… <button onClick={() => session.reconnect()}>Retry now</button></Banner>;

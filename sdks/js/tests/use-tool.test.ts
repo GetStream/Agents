@@ -5,7 +5,7 @@ import { createElement } from "react";
 
 import { Client, Session, Tools, type Tool } from "../src/index.js";
 import { offerTool, useTool } from "../src/react.js";
-import { mounted } from "./rendered.js";
+import { mounted } from "./mounted.js";
 import { TestRouter, type Connection, type Received } from "./router.js";
 import { until } from "./stream-chat.js";
 
@@ -189,7 +189,7 @@ describe("useTool", () => {
 
       assert.equal(shown.html(), "<p>offered</p>");
     } finally {
-      shown.unmount();
+      await shown.unmount();
     }
   });
 

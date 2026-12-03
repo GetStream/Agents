@@ -2,6 +2,7 @@
 
 ## Breaking Changes
 
+- JavaScript SDK: from `/react`, `useSessionState`, `useAgentChatState`, `useVoiceState` and `useDispatchState` are gone, for `useStateStore(session.state, selector)` of the same entry, which reads any `state`. It is now the hook of `@stream-io/state-store/react-bindings`: it needs `use-sync-external-store` installed and a selector declared outside the component or memoised, and a component using it, or another hook of `/react`, throws in a server render.
 - JavaScript SDK: `sessions.resume(id, options)` is `sessions.attach(id, options)`, and `Agent.resume` is `Agent.attach`, the name Swift and Kotlin give it; their options are `AttachOptions`, with `ResumeOptions` kept as a deprecated alias. They do what `resume` did: an ended conversation is carried on with the tools and `tool_timeout_ms` given, and a live one is followed as it is.
 
 ## New Features

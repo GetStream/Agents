@@ -265,7 +265,8 @@ export class Session {
    * where its socket is, the turns, their tool calls, the calls waiting for the person, what
    * the agent is doing and what it last reported going wrong. One frame off the socket is one
    * new value, so nobody sees part of what a frame changed without the rest. Follow a part of
-   * it with `subscribeWithSelector`, or in React with `useSessionState`.
+   * it with `subscribeWithSelector`, or in React with `useStateStore` of the
+   * `/react` entry.
    */
   readonly state: StateStore<SessionState>;
   /** This conversation's turns, and what each of them was made of. */

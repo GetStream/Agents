@@ -90,7 +90,7 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
   /**
    * The conversation, as one value: its messages, each reply's thinking, what the agent is
    * doing and the session it is held in. Follow a part of it with `subscribeWithSelector`, or
-   * in React with `useAgentChatState`.
+   * in React with `useStateStore` of the `/react` entry.
    */
   readonly state: StateStore<AgentChatState<M>>;
 

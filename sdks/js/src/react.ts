@@ -1,75 +1,35 @@
 /**
- * React hooks over a session's state, opted into by importing this entry:
+ * React hooks over a session, opted into by importing this entry:
  *
  * ```ts
- * import { useAgentChatState, useSessionState, useVoiceState } from "@stream-io/stream-agents/react";
+ * import { useStateStore, useTool, useToolCall } from "@stream-io/stream-agents/react";
  * ```
  *
- * Its own entry point so `react` is resolved only for an app that asked for it. The hooks are
- * `useStateStore` of `@stream-io/state-store/react-bindings`, which needs
- * `use-sync-external-store` installed and reads a store in the browser only. Each takes a
- * selector declared outside the component or memoised.
+ * Its own entry point so `react` is resolved only for an app that asked for it. A `state` is
+ * read with `useStateStore`, as the hooks here do:
+ *
+ * ```ts
+ * const { turns, activity } = useStateStore(session.state, shown);
+ * ```
+ *
+ * It is the hook of `@stream-io/state-store/react-bindings`, handed on so an app need not
+ * depend on that package itself: the function only, never a copy of it. It needs
+ * `use-sync-external-store` installed, reads a store in the browser only, and takes a selector
+ * declared outside the component or memoised.
  */
 
-import type { StateStore } from "@stream-io/state-store";
 import { useStateStore } from "@stream-io/state-store/react-bindings";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { AgentChat, AgentChatMessage } from "./agent-chat.js";
-import type { Dispatch } from "./dispatch.js";
 import type { Session, SessionEvent } from "./session.js";
-import type { AgentChatState, DispatchState, SessionState, ToolCall } from "./state-types.js";
+import type { SessionState, ToolCall } from "./state-types.js";
 import { Tools, type Tool } from "./tools.js";
+
+export { useStateStore };
 
 /** What a selector picks: an object or an array of values, each compared by identity. */
 type Selection = Readonly<Record<string, unknown>> | readonly unknown[];
-
-/**
- * What `selector` picks of a session's state, re-rendering only when that changed:
- *
- * ```tsx
- * const shown = ({ turns, activity }: SessionState) => ({ turns, activity });
- *
- * function Transcript({ session }: { session: Session }) {
- *   const { turns, activity } = useSessionState(session, shown);
- * }
- * ```
- */
-export function useSessionState<O extends Selection>(session: Session, selector: (state: SessionState) => O): O {
-  return useStateStore(session.state, selector);
-}
-
-/**
- * What `selector` picks of a dispatch worker's state, re-rendering only when that changed:
- * where its connection is, the id the router gave it, and how much it is handling.
- */
-export function useDispatchState<O extends Selection>(dispatch: Dispatch, selector: (state: DispatchState) => O): O {
-  return useStateStore(dispatch.state, selector);
-}
-
-/**
- * What `selector` picks of a call's state (`VoiceState`, from the `/video` entry), re-rendering
- * only when that changed: the call, what the agent is doing, and whether this device's
- * microphone and camera are on. Typed by the voice session it is given, so this entry's types
- * need no `@stream-io/video-client`.
- */
-export function useVoiceState<S extends Record<string, unknown>, O extends Selection>(
-  voice: { readonly state: StateStore<S> },
-  selector: (state: S) => O,
-): O {
-  return useStateStore(voice.state, selector);
-}
-
-/**
- * What `selector` picks of a written conversation's state, re-rendering only when that changed:
- * its messages, each reply's thinking, what the agent is doing.
- */
-export function useAgentChatState<M extends AgentChatMessage, O extends Selection>(
-  chat: { readonly state: StateStore<AgentChatState<M>> },
-  selector: (state: AgentChatState<M>) => O,
-): O {
-  return useStateStore(chat.state, selector);
-}
 
 /**
  * What `selector` picks of the state of the session a written conversation is held in,
@@ -96,7 +56,7 @@ const heldIn = ({ session }: { session: Session | undefined }) => ({ session });
 /** One tool call as it was last reported, or undefined before the session said anything of it. */
 export function useToolCall(session: Session, id: string): ToolCall | undefined {
   const selector = useCallback((state: SessionState) => [state.toolCalls.get(id)] as const, [id]);
-  return useSessionState(session, selector)[0];
+  return useStateStore(session.state, selector)[0];
 }
 
 /**
@@ -117,7 +77,7 @@ export function useTurnToolCalls(session: Session, turnId: string): readonly Too
       return calls;
     };
   }, [turnId]);
-  return useSessionState(session, selector);
+  return useStateStore(session.state, selector);
 }
 
 /**
