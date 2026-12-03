@@ -676,8 +676,8 @@ func (s *sharedString) length() int {
 const maxTagBytes = 1 << 20
 
 // maxAttributes is the most attributes one element of a workbook, Word or OpenDocument part may have,
-// namespace declarations included. encoding/xml builds a value for every attribute of a tag and keeps each
-// namespace an element declares while it is open, so this bounds both to maxXMLDepth times
+// namespace declarations included. encoding/xml builds a value for every attribute of a tag and keeps
+// each namespace an element declares while it is open, so this bounds both to maxXMLDepth times
 // maxAttributes. The elements Excel, Word and LibreOffice write have a few dozen at most.
 const maxAttributes = 256
 
