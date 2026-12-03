@@ -461,8 +461,8 @@ func (s *ForwardedSessionSuite) TestARefusalOnAHungDirectoryIsLoggedWithTheShard
 }
 
 // Many requests at once on a hung directory each get the refusal in time, and no read of the directory
-// stays behind once its bound has passed. A read given the request's own context instead of the bounded
-// one would still answer in time but stay in flight until the Redis client gives up on it.
+// stays behind once its bound has passed. The test catches a read that no cancellation reaches, such as
+// one given a context cut loose from the request's cancellation.
 func (s *ForwardedSessionSuite) TestRequestsOnAHungDirectoryLeaveNoReadBehind() {
 	proxy, hung, _ := s.nodeOverProxiedDirectory(s.other, nil)
 	proxy.hung.Store(true)
