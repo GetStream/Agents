@@ -44,3 +44,10 @@ func (s *QuoteSuite) TestTextThatIsNotUTF8IsStillCutNearTheLimit() {
 
 	s.Len(CutAtRune(text, Limit), Limit-3)
 }
+
+// A limit smaller than the bytes a character takes must not move the cut below zero.
+func (s *QuoteSuite) TestALimitBelowACharacterCutsNotUTF8TextToNothing() {
+	for _, limit := range []int{0, 1, 2} {
+		s.Equal("", CutAtRune("\x80\x80\x80\x80", limit), "limit %d", limit)
+	}
+}

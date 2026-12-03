@@ -20,7 +20,7 @@ func CutAtRune(text string, limit int) string {
 		return text
 	}
 	end := limit
-	for end > limit-(utf8.UTFMax-1) && !utf8.RuneStart(text[end]) {
+	for end > 0 && end > limit-(utf8.UTFMax-1) && !utf8.RuneStart(text[end]) {
 		end--
 	}
 	return text[:end]
