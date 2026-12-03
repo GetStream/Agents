@@ -820,8 +820,9 @@ func (a *Agent) startLLM(target string, fallbacks []string) (*llmrouter.Session,
 	})
 }
 
-// CannotAnswerError is the error when the new model of a settings change fails the test request.
-// The agent sends this test request to the new model before the agent uses the model.
+// CannotAnswerError is the error when the new LLM of a running session fails the test request.
+// A caller can change the LLM of a running session. Before the agent uses the new LLM, the
+// agent sends one test request to it.
 type CannotAnswerError struct {
 	Target string // The LLM target, for example "openai/gpt-4.1".
 	Err    error  // The error from the model.
