@@ -183,7 +183,7 @@ func TestAMessageNoShardOfItsResidencyTakesIsResidencyDown(t *testing.T) {
 		tasks.InShards([]string{"eu"}, true))
 
 	var apiErr APIError
-	require.ErrorAs(t, queued(err), &apiErr)
+	require.ErrorAs(t, queueFailure(err), &apiErr)
 	require.Equal(t, errResidencyDown.Code, apiErr.Code)
 	require.Equal(t, 0, tr.PendingCount())
 }
@@ -199,7 +199,7 @@ func TestAMessageAlreadyQueuedIsDone(t *testing.T) {
 	publish := func() error {
 		_, err := srv.tasks.Publish(t.Context(), chatinboundtasks.DispatchMessage{StreamAppPK: 1, MessageID: "m1"},
 			tasks.WithTaskID("chatinbound:1:m1"))
-		return queued(err)
+		return queueFailure(err)
 	}
 
 	require.NoError(t, publish())

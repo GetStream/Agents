@@ -771,9 +771,9 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 			return nil, fmt.Errorf("api: subscribe to the session relay: %w", err)
 		}
 	}
-	route := shardroute.Options{
+	routing := shardroute.Options{
 		Logger: logger,
-		OnSpill: func(shard string, task tasks.Task, err error) {
+		OnFallback: func(shard string, task tasks.Task, err error) {
 			server.doneHere(shard, string(task.TaskType()), "", err)
 		},
 	}
@@ -792,9 +792,9 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 		if options.Store != nil && options.ShardRouting.Enabled() {
 			options.Directory.KeepWithin(server.workerShards)
 		}
-		route.Directory, route.Forwarder = options.Directory, server.forwarder
+		routing.Directory, routing.Forwarder = options.Directory, server.forwarder
 	}
-	server.tasks = shardroute.NewManager(server.tasks, route)
+	server.tasks = shardroute.NewManager(server.tasks, routing)
 	if server.phone != nil {
 		server.phone.OnUnanswered(server.endUnanswered)
 		server.phone.OnMachine(server.tellMachine)
@@ -874,8 +874,8 @@ func (s *Server) Handler() http.Handler {
 	handle(mux, "GET /v1/data/changes", "ListDataChanges", s.listDataChanges)
 	handle(mux, "POST "+scheduledPeerPath, "ScheduledTaskDeliver", s.deliverScheduledForPeer)
 	handle(mux, "POST "+chatInboundPeerPath, "ChatInboundAnswer", s.answerChatInboundForPeer)
-	handle(mux, "POST "+shardroute.TaskEnqueuePath, "InternalTaskEnqueue", s.serveTaskPeer)
-	handle(mux, "POST "+shardroute.EventDispatchPath, "InternalEventDispatch", s.serveTaskPeer)
+	handle(mux, "POST "+shardroute.TaskEnqueuePath, "InternalTaskEnqueue", s.acceptTaskForPeer)
+	handle(mux, "POST "+shardroute.EventDispatchPath, "InternalEventDispatch", s.acceptTaskForPeer)
 	handle(mux, "POST "+threadTurnPeerPath, "ThreadTurnAnswer", s.answerThreadTurnForPeer)
 	handle(mux, "POST "+unansweredPeerPath, "PhoneEndUnanswered", s.endUnansweredForPeer)
 	handle(mux, "POST "+machinePeerPath, "PhoneMachine", s.tellMachineForPeer)

@@ -18,13 +18,12 @@ const (
 	// receiving shard's events queue.
 	EventDispatchPath = "/internal/events/dispatch"
 
-	enqueueBodyLimit = 2 << 20
-	rpcTimeout       = 10 * time.Second
+	bodyLimit = 2 << 20
 
-	maxRetryLimit = 20
-	maxTimeout    = 30 * time.Minute
-	maxProcessIn  = 24 * time.Hour
-	maxUniqueTTL  = 24 * time.Hour
+	maxRetries   = 20
+	maxTimeout   = 30 * time.Minute
+	maxProcessIn = 24 * time.Hour
+	maxUniqueTTL = 24 * time.Hour
 )
 
 type enqueueRequest struct {
@@ -39,8 +38,8 @@ type enqueueRequest struct {
 	Payload     json.RawMessage `json:"payload"`
 }
 
-// Enqueued is the answer to a router that sent a task.
-type Enqueued struct {
+// Accepted is the answer to a router that sent a task.
+type Accepted struct {
 	ID        string          `json:"id,omitempty"`
 	Queue     tasks.Queue     `json:"queue"`
 	State     tasks.TaskState `json:"state,omitempty"`

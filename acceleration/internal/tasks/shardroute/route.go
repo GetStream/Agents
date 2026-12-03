@@ -31,8 +31,9 @@ type Options struct {
 	Directory Directory
 	Forwarder *node.Forwarder
 	Logger    *slog.Logger
-	// OnSpill is told of each task queued here because no router of its shard took it.
-	OnSpill func(shard string, task tasks.Task, err error)
+	// OnFallback is told of each task queued here because no router of its shard took it,
+	// as api counts in shardFallbacks.
+	OnFallback func(shard string, task tasks.Task, err error)
 }
 
 // NewManager wraps local so that a task placed in another shard (tasks.InShards) is queued
@@ -49,6 +50,9 @@ type manager struct {
 	tasks.Manager
 	options Options
 }
+
+// forwardTimeout bounds one ask to a router of another shard.
+const forwardTimeout = 10 * time.Second
 
 var errNoNode = errors.New("shardroute: no node of the shard is up")
 
@@ -84,7 +88,7 @@ func (m *manager) Publish(ctx context.Context, t tasks.Task, opts ...tasks.Optio
 			return id, err
 		}
 		if !resolved.Strict {
-			m.options.OnSpill(shard, t, err)
+			m.options.OnFallback(shard, t, err)
 			return m.Manager.Publish(ctx, t, opts...)
 		}
 		if status.Code(err) != codes.Unavailable {
@@ -104,7 +108,7 @@ func (m *manager) forward(ctx context.Context, shard, path string, body []byte) 
 	if address == "" {
 		return "", errNoNode
 	}
-	ctx, cancel := context.WithTimeout(node.ToShard(ctx, shard), rpcTimeout)
+	ctx, cancel := context.WithTimeout(node.ToShard(ctx, shard), forwardTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, path, bytes.NewReader(body))
 	if err != nil {
@@ -118,21 +122,21 @@ func (m *manager) forward(ctx context.Context, shard, path string, body []byte) 
 	if resp.Status < 200 || resp.Status >= 300 {
 		return "", fmt.Errorf("shardroute: shard %s answered HTTP %d", shard, resp.Status)
 	}
-	var enqueued Enqueued
-	if err := json.Unmarshal(resp.Body, &enqueued); err != nil {
+	var accepted Accepted
+	if err := json.Unmarshal(resp.Body, &accepted); err != nil {
 		return "", stack.Wrap(fmt.Errorf("shardroute: read the answer of shard %s: %w", shard, err))
 	}
-	if enqueued.Duplicate {
-		return enqueued.ID, stack.Wrap(tasks.ErrTaskIDConflict)
+	if accepted.Duplicate {
+		return accepted.ID, stack.Wrap(tasks.ErrTaskIDConflict)
 	}
-	return enqueued.ID, nil
+	return accepted.ID, nil
 }
 
 // encode is the request that queues t with resolved on another shard, and its path.
 func encode(t tasks.Task, resolved tasks.EnqueueOptions) (string, []byte, error) {
 	// A router queues what it receives with the receiver's default retention.
 	if resolved.Retention > 0 {
-		return "", nil, stack.Wrap(fmt.Errorf("shardroute: task %s sets a retention, which another shard cannot be sent", t.TaskType()))
+		return "", nil, stack.Wrap(fmt.Errorf("shardroute: task %s sets a retention, and a task sent to another shard cannot carry one", t.TaskType()))
 	}
 	processIn := resolved.ProcessIn
 	if !resolved.ProcessAt.IsZero() {

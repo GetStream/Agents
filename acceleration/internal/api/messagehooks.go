@@ -261,7 +261,7 @@ func (s *Server) receiveMessageEvent(w http.ResponseWriter, r *http.Request) {
 				_, err := s.tasks.Publish(r.Context(), task,
 					tasks.WithTaskID(chatInboundTaskID(origin.app, event.Message.ID)),
 					tasks.InShards(place.shards, place.strict))
-				if err := queued(err); err != nil {
+				if err := queueFailure(err); err != nil {
 					s.unrecord(r.Context(), origin, eventType, payload)
 					var apiErr APIError
 					if errors.As(err, &apiErr) {

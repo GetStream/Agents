@@ -9,10 +9,10 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks/shardroute"
 )
 
-// serveTaskPeer queues a task that a router of another shard forwarded here. Only
+// acceptTaskForPeer queues a task that a router of another shard sent here. Only
 // keyring-authenticated peers (node.Forwarded) may call it; every other caller,
 // including staff manage keys, gets 404.
-func (s *Server) serveTaskPeer(w http.ResponseWriter, r *http.Request) {
+func (s *Server) acceptTaskForPeer(w http.ResponseWriter, r *http.Request) {
 	if !node.Forwarded(r.Context()) {
 		writeError(w, notFound("no such route"))
 		return
@@ -21,7 +21,7 @@ func (s *Server) serveTaskPeer(w http.ResponseWriter, r *http.Request) {
 		writeError(w, unavailable("this router has no async dispatcher, so it cannot take the task; send it to a router in the shard that runs async tasks"))
 		return
 	}
-	enqueued, err := s.taskReceiver.Enqueue(r.Context(), r.Body)
+	accepted, err := s.taskReceiver.Accept(r.Context(), r.Body)
 	if refused, ok := errors.AsType[*shardroute.RefusedError](err); ok {
 		writeError(w, invalidRequest(refused.Message))
 		return
@@ -31,12 +31,12 @@ func (s *Server) serveTaskPeer(w http.ResponseWriter, r *http.Request) {
 		writeError(w, unavailable("could not enqueue the task; try again, and if it keeps failing check that the shard's Redis is reachable"))
 		return
 	}
-	writeJSON(w, enqueued)
+	writeJSON(w, accepted)
 }
 
-// queued is a hook's outcome of queuing a message: one already queued is done, and one
-// that no shard of its residency could take is errResidencyDown.
-func queued(err error) error {
+// queueFailure is what a hook answers for err, the outcome of queuing a message: nothing for
+// one already queued, and errResidencyDown for one that no shard of its residency took.
+func queueFailure(err error) error {
 	switch {
 	case errors.Is(err, tasks.ErrTaskIDConflict), errors.Is(err, tasks.ErrDuplicateTask):
 		return nil

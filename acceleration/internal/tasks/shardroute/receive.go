@@ -12,47 +12,49 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
-// Receiver queues the tasks that routers of other shards send to this one.
+// Receiver accepts the tasks that routers of other shards send to this one.
 type Receiver struct {
 	raw tasks.RawEnqueuer
 }
 
-// NewReceiver returns a Receiver that queues tasks on raw.
+// NewReceiver returns a Receiver that queues the tasks it accepts on raw.
 func NewReceiver(raw tasks.RawEnqueuer) *Receiver {
 	return &Receiver{raw: raw}
 }
 
-// Enqueue queues the task that a peer router sent in body. A task the peer must
-// correct is a *RefusedError. Any other error means the broker could not take
+// Accept checks the task another router sent in body and queues it. A task the sender
+// must correct is a *RefusedError. Any other error means the broker could not take
 // the task, and the same task can succeed later.
-func (h *Receiver) Enqueue(ctx context.Context, body io.Reader) (Enqueued, error) {
-	read, err := io.ReadAll(io.LimitReader(body, enqueueBodyLimit+1))
-	if err != nil || len(read) > enqueueBodyLimit {
-		return Enqueued{}, &RefusedError{Message: "could not read the task"}
+func (r *Receiver) Accept(ctx context.Context, body io.Reader) (Accepted, error) {
+	read, err := io.ReadAll(io.LimitReader(body, bodyLimit+1))
+	if err != nil || len(read) > bodyLimit {
+		return Accepted{}, &RefusedError{Message: "could not read the task"}
 	}
 	var req enqueueRequest
 	if err := json.Unmarshal(read, &req); err != nil {
-		return Enqueued{}, &RefusedError{Message: "the enqueue request body is not valid JSON; send a JSON object with at least task_type"}
+		return Accepted{}, &RefusedError{Message: "the enqueue request body is not valid JSON; send a JSON object with at least task_type"}
 	}
-	opts, err := parseRequest(&req)
+	opts, err := resolve(&req)
 	if err != nil {
-		return Enqueued{}, err
+		return Accepted{}, err
 	}
 
-	info, err := h.raw.EnqueueRaw(ctx, req.TaskType, req.Payload, req.Scope, opts)
+	info, err := r.raw.EnqueueRaw(ctx, req.TaskType, req.Payload, req.Scope, opts)
 	if errors.Is(err, tasks.ErrTaskIDConflict) || errors.Is(err, tasks.ErrDuplicateTask) {
-		return Enqueued{ID: req.TaskID, Queue: req.Queue, Duplicate: true}, nil
+		return Accepted{ID: req.TaskID, Queue: req.Queue, Duplicate: true}, nil
 	}
 	if errors.Is(err, tasks.ErrUnknownTaskType) {
-		return Enqueued{}, &RefusedError{Message: fmt.Sprintf("unknown task type %q", req.TaskType)}
+		return Accepted{}, &RefusedError{Message: fmt.Sprintf("unknown task type %q", req.TaskType)}
 	}
 	if err != nil {
-		return Enqueued{}, stack.Wrap(fmt.Errorf("shardroute: enqueue %s on queue %s: %w", req.TaskType, req.Queue, err))
+		return Accepted{}, stack.Wrap(fmt.Errorf("shardroute: enqueue %s on queue %s: %w", req.TaskType, req.Queue, err))
 	}
-	return Enqueued{ID: info.ID, Queue: info.Queue, State: info.State}, nil
+	return Accepted{ID: info.ID, Queue: info.Queue, State: info.State}, nil
 }
 
-func parseRequest(req *enqueueRequest) (tasks.EnqueueOptions, error) {
+// resolve fills in the queue and scope req left out, and returns the options it asks
+// for, or a *RefusedError for a value out of range.
+func resolve(req *enqueueRequest) (tasks.EnqueueOptions, error) {
 	if req.TaskType == "" {
 		return tasks.EnqueueOptions{}, &RefusedError{Message: "a task type is required"}
 	}
@@ -79,7 +81,7 @@ func parseRequest(req *enqueueRequest) (tasks.EnqueueOptions, error) {
 		Timeout:  2 * time.Minute,
 	}
 	if req.MaxRetry != nil {
-		if *req.MaxRetry < 0 || *req.MaxRetry > maxRetryLimit {
+		if *req.MaxRetry < 0 || *req.MaxRetry > maxRetries {
 			return tasks.EnqueueOptions{}, &RefusedError{Message: "max_retry is out of range"}
 		}
 		opts.MaxRetry = *req.MaxRetry

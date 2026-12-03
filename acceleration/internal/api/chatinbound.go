@@ -244,7 +244,7 @@ func (s *Server) queueChatInboundAsync(ctx context.Context, origin hookOrigin, d
 	_, err := s.tasks.Publish(ctx, task,
 		tasks.WithTaskID(chatInboundTaskID(origin.app, delivery.Message.ID)),
 		tasks.InShards(place.shards, place.strict))
-	return queued(err)
+	return queueFailure(err)
 }
 
 // DrainLegacyChatInbound drains any rows left in the legacy chat_inbound Postgres queue

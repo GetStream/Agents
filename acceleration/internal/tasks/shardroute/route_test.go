@@ -113,12 +113,12 @@ func (s *ShardRouteSuite) peerRouter(h *Receiver) string {
 		s.mu.Lock()
 		s.paths = append(s.paths, r.URL.Path)
 		s.mu.Unlock()
-		enqueued, err := h.Enqueue(r.Context(), r.Body)
+		accepted, err := h.Accept(r.Context(), r.Body)
 		if err != nil {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
-		s.NoError(json.NewEncoder(w).Encode(enqueued))
+		s.NoError(json.NewEncoder(w).Encode(accepted))
 	})
 	srv := httptest.NewServer(node.Serve(served, [][]byte{s.credential}))
 	s.T().Cleanup(srv.Close)
@@ -126,26 +126,26 @@ func (s *ShardRouteSuite) peerRouter(h *Receiver) string {
 }
 
 // router is the local manager, routing by shard through a directory that knows nodes, and
-// the shard and task type of each task it spilled here.
-func (s *ShardRouteSuite) router(nodes map[string]string) (tasks.Manager, *[]string) {
-	var spilled []string
+// the shard and task type of each task it fellBack here.
+func (s *ShardRouteSuite) routed(nodes map[string]string) (tasks.Manager, *[]string) {
+	var fellBack []string
 	return NewManager(tasks.NewManager(s.local), Options{
 		Directory: shards{here: "us", nodes: nodes},
 		Forwarder: s.forwarder,
 		Logger:    slog.New(slog.DiscardHandler),
-		OnSpill: func(shard string, task tasks.Task, _ error) {
-			spilled = append(spilled, shard+"/"+string(task.TaskType()))
+		OnFallback: func(shard string, task tasks.Task, _ error) {
+			fellBack = append(fellBack, shard+"/"+string(task.TaskType()))
 		},
-	}), &spilled
+	}), &fellBack
 }
 
-func (s *ShardRouteSuite) enqueue(body string) (Enqueued, error) {
-	return s.receiver.Enqueue(s.T().Context(), strings.NewReader(body))
+func (s *ShardRouteSuite) accept(body string) (Accepted, error) {
+	return s.receiver.Accept(s.T().Context(), strings.NewReader(body))
 }
 
 func (s *ShardRouteSuite) refused(body string) {
 	s.T().Helper()
-	_, err := s.enqueue(body)
+	_, err := s.accept(body)
 	_, ok := errors.AsType[*RefusedError](err)
 	s.True(ok, "want a refusal, got %v", err)
 	s.Equal(0, s.runner.PendingCount())
@@ -192,13 +192,13 @@ func (s *ShardRouteSuite) TestNegativeOptionsAreRefused() {
 func (s *ShardRouteSuite) TestATaskLargerThanTheLimitIsRefusedBeforeItIsQueued() {
 	prefix := `{"task_type":"test:peer_event","pad":"`
 	suffix := `","payload":{"id":"1"}}`
-	s.refused(prefix + strings.Repeat("a", enqueueBodyLimit+1-len(prefix)-len(suffix)) + suffix)
+	s.refused(prefix + strings.Repeat("a", bodyLimit+1-len(prefix)-len(suffix)) + suffix)
 }
 
 func (s *ShardRouteSuite) TestATaskTheBrokerCannotTakeIsAFailureNotARefusal() {
 	s.receiver = NewReceiver(failingEnqueuer{err: errors.New("dial tcp 10.0.0.5:6379: connection refused")})
 
-	_, err := s.enqueue(`{"task_type":"test:peer_event","payload":{"id":"1"}}`)
+	_, err := s.accept(`{"task_type":"test:peer_event","payload":{"id":"1"}}`)
 
 	s.Require().Error(err)
 	_, refused := errors.AsType[*RefusedError](err)
@@ -208,11 +208,11 @@ func (s *ShardRouteSuite) TestATaskTheBrokerCannotTakeIsAFailureNotARefusal() {
 func (s *ShardRouteSuite) TestATaskIsQueuedOnceForItsTaskID() {
 	body := `{"task_type":"test:peer_event","task_id":"evt-1","payload":{"id":"evt-1"}}`
 
-	first, err := s.enqueue(body)
+	first, err := s.accept(body)
 	s.Require().NoError(err)
 	s.Equal(tasks.QueueEvents, first.Queue)
 	s.False(first.Duplicate)
-	second, err := s.enqueue(body)
+	second, err := s.accept(body)
 	s.Require().NoError(err)
 	s.True(second.Duplicate)
 
@@ -222,7 +222,7 @@ func (s *ShardRouteSuite) TestATaskIsQueuedOnceForItsTaskID() {
 }
 
 func (s *ShardRouteSuite) TestATaskNamingNoQueueScopeOrOptionsGetsTheDefaults() {
-	_, err := s.enqueue(`{"task_type":"test:peer_event","payload":{"id":"d"}}`)
+	_, err := s.accept(`{"task_type":"test:peer_event","payload":{"id":"d"}}`)
 	s.Require().NoError(err)
 	s.Require().NoError(s.runner.Drain(s.T().Context()))
 
@@ -236,7 +236,7 @@ func (s *ShardRouteSuite) TestATaskNamingNoQueueScopeOrOptionsGetsTheDefaults() 
 }
 
 func (s *ShardRouteSuite) TestATaskWithNoShardIsQueuedHere() {
-	m, _ := s.router(nil)
+	m, _ := s.routed(nil)
 
 	_, err := m.Publish(s.T().Context(), sampleEventTask{ID: "local-1"}, tasks.WithTaskID("dup-local"))
 	s.Require().NoError(err)
@@ -249,7 +249,7 @@ func (s *ShardRouteSuite) TestATaskWithNoShardIsQueuedHere() {
 }
 
 func (s *ShardRouteSuite) TestTasksForAnotherShardAreQueuedByTheNodeItsDirectoryNames() {
-	m, _ := s.router(map[string]string{"eu": s.peerRouter(s.receiver)})
+	m, _ := s.routed(map[string]string{"eu": s.peerRouter(s.receiver)})
 	eu := tasks.InShards([]string{"eu"}, true)
 
 	id, err := m.Publish(s.T().Context(), sampleEventTask{ID: "remote-evt"}, tasks.WithTaskID("remote-evt-id"), eu)
@@ -268,7 +268,7 @@ func (s *ShardRouteSuite) TestTasksForAnotherShardAreQueuedByTheNodeItsDirectory
 }
 
 func (s *ShardRouteSuite) TestATaskAnotherShardAlreadyHoldsIsATaskIDConflict() {
-	m, _ := s.router(map[string]string{"eu": s.peerRouter(s.receiver)})
+	m, _ := s.routed(map[string]string{"eu": s.peerRouter(s.receiver)})
 	publish := func() error {
 		_, err := m.Publish(s.T().Context(), sampleEventTask{ID: "dup"}, tasks.WithTaskID("dup-id"), tasks.InShards([]string{"eu"}, true))
 		return err
@@ -280,7 +280,7 @@ func (s *ShardRouteSuite) TestATaskAnotherShardAlreadyHoldsIsATaskIDConflict() {
 }
 
 func (s *ShardRouteSuite) TestAGlobalTaskIsQueuedHereWhateverItsShards() {
-	m, _ := s.router(map[string]string{"eu": s.peerRouter(s.receiver)})
+	m, _ := s.routed(map[string]string{"eu": s.peerRouter(s.receiver)})
 
 	_, err := m.Publish(s.T().Context(), sampleGlobalTask{ID: "g"}, tasks.InShards([]string{"eu"}, true))
 
@@ -290,7 +290,7 @@ func (s *ShardRouteSuite) TestAGlobalTaskIsQueuedHereWhateverItsShards() {
 }
 
 func (s *ShardRouteSuite) TestATaskForAnotherShardArrivesWithItsOptions() {
-	m, _ := s.router(map[string]string{"eu": s.peerRouter(s.receiver)})
+	m, _ := s.routed(map[string]string{"eu": s.peerRouter(s.receiver)})
 
 	_, err := m.Publish(s.T().Context(), sampleMaintenanceTask{ID: "opts-1"},
 		tasks.WithMaxRetry(5),
@@ -314,7 +314,7 @@ func (s *ShardRouteSuite) TestATaskForAnotherShardArrivesWithItsOptions() {
 }
 
 func (s *ShardRouteSuite) TestATaskForAnotherShardKeepsTheTimeItIsDueAt() {
-	m, _ := s.router(map[string]string{"eu": s.peerRouter(s.receiver)})
+	m, _ := s.routed(map[string]string{"eu": s.peerRouter(s.receiver)})
 
 	_, err := m.Publish(s.T().Context(), sampleMaintenanceTask{ID: "at-1"},
 		tasks.WithProcessAt(time.Now().Add(time.Hour)), tasks.InShards([]string{"eu"}, true))
@@ -328,7 +328,7 @@ func (s *ShardRouteSuite) TestATaskForAnotherShardKeepsTheTimeItIsDueAt() {
 }
 
 func (s *ShardRouteSuite) TestATaskWithARetentionIsNotSentToAnotherShard() {
-	m, _ := s.router(map[string]string{"eu": s.peerRouter(s.receiver)})
+	m, _ := s.routed(map[string]string{"eu": s.peerRouter(s.receiver)})
 
 	_, err := m.Publish(s.T().Context(), sampleMaintenanceTask{ID: "r"}, tasks.WithRetention(time.Hour), tasks.InShards([]string{"eu"}, false))
 
@@ -339,12 +339,12 @@ func (s *ShardRouteSuite) TestATaskWithARetentionIsNotSentToAnotherShard() {
 
 func (s *ShardRouteSuite) TestAShardThatRefusesTheTaskLeavesItHereWhenPlacementIsNotStrict() {
 	down := s.peerRouter(NewReceiver(failingEnqueuer{err: errors.New("redis down")}))
-	m, spilled := s.router(map[string]string{"eu": down})
+	m, fellBack := s.routed(map[string]string{"eu": down})
 
 	_, err := m.Publish(s.T().Context(), sampleEventTask{ID: "fallback-1"}, tasks.InShards([]string{"eu"}, false))
 
 	s.Require().NoError(err)
-	s.Equal([]string{"eu/test:peer_event"}, *spilled)
+	s.Equal([]string{"eu/test:peer_event"}, *fellBack)
 	s.Require().NoError(s.local.Drain(s.T().Context()))
 	s.Require().Len(s.localGot, 1)
 	s.Equal("fallback-1", s.localGot[0].ID)
@@ -352,33 +352,33 @@ func (s *ShardRouteSuite) TestAShardThatRefusesTheTaskLeavesItHereWhenPlacementI
 
 func (s *ShardRouteSuite) TestAShardThatRefusesTheTaskIsUnavailableWhenPlacementIsStrict() {
 	down := s.peerRouter(NewReceiver(failingEnqueuer{err: errors.New("redis down")}))
-	m, spilled := s.router(map[string]string{"eu": down})
+	m, fellBack := s.routed(map[string]string{"eu": down})
 
 	_, err := m.Publish(s.T().Context(), sampleEventTask{ID: "strict-1"}, tasks.InShards([]string{"eu"}, true))
 
 	s.Require().ErrorIs(err, tasks.ErrShardUnavailable)
-	s.Empty(*spilled)
+	s.Empty(*fellBack)
 	s.Equal(0, s.local.PendingCount())
 }
 
 func (s *ShardRouteSuite) TestAStrictTaskGoesOnToTheNextShardWhenOneHasNoNode() {
-	m, spilled := s.router(map[string]string{"de": s.peerRouter(s.receiver)})
+	m, fellBack := s.routed(map[string]string{"de": s.peerRouter(s.receiver)})
 
 	_, err := m.Publish(s.T().Context(), sampleEventTask{ID: "next-1"}, tasks.InShards([]string{"eu", "de"}, true))
 
 	s.Require().NoError(err)
-	s.Empty(*spilled)
+	s.Empty(*fellBack)
 	s.Equal(0, s.local.PendingCount())
 	s.Equal(1, s.runner.PendingCount())
 }
 
 func (s *ShardRouteSuite) TestAShardWithNoNodeLeavesTheTaskHereWhenPlacementIsNotStrict() {
-	m, spilled := s.router(nil)
+	m, fellBack := s.routed(nil)
 
 	_, err := m.Publish(s.T().Context(), sampleEventTask{ID: "none-1"}, tasks.InShards([]string{"eu"}, false))
 
 	s.Require().NoError(err)
-	s.Equal([]string{"eu/test:peer_event"}, *spilled)
+	s.Equal([]string{"eu/test:peer_event"}, *fellBack)
 	s.Equal(1, s.local.PendingCount())
 }
 
@@ -396,7 +396,7 @@ func (s *ShardRouteSuite) TestWithoutALocalManagerThereIsNone() {
 }
 
 func (s *ShardRouteSuite) TestARefusalNamesTheValueThePeerSent() {
-	_, err := s.receiver.Enqueue(s.T().Context(), bytes.NewReader([]byte(`{"task_type":"test:peer_event","queue":"nope","payload":{}}`)))
+	_, err := s.receiver.Accept(s.T().Context(), bytes.NewReader([]byte(`{"task_type":"test:peer_event","queue":"nope","payload":{}}`)))
 	refused, ok := errors.AsType[*RefusedError](err)
 	s.Require().True(ok)
 	s.Equal(`unknown queue "nope"`, refused.Message)
