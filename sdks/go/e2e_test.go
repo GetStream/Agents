@@ -446,6 +446,10 @@ func TestAHardQuestionIsHandedToTheThinkingModel(t *testing.T) {
 // router's store package), so this leaves room for several shipments.
 const sessionListedWithin = 30 * time.Second
 
+// sessionPageLimit is the most sessions one list read returns (the maximum of `limit` in the
+// API description), so other sessions of the shared test app cannot push the new one off the page.
+const sessionPageLimit = 200
+
 func TestASessionIsRecordedAndCanBeReadBack(t *testing.T) {
 	backend := router(t)
 	agent := chatting(t, agents.Options{Instructions: "You are Jean. Be brief."})
@@ -468,8 +472,9 @@ func TestASessionIsRecordedAndCanBeReadBack(t *testing.T) {
 	defer cancel()
 	poll := time.NewTicker(time.Second)
 	defer poll.Stop()
+	limit := int64(sessionPageLimit)
 	for {
-		listed, err := client.QuerySessionsWithResponse(ctx, acceleration.SessionQuery{})
+		listed, err := client.QuerySessionsWithResponse(ctx, acceleration.SessionQuery{Limit: &limit})
 		if err != nil {
 			t.Fatalf("%s was not found in the session list within %s: %v", session.ID(), sessionListedWithin, err)
 		}
