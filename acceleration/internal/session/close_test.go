@@ -28,8 +28,9 @@ func (s *SessionSuite) TestClosingARetiredSessionLeavesTheOneReopenedUnderItsIDA
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = reopened.Close() })
 
-	_, err = s.manager.CloseRetired(retired)
+	closed, err := s.manager.CloseRetired(retired)
 	s.Require().NoError(err)
+	s.False(closed, "the retired session was still held")
 
 	s.Equal(Live, reopened.State())
 	s.True(s.manager.Running(reopened.Spec().CustomerID, reopened.ID()), "the reopened session was taken off")
