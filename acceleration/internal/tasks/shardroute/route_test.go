@@ -1,7 +1,6 @@
 package shardroute
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -44,6 +43,16 @@ func (sampleGlobalTask) TaskType() tasks.TaskType { return "test:peer_global" }
 func (sampleGlobalTask) Queue() tasks.Queue       { return tasks.QueueMaintenance }
 func (sampleGlobalTask) Scope() tasks.Scope       { return tasks.ScopeGlobal }
 
+// sampleNewTask is a task this router knows and the router of the other shard does not, as
+// during a rolling deploy.
+type sampleNewTask struct {
+	ID string `json:"id"`
+}
+
+func (sampleNewTask) TaskType() tasks.TaskType { return "test:peer_new" }
+func (sampleNewTask) Queue() tasks.Queue       { return tasks.QueueEvents }
+func (sampleNewTask) Scope() tasks.Scope       { return tasks.ScopeShard }
+
 // shards is a Directory that knows a fixed node for each shard.
 type shards struct {
 	here  string
@@ -76,6 +85,8 @@ type ShardRouteSuite struct {
 	localGot   []sampleEventTask
 	mu         sync.Mutex
 	paths      []string
+	// fallbackErr is the error of the last task that fell back here.
+	fallbackErr error
 }
 
 func TestShardRouteSuite(t *testing.T) {
@@ -104,16 +115,24 @@ func (s *ShardRouteSuite) SetupTest() {
 	})
 	tasks.RegisterFunc(s.local.Registry(), func(context.Context, sampleMaintenanceTask) error { return nil })
 	tasks.RegisterFunc(s.local.Registry(), func(context.Context, sampleGlobalTask) error { return nil })
+	tasks.RegisterFunc(s.local.Registry(), func(context.Context, sampleNewTask) error { return nil })
+	s.fallbackErr = nil
 }
 
-// peerRouter is a router of another shard that queues what it is sent on h, answering 200
-// for a queued task and 503 for any failure, as the router's own route does.
+// peerRouter is a router of another shard that queues what it is sent on h. As the
+// router's own route does, it answers 400 with the message of a refusal, 503 for any other
+// failure, and 200 for a queued task.
 func (s *ShardRouteSuite) peerRouter(h *Receiver) string {
 	served := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		s.paths = append(s.paths, r.URL.Path)
 		s.mu.Unlock()
 		accepted, err := h.Accept(r.Context(), r.Body)
+		if refused, ok := errors.AsType[*RefusedError](err); ok {
+			w.WriteHeader(http.StatusBadRequest)
+			s.NoError(json.NewEncoder(w).Encode(map[string]map[string]string{"error": {"message": refused.Message}}))
+			return
+		}
 		if err != nil {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
@@ -125,16 +144,17 @@ func (s *ShardRouteSuite) peerRouter(h *Receiver) string {
 	return srv.Listener.Addr().String()
 }
 
-// router is the local manager, routing by shard through a directory that knows nodes, and
-// the shard and task type of each task it fellBack here.
+// routed returns the local manager, routing by shard through a directory of the routers in
+// nodes, and the shard and task type of each task that fell back here.
 func (s *ShardRouteSuite) routed(nodes map[string]string) (tasks.Manager, *[]string) {
 	var fellBack []string
 	return NewManager(tasks.NewManager(s.local), Options{
 		Directory: shards{here: "us", nodes: nodes},
 		Forwarder: s.forwarder,
 		Logger:    slog.New(slog.DiscardHandler),
-		OnFallback: func(shard string, task tasks.Task, _ error) {
+		OnFallback: func(shard, _ string, task tasks.Task, err error) {
 			fellBack = append(fellBack, shard+"/"+string(task.TaskType()))
+			s.fallbackErr = err
 		},
 	}), &fellBack
 }
@@ -143,69 +163,81 @@ func (s *ShardRouteSuite) accept(body string) (Accepted, error) {
 	return s.receiver.Accept(s.T().Context(), strings.NewReader(body))
 }
 
-func (s *ShardRouteSuite) refused(body string) {
+// refusal is the message the receiver refuses body with; the test fails if it does not.
+func (s *ShardRouteSuite) refusal(body string) string {
 	s.T().Helper()
 	_, err := s.accept(body)
-	_, ok := errors.AsType[*RefusedError](err)
-	s.True(ok, "want a refusal, got %v", err)
+	refused, ok := errors.AsType[*RefusedError](err)
+	s.Require().True(ok, "want a refusal, got %v", err)
 	s.Equal(0, s.runner.PendingCount())
+	return refused.Message
+}
+
+// takes checks that the receiver queues body.
+func (s *ShardRouteSuite) takes(body string) {
+	s.T().Helper()
+	_, err := s.accept(body)
+	s.Require().NoError(err)
 }
 
 func (s *ShardRouteSuite) TestATaskThatIsNotJSONIsRefused() {
-	s.refused(`{not json`)
+	s.Equal("the task is not valid JSON; send a JSON object with at least task_type", s.refusal(`{not json`))
 }
 
 func (s *ShardRouteSuite) TestATaskWithNoTypeIsRefused() {
-	s.refused(`{"queue":"events","payload":{}}`)
+	s.Equal("task_type is required", s.refusal(`{"queue":"events","payload":{}}`))
 }
 
 func (s *ShardRouteSuite) TestATaskOnAnUnknownQueueIsRefused() {
-	s.refused(`{"task_type":"test:peer_event","queue":"no_such_queue","payload":{"id":"1"}}`)
+	s.Equal(`unknown queue "no_such_queue"`, s.refusal(`{"task_type":"test:peer_event","queue":"no_such_queue","payload":{"id":"1"}}`))
 }
 
 func (s *ShardRouteSuite) TestATaskWithAnUnknownScopeIsRefused() {
-	s.refused(`{"task_type":"test:peer_event","scope":"mars","payload":{"id":"1"}}`)
+	s.Equal(`unknown scope "mars"; use "shard" or "global"`, s.refusal(`{"task_type":"test:peer_event","scope":"mars","payload":{"id":"1"}}`))
 }
 
 func (s *ShardRouteSuite) TestATaskWhoseQueueDoesNotTakeItsScopeIsRefused() {
-	s.refused(`{"task_type":"test:peer_event","queue":"events","scope":"global","payload":{"id":"1"}}`)
+	s.Equal(`queue "events" does not support scope "global"`, s.refusal(`{"task_type":"test:peer_event","queue":"events","scope":"global","payload":{"id":"1"}}`))
 }
 
 func (s *ShardRouteSuite) TestATaskOfAnUnknownTypeIsRefused() {
-	s.refused(`{"task_type":"no:such_task","payload":{}}`)
+	s.Equal(`unknown task type "no:such_task"`, s.refusal(`{"task_type":"no:such_task","payload":{}}`))
 }
 
-func (s *ShardRouteSuite) TestOptionsAboveTheirLimitsAreRefused() {
-	s.refused(`{"task_type":"test:peer_event","max_retry":21,"payload":{"id":"1"}}`)
-	s.refused(`{"task_type":"test:peer_event","timeout_ms":1800001,"payload":{"id":"1"}}`)
-	s.refused(`{"task_type":"test:peer_event","process_in_ms":86400001,"payload":{"id":"1"}}`)
-	s.refused(`{"task_type":"test:peer_event","unique_ms":86400001,"payload":{"id":"1"}}`)
+func (s *ShardRouteSuite) TestMaxRetryMustBeBetween0And20() {
+	const want = "max_retry must be between 0 and 20"
+	s.Equal(want, s.refusal(`{"task_type":"test:peer_event","max_retry":-1,"payload":{"id":"1"}}`))
+	s.Equal(want, s.refusal(`{"task_type":"test:peer_event","max_retry":21,"payload":{"id":"1"}}`))
+	s.takes(`{"task_type":"test:peer_event","max_retry":20,"payload":{"id":"1"}}`)
 }
 
-func (s *ShardRouteSuite) TestNegativeOptionsAreRefused() {
-	s.refused(`{"task_type":"test:peer_event","max_retry":-1,"payload":{"id":"1"}}`)
-	s.refused(`{"task_type":"test:peer_event","timeout_ms":-1,"payload":{"id":"1"}}`)
-	s.refused(`{"task_type":"test:peer_event","process_in_ms":-1,"payload":{"id":"1"}}`)
-	s.refused(`{"task_type":"test:peer_event","unique_ms":-1,"payload":{"id":"1"}}`)
+func (s *ShardRouteSuite) TestTimeoutMustBeAtMostHalfAnHour() {
+	const want = "timeout_ms must be between 0 and 1800000"
+	s.Equal(want, s.refusal(`{"task_type":"test:peer_event","timeout_ms":-1,"payload":{"id":"1"}}`))
+	s.Equal(want, s.refusal(`{"task_type":"test:peer_event","timeout_ms":1800001,"payload":{"id":"1"}}`))
+	s.takes(`{"task_type":"test:peer_event","timeout_ms":1800000,"payload":{"id":"1"}}`)
+}
+
+func (s *ShardRouteSuite) TestProcessInMustBeAtMostADay() {
+	const want = "process_in_ms must be between 0 and 86400000"
+	s.Equal(want, s.refusal(`{"task_type":"test:peer_event","process_in_ms":-1,"payload":{"id":"1"}}`))
+	s.Equal(want, s.refusal(`{"task_type":"test:peer_event","process_in_ms":86400001,"payload":{"id":"1"}}`))
+	s.takes(`{"task_type":"test:peer_event","process_in_ms":86400000,"payload":{"id":"1"}}`)
+}
+
+func (s *ShardRouteSuite) TestUniqueMustBeAtMostADay() {
+	const want = "unique_ms must be between 0 and 86400000"
+	s.Equal(want, s.refusal(`{"task_type":"test:peer_event","unique_ms":-1,"payload":{"id":"1"}}`))
+	s.Equal(want, s.refusal(`{"task_type":"test:peer_event","unique_ms":86400001,"payload":{"id":"1"}}`))
+	s.takes(`{"task_type":"test:peer_event","unique_ms":86400000,"payload":{"id":"1"}}`)
 }
 
 func (s *ShardRouteSuite) TestATaskLargerThanTheLimitIsRefusedBeforeItIsQueued() {
 	prefix := `{"task_type":"test:peer_event","pad":"`
 	suffix := `","payload":{"id":"1"}}`
 	body := prefix + strings.Repeat("a", bodyLimit+1-len(prefix)-len(suffix)) + suffix
-	s.refused(body)
 
-	_, err := s.accept(body)
-	refused, _ := errors.AsType[*RefusedError](err)
-	s.Require().NotNil(refused)
-	s.Equal("the task is larger than 2097152 bytes", refused.Message)
-}
-
-func (s *ShardRouteSuite) TestARefusedOptionNamesTheRangeItMustBeIn() {
-	_, err := s.accept(`{"task_type":"test:peer_event","max_retry":21,"payload":{"id":"1"}}`)
-	refused, _ := errors.AsType[*RefusedError](err)
-	s.Require().NotNil(refused)
-	s.Equal("max_retry must be between 0 and 20", refused.Message)
+	s.Equal("the task is larger than 2097152 bytes", s.refusal(body))
 }
 
 func (s *ShardRouteSuite) TestATaskTheBrokerCannotTakeIsAFailureNotARefusal() {
@@ -345,12 +377,34 @@ func (s *ShardRouteSuite) TestATaskWithARetentionIsNotSentToAnotherShard() {
 
 	_, err := m.Publish(s.T().Context(), sampleMaintenanceTask{ID: "r"}, tasks.WithRetention(time.Hour), tasks.InShards([]string{"eu"}, false))
 
-	s.Require().Error(err)
+	s.Require().ErrorIs(err, errRetention)
 	s.Empty(s.paths)
 	s.Equal(0, s.local.PendingCount())
 }
 
-func (s *ShardRouteSuite) TestAShardThatRefusesTheTaskLeavesItHereWhenPlacementIsNotStrict() {
+func (s *ShardRouteSuite) TestATaskWithARetentionWhoseFirstShardIsThisOneIsQueuedHere() {
+	m, _ := s.routed(map[string]string{"eu": s.peerRouter(s.receiver)})
+
+	_, err := m.Publish(s.T().Context(), sampleMaintenanceTask{ID: "r"}, tasks.WithRetention(time.Hour), tasks.InShards([]string{"us", "eu"}, true))
+
+	s.Require().NoError(err)
+	s.Empty(s.paths)
+	s.Equal(1, s.local.PendingCount())
+}
+
+func (s *ShardRouteSuite) TestATaskAnotherShardRefusesFallsBackHereWithTheReason() {
+	m, fellBack := s.routed(map[string]string{"eu": s.peerRouter(s.receiver)})
+
+	_, err := m.Publish(s.T().Context(), sampleNewTask{ID: "new-1"}, tasks.InShards([]string{"eu"}, false))
+
+	s.Require().NoError(err)
+	s.Equal([]string{"eu/test:peer_new"}, *fellBack)
+	s.Require().Error(s.fallbackErr)
+	s.Contains(s.fallbackErr.Error(), `unknown task type \"test:peer_new\"`)
+	s.Equal(1, s.local.PendingCount())
+}
+
+func (s *ShardRouteSuite) TestAShardWhoseQueueIsDownLeavesTheTaskHereWhenPlacementIsNotStrict() {
 	down := s.peerRouter(NewReceiver(failingEnqueuer{err: errors.New("redis down")}))
 	m, fellBack := s.routed(map[string]string{"eu": down})
 
@@ -363,7 +417,7 @@ func (s *ShardRouteSuite) TestAShardThatRefusesTheTaskLeavesItHereWhenPlacementI
 	s.Equal("fallback-1", s.localGot[0].ID)
 }
 
-func (s *ShardRouteSuite) TestAShardThatRefusesTheTaskIsUnavailableWhenPlacementIsStrict() {
+func (s *ShardRouteSuite) TestAShardWhoseQueueIsDownMakesAStrictTaskUnavailable() {
 	down := s.peerRouter(NewReceiver(failingEnqueuer{err: errors.New("redis down")}))
 	m, fellBack := s.routed(map[string]string{"eu": down})
 
@@ -374,7 +428,7 @@ func (s *ShardRouteSuite) TestAShardThatRefusesTheTaskIsUnavailableWhenPlacement
 	s.Equal(0, s.local.PendingCount())
 }
 
-func (s *ShardRouteSuite) TestAStrictTaskGoesOnToTheNextShardWhenOneHasNoNode() {
+func (s *ShardRouteSuite) TestAStrictTaskGoesOnToTheNextShardWhenOneHasNoRouterUp() {
 	m, fellBack := s.routed(map[string]string{"de": s.peerRouter(s.receiver)})
 
 	_, err := m.Publish(s.T().Context(), sampleEventTask{ID: "next-1"}, tasks.InShards([]string{"eu", "de"}, true))
@@ -385,7 +439,7 @@ func (s *ShardRouteSuite) TestAStrictTaskGoesOnToTheNextShardWhenOneHasNoNode() 
 	s.Equal(1, s.runner.PendingCount())
 }
 
-func (s *ShardRouteSuite) TestAShardWithNoNodeLeavesTheTaskHereWhenPlacementIsNotStrict() {
+func (s *ShardRouteSuite) TestAShardWithNoRouterUpLeavesTheTaskHereWhenPlacementIsNotStrict() {
 	m, fellBack := s.routed(nil)
 
 	_, err := m.Publish(s.T().Context(), sampleEventTask{ID: "none-1"}, tasks.InShards([]string{"eu"}, false))
@@ -406,11 +460,4 @@ func (s *ShardRouteSuite) TestWithoutADirectoryAStrictTaskForAnotherShardIsUnava
 
 func (s *ShardRouteSuite) TestWithoutALocalManagerThereIsNone() {
 	s.Nil(NewManager(nil, Options{}))
-}
-
-func (s *ShardRouteSuite) TestARefusalNamesTheValueThePeerSent() {
-	_, err := s.receiver.Accept(s.T().Context(), bytes.NewReader([]byte(`{"task_type":"test:peer_event","queue":"nope","payload":{}}`)))
-	refused, ok := errors.AsType[*RefusedError](err)
-	s.Require().True(ok)
-	s.Equal(`unknown queue "nope"`, refused.Message)
 }

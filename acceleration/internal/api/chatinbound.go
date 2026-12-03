@@ -200,8 +200,8 @@ func (s *Server) receiveChatInbound(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
-// queueChatInbound dispatches a Stream Chat delivery onto the owning shard's events queue
-// (via local asynq or peer-forwarded internal RPC) with TaskID deduplication.
+// queueChatInbound queues a Stream Chat delivery in its shard (tasks.InShards), once for each
+// message: the task id is the message's.
 func (s *Server) queueChatInbound(ctx context.Context, origin hookOrigin, delivery chatInbound, body []byte) error {
 	if s.tasks == nil {
 		return stack.Wrap(errors.New("api: no task manager configured to queue Stream Chat deliveries"))

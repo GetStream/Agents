@@ -21,7 +21,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks/taskstest"
 )
 
-func TestInternalEnqueueMountsPeerHandlerBehindPeerAuth(t *testing.T) {
+func TestOnlyAPeerCanSendATaskToThisRouter(t *testing.T) {
 	tr := taskstest.New(t, taskstest.Manual())
 	var received []chatinboundtasks.DispatchMessage
 	tasks.RegisterFunc(tr.Registry(), func(ctx context.Context, task chatinboundtasks.DispatchMessage) error {
@@ -29,7 +29,6 @@ func TestInternalEnqueueMountsPeerHandlerBehindPeerAuth(t *testing.T) {
 		return nil
 	})
 
-	credential := []byte("peer-shared-secret")
 	srv, err := NewServer(Options{
 		Routers:      map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
 		ManageKey:    "secret-manage-key",
@@ -75,15 +74,7 @@ func TestInternalEnqueueMountsPeerHandlerBehindPeerAuth(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, rec.Code)
 
 	// Authenticated peer forward via gRPC -> 200 and queued
-	peerSrv := httptest.NewServer(node.Serve(h, [][]byte{credential}))
-	t.Cleanup(peerSrv.Close)
-
-	forwarder := node.NewForwarder(nil, credential)
-	askReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, shardroute.EventDispatchPath, bytes.NewReader(body))
-	require.NoError(t, err)
-	askReq.Header.Set("Content-Type", "application/json")
-	resp, err := forwarder.Ask(t.Context(), peerSrv.Listener.Addr().String(), askReq, body)
-	require.NoError(t, err)
+	resp := peerAsk(t, h, shardroute.EventDispatchPath, body)
 	require.Equal(t, int32(http.StatusOK), resp.Status)
 	cacheControl := ""
 	for _, header := range resp.GetHeaders() {
@@ -98,20 +89,13 @@ func TestInternalEnqueueMountsPeerHandlerBehindPeerAuth(t *testing.T) {
 	require.Equal(t, "msg-1", received[0].MessageID)
 }
 
-func TestInternalEnqueueWithoutTaskReceiverAnswersUnavailable(t *testing.T) {
-	credential := []byte("peer-shared-secret")
+func TestARouterWithoutATaskReceiverAnswersAPeersTaskUnavailable(t *testing.T) {
 	srv, err := NewServer(Options{
 		Routers: map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
 	})
 	require.NoError(t, err)
-	peerSrv := httptest.NewServer(node.Serve(srv.Handler(), [][]byte{credential}))
-	t.Cleanup(peerSrv.Close)
 
-	body := []byte(`{"task_type":"chatinbound:dispatch_message","payload":{}}`)
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, shardroute.TaskEnqueuePath, bytes.NewReader(body))
-	require.NoError(t, err)
-	resp, err := node.NewForwarder(nil, credential).Ask(t.Context(), peerSrv.Listener.Addr().String(), req, body)
-	require.NoError(t, err)
+	resp := peerAsk(t, srv.Handler(), shardroute.TaskEnqueuePath, []byte(`{"task_type":"chatinbound:dispatch_message","payload":{}}`))
 	require.Equal(t, int32(http.StatusServiceUnavailable), resp.Status)
 	var env apierr.ErrorResponse
 	require.NoError(t, json.Unmarshal(resp.Body, &env))
@@ -171,7 +155,7 @@ func TestAPeerTaskTheBrokerCannotTakeIsAnsweredUnavailableWithNothingOfTheCause(
 	require.Equal(t, "unavailable", env.Error.Code)
 }
 
-func TestAMessageNoShardOfItsResidencyTakesIsResidencyDown(t *testing.T) {
+func TestQueueFailureAnswersAStrictMessageNoShardTookWithResidencyDown(t *testing.T) {
 	tr := taskstest.New(t, taskstest.Manual())
 	srv, err := NewServer(Options{
 		Routers: map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
@@ -188,7 +172,7 @@ func TestAMessageNoShardOfItsResidencyTakesIsResidencyDown(t *testing.T) {
 	require.Equal(t, 0, tr.PendingCount())
 }
 
-func TestAMessageAlreadyQueuedIsDone(t *testing.T) {
+func TestQueueFailureCountsAMessageAlreadyQueuedAsDone(t *testing.T) {
 	tr := taskstest.New(t, taskstest.Manual())
 	tasks.RegisterFunc(tr.Registry(), func(context.Context, chatinboundtasks.DispatchMessage) error { return nil })
 	srv, err := NewServer(Options{

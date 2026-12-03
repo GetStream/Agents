@@ -23,12 +23,13 @@ func NewReceiver(raw tasks.RawEnqueuer) *Receiver {
 }
 
 // Accept checks the task another router sent in body and queues it. A task the sender
-// must correct is a *RefusedError. Any other error means the broker could not take
-// the task, and the same task can succeed later.
+// must correct is a *RefusedError. Any other error means this router could not read or
+// queue the task, and the same task can succeed later. A task already queued, under the
+// same task id or inside its unique TTL, is Accepted with Duplicate set.
 func (r *Receiver) Accept(ctx context.Context, body io.Reader) (Accepted, error) {
 	read, err := io.ReadAll(io.LimitReader(body, bodyLimit+1))
 	if err != nil {
-		return Accepted{}, &RefusedError{Message: "could not read the task"}
+		return Accepted{}, stack.Wrap(fmt.Errorf("shardroute: read a task another router sent: %w", err))
 	}
 	if len(read) > bodyLimit {
 		return Accepted{}, &RefusedError{Message: fmt.Sprintf("the task is larger than %d bytes", bodyLimit)}
@@ -37,7 +38,8 @@ func (r *Receiver) Accept(ctx context.Context, body io.Reader) (Accepted, error)
 	if err := json.Unmarshal(read, &req); err != nil {
 		return Accepted{}, &RefusedError{Message: "the task is not valid JSON; send a JSON object with at least task_type"}
 	}
-	opts, err := resolve(&req)
+	req.fillDefaults()
+	opts, err := options(req)
 	if err != nil {
 		return Accepted{}, err
 	}
@@ -55,20 +57,25 @@ func (r *Receiver) Accept(ctx context.Context, body io.Reader) (Accepted, error)
 	return Accepted{ID: info.ID, Queue: info.Queue, State: info.State}, nil
 }
 
-// resolve fills in the queue and scope req left out, and returns the options it asks
-// for, or a *RefusedError for a value out of range.
-func resolve(req *enqueueRequest) (tasks.EnqueueOptions, error) {
-	if req.TaskType == "" {
-		return tasks.EnqueueOptions{}, &RefusedError{Message: "task_type is required"}
-	}
+// fillDefaults sets the queue and scope that a request left out: the events queue, in
+// this router's shard.
+func (req *enqueueRequest) fillDefaults() {
 	if req.Queue == "" {
 		req.Queue = tasks.QueueEvents
 	}
-	if !tasks.ValidQueue(string(req.Queue)) {
-		return tasks.EnqueueOptions{}, &RefusedError{Message: fmt.Sprintf("unknown queue %q", req.Queue)}
-	}
 	if req.Scope == "" {
 		req.Scope = tasks.ScopeShard
+	}
+}
+
+// options are the options req asks for, or a *RefusedError naming the first value that
+// is not allowed.
+func options(req enqueueRequest) (tasks.EnqueueOptions, error) {
+	if req.TaskType == "" {
+		return tasks.EnqueueOptions{}, &RefusedError{Message: "task_type is required"}
+	}
+	if !tasks.ValidQueue(string(req.Queue)) {
+		return tasks.EnqueueOptions{}, &RefusedError{Message: fmt.Sprintf("unknown queue %q", req.Queue)}
 	}
 	if req.Scope != tasks.ScopeShard && req.Scope != tasks.ScopeGlobal {
 		return tasks.EnqueueOptions{}, &RefusedError{Message: fmt.Sprintf("unknown scope %q; use %q or %q", req.Scope, tasks.ScopeShard, tasks.ScopeGlobal)}
@@ -77,6 +84,7 @@ func resolve(req *enqueueRequest) (tasks.EnqueueOptions, error) {
 		return tasks.EnqueueOptions{}, &RefusedError{Message: fmt.Sprintf("queue %q does not support scope %q", req.Queue, req.Scope)}
 	}
 
+	// The defaults tasks.ResolveOptions gives a task that sets none.
 	opts := tasks.EnqueueOptions{
 		Queue:    req.Queue,
 		TaskID:   req.TaskID,

@@ -267,6 +267,8 @@ func (s *Server) receiveMessageEvent(w http.ResponseWriter, r *http.Request) {
 					if errors.As(err, &apiErr) {
 						writeError(w, apiErr)
 					} else {
+						s.logger.ErrorContext(r.Context(), "could not queue a message event", "message", event.Message.ID,
+							"stream_app", origin.app, "error", err)
 						writeError(w, unavailable("could not queue that message event; send it again"))
 					}
 					return

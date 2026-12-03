@@ -109,7 +109,7 @@ func (r *Runtime) Manager() tasks.Manager {
 	return r.manager
 }
 
-// Dispatcher returns the underlying Dispatcher (used for raw peer-forwarded enqueue and backend tests).
+// Dispatcher returns the underlying Dispatcher, for shardroute.Receiver and backend tests.
 func (r *Runtime) Dispatcher() tasks.Dispatcher { return r.backend }
 
 // Registry returns the task registry for registering handlers before Start.

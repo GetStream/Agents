@@ -350,7 +350,9 @@ type Options struct {
 	Release string
 	// Tasks publishes, inspects, and cancels durable background tasks (Stream Chat inbound
 	// events, post-call hooks, episode cards, controller tasks). Nil falls back to legacy
-	// inline/SQL paths in unit tests that do not supply a task manager.
+	// inline/SQL paths in unit tests that do not supply a task manager. NewServer wraps it
+	// (routedTasks), so a task published with tasks.InShards is queued by a router of
+	// its shard.
 	Tasks tasks.Manager
 	// TaskReceiver accepts the tasks that routers of other shards send to this one
 	// (/internal/tasks/enqueue and /internal/events/dispatch). Without it, this router
@@ -772,12 +774,6 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 			return nil, fmt.Errorf("api: subscribe to the session relay: %w", err)
 		}
 	}
-	routing := shardroute.Options{
-		Logger: logger,
-		OnFallback: func(shard string, task tasks.Task, err error) {
-			server.doneHere(shard, string(task.TaskType()), "", err)
-		},
-	}
 	if options.Directory != nil {
 		var credential []byte
 		if options.Secrets == nil {
@@ -793,9 +789,8 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 		if options.Store != nil && options.ShardRouting.Enabled() {
 			options.Directory.KeepWithin(server.workerShards)
 		}
-		routing.Directory, routing.Forwarder = options.Directory, server.forwarder
 	}
-	server.tasks = shardroute.NewManager(server.tasks, routing)
+	server.tasks = server.routedTasks(server.tasks)
 	if server.phone != nil {
 		server.phone.OnUnanswered(server.endUnanswered)
 		server.phone.OnMachine(server.tellMachine)

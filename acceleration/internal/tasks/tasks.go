@@ -98,11 +98,13 @@ type EnqueueOptions struct {
 	ProcessAt time.Time
 	UniqueTTL time.Duration
 	Retention time.Duration
-	// Shards are the shards the task belongs in, tried in order; empty is this node's
-	// shard. Only a Manager that routes by shard (internal/tasks/shardroute) reads them.
+	// Shards are the shards the task belongs in, in order. An empty list, or an empty
+	// shard, is this router's shard. Only a Manager that routes by shard
+	// (internal/tasks/shardroute) reads them.
 	Shards []string
-	// Strict refuses the task with ErrShardUnavailable when none of Shards takes it,
-	// instead of queuing it on this node's shard.
+	// Strict tries every one of Shards and fails with ErrShardUnavailable when none takes
+	// the task. A task that is not strict is queued on this router's shard as soon as the
+	// first of Shards does not take it.
 	Strict bool
 }
 
@@ -114,7 +116,7 @@ func WithQueue(q Queue) Option {
 	return func(o *EnqueueOptions) { o.Queue = q }
 }
 
-// InShards places the task in the first of shards that takes it (EnqueueOptions.Shards).
+// InShards places the task in shards. EnqueueOptions.Shards and Strict say how.
 func InShards(shards []string, strict bool) Option {
 	return func(o *EnqueueOptions) {
 		o.Shards = shards
@@ -191,7 +193,8 @@ func ResolveOptions(task Task, opts ...Option) EnqueueOptions {
 }
 
 // RawEnqueuer submits pre-serialized tasks by wire name and raw JSON payload.
-// Only peer-forwarded shard dispatch uses it; application code uses Manager.
+// Only the router that accepts a task from another shard uses it
+// (internal/tasks/shardroute); application code uses Manager.
 type RawEnqueuer interface {
 	EnqueueRaw(ctx context.Context, taskType TaskType, payload []byte, scope Scope, opts EnqueueOptions) (TaskInfo, error)
 }

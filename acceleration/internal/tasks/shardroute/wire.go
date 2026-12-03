@@ -12,9 +12,10 @@ import (
 
 const (
 	// TaskEnqueuePath is where a router of another shard sends a task, unless the task
-	// is on the events queue. Only peers (node.Forwarded) reach it.
+	// is on the events queue. The router serves it to its peers only, with Receiver.Accept.
 	TaskEnqueuePath = "/internal/tasks/enqueue"
-	// EventDispatchPath is the same route for a task on the events queue.
+	// EventDispatchPath is where a router of another shard sends a task on the events
+	// queue. Receiver.Accept serves it as well.
 	EventDispatchPath = "/internal/events/dispatch"
 
 	bodyLimit = 2 << 20
@@ -37,7 +38,8 @@ type enqueueRequest struct {
 	Payload     json.RawMessage `json:"payload"`
 }
 
-// Accepted is the answer to a router that sent a task.
+// Accepted is the answer to a router that sent a task. Duplicate says the task was
+// already queued, and this one was not.
 type Accepted struct {
 	ID        string          `json:"id,omitempty"`
 	Queue     tasks.Queue     `json:"queue"`
@@ -45,8 +47,9 @@ type Accepted struct {
 	Duplicate bool            `json:"duplicate,omitempty"`
 }
 
-// RefusedError is a task the sending router must correct before it sends it again.
-// Message is written for that router and holds no internal detail.
+// RefusedError says why a router refused a task. The sending router must correct the
+// task before it sends it again. Message is written for that router and holds no
+// internal detail.
 type RefusedError struct {
 	Message string
 }

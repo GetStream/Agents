@@ -34,8 +34,25 @@ func (s *Server) acceptTaskForPeer(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, accepted)
 }
 
-// queueFailure is what a hook answers for err, the outcome of queuing a message: nothing for
-// one already queued, and errResidencyDown for one that no shard of its residency took.
+// routedTasks wraps local so that a task published with tasks.InShards is queued by a
+// router of its shard. A task that falls back here is counted in shardFallbacks.
+func (s *Server) routedTasks(local tasks.Manager) tasks.Manager {
+	options := shardroute.Options{
+		Logger: s.logger,
+		OnFallback: func(shard, address string, task tasks.Task, err error) {
+			s.doneHere(shard, string(task.TaskType()), address, err)
+		},
+	}
+	// A nil *node.Directory would make a non-nil Directory interface.
+	if s.directory != nil {
+		options.Directory, options.Forwarder = s.directory, s.forwarder
+	}
+	return shardroute.NewManager(local, options)
+}
+
+// queueFailure turns the error of queuing a message into the error its hook handles. A
+// message already queued is done (nil), and one that no shard of its residency took is
+// errResidencyDown.
 func queueFailure(err error) error {
 	switch {
 	case errors.Is(err, tasks.ErrTaskIDConflict), errors.Is(err, tasks.ErrDuplicateTask):
