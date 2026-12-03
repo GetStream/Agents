@@ -1962,7 +1962,7 @@ func (s *ExtractSuite) TestTheGuardEndsEachTagWhereTheDecoderDoes() {
 		}
 		s.Require().Len(decoded, len(part), name)
 
-		guard := newTagGuard(strings.NewReader(part), "workbook", "a spreadsheet program")
+		guard := newTagGuard(strings.NewReader(part), workbookKind)
 		var guarded []bool
 		for range part {
 			before := guard.state != inText
@@ -1978,7 +1978,7 @@ func (s *ExtractSuite) TestTheGuardEndsEachTagWhereTheDecoderDoes() {
 // Once the guard is past a limit, every later read returns the same error and no byte, also after
 // the end of the tag that passed the limit.
 func (s *ExtractSuite) TestTheGuardReadsNothingPastALimit() {
-	guard := newTagGuard(strings.NewReader(`<x`+strings.Repeat(` a="1"`, maxAttributes+1)+`/><y/>text`), "workbook", "a spreadsheet program")
+	guard := newTagGuard(strings.NewReader(`<x`+strings.Repeat(` a="1"`, maxAttributes+1)+`/><y/>text`), workbookKind)
 	var err error
 	for err == nil {
 		_, err = guard.ReadByte()
@@ -2089,7 +2089,7 @@ func (s *ExtractSuite) TestAWorkbookMayHoldAsManyRowsAndCellsAsTheCellLimitAndNo
 
 // others is how many elements of a part count toward maxPartElements.
 func (s *ExtractSuite) others(part string) int {
-	tokens := &limitedTokens{guard: newTagGuard(strings.NewReader(part), "workbook", "a spreadsheet program"), counts: &tally{}, tick: func() error { return nil }}
+	tokens := &limitedTokens{guard: newTagGuard(strings.NewReader(part), workbookKind), counts: &tally{}, tick: func() error { return nil }}
 	tokens.raw = xml.NewDecoder(tokens.guard)
 	for {
 		if _, err := tokens.Token(); err != nil {
