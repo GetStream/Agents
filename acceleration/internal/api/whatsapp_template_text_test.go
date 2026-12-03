@@ -163,6 +163,22 @@ func (s *WhatsAppChannelSuite) TestTheToolDoesNotWaitLongForMeta() {
 	s.NotContains(s.toolDescriptions("send_whatsapp_template")[0], `body "`)
 }
 
+// A read that fails is logged with Meta's host alone, never its URL. Defect caught: the URL of a
+// later page, which is the paging.next Meta wrote and can hold a token, written to the log.
+func (s *WhatsAppChannelSuite) TestAFailedReadIsLoggedWithTheHostOnly() {
+	waba := s.digits()
+	unit := s.templateLine(waba, confirmationTemplate)
+	s.meta.holdReads = make(chan struct{})
+	defer close(s.meta.holdReads)
+
+	s.templateTurn(unit, "16505551234", 1)
+
+	s.True(s.warnedOfUnreadTemplates("graph.facebook.com"), "the warn names the host")
+	for _, line := range strings.Split(s.logged.String(), "\n") {
+		s.NotContains(line, waba, "a log line holds the URL of the read")
+	}
+}
+
 // A send reads its template from Meta and the description of the next turn does not: the
 // description uses the cache, and the send never does. Defect caught: no cache, so every session
 // reads Meta against the account's rate limit.

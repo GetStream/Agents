@@ -300,7 +300,9 @@ func nextPage(answer []byte) (string, error) {
 	return next.String(), nil
 }
 
-// metaRequest sends one request to Meta and reads its answer, up to maxAnswerBytes.
+// metaRequest sends one request to Meta and reads its answer, up to maxAnswerBytes. A failed
+// request's error names the host alone, as get's does: from the second page on, the URL is the
+// paging.next Meta wrote, and a token can be in it.
 func (b *Bridge) metaRequest(ctx context.Context, client *http.Client, method, target string, body []byte) (*http.Response, []byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, sendTimeout)
 	defer cancel()
@@ -313,7 +315,11 @@ func (b *Bridge) metaRequest(ctx context.Context, client *http.Client, method, t
 	}
 	response, err := client.Do(request)
 	if err != nil {
-		return nil, nil, stack.Wrap(err)
+		var failed *url.Error
+		if errors.As(err, &failed) {
+			err = failed.Err
+		}
+		return nil, nil, stack.Wrap(fmt.Errorf("channelbridge: %s on %s: %w", method, request.URL.Host, err))
 	}
 	defer response.Body.Close() //nolint:errcheck // the answer has been read
 	answer, err := io.ReadAll(io.LimitReader(response.Body, maxAnswerBytes))
