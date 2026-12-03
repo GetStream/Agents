@@ -29,15 +29,16 @@ func (s *StreamsSuite) TestRepliesCompletedAfterAFailedWriteAreStillBilled() {
 
 	// The caller reads nothing, so the reply's first large chunk holds the writer. Behind it
 	// the reply fills the session's buffer, the one event the session holds while it waits,
-	// and the model's buffer, in that order. The first reply completes in the model's buffer,
-	// where the session no longer reads, and the second reply is the model's last event.
+	// and the model's buffer, in that order. The first reply completes right behind the held
+	// chunk, so the writer reads its completion after its write fails, and the second reply
+	// is the model's last event.
 	reply := []sts.Event{
 		sts.ResponseStarted{ResponseID: "r1", Generation: 1, At: time.Now()},
 		sts.AudioChunk{ResponseID: "r1", Generation: 1,
 			Audio: audio.PcmData{Samples: make([]int16, blockingSamples), SampleRate: 24_000, Channels: 1}},
 	}
 	for index := range 2*sts.EmitterBuffer - 1 {
-		if index == 3*sts.EmitterBuffer/2 {
+		if index == 10 {
 			reply = append(reply, sts.ResponseComplete{ResponseID: "r1", Generation: 1,
 				Usage: sts.Usage{InputTokens: 11, OutputTokens: 13}})
 			continue
@@ -89,13 +90,14 @@ func (s *StreamsSuite) TestTurnsSettledAfterAFailedWriteAreStillBilled() {
 	ears := s.ears()
 
 	// As in the conversation above, a large first transcript holds the writer. The session's
-	// buffer, the event the session holds and the transcriber's buffer fill behind it, and the
-	// first turn settles in the transcriber's buffer. Both buffers hold 64 events: the
+	// buffer, the event the session holds and the transcriber's buffer fill behind it. The
+	// first turn settles right behind the held transcript, so the writer reads it after its
+	// write fails. Both buffers hold 64 events: the
 	// session's events channel (sttrouter) and the stub's emitter (RouterSuite.routers).
 	const buffered = 64
 	heard := []stt.Event{stt.Transcript{Text: strings.Repeat("a", 2*blockingSamples), Mode: stt.ModeReplacement}}
 	for index := range 2 * buffered {
-		if index == 3*buffered/2 {
+		if index == 5 {
 			heard = append(heard, stt.Transcript{Text: "first", Mode: stt.ModeFinal, AudioDurationMs: 1100})
 			continue
 		}
@@ -173,8 +175,8 @@ func (s *StreamsSuite) converseOnACall() (*websocket.Conn, string, string, *stub
 	}
 }
 
-// callRows waits for the call's rows of the modality to number n, oldest first, and then for
-// a moment more, so a row recorded twice is seen as a row too many.
+// callRows waits for the call's rows of the modality to number n, oldest first, and then
+// checks that no row more shows up, so a row recorded twice fails the test.
 func (s *StreamsSuite) callRows(modality routing.Modality, call string, n int) []store.Request {
 	read := func() ([]store.Request, error) {
 		var rows []store.Request
@@ -187,7 +189,10 @@ func (s *StreamsSuite) callRows(modality routing.Modality, call string, n int) [
 		rows, err := read()
 		return err == nil && len(rows) >= n
 	}, settleFor, 20*time.Millisecond, "%d rows of the call were never recorded", n)
-	time.Sleep(200 * time.Millisecond)
+	s.Never(func() bool {
+		rows, err := read()
+		return err == nil && len(rows) > n
+	}, 200*time.Millisecond, 20*time.Millisecond, "the call has more than %d rows", n)
 	rows, err := read()
 	s.Require().NoError(err)
 	s.Require().Len(rows, n)
