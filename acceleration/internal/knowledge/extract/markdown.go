@@ -247,15 +247,20 @@ func tableWithin(ctx context.Context, rows [][]string, limit int) (string, error
 		width = max(width, len(row))
 	}
 	used := make([]bool, width)
-	columns := 0
 	for _, row := range rows {
 		for i, cell := range row {
-			if !used[i] && strings.TrimSpace(cell) != "" {
+			if strings.TrimSpace(cell) != "" {
 				used[i] = true
-				columns++
 			}
 		}
 	}
+	var kept []int
+	for i := range width {
+		if used[i] {
+			kept = append(kept, i)
+		}
+	}
+	columns := len(kept)
 	// Each row is written as at least a pipe and a line break, and three bytes for each cell, so a
 	// table padded far past its cells is refused before any of it is written.
 	if len(rows)*(3*columns+2)-1 > limit {
@@ -265,10 +270,7 @@ func tableWithin(ctx context.Context, rows [][]string, limit int) (string, error
 	var b strings.Builder
 	write := func(cells []string) {
 		b.WriteString("|")
-		for i := range width {
-			if !used[i] {
-				continue
-			}
+		for _, i := range kept {
 			cell := ""
 			if i < len(cells) {
 				cell = cells[i]
@@ -279,10 +281,8 @@ func tableWithin(ctx context.Context, rows [][]string, limit int) (string, error
 	}
 	write(rows[0])
 	b.WriteString("|")
-	for i := range width {
-		if used[i] {
-			b.WriteString(" --- |")
-		}
+	for range kept {
+		b.WriteString(" --- |")
 	}
 	b.WriteString("\n")
 	// Every line ends in a line break, and the table is written without its last.

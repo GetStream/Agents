@@ -2272,6 +2272,24 @@ func (s *ExtractSuite) TestTablesAfterARefusedTableAreNotWritten() {
 	s.Less(eight, 2*one)
 }
 
+// The work of writing a table is that of its kept columns, not of its widest row: a row of a
+// million empty cells and one filled, over many empty rows, is read within the deadline.
+func (s *ExtractSuite) TestAWideTableOfTwoColumnsReadsWithinItsDeadline() {
+	const width, rows = 1 << 20, 200000
+	body := `<w:tbl><w:tr>` + strings.Repeat(`<w:tc/>`, width) + `<w:tc><w:p>x</w:p></w:tc></w:tr>` +
+		strings.Repeat(`<w:tr/>`, rows) + `<w:tr><w:tc><w:p>end</w:p></w:tc></w:tr></w:tbl>`
+	data := s.rezip(s.fixture("handbook.docx"), map[string][]byte{"word/document.xml": []byte(`<w:document><w:body>` + body + `</w:body></w:document>`)})
+	extractor := New(Options{Timeout: 10 * time.Second})
+	defer extractor.Close()
+
+	read, err := extractor.Extract(context.Background(), "wide.docx", data)
+
+	s.Require().NoError(err)
+	s.Require().Len(read.Pages, 1)
+	want := "|  | x |\n| --- | --- |\n" + strings.Repeat("|  |  |\n", rows) + "| end |  |"
+	s.True(want == read.Pages[0].Text, "the table is its two columns, every row padded to them")
+}
+
 // tokensThroughTable is how many XML tokens a part holds up to and with the end of its first
 // table, the element named end. Its reader asks for the deadline once before each token.
 func (s *ExtractSuite) tokensThroughTable(data []byte, part, end string) int {
