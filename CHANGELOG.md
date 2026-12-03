@@ -49,7 +49,7 @@ This section also covers 0.7.0 and v0.7.1, which shipped without one.
 - Kotlin SDK: `BuildConfig` is no longer generated, so `io.getstream.agents.android.core.BuildConfig` and its fields (`SDK_VERSION`, `DEBUG`, `BUILD_TYPE`, `LIBRARY_PACKAGE_NAME`) are gone from the public API; the SDK's release is an internal constant (#2884).
 - Kotlin SDK: `clearUser()`, and `setUser()` with another user's id or with the first user for sessions opened before one was set, detach every live `AgentSession` the client opened: its socket closes and its conversation and tools stop here, while the conversation goes on on the router. An app that kept a session running across a sign-out must open it again for the new user (#2884).
 - A router refuses to start when `ROUTER_POSTGRES_SHARDS` is set, since a router no longer opens another shard's database. Remove the variable, set `ROUTER_SHARDS` to every shard's name, this one's included, and keep this shard's own DSN in `ROUTER_POSTGRES_SHARD_DSN` (#2418).
-- `listSimulationRuns` answers a `limit` over 500 with a 400 `validation_failed`; it used to return the rows. A `limit` from 1 to 500 works as before, and an omitted one is still 50 `getCallEvents` does the same for a `limit` over 10,000 (#2450).
+- `listSimulationRuns` answers a `limit` over 500 with a 400 `validation_failed`; it used to return the rows. A `limit` from 1 to 500 works as before, and an omitted one is still 50. `getCallEvents` does the same for a `limit` over 10,000 (#2450).
 
 ### `CustomConnectorRequest`'s endpoint is optional in the Go, Rust, PHP and Python SDKs
 
