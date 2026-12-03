@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -191,6 +192,17 @@ func (s *SearchSuite) TestACostLabelThatIsNotOneIsRefused() {
 		Query: "how much does a call cost", Tags: &map[string]string{"not a key": "x"}})
 
 	s.Equal(http.StatusBadRequest, status)
+}
+
+func (s *SearchSuite) TestARouterWithNoSearchModelIsNotConfigured() {
+	streams := *s.streams
+	streams.Search = nil
+	node, _, _ := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler), func(o *Options) { o.Streams = &streams })
+
+	status, body := s.serverClient.on(node).call(http.MethodPost, "/v1/search", SearchRequest{Query: "how much does a call cost"})
+
+	s.Equal(http.StatusBadRequest, status, string(body))
+	s.Contains(string(body), `"code":"not_configured"`)
 }
 
 func (s *SearchSuite) TestAnybodyHoldingTheAppsKeyMayAskAQuestion() {

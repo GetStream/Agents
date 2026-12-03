@@ -77,6 +77,32 @@ func (s *PhoneSuite) TestSearchingAtAVendorNobodyHasWrittenYetIsNotConfigured() 
 	s.Contains(string(body), "bics")
 }
 
+func (s *PhoneSuite) TestBuyingAtAVendorNobodyHasWrittenYetIsNotConfigured() {
+	status, body := s.serverClient.call(http.MethodPost, "/v1/phone/numbers",
+		BuyNumberRequest{Vendor: "bics", E164: "+15125551234"})
+
+	s.Equal(http.StatusBadRequest, status, string(body))
+	s.Contains(string(body), `"code":"not_configured"`)
+	s.Contains(string(body), "bics")
+}
+
+func (s *PhoneSuite) TestPressingDigitsAtAVendorNobodyHasWrittenYetIsNotConfigured() {
+	vendorCallID := s.utils.uuid()
+	_, err := s.store.CallLegs.Open(context.Background(), &store.CallLeg{
+		CustomerID: s.customerID(), CallType: "default", CallID: s.utils.uuid(),
+		Vendor: "bics", VendorCallID: vendorCallID, Direction: store.Outbound,
+		LocalNumber: s.utils.number(), RemoteNumber: s.utils.number(),
+	})
+	s.Require().NoError(err)
+
+	status, body := s.serverClient.call(http.MethodPost, "/v1/phone/calls/"+vendorCallID+"/digits",
+		PressDigitsRequest{Vendor: "bics", Digits: "12"})
+
+	s.Equal(http.StatusBadRequest, status, string(body))
+	s.Contains(string(body), `"code":"not_configured"`)
+	s.Contains(string(body), "bics")
+}
+
 func (s *PhoneSuite) TestSearchingAtAVendorThatIsNotOneIsRefused() {
 	status, failure := s.serverClient.failure(http.MethodGet,
 		"/v1/phone/numbers/available?vendor=carrier-pigeon&country=US", nil)
@@ -615,6 +641,19 @@ func (s *CallStatusSuite) TestAStatusPostOnARouterWithoutTelephonyIsNotConfigure
 	s.Equal(http.StatusBadRequest, status)
 	s.Contains(failure, `"code":"not_configured"`)
 	s.Contains(failure, "telephony is not configured")
+}
+
+func (s *CallStatusSuite) TestAPlanFetchOnARouterWithoutTelephonyIsNotConfigured() {
+	token, _ := s.placed("twilio")
+	configured := s.router.phone
+	s.router.phone = nil
+	defer func() { s.router.phone = configured }()
+
+	status, body := s.unauthenticatedClient.call(http.MethodGet, "/v1/phone/answer/"+token, nil)
+
+	s.Equal(http.StatusBadRequest, status, string(body))
+	s.Contains(string(body), `"code":"not_configured"`)
+	s.Contains(string(body), "telephony is not configured")
 }
 
 func (s *CallStatusSuite) TestAStatusThatCannotBeReadIs400() {
