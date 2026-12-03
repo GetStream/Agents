@@ -360,16 +360,6 @@ public class AgentSession internal constructor(
         following = scope.launch { follow(events, call) }
     }
 
-    /**
-     * Speaks this without going through the model. [interrupt] stops what the agent is saying
-     * first, rather than waiting for it to finish.
-     */
-    public suspend fun say(text: String, interrupt: Boolean = false) {
-        val socket = held()
-        if (interrupt) socket.send(Command.Interrupt())
-        socket.send(Command.Say(text))
-    }
-
     /** Abandons the reply in flight, or stops the request named. */
     public suspend fun interrupt(requestId: String = "") {
         held().send(Command.Interrupt(requestId))

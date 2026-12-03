@@ -3,6 +3,7 @@
 ## Breaking Changes
 
 - JavaScript SDK: `sessions.resume(id, options)` is `sessions.attach(id, options)`, and `Agent.resume` is `Agent.attach`, the name Swift and Kotlin give it; their options are `AttachOptions`, with `ResumeOptions` kept as a deprecated alias. They do what `resume` did: an ended conversation is carried on with the tools and `tool_timeout_ms` given, and a live one is followed as it is.
+- Kotlin SDK: `AgentSession.say()` is removed. The router refuses `say` from an end user's device (`server_side_only`), so it never worked from the SDK; send `say` from your backend instead (#TBD).
 
 ## New Features
 

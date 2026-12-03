@@ -166,15 +166,15 @@ waiting for the person or how it ended, with its title, progress and custom data
 `turn.toolCalls` is a turn's calls in the order the agent made them, for a view under a reply. A round of thinking is timed from when the model was asked or
 went on after writing, not from its first words.
 
-`say(text)` has the agent speak words as written, without the model; `say(text, interrupt = true)`
-stops what it is saying first rather than waiting for it to finish.
+There is no `say`: the router takes it only from a backend and refuses it from an end user's
+device (`server_side_only`), so have the agent speak fixed words from your backend.
 
 `sessions.create` opens a conversation and watches it. `SessionOptions(startVoice = true)` puts
 the agent on the session's call as well; `agents.agent("docs").chat(...)` and `.voice(...)` are
 the same call with `startVoice` false and true, and `.voice(...)` always watches, since the call's
 transcript and tools are what it is for. `SessionOptions(watch = false)` opens one with no
 socket and declares no tools: its turns go through `responses.create` and come back from
-`responses.items()`, and `say`, `interrupt`, `decide` and `addTools` throw
+`responses.items()`, and `interrupt`, `decide` and `addTools` throw
 `AgentsException.Configuration`. The router's row is `.session` either way.
 
 ### Remembering the user
