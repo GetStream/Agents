@@ -1191,8 +1191,8 @@ describe("Dispatch reconnecting", () => {
 });
 
 /**
- * Rendered on the server, since this suite has no DOM to re-render in: what it checks is that
- * a hook reads where the socket is now, from the state it is given.
+ * Rendered in a happy-dom document with `mounted`: what it checks is that a hook reads where
+ * the socket is now, from the state it is given, and shows it again when that changes.
  */
 describe("a state read with useStateStore", () => {
   let router: TestRouter;

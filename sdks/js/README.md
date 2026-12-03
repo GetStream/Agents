@@ -791,7 +791,8 @@ memoise it: `useStateStore` is the hook of `@stream-io/state-store/react-binding
 subscribes again when it is handed another selector. It needs `use-sync-external-store`
 installed, and reads the store in the browser only: a server render of a component using it
 throws.
-It reads `chat.state`, `voice.state` and `dispatch.state` the same way. From the same entry,
+It reads `chat.state`, `voice.state` and `dispatch.state` the same way. Without a selector,
+`useStateStore(session.state)` is the whole state, shown again on every change. From the same entry,
 `useAgentChatSessionState` reads the session an `AgentChat` is held in,
 and `useToolCall(session, id)` and `useTurnToolCalls(session, turnId)` read one call or one
 turn's. Outside React, `turnToolCalls(state, turn)` is a turn's calls in the order it called

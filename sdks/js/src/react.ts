@@ -12,7 +12,8 @@
  * const { turns, activity } = useStateStore(session.state, shown);
  * ```
  *
- * It is the hook of `@stream-io/state-store/react-bindings`, handed on so an app need not
+ * Without a selector it answers the whole state, shown again on every change. It is the hook
+ * of `@stream-io/state-store/react-bindings`, handed on so an app need not
  * depend on that package itself: the function only, never a copy of it. It needs
  * `use-sync-external-store` installed, reads a store in the browser only, and takes a selector
  * declared outside the component or memoised.
@@ -102,6 +103,8 @@ export function useTool<In>(session: Session | undefined, tool: Tool<In>): Error
   const latest = useRef(tool);
   latest.current = tool;
   const queue = useRef(Promise.resolve());
+  const given = useRef(session);
+  given.current = session;
   const [failure, setFailure] = useState<Error>();
   useEffect(() => {
     if (!session) {
@@ -109,7 +112,12 @@ export function useTool<In>(session: Session | undefined, tool: Tool<In>): Error
       setFailure(undefined);
       return undefined;
     }
-    return offerTool(session, latest, queue, setFailure);
+    return offerTool(session, latest, queue, (reported) => {
+      // A removal that settles once no session is given is of a session that is gone.
+      if (given.current) {
+        setFailure(reported);
+      }
+    });
   }, [session, tool.name]);
   return failure;
 }

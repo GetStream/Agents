@@ -13,8 +13,8 @@ const TOOLS = "/v1/agents/sessions/sess_1/tools";
 
 /**
  * What `useTool` does, driven the way React drives its effect: `mount` runs it, the function it
- * answers is the unmount, and a re-render only points `latest` at the new tool. The hook itself
- * is not rendered, since running an effect needs a DOM this suite has none of.
+ * answers is the unmount, and a re-render only points `latest` at the new tool. The tests of
+ * what the hook answers render it in a happy-dom document, with `mounted`.
  */
 describe("useTool", () => {
   let router: TestRouter;
@@ -186,6 +186,38 @@ describe("useTool", () => {
       await shown.settle(() => /taken/.test(shown.html()));
 
       shown.render(createElement(Offer, { to: undefined }));
+
+      assert.equal(shown.html(), "<p>offered</p>");
+    } finally {
+      await shown.unmount();
+    }
+  });
+
+  it("shows nothing of a removal that fails after it is given no session", async () => {
+    await open();
+    const tool = cart(["socks"]);
+    function Offer({ to }: { to: Session | undefined }) {
+      return createElement("p", null, useTool(to, tool)?.message ?? "offered");
+    }
+    const shown = mounted(createElement(Offer, { to: session }));
+    try {
+      await until(() => offered.has("read_cart"));
+      // As for a session that ended: the router no longer has the tool to withdraw.
+      callers.clear();
+      const remove = session.removeTool.bind(session);
+      let removed: Promise<unknown> | undefined;
+      session.removeTool = (name) => {
+        const removing = remove(name);
+        removed = removing.catch(() => undefined);
+        return removing;
+      };
+
+      shown.render(createElement(Offer, { to: undefined }));
+      await until(() => removed !== undefined);
+      await removed;
+      // What the refusal set off has run, and React has shown what it changed, if anything.
+      await new Promise((resolve) => setImmediate(resolve));
+      await new Promise((resolve) => setImmediate(resolve));
 
       assert.equal(shown.html(), "<p>offered</p>");
     } finally {
