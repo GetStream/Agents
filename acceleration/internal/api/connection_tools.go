@@ -339,9 +339,18 @@ func (s *Server) putConnectionCredentials(ctx context.Context, request *putConne
 	}
 	ref := core.ConnectionRef{CustomerID: connection.CustomerID, ConnectionID: connection.ID}
 	credentials, account, err := scheme.Complete(ctx, core.CompleteInput{Ref: ref, Manifest: manifest, Supplied: values})
-	// A token endpoint the router could not reach, or a database that failed, is no refusal, and
-	// its error names hosts, addresses and SQL.
-	if _, unreached := errors.AsType[net.Error](err); unreached || store.Transient(err) {
+	// When a key is not available (for example, KMS is down), keyFault gives a 503, because the
+	// same request can succeed later.
+	if errors.Is(err, pgsealed.ErrKeyUnavailable) {
+		return nil, keyFault(ctx, err)
+	}
+	// These errors are not a refusal of the credentials:
+	//   - the router cannot reach the token endpoint,
+	//   - the database fails,
+	//   - the router cannot read or open the stored OAuth client.
+	// Their text can contain hosts, addresses and SQL. The router returns them unchanged, and the
+	// caller gets a 500.
+	if _, unreached := errors.AsType[net.Error](err); unreached || store.Transient(err) || errors.Is(err, errClientUnreadable) {
 		return nil, err
 	}
 	if err != nil {

@@ -258,6 +258,26 @@ func (s *ConnectionToolsSuite) TestAnImportedGrantConnectsWithTheConnectorsEndpo
 	s.Equal(validationConnected, string(s.validate(id).Status))
 }
 
+func (s *ConnectionToolsSuite) TestAStoredClientThatTheRouterCannotOpenGetsA500() {
+	connector := s.connector(oauth2code.Name, "")
+	id := s.connectionTo(connector)
+	_, err := s.store.ConnectorOAuthClients.Upsert(s.T().Context(), &store.ConnectorOAuthClient{
+		CustomerID: s.customerID(), ConnectorID: connector, Registration: core.ClientCustomer,
+		ClientID: s.provider.ClientID, SecretSealed: []byte("not sealed"), KEKVersion: 1})
+	s.Require().NoError(err)
+
+	status, body := s.serverClient.call(http.MethodPut, "/v1/agents/connections/"+id+"/credentials",
+		s.importedGrant(s.token, "chat:write"))
+
+	s.Equal(http.StatusInternalServerError, status)
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(body, &answered))
+	s.Equal("internal_error", answered.Error.Code)
+	for _, hidden := range []string{"auth:", "does not open", "customer client", "credentials were refused"} {
+		s.NotContains(string(body), hidden)
+	}
+}
+
 // TestAnImportedGrantIsAuditedAndLoggedByTheTokensItReplaced: the credentials write names the
 // tokens it stored by fingerprint on its audit row and its log line, a second one those it
 // replaced, and the connector's refresh_ttl shows as when the refresh token expires (AI-990).

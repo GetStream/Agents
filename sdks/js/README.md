@@ -95,7 +95,9 @@ comes from no store and keeps its token. `api.state` holds
 who that is, as `user`, for whatever must change with them. Signing out, or signing in as
 somebody else, lets go of the sessions opened as the last person: a guest who becomes an account
 is another person here, so carry their conversation on with `sessions.attach(id)`, which
-`AgentChat` does on the next question. A page remembers
+`AgentChat` does on the next question. A page with only the app's key asks for its guest anonymously; a router that admits no anonymous
+callers, Stream's hosted one for now, throws a `ConfigurationError`, and your backend mints the
+guest with `guestUser` and hands it to the page instead. A page remembers
 its guest in localStorage, one per app (router, key and customer), so two apps served from one
 site are two guests, and its tabs renew it once between them rather than each spending its
 refresh secret. Before claiming a guest for the account that signed in, a backend checks the
