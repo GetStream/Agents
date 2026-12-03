@@ -821,7 +821,7 @@ func (s *DataMoveSuite) TestAnImportCannotOverwriteAnotherCustomersRow() {
 }
 
 // A refused import reads the row it would replace only among the importer's own rows: another
-// customer's row of that id is neither locked nor forgotten under the importer's cached names.
+// customer's row of that id is not forgotten under the importer's cached names.
 func (s *DataMoveSuite) TestAnImportOverAnotherCustomersIdKeepsTheImportersCachedConfig() {
 	destination := s.cachedDestination()
 	app := "moved-" + newID()

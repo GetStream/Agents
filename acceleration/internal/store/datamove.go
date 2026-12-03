@@ -1144,6 +1144,15 @@ func keyOf(table string, keys []string, row json.RawMessage) (json.RawMessage, e
 	return encoded, nil
 }
 
+// The columns cachedColumns reads of a cached row, as their names in the table and in the row
+// cachedRow builds.
+const (
+	columnID               = "id"
+	columnName             = "name"
+	columnConfigID         = "config_id"
+	columnBindingProviders = "binding_providers"
+)
+
 // cachedColumns are, for each table whose rows are cached by their id and something else they
 // hold, the columns of a row that cachedKeys reads, and the keys it names from them. A write
 // forgets those keys, so it must read back exactly these columns: cachedRow is built from the
@@ -1153,20 +1162,20 @@ var cachedColumns = map[string]struct {
 	columns []string
 	keys    func(customerID string, fields map[string]any) []string
 }{
-	"agent_configs": {[]string{"id", "name"}, func(customerID string, fields map[string]any) []string {
-		return []string{agentConfigKey(customerID, textOf(fields, "id")), agentConfigNameKey(customerID, textOf(fields, "name"))}
+	"agent_configs": {[]string{columnID, columnName}, func(customerID string, fields map[string]any) []string {
+		return []string{agentConfigKey(customerID, textOf(fields, columnID)), agentConfigNameKey(customerID, textOf(fields, columnName))}
 	}},
-	"router_configs": {[]string{"id", "name"}, func(customerID string, fields map[string]any) []string {
-		return []string{routerConfigKey(customerID, textOf(fields, "id")), routerConfigNameKey(customerID, textOf(fields, "name"))}
+	"router_configs": {[]string{columnID, columnName}, func(customerID string, fields map[string]any) []string {
+		return []string{routerConfigKey(customerID, textOf(fields, columnID)), routerConfigNameKey(customerID, textOf(fields, columnName))}
 	}},
-	"skills": {[]string{"config_id"}, func(customerID string, fields map[string]any) []string {
-		return []string{skillsKey(customerID, textOf(fields, "config_id"))}
+	"skills": {[]string{columnConfigID}, func(customerID string, fields map[string]any) []string {
+		return []string{skillsKey(customerID, textOf(fields, columnConfigID))}
 	}},
-	"voices": {[]string{"id", "name", "binding_providers"}, func(customerID string, fields map[string]any) []string {
-		keys := []string{voiceKey(customerID, textOf(fields, "id")), voiceNameKey(customerID, textOf(fields, "name"))}
-		providers, _ := fields["binding_providers"].([]any)
+	"voices": {[]string{columnID, columnName, columnBindingProviders}, func(customerID string, fields map[string]any) []string {
+		keys := []string{voiceKey(customerID, textOf(fields, columnID)), voiceNameKey(customerID, textOf(fields, columnName))}
+		providers, _ := fields[columnBindingProviders].([]any)
 		for _, provider := range providers {
-			keys = append(keys, voiceBindingKey(customerID, textOf(fields, "id"), fmt.Sprint(provider)))
+			keys = append(keys, voiceBindingKey(customerID, textOf(fields, columnID), fmt.Sprint(provider)))
 		}
 		return keys
 	}},
@@ -1193,7 +1202,7 @@ func cachedRow(table, relation string) string {
 	parts := make([]string, 0, 2*len(cachedColumns[table].columns))
 	for _, column := range cachedColumns[table].columns {
 		value := relation + "." + column
-		if column == "binding_providers" {
+		if column == columnBindingProviders {
 			value = fmt.Sprintf("ARRAY(SELECT vb.provider FROM voice_bindings AS vb WHERE vb.voice_id = %s.id)", relation)
 		}
 		parts = append(parts, "'"+column+"'", value)
