@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"slices"
@@ -55,8 +56,24 @@ func (s *StreamsSuite) SetupTest() {
 	s.useFixture("standard")
 }
 
-func (s *StreamsSuite) TestAModalityThisDeploymentDoesNotRouteIsNotConfigured() {
+func (s *StreamsSuite) TestAModalityThatDoesNotExistIsNotValid() {
 	_, response, err := s.serverClient.dial("/v1/nonsense/stream")
+	s.Require().Error(err)
+	s.Require().NotNil(response)
+	body, err := readAll(response)
+	s.Require().NoError(err)
+
+	s.Equal(http.StatusBadRequest, response.StatusCode)
+	s.Contains(string(body), `"code":"validation_failed"`)
+	s.Contains(string(body), `the modality \"nonsense\" does not exist`)
+}
+
+func (s *StreamsSuite) TestAModalityThisDeploymentDoesNotRouteIsNotConfigured() {
+	streams := *s.streams
+	streams.STT = nil
+	node, _, _ := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler), func(o *Options) { o.Streams = &streams })
+
+	_, response, err := s.serverClient.on(node).dial("/v1/stt/stream")
 	s.Require().Error(err)
 	s.Require().NotNil(response)
 	body, err := readAll(response)
