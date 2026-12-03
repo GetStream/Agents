@@ -289,10 +289,11 @@ ever fails.
 | Claiming a guest's history for a signed-in user | `claimGuestUser`, which is server-side only |
 | Changing a session's models | `updateSession` with them, which only a backend may send |
 
-Every request sends `Stream-Auth-Type: jwt`, and every socket sends it as the
-`stream-auth-type=jwt` query parameter, since a browser socket cannot set a header. It declares
-this caller a device, even against a local router with no proxy in front. A socket opened with a
-key also sends its token as `authorization`, which is how Stream's proxy reads it.
+Every request sends the token as `Authorization: Bearer <token>`, and every socket sends it in
+`Sec-WebSocket-Protocol` as `stream-auth.<token>` beside `stream-agents.v1`, so it never appears
+in a URL. The key travels as `?api_key=`. The token's `kind` claim is what tells a device from a
+backend. By customer id, against a local router in `noauth` mode, the SDK sends an unsigned token
+naming the app and the user.
 
 ## Regenerating the client
 

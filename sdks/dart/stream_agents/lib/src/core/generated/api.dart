@@ -1190,11 +1190,22 @@ final class GuestUser {
 }
 
 final class GuestUserRequest {
-  const GuestUserRequest({this.custom, this.id, this.name, this.refreshSecret});
+  const GuestUserRequest({
+    this.appId,
+    this.custom,
+    this.id,
+    this.name,
+    this.organizationId,
+    this.refreshSecret,
+  });
 
   factory GuestUserRequest.fromJson(Object? value) {
     final json = _object(value, 'GuestUserRequest');
     return GuestUserRequest(
+      appId: switch (json['app_id']) {
+        null => null,
+        final Object value => _string(value, 'GuestUserRequest.app_id'),
+      },
       custom: switch (json['custom']) {
         null => null,
         final Object value => _object(value, 'GuestUserRequest.custom'),
@@ -1207,6 +1218,10 @@ final class GuestUserRequest {
         null => null,
         final Object value => _string(value, 'GuestUserRequest.name'),
       },
+      organizationId: switch (json['organization_id']) {
+        null => null,
+        final Object value => _string(value, 'GuestUserRequest.organization_id'),
+      },
       refreshSecret: switch (json['refresh_secret']) {
         null => null,
         final Object value => _string(value, 'GuestUserRequest.refresh_secret'),
@@ -1214,15 +1229,19 @@ final class GuestUserRequest {
     );
   }
 
+  final String? appId;
   final Map<String, Object?>? custom;
   final String? id;
   final String? name;
+  final String? organizationId;
   final String? refreshSecret;
 
   Map<String, Object?> toJson() => {
+    'app_id': ?appId,
     'custom': ?custom,
     'id': ?id,
     'name': ?name,
+    'organization_id': ?organizationId,
     'refresh_secret': ?refreshSecret,
   };
 }
