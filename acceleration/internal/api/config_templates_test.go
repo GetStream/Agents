@@ -59,7 +59,9 @@ func (s *ConfigsSuite) TestAWhatsAppBindingsTemplatesAreReadBackAsWritten() {
 }
 
 // appWhatsApp is an app connection to the whatsapp connector, whose one scheme is bearer, made
-// with waba as its waba_id, or with none when waba is empty.
+// with waba as its waba_id, or with none when waba is empty. Like every real WhatsApp line it
+// has a phone_number_id (whatsapp.yaml: required), so a connection "without a waba_id" is one a
+// customer can have.
 func (r *RouterSuite) appWhatsApp(waba string) string {
 	ctx := context.Background()
 	definition, err := r.store.ConnectorDefinitions.Latest(ctx, r.customerID(), "whatsapp")
@@ -67,9 +69,10 @@ func (r *RouterSuite) appWhatsApp(waba string) string {
 	connection := &store.ConnectorConnection{
 		CustomerID: r.customerID(), ConnectorID: definition.ID, DefinitionRevision: definition.Revision,
 		OwnerType: store.OwnerApp, AuthScheme: "bearer",
+		Inputs: map[string]string{"phone_number_id": "1555" + digits(r.utils.uuid())},
 	}
 	if waba != "" {
-		connection.Inputs = map[string]string{channelbridge.WABAInput: waba}
+		connection.Inputs[channelbridge.WABAInput] = waba
 	}
 	r.Require().NoError(r.store.ConnectorConnections.Insert(ctx,
 		core.Registry{Schemes: map[string]core.Scheme{"bearer": namedScheme("bearer")}}, connection))
