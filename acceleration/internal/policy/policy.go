@@ -110,7 +110,8 @@ type Settings struct {
 	// time.Now.
 	Now func() time.Time
 	// BalanceNotices takes the warnings that an organization's credit is running out
-	// (NewBalanceNotices). Nil warns nobody.
+	// (NewBalanceNotices). Nil warns nobody, which only tests do: cmd/router sets it whenever
+	// there is a store, and New refuses to run without one.
 	BalanceNotices publish.Enqueuer[BalanceWarning]
 	// LimitHits is told of every refusal of an organization at its credit, Stream's spend hard
 	// limit or its own spend limits, and in shadow of every one that would have been, on the

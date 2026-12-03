@@ -18,6 +18,7 @@ import (
 type logRecorder struct {
 	queue     chan store.AgentLog
 	done      chan struct{}
+	started   sync.Once
 	once      sync.Once
 	mu        sync.RWMutex
 	closed    bool
@@ -32,8 +33,13 @@ func newLogRecorder(db *store.Store, logger *slog.Logger) *logRecorder {
 	return &logRecorder{writerCtx: writerCtx, cancel: cancelWriter, queue: make(chan store.AgentLog, 1024), done: make(chan struct{}), store: db, logger: logger}
 }
 
-// start runs the writer that drains the queue into Postgres until close.
+// start runs the writer that drains the queue into Postgres until close. It runs once however
+// often it is called, so a second Start does not close done twice.
 func (r *logRecorder) start() {
+	r.started.Do(r.write)
+}
+
+func (r *logRecorder) write() {
 	go func() {
 		defer close(r.done)
 		for entry := range r.queue {
@@ -57,6 +63,8 @@ func (r *logRecorder) close() {
 		r.closed = true
 		close(r.queue)
 		r.mu.Unlock()
+		// Without a writer nothing closes done, and Close would wait for it forever.
+		r.start()
 		deadline := time.AfterFunc(10*time.Second, r.cancel)
 		defer deadline.Stop()
 		defer r.cancel()
@@ -74,7 +82,8 @@ func NewAgentLog(db *store.Store, logger *slog.Logger) *AgentLog {
 	return &AgentLog{recorder: newLogRecorder(db, logger)}
 }
 
-// Start runs the writer that drains the queue into Postgres. Call it once, before Close.
+// Start runs the writer that drains the queue into Postgres. A second Start does nothing, and
+// Close without Start still writes the queue.
 func (l *AgentLog) Start() { l.recorder.start() }
 
 // For is the publisher of one session's agent-log rows (ManagerOptions.AgentLog).

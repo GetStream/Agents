@@ -1618,8 +1618,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		options.EventForwarder = forwarder
 		warned.Store(forwarder)
 	}
-	connectorEvents, unhandled := connectorEventEnqueuers(forwarder)
-	options.ConnectorEvents = connectorEvents
+	unhandled := unhandledConnectorEvents(forwarder)
 	// A nil *resolver.Resolver in the interface would not be a nil interface, so the absence
 	// stays absent, and the events endpoint takes no events without it.
 	var bridge *channelbridge.Bridge

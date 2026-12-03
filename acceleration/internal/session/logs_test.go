@@ -34,6 +34,18 @@ func (s *SessionSuite) TestAJoinedRowWithoutAnSFUHasNoSFUKeys() {
 	s.Empty(row.Details)
 }
 
+// Close used to wait forever without Start, because only the writer closes done, and a second
+// Start closed done twice and panicked. Nothing is queued, so no store is reached.
+func (s *SessionSuite) TestAnAgentLogClosesWithoutStartAndStartsOnce() {
+	unstarted := NewAgentLog(nil, slog.Default())
+	s.Eventually(func() bool { unstarted.Close(); return true }, 5*time.Second, 10*time.Millisecond, "Close without Start returns")
+
+	twice := NewAgentLog(nil, slog.Default())
+	twice.Start()
+	twice.Start()
+	s.NotPanics(twice.Close)
+}
+
 // A session given its publishers as newSession gives them writes each event to the agent
 // log and sends it to its watchers.
 func (s *SessionSuite) TestASessionEventReachesTheAgentLogAndItsWatchers() {

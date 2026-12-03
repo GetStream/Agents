@@ -866,11 +866,6 @@ func (s *RouterSuite) SetupSuite() {
 	s.activity.Start()
 	s.T().Cleanup(s.activity.Close)
 	knowledgeBase := s.knowledgeWriter(policies)
-	// A nil *Forwarder in the interface would not be a nil interface.
-	var connectorEvents publish.Enqueuer[eventforward.Event]
-	if s.forwarder != nil {
-		connectorEvents = s.forwarder
-	}
 	server := s.newNode(s.shard, logger, Options{
 		Routers:   s.modalities,
 		Pricer:    s.serverPricer(logger),
@@ -934,7 +929,6 @@ func (s *RouterSuite) SetupSuite() {
 		ConnectorEventSecrets: s.eventSecrets,
 		ChannelBridge:         s.bridge,
 		EventForwarder:        s.forwarder,
-		ConnectorEvents:       connectorEvents,
 		MCPEvents:             s.mcpEvents,
 		Episodes:              episodes,
 		SlackApps:             s.slackApps,

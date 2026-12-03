@@ -21,13 +21,14 @@ import (
 // Each function returns a nil interface when the deployment lacks the receiver. It never returns
 // a nil pointer inside a non-nil interface.
 
-// connectorEventEnqueuers is where a provider app's events go on to the customer's event
-// destinations: events for every delivery, unhandled for one nothing in the router handled.
-func connectorEventEnqueuers(forwarder *eventforward.Forwarder) (events, unhandled publish.Enqueuer[eventforward.Event]) {
+// unhandledConnectorEvents is where a provider app's event that nothing in the router handled
+// goes on to the customer's event destinations. Every delivery goes to the forwarder itself,
+// which api.NewServer takes from Options.EventForwarder.
+func unhandledConnectorEvents(forwarder *eventforward.Forwarder) publish.Enqueuer[eventforward.Event] {
 	if forwarder == nil {
-		return nil, nil
+		return nil
 	}
-	return forwarder, forwarder.Unhandled()
+	return forwarder.Unhandled()
 }
 
 // balanceNoticeEnqueuer is where the warnings that an organization's credit is running out

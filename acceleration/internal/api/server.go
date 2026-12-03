@@ -327,9 +327,6 @@ type Options struct {
 	// destinations, and serves the endpoints that manage them (internal/eventforward). Absent,
 	// nothing is forwarded and the destination endpoints say forwarding is not enabled.
 	EventForwarder *eventforward.Forwarder
-	// ConnectorEvents is where the events route queues a verified delivery: the same forwarder
-	// as EventForwarder, whose destinations it manages. Both are set or neither is.
-	ConnectorEvents publish.Enqueuer[eventforward.Event]
 	// MCPEvents subscribes connector bindings to their connection's MCP events and answers
 	// the deliveries (internal/mcpevents). Absent, which it is with connectors off, a validate
 	// subscribes to nothing and the deliveries route answers 410.
@@ -582,8 +579,11 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 	if len(options.Routers) == 0 {
 		return nil, errors.New("api: at least one router is required")
 	}
-	if (options.EventForwarder == nil) != (options.ConnectorEvents == nil) {
-		return nil, errors.New("api: EventForwarder and ConnectorEvents must be set together")
+	// The events route queues a verified delivery on the forwarder. A nil *Forwarder in the
+	// interface would not be a nil interface.
+	var connectorEvents publish.Enqueuer[eventforward.Event]
+	if options.EventForwarder != nil {
+		connectorEvents = options.EventForwarder
 	}
 	for modality, router := range options.Routers {
 		if router == nil {
@@ -700,7 +700,7 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 		channelBridge:      options.ChannelBridge,
 		eventForwarder:     options.EventForwarder,
 		taskReceiver:       options.TaskReceiver,
-		connectorEvents:    options.ConnectorEvents,
+		connectorEvents:    connectorEvents,
 		mcpEvents:          options.MCPEvents,
 		episodes:           options.Episodes,
 		readCallStats:      streamCallStats,

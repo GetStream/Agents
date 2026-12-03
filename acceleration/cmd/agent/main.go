@@ -299,6 +299,7 @@ func run(options options, logger *slog.Logger) error {
 
 	// A voice call leaves nothing behind, so what was said is stored in a chat channel
 	// named after the agent. Without Stream credentials the conversation just is not kept.
+	var published publish.Publisher[agent.Event]
 	transcript, err := chatlog.New(chatlog.Options{
 		AgentID:   options.agent(),
 		Agent:     chatlog.User{ID: options.userID, Name: "Vision Agent"},
@@ -314,10 +315,6 @@ func run(options options, logger *slog.Logger) error {
 			return err
 		}
 		defer transcript.Close()
-	}
-
-	var published publish.Publisher[agent.Event]
-	if transcript != nil {
 		published = transcript
 	}
 	go report(voiceAgent.Events(), published, os.Stderr)
