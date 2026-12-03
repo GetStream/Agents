@@ -498,10 +498,15 @@ func (l *LLM) params(request llm.ResponseParams) responses.ResponseNewParams {
 	if request.MaxOutputTokens > 0 {
 		params.MaxOutputTokens = param.NewOpt(int64(request.MaxOutputTokens))
 	}
-	if request.Temperature != nil {
+	effort := l.capabilities.Effort(request)
+	// Every model here that reasons answers a temperature with a 400 unless the effort is none
+	// (gpt-5 at minimal, 5.6 and 6 at low, checked 2026-12-03), and the effort is kept: it is
+	// what the answer depends on, such as the thinking given a reply to a tool result, while
+	// OpenAI withdraws temperature on its reasoning models.
+	if request.Temperature != nil && (effort == "" || effort == "none") {
 		params.Temperature = param.NewOpt(*request.Temperature)
 	}
-	if effort := l.capabilities.Effort(request); effort != "" {
+	if effort != "" {
 		params.Reasoning = shared.ReasoningParam{Effort: shared.ReasoningEffort(effort)}
 	}
 	if request.Text.Verbosity != "" {

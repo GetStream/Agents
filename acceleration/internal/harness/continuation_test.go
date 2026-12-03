@@ -12,6 +12,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/openai"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
+	llmoptions "github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 )
 
@@ -98,6 +99,74 @@ func (s *HarnessSuite) TestAnOpenAIAccountWithZeroDataRetentionAnswersEveryTurn(
 		s.Equal(want.role, sent.Input[i].Role)
 		s.Contains(string(sent.Input[i].Content), want.text)
 	}
+}
+
+// TestATemperatureSetForTheSessionDoesNotFailTheReplyToAToolResult: the reply to a tool result
+// is given a little thinking, and OpenAI refuses a temperature alongside any effort but none,
+// as it answered gpt-6-luna on 2026-12-03.
+func (s *HarnessSuite) TestATemperatureSetForTheSessionDoesNotFailTheReplyToAToolResult() {
+	var mu sync.Mutex
+	var sent []map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		sent = append(sent, body)
+		mu.Unlock()
+		reasoning, _ := body["reasoning"].(map[string]any)
+		if _, set := body["temperature"]; set && reasoning["effort"] != "none" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `{"error":{"message":"Unsupported parameter: 'temperature' is not supported with this model.","type":"invalid_request_error","param":"temperature","code":"unsupported_parameter"}}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Your refund is on its way.\"}\n\n")
+		fmt.Fprint(w, "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"provider-reply\",\"status\":\"completed\"}}\n\n")
+	}))
+	s.T().Cleanup(server.Close)
+	registry := llmrouter.NewRegistry()
+	registry.Register("openai", func(routing.Spec) (llmrouter.Provider, error) {
+		return llmrouter.Started(openai.New(openai.Options{APIKey: "test", Model: "gpt-6-luna", BaseURL: server.URL}))
+	})
+	config := stubConfig()
+	config.Providers[0].Provider, config.Providers[0].Model = "openai", "gpt-6-luna"
+	router, err := llmrouter.New(llmrouter.Options{Config: config, Registry: registry})
+	s.Require().NoError(err)
+	s.T().Cleanup(router.Close)
+	session, err := router.Start(s.ctx, llmrouter.Request{CustomerID: "acme", Target: "en-low-latency"})
+	s.Require().NoError(err)
+	zero := 0.0
+	h, err := New(Options{Model: session, Tools: testTools(), Overwrites: llmoptions.LLM{Temperature: &zero}})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = h.Close() })
+
+	history := []llm.Message{{Role: llm.User, Content: "I want a refund"}}
+	stream, err := h.Respond(s.ctx, Turn{ID: "ask", History: history})
+	s.Require().NoError(err)
+	response, err := llm.Collect(stream)
+	s.Require().NoError(err)
+	s.Require().Equal(llm.StatusCompleted, response.Status)
+	history = append(history,
+		llm.Message{Role: llm.Assistant, ToolCalls: []llm.ToolCall{{ID: "call-1", Name: "transfer", Arguments: `{}`}}},
+		llm.Message{Role: llm.ToolResult, ToolCallID: "call-1", Content: "refund issued"})
+	stream, err = h.Respond(s.ctx, Turn{ID: "after-tool", History: history, AfterTool: true})
+	s.Require().NoError(err, "a temperature the session was given must not fail the reply to a tool result")
+	response, err = llm.Collect(stream)
+	s.Require().NoError(err)
+
+	s.Equal(llm.StatusCompleted, response.Status)
+	s.Equal("Your refund is on its way.", response.OutputText)
+	mu.Lock()
+	defer mu.Unlock()
+	s.Require().Len(sent, 2)
+	s.Equal(map[string]any{"effort": "none"}, sent[0]["reasoning"])
+	s.EqualValues(0, sent[0]["temperature"], "a turn that does not think keeps the session's temperature")
+	s.Equal(map[string]any{"effort": "low"}, sent[1]["reasoning"], "the reply to a tool result still thinks")
+	s.NotContains(sent[1], "temperature")
 }
 
 func (s *HarnessSuite) TestATokenLimitedToolCallDoesNotPoisonTheNextTurn() {
