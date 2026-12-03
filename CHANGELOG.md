@@ -1,12 +1,15 @@
 # Unreleased
 
+## Breaking Changes
+
+- Dart SDK: `LiveUI.overlay` returns each in-flight reply's custom data by message id rather than the messages with it copied in (#2911).
+
 # v0.8.0
 
 This section also covers 0.7.0 and v0.7.1, which shipped without one.
 
 ## Breaking Changes
 
-- Dart SDK: `LiveUI.overlay` returns each in-flight reply's custom data by message id rather than the messages with it copied in (#2911).
 - The session events socket refuses `say` from a device and ignores `verbatim` on a device's `tool_update`, so a device can no longer make the agent say words it did not choose. Send `say` from a backend (#2381).
 - Buying a phone number (`POST /v1/phone/numbers`) is refused for an organization Stream has not verified (#2290).
 - A self-hosted router opens an API key's secret with the KEK version stored beside it. API keys created while `ROUTER_AUTH_KEK_VERSION` was not 1 stop working and must be created again with `router keys create`; `router keys revoke --app <id> --key <id>` revokes a key (#2190).
