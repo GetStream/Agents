@@ -443,7 +443,7 @@ func (s *UsageCommandsSuite) TestEachCustomerDaytonaKeyIsReadWithTheAppsThatKeep
 	s.keeps(secrets, "app-2", "dtn_customer_b_of_app_2")
 	s.keeps(secrets, "app-3", customerDaytonaKey)
 
-	kept, err := customerDaytonaKeys(s.store, secrets)(s.ctx)
+	kept, err := customerDaytonaKeys(s.store, secrets, nil)(s.ctx)
 	s.Require().NoError(err)
 
 	byKey := map[string][]string{}
@@ -457,7 +457,7 @@ func (s *UsageCommandsSuite) TestEachCustomerDaytonaKeyIsReadWithTheAppsThatKeep
 
 // keeps stores key as app's own Daytona key for us.
 func (s *UsageCommandsSuite) keeps(secrets *auth.Sealer, app, key string) {
-	sealed, err := providerkeys.Seal(secrets, app, providerkeys.Daytona, pricing.RegionUS, key)
+	sealed, err := providerkeys.Seal(s.ctx, secrets, nil, app, providerkeys.Daytona, pricing.RegionUS, key)
 	s.Require().NoError(err)
 	_, _, err = s.store.ProviderKeys.Upsert(s.ctx, &sealed)
 	s.Require().NoError(err)
