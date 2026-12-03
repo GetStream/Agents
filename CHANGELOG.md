@@ -2,6 +2,14 @@
 
 ## Bug Fixes
 
+### JavaScript: a request, a Stream client or a guest goes only to the user it belongs to
+
+- **A 401 is retried only for the user the request was sent for.** Before, a request refused while `setUser` switched from Ada to Bob was sent again as Bob, with Ada's body. Now the 401 is final once another user is set, or none, on requests and on the session socket alike. The same user set again with a new token is still retried (Swift #2881).
+- **The app's own Stream Chat or Video client is refused after a sign-out.** Once the user signed out and nobody else signed in, `session.chat()`, `session.video()` and `VoiceSession` refuse a client still connected as the last user, with a `ConfigurationError`, rather than open their channel or join their call. An app that never calls `setUser`, as on a local router, is unaffected (Swift #2883).
+- **A guest signed out during a renewal stays signed out.** When `forgetGuest(store)` runs while `guestUser(store)` renews an expired guest, the renewed guest is not written back, and `guestUser` throws a `ConfigurationError` (Swift #2882).
+- **After `client.disconnect()`, a session opens its channel and call again** on connected clients rather than handing out the disconnected ones. A client built while a disconnect is still under way waits for it.
+- **A session opened before anybody signed in** (a local router) lets go with `reason: "signed_out"` once somebody does, as Swift's does.
+
 ### JavaScript: a call follows how its session ended
 
 - **A `VoiceSession` leaves the call once the router says the session ended.** A drop that the look-up then finds ended (or a 404), or a 1012 on a session opened on a call, now ends with `disconnected`/`ended` and no `cause`. The phone hangs up rather than stay on a call the router no longer holds. A drop the router did not confirm, or a refused look-up, still keeps the call and shows the failure.
