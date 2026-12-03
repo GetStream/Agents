@@ -11,6 +11,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -63,7 +64,7 @@ func (l toolLoading) ungrouped(tools []harness.Tool) []string {
 	var names []string
 	for _, tool := range tools {
 		if !l.grouped(tool.Name) {
-			names = append(names, harness.NameInMessage(tool.Name))
+			names = append(names, quote.Value(tool.Name))
 		}
 	}
 	return names

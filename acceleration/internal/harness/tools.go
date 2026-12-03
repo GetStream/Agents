@@ -11,8 +11,8 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
@@ -256,14 +256,6 @@ func (t Tools) SourceOrder() string {
 	return order
 }
 
-// messageNameLimit is the most of a caller's tool name that an error repeats, as in
-// .claude/skills/go/errors.md: the name has no length limit, so a guest could otherwise make
-// one request build and send an error of any size.
-const messageNameLimit = 200
-
-// NameInMessage is a tool name as an error may repeat it: the caller chose it, so it is cut.
-func NameInMessage(name string) string { return core.CutAtRune(name, messageNameLimit) }
-
 // Validate reports the first tool the harness could not use.
 func (t Tools) Validate() error {
 	seen := map[string]struct{}{}
@@ -273,10 +265,10 @@ func (t Tools) Validate() error {
 		}
 		if tool.Description == "" {
 			return stack.Wrap(fmt.Errorf("harness: tool %s has no description, so the model would "+
-				"never know when to use it", NameInMessage(tool.Name)))
+				"never know when to use it", quote.Value(tool.Name)))
 		}
 		if _, duplicate := seen[tool.Name]; duplicate {
-			return stack.Wrap(fmt.Errorf("harness: tool %s is declared twice", NameInMessage(tool.Name)))
+			return stack.Wrap(fmt.Errorf("harness: tool %s is declared twice", quote.Value(tool.Name)))
 		}
 		seen[tool.Name] = struct{}{}
 	}

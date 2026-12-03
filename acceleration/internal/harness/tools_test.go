@@ -172,18 +172,6 @@ func (s *ToolsSuite) TestARefusalRepeatsOnlyTheStartOfALongToolName() {
 	}
 }
 
-func (s *ToolsSuite) TestANameIsCutAtTheLimitWithoutSplittingACharacter() {
-	for label, test := range map[string]struct{ name, shown string }{
-		"short":              {"transfer", "transfer"},
-		"at the limit":       {strings.Repeat("n", 200), strings.Repeat("n", 200)},
-		"one past the limit": {strings.Repeat("n", 201), strings.Repeat("n", 200)},
-		// The cut falls inside the second byte pair of the last character, so it moves back to its start.
-		"a character over the limit": {strings.Repeat("n", 199) + "é" + "tail", strings.Repeat("n", 199)},
-	} {
-		s.Equal(test.shown, NameInMessage(test.name), label)
-	}
-}
-
 func (s *ToolsSuite) TestAToolWithoutANameIsRefused() {
 	err := Tools{Tools: []Tool{{Description: "does something"}}}.Validate()
 

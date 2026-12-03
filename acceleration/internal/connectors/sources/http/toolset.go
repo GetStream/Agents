@@ -20,6 +20,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
 
@@ -143,7 +144,7 @@ func (t *Toolset) Call(ctx context.Context, call llm.ToolCall) (core.Result, err
 	}
 	// A body past the cap is cut at it, back to the start of the rune the cut falls in, so text
 	// cut inside a rune is still text.
-	body := core.CutAtRune(string(read), maxResponseBytes)
+	body := quote.CutAtRune(string(read), maxResponseBytes)
 	text := nonText
 	if utf8.ValidString(body) {
 		text = body
