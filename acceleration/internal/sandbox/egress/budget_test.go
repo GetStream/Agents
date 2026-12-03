@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox/egress"
 )
 
@@ -184,6 +185,37 @@ func (s *ProxySuite) TestACheckOfASandboxHoldingNothingGoesThroughWhenOthersFill
 		s.Eventually(func() bool { return proxy.KeptBodies() == keptBody }, 5*time.Second, 10*time.Millisecond,
 			"%s: its body gave its share back", c.name)
 		_ = held.Close()
+	}
+}
+
+// TestTheNextRunOfASandboxSharesItsShareOfTheBudget: the share of the budget is the sandbox's, not its run's
+// credential's: when a run's record is gone, its stalled bodies still hold the share, and the next run of the same
+// sandbox, with a credential of its own, gets 429 for a check while they do. The bodies are a GraphQL check's, or
+// bodies kept to send again.
+func (s *ProxySuite) TestTheNextRunOfASandboxSharesItsShareOfTheBudget() {
+	graphQL := s.checkedRequests()[0]
+	uploadPack := checkedRequest{name: "a body kept to send again", host: "api.github.test",
+		target: "/o/r.git/git-upload-pack", contentType: "application/octet-stream"}
+	for _, held := range []checkedRequest{graphQL, uploadPack} {
+		s.answerAt("")
+		grant := s.grant(s.placeholder, "api.github.test")
+		grant.Reads = []core.SandboxRead{{Host: "api.github.test", Path: "/graphql", GraphQL: true},
+			{Host: "api.github.test", Method: http.MethodPost, Path: "/*/*/git-upload-pack"}}
+		first, next := egress.NewCredential(), egress.NewCredential()
+		s.put(first, egress.Record{Session: s.session, Sandbox: "sandbox-one", Grants: []egress.Grant{grant}})
+		s.put(next, egress.Record{Session: s.session, Sandbox: "sandbox-one", Grants: []egress.Grant{grant}})
+		proxy := s.newProxy(s.store, func(options *egress.Options) {
+			options.KeptBodies, options.SandboxKeptBodies = 4*keptBody, keptBody
+		})
+		s.serve(proxy)
+		conn := s.holdShare(proxy, first, held, keptBody)
+		defer conn.Close()
+		s.Require().NoError(s.store.Delete(s.ctx, first), held.name)
+
+		status, answer := s.sendChecked(next, graphQL)
+
+		s.Equal(http.StatusTooManyRequests, status, "%s: the next run of the sandbox gets what is left of its share", held.name)
+		s.Equal(shareAnswer(keptBody)+"\n", answer, held.name)
 	}
 }
 
