@@ -51,6 +51,9 @@ cannot clash with a body name.
   type Meta adds later is never sent without its value.
 - **A `Failure` never repeats Meta's text.** Each code Meta documents has a fixed message that says what to do next. A code that restricts the account, the phone number or the template (368, 131031, 131042, 131048, 132007) tells the model not to send another template, and so does a code this package does not map. 132012 tells it to check each value.
   The caller logs only Meta's `code`, `error_subcode` and `fbtrace_id`, never its `message` or `details`.
+- **The model reads a template's text.** `Template.Text` is its text header and body with their
+  variables, for the tool's description. Each is cut to Meta's limit (60 and 1024 characters),
+  since the text comes from an answer we do not control.
 - **No value and no number in a log line.** The package logs nothing; the variables and `to` are
   a person's.
 
