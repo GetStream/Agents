@@ -1,3 +1,11 @@
+## Upcoming
+
+🔄 Changed
+
+- `guestUser(store:)` hands back the remembered guest until their token expires, rather than
+  renewing it in its last minute. A request whose token expires on the way is answered 401 and
+  sent again with a renewed one, as before.
+
 ## 0.8.0
 
 Released with the repository's v0.8.0.

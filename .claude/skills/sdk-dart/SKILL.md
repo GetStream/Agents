@@ -214,7 +214,7 @@ Names chosen to not collide with what a Flutter app imports: `StreamUser` (not `
 `Command`; a host importing both hides one.
 
 Guests: `guestUser(options: GuestOptions(...), store:)` reuses what the `GuestStore` holds
-until a minute before it expires, then asks again with its id and the `refresh_secret` stored
+until its token expires, as Swift, Kotlin and JS do, then asks again with its id and the `refresh_secret` stored
 beside it (`readGuest` and `writeGuest` keep it off the public `Guest`). A secret works once, so
 whatever comes back replaces what was stored; one lost or spent gets a new guest, and two
 renewals at once share one request (`Backend.guests`, by secret). The store is the host's
