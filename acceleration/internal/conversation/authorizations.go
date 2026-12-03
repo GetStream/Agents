@@ -132,12 +132,15 @@ func (c *Conversation) MarkTemplateSent() {
 	}
 }
 
-// TemplateSentInReply is whether the reply being written has sent its person a WhatsApp template
-// (MarkTemplateSent). A new turn starts a new reply, so it can send one again.
-func (c *Conversation) TemplateSentInReply() bool {
+// MaySendTemplate is whether the reply being written may still send its person a WhatsApp
+// template: it has sent none (MarkTemplateSent). A new turn starts a new reply, so it can send one
+// again. A reply that has ended may send none, because its turn can still run tools after an error
+// ended it, and MarkTemplateSent does not record a template on an ended reply.
+func (c *Conversation) MaySendTemplate() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.data.Current != nil && c.data.Current.templateSent
+	m := c.data.Current
+	return m != nil && m.FinishedAt == nil && !m.templateSent
 }
 
 // FollowUpSentTemplate is whether the turn of the follow-up under id sent its person a WhatsApp

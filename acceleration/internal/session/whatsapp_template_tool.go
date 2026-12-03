@@ -130,7 +130,7 @@ func (r *templateRunner) Run(ctx context.Context, call llm.ToolCall) ([]llm.Cont
 	// not make one turn send it over and over.
 	r.sending.Lock()
 	defer r.sending.Unlock()
-	if r.conversation.TemplateSentInReply() {
+	if !r.conversation.MaySendTemplate() {
 		return nil, harness.Correctable(errors.New("you already sent this person a template in this turn: do not send another one"))
 	}
 	id, err := r.templates.SendTemplate(ctx, r.customerID, r.channel, args.Name, args.Language, args.Variables)
