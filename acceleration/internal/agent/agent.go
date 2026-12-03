@@ -1730,12 +1730,12 @@ func (a *Agent) consumeEdge() {
 			tallies[inbound.Participant.ID] = tally
 		}
 		tally.heardAudio(inbound.Audio)
-		a.audioFloor.heard(inbound)
 		if a.switching.Load() {
 			continue
 		}
 		// A native model hears one stream rather than one per participant.
 		if a.native() {
+			a.audioFloor.heard(inbound)
 			a.carried.native.Store(true)
 			a.hear(inbound)
 			continue
@@ -1744,6 +1744,7 @@ func (a *Agent) consumeEdge() {
 		if errors.Is(err, errDeparted) || errors.Is(err, errUnheard) {
 			continue
 		}
+		a.audioFloor.heard(inbound)
 		opened := err == nil
 		if opened {
 			err = listener.ProcessAudio(inbound.Audio, inbound.Participant)

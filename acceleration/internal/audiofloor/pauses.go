@@ -484,6 +484,7 @@ func (t *Transcriber) newUtteranceLocked() {
 	t.pause = pause{epoch: t.pause.epoch + 1}
 	t.pauses = 0
 	t.over = overChecks{}
+	t.still = stillWords{}
 	clear(t.stopping)
 	for _, checked := range t.stoppingChecked {
 		t.droppedStops = append(t.droppedStops, checked)
