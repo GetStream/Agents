@@ -1994,7 +1994,7 @@ func (a *Agent) listen(participant stt.Participant) (*sttrouter.Session, error) 
 	a.mu.Unlock()
 
 	a.running.Add(1)
-	goroutine.Go(a.ctx, func() { a.consumeSTT(participant.ID, session, floor) })
+	goroutine.Go(a.ctx, func() { a.consumeSTT(participant, session, floor) })
 	return session, nil
 }
 
@@ -2036,12 +2036,21 @@ func (a *Agent) closeListener(session *sttrouter.Session) {
 // consumeSTT feeds transcript revisions to the cadence controller, or, where a floor of
 // chorus-asr's own rules on the participant's turns (audioFloor.rules), to that floor, whose
 // utterances the cadence controller is fed instead (consumeFloor).
-func (a *Agent) consumeSTT(participantID string, session *sttrouter.Session, floor *audiofloor.Transcriber) {
+func (a *Agent) consumeSTT(participant stt.Participant, session *sttrouter.Session, floor *audiofloor.Transcriber) {
+	participantID := participant.ID
 	defer a.running.Done()
 	defer a.dropListener(participantID, session)
 	defer a.keepRefusals(participantID, session)
 	if floor != nil {
-		defer a.audioFloor.drop(participantID, floor)
+		defer func() {
+			a.mu.Lock()
+			closed := a.closed
+			a.mu.Unlock()
+			if !closed {
+				floor.Flush(participant)
+			}
+			a.audioFloor.drop(participantID, floor)
+		}()
 		a.running.Add(1)
 		goroutine.Go(a.ctx, func() { a.consumeFloor(participantID, session, floor) })
 	}

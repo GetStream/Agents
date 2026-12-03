@@ -271,6 +271,31 @@ func (t *Transcriber) flushWords(participant stt.Participant, heard int64, why s
 	return true
 }
 
+// Flush sends any words the other transcriber had written of the utterance being heard —
+// settled runs and any open partial alike — as a final of their own, before the floor is
+// closed because the other transcriber's session ended mid-call. Safe to call from the
+// listener's goroutine right before Close.
+func (t *Transcriber) Flush(participant stt.Participant) bool {
+	if t.words == nil || t.closed.Load() {
+		return false
+	}
+	t.mu.Lock()
+	if t.floorMode != floorActive {
+		t.mu.Unlock()
+		return false
+	}
+	utterance, words, ok := t.words.flush()
+	t.mu.Unlock()
+	if !ok {
+		return false
+	}
+	floorWords.WithLabelValues("handover").Inc()
+	t.logger.Info("the chorus-asr floor flushed buffered words before closing",
+		"participant", participant.ID, "utterance", utterance, "words", len(strings.Fields(words.Text)))
+	t.sendWords(participant, utterance, words, 0, time.Now())
+	return true
+}
+
 // writer is the transcriber the session's words are written by: the server, or, for a floor
 // that rules alone, the one that wrote the last of them.
 func (t *Transcriber) writer() (provider, model string) {
@@ -737,6 +762,32 @@ func (w *spoken) take(utterance int64) (Words, bool) {
 		w.began = time.Time{}
 	}
 	return Words{Text: strings.TrimSpace(strings.Join(texts, " ")), Language: w.language}, true
+}
+
+// flush takes every word gathered of the utterance being heard — settled runs and any open
+// revision alike — for a transcriber session ending before the floor ended the utterance.
+// An in-flight cut waiting for its final is resolved with empty words so its waiter sends
+// nothing, and its utterance number and words are returned for synchronous delivery.
+func (w *spoken) flush() (utterance int64, words Words, ok bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	utterance = w.utterance
+	if c := w.cut; c != nil {
+		if c.timer != nil {
+			c.timer.Stop()
+		}
+		utterance = c.utterance
+		w.cut = nil
+		c.said <- Words{}
+	}
+	text := w.textLocked()
+	if text == "" {
+		return 0, Words{}, false
+	}
+	words = Words{Text: text, Language: w.language}
+	w.settled, w.open, w.run, w.began = nil, "", 0, time.Time{}
+	w.utterance = utterance + 1
+	return utterance, words, true
 }
 
 // stray says the transcriber has settled words of the utterance being heard, has nothing

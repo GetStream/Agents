@@ -1191,6 +1191,46 @@ func (s *FloorSuite) TestNoWordTheOtherTranscriberWritesIsLost() {
 	}
 }
 
+// When the transcriber writing a participant's words closes mid-utterance, Flush delivers both
+// settled runs and any unfinalized partial as one final before Close tears down the floor.
+func (s *FloorSuite) TestFlushEmitsSettledAndOpenWordsBeforeClose() {
+	participant := stt.Participant{ID: "p"}
+	s.say(600, true)
+	s.True(s.writes(1, stt.ModeFinal, "And"))
+	s.True(s.writes(2, stt.ModeReplacement, "now in Spanish"))
+	s.True(s.transcriber.Flush(participant))
+	s.Require().NoError(s.transcriber.Close())
+
+	final := s.final()
+	s.Equal("And now in Spanish", final.Text)
+	s.Equal(int64(1), final.Utterance)
+	s.False(s.transcriber.Flush(participant), "a closed floor flushes nothing")
+}
+
+// If the floor already cut an utterance and is waiting for the other transcriber's final when
+// that transcriber closes, Flush resolves the pending cut synchronously so the words are not
+// lost to Close cancelling the cut waiter.
+func (s *FloorSuite) TestFlushResolvesPendingCutBeforeClose() {
+	participant := stt.Participant{ID: "p"}
+	s.say(1000, true)
+	s.True(s.writes(1, stt.ModeReplacement, "Tell me in Japanese"))
+	s.say(220, false)
+	s.Eventually(func() bool { return s.askedForFinals() == 1 }, time.Second, 10*time.Millisecond, "the floor never cut the utterance")
+
+	s.True(s.transcriber.Flush(participant))
+	s.Require().NoError(s.transcriber.Close())
+
+	final := s.final()
+	s.Equal("Tell me in Japanese", final.Text)
+	s.Equal(int64(1), final.Utterance)
+}
+
+// Flush is a no-op when the floor has no buffered words.
+func (s *FloorSuite) TestFlushReturnsFalseWhenEmpty() {
+	s.False(s.transcriber.Flush(stt.Participant{ID: "p"}))
+	s.noFinal()
+}
+
 // bareWords is text as its words, lower case and without punctuation.
 func bareWords(text string) []string {
 	var out []string
