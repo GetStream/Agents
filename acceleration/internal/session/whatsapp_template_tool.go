@@ -129,6 +129,15 @@ type templateRunner struct {
 	next    agent.ToolRunner
 }
 
+// settle returns once no template is being sent. It has no context of its own: the wait ends when
+// the send does. A send reads the template (up to maxTemplatePages requests) and then posts it,
+// and each request is bounded by sendTimeout (20 s, channelbridge), so the longest wait is 11 x 20 s,
+// 220 s. That can outlast the thread's turn lease (threadTurnLease, 2m30s).
+func (r *templateRunner) settle() {
+	r.sending.Lock()
+	defer r.sending.Unlock()
+}
+
 func (r *templateRunner) Run(ctx context.Context, call llm.ToolCall) ([]llm.ContentPart, error) {
 	if call.Name != SendTemplateTool {
 		return r.next.Run(ctx, call)
@@ -151,18 +160,19 @@ func (r *templateRunner) Run(ctx context.Context, call llm.ToolCall) ([]llm.Cont
 	// must not make the model send the same template many times in one turn.
 	r.sending.Lock()
 	defer r.sending.Unlock()
-	if !r.conversation.MaySendTemplate() {
+	reply, may := r.conversation.MaySendTemplate()
+	if !may {
 		return nil, harness.Correctable(errors.New("this turn can send no more templates: do not try again until the person writes"))
 	}
 	id, err := r.templates.SendTemplate(ctx, r.customerID, r.channel, args.Name, args.Language, args.Variables)
 	// Meta may have sent and billed this template though no answer says so, so the turn sends no
 	// other one.
 	if errors.Is(err, whatsapptemplate.ErrUnconfirmed) {
-		r.conversation.MarkTemplateUnconfirmed()
+		r.conversation.MarkTemplateUnconfirmed(reply)
 	}
 	if err != nil {
 		return nil, err
 	}
-	r.conversation.MarkTemplateSent()
+	r.conversation.MarkTemplateSent(reply)
 	return result(map[string]any{"sent": args.Name, "message_id": id}), nil
 }

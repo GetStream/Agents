@@ -1127,6 +1127,14 @@ func (s *RouterSuite) failQueries(value string) {
 // failFirstQueries makes the first n queries that contain value fail, and the ones after them
 // pass, until the test ends.
 func (s *RouterSuite) failFirstQueries(value string, n int64) {
+	s.failQueriesAfter(value, 0, n)
+}
+
+// failQueriesAfter lets the first skip queries that contain value pass, makes the n after them
+// fail, and lets the rest pass, until the test ends. It reaches a read that runs the same query
+// as the reads before it.
+func (s *RouterSuite) failQueriesAfter(value string, skip, n int64) {
+	s.failing.skip.Store(skip)
 	s.failing.left.Store(n)
 	s.failing.value.Store(&value)
 	s.T().Cleanup(func() { s.failing.value.Store(nil) })
@@ -1137,12 +1145,13 @@ func (s *RouterSuite) failFirstQueries(value string, n int64) {
 // in time.
 type failingQueries struct {
 	value atomic.Pointer[string]
+	skip  atomic.Int64
 	left  atomic.Int64
 }
 
 func (f *failingQueries) BeforeQuery(ctx context.Context, event *bun.QueryEvent) context.Context {
 	value := f.value.Load()
-	if value == nil || !strings.Contains(event.Query, *value) || f.left.Add(-1) < 0 {
+	if value == nil || !strings.Contains(event.Query, *value) || f.skip.Add(-1) >= 0 || f.left.Add(-1) < 0 {
 		return ctx
 	}
 	expired, cancel := context.WithDeadline(ctx, time.Time{})

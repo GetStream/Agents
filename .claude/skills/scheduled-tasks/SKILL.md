@@ -71,7 +71,8 @@ and a retried attempt reads that back from the reply's message (`support_templat
 than run the turn again. A turn that sent none fails with `outside_window`. A line that cannot
 send a template is refused with `outside_window` before the turn, so nothing is paid for. So is a
 task whose turn would run in a session your backend keeps open on the thread, since that session
-is not offered `send_whatsapp_template`.
+is not offered `send_whatsapp_template`. A tool your backend declares under that name does not
+count, because the router cannot see whether it reached the person.
 
 The REST create does not need `scheduling.enabled` (`internal/api/scheduled_tasks.go:752`).
 

@@ -400,21 +400,28 @@ Each rule names the test that fails when it breaks. Suites: `SchedulerSuite`
     refuses to change it. Quiet hours hold it as any task.
   - A thread row that is gone, of another customer, or of another person is `thread_gone`, final.
   - A task without `channel_thread` is delivered as before.
-  - Before the turn, `Bridge.Reachable` refuses these cases:
+  - Before the turn, `Bridge.Reachable` refuses these cases. The delivery asks it before it reads
+    the task's config, so they apply even when the config is gone:
     - A removed connection: `connection_removed`, final.
     - An opted-out person: `channel_unreachable`, final.
     - The sandbox gate: `channel_unreachable`.
     - A tier limit: `tier_limit_reached`.
-    - WhatsApp, when the person last wrote more than 24 h ago and the line cannot send a template:
-      `outside_window`, final. The line cannot send one when the manifest has no `after_window`
-      template, and the config's `whatsapp` binding of the thread's connection lists no
-      `templates` or that connection has no `waba_id`.
+    - WhatsApp, when the person last wrote more than 24 h ago and the line has no template:
+      `outside_window`, final. The window counts as closed only when the manifest has no
+      `after_window` template. The line has no template when the config's `whatsapp` binding for
+      the thread's connection lists no `templates`, or that connection has no `waba_id`. A task
+      whose config is gone has no binding, so it has none either. Only this case reads the config
+      before the turn.
+  - A task whose config is gone is still carried out in a session the backend keeps on the thread.
   - Past WhatsApp's 24 h, on a line that can send a template (AI-4558):
     - The turn is told that only `send_whatsapp_template` reaches the person. Its text is not sent.
-    - A session the backend keeps on the thread is not offered that tool. The task is refused
-      there before the turn: `outside_window`, final.
+    - A session the backend keeps on the thread does not have that tool, so the delivery refuses
+      the task there before the turn: `outside_window`, final. A tool with the same name that the
+      session's caller declared does not count (`Session.SendsTemplates`).
     - The run is `delivered_to` `whatsapp` when the turn sent a template
-      (`Session.FollowUpSentTemplate`, read back on a retry).
+      (`Session.FollowUpSentTemplate`). A retry reads the mark back. The delivery waits for a
+      template that is still being sent. A template Meta took after an error ended the reply
+      counts too.
     - The run is `outside_window`, final, when the turn sent no template.
   - Tests:
     `TestTelnyxChannelSuite/TestATaskMadeInAnSMSThreadIsTextedBackOnTheThread`,
@@ -440,7 +447,12 @@ Each rule names the test that fails when it breaks. Suites: `SchedulerSuite`
     `TestTelnyxSandboxSuite/TestATaskPastTheSandboxsDailyLimitIsHeldBack`,
     `TestWhatsAppChannelSuite/TestAWhatsAppThreadTaskWithinTheWindowIsSentOnTheThread`,
     `TestWhatsAppChannelSuite/TestAWhatsAppThreadTaskPastTheWindowIsNotSent`,
-    `TestWhatsAppChannelSuite/TestATaskPastTheWindow*` (five tests),
+    `TestWhatsAppChannelSuite/TestATaskPastTheWindow*` (ten tests),
+    `TestWhatsAppChannelSuite/TestATaskWhoseConfigIsGoneIsCarriedInTheSessionTheBackendKeeps`,
+    `TestWhatsAppChannelSuite/TestATaskWhoseConfigIsGoneWithNoSessionIsTriedAgain`,
+    `TestWhatsAppChannelSuite/TestAnOptedOutPersonWhoseTaskConfigIsGoneFailsAsOptedOut`,
+    `TestWhatsAppChannelSuite/TestAFailedTemplateLookupOpensTheSessionWithoutTheTool`,
+    `TestWhatsAppChannelSuite/TestATemplateStillBeingSentWhenTheDeliveryStopsWaitingDeliversTheRun`,
     `TestWhatsAppChannelSuite/TestARetriedTaskReadsBackTheTemplateItsTurnSent`,
     `TestWhatsAppChannelSuite/TestARefusedTemplateDoesNotDeliverTheRun`,
     `TestWhatsAppChannelSuite/TestAnOptedOutPersonPastTheWindowRunsNoTurn`,

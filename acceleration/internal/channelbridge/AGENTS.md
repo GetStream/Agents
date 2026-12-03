@@ -162,11 +162,15 @@ send_whatsapp_template (session, a WhatsApp thread whose binding lists templates
 - **Past WhatsApp's 24-hour window only a template goes out** (AI-4558).
   - **Free text is not sent.** Meta refuses free text to a person who last wrote over 24 hours ago, with error 131047. So `reply` sends none, and `Send` returns `ErrOutsideWindow`. `Reply` drops the reply and logs no failure, as it does for a person who opted out. A reply inside the window is sent as before.
   - **Before a scheduled turn.** `Reachable` takes the bindings of the agent that would write the turn's reply. Past the window, it returns `ErrOutsideWindow` when the bindings let the agent send no template (`Templates`), so no turn is paid for. When they let it send one, `templateOnly` is true.
-  - **In the turn.** The delivery tells the turn that only `send_whatsapp_template` reaches the person. A session the backend keeps open on the thread is not offered that tool, so the delivery refuses the task there before the turn (`outside_window`).
-  - **After the turn.** The run is delivered when the turn sent a template (`Session.FollowUpSentTemplate`). The mark is kept on the reply's message as `support_template_sent`, so a retry reads it back. When the line refuses the text of a turn that sent a template, the run is still delivered, and the refusal is logged at warn.
+  - **In the turn.** The delivery tells the turn that only `send_whatsapp_template` reaches the person. A session the backend keeps open on the thread does not have that tool, so the delivery refuses the task there before the turn (`outside_window`). A tool with the same name that the session's caller declared does not count, because the router cannot see whether it reached the person (`Session.SendsTemplates`). A task whose config is gone is still carried out in a session the backend keeps on the thread.
+  - **After the turn.** The run is delivered when the turn sent a template (`Session.FollowUpSentTemplate`).
+    - The mark is saved on the reply's message as `support_template_sent`, so a retry reads it back.
+    - The delivery waits for a template that is still being sent.
+    - Meta can take a template after an error has ended the reply. That template counts too, but only in memory: the message was already saved without the mark, so a retry on a conversation opened again does not see it.
+    - If the line refuses the text of a turn that sent a template, the run is still delivered, and the refusal is logged at warn.
   - **Example.** A task about order 1234 comes due two days after the person last wrote. The agent sends `jaspers_market_order_confirmation_v1`, its «Done.» stays in the thread channel, and the run is `delivered_to` `whatsapp`.
   - **Check.**
-    - `go test -tags integration -run 'TestWhatsAppChannelSuite/(TestATask|TestARetriedTask|TestAReplyPastTheWindow|TestAWhatsAppThreadTaskPastTheWindow|TestATemplateThatWentOut|TestARefusedTemplate|TestAnOptedOutPersonPastTheWindow)' ./internal/api`
+    - `go test -tags integration -run 'TestWhatsAppChannelSuite/(TestATask|TestARetriedTask|TestAReplyPastTheWindow|TestAWhatsAppThreadTaskPastTheWindow|TestATemplateThatWentOut|TestATemplateStillBeingSent|TestARefusedTemplate|TestAnOptedOutPerson(PastTheWindow|WhoseTaskConfig))' ./internal/api`
     - `go test -run TestTemplateSentSuite ./internal/conversation`
 - **A reply's files go as links** (T62a): `conversation.FinishedReply.Files` are appended to the text, one URL a line after a blank line (`withFiles`), on every provider; a reply that is only files is handed over too. Native media per provider is a later ticket.
 - **No text and no author in logs.** They are a person's.

@@ -549,6 +549,21 @@ func (s *WhatsAppChannelSuite) TestTheTemplatesOfAnotherLineAreNotOffered() {
 	s.Equal([]string{}, s.everyToolOffered())
 }
 
+// A failed read of the line's templates opens the session without send_whatsapp_template, and the
+// person's message is still answered. Defect caught: the session refused for an optional tool, so
+// a slow Postgres leaves the person with no answer.
+func (s *WhatsAppChannelSuite) TestAFailedTemplateLookupOpensTheSessionWithoutTheTool() {
+	unit := s.templateLine(s.digits(), confirmationTemplate)
+	// The session's connectors read the line's connection first, and the template lookup
+	// (Bridge.Templates) reads it next. The log line below shows the failure hit the lookup.
+	s.failQueriesAfter("id = '"+s.config.Connectors[0].Connection.ConnectionID+"'", 1, 1)
+
+	s.templateTurn(unit, "16505551234", 1)
+
+	s.Equal([]string{}, s.everyToolOffered())
+	s.Contains(s.logged.String(), "could not read the WhatsApp templates of a thread's line")
+}
+
 // toldTheTool fails unless a scheduling model was offered the tool called name with a description
 // holding needle.
 func (s *WhatsAppChannelSuite) toldTheTool(name, needle string) {

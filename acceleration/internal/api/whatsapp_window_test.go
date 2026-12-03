@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge"
@@ -195,6 +196,185 @@ func (s *WhatsAppChannelSuite) TestATaskPastTheWindowInASessionTheBackendKeepsIs
 	s.Never(func() bool { return len(s.meta.sent()) > 1 }, dropped, 20*time.Millisecond, "only the reply to the schedule went out")
 }
 
+// A session the backend keeps on the thread with a tool of its own called send_whatsapp_template
+// is refused before the turn past the window too, since the router cannot see whether that tool
+// reached the person. Defect caught: the check reading only the tool's name, so the turn is paid
+// for and the run still ends outside_window.
+func (s *WhatsAppChannelSuite) TestATaskPastTheWindowInASessionWithACallersTemplateToolRunsNoTurn() {
+	task, channel := s.templateTask(s.digits(), "16505551234", confirmationTemplate)
+	s.pastTheWindow(channel)
+	s.config.ToolGroups = []store.ToolGroup{{Name: "templates", Tools: []string{"send_whatsapp_template"}}}
+	s.Require().NoError(s.store.AgentConfigs.Update(context.Background(), &s.config))
+	s.serverClient.createSession(CreateSessionRequest{Agent: &s.config.Name, AgentId: &channel,
+		Tools: &[]SessionTool{{Name: "send_whatsapp_template", Description: "Sends the person a WhatsApp template."}}})
+	before := s.scheduledTurns()
+
+	_, _, err := s.deliverTask(task)
+
+	s.failedAs(err, scheduling.ReasonOutsideWindow, true)
+	s.Equal(before, s.scheduledTurns(), "no turn ran")
+}
+
+// deleteConfig deletes the test's agent config, as its customer can while a task made with it is
+// still due.
+func (s *WhatsAppChannelSuite) deleteConfig() {
+	s.Require().NoError(s.store.AgentConfigs.Delete(context.Background(), s.customerID(), s.config.ID))
+}
+
+// A session the backend keeps on the thread carries a task whose config is gone, as it did before
+// templates: the delivery reads the config only to open a session or, past the window, for the
+// line's templates. Defect caught: the config read first, so the run fails and is tried again
+// though the running session could carry it.
+func (s *WhatsAppChannelSuite) TestATaskWhoseConfigIsGoneIsCarriedInTheSessionTheBackendKeeps() {
+	task, channel := s.templateTask(s.digits(), "16505551234", confirmationTemplate)
+	held := s.serverClient.createSession(CreateSessionRequest{Agent: &s.config.Name, AgentId: &channel})
+	s.deleteConfig()
+
+	deliveredTo, sessionID, err := s.router.DeliverScheduledTask(context.Background(),
+		store.ClaimedScheduledTask{Task: task, Run: s.manualRun(task)})
+
+	s.Require().NoError(err)
+	s.Equal("whatsapp", deliveredTo)
+	s.Equal(held.Id, sessionID)
+}
+
+// A person who opted out fails the run for good even when the task's config is gone. Defect
+// caught: the missing config failing the run first, so it is tried again and again.
+func (s *WhatsAppChannelSuite) TestAnOptedOutPersonWhoseTaskConfigIsGoneFailsAsOptedOut() {
+	person := "16505551234"
+	task, _ := s.templateTask(s.digits(), person, confirmationTemplate)
+	s.Require().NoError(s.store.OptOuts.Insert(context.Background(), &store.OptOut{
+		CustomerID: s.customerID(), Recipient: "+" + person, Channel: "whatsapp", Source: "api",
+	}))
+	s.deleteConfig()
+
+	_, _, err := s.deliverTask(task)
+
+	s.failedAs(err, scheduling.ReasonUnreachable, true)
+}
+
+// Past the window, a task whose config is gone has no template to send, so it fails with
+// outside_window for good before the turn, as it did before templates. Defect caught: the missing
+// config failing the run as a store error, so it is tried again until its attempts run out.
+func (s *WhatsAppChannelSuite) TestATaskPastTheWindowWhoseConfigIsGoneFailsOutsideTheWindow() {
+	task, channel := s.templateTask(s.digits(), "16505551234", confirmationTemplate)
+	s.pastTheWindow(channel)
+	s.deleteConfig()
+
+	_, _, err := s.deliverTask(task)
+
+	s.failedAs(err, scheduling.ReasonOutsideWindow, true)
+	s.Zero(s.scheduledTurns())
+}
+
+// Past the window, a config the store fails to read is tried again, since the store may answer
+// the next attempt. Defect caught: the failure read as a config that lists no template, so the
+// run fails with outside_window for good.
+func (s *WhatsAppChannelSuite) TestATaskPastTheWindowWhoseConfigCannotBeReadIsTriedAgain() {
+	task, channel := s.templateTask(s.digits(), "16505551234", confirmationTemplate)
+	s.pastTheWindow(channel)
+	// The update drops the config from the cache, so the delivery reads it from Postgres.
+	s.Require().NoError(s.store.AgentConfigs.Update(context.Background(), &s.config))
+	s.failQueries(`FROM "agent_configs"`)
+
+	_, _, err := s.deliverTask(task)
+
+	s.Require().Error(err)
+	var failure *scheduling.Failure
+	s.False(errors.As(err, &failure) && failure.Final, "a final failure: %v", err)
+	s.Equal(scheduling.ReasonFailed, scheduling.ReasonOf(err))
+	s.Zero(s.scheduledTurns())
+}
+
+// Past the window, a line that cannot send a template is refused before the delivery waits for
+// the thread's turn, as before templates. Defect caught: the refusal left to the session check
+// after the lease, so the task waits for another turn and opens a session only to refuse it.
+func (s *WhatsAppChannelSuite) TestATaskPastTheWindowOnALineWithoutAWABADoesNotWaitForTheThread() {
+	task, channel := s.templateTask("", "16505551234", confirmationTemplate)
+	s.pastTheWindow(channel)
+	taken, err := s.takeThreadTurn(channel, "another-turn")
+	s.Require().NoError(err)
+	s.Require().True(taken)
+	s.T().Cleanup(func() { s.releaseThreadTurn(channel, "another-turn") })
+	answered := make(chan error, 1)
+	go func() {
+		_, _, err := s.deliverTask(task)
+		answered <- err
+	}()
+
+	select {
+	case err := <-answered:
+		s.failedAs(err, scheduling.ReasonOutsideWindow, true)
+	case <-time.After(deliveryWait):
+		s.FailNow("the delivery waited for the thread's turn")
+	}
+}
+
+// Inside the window, a task whose config is gone and that no session on the thread can carry fails
+// and is tried again, as before templates. Defect caught: the session opened on an empty config.
+func (s *WhatsAppChannelSuite) TestATaskWhoseConfigIsGoneWithNoSessionIsTriedAgain() {
+	task, _ := s.templateTask(s.digits(), "16505551234", confirmationTemplate)
+	s.deleteConfig()
+
+	_, _, err := s.deliverTask(task)
+
+	s.Require().Error(err)
+	s.ErrorIs(err, store.ErrNoAgentConfig, "the run fails on the gone config, not on a session opened without one")
+	var failure *scheduling.Failure
+	s.False(errors.As(err, &failure) && failure.Final, "a final failure: %v", err)
+	s.Zero(s.scheduledTurns())
+}
+
+// holdTemplates has the test's Meta keep its answer to every template send until the returned
+// release is called, which the test's cleanup also does.
+func (s *WhatsAppChannelSuite) holdTemplates() (release func()) {
+	held := make(chan struct{})
+	s.meta.mu.Lock()
+	s.meta.held = held
+	s.meta.mu.Unlock()
+	release = sync.OnceFunc(func() { close(held) })
+	s.T().Cleanup(release)
+	return release
+}
+
+// A template that Meta is still taking when the delivery stops waiting for the reply counts once
+// Meta has answered: the delivery waits for the send, and the run is delivered on WhatsApp. Defect
+// caught: the mark read while the send is in flight, so the run fails though the person gets the
+// template.
+func (s *WhatsAppChannelSuite) TestATemplateStillBeingSentWhenTheDeliveryStopsWaitingDeliversTheRun() {
+	task, channel := s.templateTask(s.digits(), "16505551234", confirmationTemplate)
+	s.pastTheWindow(channel)
+	s.planTool("send_whatsapp_template", orderCall(orderVariables))
+	window := s.router.replyWindow
+	s.router.replyWindow = time.Second
+	s.T().Cleanup(func() { s.router.replyWindow = window })
+	release := s.holdTemplates()
+	type answer struct {
+		deliveredTo string
+		err         error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		_, deliveredTo, err := s.deliverTask(task)
+		answered <- answer{deliveredTo, err}
+	}()
+	s.Require().Eventually(func() bool { return len(s.templatesSent()) == 1 }, deliveryWait, 10*time.Millisecond,
+		"the template was never sent")
+	s.Never(func() bool { return len(answered) > 0 }, 2*s.router.replyWindow, 20*time.Millisecond,
+		"the delivery answered while the template was still being sent")
+
+	release()
+
+	select {
+	case got := <-answered:
+		s.Require().NoError(got.err)
+		s.Equal("whatsapp", got.deliveredTo)
+	case <-time.After(deliveryWait):
+		s.FailNow("the delivery never answered")
+	}
+	s.Len(s.templatesSent(), 1)
+}
+
 // A person who opted out is refused before the turn past the window too, on a line that can send
 // templates. Defect caught: the window checked before the opt-out, so a turn is paid for that may
 // send nothing.
@@ -274,4 +454,23 @@ func (s *WhatsAppChannelSuite) TestAReplyPastTheWindowIsNotSent() {
 	s.True(errors.Is(sendErr, channelbridge.ErrOutsideWindow), "%v", sendErr)
 	s.Len(s.meta.sent(), 1)
 	s.NotContains(s.logged.String()[logged:], "could not send a reply to its external thread")
+}
+
+// Past the window, a session the delivery opens whose template lookup fails is tried again, since
+// the store may answer the next attempt. Defect caught: the session opened without the tool after
+// a passing store blip, so the run fails with outside_window for good.
+func (s *WhatsAppChannelSuite) TestATaskPastTheWindowWhoseTemplateLookupFailsIsTriedAgain() {
+	task, channel := s.templateTask(s.digits(), "16505551234", confirmationTemplate)
+	s.pastTheWindow(channel)
+	// Reachable reads the line's connection twice, the session's connectors once, and the
+	// template lookup (Bridge.Templates) next.
+	s.failQueriesAfter("id = '"+s.config.Connectors[0].Connection.ConnectionID+"'", 3, 1)
+
+	_, _, err := s.deliverTask(task)
+
+	s.Require().Error(err)
+	var failure *scheduling.Failure
+	s.False(errors.As(err, &failure) && failure.Final, "a final failure: %v", err)
+	s.Zero(s.scheduledTurns())
+	s.Contains(s.logged.String(), "could not read the WhatsApp templates of a thread's line")
 }
