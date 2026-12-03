@@ -277,9 +277,6 @@ func Run(ctx context.Context, sc Scenario, opts RunOptions) (ScenarioReport, err
 	traceMu.Unlock()
 
 	report := Evaluate(sc, call.ID, traceCopy)
-	if runErr != nil {
-		report.Passed = false
-	}
 
 	if opts.OutDir != "" {
 		dir := filepath.Join(opts.OutDir, sc.Name)

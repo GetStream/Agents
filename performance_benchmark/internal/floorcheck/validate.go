@@ -87,6 +87,7 @@ func Evaluate(sc Scenario, callID string, events []TraceEvent) ScenarioReport {
 	starts := make(map[string]int64, len(sc.Steps))
 	ends := make(map[string]int64, len(sc.Steps))
 	callerStarts := make(map[string]int64, len(sc.Steps))
+	var runErrors []string
 	for _, ev := range events {
 		switch ev.Kind {
 		case "step_start":
@@ -97,7 +98,22 @@ func Evaluate(sc Scenario, callID string, events []TraceEvent) ScenarioReport {
 			if _, ok := callerStarts[ev.Step]; !ok {
 				callerStarts[ev.Step] = ev.AtMs
 			}
+		case "run_error":
+			runErrors = append(runErrors, ev.Text)
 		}
+	}
+
+	if len(runErrors) > 0 {
+		report.Passed = false
+		report.Steps = append(report.Steps, StepReport{
+			ID:     "run",
+			Passed: false,
+			Assertions: []AssertionResult{{
+				Name:    "run_error",
+				Passed:  false,
+				Details: strings.Join(runErrors, "; "),
+			}},
+		})
 	}
 
 	for _, step := range sc.Steps {

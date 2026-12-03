@@ -183,6 +183,27 @@ func (s *FloorcheckSuite) TestEvaluateRejectsPreSpeechInterruptAsZeroLatency() {
 	s.False(report.Steps[0].Passed, "interrupt before caller_start must not satisfy must_interrupt/max_interrupt_ms")
 }
 
+func (s *FloorcheckSuite) TestEvaluateFailsWhenTraceHasRunError() {
+	sc := Scenario{
+		Name: "errored-run",
+		Steps: []Step{
+			{
+				ID:     "quiet_step",
+				Speak:  "hello",
+				Expect: Expect{MustNotInterrupt: true},
+			},
+		},
+	}
+	trace := []TraceEvent{
+		{AtMs: 1000, Kind: "step_start", Step: "quiet_step"},
+		{AtMs: 1200, Kind: "step_end", Step: "quiet_step"},
+		{AtMs: 1300, Kind: "run_error", Text: "timed out waiting for agent quiet"},
+	}
+	report := Evaluate(sc, "call-err", trace)
+	s.False(report.Passed, "replay must fail when trace contains a run_error event")
+	s.Equal("run_error", report.Steps[0].Assertions[0].Name)
+}
+
 type fakeMedia struct {
 	recv    chan transport.Frame
 	sendErr error

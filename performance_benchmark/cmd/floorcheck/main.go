@@ -70,6 +70,9 @@ func runCmd(args []string) int {
 		})
 		cancel()
 		if err != nil {
+			if report.Name != "" {
+				printReport(report)
+			}
 			fmt.Printf("ERROR %s: %v\n", sc.Name, err)
 			failed++
 			continue
