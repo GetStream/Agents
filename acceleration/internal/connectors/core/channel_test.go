@@ -189,6 +189,24 @@ func (s *ChannelSuite) TestAReplyMayNameAnInput() {
 	s.Require().NoError(err)
 }
 
+func (s *ChannelSuite) TestAReplyURLCannotNameAnOptionalInput() {
+	_, err := ParseManifest(minimal("inputs:\n  - name: workspace\n    pattern: \"[a-z]+\"\n    optional: true\n" +
+		strings.Replace(baseChannel, "/messages", "/{workspace}/messages", 1)))
+	s.ErrorContains(err, "channel.reply.url: {workspace} is an optional input, and a connection made without it has no value here: remove optional or the placeholder")
+}
+
+func (s *ChannelSuite) TestAReplyBodyCannotNameAnOptionalInput() {
+	_, err := ParseManifest(minimal("inputs:\n  - name: workspace\n    pattern: \"[a-z]+\"\n    optional: true\n" +
+		strings.Replace(baseChannel, `      text: "{text}"`, `      text: "{text} {workspace}"`, 1)))
+	s.ErrorContains(err, "channel.reply.body.text: {workspace} is an optional input, and a connection made without it has no value here: remove optional or the placeholder")
+}
+
+func (s *ChannelSuite) TestAReplyBodyMayNameARequiredInput() {
+	_, err := ParseManifest(minimal("inputs:\n  - name: workspace\n    pattern: \"[a-z]+\"\n" +
+		strings.Replace(baseChannel, `      text: "{text}"`, `      text: "{text} {workspace}"`, 1)))
+	s.NoError(err)
+}
+
 func (s *ChannelSuite) TestTheReplyTextIsNotInTheURL() {
 	err := s.variant("/messages", "/{text}")
 	s.ErrorContains(err, "channel.reply.url: {text} goes in the body, not the URL")

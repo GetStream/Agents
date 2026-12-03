@@ -991,6 +991,49 @@ func (s *AuthorizationsSuite) TestAConnectionOnABrokenRevisionGetsNoCredentialUn
 	s.NoError(err)
 }
 
+// optionalAccount is an optional input, the shape of WhatsApp's waba_id, for a fake built-in.
+const optionalAccount = "inputs:\n  - name: account\n    pattern: \"[0-9]{1,32}\"\n    optional: true\n"
+
+// A connection made without an optional input consents, resolves a credential, and a later
+// consent moves it to a newer revision with its inputs as they were: each of these reads the
+// connection through the manifest, which has to take the absent value.
+func (s *AuthorizationsSuite) TestAConnectionWithoutAnOptionalInputConsentsOnEveryRevision() {
+	connector := "fake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	s.builtinAtFake(connector, 1, optionalAccount)
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned(connector), &created))
+	s.Empty(created.Inputs)
+
+	s.connect(created.ID)
+	ref := core.ConnectionRef{CustomerID: s.customerID(), ConnectionID: created.ID}
+	_, err := s.resolver.Resolve(context.Background(), ref, core.CredentialRequest{})
+	s.Require().NoError(err)
+	s.builtinAtFake(connector, 2, optionalAccount+"  - name: region\n    enum: [eu, us]\n    optional: true\n")
+	s.connect(created.ID)
+
+	moved := s.get(created.ID)
+	s.Equal(2, moved.DefinitionRevision)
+	s.Empty(moved.Inputs)
+	s.Equal(ConnectionStatus(store.ConnectionConnected), moved.Status)
+	_, err = s.resolver.Resolve(context.Background(), ref, core.CredentialRequest{})
+	s.NoError(err)
+}
+
+// The same connection made with the value keeps it through the consent.
+func (s *AuthorizationsSuite) TestAConnectionWithAnOptionalInputKeepsItThroughAConsent() {
+	connector := "fake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	s.builtinAtFake(connector, 1, optionalAccount)
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections",
+		appOwned(connector, "account", "102290129340398"), &created))
+
+	s.connect(created.ID)
+
+	connected := s.get(created.ID)
+	s.Equal(map[string]string{"account": "102290129340398"}, connected.Inputs)
+	s.Equal(ConnectionStatus(store.ConnectionConnected), connected.Status)
+}
+
 func (s *AuthorizationsSuite) TestABeforeCompleteHookThatRefusesKeepsTheCodeFromTheProvider() {
 	id := s.connection("hooks:\n  before_complete: " + refusingHook + "\n")
 	alice := s.browser()

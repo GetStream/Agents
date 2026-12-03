@@ -5784,7 +5784,7 @@ type ConnectionRequest struct {
 	// ConnectorId A built-in, such as slack, or one of the app's own.
 	ConnectorId string `json:"connector_id"`
 
-	// Inputs Values for the connector's inputs, such as a region. One without a default is required, and each must match the connector's enum or pattern.
+	// Inputs Values for the connector's inputs, such as a region. An input without a default is required, unless the connector marks it optional. Each value must match the input's enum or pattern.
 	Inputs *map[string]string `json:"inputs,omitempty"`
 
 	// Label A name to tell connections apart by.
@@ -6124,12 +6124,15 @@ type ConnectorEventForward string
 
 // ConnectorInput defines model for ConnectorInput.
 type ConnectorInput struct {
-	// Default Used when the connection gives no value. An input without one is required.
+	// Default Used when the connection gives no value. An input without a default is required, unless optional is true.
 	Default *string `json:"default,omitempty"`
 
 	// Enum The values it may take. Absent when a pattern decides.
 	Enum *[]string `json:"enum,omitempty"`
 	Name string    `json:"name"`
+
+	// Optional If true, a connection can be created without this input. Such a connection has no value for it.
+	Optional *bool `json:"optional,omitempty"`
 
 	// Pattern A regular expression the whole value must match.
 	Pattern *string `json:"pattern,omitempty"`
