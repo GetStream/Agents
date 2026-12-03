@@ -2290,6 +2290,19 @@ func (s *ExtractSuite) TestAWideTableOfTwoColumnsReadsWithinItsDeadline() {
 	s.True(want == read.Pages[0].Text, "the table is its two columns, every row padded to them")
 }
 
+// A narrow table over its limit is refused before any row is written: the deadline, asked before
+// each row, is never asked.
+func (s *ExtractSuite) TestANarrowTableOverItsLimitIsRefusedBeforeItIsWritten() {
+	rows := [][]string{{"a", "b"}}
+	for range 100 {
+		rows = append(rows, nil)
+	}
+	// Each of the 101 rows is at least "|  |  |\n", 8 bytes.
+	_, err := tableWithin(&stopsAfter{Context: context.Background(), left: 0}, rows, 101*8-2)
+
+	s.Require().ErrorIs(err, errTableTooLong)
+}
+
 // tokensThroughTable is how many XML tokens a part holds up to and with the end of its first
 // table, the element named end. Its reader asks for the deadline once before each token.
 func (s *ExtractSuite) tokensThroughTable(data []byte, part, end string) int {
@@ -2361,6 +2374,7 @@ func (s *ExtractSuite) TestALegacyWordTableIsWrittenOnlyUntilTheDeadline() {
 	_, err = docMarkdown(&stopsAfter{Context: context.Background(), left: 1}, text)
 
 	s.Require().ErrorIs(err, context.DeadlineExceeded)
+	s.ErrorContains(err, "read the doc:")
 
 	// The last time the read asks for the deadline is between the last two rows of its table.
 	data := s.fixture("policies.doc")
