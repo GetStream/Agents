@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"slices"
 
 	"github.com/google/uuid"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/scheduling"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -32,6 +34,7 @@ import (
 //	  past WhatsApp's 24 h, the line has templates              the prompt says only a template reaches them
 //	lease the thread's turn (store.ChannelTurns.Take)           another turn: wait
 //	the session on the channel, else threadSpec on the task's config
+//	  past the window, the session has no send_whatsapp_template  outside_window, final, no turn
 //	  the organization may not pay                              its code, final
 //	  held to the end of the delivery (Session.Hold)
 //	Session.FollowUp("st_<run>"), wait for its reply            no_reply, reply_failed
@@ -107,6 +110,11 @@ func (s *Server) deliverOnThread(ctx context.Context, delivery scheduledDelivery
 				s.logger.Error("could not close a thread channel's session", "channel", thread.ChannelID, "session", found.ID(), "error", err)
 			}
 		}()
+	}
+	// Past the window only the template tool reaches the person, and a session the backend keeps
+	// on the thread is not offered it, so its turn would be paid for and reach nobody.
+	if templateOnly && !slices.Contains(found.Tools(), session.SendTemplateTool) {
+		return "", "", undeliveredFinally(scheduling.ReasonOutsideWindow, stack.Wrap(channelbridge.ErrOutsideWindow))
 	}
 	delivery.CommandID = replyCommand(found, delivery.CommandID, delivery.Earlier)
 	if err := refusedAgain(found, delivery); err != nil {

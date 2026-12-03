@@ -127,6 +127,22 @@ func (s *WhatsAppChannelSuite) TestATaskPastTheWindowOnALineWithoutAWABAIsRefuse
 	s.Zero(s.scheduledTurns())
 }
 
+// A session the backend keeps open on the thread is not offered send_whatsapp_template, so a
+// task past the window would run there with no way to reach the person. It is refused before the
+// turn, as a line without templates is. Defect caught: a paid turn that ends in outside_window.
+func (s *WhatsAppChannelSuite) TestATaskPastTheWindowInASessionTheBackendKeepsIsRefusedBeforeTheTurn() {
+	task, channel := s.templateTask(s.digits(), "16505551234", confirmationTemplate)
+	s.pastTheWindow(channel)
+	s.serverClient.createSession(CreateSessionRequest{Agent: &s.config.Name, AgentId: &channel})
+	before := s.scheduledTurns()
+
+	_, _, err := s.deliverTask(task)
+
+	s.failedAs(err, scheduling.ReasonOutsideWindow, true)
+	s.Equal(before, s.scheduledTurns(), "no turn ran")
+	s.Never(func() bool { return len(s.meta.sent()) > 1 }, dropped, 20*time.Millisecond, "only the reply to the schedule went out")
+}
+
 // The control inside the window: a task on a line with templates sends the agent's text, and the
 // turn is not told the window is closed.
 func (s *WhatsAppChannelSuite) TestATaskInsideTheWindowOnALineWithTemplatesSendsItsText() {
