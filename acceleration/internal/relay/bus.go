@@ -175,7 +175,8 @@ func New(options Options) (*Bus, error) {
 // Node is this process's identity on the bus.
 func (b *Bus) Node() string { return b.node }
 
-// EventChannel is the name of the Redis channel a session's frames travel on.
+// EventChannel is the name of the Redis channel the node holding a session answers on: the
+// session's frames, and its answers to attaches and refreshes.
 func (b *Bus) EventChannel() string { return b.events }
 
 // CommandChannel is the name of the Redis channel a watcher's requests travel on.
