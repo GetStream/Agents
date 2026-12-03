@@ -330,9 +330,11 @@ type ConnectorSettings struct {
 	// session.
 	OutputRetention string `yaml:"output_retention"`
 	// Templates are the approved WhatsApp message templates the agent may send through the
-	// whatsapp connector. They need Connection, the line's own connection. The router refuses
-	// them on any other connector. Nil sends no templates key. It is a pointer so that
-	// ConnectorSettings stays comparable with ==.
+	// whatsapp connector. The agent sends utility templates only: a listed template of another
+	// category, such as marketing, is accepted here and refused when the agent tries to send it.
+	// Templates need Connection, the line's own connection. The router refuses them on any other
+	// connector. Nil sends no templates key. It is a pointer so that ConnectorSettings stays
+	// comparable with ==.
 	Templates *[]TemplateSettings `yaml:"templates"`
 }
 

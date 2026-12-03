@@ -412,7 +412,8 @@ Each rule names the test that fails when it breaks. Suites: `SchedulerSuite`
       the thread's connection lists no `templates`, or that connection has no `waba_id`. A task
       whose config is gone has no binding, so it has none either. Only this case reads the config
       before the turn.
-  - A task whose config is gone is still carried out in a session the backend keeps on the thread.
+  - Inside the window, a task whose config is gone is still carried out in a session the backend
+      keeps on the thread.
   - Past WhatsApp's 24 h, on a line that can send a template (AI-4558):
     - The turn is told that only `send_whatsapp_template` reaches the person. Its text is not sent.
     - A session the backend keeps on the thread does not have that tool, so the delivery refuses
