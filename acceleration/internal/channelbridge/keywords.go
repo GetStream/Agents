@@ -170,7 +170,10 @@ func (b *Bridge) keyword(ctx context.Context, thread store.ChannelThread, queued
 	}
 	sending, cancel := context.WithTimeout(ctx, sendTimeout)
 	defer cancel()
-	err = b.send(sending, thread, reply)
+	out, err := b.connectionOf(sending, thread)
+	if err == nil {
+		err = b.send(sending, thread, out, reply)
+	}
 	var refused refusal
 	switch {
 	case errors.As(err, &refused):

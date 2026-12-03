@@ -78,6 +78,20 @@ func (s *TemplateCacheSuite) TestATemplateThatIsNotApprovedIsNotKept() {
 	s.False(found)
 }
 
+// A send that reads a template Meta paused since the cache kept it drops the kept one. Defect
+// caught: the next tool description still lists the template as it was before the pause.
+func (s *TemplateCacheSuite) TestATemplatePausedSinceItWasKeptIsDropped() {
+	cache := newTemplateCache()
+	cache.put(cacheKey("c1"), approvedTemplate)
+	paused := approvedTemplate
+	paused.Status = "PAUSED"
+
+	cache.put(cacheKey("c1"), paused)
+
+	_, found := cache.get(cacheKey("c1"))
+	s.False(found)
+}
+
 // A full cache holds maxCachedTemplates and still keeps the newest template. Defect caught: a
 // cache that grows with every connection the router serves.
 func (s *TemplateCacheSuite) TestAFullCacheStaysAtItsBound() {

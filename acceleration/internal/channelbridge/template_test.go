@@ -2,10 +2,13 @@ package channelbridge
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
@@ -40,10 +43,52 @@ func (s *TemplateAnswersSuite) TestTheLastPageHasNoNext() {
 
 // A next page on Graph's own host over HTTPS is followed as Meta wrote it.
 func (s *TemplateAnswersSuite) TestANextPageOnGraphIsFollowed() {
-	next, err := nextPage([]byte(`{"paging": {"next": "https://graph.facebook.com/v25.0/1/message_templates?after=MjQZD&name=a"}}`))
+	next, err := nextPage([]byte(`{"paging": {"next": "https://graph.facebook.com/v25.0/1/message_templates?name=a&after=MjQZD%3D"}}`))
 
 	s.Require().NoError(err)
-	s.Equal("https://graph.facebook.com/v25.0/1/message_templates?after=MjQZD&name=a", next)
+	s.Equal("https://graph.facebook.com/v25.0/1/message_templates?name=a&after=MjQZD%3D", next)
+}
+
+// A token in a next page's query is dropped, since the client sends its own in a header and an
+// error that names the URL would hold it. Defect caught: page 2 times out and the error, the log
+// and the model's tool result hold the line's token.
+func (s *TemplateAnswersSuite) TestATokenInANextPageIsDropped() {
+	next, err := nextPage([]byte(`{"paging": {"next": "https://graph.facebook.com/v25.0/1/message_templates?access_token=synthetic-token&after=MjQZD"}}`))
+
+	s.Require().NoError(err)
+	s.Equal("https://graph.facebook.com/v25.0/1/message_templates?after=MjQZD", next)
+}
+
+// A next page whose query cannot be read is refused, since the pair the reader would drop could
+// be the token, and the URL would then reach Meta, the error and the log with it. Defect caught:
+// the query is read with Query(), which drops an unreadable pair, so «access_token=...;x=1» keeps
+// the token.
+func (s *TemplateAnswersSuite) TestANextPageWhoseQueryCannotBeReadIsRefused() {
+	for _, query := range []string{"access_token=synthetic-token;x=1&after=b", "after=b&access_token=synthetic-token%zz", "after=b;access_token=synthetic-token"} {
+		next, err := nextPage([]byte(`{"paging": {"next": "https://graph.facebook.com/v25.0/1/message_templates?` + query + `"}}`))
+
+		s.Require().Error(err, query)
+		s.NotContains(err.Error(), "synthetic-token", query)
+		s.Empty(next, query)
+	}
+}
+
+// A request that fails names the host alone, whatever net/http says about the failure. Defect
+// caught: a redirect to a Location header that cannot be parsed, which net/http quotes in its
+// error, reaches the error, the log and the model's tool result.
+func (s *TemplateAnswersSuite) TestARequestThatFailsNamesOnlyTheHost() {
+	badLocation := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "https://other.example/%zz?marker=synthetic-marker")
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer badLocation.Close()
+
+	_, _, err := (&Bridge{}).metaRequest(context.Background(), http.DefaultClient, http.MethodGet, badLocation.URL+"/page?after=b", nil)
+
+	s.Require().Error(err)
+	s.NotContains(err.Error(), "synthetic-marker")
+	s.NotContains(err.Error(), "other.example")
+	s.Contains(err.Error(), strings.TrimPrefix(badLocation.URL, "http://"))
 }
 
 // The line's token goes with the next page, so a next page anywhere but Graph over HTTPS is

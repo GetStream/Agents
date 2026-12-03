@@ -65,13 +65,15 @@ func (c *templateCache) get(key templateKey) (whatsapptemplate.Template, bool) {
 }
 
 // put keeps template under key. A template Meta does not send now, such as a paused one, is not
-// kept, so the next call reads its status from Meta again.
+// kept, so the next call reads its status from Meta again. It also drops what the cache held
+// under key, since that is the template as it was before Meta paused it.
 func (c *templateCache) put(key templateKey, template whatsapptemplate.Template) {
-	if !template.Approved() {
-		return
-	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if !template.Approved() {
+		delete(c.entries, key)
+		return
+	}
 	now := time.Now()
 	if _, found := c.entries[key]; !found && len(c.entries) >= maxCachedTemplates {
 		c.makeRoom(now)

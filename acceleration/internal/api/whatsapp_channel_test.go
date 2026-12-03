@@ -65,6 +65,8 @@ type WhatsAppChannelSuite struct {
 	config     store.AgentConfig
 	// logged is what the router logged, at debug and up.
 	logged *lockedLog
+	// definitionReads counts the reads of a connector's definitions while a test has it count.
+	definitionReads *definitionReads
 }
 
 func TestWhatsAppChannelSuite(t *testing.T) {
@@ -83,6 +85,8 @@ func (s *WhatsAppChannelSuite) SetupSuite() {
 	s.channelProvider = func() string { return s.meta.server.Listener.Addr().String() }
 	s.logged = &lockedLog{}
 	s.logs = s.logged
+	s.definitionReads = &definitionReads{}
+	s.queryHooks = append(s.queryHooks, s.definitionReads)
 	// A delivery no agent answers goes to the test's destinations of unhandled events.
 	s.forwardHTTP = destinationClient()
 	// The model's fetch of a photo reads it where the test's Stream Chat says it stored it.
@@ -1340,6 +1344,11 @@ type fakeMeta struct {
 	templates     map[string][][]map[string]any
 	templateReads []url.Values
 	pagingHost    string
+	// pagingToken, when set, is the access_token each page's paging.next carries, as Graph's link
+	// carries a token sent in the query. A read of page dropFrom or later, when it is not zero, has
+	// its connection closed with no answer.
+	pagingToken string
+	dropFrom    int
 	// refusal, when set, is how the test's Graph answers a template's send: the message is not
 	// taken. textRefusal is the same for a text message. readRefusal, when set, is how it answers
 	// a read of the templates.
@@ -1357,10 +1366,12 @@ type fakeMeta struct {
 	dropAnswers int
 }
 
-// metaRefusal is an answer in which Meta refuses a send: its status and body.
+// metaRefusal is an answer in which Meta refuses a send: its status and body, and its
+// WWW-Authenticate challenge when not empty.
 type metaRefusal struct {
-	status int
-	body   string
+	status    int
+	body      string
+	challenge string
 }
 
 // metaMedia is one photo the fake's Graph serves (media): its lookup, GET /v25.0/{media id},
@@ -1570,6 +1581,7 @@ func (f *fakeMeta) listTemplates(w http.ResponseWriter, r *http.Request) {
 	authorized := r.Header.Get("Authorization") == f.authorization
 	f.templateReads = append(f.templateReads, r.URL.Query())
 	pages, host, refusal, hold := f.templates[r.PathValue("waba")], cmp.Or(f.pagingHost, "graph.facebook.com"), f.readRefusal, f.holdReads
+	token, dropFrom := f.pagingToken, f.dropFrom
 	f.mu.Unlock()
 	if hold != nil {
 		select {
@@ -1584,17 +1596,30 @@ func (f *fakeMeta) listTemplates(w http.ResponseWriter, r *http.Request) {
 	}
 	if refusal != nil {
 		w.Header().Set("Content-Type", "application/json")
+		if refusal.challenge != "" {
+			w.Header().Set("WWW-Authenticate", refusal.challenge)
+		}
 		w.WriteHeader(refusal.status)
 		_, _ = w.Write([]byte(refusal.body))
 		return
 	}
 	page, _ := strconv.Atoi(r.URL.Query().Get("after"))
+	if dropFrom > 0 && page >= dropFrom {
+		connection, _, err := http.NewResponseController(w).Hijack()
+		if err == nil {
+			_ = connection.Close()
+		}
+		return
+	}
 	answer := map[string]any{"data": []map[string]any{}}
 	if page < len(pages) {
 		answer["data"] = pages[page]
 	}
 	if page+1 < len(pages) {
 		next := url.Values{"after": {strconv.Itoa(page + 1)}}
+		if token != "" {
+			next.Set("access_token", token)
+		}
 		answer["paging"] = map[string]any{"next": "https://" + host + r.URL.Path + "?" + next.Encode()}
 	}
 	w.Header().Set("Content-Type", "application/json")

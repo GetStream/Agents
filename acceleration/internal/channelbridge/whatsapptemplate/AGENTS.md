@@ -28,10 +28,15 @@ caller: no answer says what Meta did  ErrUnconfirmed: no other template in its p
 
 | Template text | Key the agent gives | Sent to Meta |
 | --- | --- | --- |
-| body `Hi {{1}}` | `1` | body parameter, by its place |
+| body `Hi {{1}}` | `1` | body parameter, by its number |
 | body `Hi {{first_name}}` | `first_name` | body parameter with `parameter_name` |
-| text header `Our {{1}} is on!` | `header.1` | header parameter, by its place |
+| text header `Our {{1}} is on!` | `header.1` | header parameter, by its number |
 | text header `Hello {{first_name}}` | `header.first_name` | header parameter with `parameter_name` |
+
+Meta fills `{{n}}` with the n-th value of a component's list, so the values go in the order of
+their numbers, not where they stand in the text: `Order {{2}} for {{1}}` with `1` "Kanat" and `2`
+"1234" is sent as ["Kanat", "1234"], and the person reads «Order 1234 for Kanat». A variable that
+appears twice is sent once. Named values carry their name and keep the order of the text.
 
 A text header and the body both number their positional parameters from `{{1}}`, so the header's
 key carries `header.`. A named parameter has only lowercase letters and underscores, so the dot
