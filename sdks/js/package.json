@@ -100,5 +100,8 @@
     "react": {
       "optional": true
     }
+  },
+  "dependencies": {
+    "@stream-io/state-store": "^1.3.1"
   }
 }

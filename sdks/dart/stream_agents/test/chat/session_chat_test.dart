@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:stream_chat/stream_chat.dart' as stream;
 import 'package:test/test.dart';
 import 'package:stream_agents/src/chat/chat.dart';
@@ -92,6 +94,122 @@ void main() {
 
       expect(sessionOf(byCustomer).chat(), throwsArgumentError);
       byCustomer.close();
+    });
+  });
+
+  group('shownToolCall', () {
+    // Agent `a1`, the author of the agent's own replies, talking to `ada`.
+    late AgentSession session;
+
+    setUp(() {
+      session = AgentSession(
+        Session(id: 's1', createdAt: DateTime.utc(2026), agentId: 'a1'),
+        backend: agents.backend,
+        sessions: agents.sessions,
+      );
+    });
+
+    // A reply carrying one tool call step, as the router writes it and Stream Chat reads it.
+    stream.Message reply(
+      String author, {
+      String id = 'm1',
+      String name = '"name":"send_money",',
+      String status = 'awaiting_approval',
+      String target = '"target_user_id":"ada",',
+      String arguments = '"arguments":{"amount":5,"memo":"rent"},',
+    }) => stream.Message.fromJson(
+      jsonDecode(
+            '{"id":"$id","text":"","user":{"id":"$author"},'
+            '"support_runtime":{"command_id":"r1","turn_id":"t1"},'
+            '"attachments":[{"type":"ai_tool_call","id":"c1",'
+            '$name$target$arguments"status":"$status"}]}',
+          )
+          as Map<String, Object?>,
+    );
+
+    test('reads the agent\'s own reply: its tool, arguments, request and turn', () {
+      final shown = session.shownToolCall([reply('a1')], 'c1')!;
+
+      expect(shown.id, 'c1');
+      expect(shown.name, 'send_money');
+      expect(jsonDecode(shown.arguments!), {'amount': 5, 'memo': 'rent'});
+      expect(shown.requestId, 'r1');
+      expect(shown.turnId, 't1');
+    });
+
+    test('says the agent wrote the call and whom it waits for', () {
+      final shown = session.shownToolCall([reply('a1')], 'c1')!;
+
+      expect((shown.writtenBy, shown.targetUserId), ('a1', 'ada'));
+    });
+
+    test('never takes the arguments from a newer card another member posted', () {
+      final messages = [
+        reply('a1'),
+        reply('mallory', id: 'm2', arguments: '"arguments":{"amount":5000},'),
+      ];
+
+      expect(jsonDecode(session.shownToolCall(messages, 'c1')!.arguments!), {
+        'amount': 5,
+        'memo': 'rent',
+      });
+    });
+
+    test('reads the arguments of the agent\'s newest reply that shows the call', () {
+      final messages = [
+        reply('a1', arguments: '"arguments":{"amount":5},'),
+        reply('a1', id: 'm2', arguments: '"arguments":{"amount":7},'),
+      ];
+
+      expect(jsonDecode(session.shownToolCall(messages, 'c1')!.arguments!), {'amount': 7});
+    });
+
+    test('finds nothing when only another member shows the call', () {
+      expect(session.shownToolCall([reply('mallory')], 'c1'), isNull);
+    });
+
+    test('leaves alone a step that asks another user', () {
+      final shown = session.shownToolCall([reply('a1', target: '"target_user_id":"bob",')], 'c1');
+
+      expect(shown, isNull);
+    });
+
+    test('takes a step that asks nobody in particular as this user\'s', () {
+      final shown = session.shownToolCall([reply('a1', target: '"target_user_id":"",')], 'c1');
+
+      expect(shown, isNotNull);
+    });
+
+    test('finds nothing for a step no longer waiting', () {
+      expect(session.shownToolCall([reply('a1', status: 'completed')], 'c1'), isNull);
+    });
+
+    test('finds nothing for a step that names no tool', () {
+      expect(session.shownToolCall([reply('a1', name: '"name":"",')], 'c1'), isNull);
+    });
+
+    test('finds nothing while no user is signed in', () {
+      agents.clearUser();
+
+      expect(session.shownToolCall([reply('a1', target: '')], 'c1'), isNull);
+    });
+
+    test('finds nothing for another call', () {
+      expect(session.shownToolCall([reply('a1')], 'c2'), isNull);
+    });
+
+    test('reads arguments written as a string as null', () {
+      final shown = session.shownToolCall([
+        reply('a1', arguments: r'"arguments":"{\"amount\":5000}",'),
+      ], 'c1')!;
+
+      expect(shown.arguments, isNull);
+    });
+
+    test('reads arguments too long for the step to keep as null', () {
+      final shown = session.shownToolCall([reply('a1', arguments: '')], 'c1')!;
+
+      expect(shown.arguments, isNull);
     });
   });
 

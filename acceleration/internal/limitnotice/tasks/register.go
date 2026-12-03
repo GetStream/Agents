@@ -1,7 +1,7 @@
-package tasks
+package lntasks
 
 import (
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 // Deps supplies the handler dependencies for limitnotice tasks.
@@ -11,14 +11,14 @@ type Deps struct {
 }
 
 // Register binds limitnotice tasks and periodic schedules to reg.
-func Register(reg *async.Registry, deps Deps) {
+func Register(reg *tasks.Registry, deps Deps) {
 	if deps.Sender != nil {
-		async.Register(reg, &PostNoticeHandler{Sender: deps.Sender})
-		async.Register(reg, &SweepNoticesHandler{Sender: deps.Sender})
-		async.RegisterPeriodic(reg, "@every 1m", SweepNotices{})
+		tasks.Register(reg, &PostNoticeHandler{Sender: deps.Sender})
+		tasks.Register(reg, &SweepNoticesHandler{Sender: deps.Sender})
+		tasks.RegisterPeriodic(reg, "@every 1m", SweepNotices{})
 	}
 	if deps.Checker != nil {
-		async.Register(reg, &CheckAnomaliesHandler{Checker: deps.Checker})
-		async.RegisterPeriodic(reg, "@every 15m", CheckAnomalies{})
+		tasks.Register(reg, &CheckAnomaliesHandler{Checker: deps.Checker})
+		tasks.RegisterPeriodic(reg, "@every 15m", CheckAnomalies{})
 	}
 }

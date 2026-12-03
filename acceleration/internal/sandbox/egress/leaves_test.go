@@ -38,6 +38,26 @@ func (s *ProxySuite) TestOneSandboxsNewHostsLeaveAnotherSandboxsCertificatesKept
 	s.NotEqual(last, s.serialAs(churning, "n9.github.test"), "the sandbox that keeps the most gets no room for its new hosts")
 }
 
+// TestRunsOfOneSandboxShareItsShareOfKeptCertificates: each run gets a credential of its own,
+// and the certificates its handshakes kept count to the sandbox, as the next run's do. A sandbox
+// that names a new host in each run takes no room from another sandbox that keeps as many.
+func (s *ProxySuite) TestRunsOfOneSandboxShareItsShareOfKeptCertificates() {
+	s.proxy = httptest.NewServer(s.newProxy(s.store, func(options *egress.Options) { options.MaxLeaves = 4 }))
+	s.T().Cleanup(s.proxy.Close)
+	s.put(s.credential, egress.Record{Session: s.session, Sandbox: s.sandboxID,
+		Grants: []egress.Grant{s.grant(s.placeholder, "*.github.test")}})
+	api, uploads := s.serialAs(s.credential, "api.github.test"), s.serialAs(s.credential, "uploads.github.test")
+	broker, mount := s.sandboxBroker(s.session, "*.github.test")
+
+	for i := range 3 {
+		s.serialAs(s.runIn(broker, mount), fmt.Sprintf("n%d.github.test", i))
+		s.Require().NoError(broker.AfterRun(s.ctx))
+	}
+
+	s.Equal(api, s.serialAs(s.credential, "api.github.test"), "the other sandbox's oldest host keeps its certificate")
+	s.Equal(uploads, s.serialAs(s.credential, "uploads.github.test"), "the other sandbox's other host keeps its certificate")
+}
+
 // serialAs is the serial of the certificate a tunnel of credential's to host gets in its handshake.
 func (s *ProxySuite) serialAs(credential, host string) string {
 	conn, err := net.Dial("tcp", s.proxy.Listener.Addr().String())

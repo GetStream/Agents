@@ -356,6 +356,28 @@ describe("Client", () => {
       assert.equal(router.requestsTo("GET", "/v1/agents/calls").length, 2);
     });
 
+    it("says how long the router asked to be left, so a caller backs off as long as it should", async () => {
+      // A 429 for minting too many guests asks for most of an hour, past anything waited out here.
+      router.serve("POST", "/v1/agents/guests", {
+        status: 429,
+        headers: { "Retry-After": " 1800 " },
+        body: { error: { message: "too many guests from this address", type: "rate_limited", code: "rate_limited" } },
+      });
+      router.serve("GET", "/v1/agents/calls", { status: 502 });
+
+      await assert.rejects(() => api.post("/v1/agents/guests", { body: {} }), (raised: unknown) => {
+        assert.ok(raised instanceof RouterError);
+        assert.equal(raised.retryAfterMs, 1_800_000);
+        return true;
+      });
+      const once = new Client({ url: router.url, customerId: "local", maxRetries: 0 });
+      await assert.rejects(() => once.get("/v1/agents/calls"), (raised: unknown) => {
+        assert.ok(raised instanceof RouterError);
+        assert.equal(raised.retryAfterMs, undefined, "no wait was named");
+        return true;
+      });
+    });
+
     it("is not retried for a POST, which may already have done what it asked", async () => {
       router.serve("POST", "/v1/agents/sessions", { status: 503 });
 

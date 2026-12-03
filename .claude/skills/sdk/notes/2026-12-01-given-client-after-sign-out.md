@@ -6,12 +6,15 @@ naming the client's user; a client the SDK builds already needs a user.
 
 What the others need:
 
-- **Swift**: `chat()` in `core/Sources/StreamAgents/Chat.swift` and the video check in
-  `VoiceSession.swift` skip the check when `backend.user` is nil (`if let ..., let user =
-  backend.user`). Refuse a connected client when it is nil.
+- **Swift**: done. `chat()` and `VoiceSession.join()` both go through
+  `Backend.check(_:connectedAs:opening:)`, which refuses a client connected as anybody once no
+  user is set.
 - **Kotlin**: `AgentSession.open` in `Chat.kt` (`connected != null && user != null`) and the
   video check in `VoiceSession.kt` (`user != null &&`) do the same. Kotlin's `adopt` already
   refuses an unhanded client when no user is set.
-- **JavaScript**: check whether an app-given client is compared with the user at all.
+- **JavaScript**: done, with one deviation. `StreamPeers.sameUser` (`sdks/js/src/stream.ts`)
+  compares the app's client with the user set, and refuses one still connected once somebody
+  signed out and nobody else signed in. An app that never calls `setUser`, which only a local
+  router allows, is let be: the JavaScript tests and local examples hand over a client that way.
 
 Server-side SDKs hold no Stream clients and have nothing to change.

@@ -1,20 +1,20 @@
-// Package tasks defines typed async tasks for asynchronous image generation and posting.
-package tasks
+// Package imgtasks defines typed async tasks for asynchronous image generation and posting.
+package imgtasks
 
 import (
 	"context"
 	"time"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 const (
 	// TypeDrawImage generates an image for a queued image job (capped on the image-draw queue).
-	TypeDrawImage = "imagejobs:draw_image"
+	TypeDrawImage tasks.TaskType = "imagejobs:draw_image"
 	// TypePostImage uploads and posts a drawn image (or failure message) into Stream Chat.
-	TypePostImage = "imagejobs:post_image"
+	TypePostImage tasks.TaskType = "imagejobs:post_image"
 	// TypeProcessDue sweeps due image jobs for retry/recovery.
-	TypeProcessDue = "imagejobs:process_due"
+	TypeProcessDue tasks.TaskType = "imagejobs:process_due"
 
 	drawTimeout = 5 * time.Minute
 	drawRetries = 2
@@ -31,13 +31,13 @@ type DrawImage struct {
 	JobID string `json:"job_id,omitempty"`
 }
 
-func (DrawImage) TaskType() string   { return TypeDrawImage }
-func (DrawImage) Queue() async.Queue { return async.QueueImageDraw }
-func (DrawImage) Scope() async.Scope { return async.ScopeGlobal }
-func (DrawImage) TaskOptions() []async.Option {
-	return []async.Option{
-		async.WithTimeout(drawTimeout),
-		async.WithMaxRetry(drawRetries),
+func (DrawImage) TaskType() tasks.TaskType { return TypeDrawImage }
+func (DrawImage) Queue() tasks.Queue       { return tasks.QueueImageDraw }
+func (DrawImage) Scope() tasks.Scope       { return tasks.ScopeGlobal }
+func (DrawImage) TaskOptions() []tasks.Option {
+	return []tasks.Option{
+		tasks.WithTimeout(drawTimeout),
+		tasks.WithMaxRetry(drawRetries),
 	}
 }
 
@@ -46,26 +46,26 @@ type PostImage struct {
 	JobID string `json:"job_id,omitempty"`
 }
 
-func (PostImage) TaskType() string   { return TypePostImage }
-func (PostImage) Queue() async.Queue { return async.QueueImagePost }
-func (PostImage) Scope() async.Scope { return async.ScopeGlobal }
-func (PostImage) TaskOptions() []async.Option {
-	return []async.Option{
-		async.WithTimeout(postTimeout),
-		async.WithMaxRetry(postRetries),
+func (PostImage) TaskType() tasks.TaskType { return TypePostImage }
+func (PostImage) Queue() tasks.Queue       { return tasks.QueueImagePost }
+func (PostImage) Scope() tasks.Scope       { return tasks.ScopeGlobal }
+func (PostImage) TaskOptions() []tasks.Option {
+	return []tasks.Option{
+		tasks.WithTimeout(postTimeout),
+		tasks.WithMaxRetry(postRetries),
 	}
 }
 
 // ProcessDue sweeps due/unposted image jobs periodically.
 type ProcessDue struct{}
 
-func (ProcessDue) TaskType() string   { return TypeProcessDue }
-func (ProcessDue) Queue() async.Queue { return async.QueueImageDraw }
-func (ProcessDue) Scope() async.Scope { return async.ScopeGlobal }
-func (ProcessDue) TaskOptions() []async.Option {
-	return []async.Option{
-		async.WithTimeout(dueTimeout),
-		async.WithMaxRetry(dueRetries),
+func (ProcessDue) TaskType() tasks.TaskType { return TypeProcessDue }
+func (ProcessDue) Queue() tasks.Queue       { return tasks.QueueImageDraw }
+func (ProcessDue) Scope() tasks.Scope       { return tasks.ScopeGlobal }
+func (ProcessDue) TaskOptions() []tasks.Option {
+	return []tasks.Option{
+		tasks.WithTimeout(dueTimeout),
+		tasks.WithMaxRetry(dueRetries),
 	}
 }
 

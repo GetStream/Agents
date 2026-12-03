@@ -1,3 +1,5 @@
+import { StateStore } from "@stream-io/state-store";
+
 import {
   Backend,
   type BackendOptions,
@@ -7,13 +9,14 @@ import {
   type VerifiedToken,
 } from "./backend.js";
 import { Connections } from "./connections.js";
-import { ConfigurationError, errorOf, RouterError } from "./errors/index.js";
+import { ConfigurationError, errorOf, retryAfterMs, RouterError } from "./errors/index.js";
 import type { components, paths } from "./generated/api.js";
 import {
   ANONYMOUS_GUEST_REFUSED,
   browserStore,
   claimGuestUser,
   forgetGuest,
+  guestTokens,
   guestUser,
   type Guest,
   type GuestStore,
@@ -26,6 +29,7 @@ import { Router, type RouterOptions } from "./router.js";
 import { ScheduledTasks } from "./scheduled-tasks.js";
 import { Simulations } from "./simulations.js";
 import { SpendLimits } from "./spend-limits.js";
+import type { ClientState } from "./state-types.js";
 import { StreamPeers, type StreamClients } from "./stream.js";
 import { Teams } from "./teams.js";
 import { anySignal, Tools } from "./tools.js";
@@ -155,6 +159,24 @@ export class Client {
   readonly tools = new Tools();
   /** @internal The chat and video clients this client's sessions share. */
   readonly peers: StreamPeers;
+  /**
+   * Who this client acts for, as one value: `user` is the person `setUser` named, only an id
+   * for a client given no more than that, or undefined while nobody is signed in. For a page's
+   * header, or anything that must change when the person does:
+   *
+   * ```ts
+   * api.state.subscribeWithSelector(({ user }) => ({ user }), ({ user }) => show(user));
+   * ```
+   */
+  readonly state: StateStore<ClientState>;
+  /**
+   * What is told whose client this is now, each time that changes: the sessions opened on it.
+   * Held weakly, so a session nobody else holds, such as one never watched or closed, is not
+   * kept alive by the client it was opened on.
+   */
+  private readonly followers = new Set<{ deref(): UserFollower | undefined }>();
+  /** How many followers there may be before the ones gone are swept out. */
+  private sweepAt = 64;
 
   constructor(backend: Backend | BackendOptions = {}) {
     this.backend = backend instanceof Backend ? backend : new Backend(backend);
@@ -165,6 +187,9 @@ export class Client {
     this.teams = new Teams(this, this.spendLimits);
     this.connections = new Connections(this);
     this.peers = new StreamPeers(this.backend);
+    this.state = new StateStore<ClientState>(Object.freeze({ user: userOf(this.backend, undefined) }));
+    // Also a user changed on the backend itself, rather than through this client.
+    this.backend.onUserChange(() => this.userChanged());
   }
 
   /**
@@ -182,20 +207,29 @@ export class Client {
    *
    * Another user than the one set disconnects the Stream clients `session.chat()` and
    * `session.video()` built for the last one, which would go on receiving what was theirs; the
-   * next ones open once they are. The same user with a new token keeps them.
+   * next ones open once they are. The sessions this client opened as the last one let go of
+   * their conversations, as `detach` does, and say so: their `connection` is `disconnected`
+   * with `signed_out`. The same user with a new token keeps both.
    */
   setUser(user: StreamUser | string, token: TokenSource): Promise<void>;
-  /** Acts as a guest from `guestUser`, with the token it was minted with. */
+  /**
+   * Acts as a guest from `guestUser`, with the token it was minted with. One from a store is
+   * renewed through it once the router refuses that token or it is about to expire.
+   */
   setUser(guest: Guest): Promise<void>;
   async setUser(user: StreamUser | string | Guest, token?: TokenSource): Promise<void> {
     if (isGuest(user)) {
+      const renewing = token === undefined ? guestTokens(this, user) : undefined;
       // Only who they are goes on, never the token they carry, which would otherwise be sent to
       // Stream Chat and Video as a field of the user.
-      await this.backend.setUser({ id: user.id, ...(user.name ? { name: user.name } : {}) }, token ?? user.token);
+      await this.backend.setUser(
+        { id: user.id, ...(user.name ? { name: user.name } : {}) },
+        token ?? renewing ?? user.token,
+        { renewsGuest: renewing !== undefined },
+      );
     } else {
       await this.backend.setUser(user, token as TokenSource);
     }
-    this.peers.followUser();
   }
 
   /**
@@ -229,13 +263,55 @@ export class Client {
    * Forgets the user, which is what signing out is, and disconnects the Stream clients
    * `session.chat()` and `session.video()` built for them, so the device stops receiving their
    * messages and calls. It returns at once and the disconnect runs in the background; a client
-   * opened next waits for it, up to `timeoutMs`, and `disconnect` does too. A session asked for
-   * its channel or call again opens them on the clients of whoever is signed in by then. The
-   * clients the app gave with `use` stay connected.
+   * opened next waits for it, up to `timeoutMs`, and `disconnect` does too. The sessions this
+   * client opened as them let go of their conversations, which go on for the person's other
+   * devices: each one's `connection` is `disconnected` with `signed_out`, and it is carried on
+   * with `sessions.attach(id)` by whoever may. The clients the app gave with `use` stay
+   * connected.
    */
   clearUser(): void {
     this.backend.clearUser();
+  }
+
+  /**
+   * @internal Tells `follower` the id of whoever is signed in, the empty string for nobody, each
+   * time `setUser` or `clearUser` is called, until the returned function is called or nothing
+   * else holds `follower`.
+   */
+  onUser(follower: UserFollower): () => void {
+    if (this.followers.size >= this.sweepAt) {
+      for (const each of this.followers) {
+        if (!each.deref()) {
+          this.followers.delete(each);
+        }
+      }
+      this.sweepAt = Math.max(64, this.followers.size * 2);
+    }
+    // Hermes, React Native's engine, has no WeakRef: there a follower is held until it lets go,
+    // which a session does when it ends.
+    const held = typeof WeakRef === "function" ? new WeakRef(follower) : { deref: () => follower };
+    this.followers.add(held);
+    return () => {
+      this.followers.delete(held);
+    };
+  }
+
+  /** Whose client this is changed, or their token did: the state, the Stream clients and the sessions follow. */
+  private userChanged(): void {
+    const { user: before } = this.state.getLatestValue();
+    const user = userOf(this.backend, before);
+    if (user !== before) {
+      this.state.next(Object.freeze({ user }));
+    }
     this.peers.followUser();
+    for (const held of [...this.followers]) {
+      const follower = held.deref();
+      if (follower) {
+        follower.followUser(this.backend.userId);
+      } else {
+        this.followers.delete(held);
+      }
+    }
   }
 
   /**
@@ -370,7 +446,16 @@ export class Client {
   }
 
   private async send<T>(method: Method, template: string, options: unknown): Promise<T> {
-    const { path, query, body, signal, headers, idempotent, [ON_RETRY]: resending } = (options ?? {}) as {
+    const {
+      path,
+      query,
+      body,
+      signal,
+      headers,
+      idempotent,
+      [ON_RETRY]: resending,
+      [ON_ARRIVAL]: arrived,
+    } = (options ?? {}) as {
       path?: Record<string, string | number>;
       query?: Record<string, unknown>;
       body?: unknown;
@@ -378,6 +463,7 @@ export class Client {
       headers?: Record<string, string>;
       idempotent?: boolean;
       [ON_RETRY]?: () => void;
+      [ON_ARRIVAL]?: () => void;
     };
 
     const operation = `${method.toUpperCase()} ${template}`;
@@ -393,9 +479,12 @@ export class Client {
       }
     }
 
-    // The token the last attempt carried, so a 401 forgets that one and not a newer one.
+    // The token the last attempt carried, so a 401 forgets that one and not a newer one, and
+    // the user it was sent for, read before the token, so a 401 is retried only as them.
     let sent: string | undefined;
+    let sentFor = "";
     const attempt = async (): Promise<Response> => {
+      sentFor = this.backend.userId;
       const credentials = await this.backend.headers(anonymously);
       sent = credentials["Authorization"]?.replace(/^Bearer /, "");
       const request: RequestInit = {
@@ -415,9 +504,20 @@ export class Client {
       if (stops.length > 0) {
         request.signal = anySignal(stops);
       }
+      // Read before the request goes: a network that drops while it is on its way may have
+      // carried it, and saying offline by the time it fails proves nothing.
+      const offline = (globalThis as { navigator?: { onLine?: boolean } }).navigator?.onLine === false;
       try {
-        return await this.backend.request(url.toString(), request);
+        const response = await this.backend.request(url.toString(), request);
+        // A refusal is the router not acting on it, whatever it was refused for.
+        if (response.status < 400 || response.status >= 500) {
+          arrived?.();
+        }
+        return response;
       } catch (cause) {
+        if (!offline && !neverConnected(cause)) {
+          arrived?.();
+        }
         // The caller's own abort is theirs to see as it is: reported as a router that could
         // not be reached, a caller retrying those would send again what it just cancelled.
         if (signal?.aborted) {
@@ -455,7 +555,7 @@ export class Client {
       // is asked for a fresh one and the request sent once more. Once: a second refusal is the
       // token being wrong rather than old, and asking again would only ask the app's backend
       // the same question in a loop.
-      if (response.status === 401 && !refreshed && !anonymously && this.backend.expireToken(sent)) {
+      if (response.status === 401 && !refreshed && !anonymously && this.backend.expireToken(sent, sentFor)) {
         refreshed = true;
         await response.body?.cancel();
         continue;
@@ -539,6 +639,58 @@ export function onRetry(heard: () => void): Record<never, never> {
   return { [ON_RETRY]: heard };
 }
 
+const ON_ARRIVAL = Symbol("stream-agents.onArrival");
+
+/**
+ * @internal Request options that call `heard` once the request may have been acted on: any
+ * answer but a refusal (4xx), or a failure after the connection may have carried it, such as one
+ * dropped before the answer or a router too slow to begin one. A request whose connection never
+ * opened, or that was never sent because its token could not be had, never calls it.
+ */
+export function onArrival(heard: () => void): Record<never, never> {
+  return { [ON_ARRIVAL]: heard };
+}
+
+/**
+ * The failure codes of a connection that never opened, as Node names them: nothing was sent.
+ * A browser names none, so one there counts as never sent only when it said it was offline as
+ * the request started.
+ */
+const NEVER_CONNECTED: ReadonlySet<string> = new Set([
+  "ECONNREFUSED",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "ENETUNREACH",
+  "EHOSTUNREACH",
+  "UND_ERR_CONNECT_TIMEOUT",
+  // A certificate that did not verify: the handshake ended before anything was sent over it.
+  "CERT_HAS_EXPIRED",
+  "CERT_NOT_YET_VALID",
+  "CERT_REVOKED",
+  "DEPTH_ZERO_SELF_SIGNED_CERT",
+  "SELF_SIGNED_CERT_IN_CHAIN",
+  "UNABLE_TO_GET_ISSUER_CERT",
+  "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+]);
+
+/** The prefixes of Node's codes for a TLS handshake that failed, before any request went over it. */
+const HANDSHAKE_FAILED = ["ERR_SSL_", "ERR_TLS_"];
+
+/** Whether a failed fetch never opened its connection, so the router cannot have seen it. */
+function neverConnected(cause: unknown): boolean {
+  for (let at: unknown = cause; at instanceof Object; at = (at as { cause?: unknown }).cause) {
+    const code = (at as { code?: unknown }).code;
+    if (typeof code === "string" && (NEVER_CONNECTED.has(code) || HANDSHAKE_FAILED.some((prefix) => code.startsWith(prefix)))) {
+      return true;
+    }
+    if (at === (at as { cause?: unknown }).cause) {
+      break;
+    }
+  }
+  return false;
+}
+
 /** The answers that say the router could not take the request just now, rather than that it was wrong. */
 const TRANSIENT = new Set([429, 502, 503, 504]);
 
@@ -556,20 +708,6 @@ const MAX_RETRY_AFTER_MS = 30_000;
 function backoff(retries: number): number {
   const ceiling = Math.min(MAX_BACKOFF_MS, BASE_BACKOFF_MS * 2 ** retries);
   return ceiling / 2 + Math.random() * (ceiling / 2);
-}
-
-/** What the response's `Retry-After` asks for, in milliseconds, as seconds or as a date. */
-function retryAfterMs(response: Response): number | undefined {
-  const header = response.headers.get("Retry-After");
-  if (!header) {
-    return undefined;
-  }
-  const seconds = Number(header);
-  if (Number.isFinite(seconds)) {
-    return Math.max(0, seconds * 1000);
-  }
-  const at = Date.parse(header);
-  return Number.isNaN(at) ? undefined : Math.max(0, at - Date.now());
 }
 
 /** Waits, or rejects with the signal's reason as soon as it aborts. */
@@ -607,6 +745,26 @@ function fill(template: string, path: Record<string, string | number> | undefine
     }
     return encodeURIComponent(segment);
   });
+}
+
+/** @internal What a client tells whose client it is now: `followUser` with their id, or the empty string. */
+export interface UserFollower {
+  followUser(userId: string): void;
+}
+
+/**
+ * Who `backend` acts for: the person `setUser` named, only an id when that is all it was given,
+ * or undefined for nobody. `before` itself when it still says the same.
+ */
+function userOf(backend: Backend, before: ClientState["user"]): ClientState["user"] {
+  const named = backend.identity;
+  if (named) {
+    return named;
+  }
+  if (!backend.userId) {
+    return undefined;
+  }
+  return before?.id === backend.userId ? before : Object.freeze({ id: backend.userId });
 }
 
 /** Whether `setUser` was handed a guest, which carries the token it was minted with. */

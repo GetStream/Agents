@@ -88,7 +88,8 @@ agents.use(chatClient)
 agents.use(streamVideo)
 ```
 
-One connected as somebody other than the user `setUser` named is refused. Beside a customer id,
+One connected as somebody other than the user `setUser` named is refused, and so is one still
+connected once no user is set, as after signing out: it can only be the last user's. Beside a customer id,
 `apiKey:` is Stream's alone: the router is still reached by customer id, and chat and video
 connect with the key.
 

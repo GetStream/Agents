@@ -1,4 +1,4 @@
-package tasks_test
+package simtasks_test
 
 import (
 	"context"
@@ -7,9 +7,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async/asynctest"
-	simtasks "github.com/GetStream/Vision-Agents/acceleration/internal/simulation/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/simulation/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks/taskstest"
 )
 
 type fakeExecutor struct {
@@ -22,19 +22,19 @@ func (f *fakeExecutor) ExecuteAsyncRun(_ context.Context, customerID, runID stri
 }
 
 func TestSimulationTasksWithAsynctest(t *testing.T) {
-	tr := asynctest.New(t)
+	tr := taskstest.New(t)
 	fake := &fakeExecutor{}
 	simtasks.Register(tr.Registry(), simtasks.Deps{Executor: fake})
 
-	_, err := async.Enqueue(context.Background(), tr, simtasks.RunSimulation{
+	_, err := tasks.Enqueue(context.Background(), tr, simtasks.RunSimulation{
 		CustomerID: "cust-1",
 		RunID:      "run-42",
 	})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"cust-1:run-42"}, fake.runs)
 
-	recs := asynctest.Recorded[simtasks.RunSimulation](tr)
+	recs := taskstest.Recorded[simtasks.RunSimulation](tr)
 	require.Len(t, recs, 1)
-	assert.Equal(t, async.QueueSimulations, recs[0].Queue)
-	assert.Equal(t, async.ScopeShard, recs[0].Scope)
+	assert.Equal(t, tasks.QueueSimulations, recs[0].Queue)
+	assert.Equal(t, tasks.ScopeShard, recs[0].Scope)
 }

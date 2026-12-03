@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
+import { StateStore } from "@stream-io/state-store";
+
 import {
   AgentChat,
-  AgentChatStore,
   agentChatTransport,
+  type AgentChatState,
   type AgentTransportActivity,
   type AgentTransportFeed,
   type AgentTransportRequest,
@@ -13,7 +15,8 @@ import {
   Client,
   RouterError,
   Session,
-  SocketConnection,
+  type Schemas,
+  type SessionState,
   Tools,
   type CreateResponseOptions,
   type ToolDecision,
@@ -24,30 +27,9 @@ import { until } from "./stream-chat.js";
 
 type Message = { id: string; text?: string; reasoning?: unknown; ai_generated?: boolean; generating?: boolean; interrupted?: boolean };
 
-/** A `get`/`subscribe` store, as `session.state` and `session.conversation` are. */
-function store<T extends object>(initial: T) {
-  let value = initial;
-  const listeners = new Set<() => void>();
-  return {
-    get: () => value,
-    subscribe: (listener: () => void) => {
-      listeners.add(listener);
-      return () => void listeners.delete(listener);
-    },
-    set(patch: Partial<T>) {
-      value = { ...value, ...patch };
-      for (const listener of [...listeners]) listener();
-    },
-  };
-}
-
 class FakeSession {
   /** The channel a kept conversation is written into, which an incognito session has none of. */
   conversationId = "agent:kept";
-  /** What the router answered when it opened the session: the agent writes as agent_id. */
-  readonly created = { agent_id: "agent-1" };
-  voice = { started: false };
-  live = true;
   deleted = 0;
   closed = 0;
   detached = 0;
@@ -56,10 +38,47 @@ class FakeSession {
   failChat: Error | undefined;
   readonly asked: { text: string; options: CreateResponseOptions }[] = [];
   readonly decided: { id: string; answer: ToolDecision }[] = [];
-  approvals: { id: string }[] = [];
-  readonly state = store<{ kind: string; skills: readonly string[] }>({ kind: "idle", skills: [] });
-  readonly conversation = store({ failure: "", failureContext: "", failureAt: 0 });
-  readonly connection = new SocketConnection({ kind: "connected" });
+  /** Whether the agent is on the call by this client's doing, as a real session's voice says. */
+  readonly voice = { startedHere: false };
+  /** What a session publishes, here moved by hand. The agent writes as `agent_id`. */
+  readonly state = new StateStore<SessionState>({
+    session: { agent_id: "agent-1", user_id: "john", call_id: "" } as Schemas["Session"],
+    connection: { kind: "connected" },
+    turns: [],
+    toolCalls: new Map(),
+    approvals: [],
+    activity: { kind: "idle", skills: [] },
+    failure: undefined,
+    isOnCall: false,
+    speech: undefined,
+    isAwaitingSpeech: false,
+  });
+
+  /** The channels the conversation is shown from, which a real session drops rewound messages from. */
+  readonly pruned = new Set<unknown>();
+  prunes(channel: unknown) {
+    this.pruned.add(channel);
+    return () => void this.pruned.delete(channel);
+  }
+
+  /** Whether the session asks the person about the call `id`, as a real one reads its working data. */
+  asks(id: string) {
+    return this.state.getLatestValue().approvals.some((request) => request.id === id);
+  }
+
+  /** What the agent is doing now. */
+  does(kind: SessionState["activity"]["kind"], skills: readonly string[] = []) {
+    this.state.partialNext({ activity: { kind, skills } });
+  }
+  /** The agent reported something going wrong, or with no message, works again. */
+  fails(message = "", context = "", at = 0) {
+    this.state.partialNext({ failure: message ? { message, code: "", context, at } : undefined });
+  }
+  /** The session's socket dropped for good. */
+  drop() {
+    this.state.partialNext({ connection: { kind: "disconnected", reason: "ended" } });
+  }
+
   readonly responses = {
     create: async (text: string, options: CreateResponseOptions = {}) => {
       if (this.failCreate) throw this.failCreate;
@@ -164,7 +183,7 @@ class ChannelV10 {
   readonly messagePaginator = {
     pageSize: 0,
     lastQueryError: undefined as Error | undefined,
-    state: new AgentChatStore<{ items: Message[] | undefined; hasMoreTail: boolean }>({ items: undefined, hasMoreTail: false }),
+    state: new StateStore<{ items: Message[] | undefined; hasMoreTail: boolean }>({ items: undefined, hasMoreTail: false }),
     get hasMoreTail() {
       return this.state.getLatestValue().hasMoreTail;
     },
@@ -211,82 +230,6 @@ function opener(channel: unknown) {
   return { open, opened, sessions };
 }
 
-describe("AgentChatStore", () => {
-  it("tells a selector's handler at once, then only when what it picks changed", () => {
-    const store = new AgentChatStore({ count: 0, label: "a" });
-    const seen: number[] = [];
-    store.subscribeWithSelector(({ count }) => ({ count }), ({ count }) => seen.push(count));
-
-    store.partialNext({ label: "b" });
-    store.partialNext({ count: 1 });
-    store.partialNext({ count: 1 });
-
-    assert.deepEqual(seen, [0, 1]);
-  });
-
-  it("tells a selector's handler when what it picks shrank, though every value left is the same", () => {
-    const store = new AgentChatStore<{ items: readonly string[] }>({ items: ["a", "b"] });
-    const seen: (readonly string[])[] = [];
-    store.subscribeWithSelector(({ items }) => items, (items) => seen.push(items));
-
-    store.partialNext({ items: ["a"] });
-
-    assert.deepEqual(seen, [["a", "b"], ["a"]]);
-  });
-
-  it("leaves every handler on the latest value when one sets another, rather than an older one after it", () => {
-    const store = new AgentChatStore({ count: 0 });
-    store.subscribe(({ count }) => {
-      if (count === 1) store.partialNext({ count: 2 });
-    });
-    const seen: number[] = [];
-    store.subscribe(({ count }) => seen.push(count));
-
-    store.partialNext({ count: 1 });
-
-    assert.deepEqual(seen, [0, 2]);
-    assert.equal(store.getLatestValue().count, 2);
-  });
-
-  it("reports a handler that throws and tells the ones after it, so the code setting the value carries on", () => {
-    const reported: unknown[] = [];
-    const global = globalThis as { reportError?: ((error: unknown) => void) | undefined };
-    const before = global.reportError;
-    global.reportError = (error) => reported.push(error);
-    try {
-      const store = new AgentChatStore({ count: 0 });
-      store.subscribe(({ count }) => {
-        if (count > 0) throw new Error("the page's mistake");
-      });
-      const seen: number[] = [];
-      store.subscribe(({ count }) => seen.push(count));
-
-      store.partialNext({ count: 1 });
-
-      assert.deepEqual(seen, [0, 1]);
-      assert.match(String(reported[0]), /the page's mistake/);
-    } finally {
-      if (before) {
-        global.reportError = before;
-      } else {
-        delete global.reportError;
-      }
-    }
-  });
-
-  it("can be followed through its own getLatestValue and subscribe handed over unbound, as useSyncExternalStore calls them", () => {
-    const store = new AgentChatStore({ count: 0 });
-    const { getLatestValue, subscribe } = store;
-    let told = 0;
-
-    subscribe(() => told++);
-    store.partialNext({ count: 1 });
-
-    assert.equal(told, 2);
-    assert.equal(getLatestValue().count, 1);
-  });
-});
-
 describe("AgentChat", () => {
   it("opens no session for a new conversation until it is asked something", async () => {
     const channel = new ChannelV9();
@@ -302,7 +245,7 @@ describe("AgentChat", () => {
     assert.deepEqual(opened, [undefined]);
     assert.deepEqual(sessions[0]?.asked, [{ text: "Hi", options: { reasoningEffort: "high", requestId: "q1" } }]);
     const state = chat.state.getLatestValue();
-    assert.equal(state.usedSessionId, "new-1");
+    assert.deepEqual([state.isUsed, chat.id], [true, "new-1"]);
     assert.deepEqual(
       state.messages.map((message) => message.id),
       ["q1"],
@@ -322,7 +265,7 @@ describe("AgentChat", () => {
     const state = chat.state.getLatestValue();
     assert.equal(state.isLoaded, true);
     assert.equal(state.hasOlderMessages, true);
-    assert.equal(state.usedSessionId, undefined);
+    assert.equal(state.isUsed, false);
   });
 
   describe("decide", () => {
@@ -440,7 +383,7 @@ describe("AgentChat", () => {
       const { open, sessions } = opener(channel);
       const chat = new AgentChat<Message>({ sessionId: "s1", open });
       await chat.prepare();
-      sessions[0]!.approvals = [{ id: "call_1" }];
+      sessions[0]!.state.partialNext({ approvals: [{ id: "call_1" }] as unknown as SessionState["approvals"] });
 
       await chat.decide("call_1", { allowed: true });
 
@@ -487,11 +430,24 @@ describe("AgentChat", () => {
     const { open, sessions } = opener(new ChannelV9());
     const chat = new AgentChat<Message>({ sessionId: "s1", open });
     await chat.prepare();
-    sessions[0]!.voice.started = true;
+    sessions[0]!.voice.startedHere = true;
+    sessions[0]!.state.partialNext({ isOnCall: true });
 
     await chat.close();
 
     assert.deepEqual([sessions[0]?.closed, sessions[0]?.detached], [1, 0]);
+  });
+
+  it("lets go of a kept session on a call another device started, which is that device's to end", async () => {
+    const { open, sessions } = opener(new ChannelV9());
+    const chat = new AgentChat<Message>({ sessionId: "s1", open });
+    await chat.prepare();
+    // The person started voice on their phone after this page opened the conversation.
+    sessions[0]!.state.partialNext({ isOnCall: true });
+
+    await chat.close();
+
+    assert.deepEqual([sessions[0]?.closed, sessions[0]?.detached], [0, 1]);
   });
 
   it("closing a chat that never opened anything does nothing, and it stays closed", async () => {
@@ -521,12 +477,12 @@ describe("AgentChat", () => {
 
     await assert.rejects(chat.send("Hi"), /refused/);
     assert.equal(sessions[0]?.deleted, 1);
-    assert.equal(chat.state.getLatestValue().usedSessionId, undefined);
+    assert.equal(chat.state.getLatestValue().isUsed, false);
     assert.equal(chat.state.getLatestValue().session, undefined);
 
     channels[1]!.latest = [{ id: "q2", text: "Hi again" }];
     await chat.send("Hi again");
-    assert.equal(chat.state.getLatestValue().usedSessionId, "new-2");
+    assert.deepEqual([chat.state.getLatestValue().isUsed, chat.id], [true, "new-2"]);
     assert.deepEqual(
       chat.state.getLatestValue().messages.map((message) => message.id),
       ["q2"],
@@ -546,7 +502,7 @@ describe("AgentChat", () => {
 
     await assert.rejects(chat.send("Hi", { requestId: "q1" }), /network/);
     assert.equal(sessions[0]?.deleted, 0);
-    assert.equal(chat.state.getLatestValue().usedSessionId, "new-1");
+    assert.deepEqual([chat.state.getLatestValue().isUsed, chat.id], [true, "new-1"]);
 
     sessions[0]!.failCreate = undefined;
     await chat.send("Hi", { requestId: "q1" });
@@ -644,7 +600,7 @@ describe("AgentChat", () => {
     await chat.close();
 
     assert.equal(session.id, "new-1");
-    assert.equal(chat.state.getLatestValue().usedSessionId, "new-1");
+    assert.deepEqual([chat.state.getLatestValue().isUsed, chat.id], [true, "new-1"]);
     assert.deepEqual([sessions[0]?.detached, sessions[0]?.deleted], [1, 0]);
   });
 
@@ -660,23 +616,76 @@ describe("AgentChat", () => {
     assert.equal(sessions[0]?.interrupts, 1);
   });
 
+  it("follows a part of the session's state through every session the conversation is held in", async () => {
+    const { open, sessions } = opener(new ChannelV9());
+    const chat = new AgentChat<Message>({ sessionId: "s1", open });
+    const seen: string[] = [];
+    const stop = chat.subscribeToSession(
+      ({ activity }) => ({ activity }),
+      ({ activity }) => seen.push(activity.kind),
+    );
+    assert.deepEqual(seen, [], "there is no session yet");
+
+    await chat.prepare();
+    sessions[0]!.does("responding");
+    assert.deepEqual(seen, ["idle", "responding"]);
+
+    // Dropped for good, the conversation moves to a new session: that one is followed, from
+    // where it is, and the old one no longer.
+    sessions[0]!.drop();
+    await chat.send("Still there?");
+    sessions[0]!.does("working", ["search"]);
+    sessions[1]!.does("listening");
+    assert.deepEqual(seen, ["idle", "responding", "idle", "listening"]);
+
+    stop();
+    sessions[1]!.does("responding");
+    assert.equal(seen.length, 4);
+  });
+
   it("opens the session again once its socket dropped", async () => {
     const { open, opened, sessions } = opener(new ChannelV9());
     const chat = new AgentChat<Message>({ sessionId: "s1", open });
 
     await chat.prepare();
-    if (sessions[0]) sessions[0].live = false;
+    sessions[0]?.drop();
     await chat.send("Still there?");
 
     assert.deepEqual(opened, ["s1", "s1"]);
     assert.equal(sessions[1]?.asked.length, 1);
   });
 
+  it("reads the channel the reopened session has when it is another object, as on another Stream Chat client", async () => {
+    // After a sign-out, the first channel is on a client that was disconnected: it says nothing more.
+    const before = new ChannelV9();
+    before.latest = [{ id: "q1", text: "Hi" }];
+    const after = new ChannelV9();
+    after.latest = [{ id: "q1", text: "Hi" }, { id: "q2", text: "Still there?" }];
+    const sessions: FakeSession[] = [];
+    const chat = new AgentChat<Message>({
+      sessionId: "s1",
+      open: async (id) => {
+        const session = new FakeSession(id ?? "new", sessions.length === 0 ? before : after);
+        sessions.push(session);
+        return session as unknown as Session;
+      },
+    });
+
+    await chat.prepare();
+    sessions[0]!.drop();
+    await chat.send("Still there?");
+
+    assert.deepEqual(chat.state.getLatestValue().messages.map((message) => message.id), ["q1", "q2"]);
+    assert.equal(before.listeners, 0, "the old channel is let go of");
+    after.emit({ type: "message.new", message: { id: "r2", text: "Yes" } });
+    assert.equal(chat.state.getLatestValue().messages.at(-1)?.id, "r2", "new messages arrive on the new channel");
+  });
+
   it("opens one session for everybody asking while a dropped one reopens, so no socket is left unfollowed", async () => {
     const { open, opened, sessions } = opener(new ChannelV9());
     const chat = new AgentChat<Message>({ sessionId: "s1", open });
     await chat.prepare();
-    sessions[0]!.live = false;
+    sessions[0]!.drop();
 
     const [first, second, third] = await Promise.all([
       chat.session(),
@@ -695,7 +704,7 @@ describe("AgentChat", () => {
     const { open, sessions } = opener(channel);
     const chat = new AgentChat<Message>({ sessionId: "s1", open });
     await chat.prepare();
-    sessions[0]!.live = false;
+    sessions[0]!.drop();
     await chat.prepare();
 
     channel.stopAIResponse?.();
@@ -726,7 +735,7 @@ describe("AgentChat", () => {
     // One the router took.
     await assert.rejects(chat.send("refused"), /refused/);
     assert.equal(session.deleted, 0);
-    assert.equal(chat.state.getLatestValue().usedSessionId, "new-1");
+    assert.deepEqual([chat.state.getLatestValue().isUsed, chat.id], [true, "new-1"]);
   });
 
   it("keeps a new conversation whose earlier question timed out, when a later one is refused", async () => {
@@ -761,7 +770,8 @@ describe("AgentChat", () => {
 
     await assert.rejects(chat.prepare(), /offline/);
     assert.equal(chat.state.getLatestValue().isLoaded, true);
-    assert.equal(chat.state.getLatestValue().failure?.message, "offline");
+    const failure = chat.state.getLatestValue().failure;
+    assert.deepEqual([failure?.message, failure?.kind], ["offline", "open"], "its session couldn't open");
 
     await chat.prepare();
     assert.equal(chat.state.getLatestValue().failure, undefined);
@@ -784,24 +794,24 @@ describe("AgentChat", () => {
     it("says the agent is thinking while it responds, and which skills it runs", async () => {
       const { chat, session } = await opened();
 
-      session.state.set({ kind: "responding" });
+      session.does("responding");
       assert.deepEqual(chat.state.getLatestValue().activity, { kind: "thinking" });
 
-      session.state.set({ kind: "working", skills: ["trip_planning"] });
+      session.does("working", ["trip_planning"]);
       assert.deepEqual(chat.state.getLatestValue().activity, { kind: "working", skills: ["trip_planning"] });
 
-      session.state.set({ kind: "idle", skills: [] });
+      session.does("idle");
       assert.equal(chat.state.getLatestValue().activity, undefined);
     });
 
     it("says the reply failed when the model did, until the agent answers again", async () => {
       const { chat, session } = await opened();
 
-      session.conversation.set({ failure: "402 Payment Required", failureContext: "llm", failureAt: 10 });
+      session.fails("402 Payment Required", "llm", 10);
       assert.deepEqual(chat.state.getLatestValue().activity, { kind: "failed", context: "llm" });
 
-      session.conversation.set({ failure: "", failureContext: "", failureAt: 0 });
-      session.state.set({ kind: "responding" });
+      session.fails();
+      session.does("responding");
       assert.deepEqual(chat.state.getLatestValue().activity, { kind: "thinking" });
     });
 
@@ -811,14 +821,14 @@ describe("AgentChat", () => {
         sessionId: "s1",
         open: async (id) => {
           const session = await open(id);
-          (session as unknown as FakeSession).conversation.set({ failure: "old", failureContext: "llm", failureAt: 5 });
+          (session as unknown as FakeSession).fails("old", "llm", 5);
           return session;
         },
       });
       await chat.prepare();
       assert.equal(chat.state.getLatestValue().activity, undefined);
 
-      sessions[0]?.conversation.set({ failure: "can't hear", failureContext: "stt", failureAt: 20 });
+      sessions[0]?.fails("can't hear", "stt", 20);
       assert.equal(chat.state.getLatestValue().activity, undefined);
     });
   });
@@ -833,7 +843,9 @@ describe("AgentChat", () => {
       channel.watchError = new Error("token expired");
       channel.reconnect();
       await new Promise((resolve) => setImmediate(resolve));
-      assert.equal(chat.state.getLatestValue().failure?.message, "token expired");
+      const failure = chat.state.getLatestValue().failure;
+      assert.deepEqual([failure?.message, failure?.kind], ["token expired", "load"], "its messages couldn't be read");
+      assert.equal(failure?.cause, channel.watchError, "the error itself is its cause");
 
       channel.watchError = undefined;
       channel.reconnect();
@@ -860,6 +872,27 @@ describe("AgentChat", () => {
       await assert.rejects(chat.loadOlderMessages(), /offline/);
     });
 
+    it("publishes a live update's thinking with the messages it changed, as one frozen value", async () => {
+      const channel = new ChannelV9();
+      const { open } = opener(channel);
+      const chat = new AgentChat<Message>({ sessionId: "s1", open });
+      await chat.prepare();
+      channel.emit({ type: "message.new", message: { id: "r1", text: "" } });
+      const told: AgentChatState<Message>[] = [];
+      chat.state.subscribe((state, before) => before && told.push(state));
+
+      channel.emit({
+        type: "message.updated",
+        message: { id: "r1", text: "Hi", reasoning: { id: "s1", offset: 0, text: "Thinking it over" } },
+      });
+      await Promise.resolve();
+
+      assert.equal(told.length, 1);
+      assert.equal(told[0]?.messages[0]?.text, "Hi");
+      assert.equal(told[0]?.reasoning["r1"]?.["s1"]?.text, "Thinking it over");
+      assert.ok(Object.isFrozen(told[0]));
+    });
+
     it("follows new messages and reads each live update's thinking", async () => {
       const channel = new ChannelV9();
       const { open } = opener(channel);
@@ -877,8 +910,9 @@ describe("AgentChat", () => {
         state.messages.map((message) => message.id),
         ["r1"],
       );
-      assert.equal(state.reasoningVersion, 1);
-      assert.equal(chat.reasoning.get("r1", "s1"), "Thinking it over");
+      assert.deepEqual(state.reasoning, { r1: { s1: { text: "Thinking it over", end: 16 } } });
+      assert.equal(chat.reasoningText("r1", "s1"), "Thinking it over");
+      assert.equal(chat.reasoningText("r1", "s2"), undefined);
 
       await chat.close();
       assert.equal(channel.listeners, 0);
@@ -905,7 +939,7 @@ describe("AgentChat", () => {
       );
 
       channel.emit({ type: "message.updated", message: { id: "a", reasoning: { id: "s1", offset: 0, text: "Hmm" } } });
-      assert.equal(chat.reasoning.get("a", "s1"), "Hmm");
+      assert.equal(chat.reasoningText("a", "s1"), "Hmm");
 
       await chat.close();
       assert.equal(channel.deactivated, 1);
@@ -986,10 +1020,10 @@ describe("agentChatTransport", () => {
   it("says what the agent is doing in the AI indicator's states", async () => {
     const { session, feed } = await connected();
 
-    session.state.set({ kind: "responding" });
-    session.state.set({ kind: "working", skills: ["trip_planning", "web_search"] });
-    session.state.set({ kind: "idle", skills: [] });
-    session.conversation.set({ failure: "raw provider error", failureContext: "llm", failureAt: 9 });
+    session.does("responding");
+    session.does("working", ["trip_planning", "web_search"]);
+    session.does("idle");
+    session.fails("raw provider error", "llm", 9);
 
     assert.deepEqual(feed.activities.slice(1), [
       { state: "AI_STATE_THINKING" },
@@ -1004,7 +1038,7 @@ describe("agentChatTransport", () => {
     // The router finishes the reply it couldn't write empty. Fed to the controller, it reads
     // as the answer, and the error and its Try again go with it.
     const { channel, session, feed } = await connected();
-    session.conversation.set({ failure: "raw", failureContext: "llm", failureAt: 9 });
+    session.fails("raw", "llm", 9);
 
     channel.emit({ type: "message.new", message: { id: "r1", text: "", ai_generated: true, generating: false } });
     assert.deepEqual(feed.messages.at(-1), ["q1:"]);
@@ -1014,15 +1048,15 @@ describe("agentChatTransport", () => {
     assert.deepEqual(feed.messages.at(-1), ["q1:", "r2:"]);
 
     // Once the agent answers again, nothing is held back.
-    session.conversation.set({ failure: "", failureContext: "", failureAt: 0 });
-    session.state.set({ kind: "responding" });
+    session.fails();
+    session.does("responding");
     assert.deepEqual(feed.messages.at(-1), ["q1:", "r1:", "r2:"]);
   });
 
   it("words a failure the app's way when it asks to", async () => {
     const { session, feed } = await connected({ failedText: (context) => `Juno couldn't answer (${context})` });
 
-    session.conversation.set({ failure: "raw", failureContext: "llm", failureAt: 9 });
+    session.fails("raw", "llm", 9);
 
     assert.deepEqual(feed.activities.at(-1), { state: "AI_STATE_ERROR", text: "Juno couldn't answer (llm)" });
   });
@@ -1117,7 +1151,7 @@ describe("agentChatTransport", () => {
     const before = feed.activities.length;
 
     disconnect();
-    session.state.set({ kind: "responding" });
+    session.does("responding");
 
     assert.equal(feed.activities.length, before);
   });
@@ -1236,6 +1270,53 @@ describe("AgentChat over an incognito session", () => {
     await chat.close();
   });
 
+  it("titles a tool call's step as the tool declared, as a kept reply's step is, rather than by the tool's name", async () => {
+    const { chat, connection, shown } = await asked();
+
+    connection.send({ type: "responding", turn_id: "t1" });
+    const call = { tool_call_id: "call_1", tool: "weather", turn_id: "t1", started_at: "2026-11-18T09:00:01Z", duration_ms: 0 };
+    connection.send({ type: "tool_call.started", ...call, status: "in_progress", display_title: "Checking the weather" });
+    connection.send({ type: "tool_call.finished", ...call, status: "success", display_title: "Checking the weather", duration_ms: 40 });
+    connection.send({ type: "tool_call.started", ...call, tool_call_id: "call_2", tool: "maps", status: "in_progress" });
+    await until(() => shown().at(-1)?.steps.length === 2, "the tool calls never showed");
+
+    const [titled, untitled] = shown().at(-1)?.steps ?? [];
+    assert.equal(titled?.["display_title"], "Checking the weather");
+    assert.equal(titled?.["status"], "completed");
+    assert.equal(untitled?.["display_title"], undefined);
+    await chat.close();
+  });
+
+  it("says how a call is going only while it runs, and why the person declined one, as Stream Chat keeps the step", async () => {
+    const { chat, connection, shown } = await asked();
+    const step = (id: string) => shown().at(-1)?.steps.find((one) => one["id"] === id);
+
+    connection.send({ type: "responding", turn_id: "t1" });
+    const call = { tool: "flights", turn_id: "t1", started_at: "2026-11-18T09:00:01Z", duration_ms: 0 };
+    connection.send({ type: "tool_call.progress", ...call, tool_call_id: "ran", status: "in_progress", progress: "Searching 40 airlines" });
+    await until(() => step("ran")?.["summary"] === "Searching 40 airlines", "the progress never showed");
+    connection.send({ type: "tool_call.finished", ...call, tool_call_id: "ran", status: "success", progress: "Searching 40 airlines", duration_ms: 900 });
+    connection.send({
+      type: "tool_call.finished",
+      ...call,
+      tool_call_id: "declined",
+      status: "cancelled",
+      rejected_at: "2026-11-18T09:00:03Z",
+      error: "Not that card",
+      progress: "Charging your card",
+    });
+    connection.send({ type: "tool_call.progress", ...call, tool_call_id: "paused", status: "paused" });
+    await until(() => step("paused") !== undefined, "the call in a new status never showed");
+
+    assert.equal(step("ran")?.["status"], "completed");
+    assert.equal(step("ran")?.["summary"], undefined, "a finished call says nothing more of how it went");
+    assert.equal(step("ran")?.["duration_ms"], 900);
+    assert.equal(step("declined")?.["summary"], "Not that card");
+    assert.equal(step("paused")?.["status"], "paused", "a status a newer router added is passed on as it came");
+    assert.equal(step("paused")?.["duration_ms"], undefined, "nor is it taken for finished");
+    await chat.close();
+  });
+
   it("counts a carried-on incognito conversation as loaded once its session opens, as it has no channel to wait for", async () => {
     router.serve("GET", "/v1/agents/sessions/sess_1", {
       body: {
@@ -1249,7 +1330,7 @@ describe("AgentChat over an incognito session", () => {
         created_at: "2026-11-18T09:00:00Z",
       },
     });
-    const chat = new AgentChat<Message>({ sessionId: "sess_1", open: (id) => api.agent("trips").sessions.resume(id ?? "") });
+    const chat = new AgentChat<Message>({ sessionId: "sess_1", open: (id) => api.agent("trips").sessions.attach(id ?? "") });
     assert.equal(chat.state.getLatestValue().isLoaded, false);
 
     const preparing = chat.prepare();

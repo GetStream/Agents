@@ -66,6 +66,12 @@ const (
 	// (https://nginx.org/en/docs/http/ngx_http_core_module.html#client_body_timeout). A body whose bytes keep coming
 	// keeps going, however long it takes.
 	bodyTimeout = 60 * time.Second
+	// sendTimeout closes a grant's tunnel when a write of the answer waits this long with the sandbox taking none of its
+	// bytes: nginx's send_timeout default, which closes the connection when the client takes nothing for that long, not
+	// when the whole answer takes longer (https://nginx.org/en/docs/http/ngx_http_core_module.html#send_timeout). A
+	// reader that frees space only in large steps (a TLS client, some TCP stacks) can be cut sooner, even while it
+	// reads, since the write sees progress only when space opens.
+	sendTimeout = 60 * time.Second
 	// leafValidity is how long a host's certificate is valid for the handshake it is minted
 	// for; an hour each side leaves room for a sandbox clock that is off by that much. A kept
 	// certificate is served up to leafValidity/2 later, so it is dated leafValidity/2 longer
@@ -99,9 +105,9 @@ type Options struct {
 	// public addresses only.
 	Dial   func(ctx context.Context, network, address string) (net.Conn, error)
 	Logger *slog.Logger
-	// HandshakeTimeout, KeepAliveTimeout, HeaderTimeout, DryRunTimeout and BodyTimeout replace handshakeTimeout,
-	// keepAliveTimeout, headerTimeout, dryRunTimeout and bodyTimeout when set, for tests.
-	HandshakeTimeout, KeepAliveTimeout, HeaderTimeout, DryRunTimeout, BodyTimeout time.Duration
+	// HandshakeTimeout, KeepAliveTimeout, HeaderTimeout, DryRunTimeout, BodyTimeout and SendTimeout replace
+	// handshakeTimeout, keepAliveTimeout, headerTimeout, dryRunTimeout, bodyTimeout and sendTimeout when set, for tests.
+	HandshakeTimeout, KeepAliveTimeout, HeaderTimeout, DryRunTimeout, BodyTimeout, SendTimeout time.Duration
 	// Now replaces time.Now when set, for tests: it dates a certificate and tells when a kept
 	// one is renewed.
 	Now func() time.Time
@@ -124,7 +130,7 @@ type Proxy struct {
 	dial      func(ctx context.Context, network, address string) (net.Conn, error)
 	logger    *slog.Logger
 
-	handshakeTimeout, keepAliveTimeout, dryRunTimeout, bodyTimeout time.Duration
+	handshakeTimeout, keepAliveTimeout, dryRunTimeout, bodyTimeout, sendTimeout time.Duration
 
 	now func() time.Time
 	// keptBodies is the bytes reserved for bodies kept to send again, of keptBudget at most (resendable).
@@ -143,8 +149,8 @@ type leaves struct {
 	max    int
 	mu     sync.Mutex
 	byHost map[string]keptLeaf
-	// owned is how many certificates each sandbox keeps, by its proxy credential as
-	// sandboxTunnels counts it; "" is the listener's. A sandbox that keeps none is not in it.
+	// owned is how many certificates each sandbox keeps, keyed as sandboxTunnels keys its count
+	// (Record.owner). The key "" is the listener's. A sandbox that keeps none has no entry.
 	owned map[string]int
 }
 
@@ -153,7 +159,7 @@ type keptLeaf struct {
 	// renewAt is when the certificate is signed anew: leafValidity/2 after it was dated, so a
 	// client still has half of leafValidity left on it.
 	renewAt time.Time
-	// owner is the proxy credential of the sandbox whose handshake kept it.
+	// owner is the key (Record.owner) of the sandbox whose handshake kept this certificate.
 	owner string
 }
 
@@ -191,7 +197,7 @@ func New(options Options) (*Proxy, error) {
 		keepAliveTimeout: cmp.Or(options.KeepAliveTimeout, keepAliveTimeout),
 		dryRunTimeout:    cmp.Or(options.DryRunTimeout, dryRunTimeout), now: now, keptBudget: cmp.Or(options.KeptBodies, maxKeptBodies), leaves: leaves{max: cmp.Or(options.MaxLeaves, maxLeaves), byHost: map[string]keptLeaf{}, owned: map[string]int{}},
 		tunnels:     sandboxTunnels{max: cmp.Or(options.MaxTunnels, maxTunnels), open: map[string]int{}},
-		bodyTimeout: cmp.Or(options.BodyTimeout, bodyTimeout)}, nil
+		bodyTimeout: cmp.Or(options.BodyTimeout, bodyTimeout), sendTimeout: cmp.Or(options.SendTimeout, sendTimeout)}, nil
 }
 
 // ServeHTTP opens a tunnel to port 443 of a host the sandbox's grants or allowed domains cover,
@@ -239,8 +245,10 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Every sandbox on the router shares its file descriptors, so each holds at most max tunnels:
-	// a CONNECT past it is refused before anything is dialed or taken over.
-	if !p.tunnels.hold(credential) {
+	// a CONNECT past it is refused before anything is dialed or taken over. The count is the
+	// sandbox's, so its runs share it: a tunnel an earlier run left open still counts.
+	owner := record.owner(credential)
+	if !p.tunnels.hold(owner) {
 		p.logger.Warn("the sandbox egress proxy refused a tunnel past the sandbox's limit", "session", record.Session,
 			"host", host, "limit", p.tunnels.max)
 		refuse(w, label, r.Method, decisionDeniedTunnels, http.StatusTooManyRequests,
@@ -248,31 +256,34 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !granted {
-		p.passthrough(w, r, credential, record.Session, host)
+		p.passthrough(w, r, owner, record.Session, host)
 		return
 	}
 	hijacked, buffered, err := http.NewResponseController(w).Hijack()
 	if err != nil {
-		p.tunnels.release(credential)
+		p.tunnels.release(owner)
 		refuse(w, label, r.Method, decisionError, http.StatusInternalServerError, "egress: the connection cannot be taken over")
 		return
 	}
-	conn := p.tunnels.held(hijacked, credential)
+	conn := p.tunnels.held(hijacked, owner)
 	if _, err := io.WriteString(conn, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
 		_ = conn.Close()
 		return
 	}
+	// The listener's send deadline stays on: the tunnel's TLS runs over this connection, and the deadline times what
+	// the listener's own TLS writes under it.
 	early, _ := buffered.Reader.Peek(buffered.Reader.Buffered())
-	p.tunnel(&readFirst{Conn: conn, first: bytes.NewReader(early)}, tunnel{credential: credential, host: host, label: label})
+	p.tunnel(&readFirst{Conn: conn, first: bytes.NewReader(early)},
+		tunnel{credential: credential, owner: owner, host: host, label: label, session: record.Session})
 }
 
 // passthrough tunnels the sandbox's bytes to port 443 of host, an allowed domain, as they are:
 // no certificate of the router's, no token, nothing read or logged. A host that resolves to a
-// non-public address is not dialed (502). The tunnel is one of credential's, which ServeHTTP held.
-func (p *Proxy) passthrough(w http.ResponseWriter, r *http.Request, credential, session, host string) {
+// non-public address is not dialed (502). The tunnel is one of owner's, which ServeHTTP held.
+func (p *Proxy) passthrough(w http.ResponseWriter, r *http.Request, owner, session, host string) {
 	upstream, err := p.dial(r.Context(), "tcp", net.JoinHostPort(host, httpsPort))
 	if err != nil {
-		p.tunnels.release(credential)
+		p.tunnels.release(owner)
 		// A dial's error holds no byte the host sent.
 		p.logger.Warn("the sandbox egress proxy could not reach an allowed host", "session", session, "host", host, "error", err)
 		refuse(w, otherHost, http.MethodConnect, decisionBlind, http.StatusBadGateway, "egress: the host cannot be reached")
@@ -280,17 +291,18 @@ func (p *Proxy) passthrough(w http.ResponseWriter, r *http.Request, credential, 
 	}
 	hijacked, buffered, err := http.NewResponseController(w).Hijack()
 	if err != nil {
-		p.tunnels.release(credential)
+		p.tunnels.release(owner)
 		_ = upstream.Close()
 		refuse(w, otherHost, http.MethodConnect, decisionError, http.StatusInternalServerError, "egress: the connection cannot be taken over")
 		return
 	}
-	conn := p.tunnels.held(hijacked, credential)
+	conn := p.tunnels.held(hijacked, owner)
 	if _, err := io.WriteString(conn, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
 		_ = conn.Close()
 		_ = upstream.Close()
 		return
 	}
+	untime(hijacked)
 	count(otherHost, http.MethodConnect, decisionBlind, http.StatusOK)
 	tunnelsOpen.Inc()
 	defer tunnelsOpen.Dec()
@@ -319,6 +331,13 @@ func (p *Proxy) passthrough(w http.ResponseWriter, r *http.Request, credential, 
 // that carries no byte.
 func (p *Proxy) KeepAliveTimeout() time.Duration {
 	return p.keepAliveTimeout
+}
+
+// BodyTimeout is how long a request body may take to arrive before the proxy stops waiting for it. The
+// router's listener allows it as a deadline on the whole drain of a request it refuses; a grant's
+// tunnel allows it for each wait on a read.
+func (p *Proxy) BodyTimeout() time.Duration {
+	return p.bodyTimeout
 }
 
 // idleTunnel is the idle deadline of a blind tunnel's two ends. Each byte either end sends moves
@@ -357,21 +376,27 @@ func (c *watched) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// tunnel is one CONNECT: the sandbox's credential, the host it asked for and the host's label
-// in the metrics.
+// tunnel is one CONNECT: the run's credential, its Record's owner, the host it asked for, the
+// host's label in the metrics and the session its record names, for the log.
 type tunnel struct {
-	credential, host, label string
+	credential, owner, host, label, session string
 }
 
 // tunnel serves conn as host with a certificate the CA signs, and sends each request in it
 // on through the proxy's transport.
 func (p *Proxy) tunnel(conn net.Conn, t tunnel) {
-	leaf, err := p.leaf(t.host, t.credential)
+	leaf, err := p.leaf(t.host, t.owner)
 	if err != nil {
 		p.logger.Warn("the sandbox egress proxy could not sign a host's certificate", "host", t.host, "error", err)
 		_ = conn.Close()
 		return
 	}
+	// Each write to the sandbox waits sendTimeout at most. The deadline sits below TLS so that it also times what the
+	// server writes outside the handler, such as the answer's last bytes after the handler returns.
+	conn = &sendDeadline{Conn: conn, timeout: p.sendTimeout, stalled: func() {
+		p.logger.Warn("the sandbox egress proxy closed a tunnel whose answer the sandbox stopped reading",
+			"session", t.session, "host", t.host, "timeout", p.sendTimeout)
+	}}
 	server := &http.Server{
 		Handler:           p.inner(t),
 		ReadHeaderTimeout: p.handshakeTimeout,
@@ -485,7 +510,7 @@ func (p *Proxy) inner(t tunnel) http.HandlerFunc {
 		}
 		forward := &httputil.ReverseProxy{
 			Rewrite:   func(pr *httputil.ProxyRequest) { p.toHost(pr, t) },
-			Transport: timed{next: p.transport, host: t.label},
+			Transport: givesKeptBack{next: timed{next: p.transport, host: t.label}},
 			// It logs a body lost mid-copy, whose error may quote the host's bytes: a
 			// malformed trailer line that echoes the token.
 			ErrorLog: log.New(fixedLine{logger: logger, message: "the sandbox egress proxy lost a host's response mid-body"}, "", 0),
@@ -860,8 +885,8 @@ func (p *Proxy) ListenerTLS(address string) *tls.Config {
 		}}
 }
 
-// leaf is host's certificate, signed by the CA, for a handshake of the sandbox whose proxy
-// credential is owner. host is a name, or the proxy's own IP address. The same one is returned
+// leaf is host's certificate, signed by the CA, for a handshake of the sandbox whose Record's
+// owner is owner. host is a name, or the proxy's own IP address. The same one is returned
 // until it is half of leafValidity old, whichever sandbox asks. The lock is not held while the
 // CA signs, so a flood of new hosts never holds up a host that has a certificate; two
 // handshakes for one host may both sign, and the first certificate stored is the one both return.

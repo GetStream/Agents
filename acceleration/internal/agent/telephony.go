@@ -1033,6 +1033,19 @@ func notOffered(name string) error {
 	return harness.Correctable(fmt.Errorf("%s is not one of your tools. Use only the tools you were given", name))
 }
 
+// transferCallersTool is Options.CallersTool for a transfer's number, nil when Destinations
+// are set: a transfer then goes to a destination by name, never to a number a tool gave.
+func (a *Agent) transferCallersTool() func(id, name string) bool {
+	callers := a.options.CallersTool
+	if len(a.options.Destinations) > 0 || callers == nil {
+		return nil
+	}
+	a.mu.Lock()
+	handedBack := maps.Clone(a.handedBack)
+	a.mu.Unlock()
+	return func(id, name string) bool { return callers(name, handedBack[id]) }
+}
+
 // refusedTransfer reports whether a transfer to this number must be refused. When it must,
 // it returns the text to tell the model and true. With Destinations it always returns false,
 // because a transfer then names a destination and never a number.
@@ -1046,7 +1059,7 @@ func (a *Agent) refusedTransfer(record []llm.Message, call llm.ToolCall, told st
 		to, unsourced := unsourcedTransfer(nil, call, a.options.OperatorInstructions, nil)
 		return outsideTransferResult(to), unsourced
 	}
-	to, unsourced := unsourcedTransfer(record, call, told, a.options.CallersTool)
+	to, unsourced := unsourcedTransfer(record, call, told, a.transferCallersTool())
 	return unsourcedTransferResult(to), unsourced
 }
 

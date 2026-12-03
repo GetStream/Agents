@@ -16,7 +16,7 @@ export 'models.dart';
 export 'router.dart';
 export 'scheduled_tasks.dart' show ScheduledTasks;
 export 'sessions.dart' show Responses, Sessions;
-export 'socket.dart';
+export 'socket.dart' hide RefusedUpgrade;
 export 'stream_agents.dart';
 export 'tools.dart';
 export 'turn_message.dart';

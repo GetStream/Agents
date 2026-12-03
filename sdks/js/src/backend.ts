@@ -359,6 +359,11 @@ export class Backend {
   private userIdValue: string;
   private token: TokenSource | undefined;
   /**
+   * Whether the token is a guest's that renews through their store, whose renewal goes with the
+   * key alone: carrying the token it is renewing, it would wait on itself.
+   */
+  private renewsGuest = false;
+  /**
    * What a token function last answered, kept until the router refuses it or it is about
    * to expire. Fetching one per request would put the app's own backend on the path of
    * every call this SDK makes.
@@ -367,6 +372,8 @@ export class Backend {
   /** The fetch in flight, shared by every request that needs a token while it runs. */
   private fetching: Promise<string> | undefined;
   private user: StreamUser | undefined;
+  /** Told when `setUser` or `clearUser` changes who this acts for: see `onUserChange`. */
+  private userListeners = new Set<() => void>();
   /** The end user `actingFor` named, sent beside this backend's own credential. */
   private actingForValue = "";
   /**
@@ -466,7 +473,7 @@ export class Backend {
    * fetched here, but `await client.setUser(...)` is the line that reads as "from here on
    * this is Jim", and making it synchronous would invite requests that raced it.
    */
-  async setUser(user: StreamUser | string, token: TokenSource): Promise<void> {
+  async setUser(user: StreamUser | string, token: TokenSource, options: { renewsGuest?: boolean } = {}): Promise<void> {
     const named = typeof user === "string" ? { id: user } : user;
     if (!named.id) {
       throw new ConfigurationError("a user needs an id");
@@ -480,6 +487,7 @@ export class Backend {
     this.user = named;
     this.userIdValue = named.id;
     this.token = token;
+    this.renewsGuest = options.renewsGuest === true;
     this.forgetToken();
     // The same reasoning as the constructor's, and it has to be here as well because this
     // is the shape a page is written in: the token arrives after the client was built, so
@@ -490,6 +498,7 @@ export class Backend {
     if (!this.declaredSecret) {
       this.apiSecret = "";
     }
+    this.userChanged();
   }
 
   /**
@@ -500,7 +509,27 @@ export class Backend {
     this.user = undefined;
     this.userIdValue = "";
     this.token = undefined;
+    this.renewsGuest = false;
     this.forgetToken();
+    this.userChanged();
+  }
+
+  /**
+   * @internal Calls `listener` after each `setUser` and `clearUser`, here or through a client,
+   * until the returned function is called. How a `Client` hears of a user changed on its
+   * backend rather than through it.
+   */
+  onUserChange(listener: () => void): () => void {
+    this.userListeners.add(listener);
+    return () => {
+      this.userListeners.delete(listener);
+    };
+  }
+
+  private userChanged(): void {
+    for (const listener of [...this.userListeners]) {
+      listener();
+    }
   }
 
   /**
@@ -518,10 +547,18 @@ export class Backend {
    * reached by customer id is never shown it, and a backend holding the secret mints its
    * own. The client calls this when the router answers 401, and retries once if it says so.
    *
+   * `sentFor` is the id of the user the refused request was sent for, read before its token
+   * was. A request is written for whoever sent it, so once another user is set, or none, its
+   * 401 is final and nothing is dropped: sent again, it would go out as somebody else. The
+   * same user set again with a new token is still them.
+   *
    * @internal
    */
-  expireToken(refused?: string): boolean {
+  expireToken(refused?: string, sentFor?: string): boolean {
     if (typeof this.token !== "function" || !this.presentsUserToken) {
+      return false;
+    }
+    if (sentFor !== undefined && sentFor !== this.userIdValue) {
       return false;
     }
     const newer =
@@ -653,10 +690,11 @@ export class Backend {
 
   /**
    * Whether this holds the app's key and nothing to prove who is calling yet, which is how a
-   * guest is asked for before there is one: `stream-auth-type: anonymous` and no token.
+   * guest is asked for before there is one: `stream-auth-type: anonymous` and no token. Also
+   * while acting for a guest from a store, whose renewal the refresh secret proves.
    */
   get anonymous(): boolean {
-    return Boolean(this.apiKey) && !this.byCustomer && !this.apiSecret && !this.token;
+    return Boolean(this.apiKey) && !this.byCustomer && !this.apiSecret && (!this.token || this.renewsGuest);
   }
 
   /**
@@ -1063,6 +1101,8 @@ export function speakingFor(backend: Backend, userId: string): Backend {
   const acting = Object.assign(Object.create(Backend.prototype) as Backend, backend);
   acting["userIdValue"] = "";
   acting["user"] = undefined;
+  // Nobody following the original is told of this one, which names no user of its own.
+  acting["userListeners"] = new Set();
   // A cache of its own: a fetch the original started settles into the original's fields,
   // so a copied one would be held here forever.
   acting["fetched"] = undefined;

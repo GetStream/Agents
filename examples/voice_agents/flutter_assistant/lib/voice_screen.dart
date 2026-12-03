@@ -180,7 +180,12 @@ class _VoiceScreenState extends State<VoiceScreen> with WidgetsBindingObserver {
       if (!mounted) return;
       _subscriptions
         ..add(voice.session.conversation.stream.listen(_conversationChanged))
-        ..add(voice.session.events().listen(_eventReceived))
+        ..add(
+          voice.session.events().listen(
+            _eventReceived,
+            onError: (Object error) => debugPrint('Reading the call failed: $error'),
+          ),
+        )
         // The card over the call shows the chat session's first question.
         ..add(session.approvals.stream.listen((_) => setState(() {})))
         ..add(voice.state.stream.listen(_voiceChanged));

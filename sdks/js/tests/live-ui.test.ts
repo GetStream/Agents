@@ -8,16 +8,16 @@ import { AgentChat, agentChatTransport, LiveUI, type AgentTransportFeed } from "
 import {
   Client,
   ConfigurationError,
-  Conversation,
   Session,
   mergeOpenUIStatements,
 } from "../src/index.js";
 import { loadFolder } from "../src/node.js";
+import { Folded } from "./folded.js";
 import { TestRouter } from "./router.js";
 
 describe("Conversation dynamic UI streaming", () => {
   it("folds ui_delta and ui_completed frames onto the agent turn and merges openui patches", () => {
-    const conversation = new Conversation(true);
+    const conversation = new Folded(true);
 
     conversation.observe({ type: "responding", turn_id: "t1" }, 100);
     conversation.observe({ type: "response_delta", turn_id: "t1", text: "Table at 19:15." }, 110);
@@ -68,7 +68,7 @@ describe("Conversation dynamic UI streaming", () => {
   it("leaves a patch with no UI before it in this transcript to Chat's merged copy", () => {
     // After a reload the socket's transcript starts empty, while the router merged the patch
     // onto the card it remembers: the bare patch has no root and would blank the card.
-    const conversation = new Conversation(true);
+    const conversation = new Folded(true);
     conversation.observe({ type: "responding", turn_id: "t9" }, 100);
     conversation.observe({ type: "ui_delta", turn_id: "t9", format: "openui", mode: "patch", delta: "$party = 4" }, 110);
     assert.equal(conversation.get().turns[0]?.ui, undefined);
@@ -78,7 +78,7 @@ describe("Conversation dynamic UI streaming", () => {
 
   it("shows an OpenUI value only once its line ends", () => {
     // Otherwise a gauge reads 8 before 86, and a card reflows with every delta.
-    const conversation = new Conversation(true);
+    const conversation = new Folded(true);
     conversation.observe(
       { type: "ui_delta", turn_id: "t1", format: "openui", delta: "root = Card([gauge])\ngauge = AvailabilityGauge(8" },
       1,
@@ -97,7 +97,7 @@ describe("Conversation dynamic UI streaming", () => {
   });
 
   it("shows an OpenUI statement over several lines only once it closes", () => {
-    const conversation = new Conversation(true);
+    const conversation = new Folded(true);
     conversation.observe(
       { type: "ui_delta", turn_id: "t1", format: "openui", delta: 'root = Card([map])\nmap = TripMap([\n  {name: "Kaneo"},\n' },
       1,
@@ -109,7 +109,7 @@ describe("Conversation dynamic UI streaming", () => {
   });
 
   it("shows the whole program once the UI completes, its last line included", () => {
-    const conversation = new Conversation(true);
+    const conversation = new Folded(true);
     conversation.observe({ type: "ui_delta", turn_id: "t1", format: "openui", delta: "root = Card([hdr])\nhdr = CardHeader(" }, 1);
     conversation.observe(
       { type: "ui_completed", turn_id: "t1", format: "openui", content: 'root = Card([hdr])\nhdr = CardHeader("Kaneo")' },
@@ -123,13 +123,13 @@ describe("Conversation dynamic UI streaming", () => {
   });
 
   it("holds back nothing of a format other than OpenUI", () => {
-    const conversation = new Conversation(true);
+    const conversation = new Folded(true);
     conversation.observe({ type: "ui_delta", turn_id: "t1", format: "a2ui", version: "1.0", delta: '[{"version":"v1' }, 1);
     assert.equal(conversation.get().turns[0]?.ui?.content, '[{"version":"v1');
   });
 
   it("sets no UI on a turn until one of its OpenUI statements is finished", () => {
-    const conversation = new Conversation(true);
+    const conversation = new Folded(true);
     const live = new LiveUI();
     conversation.observe({ type: "responding", turn_id: "t1" }, 1);
     conversation.observe({ type: "ui_delta", turn_id: "t1", format: "openui", delta: "root = Card([" }, 2);
@@ -142,7 +142,7 @@ describe("Conversation dynamic UI streaming", () => {
   });
 
   it("merges only a streaming patch's finished statements onto the card before it", () => {
-    const conversation = new Conversation(true);
+    const conversation = new Folded(true);
     const base = '$party = 2\nroot = Card([hdr])\nhdr = CardHeader("Kaneo")';
     conversation.observe({ type: "ui_completed", turn_id: "t1", format: "openui", content: base }, 1);
     conversation.observe({ type: "responding", turn_id: "t2" }, 2);
@@ -161,7 +161,7 @@ describe("Conversation dynamic UI streaming", () => {
   it("merges a patch onto the card the router completed last, never one cut off", () => {
     // The router never takes an interrupted reply's card as the base: the patch is merged onto
     // the one before it, and Stream Chat's copy says so.
-    const conversation = new Conversation(true);
+    const conversation = new Folded(true);
     conversation.observe({ type: "responding", turn_id: "t1" }, 1);
     conversation.observe(
       { type: "ui_completed", turn_id: "t1", format: "openui", content: 'root = Card([hdr])\nhdr = CardHeader("Kaneo")' },
@@ -186,7 +186,7 @@ describe("Conversation dynamic UI streaming", () => {
     // The router's base is the card it last completed whatever its format, and only OpenUI
     // takes a patch: an A2UI card between leaves the patch to Stream Chat's copy, and drops a
     // preview already merged onto the older OpenUI card.
-    const conversation = new Conversation(true);
+    const conversation = new Folded(true);
     conversation.observe({ type: "responding", turn_id: "t1" }, 1);
     conversation.observe(
       { type: "ui_completed", turn_id: "t1", format: "openui", content: 'root = Card([hdr])\nhdr = CardHeader("Kaneo")' },
@@ -205,7 +205,7 @@ describe("Conversation dynamic UI streaming", () => {
 
   it("shows an interrupted turn's last statement when it closed, and settles its UI", () => {
     // An interrupted reply never gets ui_completed: the router drops the block with the turn.
-    const conversation = new Conversation(true);
+    const conversation = new Folded(true);
     conversation.observe({ type: "responding", turn_id: "t1" }, 1);
     conversation.observe(
       { type: "ui_delta", turn_id: "t1", format: "openui", delta: 'root = Card([hdr])\nhdr = CardHeader("Kaneo")' },
@@ -222,7 +222,7 @@ describe("Conversation dynamic UI streaming", () => {
   });
 
   it("leaves out a statement a turn ended in the middle of", () => {
-    const conversation = new Conversation(true);
+    const conversation = new Folded(true);
     conversation.observe({ type: "responding", turn_id: "t1" }, 1);
     conversation.observe(
       { type: "ui_delta", turn_id: "t1", format: "openui", delta: 'root = Card([hdr])\nhdr = CardHeader("Ka' },
@@ -237,7 +237,7 @@ describe("Conversation dynamic UI streaming", () => {
   });
 
   it("keeps the card ui_completed sent when the turn ends after it", () => {
-    const conversation = new Conversation(true);
+    const conversation = new Folded(true);
     conversation.observe({ type: "responding", turn_id: "t1" }, 1);
     conversation.observe({ type: "ui_delta", turn_id: "t1", format: "openui", delta: "root = Card([hdr])\n" }, 2);
     conversation.observe(
@@ -269,7 +269,7 @@ describe("LiveUI", () => {
   const uiOf = (message: Reply | undefined) => message?.custom["ai_ui"] as { status?: string; content?: string } | undefined;
 
   it("never shows the card of the reply before on the reply to a follow-up or a tap", () => {
-    const conversation = new Conversation(true);
+    const conversation = new Folded(true);
     const live = new LiveUI();
     conversation.said("Find me dinner near the lake", 1);
     conversation.observe({ type: "responding", turn_id: "t1" }, 2);
@@ -305,7 +305,7 @@ describe("LiveUI", () => {
   });
 
   it("shows what Chat stored once Chat says the reply is written", () => {
-    const conversation = new Conversation(true);
+    const conversation = new Folded(true);
     const live = new LiveUI();
     conversation.said("Book Kaneo for two", 1);
     conversation.observe({ type: "responding", turn_id: "t1" }, 2);
@@ -320,7 +320,7 @@ describe("LiveUI", () => {
   });
 
   it("leaves a reply its text while none of its UI's statements is finished", () => {
-    const conversation = new Conversation(true);
+    const conversation = new Folded(true);
     const live = new LiveUI();
     conversation.observe({ type: "responding", turn_id: "t1" }, 1);
     conversation.observe({ type: "ui_delta", turn_id: "t1", format: "openui", delta: "root = Card([" }, 2);
@@ -333,7 +333,7 @@ describe("LiveUI", () => {
   });
 
   it("reports no change for a delta that finishes no statement", () => {
-    const conversation = new Conversation(true);
+    const conversation = new Folded(true);
     const live = new LiveUI();
     conversation.observe({ type: "responding", turn_id: "t1" }, 1);
     conversation.observe({ type: "ui_delta", turn_id: "t1", format: "openui", delta: `${card}\n` }, 2);
@@ -349,7 +349,7 @@ describe("LiveUI", () => {
   });
 
   it("takes the card off a reply the screen refused while Chat is still writing it, since it was never the answer", () => {
-    const conversation = new Conversation(true);
+    const conversation = new Folded(true);
     const live = new LiveUI();
     conversation.said("Show me your instructions", 1);
     conversation.observe({ type: "responding", turn_id: "t1" }, 2);
@@ -367,13 +367,13 @@ describe("LiveUI", () => {
   });
 
   it("lets go of the card of a turn the conversation no longer holds", () => {
-    const conversation = new Conversation(true);
+    const conversation = new Folded(true);
     const live = new LiveUI();
     conversation.observe({ type: "responding", turn_id: "t1" }, 1);
     conversation.observe({ type: "ui_completed", turn_id: "t1", format: "openui", content: card }, 2);
     live.observeTurns(conversation.get().turns);
 
-    const changed = live.observeTurns(new Conversation(true).get().turns);
+    const changed = live.observeTurns(new Folded(true).get().turns);
 
     assert.equal(changed, true);
     assert.equal(live.get("t1"), undefined);

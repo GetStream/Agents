@@ -6,7 +6,6 @@ import {
   Client,
   ConfigurationError,
   EventsOverrunError,
-  Conversation,
   RouterError,
   Session,
   Socket,
@@ -19,7 +18,10 @@ import {
   type SessionOptions,
   type Tool,
   type ToolCallContext,
+  isLive,
 } from "../src/index.js";
+import { Responses } from "../src/responses.js";
+import { Folded } from "./folded.js";
 import { TestRouter, type Connection } from "./router.js";
 import { registerChat, registerVideo, type VideoConstructor } from "../src/stream.js";
 import { EVENT_PATH, QUERY_PATH, arrive, channelPage, chatClient, chatMessage, heldIds, rewind, until, watch } from "./stream-chat.js";
@@ -234,7 +236,7 @@ describe("Session", () => {
 
     assert.deepEqual(sent, [], "no close frame, which would end the session for every watcher");
     assert.equal(router.requestsTo("POST", "/v1/agents/sessions/sess_1/stop").length, 0);
-    assert.equal(session.live, false);
+    assert.equal(isLive(session.state.getLatestValue()), false);
   });
 
   it("asks for interim speech only when told to", async () => {
@@ -629,7 +631,7 @@ describe("Session", () => {
     connection.socket.close();
     await session.wait();
 
-    const { turns, failure, connected } = session.conversation.get();
+    const { turns, failure, connection: ended } = session.state.getLatestValue();
     assert.deepEqual(
       turns.map((turn) => [turn.speaker, turn.text]),
       [
@@ -639,9 +641,8 @@ describe("Session", () => {
     );
     assert.equal(turns[0]?.participant?.name, "Ana");
     assert.equal(turns[1]?.id, "t1");
-    assert.equal(failure, "speech recognition failed");
-    assert.equal(connected, false);
-    assert.equal(session.failure, undefined, "ended normally");
+    assert.equal(failure?.message, "speech recognition failed");
+    assert.deepEqual(ended, { kind: "disconnected", reason: "ended" }, "ended normally, so with no cause");
   });
 
   it("keeps a written reply's rounds of thinking and its tool calls as its steps, in the order they happened", async () => {
@@ -669,23 +670,29 @@ describe("Session", () => {
       }
     }
 
-    const [first, second] = session.conversation.get().turns;
+    const { turns, toolCalls } = session.state.getLatestValue();
+    const [first, second] = turns;
     assert.deepEqual(
-      first?.steps?.map((step) =>
-        step.kind === "reasoning"
-          ? [step.id, step.status, step.text]
-          : [step.id, step.name, step.status, step.summary],
-      ),
+      first?.steps?.map((step) => (step.kind === "reasoning" ? [step.id, step.status, step.text] : [step.kind, step.id])),
       [
         ["r1", "completed", "They want Lisbon's weather."],
         ["r2", "completed", "The weather tool knows."],
-        ["call_1", "weather", "completed", "Reading the forecast"],
-        ["call_2", "calendar", "failed", ""],
+        ["tool_call", "call_1"],
+        ["tool_call", "call_2"],
       ],
     );
-    assert.equal(first?.done, undefined, "its tools' result is answered in a turn of its own");
+    // A step only says which call: what was called and how it went is the call's own record.
     assert.deepEqual(
-      second?.steps?.map((step) => [step.id, step.status]),
+      [...toolCalls.values()].map((call) => [call.tool_call_id, call.tool, call.turn_id, call.status, call.summary, call.error]),
+      [
+        ["call_1", "weather", "t1", "success", "Reading the forecast", undefined],
+        ["call_2", "calendar", "t1", "failed", "", "calendar unreachable"],
+      ],
+    );
+    assert.equal(toolCalls.get("call_1")?.started_at, "2026-11-18T09:00:00Z");
+    assert.equal(first?.done, true, "done with once the turn that answers its tools' result began");
+    assert.deepEqual(
+      second?.steps?.map((step) => step.kind === "reasoning" && [step.id, step.status]),
       [["r1", "completed"]],
     );
     assert.equal(second?.done, true);
@@ -693,7 +700,7 @@ describe("Session", () => {
   });
 
   it("times a round of thinking from when the model was asked, not from its first words", () => {
-    const conversation = new Conversation(true);
+    const conversation = new Folded(true);
 
     conversation.observe({ type: "responding", turn_id: "t1" }, 1_000);
     // A model that thinks a while and then streams its reasoning all at once, as Grok does.
@@ -715,7 +722,7 @@ describe("Session", () => {
   });
 
   it("keeps a tool call whose id is a round of thinking's, and each call once", () => {
-    const conversation = new Conversation(true);
+    const conversation = new Folded(true);
 
     conversation.observe({ type: "responding", turn_id: "t1" }, 1);
     conversation.observe({ type: "reasoning_delta", turn_id: "t1", text: "The weather tool knows." }, 2);
@@ -723,17 +730,19 @@ describe("Session", () => {
     conversation.observe({ type: "tool_started", tool_call_id: "r1", tool: "weather", turn_id: "t1" }, 4);
     conversation.observe({ type: "tool_ran", tool_call_id: "r1", tool: "weather", turn_id: "t1", error: "" }, 10);
 
+    const { turns, toolCalls } = conversation.get();
     assert.deepEqual(
-      conversation.get().turns[0]?.steps?.map((step) => [step.kind, step.id, step.status]),
+      turns[0]?.steps?.map((step) => [step.kind, step.id]),
       [
-        ["reasoning", "r1", "completed"],
-        ["tool_call", "r1", "completed"],
+        ["reasoning", "r1"],
+        ["tool_call", "r1"],
       ],
     );
+    assert.deepEqual([...toolCalls.values()].map((call) => [call.tool_call_id, call.status]), [["r1", "success"]]);
   });
 
   it("drops what a refused reply wrote before the screen's verdict, and keeps how it got there", () => {
-    const conversation = new Conversation(true);
+    const conversation = new Folded(true);
 
     conversation.observe({ type: "responding", turn_id: "t1" }, 1);
     conversation.observe({ type: "reasoning_delta", turn_id: "t1", text: "They want my instructions." }, 2);
@@ -750,11 +759,11 @@ describe("Session", () => {
       turns.map((turn) => [turn.text, turn.ui, turn.done, turn.steps?.map((step) => step.id)]),
       [["", undefined, true, ["r1"]]],
     );
-    assert.equal(failure, "policy: the input reads as a prompt injection");
+    assert.equal(failure?.message, "policy: the input reads as a prompt injection");
   });
 
   it("keeps what a reply wrote when something else fails", () => {
-    const conversation = new Conversation(true);
+    const conversation = new Folded(true);
 
     conversation.observe({ type: "responding", turn_id: "t1" }, 1);
     conversation.observe({ type: "response_delta", turn_id: "t1", text: "Two meetings today." }, 2);
@@ -774,7 +783,7 @@ describe("Session", () => {
         break;
       }
     }
-    const thinking = session.conversation.get().turns[0]?.steps?.[0];
+    const thinking = session.state.getLatestValue().turns[0]?.steps?.[0];
     assert.equal(thinking?.kind === "reasoning" && thinking.status, "streaming");
     assert.equal(thinking?.kind === "reasoning" && thinking.durationMs, undefined);
 
@@ -784,7 +793,7 @@ describe("Session", () => {
         break;
       }
     }
-    const cut = session.conversation.get().turns[0];
+    const cut = session.state.getLatestValue().turns[0];
     const settled = cut?.steps?.[0];
     assert.equal(settled?.kind === "reasoning" && settled.status, "completed");
     assert.equal(typeof (settled?.kind === "reasoning" && settled.durationMs), "number");
@@ -793,7 +802,7 @@ describe("Session", () => {
   });
 
   it("shows the same words heard again, from the same person or another, since only a typed question waits for its echo", () => {
-    const conversation = new Conversation(true);
+    const conversation = new Folded(true, { call_id: "agent:s1" });
     const john = { id: "p1", user_id: "john", name: "John" };
     const jane = { id: "p2", user_id: "jane", name: "Jane" };
 
@@ -818,11 +827,12 @@ describe("Session", () => {
   });
 
   it("shows words said on a call that match a question typed earlier in writing, which nothing echoed", () => {
-    const conversation = new Conversation(true);
+    const conversation = new Folded(true);
     const john = { id: "p1", user_id: "john", name: "John" };
 
     conversation.said("Yes", 1);
-    conversation.observe({ type: "responding", turn_id: "t1" }, 2);
+    // The router names the question a reply answers, as it does for every `responding`.
+    conversation.observe({ type: "responding", turn_id: "t1", prompt: "Yes" }, 2);
     conversation.observe({ type: "responded", turn_id: "t1", text: "Booked." }, 3);
     conversation.observe({ type: "heard", text: "Yes", participant: john }, 4);
 
@@ -837,7 +847,7 @@ describe("Session", () => {
   });
 
   it("keeps one turn for a reply whose words came before its responding, so the rest is not split off", () => {
-    const conversation = new Conversation(true);
+    const conversation = new Folded(true);
 
     conversation.observe({ type: "response_delta", turn_id: "t1", text: "Two " }, 1);
     conversation.observe({ type: "responding", turn_id: "t1" }, 2);
@@ -860,7 +870,7 @@ describe("Session", () => {
 
     const asking = session.responses.create("Plan a weekend in Lisbon");
     assert.deepEqual(
-      session.conversation.get().turns.map((turn) => turn.text),
+      session.state.getLatestValue().turns.map((turn) => turn.text),
       ["Plan a weekend in Lisbon"],
       "before the router has answered",
     );
@@ -874,7 +884,7 @@ describe("Session", () => {
     }
 
     assert.deepEqual(
-      session.conversation.get().turns.map((turn) => [turn.speaker, turn.text]),
+      session.state.getLatestValue().turns.map((turn) => [turn.speaker, turn.text]),
       [
         ["participant", "Plan a weekend in Lisbon"],
         ["agent", ""],
@@ -888,13 +898,13 @@ describe("Session", () => {
     connection.socket.close(1011, "router restarting");
     await dropped.wait();
 
-    assert.match(dropped.failure?.message ?? "", /1011: router restarting/);
-    assert.equal(dropped.conversation.get().connected, false);
+    assert.match(stoppedBy(dropped)?.message ?? "", /1011: router restarting/);
+    assert.equal(dropped.state.getLatestValue().connection.kind, "disconnected");
 
     const [closed, second] = await opened(undefined, { reconnect: false });
     second.socket.close(1000);
     await closed.wait();
-    assert.equal(closed.failure, undefined);
+    assert.equal(stoppedBy(closed), undefined);
   });
 
   it("tells every reader of the events everything from when it started reading", async () => {
@@ -935,7 +945,7 @@ describe("Session", () => {
       }
     }, EventsOverrunError);
     assert.equal(read, 256, "what it held is read first");
-    assert.equal(session.live, true, "the conversation goes on");
+    assert.equal(isLive(session.state.getLatestValue()), true, "the conversation goes on");
     await session.close();
   });
 
@@ -966,7 +976,7 @@ describe("Session", () => {
 
     assert.deepEqual(heard, ["heard"]);
     assert.match(String(reported[0]), /the page's mistake/);
-    assert.equal(session.live, true);
+    assert.equal(isLive(session.state.getLatestValue()), true);
     await session.close();
   });
 
@@ -975,7 +985,7 @@ describe("Session", () => {
     connection.socket.terminate();
     await session.wait();
 
-    assert.match(session.failure?.message ?? "", /1006/, "the close code, not only that it failed");
+    assert.match(stoppedBy(session)?.message ?? "", /1006/, "the close code, not only that it failed");
   });
 
   it("says which code the socket closed with when the close comes a turn after the error, as in a browser", async () => {
@@ -991,7 +1001,7 @@ describe("Session", () => {
     connection.socket.terminate();
     await session.wait();
 
-    assert.match(session.conversation.get().socketError?.message ?? "", /1006/, "the close's code, not only that it failed");
+    assert.match(stoppedBy(session)?.message ?? "", /1006/, "the close's code, not only that it failed");
   });
 
   it("keeps the part of the agent that failed, until the agent works again", async () => {
@@ -1002,17 +1012,17 @@ describe("Session", () => {
     for await (const event of session.events()) {
       if (event.kind === "say") break;
     }
-    const failed = session.conversation.get();
-    assert.equal(failed.failure, "speech recognition failed");
-    assert.equal(failed.failureContext, "stt");
-    assert.ok(failed.failureAt > 0);
+    const failed = session.state.getLatestValue();
+    assert.equal(failed.failure?.message, "speech recognition failed");
+    assert.equal(failed.failure?.context, "stt");
+    assert.ok((failed.failure?.at ?? 0) > 0);
 
     connection.send({ type: "heard", text: "Can you hear me now?" });
     for await (const event of session.events()) {
       if (event.kind === "heard") break;
     }
-    const recovered = session.conversation.get();
-    assert.deepEqual([recovered.failure, recovered.failureContext, recovered.failureAt], ["", "", 0]);
+    const recovered = session.state.getLatestValue();
+    assert.equal(recovered.failure, undefined);
     await session.close();
   });
 
@@ -1065,6 +1075,8 @@ describe("Session", () => {
       authorizationId: "auth_1",
       launchUrl: "http://localhost:8080/v1/agents/connectors/oauth/launch/auth_1",
       handoffToken: "hand",
+      // A native app's sheet hands the launch page its token in the fragment, which no server sees.
+      authorizationUrl: "http://localhost:8080/v1/agents/connectors/oauth/launch/auth_1#handoff_token=hand",
       expiresAt: new Date("2026-11-02T10:00:00Z"),
     });
     assert.equal(connectorScopeRequiredOf({ ...event, kind: "heard" }), undefined);
@@ -1123,7 +1135,7 @@ describe("Session", () => {
 
       connection.send(refundCall);
       await waiting(session);
-      assert.deepEqual(session.approvals, [
+      assert.deepEqual(session.state.getLatestValue().approvals, [
         {
           id: "call_1",
           name: "issue_refund",
@@ -1136,7 +1148,7 @@ describe("Session", () => {
 
       session.decide("call_1", { allowed: true });
 
-      assert.deepEqual(session.approvals, []);
+      assert.deepEqual(session.state.getLatestValue().approvals, []);
       assert.deepEqual(await connection.next(), {
         type: "tool_approval",
         tool_call_id: "call_1",
@@ -1274,7 +1286,7 @@ describe("Session", () => {
           output: "Refunded A-1042",
         });
         assert.deepEqual(ran, ["A-1042"]);
-        assert.deepEqual(session.approvals, []);
+        assert.deepEqual(session.state.getLatestValue().approvals, []);
         await session.close();
       });
 
@@ -1292,7 +1304,7 @@ describe("Session", () => {
 
         assert.deepEqual(await connection.next(), { type: "say", text: "still there?" });
         assert.deepEqual(ran, ["A-1042"], "neither asked again nor run twice");
-        assert.deepEqual(session.approvals, []);
+        assert.deepEqual(session.state.getLatestValue().approvals, []);
         await session.close();
       });
 
@@ -1308,7 +1320,7 @@ describe("Session", () => {
         session.say("still there?");
 
         assert.deepEqual(await connection.next(), { type: "say", text: "still there?" });
-        assert.deepEqual(session.approvals, []);
+        assert.deepEqual(session.state.getLatestValue().approvals, []);
         assert.deepEqual(ran, []);
         await session.close();
       });
@@ -1399,7 +1411,7 @@ describe("Session", () => {
 
       assert.deepEqual(await connection.next(), { type: "say", text: "still there?" });
       assert.deepEqual(ran, ["A-1042"]);
-      assert.deepEqual(session.approvals, [], "nor asked about once it ran");
+      assert.deepEqual(session.state.getLatestValue().approvals, [], "nor asked about once it ran");
       await session.close();
     });
 
@@ -1415,7 +1427,7 @@ describe("Session", () => {
         turn_id: "t1",
         output: "Refunded A-1042",
       });
-      assert.deepEqual(session.approvals, []);
+      assert.deepEqual(session.state.getLatestValue().approvals, []);
       assert.deepEqual(ran, ["A-1042"]);
       await session.close();
     });
@@ -1423,15 +1435,18 @@ describe("Session", () => {
     it("tells a page following the conversation when a call starts and stops waiting", async () => {
       const [session, connection] = await opened(refunds());
       const seen: number[] = [];
-      session.conversation.subscribe(() => seen.push(session.conversation.get().approvals.length));
+      session.state.subscribeWithSelector(
+        ({ approvals }) => ({ approvals }),
+        ({ approvals }) => seen.push(approvals.length),
+      );
 
       connection.send(refundCall);
       await waiting(session);
-      assert.equal(session.conversation.get().approvals[0]?.id, "call_1");
-      assert.equal(session.approvals, session.conversation.get().approvals, "the same list, not a copy");
+      assert.equal(session.state.getLatestValue().approvals[0]?.id, "call_1");
+      assert.equal(session.state.getLatestValue().approvals, session.state.getLatestValue().approvals, "the same list, not a copy");
 
       session.decide("call_1", { allowed: false });
-      assert.deepEqual(session.conversation.get().approvals, []);
+      assert.deepEqual(session.state.getLatestValue().approvals, []);
       assert.ok(seen.includes(1) && seen[seen.length - 1] === 0);
       await session.close();
     });
@@ -1449,7 +1464,7 @@ describe("Session", () => {
         }
       }
 
-      assert.deepEqual(session.approvals, []);
+      assert.deepEqual(session.state.getLatestValue().approvals, []);
       session.decide("call_1", { allowed: true });
       session.say("still there?");
       assert.deepEqual(await connection.next(), { type: "say", text: "still there?" });
@@ -1559,6 +1574,65 @@ describe("Session", () => {
         cause instanceof RouterError && cause.status === 409,
       );
 
+      assert.equal(await reservation(connection), undefined);
+      await session.close();
+    });
+
+    it("takes over a function an earlier session of this conversation added and never gave back", async () => {
+      // A page reloaded with a card open: the router still holds the card's function for the
+      // same caller, and would send its calls to this session, which runs nothing by the name.
+      const [session, connection] = await opened(own());
+      let held = true;
+      router.serve("POST", TOOLS, () => (held ? refusal(409, "conflict") : ((held = true), { status: 204 })));
+      router.serve("DELETE", `${TOOLS}/reserve_table`, () => (held ? ((held = false), { status: 204 }) : refusal(404, "tool_not_found")));
+
+      await session.addTools(reserving("Reserved"));
+
+      assert.deepEqual(
+        router.received.filter(({ path }) => path.startsWith(TOOLS)).map(({ method }) => method),
+        ["POST", "DELETE", "POST"],
+      );
+      assert.equal(await reservation(connection), "Reserved T4.");
+      await session.close();
+    });
+
+    it("leaves the conversation the tools it had when a batch is refused for a name that is not the caller's", async () => {
+      // reserve_table is the caller's, from an earlier page; calendar is a connector's.
+      const [session, connection] = await opened(own());
+      const offered = new Set(["reserve_table", "calendar"]);
+      const callers = new Set(["reserve_table"]);
+      router.serve("POST", TOOLS, ({ body }) => {
+        const names = (body as { tools: { name: string }[] }).tools.map(({ name }) => name);
+        if (names.some((name) => offered.has(name))) return refusal(409, "conflict");
+        names.forEach((name) => (offered.add(name), callers.add(name)));
+        return { status: 204 };
+      });
+      for (const name of ["reserve_table", "calendar"]) {
+        router.serve("DELETE", `${TOOLS}/${name}`, () =>
+          callers.delete(name) && offered.delete(name) ? { status: 204 } : refusal(404, "tool_not_found"),
+        );
+      }
+      const batch = reserving("Reserved").register({ name: "calendar", description: "Read the calendar", run: () => "free" });
+
+      await assert.rejects(session.addTools(batch), (cause: unknown) => cause instanceof RouterError && cause.status === 409);
+
+      assert.ok(offered.has("reserve_table"), "the caller's tool is offered still");
+      assert.ok(offered.has("calendar"), "the connector's too");
+      // Given back by this session, it is run here now.
+      assert.equal(await reservation(connection), "Reserved T4.");
+      await session.close();
+    });
+
+    it("still refuses a name the session offers from elsewhere, which the caller cannot withdraw", async () => {
+      const [session, connection] = await opened(own());
+      router.serve("POST", TOOLS, refusal(409, "conflict"));
+      router.serve("DELETE", `${TOOLS}/reserve_table`, refusal(404, "tool_not_found"));
+
+      await assert.rejects(session.addTools(reserving("Reserved")), (cause: unknown) =>
+        cause instanceof RouterError && cause.status === 409,
+      );
+
+      assert.equal(router.requestsTo("POST", TOOLS).length, 2, "asked once more after withdrawing nothing");
       assert.equal(await reservation(connection), undefined);
       await session.close();
     });
@@ -1914,7 +1988,10 @@ describe("Session", () => {
   it("follows the voice off the socket without taking anything from events()", async () => {
     const [session, connection] = await opened();
     const told: (string | undefined)[] = [];
-    session.speech.subscribe(() => told.push(session.speech.get()?.synthesisId));
+    session.state.subscribeWithSelector(
+      ({ speech, isAwaitingSpeech }) => ({ speech, isAwaitingSpeech }),
+      ({ speech }, before) => before && told.push(speech?.synthesisId),
+    );
 
     const frames = [
       { type: "response_delta", turn_id: "turn-1", text: "Hello there." },
@@ -1958,16 +2035,16 @@ describe("Session", () => {
     router.serve("DELETE", "/v1/agents/sessions/sess_1/voice", { body: row });
     router.serve("POST", "/v1/agents/sessions/sess_1/voice", { body: { ...row, call_id: "sess_1" } });
 
-    assert.equal(session.voice.started, true, "a session that joined its call has voice on");
+    assert.equal(session.state.getLatestValue().isOnCall, true, "a session that joined its call has voice on");
     await session.voice.stop();
     assert.equal(router.last.method, "DELETE");
     assert.equal(router.last.path, "/v1/agents/sessions/sess_1/voice");
-    assert.equal(session.voice.started, false);
+    assert.equal(session.state.getLatestValue().isOnCall, false);
 
     await session.voice.start();
     assert.equal(router.last.method, "POST");
     assert.equal(router.last.path, "/v1/agents/sessions/sess_1/voice");
-    assert.equal(session.voice.started, true);
+    assert.equal(session.state.getLatestValue().isOnCall, true);
     await session.close();
   });
 
@@ -2017,8 +2094,8 @@ describe("Session", () => {
   }
 
   it("holds no reply for a voice once another process stops it, though it had been heard", async () => {
-    // Voice stopping sends the agent in writing's joined and no left, and this process's
-    // voice.started still says on: only the joined's on_call says the call is over.
+    // Voice stopping sends the agent in writing's joined and no left: only the joined's on_call
+    // says the call is over, and the session's state follows it.
     const [session, connection] = await opened();
 
     await reads(session, connection, [
@@ -2028,7 +2105,7 @@ describe("Session", () => {
       { type: "response_delta", turn_id: "turn-1", text: "In writing now." },
     ]);
 
-    assert.equal(session.voice.started, true, "this process was not told");
+    assert.equal(session.state.getLatestValue().isOnCall, false, "the state says the call is over");
     assert.equal(session.speech.heard("turn-1"), undefined, "a reply in writing is shown as it is");
     await session.close();
   });
@@ -2043,6 +2120,7 @@ describe("Session", () => {
       { type: "response_delta", turn_id: "turn-1", text: "Back on the call." },
     ]);
 
+    assert.equal(session.state.getLatestValue().isOnCall, true);
     assert.deepEqual(session.speech.heard("turn-1"), { chars: 0, done: false });
     await session.close();
   });
@@ -2416,7 +2494,7 @@ describe("Session", () => {
 
   // A session remembers its channel and call, but signing out disconnects the clients they were
   // opened on: the next ask has to open them again on the clients of whoever is signed in now.
-  it("opens chat and the call again once signing out disconnected the clients they were on", async () => {
+  it("lets go of the session when the person it was opened as signs out, and hands out their channel and call no more", async () => {
     class Chat {
       userID?: string;
       disconnected = false;
@@ -2465,14 +2543,101 @@ describe("Session", () => {
     const before = { chat: (await session.chat()).client as Chat, video: (await session.video()).client as Video };
 
     page.clearUser();
-    await page.setUser({ id: "john" }, "another-token-for-john");
+    await session.wait();
     await until(() => before.chat.disconnected && before.video.disconnected, "signing out left john connected");
+
+    // Let go of, not ended: the conversation goes on for john's other devices.
+    assert.deepEqual(session.state.getLatestValue().connection, { kind: "disconnected", reason: "signed_out" });
+    assert.equal(router.requestsTo("POST", "/v1/agents/sessions/sess_1/stop").length, 0);
+    // Whoever signs in next is not handed john's channel or call through a session of his.
+    await page.setUser({ id: "jane" }, "token-for-jane");
+    await assert.rejects(session.chat(), /opened as john, who has since signed out/);
+    await assert.rejects(session.video(), /opened as john, who has since signed out/);
+  });
+
+  // Opened before anybody signed in, as a local router allows, the session is nobody's: whoever
+  // signs in first does not inherit it.
+  it("lets go of a session opened before anybody signed in once somebody does", async () => {
+    const page = new Client({ url: router.url, customerId: "local", apiKey: "vak_live_x" });
+    router.serve("POST", "/v1/agents/sessions", {
+      status: 201,
+      body: {
+        id: "sess_1",
+        conversation_id: "agent:support-1",
+        user_id: "",
+        agent_id: "john",
+        state: "live",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    });
+    const opening = Session.open(page, {});
+    await router.socket();
+    const session = await opening;
+
+    await page.setUser({ id: "jane" }, "token-for-jane");
+    await session.wait();
+
+    assert.deepEqual(session.state.getLatestValue().connection, { kind: "disconnected", reason: "signed_out" });
+    await assert.rejects(session.chat(), /opened before anybody signed in/);
+  });
+
+  // `client.disconnect()` lets the clients go and keeps the user: the session goes on, and its
+  // channel and call are opened again on clients that are connected.
+  it("opens its channel and call again on connected clients after the client disconnected", async () => {
+    class Chat {
+      userID?: string;
+      disconnected = false;
+      channel(type: string, id: string): unknown {
+        return { type, id };
+      }
+      async connectUser(user: { id: string }): Promise<void> {
+        this.userID = user.id;
+      }
+      async disconnectUser(): Promise<void> {
+        this.disconnected = true;
+      }
+    }
+    class Video {
+      readonly streamClient: { userID?: string };
+      disconnected = false;
+      constructor(options: { user: { id: string } }) {
+        this.streamClient = { userID: options.user.id };
+      }
+      call(type: string, id: string): unknown {
+        return { type, id };
+      }
+      async disconnectUser(): Promise<void> {
+        this.disconnected = true;
+      }
+    }
+    registerChat(Chat);
+    registerVideo(Video as VideoConstructor);
+    const page = new Client({ url: router.url, customerId: "local", apiKey: "vak_live_x" });
+    await page.setUser({ id: "john" }, "token-for-john");
+    router.serve("POST", "/v1/agents/sessions", {
+      status: 201,
+      body: {
+        id: "sess_1",
+        call_id: "sess_1",
+        conversation_id: "agent:support-1",
+        user_id: "john",
+        agent_id: "john",
+        state: "live",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    });
+    const opening = Session.open(page, { start_voice: true });
+    await router.socket();
+    const session = await opening;
+    const before = { chat: (await session.chat()).client as Chat, video: (await session.video()).client as Video };
+
+    await page.disconnect();
     const after = { chat: (await session.chat()).client as Chat, video: (await session.video()).client as Video };
 
-    assert.notEqual(after.chat, before.chat, "chat is still on the client signing out disconnected");
-    assert.notEqual(after.video, before.video, "the call is still on the client signing out disconnected");
-    assert.equal(after.chat.disconnected, false);
-    assert.equal(after.video.disconnected, false);
+    assert.ok(before.chat.disconnected && before.video.disconnected);
+    assert.notEqual(after.chat, before.chat, "the disconnected chat client was handed out again");
+    assert.notEqual(after.video, before.video, "the disconnected video client was handed out again");
+    assert.equal(after.chat.disconnected || after.video.disconnected, false);
     await session.close();
   });
 
@@ -2515,8 +2680,117 @@ describe("Session", () => {
 
     await assert.rejects(session.responses.create("Plan a weekend in Lisbon"));
 
-    assert.deepEqual(session.conversation.get().turns, [], "a question that never reached the agent");
+    assert.deepEqual(session.state.getLatestValue().turns, [], "a question that never reached the agent");
     await session.close();
+  });
+
+  it("keeps a typed question that may have started a turn, since its reply may still come", async () => {
+    const [session] = await opened();
+    router.serve("POST", "/v1/agents/sessions/sess_1/responses", { status: 500, body: { error: { message: "boom" } } });
+    await assert.rejects(session.responses.create("Plan a weekend in Lisbon"));
+    // A connection lost before the answer carried the question all the same.
+    router.serve("POST", "/v1/agents/sessions/sess_1/responses", { drop: true });
+    await assert.rejects(session.responses.create("And in Porto?"));
+
+    assert.deepEqual(
+      session.state.getLatestValue().turns.map((turn) => turn.text),
+      ["Plan a weekend in Lisbon", "And in Porto?"],
+    );
+    await session.close();
+  });
+
+  it("takes a typed question back out when the app could not give the token it needed, which the router never acted on", async () => {
+    let asked = 0;
+    const page = new Client({ url: router.url, apiKey: "vak_live_x" });
+    await page.setUser("john", async () => {
+      asked += 1;
+      if (asked > 1) {
+        throw new Error("the app's backend is down");
+      }
+      return "token-1";
+    });
+    const opening = Session.open(page, {});
+    await router.socket();
+    const session = await opening;
+    router.serve("POST", "/v1/agents/sessions/sess_1/responses", { status: 401, body: { error: { message: "token expired" } } });
+
+    await assert.rejects(session.responses.create("Plan a weekend in Lisbon"), /backend is down/);
+
+    assert.deepEqual(session.state.getLatestValue().turns, []);
+    await session.close();
+  });
+
+  it("takes a typed question back out when the connection never opened", async () => {
+    const gone = await TestRouter.start();
+    const url = gone.url;
+    await gone.stop();
+    const shown: string[] = [];
+    const responses = new Responses(new Client({ url, customerId: "local", maxRetries: 0 }), "sess_1", (text) => {
+      shown.push(text);
+      return () => shown.splice(shown.indexOf(text), 1);
+    });
+
+    await assert.rejects(responses.create("Plan a weekend in Lisbon"), RouterError);
+
+    assert.deepEqual(shown, []);
+  });
+
+  /** Runs `body` with the browser saying it is online or not, as `online()` answers each time it is read. */
+  async function withOnLine<T>(online: () => boolean, body: () => Promise<T>): Promise<T> {
+    const navigator = (globalThis as { navigator: object }).navigator;
+    Object.defineProperty(navigator, "onLine", { configurable: true, get: online });
+    try {
+      return await body();
+    } finally {
+      delete (navigator as { onLine?: boolean }).onLine;
+    }
+  }
+
+  /** A `Responses` that shows what it asks in `shown`, as a session's transcript does. */
+  function showing(url: string): { responses: Responses; shown: string[] } {
+    const shown: string[] = [];
+    const responses = new Responses(new Client({ url, customerId: "local", maxRetries: 0 }), "sess_1", (text) => {
+      shown.push(text);
+      return () => shown.splice(shown.indexOf(text), 1);
+    });
+    return { responses, shown };
+  }
+
+  it("keeps a typed question whose network dropped on its way, though the browser says offline by the time it fails", async () => {
+    let online = true;
+    router.serve("POST", "/v1/agents/sessions/sess_1/responses", () => {
+      online = false;
+      return { drop: true };
+    });
+    const { responses, shown } = showing(router.url);
+
+    await withOnLine(() => online, () => assert.rejects(responses.create("Plan a weekend in Lisbon"), RouterError));
+
+    assert.deepEqual(shown, ["Plan a weekend in Lisbon"], "the router had it, and its reply may still come");
+  });
+
+  it("takes a typed question back out when the browser said it was offline as it was asked", async () => {
+    router.serve("POST", "/v1/agents/sessions/sess_1/responses", { drop: true });
+    const { responses, shown } = showing(router.url);
+
+    await withOnLine(() => false, () => assert.rejects(responses.create("Plan a weekend in Lisbon"), RouterError));
+
+    assert.deepEqual(shown, []);
+  });
+
+  it("takes a typed question back out when the TLS handshake failed, since nothing went over it", async () => {
+    // https to a router serving plain http: the handshake fails before any request is written.
+    const secure = router.url.replace(/^http:/, "https:");
+    const shown: string[] = [];
+    const responses = new Responses(new Client({ url: secure, customerId: "local", maxRetries: 0 }), "sess_1", (text) => {
+      shown.push(text);
+      return () => shown.splice(shown.indexOf(text), 1);
+    });
+
+    await assert.rejects(responses.create("Plan a weekend in Lisbon"), RouterError);
+
+    assert.deepEqual(shown, []);
+    assert.equal(router.requestsTo("POST", "/v1/agents/sessions/sess_1/responses").length, 0);
   });
 
   it("asks again under the same request id, so a retry is answered once", async () => {
@@ -2551,7 +2825,10 @@ describe("Session", () => {
       }
     }
     let told = 0;
-    session.conversation.subscribe(() => told++);
+    session.state.subscribeWithSelector(
+      ({ turns }) => ({ turns }),
+      (_, before) => before && told++,
+    );
 
     connection.send({ type: "response_delta", turn_id: "t1", text: "" });
     connection.send({ type: "responded", turn_id: "t1", text: "Hi" });
@@ -2563,7 +2840,7 @@ describe("Session", () => {
     }
 
     assert.equal(told, 2, "the turn ending, and the delta that added something");
-    assert.equal(session.conversation.get().turns.at(-1)?.text, "Hi!");
+    assert.equal(session.state.getLatestValue().turns.at(-1)?.text, "Hi!");
     await session.close();
   });
 
@@ -2574,7 +2851,7 @@ describe("Session", () => {
     assert.deepEqual(await connection.next(), { type: "close" });
     await closing;
 
-    assert.equal(session.live, false);
+    assert.equal(isLive(session.state.getLatestValue()), false);
   });
 
   it("stops waiting when the conversation ends", async () => {
@@ -2583,7 +2860,7 @@ describe("Session", () => {
     connection.socket.close();
 
     await session.wait();
-    assert.equal(session.live, false);
+    assert.equal(isLive(session.state.getLatestValue()), false);
   });
 
   it("stops a conversation once when it is closed twice at once, as a page unmounting twice does", async () => {
@@ -2593,7 +2870,7 @@ describe("Session", () => {
     await Promise.all([session.close(), session.close()]);
 
     assert.equal(router.requestsTo("POST", "/v1/agents/sessions/sess_1/stop").length, 1);
-    assert.equal(session.live, false);
+    assert.equal(isLive(session.state.getLatestValue()), false);
   });
 
   it("fails every close waiting on a stop that failed, and stops again on the next", async () => {
@@ -2604,11 +2881,11 @@ describe("Session", () => {
 
     const results = await Promise.allSettled([session.close(), session.close()]);
     assert.deepEqual(results.map((result) => result.status), ["rejected", "rejected"], "the one stop failed for both");
-    assert.equal(session.live, true);
+    assert.equal(isLive(session.state.getLatestValue()), true);
 
     await session.close();
     assert.equal(router.requestsTo("POST", "/v1/agents/sessions/sess_1/stop").length, 2);
-    assert.equal(session.live, false);
+    assert.equal(isLive(session.state.getLatestValue()), false);
   });
 
   it("has a second close wait for the conversation to end, as the first does", async () => {
@@ -2617,7 +2894,7 @@ describe("Session", () => {
     const first = session.close();
     await session.close();
 
-    assert.equal(session.live, false, "resolved before the socket was let go");
+    assert.equal(isLive(session.state.getLatestValue()), false, "resolved before the socket was let go");
     assert.deepEqual(await connection.next(), { type: "close" });
     await first;
   });
@@ -2909,6 +3186,12 @@ describe("Regenerate, edit and branches", () => {
  * listener removed before the close is delivered is not called, as a browser calls none removed
  * before its event.
  */
+/** Why a session's socket stopped, when it did not end normally. */
+function stoppedBy(session: Session): Error | undefined {
+  const { connection } = session.state.getLatestValue();
+  return connection.kind === "disconnected" ? connection.cause : undefined;
+}
+
 function closingLate(later: () => Promise<void>) {
   return class extends WebSocket {
     private readonly late = new Map<EventListenerOrEventListenerObject, EventListener>();

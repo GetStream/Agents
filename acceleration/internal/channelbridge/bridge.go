@@ -30,8 +30,7 @@ import (
 	getstream "github.com/GetStream/getstream-go/v5"
 	"github.com/google/uuid"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
-	bridgetasks "github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
@@ -42,6 +41,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 // configField is the custom field on an agent channel naming the agent config that answers in
@@ -247,10 +247,10 @@ type Options struct {
 	// (eventforward.Forwarder.ForwardUnanswered), for a queued message the worker gave up. Nil
 	// forwards nothing.
 	Unanswered func(ctx context.Context, event eventforward.Event) error
-	// Dispatcher enqueues outbound reply deliveries on the shared async runtime. When nil,
+	// Tasks enqueues outbound reply deliveries on the shared async runtime. When nil,
 	// Reply falls back to an untracked local goroutine (legacy tests).
-	Dispatcher async.Dispatcher
-	Logger     *slog.Logger
+	Tasks  tasks.Manager
+	Logger *slog.Logger
 }
 
 // defaultRetryBackoff is a choice, not a vendor's figure: three more sends within about 45 s,
@@ -271,10 +271,10 @@ type Bridge struct {
 	// omni-channel.
 	cards *omnichannel.Cards
 	// retries are the waits before each send of a reply again (Options.RetryBackoff).
-	retries    []time.Duration
-	gate       *dlc.Gate
-	dispatcher async.Dispatcher
-	logger     *slog.Logger
+	retries []time.Duration
+	gate    *dlc.Gate
+	tasks   tasks.Manager
+	logger  *slog.Logger
 
 	// inboundRetries, inboundPoll and unanswered are the worker's (Options).
 	inboundRetries []time.Duration
@@ -349,9 +349,9 @@ func New(options Options) (*Bridge, error) {
 		resolver:   options.Resolver,
 		cards:      cards,
 		retries:    retries,
-		gate:       options.Gate,
-		dispatcher: options.Dispatcher,
-		logger:     logger,
+		gate:    options.Gate,
+		tasks:   options.Tasks,
+		logger:  logger,
 		held:       map[string]chan conversation.FinishedReply{},
 
 		inboundRetries:  inboundRetries,
@@ -517,7 +517,7 @@ func (b *Bridge) Reply(reply conversation.FinishedReply) {
 		held <- reply
 		return
 	}
-	if b.dispatcher != nil {
+	if b.tasks != nil {
 		task := bridgetasks.SendReply{
 			Customer:  reply.Customer,
 			CID:       reply.CID,
@@ -526,12 +526,12 @@ func (b *Bridge) Reply(reply conversation.FinishedReply) {
 			Text:      reply.Text,
 			Files:     reply.Files,
 		}
-		var opts []async.Option
+		var opts []tasks.Option
 		if reply.MessageID != "" {
-			opts = append(opts, async.WithTaskID("channelbridge:reply:"+reply.MessageID))
+			opts = append(opts, tasks.WithTaskID("channelbridge:reply:"+reply.MessageID))
 		}
-		_, err := async.Enqueue(context.Background(), b.dispatcher, task, opts...)
-		if err == nil || errors.Is(err, async.ErrTaskIDConflict) || errors.Is(err, async.ErrDuplicateTask) {
+		_, err := b.tasks.Publish(context.Background(), task, opts...)
+		if err == nil || errors.Is(err, tasks.ErrTaskIDConflict) || errors.Is(err, tasks.ErrDuplicateTask) {
 			return
 		}
 		b.logger.Warn("could not enqueue channelbridge reply; falling back inline", "conversation", reply.CID, "error", err)
@@ -561,7 +561,7 @@ func (b *Bridge) SendAsyncReply(ctx context.Context, reply conversation.Finished
 	}
 	var again retryable
 	if !errors.As(err, &again) {
-		return async.SkipRetry(err)
+		return tasks.SkipRetry(err)
 	}
 	return err
 }

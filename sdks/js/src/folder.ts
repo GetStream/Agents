@@ -760,6 +760,11 @@ export function parseDeclaration(content: string, where = AGENT_FILE): Declarati
       declared.greeting = greeting(text !== undefined ? { text } : mapping(nested, inline, key, where), where);
     } else if (key === "connectors") {
       declared.connectors = connectors(indented, inline, where);
+    } else if (key === "tools") {
+      const groups = toolGroups(indented, inline, where);
+      if (groups) {
+        declared.tools = groups;
+      }
     } else if (key === "channels") {
       const lines = channels(indented, inline, where);
       if (lines) {
@@ -883,6 +888,123 @@ function listed(
     item.keys.set(entry[1] as string, value);
   }
   return items;
+}
+
+const TOOL_GROUP_KEYS = ["name", "loading", "tools", "output_retention"];
+const TOOL_LOADINGS = ["full", "summary", "deferred"];
+
+/**
+ * Reads `tools:`, the groups of functions this process registers that the agent may offer, each
+ * with its name, its functions and how they are offered, as the Go SDK reads it:
+ *
+ * ```yaml
+ * tools:
+ *   - name: booking
+ *     loading: full
+ *     tools: [lookup_booking, cancel_booking]
+ *   - {name: search, loading: deferred, tools: [find_place], output_retention: 30d}
+ * ```
+ *
+ * Undefined when the key says nothing, which leaves the stored groups; empty for `tools: []`,
+ * which removes them. A function no group names is never offered.
+ */
+function toolGroups(lines: string[], inline: string, where: string): Schemas["ToolGroup"][] | undefined {
+  // The mapping tools was before groups is refused with where each of its settings went.
+  const shape = (): ConfigurationError =>
+    new ConfigurationError(
+      `${where}: tools is a list of groups, each with a name and its tools, such as ` +
+        "- {name: booking, loading: full, tools: [lookup_booking]}; progressive: true is now " +
+        "loading: summary, and output_retention moves onto each group and connector",
+    );
+  if (inline) {
+    const read = scalar(inline) === undefined ? undefined : flow(inline, "tools", where);
+    if (read === undefined) {
+      return undefined;
+    }
+    if (!Array.isArray(read)) {
+      throw shape();
+    }
+    return read.map((item) => toolGroupOf(item, where));
+  }
+  const written = lines.map((line) => uncomment(line).trim()).filter((line) => line && !line.startsWith("#"));
+  if (written.length === 0) {
+    return undefined;
+  }
+  if (!(written[0] as string).startsWith("-")) {
+    throw shape();
+  }
+  return listed(lines, "tools", "tool group", where).map(({ alias, keys }) => {
+    if (alias !== undefined) {
+      return toolGroupOf(alias.startsWith("{") ? flow(alias, "tools", where) : scalar(alias), where);
+    }
+    return toolGroupOf(new Map([...keys].map(([key, value]) => [key, writtenTree(value, where)])), where);
+  });
+}
+
+/** What a key of an item written as a block says, as `flow` would read it written inline. */
+function writtenTree({ inline, nested }: Written, where: string): Tree {
+  const said = uncomment(inline).trim();
+  if (said.startsWith("[") || said.startsWith("{")) {
+    // A flow list or mapping may carry on over the lines indented under it.
+    return flow([said, ...nested].join(" "), "tools", where);
+  }
+  if (nested.length > 0) {
+    // A block list under the key. Anything else under it is a mapping, which no key here takes.
+    return nested.every((line) => line.startsWith("-"))
+      ? nested.map((line) => listItem(line, "tools", where))
+      : new Map<string, Tree>();
+  }
+  return scalar(said);
+}
+
+/** One tool group, refused with the reason Go gives when it would have to be guessed at. */
+function toolGroupOf(item: Tree, where: string): Schemas["ToolGroup"] {
+  if (!(item instanceof Map)) {
+    throw new ConfigurationError(`${where}: a tool group is a mapping with a name and its tools`);
+  }
+  for (const key of item.keys()) {
+    if (!TOOL_GROUP_KEYS.includes(key)) {
+      throw new ConfigurationError(
+        `${where}: ${JSON.stringify(key)} is not something a tool group says; ${TOOL_GROUP_KEYS.join(", ")} are`,
+      );
+    }
+  }
+  const one = (key: string): string | undefined => {
+    const value = item.get(key);
+    if (value !== undefined && typeof value !== "string") {
+      throw new ConfigurationError(`${where}: a tool group's ${key} is one value, not a list`);
+    }
+    return value;
+  };
+
+  const name = one("name");
+  if (!name) {
+    throw new ConfigurationError(`${where}: a tool group needs a name`);
+  }
+  const listedTools = item.get("tools");
+  if (
+    listedTools !== undefined &&
+    (!Array.isArray(listedTools) || listedTools.some((tool) => tool !== undefined && typeof tool !== "string"))
+  ) {
+    throw new ConfigurationError(`${where}: tool group ${JSON.stringify(name)}: tools should be a list`);
+  }
+  const tools = (listedTools ?? []).filter((tool): tool is string => typeof tool === "string" && tool !== "");
+  if (tools.length === 0) {
+    throw new ConfigurationError(`${where}: tool group ${JSON.stringify(name)} names no tools`);
+  }
+  const loading = one("loading");
+  if (loading !== undefined && !TOOL_LOADINGS.includes(loading)) {
+    throw new ConfigurationError(
+      `${where}: tool group ${JSON.stringify(name)}: loading is ${TOOL_LOADINGS.join(", ")}, not ${JSON.stringify(loading)}`,
+    );
+  }
+  const retention = one("output_retention");
+  return {
+    name,
+    ...(loading ? { loading: loading as Schemas["ToolLoading"] } : {}),
+    tools,
+    ...(retention ? { output_retention: retention } : {}),
+  };
 }
 
 const CHANNEL_LINES = new Set(["whatsapp", "sms", "imessage"]);
