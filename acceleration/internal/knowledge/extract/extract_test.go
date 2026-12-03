@@ -2239,3 +2239,76 @@ func (s *ExtractSuite) TestTheTablesOfADocumentMayBeAsLongAsTheBudgetAndNoLonger
 
 	s.requireReason(err, TooLarge)
 }
+
+// tokensThroughTable is how many XML tokens a part holds up to and with the end of its first
+// table, the element named end. Its reader asks for the deadline once before each token.
+func (s *ExtractSuite) tokensThroughTable(data []byte, part, end string) int {
+	archive, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	s.Require().NoError(err)
+	body, err := zipFile(archive, part)
+	s.Require().NoError(err)
+	decoder := xml.NewDecoder(bytes.NewReader(body))
+	for count := 1; ; count++ {
+		token, err := decoder.Token()
+		s.Require().NoError(err)
+		if element, ok := token.(xml.EndElement); ok && element.Name.Local == end {
+			return count
+		}
+	}
+}
+
+// The deadline is checked between the rows of a document's table as it is written. A table within
+// the budget can still take long to write, and the read is stopped a few rows into it.
+func (s *ExtractSuite) TestADocumentTableIsWrittenOnlyUntilTheDeadline() {
+	rows := paddedRows(paddedWidth, paddedPastTheBudget/4, nil)
+	word := s.wordTables(rows)
+	openDocument := s.openDocumentTable(rows)
+	richText := s.richTextTable(paddedRows(paddedWidth, paddedPastTheBudget/4, []string{""}))
+	// RTF writes its table once every token is read.
+	richTokens := 0
+	s.Require().NoError(rtfTokens(richText, func(rtfToken) error { richTokens++; return nil }))
+
+	for format, test := range map[Format]struct {
+		asked int
+		read  func(ctx context.Context) error
+	}{
+		DOCX: {s.tokensThroughTable(word, "word/document.xml", "tbl"), func(ctx context.Context) error {
+			_, err := readDOCX(ctx, word)
+			return err
+		}},
+		ODT: {s.tokensThroughTable(openDocument, "content.xml", "table"), func(ctx context.Context) error {
+			_, err := readODT(ctx, openDocument)
+			return err
+		}},
+		RTF: {richTokens, func(ctx context.Context) error {
+			_, err := readRTF(ctx, richText)
+			return err
+		}},
+	} {
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		err := test.read(&stopsAfter{Context: context.Background(), left: test.asked + 5})
+		runtime.ReadMemStats(&after)
+
+		s.Require().ErrorIs(err, context.DeadlineExceeded, format)
+		_, ok := ReasonOf(err)
+		s.False(ok, "%s: a document stopped at the deadline is not called corrupt or too large", format)
+		// Written whole, the table allocates about three times the budget before the read looks at
+		// the deadline again.
+		s.Less(after.TotalAlloc-before.TotalAlloc, uint64(maxDocumentTables/2), format)
+	}
+}
+
+// A legacy Word document's table is written within the deadline too.
+func (s *ExtractSuite) TestALegacyWordTableIsWrittenOnlyUntilTheDeadline() {
+	// Each cell ends in 0x07 and each row in one more.
+	text := []rune("Item\aPrice\a\aSandwich\a4.50\a\aLemonade\a2.25\a\a")
+	markdown, err := docMarkdown(context.Background(), text)
+	s.Require().NoError(err)
+	s.Equal("| Item | Price |\n| --- | --- |\n| Sandwich | 4.50 |\n| Lemonade | 2.25 |", markdown)
+
+	_, err = docMarkdown(&stopsAfter{Context: context.Background(), left: 1}, text)
+
+	s.Require().ErrorIs(err, context.DeadlineExceeded)
+}
