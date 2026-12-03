@@ -35,7 +35,7 @@ export const MenuDrawer = ({ navigation }: DrawerContentComponentProps) => {
   const [sessions, setSessions] = useState<readonly SessionRow[]>([]);
 
   useEffect(() => {
-    // Not before sign-in: a query with no user lists every user's conversations in proxy mode.
+    // Not before sign-in: a query with no user lists every user's conversations in noauth mode.
     if (!isReady) return;
     let cancelled = false;
     agentSessions()

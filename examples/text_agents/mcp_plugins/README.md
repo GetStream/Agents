@@ -273,8 +273,13 @@ steps and the third is the only one in `agent.yaml`.
 and answers with the URL that provider should deliver to. They are sealed under the router's
 key encryption key (`ROUTER_DEV_KEK` locally) and never read back, so a deployment without one refuses to hold them.
 
+A local router in `noauth` mode reads who is calling from an unsigned token, so the two calls
+below send one that says they come from the app's backend:
+
 ```bash
-curl -X POST -H "X-Customer-Id: $STREAM_ACCELERATION_CUSTOMER_ID" \
+jwt64() { printf '%s' "$1" | base64 | tr '+/' '-_' | tr -d '=\n'; }
+AUTH="Authorization: Bearer $(jwt64 '{"typ":"JWT"}').$(jwt64 "{\"kind\":\"server\",\"app_id\":\"$STREAM_ACCELERATION_CUSTOMER_ID\"}")."
+curl -X POST -H "$AUTH" \
   -H "Content-Type: application/json" $STREAM_ACCELERATION_URL/v1/agents/channels \
   -d '{"kind": "whatsapp", "number": "+15556325550",
        "account_id": "'$WHATSAPP_PHONE_NUMBER_ID'", "token": "'$WHATSAPP_ACCESS_TOKEN'",
@@ -329,7 +334,7 @@ this example's TableJourney questions want.
 for a code, show it to them, and the number they text it from is theirs from then on:
 
 ```bash
-curl -X POST -H "X-Customer-Id: $STREAM_ACCELERATION_CUSTOMER_ID" \
+curl -X POST -H "$AUTH" \
   -H "Content-Type: application/json" $STREAM_ACCELERATION_URL/v1/agents/channels/links \
   -d '{"config_id": "'$CONFIG_ID'", "user_id": "on-call-engineer"}'
 # {"code":"418702","expires_at":"..."}

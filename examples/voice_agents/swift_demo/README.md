@@ -15,12 +15,12 @@ app/                 the phone half: chat, voice, and tools that run on the devi
 
 ## Run it
 
-Start the router and its Postgres and Redis, from the repo root, with `ROUTER_AUTH_MODE=proxy`
-in the repo `.env` so it trusts the customer and user ids it is given. Not `noauth`, which takes
-every caller for the backend: the phone's user would never join its own chat channel.
-In proxy mode the router starts without `ROUTER_DEV_KEK`, but connectors, channels and SIP
-trunks need it, and the default `api_key` mode refuses to start without it. So make one if
-`.env` has none, and only once: running it again leaves the secrets already stored unreadable.
+Start the router and its Postgres and Redis, from the repo root, with `ROUTER_AUTH_MODE=noauth`
+and `DEVELOPMENT=true` in the repo `.env`, so it trusts the customer and user ids it is given.
+Each caller still says what it is: `configure` as the backend, the phone as its user, so the
+phone's user joins its own chat channel. Connectors, channels and SIP trunks need
+`ROUTER_DEV_KEK`, so make one if `.env` has none, and only once: running it again leaves the
+secrets already stored unreadable.
 
 ```bash
 grep -q '^ROUTER_DEV_KEK=.' .env || echo "ROUTER_DEV_KEK=$(openssl rand -hex 32)" >> .env
@@ -74,11 +74,11 @@ skill then cannot say a refund is owed.
 
 ## What each half is allowed to do
 
-`configure` sends only `X-Customer-Id`, which a router with no proxy in front of it reads as a
-backend, so it may write configs, define skills and ingest knowledge. The app sends
-`Stream-Auth-Type: jwt` as well, which declares it a device, and the router answers 403 for all
-three. `backend` never talks to the router: it holds the Stream secret, which is all signing a
-user's token takes.
+`configure` sends an unsigned token whose `kind` is `server`, which a `noauth` router reads as a
+backend, so it may write configs, define skills and ingest knowledge. The app's token says
+`kind: authenticated` with its user's id, which declares it a device, and the router answers 403
+for all three. `backend` never talks to the router: it holds the Stream secret, which is all
+signing a user's token takes.
 
 The router is server-side only by default, and opens five operations: search, and opening,
 listing, closing and watching a session. That is everything the app does. Nothing in the Swift

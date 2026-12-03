@@ -7,10 +7,10 @@ import 'package:stream_agents/stream_agents.dart';
 
 /// Where the router is, where this app's own backend is, and the tools it answers itself.
 ///
-/// There is no sign-in. The router runs in the mode where it trusts the customer and user ids
-/// it is given, `ROUTER_AUTH_MODE=proxy`, so these constants are the whole configuration. In
-/// front of a real deployment the router is reached by the key and the same token, and nothing
-/// else here would change.
+/// There is no sign-in. The router runs in the mode where it trusts the customer and user ids it
+/// is given, `ROUTER_AUTH_MODE=noauth` with `DEVELOPMENT=true`, so these constants are the whole
+/// configuration. In front of a real deployment the router is reached by the key and the same
+/// token, and nothing else here would change.
 abstract final class Demo {
   /// The router's base URL, from `--dart-define=ROUTER_URL`.
   ///

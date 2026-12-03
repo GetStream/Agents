@@ -5,8 +5,8 @@ import StreamChat
 /// Where the router is, where this app's own backend is, and the tools it answers itself.
 ///
 /// There is no sign-in. The router is running in the mode where it trusts the customer and
-/// user ids it is given, `ROUTER_AUTH_MODE=proxy`, so the constants are the whole of the
-/// configuration.
+/// user ids it is given, `ROUTER_AUTH_MODE=noauth` with `DEVELOPMENT=true`, so the constants
+/// are the whole of the configuration.
 /// In front of a real deployment the router is reached by the key and the same token, and
 /// nothing else here would change.
 enum Demo {
