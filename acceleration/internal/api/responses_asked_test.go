@@ -243,7 +243,7 @@ func (s *ResponsesAskedSuite) TestAVideoThatCannotBeFetchedIsRefusedInTheSameWor
 	}
 }
 
-func (s *ResponsesAskedSuite) TestAVideoWhoseFramesCannotBeDecodedIsRefusedInNoneOfFfmpegsWords() {
+func (s *ResponsesAskedSuite) TestAVideoFrameThatFfmpegCannotDecodeGetsAFixedMessage() {
 	clip := s.clip()
 	boxType := bytes.Index(clip, []byte("mdat"))
 	s.Require().Greater(boxType, 3, "the clip has no mdat box")

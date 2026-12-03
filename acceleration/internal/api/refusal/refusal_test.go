@@ -186,7 +186,7 @@ func (s *RefusalSuite) TestACallersMistakeIsAnsweredInItsOwnWords() {
 	}
 }
 
-func (s *RefusalSuite) TestACallWhoseStreamAppHasNoVideoIsAnsweredInWordsOfOurs() {
+func (s *RefusalSuite) TestACallWhoseStreamAppHasNoVideoGetsAFixedMessage() {
 	joined := fmt.Errorf(`agent: join edge: streamedge: join default:call-1: join call default:call-1: `+
 		`code: , message: JoinCall failed with error: "video is not enabled on this server": %w`, agent.ErrNoVideo)
 
@@ -195,7 +195,7 @@ func (s *RefusalSuite) TestACallWhoseStreamAppHasNoVideoIsAnsweredInWordsOfOurs(
 	s.Equal(http.StatusBadRequest, refused.GetStatus())
 	s.Equal("invalid_request", refused.Code)
 	s.Equal("the Stream app of the call has no video", refused.Message)
-	s.True(session.CallerMistake(joined), "it still counts as the caller's mistake")
+	s.True(session.CallerMistake(joined), "it is still a mistake of the caller")
 }
 
 // The text of any other error can name the database, so it goes on unchanged to be answered as a 500.

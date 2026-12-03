@@ -53,10 +53,10 @@ func (s *ConnectionToolsSuite) TestAKMSFailureIsA503ThatRecordsNothing() {
 	s.True(before.Equal(connection.LastValidation.CheckedAt), "the last validation is the one before KMS failed")
 }
 
-// TestAStoredClientUnderADataKeyTheLookupCannotUseIsA503: the suite's client lookup holds no
-// data keys, so a client secret sealed under one cannot be opened (appkeys.ErrNoKeys), which is
-// a key fault like a KMS failure, not a refusal of the caller's credentials.
-func (s *ConnectionToolsSuite) TestAStoredClientUnderADataKeyTheLookupCannotUseIsA503() {
+// The client lookup of this suite has no data keys. Thus the router cannot open a client secret that
+// is sealed under a data key (appkeys.ErrNoKeys). This is a key fault, as a KMS failure is. It is not
+// a refusal of the credentials of the caller.
+func (s *ConnectionToolsSuite) TestAStoredClientWhoseKeyIsNotAvailableGetsA503() {
 	connector := s.connector(oauth2code.Name, "")
 	id := s.connectionTo(connector)
 	var version int

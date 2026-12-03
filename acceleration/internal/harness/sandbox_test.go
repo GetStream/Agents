@@ -580,7 +580,7 @@ func (s *HarnessSuite) TestASkillsFileIsReadOnlyWhenTheSubagentAsksForIt() {
 	s.Equal("# Forms\nUse field names as printed.", last.Content)
 }
 
-func (s *HarnessSuite) TestASkillFileTheSkillDoesNotHaveIsNamedWithTheFilesItHas() {
+func (s *HarnessSuite) TestAMissingSkillFileGetsTheNamesOfTheFilesOfTheSkill() {
 	s.skills = pdfSkills()
 	s.build(true)
 	s.slow.calls = readSkillFile("call-1", "reference/missing.md")

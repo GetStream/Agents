@@ -70,7 +70,7 @@ func (s *SessionVerbsSuite) TestAModelOfTheCustomersOwnThatCannotBeReadIsAnInter
 	}
 }
 
-func (s *SessionVerbsSuite) TestAModelThatCannotAnswerIsRefusedInNoneOfItsWords() {
+func (s *SessionVerbsSuite) TestAModelThatFailsTheTestRequestGetsAFixedMessage() {
 	opened := s.serverClient.createSession(textSession(nil))
 	for _, path := range []string{"/settings", ""} {
 		status, body := s.serverClient.call(http.MethodPatch, "/v1/agents/sessions/"+opened.Id+path,

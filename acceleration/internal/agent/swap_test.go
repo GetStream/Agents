@@ -330,7 +330,7 @@ func (s *AgentSuite) TestAMoveOntoAModelThatAnswersNothingIsRefusedRatherThanGoi
 	s.Zero(countOf[ModelsChanged](s.reported()))
 }
 
-func (s *AgentSuite) TestAMoveBackFromASpeechToSpeechModelOntoAModelThatCannotAnswerNamesTheModel() {
+func (s *AgentSuite) TestAChangeFromSpeechToSpeechToAModelThatFailsTheTestRequestNamesTheModel() {
 	s.onFakeClock(func() {
 		w := s.joinSwappable()
 		native := cascadeOnStub
@@ -343,7 +343,7 @@ func (s *AgentSuite) TestAMoveBackFromASpeechToSpeechModelOntoAModelThatCannotAn
 		})
 
 		failed, ok := errors.AsType[*CannotAnswerError](err)
-		s.Require().True(ok, "the restart path marks the model's failure: %v", err)
+		s.Require().True(ok, "the restart path marks the failure of the model: %v", err)
 		s.Equal("other/other-model", failed.Target)
 	})
 }

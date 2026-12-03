@@ -489,11 +489,16 @@ func (s *Server) setSessionSettings(ctx context.Context, request *setSessionSett
 	return &setSessionSettingsResponse{Body: sessionOf(ctx, found)}, nil
 }
 
-// settingsRefused turns an error from a settings move into the answer sent to the caller.
-// A network, vendor or database failure is the router's and is returned unchanged, a 500.
-// A model that fails the test request, other than with a money or quota refusal, is answered with a fixed message, and the cause goes to the request log.
-// Any other failure means the move itself was refused and keeps its text.
-// A key under the app's data key that cannot be opened gets the same 503 as in refusedRequest.
+// settingsRefused changes the error of a settings change into the answer for the caller.
+//
+// A network, vendor or database failure is a failure of the router. settingsRefused returns it
+// unchanged, and the caller gets a 500. A provider key of the app that the router cannot open gets
+// the same 503 as in refusedRequest.
+//
+// When the new model fails the test request, the caller gets a fixed message, and the request log
+// keeps the error. A money refusal or a quota refusal of the test request keeps its text.
+//
+// All other errors are a refusal of the change, and they keep their text.
 func settingsRefused(ctx context.Context, err error) error {
 	failed, cannotAnswer := errors.AsType[*agent.CannotAnswerError](err)
 	_, moneyRefused := moneyError(err)

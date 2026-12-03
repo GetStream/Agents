@@ -258,7 +258,7 @@ func (s *ConnectionToolsSuite) TestAnImportedGrantConnectsWithTheConnectorsEndpo
 	s.Equal(validationConnected, string(s.validate(id).Status))
 }
 
-func (s *ConnectionToolsSuite) TestAStoredClientThatDoesNotOpenIsTheRoutersOwnFailure() {
+func (s *ConnectionToolsSuite) TestAStoredClientThatTheRouterCannotOpenGetsA500() {
 	connector := s.connector(oauth2code.Name, "")
 	id := s.connectionTo(connector)
 	_, err := s.store.ConnectorOAuthClients.Upsert(s.T().Context(), &store.ConnectorOAuthClient{

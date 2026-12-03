@@ -46,17 +46,17 @@ func TestASettingTheCallerGotWrongIsRefusedWithItsWords(t *testing.T) {
 	require.Contains(t, refusal.Message, `"fast" is no turn detection mode`)
 }
 
-func TestAModelThatCouldNotBeReachedIsNoRefusalOfTheCaller(t *testing.T) {
+func TestAModelThatTheRouterCannotReachIsAFailureOfTheRouter(t *testing.T) {
 	unreached := &agent.CannotAnswerError{Target: "openai/gpt-4.1",
 		Err: &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connect: connection refused")}}
 
 	answered := settingsRefused(t.Context(), unreached)
 
 	_, refused := errors.AsType[APIError](answered)
-	require.False(t, refused, "a model the router could not reach is its own failure, not a 400")
+	require.False(t, refused, "a model that the router cannot reach is a failure of the router, not a 400")
 }
 
-func TestAModelRefusedForMoneyIsRefusedWithThePolicysWords(t *testing.T) {
+func TestAMoneyRefusalOfTheTestRequestKeepsItsText(t *testing.T) {
 	answered := settingsRefused(t.Context(),
 		&agent.CannotAnswerError{Target: "openai/gpt-4.1", Err: stack.Wrap(policy.ErrNoCredits)})
 
@@ -66,7 +66,7 @@ func TestAModelRefusedForMoneyIsRefusedWithThePolicysWords(t *testing.T) {
 	require.Contains(t, refusal.Message, "no credit left")
 }
 
-func TestAModelRefusedForTheDailyQuotaIsRefusedWithTheQuotasWords(t *testing.T) {
+func TestAQuotaRefusalOfTheTestRequestKeepsItsText(t *testing.T) {
 	answered := settingsRefused(t.Context(),
 		&agent.CannotAnswerError{Target: "openai/gpt-4.1", Err: stack.Wrap(fmt.Errorf("%w: 50 messages a day, for the user", quota.ErrExhausted))})
 

@@ -452,9 +452,9 @@ func checkOAuthClient(manifest core.Manifest, sent ConnectorOAuthClientRequest) 
 	return nil
 }
 
-// errClientUnreadable marks a stored OAuth client the router could not read or open: its own
-// failure, never the caller's.
-var errClientUnreadable = errors.New("api: the stored OAuth client cannot be read")
+// errClientUnreadable marks the error when the router cannot read or open a stored OAuth client.
+// This error is a failure of the router, not a mistake of the caller.
+var errClientUnreadable = errors.New("api: read the stored OAuth client")
 
 // ConnectorClients tells oauth2_code which clients are registered in advance
 // (oauth2code.Config.Clients): the app's own, the one the router created for the app, and the

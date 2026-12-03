@@ -45,9 +45,9 @@ func (s *DocumentFailureSuite) TestAFileRefusedForItsNestingIsNotToldItHasTooMan
 	s.NotContains(refused.Message, "pages")
 }
 
-// A damaged file is answered in words of ours: the reader's own text names its packages and,
-// for a PDF, what PDFium said.
-func (s *DocumentFailureSuite) TestADamagedFileIsRefusedInNoneOfTheReadersWords() {
+// A damaged file gets a fixed message. The error of the reader contains the names of our packages.
+// For a PDF, the error also contains the text from PDFium.
+func (s *DocumentFailureSuite) TestADamagedFileGetsAFixedMessage() {
 	pdf, err := os.ReadFile("../knowledge/extract/testdata/corrupt.pdf")
 	s.Require().NoError(err)
 	_, pdfErr := NewDocumentReader(extract.Options{}).Extract(s.T().Context(), "corrupt.pdf", pdf)
