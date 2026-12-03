@@ -33,6 +33,10 @@ const templatesURL = "https://graph.facebook.com/v25.0/%s/message_templates"
 // templatesHost is the only host the token goes to when the bridge follows Meta's paging.next.
 const templatesHost = "graph.facebook.com"
 
+// tokenParameter is the query parameter Graph reads an access token from: «GET
+// https://graph.facebook.com/me?access_token=ACCESS-TOKEN» (https://developers.facebook.com/docs/graph-api/overview).
+const tokenParameter = "access_token"
+
 // templateFields are the template fields whatsapptemplate.Find reads.
 const templateFields = "name,language,status,category,components"
 
@@ -96,13 +100,12 @@ func (b *Bridge) readText(ctx context.Context, thread store.ChannelThread, conne
 	}
 	ctx, cancel := context.WithTimeout(ctx, describeTimeout)
 	defer cancel()
-	ref := core.ConnectionRef{CustomerID: connection.CustomerID, ConnectionID: connection.ID}
-	client := b.transports.Client(ref, scheme)
+	line := b.graphOf(connection, scheme)
 	var unread int
 	var failure error
 	for i, template := range templates {
-		key := templateKey{connection: ref, waba: connection.Inputs[WABAInput], name: template.Name, language: template.Language}
-		read, err := b.template(ctx, client, thread, key)
+		key := templateKey{connection: line.ref, waba: connection.Inputs[WABAInput], name: template.Name, language: template.Language}
+		read, err := b.template(ctx, line, thread, key)
 		if err != nil {
 			unread, failure = unread+1, err
 			continue
@@ -113,11 +116,11 @@ func (b *Bridge) readText(ctx context.Context, thread store.ChannelThread, conne
 }
 
 // template returns the template under key from the cache, or reads it from Meta and keeps it.
-func (b *Bridge) template(ctx context.Context, client *http.Client, thread store.ChannelThread, key templateKey) (whatsapptemplate.Template, error) {
+func (b *Bridge) template(ctx context.Context, line graph, thread store.ChannelThread, key templateKey) (whatsapptemplate.Template, error) {
 	if template, found := b.templateCache.get(key); found {
 		return template, nil
 	}
-	template, err := b.readTemplate(ctx, client, thread, key.waba, key.name, key.language)
+	template, err := b.readTemplate(ctx, line, thread, key.waba, key.name, key.language)
 	if err != nil {
 		return whatsapptemplate.Template{}, err
 	}
@@ -160,24 +163,24 @@ func (b *Bridge) SendTemplate(ctx context.Context, customerID, channelID, name, 
 	if err := b.refusesReply(ctx, thread); err != nil {
 		return "", templateHeldBack(err)
 	}
-	connection, scheme, resolved, err := b.connectionOf(ctx, thread)
+	out, err := b.connectionOf(ctx, thread)
 	if err != nil {
 		return "", err
 	}
+	connection := out.connection
 	waba := connection.Inputs[WABAInput]
 	if waba == "" {
 		return "", stack.Wrap(fmt.Errorf("channelbridge: connection %s has no %s to read templates from", connection.ID, WABAInput))
 	}
-	ref := core.ConnectionRef{CustomerID: connection.CustomerID, ConnectionID: connection.ID}
-	client := b.transports.Client(ref, scheme)
+	line := b.graphOf(connection, out.scheme)
 	// The send reads the template from Meta, never from the cache, because Meta still sends a
 	// template it moved to MARKETING after the tool's description read it. The answer refreshes the
 	// cache, so the next description reads nothing.
-	template, err := b.readTemplate(ctx, client, thread, waba, name, language)
+	template, err := b.readTemplate(ctx, line, thread, waba, name, language)
 	if err != nil {
 		return "", err
 	}
-	b.templateCache.put(templateKey{connection: ref, waba: waba, name: name, language: language}, template)
+	b.templateCache.put(templateKey{connection: line.ref, waba: waba, name: name, language: language}, template)
 	to, err := b.replyTo(ctx, thread)
 	if err != nil {
 		return "", err
@@ -188,7 +191,7 @@ func (b *Bridge) SendTemplate(ctx context.Context, customerID, channelID, name, 
 	}
 	// The template goes where the manifest posts a reply, POST /{phone_number_id}/messages; only
 	// the body differs.
-	target, _, err := resolved.Reply(core.ReplyValues{ProviderUnitID: thread.ProviderUnitID, ThreadParts: thread.ThreadParts})
+	target, _, err := out.resolved.Reply(core.ReplyValues{ProviderUnitID: thread.ProviderUnitID, ThreadParts: thread.ThreadParts})
 	if err != nil {
 		return "", err
 	}
@@ -196,7 +199,7 @@ func (b *Bridge) SendTemplate(ctx context.Context, customerID, channelID, name, 
 	if err != nil {
 		return "", stack.Wrap(err)
 	}
-	id, err := b.postTemplate(ctx, client, thread, ref, scheme, target, body)
+	id, err := b.postTemplate(ctx, line, thread, target, body)
 	if errors.Is(err, harness.ErrCorrectable) {
 		return "", err
 	}
@@ -211,15 +214,28 @@ func (b *Bridge) SendTemplate(ctx context.Context, customerID, channelID, name, 
 	return id, nil
 }
 
+// graph is how the bridge reaches Meta's Graph API for a connection: the connection's own client,
+// which puts its token on each request, and the connection and scheme that b.refused needs when
+// Meta refuses that token.
+type graph struct {
+	client *http.Client
+	ref    core.ConnectionRef
+	scheme core.Scheme
+}
+
+func (b *Bridge) graphOf(connection store.ConnectorConnection, scheme core.Scheme) graph {
+	ref := core.ConnectionRef{CustomerID: connection.CustomerID, ConnectionID: connection.ID}
+	return graph{client: b.transports.Client(ref, scheme), ref: ref, scheme: scheme}
+}
+
 // postTemplate posts the template's body to target and returns the id Meta gave the message.
-func (b *Bridge) postTemplate(ctx context.Context, client *http.Client, thread store.ChannelThread, ref core.ConnectionRef,
-	scheme core.Scheme, target string, body []byte) (string, error) {
-	response, answer, err := b.metaRequest(ctx, client, http.MethodPost, target, body)
+func (b *Bridge) postTemplate(ctx context.Context, line graph, thread store.ChannelThread, target string, body []byte) (string, error) {
+	response, answer, err := b.metaRequest(ctx, line.client, http.MethodPost, target, body)
 	if err != nil {
 		return "", err
 	}
 	if response.StatusCode < 200 || response.StatusCode > 299 {
-		b.refused(ctx, ref, scheme, response, answer)
+		b.refused(ctx, line.ref, line.scheme, response, answer)
 		return "", b.metaRefusal(thread, "send", response, answer)
 	}
 	// Meta answers a message it took with its id in messages[].id
@@ -251,15 +267,16 @@ func (b *Bridge) customersThread(ctx context.Context, customerID, channelID stri
 // readTemplate reads the template called name in language from the WABA's templates, page by page
 // (paging.next, https://developers.facebook.com/docs/graph-api/results), since the name filter
 // also answers templates whose names only contain name.
-func (b *Bridge) readTemplate(ctx context.Context, client *http.Client, thread store.ChannelThread, waba, name, language string) (whatsapptemplate.Template, error) {
+func (b *Bridge) readTemplate(ctx context.Context, line graph, thread store.ChannelThread, waba, name, language string) (whatsapptemplate.Template, error) {
 	query := url.Values{"name": {name}, "language": {language}, "fields": {templateFields}}
 	next := fmt.Sprintf(templatesURL, url.PathEscape(waba)) + "?" + query.Encode()
 	for range maxTemplatePages {
-		response, answer, err := b.metaRequest(ctx, client, http.MethodGet, next, nil)
+		response, answer, err := b.metaRequest(ctx, line.client, http.MethodGet, next, nil)
 		if err != nil {
 			return whatsapptemplate.Template{}, err
 		}
 		if response.StatusCode < 200 || response.StatusCode > 299 {
+			b.refused(ctx, line.ref, line.scheme, response, answer)
 			return whatsapptemplate.Template{}, b.metaRefusal(thread, "read", response, answer)
 		}
 		template, err := whatsapptemplate.Find(answer, name, language)
@@ -281,6 +298,12 @@ func (b *Bridge) readTemplate(ctx context.Context, client *http.Client, thread s
 
 // nextPage is the URL of the page after answer, or "" on the last page. Meta writes it as a whole
 // URL, and the token goes with it, so only Graph's own host over HTTPS is followed.
+//
+// Graph's paging links repeat the request's query, such as its limit
+// (https://developers.facebook.com/docs/graph-api/results), and Graph's own examples send the token
+// as access_token in the query. The bridge sends it in the Authorization header, and Meta's links
+// then hold no token, but an access_token in one is dropped anyway, so no error or log line that
+// names the URL can hold a token.
 func nextPage(answer []byte) (string, error) {
 	var page struct {
 		Paging struct {
@@ -296,6 +319,10 @@ func nextPage(answer []byte) (string, error) {
 	next, err := url.Parse(page.Paging.Next)
 	if err != nil || next.Scheme != "https" || next.Host != templatesHost {
 		return "", stack.Wrap(errors.New("channelbridge: message_templates paging.next is not a Graph API URL"))
+	}
+	if query := next.Query(); query.Has(tokenParameter) {
+		query.Del(tokenParameter)
+		next.RawQuery = query.Encode()
 	}
 	return next.String(), nil
 }
