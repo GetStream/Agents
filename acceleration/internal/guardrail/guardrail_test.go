@@ -45,12 +45,45 @@ func (s *PolicySuite) TestProseOnItsOwnIsAGuardrail() {
 	policy, err := Parse("Only answer questions about Stream.")
 	s.Require().NoError(err)
 
+	s.True(policy.Enabled, "a policy written down screens unless it says otherwise")
 	s.Equal(KindDecisionModel, policy.Kind)
 	s.Equal(ModeParallel, policy.Mode,
 		"a check that adds no latency is what a voice agent needs by default")
 	s.InDelta(DefaultThreshold, policy.Threshold, 0.001)
 	s.Equal(DefaultRefusal, policy.Refusal)
 	s.Equal("Only answer questions about Stream.", policy.Text)
+}
+
+func (s *PolicySuite) TestAPolicySwitchedOffScreensNothing() {
+	// A new agent starts with its policy written and switched off, to be switched on once
+	// it says what the agent is for.
+	off := "---\nenabled: false\ntype: decision_model\n---\nOnly answer questions about Stream."
+	policy, err := Parse(off)
+	s.Require().NoError(err)
+
+	s.False(policy.Enabled)
+	s.False(Screens(off))
+	s.True(Screens("---\nenabled: true\n---\nOnly answer questions about Stream."))
+	s.True(Screens("Only answer questions about Stream."))
+	s.False(Screens(" \n"), "an empty file is no guardrail")
+}
+
+func (s *PolicySuite) TestAPolicySwitchedOffIsStillValidated() {
+	// Catches a file that is wrong while off and refused the moment it is switched on, long
+	// after whoever wrote it has moved on.
+	broken := "---\nenabled: false\ntreshold: 0.9\n---\nOnly Stream questions."
+	_, err := Parse(broken)
+
+	s.ErrorContains(err, "treshold")
+	s.True(Screens(broken), "a file that does not parse is refused where it is read, not skipped")
+}
+
+func (s *PolicySuite) TestEnabledIsTrueOrFalse() {
+	// Refused rather than read as off: "enabled: yes" meaning no guardrail is the opposite of
+	// what it says.
+	_, err := Parse("---\nenabled: yes\n---\nOnly Stream questions.")
+
+	s.ErrorContains(err, "not true or false")
 }
 
 func (s *PolicySuite) TestAFileWrittenBeforeTheRenameStillChecksWithADecisionModel() {

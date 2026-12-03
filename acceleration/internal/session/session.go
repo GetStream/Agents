@@ -27,6 +27,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	persistent "github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/guardrail"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
@@ -1615,7 +1616,7 @@ func (s *Session) SetSettings(ctx context.Context, settings Settings) error {
 	if settings.MaxOutputTokens != nil {
 		next.ModelOverwrites.MaxOutputTokens = settings.MaxOutputTokens
 	}
-	if next.Native() && strings.TrimSpace(next.Guardrail) != "" {
+	if next.Native() && guardrail.Screens(next.Guardrail) {
 		return stack.Wrap(errors.New(
 			"session: a speech-to-speech agent answers the caller directly, so a guardrail cannot screen its turns"))
 	}

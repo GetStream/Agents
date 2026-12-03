@@ -75,8 +75,11 @@ const checkTimeout = 2 * time.Second
 
 // Policy is a parsed guardrail.md.
 type Policy struct {
-	Kind Kind
-	Mode Mode
+	// Enabled is false for a policy written down but not switched on, which screens no turn.
+	// It is validated all the same, so switching it on cannot be what breaks the agent.
+	Enabled bool
+	Kind    Kind
+	Mode    Mode
 	// Threshold is the probability of a violation at or above which a turn is refused.
 	// It means nothing to a webhook, which answers yes or no itself.
 	Threshold float64
@@ -207,11 +210,12 @@ func New(ctx context.Context, policy Policy, deps Deps) (Guardrail, error) {
 
 // Parse reads a guardrail.md: frontmatter saying how to check, then the policy itself.
 //
-// The recognised keys are type, mode, threshold, target, url, refusal and question. A file with no
-// frontmatter at all is a classifier guardrail with default settings, since prose on its
-// own is the shortest thing worth writing here.
+// The recognised keys are enabled, type, mode, threshold, target, url, refusal and question. A
+// file with no frontmatter at all is a classifier guardrail with default settings, since prose
+// on its own is the shortest thing worth writing here.
 func Parse(content string) (Policy, error) {
 	policy := Policy{
+		Enabled:   true,
 		Kind:      KindDecisionModel,
 		Mode:      ModeParallel,
 		Threshold: DefaultThreshold,
@@ -235,6 +239,12 @@ func Parse(content string) (Policy, error) {
 			value = strings.Trim(strings.TrimSpace(value), `"'`)
 
 			switch key {
+			case "enabled":
+				enabled, err := strconv.ParseBool(value)
+				if err != nil {
+					return policy, fmt.Errorf("guardrail: %q is not true or false", value)
+				}
+				policy.Enabled = enabled
 			case "type":
 				policy.Kind = Kind(value)
 				if policy.Kind == kindLCM {
@@ -266,6 +276,17 @@ func Parse(content string) (Policy, error) {
 	}
 
 	return policy, policy.Validate()
+}
+
+// Screens reports whether a guardrail.md screens an agent's turns: it says something and does
+// not say enabled: false. A file that does not parse screens, so that what reads it next
+// refuses it rather than answering every turn.
+func Screens(content string) bool {
+	if strings.TrimSpace(content) == "" {
+		return false
+	}
+	policy, err := Parse(content)
+	return err != nil || policy.Enabled
 }
 
 // Validate reports what would make a policy mean something other than what it says.

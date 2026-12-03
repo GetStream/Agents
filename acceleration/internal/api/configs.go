@@ -1540,7 +1540,7 @@ func (s *Server) defaultVoiceSTS(ctx context.Context, config *store.AgentConfig,
 	}
 	if config.Models.STT != "" || config.Models.TTS != "" || config.Models.LLM != "" ||
 		len(config.Models.LLMFallbacks) > 0 || len(config.Keyterms) > 0 ||
-		!config.FloorControl.IsZero() || config.Guardrail != "" {
+		!config.FloorControl.IsZero() || guardrail.Screens(config.Guardrail) {
 		return
 	}
 	if s.sessions != nil && !s.sessions.SpeaksNative() {
