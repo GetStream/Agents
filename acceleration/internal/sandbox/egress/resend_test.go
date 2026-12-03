@@ -152,17 +152,37 @@ func (s *ResendSuite) TestABodyPastItsSandboxsShareTakesNothing() {
 	s.EqualValues(20, budget.taken())
 }
 
-// TestABodyPastTheWholeBudgetTakesNothing: every sandbox's bodies together hold the whole budget, so a sandbox that
-// holds nothing yet is refused as the router's.
-func (s *ResendSuite) TestABodyPastTheWholeBudgetTakesNothing() {
+// TestABodyPastTheWholeBudgetOfASandboxHoldingSomeTakesNothing: every sandbox's bodies together hold the whole budget,
+// so a sandbox that holds some of it already is refused as the router's.
+func (s *ResendSuite) TestABodyPastTheWholeBudgetOfASandboxHoldingSomeTakesNothing() {
 	budget := newKeptBudget(10, 10)
-	_, full := budget.take(sandboxA, 10)
+	_, full := budget.take(sandboxA, 9)
+	s.Require().Equal(roomLeft, full)
+	_, full = budget.take(sandboxB, 1)
 	s.Require().Equal(roomLeft, full)
 
 	_, full = budget.take(sandboxB, 1)
 
 	s.Equal(noRouterRoom, full)
 	s.EqualValues(10, budget.taken())
+}
+
+// TestASandboxHoldingNothingTakesItsFirstBodyPastTheWholeBudget: other sandboxes' bodies hold the whole budget, and a
+// sandbox that holds nothing still gets one body, so they cannot shut it out. Its next body is refused.
+func (s *ResendSuite) TestASandboxHoldingNothingTakesItsFirstBodyPastTheWholeBudget() {
+	budget := newKeptBudget(10, 10)
+	_, full := budget.take(sandboxA, 10)
+	s.Require().Equal(roomLeft, full)
+
+	release, full := budget.take(sandboxB, 1)
+
+	s.Equal(roomLeft, full)
+	s.EqualValues(11, budget.taken())
+	_, full = budget.take(sandboxB, 1)
+	s.Equal(noRouterRoom, full, "a second body is past the whole budget")
+	release()
+	s.EqualValues(10, budget.taken())
+	s.NotContains(budget.bySandbox, sandboxB)
 }
 
 // TestAShareGivenBackIsGivenBackOnceToBothParts: a release that runs twice gives its bytes back once, to the

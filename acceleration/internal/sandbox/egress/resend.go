@@ -200,14 +200,17 @@ func newKeptBudget(max, perSandbox int64) *keptBudget {
 }
 
 // take reserves n bytes for a body of owner's, and returns the func that gives them back, once however many times it
-// runs. When either owner's share or the whole budget has no room, it reserves nothing and says which.
+// runs. When either owner's share or the whole budget has no room, it reserves nothing and says which. The whole
+// budget refuses only a sandbox that holds some of it already: a sandbox that holds nothing always gets its first
+// body, so other sandboxes' bodies cannot shut it out. The bodies held at once are therefore at most max plus one
+// body for each sandbox.
 func (b *keptBudget) take(owner string, n int64) (release func(), full room) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	switch {
 	case b.bySandbox[owner]+n > b.perSandbox:
 		return func() {}, noSandboxRoom
-	case b.held+n > b.max:
+	case b.held+n > b.max && b.bySandbox[owner] > 0:
 		return func() {}, noRouterRoom
 	}
 	b.held += n

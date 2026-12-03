@@ -127,11 +127,46 @@ func (s *ProxySuite) TestACheckPastItsSandboxsShareOfTheBudgetIsRefused() {
 	s.Contains(s.logs.String(), "refused a request body past the sandbox's share of the kept-body budget")
 }
 
-// TestACheckPastTheWholeBudgetIsRefused: when one sandbox's stalled check body holds the whole budget of kept bodies,
-// another sandbox's check body gets 503, which reaches no host; the proxy counts it as error and logs it. Once the
-// stalled body's tunnel closes the check goes through. On the base (ea080c136) check bodies took nothing from the
-// budget.
+// TestACheckPastTheWholeBudgetIsRefused: when stalled check bodies hold the whole budget of kept bodies, the check
+// body of a sandbox that holds one of them gets 503, which reaches no host; the proxy counts it as error and logs it.
+// Once another sandbox's stalled body goes, the check goes through. On the base (ea080c136) check bodies took nothing
+// from the budget.
 func (s *ProxySuite) TestACheckPastTheWholeBudgetIsRefused() {
+	for _, c := range s.checkedRequests() {
+		s.answerAt("")
+		other := egress.NewCredential()
+		c.grant(other)
+		c.grant(s.credential)
+		proxy := s.newProxy(s.store, func(options *egress.Options) {
+			options.KeptBodies, options.SandboxKeptBodies = 2*keptBody, 2*keptBody
+		})
+		s.serve(proxy)
+		failed := s.requestCount(c.host, http.MethodPost, "error", "5xx")
+		first := s.holdShare(proxy, s.credential, c, keptBody)
+		second := s.holdShare(proxy, other, c, 2*keptBody)
+		reached := len(s.dialed())
+
+		status, answer := s.sendChecked(other, c)
+
+		s.Equal(http.StatusServiceUnavailable, status, c.name)
+		s.Equal(c.refusal(routerBudgetAnswer), answer, c.name)
+		s.Equal(failed+1, s.requestCount(c.host, http.MethodPost, "error", "5xx"), c.name)
+		s.Len(s.dialed(), reached, "%s: the refused request reaches no host", c.name)
+		_ = first.Close()
+		defer second.Close()
+		s.Eventually(func() bool { return proxy.KeptBodies() == keptBody }, 5*time.Second, 10*time.Millisecond,
+			"%s: the closed tunnel gives its share back", c.name)
+		status, _ = s.sendChecked(other, c)
+		s.Equal(http.StatusOK, status, "%s: the check goes through once the budget has room", c.name)
+	}
+	s.Contains(s.logs.String(), "refused a request body past the kept-body budget")
+}
+
+// TestACheckOfASandboxHoldingNothingGoesThroughWhenOthersFillTheBudget: stalled check bodies of other sandboxes hold
+// the whole budget of kept bodies, and a sandbox that holds none still gets its check through, since it always gets
+// one body, and its body gives its share back as any does. On the base (ea080c136) check bodies took nothing
+// from the budget.
+func (s *ProxySuite) TestACheckOfASandboxHoldingNothingGoesThroughWhenOthersFillTheBudget() {
 	for _, c := range s.checkedRequests() {
 		s.answerAt("")
 		other := egress.NewCredential()
@@ -141,23 +176,15 @@ func (s *ProxySuite) TestACheckPastTheWholeBudgetIsRefused() {
 			options.KeptBodies, options.SandboxKeptBodies = keptBody, keptBody
 		})
 		s.serve(proxy)
-		failed := s.requestCount(c.host, http.MethodPost, "error", "5xx")
 		held := s.holdShare(proxy, s.credential, c, keptBody)
-		reached := len(s.dialed())
 
-		status, answer := s.sendChecked(other, c)
+		status, _ := s.sendChecked(other, c)
 
-		s.Equal(http.StatusServiceUnavailable, status, c.name)
-		s.Equal(c.refusal(routerBudgetAnswer), answer, c.name)
-		s.Equal(failed+1, s.requestCount(c.host, http.MethodPost, "error", "5xx"), c.name)
-		s.Len(s.dialed(), reached, "%s: the refused request reaches no host", c.name)
+		s.Equal(http.StatusOK, status, "%s: a sandbox that holds nothing gets its check through", c.name)
+		s.Eventually(func() bool { return proxy.KeptBodies() == keptBody }, 5*time.Second, 10*time.Millisecond,
+			"%s: its body gave its share back", c.name)
 		_ = held.Close()
-		s.Eventually(func() bool { return proxy.KeptBodies() == 0 }, 5*time.Second, 10*time.Millisecond,
-			"%s: the closed tunnel gives its share back", c.name)
-		status, _ = s.sendChecked(other, c)
-		s.Equal(http.StatusOK, status, "%s: the check goes through once the budget has room", c.name)
 	}
-	s.Contains(s.logs.String(), "refused a request body past the kept-body budget")
 }
 
 // TestChecksUnderTheBudgetGoThroughAsOnBase is the control: with the default budget, a sandbox's check bodies go
