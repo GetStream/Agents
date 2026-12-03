@@ -19,8 +19,7 @@
 id: calendly
 # A new revision for any change to what this file says; see AGENTS.md. 2 renames
 # client.policy to client.registration. 3 lists the tools that only read.
-# 4 renames sources to tool_sources.
-revision: 4
+revision: 3
 # [proto]:46-48
 name: Calendly
 category: Scheduling

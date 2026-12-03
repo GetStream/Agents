@@ -13,8 +13,7 @@
 id: bigquery
 # A new revision for any change to what this file says; see AGENTS.md. 2 lists the tools
 # that only read. 3 takes execute_sql_readonly out of them. 4 adds the sandbox block (AI-2114).
-# 5 renames sources to tool_sources.
-revision: 5
+revision: 4
 name: BigQuery
 category: Analytics
 # [setup]: «running queries, getting metadata, and listing resources».

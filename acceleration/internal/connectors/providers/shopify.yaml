@@ -20,8 +20,7 @@
 id: shopify
 # A new revision for any change to what this file says; see AGENTS.md.
 # 2 drops the login. /api/mcp needs none, and revision 1 is marked broken.
-# 3 renames sources to tool_sources.
-revision: 3
+revision: 2
 # Revision 1 sent the browser to log in. No consent on it reaches this server's tool, so a
 # connection made on it is asked to connect again, on this revision, which stores nothing.
 broken_revisions:

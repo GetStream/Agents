@@ -24,8 +24,7 @@
 id: notion
 # A new revision for any change to what this file says; see AGENTS.md. 2 lists the tools that
 # only read.
-# 3 renames sources to tool_sources.
-revision: 3
+revision: 2
 name: Notion
 # The catalog's existing category for Google Docs and Google Drive (google_docs.yaml,
 # google_drive.yaml).

@@ -24,8 +24,7 @@ id: metabase
 # A new revision for any change to what this file says; see AGENTS.md. Revision 2 (AI-1394)
 # names the tools that need a scope scopes.list leaves out, so they are not offered. 3 lists the
 # tools that only read.
-# 4 renames sources to tool_sources.
-revision: 4
+revision: 3
 name: Metabase
 category: Analytics
 # [mcp]: tools «for searching, browsing, querying, and creating content», «scoped to the

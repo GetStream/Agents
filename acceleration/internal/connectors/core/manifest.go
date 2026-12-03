@@ -84,9 +84,11 @@ type Manifest struct {
 	Capture   []CaptureRule `yaml:"capture,omitempty" json:"capture,omitempty"`
 	Refresh   RefreshPolicy `yaml:"refresh,omitempty" json:"refresh,omitzero"`
 	RateLimit RateLimitRule `yaml:"rate_limit,omitempty" json:"rate_limit,omitzero"`
-	// ToolSources are where the connector's tools come from. A manifest or a stored definition
-	// may still name the field sources, its old name (UnmarshalYAML, UnmarshalJSON).
-	ToolSources []SourceRule        `yaml:"tool_sources,omitempty" json:"tool_sources,omitempty"`
+	// ToolSources are where the connector's tools come from. A manifest file names them
+	// tool_sources, and a stored definition keeps the JSON key sources, its old name, so a build
+	// from before the rename, an older pod in a rolling deploy or a rollback, still reads every
+	// row. Each decoder also takes the other name (UnmarshalYAML, UnmarshalJSON).
+	ToolSources []SourceRule        `yaml:"tool_sources,omitempty" json:"sources,omitempty"`
 	Hooks       map[string]HookName `yaml:"hooks,omitempty" json:"hooks,omitempty"`
 	// OwnerEmail makes the first consent of a user-owned connection sign in as its owner: the
 	// email captured from the id_token must be the one the app's backend last said that user
@@ -595,26 +597,27 @@ func ParseManifest(raw []byte) (Manifest, error) {
 // manifestFields is Manifest without its decoders, so they can decode into it.
 type manifestFields Manifest
 
-// manifestWithOldName is a manifest as it may be written: with its tool sources under
-// tool_sources or under sources, the name they had before. Every built-in revision and custom
-// definition stored before the rename holds sources, and so does a manifest file written then,
-// so the old name stays readable.
-type manifestWithOldName struct {
+// manifestWithOtherName is a manifest as it may be written: with its tool sources under
+// tool_sources or under sources. A manifest file says tool_sources, and one written before the
+// rename says sources. Stored JSON says sources, the key a build from before the rename reads,
+// and the decoder takes tool_sources too.
+type manifestWithOtherName struct {
 	manifestFields `yaml:",inline"`
-	Sources        []SourceRule `yaml:"sources" json:"sources"`
+	// OtherName is the name ToolSources's own tag does not give in each format.
+	OtherName []SourceRule `yaml:"sources" json:"tool_sources"`
 }
 
 // manifest is the decoded manifest, its tool sources taken from whichever name holds them. A
 // field given under both names is refused, since nothing says which of the two lists is meant.
-func (m manifestWithOldName) manifest() (Manifest, error) {
+func (m manifestWithOtherName) manifest() (Manifest, error) {
 	decoded := Manifest(m.manifestFields)
-	if m.Sources == nil {
+	if m.OtherName == nil {
 		return decoded, nil
 	}
 	if decoded.ToolSources != nil {
 		return Manifest{}, errors.New("sources and tool_sources are both set: sources is the old name, so keep only tool_sources")
 	}
-	decoded.ToolSources = m.Sources
+	decoded.ToolSources = m.OtherName
 	return decoded, nil
 }
 
@@ -622,7 +625,7 @@ func (m manifestWithOldName) manifest() (Manifest, error) {
 // decode function rather than the node, since that function keeps ParseManifest's refusal of
 // a field the schema does not know, which a node's own Decode drops.
 func (m *Manifest) UnmarshalYAML(decode func(any) error) error {
-	var written manifestWithOldName
+	var written manifestWithOtherName
 	if err := decode(&written); err != nil {
 		return err
 	}
@@ -634,9 +637,10 @@ func (m *Manifest) UnmarshalYAML(decode func(any) error) error {
 	return nil
 }
 
-// UnmarshalJSON reads a stored manifest with its tool sources under either name.
+// UnmarshalJSON reads a stored manifest with its tool sources under either name. Marshal
+// writes sources.
 func (m *Manifest) UnmarshalJSON(raw []byte) error {
-	var written manifestWithOldName
+	var written manifestWithOtherName
 	if err := json.Unmarshal(raw, &written); err != nil {
 		return err
 	}

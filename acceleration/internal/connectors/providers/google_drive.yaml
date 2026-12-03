@@ -23,8 +23,7 @@ id: google_drive
 # false, which revision 1 was stored without (refresh.rotating became a pointer). 3 lists the
 # tools that only read. 4 asks for drive.file, so create_file and copy_file work (AI-1933). 5 adds
 # the sandbox block (AI-1958). 6 takes a grant of drive in place of drive.file (scopes.covered_by).
-# 7 renames sources to tool_sources.
-revision: 7
+revision: 6
 # [plugin]
 name: Google Drive
 category: Documents

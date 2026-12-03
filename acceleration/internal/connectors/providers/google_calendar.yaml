@@ -21,8 +21,7 @@ id: google_calendar
 # A new revision for any change to what this file says; see AGENTS.md. 2 stores rotating:
 # false, which revision 1 was stored without (refresh.rotating became a pointer). 3 lists the
 # tools that only read.
-# 4 renames sources to tool_sources.
-revision: 4
+revision: 3
 # [plugin]
 name: Google Calendar
 category: Scheduling

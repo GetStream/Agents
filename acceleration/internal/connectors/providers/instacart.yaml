@@ -11,8 +11,7 @@
 # tools/call without one answers «Authorization header is required».
 id: instacart
 # A new revision for any change to what this file says; see AGENTS.md.
-# 2 renames sources to tool_sources.
-revision: 2
+revision: 1
 name: Instacart
 category: Commerce
 description: Turn recipes and grocery lists into Instacart pages a person opens to shop.

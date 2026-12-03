@@ -42,9 +42,7 @@ func (s *CustomSuite) json(m Manifest) string {
 }
 
 // The JSON an MCP connector is stored as, and what AsCustom gives back for it, are what the base
-// (8af123d92) gave: each expected string below is the output of a probe run there. The one
-// change since is the name tool_sources, and JSON stored with the old name still reads as the
-// same manifest.
+// (8af123d92) gave: each expected string below is the output of a probe run there.
 func (s *CustomSuite) TestAnMCPConnectorIsStoredAsBeforeHTTPConnectors() {
 	for name, test := range map[string]struct {
 		custom CustomConnector
@@ -60,10 +58,7 @@ func (s *CustomSuite) TestAnMCPConnectorIsStoredAsBeforeHTTPConnectors() {
 	} {
 		m, err := CustomManifest(test.custom)
 		s.Require().NoError(err, name)
-		s.Equal(strings.Replace(test.stored, `"sources":`, `"tool_sources":`, 1), s.json(m), name)
-		var stored Manifest
-		s.Require().NoError(json.Unmarshal([]byte(test.stored), &stored), name)
-		s.Equal(m, stored, name)
+		s.Equal(test.stored, s.json(m), name)
 
 		m.Revision = 3
 		back, err := m.AsCustom("custom_acme")
@@ -101,7 +96,7 @@ func (s *CustomSuite) TestAnHTTPConnectorIsStoredAsOneHTTPSourceAtItsBaseURL() {
 
 	s.Require().NoError(err)
 	s.JSONEq(`{"id":"custom_weather","revision":1,"name":"Weather","endpoints":{"http":"https://api.weather.example/v1"},
-		"schemes":["api_key"],"tool_sources":[{"kind":"http","endpoint":"http","http_tools":[
+		"schemes":["api_key"],"sources":[{"kind":"http","endpoint":"http","http_tools":[
 		  {"name":"get_forecast","description":"The forecast for a city.","method":"GET","path":"/forecast/{city}","read_only":true,
 		   "parameters":{"city":{"type":"string","description":"The city.","required":true},"days":{"type":"integer"}}},
 		  {"name":"create_alert","description":"The forecast for a city.","method":"POST","path":"/alerts",

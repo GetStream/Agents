@@ -1142,15 +1142,32 @@ func (s *ManifestSuite) TestAnOldNameThatIsNotAListIsRefused() {
 	s.Nil(m.ToolSources)
 }
 
-func (s *ManifestSuite) TestAStoredManifestWithTheOldNameSourcesReadsAsOneWithToolSources() {
+// A manifest is stored under the JSON key sources, so a router from before the rename, an older pod in a rolling
+// deploy or a rollback, reads its tool sources. That router's Manifest is this one with ToolSources named Sources and
+// tagged json:"sources"; every other field is the same, so the one field is the shape to check.
+func (s *ManifestSuite) TestAStoredManifestReadsWithItsToolSourcesOnARouterFromBeforeTheRename() {
+	current := s.load("github")
+	s.Require().NotEmpty(current.ToolSources)
+	stored, err := json.Marshal(current)
+	s.Require().NoError(err)
+
+	var before struct {
+		Sources []SourceRule `json:"sources"`
+	}
+	s.Require().NoError(json.Unmarshal(stored, &before))
+	s.Equal(current.ToolSources, before.Sources)
+	s.NotContains(string(stored), "tool_sources")
+}
+
+func (s *ManifestSuite) TestAStoredManifestWithTheNewNameToolSourcesReadsAsOneWithSources() {
 	current := s.load("github")
 	stored, err := json.Marshal(current)
 	s.Require().NoError(err)
-	s.Require().Contains(string(stored), `"tool_sources":[`)
+	s.Require().Contains(string(stored), `"sources":[`)
 
-	var old Manifest
-	s.Require().NoError(json.Unmarshal([]byte(strings.Replace(string(stored), `"tool_sources":`, `"sources":`, 1)), &old))
-	s.Equal(current, old)
+	var renamed Manifest
+	s.Require().NoError(json.Unmarshal([]byte(strings.Replace(string(stored), `"sources":`, `"tool_sources":`, 1)), &renamed))
+	s.Equal(current, renamed)
 }
 
 func (s *ManifestSuite) TestAStoredManifestWithBothSourcesAndToolSourcesIsRefused() {

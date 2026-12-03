@@ -23,8 +23,7 @@ id: google_docs
 # false, which revision 1 was stored without (refresh.rotating became a pointer). 3 lists the
 # tools that only read. 4 asks for documents, so update_doc works (AI-1933). 5 takes a grant
 # of drive in place of documents (scopes.covered_by).
-# 6 renames sources to tool_sources.
-revision: 6
+revision: 5
 # [plugin]
 name: Google Docs
 category: Documents

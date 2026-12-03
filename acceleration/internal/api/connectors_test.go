@@ -85,7 +85,7 @@ func (s *ConnectorsSuite) TestOnlyAConnectorThatReadsMessagesIsAChannel() {
 func (s *ConnectorsSuite) TestGitHubShowsWhatASandboxGetsForItsAPI() {
 	want := &ConnectorSandbox{Env: "GITHUB_TOKEN", Hosts: []string{"api.github.com", "uploads.github.com", "github.com"}}
 	github := s.get("github")
-	s.Equal(12, github.Revision)
+	s.Equal(11, github.Revision)
 	s.Equal(want, github.Sandbox)
 	for _, item := range s.list("").Items {
 		if item.ID == "github" {
@@ -252,21 +252,26 @@ func (s *ConnectorsSuite) TestACustomMCPConnectorIsStoredAndReadBack() {
 	s.Equal(created, s.get(id), "the answer to the create is the stored row")
 }
 
-// A custom connector stored before the rename holds its tool sources under sources. It reads with them under both
-// names, and sending it again stores no new revision, since it still says the same.
-func (s *ConnectorsSuite) TestACustomConnectorStoredUnderTheOldNameSourcesReadsAsBefore() {
+// A custom connector is stored with its tool sources under sources, the key a router from before the rename reads, so
+// an older pod in a rolling deploy, or a rollback, still finds its tools. A row stored with tool_sources reads the same,
+// and sending the connector again stores no new revision, since it still says the same.
+func (s *ConnectorsSuite) TestACustomConnectorIsStoredUnderTheKeySourcesThatOlderRoutersRead() {
 	id := s.customID()
 	s.create(s.customConnector(id))
+	stored := func() string {
+		var stored string
+		s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),
+			`SELECT manifest::text FROM connector_definitions WHERE customer_id = ? AND id = ?`, s.customerID(), id).Scan(&stored))
+		return stored
+	}
+	s.Require().Contains(stored(), `"sources": [{"kind": "mcp", "endpoint": "mcp"}]`)
+	s.Require().NotContains(stored(), "tool_sources")
+
 	_, err := s.store.GlobalDB().ExecContext(context.Background(), `
-UPDATE connector_definitions SET manifest = manifest - 'tool_sources' || jsonb_build_object('sources', manifest->'tool_sources')
+UPDATE connector_definitions SET manifest = manifest - 'sources' || jsonb_build_object('tool_sources', manifest->'sources')
 WHERE customer_id = ? AND id = ?`, s.customerID(), id)
 	s.Require().NoError(err)
-	var stored string
-	s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),
-		`SELECT manifest::text FROM connector_definitions WHERE customer_id = ? AND id = ?`, s.customerID(), id).Scan(&stored))
-	s.Require().Contains(stored, `"sources": [{"kind": "mcp", "endpoint": "mcp"}]`)
-	s.Require().NotContains(stored, "tool_sources")
-
+	s.Require().Contains(stored(), `"tool_sources": [{"kind": "mcp", "endpoint": "mcp"}]`)
 	read := s.get(id)
 	s.Equal([]ConnectorSource{{Kind: "mcp"}}, read.ToolSources)
 	s.Equal([]ConnectorSource{{Kind: "mcp"}}, read.Sources)

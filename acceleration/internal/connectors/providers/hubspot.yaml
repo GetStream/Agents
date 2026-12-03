@@ -16,8 +16,7 @@
 id: hubspot
 # A new revision for any change to what this file says; see AGENTS.md. 2 lists the tools that
 # only read.
-# 3 renames sources to tool_sources.
-revision: 3
+revision: 2
 # [plugin]
 name: HubSpot
 category: Customers
