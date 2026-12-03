@@ -434,6 +434,58 @@ func (s *StreamsSuite) TestASecondUtteranceUnderAnIdStillBeingSpokenIsRefusedAnd
 	}
 }
 
+func (s *StreamsSuite) TestAnUtteranceIdOverTheLimitIsRefusedBeforeTheVoiceHearsIt() {
+	refusal := fmt.Sprintf("the id of a speak frame is longer than %d bytes: send a shorter id", maxUtteranceIDLength)
+	for name, test := range map[string]struct {
+		id      string
+		refused bool
+	}{
+		"at the limit":               {id: strings.Repeat("a", maxUtteranceIDLength)},
+		"one byte over the limit":    {id: strings.Repeat("a", maxUtteranceIDLength+1), refused: true},
+		"far over the limit":         {id: strings.Repeat("a", 1<<20), refused: true},
+		"few characters, many bytes": {id: strings.Repeat("é", maxUtteranceIDLength/2+1), refused: true},
+		"no id":                      {},
+	} {
+		s.Run(name, func() {
+			speaking := s.start("/v1/tts/stream", frame{"target": "en-low-latency"})
+			s.Equal("started", s.nextFrame(speaking)["type"])
+			line := "long id " + s.utils.uuid()
+
+			s.Require().NoError(speaking.WriteJSON(frame{"type": "speak", "id": test.id, "text": line}))
+			answer := s.nextFrame(speaking)
+
+			if test.refused {
+				s.Equal("error", answer["type"])
+				s.Equal(refusal, answer["error"])
+				s.NotContains(s.voice.spoken(), line, "a refused utterance never reaches the voice")
+				return
+			}
+			s.Equal("synthesis_complete", answer["type"])
+			s.Contains(s.voice.spoken(), line)
+			if test.id != "" {
+				s.Equal(test.id, answer["id"])
+			}
+		})
+	}
+}
+
+func (s *StreamsSuite) TestASocketThatSentAnUtteranceIdOverTheLimitStillSpeaksTheNext() {
+	speaking := s.start("/v1/tts/stream", frame{"target": "en-low-latency"})
+	s.Equal("started", s.nextFrame(speaking)["type"])
+	refused, next := "refused "+s.utils.uuid(), "next "+s.utils.uuid()
+
+	s.Require().NoError(speaking.WriteJSON(frame{
+		"type": "speak", "id": strings.Repeat("a", maxUtteranceIDLength+1), "text": refused}))
+	s.Equal("error", s.nextFrame(speaking)["type"])
+	s.Require().NoError(speaking.WriteJSON(frame{"type": "speak", "id": "s2", "text": next}))
+
+	complete := s.nextFrame(speaking)
+	s.Equal("synthesis_complete", complete["type"])
+	s.Equal("s2", complete["id"])
+	s.Contains(s.voice.spoken(), next)
+	s.NotContains(s.voice.spoken(), refused)
+}
+
 func (s *StreamsSuite) TestTheStartedFrameNamesTheVoiceSpeaking() {
 	speaking := s.start("/v1/tts/stream", frame{"target": "en-low-latency", "voice": "library-voice"})
 
