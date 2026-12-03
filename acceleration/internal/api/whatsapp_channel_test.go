@@ -771,9 +771,92 @@ func (s *WhatsAppChannelSuite) TestAPhotoCaptionedStopIsTheKeyword() {
 	s.Zero(s.episodes(), "a keyword opens no card")
 }
 
+// A tap on a quick-reply button of a template (revision 4) is the person's message, with the
+// button's label as its text, answered as typed text is; the payload is not what the agent
+// reads. A text message after it is answered as before. Defect caught: the tap dropped, so the
+// person who answered the template gets no reply (whatsapp.yaml, [button]).
+func (s *WhatsAppChannelSuite) TestATapOnAQuickReplyButtonIsAnsweredAsItsLabel() {
+	person := s.digits()
+
+	s.Require().Equal(http.StatusOK, s.deliver(s.delivery(s.unit, s.tap(person, "CONFIRM_ORDER_1234", "Yes, confirm my order"))))
+
+	channel := s.threadChannel(person)
+	s.Equal("Yes, confirm my order", s.written(channel, 1)[0]["text"])
+	s.Equal(metaMessage{unit: s.unit, to: "+" + person, kind: "text", text: "Noted."}, s.took(1)[0].withoutAuthorization())
+
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "And when does it ship?")))
+
+	s.Equal("And when does it ship?", s.written(channel, 3)[2]["text"], "the tap, the answer, then the text")
+	s.Equal(metaMessage{unit: s.unit, to: "+" + person, kind: "text", text: "Noted."}, s.took(2)[1].withoutAuthorization())
+}
+
+// A tap on a button whose label is an opt-out keyword is that keyword, as the same words typed
+// are: the one confirmation, the number's opt-out, and no agent. Meta names opting out as the
+// common use of these buttons, and its own example label is «Unsubscribe». Defect caught: the
+// person taps Unsubscribe and keeps getting the agent's messages.
+func (s *WhatsAppChannelSuite) TestATapOnAnUnsubscribeButtonOptsThePersonOut() {
+	for _, label := range []string{"Unsubscribe", "STOP", "Opt-out"} {
+		s.Run(label, func() {
+			person, sent := s.digits(), len(s.meta.sent())
+
+			s.Require().Equal(http.StatusOK, s.deliver(s.delivery(s.unit, s.tap(person, label, label))))
+
+			s.Equal(metaMessage{unit: s.unit, to: "+" + person, kind: "text", text: telnyxStopped},
+				s.took(sent + 1)[sent].withoutAuthorization())
+			s.Equal(1, s.liveOptOuts("+"+person))
+			channel := s.threadChannel(person)
+			s.settled()
+			s.Never(func() bool { return len(s.chat.Stored(channel)) > 0 || len(s.meta.sent()) > sent+1 }, dropped, 20*time.Millisecond)
+		})
+	}
+	s.Zero(s.episodes(), "a keyword opens no card")
+}
+
+// A tap counts as the person writing, so it opens WhatsApp's 24-hour window again: the thread's
+// last inbound time moves to the tap, and the agent's answer goes out as free text. Defect
+// caught: a person who answered a template by its button stays past the window, so the agent
+// can only send them templates.
+func (s *WhatsAppChannelSuite) TestATapPastTheWindowOpensItAgain() {
+	person := s.digits()
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "Hi")))
+	channel := s.threadChannel(person)
+	s.took(1)
+	s.pastTheWindow(channel)
+
+	s.Require().Equal(http.StatusOK, s.deliver(s.delivery(s.unit, s.tap(person, "Yes", "Yes"))))
+
+	s.Equal(metaMessage{unit: s.unit, to: "+" + person, kind: "text", text: "Noted."}, s.took(2)[1].withoutAuthorization())
+	var recent bool
+	s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),
+		"SELECT last_inbound_at > now() - interval '1 hour' FROM channel_threads WHERE channel_id = ?", channel).Scan(&recent))
+	s.True(recent, "the tap is the person's last message")
+}
+
+// The control: a connection still on revision 3, until its next credential save, reads no tap,
+// as before revision 4; the text beside it is answered. Defect caught: revision 3 rebuilt with
+// the button kind, so this test would no longer show what a connection made before revision 4
+// does.
+func (s *WhatsAppChannelSuite) TestARevision3ConnectionDropsATap() {
+	s.pinTo(3)
+	person := s.digits()
+
+	s.Require().Equal(http.StatusOK, s.deliver(s.delivery(s.unit, s.tap(person, "Yes", "Yes"), s.text(person, "Hi"))))
+
+	channel := s.threadChannel(person)
+	s.Equal("Hi", s.written(channel, 1)[0]["text"])
+	s.Equal(metaMessage{unit: s.unit, to: "+" + person, kind: "text", text: "Noted."}, s.took(1)[0].withoutAuthorization())
+	s.settled()
+	s.Never(func() bool {
+		return len(s.meta.sent()) > 1 || slices.ContainsFunc(s.chat.Stored(channel), func(stored map[string]any) bool {
+			return stored["text"] == "Yes"
+		})
+	}, dropped, 20*time.Millisecond)
+	s.Contains(s.logged.String(), "dropped an inbound message the revision of its connection does not read")
+}
+
 // Nothing else is read (payload, the webhook reference pages beside image): an image with no
-// file and no caption, a reaction, a sticker, a voice note, a location, a button or
-// interactive reply, a video or a document with no caption, an unsupported message, and a
+// file and no caption, a reaction, a sticker, a voice note, a location, a tap with no label,
+// an interactive reply, a video or a document with no caption, an unsupported message, and a
 // delivery report of the agent's own reply, in value.statuses, reach no agent and write
 // nothing to Stream Chat.
 func (s *WhatsAppChannelSuite) TestAPhotoWithoutACaptionAndOtherKindsAreNotWritten() {
@@ -795,7 +878,7 @@ func (s *WhatsAppChannelSuite) TestAPhotoWithoutACaptionAndOtherKindsAreNotWritt
 		kind("sticker", map[string]any{"sticker": media("image/webp", map[string]any{"animated": false})}),
 		kind("audio", map[string]any{"audio": media("audio/ogg; codecs=opus", map[string]any{"voice": true})}),
 		kind("location", map[string]any{"location": map[string]any{"latitude": 37.48, "longitude": -122.15, "name": "Dental Co"}}),
-		kind("button", map[string]any{"button": map[string]any{"payload": "yes", "text": "Yes"}}),
+		kind("button", map[string]any{"button": map[string]any{"payload": "yes"}}),
 		kind("interactive", map[string]any{"interactive": map[string]any{"type": "button_reply", "button_reply": map[string]any{"id": "yes", "title": "Yes"}}}),
 		kind("video", map[string]any{"video": media("video/mp4", nil)}),
 		kind("video", map[string]any{"video": media("video/mp4", map[string]any{"caption": ""})}),
@@ -873,9 +956,9 @@ func (s *WhatsAppChannelSuite) pinToRevision1() {
 }
 
 // pinTo stores the manifest as revision 1, 2 or 3 was and pins the test's connection to it:
-// revision 3 is revision 4 without the waba_id input, revision 2 is revision 3 without the
-// photo's file (also[0].media, media_lookup), and revision 1 is revision 2 without its caption
-// entries.
+// revision 3 is revision 4 without the waba_id input and the button kind, revision 2 is revision
+// 3 without the photo's file (also[0].media, media_lookup), and revision 1 is revision 2 without
+// its caption entries.
 func (s *WhatsAppChannelSuite) pinTo(revision int) {
 	ctx := context.Background()
 	older := string(s.revision3())
@@ -911,7 +994,8 @@ func (s *WhatsAppChannelSuite) pinTo(revision int) {
 		}))
 }
 
-// revision3 is whatsapp.yaml as revision 3 was: revision 4 without the waba_id input.
+// revision3 is whatsapp.yaml as revision 3 was: revision 4 without the waba_id input and
+// without the button kind.
 func (s *WhatsAppChannelSuite) revision3() []byte {
 	raw, err := fs.ReadFile(providers.FS, "whatsapp.yaml")
 	s.Require().NoError(err)
@@ -919,8 +1003,15 @@ func (s *WhatsAppChannelSuite) revision3() []byte {
 	waba := "  - name: waba_id\n    pattern: \"[0-9]{1,32}\"\n    optional: true\n"
 	end := strings.Index(string(raw), waba)
 	s.Require().True(start >= 0 && end > start)
-	older := strings.NewReplacer("\nrevision: 4\n", "\nrevision: 3\n", string(raw)[start:end+len(waba)], "").Replace(string(raw))
+	tapStart := strings.Index(string(raw), "      # [button]: a tap on a quick-reply button")
+	tap := "      - match:\n          $.entry[*].changes[*].value.messages[*].type: button\n" +
+		"        text: $.entry[*].changes[*].value.messages[*].button.text\n"
+	tapEnd := strings.Index(string(raw), tap)
+	s.Require().True(tapStart >= 0 && tapEnd > tapStart)
+	older := strings.NewReplacer("\nrevision: 4\n", "\nrevision: 3\n", string(raw)[start:end+len(waba)], "",
+		string(raw)[tapStart:tapEnd+len(tap)], "").Replace(string(raw))
 	s.Require().NotContains(older, "name: waba_id")
+	s.Require().NotContains(older, "button.text")
 	return []byte(older)
 }
 
@@ -1013,6 +1104,16 @@ func jpegOf(t *testing.T) []byte {
 		t.Fatal(err)
 	}
 	return append(append([]byte(nil), jpegStart...), tail...)
+}
+
+// tap is a tap on a quick-reply button with its payload and label, shaped as the example in
+// Meta's button webhook reference (whatsapp.yaml, [button]): a reply to the template the
+// context names.
+func (s *WhatsAppChannelSuite) tap(person, payload, label string) map[string]any {
+	message := s.message(person, "button")
+	message["context"] = map[string]any{"from": "15550783881", "id": "wamid." + s.utils.uuid()}
+	message["button"] = map[string]any{"payload": payload, "text": label}
+	return message
 }
 
 // captioned is a message of kind (image, video or document) with its caption, shaped as the
