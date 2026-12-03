@@ -447,7 +447,8 @@ func TestAHardQuestionIsHandedToTheThinkingModel(t *testing.T) {
 const sessionListedWithin = 30 * time.Second
 
 // sessionPageLimit is the most sessions one list read returns (the maximum of `limit` in the
-// API description), so other sessions of the shared test app cannot push the new one off the page.
+// API description). The new session drops off the page only if 200 newer sessions of the shared
+// test app are listed before it.
 const sessionPageLimit = 200
 
 func TestASessionIsRecordedAndCanBeReadBack(t *testing.T) {
