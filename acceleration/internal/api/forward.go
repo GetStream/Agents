@@ -187,12 +187,12 @@ func (s *Server) nodeFor(r *http.Request) (string, bool, error) {
 		address, err := inDirectoryTime(r.Context(), func(ctx context.Context) (string, error) {
 			return s.directory.NodeByConversation(ctx, customer, cid)
 		})
-		if errors.Is(err, errDirectorySlow) {
-			return "", false, err
-		}
 		if err != nil {
-			s.logger.Warn("could not find out which node is answering in a conversation",
+			s.logger.Warn(logApprovalNodeUnknown,
 				"app_id", customer, "conversation", cid, "error", err)
+			if errors.Is(err, errDirectorySlow) {
+				return "", false, err
+			}
 			return "", false, nil
 		}
 		return address, true, nil
@@ -214,12 +214,12 @@ func (s *Server) nodeFor(r *http.Request) (string, bool, error) {
 	address, err := inDirectoryTime(r.Context(), func(ctx context.Context) (string, error) {
 		return s.directory.Node(ctx, customer, id)
 	})
-	if errors.Is(err, errDirectorySlow) {
-		return "", false, err
-	}
 	if err != nil {
-		s.logger.Warn("could not find out which node is running a session",
+		s.logger.Warn(logSessionNodeUnknown,
 			"app_id", customer, "session", id, "error", err)
+		if errors.Is(err, errDirectorySlow) {
+			return "", false, err
+		}
 		return "", false, nil
 	}
 	if address == "" {
@@ -227,6 +227,13 @@ func (s *Server) nodeFor(r *http.Request) (string, bool, error) {
 	}
 	return address, true, nil
 }
+
+// What a refusal because of a slow directory says in the log, with the id that finds it.
+const (
+	logApprovalNodeUnknown = "could not find out which node is answering in a conversation"
+	logSessionNodeUnknown  = "could not find out which node is running a session"
+	logShardNodeSlow       = "could not find out in time which node answers in a shard"
+)
 
 // errDirectorySlow refuses a request when the directory does not say in time which node answers it.
 // Answering it here instead would tell the caller that a session another node runs does not exist.
@@ -248,7 +255,11 @@ func inDirectoryTime[T any](ctx context.Context, read func(context.Context) (T, 
 
 // nodeInShard returns a node of shard, as node.Directory.NodeInShard does, waiting at most directoryTimeout.
 func (s *Server) nodeInShard(ctx context.Context, shard string) (string, error) {
-	return inDirectoryTime(ctx, func(ctx context.Context) (string, error) { return s.directory.NodeInShard(ctx, shard) })
+	address, err := inDirectoryTime(ctx, func(ctx context.Context) (string, error) { return s.directory.NodeInShard(ctx, shard) })
+	if errors.Is(err, errDirectorySlow) {
+		s.logger.Warn(logShardNodeSlow, "shard", shard, "error", err)
+	}
+	return address, err
 }
 
 // errHomeShardDown is a session whose shard has no node answering. Its rows are there alone,

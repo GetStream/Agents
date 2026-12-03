@@ -413,6 +413,53 @@ func (s *ForwardedSessionSuite) TestARegionsLogsAreRefusedInTimeWhenTheDirectory
 	s.Contains(answered, errDirectorySlow.Message)
 }
 
+// A request refused because the directory hangs leaves a warning that names what it was about, as
+// one the directory failed to answer does.
+func (s *ForwardedSessionSuite) TestARefusalOnAHungDirectoryIsLoggedWithTheSessionItNames() {
+	logged := &lockedLog{}
+	proxy, hung, _ := s.nodeOverProxiedDirectory(s.other, nil,
+		func(options *Options) { options.Logger = slog.New(slog.NewTextHandler(logged, nil)) })
+	proxy.hung.Store(true)
+	id := s.utils.uuid()
+
+	status, _ := s.sent(s.serverClient.on(hung), http.MethodGet, "/v1/agents/sessions/"+id, nil)
+
+	s.Equal(http.StatusServiceUnavailable, status)
+	s.Contains(logged.String(), logSessionNodeUnknown)
+	s.Contains(logged.String(), id)
+}
+
+func (s *ForwardedSessionSuite) TestARefusalOnAHungDirectoryIsLoggedWithTheConversationItNames() {
+	logged := &lockedLog{}
+	proxy, hung, _ := s.nodeOverProxiedDirectory(s.other, nil,
+		func(options *Options) { options.Logger = slog.New(slog.NewTextHandler(logged, nil)) })
+	proxy.hung.Store(true)
+	body, err := json.Marshal(anApproval)
+	s.Require().NoError(err)
+	conversation := "messaging:" + s.utils.uuid()
+
+	status, _ := s.sent(s.serverClient.on(hung), http.MethodPost, approvalsIn(conversation), bytes.NewReader(body))
+
+	s.Equal(http.StatusServiceUnavailable, status)
+	s.Contains(logged.String(), logApprovalNodeUnknown)
+	s.Contains(logged.String(), conversation)
+}
+
+func (s *ForwardedSessionSuite) TestARefusalOnAHungDirectoryIsLoggedWithTheShardItNames() {
+	logged := &lockedLog{}
+	proxy, hung, _ := s.nodeOverProxiedDirectory(s.other, nil, func(options *Options) {
+		options.Shards = []string{"there"}
+		options.Logger = slog.New(slog.NewTextHandler(logged, nil))
+	})
+	proxy.hung.Store(true)
+
+	status, _ := s.sent(s.serverClient.on(hung), http.MethodGet, "/v1/agents/logs?region=there", nil)
+
+	s.Equal(http.StatusServiceUnavailable, status)
+	s.Contains(logged.String(), logShardNodeSlow)
+	s.Contains(logged.String(), "shard=there")
+}
+
 // Many requests at once on a hung directory each get the refusal in time, and no read of the directory
 // stays behind once its bound has passed. A read given the request's own context instead of the bounded
 // one would still answer in time but stay in flight until the Redis client gives up on it.
