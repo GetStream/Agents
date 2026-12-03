@@ -50,6 +50,6 @@ endpoints:
   mcp: https://{shop}/api/mcp
 # [faqs]: no authentication. The none scheme stores an empty payload and sends no header.
 schemes: [none]
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp

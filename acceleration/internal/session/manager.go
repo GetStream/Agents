@@ -38,6 +38,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/outcome"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/publish"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
@@ -66,9 +67,9 @@ type EdgeFactory func(ctx context.Context, spec Spec, stream streamapp.Bound, lo
 
 // Transcript stores what was said, so a call leaves something behind.
 type Transcript interface {
+	publish.Publisher[agent.Event]
 	Start(ctx context.Context) error
-	Record(event agent.Event)
-	// Reply stores something the agent wrote rather than said. It is separate from Record
+	// Reply stores something the agent wrote rather than said. It is separate from Publish
 	// because a written answer is not an agent event: nothing was spoken, so no turn was
 	// started and no reply streamed.
 	Reply(text string)
@@ -96,6 +97,8 @@ type ManagerOptions struct {
 	Edge EdgeFactory
 	// Transcript is optional.
 	Transcript TranscriptFactory
+	// AgentLog is the publisher of a session's agent-log rows (AgentLog.For). Nil writes none.
+	AgentLog func(*Session) publish.Publisher[Event]
 	// Memory is optional. Without it every session starts knowing nothing.
 	Memory *metered.Memory
 	// MemoryMoves paces moving a claimed guest's memories (MoveGuestMemories). Zero is
@@ -203,7 +206,6 @@ type Manager struct {
 	hookPinsMu sync.Mutex
 	hookPins   map[string]hookPinned
 
-	logs          *logRecorder
 	conversations *persistent.Service
 	options       ManagerOptions
 	logger        *slog.Logger
@@ -301,7 +303,6 @@ func NewManager(options ManagerOptions) (*Manager, error) {
 	// written is the recorder behind records, which titles are written through too.
 	var written *sessionRecorder
 	if options.Store != nil {
-		manager.logs = newLogRecorder(options.Store, options.Logger)
 		// Read only: the phone service's keeper is what counts calls, so this one names no vendors.
 		manager.outcomes = outcome.NewKeeper(options.Store, time.Now, nil, options.Logger)
 		written = newSessionRecorder(options.Store, options.Logger)
@@ -375,7 +376,6 @@ func (m *Manager) newSession(ctx context.Context, spec Spec, conv *persistent.Co
 	held.Documents = nil
 	created := &Session{
 		ctx:       context.WithoutCancel(ctx),
-		logs:      m.logs,
 		persisted: conv,
 		id:        spec.ID,
 		spec:      held,
@@ -393,6 +393,7 @@ func (m *Manager) newSession(ctx context.Context, spec Spec, conv *persistent.Co
 		skills:        skills,
 		moving:        make(chan struct{}, 1),
 	}
+	created.usePublishers(m.options.AgentLog)
 	if spec.Text {
 		created.modality = store.ModalityText
 		created.runtimeMode = store.ModalityText
@@ -835,7 +836,7 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 		runner = connectors
 		connectors.askIn(conv, created.chose)
 		connectors.approvals.changed = created.trackToolCall
-		connectors.stepUps = newStepUps(m.options.Connectors.Consents, created.broadcast, m.logger)
+		connectors.stepUps = newStepUps(m.options.Connectors.Consents, func(e Event) { created.events.Publish(e) }, m.logger)
 		created.connectors = connectors
 		created.closers = append(created.closers, connectors.Close, connectors.closeLogins)
 	}
@@ -1068,7 +1069,7 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 		created.said = earlier[:min(len(earlier), reviewLimit)]
 	}
 	if conv != nil {
-		conv.Attach(func(update persistent.Updated) { created.broadcast(update) })
+		conv.Attach(func(update persistent.Updated) { created.events.Publish(update) })
 		created.closers = append(created.closers, conv.Release)
 		// A title the conversation opened with is a placeholder: what was said names it,
 		// until somebody renames it.
@@ -2296,7 +2297,6 @@ func (m *Manager) Shutdown() error {
 	if m.calls != nil {
 		m.reviews.Close()
 		m.records.Close()
-		m.logs.close()
 	}
 	if m.invocations != nil {
 		m.invocations.Close()

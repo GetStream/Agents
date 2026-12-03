@@ -29,7 +29,7 @@ endpoints:
 schemes: [oauth2_code, test_key, test_mtls]
 scopes:
   list: [read, write]
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
 `
@@ -41,7 +41,7 @@ const acmeReformatted = `
 name: "Acme"
 id: acme
 revision: 1
-sources:
+tool_sources:
   - endpoint: mcp
     kind: mcp
 category: 'Testing'
@@ -141,6 +141,26 @@ func TestTheBaseBuiltInsMarshalAsTheyWereStored(t *testing.T) {
 		require.NoError(t, err)
 
 		require.Equal(t, string(bytes.TrimSpace(want)), string(got), "%s marshals to other bytes than it was stored with", id)
+	}
+}
+
+// A built-in stored before the rename holds its tool sources under sources, and so does one this build stores
+// (testdata/builtins, which TestTheBaseBuiltInsMarshalAsTheyWereStored pins). Each reads back as the manifest its
+// file says, so a connection pinned to one reads what it read before.
+func TestABuiltInStoredUnderTheOldNameSourcesReadsAsItsFile(t *testing.T) {
+	stored, err := filepath.Glob(filepath.Join("testdata", "builtins", "*.json"))
+	require.NoError(t, err)
+	require.Len(t, stored, 8)
+	for _, path := range stored {
+		id := strings.TrimSuffix(filepath.Base(path), ".json")
+		raw, err := os.ReadFile(path)
+		require.NoError(t, err)
+		var old core.Manifest
+		require.NoError(t, json.Unmarshal(raw, &old), id)
+		file, err := fs.ReadFile(providers.FS, id+".yaml")
+		require.NoError(t, err)
+
+		require.Equal(t, parsed(t, string(file)), old, id)
 	}
 }
 

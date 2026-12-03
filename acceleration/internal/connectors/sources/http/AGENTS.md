@@ -1,6 +1,6 @@
 # internal/connectors/sources/http
 
-The `core.ToolSource` for a connector whose manifest lists its own tools, registered as `http` (`Kind`, `core.SourceKindHTTP`), the name a manifest's `sources[].kind` gives it. Each tool in `sources[].http_tools` (`core.HTTPTool`, validated in `core/http_tools.go`) is one HTTP request to the source's endpoint. Callers, through `core.Registry.ToolSources` (`cmd/router/main.go`): `POST /v1/agents/connections/{id}/validate` (`Discover`, `internal/api/connection_tools.go`) and the session (`Open`, `internal/session/connector_tools.go`), whose dispatcher runs `Toolset.Call` and bounds it itself. A connector of kind `http` is stored by `POST /v1/agents/connectors` with an `http` block (`customManifest`, `internal/api/connectors.go`) or by an import (`importableDefinition`, `internal/store/datamove.go`), each only with a public https base URL (`egress.ValidatePublicHTTPSURL`).
+The `core.ToolSource` for a connector whose manifest lists its own tools, registered as `http` (`Kind`, `core.SourceKindHTTP`), the name a manifest's `tool_sources[].kind` gives it. Each tool in `tool_sources[].http_tools` (`core.HTTPTool`, validated in `core/http_tools.go`) is one HTTP request to the source's endpoint. Callers, through `core.Registry.ToolSources` (`cmd/router/main.go`): `POST /v1/agents/connections/{id}/validate` (`Discover`, `internal/api/connection_tools.go`) and the session (`Open`, `internal/session/connector_tools.go`), whose dispatcher runs `Toolset.Call` and bounds it itself. A connector of kind `http` is stored by `POST /v1/agents/connectors` with an `http` block (`customManifest`, `internal/api/connectors.go`) or by an import (`importableDefinition`, `internal/store/datamove.go`), each only with a public https base URL (`egress.ValidatePublicHTTPSURL`).
 
 ## Flow
 
@@ -30,7 +30,7 @@ Toolset.Call(call)
   others       GET, HEAD, DELETE -> query;  POST, PUT, PATCH -> JSON object body
                (an empty object when every parameter is in the path)
                only declared parameters; numbers as the model wrote them
-  headers      sources[].headers, then the connection's transport adds the credential
+  headers      tool_sources[].headers, then the connection's transport adds the credential
   no answer    not sent, refused by egress, or cut short -> *core.UnreachedError: one sentence
                "http: <tool>: the API could not be reached, or its answer did not arrive whole";
                the cause behind Unwrap and on the log line (core.LoggedMessage)
@@ -62,7 +62,7 @@ Toolset.Call(call)
 - **Bounded.** One body is read up to 4 MiB (`maxResponseBytes`, the mcp source's cap); one result or tool error is at most `core.MaxResultBytes` (32 KiB), ending with `core.TruncatedMarker`. An opened toolset's client waits at least `callTimeout` (35 s), past the longest `timeout_ms` a binding may ask for (30 s), and `Binding.Timeout` bounds a call when set. Check: `go test -run 'TestHTTPSourceContract/TestAResultOverTheCap|TestSourceSuite/(TestABodyIsRead|TestAnOpenedToolsetWaits|TestTheBindingsTimeout)' ./internal/connectors/sources/http`.
 - **Every hardcoded value says where it comes from**, beside it: `Separator`, `defaultCallTimeout`, `maxResponseBytes`, `nonText`, `bodyMethods`.
 
-A grant reads only at its digest: `internal/connectors/sensitive` judges an http tool read_only (`GrantSendsOut`, for a config saved beside a sensitive connector, for a delegation to child agents, and for `internal/api`'s listing of a connection's tools) only when the grant, or the connection's listed tool, pins the latest revision's read-only digest, since a session opens a tool only at its pinned digest, which covers method and read_only (AI-3675, from AI-3674's Q1). A manifest that sets `sources[].tools` (the `needs_scopes` rules) on an http source is refused (`checkHTTPSource`), as the source reads none: no tool is left out for a scope and validate reports none.
+A grant reads only at its digest: `internal/connectors/sensitive` judges an http tool read_only (`GrantSendsOut`, for a config saved beside a sensitive connector, for a delegation to child agents, and for `internal/api`'s listing of a connection's tools) only when the grant, or the connection's listed tool, pins the latest revision's read-only digest, since a session opens a tool only at its pinned digest, which covers method and read_only (AI-3675, from AI-3674's Q1). A manifest that sets `tool_sources[].tools` (the `needs_scopes` rules) on an http source is refused (`checkHTTPSource`), as the source reads none: no tool is left out for a scope and validate reports none.
 
 ## Tests
 
