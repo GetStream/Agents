@@ -1,6 +1,8 @@
 package session
 
 import (
+	"crypto/rand"
+
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 )
 
@@ -36,4 +38,46 @@ func (s *SessionSuite) TestClosingARetiredSessionLeavesTheOneReopenedUnderItsIDA
 		s.Require().NoError(err)
 		s.Equal("node-a:1", address, "the reopened session's claim was released")
 	}
+}
+
+// A session closed by its id ends, and its conversation reopens under the same id: a Create
+// holds the id only while it runs.
+func (s *SessionSuite) TestASessionClosedByItsIDReopensUnderIt() {
+	s.persists()
+	first := s.commands()
+
+	closed, err := s.manager.Close(first.ID(), OwnerOf(first.Spec()))
+
+	s.Require().NoError(err)
+	s.True(closed)
+	s.Equal(Ended, first.State())
+	s.False(s.manager.Running(first.Spec().CustomerID, first.ID()))
+	reopened, err := s.manager.Create(s.ctx, Spec{
+		ID:                  first.ID(),
+		CustomerID:          "acme",
+		Text:                true,
+		PersistConversation: true,
+		ConversationID:      first.Spec().ConversationID,
+		Reopened:            first.CreatedAt(),
+		LLMTarget:           "en-low-latency",
+		Caller:              routing.Caller{UserID: "employee-1"},
+	})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = reopened.Close() })
+	s.Equal(Live, reopened.State())
+}
+
+// A Create that failed leaves its id free for the next one.
+func (s *SessionSuite) TestAnIDWhoseCreateFailedOpensOnTheNextTry() {
+	s.manages()
+	id := "retried-" + rand.Text()
+	s.opens = refusedEdge{newQuietEdge()}
+	_, err := s.manager.Create(s.ctx, Spec{ID: id, CallID: "call-1", CustomerID: "acme",
+		LLMTarget: "en-low-latency", STTTarget: "en-low-latency", TTSTarget: "en-low-latency"})
+	s.Require().Error(err)
+
+	created := s.joins(Spec{ID: id})
+	s.T().Cleanup(func() { _ = created.Close() })
+
+	s.Equal(Live, created.State())
 }
