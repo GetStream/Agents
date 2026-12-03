@@ -90,8 +90,8 @@ final class StreamCredentials {
 /// to be let in, and which one a deployment takes is its `ROUTER_AUTH_MODE`, not a choice
 /// made per request:
 ///
-/// * `customerId`, for a router in `noauth` mode, which believes the header. The user
-///   [setUser] names is the end user, since there is no token to name them.
+/// * `customerId`, for a router in `noauth` mode, which reads the unsigned token sent in place
+///   of a signed one: it names the app and the user [setUser] names, and nothing verifies it.
 /// * `apiKey` with the token [setUser] is given, which a backend minted for this user, or a
 ///   guest's token, for a router verifying tokens. With nobody set yet, the one thing it may
 ///   do is ask for a guest.
@@ -141,7 +141,7 @@ final class Backend {
   /// The router's base URL. Stream's hosted router unless another is named.
   final Uri url;
 
-  /// Which tenant's agents these are, for a router that believes the header.
+  /// Which tenant's agents these are, for a router in `noauth` mode, named in an unsigned token.
   final String customerId;
 
   /// The public half of a credential, for a router verifying tokens, and the Stream app's key.
