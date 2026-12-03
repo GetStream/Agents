@@ -292,10 +292,11 @@ func (s *ProxySuite) trickle(credential string, c bodyRead) *tls.Conn {
 }
 
 // TestABodyThatTricklesInIsCutOff: a body that sends 100 bytes every 100 ms, each piece sooner than the body timeout,
-// falls behind testRate, and keeps above the default rate, so only the rate in Options cuts it off. On every path that reads a body it gets a 408 that says so and closes the tunnel, after the grace
-// and within the body timeout and a few bytes more, and the tunnel is given back. One cut off before the forward
-// reaches no host and is counted as denied_request; one cut off as it streamed is counted under its decision, token.
-// On the base (477f66396) no such body got an answer before the test's 5 s deadline.
+// falls behind testRate, and keeps above the default rate, so only the rate in Options cuts it off. On every path that
+// reads a body it gets a 408 that says so and closes the tunnel, after the grace and within the body timeout and a few
+// bytes more, and the tunnel is given back. One cut off before the forward reaches no host and is counted as
+// denied_request; one cut off as it streamed is counted under its decision, token. On the base (477f66396) no such body
+// got an answer before the test's 5 s deadline.
 func (s *ProxySuite) TestABodyThatTricklesInIsCutOff() {
 	for _, c := range s.bodyReads() {
 		s.answerAt("")
