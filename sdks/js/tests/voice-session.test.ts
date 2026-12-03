@@ -703,6 +703,19 @@ describe("VoiceSession", () => {
     await voice.end();
   });
 
+  it("leaves the call when its socket dropped and the router says the session has ended", async () => {
+    router.serve("GET", "/v1/agents/sessions/sess_1", { body: { id: "sess_1", call_id: "sess_1", state: "ended" } });
+    const [voice, connection] = await started();
+    await voice.join();
+
+    connection.socket.terminate();
+    await until(() => voice.state.getLatestValue().call === undefined, "still on the call of a session the router ended");
+
+    assert.equal(log.at(-1), "leave");
+    assert.match(voice.state.getLatestValue().failure?.message ?? "", /ended/);
+    await voice.end();
+  });
+
   it("stays on the call when the page lets go of the session, which goes on with voice on", async () => {
     const [voice] = await started();
     await voice.join();
@@ -717,6 +730,8 @@ describe("VoiceSession", () => {
   });
 
   it("stays on the call when the session's socket drops, but says so", async () => {
+    // The look-up after the drop is refused, which says nothing of whether the call goes on.
+    router.serve("GET", "/v1/agents/sessions/sess_1", { status: 403, body: { error: { message: "no" } } });
     const [voice, connection] = await started();
     await voice.join();
 

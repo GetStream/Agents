@@ -363,6 +363,12 @@ export class Session {
    * that named nobody, such as a backend's. Their signing out lets go of the session.
    */
   private readonly openedAs: string;
+  /**
+   * Whether the session was on a call when it opened: a restart ends only such a call
+   * (`restartEndedCall`). One moved onto a call since keeps the rules of one in writing, as on
+   * Swift and Kotlin.
+   */
+  private readonly openedOnCall: boolean;
   /** How many requests about the session were asked, and which of them was last applied. */
   private askedAbout = 0;
   private describedFrom = 0;
@@ -479,12 +485,14 @@ export class Session {
       },
       () => this.branching(),
     );
+    this.openedOnCall = Boolean(created.call_id);
     this.voice = new Voice(
       client,
       created.id,
       () => this.describing(),
       (on) => this.onCallSettled(on),
-      Boolean(created.call_id),
+      this.openedOnCall,
+      () => this.fold.state.isOnCall,
     );
     this.openedAs = client.backend.userId;
     // Opened as nobody, as a local router allows, it is let go of once somebody signs in: they
@@ -1312,9 +1320,11 @@ export class Session {
           ended = { kind: "disconnected", reason: "closed" };
           break;
         }
-        // Closed by the router on purpose, which is how it says the conversation is over.
+        // Closed by the router on purpose, which is how it says the conversation is over. So is a
+        // call it took off on its way down (1012): neither keeps the drop as a failure, so a call
+        // on this device is left rather than kept for a socket that may come back.
         if (!dropped || !this.redials(socket)) {
-          ended = { kind: "disconnected", reason: "ended", ...(dropped ? { cause: dropped } : {}) };
+          ended = { kind: "disconnected", reason: "ended", ...(dropped && !this.restartEndedCall(socket) ? { cause: dropped } : {}) };
           break;
         }
         const next = await this.redial(dropped);
@@ -1414,7 +1424,7 @@ export class Session {
       if (onCall) {
         const gone = await lookUp();
         if (gone) {
-          return { kind: "disconnected", reason: gone, cause };
+          return confirmedGone(gone, cause);
         }
         if (stopping.aborted) {
           break;
@@ -1448,7 +1458,7 @@ export class Session {
         // is looked up before its next dial anyway.
         const gone = onCall ? undefined : await lookUp();
         if (gone) {
-          return { kind: "disconnected", reason: gone, cause };
+          return confirmedGone(gone, cause);
         }
       } finally {
         late.clear();
@@ -1487,7 +1497,9 @@ export class Session {
       if (cause instanceof RouterError && cause.status === 404) {
         return "ended";
       }
-      if (cause instanceof RouterError && (cause.status === 401 || cause.status === 403)) {
+      // Any other refusal is final too: asked again, the router would answer the same. Not a
+      // timeout (408) or too many requests (429), which the next look-up may well get past.
+      if (cause instanceof RouterError && cause.status >= 400 && cause.status < 500 && cause.status !== 408 && cause.status !== 429) {
         return "refused";
       }
       return undefined;
@@ -1644,6 +1656,7 @@ export class Session {
       // Newer than the answer to any request asked so far, whenever that arrives.
       this.onCallAsOf = this.askedAbout;
       this.onCallFrames += 1;
+      this.voice.heard(message["on_call"]);
     }
     if (message.type === "tool_call.finished" || message.type === "tool_ran") {
       // The call is settled: nothing more needs saying about it. Not `tool_result_ignored` or
@@ -1919,9 +1932,8 @@ export class Session {
   /**
    * Whether `socket`, once closed, is dialled again: it dropped rather than closed, the session
    * may reconnect, and this side did not stop watching. Not a reader so far behind that dialling
-   * again would only fall behind again, nor a call the router stopped on its way down (1012): it
-   * took the agent off the call, and a session dialled again on the next router is reopened in
-   * writing, without it.
+   * again would only fall behind again, nor a call the router stopped on its way down
+   * (`restartEndedCall`).
    */
   private redials(socket: Socket): boolean {
     const dropped = socket.closedBy;
@@ -1932,8 +1944,19 @@ export class Session {
       this.letGo !== "closed" &&
       !this.unwatching.signal.aborted &&
       code !== 4009 &&
-      !(code === 1012 && this.fold.state.isOnCall)
+      !this.restartEndedCall(socket)
     );
+  }
+
+  /**
+   * Whether `socket` was closed by a router going down (1012) on a call the session opened on:
+   * it took the agent off the call, and dialled again it would be reopened in writing, without
+   * it. A chat moved onto a call since is carried on in writing, as on Swift and Kotlin, and so
+   * is one whose call has stopped.
+   */
+  private restartEndedCall(socket: Socket): boolean {
+    const dropped = socket.closedBy;
+    return dropped instanceof SocketClosedError && dropped.code === 1012 && this.openedOnCall && this.fold.state.isOnCall;
   }
 
   /**
@@ -2268,7 +2291,13 @@ export class Voice {
   private readonly sessionId: string;
   private readonly describing: () => (session: Schemas["Session"]) => void;
   private readonly settled: (on: boolean) => Promise<void>;
+  private readonly onCall: () => boolean;
   private putOn: boolean;
+  /**
+   * `start()` was asked and its own `joined` with `on_call` has not been read yet: a `joined`
+   * saying the agent left, read meanwhile, was sent before the router put it on, and is no news.
+   */
+  private joining = false;
 
   /**
    * `describing`, asked as each change goes, takes the session as the router answered it, and
@@ -2280,8 +2309,10 @@ export class Voice {
     describing: () => (session: Schemas["Session"]) => void,
     settled: (on: boolean) => Promise<void> = async () => undefined,
     openedOnCall = false,
+    onCall: () => boolean = () => false,
   ) {
     this.putOn = openedOnCall;
+    this.onCall = onCall;
     this.client = client;
     this.sessionId = sessionId;
     this.describing = describing;
@@ -2298,6 +2329,18 @@ export class Voice {
     return this.putOn;
   }
 
+  /**
+   * @internal A `joined` said whether the agent is on the call. Taken off it, here or elsewhere,
+   * this client no longer put it there: a call started again is the starter's to end.
+   */
+  heard(onCall: boolean): void {
+    if (onCall) {
+      this.joining = false;
+    } else if (!this.joining) {
+      this.putOn = false;
+    }
+  }
+
 
   /**
    * Has the agent join the call and carry the conversation on there. Already on does nothing.
@@ -2305,9 +2348,17 @@ export class Voice {
    */
   async start(): Promise<Schemas["Session"]> {
     const answered = this.describing();
-    const started = await this.client.post("/v1/agents/sessions/{id}/voice", {
-      path: { id: this.sessionId },
-    });
+    // Already on, the router sends no `joined` for this.
+    this.joining = !this.onCall();
+    let started: Schemas["Session"];
+    try {
+      started = await this.client.post("/v1/agents/sessions/{id}/voice", {
+        path: { id: this.sessionId },
+      });
+    } catch (cause) {
+      this.joining = false;
+      throw cause;
+    }
     answered(started);
     this.putOn = true;
     await this.settled(Boolean(started.call_id));
@@ -2322,6 +2373,7 @@ export class Voice {
     });
     answered(stopped);
     this.putOn = false;
+    this.joining = false;
     await this.settled(Boolean(stopped.call_id));
     return stopped;
   }
@@ -2516,4 +2568,13 @@ export function eventOf(frame: Frame): SessionEvent {
         }
       : {}),
   };
+}
+
+/**
+ * Where a call looked up after a drop ended up. One the router says has ended is over, not
+ * lost: the drop that came before is no failure, and a device on its call leaves it. One it
+ * refused keeps the drop, since the conversation may well go on for somebody allowed to watch.
+ */
+function confirmedGone(gone: "ended" | "refused", cause: Error): Disconnected {
+  return gone === "ended" ? { kind: "disconnected", reason: "ended" } : { kind: "disconnected", reason: gone, cause };
 }

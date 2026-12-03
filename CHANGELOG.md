@@ -20,6 +20,14 @@
 - **After `client.disconnect()`, a session opens its channel and call again** on connected clients rather than handing out the disconnected ones. A client built while a disconnect is still under way waits for it.
 - **A session opened before anybody signed in** (a local router) lets go with `reason: "signed_out"` once somebody does, as Swift's does.
 
+### JavaScript: a call follows how its session ended
+
+- **A `VoiceSession` leaves the call once the router says the session ended.** A drop that the look-up then finds ended (or a 404), or a 1012 on a session opened on a call, now ends with `disconnected`/`ended` and no `cause`. The phone hangs up rather than stay on a call the router no longer holds. A drop the router did not confirm, or a refused look-up, still keeps the call and shows the failure.
+- **A 1012 ends only a call the session opened on and is still on**: a chat moved onto a call with `startVoice()` is carried on in writing after it, as on Swift and Kotlin, where before it ended, and so is a session whose call has stopped.
+- **`AgentChat` leaves, not ends, a conversation whose call another device stopped and started again.** `voice.startedHere` is cleared by a `joined` saying the agent left the call, except one read after this page's own `start()` and before the router's `joined` for it.
+- **A look-up refused with any 4xx but 408 and 429 stops the dialling**, not only 401, 403 and 404 (Kotlin #2872).
+- **A new question clears `failure`**, as on Swift, Kotlin and Dart (Kotlin #2872).
+
 # v0.8.0
 
 This section also covers 0.7.0 and v0.7.1, which shipped without one.
