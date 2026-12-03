@@ -974,6 +974,51 @@ class AgentSessionTest {
         chat.close()
     }
 
+    @Test
+    fun `an answer that cannot be sent while the socket is opened again puts its call back`() = runBlocking {
+        val chat = agents.chat(SessionOptions(tools = listOf(refund(CopyOnWriteArrayList()))))
+        router.script.send(Script.Send(refundCall))
+        chat.approvals.first { it.isNotEmpty() }
+        val reopening = CompletableDeferred<Unit>()
+        router.holdHandshake = reopening
+        router.script.send(Script.HangUp)
+        until { router.handshakes.size == 2 && !chat.isConnected.value }
+
+        assertFailsWith<AgentsException> { chat.decide("c1", allowed = true) }
+
+        assertEquals(listOf("c1"), chat.approvals.value.map { it.id })
+        reopening.complete(Unit)
+        chat.close()
+    }
+
+    /**
+     * The session is closed as the answer goes out, once the call has left [AgentSession.approvals]
+     * and before the answer fails on the dropped socket: closing emptied the calls waiting, and
+     * nothing could answer one put back.
+     */
+    @Test
+    fun `an answer that cannot be sent once the session is closed does not put its call back`() = runBlocking {
+        val chat = agents.chat(SessionOptions(tools = listOf(refund(CopyOnWriteArrayList()))))
+        router.script.send(Script.Send(refundCall))
+        chat.approvals.first { it.isNotEmpty() }
+        val reopening = CompletableDeferred<Unit>()
+        router.holdHandshake = reopening
+        router.script.send(Script.HangUp)
+        until { router.handshakes.size == 2 && !chat.isConnected.value }
+        // Unconfined, so it runs the moment the call leaves the calls waiting, and blocking, so the
+        // session is closed all the way before the answer is sent.
+        val closing = launch(Dispatchers.Unconfined) {
+            chat.approvals.first { it.isEmpty() }
+            runBlocking { chat.close() }
+        }
+
+        assertFailsWith<AgentsException> { chat.decide("c1", allowed = true) }
+
+        closing.join()
+        reopening.complete(Unit)
+        assertEquals(emptyList(), chat.approvals.value)
+    }
+
     /** `c1` as an approval card restored from the channel shows it, which this session's socket was never asked. */
     private val shownRefund = ShownToolCall(
         "c1",
