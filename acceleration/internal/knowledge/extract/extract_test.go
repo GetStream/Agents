@@ -2151,9 +2151,10 @@ func paddedRows(width, rows int, row []string) [][]string {
 // under it are written as wide.
 const paddedWidth = 4096
 
-// paddedPastTheBudget is how many rows under a header of paddedWidth cells make a table twice as
-// long as maxDocumentTables.
-const paddedPastTheBudget = 2 * maxDocumentTables / (3*paddedWidth + 2)
+// paddedPastTheBudget is how many rows under a header of paddedWidth cells make a table a quarter
+// longer than maxDocumentTables. It is that close to the budget so that a check before writing
+// that counts less than each row's least length lets the table be written.
+const paddedPastTheBudget = 5 * maxDocumentTables / (4 * (3*paddedWidth + 2))
 
 // requireRefusedWithinABudget reads a document of one table padded past the budget, and requires
 // that it is refused as too large for its format without the table being written.
@@ -2294,13 +2295,13 @@ func (s *ExtractSuite) TestADocumentTableIsWrittenOnlyUntilTheDeadline() {
 		s.Require().ErrorIs(err, context.DeadlineExceeded, format)
 		_, ok := ReasonOf(err)
 		s.False(ok, "%s: a document stopped at the deadline is not called corrupt or too large", format)
-		// Written whole, the table allocates about three times the budget before the read looks at
-		// the deadline again.
+		// Written whole, the table allocates nearly twice the budget before the read looks at the
+		// deadline again.
 		s.Less(after.TotalAlloc-before.TotalAlloc, uint64(maxDocumentTables/2), format)
 	}
 }
 
-// A legacy Word document's table is written within the deadline too.
+// A legacy Word document's table is written within the deadline too, and the read fails there.
 func (s *ExtractSuite) TestALegacyWordTableIsWrittenOnlyUntilTheDeadline() {
 	// Each cell ends in 0x07 and each row in one more.
 	text := []rune("Item\aPrice\a\aSandwich\a4.50\a\aLemonade\a2.25\a\a")
@@ -2309,6 +2310,16 @@ func (s *ExtractSuite) TestALegacyWordTableIsWrittenOnlyUntilTheDeadline() {
 	s.Equal("| Item | Price |\n| --- | --- |\n| Sandwich | 4.50 |\n| Lemonade | 2.25 |", markdown)
 
 	_, err = docMarkdown(&stopsAfter{Context: context.Background(), left: 1}, text)
+
+	s.Require().ErrorIs(err, context.DeadlineExceeded)
+
+	// The last time the read asks for the deadline is between the last two rows of its table.
+	data := s.fixture("policies.doc")
+	counted := &stopsAfter{Context: context.Background(), left: math.MaxInt}
+	_, err = readDOC(counted, data)
+	s.Require().NoError(err)
+
+	_, err = readDOC(&stopsAfter{Context: context.Background(), left: math.MaxInt - counted.left - 1}, data)
 
 	s.Require().ErrorIs(err, context.DeadlineExceeded)
 }
