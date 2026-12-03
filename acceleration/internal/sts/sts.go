@@ -182,8 +182,8 @@ type CallUpdater interface {
 	UpdateCall(update CallUpdate) error
 }
 
-// ToolFreeAnswerer is a model whose reply to a tool result can be asked to call no tool, which
-// is how a chain of tool calls is ended at its limit.
+// ToolFreeAnswerer is a model whose reply to a tool result can be asked to call no tool. The
+// agent asks for that reply when a chain of tool calls reaches its limit.
 type ToolFreeAnswerer interface {
 	// AnswersWithoutTools reports whether this session takes AnswerWithoutTools.
 	AnswersWithoutTools() bool
