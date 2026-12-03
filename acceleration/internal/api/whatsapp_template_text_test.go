@@ -5,6 +5,8 @@ package api
 import (
 	"net/http"
 	"net/url"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -75,7 +77,10 @@ func (s *WhatsAppChannelSuite) TestATemplateMetaDoesNotListIsOfferedByNameOnly()
 		s.Contains(description, "- jaspers_market_order_confirmation_v1 (en_US)\n")
 		s.NotContains(description, `body "`)
 	}
-	s.Contains(s.logged.String(), "could not read the text of WhatsApp templates")
+	s.True(slices.ContainsFunc(strings.Split(s.logged.String(), "\n"), func(line string) bool {
+		return strings.Contains(line, "could not read the text of WhatsApp templates") &&
+			strings.Contains(line, "connection="+s.config.Connectors[0].Connection.ConnectionID)
+	}), "a warn names this line's connection")
 }
 
 // A Graph that does not answer keeps the session waiting for describeTimeout only, not for the

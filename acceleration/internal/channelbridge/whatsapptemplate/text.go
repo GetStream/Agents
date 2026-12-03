@@ -15,13 +15,13 @@ func (t Template) Approved() bool {
 
 // Text is the template's text header and body as Meta lists them, with their variables written
 // as {{1}} or {{first_name}}, so a model can tell what each value is for. The header is empty
-// when the template has no text header.
+// when the template has none, or a media header, which Meta lists with no text.
 func (t Template) Text() (header, body string) {
 	for _, c := range t.Components {
-		switch {
-		case c.Type == "HEADER" && c.Format == "TEXT":
+		switch c.Type {
+		case "HEADER":
 			header = within(c.Text, maxHeaderText)
-		case c.Type == "BODY":
+		case "BODY":
 			body = within(c.Text, maxBodyText)
 		}
 	}
