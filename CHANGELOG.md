@@ -2,7 +2,7 @@
 
 ## Breaking Changes
 
-- Dart SDK: a dropped session socket is opened again, so `AgentSession.connection` and `Connection` (`NotStarted`, `Connected`, `Disconnected`) are removed; `isConnected` is a `LiveValue<bool>` and `failure` a `LiveValue<AgentsException?>`, as Swift and Kotlin publish them, and a session is over once `conversation.state` is ended (#PR).
+- Dart SDK: a dropped session socket is opened again, so `AgentSession.connection` and `Connection` (`NotStarted`, `Connected`, `Disconnected`) are removed; `isConnected` is a `LiveValue<bool>` and `failure` a `LiveValue<AgentsException?>`, as Swift and Kotlin publish them, and a session is over once `conversation.state` is ended (#2940).
 - JavaScript SDK: `sessions.resume(id, options)` is `sessions.attach(id, options)`, and `Agent.resume` is `Agent.attach`, the name Swift and Kotlin give it; their options are `AttachOptions`, with `ResumeOptions` kept as a deprecated alias. They do what `resume` did: an ended conversation is carried on with the tools and `tool_timeout_ms` given, and a live one is followed as it is.
 
 ## New Features
