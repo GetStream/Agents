@@ -1645,3 +1645,40 @@ func (s *AgentSuite) TestACallerSpeakingAfterTwoNativeEndCallsKeepsTheCall() {
 	s.never(func() bool { return ender.ends() > 0 }, "the call ended on a caller still talking")
 	s.False(s.left(), "the agent left a caller still talking")
 }
+
+func (s *AgentSuite) TestNativeSpeechAnchorsLineIDAndKeepsAsyncHeardChronological() {
+	peer := s.joinNativeDelegating()
+
+	// Caller starts and stops speaking; model starts AND finishes replying BEFORE OpenAI's
+	// async input transcription arrives.
+	s.nativeSend(peer, `{"type":"input_audio_buffer.speech_started","item_id":"item-1"}`)
+	s.nativeSend(peer, `{"type":"input_audio_buffer.speech_stopped","item_id":"item-1"}`)
+	s.nativeSend(peer, `{"type":"response.created","response":{"id":"r1"}}`)
+	s.nativeSend(peer, `{"type":"response.output_audio_transcript.delta","response_id":"r1","delta":"Booked!"}`)
+	s.nativeSend(peer, `{"type":"response.output_audio_transcript.done","response_id":"r1","transcript":"Booked!"}`)
+	s.nativeSend(peer, `{"type":"response.done","response":{"id":"r1","status":"completed"}}`)
+	s.nativeSend(peer, `{"type":"conversation.item.input_audio_transcription.completed","item_id":"item-1","transcript":"Book a table for four."}`)
+
+	s.eventually(func() bool { return countOf[Heard](s.reported()) == 1 && countOf[Responded](s.reported()) == 1 }, "async heard and responded never arrived")
+
+	started, ok := firstOf[SpeechStarted](s.reported())
+	s.Require().True(ok)
+	s.Equal("line-item-1", started.LineID)
+
+	responding, ok := firstOf[Responding](s.reported())
+	s.Require().True(ok)
+	s.Equal("line-item-1", responding.InReplyTo)
+	s.Empty(responding.Prompt, "must not copy a stale prompt before async transcription finishes")
+
+	heard, ok := firstOf[Heard](s.reported())
+	s.Require().True(ok)
+	s.Equal("line-item-1", heard.LineID)
+	s.Equal("Book a table for four.", heard.Text)
+
+	s.agent.mu.Lock()
+	history := slices.Clone(s.agent.history)
+	s.agent.mu.Unlock()
+	s.Require().Len(history, 2)
+	s.Equal(llm.User, history[0].Role, "late async user transcript must sit ahead of its assistant reply in history")
+	s.Equal(llm.Assistant, history[1].Role)
+}

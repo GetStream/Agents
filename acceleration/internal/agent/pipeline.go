@@ -767,7 +767,7 @@ func (a *Agent) openNative(s Settings) (*prepared, error) {
 // Both transcripts are asked for, and asked for as terms: what the caller said and what
 // the model said back are what the history, the chat log, the review and memory are all
 // built on, so a model that cannot write them down is not a candidate.
-func (a *Agent) openSpeech(ctx context.Context, s Settings, delegating bool) (*stsrouter.Session, error) {
+func (a *Agent) openSpeech(ctx context.Context, s Settings, delegating bool, failed ...string) (*stsrouter.Session, error) {
 	tools, err := a.nativeTools(delegating)
 	if err != nil {
 		return nil, err
@@ -786,6 +786,7 @@ func (a *Agent) openSpeech(ctx context.Context, s Settings, delegating bool) (*s
 		Tags:          a.options.Tags,
 		Target:        s.STSTarget,
 		LanguageHints: a.options.LanguageHints,
+		Failed:        failed,
 		Tools:         tools,
 		Options: options.STS{
 			Instructions:     instructions,

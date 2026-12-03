@@ -174,6 +174,8 @@ export {
   mergeOpenUIStatements,
   type ReasoningStep,
   type ToolCallStep,
+  type TranscriptCaptureStatus,
+  type TranscriptFinality,
   type Turn,
   type TurnStep,
   type TurnUI,

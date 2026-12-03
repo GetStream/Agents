@@ -2056,3 +2056,31 @@ func (s *ChatLogSuite) TestConcurrentEnqueueAndCloseDoesNotRaceOrPanic() {
 	s.log.Say(User{ID: "alice"}, "after")
 	s.log.Reply("after")
 }
+
+func (s *ChatLogSuite) TestInterruptedNativeReplyFollowedByRespondedDoesNotDuplicateMessage() {
+	chat := s.useChat()
+	writer := newWriter(s.T().Context(), s.log)
+
+	s.play(writer, agent.Responding{TurnID: "t1"})
+	s.play(writer, agent.ResponseDelta{TurnID: "t1", Text: "Partial reply"})
+	writer.show()
+	s.Require().Len(chat.Messages(s.log.channel), 1)
+
+	s.play(writer, agent.Interrupted{TurnID: "t1"})
+	s.play(writer, agent.Responded{TurnID: "t1", Text: "Partial reply"})
+
+	s.Equal([]string{"Partial reply"}, chat.Messages(s.log.channel), "a trailing Responded after Interrupted must patch the existing message, not create a duplicate")
+}
+
+func (s *ChatLogSuite) TestResponseDeltaReplaceOverwritesInsteadOfAppending() {
+	chat := s.useChat()
+	writer := newWriter(s.T().Context(), s.log)
+
+	s.play(writer, agent.Responding{TurnID: "t1"})
+	s.play(writer, agent.ResponseDelta{TurnID: "t1", Text: "I can"})
+	s.play(writer, agent.ResponseDelta{TurnID: "t1", Text: "I can't", Replace: true})
+	writer.show()
+
+	s.Equal([]string{"I can't"}, chat.Messages(s.log.channel))
+}
+

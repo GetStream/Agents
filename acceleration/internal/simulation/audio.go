@@ -128,7 +128,7 @@ func (r *Runner) converse(
 	go held.collect(events)
 
 	if greeting != "" {
-		if err := created.Say(ctx, greeting); err != nil {
+		if err := created.Greet(ctx, greeting); err != nil {
 			held.Close()
 			return nil, fmt.Errorf("simulation: greet: %w", err)
 		}

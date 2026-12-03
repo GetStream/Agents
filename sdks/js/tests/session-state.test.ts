@@ -655,4 +655,75 @@ describe("SessionFold", () => {
       assert.equal(same, state);
     });
   });
+
+  describe("realtime STS transcripts", () => {
+    it("streams live user hearing revisions without empty ghost turns and settles in place when heard arrives after responding", () => {
+      const into = fold(ON_CALL);
+      into.apply({ type: "frame", frame: { type: "speech_started", line_id: "line-1", participant: { id: "c1", user_id: "u1", name: "Ada" } } }, 10);
+      assert.equal(into.state.activity.kind, "listening");
+      assert.equal(into.state.turns.length, 0, "speech_started must not create an empty placeholder turn");
+
+      into.apply({ type: "frame", frame: { type: "hearing", line_id: "line-1", text: "Book a", revision: 2, provider_finality: "provisional", capture_status: "complete_so_far" } }, 11);
+      // Stale older revision must not overwrite newer text.
+      into.apply({ type: "frame", frame: { type: "hearing", line_id: "line-1", text: "Book", revision: 1 } }, 12);
+      assert.equal(into.state.turns[0]?.text, "Book a");
+      assert.equal(into.state.turns[0]?.at, 10, "keeps the speech_started onset timestamp");
+      assert.equal(into.state.turns[0]?.interim, true);
+      assert.equal(into.state.turns[0]?.revision, 2);
+
+      // Agent starts and streams a reply BEFORE async STS transcription completes.
+      into.apply({ type: "frame", frame: { type: "responding", turn_id: "r1", in_reply_to: "line-1" } }, 13);
+      into.apply({ type: "frame", frame: { type: "response_delta", turn_id: "r1", text: "Booked!" } }, 14);
+      into.apply({ type: "frame", frame: { type: "heard", line_id: "line-1", text: "Book a table for four.", revision: 3, provider_finality: "final" } }, 15);
+
+      assert.deepEqual(
+        into.state.turns.map((turn) => [turn.speaker, turn.id, turn.text, turn.interim]),
+        [
+          ["participant", "line-1", "Book a table for four.", undefined],
+          ["agent", "r1", "Booked!", undefined],
+        ],
+      );
+      assert.equal(into.state.turns[0]?.providerFinality, "final");
+      assert.equal(into.state.turns[1]?.inReplyTo, "line-1");
+    });
+
+    it("clears interim on open participant turns when the socket disconnects", () => {
+      const into = fold(ON_CALL);
+      into.apply({ type: "frame", frame: { type: "hearing", line_id: "line-1", text: "Half spoken" } }, 10);
+      assert.equal(into.state.turns[0]?.interim, true);
+      into.apply({ type: "connection", connection: { kind: "disconnected", reason: "closed" } }, 11);
+      assert.equal(into.state.turns[0]?.interim, undefined);
+    });
+
+    it("inserts an async heard turn before the agent turn that already named it in in_reply_to", () => {
+      const into = fold(ON_CALL);
+      into.apply({ type: "frame", frame: { type: "responding", turn_id: "r1", in_reply_to: "line-9" } }, 10);
+      into.apply({ type: "frame", frame: { type: "responded", turn_id: "r1", text: "Confirmed." } }, 11);
+      into.apply({ type: "frame", frame: { type: "heard", line_id: "line-9", text: "Confirm Saturday." } }, 12);
+
+      assert.deepEqual(
+        into.state.turns.map((turn) => [turn.speaker, turn.id, turn.text]),
+        [
+          ["participant", "line-9", "Confirm Saturday."],
+          ["agent", "r1", "Confirmed."],
+        ],
+      );
+    });
+
+    it("replaces agent text instead of appending when response_delta carries replace true", () => {
+      const into = fold(ON_CALL);
+      into.apply({ type: "frame", frame: { type: "responding", turn_id: "r1" } }, 10);
+      into.apply({ type: "frame", frame: { type: "response_delta", turn_id: "r1", text: "I can" } }, 11);
+      into.apply({ type: "frame", frame: { type: "response_delta", turn_id: "r1", text: "I can't", replace: true } }, 12);
+      assert.equal(into.state.turns[0]?.text, "I can't");
+    });
+
+    it("retracts an interim participant turn when decision ignore names its line_id", () => {
+      const into = fold(ON_CALL);
+      into.apply({ type: "frame", frame: { type: "hearing", line_id: "line-noise", text: "uh" } }, 10);
+      assert.equal(into.state.turns.length, 1);
+      into.apply({ type: "frame", frame: { type: "decision", kind: "ignore", line_id: "line-noise" } }, 11);
+      assert.equal(into.state.turns.length, 0);
+    });
+  });
 });
