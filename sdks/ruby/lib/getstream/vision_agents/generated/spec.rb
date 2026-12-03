@@ -2861,7 +2861,7 @@ module GetStream
         }.freeze,
         "PriceChangeInput" => {
           properties: %w[confirm effective_at entries name reason source].freeze,
-          required: %w[name reason source].freeze, open: false
+          required: %w[name reason source entries].freeze, open: false
         }.freeze,
         "PriceChangePage" => {
           properties: %w[has_more items next_cursor].freeze,

@@ -8684,7 +8684,7 @@ type PriceChangeInput struct {
 	EffectiveAt *time.Time `json:"effective_at,omitempty"`
 
 	// Entries Each replaces its item's entry under its when whole: its cost, its price and every tier of both.
-	Entries *[]PriceEntryInput `json:"entries,omitempty"`
+	Entries []PriceEntryInput `json:"entries"`
 
 	// Name 1 to 48 characters of a-z, 0-9 and _. The change is named with the UTC time it was made before it.
 	Name string `json:"name"`
