@@ -10,6 +10,7 @@ package custom
 import (
 	"errors"
 	"log/slog"
+	"net/url"
 	"time"
 
 	"github.com/openai/openai-go/v3/option"
@@ -81,33 +82,25 @@ func New(options Options) (*openaicompat.LLM, error) {
 		// Mistral's templates also count a user turn between a call and its results.
 		ResultsFollowCalls: true,
 		FirstTokenTimeout:  firstTokenTimeout,
-		RequestFields:      requestFields(options.Model),
-		DefaultMaxTokens:   defaultMaxTokens(options.Model, options.ContextWindow),
-		HTTPClient:         options.HTTPClient,
-		Logger:             options.Logger,
+		// The thinking switch, chat_template_kwargs for Qwen, is only sent to a family that
+		// has one, and a template that does not read it ignores it: Qwen 2.5's renders the
+		// same either way, and Qwen 3's would think before every answer without it.
+		RequestFields:    openweights.RequestFields(options.Model, false),
+		DefaultMaxTokens: defaultMaxTokens(options.Model, options.ContextWindow),
+		MaxTokensField:   maxTokensField(options.BaseURL),
+		HTTPClient:       options.HTTPClient,
+		Logger:           options.Logger,
 	})
 }
 
-// requestFields adds the caller's reply cap to the family's thinking switch. It goes as
-// max_tokens, the field vLLM, llama.cpp, SGLang and Ollama all read: Ollama ignores the newer
-// max_completion_tokens, which is all a capped request sends otherwise. A request the caller
-// left uncapped gets defaultMaxTokens instead.
-//
-// The thinking switch, chat_template_kwargs for Qwen, is only sent to a family that has one,
-// and a template that does not read it ignores it: Qwen 2.5's renders the same either way,
-// and Qwen 3's would think before every answer without it.
-func requestFields(model string) func(llm.ResponseParams, string) map[string]any {
-	thinking := openweights.RequestFields(model, false)
-	return func(params llm.ResponseParams, effort string) map[string]any {
-		fields := map[string]any{}
-		if thinking != nil {
-			fields = thinking(params, effort)
-		}
-		if params.MaxOutputTokens > 0 {
-			fields["max_tokens"] = params.MaxOutputTokens
-		}
-		return fields
+// maxTokensField is the one field a reply cap goes in. OpenAI's own API takes
+// max_completion_tokens for every model and refuses max_tokens for its reasoning models;
+// vLLM, llama.cpp, SGLang and Ollama all read max_tokens, and Ollama ignores the other.
+func maxTokensField(baseURL string) string {
+	if parsed, err := url.Parse(baseURL); err == nil && parsed.Hostname() == "api.openai.com" {
+		return "max_completion_tokens"
 	}
+	return "max_tokens"
 }
 
 // defaultMaxTokens is the cap on a reply the caller left uncapped: answerTokens, with

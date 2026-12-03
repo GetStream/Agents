@@ -3,6 +3,7 @@ package custom
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -203,7 +204,41 @@ func (s *CustomSuite) TestTheCallersCapIsSentAsMaxTokens() {
 	body := s.ask("mistralai/Mistral-7B-Instruct-v0.3", params)
 
 	s.EqualValues(64, body["max_tokens"], "Ollama reads only max_tokens")
-	s.EqualValues(64, body["max_completion_tokens"])
+	s.NotContains(body, "max_completion_tokens", "OpenAI refuses a request that sends both")
+}
+
+// toOpenAI sends what is meant for api.openai.com to the test server instead.
+type toOpenAI struct{ server string }
+
+func (t toOpenAI) Do(request *http.Request) (*http.Response, error) {
+	if request.URL.Host != "api.openai.com" {
+		return nil, errors.New("not sent to api.openai.com: " + request.URL.String())
+	}
+	request.URL.Scheme, request.URL.Host = "http", strings.TrimPrefix(t.server, "http://")
+	request.Host = ""
+	return http.DefaultClient.Do(request)
+}
+
+func (s *CustomSuite) TestAModelOnOpenAIsOwnAPIIsSentItsCapAsMaxCompletionTokensAlone() {
+	provider, err := New(Options{Name: "mine", Model: "gpt-5.4-mini", BaseURL: "https://api.openai.com/v1",
+		APIKey: "sk-test", HTTPClient: toOpenAI{server: s.server.URL}})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = provider.Close() })
+	capped := hello()
+	capped.MaxOutputTokens = 64
+
+	for _, params := range []llm.ResponseParams{capped, hello()} {
+		stream, err := provider.Create(context.Background(), params)
+		s.Require().NoError(err)
+		_, err = llm.Collect(stream)
+		s.Require().NoError(err)
+	}
+
+	s.Require().Len(s.bodies, 2)
+	s.EqualValues(64, s.bodies[0]["max_completion_tokens"])
+	s.NotContains(s.bodies[0], "max_tokens", "OpenAI refuses max_tokens for its reasoning models")
+	s.EqualValues(answerTokens+llm.ThinkingRoom, s.bodies[1]["max_completion_tokens"], "the default cap goes the same way")
+	s.NotContains(s.bodies[1], "max_tokens")
 }
 
 func (s *CustomSuite) TestAnEndpointWithNoKeyIsSentNoAuthorization() {

@@ -15,6 +15,7 @@ package openaicompat
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -184,11 +185,16 @@ type Options struct {
 	// Authorization header then, not even the OPENAI_API_KEY the SDK would otherwise read from
 	// the router's own environment.
 	Keyless bool
-	// DefaultMaxTokens is the cap sent as max_tokens on a request whose caller set none, zero
-	// for none, for a server that otherwise generates until its context is full. A server that
-	// refuses it as too long for the context is asked again, once, without it: a cap the caller
-	// never asked for must not fail a turn that would have been answered without one.
+	// DefaultMaxTokens is the cap sent on a request whose caller set none, zero for none, for a
+	// server that otherwise generates until its context is full. A server that refuses it as too
+	// long for the context is asked again, once, without it: a cap the caller never asked for
+	// must not fail a turn that would have been answered without one.
 	DefaultMaxTokens func(llm.ResponseParams) int
+	// MaxTokensField is the one field a reply cap is sent in, the caller's or DefaultMaxTokens',
+	// for a server that reads another than max_completion_tokens, such as Ollama's max_tokens.
+	// Empty sends the caller's as max_completion_tokens and a default as max_tokens. OpenAI
+	// refuses a request that sends both.
+	MaxTokensField string
 	// FirstTokenTimeout bounds the wait for the first token, from the moment the request is
 	// sent: headers, prompt processing and all. A server that hangs then fails the turn there,
 	// rather than after the whole Timeout in silence. Zero is no bound but Timeout.
@@ -1021,7 +1027,7 @@ func (l *LLM) params(request llm.ResponseParams) openai.ChatCompletionNewParams 
 			OfJSONObject: &shared.ResponseFormatJSONObjectParam{},
 		}
 	}
-	if request.MaxOutputTokens > 0 {
+	if request.MaxOutputTokens > 0 && l.options.MaxTokensField == "" {
 		params.MaxCompletionTokens = param.NewOpt(int64(request.MaxOutputTokens))
 	}
 	if request.Temperature != nil {
@@ -1156,9 +1162,12 @@ func (l *LLM) requestOptions(request llm.ResponseParams, capped bool) []option.R
 	if fields == nil {
 		fields = map[string]any{}
 	}
+	if request.MaxOutputTokens > 0 && l.options.MaxTokensField != "" {
+		fields[l.options.MaxTokensField] = request.MaxOutputTokens
+	}
 	if capped {
 		if limit := l.defaultCap(request); limit > 0 {
-			fields["max_tokens"] = limit
+			fields[cmp.Or(l.options.MaxTokensField, "max_tokens")] = limit
 		}
 	}
 	if l.prefill(request) != "" {
