@@ -53,8 +53,8 @@ await agents.disconnect();
 
 `StreamAgents(apiKey: ...)` reaches Stream's hosted router in the nearest healthy region; pass `url:` for another router. To pin one
 region, pass `url: Backend.regionUrl('europe-west4')`. A router
-running locally with nothing in front of it is reached by customer id instead:
-`StreamAgents(url: Uri.parse('http://localhost:8080'), customerId: 'acme')`. Pass `apiKey` beside it
+running locally in `noauth` mode (`ROUTER_AUTH_MODE=noauth` with `DEVELOPMENT=true`) is reached by
+customer id instead: `StreamAgents(url: Uri.parse('http://localhost:8080'), customerId: 'acme')`. Pass `apiKey` beside it
 and `setUser` as usual, and the key is Stream's alone, so chat and video connect on a
 local router too.
 

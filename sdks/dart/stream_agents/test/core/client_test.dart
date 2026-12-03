@@ -1655,6 +1655,20 @@ void main() {
           .toIso8601String(),
     };
 
+    test('asks for a guest by customer id with an unsigned token naming no user', () async {
+      router.answer('POST /v1/agents/guests', Answer(201, guest('guest-1')));
+
+      await agents.guestUser();
+
+      final authorization = router.last('POST /v1/agents/guests').header('Authorization')!;
+      final [header, payload, signature] = authorization.substring('Bearer '.length).split('.');
+      Object? decoded(String part) =>
+          jsonDecode(utf8.decode(base64Url.decode(base64Url.normalize(part))));
+      expect(decoded(header), {'typ': 'JWT'});
+      expect(decoded(payload), {'kind': 'anonymous', 'app_id': 'acme'});
+      expect(signature, isEmpty);
+    });
+
     test('mints a guest and remembers it, so coming back is the same person', () async {
       router.answer('POST /v1/agents/guests', Answer(201, guest('guest-1')));
       final store = MemoryGuestStore();
