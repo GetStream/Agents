@@ -2114,7 +2114,6 @@ func (s *ConverseSuite) TestWordsThatKeepChangingAreStillWaitedOn() {
 		Again:       time.Hour,
 	}, s.quiet())
 
-	time.Sleep(2 * testPatience)
 	second := s.settle("could you book", s.quiet())
 	actions := s.converse.Ruled(harness.Decided{
 		CandidateID: second.ID,
