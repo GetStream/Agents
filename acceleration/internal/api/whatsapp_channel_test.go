@@ -815,6 +815,31 @@ func (s *WhatsAppChannelSuite) TestATapOnAnUnsubscribeButtonOptsThePersonOut() {
 	s.Zero(s.episodes(), "a keyword opens no card")
 }
 
+// A tap on a button labelled «Cancel», «End» or «Quit» is the template's own answer, such as
+// cancelling an appointment, so the agent gets it and the person stays on the line. The same
+// word typed still opts the person out. Defect caught: a person who taps «Cancel» on a reminder
+// is unsubscribed from every message of the line.
+func (s *WhatsAppChannelSuite) TestATapOnACancelButtonReachesTheAgent() {
+	unit := s.wabaLine()
+	for _, label := range []string{"Cancel", "End", "Quit"} {
+		s.Run(label, func() {
+			person, sent := s.digits(), len(s.meta.sent())
+
+			s.Require().Equal(http.StatusOK, s.deliver(s.delivery(unit, s.tap(person, label, label))))
+
+			s.Equal(label, s.written(s.threadChannel(person), 1)[0]["text"])
+			s.Equal(metaMessage{unit: unit, to: "+" + person, kind: "text", text: "Noted."}, s.took(sent + 1)[sent].withoutAuthorization())
+			s.Zero(s.liveOptOuts("+" + person))
+		})
+	}
+	person, sent := s.digits(), len(s.meta.sent())
+
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(unit, person, "cancel")))
+
+	s.Equal(metaMessage{unit: unit, to: "+" + person, kind: "text", text: telnyxStopped}, s.took(sent + 1)[sent].withoutAuthorization())
+	s.Equal(1, s.liveOptOuts("+"+person), "typed, the word still opts out")
+}
+
 // A tap counts as the person writing, so it opens WhatsApp's 24-hour window again: the thread's
 // last inbound time moves to the tap, and the agent's answer goes out as free text. Defect
 // caught: a person who answered a template by its button stays past the window, so the agent

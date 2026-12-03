@@ -128,7 +128,7 @@ var episodeSources = map[string]episodeSource{
 	"slack_bot": {source: store.EpisodeSlack, person: omnichannel.SlackUser},
 	"linq":      {source: store.EpisodeIMessage, person: byNumber, optOuts: dlc.IMessage, chats: true, oneToOne: LinqOneToOne},
 	"telnyx":    {source: store.EpisodeSMS, person: byNumber, optOuts: dlc.SMS, answered: telnyxAnswered},
-	"whatsapp":  {source: store.EpisodeWhatsApp, person: byWhatsAppNumber, optOuts: dlc.WhatsApp, recipient: whatsAppNumber, window: whatsAppWindow},
+	"whatsapp":  {source: store.EpisodeWhatsApp, person: byWhatsAppNumber, optOuts: dlc.WhatsApp, recipient: whatsAppNumber, window: whatsAppWindow, tap: whatsAppTap},
 }
 
 // LinqOneToOne is whether a Linq event's chat is one person's: data.chat.is_group false, as the
@@ -181,6 +181,9 @@ type episodeSource struct {
 	// it limits that; zero is no limit. A manifest whose reply has an after_window template
 	// still reaches the person past it (Reachable).
 	window time.Duration
+	// tap is whether a message is a tap on a button, read from its raw event, which opts out on
+	// fewer words than typed text does (tapStopWords). Nil is never.
+	tap func(message core.InboundMessage) bool
 }
 
 // recipientOf is the opt-out recipient an author id or a thread key is.

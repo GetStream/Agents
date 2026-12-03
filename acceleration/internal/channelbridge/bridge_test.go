@@ -127,6 +127,27 @@ func (s *BridgeSuite) TestAKeywordIsReadWithoutItsCaseOrPunctuation() {
 	s.NotContains(stopWords, keywordOf("stop texting me"), "a sentence is the agent's to read")
 }
 
+// A tap on a WhatsApp button opts out only when its label is STOP, UNSUBSCRIBE or OPT OUT, read
+// as a typed keyword is. A button labelled «Cancel», «End» or «Quit» is the template's own
+// answer, while the same word typed still opts out. The tap is found by its id in a batch
+// beside a typed message. Defect caught: a person who taps «Cancel» on an appointment
+// reminder is opted out of the whole line.
+func (s *BridgeSuite) TestATapOptsOutOnlyOnStopUnsubscribeOrOptOut() {
+	raw := []byte(`{"entry":[{"changes":[{"value":{"messages":[
+		{"id":"wamid.typed","type":"text"},
+		{"id":"wamid.tap","type":"button"}]}}]}]}`)
+	message := func(id, text string) core.InboundMessage {
+		return core.InboundMessage{ConnectorID: "whatsapp", ProviderMessageID: id, Text: text, Raw: raw}
+	}
+	for _, label := range []string{"Stop", "unsubscribe", "Opt-out", "OPT OUT."} {
+		s.True(optsOut(message("wamid.tap", label)), label)
+	}
+	for _, label := range []string{"Cancel", "End", "Quit", "Stop all", "STOPALL", "Revoke"} {
+		s.False(optsOut(message("wamid.tap", label)), label)
+		s.True(optsOut(message("wamid.typed", label)), label)
+	}
+}
+
 // Only a connector whose episode source names an opt-out channel has keywords and passes the
 // sandbox gate: SMS, WhatsApp (AI-879) and, since T62a (AI-921), iMessage, so a STOP in Slack
 // reaches the agent as before.
