@@ -280,59 +280,62 @@ class _VoiceViewState extends State<VoiceView> {
     return SafeArea(
       child: Column(
         children: [
-          const Spacer(),
-          ValueListenableBuilder(
-            valueListenable: _heard,
-            builder: (context, heard, _) {
-              final presence = voicePresence(
-                isStarting: _starting,
-                session: voice?.session.state,
-                isJoined: _inCall,
-                heard: heard,
-              );
-              final level = heard?.level;
-              final colors = heard?.isPerson ?? false
-                  ? _personColors
-                  : _agentColors;
-              return Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(
-                      maxWidth: 320,
-                      maxHeight: 320,
-                    ),
-                    child: AspectRatio(
-                      aspectRatio: 1,
-                      child: switch (widget.style) {
-                        VoiceStyle.orb => AIVoiceGlowView(
-                          state: presence.state,
-                          colors: colors,
-                          audioLevel: level,
+          // The glow shrinks to what is left, as a failure or a question below takes room.
+          Expanded(
+            child: ValueListenableBuilder(
+              valueListenable: _heard,
+              builder: (context, heard, _) {
+                final presence = voicePresence(
+                  isStarting: _starting,
+                  session: voice?.session.state,
+                  isJoined: _inCall,
+                  heard: heard,
+                );
+                final level = heard?.level;
+                final colors = heard?.isPerson ?? false
+                    ? _personColors
+                    : _agentColors;
+                return Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Flexible(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(
+                          maxWidth: 320,
+                          maxHeight: 320,
                         ),
-                        VoiceStyle.wave => AIVoiceWaveView(
-                          state: presence.state,
-                          colors: colors,
-                          audioLevel: level,
+                        child: AspectRatio(
+                          aspectRatio: 1,
+                          child: switch (widget.style) {
+                            VoiceStyle.orb => AIVoiceGlowView(
+                              state: presence.state,
+                              colors: colors,
+                              audioLevel: level,
+                            ),
+                            VoiceStyle.wave => AIVoiceWaveView(
+                              state: presence.state,
+                              colors: colors,
+                              audioLevel: level,
+                            ),
+                          },
                         ),
-                      },
-                    ),
-                  ),
-                  AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 200),
-                    child: Text(
-                      presence.status,
-                      key: ValueKey(presence.status),
-                      style: text.bodyEmphasis.copyWith(
-                        color: scheme.textSecondary,
                       ),
                     ),
-                  ),
-                ],
-              );
-            },
+                    AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 200),
+                      child: Text(
+                        presence.status,
+                        key: ValueKey(presence.status),
+                        style: text.bodyEmphasis.copyWith(
+                          color: scheme.textSecondary,
+                        ),
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
           ),
-          const Spacer(),
           ValueListenableBuilder(
             valueListenable: _caption,
             builder: (context, shown, _) =>
