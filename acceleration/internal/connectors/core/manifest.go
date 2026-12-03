@@ -933,7 +933,7 @@ func (m Manifest) Resolve(scheme string, inputs, metadata map[string]string) (Re
 		if !ok {
 			value = in.Default
 		}
-		// An optional input sent empty is a value, so its pattern or enum answers it.
+		// An optional input sent empty is still a value, so it is checked against its pattern or enum.
 		if value == "" && !in.Optional {
 			return ResolvedManifest{}, stack.Wrap(fmt.Errorf("manifest %q: input %q is required", m.ID, in.Name))
 		}
