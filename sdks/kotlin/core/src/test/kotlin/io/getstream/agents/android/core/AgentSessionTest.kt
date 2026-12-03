@@ -180,6 +180,38 @@ class AgentSessionTest {
     }
 
     /**
+     * A session the agent has left the call of, which its record still names, is in writing again:
+     * in the background its socket is let go once the grace period is over, as a text session's is.
+     */
+    @Test
+    fun `a session whose voice stopped lets its socket go in the background`() = runBlocking {
+        val voice = call()
+        router.script.send(Script.Send("""{"type":"joined","at":"2026-10-02T17:00:00Z","on_call":false}"""))
+        until { !voice.isOnCall }
+        val recovery = Recovery()
+        recovery.on(Recovery.Signal.Background)
+
+        assertTrue(recovery.letsGo(recovery.on(Recovery.Signal.GraceOver), voice.onCall))
+        assertTrue(recovery.letsGoOnOpening(voice.onCall))
+        assertFalse(recovery.mayTry(voice.onCall))
+        voice.close()
+    }
+
+    @Test
+    fun `a session still on its call keeps its socket in the background`() = runBlocking {
+        val voice = call()
+        router.script.send(Script.Send("""{"type":"joined","at":"2026-10-02T17:00:00Z","on_call":true}"""))
+        until { voice.conversation.value.onCallReports == 1 }
+        val recovery = Recovery()
+        recovery.on(Recovery.Signal.Background)
+
+        assertFalse(recovery.letsGo(recovery.on(Recovery.Signal.GraceOver), voice.onCall))
+        assertFalse(recovery.letsGoOnOpening(voice.onCall))
+        assertTrue(recovery.mayTry(voice.onCall))
+        voice.close()
+    }
+
+    /**
      * The session a request's answer brings back was read when the request arrived, so voice
      * stopped elsewhere while it was on its way stands over the call that answer still names.
      */

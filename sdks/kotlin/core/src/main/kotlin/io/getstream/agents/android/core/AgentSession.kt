@@ -344,7 +344,7 @@ public class AgentSession internal constructor(
         }
         // Whether it is on a call is decided now: a text session moved onto one later keeps the
         // rules of one in writing, as its conversation outlives the call.
-        val call = onCall
+        val call = session.callId.isNotEmpty()
         // Watched from before the socket opens, so nothing the device says meanwhile is missed.
         watching()
         val events = try {
@@ -928,8 +928,13 @@ public class AgentSession internal constructor(
         }
     }
 
-    /** Whether the session has moved onto a call, which keeps the app running in the background. */
-    private val onCall: Boolean get() = session.callId.isNotEmpty()
+    /**
+     * Whether the session is on a call now, which keeps its socket in the background and lets it
+     * be opened again there: it has moved onto one, and no `joined` has said since that the
+     * agent left it, as when voice stopped here or on another device ([isOnCall]). Unlike what
+     * [start] decides once, this follows the call as it goes.
+     */
+    internal val onCall: Boolean get() = session.callId.isNotEmpty() && state.value.isOnCall
 
     /**
      * Lets go of a socket that just opened when the app went to the background while it was
