@@ -39,6 +39,8 @@ const (
 	// KindDecisionModel asks the decision model router for the probability that a turn
 	// violates the policy.
 	KindDecisionModel Kind = "decision_model"
+	// kindDecision is what a guardrail.md calls KindDecisionModel, the name a reader knows.
+	kindDecision Kind = "decision"
 	// kindLCM is what KindDecisionModel was called before the rename, which stored
 	// guardrail.md files still say.
 	kindLCM Kind = "lcm"
@@ -247,7 +249,7 @@ func Parse(content string) (Policy, error) {
 				policy.Enabled = enabled
 			case "type":
 				policy.Kind = Kind(value)
-				if policy.Kind == kindLCM {
+				if policy.Kind == kindDecision || policy.Kind == kindLCM {
 					policy.Kind = KindDecisionModel
 				}
 			case "mode":
