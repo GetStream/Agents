@@ -20,6 +20,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/none"
 	httpsource "github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sources/http"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"gopkg.in/yaml.v3"
 )
 
 // ConnectorsSuite is about the connector catalog: the built-ins, an app's own custom MCP
@@ -193,7 +194,8 @@ func (s *ConnectorsSuite) TestWhatTheRouterReadsToConnectIsNeverShown() {
 	} {
 		s.NotContains(shown, withheld)
 	}
-	// The sources are shown by kind alone (TestAConnectorShowsItsSourceKindAndNoAddress).
+	// The sources are shown by kind alone (TestAConnectorShowsItsSourceKindAndNoAddress), under both names.
+	s.Equal([]any{map[string]any{"kind": "mcp"}}, shown["tool_sources"])
 	s.Equal([]any{map[string]any{"kind": "mcp"}}, shown["sources"])
 	// The manifest's channel block stays withheld; AI-1053 shows only whether there is one.
 	s.IsType(false, shown["channel"])
@@ -218,8 +220,8 @@ func (s *ConnectorsSuite) TestACustomConnectorsEndpointIsNeverShown() {
 
 // TestABuiltInReadsAsBeforeOnARouterWithoutAPublicURL is the control for AI-1046 and AI-1047:
 // the keys a built-in is answered with are the ones accelerate at 26051062 answered with,
-// probed there with this suite (pr-w7/author-1.md), plus channel (AI-1053) and sources
-// (AI-3871). Without ROUTER_PUBLIC_URL there is no redirect URI.
+// probed there with this suite (pr-w7/author-1.md), plus channel (AI-1053), sources
+// (AI-3871) and tool_sources (AI-4574). Without ROUTER_PUBLIC_URL there is no redirect URI.
 func (s *ConnectorsSuite) TestABuiltInReadsAsBeforeOnARouterWithoutAPublicURL() {
 	for _, id := range []string{"slack", "linear", "telnyx"} {
 		status, raw := s.serverClient.call(http.MethodGet, "/v1/agents/connectors/"+id, nil)
@@ -227,8 +229,30 @@ func (s *ConnectorsSuite) TestABuiltInReadsAsBeforeOnARouterWithoutAPublicURL() 
 		var shown map[string]any
 		s.Require().NoError(json.Unmarshal(raw, &shown))
 		s.Equal([]string{"category", "channel", "client", "created_at", "custom", "description", "duration", "id", "inputs",
-			"name", "revision", "schemes", "scopes", "sources"}, slices.Sorted(maps.Keys(shown)), id)
+			"name", "revision", "schemes", "scopes", "sources", "tool_sources"}, slices.Sorted(maps.Keys(shown)), id)
 	}
+}
+
+// TestTheSpecDoesNotRequireToolSources is about a client generated from the spec reading an
+// answer from a router built before tool_sources existed: the field must not be required, or
+// that client fails on the answer, while sources, which every build sends, stays required.
+func (s *ConnectorsSuite) TestTheSpecDoesNotRequireToolSources() {
+	rendered, err := Spec()
+	s.Require().NoError(err)
+	var document struct {
+		Components struct {
+			Schemas map[string]struct {
+				Required   []string       `yaml:"required"`
+				Properties map[string]any `yaml:"properties"`
+			} `yaml:"schemas"`
+		} `yaml:"components"`
+	}
+	s.Require().NoError(yaml.Unmarshal(rendered, &document))
+
+	connector := document.Components.Schemas["Connector"]
+	s.Contains(connector.Properties, "tool_sources")
+	s.NotContains(connector.Required, "tool_sources")
+	s.Contains(connector.Required, "sources")
 }
 
 func (s *ConnectorsSuite) TestACustomMCPConnectorIsStoredAndReadBack() {
@@ -249,6 +273,35 @@ func (s *ConnectorsSuite) TestACustomMCPConnectorIsStoredAndReadBack() {
 	s.Equal(ConnectorClientAuthMethod("client_secret_basic"), created.Client.AuthMethod)
 
 	s.Equal(created, s.get(id), "the answer to the create is the stored row")
+}
+
+// A custom connector is stored with its tool sources under sources, the key a router from before the rename reads, so
+// an older pod in a rolling deploy, or a rollback, still finds its tools. A row stored with tool_sources reads the same,
+// and sending the connector again stores no new revision, since it still says the same.
+func (s *ConnectorsSuite) TestACustomConnectorIsStoredUnderTheKeySourcesThatOlderRoutersRead() {
+	id := s.customID()
+	s.create(s.customConnector(id))
+	stored := func() string {
+		var stored string
+		s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),
+			`SELECT manifest::text FROM connector_definitions WHERE customer_id = ? AND id = ?`, s.customerID(), id).Scan(&stored))
+		return stored
+	}
+	s.Require().Contains(stored(), `"sources": [{"kind": "mcp", "endpoint": "mcp"}]`)
+	s.Require().NotContains(stored(), "tool_sources")
+
+	_, err := s.store.GlobalDB().ExecContext(context.Background(), `
+UPDATE connector_definitions SET manifest = manifest - 'sources' || jsonb_build_object('tool_sources', manifest->'sources')
+WHERE customer_id = ? AND id = ?`, s.customerID(), id)
+	s.Require().NoError(err)
+	s.Require().Contains(stored(), `"tool_sources": [{"kind": "mcp", "endpoint": "mcp"}]`)
+	read := s.get(id)
+	s.Equal([]ConnectorSource{{Kind: "mcp"}}, read.ToolSources)
+	s.Equal([]ConnectorSource{{Kind: "mcp"}}, read.Sources)
+
+	again := s.create(s.customConnector(id))
+	s.Equal(1, again.Revision, "the stored revision says the same")
+	s.Equal([]ConnectorSource{{Kind: "mcp"}}, again.ToolSources)
 }
 
 func (s *ConnectorsSuite) TestAnIdThatWouldShadowABuiltInIsRefused() {
@@ -966,8 +1019,8 @@ WHERE datname = current_database() AND wait_event_type = 'Lock'
 
 // TestAnMCPConnectorIsAnsweredAsBefore is the control for AI-3676: a custom MCP connector's
 // create, and the refusals of its endpoint, answer as on 5a798ad5d, probed there with this
-// request (AI-3676/base-probe.txt): the same keys and values, and the same messages. The one
-// change is AI-3871's sources.
+// request (AI-3676/base-probe.txt): the same keys and values, and the same messages. The
+// changes are AI-3871's sources and AI-4574's tool_sources, which holds the same.
 func (s *ConnectorsSuite) TestAnMCPConnectorIsAnsweredAsBefore() {
 	id := s.customID()
 	status, raw := s.serverClient.call(http.MethodPost, "/v1/agents/connectors", s.customConnector(id))
@@ -975,14 +1028,14 @@ func (s *ConnectorsSuite) TestAnMCPConnectorIsAnsweredAsBefore() {
 	s.Require().Equal(http.StatusOK, status)
 	var shown map[string]any
 	s.Require().NoError(json.Unmarshal(raw, &shown))
-	s.Equal([]string{"channel", "client", "created_at", "custom", "duration", "id", "inputs", "name", "revision", "schemes", "scopes", "sources"},
-		slices.Sorted(maps.Keys(shown)))
+	s.Equal([]string{"channel", "client", "created_at", "custom", "duration", "id", "inputs", "name", "revision", "schemes", "scopes", "sources",
+		"tool_sources"}, slices.Sorted(maps.Keys(shown)))
 	for _, key := range []string{"created_at", "duration"} {
 		delete(shown, key)
 	}
 	s.Equal(map[string]any{"channel": false, "client": map[string]any{"registration": []any{"dcr"}}, "custom": true, "id": id,
 		"inputs": []any{}, "name": "Our CRM", "revision": float64(1), "schemes": []any{"oauth2_code"}, "scopes": []any{},
-		"sources": []any{map[string]any{"kind": "mcp"}}}, shown)
+		"sources": []any{map[string]any{"kind": "mcp"}}, "tool_sources": []any{map[string]any{"kind": "mcp"}}}, shown)
 
 	for endpoint, message := range map[string]string{
 		"https://10.0.0.7/mcp":    "endpoint must be a public https URL without userinfo, query or fragment",
@@ -1021,7 +1074,7 @@ func (s *ConnectorsSuite) TestACustomHTTPConnectorIsStoredAndItsAPIIsNeverShown(
 			"latitude":  {Type: "number", Description: "Degrees north.", Required: true},
 			"longitude": {Type: "number", Description: "Degrees east.", Required: true},
 			"current":   {Type: "string"},
-		}}}}}, stored.Manifest.Sources)
+		}}}}}, stored.Manifest.ToolSources)
 	for _, path := range []string{"/v1/agents/connectors/" + id, "/v1/agents/connectors?limit=200&q=" + id} {
 		status, raw := s.serverClient.call(http.MethodGet, path, nil)
 		s.Require().Equal(http.StatusOK, status)
@@ -1270,7 +1323,8 @@ func (s *ConnectorsSuite) TestAConnectorShowsItsSourceKindAndNoAddress() {
 	sourcesOf := func(raw string) any {
 		var shown map[string]any
 		s.Require().NoError(json.Unmarshal([]byte(raw), &shown), raw)
-		return shown["sources"]
+		s.Equal(shown["tool_sources"], shown["sources"], "the deprecated name holds the same")
+		return shown["tool_sources"]
 	}
 	httpKind, mcpKind := []any{map[string]any{"kind": "http"}}, []any{map[string]any{"kind": "mcp"}}
 
@@ -1285,7 +1339,8 @@ func (s *ConnectorsSuite) TestAConnectorShowsItsSourceKindAndNoAddress() {
 	}
 	listed := map[string][]ConnectorSource{}
 	for _, item := range s.list("").Items {
-		listed[item.ID] = item.Sources
+		s.Equal(item.ToolSources, item.Sources, item.ID)
+		listed[item.ID] = item.ToolSources
 	}
 	s.Equal([]ConnectorSource{{Kind: "http"}}, listed[httpID])
 	s.Equal([]ConnectorSource{{Kind: "mcp"}}, listed[mcpID])
@@ -1368,7 +1423,7 @@ func (s *ConnectorsSuite) walkList(client *testClient, q string, visit func(raw 
 func (s *ConnectorsSuite) seedBuiltIn() {
 	id := "fake" + s.suffix()
 	manifest := "id: " + id + "\nrevision: 1\nname: Fake\nendpoints:\n  mcp: https://8.8.8.8/mcp\n" +
-		"schemes: [oauth2_code]\nclient:\n  registration: [dcr]\nsources:\n  - kind: mcp\n    endpoint: mcp\n"
+		"schemes: [oauth2_code]\nclient:\n  registration: [dcr]\ntool_sources:\n  - kind: mcp\n    endpoint: mcp\n"
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(),
 		fstest.MapFS{id + ".yaml": {Data: []byte(manifest)}}))
 }

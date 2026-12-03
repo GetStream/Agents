@@ -1307,7 +1307,7 @@ client:
 ` + client + `scopes:
   list: [chat:write, channels:read]
   separator: ","
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
 ` + tools

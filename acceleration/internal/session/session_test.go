@@ -405,13 +405,13 @@ type stubTranscript struct {
 	mu      sync.Mutex
 	spoken  []agent.Event
 	written []string
-	// stalled, while open, holds Record back (stall).
+	// stalled, while open, holds Publish back (stall).
 	stalled chan struct{}
 }
 
 func (t *stubTranscript) Start(context.Context) error { return nil }
 
-func (t *stubTranscript) Record(event agent.Event) {
+func (t *stubTranscript) Publish(event agent.Event) {
 	t.mu.Lock()
 	stalled := t.stalled
 	t.mu.Unlock()

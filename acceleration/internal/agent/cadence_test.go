@@ -3,6 +3,7 @@ package agent
 import (
 	"log/slog"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/suite"
@@ -626,6 +627,74 @@ func (s *CadenceSuite) TestAFinalEndingOnDigitsStillWaitsForThemToGrow() {
 		s.Failf("an identifier may still be growing", "got %q", ready.Text)
 	case <-time.After(250 * time.Millisecond):
 	}
+}
+
+// Live call 01a23c60: when an earlier utterance is waiting on a cadence retry (e.g. a stray
+// backchannel that got "wait") and the caller starts speaking a newer utterance whose words
+// arrive via Glimpsed, the stale retry timer is deferred rather than repeatedly asking the
+// flow controller about the old utterance while the caller is talking.
+func (s *CadenceSuite) TestGlimpsedNewerUtteranceDefersStaleRetry() {
+	synctest.Test(s.T(), func(t *testing.T) {
+		patient := newCadence(400*time.Millisecond, 120*time.Millisecond, time.Second, slog.New(slog.DiscardHandler))
+		defer patient.Close()
+		alice := stt.Participant{ID: "alice"}
+
+		patient.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 2, Text: "mm. Yeah.", Floor: true})
+		first := <-patient.Ready()
+		s.Equal("mm. Yeah.", first.Text)
+		s.True(patient.Retry(first.ID, 120*time.Millisecond))
+
+		// Caller begins speaking utterance 3: interims arrive every 50ms for 250ms (> retry).
+		for range 5 {
+			time.Sleep(50 * time.Millisecond)
+			synctest.Wait()
+			patient.Speaking(alice, 3)
+			select {
+			case stale := <-patient.Ready():
+				t.Fatalf("stale retry fired while caller was speaking utterance 3: %+v", stale)
+			default:
+			}
+		}
+
+		// Once utterance 3's final arrives, cadence delivers it cleanly.
+		patient.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 3, Text: "Okay. Stop. Tell me about octopuses.", Floor: true})
+		select {
+		case next := <-patient.Ready():
+			s.Contains(next.Text, "Tell me about octopuses.")
+		case <-time.After(time.Second):
+			t.Fatal("utterance 3 was never delivered")
+		}
+	})
+}
+
+// Under audiofloor, in-progress words arrive via Glimpsed -> cadence.Speaking rather than
+// Observe. Active() must report the participant as speaking so Listening()/Undecided() do
+// not let queued or unsolicited turns talk over them, and Observe must clear glimpsedAt.
+func (s *CadenceSuite) TestSpeakingMarksParticipantActiveForListeningAndClearsOnObserve() {
+	alice := stt.Participant{ID: "alice"}
+	_, _, active := s.cadence.Active()
+	s.False(active)
+
+	s.cadence.Speaking(alice, 1)
+	who, when, active := s.cadence.Active()
+	s.True(active)
+	s.Equal(alice.ID, who.ID)
+	s.False(when.IsZero())
+
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 1, Text: "Hello there.", Floor: true})
+	ready := s.ready()
+	s.True(s.cadence.Resolve(ready.ID, false))
+	_, _, active = s.cadence.Active()
+	s.False(active, "glimpsedAt must be cleared once the utterance is observed and resolved")
+
+	// A brief noise (Hearing/Glimpsed) that never produces an Observe transcript must expire
+	// after callerHold so Tick does not treat a silent line as active speech forever.
+	s.cadence.Speaking(alice, 0)
+	s.cadence.mu.Lock()
+	s.cadence.speakers[alice.ID].glimpsedAt = time.Now().Add(-callerHold - time.Millisecond)
+	s.cadence.mu.Unlock()
+	_, _, active = s.cadence.Active()
+	s.False(active, "expired glimpsedAt must not keep Active() true indefinitely")
 }
 
 func (s *CadenceSuite) TestWaitingRetriesUnchangedWords() {

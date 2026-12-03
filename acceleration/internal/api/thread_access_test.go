@@ -631,6 +631,6 @@ func (o *openedTranscripts) opened(cid string) bool {
 type keptNowhere struct{}
 
 func (keptNowhere) Start(context.Context) error { return nil }
-func (keptNowhere) Record(agent.Event)          {}
+func (keptNowhere) Publish(agent.Event)         {}
 func (keptNowhere) Reply(string)                {}
 func (keptNowhere) Close()                      {}

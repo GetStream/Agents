@@ -57,7 +57,7 @@ refresh:
 rate_limit:
   # Per user: row 16. No vendor page behind it. # unverified
   per: user
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
     # The tools that only read. Linear's page ([mcp], opened 2026-11-04) names no tools, so

@@ -1,6 +1,6 @@
 ---
 name: add-connector
-description: How to add a connector - a custom MCP server for one app (no code), or a new built-in in the router's catalog (a manifest YAML with sources, a consent test and a PR). Read before you add a provider, change a built-in manifest, or bump its revision.
+description: How to add a connector - a custom MCP server for one app (no code), or a new built-in in the router's catalog (a manifest YAML with tool_sources, a consent test and a PR). Read before you add a provider, change a built-in manifest, or bump its revision.
 ---
 
 # Add a connector
@@ -59,7 +59,7 @@ Start from the closest existing file:
 1. **Write `<id>.yaml`.** The id is the file name and never starts with `custom_`. Set
    `revision: 1`. Fill `name`, `category`, `description`, `endpoints`, `schemes`, `client`
    (`registration`: `operator`, `customer`, `managed`, `dcr`, `cimd`), `scopes`, `refresh`,
-   `rate_limit` and `sources`. Add a `channel` block only if the provider sends messages.
+   `rate_limit` and `tool_sources`. Add a `channel` block only if the provider sends messages.
    Set `sensitive: true` if the connector reads private data, and `outbound: false` on a
    source whose tools only read (`providers/AGENTS.md`), or list the tools that only read in
    its `read_only_tools` when others write (`google_drive.yaml`); left out, a tool counts as

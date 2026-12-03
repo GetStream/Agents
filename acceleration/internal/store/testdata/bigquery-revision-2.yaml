@@ -74,7 +74,7 @@ refresh:
 rate_limit:
   # Per OAuth app, as google_drive.yaml. [setup] names no MCP rate limit. # unverified
   per: app
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
     # The tools that only read, from the tool list at
