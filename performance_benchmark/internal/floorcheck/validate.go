@@ -34,6 +34,7 @@ type StepReport struct {
 	EndMs          int64             `json:"end_ms"`
 	Heard          []string          `json:"heard,omitempty"`
 	Responded      []string          `json:"responded,omitempty"`
+	Speaking       []string          `json:"speaking,omitempty"`
 	Interrupts     int               `json:"interrupts"`
 	FirstIntMs     int64             `json:"first_interrupt_ms,omitempty"`
 	Decisions      []string          `json:"decisions,omitempty"`
@@ -135,6 +136,10 @@ func evaluateStep(step Step, startMs, endMs, callerStartMs int64, events []Trace
 			if strings.TrimSpace(ev.Text) != "" {
 				sr.Responded = append(sr.Responded, ev.Text)
 			}
+		case "speaking":
+			if strings.TrimSpace(ev.Text) != "" {
+				sr.Speaking = append(sr.Speaking, ev.Text)
+			}
 		case "interrupted":
 			sr.Interrupts++
 			if sr.Interrupts == 1 {
@@ -192,13 +197,15 @@ func evaluateStep(step Step, startMs, endMs, callerStartMs int64, events []Trace
 			fmt.Sprintf("heard_turns=%d limit=%d", len(sr.Heard), exp.MaxHeardTurns))
 	}
 
+	spoken := append([]string(nil), sr.Responded...)
+	spoken = append(spoken, sr.Speaking...)
 	if exp.Responded {
-		add("responded", len(sr.Responded) > 0, fmt.Sprintf("responses=%d", len(sr.Responded)))
+		add("responded", len(spoken) > 0, fmt.Sprintf("responses=%d speaking=%d", len(sr.Responded), len(sr.Speaking)))
 	}
 	if exp.MustNotRespond {
-		add("must_not_respond", len(sr.Responded) == 0, fmt.Sprintf("responses=%q", sr.Responded))
+		add("must_not_respond", len(spoken) == 0, fmt.Sprintf("responses=%q speaking=%q", sr.Responded, sr.Speaking))
 	}
-	allResp := strings.ToLower(strings.Join(sr.Responded, " "))
+	allResp := strings.ToLower(strings.Join(spoken, " "))
 	for _, needle := range exp.ResponseContains {
 		ok := strings.Contains(allResp, strings.ToLower(needle))
 		add("response_contains:"+needle, ok, fmt.Sprintf("responded=%q", allResp))

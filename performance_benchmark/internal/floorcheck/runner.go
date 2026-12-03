@@ -203,7 +203,9 @@ func Run(ctx context.Context, sc Scenario, opts RunOptions) (ScenarioReport, err
 			p.waitForAgentSpeech(durationOr(step.MaxWaitMs, 12*time.Second))
 		}
 		if step.WaitQuietAfter {
-			p.waitForAgentQuiet(durationOr(step.MaxWaitMs, 16*time.Second))
+			p.waitForAgentQuiet(durationOr(step.MaxWaitMs, 30*time.Second))
+			// Let the router flush the completed turn metrics (floor_checks, roundtrip_ms) before closing the step window.
+			_ = p.sendSilence(350 * time.Millisecond)
 		}
 		if step.ObserveAfterMs > 0 {
 			_ = p.sendSilence(time.Duration(step.ObserveAfterMs) * time.Millisecond)
