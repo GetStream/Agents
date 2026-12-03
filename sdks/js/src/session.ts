@@ -1383,7 +1383,7 @@ export class Session {
       try {
         await this.client.post("/v1/agents/sessions/{id}/stop", { path: { id: this.id } });
       } catch (cause) {
-        // A router that is not updated sends session_not_found for a session that is gone.
+        // A router that is not updated sends session_not_found for a session that does not exist.
         const gone = cause instanceof RouterError && cause.status === 404 &&
           (cause.code === "not_found" || cause.code === "session_not_found");
         if (!gone) {

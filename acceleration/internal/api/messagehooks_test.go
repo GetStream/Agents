@@ -75,8 +75,6 @@ func (s *MessageHooksSuite) TestAMessageOnAChannelAConversationAlreadyRanOnReach
 	}
 }
 
-// Deployment mode acts on every delivery of a message, as it always has, while Stream Chat
-// delivers none itself: only then does the webhook share a record of the message with it.
 func (s *MessageHooksSuite) TestAMessageEventOnARouterWithNoHookSecretIsNotConfigured() {
 	node, _, _ := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler), func(o *Options) { o.HookSecret = "" })
 
@@ -86,6 +84,8 @@ func (s *MessageHooksSuite) TestAMessageEventOnARouterWithNoHookSecretIsNotConfi
 	s.Contains(string(body), `"code":"not_configured"`)
 }
 
+// Deployment mode acts on every delivery of a message, as it always has, while Stream Chat
+// delivers none itself: only then does the webhook share a record of the message with it.
 func (s *MessageHooksSuite) TestAMessageDeliveredTwiceIsActedOnTwiceWithoutStreamChatDeliveries() {
 	configID := s.holds()
 	worker, release := s.dispatch.Register(s.customerID(), dispatch.Registration{Capacity: 2})

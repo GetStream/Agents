@@ -22,8 +22,8 @@ type codeSource struct {
 	expr string
 }
 
-// codesElsewhere are the code uses that the guard does not check against codes.go, by file and
-// by code expression. Each one has a reason.
+// codesElsewhere are the code uses that the guard does not check against codes.go.
+// The key is the file and the code expression. Each entry has a reason.
 var codesElsewhere = map[codeSource]string{
 	{"api/apierr/constructors.go", "code"}:     "PaymentRequired sends the code that its caller gives. The guard checks each call",
 	{"api/scheduled_tasks.go", "failure.Code"}: "a scheduling.Error has its code from internal/scheduling. Those codes stay in that package",
@@ -39,22 +39,26 @@ type codeUse struct {
 	code      string
 	// resolved is false when the guard cannot read the code as a string.
 	resolved bool
+	// declared is true when the code names a constant of codes.go. The name can go through other names.
+	declared bool
 }
 
-// scope is the package of one file, and the packages that the file imports, by their names in
-// the file.
+// scope is the package of one file. imports holds the packages that the file imports, by their
+// names in the file.
 type scope struct {
 	dir     string
 	imports map[string]string
 }
 
-// valued is the value of a package-level constant or variable, and the scope of its file.
+// valued is the value of a package-level constant or variable. It also holds the scope and the
+// name of its file.
 type valued struct {
 	expr ast.Expr
 	in   *scope
+	file string
 }
 
-// declaredFunc is a package-level function, and the scope of its file.
+// declaredFunc is a package-level function. It also holds the scope of its file.
 type declaredFunc struct {
 	decl *ast.FuncDecl
 	in   *scope
@@ -79,18 +83,18 @@ func (s *APIErrSuite) TestA404HasOnlyTheCodeNotFound() {
 func (s *APIErrSuite) TestACodeHasOneType() {
 	uses := s.codeUses()
 
-	types := map[string]map[string][]string{}
+	byCode := map[string]map[string][]string{}
 	for _, use := range uses {
 		if !use.resolved || use.errorType == "" {
 			continue
 		}
-		if types[use.code] == nil {
-			types[use.code] = map[string][]string{}
+		if byCode[use.code] == nil {
+			byCode[use.code] = map[string][]string{}
 		}
-		types[use.code][use.errorType] = append(types[use.code][use.errorType], use.position+" "+use.errorType)
+		byCode[use.code][use.errorType] = append(byCode[use.code][use.errorType], use.position+" "+use.errorType)
 	}
 	var found []string
-	for code, positions := range types {
+	for code, positions := range byCode {
 		if len(positions) > 1 {
 			var all []string
 			for _, each := range positions {
@@ -104,40 +108,25 @@ func (s *APIErrSuite) TestACodeHasOneType() {
 	s.Empty(found, "a code has only one type in all locations")
 }
 
-// A code that is not in codes.go is not in the list of codes that the rules check.
+// The rules check the codes of codes.go only. A code with no constant in codes.go is not checked.
 func (s *APIErrSuite) TestACodeIsDeclaredInCodesGo() {
-	declared := map[string]bool{}
-	for _, known := range errorTypes {
-		declared[known.code] = true
-	}
-	files := token.NewFileSet()
-	codes, err := parser.ParseFile(files, "codes.go", nil, parser.SkipObjectResolution)
-	s.Require().NoError(err)
-	for _, decl := range codes.Decls {
-		if gen, ok := decl.(*ast.GenDecl); ok && gen.Tok == token.CONST {
-			for _, spec := range gen.Specs {
-				for _, value := range spec.(*ast.ValueSpec).Values {
-					if literal, ok := value.(*ast.BasicLit); ok && literal.Kind == token.STRING {
-						code, err := strconv.Unquote(literal.Value)
-						s.Require().NoError(err)
-						declared[code] = true
-					}
-				}
-			}
-		}
-	}
-	s.Require().True(declared[CodeNotConfigured], "the guard did not read codes.go")
-
+	matched := map[codeSource]bool{}
 	var found []string
 	for _, use := range s.codeUses() {
 		if _, ok := codesElsewhere[use.source]; ok {
+			matched[use.source] = true
 			continue
 		}
 		switch {
 		case !use.resolved:
 			found = append(found, use.position+" a code that the guard cannot read")
-		case !declared[use.code]:
-			found = append(found, use.position+" "+use.code)
+		case !use.declared:
+			found = append(found, use.position+" "+use.code+" is not a constant of codes.go")
+		}
+	}
+	for source := range codesElsewhere {
+		if !matched[source] {
+			found = append(found, source.file+" "+source.expr+" is in codesElsewhere, but no code use has it")
 		}
 	}
 	slices.Sort(found)
@@ -145,15 +134,18 @@ func (s *APIErrSuite) TestACodeIsDeclaredInCodesGo() {
 		"Add a code that must stay in its own package to codesElsewhere, with the reason")
 }
 
-// codeUses finds each failure in the router source that names a code: an APIError literal with
-// a Code, a call to PaymentRequired, and an assignment to the Code of a failure in a function.
-// A code is a string literal, a constant or a package-level variable, of this package or of an
-// imported package of the module. A code can also be a sum of such strings.
+// codeUses finds each failure in the router source that names a code.
+// A failure is an APIError literal with a Code, or a call to PaymentRequired.
+// A failure is also an assignment to the Code of a failure in a function.
+// A code can be a string literal, a constant or a package-level variable.
+// The constant or the variable can be in an imported package of the module.
+// A code can also be a sum of strings.
 func (s *APIErrSuite) codeUses() []codeUse {
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	s.Require().NoError(err)
 	moduleDir := filepath.Dir(root)
 	apierrDir := filepath.Join(root, "api", "apierr")
+	codesFile := filepath.Join(apierrDir, "codes.go")
 	files := token.NewFileSet()
 	parsed := map[string]*ast.File{}
 	packages := map[string]string{}
@@ -207,7 +199,7 @@ func (s *APIErrSuite) codeUses() []codeUse {
 						continue
 					}
 					for i, ident := range value.Names {
-						values[in.dir][ident.Name] = valued{expr: value.Values[i], in: in}
+						values[in.dir][ident.Name] = valued{expr: value.Values[i], in: in, file: name}
 					}
 				}
 			case *ast.FuncDecl:
@@ -233,35 +225,37 @@ func (s *APIErrSuite) codeUses() []codeUse {
 		return "", "", false
 	}
 	// resolve returns the string value of a code expression.
-	var resolve func(in *scope, expr ast.Expr) (string, bool)
-	resolve = func(in *scope, expr ast.Expr) (string, bool) {
+	// declared is true when the expression names a constant of codes.go.
+	var resolve func(in *scope, expr ast.Expr) (code string, declared, ok bool)
+	resolve = func(in *scope, expr ast.Expr) (string, bool, bool) {
 		switch expr := expr.(type) {
 		case *ast.BasicLit:
 			if expr.Kind != token.STRING {
-				return "", false
+				return "", false, false
 			}
 			code, err := strconv.Unquote(expr.Value)
-			return code, err == nil
+			return code, false, err == nil
 		case *ast.ParenExpr:
 			return resolve(in, expr.X)
 		case *ast.BinaryExpr:
 			if expr.Op != token.ADD {
-				return "", false
+				return "", false, false
 			}
-			left, ok := resolve(in, expr.X)
+			left, _, ok := resolve(in, expr.X)
 			if !ok {
-				return "", false
+				return "", false, false
 			}
-			right, ok := resolve(in, expr.Y)
-			return left + right, ok
+			right, _, ok := resolve(in, expr.Y)
+			return left + right, false, ok
 		case *ast.Ident, *ast.SelectorExpr:
 			if dir, name, ok := member(in, expr); ok {
 				if value, ok := values[dir][name]; ok {
-					return resolve(value.in, value.expr)
+					code, declared, ok := resolve(value.in, value.expr)
+					return code, declared || value.file == codesFile, ok
 				}
 			}
 		}
-		return "", false
+		return "", false, false
 	}
 	isAPIError := func(in *scope, expr ast.Expr) bool {
 		dir, name, ok := member(in, expr)
@@ -284,9 +278,10 @@ func (s *APIErrSuite) codeUses() []codeUse {
 		}
 		return nil
 	}
-	// typeOf returns the type of a failure that expr makes: an APIError literal, a call with an
-	// ErrorType as its first argument (New), or a call to a function that only returns one of
-	// these (NotFound, notFound).
+	// typeOf returns the type of the failure that expr makes.
+	// The failure can be an APIError literal with a Type.
+	// It can be a call with an ErrorType as its first argument, such as New.
+	// It can be a call to a function that only returns one of these, such as NotFound.
 	var typeOf func(in *scope, expr ast.Expr) (string, bool)
 	typeOf = func(in *scope, expr ast.Expr) (string, bool) {
 		switch expr := expr.(type) {
@@ -322,15 +317,16 @@ func (s *APIErrSuite) codeUses() []codeUse {
 		s.Require().NoError(err)
 		relative = filepath.ToSlash(relative)
 		use := func(pos token.Pos, kind string, codeExpr ast.Expr) {
-			code, resolved := resolve(in, codeExpr)
+			code, declared, resolved := resolve(in, codeExpr)
 			uses = append(uses, codeUse{
 				position:  fmt.Sprintf("%s:%d", relative, files.Position(pos).Line),
 				source:    codeSource{file: relative, expr: types.ExprString(codeExpr)},
-				errorType: kind, code: code, resolved: resolved,
+				errorType: kind, code: code, resolved: resolved, declared: declared,
 			})
 		}
-		// assignments finds each failure that a function body gives a name, and each Code that
-		// the body then sets on that name. A function literal in the body is a body of its own.
+		// assignments finds each failure that a function body gives a name.
+		// It then finds each Code that the body sets on that name.
+		// A function literal in the body is a different body.
 		assignments := func(body *ast.BlockStmt) {
 			failures := map[string]string{}
 			ast.Inspect(body, func(node ast.Node) bool {
@@ -396,7 +392,7 @@ func (s *APIErrSuite) codeUses() []codeUse {
 		})
 	}
 	s.Require().True(slices.ContainsFunc(uses, func(use codeUse) bool {
-		return use.code == "missing_customer" && use.errorType == "Authentication"
+		return use.code == "missing_customer" && use.errorType == "Authentication" && use.declared
 	}), "the guard did not find ErrMissingCustomer in the source")
 	return uses
 }
