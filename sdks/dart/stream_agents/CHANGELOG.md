@@ -27,6 +27,11 @@
   one waiting for another user or a session with no agent; an empty, `.` or `..` id; and
   `responses.items(responseId: '')`, `unwind(responseId: '')` and `rewind('')`. Catch
   `ConfigurationException` (or `AgentsException`) there instead.
+- `AgentSession.connection` is removed, and with it `Connection`, `NotStarted`, `Connected` and
+  `Disconnected`. `isConnected` is a `LiveValue<bool>` and `failure` a
+  `LiveValue<AgentsException?>`: read `.value`, or listen to `.stream` where code listened to
+  `connection.stream`. A session is over once `conversation.state` is `ConversationState.ended`;
+  wait for that where code waited for `Disconnected`.
 - `VoiceSession.join` no longer throws: no user set, no Stream key and no client handed over, a
   video client connected as somebody else or one let go while it opens, and a join after `leave`
   or `end` or once the session ended each set `VoiceState.failure` to a
@@ -35,6 +40,26 @@
 
 🔄 Changed
 
+- A session's socket that drops is opened again by itself, carrying on after the last event it
+  read: a connection lost, a close with any code but 1000, three of the router's healthcheck
+  intervals with nothing read, the device losing or changing its network, or 10 seconds with the
+  app in the background. It is tried until it opens, with growing waits up to 25 seconds and
+  none while the device is offline or the app in the background, unless a call keeps it running.
+  `isConnected` is false meanwhile, `failure` stays null, readers of `events()` read on and are
+  sent a `resumed` event, and tool results are sent again on the socket that opens. `failure` is
+  set, and the conversation ends, only when the router refuses it for good, or a call's socket
+  is closed as the router goes down. It used to end the conversation on any drop.
+- `say`, `interrupt` and `decide` while the socket is opened again throw the
+  `SocketClosedException` it dropped with.
+- A question the router stopped answering while it restarted is asked once more, if it was asked
+  in the last five minutes; a conversation kept in Stream Chat shows the person's message twice.
+- `close()` while the socket is opened again stops the session with a request, once an opening
+  under way is over.
+- A frame over 16 MiB ends the conversation with an `UnreadableException` rather than a
+  `SocketClosedException`.
+- The package depends on `connectivity_plus` (`^7.0.0`), which Stream Video already brought, to
+  hear the device lose its network. On Android it needs `ACCESS_NETWORK_STATE`, which the
+  README already lists.
 - `RouterException.message` is a sentence for a person, "the router answered 404: no such
   session (request …)": read `reason` for the router's own words, which `message` was.
 - `TransportException` reads "could not get through: …" with the cause's own words, rather than

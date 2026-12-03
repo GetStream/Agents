@@ -115,6 +115,13 @@ StreamBuilder<Conversation>(
 );
 ```
 
+A socket that drops is opened again by itself, carrying on after the last event it read, and so
+is one gone quiet, a phone that lost or changed its network, and one let go after 10 seconds in
+the background. Meanwhile `session.isConnected` is false and `session.failure` null, and the
+transcript, `events()` and the tools carry on once it is back. Both are `LiveValue`s: show
+"reconnecting" while `isConnected` is false with no failure, and why it stopped when `failure`
+is set, which happens only when the router refuses the socket for good.
+
 ### Give the agent a tool that runs on the device
 
 ```dart
@@ -197,7 +204,7 @@ Asking an incognito session for its channel throws a `ConfigurationException`, s
 none.
 
 Show an incognito session from its socket instead: `session.turnMessages` is the conversation in
-the channel's shape. Read it again whenever `conversation`, `approvals` or `connection` changes:
+the channel's shape. Read it again whenever `conversation`, `approvals` or `isConnected` changes:
 
 ```dart
 final session = await agents.agent('support').chat(const SessionOptions(incognito: true));

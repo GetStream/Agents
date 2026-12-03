@@ -603,6 +603,8 @@ final class AgentSession {
   /// Speaks this without going through the model.
   ///
   /// [interrupt] stops what the agent is saying first, rather than waiting for it to finish.
+  /// While a socket that dropped is opened again, this throws the [SocketClosedException] it
+  /// dropped with, and nothing is said.
   void say(String text, {bool interrupt = false}) {
     final socket = _held();
     if (interrupt) {
@@ -616,7 +618,8 @@ final class AgentSession {
   /// With [requestId], the `request_id` a reply answers (as `command_accepted` and its tool
   /// calls carry it), only that reply is abandoned and the router reports `command_stopped`.
   /// An id the router does not know, or any id on a conversation that keeps no commands,
-  /// comes back as an `error` event.
+  /// comes back as an `error` event. While a socket that dropped is opened again, this throws the
+  /// [SocketClosedException] it dropped with.
   void interrupt({String requestId = ''}) => _held().send(InterruptCommand(requestId: requestId));
 
   /// Answers a call waiting in [approvals].
@@ -625,7 +628,8 @@ final class AgentSession {
   /// runs: the model is told the person declined, and the call's step shows [summary]. A call
   /// that is not waiting is left alone, so answering twice does nothing; one the conversation
   /// shows waiting that this session was never asked is answered with [decideShown]. If the
-  /// answer cannot be sent, the call goes on waiting.
+  /// answer cannot be sent, such as while a socket that dropped is opened again, this throws the
+  /// [SocketClosedException] it dropped with and the call goes on waiting.
   void decide(String toolCallId, {required bool allowed, String summary = ''}) {
     final waiting = _approvals.value;
     final index = waiting.indexWhere((request) => request.id == toolCallId);

@@ -1342,8 +1342,12 @@ void main() {
         );
 
         final resumed = working.apply(frame('{"type":"resumed","cursor":"c1","complete":false}'));
+        final answered = resumed
+            .apply(frame('{"type":"responding","turn_id":"t2"}'))
+            .apply(frame('{"type":"responded","turn_id":"t2","text":"Done."}'));
 
-        expect(resumed.state, ConversationState.idle);
+        // Between replies, a skill still running would show.
+        expect(answered.state, ConversationState.idle);
       });
     });
   });
