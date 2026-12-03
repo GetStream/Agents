@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { createElement } from "react";
-import { renderToString } from "react-dom/server";
 import { AgentChat } from "../src/chat.js";
 import {
   Client,
@@ -24,6 +23,7 @@ import {
   type Network,
 } from "../src/reconnect.js";
 import { useAgentChatSessionState, useDispatchState, useSessionState } from "../src/react.js";
+import { rendered } from "./rendered.js";
 import { TestRouter, type Connection } from "./router.js";
 import { until } from "./stream-chat.js";
 
@@ -1110,12 +1110,12 @@ describe("AgentChat reconnecting", () => {
       const shown = useAgentChatSessionState(chat, connected);
       return createElement("p", null, shown?.connection.kind ?? "no session");
     }
-    assert.equal(renderToString(createElement(Banner)), "<p>no session</p>");
+    assert.equal(rendered(createElement(Banner)), "<p>no session</p>");
 
     const preparing = chat.prepare();
     await router.socket();
     await preparing;
-    assert.equal(renderToString(createElement(Banner)), "<p>connected</p>");
+    assert.equal(rendered(createElement(Banner)), "<p>connected</p>");
     await chat.close();
   });
 
@@ -1209,12 +1209,12 @@ describe("useDispatchState and useSessionState", () => {
       const { connection } = useDispatchState(dispatch, connected);
       return createElement("p", null, connection.kind);
     }
-    assert.equal(renderToString(createElement(Banner)), "<p>disconnected</p>");
+    assert.equal(rendered(createElement(Banner)), "<p>disconnected</p>");
 
     const running = dispatch.run();
     await router.socket();
     await until(() => dispatch.state.getLatestValue().connection.kind === "connected");
-    assert.equal(renderToString(createElement(Banner)), "<p>connected</p>");
+    assert.equal(rendered(createElement(Banner)), "<p>connected</p>");
     dispatch.stop();
     await running;
   });
@@ -1230,11 +1230,11 @@ describe("useDispatchState and useSessionState", () => {
       const { connection } = useSessionState(session, connected);
       return createElement("p", null, connection.kind === "reconnecting" ? `Reconnecting, attempt ${connection.attempt}` : connection.kind);
     }
-    assert.equal(renderToString(createElement(Banner)), "<p>connected</p>");
+    assert.equal(rendered(createElement(Banner)), "<p>connected</p>");
 
     first.socket.terminate();
     await until(() => session.state.getLatestValue().connection.kind === "reconnecting");
-    assert.equal(renderToString(createElement(Banner)), "<p>Reconnecting, attempt 1</p>");
+    assert.equal(rendered(createElement(Banner)), "<p>Reconnecting, attempt 1</p>");
     await session.detach();
   });
 });

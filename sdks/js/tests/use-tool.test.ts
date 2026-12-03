@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
+import { createElement } from "react";
+
 import { Client, Session, Tools, type Tool } from "../src/index.js";
-import { offerTool } from "../src/react.js";
+import { offerTool, useTool } from "../src/react.js";
+import { mounted } from "./rendered.js";
 import { TestRouter, type Connection, type Received } from "./router.js";
 import { until } from "./stream-chat.js";
 
@@ -169,6 +172,25 @@ describe("useTool", () => {
     assert.deepEqual([...offered], ["read_cart"]);
     assert.equal(router.requestsTo("DELETE", `${TOOLS}/read_cart`).length, 0);
     assert.equal(await call("call-1"), "the session's own");
+  });
+
+  it("stops showing a refused add once it is given no session, whose failure it was", async () => {
+    await open(new Tools().register(cart(["the session's own"])));
+    offered.add("read_cart");
+    const tool = cart(["the component's"]);
+    function Offer({ to }: { to: Session | undefined }) {
+      return createElement("p", null, useTool(to, tool)?.message ?? "offered");
+    }
+    const shown = mounted(createElement(Offer, { to: session }));
+    try {
+      await shown.settle(() => /taken/.test(shown.html()));
+
+      shown.render(createElement(Offer, { to: undefined }));
+
+      assert.equal(shown.html(), "<p>offered</p>");
+    } finally {
+      shown.unmount();
+    }
   });
 
   it("stops reporting a refused add once a later one works, so a failure put right is not still shown", async () => {

@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
 import { createElement } from "react";
-import { renderToString } from "react-dom/server";
 
 import { Client, Session, toolCallTitle, turnToolCalls, type Schemas, type SessionEvent, type SessionState } from "../src/index.js";
 import { useSessionState, useToolCall, useTurnToolCalls } from "../src/react.js";
 import { SessionFold } from "../src/session-state.js";
+import { rendered } from "./rendered.js";
 import { TestRouter, type Connection } from "./router.js";
 
 const started = {
@@ -217,7 +217,7 @@ describe("session.state and session.on", () => {
       );
     }
 
-    assert.equal(renderToString(createElement(Calls)), "<p>2 in_progress Booking Booking</p>");
+    assert.equal(rendered(createElement(Calls)), "<p>2 in_progress Booking Booking</p>");
     await session.close();
   });
 });
