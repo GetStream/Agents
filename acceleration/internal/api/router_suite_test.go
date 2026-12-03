@@ -820,7 +820,10 @@ func (s *RouterSuite) SetupSuite() {
 	// After the forwarder, which the bridge hands the deliveries of the messages it gives up,
 	// as cmd/router builds them.
 	if s.channelProvider != nil {
-		s.bridge = s.channelBridge(logger)
+		bridge := s.channelBridge(logger)
+		s.bridge = bridge
+		// As cmd/router hands it the sessions, which send a WhatsApp thread's templates through it.
+		sessions.SetWhatsAppTemplates(bridge)
 	}
 
 	if s.mcpEventsOn {

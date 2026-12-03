@@ -349,9 +349,9 @@ func New(options Options) (*Bridge, error) {
 		resolver:   options.Resolver,
 		cards:      cards,
 		retries:    retries,
-		gate:    options.Gate,
-		tasks:   options.Tasks,
-		logger:  logger,
+		gate:       options.Gate,
+		tasks:      options.Tasks,
+		logger:     logger,
 		held:       map[string]chan conversation.FinishedReply{},
 
 		inboundRetries:  inboundRetries,
@@ -1078,21 +1078,9 @@ func withFiles(text string, files []sandbox.Attachment) string {
 
 // send posts one reply through the connection's manifest reply template and transport.
 func (b *Bridge) send(ctx context.Context, thread store.ChannelThread, text string) error {
-	connection, err := b.store.ConnectorConnections.Get(ctx, thread.CustomerID, thread.ConnectionID)
+	connection, scheme, resolved, err := b.connectionOf(ctx, thread)
 	if err != nil {
 		return err
-	}
-	scheme, found := b.schemes[connection.AuthScheme]
-	if !found {
-		return stack.Wrap(fmt.Errorf("%w: %q", store.ErrUnregisteredScheme, connection.AuthScheme))
-	}
-	definition, err := b.store.ConnectorDefinitions.Get(ctx, connection.CustomerID, connection.ConnectorID, connection.DefinitionRevision)
-	if err != nil {
-		return err
-	}
-	resolved, err := definition.Resolve(connection.AuthScheme, connection.Inputs, connection.Metadata)
-	if err != nil {
-		return stack.Wrap(err)
 	}
 	// The reply's flags come from the connector's latest revision, so a connection pinned to
 	// an earlier one sends them without a reconnect (core.ReplyRule.Flags).
@@ -1148,6 +1136,28 @@ func (b *Bridge) send(ctx context.Context, thread store.ChannelThread, text stri
 		return refusal{refused}
 	}
 	return nil
+}
+
+// connectionOf loads the connection a thread's messages leave through, the auth scheme that puts
+// its credential on them, and the connector's manifest with the connection's inputs filled in.
+func (b *Bridge) connectionOf(ctx context.Context, thread store.ChannelThread) (store.ConnectorConnection, core.Scheme, core.ResolvedManifest, error) {
+	connection, err := b.store.ConnectorConnections.Get(ctx, thread.CustomerID, thread.ConnectionID)
+	if err != nil {
+		return store.ConnectorConnection{}, nil, core.ResolvedManifest{}, err
+	}
+	scheme, found := b.schemes[connection.AuthScheme]
+	if !found {
+		return store.ConnectorConnection{}, nil, core.ResolvedManifest{}, stack.Wrap(fmt.Errorf("%w: %q", store.ErrUnregisteredScheme, connection.AuthScheme))
+	}
+	definition, err := b.store.ConnectorDefinitions.Get(ctx, connection.CustomerID, connection.ConnectorID, connection.DefinitionRevision)
+	if err != nil {
+		return store.ConnectorConnection{}, nil, core.ResolvedManifest{}, err
+	}
+	resolved, err := definition.Resolve(connection.AuthScheme, connection.Inputs, connection.Metadata)
+	if err != nil {
+		return store.ConnectorConnection{}, nil, core.ResolvedManifest{}, stack.Wrap(err)
+	}
+	return connection, scheme, resolved, nil
 }
 
 // refusalCode names, for the log, the error a provider refused a reply with in its answer's

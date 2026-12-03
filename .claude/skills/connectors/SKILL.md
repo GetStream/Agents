@@ -203,6 +203,11 @@ templates the agent may send, each as `{name, language}` the way WhatsApp Manage
 `_`, a language a Meta code such as `en` or `en_US`, and a binding holds at most 32. A binding of
 any other connector that lists one is refused (`connectorBindingsComplaint`, `api/configs.go`).
 In agent.yaml it is `templates:` on the connector entry (Go SDK).
+A session on a WhatsApp thread gets the tool `send_whatsapp_template` when the binding of the
+thread's line lists templates and the line's connection has a `waba_id`
+(`session/whatsapp_template_tool.go`). The model names a listed template and gives its
+variables. The channel bridge reads the template from Meta, fills it and sends it to the
+person, after the opt-out and sandbox checks a reply passes (`channelbridge/template.go`).
 
 For a session your backend creates, pass the end user's connection in
 `connector_bindings: [{"name": "linear", "connection_id": "…"}]`. Leave it out and the
