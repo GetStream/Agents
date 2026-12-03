@@ -131,12 +131,17 @@ const spendLimitStatus = "spend_limit"
 // same refusal gets at the handshake as an HTTP 402.
 var outOfFundsStatus = strconv.Itoa(http.StatusPaymentRequired)
 
-// FromEnv is the pool for explicit when it names any key, or else for the keys Env finds
-// under envVars. Keys Env read share one pool with every provider built from them; any other
-// keys, such as a customer's own, get a pool of their own. Every metric names the pool by the
-// variable Env read its keys from; the refusal counter names keys never read from one by the
-// first of envVars, and the vendor metrics keep none for them. A pool with such a variable has
-// its rate-limit refusal series served at 0 from when it is built.
+// FromEnv returns the pool for the keys in explicit, or, when explicit holds none, for the keys
+// Env finds under envVars.
+//
+// Keys that Env read share one pool with every provider built from them, so a key that one
+// session wore out is rested for all of them. Any other keys, such as a customer's own, get a
+// pool of their own, which goes with the provider.
+//
+// Metrics name a pool by the variable Env read its keys from. The refusal counter names keys
+// that were never read from a variable by the first of envVars, and the vendor metrics keep no
+// series for them. A pool that has such a variable is served with its rate-limit refusal series
+// at 0 from the moment it is built.
 func FromEnv(explicit string, envVars ...string) *Pool {
 	keys := Parse(explicit)
 	if len(keys) == 0 {

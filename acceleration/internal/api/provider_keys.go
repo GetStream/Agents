@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -23,9 +22,6 @@ var errNoProviderKeys = notConfigured("provider keys are not available: no datab
 // errNoProviderKeySealer is a provider key put on a deployment that could only store it in the
 // clear.
 var errNoProviderKeySealer = notConfigured("a provider key cannot be stored: no key encryption key configured")
-
-// keyShape is the key providerkeys.Valid takes, in the words a refused request is told.
-var keyShape = fmt.Sprintf("up to %d characters, with no space, comma or control character", providerkeys.MaxKeyLength)
 
 var errProviderKeyUnavailable = apierr.ErrProviderKeyUnavailable
 
@@ -88,7 +84,7 @@ func (s *Server) putProviderKey(ctx context.Context, request *putProviderKeyRequ
 		return nil, failure
 	}
 	if !providerkeys.Valid(sent.ApiKey) {
-		return nil, invalidRequest("api_key is " + keyShape)
+		return nil, invalidRequest("api_key is " + providerkeys.KeyShape)
 	}
 	if s.secrets == nil {
 		return nil, errNoProviderKeySealer

@@ -368,7 +368,7 @@ func (r *CustomModelRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []
 	if r.ApiKey == nil || *r.ApiKey == "" || providerkeys.Valid(*r.ApiKey) {
 		return nil
 	}
-	return problems(invalid(prefix, "api_key", "must be "+keyShape, nil))
+	return problems(invalid(prefix, "api_key", "must be "+providerkeys.KeyShape, nil))
 }
 
 // CustomModel is the CustomModel schema.
