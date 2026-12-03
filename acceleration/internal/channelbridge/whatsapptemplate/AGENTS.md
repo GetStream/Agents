@@ -19,7 +19,7 @@ caller: GET /{waba_id}/message_templates (Meta's answer, {"data": [...]})
     variables                        missing, empty or extra: one Refusal naming each
   -> Message                         marshal it as the body of POST /{phone_number_id}/messages
 caller: Meta answers {"error": {"code": ...}}
-  SendFailure(code) -> Failure       Message for the model, Retry when a later send could work
+  SendFailure(code) -> Failure       Message for the model
 ```
 
 ## Variables

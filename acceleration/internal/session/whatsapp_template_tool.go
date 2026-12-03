@@ -18,10 +18,6 @@ import (
 // SendTemplateTool is the name the model calls the WhatsApp template tool by.
 const SendTemplateTool = "send_whatsapp_template"
 
-// whatsAppConnector is the connector id of a WhatsApp line, and the delivery of a WhatsApp
-// thread (Spec.ThreadDelivery).
-const whatsAppConnector = "whatsapp"
-
 // WhatsAppTemplates sends approved WhatsApp templates to the person of a thread channel. The
 // channel bridge implements it (channelbridge.Bridge), and cmd/router hands it to the manager
 // with SetWhatsAppTemplates, since session does not import channelbridge.
@@ -50,7 +46,9 @@ func (m *Manager) templateRunner(ctx context.Context, spec Spec, offered []harne
 	m.mu.Lock()
 	templates := m.templates
 	m.mu.Unlock()
-	if templates == nil || spec.ThreadDelivery != whatsAppConnector || spec.ThreadChannel == "" ||
+	// ThreadDelivery holds the connector id of the thread's connector (see api.personalThreads), so
+	// this is true only on a WhatsApp thread.
+	if templates == nil || spec.ThreadDelivery != store.WhatsAppConnector || spec.ThreadChannel == "" ||
 		slices.ContainsFunc(offered, func(tool harness.Tool) bool { return tool.Name == SendTemplateTool }) {
 		return nil, nil, nil
 	}

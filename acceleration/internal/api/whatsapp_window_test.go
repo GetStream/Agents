@@ -198,7 +198,8 @@ const unsentAfterTemplate = "a scheduled task's template went out, but its reply
 
 // Inside the window a turn may send a template and text. When Meta refuses the text, the run is
 // still delivered, since the template reached the person, and the refusal is logged. Defect caught:
-// the refusal dropped with no trace.
+// the refusal dropped with no trace, or logged with the error's text, which for a refusal for money
+// can name an API key.
 func (s *WhatsAppChannelSuite) TestATemplateThatWentOutWithATextMetaRefusedIsDeliveredAndLogged() {
 	task, _ := s.templateTask(s.digits(), "16505551234", confirmationTemplate)
 	s.planTool("send_whatsapp_template", orderCall(orderVariables))
@@ -212,6 +213,7 @@ func (s *WhatsAppChannelSuite) TestATemplateThatWentOutWithATextMetaRefusedIsDel
 	s.Equal("whatsapp", deliveredTo)
 	s.Len(s.templatesSent(), 1)
 	s.Contains(s.logged.String(), unsentAfterTemplate)
+	s.Regexp(`could not be sent" task=\S+ run=\S+ reason=delivery_failed(\s|$)`, s.logged.String())
 }
 
 // A reply past the window, such as one in a session a caller keeps open on the thread, is not sent

@@ -1616,7 +1616,7 @@ namespace GetStream.VisionAgents.Models
         public bool? Sandbox { get; set; } = default!;
 
         /// <summary>
-        /// The approved WhatsApp message templates that the agent may send through this binding. Only a binding of the whatsapp connector can have templates. If you do not send it, the agent can send no template.
+        /// The approved WhatsApp message templates the agent may send through this binding. Use it only on a binding of the whatsapp connector that names one connection, and only when that connection has a waba_id: the config is refused otherwise. Omitted, the agent sends no template.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("templates")]
         public System.Collections.Generic.List<WhatsAppTemplate>? Templates { get; set; } = default!;

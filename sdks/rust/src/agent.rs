@@ -777,6 +777,7 @@ async fn connector_bindings(
             sandbox: None,
             loading: None,
             output_retention: None,
+            templates: None,
             timeout_ms: None,
         });
     }

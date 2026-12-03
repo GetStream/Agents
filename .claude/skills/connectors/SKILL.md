@@ -197,16 +197,18 @@ sends data on to anyone else, declare it with `approval`. On a voice call the ro
 the user and sends the call only on yes. In text the router does not ask: the caller's client
 must wait for `tool_approval` before it runs the tool.
 
-A binding of the `whatsapp` connector may list `templates`, the approved WhatsApp message
+A fixed binding of the `whatsapp` connector may list `templates`, the approved WhatsApp message
 templates the agent may send, each as `{name, language}` the way WhatsApp Manager shows them:
 `[{name: "appointment_reminder", language: "en_US"}]`. A name is lowercase letters, digits and
-`_`, a language a Meta code such as `en` or `en_US`, and a binding holds at most 32. A binding of
-any other connector that lists one is refused (`connectorBindingsComplaint`, `api/configs.go`).
-In agent.yaml it is `templates:` on the connector entry (Go SDK).
+`_`, a language a Meta code such as `en` or `en_US`, and a binding holds at most 32. The binding
+names the line's own connection, and that connection must have a `waba_id`. The router refuses
+templates on a binding of any other connector and on a session binding with 400
+`validation_failed` (`connectorBindingsComplaint`, `api/configs.go`), and on a fixed binding whose
+connection has no `waba_id` with 400 `invalid_request` (`unboundConnectors`).
+In agent.yaml it is `templates:` on a connector entry that also names its `connection:` (Go SDK).
 A session on a WhatsApp thread gets the tool `send_whatsapp_template` when the binding of the
-thread's line lists templates and the line's connection has a `waba_id`
-(`session/whatsapp_template_tool.go`). The model names a listed template and gives its
-variables. The channel bridge reads the template from Meta, fills it and sends it to the
+thread's line lists templates (`session/whatsapp_template_tool.go`). The model names a listed
+template and gives its variables. The channel bridge reads the template from Meta, fills it and sends it to the
 person, after the opt-out and sandbox checks a reply passes (`channelbridge/template.go`).
 
 For a session your backend creates, pass the end user's connection in

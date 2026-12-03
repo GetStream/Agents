@@ -14,7 +14,7 @@ func TestSendFailureSuite(t *testing.T) {
 	suite.Run(t, new(SendFailureSuite))
 }
 
-func (s *SendFailureSuite) TestAClosedWindowIsNotRetried() {
+func (s *SendFailureSuite) TestAClosedWindowAsksForATemplate() {
 	s.Equal(Failure{Message: "WhatsApp refused the message because the person last wrote more than 24 hours ago: " +
 		"send an approved template instead"}, SendFailure(131047))
 }
@@ -44,9 +44,9 @@ func (s *SendFailureSuite) TestADisabledTemplateAsksForAnotherTemplate() {
 		"use another template"}, SendFailure(132016))
 }
 
-func (s *SendFailureSuite) TestARateLimitOrAnOutageCanBeRetried() {
+func (s *SendFailureSuite) TestARateLimitOrAnOutageAsksToTryAgainLater() {
 	for _, code := range []int{4, 80007, 130429, 131056, 131000, 131016} {
-		s.Equal(Failure{Message: "WhatsApp could not send the template now: try again in a few minutes", Retry: true},
+		s.Equal(Failure{Message: "WhatsApp could not send the template now: try again in a few minutes"},
 			SendFailure(code), "code %d", code)
 	}
 }
@@ -66,6 +66,6 @@ func (s *SendFailureSuite) TestATemplateParameterIssueAsksToCheckEachValue() {
 		"again and check each value"}, SendFailure(132018))
 }
 
-func (s *SendFailureSuite) TestAnyOtherCodeIsNamedAndNotRetried() {
+func (s *SendFailureSuite) TestAnyOtherCodeIsNamed() {
 	s.Equal(Failure{Message: "WhatsApp refused the template with error code 131037"}, SendFailure(131037))
 }

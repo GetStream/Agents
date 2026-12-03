@@ -153,7 +153,7 @@ func (s *Server) deliverOnThread(ctx context.Context, delivery scheduledDelivery
 		// Past the window the text is never sent, so only another refusal is worth a line.
 		if sendErr != nil && !errors.Is(sendErr, channelbridge.ErrOutsideWindow) {
 			s.logger.Warn("a scheduled task's template went out, but its reply could not be sent",
-				"task", delivery.TaskID, "run", delivery.RunID, "error", sendErr)
+				"task", delivery.TaskID, "run", delivery.RunID, "reason", replyFailureKind(sendErr))
 		}
 		return personalThreads[thread.ConnectorID], found.ID(), nil
 	}
@@ -191,6 +191,29 @@ func (s *Server) taskThreadSession(ctx context.Context, delivery scheduledDelive
 		return nil, false, err
 	}
 	return created, true, nil
+}
+
+// replyFailureKind names why the bridge did not send a reply, as a word for the log. It returns
+// the scheduling reasons that threadUnreachable records for the same errors, except that a refusal
+// for money is "unpaid" here, where threadUnreachable records the refusal's own code. It returns
+// a fixed word and never the error's text, because a refusal for money can name the API key whose
+// limit is spent (policy.limitRefusal).
+func replyFailureKind(err error) string {
+	switch {
+	case errors.Is(err, store.ErrNoChannelThread):
+		return scheduling.ReasonThreadGone
+	case errors.Is(err, store.ErrNoConnectorConnection):
+		return scheduling.ReasonConnectionRemoved
+	case errors.Is(err, channelbridge.ErrOptedOut):
+		return scheduling.ReasonUnreachable
+	case dlc.TierLimit(err) != "":
+		return scheduling.ReasonTierLimit
+	case errors.Is(err, channelbridge.ErrHeldBack):
+		return scheduling.ReasonUnreachable
+	case errors.Is(err, dlc.ErrUnpaid):
+		return "unpaid"
+	}
+	return scheduling.ReasonFailed
 }
 
 // threadUnreachable is the failure a run records for a thread the bridge would not reply on.
