@@ -42,9 +42,9 @@ public struct HTTPFailure: Sendable, Hashable {
     /// `permission`, `not_found`, `conflict`, `rate_limited`, `internal`, `unavailable` and a few
     /// more. A string, so a kind added to the router later still reads.
     public let type: String
-    /// What went wrong, for a program to branch on: `not_configured`, `validation_failed`,
-    /// `server_side_only`, `session_not_found` and more as the router learns them, so expect
-    /// one you do not know.
+    /// What went wrong. A program branches on it: `not_configured`, `validation_failed`,
+    /// `server_side_only`, `not_found` and others. The router adds more codes, so expect a
+    /// code that you do not know.
     public let code: String
     /// What went wrong, for a person to read. Its wording may change; branch on `code`.
     public let message: String

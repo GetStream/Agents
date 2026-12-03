@@ -16,8 +16,8 @@ public sealed class AgentsException(message: String, cause: Throwable? = null) :
      * The router refused the request, or the socket's handshake. [reason] is what it said.
      *
      * [type] is the kind of failure, which decides the status (`invalid_request`, `permission`,
-     * `not_found`, `rate_limited`, ...), and [code] is what to branch on (`validation_failed`,
-     * `session_not_found`, ...); both are strings, because the router adds values. [docUrl]
+     * `not_found`, `rate_limited`, ...). [code] is what to branch on (`validation_failed`,
+     * `not_found`, ...). Both are strings, because the router adds values. [docUrl]
      * explains the code. All three are null when the body was not the router's, such as a
      * proxy's page, and [reason] is then that body, cut short, or the status phrase.
      *
