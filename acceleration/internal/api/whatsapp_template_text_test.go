@@ -79,10 +79,72 @@ func (s *WhatsAppChannelSuite) TestATemplateMetaDoesNotListIsOfferedByNameOnly()
 		s.Contains(description, "- jaspers_market_order_confirmation_v1 (en_US)\n")
 		s.NotContains(description, `body "`)
 	}
-	s.True(slices.ContainsFunc(strings.Split(s.logged.String(), "\n"), func(line string) bool {
+	s.True(s.warnedOfUnreadTemplates(""), "a warn names this line's connection")
+}
+
+// warnedOfUnreadTemplates is whether the test's line logged the warn of templates whose text could
+// not be read, with unread in it when not empty.
+func (s *WhatsAppChannelSuite) warnedOfUnreadTemplates(unread string) bool {
+	return slices.ContainsFunc(strings.Split(s.logged.String(), "\n"), func(line string) bool {
 		return strings.Contains(line, "could not read the text of WhatsApp templates") &&
-			strings.Contains(line, "connection="+s.config.Connectors[0].Connection.ConnectionID)
-	}), "a warn names this line's connection")
+			strings.Contains(line, "connection="+s.config.Connectors[0].Connection.ConnectionID) &&
+			strings.Contains(line, unread)
+	})
+}
+
+// A template Meta does not list does not keep the next template from being read, and the warn
+// counts the one not read. Defect caught: a read that stops at the first failure, so every
+// template after it is offered by name only.
+func (s *WhatsAppChannelSuite) TestATemplateMetaDoesNotListDoesNotHideTheTextOfTheNext() {
+	waba := s.digits()
+	unit := s.templateLine(waba, store.WhatsAppTemplate{Name: "no_such_template", Language: "en_US"}, confirmationTemplate)
+	s.meta.templates[waba] = [][]map[string]any{s.testWABATemplates()}
+
+	s.templateTurn(unit, "16505551234", 1)
+
+	s.toldTheTool("send_whatsapp_template", "- no_such_template (en_US)\n")
+	s.toldTheTool("send_whatsapp_template", `- jaspers_market_order_confirmation_v1 (en_US), header "Order confirmed"`)
+	s.True(s.warnedOfUnreadTemplates("unread=1"), "the warn counts the one template not read")
+}
+
+// The warn counts every template Meta refused to list. Defect caught: a count that stays at 1
+// however many templates were not read.
+func (s *WhatsAppChannelSuite) TestTheWarnCountsEveryTemplateNotRead() {
+	unit := s.templateLine(s.digits(), confirmationTemplate, hello)
+	s.meta.readRefusal = &metaRefusal{status: http.StatusBadRequest, body: `{"error": {"message": "synthetic limit", "code": 80007}}`}
+
+	s.templateTurn(unit, "16505551234", 1)
+
+	s.True(s.warnedOfUnreadTemplates("unread=2"), "the warn counts both templates")
+}
+
+// A description that read every template logs no warn. Defect caught: a warn on every session,
+// which hides the lines whose reads do fail.
+func (s *WhatsAppChannelSuite) TestADescriptionReadInFullLogsNoWarn() {
+	waba := s.digits()
+	unit := s.templateLine(waba, confirmationTemplate, hello)
+	s.meta.templates[waba] = [][]map[string]any{s.testWABATemplates()}
+
+	s.templateTurn(unit, "16505551234", 1)
+
+	s.toldTheTool("send_whatsapp_template", `- hello_world (en_US), header "Hello World"`)
+	s.False(s.warnedOfUnreadTemplates(""))
+}
+
+// Three templates on a Graph that does not answer keep the session waiting for describeTimeout
+// (3 s) once, not once per template. Defect caught: a timeout on each read, so a line with many
+// templates holds the person's reply for 3 s per template.
+func (s *WhatsAppChannelSuite) TestTheReadsOfAllTemplatesShareOneTimeout() {
+	unit := s.templateLine(s.digits(), confirmationTemplate, hello,
+		store.WhatsAppTemplate{Name: "jaspers_market_plain_text_v1", Language: "en_US"})
+	s.meta.holdReads = make(chan struct{})
+	defer close(s.meta.holdReads)
+	started := time.Now()
+
+	s.templateTurn(unit, "16505551234", 1)
+
+	// Twice describeTimeout: one timeout and the turn fit in it, three timeouts do not.
+	s.Less(time.Since(started), 6*time.Second)
 }
 
 // A Graph that does not answer keeps the session waiting for describeTimeout only, not for the
