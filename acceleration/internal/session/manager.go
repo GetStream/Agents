@@ -978,7 +978,7 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 			KnowledgeNamespace: spec.KnowledgeNamespace,
 			ScreenKnowledge:    m.options.Policies.KnowledgeScreen(m.options.Classifier),
 			Search:             m.options.Search,
-			SearchTarget:       spec.SearchTarget,
+			SearchTarget:       spec.searchTarget(),
 			Draws:              m.drawer(spec, conv),
 			ImageTarget:        spec.ImageTarget,
 			Guardrail:          screening,
@@ -2369,7 +2369,17 @@ func (m *Manager) readsOutsideText(ctx context.Context, spec Spec) (bool, error)
 // searching reports whether this session can find out what is true now. Unlike a handbook
 // today is not scoped to a customer, so all this asks is that something routes the search.
 func (m *Manager) searching(spec Spec) bool {
-	return m.options.Search != nil && spec.SearchTarget != ""
+	return m.options.Search != nil && spec.searchTarget() != ""
+}
+
+// searchTarget is the target this session searches with, or empty for an agent that named
+// noSearch. The name stays on the spec, so that normalising it again does not put the
+// default back.
+func (s Spec) searchTarget() string {
+	if s.SearchTarget == noSearch {
+		return ""
+	}
+	return s.SearchTarget
 }
 
 // guardrail builds what screens this session's turns, or nil where the agent declared no

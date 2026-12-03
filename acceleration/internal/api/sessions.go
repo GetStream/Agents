@@ -12,6 +12,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/controller"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
@@ -709,7 +710,7 @@ func (s *Server) carryOn(ctx context.Context, id string, refuse func(error) erro
 		return nil, nil, refuse(refusalFor(ctx, err))
 	}
 	events, detach := reopened.Watch()
-	return reopened, func() { go holdUntilAnswered(reopened, events, detach) }, nil
+	return reopened, func() { goroutine.Go(ctx, func() { holdUntilAnswered(reopened, events, detach) }) }, nil
 }
 
 // errSessionElsewhere is a session carried on outside the shard it lives in, which has its
