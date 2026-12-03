@@ -413,6 +413,39 @@ func (s *ForwardedSessionSuite) TestARegionsLogsAreRefusedInTimeWhenTheDirectory
 	s.Contains(answered, errDirectorySlow.Message)
 }
 
+// Many requests at once on a hung directory each get the refusal in time, and no read of the directory
+// stays behind once its bound has passed. A read given the request's own context instead of the bounded
+// one would still answer in time but stay in flight until the Redis client gives up on it.
+func (s *ForwardedSessionSuite) TestRequestsOnAHungDirectoryLeaveNoReadBehind() {
+	proxy, hung, _ := s.nodeOverProxiedDirectory(s.other, nil)
+	proxy.hung.Store(true)
+
+	const callers = 40
+	statuses := make([]int, callers)
+	started := time.Now()
+	var all sync.WaitGroup
+	for i := range callers {
+		all.Go(func() {
+			statuses[i], _ = s.sent(s.serverClient.on(hung), http.MethodGet, "/v1/agents/sessions/"+s.utils.uuid(), nil)
+		})
+	}
+	all.Wait()
+
+	s.Less(time.Since(started), 2500*time.Millisecond)
+	for _, status := range statuses {
+		s.Equal(http.StatusServiceUnavailable, status)
+	}
+	s.Eventually(func() bool { return readsInFlight() == 0 }, 3*time.Second, 50*time.Millisecond,
+		"reads of the directory still in flight after their bound")
+}
+
+// readsInFlight is how many goroutines are inside a bounded read of the directory.
+func readsInFlight() int {
+	var stacks bytes.Buffer
+	_ = pprof.Lookup("goroutine").WriteTo(&stacks, 2)
+	return strings.Count(stacks.String(), "api.inDirectoryTime[")
+}
+
 // A directory that is slow to answer is waited for: the request still reaches the node running the
 // session.
 func (s *ForwardedSessionSuite) TestASessionIsReadBackThroughANodeWhoseDirectoryIsSlow() {
