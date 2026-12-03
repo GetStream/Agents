@@ -241,6 +241,8 @@ type Manager struct {
 
 	mu       sync.Mutex
 	sessions map[Key]*Session
+	// opening is the set of ids that a Create is still opening, so a second Create of one of them is refused until the first returns.
+	opening map[Key]struct{}
 	// kickScheduler wakes the scheduled-task worker after a scheduling tool
 	// makes or changes a task (SetSchedulerKick); nil where no worker runs.
 	kickScheduler func()
@@ -289,6 +291,7 @@ func NewManager(options ManagerOptions) (*Manager, error) {
 		options:       options,
 		logger:        options.Logger,
 		sessions:      map[Key]*Session{},
+		opening:       map[Key]struct{}{},
 		conversations: options.Conversations,
 	}
 	if options.Conversations != nil && options.Store != nil {
@@ -456,12 +459,23 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 		m.mu.Unlock()
 		return nil, stack.Wrap(errors.New("session: the manager is shut down"))
 	}
-	held, live := m.sessions[Key{spec.CustomerID, spec.ID}]
-	another := m.heldByAnother(spec.CustomerID, spec.ID)
-	m.mu.Unlock()
-	if another || live && !replaces(spec, held) {
+	key := Key{spec.CustomerID, spec.ID}
+	held, live := m.sessions[key]
+	_, reserved := m.opening[key]
+	if m.heldByAnother(spec.CustomerID, spec.ID) || reserved || live && !replaces(spec, held) {
+		m.mu.Unlock()
 		return nil, stack.Wrap(ErrSessionExists)
 	}
+	// The id stays taken until this Create returns, so a second Create of it is refused here. Two
+	// Creates that both got further would both write the session's row, and the loser's close
+	// would close the winner's.
+	m.opening[key] = struct{}{}
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		delete(m.opening, key)
+		m.mu.Unlock()
+	}()
 	// The id is the row's primary key whoever owns it, so one somebody already used would
 	// write this session over theirs. A reopened one is the same session, its owner checked
 	// by whoever reopened it. One generated just now is a UUIDv7 nobody has, and asking every
@@ -578,6 +592,7 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 	}
 	ctx = persistent.WithCallerKind(ctx, spec.CallerKind)
 	var conv *persistent.Conversation
+	var releaseConv func()
 	var previous []llm.Message
 	if m.options.ResumeHistories != nil {
 		spec.ResumeHistory = spec.ResumeHistory.Over(m.options.ResumeHistories.ResumeHistory(ctx, spec.CustomerID))
@@ -660,9 +675,14 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 				spec.ContextTruncated = spec.ContextTruncated || cut
 			}
 		}
+		// A Create that fails after its session exists closes the session, and that close already
+		// releases the conversation (created.closers). This defer runs after it. releaseConv runs
+		// once, since somebody may have reopened the conversation after the first release and a
+		// second release would let go of the reopened one.
+		releaseConv = sync.OnceFunc(conv.Release)
 		defer func() {
 			if !opened {
-				conv.Release()
+				releaseConv()
 			}
 		}()
 	} else if spec.ConversationID != "" {
@@ -748,8 +768,8 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 		releaseCall()
 	})
 	// A session held ends where it closes (Session.counted); one never held ends here,
-	// unless it was turned away for a router shutting down or for a session already held
-	// under its id (a redelivered hook): neither is a session that failed.
+	// unless it was turned away for a router shutting down or for an id that another
+	// customer's session holds: neither is a session that failed.
 	turnedAway := false
 	startup := newStartup(spec, began)
 	defer func() {
@@ -876,13 +896,14 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 			m.requeueClaimedGuest(ending, spec)
 		})
 	}
+	closeScreening := func() {
+		if err := screening.Close(); err != nil {
+			m.logger.Error("could not close the guardrail",
+				"session", created.id, "error", err)
+		}
+	}
 	if screening != nil {
-		created.closers = append(created.closers, func() {
-			if err := screening.Close(); err != nil {
-				m.logger.Error("could not close the guardrail",
-					"session", created.id, "error", err)
-			}
-		})
+		created.closers = append(created.closers, closeScreening)
 	}
 	// The agent is built again whenever voice starts or stops, with everything wired up
 	// here. A text session joins nothing, so no edge is opened for it: everything downstream
@@ -1001,6 +1022,11 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 	}
 	built, err := created.build(ctx, spec)
 	if err != nil {
+		// The guardrail is closed here, since a session with no agent is never closed and its
+		// closers never run.
+		if screening != nil {
+			closeScreening()
+		}
 		return nil, stack.Wrap(err)
 	}
 	created.held.Store(built)
@@ -1070,7 +1096,7 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 	}
 	if conv != nil {
 		conv.Attach(func(update persistent.Updated) { created.events.Publish(update) })
-		created.closers = append(created.closers, conv.Release)
+		created.closers = append(created.closers, releaseConv)
 		// A title the conversation opened with is a placeholder: what was said names it,
 		// until somebody renames it.
 		if service, err := m.Conversations(); err == nil {
@@ -1185,7 +1211,7 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 		fail()
 		return nil, stack.Wrap(errors.New("session: the manager is shut down"))
 	}
-	if held, raced := m.sessions[created.Key()]; raced && !replaces(spec, held) || m.heldByAnother(spec.CustomerID, created.id) {
+	if m.heldByAnother(spec.CustomerID, created.id) {
 		m.mu.Unlock()
 		turnedAway = true
 		created.handedOver.Store(true)
@@ -1350,7 +1376,7 @@ func (m *Manager) CloseRetired(found *Session) (bool, error) {
 		defer m.mu.Unlock()
 		delete(m.retiring, found)
 	}()
-	return m.Close(found.ID(), OwnerOf(found.Spec()))
+	return m.close(found)
 }
 
 // awaitRetiring waits for each retiring session holding the persistent conversation cid to
@@ -1816,25 +1842,20 @@ func (m *Manager) Close(id string, owner Owner) (bool, error) {
 	if !ok {
 		return false, nil
 	}
+	_, err := m.close(found)
+	return true, err
+}
 
-	key := found.Key()
-	m.mu.Lock()
-	_, held := m.sessions[key]
-	delete(m.sessions, key)
+// close ends found and reports whether found was still the session registered under its id.
+// If another call ended it first, or a newer session now uses the same id, close leaves that
+// newer session and its claim in the directory alone.
+func (m *Manager) close(found *Session) (bool, error) {
+	done, held := m.take(found)
 	if held {
-		m.closing++
-		m.ended.Add(1)
-		defer func() {
-			m.mu.Lock()
-			m.closing--
-			m.mu.Unlock()
-			m.ended.Done()
-		}()
+		defer done()
+		m.release(found)
 	}
-	m.mu.Unlock()
-	m.release(found)
-
-	return true, found.Close()
+	return held, found.Close()
 }
 
 // end ends found when its timeout is reached, or its call will not be answered, as Close does but interrupting the agent:

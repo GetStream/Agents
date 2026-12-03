@@ -92,6 +92,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/shardmap"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/simulation"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/slowclient"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stsrouter"
@@ -139,6 +140,30 @@ var release string
 //
 // A variable so a test can shorten it; nothing else assigns it.
 var idleTimeout = 10 * time.Minute
+
+// sendTimeout closes a connection when the client takes none of the bytes of an answer for this long. It applies to
+// the API, peer, pprof, metrics and health servers. It is nginx's send_timeout default
+// (https://nginx.org/en/docs/http/ngx_http_core_module.html#send_timeout), and like nginx's it times each wait between
+// two writes, not the whole answer. An idle SSE stream and an idle WebSocket are never cut, and neither is a client
+// that reads fast enough to free buffer space within the timeout, however long its answer lasts.
+//
+// A client is cut when it frees no space for the whole timeout. That includes a client that stops reading for that
+// long, such as a paused audio player, and a very slow one: on Linux a receive buffer that has grown to 6 MB opens its
+// window again only once 1/16 of it is free, so the server sees progress in steps of about 384-576 KB, and at 60 s a
+// client slower than about 6-10 KB/s is cut. With the default 128 KB buffer a step is about 8 KB. Measured with the
+// timeout at 3 s, a server behind slowclient.Listener and a client in another container on a bridge network: a client
+// reading 192 KiB/s was not cut and one reading 128 KiB/s was, after 12 s.
+//
+// A test shortens it, and nothing else assigns it.
+var sendTimeout = 60 * time.Second
+
+// bodyTimeout is how long the same servers wait for the rest of a request body that the handler did not read (for
+// example a request it refused) before they close the connection. It is nginx's client_body_timeout default
+// (https://nginx.org/en/docs/http/ngx_http_core_module.html#client_body_timeout). It covers the whole read of at most
+// 256 KiB that net/http makes, and a client that already sent its body finishes that read at once.
+//
+// A test shortens it, and nothing else assigns it.
+var bodyTimeout = 60 * time.Second
 
 const (
 	// authKEKEnvVar and authKEKVersionEnvVar name the connector credential keyring: the
@@ -1718,10 +1743,10 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		options.Secrets = secrets
 		if pgStore != nil && sessions != nil {
 			inbound, err = channels.New(channels.Options{
-				Store:      pgStore,
-				Sessions:   sessions,
-				Secrets:    options.Secrets,
-				DataKeys:   connectorDataKeys,
+				Store:    pgStore,
+				Sessions: sessions,
+				Secrets:  options.Secrets,
+				DataKeys: connectorDataKeys,
 				Gate:     dlcGate,
 				Recorder: phoneRecorder,
 				Tasks:    taskManager,
@@ -1804,7 +1829,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 			return err
 		}
 		if settings.PprofAddr != "" {
-			go servePprof(settings.PprofAddr, idleTimeout, logger)
+			go servePprof(settings.PprofAddr, idleTimeout, sendTimeout, bodyTimeout, logger)
 		}
 		stopMetrics, handOverMetrics := serveMetrics(settings.MetricsAddr, false, logger)
 		defer stopMetrics()
@@ -1892,7 +1917,8 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 	if err != nil {
 		return err
 	}
-	httpServer := &http.Server{Handler: handler, ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: idleTimeout}
+	httpServer := &http.Server{Handler: slowclient.UnreadBodies(handler, bodyTimeout), ReadHeaderTimeout: readHeaderTimeout,
+		IdleTimeout: idleTimeout}
 	listening := make(chan error, 3)
 	serve := func(httpServer *http.Server, listener net.Listener) {
 		if err := httpServer.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -1902,7 +1928,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		listening <- nil
 	}
 	logger.Info("listening", "address", public.Addr().String(), "modalities", len(routers))
-	go serve(httpServer, public)
+	go serve(httpServer, slowclient.Listener(public, sendTimeout))
 
 	// Peers get a listener of their own when one is asked for, so a node still answers for
 	// its sessions after it has stopped taking new work on the public one.
@@ -1912,9 +1938,10 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		if err != nil {
 			return err
 		}
-		peerServer = &http.Server{Handler: handler, ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: idleTimeout}
+		peerServer = &http.Server{Handler: slowclient.UnreadBodies(handler, bodyTimeout), ReadHeaderTimeout: readHeaderTimeout,
+			IdleTimeout: idleTimeout}
 		logger.Info("listening for peers", "address", peers.Addr().String(), "setting", "node.listen")
-		go serve(peerServer, peers)
+		go serve(peerServer, slowclient.Listener(peers, sendTimeout))
 	}
 
 	stopSandboxProxy, handOverSandboxProxy, err := serveSandboxProxy(sandboxProxy, settings.CodeSandbox.ProxyAddr,
@@ -1925,7 +1952,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 	defer stopSandboxProxy()
 
 	if settings.PprofAddr != "" {
-		go servePprof(settings.PprofAddr, idleTimeout, logger)
+		go servePprof(settings.PprofAddr, idleTimeout, sendTimeout, bodyTimeout, logger)
 	}
 	stopMetrics, handOverMetrics := serveMetrics(settings.MetricsAddr, settings.ListenFD != 0 && !settings.MetricsOwn, logger)
 	if settings.MetricsOwn {
@@ -2135,9 +2162,9 @@ func running(sessions *session.Manager, scheduler *scheduling.Scheduler, bridge 
 }
 
 // servePprof serves the runtime profiles on an address of their own, with lock contention
-// and blocking sampled so the mutex and block profiles have something in them. The idle
-// timeout is read by the caller, as the server is built on a goroutine of its own.
-func servePprof(addr string, idleTimeout time.Duration, logger *slog.Logger) {
+// and blocking sampled so the mutex and block profiles have something in them. The idle, send
+// and body timeouts are read by the caller, as the server is built on a goroutine of its own.
+func servePprof(addr string, idleTimeout, sendTimeout, bodyTimeout time.Duration, logger *slog.Logger) {
 	runtime.SetMutexProfileFraction(100)
 	runtime.SetBlockProfileRate(int(time.Millisecond))
 	mux := http.NewServeMux()
@@ -2147,14 +2174,24 @@ func servePprof(addr string, idleTimeout time.Duration, logger *slog.Logger) {
 	mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
 	mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
 	logger.Info("serving pprof", "address", addr, "setting", "pprof_addr")
-	server := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: idleTimeout}
+	server := &http.Server{Addr: addr, Handler: slowclient.UnreadBodies(mux, bodyTimeout), ReadHeaderTimeout: readHeaderTimeout,
+		IdleTimeout: idleTimeout}
 	// A router taking over from one still draining its calls finds the address held until
 	// that one ends, so it keeps trying rather than going without.
 	for {
-		err := server.ListenAndServe()
+		err := listenAndServe(server, sendTimeout)
 		logger.Warn("pprof is not serving, trying again", "error", err)
 		time.Sleep(5 * time.Second)
 	}
+}
+
+// listenAndServe is server.ListenAndServe with the send timeout on each connection the server takes.
+func listenAndServe(server *http.Server, sendTimeout time.Duration) error {
+	listener, err := net.Listen("tcp", server.Addr)
+	if err != nil {
+		return err
+	}
+	return server.Serve(slowclient.Listener(listener, sendTimeout))
 }
 
 // shutdown drains a server that may not exist. A request still open when ctx runs out is
