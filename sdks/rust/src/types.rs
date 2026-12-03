@@ -1037,6 +1037,9 @@ pub struct AgentConnectorBinding {
     ///Whether code in the session's sandbox may call the connector's API with the binding's connection. The sandbox gets the env var the connector's sandbox block names, holding a placeholder that the sandbox's egress swaps for the credential only in a request to one of its hosts. Refused for a connector without a sandbox block, for a config that sets no sandbox, and for two sandbox bindings whose connectors name the same env var. Omitted is false.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub sandbox: ::std::option::Option<bool>,
+    ///The approved WhatsApp message templates that the agent may send through this binding. Only a binding of the whatsapp connector can have templates. If you do not send it, the agent can send no template.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub templates: ::std::option::Option<::std::vec::Vec<WhatsAppTemplate>>,
     ///How long one tool call may take, in milliseconds. Omitted, the session's default applies.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub timeout_ms: ::std::option::Option<i64>,
@@ -15821,6 +15824,14 @@ pub struct WhatsAppProfile {
     ///sms or voice.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub verification_method: ::std::option::Option<::std::string::String>,
+}
+///An approved WhatsApp message template, by its name and language.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq, Default)]
+pub struct WhatsAppTemplate {
+    ///The language code of the template's approved translation, such as en_US.
+    pub language: ::std::string::String,
+    ///The name of the template in WhatsApp Manager, such as appointment_reminder.
+    pub name: ::std::string::String,
 }
 ///`WindowSpend`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
