@@ -89,7 +89,7 @@ func (s *AgentSuite) TestTheCallsOfOneNativeReplyAreOneToolRound() {
 	s.nativeSend(peer, lookupCall("r1", "call1a", "1a"))
 	s.nativeSend(peer, lookupCall("r1", "call1b", "1b"))
 	s.nativeSend(peer, `{"type":"response.done","response":{"id":"r1","status":"completed"}}`)
-	both := []string{s.nativeAnswerChoice(peer), s.nativeAnswerChoice(peer)}
+	both := s.nativeAnswerChoices(peer, 2)
 	next := s.chainNativeCalls(peer, 2, 3)
 
 	s.ElementsMatch([]string{"1a", "1b", "2"}, ordersLookedUp(runner))
@@ -362,15 +362,35 @@ func lookupCall(reply, callID, order string) string {
 // nativeAnswerChoice waits for the agent to answer a call and returns the tool_choice of the
 // reply it asks for, empty when it leaves the session's own.
 func (s *AgentSuite) nativeAnswerChoice(peer *nativePeer) string {
-	s.nativeFrame(peer, "conversation.item.create")
-	frame := s.nativeFrame(peer, "response.create")
-	var response struct {
-		ToolChoice string `json:"tool_choice"`
+	return s.nativeAnswerChoices(peer, 1)[0]
+}
+
+// nativeAnswerChoices waits for the agent to answer count calls and returns the tool_choice of
+// each reply it asks for. The answers to calls that arrive together run side by side, so their
+// frames may interleave: it reads until it has seen count results and count replies, in any order.
+func (s *AgentSuite) nativeAnswerChoices(peer *nativePeer, count int) []string {
+	var choices []string
+	items := 0
+	for items < count || len(choices) < count {
+		select {
+		case frame := <-peer.frames:
+			switch string(frame["type"]) {
+			case `"conversation.item.create"`:
+				items++
+			case `"response.create"`:
+				var response struct {
+					ToolChoice string `json:"tool_choice"`
+				}
+				if raw, ok := frame["response"]; ok {
+					s.Require().NoError(json.Unmarshal(raw, &response))
+				}
+				choices = append(choices, response.ToolChoice)
+			}
+		case <-time.After(settleFor):
+			s.FailNow("missing native answer frames", "want %d results and %d replies, got %d and %d", count, count, items, len(choices))
+		}
 	}
-	if raw, ok := frame["response"]; ok {
-		s.Require().NoError(json.Unmarshal(raw, &response))
-	}
-	return response.ToolChoice
+	return choices
 }
 
 // ordersLookedUp is the order of each lookup_order the runner ran, in the order they ran.
