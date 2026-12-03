@@ -898,7 +898,10 @@ func (m Manifest) checkBody(fail func(field, format string, args ...any), field 
 			if extra[name] || m.Vars[name].From != "" {
 				continue
 			}
-			if _, ok := inputs[name]; ok {
+			if in, ok := inputs[name]; ok {
+				if in.Optional {
+					fail(field, "{%s} is an optional input, and a connection made without it has no value here: remove optional or the placeholder", name)
+				}
 				continue
 			}
 			if captured, ok := strings.CutPrefix(name, metadataPrefix); ok {

@@ -116,6 +116,79 @@ func (s *WhatsAppChannelSuite) TestTheConnectionsAccountIsItsPhoneNumberID() {
 	s.Equal(s.unit, s.connection.AccountID)
 }
 
+// The connection SetupTest makes, with phone_number_id alone and its token saved again, is on
+// revision 4 and has no waba_id: no value for it, not an empty one.
+func (s *WhatsAppChannelSuite) TestAConnectionWithoutAWABAIDIsMadeOnRevision4() {
+	s.Equal(4, s.connection.DefinitionRevision)
+	s.Equal(map[string]string{"phone_number_id": s.unit}, s.connection.Inputs)
+	s.Equal(store.ConnectionConnected, string(s.connection.Status))
+}
+
+// A connection made with the WhatsApp Business Account's id keeps it when its token is saved,
+// and its account is still the number, so the bridge finds it by the number an event names.
+func (s *WhatsAppChannelSuite) TestAConnectionWithAWABAIDKeepsIt() {
+	unit, waba := s.digits(), s.digits()
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections",
+		appOwned("whatsapp", "phone_number_id", unit, "waba_id", waba), &created))
+	s.Equal(4, created.DefinitionRevision)
+	s.Equal(map[string]string{"phone_number_id": unit, "waba_id": waba}, created.Inputs)
+
+	var saved Connection
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+created.ID+"/credentials",
+		map[string]any{"expected_revision": created.Revision, "values": map[string]string{bearer.SuppliedToken: s.token}}, &saved))
+
+	s.Equal(4, saved.DefinitionRevision)
+	s.Equal(map[string]string{"phone_number_id": unit, "waba_id": waba}, saved.Inputs)
+	s.Equal(store.ConnectionConnected, string(saved.Status))
+	s.Equal(unit, saved.AccountID)
+}
+
+// A waba_id that is sent is checked against the manifest's pattern, an empty one included.
+func (s *WhatsAppChannelSuite) TestAWABAIDThatIsNotDigitsIsRefused() {
+	for _, value := range []string{"", "waba-1", "../1"} {
+		status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/connections",
+			appOwned("whatsapp", "phone_number_id", s.digits(), "waba_id", value))
+
+		s.Equal(http.StatusBadRequest, status, value)
+		s.Contains(failure, `input "waba_id": "`+value+`" does not match`, value)
+	}
+}
+
+// The catalog shows which inputs a connection may leave out, so a form can mark waba_id as
+// optional and phone_number_id as required.
+func (s *WhatsAppChannelSuite) TestTheCatalogShowsWABAIDAsOptional() {
+	var connector Connector
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/whatsapp", nil, &connector))
+
+	s.Equal([]ConnectorInput{
+		{Name: "phone_number_id", Pattern: "[0-9]{1,32}"},
+		{Name: "waba_id", Pattern: "[0-9]{1,32}", Optional: true},
+	}, connector.Inputs)
+}
+
+// The control: a connection pinned to revision 3, as every WhatsApp connection made before
+// revision 4 is, still answers from its number. Its token saved again moves it to revision 4
+// with its inputs as they were, as a saved token moves a bearer connection to any latest
+// revision that takes its inputs.
+func (s *WhatsAppChannelSuite) TestARevision3ConnectionAnswersAndMovesToRevision4AsItWas() {
+	s.pinTo(3)
+	person := "16505551234"
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "Is it open on Sunday?")))
+	s.Equal(metaMessage{unit: s.unit, to: "+" + person, kind: "text", text: "Noted."}, s.took(1)[0].withoutAuthorization())
+
+	var pinned Connection
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connections/"+s.connection.ID, nil, &pinned))
+	s.Require().Equal(3, pinned.DefinitionRevision)
+	var saved Connection
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+s.connection.ID+"/credentials",
+		map[string]any{"expected_revision": pinned.Revision, "values": map[string]string{bearer.SuppliedToken: s.token}}, &saved))
+
+	s.Equal(4, saved.DefinitionRevision)
+	s.Equal(map[string]string{"phone_number_id": s.unit}, saved.Inputs)
+	s.Equal(store.ConnectionConnected, string(saved.Status))
+}
+
 // Meta's Verify Token check (hooks): hub.mode subscribe, the app id as the token, and an int
 // to echo, answered as text/plain with nosniff.
 func (s *WhatsAppChannelSuite) TestMetasHandshakeIsAnsweredWithItsChallenge() {
@@ -797,24 +870,26 @@ func (s *WhatsAppChannelSuite) pinToRevision1() {
 	s.pinTo(1)
 }
 
-// pinTo stores the manifest as revision 1 or 2 was and pins the test's connection to it:
-// revision 2 is revision 3 without the photo's file (also[0].media, media_lookup), and
-// revision 1 is revision 2 without its caption entries.
+// pinTo stores the manifest as revision 1, 2 or 3 was and pins the test's connection to it:
+// revision 3 is revision 4 without the waba_id input, revision 2 is revision 3 without the
+// photo's file (also[0].media, media_lookup), and revision 1 is revision 2 without its caption
+// entries.
 func (s *WhatsAppChannelSuite) pinTo(revision int) {
 	ctx := context.Background()
-	raw, err := fs.ReadFile(providers.FS, "whatsapp.yaml")
-	s.Require().NoError(err)
-	// The photo's file with the comment above it, which revision 2 did not have.
-	media := "        media:\n          id: $.entry[*].changes[*].value.messages[*].image.id\n" +
-		"          mime_type: $.entry[*].changes[*].value.messages[*].image.mime_type\n"
-	start, end := strings.Index(string(raw), "        # [image]: id is"), strings.Index(string(raw), media)
-	s.Require().True(start >= 0 && end > start)
-	file := string(raw)[start : end+len(media)]
-	lookup := "    media_lookup:\n      url: https://graph.facebook.com/v25.0/{id}\n      file: $.url\n      host: lookaside.fbsbx.com\n"
-	s.Require().Contains(string(raw), lookup)
-	older := strings.NewReplacer("\nrevision: 3\n", "\nrevision: 2\n", file, "", lookup, "").Replace(string(raw))
-	s.Require().NotContains(older, "media_lookup:")
-	s.Require().NotContains(older, "media:\n")
+	older := string(s.revision3())
+	if revision < 3 {
+		// The photo's file with the comment above it, which revision 2 did not have.
+		media := "        media:\n          id: $.entry[*].changes[*].value.messages[*].image.id\n" +
+			"          mime_type: $.entry[*].changes[*].value.messages[*].image.mime_type\n"
+		start, end := strings.Index(older, "        # [image]: id is"), strings.Index(older, media)
+		s.Require().True(start >= 0 && end > start)
+		file := older[start : end+len(media)]
+		lookup := "    media_lookup:\n      url: https://graph.facebook.com/v25.0/{id}\n      file: $.url\n      host: lookaside.fbsbx.com\n"
+		s.Require().Contains(older, lookup)
+		older = strings.NewReplacer("\nrevision: 3\n", "\nrevision: 2\n", file, "", lookup, "").Replace(older)
+		s.Require().NotContains(older, "media_lookup:")
+		s.Require().NotContains(older, "media:\n")
+	}
 	if revision == 1 {
 		also := ""
 		for _, kind := range []string{"image", "video", "document"} {
@@ -832,6 +907,19 @@ func (s *WhatsAppChannelSuite) pinTo(revision int) {
 			connection.DefinitionRevision = revision
 			return true, nil
 		}))
+}
+
+// revision3 is whatsapp.yaml as revision 3 was: revision 4 without the waba_id input.
+func (s *WhatsAppChannelSuite) revision3() []byte {
+	raw, err := fs.ReadFile(providers.FS, "whatsapp.yaml")
+	s.Require().NoError(err)
+	start := strings.Index(string(raw), "  # The WhatsApp Business Account (WABA) that owns")
+	waba := "  - name: waba_id\n    pattern: \"[0-9]{1,32}\"\n    optional: true\n"
+	end := strings.Index(string(raw), waba)
+	s.Require().True(start >= 0 && end > start)
+	older := strings.NewReplacer("\nrevision: 4\n", "\nrevision: 3\n", string(raw)[start:end+len(waba)], "").Replace(string(raw))
+	s.Require().NotContains(older, "name: waba_id")
+	return []byte(older)
 }
 
 // answersWith makes the test's agent answer with model.

@@ -5061,7 +5061,7 @@ namespace GetStream.VisionAgents.Models
         public string ConnectorId { get; set; } = default!;
 
         /// <summary>
-        /// Values for the connector's inputs, such as a region. One without a default is required, and each must match the connector's enum or pattern.
+        /// Values for the connector's inputs, such as a region. An input without a default is required, unless the connector marks it optional. Each value must match the input's enum or pattern.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("inputs")]
         public System.Collections.Generic.Dictionary<string, string>? Inputs { get; set; } = default!;
@@ -5864,7 +5864,7 @@ namespace GetStream.VisionAgents.Models
     {
 
         /// <summary>
-        /// Used when the connection gives no value. An input without one is required.
+        /// Used when the connection gives no value. An input without a default is required, unless optional is true.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("default")]
         public string? Default { get; set; } = default!;
@@ -5877,6 +5877,12 @@ namespace GetStream.VisionAgents.Models
 
         [System.Text.Json.Serialization.JsonPropertyName("name")]
         public string Name { get; set; } = default!;
+
+        /// <summary>
+        /// If true, a connection can be created without this input. Such a connection has no value for it.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("optional")]
+        public bool? Optional { get; set; } = default!;
 
         /// <summary>
         /// A regular expression the whole value must match.

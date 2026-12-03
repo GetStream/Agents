@@ -3359,7 +3359,7 @@ components:
         inputs:
           additionalProperties:
             type: string
-          description: Values for the connector's inputs, such as a region. One without a default is required, and each must match the connector's enum or pattern.
+          description: Values for the connector's inputs, such as a region. An input without a default is required, unless the connector marks it optional. Each value must match the input's enum or pattern.
           type: object
         label:
           description: A name to tell connections apart by.
@@ -3909,7 +3909,7 @@ components:
     ConnectorInput:
       properties:
         default:
-          description: Used when the connection gives no value. An input without one is required.
+          description: Used when the connection gives no value. An input without a default is required, unless optional is true.
           type: string
         enum:
           description: The values it may take. Absent when a pattern decides.
@@ -3919,6 +3919,9 @@ components:
           type: array
         name:
           type: string
+        optional:
+          description: If true, a connection can be created without this input. Such a connection has no value for it.
+          type: boolean
         pattern:
           description: A regular expression the whole value must match.
           type: string

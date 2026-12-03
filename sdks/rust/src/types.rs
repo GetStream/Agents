@@ -3824,7 +3824,7 @@ pub struct ConnectionRequest {
     pub auth_scheme: ::std::option::Option<::std::string::String>,
     ///A built-in, such as slack, or one of the app's own.
     pub connector_id: ::std::string::String,
-    ///Values for the connector's inputs, such as a region. One without a default is required, and each must match the connector's enum or pattern.
+    ///Values for the connector's inputs, such as a region. An input without a default is required, unless the connector marks it optional. Each value must match the input's enum or pattern.
     #[serde(
         default,
         skip_serializing_if = ":: std :: collections :: BTreeMap::is_empty"
@@ -4520,7 +4520,7 @@ impl ::std::convert::TryFrom<::std::string::String> for ConnectorEventForward {
 ///`ConnectorInput`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq, Default)]
 pub struct ConnectorInput {
-    ///Used when the connection gives no value. An input without one is required.
+    ///Used when the connection gives no value. An input without a default is required, unless optional is true.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub default: ::std::option::Option<::std::string::String>,
     ///The values it may take. Absent when a pattern decides.
@@ -4530,6 +4530,9 @@ pub struct ConnectorInput {
     )]
     pub enum_: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     pub name: ::std::string::String,
+    ///If true, a connection can be created without this input. Such a connection has no value for it.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub optional: ::std::option::Option<bool>,
     ///A regular expression the whole value must match.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub pattern: ::std::option::Option<::std::string::String>,
