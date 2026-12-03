@@ -63,15 +63,16 @@ internal suspend fun <T> Backend.send(
     once: Boolean = false,
     leaving: (Boolean) -> Unit = {},
 ): T? {
-    // Read before the token is, so a refusal is tried again only for whoever it was refused for.
-    val sentFor = user?.id
-    var response = attempt(method, path, query, body, anonymously, once, leaving)
+    // Read once, before the token is: both attempts go as this user, so a refusal is tried again
+    // only for whoever it was refused for, and never as somebody set in between.
+    val who = acting
+    var response = attempt(method, path, query, body, anonymously, once, leaving, who)
     if (anonymously && response.status.value == 401) {
         throw AgentsException.Configuration(ANONYMOUS_GUEST_REFUSED)
     }
-    if (response.status.value == 401 && expireToken(response.call.request.headers[HttpHeaders.Authorization].orEmpty(), sentFor)) {
+    if (response.status.value == 401 && expireToken(response.call.request.headers[HttpHeaders.Authorization].orEmpty(), who?.user?.id)) {
         leaving(false)
-        response = attempt(method, path, query, body, anonymously, once, leaving)
+        response = attempt(method, path, query, body, anonymously, once, leaving, againAs(who))
     }
 
     val text = try {
@@ -114,6 +115,7 @@ private suspend fun Backend.attempt(
     anonymously: Boolean,
     once: Boolean,
     leaving: (Boolean) -> Unit,
+    who: Backend.Identity?,
 ): HttpResponse {
     val headers = if (anonymously) {
         mapOf(
@@ -122,7 +124,7 @@ private suspend fun Backend.attempt(
             "User-Agent" to Backend.USER_AGENT,
         )
     } else {
-        headers()
+        headers(who)
     }
     val url = url(*path.toTypedArray(), query = query)
     leaving(true)

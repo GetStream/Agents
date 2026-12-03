@@ -194,8 +194,12 @@ parsing a message. Every `failure` the SDK publishes is one: `AgentSession.failu
 cause) and `Conversation.failure`, the router's `error` frame as `Reported`.
 `AgentsException.reporting` is how an error becomes one, and a cancellation becomes none. A 401
 with a `TokenProvider` refreshes once and retries once, single-flighted behind a `Mutex`, and
-only while the user set is the one it was sent for (`expireToken(refused, sentFor)`, the user id
-read before the token): a body written for one user is never sent again as the next.
+only while the user set is the one it was sent for (`expireToken(refused, sentFor)`): a body
+written for one user is never sent again as the next. The `Identity` is read once (`acting`) and
+both attempts' `headers(who)` are built from it (the retry from the same user set again with a new
+token, `againAs`), as are `SessionSocket.open`'s two dials, so a `setUser` between the check and
+the retry cannot send it as the new user; the token held
+(`cached`) is kept with whom it was fetched for, and another user's is never used.
 
 A log line names no host or URL. `warn` takes no throwable, since logcat would print its stack
 trace and OkHttp's messages in it name the router's host and port; what failed goes in as

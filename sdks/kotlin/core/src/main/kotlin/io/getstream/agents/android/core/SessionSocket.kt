@@ -110,18 +110,19 @@ internal class SessionSocket(
         if (!phase.compareAndSet(Phase.Idle, Phase.Connecting)) {
             throw AgentsException.Configuration("a session socket is opened once")
         }
-        // Read before the token is, so a refusal is dialled again only for whoever it was refused for.
-        val sentFor = backend.user?.id
+        // Read once, before the token is: both dials go as this user, so a refusal is dialled again
+        // only for whoever it was refused for, and never as somebody set in between.
+        val who = backend.acting
         val ws = try {
             try {
-                connect(resuming)
+                connect(resuming, who)
             } catch (e: AgentsException.Http) {
                 // Refused for its token, the likeliest reason being that it expired: dialled once
                 // more with a fresh one, as a request is. A second refusal is not the token's age,
                 // a socket closed meanwhile is not dialled again, and nor is one whose user was
                 // replaced, which would follow their conversation as somebody else.
-                if (e.status != 401 || phase.get() == Phase.Closed || !backend.expireToken(null, sentFor)) throw e
-                connect(resuming)
+                if (e.status != 401 || phase.get() == Phase.Closed || !backend.expireToken(null, who?.user?.id)) throw e
+                connect(resuming, backend.againAs(who))
             }
         } catch (e: Throwable) {
             // Nothing was opened, so it can be opened again, unless it was closed meanwhile.
@@ -243,8 +244,8 @@ internal class SessionSocket(
      * and a socket it opens after the caller went away is closed, going away rather than
      * normally, as the caller may only have let go of the session.
      */
-    private suspend fun connect(resuming: List<Pair<String, String>>): DefaultClientWebSocketSession {
-        val headers = backend.headers()
+    private suspend fun connect(resuming: List<Pair<String, String>>, who: Backend.Identity?): DefaultClientWebSocketSession {
+        val headers = backend.headers(who)
         val url = backend.socketUrl("v1", "agents", "sessions", sessionId, "events", query = query + resuming)
         val client = backend.http()
         val dialled = CompletableDeferred<DefaultClientWebSocketSession>()

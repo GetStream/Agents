@@ -201,7 +201,8 @@ public class Backend(
     /** What the model is told when one of the app's tools throws. See [StreamAgents.onToolError]. */
     @Volatile internal var onToolError: ((call: AgentEvent.ToolCall, error: Throwable) -> String)? = null
     @Volatile private var identity: Identity? = null
-    @Volatile private var cached: String? = null
+    /** The token held, with whom it was fetched for, so a request pinned to another is never sent with it. */
+    @Volatile private var cached: Held? = null
     /** Held while [cached] is compared and dropped, so a token fetched meanwhile is not. */
     private val tokenHeld = Any()
     /** The store each guest handed out here came from, by guest id, so their token can be renewed through it. */
@@ -233,6 +234,18 @@ public class Backend(
 
     /** Who this is acting for, or null until [setUser]. */
     public val user: User? get() = identity?.user
+
+    /**
+     * Who this is acting for, and how to prove it, as one value: a request reads it once and builds
+     * every attempt's [headers] from it, so a user set in between never has it sent as theirs.
+     */
+    internal val acting: Identity? get() = identity
+
+    /**
+     * Whom a retry of a request first sent as [who] goes as: [who] set again with a new token is
+     * still them, and goes with it; anybody else set since is not, and it goes as [who].
+     */
+    internal fun againAs(who: Identity?): Identity? = identity?.takeIf { it.user.id == who?.user?.id } ?: who
 
     /**
      * Says who this device is acting for, and how to prove it.
@@ -328,7 +341,7 @@ public class Backend(
                     "with apiKey and call setUser",
             )
         }
-        val token = token(who, stale = if (refresh) cached ?: "" else null)
+        val token = token(who, stale = if (refresh) cached?.takeIf { it.who === who }?.token ?: "" else null)
         return StreamCredentials(apiKey, who.user, token)
     }
 
@@ -495,14 +508,16 @@ public class Backend(
      *
      * `X-Stream-Client` names this SDK and its release, which the router counts its requests
      * under, and `User-Agent` names them again for its request log.
+     *
+     * [who] is whom they are for: whoever is set now, or the one a request read before its first
+     * attempt, which its retry goes as too.
      */
-    internal suspend fun headers(): Map<String, String> {
+    internal suspend fun headers(who: Identity? = identity): Map<String, String> {
         val headers = linkedMapOf(
             "Stream-Auth-Type" to "jwt",
             CLIENT_HEADER to CLIENT,
             "User-Agent" to USER_AGENT,
         )
-        val who = identity
         if (customerId.isNotEmpty()) {
             headers["X-Customer-Id"] = customerId
             if (who != null) headers["X-Stream-User-Id"] = who.user.id
@@ -601,7 +616,7 @@ public class Backend(
         synchronized(tokenHeld) {
             // A token fetched since the refused one went out is kept: it is what the refused
             // request is tried again with, and asking again would renew a guest twice.
-            if (held == null || cached == held) cached = null
+            if (held == null || cached?.token == held) cached = null
         }
         return customerId.isEmpty() && apiKey.isNotEmpty() && identity != null
     }
@@ -649,18 +664,25 @@ public class Backend(
         if (client.isInitialized()) client.value.close()
     }
 
-    /** The token held, or a fresh one when the one held is [stale]. */
+    /**
+     * [who]'s token held, or a fresh one when the one held is [stale]. One held for somebody set
+     * since is not theirs: their provider is asked, and what it gives is not kept.
+     */
     private suspend fun token(who: Identity, stale: String? = null): String {
-        if (stale == null) cached?.let { return it }
+        if (stale == null) cached?.takeIf { it.who === who }?.let { return it.token }
         return lock.withLock {
             // Asked once however many requests were waiting for it.
-            cached?.takeIf { it != stale } ?: who.token.token().also {
-                synchronized(tokenHeld) { if (identity === who) cached = it }
+            cached?.takeIf { it.who === who && it.token != stale }?.token ?: who.token.token().also {
+                synchronized(tokenHeld) { if (identity === who) cached = Held(who, it) }
             }
         }
     }
 
-    private class Identity(val user: User, val token: TokenProvider)
+    /** A user and their token provider, as [setUser] was given them. */
+    internal class Identity(val user: User, val token: TokenProvider)
+
+    /** A token, and whom it was fetched for. */
+    private class Held(val who: Identity, val token: String)
 
     private class Built(val opening: Deferred<Any>, val disconnect: suspend (Any) -> Unit)
 }

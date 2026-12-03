@@ -1,5 +1,6 @@
 package io.getstream.agents.android.core
 
+import io.ktor.http.HttpMethod
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicInteger
@@ -240,6 +241,33 @@ class VisionAgentsTest {
         keyed.sessions.query()
 
         assertEquals(listOf("Bearer token-1", "Bearer token-2"), router.requests.map { it.header("Authorization") })
+        keyed.close()
+    }
+
+    /**
+     * Another user set after the refusal was checked, as the retry is about to go out, with their
+     * token already held: the retry is built from the user read before the first attempt.
+     */
+    @Test
+    fun `a request retried as another user signs in goes as the user it was sent for`() = runTest {
+        val keyed = StreamAgents(url = router.url, apiKey = "key-1")
+        keyed.setUser(User("ada")) { "ada" }
+        router.answer = {
+            if (it.header("Authorization") == "Bearer ada" && router.requests.size == 1) {
+                Reply(401, envelope("authentication", "unauthenticated", "expired"))
+            } else {
+                Reply(200, EMPTY_PAGE)
+            }
+        }
+
+        keyed.backend.send<Unit>(HttpMethod.Get, listOf("v1", "agents", "sessions"), null, leaving = { sending ->
+            if (!sending) {
+                keyed.setUser(User("bob")) { "bob" }
+                runBlocking { keyed.backend.headers() }
+            }
+        })
+
+        assertEquals(listOf("Bearer ada", "Bearer ada"), router.requests.map { it.header("Authorization") })
         keyed.close()
     }
 
