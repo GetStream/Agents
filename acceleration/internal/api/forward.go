@@ -228,25 +228,25 @@ func (s *Server) nodeFor(r *http.Request) (string, bool, error) {
 	return address, true, nil
 }
 
-// errDirectorySlow is a request whose node the directory did not name in time. Answered here
-// instead, a request about a session another node runs would be told the session does not exist.
+// errDirectorySlow refuses a request when the directory does not say in time which node answers it.
+// Answering it here instead would tell the caller that a session another node runs does not exist.
 var errDirectorySlow = unavailable("the node that answers this request could not be found in time: try again shortly")
 
-// inDirectoryTime is what read answers within directoryTimeout, and errDirectorySlow once that
-// passes, so a Redis that takes the command and never answers does not hold the caller.
+// inDirectoryTime returns what read answers within directoryTimeout, or errDirectorySlow after that,
+// so a Redis that takes a command and never answers does not hold the caller.
 func inDirectoryTime[T any](ctx context.Context, read func(context.Context) (T, error)) (T, error) {
 	bounded, cancel := context.WithTimeout(ctx, directoryTimeout)
 	defer cancel()
 	answer, err := node.InTime(bounded, func() (T, error) { return read(bounded) })
-	// The error is checked rather than bounded.Err(), since rueidis puts the deadline on the
-	// connection and can give up a moment before bounded ends (pipe.go, v1.0.79).
+	// We check the error rather than bounded.Err(), since rueidis puts the deadline on the connection
+	// and can give up a moment before bounded ends (pipe.go, v1.0.79).
 	if errors.Is(err, context.DeadlineExceeded) {
 		return answer, errDirectorySlow
 	}
 	return answer, err
 }
 
-// nodeInShard is a node of shard (node.Directory.NodeInShard), read within directoryTimeout.
+// nodeInShard returns a node of shard, as node.Directory.NodeInShard does, waiting at most directoryTimeout.
 func (s *Server) nodeInShard(ctx context.Context, shard string) (string, error) {
 	return inDirectoryTime(ctx, func(ctx context.Context) (string, error) { return s.directory.NodeInShard(ctx, shard) })
 }

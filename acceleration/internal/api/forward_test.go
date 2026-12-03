@@ -343,8 +343,8 @@ func (s *ForwardedSessionSuite) TestAMessageNamingNoCustomerIsAnsweredByNeitherT
 		"the session where the message landed answered before the directory did")
 }
 
-// A request about a session that does not run here is refused in time while Redis hangs. Answered
-// here instead, it would be told the session does not exist.
+// A request about a session that does not run here is refused in time while Redis hangs. If this
+// node answered it instead, the caller would be told the session does not exist.
 func (s *ForwardedSessionSuite) TestASessionRequestIsRefusedInTimeWhenTheDirectoryHangs() {
 	proxy, hung, _ := s.nodeOverProxiedDirectory(s.other, nil)
 	proxy.hung.Store(true)
@@ -936,11 +936,11 @@ func (s *RouterSuite) directoryOver(redis rueidis.Client, address string) *node.
 	return directory
 }
 
-// nodeOverProxiedDirectory is another node, dispatching to workers, whose directory reaches Redis
+// nodeOverProxiedDirectory starts another node, dispatching to workers, whose directory reaches Redis
 // through a proxy the test can make hang or lag. Each of adjust changes the node's options.
 //
-// The proxy reaches another Redis database than the one the suite's nodes say where they are in,
-// so asOtherNode is the directory of the node other in that database.
+// The proxy uses a different Redis database from the one the suite's nodes write their claims to,
+// so asOtherNode is a directory that writes claims for the node other into the proxy's database.
 func (s *RouterSuite) nodeOverProxiedDirectory(other *httptest.Server, workers *dispatch.Pool, adjust ...func(*Options)) (proxy *redisProxy, at *httptest.Server, asOtherNode *node.Directory) {
 	proxy, redis := newRedisProxy(s.T())
 	directory := s.directoryOver(redis, "proxied")

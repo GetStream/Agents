@@ -291,7 +291,7 @@ func (s *ForwardedDispatchSuite) TestACallIsNotCarriedToAnotherCustomersWorker()
 }
 
 // A call is answered in time while Redis hangs. Nothing finds the worker on the other node, so the
-// call is refused where it landed, as it is when the directory cannot be read at all.
+// call is refused where it landed, the same as when the directory cannot be read at all.
 func (s *ForwardedDispatchSuite) TestACallIsRefusedInTimeWhenTheDirectoryHangs() {
 	callID := s.holdsANumber()
 	worker := s.waitsOnTheOtherNode()
