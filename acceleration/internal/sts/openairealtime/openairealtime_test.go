@@ -385,26 +385,25 @@ func (s *RealtimeSuite) settled(provider *STS) sts.Usage {
 	return completes[0].Usage
 }
 
-// TestXAIUsageIsReadFromTheTopOfResponseDone: xAI leaves response.usage empty and reports
-// what the reply cost beside it, at the top of the event.
-func (s *RealtimeSuite) TestXAIUsageIsReadFromTheTopOfResponseDone() {
+// TestAnXAIReplyIsBilledByTheAudioXAICountsAndIsNotEstimated: xAI reports no tokens on
+// response.done, only its running total of billable audio at the top of the event. A reply
+// that streamed speech is billed by that total, with no tokens estimated for it.
+func (s *RealtimeSuite) TestAnXAIReplyIsBilledByTheAudioXAICountsAndIsNotEstimated() {
 	provider := s.newProvider(XAI)
-	s.True(provider.Capabilities().Usage)
 
 	var finished serverEvent
 	s.Require().NoError(json.Unmarshal(xaiResponseDone, &finished))
 	provider.handleMessage(created("resp_1"))
+	provider.handleMessage(audioDelta("resp_1", 24_000)) // a second
 	provider.handleMessage(finished)
 
-	s.Equal(sts.Usage{InputTokens: 7, OutputTokens: 119, InputTextTokens: 7, OutputTextTokens: 7, OutputAudioTokens: 112,
-		BilledAudioMs: 2_000, AudioBilled: true},
-		s.settled(provider))
+	s.Equal(sts.Usage{BilledAudioMs: 10_000, AudioBilled: true}, s.settled(provider))
 }
 
 // xaiDone is a reply xAI settled with its running total of billable audio at seconds.
 func xaiDone(id string, seconds float64) serverEvent {
 	return serverEvent{Type: eventResponseDone, Response: &response{ID: id, Status: "completed", Usage: &usage{}},
-		Usage: &usage{OutputTokens: 10, BillableAudioSeconds: &seconds}}
+		Usage: &usage{BillableAudioSeconds: &seconds}}
 }
 
 // TestXAIBillsTheGrowthOfItsBillableAudio uses the totals of a recorded push-to-talk

@@ -617,6 +617,7 @@ func CapabilitiesFor(vendor Vendor, model string) sts.Capabilities {
 			MaxDuration:            60 * time.Minute,
 		}
 	case DialectXAI:
+		// xAI's response.done reports its tokens as zero and bills only the audio it counts.
 		return sts.Capabilities{
 			Text:                   true,
 			Tools:                  true,
@@ -625,7 +626,6 @@ func CapabilitiesFor(vendor Vendor, model string) sts.Capabilities {
 			Endpointing:            true,
 			InstructionsMidSession: true,
 			ToolsMidSession:        true,
-			Usage:                  true,
 			BilledAudio:            true,
 		}
 	case DialectQwen:
