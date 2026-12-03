@@ -239,7 +239,7 @@ type Manager struct {
 
 	mu       sync.Mutex
 	sessions map[Key]*Session
-	// opening holds the ids a Create is opening a session under, until it returns.
+	// opening is the set of ids that a Create is still opening, so a second Create of one of them is refused until the first returns.
 	opening map[Key]struct{}
 	// kickScheduler wakes the scheduled-task worker after a scheduling tool
 	// makes or changes a task (SetSchedulerKick); nil where no worker runs.
@@ -674,8 +674,10 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 				spec.ContextTruncated = spec.ContextTruncated || cut
 			}
 		}
-		// A failed Create closes the session, which lets the conversation go, and then runs this
-		// defer. The conversation is let go once: somebody may have opened it again in between.
+		// A Create that fails after its session exists closes the session, and that close already
+		// releases the conversation (created.closers). This defer runs after it. releaseConv runs
+		// once, since somebody may have reopened the conversation after the first release and a
+		// second release would let go of the reopened one.
 		releaseConv = sync.OnceFunc(conv.Release)
 		defer func() {
 			if !opened {
@@ -765,8 +767,8 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 		releaseCall()
 	})
 	// A session held ends where it closes (Session.counted); one never held ends here,
-	// unless it was turned away for a router shutting down or for a session already held
-	// under its id (a redelivered hook): neither is a session that failed.
+	// unless it was turned away for a router shutting down or for an id that another
+	// customer's session holds: neither is a session that failed.
 	turnedAway := false
 	startup := newStartup(spec, began)
 	defer func() {
@@ -1208,7 +1210,7 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 		fail()
 		return nil, stack.Wrap(errors.New("session: the manager is shut down"))
 	}
-	if held, raced := m.sessions[created.Key()]; raced && !replaces(spec, held) || m.heldByAnother(spec.CustomerID, created.id) {
+	if m.heldByAnother(spec.CustomerID, created.id) {
 		m.mu.Unlock()
 		turnedAway = true
 		created.handedOver.Store(true)
@@ -1843,9 +1845,9 @@ func (m *Manager) Close(id string, owner Owner) (bool, error) {
 	return true, err
 }
 
-// close ends found, reporting whether it was still the session held under its id. Something
-// else may have ended found since it was looked up, and a session reopened under its id since
-// then stays held and keeps its claim.
+// close ends found and reports whether found was still the session registered under its id.
+// If another call ended it first, or a newer session now uses the same id, close leaves that
+// newer session and its claim in the directory alone.
 func (m *Manager) close(found *Session) (bool, error) {
 	done, held := m.take(found)
 	if held {
