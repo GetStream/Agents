@@ -50,8 +50,8 @@ const describeTimeout = 3 * time.Second
 // channel: the ones listed by its whatsapp binding of the thread's connection, when that connection
 // names its WhatsApp Business Account (waba_id). There are none on any other thread. The session
 // offers send_whatsapp_template with them, and Reachable lets a scheduled turn past the window run
-// only when there are some. Each template comes with its text as Meta lists it (described); one
-// Meta did not answer for has only its name and language.
+// only when there are some. Each template comes with its text as Meta lists it, and a template Meta
+// did not answer for has only its name and language.
 func (b *Bridge) Templates(ctx context.Context, customerID, channelID string, bindings []store.ConnectorBinding) ([]whatsapptemplate.Template, error) {
 	// Most configs list no template, so the store is read only for one that does.
 	if !slices.ContainsFunc(bindings, listsTemplates) {
