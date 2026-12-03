@@ -193,9 +193,11 @@ func (s *Server) taskThreadSession(ctx context.Context, delivery scheduledDelive
 	return created, true, nil
 }
 
-// replyFailureKind names why the bridge did not send a reply, with the reasons threadUnreachable
-// records. It returns a fixed word and never the error's text, because a refusal for money can
-// name the API key whose limit is spent (policy.limitRefusal).
+// replyFailureKind names why the bridge did not send a reply, as a word for the log. It returns
+// the scheduling reasons that threadUnreachable records for the same errors, except that a refusal
+// for money is "unpaid" here, where threadUnreachable records the refusal's own code. It returns
+// a fixed word and never the error's text, because a refusal for money can name the API key whose
+// limit is spent (policy.limitRefusal).
 func replyFailureKind(err error) string {
 	switch {
 	case errors.Is(err, store.ErrNoChannelThread):
