@@ -44,6 +44,7 @@ func (s *SessionSuite) TestClosingARetiredSessionLeavesTheOneReopenedUnderItsIDA
 // A session closed by its id ends, and its conversation reopens under the same id: a Create
 // holds the id only while it runs.
 func (s *SessionSuite) TestASessionClosedByItsIDReopensUnderIt() {
+	claims := s.holdsClaims()
 	s.persists()
 	first := s.commands()
 
@@ -53,6 +54,11 @@ func (s *SessionSuite) TestASessionClosedByItsIDReopensUnderIt() {
 	s.True(closed)
 	s.Equal(Ended, first.State())
 	s.False(s.manager.Running(first.Spec().CustomerID, first.ID()))
+	if claims {
+		address, err := s.directory.Node(s.ctx, first.Spec().CustomerID, first.ID())
+		s.Require().NoError(err)
+		s.Empty(address, "the closed session's claim was kept")
+	}
 	reopened, err := s.manager.Create(s.ctx, Spec{
 		ID:                  first.ID(),
 		CustomerID:          "acme",

@@ -114,10 +114,12 @@ func (s *RecordedCreateSuite) TestACreateWhoseAgentCannotBeBuiltClosesItsGuardra
 		return nil, errors.New("the call could not be reached")
 	}
 	judge := s.judging(m)
+	_, err := m.Create(s.ctx, s.spec(Spec{}))
+	s.Require().ErrorContains(err, "the call could not be reached", "a session with no guardrail fails as it did")
 
-	_, err := m.Create(s.ctx, s.spec(Spec{Guardrail: judged}))
+	_, err = m.Create(s.ctx, s.spec(Spec{Guardrail: judged}))
 
-	s.Require().Error(err)
+	s.Require().ErrorContains(err, "the call could not be reached")
 	s.Require().True(judge.opened.Load(), "the guardrail was never opened, so this test shows nothing")
 	s.True(judge.closed.Load(), "the guardrail's model session is still open")
 }
