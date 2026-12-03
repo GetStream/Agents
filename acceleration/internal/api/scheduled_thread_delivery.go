@@ -111,6 +111,11 @@ func (s *Server) deliverOnThread(ctx context.Context, delivery scheduledDelivery
 	// keeps on the thread does not have it, even when its caller declared a tool of the same name,
 	// so its turn would be paid for and reach nobody.
 	if templateOnly && !found.SendsTemplates() {
+		// The delivery opened this session itself, so a failed template lookup (Bridge.Templates)
+		// opened it without the tool. The store may answer on the next attempt, so retry.
+		if opened {
+			return "", "", undelivered(scheduling.ReasonFailed, errors.New("could not read the templates of the thread's line"))
+		}
 		return "", "", undeliveredFinally(scheduling.ReasonOutsideWindow, stack.Wrap(channelbridge.ErrOutsideWindow))
 	}
 	delivery.CommandID = replyCommand(found, delivery.CommandID, delivery.Earlier)

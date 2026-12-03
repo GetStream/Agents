@@ -454,3 +454,22 @@ func (s *WhatsAppChannelSuite) TestAReplyPastTheWindowIsNotSent() {
 	s.Len(s.meta.sent(), 1)
 	s.NotContains(s.logged.String()[logged:], "could not send a reply to its external thread")
 }
+
+// Past the window, a session the delivery opens whose template lookup fails is tried again, since
+// the store may answer the next attempt. Defect caught: the session opened without the tool after
+// a passing store blip, so the run fails with outside_window for good.
+func (s *WhatsAppChannelSuite) TestATaskPastTheWindowWhoseTemplateLookupFailsIsTriedAgain() {
+	task, channel := s.templateTask(s.digits(), "16505551234", confirmationTemplate)
+	s.pastTheWindow(channel)
+	// Reachable reads the line's connection twice, the session's connectors once, and the
+	// template lookup (Bridge.Templates) next.
+	s.failQueriesAfter("id = '"+s.config.Connectors[0].Connection.ConnectionID+"'", 3, 1)
+
+	_, _, err := s.deliverTask(task)
+
+	s.Require().Error(err)
+	var failure *scheduling.Failure
+	s.False(errors.As(err, &failure) && failure.Final, "a final failure: %v", err)
+	s.Zero(s.scheduledTurns())
+	s.Contains(s.logged.String(), "could not read the WhatsApp templates of a thread's line")
+}
