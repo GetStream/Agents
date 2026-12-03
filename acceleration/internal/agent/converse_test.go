@@ -2104,10 +2104,14 @@ func (s *ConverseSuite) TestWordsThatKeepChangingAreStillWaitedOn() {
 	// Only silence runs the patience out. Somebody who is still talking is finishing their
 	// thought, and asking them what they meant is interrupting them to do it.
 	first := s.settle("could you", s.quiet())
+	// The retry is put off for an hour, so only the new words can put anything to the controller.
+	// A retry that fired during the sleep below would put "could you" again ahead of them, and
+	// the ruling for those old words has nothing left to act on.
 	s.converse.Ruled(harness.Decided{
 		CandidateID: first.ID,
 		Disposition: harness.Wait,
 		Floor:       harness.Continue,
+		Again:       time.Hour,
 	}, s.quiet())
 
 	time.Sleep(2 * testPatience)
