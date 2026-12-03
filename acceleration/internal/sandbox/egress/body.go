@@ -11,15 +11,14 @@ import (
 	"time"
 )
 
-// errBodyStalled is a request body in which no byte came for bodyTimeout, or one that fell behind bodyRate.
+// errBodyStalled is returned when a request body sends no byte for bodyTimeout, or falls behind bodyRate.
 var errBodyStalled = errors.New("egress: the request body stopped arriving")
 
-// timedBody is a request body whose every read waits timeout at most for a byte, by the tunnel's read deadline. A
-// read also waits no longer than the body's spare time, so the body keeps up a minimum rate. A read that waits
-// longer cuts the body off: it fails with errBodyStalled, and the deadline is left passed, so the server's drain of
-// the rest of the body fails at once, and the server answers with Connection: close and closes the tunnel
-// (net/http, response.WriteHeader and finishRequest): what the sandbox sends next could be the rest of the body,
-// which it would read as a request.
+// timedBody sets the tunnel's read deadline before every read, so a read waits at most timeout for a byte, and less
+// once the body has fallen behind the minimum rate. A read that runs out of time fails with errBodyStalled and
+// leaves the deadline passed. The server then fails its drain of the rest of the body, answers with
+// Connection: close and closes the tunnel (net/http, response.WriteHeader and finishRequest), because the bytes the
+// sandbox sends next could be the rest of the body, and the server would read them as a request.
 type timedBody struct {
 	io.ReadCloser
 	timeout time.Duration
