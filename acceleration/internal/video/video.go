@@ -70,8 +70,8 @@ var errPrivate = errors.New("video: the URL resolves to an address that is not p
 // the URL, the addresses dialled and the DNS server.
 var ErrFetch = errors.New("video: fetching the clip")
 
-// ErrDecode marks the error when ffmpeg cannot decode a frame of the clip. The error contains the
-// output of ffmpeg. This output can contain the path of the temporary file of the clip.
+// ErrDecode is the error when ffmpeg cannot decode a frame of the clip. The full error also
+// contains the output of ffmpeg, which can contain the path of the temporary file of the clip.
 var ErrDecode = errors.New("video: decode a frame")
 
 // Frame is one moment of a clip.

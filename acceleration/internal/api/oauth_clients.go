@@ -452,8 +452,8 @@ func checkOAuthClient(manifest core.Manifest, sent ConnectorOAuthClientRequest) 
 	return nil
 }
 
-// errClientUnreadable marks the error when the router cannot read or open a stored OAuth client.
-// This error is a failure of the router, not a mistake of the caller.
+// errClientUnreadable is the error when the router cannot read or open the stored OAuth client
+// of a connector. This error is a failure of the router, not a mistake of the caller.
 var errClientUnreadable = errors.New("api: read the stored OAuth client")
 
 // ConnectorClients tells oauth2_code which clients are registered in advance
