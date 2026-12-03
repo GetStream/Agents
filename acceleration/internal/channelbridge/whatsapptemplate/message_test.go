@@ -1,6 +1,7 @@
 package whatsapptemplate
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
@@ -17,11 +18,6 @@ func TestSendFailureSuite(t *testing.T) {
 func (s *SendFailureSuite) TestAClosedWindowAsksForATemplate() {
 	s.Equal(Failure{Message: "WhatsApp refused the message because the person last wrote more than 24 hours ago: " +
 		"send an approved template instead"}, SendFailure(131047))
-}
-
-func (s *SendFailureSuite) TestAMarketingMessageHeldBackWaitsADay() {
-	s.Equal(Failure{Message: "WhatsApp held the template back to protect the person from too many marketing messages: " +
-		"do not send it again for 24 hours"}, SendFailure(131049))
 }
 
 func (s *SendFailureSuite) TestAVariableCountMetaRefusesAsksToReadTheTemplateAgain() {
@@ -45,15 +41,10 @@ func (s *SendFailureSuite) TestADisabledTemplateAsksForAnotherTemplate() {
 }
 
 func (s *SendFailureSuite) TestARateLimitOrAnOutageAsksToTryAgainLater() {
-	for _, code := range []int{4, 80007, 130429, 131056, 131000, 131016} {
+	for _, code := range []int{2, 4, 80007, 130429, 131056, 131000, 131016} {
 		s.Equal(Failure{Message: "WhatsApp could not send the template now: try again in a few minutes"},
 			SendFailure(code), "code %d", code)
 	}
-}
-
-func (s *SendFailureSuite) TestAPersonWhoOptedOutOfMarketingIsNotMessagedAgain() {
-	s.Equal(Failure{Message: "the person has chosen to stop receiving marketing messages from this business on " +
-		"WhatsApp: do not send this person a marketing template again"}, SendFailure(131050))
 }
 
 func (s *SendFailureSuite) TestAMessageWhatsAppCannotDeliverAsksToCheckThePersonsWhatsApp() {
@@ -94,6 +85,9 @@ func (s *SendFailureSuite) TestAValueInTheWrongFormatAsksToCheckEachValue() {
 }
 
 func (s *SendFailureSuite) TestAnyOtherCodeIsNamedAndAsksToSendNoMoreTemplates() {
-	s.Equal(Failure{Message: "WhatsApp refused the template with error code 131037, and the cause is not known: " +
-		"do not send another template"}, SendFailure(131037))
+	// 131049 and 131050 come only for a marketing message, which this package never sends.
+	for _, code := range []int{131037, 131049, 131050} {
+		s.Equal(Failure{Message: fmt.Sprintf("WhatsApp refused the template with error code %d, and the cause is not known: "+
+			"do not send another template", code)}, SendFailure(code), "code %d", code)
+	}
 }

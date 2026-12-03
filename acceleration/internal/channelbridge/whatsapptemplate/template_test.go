@@ -288,19 +288,13 @@ func (s *TemplateSuite) TestAMarketingTemplateWithEveryValueIsRefused() {
 }
 
 func (s *TemplateSuite) TestAnotherCategoryIsRefusedNamingIt() {
+	// "" is what a template with no category key decodes to, since Meta answers a category for every template.
 	for _, category := range []string{"AUTHENTICATION", "TRANSACTIONAL", "utility", ""} {
 		answer := []byte(`{"data":[{"name":"plain","language":"en_US","status":"APPROVED","category":` +
 			strconv.Quote(category) + `,"components":[{"type":"BODY","text":"Hello."}]}]}`)
 		s.Equal(`the template "plain" is in the category "`+category+`", and only utility templates can be sent: `+
 			`use a utility template`, s.refused(s.find(answer, "plain", "en_US"), nil), "category %q", category)
 	}
-}
-
-func (s *TemplateSuite) TestATemplateWithNoCategoryIsRefused() {
-	// Meta answers a category for every template, so a missing one is an answer this package cannot judge.
-	answer := []byte(`{"data":[{"name":"plain","language":"en_US","status":"APPROVED","components":[` +
-		`{"type":"BODY","text":"Hello."}]}]}`)
-	s.Contains(s.refused(s.find(answer, "plain", "en_US"), nil), "only utility templates can be sent")
 }
 
 func (s *TemplateSuite) TestTheCategoryIsCheckedBeforeTheTemplatesParts() {

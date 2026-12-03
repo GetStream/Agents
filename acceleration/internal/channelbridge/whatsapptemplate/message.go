@@ -91,10 +91,6 @@ func SendFailure(code int) Failure {
 		// More than 24 hours have passed since the recipient last replied.
 		return Failure{Message: "WhatsApp refused the message because the person last wrote more than 24 hours ago: " +
 			"send an approved template instead"}
-	case 131049:
-		// Meta held back a marketing message to keep engagement healthy and says to wait at least 24 hours.
-		return Failure{Message: "WhatsApp held the template back to protect the person from too many marketing messages: " +
-			"do not send it again for 24 hours"}
 	case 132000:
 		// The number of values did not match the template's parameters. Fill checked them, so the template most
 		// likely changed on Meta after it was read.
@@ -111,10 +107,6 @@ func SendFailure(code int) Failure {
 		// The template was paused too many times and is disabled for good.
 		return Failure{Message: "the template is disabled on WhatsApp for good because of its low quality: " +
 			"use another template"}
-	case 131050:
-		// The person opted out of marketing messages from the business; Meta says not to retry.
-		return Failure{Message: "the person has chosen to stop receiving marketing messages from this business on " +
-			"WhatsApp: do not send this person a marketing template again"}
 	case 131026:
 		// Meta lists reasons on the recipient's side: not a WhatsApp number, terms not accepted, an old app.
 		return Failure{Message: "WhatsApp could not deliver the message to this person: ask them another way to check " +
@@ -143,8 +135,8 @@ func SendFailure(code int) Failure {
 	case 132012:
 		// "Variable parameter values formatted incorrectly" (support/error-codes, «Other errors»).
 		return Failure{Message: "WhatsApp says a value does not have the format the template needs: " + checkEachValue}
-	case 4, 80007, 130429, 131056, 131000, 131016:
-		// Rate limits, an unknown error and a service that is down for a while. Meta says to try again later for
+	case 2, 4, 80007, 130429, 131056, 131000, 131016:
+		// Rate limits, an unknown error and a service that is down for a while (2 is a temporary downtime). Meta says to try again later for
 		// all of them.
 		return Failure{Message: "WhatsApp could not send the template now: try again in a few minutes"}
 	}
