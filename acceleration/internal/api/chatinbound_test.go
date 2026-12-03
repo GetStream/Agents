@@ -486,7 +486,7 @@ func (s *ChatInboundRefusalSuite) send(request *http.Request) int {
 	return status
 }
 
-// answer is the status and the body the router answers request with.
+// answer sends request and returns the status and the body of the response.
 func (s *ChatInboundRefusalSuite) answer(request *http.Request) (int, string) {
 	request.URL.Host = strings.TrimPrefix(s.router.URL, "http://")
 	response, err := http.DefaultClient.Do(request)

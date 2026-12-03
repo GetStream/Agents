@@ -82,11 +82,13 @@ def sync_detailed(
     """Read the organization's account
 
      The balance, credit, spend, status and tier of the organization of the caller. It also gives the
-    warning threshold and the source of that threshold. It gives what Stream allows the organization. It
-    gives the spend hard limit of Stream on the organization, with the spend of this window. The balance
-    is the value that admission counts, less the work in progress. Thus it agrees with X-Stream-Balance-
-    Micros. If the deployment has no usage service, the router answers 400 not_configured. It gives the
-    same answer for an app in no organization. A suspended organization can also read it.
+    warning threshold and the source of that threshold. It gives the limits that Stream sets for the
+    organization. It gives the spend hard limit of Stream on the organization, with the spend of this
+    window. The balance is the value that admission counts, less the work in progress. The balance
+    agrees with X-Stream-Balance-Micros.
+
+    If the deployment has no usage service, the router answers 400 not_configured. It gives the same
+    answer for an app in no organization. A suspended organization can also use this operation.
 
     Server-side only: a request that is not server-side answers 403 server_side_only.
 
@@ -114,11 +116,13 @@ def sync(
     """Read the organization's account
 
      The balance, credit, spend, status and tier of the organization of the caller. It also gives the
-    warning threshold and the source of that threshold. It gives what Stream allows the organization. It
-    gives the spend hard limit of Stream on the organization, with the spend of this window. The balance
-    is the value that admission counts, less the work in progress. Thus it agrees with X-Stream-Balance-
-    Micros. If the deployment has no usage service, the router answers 400 not_configured. It gives the
-    same answer for an app in no organization. A suspended organization can also read it.
+    warning threshold and the source of that threshold. It gives the limits that Stream sets for the
+    organization. It gives the spend hard limit of Stream on the organization, with the spend of this
+    window. The balance is the value that admission counts, less the work in progress. The balance
+    agrees with X-Stream-Balance-Micros.
+
+    If the deployment has no usage service, the router answers 400 not_configured. It gives the same
+    answer for an app in no organization. A suspended organization can also use this operation.
 
     Server-side only: a request that is not server-side answers 403 server_side_only.
 
@@ -142,11 +146,13 @@ async def asyncio_detailed(
     """Read the organization's account
 
      The balance, credit, spend, status and tier of the organization of the caller. It also gives the
-    warning threshold and the source of that threshold. It gives what Stream allows the organization. It
-    gives the spend hard limit of Stream on the organization, with the spend of this window. The balance
-    is the value that admission counts, less the work in progress. Thus it agrees with X-Stream-Balance-
-    Micros. If the deployment has no usage service, the router answers 400 not_configured. It gives the
-    same answer for an app in no organization. A suspended organization can also read it.
+    warning threshold and the source of that threshold. It gives the limits that Stream sets for the
+    organization. It gives the spend hard limit of Stream on the organization, with the spend of this
+    window. The balance is the value that admission counts, less the work in progress. The balance
+    agrees with X-Stream-Balance-Micros.
+
+    If the deployment has no usage service, the router answers 400 not_configured. It gives the same
+    answer for an app in no organization. A suspended organization can also use this operation.
 
     Server-side only: a request that is not server-side answers 403 server_side_only.
 
@@ -172,11 +178,13 @@ async def asyncio(
     """Read the organization's account
 
      The balance, credit, spend, status and tier of the organization of the caller. It also gives the
-    warning threshold and the source of that threshold. It gives what Stream allows the organization. It
-    gives the spend hard limit of Stream on the organization, with the spend of this window. The balance
-    is the value that admission counts, less the work in progress. Thus it agrees with X-Stream-Balance-
-    Micros. If the deployment has no usage service, the router answers 400 not_configured. It gives the
-    same answer for an app in no organization. A suspended organization can also read it.
+    warning threshold and the source of that threshold. It gives the limits that Stream sets for the
+    organization. It gives the spend hard limit of Stream on the organization, with the spend of this
+    window. The balance is the value that admission counts, less the work in progress. The balance
+    agrees with X-Stream-Balance-Micros.
+
+    If the deployment has no usage service, the router answers 400 not_configured. It gives the same
+    answer for an app in no organization. A suspended organization can also use this operation.
 
     Server-side only: a request that is not server-side answers 403 server_side_only.
 

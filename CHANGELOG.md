@@ -2,7 +2,7 @@
 
 ## Breaking Changes
 
-- Router API: a resource that does not exist answers 404 `not_found`. The 22 `*_not_found` codes are gone, `session_not_found` included. `not_found` also replaces `telephony_not_suspended`. A feature that the deployment does not have answers 400 `not_configured`. This replaces `modality_not_routed` and `billing_not_enabled`. A request that conflicts with the state of a resource answers 409 `conflict` or 409 `no_limit`. `tier_limit_reached` is always a 400.
+- Router API: a request for a resource that does not exist gets 404 `not_found`. The router no longer sends the 22 `*_not_found` codes, including `session_not_found`. `not_found` also replaces `telephony_not_suspended`. A request for a feature that the deployment does not have gets 400 `not_configured`. This code replaces `modality_not_routed` and `billing_not_enabled`. A request that conflicts with the state of a resource gets 409 `conflict` or 409 `no_limit`. `tier_limit_reached` is always a 400. In the generated Go SDK, 9 response types no longer have `JSON404` and `GetJSON404()`: `GetAccountResponse`, `ListCreditsResponse`, `ListUsageEventsResponse`, `ListTeamsResponse`, `ListProvidersResponse`, `ListRoutesResponse`, `SearchPhoneNumbersResponse`, `BuyPhoneNumberResponse` and `AnswerConversationToolApprovalResponse`.
 - JavaScript SDK: `sessions.resume(id, options)` is `sessions.attach(id, options)`, and `Agent.resume` is `Agent.attach`, the name Swift and Kotlin give it; their options are `AttachOptions`, with `ResumeOptions` kept as a deprecated alias. They do what `resume` did: an ended conversation is carried on with the tools and `tool_timeout_ms` given, and a live one is followed as it is.
 
 ## New Features

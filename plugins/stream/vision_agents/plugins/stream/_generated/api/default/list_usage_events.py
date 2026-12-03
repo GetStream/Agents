@@ -145,13 +145,16 @@ def sync_detailed(
     """List the usage events
 
      Each unit of work that the router recorded for the calling app, newest first. With
-    scope=organization, the list has the work of each app of the organization. app_id narrows it to one
-    app. The order is by the time of the work, then by usage_id. Each event names the user, the work,
-    the quantity and the charge to the organization. Narrow the list by from and to, meter, origin,
-    user_id, and team or category. For the next page, send the filters again with cursor. Work gets to
-    the list after the router sends it to the usage service. Thus the newest work can appear after a
-    short time. If the deployment has no usage service, the router answers 400 not_configured. It gives
-    the same answer for an app in no organization. A suspended organization can also read it.
+    scope=organization, the list has the work of each app of the organization. Use app_id to narrow the
+    list to one app. The order is by the time of the work, then by usage_id. Each event gives the user,
+    the work, the quantity and the charge to the organization.
+
+    Narrow the list by from and to, meter, origin, user_id, and team or category. For the next page,
+    send the filters again with cursor. Work gets to the list after the router sends it to the usage
+    service. The newest work can appear after a short delay.
+
+    If the deployment has no usage service, the router answers 400 not_configured. It gives the same
+    answer for an app in no organization. A suspended organization can also use this operation.
 
     Server-side only: a request that is not server-side answers 403 server_side_only.
 
@@ -221,13 +224,16 @@ def sync(
     """List the usage events
 
      Each unit of work that the router recorded for the calling app, newest first. With
-    scope=organization, the list has the work of each app of the organization. app_id narrows it to one
-    app. The order is by the time of the work, then by usage_id. Each event names the user, the work,
-    the quantity and the charge to the organization. Narrow the list by from and to, meter, origin,
-    user_id, and team or category. For the next page, send the filters again with cursor. Work gets to
-    the list after the router sends it to the usage service. Thus the newest work can appear after a
-    short time. If the deployment has no usage service, the router answers 400 not_configured. It gives
-    the same answer for an app in no organization. A suspended organization can also read it.
+    scope=organization, the list has the work of each app of the organization. Use app_id to narrow the
+    list to one app. The order is by the time of the work, then by usage_id. Each event gives the user,
+    the work, the quantity and the charge to the organization.
+
+    Narrow the list by from and to, meter, origin, user_id, and team or category. For the next page,
+    send the filters again with cursor. Work gets to the list after the router sends it to the usage
+    service. The newest work can appear after a short delay.
+
+    If the deployment has no usage service, the router answers 400 not_configured. It gives the same
+    answer for an app in no organization. A suspended organization can also use this operation.
 
     Server-side only: a request that is not server-side answers 403 server_side_only.
 
@@ -292,13 +298,16 @@ async def asyncio_detailed(
     """List the usage events
 
      Each unit of work that the router recorded for the calling app, newest first. With
-    scope=organization, the list has the work of each app of the organization. app_id narrows it to one
-    app. The order is by the time of the work, then by usage_id. Each event names the user, the work,
-    the quantity and the charge to the organization. Narrow the list by from and to, meter, origin,
-    user_id, and team or category. For the next page, send the filters again with cursor. Work gets to
-    the list after the router sends it to the usage service. Thus the newest work can appear after a
-    short time. If the deployment has no usage service, the router answers 400 not_configured. It gives
-    the same answer for an app in no organization. A suspended organization can also read it.
+    scope=organization, the list has the work of each app of the organization. Use app_id to narrow the
+    list to one app. The order is by the time of the work, then by usage_id. Each event gives the user,
+    the work, the quantity and the charge to the organization.
+
+    Narrow the list by from and to, meter, origin, user_id, and team or category. For the next page,
+    send the filters again with cursor. Work gets to the list after the router sends it to the usage
+    service. The newest work can appear after a short delay.
+
+    If the deployment has no usage service, the router answers 400 not_configured. It gives the same
+    answer for an app in no organization. A suspended organization can also use this operation.
 
     Server-side only: a request that is not server-side answers 403 server_side_only.
 
@@ -366,13 +375,16 @@ async def asyncio(
     """List the usage events
 
      Each unit of work that the router recorded for the calling app, newest first. With
-    scope=organization, the list has the work of each app of the organization. app_id narrows it to one
-    app. The order is by the time of the work, then by usage_id. Each event names the user, the work,
-    the quantity and the charge to the organization. Narrow the list by from and to, meter, origin,
-    user_id, and team or category. For the next page, send the filters again with cursor. Work gets to
-    the list after the router sends it to the usage service. Thus the newest work can appear after a
-    short time. If the deployment has no usage service, the router answers 400 not_configured. It gives
-    the same answer for an app in no organization. A suspended organization can also read it.
+    scope=organization, the list has the work of each app of the organization. Use app_id to narrow the
+    list to one app. The order is by the time of the work, then by usage_id. Each event gives the user,
+    the work, the quantity and the charge to the organization.
+
+    Narrow the list by from and to, meter, origin, user_id, and team or category. For the next page,
+    send the filters again with cursor. Work gets to the list after the router sends it to the usage
+    service. The newest work can appear after a short delay.
+
+    If the deployment has no usage service, the router answers 400 not_configured. It gives the same
+    answer for an app in no organization. A suspended organization can also use this operation.
 
     Server-side only: a request that is not server-side answers 403 server_side_only.
 

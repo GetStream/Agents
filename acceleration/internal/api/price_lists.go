@@ -1057,7 +1057,7 @@ func (s *Server) registerPriceLists(api huma.API) {
 		Method:      http.MethodGet,
 		Path:        "/v1/manage/price-lists/changes/{name}",
 		Summary:     "Read a price change",
-		Description: "The change with the entries it wrote. A name nobody made is a 404 `not_found`." + priceListNote,
+		Description: "The change and its entries. A name that no change has is a 404 `not_found`." + priceListNote,
 		Tags:        []string{staffTag},
 		Security:    manageSecurity,
 		Responses:   map[string]*huma.Response{"200": {Description: "The price change"}},

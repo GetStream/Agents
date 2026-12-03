@@ -434,7 +434,7 @@ func (s *TwilioEventsSuite) TestOnlyASidUpToTheLimitIsMarked() {
 	s.Zero(found)
 }
 
-// Without the public URL, no signature that Twilio made can match. Thus the router answers that
+// Without the public URL, no signature that Twilio made can match. The router answers that
 // Twilio events are not configured. It does not refuse each alert as unsigned.
 func (s *TwilioEventsSuite) TestWithoutAPublicURLNoEventIsCounted() {
 	public := s.router.publicURL

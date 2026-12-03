@@ -190,17 +190,18 @@ type teamsResponse struct {
 
 func (s *Server) registerAccount(api huma.API) {
 	serverSide := "\n\nServer-side only: a request that is not server-side answers 403 server_side_only."
-	notEnabled := " If the deployment has no usage service, the router answers 400 not_configured. " +
-		"It gives the same answer for an app in no organization. A suspended organization can also read it."
+	notEnabled := "\n\nIf the deployment has no usage service, the router answers 400 not_configured. " +
+		"It gives the same answer for an app in no organization. A suspended organization can also use " +
+		"this operation."
 	errs := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusServiceUnavailable}
 	register(api, huma.Operation{
 		OperationID: "getAccount", Method: http.MethodGet, Path: "/v1/account",
 		Summary: "Read the organization's account",
 		Description: "The balance, credit, spend, status and tier of the organization of the caller. It also gives " +
-			"the warning threshold and the source of that threshold. It gives what Stream allows the organization. " +
-			"It gives the spend hard limit of Stream on the organization, with the spend of this window. The " +
-			"balance is the value that admission counts, less the work in progress. Thus it agrees with " +
-			"X-Stream-Balance-Micros." + notEnabled + serverSide,
+			"the warning threshold and the source of that threshold. It gives the limits that Stream sets for the " +
+			"organization. It gives the spend hard limit of Stream on the organization, with the spend of this " +
+			"window. The balance is the value that admission counts, less the work in progress. The balance " +
+			"agrees with X-Stream-Balance-Micros." + notEnabled + serverSide,
 		Errors: errs,
 	}, s.getAccount)
 	register(api, huma.Operation{
@@ -213,12 +214,12 @@ func (s *Server) registerAccount(api huma.API) {
 		OperationID: "listUsageEvents", Method: http.MethodGet, Path: "/v1/usage/events",
 		Summary: "List the usage events",
 		Description: "Each unit of work that the router recorded for the calling app, newest first. With " +
-			"scope=organization, the list has the work of each app of the organization. app_id narrows it to " +
-			"one app. The order is by the time of the work, then by usage_id. Each event names the user, the work, " +
-			"the quantity and the charge to the organization. Narrow the list by from and to, meter, origin, " +
-			"user_id, and team or category. For the next page, send the filters again with cursor. Work gets to " +
-			"the list after the router sends it to the usage service. Thus the newest work can appear after a " +
-			"short time." + notEnabled + serverSide,
+			"scope=organization, the list has the work of each app of the organization. Use app_id to narrow " +
+			"the list to one app. The order is by the time of the work, then by usage_id. Each event gives the " +
+			"user, the work, the quantity and the charge to the organization.\n\n" +
+			"Narrow the list by from and to, meter, origin, user_id, and team or category. For the next page, " +
+			"send the filters again with cursor. Work gets to the list after the router sends it to the usage " +
+			"service. The newest work can appear after a short delay." + notEnabled + serverSide,
 		Errors: errs,
 	}, s.listUsageEvents)
 	list := huma.Operation{
@@ -415,8 +416,8 @@ func usageEventOf(event usage.CustomerUsageEvent) UsageEvent {
 	return listed
 }
 
-// usageFailure is the answer to a read of the usage service that got no result. With no usage
-// service, it is a 400 not_configured. Otherwise it is a 503, and it logs what the read was for.
+// usageFailure returns the error for a failed request to the usage service. With no usage
+// service, it returns 400 not_configured. Otherwise it logs the request and returns 503.
 func (s *Server) usageFailure(err error, read, organization string) error {
 	if err == nil {
 		return errBillingNotEnabled

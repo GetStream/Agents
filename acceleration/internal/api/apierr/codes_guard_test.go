@@ -19,9 +19,9 @@ type codeUse struct {
 	code      string
 }
 
-// A 404 tells the caller that the resource does not exist. Another code on a 404 makes the
+// A 404 means that the resource does not exist. Another code on a 404 makes the
 // caller read two codes for one case.
-func (s *APIErrSuite) TestA404HasNoCodeButNotFound() {
+func (s *APIErrSuite) TestA404HasOnlyTheCodeNotFound() {
 	uses := s.codeUses()
 
 	var found []string

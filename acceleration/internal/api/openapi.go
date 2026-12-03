@@ -131,7 +131,9 @@ var sharedResponses = map[string]string{
 }
 
 var responseDescriptions = map[string]string{
-	"BadRequest":   "The request was malformed",
+	"BadRequest": "The router refused the request. The code gives the reason. For a field that is " +
+		"not valid, the code is validation_failed. For a feature that this deployment does not " +
+		"have, the code is not_configured. The description of ErrorDetail.code gives the other codes.",
 	"Unauthorized": "The customer header is missing",
 	"PaymentRequired": "The organization may not spend money now, so work that costs money is " +
 		"refused: its credit is spent (insufficient_credits), its spend hard limit for the day " +

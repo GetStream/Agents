@@ -169,10 +169,10 @@ the other commands that read them there.
 | `TWILIO_ACCOUNT_SID`    | Twilio credentials, for buying and operating numbers. A call to `/v1/phone/hooks/twilio` that names another account is hung up |
 | `TWILIO_AUTH_TOKEN`     | Twilio credentials. With `TWILIO_API_KEY_SID` set, that key's secret |
 | `TWILIO_API_KEY_SID`    | Optional Twilio API key (SK...). Requests are signed with it instead of the account SID |
-| `TWILIO_WEBHOOK_AUTH_TOKEN` | The Auth Token of the Twilio account whose webhooks the router checks (`X-Twilio-Signature`). The router uses it only to check signatures. It checks the Monitor alerts and usage-trigger callbacks sent to `/v1/phone/hooks/twilio/events`. It also checks the calls sent to `/v1/phone/hooks/twilio`. Twilio signs each of them over `ROUTER_PUBLIC_URL` and the path. If this token or `ROUTER_PUBLIC_URL` is missing, both routes answer 400 `not_configured`. Then you cannot attach a Twilio number. The voice URL of an attached number is `ROUTER_PUBLIC_URL` and `/v1/phone/hooks/twilio`, by POST. For a Twilio attach, `ROUTER_PUBLIC_URL` must be an https address. Thus a local router on `http://localhost` refuses the attach. The router answers each `CallSid` once, and keeps a mark in Redis for a week. It hangs up a copy of a call, unless the first answer did not get to Twilio. Without Redis, the router hangs up each call. A token with whitespace stops the router at start |
+| `TWILIO_WEBHOOK_AUTH_TOKEN` | The Auth Token of the Twilio account whose webhooks the router checks (`X-Twilio-Signature`). The router uses it only to check signatures. It checks the calls to `/v1/phone/hooks/twilio` and the account events to `/v1/phone/hooks/twilio/events`. Twilio signs each request over `ROUTER_PUBLIC_URL` and the path. Without this token or `ROUTER_PUBLIC_URL`, both routes answer 400 `not_configured`. You also cannot attach a Twilio number. The voice URL of an attached number is `ROUTER_PUBLIC_URL` and `/v1/phone/hooks/twilio`, by POST. For a Twilio attach, `ROUTER_PUBLIC_URL` must be an https address. A local router on `http://localhost` refuses the attach. The router answers each `CallSid` once. It keeps a mark in Redis for one week. It hangs up a copy of a call, unless the first answer did not get to Twilio. Without Redis, the router hangs up each call. A token with whitespace stops the router at start |
 | `TELNYX_API_KEY`        | Telnyx credentials                                         |
 | `TELNYX_CONNECTION_ID`  | The Telnyx TeXML application numbers and calls are on. Calls to the webhook from any other application are hung up |
-| `TELNYX_PUBLIC_KEY`     | The public key of Telnyx (base64). The router uses it to check the calls that Telnyx sends to `/v1/phone/hooks/telnyx`. It also checks the account events that Telnyx sends to `/v1/phone/hooks/telnyx/events`. Without the key, both routes answer 400 `not_configured`. Thus the router answers no call to a Telnyx number. The router answers each call once. It keeps the `CallSid` of the call in Redis for 11 minutes and hangs up a repeat. The router answers a repeat only when the first answer did not send, or when Telnyx ended the request first. Without Redis, the router hangs up each call. Telnyx numbers also need a key encryption keyring (`ROUTER_DEV_KEK` locally, `ROUTER_AUTH_KEK_V<n>_WRAPPED` hosted). Without a keyring, you cannot attach a Telnyx number |
+| `TELNYX_PUBLIC_KEY`     | The public key of Telnyx (base64). The router uses it to check the calls to `/v1/phone/hooks/telnyx` and the account events to `/v1/phone/hooks/telnyx/events`. Without the key, both routes answer 400 `not_configured`. The router then answers no call to a Telnyx number. The router answers each `CallSid` once. It keeps a mark in Redis for 11 minutes. It hangs up a repeat of the call. It answers a repeat only when the first answer did not send, or when Telnyx ended the request first. Without Redis, the router hangs up each call. Telnyx numbers also need a key encryption keyring (`ROUTER_DEV_KEK` locally, `ROUTER_AUTH_KEK_V<n>_WRAPPED` hosted). Without a keyring, you cannot attach a Telnyx number |
 | `DEEPGRAM_API_KEY`      | Deepgram Flux credentials                                  |
 | `CARTESIA_API_KEY`      | Cartesia credentials, used by Sonic and the Ink 2 transcriber |
 | `CARTESIA_VOICE_ID`     | Optional default voice; a built-in one is used when unset  |
@@ -770,19 +770,27 @@ the same operations for support under `/v1/manage/spend/limits`, with the manage
 `organization_id`; what they write is the customer's.
 
 A grant is a one-time amount that one subject can spend past its own limits.
-`POST /v1/spend/limits/grants` makes a grant, `GET` on the same path lists the grants, and
-`POST /v1/spend/limits/grants/{grant_id}/revoke` ends a grant. When one of the limits of the
-subject is spent, the router admits its work on a grant. It uses the grant that expires first.
-This continues until the grant is empty, expires or somebody revokes it. A grant expires at most
-366 days away. The next midnight UTC gives "more for today". A grant lifts only the limits of its
-subject. A limit of a parent, the credit and the spend hard limit of the operator still refuse
-work. Work that the router admits on a grant takes its full cost from the grant. The row of that
-work names the grant (`requests.limit_grants`). The writer adds each row that it writes to the
-`used_micros` of the grant once (`limit_grant_uses`, by usage ID). A reconcile every 10 minutes
-counts a row that a router did not count before it stopped. A subject must have a limit to get a
-grant (409 `no_limit`). An organization has at most 20 live grants (409 `too_many_grants`). A
-grant that is empty does not count. `getLimitUsage` lists the live grants of the subject. For each
-window, it tells when the work of the subject uses a grant.
+
+- `POST /v1/spend/limits/grants` makes a grant.
+- `GET /v1/spend/limits/grants` lists the grants.
+- `POST /v1/spend/limits/grants/{grant_id}/revoke` ends a grant.
+- When one of the limits of the subject is spent, the router admits its work on a grant.
+- The router uses the grant that expires first.
+- The router uses a grant until it has no amount left, expires, or somebody revokes it.
+- A grant expires at most 366 days away.
+- To give extra spend for one day, set `expires_at` to the next midnight UTC.
+- A grant lifts only the limits of its subject.
+- A limit of a parent, the credit and the spend hard limit of the operator still refuse work.
+- Work that the router admits on a grant takes its full cost from the grant.
+- The row of that work names the grant (`requests.limit_grants`).
+- The writer adds each row that it writes to the `used_micros` of the grant once
+  (`limit_grant_uses`, by usage ID).
+- Every 10 minutes, the router counts the rows that a stopped router did not count.
+- A subject must have a limit to get a grant (409 `no_limit`).
+- An organization has at most 20 live grants (409 `too_many_grants`).
+- A grant that has no amount left does not count.
+- `getLimitUsage` lists the live grants of the subject.
+- `getLimitUsage` shows, for each window, when the work of the subject uses a grant.
 
 The organization and app budgets that policies held moved into this table: each became the
 organization's or the app's own limit on its interval, an app's under the organization it was
@@ -801,17 +809,21 @@ What an organization's own dashboard reads about its money, server-side only:
 
 The first two and `listUsageEvents` read the customer view of the usage service with the ingest
 token. If there is no usage service, they answer 400 `not_configured`. They give the same
-answer for an app in no organization. For a server-side caller, the `origin` and `user_id` query
-parameters are filters there, as on `getSpend`. `origin` tells who started the work. It is a
-public API key, or the origin of work that no key started (`hook:chat`, `phone:inbound`,
-`job:<name>`). Each `UsageEvent` gives it as `origin`. The router refuses the old name
-`api_key_id` with a 400 that names `origin`. Thus a caller that still sends it never reads the
-events of all keys as the events of one key. In the query of the limits list, the grants list
-and usage, a key has the name `api_key_id`. `api_key` in the query
-is the credential of the caller. The proxy of Stream requires it on each call. `user_id` in the
-query only names the person that a backend acts for. No account read uses it. With no usage
-service, `listTeams` adds the request rows of this month. Staff read the teams of any
-organization with `GET /v1/manage/teams?organization_id=` (`manageListTeams`).
+answer for an app in no organization. With no usage service, `listTeams` adds the request rows
+of this month. Staff read the teams of any organization with
+`GET /v1/manage/teams?organization_id=` (`manageListTeams`).
+
+For a server-side caller, the `origin` and `user_id` query parameters are filters there, as on
+`getSpend`. `origin` contains the key or the source that started the work. It is a public API
+key, or the origin of work that no key started (`hook:chat`, `phone:inbound`, `job:<name>`).
+Each `UsageEvent` gives the same value in `origin`. The router refuses the old name `api_key_id`
+with a 400 that names `origin`. A caller that still sends `api_key_id` cannot read the events of
+all keys as the events of one key.
+
+In the query of the limits list, the grants list and usage, a key has the name `api_key_id`.
+`api_key` in the query is the credential of the caller. The proxy of Stream requires `api_key`
+on each call. `user_id` in the query only names the person that a backend acts for. No account
+read uses `user_id`.
 
 `getSpend` (`GET /v1/stats/spend`) also groups by who asked: `group_by=who:app`, `who:origin`
 (its old name `who:api_key` is refused), `who:user`, `who:team` (work with no
