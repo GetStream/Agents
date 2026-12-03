@@ -135,7 +135,8 @@ jobs:
           GOEXPERIMENT: simd
 
       # .golangci.yml at the root says which linters run: for now code nothing uses and
-      # parameters nothing reads, the warnings gopls shows in an editor. The integration tag
+      # parameters nothing reads. It catches most, not all, of what gopls shows in an editor
+      # (.golangci.yml says what it misses). The integration tag
       # is on because many test helpers are used only by integration tests, and the load
       # benchmark's transport is real only under webrtc. It is built with this job's Go: a
       # release binary built with an older Go refuses a module that needs a newer one.
