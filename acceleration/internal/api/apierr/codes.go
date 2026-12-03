@@ -69,12 +69,13 @@ const (
 	CodeUserLimitReached    = "user_limit_reached"
 	// Work the organization's tier limits refuse, with the limit in ErrorDetail.Limit.
 	CodeTierLimitReached = "tier_limit_reached"
-	// CodeSpendCheckUnavailable is billable work refused while this router cannot share what it
-	// holds with the others (internal/api/refusal).
+	// CodeSpendCheckUnavailable is for billable work that this router refuses because it cannot
+	// share the spend of the organization with the other routers (internal/api/refusal).
 	CodeSpendCheckUnavailable = "spend_check_unavailable"
-	// A policy that still sends a budget, which spend limits replaced (policies.go).
+	// CodeBudgetMoved is for a policy that sends a budget. Spend limits replaced budgets (policies.go).
 	CodeBudgetMoved = "budget_moved"
-	// A number another app holds where this one's lines are made (phone.go).
+	// CodePhoneNumberHeldElsewhere is for a number that another app holds. This app cannot add the
+	// number to its SIP trunk or call from it (phone.go).
 	CodePhoneNumberHeldElsewhere = "phone_number_held_elsewhere"
 	// The codes the limits operations answer beside the shared ones.
 	CodeLimitAboveParent = "limit_above_parent"
