@@ -657,6 +657,32 @@ func (s *StoreSuite) TestManyRoutersPlacingAtOnceKeepToTheLimit() {
 	s.EqualValues(3, placed.Load())
 }
 
+// A Redis Cluster refuses a script whose keys sit in different slots, and an organization's
+// counts and the organizations a shard holds counts of are keys of different slots.
+func (s *StoreSuite) TestARouterOnAClusterKeepsToItsOrganizationsCallsAtOnce() {
+	router := s.clusterRouter("us-east4")
+	organization := newID()
+	client := router.cache.Client()
+	slots := map[int64]bool{}
+	for _, key := range []string{openLegsKey(organization), openLegsShardKey(router.ShardName())} {
+		slot, err := client.Do(s.ctx, client.B().ClusterKeyslot().Key(key).Build()).AsInt64()
+		s.Require().NoError(err)
+		slots[slot] = true
+	}
+	s.Require().Len(slots, 2, "the keys sit in different slots")
+
+	s.Require().NoError(s.placeWithin(router, organization, 2))
+	s.Require().NoError(s.placeWithin(router, organization, 2))
+	count, err := client.Do(s.ctx, client.B().Hget().Key(openLegsKey(organization)).Field(router.ShardName()).Build()).ToString()
+	s.Require().NoError(err)
+	s.True(strings.HasPrefix(count, "2 "), "other shards read the two placed legs, not %q", count)
+	s.Require().ErrorIs(s.placeWithin(router, organization, 2), ErrCallsAtOnce)
+
+	held, err := client.Do(s.ctx, client.B().Smembers().Key(openLegsShardKey(router.ShardName())).Build()).AsStrSlice()
+	s.Require().NoError(err)
+	s.Contains(held, organization, "Heal finds the organization")
+}
+
 // holdPlacing holds, from a connection of its own, the lock each organization's calls are placed
 // under, until the release it returns is called.
 func (s *StoreSuite) holdPlacing(organizations ...string) (release func()) {

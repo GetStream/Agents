@@ -31,6 +31,21 @@ func (s *Script) Exec(ctx context.Context, client rueidis.Client, keys, args []s
 	return s.lua.Exec(ctx, client, keys, args)
 }
 
+// ExecAlong runs the script once in the same round trip as along, which runs whether or not
+// the script does, and a second round trip only when Redis did not have the script. The answers
+// are the script's, then along's in order. On a Redis Cluster the script's keys share a slot,
+// and along may write keys of any slot.
+func (s *Script) ExecAlong(ctx context.Context, client rueidis.Client, keys, args []string, along ...rueidis.Completed) []rueidis.RedisResult {
+	commands := append(rueidis.Commands{
+		client.B().Evalsha().Sha1(s.sha1).Numkeys(int64(len(keys))).Key(keys...).Arg(args...).Build(),
+	}, along...)
+	results := client.DoMulti(ctx, commands...)
+	if redisErr, ok := rueidis.IsRedisErr(results[0].Error()); ok && redisErr.IsNoScript() {
+		results[0] = client.Do(ctx, client.B().Eval().Script(s.source).Numkeys(int64(len(keys))).Key(keys...).Arg(args...).Build())
+	}
+	return results
+}
+
 // ExecMulti runs the script once per call, in one round trip, and a second only for the calls
 // Redis did not have the script for. The answers are in the order of the calls.
 func (s *Script) ExecMulti(ctx context.Context, client rueidis.Client, calls ...rueidis.LuaExec) []rueidis.RedisResult {
