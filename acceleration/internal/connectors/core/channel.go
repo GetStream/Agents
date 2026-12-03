@@ -154,6 +154,13 @@ type MessageKind struct {
 	// value of the message, as Text does, with no [*] past Each. It is the kind's files in place
 	// of MessageRule.Media's. Absent: the block's.
 	Media *MediaRule `yaml:"media,omitempty" json:"media,omitempty"`
+	// Requires names an input a connection must have a value for to take a message of this
+	// kind, such as WhatsApp's waba_id for a tap on a template's button: a connection without
+	// one cannot send templates, so a tap there answers a template the customer's own backend
+	// sent. The bridge drops such a message, so the customer's destinations of unhandled
+	// events get it. A build from before Requires (a rollback) ignores it and takes the
+	// message on every connection.
+	Requires string `yaml:"requires,omitempty" json:"requires,omitempty"`
 }
 
 // MediaRule is where each file of a message is: URL and MIMEType are paths through the same
@@ -451,6 +458,14 @@ type ChannelMessage struct {
 	// Direct is whether the message has messages.addressed.match, which addresses it
 	// whatever its text says.
 	Direct bool
+	// Requires is the input the also kind that read the message requires (MessageKind.Requires).
+	Requires string
+}
+
+// TakenBy is whether a connection with these inputs takes the message: false when the kind
+// that read it requires an input the connection has no value for.
+func (m ChannelMessage) TakenBy(inputs map[string]string) bool {
+	return m.Requires == "" || inputs[m.Requires] != ""
 }
 
 // ReplyValues is what one reply is sent with.
@@ -668,6 +683,9 @@ func (m Manifest) checkChannel(fail func(field, format string, args ...any), inp
 				checkPath(field+".media."+name, source)
 			}
 			checkPath(field+".media.mime_type", media.MIMEType)
+		}
+		if _, ok := inputs[kind.Requires]; kind.Requires != "" && !ok {
+			fail(field+".requires", "%q is not one of the manifest's inputs", kind.Requires)
 		}
 	}
 	if lookup := msgs.MediaLookup; lookup != nil {
@@ -1076,7 +1094,8 @@ func (rule MessageRule) read(root any, bound []int) (message ChannelMessage, ski
 	// a caption that is an object, leaves it out as before instead of failing the delivery
 	// with the messages beside it, as media leaves out a file it cannot read.
 	// kindMedia is the also entry's media rule, when it has one, and file what it found.
-	caption := ""
+	// requires is the input the also entry requires, for the bridge to check.
+	caption, requires := "", ""
 	var kindMedia *MediaRule
 	var file []Media
 	if differs != "" {
@@ -1086,6 +1105,7 @@ func (rule MessageRule) read(root any, bound []int) (message ChannelMessage, ski
 			}
 			caption, _, _ = readPath(root, kind.Text, bound)
 			kindMedia, file = kind.Media, kind.Media.file(root, bound)
+			requires = kind.Requires
 			break
 		}
 		if caption == "" && len(file) == 0 {
@@ -1178,6 +1198,7 @@ func (rule MessageRule) read(root any, bound []int) (message ChannelMessage, ski
 		},
 		ThreadParts: parts,
 		Direct:      direct,
+		Requires:    requires,
 	}, "", nil
 }
 

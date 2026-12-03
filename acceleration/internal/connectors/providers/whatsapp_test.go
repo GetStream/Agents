@@ -81,13 +81,15 @@ func (s *WhatsAppSuite) TestAPhotoIsReadWithItsFileAndATapByItsLabel() {
 	s.Len(read.Skipped, 8)
 }
 
-// A tap is read by the button's label, which the person saw, and not by its payload. Defect
-// caught: the payload read as the person's words, so the agent gets an id it never wrote.
+// A tap is read by the button's label, which the person saw, and not by its payload, and only a
+// connection with a waba_id takes it. Defects caught: the payload read as the person's words, so
+// the agent gets an id it never wrote; a tap taken on a line that sends no templates.
 func (s *WhatsAppSuite) TestATapIsReadByItsLabelNotItsPayload() {
 	read, err := s.manifest.Channel.Read("whatsapp", s.tap(map[string]any{"payload": "CONFIRM_ORDER", "text": "Yes, confirm"}))
 
 	s.Require().NoError(err)
 	s.Equal([][]string{{"wamid.synthetic-tap", "Yes, confirm", ""}}, s.messagesOf(read))
+	s.Equal("waba_id", read.Messages[0].Requires)
 }
 
 // A tap with no label to read is not read, as a video without a caption is not: the agent

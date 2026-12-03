@@ -764,6 +764,15 @@ func (b *Bridge) take(ctx context.Context, app store.ConnectorOAuthClient, messa
 	if err != nil {
 		return store.ChannelThread{}, store.AgentConfig{}, nil, err
 	}
+	// A connection without an input the message's kind requires does not take it, so it goes to
+	// the customer's destinations of unhandled events. Example: on a WhatsApp line without a
+	// waba_id, a tap on a template's button answers a template the customer's own backend sent,
+	// which the agent never saw.
+	if !read.TakenBy(connection.Inputs) {
+		b.logger.Info("dropped an inbound message of a kind its connection lacks an input for",
+			"connector", message.ConnectorID, "app_id", app.CustomerID, "connection", connection.ID, "input", read.Requires)
+		return store.ChannelThread{}, store.AgentConfig{}, nil, nil
+	}
 	// A message that does not speak to the connection's own account, such as one in a Slack
 	// channel that does not mention the bot, starts no thread: it is answered only on a
 	// thread a message that did linked before (AI-989).

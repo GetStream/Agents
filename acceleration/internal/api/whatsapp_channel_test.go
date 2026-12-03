@@ -83,6 +83,8 @@ func (s *WhatsAppChannelSuite) SetupSuite() {
 	s.channelProvider = func() string { return s.meta.server.Listener.Addr().String() }
 	s.logged = &lockedLog{}
 	s.logs = s.logged
+	// A delivery no agent answers goes to the test's destinations of unhandled events.
+	s.forwardHTTP = destinationClient()
 	// The model's fetch of a photo reads it where the test's Stream Chat says it stored it.
 	s.imageHTTP = &http.Client{Transport: roundTripper(s.cdn)}
 	s.RouterSuite.SetupSuite()
@@ -776,18 +778,18 @@ func (s *WhatsAppChannelSuite) TestAPhotoCaptionedStopIsTheKeyword() {
 // reads. A text message after it is answered as before. Defect caught: the tap dropped, so the
 // person who answered the template gets no reply (whatsapp.yaml, [button]).
 func (s *WhatsAppChannelSuite) TestATapOnAQuickReplyButtonIsAnsweredAsItsLabel() {
-	person := s.digits()
+	unit, person := s.wabaLine(), s.digits()
 
-	s.Require().Equal(http.StatusOK, s.deliver(s.delivery(s.unit, s.tap(person, "CONFIRM_ORDER_1234", "Yes, confirm my order"))))
+	s.Require().Equal(http.StatusOK, s.deliver(s.delivery(unit, s.tap(person, "CONFIRM_ORDER_1234", "Yes, confirm my order"))))
 
 	channel := s.threadChannel(person)
 	s.Equal("Yes, confirm my order", s.written(channel, 1)[0]["text"])
-	s.Equal(metaMessage{unit: s.unit, to: "+" + person, kind: "text", text: "Noted."}, s.took(1)[0].withoutAuthorization())
+	s.Equal(metaMessage{unit: unit, to: "+" + person, kind: "text", text: "Noted."}, s.took(1)[0].withoutAuthorization())
 
-	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "And when does it ship?")))
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(unit, person, "And when does it ship?")))
 
 	s.Equal("And when does it ship?", s.written(channel, 3)[2]["text"], "the tap, the answer, then the text")
-	s.Equal(metaMessage{unit: s.unit, to: "+" + person, kind: "text", text: "Noted."}, s.took(2)[1].withoutAuthorization())
+	s.Equal(metaMessage{unit: unit, to: "+" + person, kind: "text", text: "Noted."}, s.took(2)[1].withoutAuthorization())
 }
 
 // A tap on a button whose label is an opt-out keyword is that keyword, as the same words typed
@@ -795,13 +797,14 @@ func (s *WhatsAppChannelSuite) TestATapOnAQuickReplyButtonIsAnsweredAsItsLabel()
 // common use of these buttons, and its own example label is «Unsubscribe». Defect caught: the
 // person taps Unsubscribe and keeps getting the agent's messages.
 func (s *WhatsAppChannelSuite) TestATapOnAnUnsubscribeButtonOptsThePersonOut() {
+	unit := s.wabaLine()
 	for _, label := range []string{"Unsubscribe", "STOP", "Opt-out"} {
 		s.Run(label, func() {
 			person, sent := s.digits(), len(s.meta.sent())
 
-			s.Require().Equal(http.StatusOK, s.deliver(s.delivery(s.unit, s.tap(person, label, label))))
+			s.Require().Equal(http.StatusOK, s.deliver(s.delivery(unit, s.tap(person, label, label))))
 
-			s.Equal(metaMessage{unit: s.unit, to: "+" + person, kind: "text", text: telnyxStopped},
+			s.Equal(metaMessage{unit: unit, to: "+" + person, kind: "text", text: telnyxStopped},
 				s.took(sent + 1)[sent].withoutAuthorization())
 			s.Equal(1, s.liveOptOuts("+"+person))
 			channel := s.threadChannel(person)
@@ -817,15 +820,15 @@ func (s *WhatsAppChannelSuite) TestATapOnAnUnsubscribeButtonOptsThePersonOut() {
 // caught: a person who answered a template by its button stays past the window, so the agent
 // can only send them templates.
 func (s *WhatsAppChannelSuite) TestATapPastTheWindowOpensItAgain() {
-	person := s.digits()
-	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "Hi")))
+	unit, person := s.wabaLine(), s.digits()
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(unit, person, "Hi")))
 	channel := s.threadChannel(person)
 	s.took(1)
 	s.pastTheWindow(channel)
 
-	s.Require().Equal(http.StatusOK, s.deliver(s.delivery(s.unit, s.tap(person, "Yes", "Yes"))))
+	s.Require().Equal(http.StatusOK, s.deliver(s.delivery(unit, s.tap(person, "Yes", "Yes"))))
 
-	s.Equal(metaMessage{unit: s.unit, to: "+" + person, kind: "text", text: "Noted."}, s.took(2)[1].withoutAuthorization())
+	s.Equal(metaMessage{unit: unit, to: "+" + person, kind: "text", text: "Noted."}, s.took(2)[1].withoutAuthorization())
 	var recent bool
 	s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),
 		"SELECT last_inbound_at > now() - interval '1 hour' FROM channel_threads WHERE channel_id = ?", channel).Scan(&recent))
@@ -852,6 +855,38 @@ func (s *WhatsAppChannelSuite) TestARevision3ConnectionDropsATap() {
 		})
 	}, dropped, 20*time.Millisecond)
 	s.Contains(s.logged.String(), "dropped an inbound message the revision of its connection does not read")
+}
+
+// The control: a line without a waba_id sends no templates, so a tap there answers a template
+// the customer's own backend sent. The agent does not take it, and the customer's destination of
+// unhandled events gets the delivery, as before taps were read; a text beside it on the same line
+// is still answered. Defect caught: the agent answers a template it never saw, and the
+// customer's backend no longer gets the tap.
+func (s *WhatsAppChannelSuite) TestATapOnALineWithoutAWABAIDGoesToTheUnhandledDestination() {
+	s.Require().NotContains(s.connection.Inputs, "waba_id")
+	unhandled := newDestination(s.T())
+	s.createDestination("whatsapp", unhandled.URL, store.ForwardUnhandled)
+	person := s.digits()
+	body := s.delivery(s.unit, s.tap(person, "APPT_CONFIRM_77", "Confirm"))
+
+	s.Require().Equal(http.StatusOK, s.deliver(body))
+
+	s.Require().Eventually(func() bool { return len(unhandled.requests()) == 1 }, settleFor, 10*time.Millisecond)
+	s.Equal(body, unhandled.requests()[0].body)
+	s.settled()
+	s.Never(func() bool {
+		var threads int
+		s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),
+			"SELECT count(*) FROM channel_threads WHERE customer_id = ? AND connector_id = 'whatsapp' AND thread_key = ?",
+			s.customerID(), person).Scan(&threads))
+		return len(s.meta.sent()) > 0 || threads > 0
+	}, dropped, 20*time.Millisecond, "the tap links no thread channel and gets no answer")
+	s.Contains(s.logged.String(), "dropped an inbound message of a kind its connection lacks an input for")
+
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "Hi")))
+
+	s.Equal("Hi", s.written(s.threadChannel(person), 1)[0]["text"])
+	s.Len(unhandled.requests(), 1, "the text is answered, so it is not forwarded")
 }
 
 // Nothing else is read (payload, the webhook reference pages beside image): an image with no
@@ -1005,7 +1040,8 @@ func (s *WhatsAppChannelSuite) revision3() []byte {
 	s.Require().True(start >= 0 && end > start)
 	tapStart := strings.Index(string(raw), "      # [button]: a tap on a quick-reply button")
 	tap := "      - match:\n          $.entry[*].changes[*].value.messages[*].type: button\n" +
-		"        text: $.entry[*].changes[*].value.messages[*].button.text\n"
+		"        text: $.entry[*].changes[*].value.messages[*].button.text\n" +
+		"        requires: waba_id\n"
 	tapEnd := strings.Index(string(raw), tap)
 	s.Require().True(tapStart >= 0 && tapEnd > tapStart)
 	older := strings.NewReplacer("\nrevision: 4\n", "\nrevision: 3\n", string(raw)[start:end+len(waba)], "",
@@ -1104,6 +1140,16 @@ func jpegOf(t *testing.T) []byte {
 		t.Fatal(err)
 	}
 	return append(append([]byte(nil), jpegStart...), tail...)
+}
+
+// wabaLine binds the test's agent to a second business number whose connection has a waba_id,
+// the only kind of line that takes a tap on a template's button, and returns its
+// phone_number_id.
+func (s *WhatsAppChannelSuite) wabaLine() string {
+	unit, connection := s.connectNumber(s.digits())
+	s.config.Connectors[0].Connection.ConnectionID = connection
+	s.Require().NoError(s.store.AgentConfigs.Update(context.Background(), &s.config))
+	return unit
 }
 
 // tap is a tap on a quick-reply button with its payload and label, shaped as the example in

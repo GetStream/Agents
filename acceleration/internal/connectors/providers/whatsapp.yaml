@@ -116,10 +116,14 @@ channel:
       # («Unsubscribe» in the example). The label is what the person read and chose, so it is
       # their message, as if they had typed it, and a label such as «Unsubscribe» is the
       # opt-out keyword. The payload is not read, since the bridge sends templates without
-      # one and [button]'s syntax gives it as the label text too.
+      # one and [button]'s syntax gives it as the label text too. Only a connection with a
+      # waba_id sends templates, so a tap on a connection without one answers a template the
+      # customer's own backend sent: the bridge drops it, and it goes to the customer's
+      # destinations of unhandled events, as before the tap was read.
       - match:
           $.entry[*].changes[*].value.messages[*].type: button
         text: $.entry[*].changes[*].value.messages[*].button.text
+        requires: waba_id
     # [media], «Get media URL»: GET /<MEDIA_ID> with the access token answers url, mime_type,
     # sha256, file_size and id; «Media URLs expire after 5 minutes», so the file is downloaded
     # right after; «Media IDs in webhooks expire after 7 days». «Download media»: a GET of that

@@ -217,6 +217,8 @@ A turn sends at most one template, since Meta bills each one: the tool refuses a
 same turn, and the person's next message starts a turn that may send one again.
 When the person taps a quick-reply button of a template, the agent gets the button's label as
 their message, so a button labelled «Unsubscribe» or «Stop» opts them out as the typed word does.
+On a line without a `waba_id` the agent does not get the tap, since a template there came from your
+own backend. The tap goes to your event destinations whose `forward` is `unhandled`.
 
 For a session your backend creates, pass the end user's connection in
 `connector_bindings: [{"name": "linear", "connection_id": "…"}]`. Leave it out and the
