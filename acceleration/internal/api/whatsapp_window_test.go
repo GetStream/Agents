@@ -116,6 +116,21 @@ func (s *WhatsAppChannelSuite) TestATaskPastTheWindowWhoseTurnSendsNoTemplateFai
 	s.Never(func() bool { return len(s.meta.sent()) > 1 }, dropped, 20*time.Millisecond)
 }
 
+// A template the turn asked for that the bridge did not send, here for a variable left out, does
+// not deliver the run. Defect caught: the conversation told of a template before it went out, so a
+// refused one records the run delivered.
+func (s *WhatsAppChannelSuite) TestARefusedTemplateDoesNotDeliverTheRun() {
+	task, channel := s.templateTask(s.digits(), "16505551234", confirmationTemplate)
+	s.pastTheWindow(channel)
+	s.planTool("send_whatsapp_template", orderCall(map[string]string{"1": "Kanat", "2": "1234"}))
+
+	_, _, err := s.deliverTask(task)
+
+	s.failedAs(err, scheduling.ReasonOutsideWindow, true)
+	s.Equal(1, s.scheduledTurns(), "the turn ran")
+	s.Empty(s.templatesSent())
+}
+
 // The control: a line whose binding lists templates, but whose connection names no waba_id, is
 // refused before the turn as on the base (258cf0799), as is a line whose binding lists none
 // (TestAWhatsAppThreadTaskPastTheWindowIsNotSent).
@@ -143,6 +158,25 @@ func (s *WhatsAppChannelSuite) TestATaskPastTheWindowInASessionTheBackendKeepsIs
 	s.failedAs(err, scheduling.ReasonOutsideWindow, true)
 	s.Equal(before, s.scheduledTurns(), "no turn ran")
 	s.Never(func() bool { return len(s.meta.sent()) > 1 }, dropped, 20*time.Millisecond, "only the reply to the schedule went out")
+}
+
+// A person who opted out is refused before the turn past the window too, on a line that can send
+// templates. Defect caught: the window checked before the opt-out, so a turn is paid for that may
+// send nothing.
+func (s *WhatsAppChannelSuite) TestAnOptedOutPersonPastTheWindowRunsNoTurn() {
+	person := "16505551234"
+	task, channel := s.templateTask(s.digits(), person, confirmationTemplate)
+	s.pastTheWindow(channel)
+	s.Require().NoError(s.store.OptOuts.Insert(context.Background(), &store.OptOut{
+		CustomerID: s.customerID(), Recipient: "+" + person, Channel: "whatsapp", Source: "api",
+	}))
+	s.planTool("send_whatsapp_template", orderCall(orderVariables))
+
+	_, _, err := s.deliverTask(task)
+
+	s.failedAs(err, scheduling.ReasonUnreachable, true)
+	s.Zero(s.scheduledTurns(), "no turn ran")
+	s.Empty(s.templatesSent())
 }
 
 // The control inside the window: a task on a line with templates sends the agent's text, and the
