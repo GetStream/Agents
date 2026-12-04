@@ -543,6 +543,9 @@ type RouterSuite struct {
 	// them unset, as a deployment that never set them has.
 	publicURL    string
 	dashboardURL string
+	// callbackURL is the router's ROUTER_REGION_PUBLIC_URL, for a suite about telephony vendors'
+	// webhooks to set before it starts the harness. Empty leaves it unset.
+	callbackURL string
 
 	// imageHTTP is what runs fetch their images with, for a suite whose images are served on
 	// loopback. Nil reaches only public hosts.
@@ -917,6 +920,7 @@ func (s *RouterSuite) SetupSuite() {
 		ConnectorSecrets:   connectorSecrets,
 		ConnectorDataKeys:  dataKeys,
 		PublicURL:          s.publicURL,
+		CallbackURL:        s.callbackURL,
 		DashboardURL:       s.dashboardURL,
 		Quota:              s.limiter,
 		DataRetention:      time.Hour,

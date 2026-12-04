@@ -257,6 +257,9 @@ type Options struct {
 	PrivateModelEndpoints bool
 	// PublicURL is where this process is reachable, which connector OAuth callbacks need.
 	PublicURL string
+	// CallbackURL is where telephony vendors reach the routers of this region alone. Empty means
+	// PublicURL.
+	CallbackURL string
 	// DashboardURL is where a finished connector consent sends the browser when no return_url
 	// was given, and the page a consent is launched from.
 	DashboardURL string
@@ -403,6 +406,8 @@ type Server struct {
 	library            *voices.Catalogue
 	dispatch           *dispatch.Pool
 	secrets            *auth.Sealer
+	// callbackURL is options.CallbackURL, empty when this region has no URL of its own.
+	callbackURL string
 	// dataKeys seals new provider keys, custom model keys and channel line credentials under the
 	// app's data key when its sealing is on. It is options.ConnectorDataKeys, and nil when no KMS key wraps data keys.
 	dataKeys         *appkeys.Keys
@@ -675,6 +680,7 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 		privateModels:      options.PrivateModelEndpoints,
 		corsOrigins:        options.CORSOrigins,
 		publicURL:          options.PublicURL,
+		callbackURL:        strings.TrimRight(options.CallbackURL, "/"),
 		dashboardURL:       options.DashboardURL,
 		authenticator:      authenticator,
 		authMode:           authMode,

@@ -79,7 +79,7 @@ func numberMover(ctx context.Context, settings config.Config, logger *slog.Logge
 	}
 	service, err := phone.NewService(phone.ServiceOptions{
 		Registry: vendors.Registry(vendorConfig), Store: pgStore, Apps: phone.AppsOf(clients), Sealer: secrets,
-		DataKeys: dataKeys, PublicURL: settings.PublicURL, Logger: logger,
+		DataKeys: dataKeys, PublicURL: settings.PublicURL, CallbackURL: settings.RegionPublicURL, Logger: logger,
 	})
 	if err != nil {
 		closeDataKeys()

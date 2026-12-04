@@ -86,7 +86,7 @@ Everything that is not a provider credential is one YAML file, read by `internal
 go run ./cmd/router --config /etc/router.yaml
 ```
 
-Its keys are `addr`, `public_url`, `log_level`, `dashboard_url`,
+Its keys are `addr`, `public_url`, `region_public_url`, `log_level`, `dashboard_url`,
 `trusted_proxies`, `routing_config`, `phone_config`, `prices_file`, `voices_bucket_url`, and the nested
 `postgres.dsn`, `redis.{addr,username,password}`, `node.{advertise,listen}`, `listen_fd`, `shutdown.drain`,
 `auth.{mode,kms_key,app_keys_kms_key,app_keys_seal,app_keys_ttl,app_keys_stale_limit,app_keys_kms_timeout}`,
@@ -169,7 +169,7 @@ the other commands that read them there.
 | `TWILIO_ACCOUNT_SID`    | Twilio credentials, for buying and operating numbers. A call to `/v1/phone/hooks/twilio` that names another account is hung up |
 | `TWILIO_AUTH_TOKEN`     | Twilio credentials. With `TWILIO_API_KEY_SID` set, that key's secret |
 | `TWILIO_API_KEY_SID`    | Optional Twilio API key (SK...). Requests are signed with it instead of the account SID |
-| `TWILIO_WEBHOOK_AUTH_TOKEN` | Auth Token of the Twilio account whose webhooks the router checks (`X-Twilio-Signature`). It only checks signatures: those of the Monitor alerts and usage-trigger callbacks sent to `/v1/phone/hooks/twilio/events`, and the calls sent to `/v1/phone/hooks/twilio`, each signed over `ROUTER_PUBLIC_URL` and the path. Without it, or without `ROUTER_PUBLIC_URL`, both routes answer 404 and a Twilio number cannot be attached: an attached number's voice URL is `ROUTER_PUBLIC_URL` and `/v1/phone/hooks/twilio`, by POST. `ROUTER_PUBLIC_URL` must be an https address for a Twilio attach, so a local router on `http://localhost` refuses it. A call is answered once per `CallSid`, marked in Redis for a week: a copy of it is hung up, unless the first answer did not reach Twilio, and without Redis every call is hung up. A token with whitespace in it stops the router at start |
+| `TWILIO_WEBHOOK_AUTH_TOKEN` | Auth Token of the Twilio account whose webhooks the router checks (`X-Twilio-Signature`). It only checks signatures: those of the Monitor alerts and usage-trigger callbacks sent to `/v1/phone/hooks/twilio/events`, and the calls sent to `/v1/phone/hooks/twilio`, each signed over the URL Twilio was given and the path: `ROUTER_REGION_PUBLIC_URL` or `ROUTER_PUBLIC_URL`, as both are taken. Without it, or without either URL, both routes answer 404 and a Twilio number cannot be attached: an attached number's voice URL is `ROUTER_REGION_PUBLIC_URL` (or `ROUTER_PUBLIC_URL` when that is unset) and `/v1/phone/hooks/twilio`, by POST. That URL must be an https address for a Twilio attach, so a local router on `http://localhost` refuses it. A call is answered once per `CallSid`, marked in Redis for a week: a copy of it is hung up, unless the first answer did not reach Twilio, and without Redis every call is hung up. A token with whitespace in it stops the router at start |
 | `TELNYX_API_KEY`        | Telnyx credentials                                         |
 | `TELNYX_CONNECTION_ID`  | The Telnyx TeXML application numbers and calls are on. Calls to the webhook from any other application are hung up |
 | `TELNYX_PUBLIC_KEY`     | Telnyx's public key (base64). It checks the calls Telnyx sends to `/v1/phone/hooks/telnyx` and the account events it sends to `/v1/phone/hooks/telnyx/events`. Without it Telnyx numbers are not answered and the events route answers 404. The router answers each call once: it keeps the call's `CallSid` in Redis for 11 minutes and hangs up a repeat. A repeat is answered only when the first answer failed to send, or Telnyx ended the request first. Without Redis the router hangs up every call. Telnyx numbers also need a key encryption keyring (`ROUTER_DEV_KEK` locally, `ROUTER_AUTH_KEK_V<n>_WRAPPED` hosted): without one they cannot be attached |
@@ -1990,6 +1990,25 @@ the router did not use it. Its `lookup` label says which lookup it was. A reques
 outside its app's region counts there. So does work placed in another shard, for example by its
 number's country or its user's last shard (`lookup="shard"`), which is then done here or refused.
 
+### Vendor callbacks come back to the region
+
+`public_url` is the global host, which sends a request to the nearest region. A telephony vendor
+that calls back about a call (how it ended, who picked up, the call plan on answer) would then
+reach whichever region is nearest to the vendor, not the one that placed the call. Give each
+region its own public host as well:
+
+```yaml
+public_url: https://router.example.com
+region_public_url: https://region-1.router.example.com # ROUTER_REGION_PUBLIC_URL
+```
+
+With `region_public_url` set, a placed call's status, machine and answer URLs start with it, and so
+does the voice URL of a Twilio number attached in this region. The router takes a Twilio signature
+over either URL, so numbers attached before keep working; `router phone move-twilio --apply` moves
+them to this region's URL. Everything else stays on `public_url`: the app's Stream call hook (one
+for every region, so each event arrives once), connector OAuth and the registrar's reports. Left
+unset, vendors get `public_url`, as before.
+
 ## Agents that are configured rather than spelled out
 
 A session can be created from a stored configuration instead of a caller repeating the
@@ -2989,7 +3008,8 @@ it first with no flag, which only lists each number and what it would do; then w
 app's). A number already on the webhook is left alone, and so is one whose trunk credentials were
 not kept (`no stored bridge`): it needs a detach and an attach. It refuses before it asks Twilio
 anything when the webhook token, an https `ROUTER_PUBLIC_URL`, the Twilio account or the keyring
-is missing.
+is missing. With `ROUTER_REGION_PUBLIC_URL` set, it moves the numbers to the webhook on that URL,
+numbers on the `ROUTER_PUBLIC_URL` webhook included.
 
 A Twilio number's Stream trunk takes calls only from Twilio's signalling addresses (`signalling`
 under `twilio` in `internal/phone/phone.yaml`) and still asks for its password. A trunk made now
@@ -3080,7 +3100,7 @@ Plivo and Bandwidth also will not take a call plan on the request at all, and fe
 the person answers. For those, placing a call parks the plan and hands the vendor a
 single-use expiring token at `GET /v1/phone/answer/{token}`, which is the one unauthenticated
 path here because the vendor fetching it has no customer to name. It needs `ROUTER_PUBLIC_URL`
-to be set to somewhere those vendors can reach, and says so rather than placing a call
+(or `ROUTER_REGION_PUBLIC_URL`) to be set to somewhere those vendors can reach, and says so rather than placing a call
 nothing will answer. Plivo is sent the trunk's password in that plan, which waits sealed
 until it is fetched, so a Plivo call also needs the keyring (`ROUTER_DEV_KEK` locally) and
 is refused without one; Bandwidth sends no password and needs none. Sinch is the near miss: its callbacks belong to the application rather

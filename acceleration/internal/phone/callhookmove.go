@@ -83,7 +83,7 @@ func (s *Service) MoveToCallHook(ctx context.Context, move CallHookMove, report 
 	if !ok {
 		return stack.Wrap(Invalid(fmt.Errorf("phone: %s numbers do not ask a webhook of the router's", move.Vendor)))
 	}
-	if err := hooked.CallHookReady(s.publicURL); err != nil {
+	if err := hooked.CallHookReady(s.callbackURL); err != nil {
 		return err
 	}
 
@@ -129,7 +129,7 @@ func (s *Service) moveToCallHook(ctx context.Context, provider Provider, hooked 
 	if err != nil {
 		return "", err
 	}
-	on, err := hooked.OnCallHook(ctx, number.E164, s.publicURL)
+	on, err := hooked.OnCallHook(ctx, number.E164, s.callbackURL)
 	if err != nil {
 		return "", err
 	}
@@ -139,7 +139,7 @@ func (s *Service) moveToCallHook(ctx context.Context, provider Provider, hooked 
 	if !apply {
 		return WouldMove, nil
 	}
-	err = provider.ConfigureInbound(ctx, Inbound{E164: number.E164, Bridge: bridge, PublicURL: s.publicURL})
+	err = provider.ConfigureInbound(ctx, Inbound{E164: number.E164, Bridge: bridge, PublicURL: s.callbackURL})
 	if err != nil {
 		return "", stack.Wrap(err)
 	}

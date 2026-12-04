@@ -66,7 +66,11 @@ type Config struct {
 	// them. Zero means listen on Addr.
 	ListenFD  int    `koanf:"listen_fd"`
 	PublicURL string `koanf:"public_url"`
-	LogLevel  string `koanf:"log_level"`
+	// RegionPublicURL is where the internet reaches the routers of this region alone. Telephony
+	// vendors get it for a call's callbacks and a number's webhook, so they come back to the
+	// region that placed the call. Empty means PublicURL.
+	RegionPublicURL string `koanf:"region_public_url"`
+	LogLevel        string `koanf:"log_level"`
 	// DashboardURL is where a finished connector consent sends the browser when no return_url
 	// was given, and the page a consent is launched from.
 	DashboardURL string `koanf:"dashboard_url"`
@@ -711,6 +715,7 @@ type Twilio struct {
 var variables = map[string]string{
 	"addr":                 "ROUTER_ADDR",
 	"public_url":           "ROUTER_PUBLIC_URL",
+	"region_public_url":    "ROUTER_REGION_PUBLIC_URL",
 	"log_level":            "ROUTER_LOG_LEVEL",
 	"dashboard_url":        "DASHBOARD_BASE_URL",
 	"trusted_proxies":      "ROUTER_TRUSTED_PROXIES",
@@ -1104,6 +1109,16 @@ func (c Config) validate() error {
 			return fmt.Errorf("config: agent.chorus_asr_url (ROUTER_CHORUS_ASR_URL) is the server's http or https address, got %q", c.Agent.AudioFloorURL)
 		case server.RawQuery != "" || server.Fragment != "":
 			return fmt.Errorf("config: agent.chorus_asr_url (ROUTER_CHORUS_ASR_URL) takes no query or fragment, got %q", c.Agent.AudioFloorURL)
+		}
+	}
+	if c.RegionPublicURL != "" {
+		// Vendors are given this address with a path after it, so a query, fragment or user in
+		// it would end up in the middle of every callback URL.
+		region, err := url.Parse(c.RegionPublicURL)
+		if err != nil || (region.Scheme != "http" && region.Scheme != "https") || region.Host == "" ||
+			region.User != nil || region.RawQuery != "" || region.Fragment != "" {
+			return fmt.Errorf("config: region_public_url (ROUTER_REGION_PUBLIC_URL) must be an http or https address "+
+				"with no user, query or fragment, such as https://region-1.router.example.com, got %q", c.RegionPublicURL)
 		}
 	}
 	switch c.Agent.AudioFloorAudio {
@@ -1602,6 +1617,7 @@ func (c Config) export() error {
 	values := map[string]string{
 		"addr":                          c.Addr,
 		"public_url":                    c.PublicURL,
+		"region_public_url":             c.RegionPublicURL,
 		"log_level":                     c.LogLevel,
 		"dashboard_url":                 c.DashboardURL,
 		"trusted_proxies":               strings.Join(c.TrustedProxies, ","),

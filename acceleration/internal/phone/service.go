@@ -50,6 +50,9 @@ type Service struct {
 	recorder  *routing.Recorder
 	gate      *dlc.Gate
 	publicURL string
+	// callbackURL is where vendors reach this region's routers: PublicURL unless the region has
+	// its own.
+	callbackURL string
 	// outcomes keeps how each placed call ended. Nil without a store.
 	outcomes *outcome.Keeper
 	// unanswered ends the session of a placed call nobody will answer. Nil leaves it to the
@@ -104,6 +107,11 @@ type ServiceOptions struct {
 	// vendors that fetch a call plan on answer need in order to fetch it. Without it those
 	// vendors say so rather than placing a call nothing will answer.
 	PublicURL string
+	// CallbackURL is where vendors reach the routers of this region alone. A placed call's
+	// status, machine and answer URLs and a Twilio number's voice URL are built on it, so the
+	// vendor comes back to the region that placed the call. Empty means PublicURL. The app's
+	// Stream call hook stays on PublicURL, since an app has one call hook for every region.
+	CallbackURL string
 	// Now is the clock call legs are timed by. Nil is the wall clock.
 	Now func() time.Time
 	// AgentJoinTimeout is how long the person who answered a placed call waits for someone
@@ -136,6 +144,7 @@ func NewService(options ServiceOptions) (*Service, error) {
 		clock:     options.Now,
 		logger:    options.Logger,
 
+		callbackURL:      strings.TrimSuffix(cmp.Or(options.CallbackURL, options.PublicURL), "/"),
 		agentJoinTimeout: options.AgentJoinTimeout,
 		agentWait:        time.After,
 		closing:          make(chan struct{}),
@@ -1017,7 +1026,7 @@ func (s *Service) Attach(ctx context.Context, attachment Attachment) (Attached, 
 	// webhook that refuses its calls would look fine and never answer. A number attached
 	// already is not pointed anywhere again, so it is not refused.
 	if hooked, ok := provider.(CallHooked); ok && !attachedHere {
-		if err := hooked.CallHookReady(s.publicURL); err != nil {
+		if err := hooked.CallHookReady(s.callbackURL); err != nil {
 			return Attached{}, err
 		}
 	}
@@ -1047,7 +1056,7 @@ func (s *Service) Attach(ctx context.Context, attachment Attachment) (Attached, 
 		}
 		// A number attached before its vendor asked the router's webhook is pointed there now,
 		// when the router can answer it. A running line is not refused over a move that failed.
-		if hooked, ok := provider.(CallHooked); ok && hooked.CallHookReady(s.publicURL) == nil {
+		if hooked, ok := provider.(CallHooked); ok && hooked.CallHookReady(s.callbackURL) == nil {
 			moveCtx, cancel := context.WithTimeout(ctx, reattachMoveTimeout)
 			_, err := s.moveToCallHook(moveCtx, provider, hooked, held, true)
 			cancel()
@@ -1172,7 +1181,7 @@ func (s *Service) finishAttach(ctx context.Context, provider Provider, attachmen
 		ConfigID: held.ConfigID,
 	}
 
-	err := provider.ConfigureInbound(ctx, Inbound{E164: attachment.E164, Bridge: attached.Bridge, PublicURL: s.publicURL})
+	err := provider.ConfigureInbound(ctx, Inbound{E164: attachment.E164, Bridge: attached.Bridge, PublicURL: s.callbackURL})
 	if err != nil {
 		return stack.Wrap(err)
 	}
@@ -1431,7 +1440,7 @@ func (s *Service) call(ctx context.Context, request CallRequest, sent *bool) (Pl
 	// Only a vendor the router can be reached by can post how the call ended. A call through
 	// a customer's own trunk is told by the router's own bridge.
 	_, reader := provider.(StatusReader)
-	reports := reader && s.publicURL != ""
+	reports := reader && s.callbackURL != ""
 	// The answered leg is routed into the call, so a session id somebody chose has to be a call of
 	// the customer's.
 	var on *store.NamedCall
@@ -1570,10 +1579,10 @@ func (s *Service) call(ctx context.Context, request CallRequest, sent *bool) (Pl
 	}
 
 	if reports {
-		outbound.StatusURL = s.publicURL + "/v1/phone/status/" + token
+		outbound.StatusURL = s.callbackURL + "/v1/phone/status/" + token
 	}
-	if _, detects := provider.(MachineDetector); detects && request.DetectMachine && s.publicURL != "" {
-		outbound.MachineURL = s.publicURL + "/v1/phone/machine/" + token
+	if _, detects := provider.(MachineDetector); detects && request.DetectMachine && s.callbackURL != "" {
+		outbound.MachineURL = s.callbackURL + "/v1/phone/machine/" + token
 	}
 
 	if trunk != nil {
@@ -1814,7 +1823,7 @@ func (s *Service) park(
 	vendor, customerID, callID string,
 	outbound Outbound,
 ) (string, error) {
-	if s.publicURL == "" {
+	if s.callbackURL == "" {
 		return "", stack.Wrap(NotConfigured(fmt.Errorf(
 			"phone: %s fetches its call plan when the person answers, so it needs a "+
 				"public url to fetch it from, and none is configured", vendor)))
@@ -1846,7 +1855,7 @@ func (s *Service) park(
 	if err := s.store.CallBridges.Insert(ctx, bridge); err != nil {
 		return "", err
 	}
-	return s.publicURL + "/v1/phone/answer/" + token, nil
+	return s.callbackURL + "/v1/phone/answer/" + token, nil
 }
 
 // Answer renders what a vendor should do now that the person it called has picked up.
