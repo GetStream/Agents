@@ -187,6 +187,9 @@
   Video need the app's Stream key and a user: build StreamAgents with apiKey and call setUser",
   "an api key needs a user token to go with it; call setUser first", and an id that names
   another path says so.
+- `guestUser(store:)` hands back the remembered guest until their token expires, rather than
+  renewing it in its last minute. A request whose token expires on the way is answered 401 and
+  sent again with a renewed one, as before.
 
 ✅ Added
 

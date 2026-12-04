@@ -617,7 +617,7 @@ final class Backend {
     final expires = held?.guest.expiresAt;
     if (held != null &&
         held.guest.token != refused &&
-        (expires == null || expires.isAfter(DateTime.now().add(_leeway)))) {
+        (expires == null || expires.isAfter(DateTime.now()))) {
       guests.remember(store!, held.guest.id);
       return held.guest;
     }
@@ -756,9 +756,6 @@ ConfigurationException _letGo(String kind) => ConfigurationException(
   'the Stream $kind client was let go before it was handed over, as the user signed out or '
   'changed or the clients were disconnected: set the user and ask again',
 );
-
-/// A token about to expire is as good as expired by the time it reaches the router.
-const _leeway = Duration(minutes: 1);
 
 String _join(String base, String path) =>
     base.endsWith('/') ? '${base.substring(0, base.length - 1)}$path' : '$base$path';

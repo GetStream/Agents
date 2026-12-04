@@ -1704,6 +1704,19 @@ void main() {
       expect((jsonDecode((await store.read())!) as Map)['refresh_secret'], 's1');
     });
 
+    test('hands back a remembered guest whose token has seconds left', () async {
+      final store = MemoryGuestStore();
+      final expires = DateTime.now().add(const Duration(seconds: 30)).toUtc().toIso8601String();
+      await store.write(
+        '{"id":"guest-1","token":"t1","refresh_secret":"s1","expires_at":"$expires"}',
+      );
+
+      final guest = await agents.guestUser(store: store);
+
+      expect(guest.token, 't1');
+      expect(router.arrived, isEmpty);
+    });
+
     test('a guest whose token expired comes back with their refresh secret', () async {
       router.answer(
         'POST /v1/agents/guests',
