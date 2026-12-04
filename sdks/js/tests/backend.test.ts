@@ -478,6 +478,33 @@ describe("Backend", () => {
     assert.equal(backend.serverSide, true);
   });
 
+  it("calls a page holding a token for nobody anonymous, since the router refuses authenticated with no user", async () => {
+    const backend = new Backend({ url: router.url, customerId: "local", token: "a-stream-token" });
+
+    const claims = bearerClaimsOf(await backend.headers());
+    assert.equal(claims["kind"], "anonymous");
+    assert.equal(claims["user_id"], undefined);
+    assert.equal(backend.serverSide, false);
+  });
+
+  it("calls a page with no user anonymous, as the Swift, Kotlin and Dart clients do, rather than the app's server", async () => {
+    const backend = new Backend({ url: router.url, customerId: "local" });
+
+    const claims = await inABrowser(async () => bearerClaimsOf(await backend.headers()));
+    assert.equal(claims["kind"], "anonymous");
+    assert.equal(claims["user_id"], undefined);
+    assert.equal(claims["app_id"], "local");
+    assert.equal(await inABrowser(async () => backend.serverSide), false);
+  });
+
+  it("calls a page that names a user and has no token that user", async () => {
+    const backend = new Backend({ url: router.url, customerId: "local", userId: "ana" });
+
+    const claims = await inABrowser(async () => bearerClaimsOf(await backend.headers()));
+    assert.equal(claims["kind"], "authenticated");
+    assert.equal(claims["user_id"], "ana");
+  });
+
   it("presents a server token for a process the customer runs", async () => {
     const backend = new Backend({
       url: router.url,
