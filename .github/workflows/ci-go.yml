@@ -70,13 +70,125 @@ concurrency:
   group: ci-go-${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
+env:
+  GOLANGCI_LINT_VERSION: v2.15.0
+  # Heaviest backend unit-test packages split into their own runner so `go test -race`
+  # stays balanced across standard 4-vCPU runners.
+  HEAVY_BACKEND_PACKAGES: >-
+    ./internal/knowledge/extract ./internal/llm/openaicompat ./internal/audiofloor
+    ./internal/api ./internal/agent ./internal/sandbox/daytona ./cmd/router
+
 jobs:
-  go:
+  lint:
     if: github.event.pull_request.draft != true
+    name: lint
     runs-on: ubuntu-latest
+    steps:
+      # The org IP allow list refuses signed-in requests from standard runners, not anonymous
+      # reads of a public repository, so this job fetches its commit without a token and makes
+      # no other GitHub call. That lets it run on a free standard runner.
+      - name: Check out the commit anonymously
+        run: |
+          git init -q .
+          git fetch -q --depth=1 --no-tags "https://github.com/$REPOSITORY" "$SHA"
+          git checkout -q FETCH_HEAD
+        env:
+          REPOSITORY: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+
+      - id: setup-go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: acceleration/go.mod
+          cache-dependency-path: |
+            acceleration/go.sum
+            sdks/go/go.sum
+            tui/go.sum
+            performance_benchmark/go.sum
+            examples/routers/chorus_asr_example/go.sum
+            examples/routers/stt_realtime_example/go.sum
+            examples/voice_agents/swift_assistant/backend/go.sum
+            examples/voice_agents/swift_assistant/configure/go.sum
+            examples/voice_agents/swift_demo/backend/go.sum
+            examples/voice_agents/swift_demo/configure/go.sum
+
+      # The spec is rendered from the server's Go operations and the clients are generated
+      # from the spec, so any of them left behind has already drifted from the others.
+      - name: Check the generated code is in step with the spec
+        run: |
+          (cd acceleration && go run ./cmd/openapi)
+          (cd sdks/go && go generate ./...)
+          git diff --exit-code -- acceleration/api/openapi.yaml sdks/go/acceleration/generated.go
+
+      # The backend is built with Go's SIMD experiment, as acceleration/Dockerfile builds it.
+      - name: Vet all Go modules
+        run: |
+          (cd acceleration && GOEXPERIMENT=simd go vet ./...)
+          (cd acceleration/cmd/phonecheck && go vet ./...)
+          (cd sdks/go && go vet ./...)
+          (cd tui && go vet ./...)
+          (cd performance_benchmark && go vet ./...)
+
+      - name: Compile STS integration tests
+        run: go test -tags integration -run '^$' -exec=true ./internal/sts/...
+        working-directory: acceleration
+        env:
+          GOEXPERIMENT: simd
+
+      # Built with this job's Go (a release binary built with an older Go refuses a module
+      # that needs a newer one) and cached by Go version + linter version so subsequent runs
+      # skip downloading ~300 modules and compiling golangci-lint from source.
+      - name: Cache golangci-lint binary
+        id: golangci-bin
+        uses: actions/cache@v4
+        with:
+          path: ~/go/bin/golangci-lint
+          key: golangci-lint-bin-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-${{ env.GOLANGCI_LINT_VERSION }}
+
+      - name: Install golangci-lint
+        if: steps.golangci-bin.outputs.cache-hit != 'true'
+        run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${{ env.GOLANGCI_LINT_VERSION }}
+
+      - name: Cache golangci-lint analysis
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/golangci-lint-cache
+          key: golangci-lint-cache-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-${{ env.GOLANGCI_LINT_VERSION }}-${{ hashFiles('.golangci.yml', 'go.work.sum') }}-${{ github.sha }}
+          restore-keys: |
+            golangci-lint-cache-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-${{ env.GOLANGCI_LINT_VERSION }}-${{ hashFiles('.golangci.yml', 'go.work.sum') }}-
+            golangci-lint-cache-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-${{ env.GOLANGCI_LINT_VERSION }}-
+
+      # .golangci.yml at the root says which linters run: for now code nothing uses and
+      # parameters nothing reads. It catches most, not all, of what gopls shows in an editor
+      # (.golangci.yml says what it misses). The integration tag is on because many test
+      # helpers are used only by integration tests, and the load benchmark's transport is
+      # real only under webrtc.
+      - name: Lint
+        env:
+          GOLANGCI_LINT_CACHE: ${{ runner.temp }}/golangci-lint-cache
+        run: |
+          (cd acceleration && GOEXPERIMENT=simd golangci-lint run --build-tags integration ./...)
+          (cd acceleration/cmd/phonecheck && golangci-lint run ./...)
+          (cd sdks/go && golangci-lint run ./...)
+          (cd tui && golangci-lint run ./...)
+          (cd performance_benchmark && golangci-lint run --build-tags webrtc ./...)
+
+  backend:
+    if: github.event.pull_request.draft != true
+    name: test (${{ matrix.group }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: heavy
+            ffmpeg: false
+          - group: backend
+            ffmpeg: true
     # Every backend test that needs Redis skips without ROUTER_REDIS_ADDR: the service gives
     # them one, on a host port the runner picks so a port already held on the runner cannot
-    # fail the job. The health check holds the steps until it answers PING.
+    # fail the job. ROUTER_TEST_REDIS_PORT points internal/testenv at the same Redis so its
+    # own package tests do not spend 60 s waiting on testing.yaml's default port.
     services:
       redis:
         image: redis:7-alpine
@@ -88,9 +200,6 @@ jobs:
           --health-timeout 3s
           --health-retries 10
     steps:
-      # The org IP allow list refuses signed-in requests from standard runners, not anonymous
-      # reads of a public repository, so this job fetches its commit without a token and makes
-      # no other GitHub call. That lets it run on a free standard runner.
       - name: Check out the commit anonymously
         run: |
           git init -q .
@@ -115,46 +224,55 @@ jobs:
             examples/voice_agents/swift_demo/backend/go.sum
             examples/voice_agents/swift_demo/configure/go.sum
 
-      # The spec is rendered from the server's Go operations and the clients are generated
-      # from the spec, so any of them left behind has already drifted from the others.
-      - name: Check the generated code is in step with the spec
-        run: |
-          (cd acceleration && go run ./cmd/openapi)
-          (cd sdks/go && go generate ./...)
-          git diff --exit-code -- acceleration/api/openapi.yaml sdks/go/acceleration/generated.go
-
       # internal/video samples clips with ffmpeg and ffprobe, and its tests skip without them.
       - name: Install ffmpeg
+        if: matrix.ffmpeg
         run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
 
-      # The backend is built with Go's SIMD experiment, as acceleration/Dockerfile builds it.
-      - name: Vet the backend
-        run: go vet ./...
-        working-directory: acceleration
-        env:
-          GOEXPERIMENT: simd
-
-      # .golangci.yml at the root says which linters run: for now code nothing uses and
-      # parameters nothing reads. It catches most, not all, of what gopls shows in an editor
-      # (.golangci.yml says what it misses). The integration tag
-      # is on because many test helpers are used only by integration tests, and the load
-      # benchmark's transport is real only under webrtc. It is built with this job's Go: a
-      # release binary built with an older Go refuses a module that needs a newer one.
-      - name: Lint
-        run: |
-          go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
-          (cd acceleration && GOEXPERIMENT=simd golangci-lint run --build-tags integration ./...)
-          (cd acceleration/cmd/phonecheck && golangci-lint run ./...)
-          (cd sdks/go && golangci-lint run ./...)
-          (cd tui && golangci-lint run ./...)
-          (cd performance_benchmark && golangci-lint run --build-tags webrtc ./...)
-
       - name: Test the backend
-        run: go test -race ./...
         working-directory: acceleration
         env:
           GOEXPERIMENT: simd
           ROUTER_REDIS_ADDR: localhost:${{ job.services.redis.ports['6379'] }}
+          ROUTER_TEST_REDIS_PORT: ${{ job.services.redis.ports['6379'] }}
+          GROUP: ${{ matrix.group }}
+        run: |
+          if [ "$GROUP" = "heavy" ]; then
+            go test -race $HEAVY_BACKEND_PACKAGES
+          else
+            EXCLUDE=$(go list $HEAVY_BACKEND_PACKAGES)
+            PACKAGES=$(go list ./... | grep -Fvx "$EXCLUDE")
+            go test -race $PACKAGES
+          fi
+
+  other:
+    if: github.event.pull_request.draft != true
+    name: test (other)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the commit anonymously
+        run: |
+          git init -q .
+          git fetch -q --depth=1 --no-tags "https://github.com/$REPOSITORY" "$SHA"
+          git checkout -q FETCH_HEAD
+        env:
+          REPOSITORY: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: acceleration/go.mod
+          cache-dependency-path: |
+            acceleration/go.sum
+            sdks/go/go.sum
+            tui/go.sum
+            performance_benchmark/go.sum
+            examples/routers/chorus_asr_example/go.sum
+            examples/routers/stt_realtime_example/go.sum
+            examples/voice_agents/swift_assistant/backend/go.sum
+            examples/voice_agents/swift_assistant/configure/go.sum
+            examples/voice_agents/swift_demo/backend/go.sum
+            examples/voice_agents/swift_demo/configure/go.sum
 
       # Without the experiment the Opus codec runs its scalar code, which must still build
       # and pass.
@@ -162,31 +280,13 @@ jobs:
         run: go build ./... && go test ./internal/audio/... ./internal/audiofloor/... ./internal/agent/streamedge/...
         working-directory: acceleration
 
-      - name: Vet phonecheck
-        run: go vet ./...
-        working-directory: acceleration/cmd/phonecheck
-
       - name: Test phonecheck
         run: go test -race ./...
         working-directory: acceleration/cmd/phonecheck
 
-      - name: Compile STS integration tests
-        run: go test -tags integration -run '^$' -exec=true ./internal/sts/...
-        working-directory: acceleration
-        env:
-          GOEXPERIMENT: simd
-
-      - name: Vet the SDK
-        run: go vet ./...
-        working-directory: sdks/go
-
       - name: Test the SDK
         run: go test -race ./...
         working-directory: sdks/go
-
-      - name: Vet the terminal UI
-        run: go vet ./...
-        working-directory: tui
 
       - name: Test the terminal UI
         run: go test -race ./...
@@ -194,10 +294,6 @@ jobs:
 
       # Without the webrtc tag the load benchmark builds its transport as a stub, so its
       # ramp, report and audio checks are tested here without live calls.
-      - name: Vet the load benchmark
-        run: go vet ./...
-        working-directory: performance_benchmark
-
       - name: Test the load benchmark
         run: go test ./...
         working-directory: performance_benchmark

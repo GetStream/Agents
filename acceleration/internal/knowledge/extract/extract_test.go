@@ -28,6 +28,8 @@ import (
 	"github.com/klippa-app/go-pdfium/responses"
 	"github.com/stretchr/testify/suite"
 	"github.com/xuri/excelize/v2"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv/parallel"
 )
 
 type ExtractSuite struct {
@@ -36,7 +38,33 @@ type ExtractSuite struct {
 }
 
 func TestExtractSuite(t *testing.T) {
-	suite.Run(t, new(ExtractSuite))
+	parallel.RunParallelSuite(t, 4, func(int) *ExtractSuite { return new(ExtractSuite) })
+}
+
+func (s *ExtractSuite) SequentialTests() map[string]bool {
+	return map[string]bool{
+		"TestACellIsCountedAsItsNumberFormatWritesIt":                                   true,
+		"TestADocumentTableIsWrittenOnlyUntilTheDeadline":                               true,
+		"TestAPartMayHoldAsManyElementsOutsideItsCellsAsTheLimitAndNoMore":              true,
+		"TestAPartNestedPastTheLimitIsRefusedBeforeItIsDecoded":                         true,
+		"TestARichTextTablePaddedPastTheBudgetIsRefusedBeforeItIsWritten":               true,
+		"TestARowOfOneLongSharedStringIsRefusedBeforeItIsBuilt":                         true,
+		"TestASharedStringIsCountedAtTheIndexItIsReadAt":                                true,
+		"TestAStringOfMoreRunsThanACellShowsIsRefusedBeforeItIsDecoded":                 true,
+		"TestATableLongerThanTheTextBudgetIsRefused":                                    true,
+		"TestATagOfMoreAttributesThanTheLimitIsRefusedBeforeItIsRead":                   true,
+		"TestAWordOrOpenDocumentPartNestedPastTheLimitIsRefusedBeforeItIsDecoded":       true,
+		"TestAWordOrOpenDocumentTagOfMoreAttributesThanTheLimitIsRefusedBeforeItIsRead": true,
+		"TestAWordTablePaddedPastTheBudgetIsRefusedBeforeItIsWritten":                   true,
+		"TestAWorkbookIsRefusedPastItsTextBudget":                                       true,
+		"TestAWorkbookMayHoldAsManyRowsAndCellsAsTheCellLimitAndNoMore":                 true,
+		"TestAWorkbookOfSheetsReachingTheirLastRowIsRefusedWithinABudget":               true,
+		"TestAWorkbookThatSaysItUnpacksPastTheLimitIsRefusedBeforeItIsRead":             true,
+		"TestAWorkbookWithAValueInItsLastColumnOfEveryRowIsRefusedWithinABudget":        true,
+		"TestAnOpenDocumentTablePaddedPastTheBudgetIsRefusedBeforeItIsWritten":          true,
+		"TestTablesAfterARefusedTableAreNotWritten":                                     true,
+		"TestTheTablesOfADocumentMayBeAsLongAsTheBudgetAndNoLonger":                     true,
+	}
 }
 
 func (s *ExtractSuite) SetupSuite() {

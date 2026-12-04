@@ -9,10 +9,10 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
-	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv/parallel"
 )
 
 // FloorSuite is a floor that rules alone (NewFloor): the server is asked about each pause and
@@ -30,7 +30,15 @@ type FloorSuite struct {
 }
 
 func TestFloorSuite(t *testing.T) {
-	suite.Run(t, new(FloorSuite))
+	parallel.RunParallelSuite(t, 4, func(int) *FloorSuite { return new(FloorSuite) })
+}
+
+func (s *FloorSuite) SequentialTests() map[string]bool {
+	return map[string]bool{
+		"TestAFloorCountsNoCheckHeldBackWhileTheServerAsksForTime":         true,
+		"TestAFloorThatStepsAsideMidUtteranceSendsTheRunsItHadSettled":     true,
+		"TestANoisyTailEndsTheTurnOnTheOtherTranscribersWordsHoldingStill": true,
+	}
 }
 
 func (s *FloorSuite) SetupTest() {
