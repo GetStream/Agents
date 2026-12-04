@@ -2003,7 +2003,8 @@ region_public_url: https://region-1.router.example.com # ROUTER_REGION_PUBLIC_UR
 ```
 
 With `region_public_url` set, a placed call's status, machine and answer URLs start with it, and so
-does the voice URL of a Twilio number attached in this region. The router takes a Twilio signature
+does the voice URL of a Twilio number attached in this region. A number already on the webhook at
+`public_url` stays there when its program attaches it again. The router takes a Twilio signature
 over either URL, so numbers attached before keep working. To move an app's numbers to its region's
 URL, run `router phone move-twilio --apply --app <id>` in that app's region. Without `--app` the
 command moves every app's numbers to the region it runs in (see

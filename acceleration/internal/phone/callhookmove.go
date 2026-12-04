@@ -146,6 +146,22 @@ func (s *Service) moveToCallHook(ctx context.Context, provider Provider, hooked 
 	return Moved, nil
 }
 
+// repointAttached points a number that is attached already at the router's call webhook, as
+// moveToCallHook does, unless the number asks that webhook on the public URL. Such a number
+// stays there: a router of the release before checks Twilio's signature over the public URL only,
+// so a rollback would refuse its calls. Only `router phone move-twilio` moves it to this region.
+// A public URL the router could not give Twilio (not https) holds no number.
+func (s *Service) repointAttached(ctx context.Context, provider Provider, hooked CallHooked, number store.PhoneNumber) error {
+	if s.callbackURL != s.publicURL && hooked.CallHookReady(s.publicURL) == nil {
+		on, err := hooked.OnCallHook(ctx, number.E164, s.publicURL)
+		if err != nil || on {
+			return err
+		}
+	}
+	_, err := s.moveToCallHook(ctx, provider, hooked, number, true)
+	return err
+}
+
 // allowTrunk gives the trunk an attached number is on exactly the vendor's declared signalling
 // addresses, keeping its name, numbers and password, unless it has them already or apply is
 // false. A trunk shared by several numbers is written for the first of them only. It reads and

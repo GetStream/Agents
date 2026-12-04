@@ -1060,7 +1060,7 @@ func (s *Service) Attach(ctx context.Context, attachment Attachment) (Attached, 
 		// when the router can answer it. A running line is not refused over a move that failed.
 		if hooked, ok := provider.(CallHooked); ok && hooked.CallHookReady(s.callbackURL) == nil {
 			moveCtx, cancel := context.WithTimeout(ctx, reattachMoveTimeout)
-			_, err := s.moveToCallHook(moveCtx, provider, hooked, held, true)
+			err := s.repointAttached(moveCtx, provider, hooked, held)
 			cancel()
 			if err != nil {
 				s.logger.Error("could not point an attached number at the router's call webhook",

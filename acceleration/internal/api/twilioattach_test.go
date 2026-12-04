@@ -111,6 +111,27 @@ func (s *TwilioHookSuite) TestANumberAttachedInARegionIsAnsweredAtTheRegionsOwnU
 	s.Equal(strings.TrimRight(s.publicURL, "/")+phone.CallHookPath, *hooks[0].WebhookUrl)
 }
 
+// A program attaches its number again on every start. Once the region has its own URL, a number
+// on the webhook at the public URL stays there, so a router of the release before still answers
+// its calls after a rollback: only "router phone move-twilio" moves it.
+func (s *TwilioHookSuite) TestANumberOnThePublicURLAttachedAgainInARegionStaysThere() {
+	vendor := newFakeVendor(s.e164)
+	defer vendor.Close()
+	ready := attacherSettings{token: s.twilioAuthToken, account: s.twilioAccountSID, publicURL: s.publicURL, sealed: true}
+	s.hold(s.e164, "twilio")
+	first, err := s.attacher(vendor, ready).Attach(context.Background(), phone.Attachment{CustomerID: s.customerID(), E164: s.e164})
+	s.Require().NoError(err)
+	regional := ready.without(func(a *attacherSettings) { a.callbackURL = s.callbackURL })
+
+	again, err := s.attacher(vendor, regional).Attach(context.Background(), phone.Attachment{CustomerID: s.customerID(), E164: s.e164})
+
+	s.Require().NoError(err)
+	s.Equal(first.TrunkID, again.TrunkID)
+	configured := vendor.posted()
+	s.Require().Len(configured, 1, "the number was pointed somewhere again")
+	s.Equal(strings.TrimRight(s.publicURL, "/")+"/v1/phone/hooks/twilio", configured[0].Get("VoiceUrl"))
+}
+
 // Without what the router needs to answer the call webhook, a Twilio number is not attached:
 // nothing is made at Stream, the app's call hook included, and Twilio is asked nothing.
 func (s *TwilioHookSuite) TestATwilioNumberIsNotAttachedWithoutWhatItsCallWebhookNeeds() {
@@ -252,11 +273,13 @@ func (s *TwilioHookSuite) hold(e164, vendor string) {
 }
 
 // fakeVendor is Twilio's and Telnyx's number APIs holding one number, recording every request.
+// The number keeps the last voice URL posted for it, as Twilio does.
 type fakeVendor struct {
 	*httptest.Server
-	mu       sync.Mutex
-	requests []string
-	forms    []url.Values
+	mu                    sync.Mutex
+	requests              []string
+	forms                 []url.Values
+	voiceURL, voiceMethod string
 }
 
 func newFakeVendor(e164 string) *fakeVendor {
@@ -272,11 +295,16 @@ func newFakeVendor(e164 string) *fakeVendor {
 		if r.Method == http.MethodPost {
 			form, _ := url.ParseQuery(string(body))
 			vendor.forms = append(vendor.forms, form)
+			if form.Has("VoiceUrl") {
+				vendor.voiceURL, vendor.voiceMethod = form.Get("VoiceUrl"), form.Get("VoiceMethod")
+			}
 		}
+		listed := []map[string]string{{
+			"sid": "PN1", "id": "PN1", "phone_number": e164, "voice_url": vendor.voiceURL, "voice_method": vendor.voiceMethod,
+		}}
 		vendor.mu.Unlock()
 
 		w.Header().Set("Content-Type", "application/json")
-		listed := []map[string]string{{"sid": "PN1", "id": "PN1", "phone_number": e164}}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"incoming_phone_numbers": listed, "data": listed, "sid": "PN1", "phone_number": e164,
 		})
