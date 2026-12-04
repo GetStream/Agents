@@ -271,12 +271,14 @@ final class AgentTransport with AIConversationTransport<AgentMessage> {
   static Future<List<AgentImage>> images(List<XFile> files) => Photos.sources(files);
 
   void _follow() {
-    // First, as it throws for a session that is not watched, before anything is followed.
     // A reply that fails ends with nothing written to the channel; only the socket says so, as an
-    // error of the model's. Each handler runs as its event arrives, so none falls behind.
-    _subscriptions
-      ..add(session.on(AgentEventKind.error, _read))
-      ..add(session.on(AgentEventKind.responding, _read));
+    // error of the model's. Each handler runs as its event arrives, so none falls behind. A
+    // session opened with `watch: false` has no socket, and so no events.
+    if (session.isWatched) {
+      _subscriptions
+        ..add(session.on(AgentEventKind.error, _read))
+        ..add(session.on(AgentEventKind.responding, _read));
+    }
     final channel = _channel;
     if (channel != null) {
       _subscriptions

@@ -440,6 +440,15 @@ void main() {
       expect(channel.state, isNotNull);
     });
 
+    test('opens on a session opened without being followed', () async {
+      final unwatched = await agents.agent('support').chat(const SessionOptions(watch: false));
+
+      final transport = await AgentTransport.open(unwatched);
+      addTearDown(transport.disconnect);
+
+      expect(transport.session, same(unwatched));
+    });
+
     test('aiConversation offers rating replies only', () async {
       final conversation = await aiConversation(session);
       addTearDown(conversation.dispose);

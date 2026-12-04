@@ -125,6 +125,15 @@ void main() {
       );
     });
 
+    test('a photo whose URL does not read is left out', () {
+      final message = stream.Message(
+        id: 'q1',
+        attachments: [stream.Attachment(type: 'image', imageUrl: 'http://[::1')],
+      );
+
+      expect(AgentMessage.fromMessage(message, LiveReasoning()).attachments, isEmpty);
+    });
+
     test('a photo on the message shows as one', () {
       final message = stream.Message(
         id: 'q1',

@@ -88,21 +88,7 @@ final class AgentMessage with AIMessage {
   @override
   late final List<AIMessageAttachment> attachments = [
     for (final attachment in message?.attachments ?? const <stream.Attachment>[])
-      if (attachment.type == 'image' && (attachment.imageUrl ?? attachment.assetUrl) != null)
-        AIMessageAttachment.image(
-          Uri.parse((attachment.imageUrl ?? attachment.assetUrl)!),
-          name: attachment.title,
-        )
-      else if (attachment.type == 'file' && attachment.assetUrl != null)
-        AIMessageAttachment.file(
-          Uri.parse(attachment.assetUrl!),
-          name: attachment.title,
-          size: switch (attachment.fileSize) {
-            final size? when size > 0 => size,
-            _ => null,
-          },
-          mimeType: attachment.mimeType,
-        ),
+      ?_shown(attachment),
   ];
 
   /// The turn a reply belongs to, as the router writes it on the message, or null.
@@ -139,6 +125,32 @@ final class AgentMessage with AIMessage {
   @override
   int get hashCode => Object.hash(message, turn);
 }
+
+/// [attachment] as a photo or a file the conversation shows, or null for any other kind, and for
+/// one whose URL doesn't read.
+AIMessageAttachment? _shown(stream.Attachment attachment) {
+  switch (attachment.type) {
+    case 'image':
+      final url = _url(attachment.imageUrl ?? attachment.assetUrl);
+      return url == null ? null : AIMessageAttachment.image(url, name: attachment.title);
+    case 'file':
+      final url = _url(attachment.assetUrl);
+      return url == null
+          ? null
+          : AIMessageAttachment.file(
+              url,
+              name: attachment.title,
+              size: switch (attachment.fileSize) {
+                final size? when size > 0 => size,
+                _ => null,
+              },
+              mimeType: attachment.mimeType,
+            );
+  }
+  return null;
+}
+
+Uri? _url(String? value) => value == null ? null : Uri.tryParse(value);
 
 /// Whether the agent wrote this channel message, which the router marks `ai_generated`.
 extension on stream.Message {
