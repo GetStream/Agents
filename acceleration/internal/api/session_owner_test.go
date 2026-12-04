@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -832,13 +831,12 @@ func (s *SessionOwnershipSuite) TestAnotherCustomersConversationARowNamesIsLeftA
 	s.False(s.kindRecorded(theirs))
 }
 
-// An anonymous caller's own conversation is left as it is: the name it went by is one nobody
-// checked.
+// An anonymous caller's own conversation has no owner and is left as it is.
 func (s *SessionOwnershipSuite) TestAnAnonymousCallersConversationIsLeftAlone() {
 	someone := s.data.createAnonymous()
 	opened := s.withNoKindRecorded(s.ended(someone), someone.userID)
 
-	s.Equal(map[conversation.OwnerKindBackfill]int{conversation.OwnerKindLeftAlone: 1}, s.backfilled(true))
+	s.Equal(map[conversation.OwnerKindBackfill]int{conversation.OwnerKindNoOwner: 1}, s.backfilled(true))
 
 	s.False(s.kindRecorded(opened))
 }
@@ -894,7 +892,7 @@ func (s *SessionOwnershipSuite) TestTheBackfillListsEachChannelWithWhatItDoesOrD
 		}), "in the order of the walk")
 		action := map[bool]string{false: "would stamp", true: "stamped"}[write]
 		s.Equal([3]string{s.customerID(), "authenticated", action}, s.lineOf(lines, stamped))
-		s.Equal([3]string{s.customerID(), "", "skipped:left alone"}, s.lineOf(lines, left))
+		s.Equal([3]string{s.customerID(), "", "skipped:no owner"}, s.lineOf(lines, left))
 		s.Equal([3]string{s.customerID(), "", "skipped:already recorded"}, s.lineOf(lines, recorded))
 		s.Equal(write, s.kindRecorded(stamped))
 	}
@@ -1280,15 +1278,14 @@ func (s *SessionOwnershipSuite) TestTheBackfillWritesOnlyWhenToldAndOnce() {
 }
 
 func (s *SessionOwnershipSuite) TestAnAnonymousCallerReachesTheSessionItOpenedAndNotAnothers() {
-	// Anonymous is a supported way to hold a conversation, not a way to be refused one:
-	// the name is unverified, so it is kept apart from every verified user of the same
-	// name, and from other anonymous callers by being a different name.
+	// Anonymous is a supported way to hold a conversation without a user_id: the caller
+	// reaches its session by id, while verified users cannot reach an anonymous session.
 	someone := s.data.createAnonymous()
 
 	opened := someone.createSession(textSession(nil))
 
 	s.assertReaches(someone, opened.Id)
-	s.assertDoesNotReach(s.data.createAnonymous(), opened.Id)
+	s.assertDoesNotReach(s.data.createUser(), opened.Id)
 }
 
 func (s *SessionOwnershipSuite) TestAnAnonymousCallerThatNamesNobodyIsListedNothing() {
@@ -1323,7 +1320,7 @@ func (s *SessionOwnershipSuite) TestEachKindOfCallerOfOneNameIsListedOnlyItsOwnS
 	callers := map[string]*testClient{
 		"signed in": s.data.signedInAs(name),
 		"guest":     s.guestNamed(name),
-		"anonymous": s.data.claiming(name),
+		"anonymous": s.data.createAnonymous(),
 	}
 	opened := map[string]string{}
 	for kind, caller := range callers {
@@ -1331,6 +1328,11 @@ func (s *SessionOwnershipSuite) TestEachKindOfCallerOfOneNameIsListedOnlyItsOwnS
 	}
 
 	for kind, caller := range callers {
+		if kind == "anonymous" {
+			s.Empty(caller.querySessions(SessionQuery{}).Items, "an anonymous caller has no user_id and lists nothing")
+			s.Empty(caller.querySessions(s.searchingFor("refund")).Items, "an anonymous caller searches nothing")
+			continue
+		}
 		s.Equal([]string{opened[kind]}, ids(caller.querySessions(SessionQuery{}).Items), "the %s caller's list", kind)
 		s.Equal([]string{opened[kind]}, ids(caller.querySessions(s.searchingFor("refund")).Items), "the %s caller's search", kind)
 	}
@@ -1349,15 +1351,15 @@ func (s *SessionOwnershipSuite) TestASessionABackendOpenedForAUserIsListedToThem
 	s.Empty(s.data.claiming(alice.userID).querySessions(s.searchingFor("refund")).Items)
 }
 
-func (s *SessionOwnershipSuite) TestAnAnonymousCallersPagesAreFullAmongANamesakesSessions() {
+func (s *SessionOwnershipSuite) TestAGuestCallersPagesAreFullAmongANamesakesSessions() {
 	// The namesake's sessions sit between the caller's own, so a page cut before the rows
 	// were narrowed by kind would come back short or empty.
 	alice := s.data.createUser()
-	claimant := s.data.claiming(alice.userID)
+	guest := s.guestNamed(alice.userID)
 	var own []string
 	for range 3 {
 		alice.createSession(textSession(nil))
-		own = append(own, claimant.createSession(textSession(nil)).Id)
+		own = append(own, guest.createSession(textSession(nil)).Id)
 		alice.createSession(textSession(nil))
 	}
 	slices.Reverse(own)
@@ -1366,7 +1368,7 @@ func (s *SessionOwnershipSuite) TestAnAnonymousCallersPagesAreFullAmongANamesake
 	var sizes []int
 	query := SessionQuery{Limit: 2}
 	for {
-		page := claimant.querySessions(query)
+		page := guest.querySessions(query)
 		listed = append(listed, ids(page.Items)...)
 		sizes = append(sizes, len(page.Items))
 		if !page.HasMore {
@@ -1380,38 +1382,23 @@ func (s *SessionOwnershipSuite) TestAnAnonymousCallersPagesAreFullAmongANamesake
 	s.Equal(own, listed)
 }
 
-func (s *SessionOwnershipSuite) TestAServerTokenInASocketsQueryStringIsNotABackend() {
-	// A socket's credentials travel in the query string, where a URL is copied into places
-	// a header never goes. If that were enough to be server-side, a leaked server token
-	// would be every session the customer has; without the header it is a caller naming
-	// nobody, which reaches nothing it did not open.
-	opened := s.data.createUser().createSession(textSession(nil))
-	quiet := *s.serverClient
-	quiet.header = s.serverClient.header.Clone()
-	quiet.header.Del(auth.AuthTypeHeader)
-
-	_, status := quiet.watch("/v1/agents/sessions/" + opened.Id + "/events")
-
-	s.Equal(http.StatusNotFound, status)
-}
-
-func (s *SessionOwnershipSuite) TestABackendOpensASessionForAUserWithTheQueryAndNotTheBody() {
+func (s *SessionOwnershipSuite) TestABackendOpensASessionForAUserWithItsJWTAndNotTheBody() {
 	// The body's user_id is the name the agent joins the call as. The owner comes from the
-	// caller's auth, and a backend names the user it acts for in the query, so the user's own
-	// device reaches the session and a body-only user_id leaves it with nobody's device.
+	// caller's auth, and a backend names the user it acts for in its JWT's user_id claim, so the
+	// user's own device reaches the session and a body-only user_id leaves it with nobody's device.
 	named := s.data.createUser()
 	bodyOnly := s.data.createUser()
 	request := textSession(nil)
 
-	var forQuery, forBody Session
-	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost,
-		"/v1/agents/sessions?"+url.Values{auth.UserParam: {named.userID}}.Encode(), request, &forQuery))
+	var forToken, forBody Session
+	s.Require().Equal(http.StatusCreated, s.serverClient.actingFor(named).do(http.MethodPost,
+		"/v1/agents/sessions", request, &forToken))
 	request.UserId = &bodyOnly.userID
 	s.Require().Equal(http.StatusCreated,
 		s.serverClient.do(http.MethodPost, "/v1/agents/sessions", request, &forBody))
 
-	_, status := named.watch("/v1/agents/sessions/" + forQuery.Id + "/events")
-	s.Equal(http.StatusSwitchingProtocols, status, "the user the query named reaches its socket")
+	_, status := named.watch("/v1/agents/sessions/" + forToken.Id + "/events")
+	s.Equal(http.StatusSwitchingProtocols, status, "the user the JWT named reaches its socket")
 	_, status = bodyOnly.watch("/v1/agents/sessions/" + forBody.Id + "/events")
 	s.Equal(http.StatusNotFound, status, "a user only the body named is a stranger to it")
 	s.Equal(bodyOnly.userID, forBody.UserId, "the body's user_id is echoed as the agent's name")
@@ -1481,7 +1468,7 @@ func (s *SessionOwnershipSuite) onACall() CreateSessionRequest {
 // guestNamed is a client holding a guest token that goes by name, for the collisions
 // between a guest id and one of the customer's own user ids.
 func (s *SessionOwnershipSuite) guestNamed(name string) *testClient {
-	return s.signedIn(jwt.MapClaims{"user_id": name, "role": "guest"}, auth.AuthTypeJWT, guest, name)
+	return s.signedIn(auth.KindGuest, name, guest)
 }
 
 // ended is a written session caller opened, over now.
@@ -1513,9 +1500,7 @@ func (s *SessionOwnershipSuite) assertSharedAgentKeepsGuestsApart(guest *testCli
 
 // backendFor is the app's backend, acting for the user.
 func (s *SessionOwnershipSuite) backendFor(userID string) *testClient {
-	backend := s.signedIn(jwt.MapClaims{"server": true}, auth.AuthTypeServer, server, "")
-	backend.header.Set(auth.UserHeader, userID)
-	return backend
+	return s.signedIn(auth.KindServer, userID, server)
 }
 
 // resuming is a written session on the conversation opened was held on.
@@ -1586,7 +1571,10 @@ func (s *SessionOwnershipSuite) refreshedByItsBackend(id string) *testClient {
 	claims := jwt.MapClaims{}
 	_, _, err := jwt.NewParser().ParseUnverified(refreshed.Token, claims)
 	s.Require().NoError(err)
-	return s.signedIn(claims, auth.AuthTypeJWT, guest, id)
+	if role, _ := claims["role"].(string); role == "guest" {
+		return s.signedIn(auth.KindGuest, id, guest)
+	}
+	return s.signedIn(auth.KindAuthenticated, id, user)
 }
 
 // mintedGuest is the id of a guest the router minted.

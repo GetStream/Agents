@@ -188,13 +188,13 @@ type teamsResponse struct {
 	Body []Team `nullable:"false"`
 }
 
-func (s *Server) registerAccount(api huma.API) {
+func (s *Server) registerAccount(appAPI, manageAPI huma.API) {
 	serverSide := "\n\nServer-side only: a request that is not server-side answers 403 server_side_only."
 	notEnabled := "\n\nIf the deployment has no usage service, the router answers 400 not_configured. " +
 		"It gives the same answer for an app in no organization. A suspended organization can also use " +
 		"this operation."
 	errs := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusServiceUnavailable}
-	register(api, huma.Operation{
+	register(appAPI, huma.Operation{
 		OperationID: "getAccount", Method: http.MethodGet, Path: "/v1/account",
 		Summary: "Read the organization's account",
 		Description: "The balance, credit, spend, status and tier of the organization of the caller. It also gives " +
@@ -204,13 +204,13 @@ func (s *Server) registerAccount(api huma.API) {
 			"agrees with X-Stream-Balance-Micros." + notEnabled + serverSide,
 		Errors: errs,
 	}, s.getAccount)
-	register(api, huma.Operation{
+	register(appAPI, huma.Operation{
 		OperationID: "listCredits", Method: http.MethodGet, Path: "/v1/account/credits",
 		Summary:     "List the organization's credit entries",
 		Description: "The credit entries, newest first: top-ups, grants, refunds, disputes and adjustments." + notEnabled + serverSide,
 		Errors:      errs,
 	}, s.listCredits)
-	register(api, huma.Operation{
+	register(appAPI, huma.Operation{
 		OperationID: "listUsageEvents", Method: http.MethodGet, Path: "/v1/usage/events",
 		Summary: "List the usage events",
 		Description: "Each unit of work that the router recorded for the calling app, newest first. With " +
@@ -232,7 +232,7 @@ func (s *Server) registerAccount(api huma.API) {
 			"rows summed." + serverSide,
 		Errors: errs,
 	}
-	register(api, list, func(ctx context.Context, request *ListTeamsParams) (*teamsResponse, error) {
+	register(appAPI, list, func(ctx context.Context, request *ListTeamsParams) (*teamsResponse, error) {
 		organization, _, err := s.limitsCaller(ctx)
 		if err != nil {
 			return nil, err
@@ -241,9 +241,9 @@ func (s *Server) registerAccount(api huma.API) {
 	})
 	list.OperationID, list.Path = "manageListTeams", "/v1/manage/teams"
 	list.Description = strings.TrimSuffix(list.Description, serverSide) + " The organization is the one named." +
-		"\n\nStream staff only, for support: it needs the manage key."
+		"\n\nStream staff only, for support: requires a management JWT with scope `manage`."
 	list.Tags, list.Security = []string{staffTag}, manageSecurity
-	register(api, list, func(ctx context.Context, request *manageListTeamsRequest) (*teamsResponse, error) {
+	register(manageAPI, list, func(ctx context.Context, request *manageListTeamsRequest) (*teamsResponse, error) {
 		if s.store == nil {
 			return nil, errNoLimits
 		}

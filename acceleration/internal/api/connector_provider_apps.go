@@ -97,8 +97,8 @@ type deleteProviderAppRequest struct {
 }
 
 type operatorProviderAppRequest struct {
-	CustomerID string `path:"customer_id" doc:"The customer Stream's app serves."`
-	ID         string `path:"id" doc:"The built-in connector, such as slack."`
+	AppID string `path:"app_id" doc:"The customer app that will use Stream's registered provider app for this connector."`
+	ID    string `path:"id" doc:"The built-in connector, such as slack."`
 }
 
 type providerAppResponse struct {
@@ -197,19 +197,22 @@ func (s *Server) registerConnectorProviderApps(api huma.API) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict, http.StatusTooManyRequests, http.StatusServiceUnavailable},
 	}, s.deleteConnectorProviderApp)
-	staffErrors := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound, http.StatusConflict}
+}
+
+func (s *Server) registerManageConnectorProviderApps(api huma.API) {
+	staffErrors := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict}
 	register(api, huma.Operation{
 		OperationID: "setOperatorProviderApp",
 		Method:      http.MethodPut,
-		Path:        "/v1/ops/customers/{customer_id}/connectors/{id}/provider-app",
+		Path:        "/v1/manage/apps/{app_id}/connectors/{id}/provider-app",
 		Summary:     "Make Stream's own app a customer's provider app",
 		Description: "Records this deployment's own app for a built-in connector, as its environment " +
 			"holds it (<client.env>_MCP_APP_ID, _MCP_CLIENT_ID, _MCP_CLIENT_SECRET and " +
 			"_MCP_SIGNING_SECRET), as the customer's provider app, so its events reach that " +
 			"customer. One customer per app: another customer's record of it is a conflict.\n\n" +
-			"Stream staff only: it needs the ops key.",
+			"Stream staff only: requires a management JWT with scope `manage`.",
 		Tags:     []string{staffTag},
-		Security: opsSecurity,
+		Security: manageSecurity,
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The record was replaced"},
 			"201": {Description: "The record was stored", Content: map[string]*huma.MediaType{
@@ -221,12 +224,12 @@ func (s *Server) registerConnectorProviderApps(api huma.API) {
 	register(api, huma.Operation{
 		OperationID:   "deleteOperatorProviderApp",
 		Method:        http.MethodDelete,
-		Path:          "/v1/ops/customers/{customer_id}/connectors/{id}/provider-app",
+		Path:          "/v1/manage/apps/{app_id}/connectors/{id}/provider-app",
 		Summary:       "Stop Stream's own app being a customer's provider app",
 		DefaultStatus: http.StatusNoContent,
-		Description:   "Removes the record setOperatorProviderApp made. The app itself is Stream's and stays.\n\nStream staff only: it needs the ops key.",
+		Description:   "Removes the record setOperatorProviderApp made. The app itself is Stream's and stays.\n\nStream staff only: requires a management JWT with scope `manage`.",
 		Tags:          []string{staffTag},
-		Security:      opsSecurity,
+		Security:      manageSecurity,
 		Responses:     map[string]*huma.Response{"204": {Description: "The record is removed"}},
 		Errors:        staffErrors,
 	}, s.deleteOperatorProviderApp)
@@ -397,14 +400,14 @@ func (s *Server) setOperatorProviderApp(ctx context.Context, request *operatorPr
 			manifest.ID, manifest.Client.Env, operatorAppIDSuffix, manifest.Client.Env, manifest.Client.Env, manifest.Client.Env, signingSecretSuffix))
 	}
 	record := &store.ConnectorOAuthClient{
-		CustomerID:    request.CustomerID,
+		CustomerID:    request.AppID,
 		ConnectorID:   manifest.ID,
 		Registration:  core.ClientOperator,
 		ClientID:      app.ClientID,
 		ProviderAppID: app.AppID,
 	}
 	if s.stream != nil {
-		if record.StreamAppPK, err = s.stream.Pin(ctx, request.CustomerID); err != nil {
+		if record.StreamAppPK, err = s.stream.Pin(ctx, request.AppID); err != nil {
 			return nil, err
 		}
 	}
@@ -427,7 +430,7 @@ func (s *Server) deleteOperatorProviderApp(ctx context.Context, request *operato
 	if s.store == nil {
 		return nil, errNoConnectors
 	}
-	err := s.store.ConnectorOAuthClients.Delete(ctx, request.CustomerID, request.ID, core.ClientOperator)
+	err := s.store.ConnectorOAuthClients.Delete(ctx, request.AppID, request.ID, core.ClientOperator)
 	if errors.Is(err, store.ErrNoConnectorOAuthClient) {
 		return nil, notFound("the customer has no record of this deployment's app for this connector")
 	}

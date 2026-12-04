@@ -63,7 +63,14 @@ func (s *ProjectTagSuite) TestADevicesProjectStillGroupsItsSession() {
 			s.Equal(project, value(opened.ProjectId))
 			s.Equal(project, value(device.getSession(opened.Id).ProjectId))
 			s.Require().Eventually(func() bool { return s.stored(opened.Id) }, settleFor, 20*time.Millisecond)
-			s.Equal([]string{opened.Id}, ids(device.querySessions(inProject(project)).Items))
+			if device.kind == anonymous {
+				// Anonymous callers carry no user_id, so they cannot list sessions across
+				// strangers; the backend still sees the session grouped under its project.
+				s.Empty(ids(device.querySessions(inProject(project)).Items))
+				s.Equal([]string{opened.Id}, ids(s.serverClient.querySessions(inProject(project)).Items))
+			} else {
+				s.Equal([]string{opened.Id}, ids(device.querySessions(inProject(project)).Items))
+			}
 		})
 	}
 }

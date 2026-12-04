@@ -179,7 +179,11 @@ impl Client {
         let team = team.filter(|team| !team.is_empty());
         let categories = checked_categories(team, usage_categories)?;
         sign_for(
-            with_usage(json!({"user_id": user_id}), team, &categories),
+            with_usage(
+                json!({"kind": "authenticated", "user_id": user_id}),
+                team,
+                &categories,
+            ),
             &backend.api_secret,
             validity_seconds,
         )
@@ -339,6 +343,10 @@ impl Client {
             .request(method, format!("{}{path}", self.url()));
         for (name, value) in self.inner.backend.headers()? {
             request = request.header(name, value);
+        }
+        if !self.inner.backend.api_key.is_empty() {
+            request =
+                request.query(&[(crate::backend::API_KEY_PARAM, &self.inner.backend.api_key)]);
         }
         if let Some(query) = query {
             request = request.query(query);

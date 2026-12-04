@@ -10,31 +10,30 @@ The router held one Stream identity, `STREAM_API_KEY`/`STREAM_API_SECRET`, and m
 
 Every Stream call the router makes for a customer is made in that customer's own Stream app, resolved from the customer id alone. That includes the background work no request carries: pending writes, titles, campaigns, transfers and hooks. Work already written stays in the app it was written in, and is read back from there.
 
-The router holds no customer's secret. The gateway in front (`stream-accelerate`) already holds every app's secret to check its callers, so it mints a 24-hour server token for the app it vouched for and forwards it with each request. The router keeps the newest one, sealed in Postgres, and acts in the app with it until it is about to expire. Whatever a server token cannot sign, an agent's or a guest's user token, the gateway's internal mint endpoint signs instead.
+The router holds no customer's secret. The gateway in front (`stream-accelerate`) already holds every app's secret to check its callers, and exposes an internal mint endpoint (`POST /internal/v1/apps/{app}/server-token`). When the router needs to act in a customer's Stream app and has no cached token (or its token is within an hour of expiring), it pulls a 24-hour server token from the gateway's mint endpoint, seals it in Postgres, and reuses it across replicas. Whatever a server token cannot sign, an agent's or a guest's user token, the gateway's internal mint endpoint signs instead.
 
 | Setting | Env | Default | Meaning |
 |---|---|---|---|
-| `stream.tenancy` | `ROUTER_STREAM_TENANCY` | `deployment` | `deployment`: everything in the env pair's app, as before. `app`: each customer in its own app, with the gateway's tokens |
+| `stream.tenancy` | `ROUTER_STREAM_TENANCY` | `deployment` | `deployment`: everything in the env pair's app, as before. `app`: each customer in its own app, with tokens pulled from the gateway |
 | `stream.fallback` | `ROUTER_STREAM_FALLBACK` | `refuse` | App mode only. What a customer with no token gets: the deployment's app (`deployment`) or a refusal (`refuse`) |
 | `stream.app_id` | `ROUTER_STREAM_APP_ID` | learned | The env pair's Stream app id. The router learns it from Stream at startup; setting it makes a mismatch refuse to start |
 | `stream.mint_url` | `ROUTER_STREAM_MINT_URL` | empty | App mode only. The gateway's internal mint endpoint |
 | `stream.mint_token` | `ROUTER_STREAM_MINT_TOKEN` | empty | App mode only. The bearer that endpoint expects |
 | `chat.inbound_keys` | `ROUTER_CHAT_INBOUND_KEYS` | empty | The ed25519 public keys (standard base64 of 32 bytes, comma-separated, at most two while Stream rotates) that Stream Chat signs its delivery of agent-channel messages to `POST /v1/chat/internal/messages` with. Empty answers that endpoint 404. It queues each message in Postgres; without Postgres it answers 503 |
-| `auth.proxy_declares_kind` | `ROUTER_AUTH_PROXY_DECLARES_KIND` | false | Proxy mode: trust `Stream-Auth-Type` from the proxy, and read its absence as client-side (fail closed) |
+| `auth.signing_keys` | `ROUTER_AUTH_SIGNING_KEYS` | empty | Proxy mode: HS256 signing keys (`kid:secret`, comma-separated) the proxy signs caller JWTs with |
 
-App mode needs Postgres, a keyring (`ROUTER_AUTH_KEK_V<n>_WRAPPED` with `ROUTER_AUTH_KMS_KEY` and `ROUTER_AUTH_KEK_VERSION`, or `ROUTER_DEV_KEK` on a laptop), `auth.mode=proxy` with `auth.proxy_declares_kind`, and the mint endpoint. It refuses `STREAM_USER_TOKEN`. The deployment's own customer keeps the env pair's identity in both modes.
+App mode needs Postgres, a keyring (`ROUTER_AUTH_KEK_V<n>_WRAPPED` with `ROUTER_AUTH_KMS_KEY` and `ROUTER_AUTH_KEK_VERSION`, or `ROUTER_DEV_KEK` on a laptop), `auth.mode=proxy` with `ROUTER_AUTH_SIGNING_KEYS`, and the mint endpoint. It refuses `STREAM_USER_TOKEN`. The deployment's own customer keeps the env pair's identity in both modes.
 
 ## How it works
 
 - **`internal/streamapp`** is the one place an identity comes from.
-  - A `Source` answers "which app, with which credential" for a customer, or for work pinned to an app. `Deployment` is the env pair. `Stored` is app mode: the deployment's own app for its own customer, then the customer's forwarded token, then the fallback.
-  - `Forwarded` keeps tokens in `stream_app_tokens`, one per app, sealed with AES-GCM and bound to the app and its key. A token with under an hour left is refreshed at the mint endpoint.
+  - A `Source` answers "which app, with which credential" for a customer, or for work pinned to an app. `Deployment` is the env pair. `Stored` is app mode: the deployment's own app for its own customer, then the customer's cached/minted token, then the fallback.
+  - `Forwarded` keeps tokens in `stream_app_tokens`, one per app, sealed with AES-GCM and bound to the app and its key. An app with no stored token, or a token with under an hour left, pulls a fresh one from the mint endpoint.
   - `Clients` caches one Stream client per identity for 30 seconds, so a new token is used within that.
   - Nothing else in the router reads Stream credentials from the environment. A guard test keeps it that way.
-- **What the gateway sends.** Only in proxy mode with `auth.proxy_declares_kind`, which is what lets the router believe it:
-  - `X-Stream-Server-Token` and `X-Stream-Server-Token-Key` on every request it vouches for;
+- **What the gateway sends.** Only in `proxy` mode:
+  - an HS256 JWT in `Authorization: Bearer <jwt>` carrying `kind`, `organization_id`, `app_id`, `organization_kyc` (`verified` or `not-verified`; omitted fails closed to `not-verified` so phone number purchases get 403 `verification_required`), optional `user_id`, and optional `api_key` (see [docs/auth.md](auth.md));
   - `X-Stream-Hook-App` on a hook whose signature it checked with the app's secret.
-  - `X-Stream-Organization-KYC` (`verified` or `not-verified`) on every request. Without it the organization is taken as not verified, and every phone number purchase gets 403 `verification_required`.
 - **Pins.** Sessions, calls, phone numbers and call resources record the app they were made in (`stream_app_pk`): NULL is the deployment's app, `-1` an imported row this deployment cannot place, anything else a customer's own app. Reads and later writes follow the pin, never the caller's current app. A pin that can no longer be written parks, and is never delivered elsewhere.
 - **Conversations.** Held in memory by customer and channel id, since a channel id is unique only within one app. One nobody holds finds its app from its session's pin.
 - **Status.** `GET /v1/settings/app` reports the mode, where the app's work is written, its `stream_app_id`, and whether the `agent` channel and call types exist and are safe. The router creates neither.

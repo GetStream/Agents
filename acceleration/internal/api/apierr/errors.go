@@ -1,10 +1,8 @@
 package apierr
 
-import "github.com/GetStream/Vision-Agents/acceleration/internal/auth"
-
 var ErrMissingCustomer = APIError{
 	Type: ErrorTypeAuthentication, Code: codeMissingCustomer,
-	Message: "the " + auth.CustomerHeader + " header is required",
+	Message: "This request is not authenticated. Send your key ID as ?api_key=<key_id> and a JWT signed with its secret in the Authorization header: Authorization: Bearer <jwt>.",
 }
 
 // ErrNoConfigs is what the config and skill paths say on a deployment without a database.

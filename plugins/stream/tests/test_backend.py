@@ -15,7 +15,6 @@ from vision_agents.plugins.stream._backend import (
     DEFAULT_URL,
     REGION_ENV,
     URL_ENV,
-    USAGE_CATEGORIES_HEADER,
     Backend,
     region_url,
 )
@@ -169,31 +168,30 @@ class TestTeamsAndCategories:
         )
         backend = api.backend
 
-        server = _verified(backend._server_token(), "secret")
-        assert server["server"] is True
+        server = _verified(backend._request_token(), "secret")
+        assert server["kind"] == "server"
         assert server["team"] == "finance"
         assert server["usage_categories"] == ["cohort:b", "project:onboarding"]
-        assert _verified(backend._proxy_token(), "secret") == server
 
         token = api.create_user_token(
             "user-42", team="sales", usage_categories=["project:onboarding"]
         )
         claims = _verified(token, "secret")
+        assert claims["kind"] == "authenticated"
         assert claims["user_id"] == "user-42"
         assert claims["team"] == "sales"
         assert claims["usage_categories"] == ["project:onboarding"]
         assert claims["exp"] - claims["iat"] == 3600
 
-        # Behind the proxy the claims are the whole story: it deletes the header.
-        assert USAGE_CATEGORIES_HEADER not in backend.headers
+        assert "X-Stream-Usage-Categories" not in backend.headers
 
     def test_a_token_without_a_team_names_none(self):
         backend = Backend(url="http://router", api_key="key", api_secret="secret")
 
-        claims = _claims(backend._server_token())
+        claims = _claims(backend._request_token())
         assert "team" not in claims
         assert "usage_categories" not in claims
-        assert USAGE_CATEGORIES_HEADER not in backend.headers
+        assert "X-Stream-Usage-Categories" not in backend.headers
 
     @pytest.mark.parametrize(
         "categories",
@@ -235,7 +233,7 @@ class TestTeamsAndCategories:
                 usage_categories=categories,
             )
 
-    def test_without_the_proxy_the_team_and_categories_go_in_the_header(self):
+    def test_without_the_proxy_the_team_and_categories_go_in_the_jwt(self):
         keyed = Backend(
             url="http://router",
             api_key="key",
@@ -243,22 +241,34 @@ class TestTeamsAndCategories:
             team="finance",
             usage_categories=["project:onboarding"],
         )
-        assert (
-            keyed.headers[USAGE_CATEGORIES_HEADER] == "project:onboarding,team:finance"
+        claims = _verified(
+            keyed.headers["Authorization"].removeprefix("Bearer "), "secret"
         )
+        assert claims["team"] == "finance"
+        assert claims["usage_categories"] == ["project:onboarding"]
 
         trusted = Backend(url="http://router", customer_id="acme", team="finance")
-        assert trusted.headers[USAGE_CATEGORIES_HEADER] == "team:finance"
+        trusted_claims = _claims(
+            trusted.headers["Authorization"].removeprefix("Bearer ")
+        )
+        assert trusted_claims["app_id"] == "acme"
+        assert trusted_claims["team"] == "finance"
         sent = trusted.client().get_async_httpx_client().headers
-        assert sent[USAGE_CATEGORIES_HEADER] == "team:finance"
+        assert (
+            _claims(sent["Authorization"].removeprefix("Bearer "))["team"] == "finance"
+        )
 
     def test_a_router_carries_the_clients_team(self):
         direct = stream.Client(
             url="http://router", api_key="key", api_secret="secret", team="finance"
         ).router("dentist_ai")
-        sent = direct.client().get_async_httpx_client().headers
-        assert sent[USAGE_CATEGORIES_HEADER] == "team:finance"
-        assert direct.backend.headers[USAGE_CATEGORIES_HEADER] == "team:finance"
+        for headers in (
+            direct.client().get_async_httpx_client().headers,
+            direct.backend.headers,
+        ):
+            assert "X-Stream-Usage-Categories" not in headers
+            token = headers["Authorization"].removeprefix("Bearer ")
+            assert _verified(token, "secret")["team"] == "finance"
 
         proxied = stream.Client(
             url="http://router",
@@ -271,7 +281,7 @@ class TestTeamsAndCategories:
             proxied.client().get_async_httpx_client().headers,
             proxied.backend.headers,
         ):
-            assert USAGE_CATEGORIES_HEADER not in headers
+            assert "X-Stream-Usage-Categories" not in headers
             token = headers["Authorization"].removeprefix("Bearer ")
             assert _verified(token, "secret")["team"] == "finance"
 
@@ -301,18 +311,21 @@ class TestTeamsAndCategories:
 
         assert alice.server_side
         headers = alice.backend.headers
-        assert headers["X-Stream-User-Id"] == "user-42"
-        assert headers["Stream-Auth-Type"] == "server"
-        assert headers[USAGE_CATEGORIES_HEADER] == "team:finance"
+        assert "X-Stream-User-Id" not in headers
+        assert "Stream-Auth-Type" not in headers
+        assert "X-Stream-Usage-Categories" not in headers
         claims = _claims(headers["Authorization"].removeprefix("Bearer "))
-        assert claims["server"] is True
+        assert claims["kind"] == "server"
+        assert claims["user_id"] == "user-42"
         assert claims["team"] == "finance"
         # The parent's own team stays the parent's.
         assert api.backend.team == "ops"
 
         bob = api.for_user("bob")
         assert bob.backend.team is None
-        assert USAGE_CATEGORIES_HEADER not in bob.backend.headers
+        assert "team" not in _claims(
+            bob.backend.headers["Authorization"].removeprefix("Bearer ")
+        )
 
     def test_agent_and_router_without_a_user_keep_the_proxy_token_user_of_the_client(
         self,
@@ -336,10 +349,10 @@ class TestTeamsAndCategories:
 
         headers = api.for_user("user-42", team="finance").backend.headers
 
-        assert headers["X-Stream-User-Id"] == "user-42"
+        assert "X-Stream-User-Id" not in headers
         claims = _claims(headers["Authorization"].removeprefix("Bearer "))
-        assert claims["server"] is True
-        assert "user_id" not in claims
+        assert claims["kind"] == "server"
+        assert claims["user_id"] == "user-42"
         assert claims["team"] == "finance"
 
     def test_a_user_named_on_the_call_is_what_for_user_was(self):
@@ -356,7 +369,6 @@ class TestTeamsAndCategories:
             before = client("ops").for_user("user-42", team="finance").backend.headers
         after = client("finance").router("clinic", user_id="user-42").backend.headers
 
-        assert after["X-Stream-User-Id"] == before["X-Stream-User-Id"] == "user-42"
         signed = [
             _claims(headers["Authorization"].removeprefix("Bearer "))
             for headers in (before, after)
@@ -364,7 +376,9 @@ class TestTeamsAndCategories:
         for claims in signed:
             claims.pop("iat")
             claims.pop("exp")
-        assert signed == [{"server": True, "team": "finance"}] * 2
+        assert (
+            signed == [{"kind": "server", "user_id": "user-42", "team": "finance"}] * 2
+        )
 
     def test_for_user_is_server_side_only(self):
         device = stream.Client(url="http://router", api_key="key", token="jean-token")

@@ -12,6 +12,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 )
@@ -100,7 +101,7 @@ func (s *LimitsSuite) TestGrantsListWithTheCallersKeyInTheQuery() {
 func (s *LimitsSuite) TestAGrantUntilMidnightLetsTheUserSpendAgainToday() {
 	s.create(map[string]any{"subject": "user", "app_id": s.customerID(), "interval": "daily", "limit_micros": 1_000_000})
 	s.spend(1_000_000, func(event *usage.Event) { event.UserID = "u1" })
-	u1 := s.signedIn(jwt.MapClaims{"user_id": "u1"}, "jwt", user, "u1")
+	u1 := s.signedIn(auth.KindAuthenticated, "u1", user)
 	s.searchedUntil(u1, http.StatusTooManyRequests)
 	_, midnight := usage.Window(usage.Daily, time.Now())
 

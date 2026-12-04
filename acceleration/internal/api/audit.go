@@ -39,7 +39,7 @@ type AuditEntry struct {
 	Action       AuditAction       `json:"action"`
 	Source       AuditSource       `json:"source"`
 	ActorID      string            `json:"actor_id,omitempty" doc:"Who made it, as their client named them. Absent for a change nobody signed, such as a process syncing on startup."`
-	ActorName    string            `json:"actor_name,omitempty" doc:"Their name, as their client named them. Never an email address: the only one the router keeps is the one a backend says its user signs in with, X-Stream-User-Email, which no audit entry names."`
+	ActorName    string            `json:"actor_name,omitempty" doc:"Their name, as their client named them. Never an email address: the only one the router keeps is the one a backend supplies when starting an OAuth authorization, which no audit entry names."`
 	RequestID    string            `json:"request_id,omitempty" doc:"The X-Request-Id of the request that made it."`
 	Changes      []AuditChange     `json:"changes" nullable:"false" doc:"Every field that moved. A write that moved nothing is not recorded at all, so this is empty only on a synced entry, which marks the moment a directory and an agent agreed whether or not anything moved."`
 	CreatedAt    time.Time         `json:"created_at"`
@@ -60,8 +60,8 @@ func (AuditResourceType) Schema(registry huma.Registry) *huma.Schema {
 	return namedEnum(registry, "AuditResourceType",
 		"What the change was made to. All of them are configuration: what an agent does while "+
 			"it runs is traffic, and is read from the sessions and the logs instead. price_list "+
-			"is the deployment's own, changed through the management API, and is never listed "+
-			"for an app. end_user is one of the app's end users whose id was forgotten in the "+
+			"and organization belong to the deployment, changed through the management API, and are "+
+			"never listed for an app. end_user is one of the app's end users whose id was forgotten in the "+
 			"usage records, named by the id that replaced it. limit is one of the organization's "+
 			"spend limits, named by its id, a reset of one, named reset:<id>, or a grant, named grant:<id>; a change staff "+
 			"made through the management API is kept under the organization's id. provider_key is a key the app keeps "+
@@ -69,7 +69,7 @@ func (AuditResourceType) Schema(registry huma.Registry) *huma.Schema {
 			"characters at most, never the key.",
 		store.AuditAgentConfig, store.AuditSkill, store.AuditKnowledge, store.AuditKnowledgeURL,
 		store.AuditRouterConfig, store.AuditPlugin, store.AuditPolicy, store.AuditResourcePriceList,
-		store.AuditEndUser, store.AuditSpendLimit, store.AuditProviderKey)
+		store.AuditEndUser, store.AuditSpendLimit, store.AuditProviderKey, store.AuditOrganization, store.AuditApp)
 }
 
 // AuditAction is what happened to it.
@@ -385,7 +385,7 @@ func detachedWrite(ctx context.Context) (context.Context, context.CancelFunc) {
 // auditAs is audit under customerID, for a change no customer's own request made, as staff's
 // through the management API.
 func (s *Server) auditAs(ctx context.Context, customerID string, record auditRecord) {
-	if s.store == nil || customerID == "" || (len(record.Changes) == 0 && record.Action != store.AuditSynced) {
+	if s.store == nil || (customerID == "" && !store.IsDeploymentAuditResource(record.ResourceType)) || (len(record.Changes) == 0 && record.Action != store.AuditSynced) {
 		return
 	}
 	agentID := record.AgentID

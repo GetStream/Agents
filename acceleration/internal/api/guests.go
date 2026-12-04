@@ -70,6 +70,10 @@ const newGuestsPrefix = "guests:new:"
 // to a caller that proves it is that guest (returningGuest); any other caller naming an id is
 // minted a new guest, exactly as if it had named none.
 func (s *Server) createGuestUser(ctx context.Context, request *createGuestUserRequest) (*createGuestUserResponse, error) {
+	body := GuestUserRequest{}
+	if request.Body != nil {
+		body = *request.Body
+	}
 	customerID, ok := CustomerFrom(ctx)
 	if !ok {
 		return nil, errMissingCustomer
@@ -89,11 +93,6 @@ func (s *Server) createGuestUser(ctx context.Context, request *createGuestUserRe
 	}
 	if !mintable {
 		return nil, errNoStreamKeys
-	}
-
-	body := GuestUserRequest{}
-	if request.Body != nil {
-		body = *request.Body
 	}
 
 	// Asked before the guest is minted rather than after. A token handed out by an app that
@@ -512,8 +511,8 @@ func conversationChannel(cid string) string {
 	return id
 }
 
-// registerGuests declares the operations served in guests.go.
-func (s *Server) registerGuests(api huma.API) {
+// registerCreateGuest declares POST /v1/agents/guests (allows unauthenticated callers).
+func (s *Server) registerCreateGuest(api huma.API) {
 	register(api, huma.Operation{
 		OperationID: "createGuestUser",
 		Method:      http.MethodPost,
@@ -527,11 +526,9 @@ func (s *Server) registerGuests(api huma.API) {
 			"for an existing guest goes only to the app's backend, to the guest's own still-valid " +
 			"token, or to the refresh_secret the guest was last handed; any other caller naming an id " +
 			"is minted a new guest.\n" +
-			"Call it from the app's backend, with the app's secret. Stream's hosted gateway refuses a " +
-			"caller with no token (Stream-Auth-Type: anonymous) with a 401, so a page cannot mint its " +
-			"own guest there: it asks its backend, which mints the guest and hands the page the token " +
-			"to connect with. A router reached without that gateway also takes the call from a page " +
-			"holding only the app's key, unless the app has turned anonymous callers off. An app that has turned guests off " +
+			"Callers may invoke this endpoint authenticated (with a server or guest JWT) or " +
+			"unauthenticated with `?api_key=` (in api_key mode) or a proxy-signed `anonymous` JWT " +
+			"carrying `app_id` (behind a proxy). An app that has turned guests off " +
 			"refuses it, and so does a suspended organization. One address may mint 60 new guests " +
 			"of an app an hour, an IPv6 address counted by its /64; the app's backend is not counted.",
 		Extensions:    map[string]any{clientAccessibleExtension: true},
@@ -543,6 +540,10 @@ func (s *Server) registerGuests(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized},
 	}, s.createGuestUser)
+}
+
+// registerClaimGuest declares POST /v1/agents/guests/claim (server-side only).
+func (s *Server) registerClaimGuest(api huma.API) {
 	register(api, huma.Operation{
 		OperationID: "claimGuestUser",
 		Method:      http.MethodPost,

@@ -12,7 +12,6 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -102,7 +101,7 @@ func (*Connection) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.S
 // ConnectionOwner is whose a connection is.
 type ConnectionOwner struct {
 	Type   ConnectionOwnerType `json:"type"`
-	UserID string              `json:"user_id,omitempty" doc:"The user, for a user-owned connection only. It must be the user the backend acts for, named by X-Stream-User-Id."`
+	UserID string              `json:"user_id,omitempty" doc:"The user, for a user-owned connection only. It must match the user_id claim in the backend's JWT."`
 }
 
 func (*ConnectionOwner) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
@@ -180,11 +179,11 @@ func (*ConnectionRequest) TransformSchema(_ huma.Registry, schema *huma.Schema) 
 type ConnectionPage struct {
 	Items      []Connection `json:"items"`
 	HasMore    bool         `json:"has_more"`
-	NextCursor *string      `json:"next_cursor,omitempty" doc:"Pass as cursor for the next page, with the same owner_type and connector_id (an omitted owner_type is app) and the same X-Stream-User-Id, or again none. Absent on the last one."`
+	NextCursor *string      `json:"next_cursor,omitempty" doc:"Pass as cursor for the next page, with the same owner_type and connector_id (an omitted owner_type is app) and the same JWT user_id claim, or again none. Absent on the last one."`
 }
 
 type listConnectionsRequest struct {
-	OwnerType   optionalParam[ConnectionOwnerType] `query:"owner_type" doc:"app lists the app's own; user lists those of the user the backend acts for, named by X-Stream-User-Id, or every user's when it names none. Omitted is app."`
+	OwnerType   optionalParam[ConnectionOwnerType] `query:"owner_type" doc:"app lists the app's own; user lists those of the user named in the backend JWT's user_id claim, or every user's when the claim is omitted. Omitted is app."`
 	ConnectorID string                             `query:"connector_id" doc:"Keeps one connector's."`
 	// 200 and 25 are store.ConnectionLimit's.
 	Limit  int    `query:"limit" minimum:"1" maximum:"200" doc:"Up to 200. Omitted is 25."`
@@ -225,8 +224,8 @@ func (s *Server) registerConnections(api huma.API) {
 		DefaultStatus: http.StatusCreated,
 		Description: "A pending connection to one account at a connector, made from the " +
 			"connector's newest revision. An app-owned connection is the app's, for any of its " +
-			"agents. A user-owned one is the user's the backend acts for: owner.user_id must be " +
-			"the user X-Stream-User-Id names. Credentials are added afterwards. A deployment " +
+			"agents. A user-owned one is the user's the backend acts for: owner.user_id must match " +
+			"the user_id claim in the backend's JWT. Credentials are added afterwards. A deployment " +
 			"with connectors off refuses every create.\n\n" +
 			"Server-side only: it needs a server-side token, so it cannot be reached from an " +
 			"end user's device.",
@@ -418,7 +417,7 @@ func (s *Server) listConnections(ctx context.Context, request *listConnectionsRe
 		// here, so a device, which actingUser also names nobody for, never does.
 		everyUser = ownerID == "" && ServerSideFrom(ctx)
 		if ownerID == "" && !everyUser {
-			return nil, invalidRequest("owner_type user lists the connections of the user this backend acts for: name them with " + auth.UserHeader)
+			return nil, invalidRequest("owner_type user lists the connections of one user. Put that user's id in the user_id claim of your JWT.")
 		}
 	}
 	cursor, err := decodeCursor[store.ConnectionPosition](&request.Cursor)
@@ -745,7 +744,7 @@ func ownerOf(ctx context.Context, owner ConnectionOwner) (string, error) {
 		// The user is the one the backend acts for, never one the body names alone: the
 		// body is the caller's to write, the acting user is the principal's.
 		if acting := actingUser(ctx); acting == "" || acting != userID {
-			return "", stack.Wrap(errors.New("owner.user_id must be the user this backend acts for, named by " + auth.UserHeader))
+			return "", stack.Wrap(errors.New("owner.user_id must match the user_id claim of your JWT. Set both to the user this backend acts for."))
 		}
 		return userID, nil
 	default:

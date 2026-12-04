@@ -40,10 +40,7 @@ func (s *LimitsSuite) SetupSuite() {
 func (s *LimitsSuite) SetupTest() {
 	s.useApp(s.data.createApp())
 	s.usage.Credit(s.T(), s.organization(), 100_000_000)
-	s.staff = &testClient{suite: &s.RouterSuite, kind: noCredential, header: http.Header{
-		manageKeyHeader: {suiteManageKey},
-		actorIDHeader:   {"staff:" + s.utils.uuid()},
-	}}
+	s.staff = s.staffClient()
 }
 
 func (s *LimitsSuite) organization() string { return s.app.organization.ID }
@@ -67,14 +64,13 @@ func (s *LimitsSuite) refusal(client *testClient, method, path string, body any)
 
 // backend is a server-side client of app, signed with its own credential, naming claims.
 func (s *LimitsSuite) backend(app testApp, claims jwt.MapClaims) *testClient {
-	claims["server"], claims["exp"] = true, time.Now().Add(time.Hour).Unix()
+	claims["kind"] = string(auth.KindServer)
+	claims["iat"] = time.Now().Unix()
+	claims["exp"] = time.Now().Add(time.Hour).Unix()
 	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(app.secret))
 	s.Require().NoError(err)
-	header := http.Header{}
-	header.Set(auth.APIKeyHeader, app.key)
-	header.Set("Authorization", "Bearer "+token)
-	header.Set(auth.AuthTypeHeader, auth.AuthTypeServer)
-	return &testClient{suite: &s.RouterSuite, header: header, kind: server, token: token}
+	header := http.Header{"Authorization": {"Bearer " + token}}
+	return &testClient{suite: &s.RouterSuite, header: header, apiKey: app.key, secret: app.secret, kind: server, token: token}
 }
 
 // searchedUntil waits for a search as client to be answered status, once the money is read.
@@ -548,7 +544,7 @@ func (s *LimitsSuite) TestStaffEditACustomerLimitThroughManage() {
 	s.Require().NoError(err)
 	s.Require().Len(entries, 1)
 	s.Equal(store.AuditSourceManage, entries[0].Source)
-	s.Equal(s.staff.header.Get(actorIDHeader), entries[0].ActorID)
+	s.Equal(s.staff.actorID, entries[0].ActorID)
 
 	var changed Limit
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPatch, "/v1/spend/limits/"+strconv.FormatInt(created.Id, 10),
@@ -645,14 +641,15 @@ func (s *SelfHostedLimitsSuite) SetupTest() {
 	s.useApp(s.data.createApp())
 }
 
-// backend is app's server naming organization, or naming none when it is empty.
+// backend is app's server naming organization, or naming none when it is empty (noauth mode).
 func (s *SelfHostedLimitsSuite) backend(app, organization string) *testClient {
-	header := http.Header{}
-	header.Set(auth.CustomerHeader, app)
-	if organization != "" {
-		header.Set(auth.OrganizationHeader, organization)
-	}
-	return &testClient{suite: &s.RouterSuite, header: header, kind: server}
+	tok, err := auth.UnsignedToken(auth.TokenClaims{
+		Kind:           auth.KindServer,
+		AppID:          app,
+		OrganizationID: organization,
+	})
+	s.Require().NoError(err)
+	return &testClient{suite: &s.RouterSuite, header: http.Header{"Authorization": {"Bearer " + tok}}, kind: server, token: tok}
 }
 
 // spent records a billable request of app's, costing micros, now, carrying categories.
@@ -664,10 +661,10 @@ func (s *SelfHostedLimitsSuite) spent(app string, micros int64, categories ...st
 	s.Require().NoError(err)
 }
 
-// stranger is an app the router saw under organization, which has spent.
+// stranger is an app registered under organization, which has spent.
 func (s *SelfHostedLimitsSuite) stranger(organization string) string {
 	app := s.utils.uuid()
-	s.Require().NoError(s.store.AppOrganizations.Upsert(context.Background(), &store.AppOrganization{AppID: app, OrganizationID: organization}))
+	s.seen(app, organization)
 	s.spent(app, 700_000)
 	return app
 }
@@ -742,7 +739,7 @@ func (s *SelfHostedLimitsSuite) TestAnAppInNoOrganizationsOrganizationIsItselfAl
 func (s *SelfHostedLimitsSuite) TestAnOrganizationsSpendLeavesOutAnAppWhoseIdIsItsOwn() {
 	own, organization := s.utils.uuid(), s.utils.uuid()
 	backend := s.backend(own, organization)
-	s.Require().NoError(s.store.AppOrganizations.Upsert(context.Background(), &store.AppOrganization{AppID: own, OrganizationID: organization}))
+	s.seen(own, organization)
 	s.spent(own, 300_000)
 	s.spent(organization, 700_000)
 
@@ -754,7 +751,7 @@ func (s *SelfHostedLimitsSuite) TestAnOrganizationsSpendLeavesOutAnAppWhoseIdIsI
 func (s *SelfHostedLimitsSuite) TestAnAppInNoOrganizationsTeamsAreItsOwnWorks() {
 	own, stranger := s.utils.uuid(), s.utils.uuid()
 	s.seen(own, own)
-	s.Require().NoError(s.store.AppOrganizations.Upsert(context.Background(), &store.AppOrganization{AppID: stranger, OrganizationID: own}))
+	s.seen(stranger, own)
 	s.spent(own, 300_000, "team:finance")
 	s.spent(stranger, 700_000, "team:stranger")
 
@@ -771,7 +768,7 @@ func (s *SelfHostedLimitsSuite) TestAnAppInNoOrganizationsTeamsAreItsOwnWorks() 
 func (s *SelfHostedLimitsSuite) TestAnOrganizationsTeamsAreTheWorkOfEveryAppSeenUnderIt() {
 	own, organization := s.utils.uuid(), s.utils.uuid()
 	for _, app := range []string{own, organization} {
-		s.Require().NoError(s.store.AppOrganizations.Upsert(context.Background(), &store.AppOrganization{AppID: app, OrganizationID: organization}))
+		s.seen(app, organization)
 	}
 	s.spent(own, 300_000, "team:finance")
 	s.spent(organization, 700_000, "team:finance")

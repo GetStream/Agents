@@ -1,8 +1,8 @@
 // A conversation with an agent, in writing and then out loud.
 //
-// Drop this into an app's lib/main.dart. By default it reaches a local router on port 8080 and
-// swift_demo's token server (`go run ./backend`) on port 8099; pass --dart-define=STREAM_API_KEY
-// to enable the voice call.
+// Drop this into an app's lib/main.dart. By default it reaches a local router on port 8080, run
+// with ROUTER_AUTH_MODE=noauth and DEVELOPMENT=true, and swift_demo's token server
+// (`go run ./backend`) on port 8099; pass --dart-define=STREAM_API_KEY to enable the voice call.
 //
 // The conversation is rendered as plain text here. For the full app built with Stream Chat's AI
 // components (stream_chat_flutter_ai), see examples/voice_agents/flutter_demo.

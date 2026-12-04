@@ -80,7 +80,7 @@ func (r *Spend) Teams(ctx context.Context, organizationID string, since []time.T
 	apps := []string{organizationID}
 	if billed {
 		var err error
-		if apps, err = r.store.AppOrganizations.Members(ctx, organizationID); err != nil {
+		if apps, err = r.store.Apps.Members(ctx, organizationID); err != nil {
 			return nil, err
 		}
 	}
@@ -132,7 +132,7 @@ func (r *Spend) Subject(ctx context.Context, ref usage.SubjectRef, since time.Ti
 		apps = []string{ref.OrganizationID}
 		if billed {
 			apps = nil
-			if err := r.store.global.NewSelect().Model((*AppOrganization)(nil)).Column("app_id").
+			if err := r.store.global.NewSelect().Model((*App)(nil)).Column("id").
 				Where("organization_id = ?", ref.OrganizationID).Scan(ctx, &apps); err != nil {
 				return 0, stack.Wrap(fmt.Errorf("store: subject spend since: %w", err))
 			}

@@ -134,8 +134,8 @@ String _words(Object cause) => switch (cause) {
 
 final _typeName = RegExp(r'^\w*(Exception|Error): ');
 
-/// [text] with the credentials a socket URL carries in its query blanked out, so a message
-/// a person or a log reads never holds a token. Not exported.
+/// [text] with any credential in a URL's query blanked out, the key a socket URL carries
+/// included, so a message a person or a log reads holds none. Not exported.
 String withoutCredentials(String text) =>
     text.replaceAllMapped(_credentialInQuery, (match) => '${match[1]}=redacted');
 

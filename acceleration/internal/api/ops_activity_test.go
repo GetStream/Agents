@@ -37,7 +37,7 @@ func TestOpsActivitySuite(t *testing.T) {
 
 func (s *opsActivityReader) SetupTest() {
 	s.useApp(s.data.createApp())
-	s.staff = &testClient{suite: &s.RouterSuite, header: http.Header{opsKeyHeader: {suiteOpsKey}}, kind: noCredential}
+	s.staff = s.staffClient()
 }
 
 // daysAgo is the UTC day n days before today's, with up to spread days more picked at random,
@@ -56,7 +56,7 @@ func (s *opsActivityReader) on(app testApp, appID, area, client string, day time
 }
 
 func activityPath(from, to time.Time, limit int) string {
-	path := "/v1/ops/activity?from=" + from.Format(time.DateOnly) + "&to=" + to.Format(time.DateOnly)
+	path := "/v1/manage/activity?from=" + from.Format(time.DateOnly) + "&to=" + to.Format(time.DateOnly)
 	if limit > 0 {
 		path += fmt.Sprintf("&limit=%d", limit)
 	}
@@ -138,7 +138,7 @@ func (s *OpsActivitySuite) TestTheRequestsOfEachOrganizationOnADayAddUpToItsOwnR
 			listed += item.Requests
 		}
 		var own OrganizationActivity
-		path := "/v1/ops/orgs/" + organization + "/activity?since=" + url.QueryEscape(day.Format(time.RFC3339))
+		path := "/v1/manage/orgs/" + organization + "/activity?since=" + url.QueryEscape(day.Format(time.RFC3339))
 		s.Require().Equal(http.StatusOK, s.staff.do(http.MethodGet, path, nil, &own))
 		var read int64
 		for _, area := range own.Areas {
@@ -333,30 +333,16 @@ func (s *OpsActivitySuite) TestAPageHoldsFiveHundredItemsUnlessALimitUpToAThousa
 	s.Equal(http.StatusBadRequest, s.staff.do(http.MethodGet, activityPath(day, day, 1001), nil, nil))
 }
 
-// Defect: the operation reached with an app's credentials, even its backend's, or with a key
-// that is not the ops key.
-func (s *OpsActivitySuite) TestOnlyTheOpsKeyListsEveryOrganizationsActivity() {
+// Defect: the operation reached with an app's credentials, even its backend's, or with a bad token.
+func (s *OpsActivitySuite) TestOnlyManageAuthListsEveryOrganizationsActivity() {
 	path := activityPath(daysAgo(1, 0), daysAgo(1, 0), 1)
-	wrong := &testClient{suite: &s.RouterSuite, header: http.Header{opsKeyHeader: {"not-" + suiteOpsKey}}, kind: noCredential}
+	wrong := &testClient{suite: &s.RouterSuite, header: http.Header{"Authorization": {"Bearer bad-token"}}, kind: noCredential}
 
 	s.Equal(http.StatusUnauthorized, s.serverClient.do(http.MethodGet, path, nil, nil))
-	s.Equal(http.StatusForbidden, s.client.do(http.MethodGet, path, nil, nil))
+	s.Equal(http.StatusUnauthorized, s.client.do(http.MethodGet, path, nil, nil))
 	s.Equal(http.StatusUnauthorized, s.unauthenticatedClient.do(http.MethodGet, path, nil, nil))
 	s.Equal(http.StatusUnauthorized, wrong.do(http.MethodGet, path, nil, nil))
 	s.Equal(http.StatusOK, s.staff.do(http.MethodGet, path, nil, nil))
-}
-
-// Defect: a router that never set an activity key reading activity for an X-Activity-Key, an
-// empty one above all, which an unset key would equal.
-func (s *OpsActivitySuite) TestAnUnsetActivityKeyReadsNothing() {
-	paths := []string{activityPath(daysAgo(1, 0), daysAgo(1, 0), 1), "/v1/ops/orgs/" + s.app.organization.ID + "/activity"}
-	for _, key := range []string{"", "suite-activity-key"} {
-		caller := &testClient{suite: &s.RouterSuite, header: http.Header{activityKeyHeader: {key}}, kind: noCredential}
-		for _, path := range paths {
-			s.Equal(http.StatusUnauthorized, caller.do(http.MethodGet, path, nil, nil), path)
-		}
-	}
-	s.Equal(http.StatusOK, s.staff.do(http.MethodGet, paths[0], nil, nil), "the ops key alone still reads it")
 }
 
 // listedOf is the app, area and client of every item of pages, and the organizations they tell.

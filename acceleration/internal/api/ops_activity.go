@@ -202,13 +202,12 @@ func (s *Server) markFunded(ctx context.Context, progress []OrganizationProgress
 	}
 }
 
-// registerActivity declares Stream staff's read of every organization's activity, which takes
-// the ops key.
+// registerActivity declares Stream staff's read of every organization's activity.
 func (s *Server) registerActivity(api huma.API) {
 	register(api, huma.Operation{
 		OperationID: "listActivity",
 		Method:      http.MethodGet,
-		Path:        "/v1/ops/activity",
+		Path:        "/v1/manage/activity",
 		Summary:     "List every organization's Agents activity by day",
 		Description: "What every organization's apps did in each area of the API, from each client, on each UTC " +
 			"day from from to to, one item per organization, day, app, area and client, with how far each " +
@@ -233,10 +232,10 @@ func (s *Server) registerActivity(api huma.API) {
 			"not a measurement.\n" +
 			"- Churned: was in production, then had no request answered in conversations or model_api for 30 " +
 			"days.\n\n" +
-			"Stream staff only: it needs the ops key or the activity key.",
+			"Stream staff only: requires a management JWT with scope `manage` or `activity:read`.",
 		Tags:      []string{staffTag},
 		Security:  activitySecurity,
 		Responses: map[string]*huma.Response{"200": {Description: "A page of every organization's activity"}},
-		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized},
+		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.listActivity)
 }

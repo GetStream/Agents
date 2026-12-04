@@ -50,7 +50,7 @@ public sealed record VisionAgentsOptions
 
     /// <summary>
     /// The end user this client acts for. With the secret it is sent as
-    /// <c>X-Stream-User-Id</c>, so the sessions it opens belong to that user.
+    /// JWT <c>user_id</c> claim, so the sessions it opens belong to that user.
     /// </summary>
     public string? UserId { get; init; }
 
@@ -164,6 +164,9 @@ internal sealed class Backend
     public const string ApiKeyEnv = "STREAM_API_KEY";
     public const string ApiSecretEnv = "STREAM_API_SECRET";
     public const string AuthenticateEnv = "STREAM_ACCELERATION_AUTHENTICATE";
+    public const string ApiKeyParam = "api_key";
+    public const string WsProtocol = "stream-agents.v1";
+    public const string WsAuthProtocolPrefix = "stream-auth.";
 
     // Short, because a token is minted per request and a stolen one should stop working
     // sooner than the credential behind it.
@@ -278,67 +281,51 @@ internal sealed class Backend
     });
 
     /// <summary>
-    /// What every request and every socket handshake carries. Minted per call, so a client
-    /// left idle longer than a token lasts does not wake up holding an expired one.
+    /// What every request and every socket handshake carries (<c>Authorization: Bearer &lt;jwt&gt;</c>).
     /// </summary>
-    public IReadOnlyList<KeyValuePair<string, string>> Headers()
-    {
-        if (ActingFor != "")
-        {
-            return [.. new Backend(this).Headers(), new("X-Stream-User-Id", ActingFor)];
-        }
-        var headers = Credentials();
-        if (!Authenticate && (Team is not null || Categories.Count > 0))
-        {
-            IEnumerable<string> named = Team is null ? Categories : [.. Categories, UsageCategories.TeamPrefix + Team];
-            headers.Add(new(UsageCategories.Header, string.Join(',', named.Order(StringComparer.Ordinal))));
-        }
-        return headers;
-    }
+    public IReadOnlyList<KeyValuePair<string, string>> Headers() =>
+        [new("Authorization", $"Bearer {RequestToken()}")];
 
-    private List<KeyValuePair<string, string>> Credentials()
+    /// <summary>The JWT sent in <c>Authorization: Bearer &lt;jwt&gt;</c> (HTTP) and <c>Sec-WebSocket-Protocol</c> (WS).</summary>
+    public string RequestToken()
     {
+        var effectiveUser = ActingFor != "" ? ActingFor : UserId;
         if (ApiKey == "")
         {
-            return [new("X-Customer-Id", CustomerId)];
-        }
-
-        if (Authenticate)
-        {
-            // jwt whoever the token is for: the proxy works out the caller from the token it
-            // verified, and refuses a request that claims to be server.
-            var proxied = Token != "" ? Token
-                : UserId != "" ? SignToken(Claims(new() { ["user_id"] = UserId }), ApiSecret)
-                : SignToken(Claims(new() { ["server"] = true }), ApiSecret);
-            return
-            [
-                new("api_key", ApiKey),
-                new("stream-auth-type", "jwt"),
-                new("Authorization", $"Bearer {proxied}"),
-            ];
-        }
-
-        if (ApiSecret != "")
-        {
-            List<KeyValuePair<string, string>> server =
-            [
-                new("X-Api-Key", ApiKey),
-                new("Authorization", $"Bearer {SignToken(Claims(new() { ["server"] = true }), ApiSecret)}"),
-                new("Stream-Auth-Type", "server"),
-            ];
-            if (UserId != "")
+            var claims = new Dictionary<string, object>
             {
-                server.Add(new("X-Stream-User-Id", UserId));
+                ["kind"] = "server",
+                ["app_id"] = CustomerId,
+            };
+            if (effectiveUser != "")
+            {
+                claims["user_id"] = effectiveUser;
             }
-            return server;
+            return UnsignedToken(Claims(claims));
         }
 
-        return
-        [
-            new("X-Api-Key", ApiKey),
-            new("Authorization", $"Bearer {Token}"),
-            new("Stream-Auth-Type", "jwt"),
-        ];
+        if (Token != "")
+        {
+            return Token;
+        }
+
+        var serverClaims = new Dictionary<string, object>
+        {
+            ["kind"] = "server",
+        };
+        if (effectiveUser != "")
+        {
+            serverClaims["user_id"] = effectiveUser;
+        }
+        return SignToken(Claims(serverClaims), ApiSecret);
+    }
+
+    /// <summary>Builds an unsigned noauth JWT with <c>alg</c> unset and an empty signature.</summary>
+    public static string UnsignedToken(Dictionary<string, object> claims)
+    {
+        var header = Base64Url(JsonSerializer.SerializeToUtf8Bytes(new { typ = "JWT" }));
+        var payload = Base64Url(JsonSerializer.SerializeToUtf8Bytes(claims));
+        return $"{header}.{payload}.";
     }
 
     /// <summary>The claims with the team and the categories, each only when there is one.</summary>
@@ -366,11 +353,18 @@ internal sealed class Backend
             ? "wss://" + Url["https://".Length..]
             : Url.StartsWith("http://", StringComparison.Ordinal) ? "ws://" + Url["http://".Length..] : Url);
         url.Append(path);
+        var sep = path.Contains('?') ? '&' : '?';
         if (query is { Count: > 0 })
         {
-            url.Append(path.Contains('?') ? '&' : '?');
+            url.Append(sep);
+            sep = '&';
             url.Append(string.Join('&', query.Select(pair =>
                 $"{Uri.EscapeDataString(pair.Key)}={Uri.EscapeDataString(pair.Value)}")));
+        }
+        if (ApiKey != "")
+        {
+            url.Append(sep);
+            url.Append($"{ApiKeyParam}={Uri.EscapeDataString(ApiKey)}");
         }
         return new Uri(url.ToString());
     }

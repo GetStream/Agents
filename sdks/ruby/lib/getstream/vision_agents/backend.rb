@@ -2,6 +2,7 @@
 
 require "json"
 require "openssl"
+require "uri"
 
 module GetStream
   module VisionAgents
@@ -22,16 +23,14 @@ module GetStream
       # Stream's hosted router in the nearest healthy region, which is where a client goes when
       # nothing says otherwise.
       DEFAULT_URL = "https://accelerate.gcp.stream-io-api.com"
-      CUSTOMER_HEADER = "X-Customer-Id"
+      API_KEY_PARAM = "api_key"
+      WS_PROTOCOL = "stream-agents.v1"
+      WS_AUTH_PROTOCOL_PREFIX = "stream-auth."
       # The shape of a region name, such as us-east4 or europe-west4. Only the shape is
       # checked: which regions are served is the hosted router's to say, so offering another
       # needs no release of this SDK.
       REGION = /\A[a-z]+-[a-z]+[0-9]+\z/
-      # Where a caller the proxy is not in front of names its usage categories, its team among
-      # them as team:<name>, joined with commas. Behind the proxy they are claims on the token
-      # instead, and the proxy deletes this header.
-      USAGE_CATEGORIES_HEADER = "X-Stream-Usage-Categories"
-      # The rule the router and the proxy hold usage categories to. A team is a category of its
+      # The rule the router holds usage categories to. A team is a category of its
       # own, team:<name>, which is why its name is shorter and has no ':'.
       TEAM_PREFIX = "team:"
       MAX_CATEGORIES = 10
@@ -150,11 +149,25 @@ module GetStream
       #   keeps that option's user; empty drops it.
       def headers(acting_for: nil)
         acting = acting_for.nil? ? @acting_for : acting_for.to_s
-        said = credentials(acting)
-        said["X-Stream-User-Id"] = acting unless acting.empty?
-        categories = named_categories
-        said[USAGE_CATEGORIES_HEADER] = categories.join(",") unless @authenticate || categories.empty?
-        said
+        { "Authorization" => "Bearer #{request_token(acting)}" }
+      end
+
+      # The JWT sent in Authorization: Bearer <jwt> (HTTP) and Sec-WebSocket-Protocol (WS).
+      def request_token(acting = "")
+        effective_user = acting.empty? ? @user_id : acting
+        if @api_key.empty?
+          claims = { kind: "server", app_id: @customer_id }
+          claims[:user_id] = effective_user unless effective_user.empty?
+          claims[:team] = @team if @team
+          claims[:usage_categories] = @usage_categories unless @usage_categories.empty?
+          return Backend.unsigned(claims)
+        end
+
+        return @token unless @token.empty?
+
+        claims = { kind: "server" }
+        claims[:user_id] = effective_user unless effective_user.empty?
+        sign(claims)
       end
 
       # The team, or ConfigurationError naming why the router would refuse it.
@@ -198,9 +211,20 @@ module GetStream
         kept
       end
 
-      # The WebSocket URL for a path on the router. Credentials travel as headers.
+      # The WebSocket URL for a path on the router, including ?api_key= when using an API key.
       def socket_url(path)
-        @url.sub(/\Ahttp/, "ws") + path
+        base = @url.sub(/\Ahttp/, "ws") + path
+        return base if @api_key.empty?
+
+        sep = base.include?("?") ? "&" : "?"
+        "#{base}#{sep}#{URI.encode_www_form(API_KEY_PARAM => @api_key)}"
+      end
+
+      # Builds an unsigned noauth JWT with alg unset ({"typ":"JWT"}) and an empty signature.
+      def self.unsigned(claims)
+        header = encode(JSON.generate({ typ: "JWT" }))
+        payload = encode(JSON.generate(claims))
+        "#{header}.#{payload}."
       end
 
       # Signs a Stream token: HS256 out of OpenSSL rather than a JWT gem, since issuing one
@@ -253,28 +277,6 @@ module GetStream
 
         trimmed = name.delete_suffix(".gcp.stream-io-api.com")
         trimmed != name && REGION.match?(trimmed)
-      end
-
-      def credentials(acting)
-        return { CUSTOMER_HEADER => @customer_id } if @api_key.empty?
-
-        if @authenticate
-          # jwt whoever the token is for: the proxy works out the caller from the token and
-          # refuses a request claiming to be the server.
-          return { "api_key" => @api_key, "stream-auth-type" => "jwt",
-                   "Authorization" => "Bearer #{proxy_token(acting)}" }
-        end
-
-        headers = { "X-Api-Key" => @api_key }
-        if @api_secret.empty?
-          headers["Authorization"] = "Bearer #{@token}"
-          headers["Stream-Auth-Type"] = "jwt"
-        else
-          headers["Authorization"] = "Bearer #{sign(server: true)}"
-          headers["Stream-Auth-Type"] = "server"
-          headers["X-Stream-User-Id"] = @user_id unless @user_id.empty?
-        end
-        headers
       end
 
       def validate

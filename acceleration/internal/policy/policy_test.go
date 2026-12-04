@@ -147,7 +147,28 @@ func (s *PolicySuite) SetupTest() {
 	stamp := time.Now().UnixNano()
 	s.app = fmt.Sprintf("app-%d", stamp)
 	s.org = fmt.Sprintf("org-%d", stamp)
-	s.Require().NoError(s.store.AppOrganizations.Upsert(s.ctx, &store.AppOrganization{AppID: s.app, OrganizationID: s.org}))
+	s.registerApp(s.store, s.app, s.org)
+}
+
+func (s *PolicySuite) registerApp(st *store.Store, app, org string) {
+	s.Require().NoError(st.Organizations.Ensure(s.ctx, org))
+	s.Require().NoError(st.Apps.Upsert(s.ctx, &store.App{ID: app, OrganizationID: org, Name: app}))
+}
+
+func (s *PolicySuite) joinTier(enforcer interface {
+	Join(context.Context, string, string)
+}, app, org, tier string) {
+	if org != "" {
+		if tier != "" {
+			s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: org, Name: org, Tier: tier}))
+		} else {
+			s.Require().NoError(s.store.Organizations.Ensure(s.ctx, org))
+		}
+		if app != "" {
+			s.Require().NoError(s.store.Apps.Upsert(s.ctx, &store.App{ID: app, OrganizationID: org, Name: app}))
+		}
+	}
+	enforcer.Join(s.T().Context(), app, org)
 }
 
 // spend records a billable request the app made just now.
@@ -276,7 +297,7 @@ func (s *PolicySuite) TestAnAppThatSpentItsLimitIsRefused() {
 
 func (s *PolicySuite) TestAnOrganizationLimitIsSpentByAllOfItsApps() {
 	sibling := s.app + "-sibling"
-	s.Require().NoError(s.store.AppOrganizations.Upsert(s.ctx, &store.AppOrganization{AppID: sibling, OrganizationID: s.org}))
+	s.registerApp(s.store, sibling, s.org)
 	s.limit(store.Limit{Subject: usage.SubjectOrganization, Level: store.LevelOrganization, OrganizationID: s.org,
 		Interval: usage.Weekly, LimitMicros: 1_000_000})
 	s.spend(sibling, 1_000_000)
@@ -388,7 +409,7 @@ func (s *PolicySuite) sharded() (*store.Store, *store.Store) {
 	db, err := store.OpenShards(store.Options{DSN: shared, ShardDSN: shard, Shard: "here"})
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = db.Close() })
-	s.Require().NoError(db.AppOrganizations.Upsert(s.ctx, &store.AppOrganization{AppID: s.app, OrganizationID: s.org}))
+	s.registerApp(db, s.app, s.org)
 	configs := db
 	s.Require().NoError(db.Limits.Insert(s.ctx, &store.Limit{Subject: usage.SubjectApp, Level: store.LevelApp, OrganizationID: s.org, AppID: s.app,
 		Interval: usage.Daily, LimitMicros: 1, UpdatedBy: "test"}, store.LimitAudit{CustomerID: s.app, Source: store.AuditSourceAPI}))
@@ -1141,7 +1162,7 @@ func (s *PolicySuite) TestAUsersOwnQuotaWinsOverTheirAppsAndOrganizations() {
 
 func (s *PolicySuite) TestTheSameUserIDInTwoAppsIsTwoUsers() {
 	sibling := fmt.Sprintf("app-sibling-%d", time.Now().UnixNano())
-	s.Require().NoError(s.store.AppOrganizations.Upsert(s.ctx, &store.AppOrganization{AppID: sibling, OrganizationID: s.org}))
+	s.registerApp(s.store, sibling, s.org)
 	s.save(store.ScopeUser, store.UserScopeID(s.app, "same"), store.PolicyDocument{Quota: quotaOf(new(int64(1)), nil)})
 
 	s.EqualValues(1, s.limits("same").MessagesPerDay)

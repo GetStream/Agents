@@ -140,7 +140,9 @@ func TestACredentialTheKeyStoreCouldNotCheckIsAnsweredAsInternalNotAsAWrongKey(t
 	broken, err := store.Open("postgres://router_app:hunter2@127.0.0.1:1/agents_prod?sslmode=disable")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = broken.Close() })
-	lookup := broken.APIKeys.Lookup(nil)
+	sealer, err := auth.NewSealer("broken-store-test")
+	require.NoError(t, err)
+	lookup := broken.APIKeys.Lookup(sealer)
 	key, _, err := auth.NewCredential(auth.Live)
 	require.NoError(t, err)
 	refused := false
@@ -181,7 +183,9 @@ func TestACallerThatHangsUpWhileItsKeyIsCheckedIsNoFailure(t *testing.T) {
 	broken, err := store.Open("postgres://router_app:hunter2@127.0.0.1:1/agents_prod?sslmode=disable")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = broken.Close() })
-	lookup := broken.APIKeys.Lookup(nil)
+	sealer, err := auth.NewSealer("broken-store-test")
+	require.NoError(t, err)
+	lookup := broken.APIKeys.Lookup(sealer)
 	key, _, err := auth.NewCredential(auth.Live)
 	require.NoError(t, err)
 	logged := &bytes.Buffer{}
@@ -264,7 +268,9 @@ func TestAKeyStoreDownIsAFailureEvenIfTheCallerHasGone(t *testing.T) {
 	broken, err := store.Open("postgres://router_app:hunter2@127.0.0.1:1/agents_prod?sslmode=disable")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = broken.Close() })
-	lookup := broken.APIKeys.Lookup(nil)
+	sealer, err := auth.NewSealer("broken-store-test")
+	require.NoError(t, err)
+	lookup := broken.APIKeys.Lookup(sealer)
 	key, _, err := auth.NewCredential(auth.Live)
 	require.NoError(t, err)
 	logged := &bytes.Buffer{}

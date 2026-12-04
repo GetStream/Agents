@@ -47,7 +47,7 @@ final class ConnectionsTest extends TestCase
 
         $sent = $this->router->to('POST', '/v1/agents/connections')[0];
         self::assertSame(['connector_id' => 'linear', 'owner' => ['type' => 'user', 'user_id' => 'anya'], 'label' => 'work'], $sent->json());
-        self::assertSame('anya', $sent->headers['x-stream-user-id']);
+        self::assertSame('anya', self::claims($sent->headers['authorization'])['user_id']);
         self::assertSame('con_1', $created->id);
         self::assertSame('anya', $created->owner->userId);
         self::assertSame(ConnectionStatus::Pending, $created->status);
@@ -84,11 +84,13 @@ final class ConnectionsTest extends TestCase
         }
 
         self::assertSame(['connector_id' => 'github', 'owner' => ['type' => 'app']], $this->router->to('POST', '/v1/agents/connections')[0]->json());
-        self::assertSame(['owner_type' => 'app', 'limit' => '200'], $this->router->to('GET', '/v1/agents/connections')[0]->params());
+        self::assertSame(['owner_type' => 'app', 'limit' => '200', 'api_key' => 'key'], $this->router->to('GET', '/v1/agents/connections')[0]->params());
         self::assertCount(10, $this->router->received());
         foreach ($this->router->received() as $sent) {
             self::assertArrayNotHasKey('x-stream-user-id', $sent->headers, "{$sent->method} {$sent->path}");
-            self::assertSame('server', $sent->headers['stream-auth-type']);
+            $claims = self::claims($sent->headers['authorization']);
+            self::assertSame('server', $claims['kind']);
+            self::assertArrayNotHasKey('user_id', $claims);
         }
     }
 
@@ -112,9 +114,9 @@ final class ConnectionsTest extends TestCase
             array_map(static fn (Received $sent): string => "{$sent->method} {$sent->path}", $this->router->received()),
         );
         foreach ($this->router->received() as $sent) {
-            self::assertSame('anya', $sent->headers['x-stream-user-id'], "{$sent->method} {$sent->path}");
+            self::assertSame('anya', self::claims($sent->headers['authorization'])['user_id'], "{$sent->method} {$sent->path}");
         }
-        self::assertSame(['owner_type' => 'user', 'limit' => '200'], $this->router->to('GET', '/v1/agents/connections')[0]->params());
+        self::assertSame(['owner_type' => 'user', 'limit' => '200', 'api_key' => 'key'], $this->router->to('GET', '/v1/agents/connections')[0]->params());
         self::assertSame(['con_1'], array_map(static fn ($c): string => $c->id, $listed));
     }
 
@@ -129,14 +131,12 @@ final class ConnectionsTest extends TestCase
         new Client($backend->actingFor('bob'))->connections->get('con_1');
 
         [$named, $none] = $this->router->received();
-        self::assertSame('anya', $named->headers['x-stream-user-id']);
-        self::assertArrayNotHasKey('x-stream-user-id', $none->headers);
-        foreach ([$named, $none] as $sent) {
-            self::assertSame('jwt', $sent->headers['stream-auth-type']);
-            $claims = self::claims($sent->headers['authorization']);
-            self::assertTrue($claims['server']);
-            self::assertArrayNotHasKey('user_id', $claims);
-        }
+        $namedClaims = self::claims($named->headers['authorization']);
+        self::assertSame('server', $namedClaims['kind']);
+        self::assertSame('anya', $namedClaims['user_id']);
+        $noneClaims = self::claims($none->headers['authorization']);
+        self::assertSame('server', $noneClaims['kind']);
+        self::assertArrayNotHasKey('user_id', $noneClaims);
     }
 
     // Catches the customer header lost when a user is named on a router with nothing in front of it.
@@ -147,8 +147,9 @@ final class ConnectionsTest extends TestCase
         $this->router->client()->connections->get('con_1', 'anya');
 
         $sent = $this->router->received()[0];
-        self::assertSame('examples', $sent->headers['x-customer-id']);
-        self::assertSame('anya', $sent->headers['x-stream-user-id']);
+        $claims = self::claims($sent->headers['authorization']);
+        self::assertSame('examples', $claims['app_id']);
+        self::assertSame('anya', $claims['user_id']);
     }
 
     // Catches an authorization that drops the return URL, sends an empty one, or comes back without
@@ -205,9 +206,9 @@ final class ConnectionsTest extends TestCase
 
         self::assertSame(['con_3', 'con_2', 'con_1'], array_map(static fn ($c): string => $c->id, $listed));
         self::assertSame([
-            ['owner_type' => 'user', 'connector_id' => 'linear', 'limit' => '200'],
-            ['owner_type' => 'user', 'connector_id' => 'linear', 'limit' => '200', 'cursor' => 'after-1'],
-            ['owner_type' => 'user', 'connector_id' => 'linear', 'limit' => '200', 'cursor' => 'after-2'],
+            ['owner_type' => 'user', 'connector_id' => 'linear', 'limit' => '200', 'api_key' => 'key'],
+            ['owner_type' => 'user', 'connector_id' => 'linear', 'limit' => '200', 'cursor' => 'after-1', 'api_key' => 'key'],
+            ['owner_type' => 'user', 'connector_id' => 'linear', 'limit' => '200', 'cursor' => 'after-2', 'api_key' => 'key'],
         ], array_map(static fn (Received $sent): array => $sent->params(), $this->router->received()));
     }
 
@@ -220,8 +221,8 @@ final class ConnectionsTest extends TestCase
         $this->client->connections->list(new ConnectionFilter(connectorId: 'linear'));
 
         $sent = $this->router->to('GET', '/v1/agents/connections')[0];
-        self::assertArrayNotHasKey('x-stream-user-id', $sent->headers);
-        self::assertSame(['owner_type' => 'app', 'connector_id' => 'linear', 'limit' => '200'], $sent->params());
+        self::assertArrayNotHasKey('user_id', self::claims($sent->headers['authorization']));
+        self::assertSame(['owner_type' => 'app', 'connector_id' => 'linear', 'limit' => '200', 'api_key' => 'key'], $sent->params());
     }
 
     // Catches an authorization that reads the return URL as the user: the URL would go out as
@@ -289,7 +290,7 @@ final class ConnectionsTest extends TestCase
             self::assertSame(404, $refused->status);
             self::assertSame('connection_not_found', $refused->errorCode);
         }
-        self::assertSame('bob', $this->router->received()[0]->headers['x-stream-user-id']);
+        self::assertSame('bob', self::claims($this->router->received()[0]->headers['authorization'])['user_id']);
     }
 
     /**

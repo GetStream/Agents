@@ -160,7 +160,7 @@ type activityOrganization struct {
 
 // AppendQuery writes o as the SQL expression that picks it, so bun puts it in the row's VALUES.
 func (o activityOrganization) AppendQuery(gen schema.QueryGen, b []byte) ([]byte, error) {
-	return gen.AppendQuery(b, "COALESCE(NULLIF(?, ''), (SELECT organization_id FROM app_organizations WHERE app_id = ?), '')",
+	return gen.AppendQuery(b, "COALESCE(NULLIF(?, ''), (SELECT organization_id FROM apps WHERE id = ?), '')",
 		o.named, o.appID), nil
 }
 

@@ -148,7 +148,7 @@ func (s *SearchSuite) TestACallerThatHangsUpMidSearchIsNoServerError() {
 	s.Require().NoError(err)
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, s.serverClient.base()+"/v1/search", bytes.NewReader(encoded))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, s.serverClient.requestURL(s.serverClient.base(), "/v1/search"), bytes.NewReader(encoded))
 	s.Require().NoError(err)
 	request.Header = s.serverClient.header.Clone()
 	request.Header.Set("Content-Type", "application/json")

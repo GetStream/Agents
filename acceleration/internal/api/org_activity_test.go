@@ -30,11 +30,11 @@ func TestOrganizationActivitySuite(t *testing.T) {
 
 func (s *OrganizationActivitySuite) SetupTest() {
 	s.useApp(s.data.createApp())
-	s.staff = &testClient{suite: &s.RouterSuite, header: http.Header{opsKeyHeader: {suiteOpsKey}}, kind: noCredential}
+	s.staff = s.staffClient()
 }
 
 func (s *OrganizationActivitySuite) path(organizationID string) string {
-	return "/v1/ops/orgs/" + organizationID + "/activity"
+	return "/v1/manage/orgs/" + organizationID + "/activity"
 }
 
 // read is what staff are told of the organization, read from since when it is not zero.
@@ -152,15 +152,13 @@ func (s *OrganizationActivitySuite) TestAnOrganizationWithNothingRecordedHasEmpt
 	s.NotContains(raw, "last_seen")
 }
 
-// Defect: the operation reached with an app's credentials, even its backend's, or with a key
-// that is not the ops key.
-func (s *OrganizationActivitySuite) TestOnlyTheOpsKeyReadsAnOrganizationsActivity() {
+// Defect: the operation reached with an app's credentials, even its backend's, or with a bad token.
+func (s *OrganizationActivitySuite) TestOnlyManageAuthReadsAnOrganizationsActivity() {
 	path := s.path(s.app.organization.ID)
-	wrong := &testClient{suite: &s.RouterSuite, header: http.Header{opsKeyHeader: {"not-" + suiteOpsKey}}, kind: noCredential}
+	wrong := &testClient{suite: &s.RouterSuite, header: http.Header{"Authorization": {"Bearer bad-token"}}, kind: noCredential}
 
 	s.Equal(http.StatusUnauthorized, s.serverClient.do(http.MethodGet, path, nil, nil))
-	// An end user is turned away sooner, as from every operation that is not client-side.
-	s.Equal(http.StatusForbidden, s.client.do(http.MethodGet, path, nil, nil))
+	s.Equal(http.StatusUnauthorized, s.client.do(http.MethodGet, path, nil, nil))
 	s.Equal(http.StatusUnauthorized, s.unauthenticatedClient.do(http.MethodGet, path, nil, nil))
 	s.Equal(http.StatusUnauthorized, wrong.do(http.MethodGet, path, nil, nil))
 	s.Equal(http.StatusOK, s.staff.do(http.MethodGet, path, nil, nil))
@@ -304,40 +302,22 @@ func (s *OrganizationActivitySuite) TestAnAppOfAnotherOrganizationWithThisOrgani
 	s.Len(s.read(stranger.organization.ID, time.Time{}).Meters, 1)
 }
 
-// Defect: an app registered under another organization but last seen under this
-// one, which is this one's, left out because its registration says otherwise.
-func (s *OrganizationActivitySuite) TestAnAppLastSeenUnderThisOrganizationIsReadWhateverItsRegistrationSays() {
-	stranger := s.data.createApp()
-	app := store.App{ID: s.app.organization.ID, OrganizationID: stranger.organization.ID, Name: "app-" + s.utils.uuid()}
+func (s *OrganizationActivitySuite) TestAnAppUnderThisOrganizationIsRead() {
+	app := store.App{ID: s.app.organization.ID, OrganizationID: s.app.organization.ID, Name: "app-" + s.utils.uuid()}
 	s.Require().NoError(s.store.Apps.Insert(context.Background(), &app))
-	s.Require().NoError(s.store.AppOrganizations.Upsert(context.Background(), &store.AppOrganization{AppID: app.ID, OrganizationID: s.app.organization.ID}))
 	s.spent(app.ID, s.app.organization.ID, 100)
 
 	s.Require().Len(s.read(s.app.organization.ID, time.Time{}).Meters, 1)
 }
 
-// Defect: an app registered under this organization with this organization's id, whose latest
-// request named another organization, is summed into this one, because its registration alone
-// decides.
-func (s *OrganizationActivitySuite) TestAnAppRegisteredHereAndLastSeenElsewhereIsNotRead() {
+func (s *OrganizationActivitySuite) TestAnAppRegisteredElsewhereIsNotRead() {
 	stranger := s.data.createApp()
-	app := store.App{ID: s.app.organization.ID, OrganizationID: s.app.organization.ID, Name: "app-" + s.utils.uuid()}
+	app := store.App{ID: s.app.organization.ID, OrganizationID: stranger.organization.ID, Name: "app-" + s.utils.uuid()}
 	s.Require().NoError(s.store.Apps.Insert(context.Background(), &app))
-	s.Require().NoError(s.store.AppOrganizations.Upsert(context.Background(), &store.AppOrganization{AppID: app.ID, OrganizationID: stranger.organization.ID}))
 	s.spent(app.ID, stranger.organization.ID, 100)
 
 	s.Empty(s.read(s.app.organization.ID, time.Time{}).Meters)
 	s.Len(s.read(stranger.organization.ID, time.Time{}).Meters, 1)
-}
-
-// Defect: an app with this organization's id and no apps row, whose latest request named
-// another organization, is summed into this one, because no registration contradicts it.
-func (s *OrganizationActivitySuite) TestAnUnregisteredAppLastSeenElsewhereIsNotRead() {
-	stranger := s.data.createApp()
-	s.Require().NoError(s.store.AppOrganizations.Upsert(context.Background(), &store.AppOrganization{AppID: s.app.organization.ID, OrganizationID: stranger.organization.ID}))
-	s.spent(s.app.organization.ID, stranger.organization.ID, 100)
-
-	s.Empty(s.read(s.app.organization.ID, time.Time{}).Meters)
 }
 
 // Defect: the app whose id is the organization's, with no apps row and no latest-request row,

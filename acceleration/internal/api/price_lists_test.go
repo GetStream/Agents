@@ -48,11 +48,7 @@ func (s *PriceListsSuite) SetupSuite() {
 
 func (s *PriceListsSuite) SetupTest() {
 	s.useApp(s.data.createApp())
-	s.staff = &testClient{suite: &s.RouterSuite, kind: noCredential, header: http.Header{
-		manageKeyHeader: {suiteManageKey},
-		actorIDHeader:   {"staff:" + s.utils.uuid()},
-		actorNameHeader: {"Ada"},
-	}}
+	s.staff = s.manageClient("manage", "staff:"+s.utils.uuid(), "Ada")
 }
 
 // token is twelve characters of [a-f0-9] no other test has, for a name or an item: the random
@@ -781,11 +777,11 @@ func (s *PriceListsSuite) TestAScheduledChangeCanBeCancelled() {
 	s.Require().Equal(http.StatusOK, s.staff.with(idempotencyHeader, s.utils.uuid()).
 		do(http.MethodPost, path, CancelPriceChangeInput{Reason: "The vendor withdrew it."}, &cancelled))
 	s.Require().NotNil(cancelled.CancelledAt)
-	s.Equal(s.staff.header.Get(actorIDHeader), cancelled.CancelledBy)
+	s.Equal(s.staff.actorID, cancelled.CancelledBy)
 	s.Equal("The vendor withdrew it.", cancelled.CancelReason)
 	s.Len(cancelled.Entries, 2, "the entry and its BYOK twin")
 
-	other := s.staff.with(actorIDHeader, "staff:"+s.utils.uuid())
+	other := s.staffClient()
 	var again PriceChange
 	s.Require().Equal(http.StatusOK, other.do(http.MethodPost, path, CancelPriceChangeInput{Reason: "Again."}, &again))
 	s.Equal(cancelled.CancelledBy, again.CancelledBy, "a cancel sent again changes nothing")
@@ -868,7 +864,7 @@ func (s *PriceListsSuite) TestAChangeIsAudited() {
 	s.Equal(store.AuditCreated, audit[0].Action)
 	s.Equal(store.AuditSourceManage, audit[0].Source)
 	s.Equal(store.AuditResourcePriceList, audit[0].ResourceType)
-	s.Equal(s.staff.header.Get(actorIDHeader), audit[0].ActorID)
+	s.Equal(s.staff.actorID, audit[0].ActorID)
 	s.Equal("Ada", audit[0].ActorName)
 	s.Empty(audit[0].CustomerID)
 }

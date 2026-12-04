@@ -160,7 +160,7 @@ func (s *ServerSuite) TestAnAnswerThatIsNotOneDocumentIsOnlyStamped() {
 // timed makes one request and reports how long the caller waited for it, alongside the
 // answer.
 func (s *ServerSuite) timed(method, path string) (time.Duration, *http.Response, []byte) {
-	request, err := http.NewRequest(method, s.server.URL+path, nil)
+	request, err := http.NewRequest(method, s.serverClient.requestURL(s.server.URL, path), nil)
 	s.Require().NoError(err)
 	request.Header = s.serverClient.header.Clone()
 
@@ -203,7 +203,7 @@ func (s *ServerSuite) TestRollupThenStatsReportsTheCustomersUsage() {
 	s.recordTurn(s.base.Add(7*time.Minute), 1000, 360, false)
 
 	var rollup RollupResult
-	s.Require().Equal(http.StatusOK, s.ops().do(http.MethodPost, "/v1/ops/stats/rollup",
+	s.Require().Equal(http.StatusOK, s.ops().do(http.MethodPost, "/v1/manage/stats/rollup",
 		map[string]any{"granularity": "hourly", "from": s.from(), "to": s.to(time.Hour)}, &rollup))
 	s.Equal(GranularityHourly, rollup.Granularity)
 	s.Positive(rollup.BucketsWritten)
@@ -293,7 +293,7 @@ func (s *ServerSuite) TestAnAppsBackendCannotRollUpAnotherAppsUsage() {
 	s.useApp(s.data.createApp())
 	window := map[string]any{"granularity": "hourly",
 		"from": s.base.Add(30 * time.Minute).Format(time.RFC3339), "to": s.to(time.Hour)}
-	s.Equal(http.StatusUnauthorized, s.serverClient.do(http.MethodPost, "/v1/ops/stats/rollup", window, nil),
+	s.Equal(http.StatusUnauthorized, s.serverClient.do(http.MethodPost, "/v1/manage/stats/rollup", window, nil),
 		"an app's backend is not staff")
 	s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodPost, "/v1/stats/rollup", window, nil),
 		"the rollup is no longer an app's operation")
@@ -312,7 +312,7 @@ func (s *ServerSuite) TestDailyGranularityCollapsesTheHours() {
 	s.recordTurn(s.base.Add(6*time.Hour), 2000, 100, true)
 
 	var rollup RollupResult
-	s.Require().Equal(http.StatusOK, s.ops().do(http.MethodPost, "/v1/ops/stats/rollup",
+	s.Require().Equal(http.StatusOK, s.ops().do(http.MethodPost, "/v1/manage/stats/rollup",
 		map[string]any{"granularity": "daily", "from": s.from(), "to": s.to(24 * time.Hour)}, &rollup))
 	s.Equal(GranularityDaily, rollup.Granularity)
 
@@ -825,13 +825,13 @@ func (s *ServerSuite) to(after time.Duration) string {
 
 // rollup writes the buckets for the window, which is what the stats endpoints read.
 func (s *ServerSuite) rollup(window time.Duration) {
-	s.Require().Equal(http.StatusOK, s.ops().do(http.MethodPost, "/v1/ops/stats/rollup",
+	s.Require().Equal(http.StatusOK, s.ops().do(http.MethodPost, "/v1/manage/stats/rollup",
 		map[string]any{"from": s.from(), "to": s.to(window)}, nil))
 }
 
-// ops is Stream staff's tooling, which runs the rollup with the ops key and no app.
+// ops is Stream staff's tooling, which runs the rollup with a Manage JWT and no app.
 func (s *ServerSuite) ops() *testClient {
-	return &testClient{suite: &s.RouterSuite, header: http.Header{opsKeyHeader: {suiteOpsKey}}, kind: noCredential}
+	return s.staffClient()
 }
 
 // stats reads one modality's buckets over the window.

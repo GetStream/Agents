@@ -164,6 +164,7 @@ const maxReturnURLBytes = 2048
 
 // AuthorizationRequest is what a backend may tell a consent it starts.
 type AuthorizationRequest struct {
+	Email     string `json:"email,omitempty" doc:"The end user's email address. When the connector sets owner_email, the account the user signs in with must have this email."`
 	ReturnURL string `json:"return_url,omitempty" doc:"The app's own page the browser goes back to when the consent ends, with connection_id and status added to its query and its own query kept: the query comes back re-encoded with its keys sorted (?a=1&a=2&b becomes ?a=1&a=2&b=&connection_id=...&status=...), and a connection_id or status already in it is replaced by the router's. The launch page then takes the handoff only from a page of this URL's origin, which opens launch_url. Absent or empty, the consent goes back to the dashboard. An absolute URL of at most 2048 bytes, whose host is ASCII (an internationalized one in punycode, xn--) and not an IPv4-mapped IPv6 address, since a browser's origin would not match it: https, or http on a loopback host (localhost, 127.0.0.0/8 or [::1]) for local development (RFC 8252 sections 7.3 and 8.3), with no user name or password, no fragment (RFC 6749 section 3.1.2) and a query of key=value pairs. A native app may instead name its own private-use scheme, in reverse domain form (RFC 8252 section 7.1), such as com.example.app:/connected, which needs no host: its launch page then takes handoff_token from its own fragment, and the callback hands the browser back to the app."`
 }
 
@@ -190,6 +191,8 @@ type attempt struct {
 	// dashboard. A native app's own scheme has no origin: its launch page reads the handoff
 	// token from its fragment.
 	ReturnURL string `json:"return_url,omitempty"`
+	// OwnerEmail is the email address asserted by the backend when starting the consent.
+	OwnerEmail string `json:"owner_email,omitempty"`
 }
 
 // registerAuthorizations declares the one Huma operation of the consent flow. It is
@@ -214,7 +217,7 @@ func (s *Server) registerAuthorizations(api huma.API) {
 			"instead, and the callback hands the sheet back to the app. The body is optional. A reconnect that comes back with another provider account keeps " +
 			"the old grant. A connector that checks its owner's email, such as nessy, ends a user-owned " +
 			"connection's first consent as account_mismatch, storing nothing, unless the provider account's " +
-			"email is the one the backend last sent for that user in X-Stream-User-Email. The consent runs on the connector's latest revision, and the " +
+			"email matches the `email` sent in the authorization request (or recorded for that user). The consent runs on the connector's latest revision, and the " +
 			"connection reads that revision once the consent connects it. Who may start it is who " +
 			"may read the connection. Needs " +
 			"ROUTER_PUBLIC_URL, where the provider sends the browser back to.\n\n" +
@@ -235,16 +238,22 @@ func (s *Server) createAuthorization(ctx context.Context, request *createAuthori
 		return nil, notConfigured("consents cannot be started: connectors are not enabled on this deployment").
 			Because("connectors are not enabled on this deployment")
 	}
-	var returnURL string
+	var returnURL, ownerEmail string
 	if request.Body != nil {
 		returnURL = request.Body.ReturnURL
+		ownerEmail = strings.TrimSpace(request.Body.Email)
 	}
 	if returnURL != "" {
 		if err := checkReturnURL(returnURL); err != nil {
 			return nil, invalidRequest("return_url: " + err.Error()).Because("the return_url is not one a consent may return to")
 		}
 	}
-	begun, err := s.consents().begin(ctx, connection, nil, returnURL)
+	if ownerEmail != "" && connection.OwnerType == store.OwnerUser && connection.OwnerID != "" && s.store != nil {
+		if err := s.store.Users.Email(ctx, connection.CustomerID, connection.OwnerID, ownerEmail); err != nil {
+			s.logger.Error("could not record an end user's email", "app_id", connection.CustomerID, "user", connection.OwnerID, "error", err)
+		}
+	}
+	begun, err := s.consents().begin(ctx, connection, nil, returnURL, ownerEmail)
 	if err != nil {
 		return nil, err
 	}
@@ -299,7 +308,7 @@ func ConnectorConsents(records *store.Store, registry core.Registry, secrets *au
 		}
 		// The session's return_url, which refuseSessionRequest checked as createAuthorization
 		// checks its own; a session created without one finishes its consents on the dashboard.
-		begun, err := c.begin(ctx, connection, request.StepUp, request.ReturnURL)
+		begun, err := c.begin(ctx, connection, request.StepUp, request.ReturnURL, "")
 		if err != nil {
 			return session.Consent{}, err
 		}
@@ -390,7 +399,7 @@ func (c consents) connectionFor(ctx context.Context, request session.ConsentRequ
 // (finishConnectorConsent), so the grant is replaced only once the provider granted it, for
 // the same account, and a step-up denied, failed or never finished leaves the old grant as
 // it is. returnURL, when set, is checked (checkReturnURL) and sealed in the attempt.
-func (c consents) begin(ctx context.Context, connection store.ConnectorConnection, stepUp *core.Outcome, returnURL string) (Authorization, error) {
+func (c consents) begin(ctx context.Context, connection store.ConnectorConnection, stepUp *core.Outcome, returnURL, ownerEmail string) (Authorization, error) {
 	// Checked here, not at the callback: a consent the provider cannot send back would
 	// otherwise be found out only after the user approved it.
 	public := strings.TrimRight(c.publicURL, "/")
@@ -468,6 +477,7 @@ func (c consents) begin(ctx context.Context, connection store.ConnectorConnectio
 		AuthorizeURL:       begun.AuthorizeURL,
 		State:              begun.State,
 		ReturnURL:          returnURL,
+		OwnerEmail:         ownerEmail,
 	})
 	if err != nil {
 		return Authorization{}, err
@@ -904,10 +914,14 @@ func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthori
 	// the consent link works in any browser, so another person could finish it (AI-1543).
 	var refusal string
 	if manifest.OwnerEmail && connection.OwnerType == store.OwnerUser {
-		asserted, err := s.store.Users.GetEmail(ctx, connection.CustomerID, connection.OwnerID)
-		if err != nil {
-			s.logger.Error("could not read the email a consent is checked against", "connection", row.ConnectionID, "error", err)
-			return consentFailed
+		asserted := strings.TrimSpace(sealed.OwnerEmail)
+		if asserted == "" {
+			var err error
+			asserted, err = s.store.Users.GetEmail(ctx, connection.CustomerID, connection.OwnerID)
+			if err != nil {
+				s.logger.Error("could not read the email a consent is checked against", "connection", row.ConnectionID, "error", err)
+				return consentFailed
+			}
 		}
 		refusal = ownerEmailRefusal(asserted, account)
 	}
@@ -985,14 +999,14 @@ func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthori
 
 // ownerEmailRefusal is why a consent may not give a user-owned connection its first account
 // under a manifest that sets owner_email, or "" when it may. The account's email, captured
-// from the id_token, must be the one the app's backend last said the owner signs in with
-// (auth.EmailHeader), compared without case and surrounding space, and an email_verified
+// from the id_token, must match the email the app's backend asserted in the authorization
+// request, compared without case and surrounding space, and an email_verified
 // the id_token carries must be true (OpenID Connect Core 1.0 section 5.1). With no email
 // said, nothing tells whose account it is, so the consent is refused.
 func ownerEmailRefusal(asserted string, account core.AccountInfo) string {
 	asserted = strings.TrimSpace(asserted)
 	if asserted == "" {
-		return "the app has not said which email its user signs in with (" + auth.EmailHeader + ")"
+		return "the app has not said which email its user signs in with (email)"
 	}
 	if verified, said := account.Metadata[core.OwnerEmailVerified]; said && verified != "true" {
 		return "the provider has not verified the email of the account that consented"

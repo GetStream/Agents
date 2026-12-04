@@ -66,7 +66,10 @@ final class WorkerTest extends TestCase
 
         self::assertSame('w-1', $dispatch->workerId);
         self::assertSame('/v1/dispatch?capacity=2&active=0&handles=call', $server->handshakes[0]);
-        self::assertSame('examples', $server->headers[0]['x-customer-id']);
+        $payload = explode('.', substr($server->headers[0]['authorization'], strlen('Bearer ')))[1];
+        $claims = Json::asObject(Json::decode((string) base64_decode(strtr($payload, '-_', '+/'), true)));
+        self::assertSame('examples', $claims['app_id']);
+        self::assertSame('server', $claims['kind']);
         self::assertSame([
             ['type' => 'done', 'work_id' => 'wk1'],
             ['type' => 'done', 'work_id' => 'wk2', 'error' => 'no agent for phone calls'],
@@ -211,9 +214,11 @@ final class WorkerTest extends TestCase
 
         $sent = $this->router->to('POST', '/v1/agents/sessions/ses_1/responses')[0];
         self::assertSame(['text' => 'what does it cost?', 'request_id' => 'req_1'], $sent->json());
-        self::assertSame('ada', $sent->headers['x-stream-user-id']);
-        self::assertSame('server', $sent->headers['stream-auth-type']);
-        self::assertStringStartsWith('Bearer ', $sent->headers['authorization']);
+        $payload = explode('.', substr($sent->headers['authorization'], strlen('Bearer ')))[1];
+        $claims = Json::asObject(Json::decode((string) base64_decode(strtr($payload, '-_', '+/'), true)));
+        self::assertSame('ada', $claims['user_id']);
+        self::assertSame('server', $claims['kind']);
+        self::assertSame('key', $sent->params()['api_key']);
     }
 
     public function testAnswerForAWriterWithoutAnIdKeepsTheUserTheBackendWasBuiltWith(): void
@@ -225,7 +230,9 @@ final class WorkerTest extends TestCase
         $dispatch->answer(new InboundMessage(channelId: '', text: 'hi', sessionId: 'ses_1'));
 
         $sent = $this->router->to('POST', '/v1/agents/sessions/ses_1/responses')[0];
-        self::assertSame('bob', $sent->headers['x-stream-user-id']);
+        $payload = explode('.', substr($sent->headers['authorization'], strlen('Bearer ')))[1];
+        $claims = Json::asObject(Json::decode((string) base64_decode(strtr($payload, '-_', '+/'), true)));
+        self::assertSame('bob', $claims['user_id']);
     }
 
     public function testAnswerBehindTheProxySendsTheServerTokenNotTheWritersOwn(): void
@@ -237,12 +244,11 @@ final class WorkerTest extends TestCase
         $dispatch->answer(new InboundMessage(channelId: '', text: 'hi', userId: 'ada', sessionId: 'ses_1'));
 
         $sent = $this->router->to('POST', '/v1/agents/sessions/ses_1/responses')[0];
-        self::assertSame('ada', $sent->headers['x-stream-user-id']);
-        self::assertSame('jwt', $sent->headers['stream-auth-type']);
         $payload = explode('.', substr($sent->headers['authorization'], strlen('Bearer ')))[1];
         $claims = Json::asObject(Json::decode((string) base64_decode(strtr($payload, '-_', '+/'), true)));
-        self::assertTrue($claims['server']);
-        self::assertArrayNotHasKey('user_id', $claims);
+        self::assertSame('server', $claims['kind']);
+        self::assertSame('ada', $claims['user_id']);
+        self::assertSame('key', $sent->params()['api_key']);
     }
 
     public function testAnswerNeedsASession(): void
@@ -596,10 +602,11 @@ final class WorkerTest extends TestCase
 
         (new Dispatch(client: $client))->waitForCall(static fn (InboundCall $call) => null)->run();
 
-        self::assertSame('/v1/dispatch?capacity=4&active=0&handles=call', $server->handshakes[0]);
-        self::assertSame('key', $server->headers[0]['x-api-key']);
-        self::assertSame('server', $server->headers[0]['stream-auth-type']);
+        self::assertSame('/v1/dispatch?capacity=4&active=0&handles=call&api_key=key', $server->handshakes[0]);
+        self::assertArrayNotHasKey('x-api-key', $server->headers[0]);
+        self::assertArrayNotHasKey('stream-auth-type', $server->headers[0]);
         self::assertStringStartsWith('Bearer ', $server->headers[0]['authorization']);
+        self::assertStringStartsWith('stream-agents.v1, stream-auth.', $server->headers[0]['sec-websocket-protocol']);
     }
 
     /**

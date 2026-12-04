@@ -1098,7 +1098,7 @@ func (s *CallHooksSuite) TestTheHookIgnoresWhoeverTheCallerClaimsToBe() {
 
 	body := s.arriving("default:" + s.callID)
 	request := s.request("/v1/phone/hooks/stream", body, sign(body, suiteStreamSecret))
-	request.Header.Set(CustomerHeader, "globex")
+	request.Header.Set("X-Customer-Id", "globex")
 	response, err := s.server.Client().Do(request)
 	s.Require().NoError(err)
 	s.Require().NoError(response.Body.Close())

@@ -99,8 +99,44 @@ func (r *Apps) Insert(ctx context.Context, app *App) error {
 	}
 	app.CreatedAt = time.Now().UTC()
 
-	if _, err := r.store.global.NewInsert().Model(app).Exec(ctx); err != nil {
+	err := r.store.detachedWrite(ctx, func(ctx context.Context, tx bun.Tx) error {
+		_, err := tx.NewInsert().Model(app).Exec(ctx)
+		return err
+	}, func() []string {
+		return []string{appOrganizationKey(app.ID), appPoliciesKey(app.ID)}
+	})
+	if err != nil {
 		return stack.Wrap(fmt.Errorf("store: create app: %w", err))
+	}
+	return nil
+}
+
+// Upsert creates or updates an app's organization and name, keeping any existing settings,
+// and drops cached app-organization and app-policies entries across replicas.
+func (r *Apps) Upsert(ctx context.Context, app *App) error {
+	if err := validate("app").
+		required("id", app.ID).
+		required("organization_id", app.OrganizationID).
+		required("name", app.Name).
+		done(); err != nil {
+		return stack.Wrap(err)
+	}
+	if app.CreatedAt.IsZero() {
+		app.CreatedAt = time.Now().UTC()
+	}
+	err := r.store.detachedWrite(ctx, func(ctx context.Context, tx bun.Tx) error {
+		_, err := tx.NewInsert().Model(app).
+			On("CONFLICT (id) DO UPDATE").
+			Set("organization_id = EXCLUDED.organization_id").
+			Set("name = EXCLUDED.name").
+			Returning("created_at").
+			Exec(ctx, &app.CreatedAt)
+		return err
+	}, func() []string {
+		return []string{appOrganizationKey(app.ID), appPoliciesKey(app.ID)}
+	})
+	if err != nil {
+		return stack.Wrap(fmt.Errorf("store: upsert app: %w", err))
 	}
 	return nil
 }
@@ -118,14 +154,116 @@ func (r *Apps) Get(ctx context.Context, id string) (App, error) {
 	return app, nil
 }
 
+// OrganizationOf returns the organization an app belongs to, through the cache, or empty
+// when no app has that id.
+func (r *Apps) OrganizationOf(ctx context.Context, appID string) (string, error) {
+	if appID == "" {
+		return "", nil
+	}
+	return cached(ctx, r.store, appOrganizationKey(appID), func(ctx context.Context) (string, error) {
+		var orgID string
+		err := r.store.global.NewSelect().Model((*App)(nil)).
+			Column("organization_id").
+			Where("id = ?", appID).
+			Limit(1).
+			Scan(ctx, &orgID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", nil
+		}
+		if err != nil {
+			return "", stack.Wrap(fmt.Errorf("store: organization of app: %w", err))
+		}
+		return orgID, nil
+	})
+}
+
+// OrganizationsOf returns the organization of each app in appIDs, leaving out apps that
+// do not exist in apps.
+func (r *Apps) OrganizationsOf(ctx context.Context, appIDs []string) (map[string]string, error) {
+	owners := make(map[string]string, len(appIDs))
+	if len(appIDs) == 0 {
+		return owners, nil
+	}
+	var apps []App
+	err := r.store.global.NewSelect().Model(&apps).
+		Column("id", "organization_id").
+		Where("id IN (?)", bun.In(appIDs)).
+		Scan(ctx)
+	if err != nil {
+		return nil, stack.Wrap(fmt.Errorf("store: organizations of apps: %w", err))
+	}
+	for _, app := range apps {
+		if app.OrganizationID != "" {
+			owners[app.ID] = app.OrganizationID
+		}
+	}
+	return owners, nil
+}
+
+// Holds reports whether appID belongs to organizationID.
+func (r *Apps) Holds(ctx context.Context, organizationID, appID string) (bool, error) {
+	if appID == "" || organizationID == "" {
+		return false, nil
+	}
+	owner, err := r.OrganizationOf(ctx, appID)
+	if err != nil {
+		return false, err
+	}
+	return owner == organizationID, nil
+}
+
+// Members returns every app belonging to organizationID, in id order.
+func (r *Apps) Members(ctx context.Context, organizationID string) ([]string, error) {
+	var members []string
+	err := r.store.global.NewSelect().Model((*App)(nil)).
+		Column("id").
+		Where("organization_id = ?", organizationID).
+		Order("id").
+		Scan(ctx, &members)
+	if err != nil {
+		return nil, stack.Wrap(fmt.Errorf("store: organization apps: %w", err))
+	}
+	return members, nil
+}
+
+// Apps returns every app of an organization: its Members, plus organizationID itself for an
+// app that acts as its own organization.
+func (r *Apps) Apps(ctx context.Context, organizationID string) ([]string, error) {
+	members, err := r.Members(ctx, organizationID)
+	if err != nil {
+		return nil, err
+	}
+	apps := []string{organizationID}
+	for _, app := range members {
+		if app != organizationID {
+			apps = append(apps, app)
+		}
+	}
+	return apps, nil
+}
+
+// ActivityApps is Apps for a read of what an organization did: an app whose id equals
+// organizationID is included unless it is registered under a different organization.
+func (r *Apps) ActivityApps(ctx context.Context, organizationID string) ([]string, error) {
+	apps, err := r.Apps(ctx, organizationID)
+	if err != nil {
+		return nil, err
+	}
+	var otherOwner bool
+	err = r.store.global.NewRaw(
+		`SELECT EXISTS (SELECT 1 FROM apps WHERE id = ?0 AND organization_id <> ?0)`,
+		organizationID,
+	).Scan(ctx, &otherOwner)
+	if err != nil {
+		return nil, stack.Wrap(fmt.Errorf("store: organization activity apps: %w", err))
+	}
+	if otherOwner {
+		return apps[1:], nil
+	}
+	return apps, nil
+}
+
 // GetSettings returns what an app has turned on or off, through the cache.
-//
-// An app with no row gets the zero settings, which admit everybody, rather than an error.
-// That is the same reading the authenticator takes: a deployment naming a customer without
-// having written an app row for it must not have every end user turned away because of it.
-// Stream writes settings in Postgres, and nothing forgets the key of such a change: it is seen
-// once the cache's TTL has passed, which is an hour. SetRoutingPolicy forgets it. The settings
-// an API key is read with (APIKeys.GetLive) are cached for a minute only.
 func (r *Apps) GetSettings(ctx context.Context, appID string) (AppSettings, error) {
 	if appID == "" {
 		return AppSettings{}, stack.Wrap(errors.New("store: an app id is required"))
@@ -212,9 +350,7 @@ func (r *Apps) RoutingPolicy(ctx context.Context, customerID, configID string) (
 }
 
 // GuestAllowed reports whether an app takes guests, as its settings say and GetSettings reads
-// them: an app with no row does. It is asked on each request of a guest's behind a proxy, so it
-// is held for a minute, as a key's levels are (APIKeys.GetLive), and that long in this router
-// with no Redis.
+// them: an app with no row does.
 func (r *Apps) GuestAllowed(ctx context.Context, appID string) (bool, error) {
 	if appID == "" {
 		return false, stack.Wrap(errors.New("store: an app id is required"))
@@ -226,17 +362,16 @@ func (r *Apps) GuestAllowed(ctx context.Context, appID string) (bool, error) {
 		})
 }
 
-// Known is which of ids this deployment knows: an app registered here, or one a request
-// named with its organization. An id it has never seen is another deployment's.
+// Known is which of ids this deployment knows.
 func (r *Apps) Known(ctx context.Context, ids []string) (map[string]bool, error) {
 	known := make(map[string]bool, len(ids))
 	if len(ids) == 0 {
 		return known, nil
 	}
 	var found []string
-	seen := r.store.global.NewSelect().Model((*AppOrganization)(nil)).Column("app_id").Where("app_id IN (?)", bun.In(ids))
-	err := r.store.global.NewSelect().Model((*App)(nil)).Column("id").Where("id IN (?)", bun.In(ids)).
-		Union(seen).
+	err := r.store.global.NewSelect().Model((*App)(nil)).
+		Column("id").
+		Where("id IN (?)", bun.In(ids)).
 		Scan(ctx, &found)
 	if err != nil {
 		return nil, stack.Wrap(fmt.Errorf("store: known apps: %w", err))
@@ -246,3 +381,5 @@ func (r *Apps) Known(ctx context.Context, ids []string) (map[string]bool, error)
 	}
 	return known, nil
 }
+
+func appOrganizationKey(appID string) string { return cacheKey("app-org", appID) }

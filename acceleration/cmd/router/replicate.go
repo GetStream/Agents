@@ -139,11 +139,7 @@ func parseReplicate(args []string) (replicateOptions, error) {
 	flags := flag.NewFlagSet("replicate", flag.ContinueOnError)
 	from := flags.String("from", "", "the deployment to copy from")
 	key := flags.String("api-key", "", "a server-side key there")
-	secret := flags.String("api-secret", "", "its secret")
-	// The Stream gateway in front of a hosted router accepts only a jwt Stream-Auth-Type and
-	// takes a token signed with the app secret that names no user for a server-side one.
-	// A router reached directly makes a caller server-side only when it says server.
-	sourceAuth := flags.String("source-auth", auth.AuthTypeJWT, "the Stream-Auth-Type the source accepts: jwt or server")
+	secret := flags.String("api-secret", "", "its HS256 signing secret")
 	as := flags.String("as", "", "the app id the rows land under here")
 	poll := flags.Duration("poll", 2*time.Second, "how often to ask for changes")
 	once := flags.Bool("once", false, "stop once there is nothing left to catch up on")
@@ -163,16 +159,12 @@ func parseReplicate(args []string) (replicateOptions, error) {
 	if *from == "" || *key == "" || *secret == "" {
 		return replicateOptions{}, errors.New(replicateUsage)
 	}
-	if *sourceAuth != auth.AuthTypeJWT && *sourceAuth != auth.AuthTypeServer {
-		return replicateOptions{}, fmt.Errorf("--source-auth is jwt or server, not %q", *sourceAuth)
-	}
 	return replicateOptions{
 		source: &deployment{
-			url:      strings.TrimSuffix(*from, "/"),
-			key:      *key,
-			secret:   *secret,
-			authType: *sourceAuth,
-			client:   &http.Client{Timeout: time.Hour},
+			url:    strings.TrimSuffix(*from, "/"),
+			key:    *key,
+			secret: *secret,
+			client: &http.Client{Timeout: time.Hour},
 		},
 		as:   *as,
 		poll: *poll,
@@ -502,18 +494,18 @@ func (d *deployment) get(ctx context.Context, path string, query map[string]stri
 	for name, value := range query {
 		values.Set(name, value)
 	}
-	// The Stream gateway in front of a hosted router reads the key from the query string,
-	// not from X-Api-Key; a router reached directly reads it from either.
 	values.Set(auth.APIKeyParam, d.key)
 	request.URL.RawQuery = values.Encode()
 
-	token, err := auth.ServerToken(d.secret, tokenLifetime)
+	claims := auth.TokenClaims{
+		Kind:      auth.KindServer,
+		ExpiresAt: time.Now().Add(tokenLifetime),
+	}
+	token, err := auth.SignTokenHS256("", d.secret, claims)
 	if err != nil {
 		return nil, err
 	}
-	request.Header.Set(auth.APIKeyHeader, d.key)
 	request.Header.Set("Authorization", "Bearer "+token)
-	request.Header.Set(auth.AuthTypeHeader, d.authType)
 
 	response, err := d.client.Do(request)
 	if err != nil {
@@ -527,12 +519,8 @@ func (d *deployment) get(ctx context.Context, path string, query map[string]stri
 	if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
 		message, _ := io.ReadAll(io.LimitReader(response.Body, 2048))
 		response.Body.Close()
-		other := auth.AuthTypeServer
-		if d.authType == auth.AuthTypeServer {
-			other = auth.AuthTypeJWT
-		}
-		return nil, fmt.Errorf("%s %s: %s: %s (sent with --source-auth %s; a source that wants the other kind takes --source-auth %s)",
-			request.Method, path, response.Status, strings.TrimSpace(string(message)), d.authType, other)
+		return nil, fmt.Errorf("%s %s: %s: %s",
+			request.Method, path, response.Status, strings.TrimSpace(string(message)))
 	}
 	if response.StatusCode != http.StatusOK {
 		message, _ := io.ReadAll(io.LimitReader(response.Body, 2048))

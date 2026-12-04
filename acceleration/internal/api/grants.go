@@ -164,11 +164,11 @@ type grantPosition struct {
 	ID int64 `json:"id"`
 }
 
-func (s *Server) registerLimitGrants(api huma.API) {
+func (s *Server) registerLimitGrants(appAPI, manageAPI huma.API) {
 	errs := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound}
 	serverSide := "\n\nServer-side only: one server-side credential of any app grants for any subject of " +
 		"its organization."
-	staff := "\n\nStream staff only, for support: it needs the manage key, and is audited with source " +
+	staff := "\n\nStream staff only, for support: requires a management JWT with scope `manage`, and is audited with source " +
 		"manage. A grant staff make is the customer's like any other."
 	op := func(id, method, path, summary, description string, extra ...int) huma.Operation {
 		return huma.Operation{
@@ -196,7 +196,7 @@ func (s *Server) registerLimitGrants(api huma.API) {
 			"grant uses it immediately. The other routers use it within 5 s.",
 		http.StatusConflict)
 	create.DefaultStatus, create.Responses = http.StatusCreated, created
-	register(api, create, func(ctx context.Context, request *createGrantRequest) (*createdGrantResponse, error) {
+	register(appAPI, create, func(ctx context.Context, request *createGrantRequest) (*createdGrantResponse, error) {
 		organization, audit, err := s.limitsCaller(ctx)
 		if err != nil {
 			return nil, err
@@ -205,7 +205,7 @@ func (s *Server) registerLimitGrants(api huma.API) {
 	})
 	manageCreate := manage(create)
 	manageCreate.Responses = created
-	register(api, manageCreate, func(ctx context.Context, request *manageCreateGrantRequest) (*createdGrantResponse, error) {
+	register(manageAPI, manageCreate, func(ctx context.Context, request *manageCreateGrantRequest) (*createdGrantResponse, error) {
 		if s.store == nil {
 			return nil, errNoLimits
 		}
@@ -218,14 +218,14 @@ func (s *Server) registerLimitGrants(api huma.API) {
 
 	list := op("listLimitGrants", http.MethodGet, "/v1/spend/limits/grants", "List the organization's grants",
 		"Newest first, revoked, expired and used ones included, each with what it paid for and what it has left.")
-	register(api, list, func(ctx context.Context, request *ListGrantsParams) (*grantPageResponse, error) {
+	register(appAPI, list, func(ctx context.Context, request *ListGrantsParams) (*grantPageResponse, error) {
 		organization, _, err := s.limitsCaller(ctx)
 		if err != nil {
 			return nil, err
 		}
 		return s.listGrants(ctx, organization, request)
 	})
-	register(api, manage(list), func(ctx context.Context, request *manageListGrantsRequest) (*grantPageResponse, error) {
+	register(manageAPI, manage(list), func(ctx context.Context, request *manageListGrantsRequest) (*grantPageResponse, error) {
 		if s.store == nil {
 			return nil, errNoLimits
 		}
@@ -235,14 +235,14 @@ func (s *Server) registerLimitGrants(api huma.API) {
 	revoke := op("revokeLimitGrant", http.MethodPost, "/v1/spend/limits/grants/{grant_id}/revoke", "Revoke a grant",
 		"The next admission no longer draws on it; work already admitted finishes and still counts. The "+
 			"grant and what it paid for stay. Revoking it again changes nothing; unrevoke makes it live again.")
-	register(api, revoke, func(ctx context.Context, request *grantIDRequest) (*grantResponse, error) {
+	register(appAPI, revoke, func(ctx context.Context, request *grantIDRequest) (*grantResponse, error) {
 		organization, audit, err := s.limitsCaller(ctx)
 		if err != nil {
 			return nil, err
 		}
 		return s.revokeGrant(ctx, organization, request, audit)
 	})
-	register(api, manage(revoke), func(ctx context.Context, request *grantIDRequest) (*grantResponse, error) {
+	register(manageAPI, manage(revoke), func(ctx context.Context, request *grantIDRequest) (*grantResponse, error) {
 		if s.store == nil {
 			return nil, errNoLimits
 		}
@@ -256,14 +256,14 @@ func (s *Server) registerLimitGrants(api huma.API) {
 			"invalid_expiry), and an organization has at most 20 live grants (409 too_many_grants), a used-up one "+
 			"not counted. The router that unrevoked it draws on it at once, the others within 5 s.",
 		http.StatusConflict)
-	register(api, unrevoke, func(ctx context.Context, request *grantUnrevokeRequest) (*grantResponse, error) {
+	register(appAPI, unrevoke, func(ctx context.Context, request *grantUnrevokeRequest) (*grantResponse, error) {
 		organization, audit, err := s.limitsCaller(ctx)
 		if err != nil {
 			return nil, err
 		}
 		return s.unrevokeGrant(ctx, organization, request, audit)
 	})
-	register(api, manage(unrevoke), func(ctx context.Context, request *grantUnrevokeRequest) (*grantResponse, error) {
+	register(manageAPI, manage(unrevoke), func(ctx context.Context, request *grantUnrevokeRequest) (*grantResponse, error) {
 		if s.store == nil {
 			return nil, errNoLimits
 		}

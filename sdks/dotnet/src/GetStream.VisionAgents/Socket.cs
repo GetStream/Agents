@@ -74,6 +74,12 @@ internal sealed class Socket : IAsyncDisposable
     {
         var socket = new ClientWebSocket();
         socket.Options.CollectHttpResponseDetails = true;
+        socket.Options.AddSubProtocol(Backend.WsProtocol);
+        var token = backend.RequestToken();
+        if (token != "")
+        {
+            socket.Options.AddSubProtocol(Backend.WsAuthProtocolPrefix + token);
+        }
         foreach (var (name, value) in backend.Headers())
         {
             socket.Options.SetRequestHeader(name, value);

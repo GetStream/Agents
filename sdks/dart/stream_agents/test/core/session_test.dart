@@ -44,11 +44,9 @@ void main() {
         'decisions': 'false',
         'resumable': 'true',
         'healthcheck': 'true',
-        'customer_id': 'acme',
-        'user_id': 'ada',
-        'stream-auth-type': 'jwt',
         'X-Stream-Client': streamClient,
       });
+      expect(upgrade.wsToken, Backend.unsignedToken(appId: 'acme', userId: 'ada'));
       await chat.close();
     });
 
@@ -62,11 +60,9 @@ void main() {
         'resumable': 'true',
         'healthcheck': 'true',
         'api_key': 'key',
-        'token': 'tok',
-        'authorization': 'tok',
-        'stream-auth-type': 'jwt',
         'X-Stream-Client': streamClient,
       });
+      expect(router.upgrades.single.wsToken, 'tok');
       await chat.close();
       keyed.close();
     });
@@ -3322,13 +3318,13 @@ void main() {
             ..setUser(const StreamUser(id: 'ada'), token: () async => 'tok-${++tokens}');
           final chat = await keyed.chat();
           final first = await router.socket();
-          router.refuseSocketsWith = (upgrade) => upgrade.query['token'] == 'tok-1';
+          router.refuseSocketsWith = (upgrade) => upgrade.wsToken == 'tok-1';
 
           first.drop();
 
           await router.socket(1);
           expect(
-            [for (final upgrade in router.upgrades) upgrade.query['token']],
+            [for (final upgrade in router.upgrades) upgrade.wsToken],
             ['tok-1', 'tok-1', 'tok-2'],
           );
           expect(router.arrived.where((r) => r.path == '/v1/agents/sessions/s1'), isEmpty);
@@ -4197,12 +4193,12 @@ void main() {
         });
 
         test('a socket refused for its token opens with a fresh one', () async {
-          router.refuseSocketsWith = (upgrade) => upgrade.query['token'] == 'token-1';
+          router.refuseSocketsWith = (upgrade) => upgrade.wsToken == 'token-1';
 
           await held.start();
 
           expect(held.isConnected.value, isTrue);
-          expect(router.upgrades.last.query['token'], 'token-2');
+          expect(router.upgrades.last.wsToken, 'token-2');
           await held.close();
         });
 
@@ -4211,7 +4207,7 @@ void main() {
 
           await expectLater(held.start(), throwsA(isA<TransportException>()));
 
-          expect(router.upgrades.map((upgrade) => upgrade.query['token']), ['token-1', 'token-2']);
+          expect(router.upgrades.map((upgrade) => upgrade.wsToken), ['token-1', 'token-2']);
         });
       });
 
@@ -4284,7 +4280,7 @@ void main() {
             backend: keyed.backend,
             sessions: keyed.sessions,
           );
-          router.refuseSocketsWith = (upgrade) => upgrade.query['token'] == 'token-1';
+          router.refuseSocketsWith = (upgrade) => upgrade.wsToken == 'token-1';
         });
 
         test('talking to it meanwhile is a StateError', () async {

@@ -1,8 +1,10 @@
 import Foundation
 import StreamCore
 
-final class ModelOverwritesPayloadThinking: RawRepresentable, Codable, Hashable, Sendable {
+final class ModelOverwritesPayloadThinking: RawRepresentable, Codable, CustomStringConvertible, Hashable, Sendable {
     let rawValue: String
+
+    var description: String { rawValue }
 
     init(rawValue: String) {
         self.rawValue = rawValue
@@ -15,8 +17,10 @@ final class ModelOverwritesPayloadThinking: RawRepresentable, Codable, Hashable,
     static let none = ModelOverwritesPayloadThinking(rawValue: "none")
 }
 
-final class ModelOverwritesPayloadVerbosity: RawRepresentable, Codable, Hashable, Sendable {
+final class ModelOverwritesPayloadVerbosity: RawRepresentable, Codable, CustomStringConvertible, Hashable, Sendable {
     let rawValue: String
+
+    var description: String { rawValue }
 
     init(rawValue: String) {
         self.rawValue = rawValue

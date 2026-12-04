@@ -321,8 +321,8 @@ marked `x-server-side-only`**. That is how the server-side/client-side split is 
 SDK boundary: marking an operation server-side only in the spec is the whole of removing it
 from iOS. Adding an endpoint to the Swift SDK means adding it to `OPERATIONS` and rerunning.
 
-The filter is an API-surface tool, not a security boundary — the router still enforces it, and
-that is why every request sends `Stream-Auth-Type: jwt`.
+The filter is an API-surface tool, not a security boundary — the router still enforces it based on
+the JWT `kind` claim (`authenticated`, `guest`, or `anonymous`).
 
 ## Errors
 

@@ -268,9 +268,9 @@ sessions share one Stream Chat and one Video socket, counted off Node's diagnost
 The README says how to run the second router it needs. Add to it when a new server-side
 operation or a new Stream connection appears.
 
-They earn it. The QA suite is what found that the hosted deployments want the credential spelled
-Stream's own way — `api_key`, not `X-Api-Key`, and `stream-auth-type: jwt` whoever the token is
-for — which is the `authenticate` switch in `backend.ts` and which the SDK simply could not do
+They earn it. Every request now uses the unified JWT wire format (`?api_key=` query param plus
+`Authorization: Bearer <jwt>` on HTTP and `Sec-WebSocket-Protocol: stream-agents.v1, stream-auth.<jwt>`
+on WebSockets; unsigned JWT with `alg` unset in `noauth` mode) — see `acceleration/docs/auth.md`.
 before. It also found that an ambient `STREAM_API_SECRET` was quietly turning a browser-shaped
 client into a backend.
 

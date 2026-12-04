@@ -201,7 +201,7 @@ func (s *Server) createScheduledTask(ctx context.Context, request *createSchedul
 	// since no user is verified there for anybody to name.
 	userID := CallerFrom(ctx).UserID
 	if userID == "" {
-		return nil, invalidRequest("name the user the task is for with X-Stream-User-Id")
+		return nil, invalidRequest("Set the user_id claim in your JWT to name the user this task is for.")
 	}
 
 	// Every occurrence is owned by the key and the categories that scheduled it.
@@ -906,7 +906,7 @@ func (s *Server) registerScheduledTasks(api huma.API) {
 		Path:        "/v1/agents/scheduled-tasks",
 		Summary:     "The scheduled tasks of the user, or of the customer",
 		Description: "Newest first, cursor-paged. A device lists its own user's tasks, including the ones " +
-			"its backend made in its name. A backend naming a user with X-Stream-User-Id lists that user's; " +
+			"its backend made in its name. A backend naming a user in its JWT user_id claim lists that user's; " +
 			"a backend naming nobody lists every task of the customer, instructions included: a customer's " +
 			"whole task list is support-visible, so put nothing in instructions a user must not have read " +
 			"back to them. Devices see instructions too, for the same reason.",
@@ -919,7 +919,7 @@ func (s *Server) registerScheduledTasks(api huma.API) {
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/scheduled-tasks",
 		Summary:     "Schedule a task for a user",
-		Description: "Server-side only. The task belongs to the user named with X-Stream-User-Id, and without " +
+		Description: "Server-side only. The task belongs to the user named in the backend JWT's user_id claim, and without " +
 			"one there is nobody for it to belong to, so the create is refused. The agent is named by agent " +
 			"or config_id, or taken from session_id's own config, and the follow-up lands in that session's " +
 			"conversation; without a session, the first occurrence opens one. An id the caller chooses may " +
@@ -1188,8 +1188,7 @@ type listScheduledTasksResponse struct {
 }
 
 type createScheduledTaskRequest struct {
-	UserID string `header:"X-Stream-User-Id" doc:"The user the task is for, named by the backend acting for them. Required: without a named user the create is refused." required:"false"`
-	Body   CreateScheduledTaskRequest
+	Body CreateScheduledTaskRequest
 }
 
 type createScheduledTaskResponse struct {

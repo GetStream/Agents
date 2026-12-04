@@ -175,10 +175,10 @@ func (r *Policies) OfApp(ctx context.Context, appID string) (AppPolicies, error)
 		err := r.store.global.NewSelect().
 			TableExpr("(SELECT ?::text AS app_id) AS a", appID).
 			Join("LEFT JOIN policies AS app ON app.scope = ? AND app.scope_id = a.app_id", ScopeApp).
-			Join("LEFT JOIN app_organizations AS ao ON ao.app_id = a.app_id").
-			Join("LEFT JOIN policies AS org ON org.scope = ? AND org.scope_id = ao.organization_id", ScopeOrganization).
+			Join("LEFT JOIN apps AS ap ON ap.id = a.app_id").
+			Join("LEFT JOIN policies AS org ON org.scope = ? AND org.scope_id = ap.organization_id", ScopeOrganization).
 			ColumnExpr("COALESCE(app.document, '{}') AS app").
-			ColumnExpr("COALESCE(ao.organization_id, '') AS organization_id").
+			ColumnExpr("COALESCE(ap.organization_id, '') AS organization_id").
 			ColumnExpr("COALESCE(org.document, '{}') AS organization").
 			Scan(ctx, &read)
 		if err != nil {
@@ -296,7 +296,7 @@ func (r *Policies) keys(ctx context.Context, scope PolicyScope, id string) []str
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.store.writeTimeout)
 		defer cancel()
 		var apps []string
-		err := r.store.global.NewSelect().Model((*AppOrganization)(nil)).Column("app_id").
+		err := r.store.global.NewSelect().Model((*App)(nil)).Column("id").
 			Where("organization_id = ?", id).Scan(ctx, &apps)
 		if err != nil {
 			slog.Default().Error("could not list the apps whose cached policies an organization's changed", "organization", id, "error", err)

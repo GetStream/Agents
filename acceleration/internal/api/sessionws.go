@@ -62,6 +62,7 @@ const healthcheckEvery = 10 * time.Second
 // for the access line.
 func newUpgrader(mode auth.Mode) websocket.Upgrader {
 	return websocket.Upgrader{
+		Subprotocols: []string{auth.WSProtocol},
 		CheckOrigin: func(r *http.Request) bool {
 			origin := r.Header.Get("Origin")
 			return origin == "" || originAllowed(mode, origin)

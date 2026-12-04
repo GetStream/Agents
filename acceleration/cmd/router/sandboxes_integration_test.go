@@ -375,7 +375,8 @@ func (s *UsageCommandsSuite) TestASandboxInACustomersOrganizationIsBilledOnlyToA
 		s.keeps(secrets, app, customerDaytonaKey)
 	}
 	for _, app := range []string{"app-1", "app-2"} {
-		s.Require().NoError(s.store.AppOrganizations.Upsert(s.ctx, &store.AppOrganization{AppID: app, OrganizationID: "org-of-" + app}))
+		s.Require().NoError(s.store.Organizations.Ensure(s.ctx, "org-of-"+app))
+		s.Require().NoError(s.store.Apps.Upsert(s.ctx, &store.App{ID: app, OrganizationID: "org-of-" + app, Name: app}))
 	}
 	registered := store.Organization{Name: "app 3's"}
 	s.Require().NoError(s.store.Organizations.Insert(s.ctx, &registered))

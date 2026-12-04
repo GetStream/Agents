@@ -14,18 +14,26 @@ T = TypeVar("T", bound="ManageStatus")
 
 @_attrs_define
 class ManageStatus:
-    """Who a management call is recorded as made by: the actor and the name the call named, as the audit log keeps them.
+    """Who a management call is recorded as made by, as verified from its management JWT.
 
     Attributes:
-        actor (str): The X-Stream-Actor-Id the call named.
-        name (str | Unset): The X-Stream-Actor-Name it named, decoded from percent-encoding. Absent when it named none.
+        kid (str): The signing key id (kid) that verified the management JWT.
+        scope (str): The scope claim carried by the management JWT.
+        actor (str | Unset): The actor_id claim the management JWT named.
+        name (str | Unset): The actor_name claim the management JWT named.
     """
 
-    actor: str
+    kid: str
+    scope: str
+    actor: str | Unset = UNSET
     name: str | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
+        kid = self.kid
+
+        scope = self.scope
+
         actor = self.actor
 
         name = self.name
@@ -34,9 +42,12 @@ class ManageStatus:
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
-                "actor": actor,
+                "kid": kid,
+                "scope": scope,
             }
         )
+        if actor is not UNSET:
+            field_dict["actor"] = actor
         if name is not UNSET:
             field_dict["name"] = name
 
@@ -45,11 +56,17 @@ class ManageStatus:
     @classmethod
     def from_dict(cls, src_dict: Mapping[str, Any]) -> Self:
         d = dict(src_dict)
-        actor = d.pop("actor")
+        kid = d.pop("kid")
+
+        scope = d.pop("scope")
+
+        actor = d.pop("actor", UNSET)
 
         name = d.pop("name", UNSET)
 
         manage_status = cls(
+            kid=kid,
+            scope=scope,
             actor=actor,
             name=name,
         )

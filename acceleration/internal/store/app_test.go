@@ -58,7 +58,7 @@ func (s *StoreSuite) TestAnAppsSettingsAreItsOwnAndAnUnknownAppAdmitsEverybody()
 
 func (s *StoreSuite) TestAnAppIsKnownWhenRegisteredOrSeenWithAnOrganization() {
 	registered := s.app()
-	s.Require().NoError(s.store.AppOrganizations.Upsert(s.ctx, &AppOrganization{AppID: "seen-app", OrganizationID: "org-1"}))
+	s.member("seen-app", "org-1")
 
 	known, err := s.store.Apps.Known(s.ctx, []string{registered.ID, "seen-app", "elsewhere"})
 	s.Require().NoError(err)
@@ -69,7 +69,8 @@ func (s *StoreSuite) TestAppQueryBudgets() {
 	org := Organization{Name: "acme"}
 	s.Require().NoError(s.store.Organizations.Insert(s.ctx, &org))
 	app := App{OrganizationID: org.ID, Name: "production"}
-	s.Equal(1, s.countQueries(func() { s.Require().NoError(s.store.Apps.Insert(s.ctx, &app)) }))
+	s.Equal(3+s.redisTrips(1), s.countQueries(func() { s.Require().NoError(s.store.Apps.Insert(s.ctx, &app)) }),
+		"begin, the write, its transaction's id when there is a cache, and commit")
 	s.Equal(1, s.countQueries(func() {
 		_, err := s.store.Apps.Get(s.ctx, app.ID)
 		s.Require().NoError(err)

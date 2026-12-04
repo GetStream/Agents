@@ -22,6 +22,8 @@ pub struct NewConnection {
 pub struct AuthorizeOptions {
     /// Where the browser goes back to when the consent ends. `None` goes back to the dashboard.
     pub return_url: Option<String>,
+    /// The end user's email address for connectors that verify owner_email.
+    pub email: Option<String>,
     /// The user the connection belongs to. `None` or empty is the app's own.
     pub user_id: Option<String>,
 }
@@ -58,6 +60,7 @@ pub struct ConnectionFilter {
 ///     .authorize(&connection.id, &AuthorizeOptions {
 ///         return_url: Some("https://app.example.com/connected".into()),
 ///         user_id: user_id.clone(),
+///         ..Default::default()
 ///     })
 ///     .await?;
 /// // Open consent.launch_url in a popup and post it consent.handoff_token.
@@ -116,6 +119,7 @@ impl Connections {
             .create_authorization(
                 id,
                 Some(&types::AuthorizationRequest {
+                    email: options.email.clone(),
                     return_url: options.return_url.clone(),
                 }),
             )

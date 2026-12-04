@@ -488,7 +488,7 @@ func (s *Service) Buy(ctx context.Context, purchase Purchase) (store.PhoneNumber
 		return store.PhoneNumber{}, err
 	}
 	// A KYC value other than "verified" is refused, so a later state or another spelling does
-	// not buy. An empty one is a router with no gateway in front (auth.KYCHeader).
+	// not buy. An empty one is a router with no gateway in front (non-proxy mode).
 	if kyc := purchase.Owner.OrganizationKYC; kyc != "" && kyc != auth.KYCVerified {
 		return store.PhoneNumber{}, stack.Wrap(ErrVerificationRequired)
 	}

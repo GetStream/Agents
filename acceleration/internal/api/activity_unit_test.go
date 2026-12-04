@@ -140,7 +140,7 @@ func (s *AreaSuite) TestARouteNoAreaNamesIsOther() {
 
 // staffOrPublic are the routes no app calls under its own credential: Stream's staff's, and
 // what anybody may read.
-var staffOrPublic = []string{"/v1/manage", "/v1/ops", "/health", "/.well-known"}
+var staffOrPublic = []string{"/v1/manage", "/health", "/.well-known"}
 
 // Defect: an area's prefix misspelt, so the routes it was meant to cover are counted as other.
 // Every operation in the spec an app calls has an area.

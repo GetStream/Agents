@@ -925,7 +925,7 @@ func (s *Store) importRow(ctx context.Context, db bun.IDB, customerID, table str
 		// The organization a request counts against is the app's here, whatever the row says.
 		// It is in the shared database and requests in this shard's, so it is read first. An app
 		// this deployment neither saw nor registered has none here, and its requests keep none.
-		organization, err := s.AppOrganizations.OrganizationOf(ctx, customerID)
+		organization, err := s.Apps.OrganizationOf(ctx, customerID)
 		if err != nil {
 			return err
 		}

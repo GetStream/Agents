@@ -15,7 +15,6 @@ import (
 	"time"
 
 	getstream "github.com/GetStream/getstream-go/v5"
-	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
@@ -415,7 +414,7 @@ func (s *RouterSuite) backendInAppOfItsOwn() *testClient {
 	s.giveApp(app.app.ID, id, "key-"+app.app.ID)
 	mine := s.app
 	s.app = app
-	backend := s.signedIn(jwt.MapClaims{"server": true}, auth.AuthTypeServer, server, "")
+	backend := s.signedIn(auth.KindServer, "", server)
 	s.app = mine
 	return backend
 }
@@ -933,7 +932,7 @@ func (s *SessionCreateSuite) TestADeviceMayNotOpenAnotherUsersMemories() {
 
 func (s *SessionCreateSuite) TestAnAnonymousCallerMayNotOpenMemoriesEvenUnderItsOwnName() {
 	request := textSession(nil)
-	request.Memory = &SessionMemory{UserId: pointerTo(s.anonymousClient.userID)}
+	request.Memory = &SessionMemory{UserId: pointerTo(s.utils.uuid())}
 
 	status, failure := s.anonymousClient.failure(http.MethodPost, "/v1/agents/sessions", request)
 

@@ -1,8 +1,10 @@
 import Foundation
 import StreamCore
 
-final class ScheduledTaskPayloadCreatedBy: RawRepresentable, Codable, Hashable, Sendable {
+final class ScheduledTaskPayloadCreatedBy: RawRepresentable, Codable, CustomStringConvertible, Hashable, Sendable {
     let rawValue: String
+
+    var description: String { rawValue }
 
     init(rawValue: String) {
         self.rawValue = rawValue
@@ -12,8 +14,10 @@ final class ScheduledTaskPayloadCreatedBy: RawRepresentable, Codable, Hashable, 
     static let api = ScheduledTaskPayloadCreatedBy(rawValue: "api")
 }
 
-final class ScheduledTaskPayloadState: RawRepresentable, Codable, Hashable, Sendable {
+final class ScheduledTaskPayloadState: RawRepresentable, Codable, CustomStringConvertible, Hashable, Sendable {
     let rawValue: String
+
+    var description: String { rawValue }
 
     init(rawValue: String) {
         self.rawValue = rawValue

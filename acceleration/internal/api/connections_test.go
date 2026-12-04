@@ -93,7 +93,7 @@ func (s *ConnectionsSuite) TestAUserOwnedConnectionFromABackendActingForNobodyIs
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/connections", userOwned("linear", alice))
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "X-Stream-User-Id")
+	s.Contains(failure, "user_id claim")
 }
 
 func (s *ConnectionsSuite) TestAUserOwnedConnectionForAnotherUserIsRefused() {
@@ -102,7 +102,7 @@ func (s *ConnectionsSuite) TestAUserOwnedConnectionForAnotherUserIsRefused() {
 	status, failure := s.serverClient.actingFor(alice).failure(http.MethodPost, "/v1/agents/connections", userOwned("linear", bob))
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "X-Stream-User-Id")
+	s.Contains(failure, "user_id claim")
 	s.Empty(s.list(s.serverClient.actingFor(bob), "user", "").Items, "nothing was made in Bob's name")
 }
 

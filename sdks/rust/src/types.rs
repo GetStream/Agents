@@ -1731,7 +1731,7 @@ pub struct AuditEntry {
     ///Who made it, as their client named them. Absent for a change nobody signed, such as a process syncing on startup.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub actor_id: ::std::option::Option<::std::string::String>,
-    ///Their name, as their client named them. Never an email address: the only one the router keeps is the one a backend says its user signs in with, X-Stream-User-Email, which no audit entry names.
+    ///Their name, as their client named them. Never an email address: the only one the router keeps is the one a backend supplies when starting an OAuth authorization, which no audit entry names.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub actor_name: ::std::option::Option<::std::string::String>,
     ///The agent the change was to or under. Absent for a resource that belongs to no agent, such as a router.
@@ -1791,7 +1791,7 @@ pub struct AuditQuery {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub limit: ::std::option::Option<i64>,
 }
-///What the change was made to. All of them are configuration: what an agent does while it runs is traffic, and is read from the sessions and the logs instead. price_list is the deployment's own, changed through the management API, and is never listed for an app. end_user is one of the app's end users whose id was forgotten in the usage records, named by the id that replaced it. limit is one of the organization's spend limits, named by its id, a reset of one, named reset:<id>, or a grant, named grant:<id>; a change staff made through the management API is kept under the organization's id. provider_key is a key the app keeps for its own account at a vendor, named <provider>/<region>; its changes show the key's last four characters at most, never the key.
+///What the change was made to. All of them are configuration: what an agent does while it runs is traffic, and is read from the sessions and the logs instead. price_list and organization belong to the deployment, changed through the management API, and are never listed for an app. end_user is one of the app's end users whose id was forgotten in the usage records, named by the id that replaced it. limit is one of the organization's spend limits, named by its id, a reset of one, named reset:<id>, or a grant, named grant:<id>; a change staff made through the management API is kept under the organization's id. provider_key is a key the app keeps for its own account at a vendor, named <provider>/<region>; its changes show the key's last four characters at most, never the key.
 #[derive(
     ::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd,
 )]
@@ -1818,6 +1818,10 @@ pub enum AuditResourceType {
     Limit,
     #[serde(rename = "provider_key")]
     ProviderKey,
+    #[serde(rename = "organization")]
+    Organization,
+    #[serde(rename = "app")]
+    App,
     /// A value this SDK's spec does not list, as the router sent it.
     #[serde(untagged)]
     Unlisted(::std::string::String),
@@ -1836,6 +1840,8 @@ impl ::std::fmt::Display for AuditResourceType {
             Self::EndUser => f.write_str("end_user"),
             Self::Limit => f.write_str("limit"),
             Self::ProviderKey => f.write_str("provider_key"),
+            Self::Organization => f.write_str("organization"),
+            Self::App => f.write_str("app"),
             Self::Unlisted(ref value) => f.write_str(value),
         }
     }
@@ -1855,6 +1861,8 @@ impl ::std::str::FromStr for AuditResourceType {
             "end_user" => Ok(Self::EndUser),
             "limit" => Ok(Self::Limit),
             "provider_key" => Ok(Self::ProviderKey),
+            "organization" => Ok(Self::Organization),
+            "app" => Ok(Self::App),
             _ => Err("invalid value".into()),
         }
     }
@@ -1993,6 +2001,9 @@ impl ::std::convert::TryFrom<::std::string::String> for AuthorizationKind {
 ///`AuthorizationRequest`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Default, PartialEq)]
 pub struct AuthorizationRequest {
+    ///The end user's email address. When the connector sets owner_email, the account the user signs in with must have this email.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub email: ::std::option::Option<::std::string::String>,
     ///The app's own page the browser goes back to when the consent ends, with connection_id and status added to its query and its own query kept: the query comes back re-encoded with its keys sorted (?a=1&a=2&b becomes ?a=1&a=2&b=&connection_id=...&status=...), and a connection_id or status already in it is replaced by the router's. The launch page then takes the handoff only from a page of this URL's origin, which opens launch_url. Absent or empty, the consent goes back to the dashboard. An absolute URL of at most 2048 bytes, whose host is ASCII (an internationalized one in punycode, xn--) and not an IPv4-mapped IPv6 address, since a browser's origin would not match it: https, or http on a loopback host (localhost, 127.0.0.0/8 or [::1]) for local development (RFC 8252 sections 7.3 and 8.3), with no user name or password, no fragment (RFC 6749 section 3.1.2) and a query of key=value pairs. A native app may instead name its own private-use scheme, in reverse domain form (RFC 8252 section 7.1), such as com.example.app:/connected, which needs no host: its launch page then takes handoff_token from its own fragment, and the callback hands the browser back to the app.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub return_url: ::std::option::Option<::std::string::String>,
@@ -3755,7 +3766,7 @@ pub struct ConnectionLastValidation {
 pub struct ConnectionOwner {
     #[serde(rename = "type")]
     pub type_: ConnectionOwnerType,
-    ///The user, for a user-owned connection only. It must be the user the backend acts for, named by X-Stream-User-Id.
+    ///The user, for a user-owned connection only. It must match the user_id claim in the backend's JWT.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub user_id: ::std::option::Option<::std::string::String>,
 }
@@ -3811,7 +3822,7 @@ pub struct ConnectionPage {
     pub has_more: bool,
     #[serde(deserialize_with = "::std::option::Option::deserialize")]
     pub items: ::std::option::Option<::std::vec::Vec<Connection>>,
-    ///Pass as cursor for the next page, with the same owner_type and connector_id (an omitted owner_type is app) and the same X-Stream-User-Id, or again none. Absent on the last one.
+    ///Pass as cursor for the next page, with the same owner_type and connector_id (an omitted owner_type is app) and the same JWT user_id claim, or again none. Absent on the last one.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub next_cursor: ::std::option::Option<::std::string::String>,
 }
@@ -5163,7 +5174,7 @@ pub struct CreateSessionRequest {
     ///An agent config to start from. Everything else in this request overrides what the config says, so a caller can reuse a configuration and still change one thing about this call.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub config_id: ::std::option::Option<::std::string::String>,
-    ///The connection to use for each of the agent config's connector bindings chosen per session (connection.type session), by its alias. Each must be the verified caller's own connection to the binding's connector: an end user's, or the one a backend names with X-Stream-User-Id, never an anonymous caller's or a guest's. A binding with a fixed connection cannot be given one here, and an alias the config does not declare is refused. A session binding given none here uses the caller's own connection to its connector when exactly one of theirs is connected. Otherwise, with none connected or more than one, a required binding fails the session; an optional one is left out and reported with a connector_unavailable event (no_selection). A fork chooses the same connections again, against the config as it is then and the caller asking for the fork.
+    ///The connection to use for each of the agent config's connector bindings chosen per session (connection.type session), by its alias. Each must be the verified caller's own connection to the binding's connector: an end user's, or the one a backend names in its JWT user_id claim, never an anonymous caller's or a guest's. A binding with a fixed connection cannot be given one here, and an alias the config does not declare is refused. A session binding given none here uses the caller's own connection to its connector when exactly one of theirs is connected. Otherwise, with none connected or more than one, a required binding fails the session; an optional one is left out and reported with a connector_unavailable event (no_selection). A fork chooses the same connections again, against the config as it is then and the caller asking for the fork.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub connector_bindings: ::std::option::Option<::std::vec::Vec<SessionConnectorBinding>>,
     ///Older history was omitted from the model context.
@@ -8537,14 +8548,36 @@ pub struct ManageLimitResetInput {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub user_id: ::std::option::Option<::std::string::String>,
 }
-///Who a management call is recorded as made by: the actor and the name the call named, as the audit log keeps them.
+///Who a management call is recorded as made by, as verified from its management JWT.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq, Default)]
 pub struct ManageStatus {
-    ///The X-Stream-Actor-Id the call named.
-    pub actor: ::std::string::String,
-    ///The X-Stream-Actor-Name it named, decoded from percent-encoding. Absent when it named none.
+    ///The actor_id claim the management JWT named.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub actor: ::std::option::Option<::std::string::String>,
+    ///The signing key id (kid) that verified the management JWT.
+    pub kid: ::std::string::String,
+    ///The actor_name claim the management JWT named.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub name: ::std::option::Option<::std::string::String>,
+    ///The scope claim carried by the management JWT.
+    pub scope: ::std::string::String,
+}
+///`ManagedApp`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq, Default)]
+pub struct ManagedApp {
+    pub created_at: ::std::string::String,
+    pub id: ::std::string::String,
+    pub name: ::std::string::String,
+    pub organization_id: ::std::string::String,
+}
+///`ManagedOrganization`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq, Default)]
+pub struct ManagedOrganization {
+    pub created_at: ::std::string::String,
+    pub id: ::std::string::String,
+    pub name: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub tier: ::std::option::Option<::std::string::String>,
 }
 ///`MessageContent`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
@@ -15308,6 +15341,23 @@ pub struct UpdateSipTrunkRequest {
     pub transport: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub username: ::std::option::Option<::std::string::String>,
+}
+///`UpsertAppRequest`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq, Default)]
+pub struct UpsertAppRequest {
+    ///The app's display name.
+    pub name: ::std::string::String,
+    ///The organization this app belongs to.
+    pub organization_id: ::std::string::String,
+}
+///`UpsertOrganizationRequest`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq, Default)]
+pub struct UpsertOrganizationRequest {
+    ///The organization's display name.
+    pub name: ::std::string::String,
+    ///The organization's billing tier.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub tier: ::std::option::Option<::std::string::String>,
 }
 ///One unit of work recorded for the organization: who it was for, what it was, how much of it there was and what it cost. What Stream pays for it is Stream's, and is not here.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq, Default)]
