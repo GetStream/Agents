@@ -157,6 +157,10 @@ interface Made<M extends AgentChatMessage, Conversation> {
  * when one is made, so they need not be memoised. A new conversation keeps going when the app
  * passes back the id its session was given, as one that puts it in the URL does.
  *
+ * The hook closes the chat and disposes of the controller: an app ends a conversation by passing
+ * another `sessionId`, or by unmounting the component, as with a React `key`. A chat the app
+ * closes itself is not made again: the hook answers undefined until the agent or id changes.
+ *
  * ```tsx
  * const agent = useAgentConversation(api.agent("my-agent"), {
  *   adapt: fromStreamMessage<LocalMessage>,
@@ -209,11 +213,14 @@ export function useAgentConversation<M extends AgentChatMessage, Message, Conver
     held.current = { agent: name, sessionId, value: { chat, conversation } };
     setMade(held.current);
   }, [name, sessionId]);
-  // Let go of on unmount only: another agent or id lets go of it above, unless it is kept.
+  // Let go of on unmount only: another agent or id lets go of it above, unless it is kept. Once
+  // let go of it is forgotten, so StrictMode's second mount makes a fresh one without letting
+  // go of this one twice.
   useEffect(
     () => () => {
       if (held.current) {
         letGo(held.current);
+        held.current = undefined;
       }
     },
     [],
@@ -338,11 +345,13 @@ function answersTo<M extends AgentChatMessage>(made: Made<M, unknown>, sessionId
   return made.sessionId === sessionId || (sessionId !== undefined && made.value.chat.id === sessionId);
 }
 
-/** Disposes of the controller and closes the chat, as leaving a conversation does. */
+/**
+ * Disposes of the controller and closes the chat, as leaving a conversation does. A chat the app
+ * closed already is not closed again, but its controller is still disposed of.
+ */
 function letGo<M extends AgentChatMessage>(made: Made<M, { dispose(): void }>): void {
-  if (made.value.chat.isClosed) {
-    return;
-  }
   made.value.conversation.dispose();
-  void made.value.chat.close();
+  if (!made.value.chat.isClosed) {
+    void made.value.chat.close();
+  }
 }

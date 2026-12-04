@@ -1028,9 +1028,11 @@ it is, the messages are its `StreamMessage`, and
 `(message: LocalMessage, options) => fromStreamMessage(message, options)` makes them
 `LocalMessage`. Only the agent's name and `sessionId` make another conversation, so
 the options need not be memoised, and a new conversation keeps going when the app passes back the
-id its session was given. With `approver`, the controller is handed one that answers through
-`chat.decide`. The `/chat` entry still has to be imported once, since it is what reads the
-channel:
+id its session was given. The hook closes the chat and disposes of the controller: end a
+conversation by passing another `sessionId`, or by unmounting the component, as with a React
+`key`. A chat the app closes itself is not made again. With `approver`, the controller is
+handed one that answers through `chat.decide`. The `/chat` entry still has to be imported once,
+since it is what reads the channel:
 
 ```tsx
 import "@stream-io/stream-agents/chat";

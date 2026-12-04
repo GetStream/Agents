@@ -199,6 +199,21 @@ describe("useAgentConversation", () => {
     assert.deepEqual(await connection.next(), { type: "close" }, "an incognito conversation ends when it is let go of");
   });
 
+  it("still disposes of the controller on unmount when the app closed the chat itself, and shows none meanwhile", async () => {
+    render(options());
+    await page!.settle(() => made !== undefined);
+    const { chat, conversation } = made!;
+
+    await chat.close();
+    render(options());
+    assert.equal(made, undefined, "a chat the app closed is not shown, nor made again");
+    assert.equal(controllers.length, 1);
+
+    await page!.unmount();
+    page = undefined;
+    assert.equal(conversation.disposed, true, "the kit's controller lets go of what it follows");
+  });
+
   it("keeps the conversation through a render with new options, and makes a new one for another session id", async () => {
     render(options());
     await page!.settle(() => made !== undefined);
