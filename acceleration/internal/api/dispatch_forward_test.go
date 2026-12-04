@@ -683,11 +683,12 @@ func (s *HomeShardElsewhereDispatchSuite) SetupSuite() {
 
 func (s *HomeShardElsewhereDispatchSuite) TestAWorkerOfAClosestAppRegistersWithoutAskingTheHomeShard() {
 	s.useApp(s.data.createApp())
+	before := s.reached.Load()
 
 	s.await(s.serverClient.opens("/v1/dispatch"), "ready")
 
 	s.Len(s.dispatch.Workers(s.customerID()), 1)
-	s.Zero(s.reached.Load(), "a node of the home shard was asked")
+	s.Equal(before, s.reached.Load(), "a node of the home shard was asked")
 }
 
 // The map lists no shard of the EU, so an eu_only worker has nowhere to register.
