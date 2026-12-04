@@ -42,8 +42,10 @@ type EventForwardingSuite struct {
 	logged *lockedLog
 }
 
+// Serialized because TestAnEventTheForwarderFailsOnIsCountedFailed asserts exact counts on
+// the process-wide slack_bot Prometheus counter that other suites increment.
 func TestEventForwardingSuite(t *testing.T) {
-	runSuite(t, new(EventForwardingSuite))
+	runSerialSuite(t, new(EventForwardingSuite))
 }
 
 // SetupSuite registers hmac_header, oauth2_code and the real channel bridge, as

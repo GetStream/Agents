@@ -136,7 +136,7 @@ jobs:
       # from the spec, so any of them left behind has already drifted from the others.
       - name: Check the generated code is in step with the spec
         run: |
-          (cd acceleration && go run ./cmd/openapi)
+          (cd acceleration && GOEXPERIMENT=simd go run ./cmd/openapi)
           (cd sdks/go && go generate ./...)
           git diff --exit-code -- acceleration/api/openapi.yaml sdks/go/acceleration/generated.go
 
@@ -244,6 +244,7 @@ jobs:
           restore-keys: |
             go-test-race-s${{ matrix.shard }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('**/go.sum', 'go.work.sum') }}-
             go-test-race-s${{ matrix.shard }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-
+            go-test-race-
 
       # internal/video samples clips with ffmpeg and ffprobe, and its tests skip without them.
       - name: Install ffmpeg

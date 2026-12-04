@@ -164,6 +164,12 @@ var (
 // of its own.
 func runSuite(t *testing.T, s suite.TestingSuite) {
 	t.Parallel()
+	runSerialSuite(t, s)
+}
+
+// runSerialSuite runs a suite before any parallel suites start, for suites that assert
+// exact counts on process-wide Prometheus counters that parallel suites also increment.
+func runSerialSuite(t *testing.T, s suite.TestingSuite) {
 	// Registered first, so it runs once every other cleanup has.
 	t.Cleanup(func() { forgetCleanups(t) })
 	suite.Run(t, s)
