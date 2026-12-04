@@ -567,7 +567,7 @@ func (s *ConnectorProviderAppsSuite) put(sent ConnectorProviderAppRequest) (int,
 	if err != nil {
 		return 0, err
 	}
-	request, err := http.NewRequest(http.MethodPut, s.server.URL+providerAppPath("slack_bot"), bytes.NewReader(encoded))
+	request, err := http.NewRequest(http.MethodPut, s.serverClient.requestURL(s.server.URL, providerAppPath("slack_bot")), bytes.NewReader(encoded))
 	if err != nil {
 		return 0, err
 	}

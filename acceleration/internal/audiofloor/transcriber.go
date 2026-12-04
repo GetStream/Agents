@@ -403,10 +403,17 @@ func (t *Transcriber) step(speech bool, participant stt.Participant) {
 	if t.voiced {
 		t.checksHeld(participant, heard)
 	}
-	if speech && !t.checksOver(participant, heard) {
+	if speech && !t.pauseEnded() && !t.checksOver(participant, heard) {
 		t.interim(participant, heard)
 	}
 	t.hearing(participant, heard)
+}
+
+func (t *Transcriber) pauseEnded() bool {
+	t.mu.Lock()
+	ended := t.pause.isEnded()
+	t.mu.Unlock()
+	return ended
 }
 
 // nextUtterance begins the next utterance after the one being heard ended at frame heard,

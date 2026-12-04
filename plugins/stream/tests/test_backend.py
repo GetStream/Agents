@@ -241,16 +241,22 @@ class TestTeamsAndCategories:
             team="finance",
             usage_categories=["project:onboarding"],
         )
-        claims = _verified(keyed.headers["Authorization"].removeprefix("Bearer "), "secret")
+        claims = _verified(
+            keyed.headers["Authorization"].removeprefix("Bearer "), "secret"
+        )
         assert claims["team"] == "finance"
         assert claims["usage_categories"] == ["project:onboarding"]
 
         trusted = Backend(url="http://router", customer_id="acme", team="finance")
-        trusted_claims = _claims(trusted.headers["Authorization"].removeprefix("Bearer "))
+        trusted_claims = _claims(
+            trusted.headers["Authorization"].removeprefix("Bearer ")
+        )
         assert trusted_claims["app_id"] == "acme"
         assert trusted_claims["team"] == "finance"
         sent = trusted.client().get_async_httpx_client().headers
-        assert _claims(sent["Authorization"].removeprefix("Bearer "))["team"] == "finance"
+        assert (
+            _claims(sent["Authorization"].removeprefix("Bearer "))["team"] == "finance"
+        )
 
     def test_a_router_carries_the_clients_team(self):
         direct = stream.Client(
@@ -317,7 +323,9 @@ class TestTeamsAndCategories:
 
         bob = api.for_user("bob")
         assert bob.backend.team is None
-        assert "team" not in _claims(bob.backend.headers["Authorization"].removeprefix("Bearer "))
+        assert "team" not in _claims(
+            bob.backend.headers["Authorization"].removeprefix("Bearer ")
+        )
 
     def test_agent_and_router_without_a_user_keep_the_proxy_token_user_of_the_client(
         self,
@@ -368,7 +376,9 @@ class TestTeamsAndCategories:
         for claims in signed:
             claims.pop("iat")
             claims.pop("exp")
-        assert signed == [{"kind": "server", "user_id": "user-42", "team": "finance"}] * 2
+        assert (
+            signed == [{"kind": "server", "user_id": "user-42", "team": "finance"}] * 2
+        )
 
     def test_for_user_is_server_side_only(self):
         device = stream.Client(url="http://router", api_key="key", token="jean-token")

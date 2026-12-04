@@ -274,6 +274,9 @@ type RouterSuite struct {
 	// appRefuses turns app mode's fallback off, so a customer with no app of its own is
 	// written nowhere.
 	appRefuses bool
+	// refusedMintApps lists Stream app IDs that the suite's fake gatewayMint refuses with 404,
+	// simulating an app that has no Stream app of its own.
+	refusedMintApps sync.Map
 	// proxied authenticates as a router behind Stream's proxy does, believing the headers it
 	// writes, so a test names its caller with proxiedClient rather than a key.
 	proxied bool
@@ -877,36 +880,36 @@ func (s *RouterSuite) SetupSuite() {
 	s.T().Cleanup(s.activity.Close)
 	knowledgeBase := s.knowledgeWriter(policies)
 	server := s.newNode(s.shard, logger, Options{
-		Routers:      s.modalities,
-		Pricer:       s.serverPricer(logger),
-		Prices:       s.prices,
-		Streams:      streams,
-		Directory:    directory,
-		Sessions:     sessions,
-		Store:        pgStore,
-		Activity:     s.activity,
-		Live:         liveClient,
-		Auth:         s.authenticator(),
-		AuthMode:     s.authMode(),
-		ShardRouting: s.shardRouting,
-		Shards:       s.shards,
-		Phone:        s.telephony(logger),
-		Simulations:  s.simulations(sessions, streams, logger),
-		Channels:     s.inbound,
-		DLC:          s.registrations(listener, logger),
-		Gate:         s.gate,
-		ManageKeys:   manageKeys,
-		Secrets:           s.sealer,
-		Knowledge:         knowledgeBase,
-		KnowledgeLimits:   s.knowledgeLimits,
-		KnowledgeURLs:     s.pages(redisAddr),
-		KnowledgeFiles:    s.knowledgeFiles(redisAddr, knowledgeBase, streams.OCR),
-		Voices:            s.voiceService(policies),
-		VoiceLibrary:      s.library,
-		Dispatch:          s.dispatch,
-		Policies:          policies,
-		Documents:         s.documentReader(),
-		Connectors:        s.connectors,
+		Routers:         s.modalities,
+		Pricer:          s.serverPricer(logger),
+		Prices:          s.prices,
+		Streams:         streams,
+		Directory:       directory,
+		Sessions:        sessions,
+		Store:           pgStore,
+		Activity:        s.activity,
+		Live:            liveClient,
+		Auth:            s.authenticator(),
+		AuthMode:        s.authMode(),
+		ShardRouting:    s.shardRouting,
+		Shards:          s.shards,
+		Phone:           s.telephony(logger),
+		Simulations:     s.simulations(sessions, streams, logger),
+		Channels:        s.inbound,
+		DLC:             s.registrations(listener, logger),
+		Gate:            s.gate,
+		ManageKeys:      manageKeys,
+		Secrets:         s.sealer,
+		Knowledge:       knowledgeBase,
+		KnowledgeLimits: s.knowledgeLimits,
+		KnowledgeURLs:   s.pages(redisAddr),
+		KnowledgeFiles:  s.knowledgeFiles(redisAddr, knowledgeBase, streams.OCR),
+		Voices:          s.voiceService(policies),
+		VoiceLibrary:    s.library,
+		Dispatch:        s.dispatch,
+		Policies:        policies,
+		Documents:       s.documentReader(),
+		Connectors:      s.connectors,
 		// Connector consents and credentials seal under the suite's key.
 		ConnectorSecrets:   connectorSecrets,
 		ConnectorDataKeys:  dataKeys,
@@ -2121,24 +2124,24 @@ func (s *RouterSuite) otherNodeHolding(workers *dispatch.Pool, keyring *auth.Sea
 		everyWorker = s.deploymentWorkers(workers, directory, s.workBus(logger))
 	}
 	options := Options{
-		Routers:           s.modalities,
-		Streams:           s.streams,
-		Sessions:          sessions,
-		Directory:         directory,
-		ShardRouting:      s.shardRouting,
-		Shards:            s.shards,
-		Dispatch:          workers,
-		Workers:           everyWorker,
-		Store:             s.otherStore,
-		Activity:          s.activity,
-		Live:              s.live,
-		Auth:              s.authenticator(),
-		AuthMode:          s.authMode(),
-		Stream:            s.stream,
-		HookSecret:        suiteStreamSecret,
-		ChatInboundKeys:   s.chatInboundKeys,
-		Secrets:           keyring,
-		Channels:          s.inbound,
+		Routers:         s.modalities,
+		Streams:         s.streams,
+		Sessions:        sessions,
+		Directory:       directory,
+		ShardRouting:    s.shardRouting,
+		Shards:          s.shards,
+		Dispatch:        workers,
+		Workers:         everyWorker,
+		Store:           s.otherStore,
+		Activity:        s.activity,
+		Live:            s.live,
+		Auth:            s.authenticator(),
+		AuthMode:        s.authMode(),
+		Stream:          s.stream,
+		HookSecret:      suiteStreamSecret,
+		ChatInboundKeys: s.chatInboundKeys,
+		Secrets:         keyring,
+		Channels:        s.inbound,
 		// The node's phone service is the suite's: the call hook a peer hands over answers
 		// the same database.
 		Phone:  s.router.phone,
@@ -2554,10 +2557,11 @@ func (s *RouterSuite) manageToken(kid, secret, scope, actorID, actorName string)
 func (s *RouterSuite) manageClient(scope, actorID, actorName string) *testClient {
 	tok := s.manageToken(suiteManageKeyID, suiteManageKey, scope, actorID, actorName)
 	return &testClient{
-		suite:  s,
-		header: http.Header{"Authorization": {"Bearer " + tok}},
-		kind:   noCredential,
-		token:  tok,
+		suite:   s,
+		header:  http.Header{"Authorization": {"Bearer " + tok}},
+		kind:    noCredential,
+		token:   tok,
+		actorID: actorID,
 	}
 }
 
@@ -2627,6 +2631,8 @@ type testClient struct {
 	userID string
 	// token is the JWT presented in Authorization: Bearer (HTTP) or Sec-WebSocket-Protocol (WS).
 	token string
+	// actorID is the actor_id claim embedded in a Management API JWT.
+	actorID string
 	// address is the node the client sends to, empty for the suite's own.
 	address string
 }

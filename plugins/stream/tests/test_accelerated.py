@@ -105,11 +105,17 @@ class Router:
             )
         self.created = await request.json()
         auth = request.headers.get("Authorization", "")
-        if auth.startswith("Bearer ") and len(auth.removeprefix("Bearer ").split(".")) == 3:
+        if (
+            auth.startswith("Bearer ")
+            and len(auth.removeprefix("Bearer ").split(".")) == 3
+        ):
             import base64
+
             payload = auth.removeprefix("Bearer ").split(".")[1]
             self.created_for = str(
-                json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))).get("user_id", "")
+                json.loads(
+                    base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))
+                ).get("user_id", "")
             )
         else:
             self.created_for = ""

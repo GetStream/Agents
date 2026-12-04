@@ -11,8 +11,6 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  # A photo from the composer, shrunk and turned the way the camera held it before it is sent.
-  flutter_image_compress: ^2.5.1
   # trip_map's map: OpenStreetMap tiles, no key.
   flutter_map: ^8.2.2
   latlong2: ^0.9.1

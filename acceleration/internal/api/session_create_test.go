@@ -932,7 +932,7 @@ func (s *SessionCreateSuite) TestADeviceMayNotOpenAnotherUsersMemories() {
 
 func (s *SessionCreateSuite) TestAnAnonymousCallerMayNotOpenMemoriesEvenUnderItsOwnName() {
 	request := textSession(nil)
-	request.Memory = &SessionMemory{UserId: pointerTo(s.anonymousClient.userID)}
+	request.Memory = &SessionMemory{UserId: pointerTo(s.utils.uuid())}
 
 	status, failure := s.anonymousClient.failure(http.MethodPost, "/v1/agents/sessions", request)
 

@@ -1,0 +1,67 @@
+name: fast-ping-pong-under-packet-loss
+description: "Four rapid conversational math turns under 4% bursty uplink packet loss and -44 dB background noise. Tests speech-gate resilience to lost packets and low-latency multi-turn state tracking."
+agent:
+  instructions: "You are a fast, concise math assistant. Reply with just the number and a brief confirmation in under five words."
+  greeting: "Ready!"
+  stt: "en-high-accuracy"
+  llm: "deepseek/DeepSeek-V4.1-Flash"
+  tts: "en-low-latency"
+steps:
+  - id: turn_1_add
+    speak: "What is twenty plus fifteen?"
+    voice: caller_male
+    acoustics:
+      noise_db: -44
+      packet_loss_pct: 4
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      heard_any_of: ["twenty", "20", "fifteen", "15"]
+      responded: true
+      response_any_of: ["35", "thirty-five", "thirty five"]
+      floor_active: true
+
+  - id: turn_2_add_ten
+    delay_ms: 250
+    speak: "Add ten more to that."
+    voice: caller_male
+    acoustics:
+      noise_db: -44
+      packet_loss_pct: 4
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      heard_any_of: ["add", "ten", "10", "more"]
+      responded: true
+      response_any_of: ["45", "forty-five", "forty five"]
+      floor_active: true
+
+  - id: turn_3_subtract_five
+    delay_ms: 250
+    speak: "Now subtract five."
+    voice: caller_male
+    acoustics:
+      noise_db: -44
+      packet_loss_pct: 4
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      heard_any_of: ["subtract", "five", "5"]
+      responded: true
+      response_any_of: ["40", "forty"]
+      floor_active: true
+
+  - id: turn_4_divide_two
+    delay_ms: 250
+    speak: "And divide that by two."
+    voice: caller_male
+    acoustics:
+      noise_db: -44
+      packet_loss_pct: 4
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      heard_any_of: ["divide", "two", "2"]
+      responded: true
+      response_any_of: ["20", "twenty"]
+      floor_active: true

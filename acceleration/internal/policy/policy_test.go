@@ -155,7 +155,9 @@ func (s *PolicySuite) registerApp(st *store.Store, app, org string) {
 	s.Require().NoError(st.Apps.Upsert(s.ctx, &store.App{ID: app, OrganizationID: org, Name: app}))
 }
 
-func (s *PolicySuite) joinTier(enforcer interface{ Join(context.Context, string, string) }, app, org, tier string) {
+func (s *PolicySuite) joinTier(enforcer interface {
+	Join(context.Context, string, string)
+}, app, org, tier string) {
 	if org != "" {
 		if tier != "" {
 			s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: org, Name: org, Tier: tier}))

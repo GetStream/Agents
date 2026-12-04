@@ -16,26 +16,32 @@ Assume Swift 6 language mode with complete strict concurrency, iOS 15, SPM only.
 One package, `core`, with one product, `StreamAgents`: the generated client, the socket,
 the conversation state, `session.chat()` (the Stream Chat channel a text session is kept in)
 and `VoiceSession` (joining the agent's call over Stream Video). It is the only thing published.
-It depends on `stream-chat-swift` (`StreamChat` only) and `stream-video-swift` (`StreamVideo`
-only), so every app resolves Stream Video's 47 MB `StreamWebRTC` binary, text-only or not.
+It depends on `stream-chat-swift` (`StreamChat` and `StreamChatAI`) and `stream-video-swift`
+(`StreamVideo` only), so every app resolves Stream Video's 47 MB `StreamWebRTC` binary, text-only or not.
 That is the price of one artifact; do not split it back up without being asked.
 
 - **No views in core.** The views are Stream Chat's AI components, `StreamChatAI` from the
-  same `stream-chat-swift`, which the app adds itself; see [Views](#views).
+  same `stream-chat-swift`. Core depends on it for their conversation, not their views:
+  `AgentTransport` is its `AIConversationTransport` for a session, `AgentMessage` its
+  `AIMessage`, and `AIConversation(session:)` the one call an app makes, importing
+  `StreamChatAI` through core rather than adding it; see [Views](#views).
 - Stream's types cross the public API only where an app uses Stream's own SDK: the app's
   `StreamVideo` or `ChatClient` in `use`, `chat()` answering a `ChatChannelController`,
-  `VoiceSession.call`, `LiveReasoning.read(_:)` taking a `ChatMessage`, and `setUser` taking
-  Stream Chat's `TokenProvider`, so one closure connects a `ChatClient` and this. The exception is
+  `VoiceSession.call`, `LiveReasoning.read(_:)` taking a `ChatMessage`, `setUser` taking
+  Stream Chat's `TokenProvider`, so one closure connects a `ChatClient` and this, and
+  StreamChatAI's conversation types (`AIConversation`, `AIMessage`, `AIToolApprover`), which
+  `AgentTransport` and `AgentMessage` are made for. The exception is
   StreamCore, which Chat and Video both stand on: its `User` is who `setUser` acts for and its
   `RawJSON` is every open-ended value, and core `@_exported import`s it as they do. Do not
   write a second `User` or JSON enum beside them. Nothing generated crosses.
 - iOS only, because Stream Video is and Stream Chat's macOS build does not compile under
-  Swift 6. `stream-chat-swift` is required from 5.13, the first with `StreamChatAI`, so an app
-  adding the views resolves the version core does; `StreamChat` alone would build from 5.3
-  (4.x's `ChatClient` is not `Sendable`, and 5.0 to 5.2 fail inside `stream-core-swift`).
-- Core builds with Xcode 26 and 27. `StreamChatAI` needs Xcode 27 to add with SPM, and
-  `stream-video-swift` is required from 1.54.0, since 1.51.0's `StreamVideoSwiftUI` does not
-  compile under Xcode 27. `swift_demo` uses `StreamChatAI` and builds.
+  Swift 6. `stream-chat-swift` is required from 5.17, the first whose `StreamChatAI` has
+  everything `AgentTransport` uses (`AIUIDocument(customData:)`, `AIMessagePart.parts(from:)`,
+  `AIConversationFeed.update(activity:)`). A demo pinning `develop` by revision overrides that
+  requirement, so its pin has to be past 5.17 too.
+- Core builds with Xcode 27. 5.17 is also the first `StreamChatAI` that builds with Xcode 26
+  over SPM (stream-chat-swift #4394), which CI does not check. `stream-video-swift` is required
+  from 1.54.0, since 1.51.0's `StreamVideoSwiftUI` does not compile under Xcode 27.
 - Declare `platforms:`. An unspecified platform makes consumers discover availability
   failures inside generated code.
 
@@ -455,9 +461,11 @@ server-side only and not here.
 
 ## Views
 
-Core has none. An app shows a conversation with Stream Chat's AI components (`StreamChatAI`),
-and the demo (`examples/voice_agents/swift_demo`) is where that composition lives and is kept
-working. What the router writes is what it renders:
+Core has none. An app shows a conversation with Stream Chat's AI components (`StreamChatAI`)
+through `AIConversation(session:)`, and `AgentTransport` and `AgentMessage` are where that
+composition lives and is tested (`AgentTransportTests`). `swift_assistant`'s `AgentChat` wraps an
+`AgentTransport`, since its session opens on the first message and it asks with options of its
+own (`AgentTransport.images`); `swift_demo` still keeps a copy of its own in `AgentChat.swift`. What the router writes is what it renders:
 
 - A text session's reply is a message marked `ai_generated`, with `generating` true until done:
   `StreamingMessageView(content:isGenerating:)`.
@@ -470,7 +478,7 @@ working. What the router writes is what it renders:
   numbers its steps from `r1`.
 - A call that asks first is `awaiting_approval` with an `approval`: `AIToolApprovalView`, with
   an `AIToolApprover` whose `decide` is `session.decide` with a `ShownToolCall` read from the
-  reply that shows the call waiting (`swift_assistant`'s `AgentChat.decide`), with the reply's
+  reply that shows the call waiting (`AgentTransport.decide`), with the reply's
   author as `writtenBy` and the step's `targetUserID`: a call on a message the agent did not
   write, or one waiting for somebody else, is refused, since anybody in the channel can post a
   step. On a call there is no channel; show `session.approvals` with `AIToolApprovalCard`.
@@ -504,8 +512,8 @@ working. What the router writes is what it renders:
   `session.turnMessages` (`TurnMessage`) is the conversation in the channel's shape: one reply
   per question, its steps as attachment payloads for `AIMessagePart.parts(from:)`, rounds
   numbered across the reply, the whole thinking in `reasoning`, and a call in `approvals` as
-  `awaiting_approval` for `Session.userID`. The app's message type wraps either source; see
-  `swift_assistant`'s `AgentChat`. Build from the value the `$conversation` sink hands over:
+  `awaiting_approval` for `Session.userID`. `AgentMessage` wraps either source, and
+  `AgentTransport` follows whichever the session has. Build from the value the `$conversation` sink hands over:
   `@Published` sends it before the session holds it.
 
 A spoken session has no channel. The demo shows the agent as `AIVoiceGlowView`, whose

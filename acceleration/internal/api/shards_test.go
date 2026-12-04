@@ -573,8 +573,8 @@ func (s *ShardRowsSuite) TestASessionsLogStreamIsReadInTheShardItLivesIn() {
 
 	ctx, cancel := context.WithTimeout(context.Background(), settleFor)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, s.server.URL+"/v1/agents/logs/stream?session_id="+id+
-		"&cursor="+url.QueryEscape(page.ResumeCursor), nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, s.serverClient.requestURL(s.server.URL, "/v1/agents/logs/stream?session_id="+id+
+		"&cursor="+url.QueryEscape(page.ResumeCursor)), nil)
 	s.Require().NoError(err)
 	request.Header = s.serverClient.header.Clone()
 	response, err := s.server.Client().Do(request)

@@ -865,7 +865,9 @@ func (s *DataMoveSuite) TestAnImportWhoseBodyBreaksIsRefusedAsNotAnExport() {
 			s.Require().NoError(conn.SetDeadline(time.Now().Add(10 * time.Second)))
 			var head strings.Builder
 			s.Require().NoError(s.serverClient.header.Write(&head))
-			_, err = io.WriteString(conn, "POST /v1/data/import HTTP/1.1\r\nHost: "+base.Host+"\r\n"+head.String()+broken.head+"\r\n\r\n"+broken.body)
+			importTarget, err := url.Parse(s.serverClient.requestURL(s.serverClient.base(), "/v1/data/import"))
+			s.Require().NoError(err)
+			_, err = io.WriteString(conn, "POST "+importTarget.RequestURI()+" HTTP/1.1\r\nHost: "+base.Host+"\r\n"+head.String()+broken.head+"\r\n\r\n"+broken.body)
 			s.Require().NoError(err)
 			s.Require().NoError(conn.(*net.TCPConn).CloseWrite())
 
@@ -928,7 +930,7 @@ func (s *DataMoveSuite) TestAnImportWhoseLinesKeepArrivingOutlastsTheLineWait() 
 		}
 		_ = writer.Close()
 	}()
-	request, err := http.NewRequest(http.MethodPost, s.serverClient.base()+"/v1/data/import", body)
+	request, err := http.NewRequest(http.MethodPost, s.serverClient.requestURL(s.serverClient.base(), "/v1/data/import"), body)
 	s.Require().NoError(err)
 	request.Header = s.serverClient.header.Clone()
 	transport := &http.Transport{}
@@ -969,7 +971,7 @@ func (s *DataMoveSuite) TestARowWrittenPastTheLineWaitKeepsItsConnection() {
 		ctx := httptrace.WithClientTrace(context.Background(), &httptrace.ClientTrace{
 			GotConn: func(info httptrace.GotConnInfo) { *reused = info.Reused },
 		})
-		request, err := http.NewRequestWithContext(ctx, http.MethodPost, s.serverClient.base()+"/v1/data/import?full=true", strings.NewReader(body))
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, s.serverClient.requestURL(s.serverClient.base(), "/v1/data/import?full=true"), strings.NewReader(body))
 		s.Require().NoError(err)
 		request.Header = s.serverClient.header.Clone()
 		response, err := client.Do(request)
@@ -1106,7 +1108,7 @@ func (s *DataMoveSuite) stalledImport(sent string, length int64) (int, string, t
 	defer cancel()
 	// The client's send waits on the body, which only closing it ends.
 	context.AfterFunc(ctx, func() { _ = writer.Close() })
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, s.serverClient.base()+"/v1/data/import", body)
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, s.serverClient.requestURL(s.serverClient.base(), "/v1/data/import"), body)
 	s.Require().NoError(err)
 	request.Header = s.serverClient.header.Clone()
 	request.ContentLength = length
@@ -1132,7 +1134,7 @@ func (s *DataMoveSuite) heldImport() context.CancelFunc {
 		hangUp()
 		_ = writer.Close()
 	})
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, s.serverClient.base()+"/v1/data/import", body)
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, s.serverClient.requestURL(s.serverClient.base(), "/v1/data/import"), body)
 	s.Require().NoError(err)
 	request.Header = s.serverClient.header.Clone()
 	transport := &http.Transport{}
@@ -1404,7 +1406,7 @@ func (s *DataMoveSuite) TestAnExportWaitsForAWriteOpenWhenItStartedToCommit() {
 		body   []byte
 		err    error
 	}
-	request, err := http.NewRequest(http.MethodGet, s.serverClient.base()+"/v1/data/export", nil)
+	request, err := http.NewRequest(http.MethodGet, s.serverClient.requestURL(s.serverClient.base(), "/v1/data/export"), nil)
 	s.Require().NoError(err)
 	request.Header = s.serverClient.header.Clone()
 	answered := make(chan answer, 1)
@@ -1644,7 +1646,7 @@ FROM generate_series(1, 32)`, s.customerID())
 
 // stalledExport starts an export on a connection of its own and reads nothing past the headers.
 func (s *DataMoveSuite) stalledExport() *http.Response {
-	request, err := http.NewRequest(http.MethodGet, s.serverClient.base()+"/v1/data/export", nil)
+	request, err := http.NewRequest(http.MethodGet, s.serverClient.requestURL(s.serverClient.base(), "/v1/data/export"), nil)
 	s.Require().NoError(err)
 	request.Header = s.serverClient.header.Clone()
 	transport := &http.Transport{}
@@ -1660,7 +1662,7 @@ func (s *DataMoveSuite) stalledExport() *http.Response {
 // anotherRequest creates an agent config of the app, giving up after settleFor, and answers its
 // status.
 func (s *DataMoveSuite) anotherRequest() int {
-	request, err := http.NewRequestWithContext(s.T().Context(), http.MethodPost, s.serverClient.base()+"/v1/agents/configs",
+	request, err := http.NewRequestWithContext(s.T().Context(), http.MethodPost, s.serverClient.requestURL(s.serverClient.base(), "/v1/agents/configs"),
 		strings.NewReader(`{"name":"agent-`+s.utils.uuid()+`","llm":"llm-flow"}`))
 	s.Require().NoError(err)
 	request.Header = s.serverClient.header.Clone()

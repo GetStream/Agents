@@ -33,9 +33,8 @@ type managePrincipalContextKey struct{}
 
 var (
 	// errNoManagement is what a management path says on a deployment with no manage keys.
-	errNoManagement = APIError{Type: ErrorTypeNotFound, Code: codeNotConfigured,
-		Message: "The management API is turned off because no manage keys are set. Set ROUTER_AUTH_MANAGE_KEYS on the router to turn it on."}
-	errActorID = invalidRequest("actor_id must be 1 to 256 characters of valid UTF-8 with no control characters")
+	errNoManagement = notConfigured("The management API is turned off because no manage keys are set. Set ROUTER_AUTH_MANAGE_KEYS on the router to turn it on.")
+	errActorID      = invalidRequest("actor_id must be 1 to 256 characters of valid UTF-8 with no control characters")
 )
 
 // staffOperation reports whether an operation is reached with ManageAuth rather than as a customer.
@@ -308,7 +307,7 @@ func (s *Server) registerManage(api huma.API) {
 		Path:        "/v1/manage/status",
 		Summary:     "Check a management call gets through",
 		Description: "Answers who the call is from, as verified from the management JWT's claims, and changes nothing. " +
-			"On a deployment with no manage keys configured, every management operation answers 404 `not_configured`.\n\n" +
+			"On a deployment with no manage keys configured, every management operation answers 400 `not_configured`.\n\n" +
 			"Stream staff only: requires a management JWT with scope `manage`.",
 		Tags:      []string{staffTag},
 		Security:  manageSecurity,

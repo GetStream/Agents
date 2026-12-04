@@ -402,3 +402,71 @@ func (s *AgentSuite) TestActingOnChorusASRFlushesOpenWordsWhenTranscriberDropsMi
 	third := harness.WithoutNotes(s.model.turns()[2].Input)
 	s.Equal("Thanks, that helps.", third[len(third)-1].Content)
 }
+
+// Echo must be stripped in consumeSTT before audiofloor.Heard can slice a long run with
+// pastWords; otherwise an echo run whose prefix timed out leaves a short tail under
+// echoWords (e.g. "step rundown.") that droppingEcho in consumeFloor cannot recognize.
+func (s *AgentSuite) TestEchoRunIsDroppedInConsumeSTTBeforeFloorCanSliceIt() {
+	s.floorRules(ignoresAtOnce)
+	s.join(true)
+	// Unified second opinion agrees with Chorus's ignore on the first partial, leaving
+	// the agent's in-flight line ("Here's the five-step rundown...") intact.
+	s.model.reply = []string{"[ignore]"}
+	participant := stt.Participant{ID: "alice"}
+
+	// Put the agent in the middle of speaking the echoed sentence (as in a real reply).
+	s.agent.mu.Lock()
+	s.agent.saying = "Here's the five-step rundown of how a commercial jet engine works."
+	s.agent.voiceOut = voiceOut{from: time.Now().Add(-3 * time.Second), to: time.Now().Add(5 * time.Second)}
+	s.agent.mu.Unlock()
+
+	// Run 3 begins with a misheard 2-word fragment ("Here's the -- I've") that times out on
+	// finalWait (setting spentText), then finishes with the full 5-word echo.
+	line := &callerLine{s: s, participant: participant}
+	line.say(400, true)
+	s.transcriberWrites(participant, 3, stt.ModeReplacement, "Here's the -- I've")
+	line.say(260, false)
+	s.eventually(func() bool {
+		return slices.Contains(s.heardLines(), "Here's the -- I've")
+	}, "first timed-out partial never settled")
+
+	line.say(400, true)
+	s.transcriberWrites(participant, 3, stt.ModeFinal, "Here's the -- five step rundown.")
+	line.say(260, false)
+
+	// Without consumeSTT echo stripping before floor.Heard, pastWords slices the full echo
+	// down to "step rundown." (2 words < echoWords) and delivers it as a new Heard turn.
+	s.never(func() bool {
+		return slices.ContainsFunc(s.heardLines(), func(line string) bool {
+			return strings.Contains(strings.ToLower(line), "step rundown")
+		})
+	}, "sliced echo tail leaked past consumeSTT into Heard")
+}
+
+// A server-initiated Clean: true WebSocket close (RFC 6455 1000/1001) must still drop the
+// dead listener and flush buffered floor words so the participant is not left deaf.
+func (s *AgentSuite) TestCleanServerDisconnectDropsListenerAndReopensOnNextAudio() {
+	s.floorRules(endsAtOnce)
+	s.join(true)
+	participant := stt.Participant{ID: "alice"}
+
+	s.asksOverTheFloor(participant, "First turn")
+	s.eventually(func() bool { return len(s.model.turns()) == 1 }, "first turn never answered")
+
+	// Start a second utterance, then server closes the STT socket cleanly (1000/1001).
+	line := &callerLine{s: s, participant: participant}
+	line.say(300, true)
+	s.transcriberWrites(participant, 2, stt.ModeReplacement, "Buffered before clean close")
+
+	cut := s.ears
+	s.ears = newStubSTT()
+	cut.emitter.Send(stt.Disconnected{Provider: "stub", Model: "stub-model", Reason: "normal closure", Clean: true})
+
+	s.eventually(func() bool {
+		return slices.Contains(s.heardLines(), "Buffered before clean close")
+	}, "buffered words were not flushed on server-initiated clean close")
+
+	// Next audio must open the replacement STT session and answer normally.
+	s.asksOverTheFloor(participant, "Still listening")
+	s.eventually(func() bool { return len(s.model.turns()) == 3 }, "participant stayed deaf after clean disconnect")
+}

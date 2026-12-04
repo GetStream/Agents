@@ -920,8 +920,8 @@ authentication session instead.
 `AgentChat`, in the `/chat` entry point, is a conversation held in writing as Stream's AI
 components want it: the messages of the channel the router keeps it in, each reply's whole
 thinking, what the agent is doing, and asking. `agentChatTransport` hands it to an
-`AIConversationController` from `stream-chat-react-native` (and, once it has one,
-`stream-chat-react`), which keeps the rest: the question on its way, status, errors and retry.
+`AIConversationController` from `stream-chat-react` or `stream-chat-react-native`, which keeps
+the rest: the question on its way, status, errors and retry.
 
 ```ts
 import { AgentChat, agentChatTransport } from "@stream-io/stream-agents/chat";
@@ -1017,6 +1017,70 @@ useEffect(() => {
     void chat.close();
   };
 }, [sessionId]);
+```
+
+`useAgentConversation`, from the `/react` entry, is that effect. It takes the kit's
+`fromStreamMessage` and a function that makes its controller, so this package still depends on
+neither kit, and answers the chat and the controller once they are made. Name the message type,
+`fromStreamMessage<LocalMessage>`: TypeScript reads none off a generic function, and it is the
+type of the chat's messages. stream-chat-react 14's `fromStreamMessage` is not generic: passed as
+it is, the messages are its `StreamMessage`, and
+`(message: LocalMessage, options) => fromStreamMessage(message, options)` makes them
+`LocalMessage`. Only the agent's name and `sessionId` make another conversation, so
+the options need not be memoised, and a new conversation keeps going when the app passes back the
+id its session was given. The hook closes the chat and disposes of the controller: end a
+conversation by passing another `sessionId`, or by unmounting the component, as with a React
+`key`. A chat the app closes itself is not made again. With `approver`, the controller is
+handed one that answers through `chat.decide`. The `/chat` entry still has to be imported once,
+since it is what reads the channel:
+
+```tsx
+import "@stream-io/stream-agents/chat";
+import { useAgentConversation } from "@stream-io/stream-agents/react";
+import type { LocalMessage } from "stream-chat";
+import { AIClientIdentity, AIConversationController, fromStreamMessage } from "stream-chat-react/ai-components";
+
+const agent = useAgentConversation(api.agent("my-agent"), {
+  sessionId, // undefined for a new conversation
+  tools,
+  adapt: fromStreamMessage<LocalMessage>,
+  controller: (options) => new AIConversationController(options),
+  approver: { userId: "jlahey", clientId: AIClientIdentity.installId() },
+});
+```
+
+A function that takes what the hook answers names it `AgentConversation<LocalMessage>`, which
+leaves the controller's type open.
+
+The rest of what the chat and the transport take goes through too:
+- **`session`:** what a new session is created with beside `tools`, such as `{ incognito: true }`
+  or a connector's `returnUrl`.
+- **`open`:** replaces the agent's `sessions.attach` and `sessions.create`, for an app that does
+  something first.
+- **`pageSize`:** how many messages are read at a time.
+- **`transport`:** the rest of `agentChatTransport`'s options: `images`, `reasoningEffort`,
+  `workingText` and `failedText`.
+
+`controller` is handed the chat as well, for what the app adds to the controller's options, such
+as an approver's `authorizer`:
+
+```tsx
+const agent = useAgentConversation(api.agent("my-agent"), {
+  session: { incognito: true },
+  transport: { reasoningEffort: (option) => (option?.id === "think_harder" ? "high" : undefined) },
+  adapt: fromStreamMessage<LocalMessage>,
+  controller: ({ transport, approver }, chat) =>
+    new AIConversationController({
+      transport,
+      approver: approver && {
+        ...approver,
+        authorizer: createPopupAuthorizer({ decline: async (call) => (await chat.session()).declineLogin(call.id) }),
+      },
+      // Nothing of an incognito conversation is kept to write again or edit.
+      actions: { edit: false, regenerate: false },
+    }),
+  approver: { userId: "jlahey", clientId: AIClientIdentity.installId() },
+});
 ```
 
 ## A reply as it is heard

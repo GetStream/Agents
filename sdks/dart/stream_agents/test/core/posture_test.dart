@@ -86,7 +86,7 @@ void main() {
     await sessions.responses('s1').list();
     await sessions.responses('s1').items();
     await sessions.responses('s1').rewind('r1');
-    await sessions.stop('s1');
+    await sessions.close('s1');
     await sessions.delete('s1');
     final chat = await agents.chat();
     await chat.addTools([AgentTool(name: 'now', description: 'The time.', run: (_) async => '')]);

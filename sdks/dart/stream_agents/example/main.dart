@@ -69,12 +69,14 @@ class _ExampleState extends State<Example> {
     }
     setState(() => _voice = voice);
     unawaited(
-      voice.session.connection.stream.firstWhere((c) => c is Disconnected).then((_) {
-        unawaited(voice.leave());
-        if (mounted && identical(_voice, voice)) {
-          setState(() => _voice = null);
-        }
-      }),
+      voice.session.conversation.stream
+          .firstWhere((conversation) => conversation.state == ConversationState.ended)
+          .then((_) {
+            unawaited(voice.leave());
+            if (mounted && identical(_voice, voice)) {
+              setState(() => _voice = null);
+            }
+          }),
     );
     await voice.join();
   });
@@ -129,27 +131,37 @@ class _ExampleState extends State<Example> {
                     ),
             ),
             if (voice != null)
-              StreamBuilder<VoiceState>(
-                stream: voice.state.stream,
-                initialData: voice.state.value,
-                builder: (context, snapshot) {
-                  final state = snapshot.requireData;
-                  return Column(
-                    mainAxisSize: MainAxisSize.min,
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  StreamBuilder<AgentsException?>(
+                    stream: voice.failure.stream,
+                    initialData: voice.failure.value,
+                    builder: (context, snapshot) => switch (snapshot.data) {
+                      final failure? => Text(failure.message),
+                      null => const SizedBox.shrink(),
+                    },
+                  ),
+                  OverflowBar(
                     children: [
-                      if (state.failure case final failure?) Text('$failure'),
-                      OverflowBar(
-                        children: [
-                          TextButton(
-                            onPressed: state.isJoined ? () => voice.setMuted(!state.isMuted) : null,
-                            child: Text(state.isMuted ? 'Unmute' : 'Mute'),
+                      StreamBuilder(
+                        stream: voice.call.stream,
+                        initialData: voice.call.value,
+                        builder: (context, call) => StreamBuilder<bool>(
+                          stream: voice.isMuted.stream,
+                          initialData: voice.isMuted.value,
+                          builder: (context, muted) => TextButton(
+                            onPressed: call.data != null
+                                ? () => voice.setMuted(!muted.requireData)
+                                : null,
+                            child: Text(muted.requireData ? 'Unmute' : 'Mute'),
                           ),
-                          TextButton(onPressed: voice.end, child: const Text('Hang up')),
-                        ],
+                        ),
                       ),
+                      TextButton(onPressed: voice.end, child: const Text('Hang up')),
                     ],
-                  );
-                },
+                  ),
+                ],
               ),
             OverflowBar(
               children: [

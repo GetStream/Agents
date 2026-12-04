@@ -23,10 +23,10 @@ func mustCredential(t *testing.T) (keyID, secret string) {
 }
 
 const (
-	testKeyOne   = "test-signing-key-one-at-least-32-bytes"
-	testKeyTwo   = "test-signing-key-two-at-least-32-bytes"
-	testManage1  = "test-manage-key-one-at-least-32-bytes!"
-	testManage2  = "test-manage-key-two-at-least-32-bytes!"
+	testKeyOne  = "test-signing-key-one-at-least-32-bytes"
+	testKeyTwo  = "test-signing-key-two-at-least-32-bytes"
+	testManage1 = "test-manage-key-one-at-least-32-bytes!"
+	testManage2 = "test-manage-key-two-at-least-32-bytes!"
 )
 
 func TestParseKeySet(t *testing.T) {

@@ -318,7 +318,13 @@ class Backend:
             query = dict(parse_qsl(parts.query, keep_blank_values=True))
             query[API_KEY_PARAM] = str(self.api_key)
             return urlunsplit(
-                (parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment)
+                (
+                    parts.scheme,
+                    parts.netloc,
+                    parts.path,
+                    urlencode(query),
+                    parts.fragment,
+                )
             )
         return raw
 

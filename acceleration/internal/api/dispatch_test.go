@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"net/http"
 	"strconv"
@@ -43,6 +44,15 @@ func (s *DispatchSuite) TestAWorkerWithoutACredentialCannotWaitForCalls() {
 	_, status := s.unauthenticatedClient.watch("/v1/dispatch")
 
 	s.Equal(http.StatusUnauthorized, status)
+}
+
+func (s *DispatchSuite) TestARouterWithNoDispatchIsNotConfigured() {
+	node, _, _ := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler))
+
+	status, body := s.serverClient.on(node).call(http.MethodGet, "/v1/dispatch", nil)
+
+	s.Equal(http.StatusBadRequest, status, string(body))
+	s.Contains(string(body), `"code":"not_configured"`)
 }
 
 func (s *DispatchSuite) TestACapacityThatIsNotANumberOfCallsIsRefused() {

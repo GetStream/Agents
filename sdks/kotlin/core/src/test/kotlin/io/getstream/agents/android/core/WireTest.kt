@@ -315,7 +315,7 @@ class WireTest {
             "tool_call." + phases
         val named = with(AgentEvent.Kind) {
             listOf(
-                Joined, ParticipantJoined, ParticipantLeft, Hearing, Heard, Decision, Responding, ResponseDelta,
+                Joined, ParticipantJoined, ParticipantLeft, SpeechStarted, SpeechStopped, Hearing, Heard, Decision, Responding, ResponseDelta,
                 ReasoningDelta, Responded, UiDelta, UiCompleted, Blocked, Spoke, Turn, Delegated, TaskSettled,
                 TaskCancelled, ToolCall, ToolCancel, ToolHeld, ToolStarted, ToolUpdated, ToolRan, ToolCallStarted,
                 ToolCallProgress, ToolCallFinished, Transferred, Pressed, LookedUp, Backchannel, Interrupted,

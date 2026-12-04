@@ -7,6 +7,8 @@ ktor = "3.6.0"
 okhttp = "5.5.0"
 stream-video = "1.34.0"
 stream-chat = "7.18.0"
+# Stream Chat's AI components, which the conversation's transport is for. They need no Stream Chat client.
+stream-chat-ai = "7.19.0"
 # What Stream Chat 7.18.0 brings at runtime, so this adds no version an app did not have.
 lifecycle = "2.8.7"
 binary-compatibility-validator = "0.18.2"
@@ -30,6 +32,9 @@ kotlin-test = { module = "org.jetbrains.kotlin:kotlin-test-junit5", version.ref 
 stream-video-core = { module = "io.getstream:stream-video-android-core", version.ref = "stream-video" }
 lifecycle-process = { module = "androidx.lifecycle:lifecycle-process", version.ref = "lifecycle" }
 stream-chat-client = { module = "io.getstream:stream-chat-android-client", version.ref = "stream-chat" }
+stream-chat-ai-compose = { module = "io.getstream:stream-chat-android-ai-compose", version.ref = "stream-chat-ai" }
+# Android's org.json is a stub under unit tests; Stream's AI parser writes JSON with it.
+org-json = { module = "org.json:json", version = "20240303" }
 
 [plugins]
 kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -766,6 +767,37 @@ func (s *Spec) NameProject(project *string, kind auth.Kind) {
 		s.Tags = maps.Clone(s.Tags)
 		delete(s.Tags, projectTag)
 	}
+}
+
+// ownTags are Tags without the project merged into them, which the row keeps as its ProjectTag.
+func (s Spec) ownTags() routing.Tags {
+	if !s.tagged {
+		return s.Tags
+	}
+	tags := maps.Clone(s.Tags)
+	delete(tags, projectTag)
+	return tags
+}
+
+// KeepTags puts the tags a session's row keeps over the ones its config has now. The config's
+// other tags fill only the room routing.TagLimit leaves, in key order, so a config edited since
+// the session opened cannot get its reopen refused. Call it after KeepProject: Normalize merges
+// the project into the tags, so its slot is held back.
+func (s *Spec) KeepTags(row store.AgentSession) {
+	if len(row.Tags) == 0 {
+		return
+	}
+	tags := routing.Tags(maps.Clone(row.Tags))
+	limit := routing.TagLimit
+	if _, named := tags[projectTag]; s.ProjectTag != "" && !named {
+		limit--
+	}
+	for _, key := range slices.Sorted(maps.Keys(s.Tags)) {
+		if _, kept := tags[key]; !kept && len(tags) < limit {
+			tags[key] = s.Tags[key]
+		}
+	}
+	s.Tags = tags
 }
 
 // KeepProject sets the project as a session's row keeps it.

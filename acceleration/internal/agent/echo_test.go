@@ -441,3 +441,68 @@ func TestPausedSpeechWindowShiftsVoiceOutOnResumeAndClampsOnDrop(t *testing.T) {
 	a.dropSpeech()
 	require.False(t, a.voiceOut.to.After(t0.Add(ms(150))))
 }
+
+func TestEchoStripsInterruptedReplyOpeningGreetingBeforeWindowAndEmDash(t *testing.T) {
+	now := time.Now()
+
+	// Em-dash and slash split into tokens matching STT output.
+	left, n := echoed("I still need the new address. I only have the old one.", "I still need the new address—I only have the old one.")
+	require.Empty(t, left)
+	require.Greater(t, n, 0)
+
+	// Interrupted streaming reply retained in lastInterrupted is still stripped after abandonReply.
+	a := &Agent{
+		lastInterrupted: "Here is the complete breakdown of your flight itinerary to Lisbon.",
+		voiceOut:        voiceOut{from: now.Add(-2 * time.Second), to: now},
+	}
+	left, n = a.withoutEcho(stt.Transcript{
+		Provider:        audiofloor.ProviderName,
+		Text:            "Here is the complete breakdown of your flight. Wait, make it Porto.",
+		AudioDurationMs: 1500,
+	})
+	require.Equal(t, "Wait, make it Porto.", left)
+	require.Greater(t, n, 0)
+
+	// Opening greeting stored in a.opened (empty history) is stripped even after a.saying is cleared.
+	a = &Agent{
+		opened:   "Welcome to Stream Airlines, how can I help you today?",
+		voiceOut: voiceOut{from: now.Add(-2 * time.Second), to: now},
+	}
+	left, n = a.withoutEcho(stt.Transcript{
+		Provider:        audiofloor.ProviderName,
+		Text:            "Welcome to Stream Airlines, how can I help you today? Book a flight.",
+		AudioDurationMs: 1500,
+	})
+	require.Equal(t, "Book a flight.", left)
+	require.Greater(t, n, 0)
+
+	// Echo from voiceOut.before (an earlier burst >1 s before the current run) is still stripped.
+	a = &Agent{
+		saying: "Welcome to Stream Airlines, how can I help you today?",
+		voiceOut: voiceOut{
+			before: [2]time.Time{now.Add(-4 * time.Second), now.Add(-2 * time.Second)},
+			from:   now.Add(-200 * time.Millisecond),
+			to:     now,
+		},
+	}
+	left, n = a.withoutEcho(stt.Transcript{
+		Provider:         audiofloor.ProviderName,
+		Text:             "Welcome to Stream Airlines, how can I help you today?",
+		AudioDurationMs:  1000,
+		ProcessingTimeMs: 1800,
+	})
+	require.Empty(t, left)
+	require.Greater(t, n, 0)
+
+	// Two-word contiguous echo prefixes ("One to", "a typical") are recognized during Overheard
+	// without blocking explicit barge-in words ("Stop now") or non-echo 2-word phrases.
+	a = &Agent{
+		saying:   "I'll count one to twenty-five. A typical commercial jet engine costs a lot. Stop by anytime.",
+		voiceOut: voiceOut{from: now.Add(-2 * time.Second), to: now},
+	}
+	tr := stt.Transcript{Provider: audiofloor.ProviderName, AudioDurationMs: 500}
+	require.True(t, a.isShortEchoPrefix(tr, "One to"))
+	require.True(t, a.isShortEchoPrefix(tr, "a typical"))
+	require.False(t, a.isShortEchoPrefix(tr, "Stop by"), "explicit barge-in word must never be suppressed")
+	require.False(t, a.isShortEchoPrefix(tr, "Make it"), "non-echo caller words must never be suppressed")
+}

@@ -3,6 +3,7 @@ package io.getstream.agents.android.core
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import io.getstream.chat.android.ai.compose.ui.component.AIVoiceAgentState
 import io.getstream.result.Result
 import io.getstream.video.android.core.Call
 import io.getstream.video.android.core.CameraDirection
@@ -18,11 +19,17 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 private const val KIND = "video"
@@ -85,6 +92,9 @@ public class VoiceSession private constructor(
     private val cameraOn = MutableStateFlow(false)
     private val stoppedBy = MutableStateFlow<AgentsException?>(null)
 
+    /** Whether this device left the call, by [leave], [end] or the session ending under it. */
+    private val left = MutableStateFlow(false)
+
     /** What the camera showed lately, while it is on, for the agent to look at. */
     private val frames = CameraFrames()
     private var looking: CameraFilter? = null
@@ -122,6 +132,23 @@ public class VoiceSession private constructor(
      * failed with is an [AgentsException.Transport], with it as the cause.
      */
     public val failure: StateFlow<AgentsException?> = stoppedBy.asStateFlow()
+
+    /**
+     * What the agent is doing on the call, for Stream Chat's `AIVoiceGlow` or `AIVoiceWave`:
+     * connecting until this device has joined, then speaking or listening as the call's active
+     * speakers say, and between turns thinking while the session works on a reply. Speaking comes
+     * from the call, since a reply is written before it is spoken. Idle once [failure] is set or
+     * this device has left the call.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    public val agentState: StateFlow<AIVoiceAgentState> = combine(
+        combine(failure, left) { failure, left -> failure != null || left },
+        call,
+        call.flatMapLatest { it?.state?.activeSpeakers ?: flowOf(emptyList()) },
+        session.conversation,
+    ) { over, call, speakers, conversation ->
+        voiceAgentState(over, call != null, speakers.map { it.isLocal }, conversation.state)
+    }.stateIn(watch, SharingStarted.WhileSubscribed(), AIVoiceAgentState.Connecting)
 
     /**
      * Joins the call from this device.
@@ -207,6 +234,7 @@ public class VoiceSession private constructor(
                 phase = on
                 cameraOn.value = camera
                 stoppedBy.value = null
+                left.value = false
                 joined.value = call
                 joining = null
                 following = watch.launch { hangUpWhenEnded() }
@@ -334,6 +362,7 @@ public class VoiceSession private constructor(
             stopLooking()
             cameraOn.value = false
             because?.let { stoppedBy.value = it }
+            left.value = true
             joined.value.also { joined.value = null }
         }
         try {
@@ -462,4 +491,27 @@ private object VoicePermissions : StreamPermissionCheck {
     @Deprecated("Use checkAndroidPermissionsGroup instead")
     override fun checkAndroidPermissions(context: Context, call: Call): Boolean =
         checkAndroidPermissionsGroup(context, call).first
+}
+
+/**
+ * What the agent is doing on a call: whether the call is [over] for this device, failed or left,
+ * whether this device has [joined], which of the call's active [speakers] are this device (`true`)
+ * or someone else, the agent, and what the session is doing. Connecting only before the first
+ * join: a call left is idle.
+ */
+internal fun voiceAgentState(
+    over: Boolean,
+    joined: Boolean,
+    speakers: List<Boolean>,
+    state: Conversation.State,
+): AIVoiceAgentState = when {
+    over -> AIVoiceAgentState.Idle
+    !joined -> AIVoiceAgentState.Connecting
+    speakers.any { !it } -> AIVoiceAgentState.Speaking
+    speakers.any { it } -> AIVoiceAgentState.Listening
+    else -> when (state) {
+        Conversation.State.Listening -> AIVoiceAgentState.Listening
+        Conversation.State.Responding, is Conversation.State.Working -> AIVoiceAgentState.Thinking
+        else -> AIVoiceAgentState.Idle
+    }
 }

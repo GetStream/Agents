@@ -103,7 +103,8 @@ const clientAccessibleExtension = humabind.ClientAccessibleExtension
 // Options configures a Server. The store and live client are optional; endpoints that
 // need them report the dependency as unavailable rather than panicking.
 type Options struct {
-	// Routers is the router serving each modality. A modality that is absent is a 404.
+	// Routers is the router for each modality. A request for a modality without a router gets a
+	// 400 not_configured.
 	Routers map[routing.Modality]routing.Inspector
 	// Pricer is what the providers' rates are read from. Nil is Prices when it is set, else
 	// routing.Prices of the routers' configs.
@@ -174,7 +175,7 @@ type Options struct {
 	// Gate is what the sandbox and opt-out paths read. Nil enforces nothing.
 	Gate *dlc.Gate
 	// ManageKeys holds the HS256 signing keys (kid -> secret) for Management API JWTs.
-	// Empty turns off /v1/manage/*: every management operation answers 404 not_configured.
+	// Empty turns off /v1/manage/*: every management operation answers 400 not_configured.
 	ManageKeys auth.KeySet
 	// ManageAuth optionally overrides the Management API authenticator built from ManageKeys.
 	ManageAuth auth.ManageAuthenticator
@@ -215,8 +216,8 @@ type Options struct {
 	// Without it the Telnyx call webhook answers nothing, since anyone could ask it for a
 	// number's trunk credentials.
 	TelnyxPublicKey ed25519.PublicKey
-	// ChatInboundKeys check that a message delivered to the Stream Chat delivery endpoint
-	// came from Stream (ROUTER_CHAT_INBOUND_KEYS). Without one that endpoint answers 404.
+	// ChatInboundKeys check that a message at the Stream Chat delivery endpoint came from Stream
+	// (ROUTER_CHAT_INBOUND_KEYS). Without a key, that endpoint answers 400 not_configured.
 	ChatInboundKeys []ed25519.PublicKey
 	// TwilioAuthToken checks that a webhook came from Twilio (TWILIO_WEBHOOK_AUTH_TOKEN).
 	// Without it no Twilio webhook is believed.
@@ -392,12 +393,12 @@ type Server struct {
 	corsOrigins      []string
 	publicURL        string
 	dashboardURL     string
-	channels      *channels.Service
-	dlc           *dlc.Service
-	gate          *dlc.Gate
-	manageAuth    auth.ManageAuthenticator
-	authenticator auth.Authenticator
-	authMode      auth.Mode
+	channels         *channels.Service
+	dlc              *dlc.Service
+	gate             *dlc.Gate
+	manageAuth       auth.ManageAuthenticator
+	authenticator    auth.Authenticator
+	authMode         auth.Mode
 	dataRetention    time.Duration
 	exportWritesWait time.Duration
 	exportLineWait   time.Duration
@@ -515,10 +516,10 @@ type Server struct {
 	// handOpNames maps "METHOD pattern" -> operation_type for hand-written chi routes so
 	// access logs still carry operation_type when auth rejects a request before the handler runs.
 	handOpNames map[string]string
-	upgrader   websocket.Upgrader
-	popularity *popularity
-	userTeams  *userteams.Resolver
-	logger     *slog.Logger
+	upgrader    websocket.Upgrader
+	popularity  *popularity
+	userTeams   *userteams.Resolver
+	logger      *slog.Logger
 	// release is Options.Release.
 	release string
 
@@ -690,11 +691,11 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 		operatorApps:       options.OperatorProviderApps,
 		trusted:            options.TrustedProxies,
 		upgrader:           newUpgrader(authMode),
-		channels:   options.Channels,
-		dlc:        options.DLC,
-		gate:       options.Gate,
-		manageAuth: manageAuth,
-		popularity: newPopularity(options.Store, logger),
+		channels:           options.Channels,
+		dlc:                options.DLC,
+		gate:               options.Gate,
+		manageAuth:         manageAuth,
+		popularity:         newPopularity(options.Store, logger),
 		userTeams:          options.UserTeams,
 		logger:             logger,
 		release:            options.Release,
@@ -2524,10 +2525,7 @@ func perMillion(rate pricing.Rate) float64 {
 var errMissingCustomer = apierr.ErrMissingCustomer
 
 func unknownModality(modality Modality) APIError {
-	return APIError{
-		Type: ErrorTypeNotFound, Code: codeModalityNotRouted,
-		Message: "this deployment does not route " + string(modality),
-	}
+	return notConfigured("this deployment does not route " + string(modality))
 }
 
 // registerServer declares the operations served in server.go.
@@ -2540,7 +2538,7 @@ func (s *Server) registerServer(api huma.API) {
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The configured providers"},
 		},
-		Errors: []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
+		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listProviders)
 	register(api, huma.Operation{
 		OperationID: "listRoutes",
@@ -2553,7 +2551,7 @@ func (s *Server) registerServer(api huma.API) {
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The offered shortcuts, default first"},
 		},
-		Errors: []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
+		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listRoutes)
 	register(api, huma.Operation{
 		OperationID: "resolveTarget",
@@ -2563,7 +2561,7 @@ func (s *Server) registerServer(api huma.API) {
 		Responses: map[string]*huma.Response{
 			"200": {Description: "Candidates in preference order, best first"},
 		},
-		Errors: []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
+		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.resolveTarget)
 	register(api, huma.Operation{
 		OperationID: "getStats",
