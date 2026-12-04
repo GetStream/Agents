@@ -537,7 +537,7 @@ func (s *WhatsAppChannelSuite) TestAVideoWithoutACaptionPastTheWindowLetsTheNext
 }
 
 // A tap on a line still on revision 3, which reads no tap, opens the window, and its drop is
-// logged at info, since every line made before revision 4 drops taps. Defects caught: the reply
+// logged at info, since every line made before revision 5 drops taps. Defects caught: the reply
 // dropped, and a WARN for normal traffic.
 func (s *WhatsAppChannelSuite) TestATapOnARevision3LinePastTheWindowLetsTheNextReplyOut() {
 	s.pinTo(3)
