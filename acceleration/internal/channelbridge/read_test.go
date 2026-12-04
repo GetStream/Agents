@@ -8,7 +8,8 @@ import (
 
 // A message of a kind the pinned revision does not read is errUnreadKind, which take logs at info.
 // A message the revision reads with another thread key is errNotRead alone, which take logs at
-// warn. Defects caught: a misread logged at info as normal traffic, and an unread kind at warn.
+// warn, even when its kind is one the revision does not read. Defects caught: a misread logged at info
+// as normal traffic (an unread kind matched by its id alone), and an unread kind at warn.
 func (s *BridgeSuite) TestAKindTheRevisionDoesNotReadIsToldFromAMessageItReadsAnotherWay() {
 	yaml, err := providers.FS.ReadFile("whatsapp.yaml")
 	s.Require().NoError(err)
@@ -22,13 +23,20 @@ func (s *BridgeSuite) TestAKindTheRevisionDoesNotReadIsToldFromAMessageItReadsAn
 	}
 	misread := delivery("text")
 	misread.ThreadKey = "16505550000"
+	// A kind the revision does not read, under another thread key than its sender's: the message
+	// is not the one the event's read left unread, so it is a misread.
+	audioElsewhere := delivery("audio")
+	audioElsewhere.ThreadKey = "16505550000"
 
 	_, _, unread := (&Bridge{}).read(connection, definition, delivery("audio"))
 	_, _, other := (&Bridge{}).read(connection, definition, misread)
 	_, _, read := (&Bridge{}).read(connection, definition, delivery("text"))
+	_, _, audioMisread := (&Bridge{}).read(connection, definition, audioElsewhere)
 
 	s.ErrorIs(unread, errUnreadKind)
 	s.ErrorIs(other, errNotRead)
 	s.NotErrorIs(other, errUnreadKind)
 	s.NoError(read)
+	s.ErrorIs(audioMisread, errNotRead)
+	s.NotErrorIs(audioMisread, errUnreadKind)
 }

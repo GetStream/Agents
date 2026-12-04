@@ -578,6 +578,35 @@ func (s *WhatsAppChannelSuite) TestAMessageWhoseWindowCannotBeRecordedIsDelivere
 	s.Equal(http.StatusInternalServerError, s.deliver(s.delivery(s.unit, s.tap(person, "Yes", "Yes"))))
 }
 
+// A window the store cannot record does not hold back another person's text in the same
+// delivery: Meta batches several people into one, and the 500 asks it to deliver the voice note
+// again. Defect caught: the mark before Deliver, which answers 500 before the other person's text
+// is queued.
+func (s *WhatsAppChannelSuite) TestAWindowThatCannotBeRecordedKeepsTheTextBesideIt() {
+	person := s.digits()
+	s.awayOn(s.unit, person)
+	other := s.digits()
+	voice := s.message(person, "audio")
+	voice["audio"] = map[string]any{"mime_type": "audio/ogg", "id": s.digits(), "voice": true}
+	s.failQueries(`UPDATE "channel_threads"`)
+
+	s.Equal(http.StatusInternalServerError, s.deliver(s.delivery(s.unit, s.text(other, "Hi"), voice)))
+	s.threadChannel(other)
+}
+
+// A voice note in the same delivery as another person's text still opens its person's window.
+// Defects caught: the mark done only for a delivery with no message the manifest reads, and the
+// mark's failure ignored when the delivery has one.
+func (s *WhatsAppChannelSuite) TestAVoiceNoteBesideAnotherPersonsTextLetsTheNextReplyOut() {
+	person := s.digits()
+	channel := s.awayOn(s.unit, person)
+	voice := s.message(person, "audio")
+	voice["audio"] = map[string]any{"mime_type": "audio/ogg", "id": s.digits(), "voice": true}
+
+	s.Require().Equal(http.StatusOK, s.deliver(s.delivery(s.unit, s.text(s.digits(), "Hi"), voice)))
+	s.Require().NoError(s.followUp(channel))
+}
+
 // The control: a delivery report is Meta's news about the agent's own message, not the person
 // writing, so the window stays closed and the reply is dropped with an info line that names the
 // thread. Defect caught: any webhook on the number moving the window, so Meta refuses the reply.
