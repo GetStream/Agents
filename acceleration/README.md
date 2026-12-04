@@ -1983,7 +1983,8 @@ before its app moved. The router answers it at once:
 | A request about a session, a call or a conversation that another shard holds or runs, or a read of another shard's logs or invocations | 503 `shard_unavailable`: send it to the routers of that region |
 | A vendor's callback about a call another shard placed | 503 `shard_unavailable`, so the vendor sends it again |
 | A message in a conversation that a session in another shard answers in | Not answered here, so the conversation never has two agents writing in it |
-| A message or a call for a dispatch worker connected in another shard | Given to a worker connected in this shard. With none connected here, the call is refused and the message is left unanswered, as when no worker is connected at all |
+| A call for a dispatch worker connected in another shard | The call goes to a worker connected in this shard. With none connected here, the call is refused, because a router dials the node it hands a call to and cannot reach a node of another shard |
+| A message for a dispatch worker connected in another shard | The message goes to a worker connected in this shard, or else to one in another shard over the shared Redis, which answers it. With no worker connected anywhere, the message is left unanswered, as when no worker is connected at all |
 
 `router_node_other_shard_lookups_total` counts each time a lookup found a node of another shard and
 the router did not use it. Its `lookup` label says which lookup it was. A request that landed
