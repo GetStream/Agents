@@ -311,8 +311,8 @@ func readConnectorEvent(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
 //	a challenge                                     200 text/plain, the challenge
 //	each message the manifest skipped -> a debug line naming the rule
 //	each signal -> the connections of its account -> Resolver.Revoke, with when it ended
-//	the messages the manifest does not read -> ChannelBridge.MarkInbound, with app
 //	the messages -> ChannelBridge.Deliver, with app
+//	the messages the manifest does not read -> ChannelBridge.MarkInbound, with app
 //	  none, none skipped and no signal -> an info line
 //	a provider app's delivery -> eventforward.Forwarder.Enqueue, queued for the customer's event
 //	  destinations, handled when a signal or an answered message was in it
@@ -377,10 +377,6 @@ func (s *Server) receiveEvent(w http.ResponseWriter, r *http.Request, body []byt
 		s.logger.Info("a connector event carried no message", "connector", manifest.ID,
 			"provider_app", app.ProviderAppID, "app_id", app.CustomerID)
 	}
-	if err := s.channelBridge.MarkInbound(r.Context(), app, event.Unread); err != nil {
-		writeFailure(w, r, err)
-		return
-	}
 	if len(event.Messages) > 0 {
 		var unanswered *eventforward.Event
 		if forwarding && !handled {
@@ -392,6 +388,13 @@ func (s *Server) receiveEvent(w http.ResponseWriter, r *http.Request, body []byt
 			return
 		}
 		handled = handled || answered
+	}
+	// After Deliver, so a window the store cannot record answers 500 only after the other people's
+	// messages of the same delivery are queued (Meta batches several people into one delivery).
+	// Before the forward's Enqueue, so a 500 queues nothing for the destinations that the retry then queues again.
+	if err := s.channelBridge.MarkInbound(r.Context(), app, event.Unread); err != nil {
+		writeFailure(w, r, err)
+		return
 	}
 	if forwarding {
 		forward.Handled = handled
