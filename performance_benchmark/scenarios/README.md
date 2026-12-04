@@ -50,6 +50,10 @@ go run ./cmd/floorcheck replay out/floorcheck
 | 24 | `24_additive_shorten_and_append.yaml` | Additive follow-up criteria spoken over agent reply (`shorten` / pivot) |
 | 25 | `25_stutter_filler_and_self_restart.yaml` | Spoken disfluencies, fillers, and mid-sentence route self-restart |
 | 26 | `26_fast_ping_pong_under_packet_loss.yaml` | Four rapid math turns under 4% bursty uplink packet loss (`packet_loss_pct`) and `-44 dB` noise |
+| 27 | `27_short_one_word_bargein.yaml` | Single crisp `"Stop."` barge-in over active speech (deferred Stop in `NewFloor`) followed by clean follow-up |
+| 28 | `28_quick_afterthought_after_pause.yaml` | Short afterthought spoken ~320 ms after a completed sentence (inside the pause-check RTT window) |
+| 29 | `29_greeting_bargein_under_echo.yaml` | Barge-in directly over a long opening greeting under `-10 dB` colored speakerphone echo |
+| 30 | `30_repeated_identical_confirmations.yaml` | Back-to-back identical `"Yes."` confirmations followed by `"No, skip that."` |
 
 ## How reproducibility works
 
