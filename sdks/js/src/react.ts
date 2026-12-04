@@ -1,128 +1,51 @@
 /**
- * React hooks over a session's state, opted into by importing this entry:
+ * React hooks over a session, opted into by importing this entry:
  *
  * ```ts
- * import { useAgentChatState, useSessionState, useVoiceState } from "@stream-io/stream-agents/react";
+ * import { useStateStore, useTool, useToolCall } from "@stream-io/stream-agents/react";
  * ```
  *
- * Its own entry point so `react` is resolved only for an app that asked for it.
+ * Its own entry point so `react` is resolved only for an app that asked for it. A `state` is
+ * read with `useStateStore`, as the hooks here do:
+ *
+ * ```ts
+ * const { turns, activity } = useStateStore(session.state, shown);
+ * ```
+ *
+ * Without a selector it answers the whole state, shown again on every change. It is the hook
+ * of `@stream-io/state-store/react-bindings`, handed on so an app need not
+ * depend on that package itself: the function only, never a copy of it. It needs
+ * `use-sync-external-store` installed, reads a store in the browser only, and takes a selector
+ * declared outside the component or memoised.
  */
 
-import type { StateStore } from "@stream-io/state-store";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useStateStore } from "@stream-io/state-store/react-bindings";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import type { AgentChat, AgentChatMessage } from "./agent-chat.js";
-import type { Dispatch } from "./dispatch.js";
+import { AgentChat, type AgentChatMessage, type OpenAgentSession } from "./agent-chat.js";
+import { agentChatTransport, type AgentChatTransportOptions, type AgentTransport } from "./agent-chat-transport.js";
+import type { Turn } from "./conversation.js";
+import type { AgentHandle } from "./handle.js";
 import type { Session, SessionEvent } from "./session.js";
-import type { AgentChatState, DispatchState, SessionState, ToolCall } from "./state-types.js";
+import type { CreateSessionOptions } from "./sessions.js";
+import type { SessionState, ToolCall } from "./state-types.js";
 import { Tools, type Tool } from "./tools.js";
+
+export { useStateStore };
+
+const EMPTY_TURNS: readonly Turn[] = Object.freeze([]);
+const turnsOf = ({ turns }: SessionState) => ({ turns });
+
+/**
+ * The live conversation transcript — both the caller's speech as it arrives (`interim: true`,
+ * then settled) and the agent's streaming replies — in chronological order.
+ */
+export function useTranscript(session: Session | undefined): readonly Turn[] {
+  return useStateStore(session?.state, turnsOf)?.turns ?? EMPTY_TURNS;
+}
 
 /** What a selector picks: an object or an array of values, each compared by identity. */
 type Selection = Readonly<Record<string, unknown>> | readonly unknown[];
-
-/**
- * What `selector` picks of a `StateStore`, re-rendering only when one of the values it picks
- * changed. Have it return the state's own fields rather than something made from them: a new
- * object or array made on each call would read as changed every time. It may be written inline:
- * the latest one is used, and the store is subscribed to once, not on every render.
- */
-export function useStateStore<T extends Record<string, unknown>, O extends Selection>(
-  store: StateStore<T>,
-  selector: (value: T) => O,
-): O {
-  const latest = useRef(selector);
-  latest.current = selector;
-  const { subscribe, read } = useMemo(() => selecting(store, latest), [store]);
-  return useSyncExternalStore(subscribe, read, read);
-}
-
-/**
- * @internal What `useStateStore` hands `useSyncExternalStore`. Every change of the store is
- * told, and `read` decides whether what the latest selector picks changed, counting what went
- * as well as what came, so a selector that changed since, or a selection that shrank, is never
- * mistaken for the same: the store's own `subscribeWithSelector` compares against what it last
- * gave the old selector, and only by the keys the new selection has.
- */
-export function selecting<T extends Record<string, unknown>, O extends Selection>(
-  store: StateStore<T>,
-  latest: { readonly current: (value: T) => O },
-): { subscribe: (changed: () => void) => () => void; read: () => O } {
-  let held: O | undefined;
-  return {
-    subscribe: (changed) => {
-      let told = false;
-      return store.subscribe(() => {
-        // The store tells a new handler at once of the value React has already read.
-        if (told) {
-          changed();
-        }
-        told = true;
-      });
-    },
-    read: () => {
-      const picked = latest.current(store.getLatestValue());
-      // The same object until a value in it changed, as `useSyncExternalStore` needs.
-      if (held === undefined || !sameSelection(held, picked)) {
-        held = picked;
-      }
-      return held;
-    },
-  };
-}
-
-function sameSelection(a: Selection, b: Selection): boolean {
-  const before = a as Record<string, unknown>;
-  const after = b as Record<string, unknown>;
-  const keys = Object.keys(after);
-  return keys.length === Object.keys(before).length && keys.every((key) => Object.is(before[key], after[key]));
-}
-
-/**
- * What `selector` picks of a session's state, re-rendering only when that changed:
- *
- * ```tsx
- * const shown = ({ turns, activity }: SessionState) => ({ turns, activity });
- *
- * function Transcript({ session }: { session: Session }) {
- *   const { turns, activity } = useSessionState(session, shown);
- * }
- * ```
- */
-export function useSessionState<O extends Selection>(session: Session, selector: (state: SessionState) => O): O {
-  return useStateStore(session.state, selector);
-}
-
-/**
- * What `selector` picks of a dispatch worker's state, re-rendering only when that changed:
- * where its connection is, the id the router gave it, and how much it is handling.
- */
-export function useDispatchState<O extends Selection>(dispatch: Dispatch, selector: (state: DispatchState) => O): O {
-  return useStateStore(dispatch.state, selector);
-}
-
-/**
- * What `selector` picks of a call's state (`VoiceState`, from the `/video` entry), re-rendering
- * only when that changed: the call, what the agent is doing, and whether this device's
- * microphone and camera are on. Typed by the voice session it is given, so this entry's types
- * need no `@stream-io/video-client`.
- */
-export function useVoiceState<S extends Record<string, unknown>, O extends Selection>(
-  voice: { readonly state: StateStore<S> },
-  selector: (state: S) => O,
-): O {
-  return useStateStore(voice.state, selector);
-}
-
-/**
- * What `selector` picks of a written conversation's state, re-rendering only when that changed:
- * its messages, each reply's thinking, what the agent is doing.
- */
-export function useAgentChatState<M extends AgentChatMessage, O extends Selection>(
-  chat: { readonly state: StateStore<AgentChatState<M>> },
-  selector: (state: AgentChatState<M>) => O,
-): O {
-  return useStateStore(chat.state, selector);
-}
 
 /**
  * What `selector` picks of the state of the session a written conversation is held in,
@@ -139,44 +62,177 @@ export function useAgentChatSessionState<M extends AgentChatMessage, O extends S
   chat: AgentChat<M>,
   selector: (state: SessionState) => O,
 ): O | undefined {
-  const latest = useRef(selector);
-  latest.current = selector;
-  const subscribe = useCallback(
-    (changed: () => void) => {
-      // Every change of the session's state, whichever session that is, and the conversation
-      // moving to another session or to none: `read` decides what changed for `selector`.
-      const stopSession = chat.subscribeToSession((state) => ({ state }), changed);
-      const stopChat = chat.state.subscribeWithSelector(({ session }) => ({ session }), changed);
-      return () => {
-        stopSession();
-        stopChat();
-      };
+  const { session } = useStateStore(chat.state, heldIn);
+  return useStateStore(session?.state, selector);
+}
+
+/** The session a written conversation is held in. */
+const heldIn = ({ session }: { session: Session | undefined }) => ({ session });
+
+/** Who answers a tool that asks before it runs, as Stream's AI components take it. */
+export interface AgentConversationApprover {
+  userId: string;
+  clientId: string;
+  decide(call: { readonly id: string }, allowed: boolean): Promise<void>;
+}
+
+/** What `useAgentConversation` makes a conversation from. */
+export interface AgentConversationOptions<M extends AgentChatMessage, Message, Conversation> {
+  /**
+   * The conversation to carry on, or undefined for a new one. Another id makes another
+   * conversation, but not the id a new conversation was given: passing that back keeps it.
+   */
+  sessionId?: string | undefined;
+  /** The app's tools, which the session is opened with. */
+  tools?: Tools;
+  /**
+   * What a new session is created with beside `tools`, such as `{ incognito: true }` or the
+   * `returnUrl` a connector's sign-in comes back to.
+   */
+  session?: Omit<CreateSessionOptions, "tools">;
+  /**
+   * Opens the session in place of the agent's `sessions.attach` for an id and `sessions.create`
+   * for none, which `tools` and `session` are then not used for: for an app that does something
+   * first, or opens it in a way of its own.
+   */
+  open?: OpenAgentSession;
+  /** How many messages are read at a time. */
+  pageSize?: number;
+  /**
+   * The rest of `agentChatTransport`'s options: the photos the person picked as `images`, the
+   * `reasoningEffort` a composer option asks for, and what the conversation says while skills run
+   * (`workingText`) or when a reply fails (`failedText`).
+   */
+  transport?: Omit<AgentChatTransportOptions<M, Message>, "adapt">;
+  /**
+   * Makes a Stream message the kit's message: `fromStreamMessage<LocalMessage>` of
+   * `stream-chat-react` or `stream-chat-expo`. Name the message type, since TypeScript reads none
+   * off a generic function: it is the type of the chat's messages. A kit whose
+   * `fromStreamMessage` is not generic, such as stream-chat-react 14, takes it as it is, or
+   * wrapped to name `LocalMessage`. `reasoningText` is each reply's whole thinking.
+   */
+  adapt: (message: M, options: { reasoningText: (messageId: string, stepId: string) => string | undefined }) => Message;
+  /**
+   * Makes the kit's controller from the transport, and the approver when `approver` is given:
+   * `(options) => new AIConversationController(options)`, with options of the app's own spread in.
+   * `chat` is the conversation's, for what the app adds to them, such as an approver's
+   * `authorizer` declining a sign-in on the chat's session.
+   */
+  controller: (
+    options: { transport: AgentTransport<Message>; approver?: AgentConversationApprover },
+    chat: AgentChat<M>,
+  ) => Conversation;
+  /**
+   * Who answers a tool that asks first: the signed-in user, and this install
+   * (`AIClientIdentity.installId()`). The answer goes through `chat.decide`.
+   */
+  approver?: { userId: string; clientId: string };
+}
+
+/**
+ * What `useAgentConversation` answers: the `AgentChat` and the kit's controller over it. A
+ * function that takes the hook's answer names the message type only, as
+ * `AgentConversation<LocalMessage>`.
+ */
+export interface AgentConversation<M extends AgentChatMessage = AgentChatMessage, Conversation = unknown> {
+  readonly chat: AgentChat<M>;
+  readonly conversation: Conversation;
+}
+
+/** A conversation the hook made, and what it was made for. */
+interface Made<M extends AgentChatMessage, Conversation> {
+  readonly agent: string;
+  readonly sessionId: string | undefined;
+  readonly value: AgentConversation<M, Conversation>;
+}
+
+/**
+ * A conversation with an agent for Stream's AI components: an `AgentChat` that opens a session
+ * of `agent` when it is first needed, and the kit's controller over it, made once the component
+ * mounts and let go of when it unmounts, or when it is given another agent or session id.
+ * Answers undefined until then. Import `@stream-io/stream-agents/chat` once in the app, which is
+ * what reads the channel.
+ *
+ * Only the agent's name and `sessionId` make another conversation: the other options are read
+ * when one is made, so they need not be memoised. A new conversation keeps going when the app
+ * passes back the id its session was given, as one that puts it in the URL does.
+ *
+ * The hook closes the chat and disposes of the controller: an app ends a conversation by passing
+ * another `sessionId`, or by unmounting the component, as with a React `key`. A chat the app
+ * closes itself is not made again: the hook answers undefined until the agent or id changes.
+ *
+ * ```tsx
+ * const agent = useAgentConversation(api.agent("my-agent"), {
+ *   adapt: fromStreamMessage<LocalMessage>,
+ *   controller: (options) => new AIConversationController(options),
+ * });
+ * return agent ? <AIConversation conversation={agent.conversation} /> : null;
+ * ```
+ */
+export function useAgentConversation<M extends AgentChatMessage, Message, Conversation extends { dispose(): void }>(
+  agent: AgentHandle,
+  options: AgentConversationOptions<M, Message, Conversation>,
+): AgentConversation<M, Conversation> | undefined {
+  const latest = useRef({ agent, options });
+  latest.current = { agent, options };
+  const { name } = agent;
+  const { sessionId } = options;
+  const held = useRef<Made<M, Conversation>>(undefined);
+  const [made, setMade] = useState<Made<M, Conversation>>();
+  useEffect(() => {
+    const current = held.current;
+    if (current && !current.value.chat.isClosed && current.agent === name && answersTo(current, sessionId)) {
+      if (current.sessionId !== sessionId) {
+        held.current = { ...current, sessionId };
+        setMade(held.current);
+      }
+      return;
+    }
+    if (current) {
+      letGo(current);
+    }
+    const { agent, options } = latest.current;
+    const { tools, session, open, pageSize, transport: carried, adapt, approver } = options;
+    const opening = tools ? { tools } : {};
+    const chat = new AgentChat<M>({
+      sessionId,
+      open:
+        open ?? ((id) => (id ? agent.sessions.attach(id, opening) : agent.sessions.create({ ...session, ...opening }))),
+      ...(pageSize === undefined ? {} : { pageSize }),
+    });
+    const transport = agentChatTransport(chat, {
+      ...carried,
+      adapt: (message, reasoningText) => adapt(message, { reasoningText }),
+    });
+    const conversation = options.controller(
+      approver
+        ? { transport, approver: { ...approver, decide: (call, allowed) => chat.decide(call.id, { allowed }) } }
+        : { transport },
+      chat,
+    );
+    held.current = { agent: name, sessionId, value: { chat, conversation } };
+    setMade(held.current);
+  }, [name, sessionId]);
+  // Let go of on unmount only: another agent or id lets go of it above, unless it is kept. Once
+  // let go of it is forgotten, so StrictMode's second mount makes a fresh one without letting
+  // go of this one twice.
+  useEffect(
+    () => () => {
+      if (held.current) {
+        letGo(held.current);
+        held.current = undefined;
+      }
     },
-    [chat],
+    [],
   );
-  const read = useMemo(() => {
-    let held: { session: Session; picked: O } | undefined;
-    return (): O | undefined => {
-      const { session } = chat.state.getLatestValue();
-      if (!session) {
-        held = undefined;
-        return undefined;
-      }
-      const picked = latest.current(session.state.getLatestValue());
-      // The same object until the session or a value in what was picked changed.
-      if (held?.session !== session || !sameSelection(held.picked, picked)) {
-        held = { session, picked };
-      }
-      return held.picked;
-    };
-  }, [chat]);
-  return useSyncExternalStore(subscribe, read, read);
+  // Until the effect has made the next one, the last conversation is another's, and let go of.
+  return made && !made.value.chat.isClosed && made.agent === name && answersTo(made, sessionId) ? made.value : undefined;
 }
 
 /** One tool call as it was last reported, or undefined before the session said anything of it. */
 export function useToolCall(session: Session, id: string): ToolCall | undefined {
   const selector = useCallback((state: SessionState) => [state.toolCalls.get(id)] as const, [id]);
-  return useSessionState(session, selector)[0];
+  return useStateStore(session.state, selector)[0];
 }
 
 /**
@@ -197,7 +253,7 @@ export function useTurnToolCalls(session: Session, turnId: string): readonly Too
       return calls;
     };
   }, [turnId]);
-  return useSessionState(session, selector);
+  return useStateStore(session.state, selector);
 }
 
 /**
@@ -222,11 +278,22 @@ export function useTool<In>(session: Session | undefined, tool: Tool<In>): Error
   const latest = useRef(tool);
   latest.current = tool;
   const queue = useRef(Promise.resolve());
+  const given = useRef(session);
+  given.current = session;
   const [failure, setFailure] = useState<Error>();
-  useEffect(
-    () => (session ? offerTool(session, latest, queue, setFailure) : undefined),
-    [session, tool.name],
-  );
+  useEffect(() => {
+    if (!session) {
+      // What failed was on a session that is no longer the one given.
+      setFailure(undefined);
+      return undefined;
+    }
+    return offerTool(session, latest, queue, (reported) => {
+      // A removal that settles once no session is given is of a session that is gone.
+      if (given.current) {
+        setFailure(reported);
+      }
+    });
+  }, [session, tool.name]);
   return failure;
 }
 
@@ -271,4 +338,20 @@ export function offerTool<In>(
       })
       .catch(report);
   };
+}
+
+/** Whether `made` is the conversation `sessionId` asks for: the one it was made for, or a new one's own. */
+function answersTo<M extends AgentChatMessage>(made: Made<M, unknown>, sessionId: string | undefined): boolean {
+  return made.sessionId === sessionId || (sessionId !== undefined && made.value.chat.id === sessionId);
+}
+
+/**
+ * Disposes of the controller and closes the chat, as leaving a conversation does. A chat the app
+ * closed already is not closed again, but its controller is still disposed of.
+ */
+function letGo<M extends AgentChatMessage>(made: Made<M, { dispose(): void }>): void {
+  made.value.conversation.dispose();
+  if (!made.value.chat.isClosed) {
+    void made.value.chat.close();
+  }
 }

@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -232,6 +233,72 @@ func (s *ServeSuite) TestEveryListenerClosesAnIdleConnection() {
 			s.True(errors.Is(err, io.EOF), "the server held an idle connection open: %v", err)
 		})
 	}
+}
+
+// TestEveryListenerClosesTheConnectionOfAClientThatReadsNothing starts the service with its send timeout shortened. A
+// client sends requests to the API and the metrics listener and reads none of the answers. Once they fill the buffers,
+// a write waits for the send timeout with no byte taken, and the server must close the connection, which fails the
+// client's next write. Without the timeout the server waits in that write for as long as the client keeps the
+// connection, and the client's own write deadline passes.
+func (s *ServeSuite) TestEveryListenerClosesTheConnectionOfAClientThatReadsNothing() {
+	s.shorten(&sendTimeout, 300*time.Millisecond)
+	apiAddr, metricsAddr := s.freeAddressPair(20000 + (os.Getpid()%2000)*6)
+	s.start(settings{Addr: apiAddr, MetricsAddr: metricsAddr, PostgresDSN: s.dsn, IngestToken: "token"})
+
+	for _, listener := range []struct{ name, addr, path string }{{"api", apiAddr, "/healthz"}, {"metrics", metricsAddr, "/metrics"}} {
+		s.Run(listener.name, func() {
+			conn := s.dialWhenListening(listener.addr)
+			defer conn.Close() //nolint:errcheck // the test is ending
+			s.Require().NoError(conn.SetWriteDeadline(time.Now().Add(30 * time.Second)))
+			requests := strings.Repeat(fmt.Sprintf("GET %s HTTP/1.1\r\nHost: x\r\n\r\n", listener.path), 20000)
+			var err error
+			for err == nil {
+				_, err = io.WriteString(conn, requests)
+			}
+			s.False(errors.Is(err, os.ErrDeadlineExceeded), "the server held the connection of a client that reads nothing")
+		})
+	}
+}
+
+// TestAClientThatReadsSlowlyButSteadilyGetsEveryAnswerFromTheMetricsListenerAsOnBase is the control, the values of base
+// 477f66396: a client asks for the metrics page 600 times at once, more than the buffers of both ends hold, and reads
+// 64 KiB every 20 ms, so the server waits on its writes for several times the send timeout. Every answer must arrive.
+func (s *ServeSuite) TestAClientThatReadsSlowlyButSteadilyGetsEveryAnswerFromTheMetricsListenerAsOnBase() {
+	s.shorten(&sendTimeout, 300*time.Millisecond)
+	apiAddr, metricsAddr := s.freeAddressPair(20000 + (os.Getpid()%2000)*6)
+	s.start(settings{Addr: apiAddr, MetricsAddr: metricsAddr, PostgresDSN: s.dsn, IngestToken: "token"})
+	conn := s.dialWhenListening(metricsAddr)
+	defer conn.Close() //nolint:errcheck // the test is ending
+	s.Require().NoError(conn.SetDeadline(time.Now().Add(60 * time.Second)))
+	const asked = 600
+	go func() { _, _ = io.WriteString(conn, strings.Repeat("GET /metrics HTTP/1.1\r\nHost: x\r\n\r\n", asked)) }()
+	answers := bufio.NewReaderSize(&pacedReader{conn: conn}, 64<<10)
+	started := time.Now()
+
+	for i := range asked {
+		response, err := http.ReadResponse(answers, nil)
+		s.Require().NoError(err, "answer %d", i)
+		s.Require().Equal(http.StatusOK, response.StatusCode)
+		_, err = io.Copy(io.Discard, response.Body)
+		s.Require().NoError(err, "answer %d", i)
+	}
+
+	s.Greater(time.Since(started), 3*300*time.Millisecond)
+}
+
+// pacedReader reads at most 64 KiB every 20 ms.
+type pacedReader struct{ conn net.Conn }
+
+func (r *pacedReader) Read(p []byte) (int, error) {
+	time.Sleep(20 * time.Millisecond)
+	return r.conn.Read(p[:min(len(p), 64<<10)])
+}
+
+// shorten sets *timeout to value until the test ends.
+func (s *ServeSuite) shorten(timeout *time.Duration, value time.Duration) {
+	previous := *timeout
+	*timeout = value
+	s.T().Cleanup(func() { *timeout = previous })
 }
 
 // TestFreeAddressPairDiffers holds the first candidate port, which pushes the API address on to

@@ -86,8 +86,8 @@ pub struct RouterFailure {
     /// The envelope's `type`, which decides the status: `invalid_request`, `not_found`,
     /// `internal`, ... A string, so a type newer than this build is still read.
     pub kind: String,
-    /// What went wrong, for a program to branch on: `not_configured`, `session_not_found`,
-    /// ... More appear over time.
+    /// What went wrong. A program branches on it: `not_configured`, `not_found` and others.
+    /// The router adds more codes over time.
     pub code: String,
     /// Where `code` is explained.
     pub doc_url: String,

@@ -28,6 +28,8 @@ export {
 
 export {
   Client,
+  type ClientOptions,
+  type Logger,
   type Method,
   type PathsWith,
   type RequestOptions,
@@ -85,6 +87,7 @@ export {
   Items,
   Responses,
   type BranchResponseOptions,
+  type Branching,
   type CreateResponseOptions,
   type ImageSource,
   type ResponseRef,
@@ -173,6 +176,8 @@ export {
   mergeOpenUIStatements,
   type ReasoningStep,
   type ToolCallStep,
+  type TranscriptCaptureStatus,
+  type TranscriptFinality,
   type Turn,
   type TurnStep,
   type TurnUI,
@@ -198,6 +203,7 @@ export {
   type ConnectorScopeRequired,
   type ForkOptions,
   type Participant,
+  type AttachOptions,
   type ResumeOptions,
   type SessionChat,
   type SessionEvent,

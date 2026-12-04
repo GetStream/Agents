@@ -67,7 +67,8 @@ export type VoiceState = {
  * `state` is the call as one value, to follow with `subscribeWithSelector`, or in React:
  *
  * ```ts
- * const { call, isMuted, status } = useVoiceState(voice, ({ call, isMuted, status }) => ({ call, isMuted, status }));
+ * const shown = ({ call, isMuted, status }: VoiceState) => ({ call, isMuted, status });
+ * const { call, isMuted, status } = useStateStore(voice.state, shown);
  * ```
  */
 export class VoiceSession {
@@ -152,7 +153,7 @@ export class VoiceSession {
    * ```
    */
   static async start(agent: AgentHandle, options: CreateSessionOptions = {}): Promise<VoiceSession> {
-    const session = await agent.sessions.create({ ...options, start_voice: true });
+    const session = await agent.sessions.create({ interim: true, ...options, start_voice: true });
     return new VoiceSession(session, "owned");
   }
 
@@ -162,9 +163,13 @@ export class VoiceSession {
    * session with a socket of its own that runs no tools, so the chat's watcher stays the one
    * that runs them. Leaving stops that watcher and leaves the session running; `end` closes it.
    */
-  static async attach(client: Client, sessionId: string): Promise<VoiceSession> {
+  static async attach(
+    client: Client,
+    sessionId: string,
+    options: { readonly interim?: boolean } = {},
+  ): Promise<VoiceSession> {
     const created = await client.get("/v1/agents/sessions/{id}", { path: { id: sessionId } });
-    const session = await Session.watching(client, created);
+    const session = await Session.watching(client, created, { interim: options.interim ?? true });
     if (!session.state.getLatestValue().isOnCall) {
       await session.detach();
       throw new ConfigurationError(
@@ -177,7 +182,7 @@ export class VoiceSession {
 
   /**
    * Joins the call of a session that already has voice on: one switched over with
-   * `session.voice.start()`, or carried on with `sessions.resume(id)`. Leaving it leaves the
+   * `session.voice.start()`, or carried on with `sessions.attach(id)`. Leaving it leaves the
    * session running; `end` closes it.
    */
   static of(session: Session): VoiceSession {
@@ -640,7 +645,7 @@ function ended({ connection }: Pick<SessionState, "connection">): ConfigurationE
   if (connection.kind === "disconnected" && connection.reason === "signed_out") {
     return new ConfigurationError(
       "the person this session was opened as signed out, so this device left its call, which " +
-        "goes on for their other devices: carry the conversation on with sessions.resume(id) " +
+        "goes on for their other devices: carry the conversation on with sessions.attach(id) " +
         "as whoever is signed in now",
     );
   }

@@ -197,7 +197,7 @@ class _AgentConversationState extends State<_AgentConversation> {
                       _conversation.status.isAnswering && activity?.text != null
                       ? AITypingIndicatorView(text: activity!.text!)
                       : null,
-                  emptyContent: widget.chat.session.session.incognito
+                  emptyContent: widget.chat.session.session.isIncognito
                       ? Notice(
                           icon: context.streamIcons.lock,
                           title: 'Incognito chat',

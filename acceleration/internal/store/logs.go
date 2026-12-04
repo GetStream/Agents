@@ -8,9 +8,10 @@ import (
 	"log/slog"
 	"regexp"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/getsentry/sentry-go"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 )
 
 // bearerCredential and credentialText take their unquoted value only when it is not a word
@@ -181,11 +182,7 @@ func turnText(text string) string {
 	if len(text) <= maxTurnText {
 		return text
 	}
-	cut := maxTurnText
-	for cut > 0 && !utf8.RuneStart(text[cut]) {
-		cut--
-	}
-	return text[:cut] + truncatedMarker
+	return quote.CutAtRune(text, maxTurnText) + truncatedMarker
 }
 
 // RedactLogText is text with every credential shape taken out, at whatever length. A caller

@@ -139,7 +139,7 @@ func (s *RefusalSuite) TestARefusedRequestKeepsItsAnswer() {
 				"name it in a tool group under tools in agent.yaml or the agent config"},
 		{session.ErrNoMemory, 400, "invalid_request", "not_configured", "memory is not available: no memory provider configured"},
 		{session.ErrNotConfigured, 400, "invalid_request", "not_configured", "this deployment is not set up for this session"},
-		{conversation.ErrNotYours, 404, "not_found", "session_not_found", "no such session"},
+		{conversation.ErrNotYours, 404, "not_found", "not_found", "no such session"},
 		{conversation.ErrAlreadyOpen, 409, "conflict", "conflict", "outer: conversation is already open"},
 	} {
 		s.answers(RefusedRequest(fmt.Errorf("outer: %w", row.err)), row.status, row.errorType, row.code, row.message, "")
@@ -170,7 +170,6 @@ func (s *RefusalSuite) TestACallersMistakeIsAnsweredInItsOwnWords() {
 		{session.ErrMemoryRegion, "session: memory is kept in region us only, so a session in another region cannot remember"},
 		{streamapp.ErrStreamAppMoved, "streamapp: this was written in another Stream app"},
 		{streamapp.ErrReadOnly, "streamapp: this is kept in the shared app and can only be read"},
-		{agent.ErrNoVideo, "agent: the call's Stream app has no video"},
 		{conversation.ErrResponseRunning, "a response is already running"},
 		{conversation.ErrCommandNotFound, "command not found"},
 		{sts.ErrNoText, "sts: this model does not take typed turns"},
@@ -185,6 +184,18 @@ func (s *RefusalSuite) TestACallersMistakeIsAnsweredInItsOwnWords() {
 		s.True(session.CallerMistake(row.err), row.message)
 		s.answers(RefusedRequest(fmt.Errorf("outer: %w", row.err)), 400, "invalid_request", "invalid_request", "outer: "+row.message, "")
 	}
+}
+
+func (s *RefusalSuite) TestAJoinWhenStreamVideoIsNotEnabledGetsAFixedMessage() {
+	joined := fmt.Errorf(`agent: join edge: streamedge: join default:call-1: join call default:call-1: `+
+		`code: , message: JoinCall failed with error: "video is not enabled on this server": %w`, agent.ErrNoVideo)
+
+	var refused apierr.APIError
+	s.Require().ErrorAs(RefusedRequest(joined), &refused)
+	s.Equal(http.StatusBadRequest, refused.GetStatus())
+	s.Equal("invalid_request", refused.Code)
+	s.Equal("Stream Video is not enabled for the Stream app of the call", refused.Message)
+	s.True(session.CallerMistake(joined), "it is still a mistake of the caller")
 }
 
 // The text of any other error can name the database, so it goes on unchanged to be answered as a 500.
@@ -220,9 +231,9 @@ func (s *RefusalSuite) TestTheFirstOfTwoRefusalsIsAnswered() {
 				"name it in a tool group under tools in agent.yaml or the agent config"},
 		{session.ErrNoMemory, session.ErrNotConfigured, "not_configured", "memory is not available: no memory provider configured"},
 		{session.ErrNotConfigured, conversation.ErrNotYours, "not_configured", "this deployment is not set up for this session"},
-		{conversation.ErrNotYours, conversation.ErrAlreadyOpen, "session_not_found", "no such session"},
+		{conversation.ErrNotYours, conversation.ErrAlreadyOpen, "not_found", "no such session"},
 		{conversation.ErrAlreadyOpen, session.ErrInvalid, "conflict", "session: invalid request\nconversation is already open"},
-		{conversation.ErrNotYours, conversation.RefusedRead("conversation belongs to another"), "session_not_found", "no such session"},
+		{conversation.ErrNotYours, conversation.RefusedRead("conversation belongs to another"), "not_found", "no such session"},
 	} {
 		answer, refused := apierr.Of(RefusedRequest(errors.Join(row.second, row.first)))
 		s.Require().True(refused)

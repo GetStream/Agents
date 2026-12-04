@@ -66,12 +66,12 @@ final class SessionSocket {
   void send(Command command) {
     final socket = _socket;
     if (socket == null || _closing) {
-      throw const SocketClosedException(null, 'the socket is not open');
+      throw const SocketClosedException(0, 'the socket is not open');
     }
     try {
       socket.sendText(jsonEncode(command.toJson()));
     } on WebSocketConnectionClosed {
-      throw const SocketClosedException(null, 'the socket is closed');
+      throw const SocketClosedException(0, 'the socket is closed');
     }
   }
 
@@ -92,7 +92,7 @@ final class SessionSocket {
   Future<Never> _tooLarge(WebSocket socket) async {
     _closing = true;
     await _closeQuietly(socket);
-    throw const SocketClosedException(null, 'the router sent a frame over 16 MiB');
+    throw const SocketClosedException(0, 'the router sent a frame over 16 MiB');
   }
 
   Future<void> _closeQuietly(WebSocket socket) async {
@@ -129,7 +129,8 @@ final class SessionSocket {
           if (_closing || code == 1000 || code == 1005) {
             return;
           }
-          throw SocketClosedException(code, reason);
+          // 1006 is what RFC 6455 reserves for a connection that ended with no close frame.
+          throw SocketClosedException(code ?? 1006, reason);
       }
     }
   }

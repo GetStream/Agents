@@ -300,7 +300,8 @@ func (s *TwilioHookSuite) TestWithoutATokenOrAPublicURLNoCallIsAnswered() {
 		unset()
 		status, _, body := s.line.deliver(form, signature)
 
-		s.Equal(http.StatusNotFound, status, name)
+		s.Equal(http.StatusBadRequest, status, name)
+		s.Contains(body, `"code":"not_configured"`, name)
 		s.Contains(body, "twilio calls are not configured", name)
 		s.NotContains(body, "trunk-password", name)
 	}

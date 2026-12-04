@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/suite"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 )
 
 // testTools are two tools whose schemas are the shape a real one has, so a test about what
@@ -156,6 +158,20 @@ func (s *ToolsSuite) TestAToolWithoutADescriptionIsRefused() {
 	err := Tools{Tools: []Tool{{Name: "transfer"}}}.Validate()
 
 	s.ErrorContains(err, "description")
+}
+
+func (s *ToolsSuite) TestARefusalRepeatsOnlyTheStartOfALongToolName() {
+	long := strings.Repeat("n", 20*quote.Limit)
+
+	for label, tools := range map[string][]Tool{
+		"no description": {{Name: long}},
+		"declared twice": {{Name: long, Description: "one"}, {Name: long, Description: "two"}},
+	} {
+		err := Tools{Tools: tools}.Validate()
+
+		s.ErrorContains(err, "tool "+long[:quote.Limit]+" ", label)
+		s.Less(len(err.Error()), 400, label)
+	}
 }
 
 func (s *ToolsSuite) TestAToolWithoutANameIsRefused() {

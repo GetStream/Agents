@@ -47,7 +47,8 @@ type Connector struct {
 	Schemes     []string          `json:"schemes" doc:"How a connection may authenticate, such as oauth2_code."`
 	Inputs      []ConnectorInput  `json:"inputs" doc:"What a connection is created with, such as a region or a shop."`
 	Scopes      []string          `json:"scopes" doc:"The scopes a consent asks for."`
-	Sources     []ConnectorSource `json:"sources" nullable:"false" doc:"How the connector's tools are reached, one entry per source, by kind only: never a URL, a path or a credential. A custom connector made from an endpoint is mcp, one made from http is http."`
+	ToolSources []ConnectorSource `json:"tool_sources" required:"false" nullable:"false" doc:"How the connector's tools are reached, one entry per source, by kind only: never a URL, a path or a credential. A custom connector made from an endpoint is mcp, one made from http is http."`
+	Sources     []ConnectorSource `json:"sources" nullable:"false" deprecated:"true" doc:"Deprecated: use tool_sources, which has the same value. This old name will be removed."`
 	Client      ConnectorClient   `json:"client"`
 	Setup       *ConnectorSetup   `json:"setup,omitempty" doc:"What a person does at the provider before the first consent, such as registering an OAuth client. Absent when the manifest says nothing."`
 	RedirectURI string            `json:"redirect_uri,omitempty" readOnly:"true" format:"uri" doc:"The redirect URI an OAuth client registered for this connector has to list: where every consent of this deployment sends the browser back to, ROUTER_PUBLIC_URL followed by /v1/agents/connectors/oauth/callback. Only on a connector that connects with oauth2_code, and absent when ROUTER_PUBLIC_URL is not set, since no consent can start then."`
@@ -600,8 +601,8 @@ func connectorOf(definition store.ConnectorDefinition, publicURL string) Connect
 	if slices.Contains(manifest.Schemes, oauth2code.Name) {
 		redirectURI = connectorCallbackURL(publicURL)
 	}
-	sources := make([]ConnectorSource, 0, len(manifest.Sources))
-	for _, source := range manifest.Sources {
+	sources := make([]ConnectorSource, 0, len(manifest.ToolSources))
+	for _, source := range manifest.ToolSources {
 		sources = append(sources, ConnectorSource{Kind: ConnectorSourceKind(source.Kind)})
 	}
 	var sandbox *ConnectorSandbox
@@ -622,6 +623,7 @@ func connectorOf(definition store.ConnectorDefinition, publicURL string) Connect
 		Schemes:     append([]string{}, manifest.Schemes...),
 		Inputs:      inputs,
 		Scopes:      append([]string{}, manifest.Scopes.List...),
+		ToolSources: sources,
 		Sources:     sources,
 		Client: ConnectorClient{
 			Registration: registrations,

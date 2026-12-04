@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { createElement } from "react";
-import { renderToString } from "react-dom/server";
 import { AgentChat } from "../src/chat.js";
 import {
   Client,
@@ -23,7 +22,8 @@ import {
   Watchdog,
   type Network,
 } from "../src/reconnect.js";
-import { useAgentChatSessionState, useDispatchState, useSessionState } from "../src/react.js";
+import { useAgentChatSessionState, useStateStore } from "../src/react.js";
+import { mounted } from "./mounted.js";
 import { TestRouter, type Connection } from "./router.js";
 import { until } from "./stream-chat.js";
 
@@ -258,12 +258,13 @@ describe("Session reconnecting", () => {
     for (const [status, reason] of [
       [404, "ended"],
       [401, "refused"],
+      [422, "refused"],
     ] as const) {
       const [session, first] = await opened({ reconnect: { ...QUICK, windowMs: 60_000 } });
       router.refuseSockets(() => true);
       router.serve("GET", "/v1/agents/sessions/sess_1", {
         status,
-        body: { error: { message: "no", type: "not_found", code: "session_not_found" } },
+        body: { error: { message: "no", type: "not_found", code: "not_found" } },
       });
       first.socket.terminate();
       await session.wait();
@@ -274,6 +275,19 @@ describe("Session reconnecting", () => {
       router.refuseSockets(() => false);
       router.serve("GET", "/v1/agents/sessions/sess_1", { body: LIVE });
     }
+  });
+
+  it("dials on after a look-up that timed out, which the next one may get past", async () => {
+    const [session, first] = await opened({ reconnect: { ...QUICK, windowMs: 60_000 } });
+    router.refuseSockets(() => true);
+    router.serve("GET", "/v1/agents/sessions/sess_1", { status: 408, body: { error: { message: "later" } } });
+    first.socket.terminate();
+    await until(() => router.requestsTo("GET", "/v1/agents/sessions/sess_1").length >= 2, "stopped at a 408");
+
+    assert.equal(session.state.getLatestValue().connection.kind, "reconnecting");
+    router.refuseSockets(() => false);
+    await until(() => session.state.getLatestValue().connection.kind === "connected", "never came back");
+    await session.close();
   });
 
   it("dials on for a session in a state it has never heard of, rather than take it for ended", async () => {
@@ -474,6 +488,81 @@ describe("Session reconnecting", () => {
     assert.equal(await router.socketWithin(100), undefined, "dialling would have reopened it without the call");
   });
 
+  it("says a call the router ended was ended, not lost: no socket failure is kept with it", async () => {
+    const onCall = { ...LIVE, call_id: "demo" };
+    router.serve("POST", "/v1/agents/sessions", { status: 201, body: onCall });
+
+    // Taken off the call by a restart.
+    const [restarted, first] = await opened();
+    first.socket.close(1012, "router restarting");
+    await restarted.wait();
+    assert.deepEqual(restarted.state.getLatestValue().connection, { kind: "disconnected", reason: "ended" });
+
+    // Looked up after a drop, and found over: answered with the session, or with a 404.
+    for (const answer of [{ body: { ...onCall, state: "ended" } }, { status: 404, body: { error: { message: "gone" } } }]) {
+      router.serve("GET", "/v1/agents/sessions/sess_1", answer);
+      const [dropped, second] = await opened();
+      second.socket.terminate();
+      await dropped.wait();
+      assert.deepEqual(dropped.state.getLatestValue().connection, { kind: "disconnected", reason: "ended" });
+    }
+  });
+
+  it("carries on in writing after a restart when the chat was moved onto a call after it opened", async () => {
+    const [session, first] = await opened();
+    first.send({ type: "joined", on_call: true });
+    await until(() => session.state.getLatestValue().isOnCall, "never heard the agent was on the call");
+
+    first.socket.close(1012, "router restarting");
+
+    assert.ok(await router.socketWithin(1_000), "a chat moved onto a call is resumed in writing, as on Swift and Kotlin");
+    await session.close();
+  });
+
+  it("carries on in writing after a restart once the call it opened on has stopped", async () => {
+    const onCall = { ...LIVE, call_id: "demo" };
+    router.serve("POST", "/v1/agents/sessions", { status: 201, body: onCall });
+    const [session, first] = await opened();
+    first.send({ type: "joined", on_call: false });
+    await until(() => !session.state.getLatestValue().isOnCall, "never heard voice was stopped");
+
+    first.socket.close(1012, "router restarting");
+
+    assert.ok(await router.socketWithin(1_000), "a conversation in writing again is resumed, not ended");
+    await session.close();
+  });
+
+  it("still knows it started a call when the router's older word that the agent left comes after", async () => {
+    router.serve("POST", "/v1/agents/sessions/sess_1/voice", { body: { ...LIVE, call_id: "demo" } });
+    const [session, first] = await opened();
+
+    await session.voice.start();
+    // Sent before the router put the agent on for this start, and read only after its answer.
+    first.send({ type: "joined", on_call: false });
+    await until(() => !session.state.getLatestValue().isOnCall, "never read the older word");
+    first.send({ type: "joined", on_call: true });
+    await until(() => session.state.getLatestValue().isOnCall, "never heard the agent joined");
+
+    assert.equal(session.voice.startedHere, true, "this page started the call and is the one to end it");
+    await session.detach();
+  });
+
+  it("forgets it put the agent on the call once another device took it off", async () => {
+    const onCall = { ...LIVE, call_id: "demo" };
+    router.serve("POST", "/v1/agents/sessions", { status: 201, body: onCall });
+    const [session, first] = await opened();
+    assert.equal(session.voice.startedHere, true);
+
+    // Stopped on the phone, then started there again: the phone's call now, not this page's.
+    first.send({ type: "joined", on_call: false });
+    await until(() => !session.state.getLatestValue().isOnCall, "never heard voice was stopped");
+    first.send({ type: "joined", on_call: true });
+    await until(() => session.state.getLatestValue().isOnCall, "never heard voice was started again");
+
+    assert.equal(session.voice.startedHere, false);
+    await session.detach();
+  });
+
   it("dials a call again once the router says it is still live", async () => {
     const onCall = { ...LIVE, call_id: "demo" };
     router.serve("POST", "/v1/agents/sessions", { status: 201, body: onCall });
@@ -496,6 +585,18 @@ describe("Session reconnecting", () => {
     await ended.wait();
     assert.throws(() => ended.say("anything"), SocketClosedError);
     assert.throws(() => ended.interrupt(), SocketClosedError);
+  });
+
+  it("refuses say from a page before sending anything, since the router lets only a backend put words in the agent's mouth", async () => {
+    const page = new Client({ url: router.url, customerId: "local", maxRetries: 0 });
+    await page.setUser({ id: "ada" }, "token-for-ada");
+    const session = await Session.open(page, {}, { watch: false });
+
+    assert.throws(() => session.say("anything"), ConfigurationError);
+    assert.throws(() => session.say("anything", { interrupt: true }), /server side only/);
+    assert.equal(router.requestsTo("POST", "/v1/agents/sessions/sess_1/say").length, 0);
+    assert.equal(router.requestsTo("POST", "/v1/agents/sessions/sess_1/interrupt").length, 0);
+    await session.close();
   });
 
   it("refuses reconnect options that would dial with no wait or never give up, before dialling", async () => {
@@ -931,12 +1032,12 @@ describe("Session reconnecting", () => {
     await session.close();
   });
 
-  it("takes reconnect options through sessions.create, resume and fork, and sends them nowhere", async () => {
+  it("takes reconnect options through sessions.create, attach and fork, and sends them nowhere", async () => {
     router.serve("POST", "/v1/agents/sessions/sess_1/fork", { status: 201, body: LIVE });
     const agent = api.agent("support");
     const asked = [
       () => agent.sessions.create({ reconnect: false }),
-      () => agent.sessions.resume("sess_1", { reconnect: false }),
+      () => agent.sessions.attach("sess_1", { reconnect: false }),
       () => agent.sessions.fork("sess_1", { reconnect: false }),
     ];
     for (const open of asked) {
@@ -1021,12 +1122,17 @@ describe("AgentChat reconnecting", () => {
       const shown = useAgentChatSessionState(chat, connected);
       return createElement("p", null, shown?.connection.kind ?? "no session");
     }
-    assert.equal(renderToString(createElement(Banner)), "<p>no session</p>");
+    const shown = mounted(createElement(Banner));
+    try {
+      assert.equal(shown.html(), "<p>no session</p>");
 
-    const preparing = chat.prepare();
-    await router.socket();
-    await preparing;
-    assert.equal(renderToString(createElement(Banner)), "<p>connected</p>");
+      const preparing = chat.prepare();
+      await router.socket();
+      await preparing;
+      await shown.settle(() => shown.html() === "<p>connected</p>");
+    } finally {
+      await shown.unmount();
+    }
     await chat.close();
   });
 
@@ -1097,10 +1203,10 @@ describe("Dispatch reconnecting", () => {
 });
 
 /**
- * Rendered on the server, since this suite has no DOM to re-render in: what it checks is that
- * a hook reads where the socket is now, from the state it is given.
+ * Rendered in a happy-dom document with `mounted`: what it checks is that a hook reads where
+ * the socket is now, from the state it is given, and shows it again when that changes.
  */
-describe("useDispatchState and useSessionState", () => {
+describe("a state read with useStateStore", () => {
   let router: TestRouter;
 
   beforeEach(async () => {
@@ -1117,15 +1223,20 @@ describe("useDispatchState and useSessionState", () => {
     const api = new Client({ url: router.url, customerId: "local" });
     const dispatch = new Dispatch({ client: api }).onCall(() => undefined);
     function Banner() {
-      const { connection } = useDispatchState(dispatch, connected);
+      const { connection } = useStateStore(dispatch.state, connected);
       return createElement("p", null, connection.kind);
     }
-    assert.equal(renderToString(createElement(Banner)), "<p>disconnected</p>");
+    const shown = mounted(createElement(Banner));
+    let running: Promise<void>;
+    try {
+      assert.equal(shown.html(), "<p>disconnected</p>");
 
-    const running = dispatch.run();
-    await router.socket();
-    await until(() => dispatch.state.getLatestValue().connection.kind === "connected");
-    assert.equal(renderToString(createElement(Banner)), "<p>connected</p>");
+      running = dispatch.run();
+      await router.socket();
+      await shown.settle(() => shown.html() === "<p>connected</p>");
+    } finally {
+      await shown.unmount();
+    }
     dispatch.stop();
     await running;
   });
@@ -1138,14 +1249,18 @@ describe("useDispatchState and useSessionState", () => {
     const first = await router.socket();
     const session = await opening;
     function Banner() {
-      const { connection } = useSessionState(session, connected);
+      const { connection } = useStateStore(session.state, connected);
       return createElement("p", null, connection.kind === "reconnecting" ? `Reconnecting, attempt ${connection.attempt}` : connection.kind);
     }
-    assert.equal(renderToString(createElement(Banner)), "<p>connected</p>");
+    const shown = mounted(createElement(Banner));
+    try {
+      assert.equal(shown.html(), "<p>connected</p>");
 
-    first.socket.terminate();
-    await until(() => session.state.getLatestValue().connection.kind === "reconnecting");
-    assert.equal(renderToString(createElement(Banner)), "<p>Reconnecting, attempt 1</p>");
+      first.socket.terminate();
+      await shown.settle(() => shown.html() === "<p>Reconnecting, attempt 1</p>");
+    } finally {
+      await shown.unmount();
+    }
     await session.detach();
   });
 });

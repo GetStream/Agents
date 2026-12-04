@@ -13,6 +13,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -21,17 +22,15 @@ import (
 
 // The codes the limits operations answer beside the shared ones.
 const (
-	codeLimitAboveParent = "limit_above_parent"
-	codeLimitExists      = "limit_exists"
-	codeNoLimit          = "no_limit"
-	codeUseTeam          = "use_team"
-	codeLimitNotFound    = "limit_not_found"
+	codeLimitAboveParent = apierr.CodeLimitAboveParent
+	codeLimitExists      = apierr.CodeLimitExists
+	codeNoLimit          = apierr.CodeNoLimit
+	codeUseTeam          = apierr.CodeUseTeam
 )
 
 var (
-	errNoLimits    = notConfigured("spend limits are not available: no database configured")
-	errNoSuchLimit = APIError{Type: ErrorTypeNotFound, Code: codeLimitNotFound,
-		Message: "there is no such limit in the organization"}
+	errNoLimits           = notConfigured("spend limits are not available: no database configured")
+	errNoSuchLimit        = notFound("there is no such limit in the organization")
 	errManageOrganization = invalidRequest("a management call on limits names its organization in organization_id")
 	// errNoSuchApp answers another organization's app as it answers an app that does not
 	// exist, so the answer says nothing of whose it is.
@@ -521,11 +520,12 @@ func (s *Server) registerLimits(api huma.API) {
 	})
 
 	reset := op("resetLimitUsage", http.MethodPost, "/v1/spend/limits/usage/reset", "Reset a subject's spend for its limits",
-		"From now until each window ends, the subject's limits count only what it spends after the reset. "+
-			"The usage records, the credit and the operator's spend hard limit are untouched, so usage and "+
-			"invoices still show everything. Work recorded just before the reset that reaches the usage "+
-			"records after it counts after it, which can refuse a few seconds of in-flight spend. A subject "+
-			"with no limit answers 404 no_limit.")
+		"From now until each window ends, the limits of the subject count only the spend after the reset. "+
+			"The reset does not change the usage records, the credit or the spend hard limit of the operator. "+
+			"Usage and invoices still show all the spend. Work that occurs just before the reset can get "+
+			"to the usage records after it. That work counts after the reset, so the router can refuse some "+
+			"seconds of spend in progress. If the subject has no limit, the router answers 409 no_limit.",
+		http.StatusConflict)
 	register(api, reset, func(ctx context.Context, request *resetLimitUsageRequest) (*subjectUsageResponse, error) {
 		organization, audit, err := s.limitsCaller(ctx)
 		if err != nil {
@@ -1150,7 +1150,7 @@ func (s *Server) resetLimitUsage(ctx context.Context, organization string, bille
 		return ok
 	})
 	if !limited {
-		return nil, APIError{Type: ErrorTypeNotFound, Code: codeNoLimit, Message: "the subject has no limit, so there is nothing to reset"}
+		return nil, APIError{Type: ErrorTypeConflict, Code: codeNoLimit, Message: "the subject has no limit, so there is nothing to reset"}
 	}
 	spent, err := s.policies.SubjectSpend(ctx, ref, billed)
 	if err != nil {

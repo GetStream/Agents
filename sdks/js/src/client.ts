@@ -34,6 +34,20 @@ import { StreamPeers, type StreamClients } from "./stream.js";
 import { Teams } from "./teams.js";
 import { anySignal, Tools } from "./tools.js";
 
+/** Where a client's log lines go. `console` is one. */
+export interface Logger {
+  info(line: string): void;
+  warn(line: string): void;
+}
+
+export interface ClientOptions extends BackendOptions {
+  /**
+   * Whether this client logs what its workers do, such as the tools `runDispatch` runs and how
+   * their calls went: on unless `false`, to the console unless given a `Logger`.
+   */
+  logging?: boolean | Logger;
+}
+
 /** The schemas from the spec, so callers can name a request or a response they build. */
 export type Schemas = components["schemas"];
 
@@ -157,6 +171,15 @@ export class Client {
    * offered one only where a tool group of its agent.yaml names it.
    */
   readonly tools = new Tools();
+  /**
+   * Whether this client logs what its workers do, as the `logging` option says. Set it on a
+   * client built from a `Backend`, or to turn the log off or on later:
+   *
+   * ```ts
+   * client.logging = false;
+   * ```
+   */
+  logging: boolean | Logger = true;
   /** @internal The chat and video clients this client's sessions share. */
   readonly peers: StreamPeers;
   /**
@@ -178,8 +201,14 @@ export class Client {
   /** How many followers there may be before the ones gone are swept out. */
   private sweepAt = 64;
 
-  constructor(backend: Backend | BackendOptions = {}) {
-    this.backend = backend instanceof Backend ? backend : new Backend(backend);
+  constructor(options: Backend | ClientOptions = {}) {
+    if (options instanceof Backend) {
+      this.backend = options;
+    } else {
+      const { logging, ...backend } = options;
+      this.backend = new Backend(backend);
+      this.logging = logging ?? true;
+    }
     this.memories = new Memories(this);
     this.simulations = new Simulations(this);
     this.scheduledTasks = new ScheduledTasks(this);
@@ -266,7 +295,7 @@ export class Client {
    * opened next waits for it, up to `timeoutMs`, and `disconnect` does too. The sessions this
    * client opened as them let go of their conversations, which go on for the person's other
    * devices: each one's `connection` is `disconnected` with `signed_out`, and it is carried on
-   * with `sessions.resume(id)` by whoever may. The clients the app gave with `use` stay
+   * with `sessions.attach(id)` by whoever may. The clients the app gave with `use` stay
    * connected.
    */
   clearUser(): void {
@@ -369,6 +398,10 @@ export class Client {
    * calls; without one it waits 30 seconds. A worker that also answers calls or messages
    * hosts the tools with `dispatch.host(client)` instead.
    *
+   * It logs the tools it runs as it starts, a tool that throws, and every minute that saw
+   * calls, how many it has handled, how long they took and how many failed. `logging: false`
+   * on the client keeps it quiet.
+   *
    * ```ts
    * const client = new Client();
    * client.tools.register({ name: "weather_lookup", description: "Look up the weather", run });
@@ -385,6 +418,10 @@ export class Client {
    * Remembered in a cookie or in localStorage where there is one, so reloading the page is
    * the same guest with the same history rather than a stranger. Nothing is remembered on a
    * server, where there is no "this person" to remember.
+   *
+   * Called from a page, it asks anonymously, which Stream's hosted router refuses with a
+   * `ConfigurationError`: there the app's backend calls it with its secret and hands the page
+   * the guest for `setUser`.
    */
   guestUser(options: GuestUserOptions = {}, store?: GuestStore): Promise<Guest> {
     return store === undefined
@@ -479,9 +516,12 @@ export class Client {
       }
     }
 
-    // The token the last attempt carried, so a 401 forgets that one and not a newer one.
+    // The token the last attempt carried, so a 401 forgets that one and not a newer one, and
+    // the user it was sent for, read before the token, so a 401 is retried only as them.
     let sent: string | undefined;
+    let sentFor = "";
     const attempt = async (): Promise<Response> => {
+      sentFor = this.backend.userId;
       const credentials = await this.backend.headers(anonymously);
       sent = credentials["Authorization"]?.replace(/^Bearer /, "");
       const request: RequestInit = {
@@ -552,7 +592,7 @@ export class Client {
       // is asked for a fresh one and the request sent once more. Once: a second refusal is the
       // token being wrong rather than old, and asking again would only ask the app's backend
       // the same question in a loop.
-      if (response.status === 401 && !refreshed && !anonymously && this.backend.expireToken(sent)) {
+      if (response.status === 401 && !refreshed && !anonymously && this.backend.expireToken(sent, sentFor)) {
         refreshed = true;
         await response.body?.cancel();
         continue;

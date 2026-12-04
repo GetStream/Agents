@@ -1351,9 +1351,10 @@ describe("Session", () => {
           () => session.decide("call_1", { allowed: true, call: { ...shown, targetUserId: "ana" } }),
           (raised: unknown) => raised instanceof ToolCallNotYoursError && raised.waitsFor === "ana",
         );
-        session.say("still there?");
+        // The next frame a page can send, to show nothing went before it.
+        void session.interrupt();
 
-        assert.deepEqual(await connection.next(), { type: "say", text: "still there?" });
+        assert.deepEqual(await connection.next(), { type: "interrupt" });
         assert.deepEqual(ran, []);
         await session.close();
       });
@@ -1584,7 +1585,7 @@ describe("Session", () => {
       const [session, connection] = await opened(own());
       let held = true;
       router.serve("POST", TOOLS, () => (held ? refusal(409, "conflict") : ((held = true), { status: 204 })));
-      router.serve("DELETE", `${TOOLS}/reserve_table`, () => (held ? ((held = false), { status: 204 }) : refusal(404, "tool_not_found")));
+      router.serve("DELETE", `${TOOLS}/reserve_table`, () => (held ? ((held = false), { status: 204 }) : refusal(404, "not_found")));
 
       await session.addTools(reserving("Reserved"));
 
@@ -1609,7 +1610,7 @@ describe("Session", () => {
       });
       for (const name of ["reserve_table", "calendar"]) {
         router.serve("DELETE", `${TOOLS}/${name}`, () =>
-          callers.delete(name) && offered.delete(name) ? { status: 204 } : refusal(404, "tool_not_found"),
+          callers.delete(name) && offered.delete(name) ? { status: 204 } : refusal(404, "not_found"),
         );
       }
       const batch = reserving("Reserved").register({ name: "calendar", description: "Read the calendar", run: () => "free" });
@@ -1626,7 +1627,7 @@ describe("Session", () => {
     it("still refuses a name the session offers from elsewhere, which the caller cannot withdraw", async () => {
       const [session, connection] = await opened(own());
       router.serve("POST", TOOLS, refusal(409, "conflict"));
-      router.serve("DELETE", `${TOOLS}/reserve_table`, refusal(404, "tool_not_found"));
+      router.serve("DELETE", `${TOOLS}/reserve_table`, refusal(404, "not_found"));
 
       await assert.rejects(session.addTools(reserving("Reserved")), (cause: unknown) =>
         cause instanceof RouterError && cause.status === 409,
@@ -1640,7 +1641,7 @@ describe("Session", () => {
     it("keeps running a function whose adding got no answer, and withdraws it with a 404 as good", async () => {
       const [session, connection] = await opened(own());
       router.serve("POST", TOOLS, { drop: true });
-      router.serve("DELETE", `${TOOLS}/reserve_table`, refusal(404, "tool_not_found"));
+      router.serve("DELETE", `${TOOLS}/reserve_table`, refusal(404, "not_found"));
 
       await assert.rejects(session.addTools(reserving("Reserved")), (cause: unknown) =>
         cause instanceof RouterError && cause.status === 0,
@@ -1660,7 +1661,7 @@ describe("Session", () => {
       const [session, connection] = await opened(own().register(reserveTable("Held")));
       // The router withdraws it and the answer is lost: asked again, it has no tool by the name.
       router.serve("DELETE", `${TOOLS}/reserve_table`, (_, calls) =>
-        calls === 0 ? { drop: true } : refusal(404, "tool_not_found"),
+        calls === 0 ? { drop: true } : refusal(404, "not_found"),
       );
 
       await assert.rejects(session.removeTool("reserve_table"), (cause: unknown) =>
@@ -1702,7 +1703,7 @@ describe("Session", () => {
       const [session, connection] = await opened(own().register(reserveTable("Held")));
       // The router withdrew it, and the gateway in front of it answered with an error of its own.
       router.serve("DELETE", `${TOOLS}/reserve_table`, (_, calls) =>
-        calls === 0 ? { status: 502, text: "Bad Gateway" } : refusal(404, "tool_not_found"),
+        calls === 0 ? { status: 502, text: "Bad Gateway" } : refusal(404, "not_found"),
       );
 
       await assert.rejects(session.removeTool("reserve_table"), (cause: unknown) =>
@@ -1722,7 +1723,7 @@ describe("Session", () => {
       router.serve("DELETE", `${TOOLS}/reserve_table`, { drop: true });
       await assert.rejects(session.removeTool("reserve_table"));
       // The router did withdraw it, so it takes the name again rather than refusing it.
-      router.serve("DELETE", `${TOOLS}/reserve_table`, refusal(404, "tool_not_found"));
+      router.serve("DELETE", `${TOOLS}/reserve_table`, refusal(404, "not_found"));
 
       await session.addTools(reserving("Booked"));
 
@@ -1739,7 +1740,7 @@ describe("Session", () => {
       router.serve("POST", TOOLS, { drop: true });
       await assert.rejects(session.addTools(reserving("Reserved")));
       router.serve("POST", TOOLS, { status: 204 });
-      router.serve("DELETE", `${TOOLS}/reserve_table`, refusal(404, "tool_not_found"));
+      router.serve("DELETE", `${TOOLS}/reserve_table`, refusal(404, "not_found"));
 
       await session.addTools(reserving("Booked"));
 
@@ -1860,7 +1861,7 @@ describe("Session", () => {
       // The router never added it, so the fork has no tool by the name either.
       router.serve("POST", TOOLS, { drop: true });
       router.serve("POST", FORK, forked);
-      router.serve("DELETE", `${FORKED_TOOLS}/reserve_table`, refusal(404, "tool_not_found"));
+      router.serve("DELETE", `${FORKED_TOOLS}/reserve_table`, refusal(404, "not_found"));
       router.serve("POST", FORKED_TOOLS, { status: 204 });
       await assert.rejects(session.addTools(reserving("Reserved")));
       const forking = session.fork();
@@ -2553,6 +2554,92 @@ describe("Session", () => {
     await page.setUser({ id: "jane" }, "token-for-jane");
     await assert.rejects(session.chat(), /opened as john, who has since signed out/);
     await assert.rejects(session.video(), /opened as john, who has since signed out/);
+  });
+
+  // Opened before anybody signed in, as a local router allows, the session is nobody's: whoever
+  // signs in first does not inherit it.
+  it("lets go of a session opened before anybody signed in once somebody does", async () => {
+    const page = new Client({ url: router.url, customerId: "local", apiKey: "vak_live_x" });
+    router.serve("POST", "/v1/agents/sessions", {
+      status: 201,
+      body: {
+        id: "sess_1",
+        conversation_id: "agent:support-1",
+        user_id: "",
+        agent_id: "john",
+        state: "live",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    });
+    const opening = Session.open(page, {});
+    await router.socket();
+    const session = await opening;
+
+    await page.setUser({ id: "jane" }, "token-for-jane");
+    await session.wait();
+
+    assert.deepEqual(session.state.getLatestValue().connection, { kind: "disconnected", reason: "signed_out" });
+    await assert.rejects(session.chat(), /opened before anybody signed in/);
+  });
+
+  // `client.disconnect()` lets the clients go and keeps the user: the session goes on, and its
+  // channel and call are opened again on clients that are connected.
+  it("opens its channel and call again on connected clients after the client disconnected", async () => {
+    class Chat {
+      userID?: string;
+      disconnected = false;
+      channel(type: string, id: string): unknown {
+        return { type, id };
+      }
+      async connectUser(user: { id: string }): Promise<void> {
+        this.userID = user.id;
+      }
+      async disconnectUser(): Promise<void> {
+        this.disconnected = true;
+      }
+    }
+    class Video {
+      readonly streamClient: { userID?: string };
+      disconnected = false;
+      constructor(options: { user: { id: string } }) {
+        this.streamClient = { userID: options.user.id };
+      }
+      call(type: string, id: string): unknown {
+        return { type, id };
+      }
+      async disconnectUser(): Promise<void> {
+        this.disconnected = true;
+      }
+    }
+    registerChat(Chat);
+    registerVideo(Video as VideoConstructor);
+    const page = new Client({ url: router.url, customerId: "local", apiKey: "vak_live_x" });
+    await page.setUser({ id: "john" }, "token-for-john");
+    router.serve("POST", "/v1/agents/sessions", {
+      status: 201,
+      body: {
+        id: "sess_1",
+        call_id: "sess_1",
+        conversation_id: "agent:support-1",
+        user_id: "john",
+        agent_id: "john",
+        state: "live",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    });
+    const opening = Session.open(page, { start_voice: true });
+    await router.socket();
+    const session = await opening;
+    const before = { chat: (await session.chat()).client as Chat, video: (await session.video()).client as Video };
+
+    await page.disconnect();
+    const after = { chat: (await session.chat()).client as Chat, video: (await session.video()).client as Video };
+
+    assert.ok(before.chat.disconnected && before.video.disconnected);
+    assert.notEqual(after.chat, before.chat, "the disconnected chat client was handed out again");
+    assert.notEqual(after.video, before.video, "the disconnected video client was handed out again");
+    assert.equal(after.chat.disconnected || after.video.disconnected, false);
+    await session.close();
   });
 
   it("tries the call again after opening it failed, so a failed join can be retried", async () => {

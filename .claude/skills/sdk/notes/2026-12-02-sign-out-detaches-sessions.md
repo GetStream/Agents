@@ -9,7 +9,7 @@ What Swift does now, and what the other client SDKs should check:
 Other SDKs need to update:
 
 - Kotlin: `Backend.clearUser` and `setUser` (`Backend.kt`) leave open `AgentSession`s running, and the README says signing out "forgets the user, so nothing more is done for them".
-- JavaScript: `clearUser()` and `setUser(other)` (`client.ts`) touch only the backend and the Stream peers.
+- JavaScript: done. `clearUser()` and `setUser(other)` reach every open session through `Client.userChanged` (`client.ts`), and a session opened as anybody else, or as nobody, lets go with `reason: "signed_out"` (`Session.signOut` in `session.ts`). `client.disconnect()` also makes a session open its channel and call again on connected clients.
 - Dart: `clearUser` and `setUser` (`backend.dart`) disconnect the clients built for the last user (#2789) and leave open sessions running.
 
 The Go SDK holds no device session, so there is nothing to follow there.

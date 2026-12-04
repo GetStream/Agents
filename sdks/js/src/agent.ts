@@ -3,7 +3,7 @@ import { Client, type Schemas } from "./client.js";
 import { Dispatch } from "./dispatch.js";
 import { DEFAULT_CALL_TYPE, Edge } from "./edge.js";
 import { ConfigurationError, EventsOverrunError, RouterError, SocketClosedError } from "./errors/index.js";
-import { Session, type ResumeOptions, type SessionOptions } from "./session.js";
+import { Session, type AttachOptions, type SessionOptions } from "./session.js";
 import { isLive } from "./session-state.js";
 import { Tools } from "./tools.js";
 import type { UIDeclaration } from "./ui-catalog.js";
@@ -129,6 +129,11 @@ export interface Declaration {
    * An empty string turns drawing off; left out, the stored one stays.
    */
   image?: string;
+  /**
+   * How long the model keeps the agent's tools and instructions cached between requests,
+   * `5m` or `1h`. Left out, the stored one stays.
+   */
+  promptCacheTtl?: Schemas["PromptCacheTtl"];
   greeting?: Schemas["Greeting"];
   sandbox?: Schemas["Sandbox"];
   /**
@@ -410,8 +415,8 @@ export class Agent {
    * Carries on a conversation held in writing, by the id of the session it was held in, and
    * starts watching it. One that ended is reopened with what was said in it.
    */
-  resume(id: string, options: ResumeOptions = {}): Promise<Session> {
-    return this.client.agent(this.name).sessions.resume(id, { tools: this.tools, ...options });
+  attach(id: string, options: AttachOptions = {}): Promise<Session> {
+    return this.client.agent(this.name).sessions.attach(id, { tools: this.tools, ...options });
   }
 
   /**
@@ -842,6 +847,7 @@ function declaredRequest(declared: Declaration): Partial<Schemas["SyncAgentReque
     ...(declared.harness ? { harness: declared.harness } : {}),
     ...(declared.search ? { search: declared.search } : {}),
     ...(declared.image === undefined ? {} : { image: declared.image }),
+    ...(declared.promptCacheTtl ? { prompt_cache_ttl: declared.promptCacheTtl } : {}),
     ...(declared.greeting ? { greeting: declared.greeting } : {}),
     // An empty list is sent, since that is how a file removes the stored groups.
     ...(declared.tools ? { tools: declared.tools } : {}),

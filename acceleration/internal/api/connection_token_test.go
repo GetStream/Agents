@@ -259,7 +259,7 @@ func (s *ConnectionTokenSuite) TestAnUnknownConnectionIsNotFound() {
 	status, body := s.serverClient.call(http.MethodPost, tokenPath("nope"), nil)
 
 	s.Equal(http.StatusNotFound, status)
-	s.Contains(string(body), `"code":"connection_not_found"`)
+	s.Contains(string(body), `"code":"not_found"`)
 }
 
 // connector stores a connector of the suite's app taking scheme, whose consent may use the
@@ -303,7 +303,7 @@ client:
 scopes:
   list: [chat:write]
   separator: ","
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
 `))
@@ -361,7 +361,7 @@ client:
 scopes:
   list: [chat:write]
   separator: ","
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
 `
@@ -521,7 +521,7 @@ func (s *ConnectionTokenOffSuite) TestAConnectionOnABrokenRevisionAnswersAsOnBas
 	manifest := func(revision, extra string) fstest.MapFS {
 		return fstest.MapFS{connector + ".yaml": {Data: []byte("id: " + connector + "\nrevision: " + revision +
 			"\nname: Probe\nendpoints:\n  mcp: https://mcp.acme.example/mcp\nschemes: [oauth2_code]\n" +
-			"sources:\n  - kind: mcp\n    endpoint: mcp\n" + extra)}}
+			"tool_sources:\n  - kind: mcp\n    endpoint: mcp\n" + extra)}}
 	}
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), manifest("1", "")))
 	connection := store.ConnectorConnection{CustomerID: s.customerID(), ConnectorID: connector,

@@ -18,6 +18,10 @@ runtime. `session.chat()` works with `stream-chat` 9 or 10
 loads stream-chat; an app that hands its own `StreamChat` to `client.use({ chat })` needs no
 such import.
 
+`Message`, `User`, `Call` and `RequestOptions` share their names with types in `stream-chat` and
+`@stream-io/video-client`, so an app importing both renames ours on import:
+`import { type Message as AgentMessage } from "@stream-io/stream-agents"`.
+
 ## The three ways to say who is calling
 
 Which one a deployment uses is a property of the deployment rather than a choice.
@@ -90,8 +94,10 @@ renewal answered with another guest, or one finishing after `forgetGuest`, fails
 comes from no store and keeps its token. `api.state` holds
 who that is, as `user`, for whatever must change with them. Signing out, or signing in as
 somebody else, lets go of the sessions opened as the last person: a guest who becomes an account
-is another person here, so carry their conversation on with `sessions.resume(id)`, which
-`AgentChat` does on the next question. A page remembers
+is another person here, so carry their conversation on with `sessions.attach(id)`, which
+`AgentChat` does on the next question. A page with only the app's key asks for its guest anonymously; a router that admits no anonymous
+callers, Stream's hosted one for now, throws a `ConfigurationError`, and your backend mints the
+guest with `guestUser` and hands it to the page instead. A page remembers
 its guest in localStorage, one per app (router, key and customer), so two apps served from one
 site are two guests, and its tabs renew it once between them rather than each spending its
 refresh secret. Before claiming a guest for the account that signed in, a backend checks the
@@ -105,7 +111,9 @@ and `setUser` with somebody else does the same for the last user's. The next use
 those have gone, so two are never connected at once, waiting no longer than `timeoutMs` for one
 that is still opening. A session asked for `chat()` or `video()` again opens them on the new
 clients. A new token for the same user keeps them, and the clients handed over with `api.use()`
-are the app's, so they stay connected.
+are the app's, so they stay connected. Once the user signed out and nobody else signed in, a
+handed-over client still connected as them is refused rather than used: disconnect it on
+sign-out, or call `setUser` first.
 
 A secret belongs on a server. A browser holding one could rewrite every agent in the app,
 which is why the browser passes a token instead — and why the operations that configure an
@@ -294,8 +302,15 @@ const poor = await support.sessions.query({
 });
 
 // Carry one on, running or ended, by the id of the session it was held in.
-const again = await support.sessions.resume(session.id);
+const again = await support.sessions.attach(session.id);
 ```
+
+Watching a conversation that ended carries it on, which takes the router a few seconds before
+the socket opens. `sessions.attach(id, { start: false })` returns the session as soon as it is
+read, so a page can show the channel meanwhile, and `session.start()` opens the socket, first
+declaring the `tools` and `tool_timeout_ms` given to `attach`, which carries the conversation on. A
+socket that cannot be opened rejects `start()` and leaves `state.connection` `disconnected`
+with the reason `unwatched` and the error as its `cause`; calling `start()` again tries again.
 
 A filter is written with the router's own keys, typed as `SessionFilter`: `project_id` (a
 string, `{ $eq }` or `{ $in: [...] }` of up to 50), `agent`, `text` (`{ $q }`, which `search`
@@ -342,12 +357,21 @@ and the app's backend can make one in their name; a device cannot.
 
 ```ts
 const page = await api.scheduledTasks.list({ state: "active" });
-await api.scheduledTasks.update(page.items[0].id, { next: { in: "PT15M" } }); // snooze
-await api.scheduledTasks.pause(id);
-await api.scheduledTasks.resume(id);
-const runs = await api.scheduledTasks.runs(id);
-await api.scheduledTasks.delete(id);
+const task = page.items[0];
+if (task.next_run_at) {
+  // Snooze: 15 minutes past the run still to come.
+  const seconds = Math.ceil((Date.parse(task.next_run_at) - Date.now()) / 1000) + 15 * 60;
+  await api.scheduledTasks.update(task.id, { next: { in: `PT${seconds}S` } });
+}
+await api.scheduledTasks.pause(task.id);
+await api.scheduledTasks.resume(task.id);
+const runs = await api.scheduledTasks.runs(task.id);
+await api.scheduledTasks.delete(task.id);
 ```
+
+A device moves a run only later: `next`, or a new `schedule`, that lands before the run still to
+come is refused with a 400 whose code is `interval_too_short`, and so is `next` on a task with no
+run to come. So a snooze is counted from when the run is due, not from now.
 
 ## An agent
 
@@ -603,6 +627,11 @@ router gives up on it. `runDispatch` rejects with `HostingRefusedError` if the r
 them. A worker that also answers calls or messages hosts them with `dispatch.host(client)`
 before `run`.
 
+The worker logs the tools it runs as it starts, a tool that throws, and every minute that saw
+calls, how many it has handled, their average and p99 time, and how many failed.
+`new Client({ logging: false })` keeps it quiet, and `logging` also takes a `Logger` (anything
+with `info` and `warn`, such as `console`) to send the lines elsewhere.
+
 Tool names must be unique across the clients hosted by one worker. `stop` also cancels a
 socket upgrade still in progress; work already running is drained. A hosted call still running
 keeps the connection open until it has answered, or for `stop({ graceMs })` (10 seconds), since
@@ -659,6 +688,9 @@ records it, so syncing on every startup only reads the config back when nothing 
 A setting left out leaves whatever is stored — a model chosen in the dashboard survives a
 sync that says nothing about it. The harness (`harness`, subagent, sandbox and skills) is
 stored on the config this way too, never on a session: a session runs its config's.
+
+`prompt_cache_ttl: 1h` keeps the agent's tools and instructions cached by the model for an hour
+between requests, rather than the provider's default (`5m`). Left out, the stored one stays.
 
 `region: eu` (or `us`) is where the agent's work is done: every model it runs, its knowledge
 base and its sandbox are there and nowhere else. Left out, the stored region stays, and a new
@@ -728,8 +760,8 @@ with why kept as `failure`, until it is tried again. Speaking comes from the cal
 because a reply is written before it is spoken. Playing the agent is the page's:
 `<ParticipantsAudio />` from `@stream-io/video-react-sdk`, or `call.bindAudioElement` per
 remote participant. Start from a click, since a browser plays audio and asks for the
-microphone only after one. In React, `useVoiceState(voice, selector)` from the `/react` entry
-reads it. On the call, `isMuted` and `isCameraEnabled` are what the call says, so a control of
+microphone only after one. In React, `useStateStore(voice.state, selector)` from the `/react`
+entry reads it. On the call, `isMuted` and `isCameraEnabled` are what the call says, so a control of
 the Video SDK's own moves them too.
 
 With the camera on, the agent can look through it: the page keeps a frame twice a second, and
@@ -747,7 +779,7 @@ Every object keeps what a page shows in one store, `state`, a `StateStore` from
 | `session.state` | `session`, `connection`, `turns`, `toolCalls`, `approvals`, `activity`, `failure`, `isOnCall`, `speech`, `isAwaitingSpeech` |
 | `chat.state` | `session`, `messages`, `hasOlderMessages`, `isLoaded`, `activity`, `reasoning`, `isUsed`, `failure` |
 | `voice.state` | `call`, `client`, `status`, `isMuted`, `isCameraEnabled`, `failure` |
-| `dispatch.state` | `connection`, `workerId`, `activeCount` |
+| `dispatch.state` | `connection`, `workerId`, `activeCount`, `refusal` |
 | `client.state` | `user` |
 
 Read it with `state.getLatestValue()`, and follow the part you show with a selector, which is
@@ -761,20 +793,24 @@ const stop = session.state.subscribeWithSelector(
 ```
 
 ```tsx
-import { useSessionState } from "@stream-io/stream-agents/react";
+import { useStateStore } from "@stream-io/stream-agents/react";
 
 const shown = ({ turns, approvals, failure }: SessionState) => ({ turns, approvals, failure });
 
 function Transcript({ session }: { session: Session }) {
-  const { turns, approvals, failure } = useSessionState(session, shown);
+  const { turns, approvals, failure } = useStateStore(session.state, shown);
 }
 ```
 
 Have a selector return the state's own fields: each field is the same object until it changes,
-so a selector that returns them as they are stays quiet. It may be written inline; the hooks
-subscribe once per store and use the latest one.
-`useAgentChatState`, `useVoiceState` and `useDispatchState` do the same for the other stores,
-`useAgentChatSessionState` for the session an `AgentChat` is held in,
+so a selector that returns them as they are stays quiet. Declare it outside the component, or
+memoise it: `useStateStore` is the hook of `@stream-io/state-store/react-bindings`, which
+subscribes again when it is handed another selector. It needs `use-sync-external-store`
+installed, and reads the store in the browser only: a server render of a component using it
+throws.
+It reads `chat.state`, `voice.state` and `dispatch.state` the same way. Without a selector,
+`useStateStore(session.state)` is the whole state, shown again on every change. From the same entry,
+`useAgentChatSessionState` reads the session an `AgentChat` is held in,
 and `useToolCall(session, id)` and `useTurnToolCalls(session, turnId)` read one call or one
 turn's. Outside React, `turnToolCalls(state, turn)` is a turn's calls in the order it called
 them, each as last reported.
@@ -847,9 +883,10 @@ message and the original as `cause`.
 | `voice.get().muted`, `.cameraEnabled` | `voice.state` → `isMuted`, `isCameraEnabled` |
 | `dispatch.connection.get()`, `dispatch.active`, `dispatch.workerId` | `dispatch.state` → `connection`, `activeCount`, `workerId` |
 | `client.backend.userId` | `client.state` → `user` |
-| `useSyncExternalStore(store.subscribe, store.get)` | `useSessionState(session, selector)` and its siblings |
-| `useConnection(session)`, `useToolCalls` | `useSessionState(session, selector)` |
-| `useConnection(dispatch)` | `useDispatchState(dispatch, selector)` |
+| `useSyncExternalStore(store.subscribe, store.get)` | `useStateStore(session.state, selector)` from the `/react` entry, for any `state` |
+| `useConnection(session)`, `useToolCalls` | `useStateStore(session.state, selector)` |
+| `useConnection(dispatch)` | `useStateStore(dispatch.state, selector)` |
+| `useSessionState`, `useAgentChatState`, `useVoiceState`, `useDispatchState` | `useStateStore(session.state, selector)`, and so for `chat`, `voice` and `dispatch` |
 | `SocketConnection`, `ConversationState`, `Conversation`, `ToolCalls` | gone: each is a field of a state |
 
 What reads differently, not only elsewhere:
@@ -883,8 +920,8 @@ authentication session instead.
 `AgentChat`, in the `/chat` entry point, is a conversation held in writing as Stream's AI
 components want it: the messages of the channel the router keeps it in, each reply's whole
 thinking, what the agent is doing, and asking. `agentChatTransport` hands it to an
-`AIConversationController` from `stream-chat-react-native` (and, once it has one,
-`stream-chat-react`), which keeps the rest: the question on its way, status, errors and retry.
+`AIConversationController` from `stream-chat-react` or `stream-chat-react-native`, which keeps
+the rest: the question on its way, status, errors and retry.
 
 ```ts
 import { AgentChat, agentChatTransport } from "@stream-io/stream-agents/chat";
@@ -892,7 +929,7 @@ import { AgentChat, agentChatTransport } from "@stream-io/stream-agents/chat";
 const sessions = api.agent("my-agent").sessions;
 const chat = new AgentChat({
   sessionId, // undefined for a new conversation
-  open: (id) => (id ? sessions.resume(id, { tools }) : sessions.create({ tools })),
+  open: (id) => (id ? sessions.attach(id, { tools }) : sessions.create({ tools })),
 });
 const conversation = new AIConversationController({
   transport: agentChatTransport(chat, {
@@ -980,6 +1017,70 @@ useEffect(() => {
     void chat.close();
   };
 }, [sessionId]);
+```
+
+`useAgentConversation`, from the `/react` entry, is that effect. It takes the kit's
+`fromStreamMessage` and a function that makes its controller, so this package still depends on
+neither kit, and answers the chat and the controller once they are made. Name the message type,
+`fromStreamMessage<LocalMessage>`: TypeScript reads none off a generic function, and it is the
+type of the chat's messages. stream-chat-react 14's `fromStreamMessage` is not generic: passed as
+it is, the messages are its `StreamMessage`, and
+`(message: LocalMessage, options) => fromStreamMessage(message, options)` makes them
+`LocalMessage`. Only the agent's name and `sessionId` make another conversation, so
+the options need not be memoised, and a new conversation keeps going when the app passes back the
+id its session was given. The hook closes the chat and disposes of the controller: end a
+conversation by passing another `sessionId`, or by unmounting the component, as with a React
+`key`. A chat the app closes itself is not made again. With `approver`, the controller is
+handed one that answers through `chat.decide`. The `/chat` entry still has to be imported once,
+since it is what reads the channel:
+
+```tsx
+import "@stream-io/stream-agents/chat";
+import { useAgentConversation } from "@stream-io/stream-agents/react";
+import type { LocalMessage } from "stream-chat";
+import { AIClientIdentity, AIConversationController, fromStreamMessage } from "stream-chat-react/ai-components";
+
+const agent = useAgentConversation(api.agent("my-agent"), {
+  sessionId, // undefined for a new conversation
+  tools,
+  adapt: fromStreamMessage<LocalMessage>,
+  controller: (options) => new AIConversationController(options),
+  approver: { userId: "jlahey", clientId: AIClientIdentity.installId() },
+});
+```
+
+A function that takes what the hook answers names it `AgentConversation<LocalMessage>`, which
+leaves the controller's type open.
+
+The rest of what the chat and the transport take goes through too:
+- **`session`:** what a new session is created with beside `tools`, such as `{ incognito: true }`
+  or a connector's `returnUrl`.
+- **`open`:** replaces the agent's `sessions.attach` and `sessions.create`, for an app that does
+  something first.
+- **`pageSize`:** how many messages are read at a time.
+- **`transport`:** the rest of `agentChatTransport`'s options: `images`, `reasoningEffort`,
+  `workingText` and `failedText`.
+
+`controller` is handed the chat as well, for what the app adds to the controller's options, such
+as an approver's `authorizer`:
+
+```tsx
+const agent = useAgentConversation(api.agent("my-agent"), {
+  session: { incognito: true },
+  transport: { reasoningEffort: (option) => (option?.id === "think_harder" ? "high" : undefined) },
+  adapt: fromStreamMessage<LocalMessage>,
+  controller: ({ transport, approver }, chat) =>
+    new AIConversationController({
+      transport,
+      approver: approver && {
+        ...approver,
+        authorizer: createPopupAuthorizer({ decline: async (call) => (await chat.session()).declineLogin(call.id) }),
+      },
+      // Nothing of an incognito conversation is kept to write again or edit.
+      actions: { edit: false, regenerate: false },
+    }),
+  approver: { userId: "jlahey", clientId: AIClientIdentity.installId() },
+});
 ```
 
 ## A reply as it is heard
@@ -1160,7 +1261,9 @@ A session on a call comes back from a network drop the same way: the call's audi
 Video and never stops. A router going down takes the agent off its calls, though, and a call
 dialled again on the next router would be reopened in writing, without the agent. So a call the
 router ended (closed with 1012, or found ended when it is looked up before each dial) ends here
-too, with `disconnected` and `ended`, rather than come back as something else.
+too, with `disconnected` and `ended` and no `cause`, rather than come back as something else, and a
+`VoiceSession` on it leaves the call. A 1012 ends only a call the session opened on: a chat moved
+onto a call with `startVoice()` is carried on in writing after it, as on Swift and Kotlin.
 
 The `connection` of `session.state` says where the socket is, to show a banner by:
 
@@ -1172,12 +1275,12 @@ The `connection` of `session.state` says where the socket is, to show a banner b
 | `disconnected` | It will not come back by itself. `reason` is `closed`, `detached`, `signed_out`, `ended`, `refused`, `gave_up` or `unwatched`. |
 
 ```tsx
-import { useSessionState } from "@stream-io/stream-agents/react";
+import { useStateStore } from "@stream-io/stream-agents/react";
 
 const connected = ({ connection }: SessionState) => ({ connection });
 
 function ConnectionBanner({ session }: { session: Session }) {
-  const { connection } = useSessionState(session, connected);
+  const { connection } = useStateStore(session.state, connected);
   switch (connection.kind) {
     case "reconnecting":
       return <Banner>Reconnecting… <button onClick={() => session.reconnect()}>Retry now</button></Banner>;
@@ -1199,11 +1302,13 @@ until a session opens, and `chat.subscribeToSession(connected, handler)` outside
 While the socket is away:
 
 - `responses.create`, `interrupt()` and `say()` go over HTTP, so a stop button works through a drop.
+  `say()` is server side only: from a page it throws a `ConfigurationError`, since the router
+  lets only a backend put words in the agent's mouth.
 - A tool that finishes, or an approval given, is sent once the socket is back.
 - The waits between dials double from half a second to 30 seconds, half of each random. A browser
   that comes back online, or a tab shown again, dials at once.
 - After five minutes it gives up: `disconnected` with `gave_up`, and the session ends. Carry the
-  conversation on with `sessions.resume(session.id)`. `AgentChat` does that by itself on the next
+  conversation on with `sessions.attach(session.id)`. `AgentChat` does that by itself on the next
   question.
 - A browser is never told why a socket was refused, so after each failed dial the session is
   looked up over HTTP. One the router has ended, or one this caller may no longer watch, stops
@@ -1234,7 +1339,9 @@ the person's message.
 The window is counted from the first of drops in a row: a link that takes the socket and drops it
 at once, again and again, gives up once it is out, rather than be given the whole window on each.
 The `connection` of `dispatch.state` says the same of a dispatch worker's own socket, for a
-health check, beside its `workerId` and `activeCount`.
+health check, beside its `workerId` and `activeCount`. Its `refusal` is the router's last word
+that it dropped a frame the worker sent, such as one over 5 MiB (`payload_too_large`): the
+connection stays open, and a dropped tool result fails that call.
 
 ## Sockets
 

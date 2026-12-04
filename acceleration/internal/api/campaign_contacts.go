@@ -20,10 +20,7 @@ import (
 )
 
 var (
-	errUnknownContact = APIError{
-		Type: ErrorTypeNotFound, Code: codeContactNotFound,
-		Message: "no such contact",
-	}
+	errUnknownContact   = notFound("no such contact")
 	errDuplicateContact = APIError{
 		Type: ErrorTypeConflict, Code: codeContactDuplicate,
 		Message: "another contact of the campaign has this number",

@@ -157,8 +157,10 @@ is never edited by hand.
   wrong", logged with its stack. A request that fails validation is a 400 `validation_failed`.
   Write the message and select the code as "Messages for a caller" in
   `.claude/skills/go/errors.md` tells. In short: a code tells the caller what to do, and one code
-  has one status. An existing error keeps its code and status unless the task says to change them. A resource in the path that does not exist is a 404 `not_found` (only
-  `session_not_found` keeps its own code). An incorrect field is a 400 `validation_failed`. A
+  has one status. An existing error keeps its code and status unless the task says to change them.
+  A resource in the path that does not exist is a 404 `not_found`, and a 404 has no other code. A feature that
+  the deployment does not have is a 400 `not_configured`. A wrong state is a 409: `conflict`, or a
+  code of its own when the caller must act first. An incorrect field is a 400 `validation_failed`. A
   socket error frame carries `error`, `code`, `error_type` and `doc_url`, and the `error` field of
   a resource has an `error_code` field next to it. The envelope is different from the error of
   Stream Chat on purpose: do not change it to match Chat.

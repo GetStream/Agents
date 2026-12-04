@@ -7,6 +7,7 @@ namespace GetStream\VisionAgents\Tests\Support;
 use GetStream\VisionAgents\Backend;
 use GetStream\VisionAgents\Client;
 use GetStream\VisionAgents\Json;
+use Psr\Log\NullLogger;
 use RuntimeException;
 
 /**
@@ -53,7 +54,7 @@ final class LocalRouter
      */
     public function client(string $customerId = 'examples'): Client
     {
-        return new Client(new Backend(url: $this->url, customerId: $customerId));
+        return new Client(new Backend(url: $this->url, customerId: $customerId), logger: new NullLogger());
     }
 
     /**

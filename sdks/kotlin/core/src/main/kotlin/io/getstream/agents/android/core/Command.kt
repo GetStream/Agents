@@ -12,12 +12,10 @@ import kotlinx.serialization.json.putJsonObject
  * One thing a client can do to a running conversation over its socket.
  *
  * These are the commands `readCommands` in the router accepts, but `respond`: asking is
- * [Responses.create]. Everything else a caller might want is a request rather than a frame.
+ * [Responses.create]. Nor `say`, which the router takes only from a backend, never from an end
+ * user's device. Everything else a caller might want is a request rather than a frame.
  */
 internal sealed interface Command {
-    /** Speak this without going through the model. */
-    data class Say(val text: String) : Command
-
     /**
      * Abandon the reply in flight, or the request named, which is how a request is
      * stopped wherever it got to.
@@ -60,10 +58,6 @@ internal sealed interface Command {
 }
 
 private fun Command.frame(): JsonObject = when (this) {
-    is Command.Say -> buildJsonObject {
-        put("type", "say")
-        put("text", text)
-    }
     Command.Close -> buildJsonObject { put("type", "close") }
     is Command.Interrupt -> buildJsonObject {
         put("type", "interrupt")

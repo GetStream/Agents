@@ -59,9 +59,12 @@ const newGuestsPrefix = "guests:new:"
 // createGuestUser mints a guest so somebody can talk to an agent before they sign up, or
 // gives a guest coming back a fresh token.
 //
-// Open to a page on purpose. A guest a backend had to mint is a guest that costs every
-// anonymous visitor a round trip through the customer's own servers, which is exactly the
-// integration this is meant to remove. What keeps it safe is that a guest id is not evidence
+// Called by the app's backend. Stream's hosted gateway answers a caller with no token
+// (Stream-Auth-Type: anonymous) with a 401 on every route, this one included, so a page cannot
+// mint its own guest there: it asks its backend, which mints the guest with the app's secret
+// and hands the page the token (CHA-7265). A router reached without that gateway still takes
+// the call from a page holding only the app's key, unless the app turned anonymous callers
+// off. What keeps that safe is that a guest id is not evidence
 // of who anybody is: it is the author of the guest's messages and a member of their channels,
 // so whoever shared a channel with them knows it. A token for an existing guest is only handed
 // to a caller that proves it is that guest (returningGuest); any other caller naming an id is
@@ -364,7 +367,7 @@ func (s *Server) claimGuestUser(ctx context.Context, request *claimGuestUserRequ
 		return nil, errMissingCustomer
 	}
 	if s.store == nil {
-		return nil, notFound("this deployment records no guests, so there is nothing to claim")
+		return nil, notConfigured("this deployment records no guests, so there is nothing to claim")
 	}
 	guestID := strings.TrimSpace(request.Body.GuestId)
 	userID := strings.TrimSpace(request.Body.UserId)
@@ -412,7 +415,7 @@ func (s *Server) claimGuestUser(ctx context.Context, request *claimGuestUserRequ
 	// The conversations have already moved, which is the part that matters; a membership that
 	// could not be added leaves the person able to find the conversation and unable to read
 	// it, and answering with an error would have them try again against rows already moved.
-	if err := s.addToGuestChannels(ctx, customerID, guestID, userID); err != nil {
+	if err := s.addToGuestChannels(ctx, customerID, userID); err != nil {
 		s.logger.Error("claimed a guest but could not add the account to their channels",
 			"guest", guestID, "user", userID, "error", err)
 	}
@@ -435,7 +438,7 @@ func (s *Server) claimGuestUser(ctx context.Context, request *claimGuestUserRequ
 
 // addToGuestChannels puts the real account into the transcripts the guest was talking in, so
 // the conversations a claim just moved are readable by the person they moved to.
-func (s *Server) addToGuestChannels(ctx context.Context, customerID, guestID, userID string) error {
+func (s *Server) addToGuestChannels(ctx context.Context, customerID, userID string) error {
 	if s.stream == nil {
 		return nil
 	}
@@ -524,9 +527,11 @@ func (s *Server) registerGuests(api huma.API) {
 			"for an existing guest goes only to the app's backend, to the guest's own still-valid " +
 			"token, or to the refresh_secret the guest was last handed; any other caller naming an id " +
 			"is minted a new guest.\n" +
-			"Open to a page on purpose. A guest that a backend had to mint is a guest every " +
-			"anonymous visitor costs a round trip through the customer's own servers, which is " +
-			"exactly the integration this is meant to remove. An app that has turned guests off " +
+			"Call it from the app's backend, with the app's secret. Stream's hosted gateway refuses a " +
+			"caller with no token (Stream-Auth-Type: anonymous) with a 401, so a page cannot mint its " +
+			"own guest there: it asks its backend, which mints the guest and hands the page the token " +
+			"to connect with. A router reached without that gateway also takes the call from a page " +
+			"holding only the app's key, unless the app has turned anonymous callers off. An app that has turned guests off " +
 			"refuses it, and so does a suspended organization. One address may mint 60 new guests " +
 			"of an app an hour, an IPv6 address counted by its /64; the app's backend is not counted.",
 		Extensions:    map[string]any{clientAccessibleExtension: true},

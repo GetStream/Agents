@@ -179,6 +179,12 @@ export type DispatchState = {
   readonly workerId: string | undefined;
   /** How much work this worker is handling right now: calls, messages and the calls of tools it hosts. */
   readonly activeCount: number;
+  /**
+   * The router's last word that it dropped a frame this worker sent, or undefined: its `code`,
+   * such as `payload_too_large` for one over 5 MiB, and its `message`. The connection stays
+   * open; a dropped tool result fails that call, and a dropped `done` frees its room anyway.
+   */
+  readonly refusal: { readonly code: string; readonly message: string } | undefined;
 };
 
 /** Who a client acts for, as one value: `client.state`. */

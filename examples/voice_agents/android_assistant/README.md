@@ -131,10 +131,11 @@ or newer, generated UI replies 7.18.0, and `AIConversationState` 7.19.0: `stream
   components read, and the phone keeps the choice. The agent
   writes the same UI whichever is chosen.
 - **Photos** from the composer's button, which opens the system photo picker, go with the
-  question, shrunk to 1280 pixels across and inline as JPEG data URIs (`Photos.kt`). The question
-  shows them at once; the router uploads them to the conversation's channel and writes them on
-  the person's message, where the chat shows them, and the model sees them with that question's
-  reply. From Android 9 a photo is turned the way the camera held it; before, it goes as stored.
+  question, shrunk to 1280 pixels across and inline as JPEG data URIs, which the SDK's transport
+  does. The question shows them at once; the router uploads them to the conversation's channel
+  and writes them on the person's message, where the chat shows them, and the model sees them
+  with that question's reply. From Android 9 a photo is turned the way the camera held it; before,
+  it goes as stored.
 - **Voice mode** is the waveform beside the composer. It starts voice on the open conversation,
   so the agent joins its call with the chat so far, and everything said on the call lands back in
   the chat. The chat's socket stays open and runs the tools, and a tool that asks first asks on a

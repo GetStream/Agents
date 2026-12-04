@@ -11,6 +11,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
@@ -18,14 +19,13 @@ import (
 
 // The codes the grant operations answer beside the limits' own.
 const (
-	codeInvalidExpiry  = "invalid_expiry"
-	codeTooManyGrants  = "too_many_grants"
-	codeGrantNotFound  = "grant_not_found"
+	codeInvalidExpiry  = apierr.CodeInvalidExpiry
+	codeTooManyGrants  = apierr.CodeTooManyGrants
 	longestGrant       = 366 * 24 * time.Hour
 	grantReasonMaximum = 500
 )
 
-var errNoSuchGrant = APIError{Type: ErrorTypeNotFound, Code: codeGrantNotFound, Message: "there is no such grant in the organization"}
+var errNoSuchGrant = notFound("there is no such grant in the organization")
 
 // LimitGrantState is where a grant stands.
 type LimitGrantState string
@@ -186,12 +186,14 @@ func (s *Server) registerLimitGrants(api huma.API) {
 	created := map[string]*huma.Response{"201": {Description: "The grant was made"}}
 
 	create := op("createLimitGrant", http.MethodPost, "/v1/spend/limits/grants", "Grant a subject a one-time amount past its limits",
-		"Once one of the subject's own limits is spent, in any interval, its work is admitted on the grant "+
-			"until the grant is used up, expires or is revoked; work that fits under every limit draws nothing. "+
-			"It lifts the subject's own limits only: a parent's limit, credit and the operator's spend hard "+
-			"limit still refuse. The subject must have a limit (404 no_limit); expires_at must be in the "+
-			"future and at most 366 days away (400 invalid_expiry); an organization has at most 20 live "+
-			"grants (409 too_many_grants), a used-up one not counted. The router that made it draws on it at once, the others within 5 s.",
+		"When one of the subject's own limits is spent, in any interval, the router admits its work on "+
+			"the grant. The router uses the grant until it has no amount left, expires, or somebody revokes it. "+
+			"Work that fits under each limit does not use the grant. The grant lifts only the subject's own "+
+			"limits. A limit of a parent, the credit and the spend hard limit of the operator still refuse work.\n\n"+
+			"If the subject has no limit, the router answers 409 no_limit. expires_at must be in the future "+
+			"and at most 366 days away (400 invalid_expiry). An organization has at most 20 live grants "+
+			"(409 too_many_grants). A grant that has no amount left does not count. The router that made the "+
+			"grant uses it immediately. The other routers use it within 5 s.",
 		http.StatusConflict)
 	create.DefaultStatus, create.Responses = http.StatusCreated, created
 	register(api, create, func(ctx context.Context, request *createGrantRequest) (*createdGrantResponse, error) {
@@ -313,7 +315,7 @@ func (s *Server) createGrant(ctx context.Context, organization string, billed bo
 		_, ok := policy.Resolve(limits, ref, interval)
 		return ok
 	}) {
-		return nil, APIError{Type: ErrorTypeNotFound, Code: codeNoLimit,
+		return nil, APIError{Type: ErrorTypeConflict, Code: codeNoLimit,
 			Message: "the subject has no limit, so a grant to it would never be drawn"}
 	}
 	grant := store.LimitGrant{
