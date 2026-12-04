@@ -859,6 +859,7 @@ func (s *Server) reopenedFromRow(ctx context.Context, id string) (session.Spec, 
 		return session.Spec{}, err
 	}
 	spec.KeepProject(*row)
+	spec.KeepTags(*row)
 	spec.Custom = row.Custom
 	spec.ModelOverwrites = row.ModelOverwrites
 	if row.ResumeHistory != (store.ResumeHistory{}) {
@@ -1195,6 +1196,7 @@ func forkSpec(parent session.Found, request ForkSessionRequest, config, current 
 		spec.Greeting = ""
 		spec.Title, spec.Description = row.Title, row.Description
 		spec.KeepProject(*row)
+		spec.KeepTags(*row)
 		spec.Custom, spec.ModelOverwrites = row.Custom, row.ModelOverwrites
 		spec.ConnectorSelections = selectionsOf(*row)
 		spec.ReturnURL = row.ReturnURL
