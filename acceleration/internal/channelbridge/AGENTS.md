@@ -13,9 +13,6 @@ The channel bridge (T57, AI-878). It moves messages between an external thread, 
 Slack -> POST /v1/connectors/events/{connector}/{app}   api.receiveProviderAppEvent
   api.ProviderApp: the app's record and signing secret   unknown app: 404
   Verifier.Verify with that secret                       another app's secret: 401
-  Bridge.MarkInbound(app, unread)            the messages the manifest does not read, such as a
-                                             WhatsApp voice note: last_inbound_at of their thread,
-                                             when it exists (window connectors only)
   Bridge.Deliver(app, messages)              on the request, Postgres only
     connection   store.AppConnectionByAccount(customer, connector, provider unit)
     agent        store.AgentConfigsBindingConnection: exactly one, else dropped
@@ -27,6 +24,9 @@ Slack -> POST /v1/connectors/events/{connector}/{app}   api.receiveProviderAppEv
                  delivery's forward; the message that starts its thread takes the
                  replies that waited and queues them after it, with no forward
                  wake the worker
+  Bridge.MarkInbound(app, unread)            the messages the manifest does not read, such as a
+                                             WhatsApp voice note: last_inbound_at of their thread,
+                                             when it exists (window connectors only)
   200
 inbound worker (every router)                 off the request
   wakes: at start, on wake (a message queued), on a finished write, at the first
