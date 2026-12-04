@@ -1056,6 +1056,241 @@ void main() {
       await chat.close();
     });
 
+    group('a cancelled tool call', () {
+      late Completer<void> running;
+      late Completer<bool> told;
+
+      // A tool that waits for its call to be cancelled, and says whether it reads as cancelled.
+      AgentTool waiting() => AgentTool(
+        name: 'slow',
+        description: 'Slow.',
+        run: (_) async {
+          running.complete();
+          await AgentTool.cancelled;
+          told.complete(AgentTool.isCancelled);
+          return 'too late';
+        },
+      );
+
+      setUp(() {
+        running = Completer();
+        told = Completer();
+      });
+
+      test('tells the tool when the router cancels it', () async {
+        final chat = await agents.chat(SessionOptions(tools: [waiting()]));
+        final socket = await router.socket();
+
+        socket.send('{"type":"tool_call","id":"c1","name":"slow","arguments":"{}"}');
+        await running.future;
+        socket.send('{"type":"tool_cancel","id":"c1","request_id":"","turn_id":""}');
+
+        expect(await told.future.timeout(const Duration(seconds: 5)), isTrue);
+        await chat.close();
+      });
+
+      test('is not run when its call arrives after its cancellation', () async {
+        final ran = <String>[];
+        final chat = await agents.chat(
+          SessionOptions(
+            tools: [
+              AgentTool(
+                name: 'lookup',
+                description: 'Lookup.',
+                run: (arguments) async {
+                  ran.add('${arguments['order_id']}');
+                  return 'found';
+                },
+              ),
+            ],
+          ),
+        );
+        final socket = await router.socket();
+
+        socket
+          ..send('{"type":"tool_cancel","id":"c1","request_id":"","turn_id":""}')
+          ..send(
+            '{"type":"tool_call","id":"c1","name":"lookup",'
+            r'"arguments":"{\"order_id\":\"A-1\"}"}',
+          )
+          ..send(
+            '{"type":"tool_call","id":"c2","name":"lookup",'
+            r'"arguments":"{\"order_id\":\"A-2\"}"}',
+          );
+
+        expect(await socket.next(), containsPair('tool_call_id', 'c2'));
+        expect(ran, ['A-2']);
+        await chat.close();
+      });
+
+      test('leaves the other calls running here uncancelled', () async {
+        final release = Completer<void>();
+        final chat = await agents.chat(
+          SessionOptions(
+            tools: [
+              waiting(),
+              AgentTool(
+                name: 'other',
+                description: 'Other.',
+                run: (_) async {
+                  await release.future;
+                  return AgentTool.isCancelled ? 'cancelled' : 'done';
+                },
+              ),
+            ],
+          ),
+        );
+        final socket = await router.socket();
+
+        socket
+          ..send('{"type":"tool_call","id":"c1","name":"slow","arguments":"{}"}')
+          ..send('{"type":"tool_call","id":"c2","name":"other","arguments":"{}"}');
+        await running.future;
+        socket.send('{"type":"tool_cancel","id":"c1","request_id":"","turn_id":""}');
+        await told.future;
+        release.complete();
+
+        expect(await socket.next(), containsPair('output', 'done'));
+        await chat.close();
+      });
+
+      test('tells the tool when the session closes', () async {
+        final chat = await agents.chat(SessionOptions(tools: [waiting()]));
+        final socket = await router.socket();
+
+        socket.send('{"type":"tool_call","id":"c1","name":"slow","arguments":"{}"}');
+        await running.future;
+        await chat.close();
+
+        expect(await told.future.timeout(const Duration(seconds: 5)), isTrue);
+      });
+
+      test('tells the tool when the session closes, before the router hangs up', () async {
+        final chat = await agents.chat(SessionOptions(tools: [waiting()]));
+        final socket = await router.socket();
+        bool? toldAtClose;
+        socket.onClose = () {
+          toldAtClose = told.isCompleted;
+          return socket.close(1000, 'the session ended');
+        };
+
+        socket.send('{"type":"tool_call","id":"c1","name":"slow","arguments":"{}"}');
+        await running.future;
+        await chat.close();
+
+        expect(toldAtClose, isTrue);
+      });
+
+      test('is not run when it arrives while the session closes', () async {
+        final ran = <String>[];
+        final chat = await agents.chat(
+          SessionOptions(
+            tools: [
+              AgentTool(
+                name: 'fast',
+                description: 'Fast.',
+                run: (_) async {
+                  ran.add('fast');
+                  return 'fast';
+                },
+              ),
+            ],
+          ),
+        );
+        final socket = await router.socket();
+        socket.onClose = () async {
+          socket.send('{"type":"tool_call","id":"c1","name":"fast","arguments":"{}"}');
+          await pumpEventQueue();
+          await socket.close(1000, 'the session ended');
+        };
+
+        await chat.close();
+
+        expect(ran, isEmpty);
+      });
+
+      test('tells the tool when the session detaches', () async {
+        final chat = await agents.chat(SessionOptions(tools: [waiting()]));
+        final socket = await router.socket();
+
+        socket.send('{"type":"tool_call","id":"c1","name":"slow","arguments":"{}"}');
+        await running.future;
+        await chat.detach();
+
+        expect(await told.future.timeout(const Duration(seconds: 5)), isTrue);
+      });
+
+      test('tells the tool when the socket is lost', () async {
+        final chat = await agents.chat(SessionOptions(tools: [waiting()]));
+        final socket = await router.socket();
+
+        socket.send('{"type":"tool_call","id":"c1","name":"slow","arguments":"{}"}');
+        await running.future;
+        await socket.close(4000, 'draining');
+
+        expect(await told.future.timeout(const Duration(seconds: 5)), isTrue);
+        await chat.close();
+      });
+    });
+
+    test('code outside a tool call is not cancelled', () {
+      expect(AgentTool.isCancelled, isFalse);
+    });
+
+    group('a tool failure', () {
+      // What the model is told of a tool that throws [error].
+      Future<Object?> told(Object error) async {
+        final chat = await agents.chat(
+          SessionOptions(
+            tools: [
+              AgentTool(name: 'broken', description: 'Broken.', run: (_) async => throw error),
+            ],
+          ),
+        );
+        final socket = await router.socket();
+        socket.send('{"type":"tool_call","id":"c1","name":"broken","arguments":"{}"}');
+        final result = await socket.next();
+        await chat.close();
+        return result['error'];
+      }
+
+      test('reaches the model as the error\'s message, without its type', () async {
+        expect(await told(StateError('the order service is down')), 'the order service is down');
+      });
+
+      test('reaches the model as an Exception\'s message', () async {
+        expect(await told(Exception('the order service is down')), 'the order service is down');
+      });
+
+      test('keeps the index a RangeError names', () async {
+        expect(await told(RangeError.index(5, [1, 2, 3])), contains('5'));
+      });
+
+      test('with an empty message reaches the model as the error describes itself', () async {
+        expect(await told(StateError('')), 'Bad state: ');
+      });
+
+      test('keeps the value an ArgumentError names', () async {
+        expect(await told(ArgumentError.value(-3, 'guests', 'must be positive')), contains('-3'));
+      });
+
+      test('reaches the model as an error describes itself when it keeps no message', () async {
+        expect(await told(const _Refusal()), 'the store refused the order');
+      });
+
+      test('longer than 1,024 characters is cut there, with an ellipsis', () async {
+        expect(await told(StateError('x' * 2000)), '${'x' * 1024}…');
+      });
+
+      test('of exactly 1,024 characters is sent whole', () async {
+        expect(await told(StateError('x' * 1024)), 'x' * 1024);
+      });
+
+      test('is cut before an emoji the limit falls inside', () async {
+        expect(await told(StateError('${'x' * 1023}😀 and more')), '${'x' * 1023}…');
+      });
+    });
+
     test('answering a tool does not depend on anybody reading events', () async {
       final chat = await agents.chat(
         SessionOptions(
@@ -3185,3 +3420,11 @@ final class _CopyingClient extends http.BaseClient {
 
 /// A time limit short enough that a test waiting it out stays quick.
 const _shortLimit = Duration(milliseconds: 200);
+
+/// An error that keeps no message of its own, only what it says of itself.
+final class _Refusal implements Exception {
+  const _Refusal();
+
+  @override
+  String toString() => 'the store refused the order';
+}

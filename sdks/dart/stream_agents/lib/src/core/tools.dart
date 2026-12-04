@@ -1,7 +1,11 @@
+import 'dart:async';
+
+import 'package:meta/meta.dart';
+
 import 'models.dart';
 
 /// Runs a tool. What it returns is given to the model as the result; throwing tells the model
-/// the tool failed, and why.
+/// the tool failed, and why, in the error's message.
 typedef ToolHandler = Future<String> Function(Map<String, Object?> arguments);
 
 /// Runs a tool that shows pictures as well as words, as [ToolHandler] does.
@@ -63,7 +67,10 @@ final class AgentTool {
   final Map<String, Object?>? parameters;
 
   /// Runs the tool. What it returns is given to the model as the result; throwing tells the
-  /// model the tool failed, and why.
+  /// model the tool failed, and why, in the error's message.
+  ///
+  /// A call the router no longer waits for is cancelled: read [isCancelled] or [cancelled]
+  /// to stop there.
   final ToolOutputHandler run;
 
   /// What a call is doing, in words for the people in the conversation, such as "Checking
@@ -76,6 +83,34 @@ final class AgentTool {
   /// What a person is asked before each call runs, or null to run every call straight away.
   /// A call that asks waits in `AgentSession.approvals` until `AgentSession.decide` answers it.
   final ToolApproval? approval;
+
+  /// Whether the call this code runs for was cancelled.
+  ///
+  /// A call is cancelled when the router no longer waits for it, because its timeout passed
+  /// or the person interrupted it, and when its session closes, detaches, is deleted or loses
+  /// its socket. Nothing [run] returns or throws after that is sent. False outside a call's
+  /// [run].
+  static bool get isCancelled => _currentCall?.isCompleted ?? false;
+
+  /// Completes once the call this code runs for is cancelled, as [isCancelled] says.
+  ///
+  /// Hand it to what the tool waits on, so the wait ends with the call:
+  ///
+  ///     final response = await client.send(
+  ///       http.AbortableRequest('GET', uri, abortTrigger: AgentTool.cancelled),
+  ///     );
+  ///
+  /// The call is the one whose [run] this code runs in, across its awaits. Code [run] did not
+  /// start, such as a listener added before the call, runs outside it and gets a future that
+  /// never completes, as code outside any call does.
+  static Future<void> get cancelled {
+    final call = _currentCall;
+    if (call == null) {
+      // Outside a tool call: nothing ever cancels it.
+      return Completer<void>().future;
+    }
+    return call.future;
+  }
 
   /// A tool whose arguments [fromJson] reads into a [T] before [run] gets them.
   ///
@@ -125,6 +160,59 @@ final class AgentTool {
     },
     'required': required,
   };
+}
+
+/// The cancellation of the call whose `run` the current code runs in, null outside one.
+Completer<void>? get _currentCall => Zone.current[_callKey] as Completer<void>?;
+
+/// The zone value [runCall] keeps a call's cancellation under.
+final _callKey = Object();
+
+/// Runs [body] as the call [cancellation] cancels, which [AgentTool.isCancelled] and
+/// [AgentTool.cancelled] read, across its awaits.
+@internal
+R runCall<R>(Completer<void> cancellation, R Function() body) =>
+    runZoned(body, zoneValues: {_callKey: cancellation});
+
+/// The most of a tool's failure the model is told, in UTF-16 code units.
+const _mostFailureUnits = 1024;
+
+/// What the model is told of a tool failing with [error]: the error's message, cut to 1,024
+/// characters.
+///
+/// The message is what the error was made with, without the type that `toString()` puts in
+/// front of it ("Bad state: "), since the model reads it and may say it to the person. An
+/// error with no message, or an empty one, or whose `toString()` adds more than its type, such
+/// as a [RangeError]'s index or an [ArgumentError]'s value, is told as `toString()` says it:
+/// an empty error would tell the model the tool worked.
+@internal
+String toolFailure(Object error) {
+  final message = switch (error) {
+    StateError(:final message) => message,
+    UnsupportedError(:final message) => message,
+    FormatException(source: null, offset: null, :final message) => message,
+    ArgumentError(name: null, invalidValue: null, message: final String message)
+        when error is! RangeError =>
+      message,
+    AssertionError(message: final String message) => message,
+    Exception() when '$error'.startsWith('Exception: ') => '$error'.substring('Exception: '.length),
+    _ => null,
+  };
+  return _clipped(message == null || message.isEmpty ? '$error' : message);
+}
+
+/// [text], cut to [_mostFailureUnits] with an ellipsis where it was cut, never between the two
+/// halves of a character such as an emoji.
+String _clipped(String text) {
+  if (text.length <= _mostFailureUnits) {
+    return text;
+  }
+  var end = _mostFailureUnits;
+  // The first half of a surrogate pair.
+  if (text.codeUnitAt(end - 1) & 0xFC00 == 0xD800) {
+    end -= 1;
+  }
+  return '${text.substring(0, end)}…';
 }
 
 /// What a tool gives the model: words, and pictures beside them, such as a photo the person

@@ -19,6 +19,20 @@
   `turn`, `customData` and `turnId`.
 - `VoiceSession.agentState` - what the agent is doing on the call, for `AIVoiceGlowView` and
   `AIVoiceWaveView`.
+✅ Added
+
+- `AgentTool.isCancelled` and `AgentTool.cancelled` - whether the call a tool's `run` is running
+  for was cancelled, and a future that completes when it is, to pass to what the tool waits on
+  (`http.AbortableRequest(abortTrigger: AgentTool.cancelled)`). A call is cancelled when the
+  router stops waiting for it, its timeout passed or the person interrupted it, and when its
+  session closes, detaches, is deleted or loses its socket. Before, the tool ran to the end and
+  its result was thrown away.
+
+🐞 Fixed
+
+- A tool that threw told the model the error's `toString()`, so a `StateError('the order service
+  is down')` reached it as "Bad state: the order service is down". The model is now told the
+  error's message alone, cut to 1,024 characters with an ellipsis.
 
 ## 0.8.0
 
