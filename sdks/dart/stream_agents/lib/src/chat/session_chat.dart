@@ -25,10 +25,11 @@ extension SessionChat on AgentSession {
   /// It opens on the client handed over with `useChat`, or else on one built here and
   /// connected with the agents' key, user and token, which every session then shares. A text
   /// or voice session keeps one unless it is incognito. Asking an incognito one throws a
-  /// [ConfigurationException], and so does no key or no user set, a client connected as
-  /// somebody other than the user `setUser` named or still connected once no user is set, since
-  /// the conversation is not theirs, and a built client disconnected while it opens, by signing
-  /// out, another user or [StreamAgents.disconnect].
+  /// [ConfigurationException]. So does building a client here with no key or no user set, and a
+  /// built client disconnected while it opens, by signing out, another user or
+  /// [StreamAgents.disconnect]. A client handed over needs no key, but one connected as somebody
+  /// other than the user `setUser` named, or still connected once no user is set, throws it too,
+  /// since the conversation is not theirs.
   Future<stream.Channel> chat() async {
     final cid = session.conversationId;
     final colon = cid.indexOf(':');
