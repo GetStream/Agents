@@ -85,6 +85,21 @@ func (r *ChannelThreads) Link(ctx context.Context, thread *ChannelThread) (creat
 	return thread.ChannelID == proposed, nil
 }
 
+// MarkInbound records a message on the external thread a customer's provider unit has under
+// threadKey as the thread's last inbound one, as Link does. It links nothing: a thread with no
+// channel stays without one.
+func (r *ChannelThreads) MarkInbound(ctx context.Context, customerID, connectorID, providerUnitID, threadKey string) error {
+	_, err := r.store.global.NewUpdate().Model((*ChannelThread)(nil)).
+		Set("last_inbound_at = ?", time.Now().UTC().Truncate(time.Microsecond)).
+		Where("customer_id = ? AND connector_id = ? AND provider_unit_id = ? AND thread_key = ?",
+			customerID, connectorID, providerUnitID, threadKey).
+		Exec(ctx)
+	if err != nil {
+		return stack.Wrap(fmt.Errorf("store: mark channel thread inbound: %w", err))
+	}
+	return nil
+}
+
 // Get returns the external thread linked to a thread channel, or ErrNoChannelThread.
 func (r *ChannelThreads) Get(ctx context.Context, channelID string) (ChannelThread, error) {
 	if channelID == "" {

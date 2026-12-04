@@ -462,9 +462,9 @@ func (s *WhatsAppChannelSuite) TestAReplyPastTheWindowIsNotSent() {
 func (s *WhatsAppChannelSuite) TestATaskPastTheWindowWhoseTemplateLookupFailsIsTriedAgain() {
 	task, channel := s.templateTask(s.digits(), "16505551234", confirmationTemplate)
 	s.pastTheWindow(channel)
-	// Reachable reads the line's connection twice, the session's connectors once, and the
+	// Reachable reads the line's connection once, the session's connectors once, and the
 	// template lookup (Bridge.Templates) next.
-	s.failQueriesAfter("id = '"+s.config.Connectors[0].Connection.ConnectionID+"'", 3, 1)
+	s.failQueriesAfter("id = '"+s.config.Connectors[0].Connection.ConnectionID+"'", 2, 1)
 
 	_, _, err := s.deliverTask(task)
 
@@ -473,4 +473,151 @@ func (s *WhatsAppChannelSuite) TestATaskPastTheWindowWhoseTemplateLookupFailsIsT
 	s.False(errors.As(err, &failure) && failure.Final, "a final failure: %v", err)
 	s.Zero(s.scheduledTurns())
 	s.Contains(s.logged.String(), "could not read the WhatsApp templates of a thread's line")
+}
+
+// awayOn has the person write on unit, waits for the agent's answer, and leaves their last message
+// 25 hours old. It returns the thread channel.
+func (s *WhatsAppChannelSuite) awayOn(unit, person string) string {
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(unit, person, "Hi")))
+	channel := s.threadChannel(person)
+	s.took(1)
+	s.pastTheWindow(channel)
+	return channel
+}
+
+// followUp sends a reply on channel, as a backend's follow-up is sent, and returns why it did not
+// go out.
+func (s *WhatsAppChannelSuite) followUp(channel string) error {
+	return s.bridge.(*channelbridge.Bridge).Send(conversation.FinishedReply{Customer: s.customerID(),
+		CID: chatlog.ChannelType + ":" + channel, MessageID: store.NewID(), Text: "Your appointment is confirmed"})
+}
+
+// A voice note is a message Meta's window opens on, though the manifest does not read it, so the
+// next reply goes out. Defect caught: the router's window moved only by a message it reads, so
+// the reply is dropped where Meta would have taken it.
+func (s *WhatsAppChannelSuite) TestAVoiceNotePastTheWindowLetsTheNextReplyOut() {
+	person := s.digits()
+	channel := s.awayOn(s.unit, person)
+	voice := s.message(person, "audio")
+	voice["audio"] = map[string]any{"mime_type": "audio/ogg; codecs=opus", "sha256": "c3ludGhldGlj", "id": s.digits(), "voice": true}
+	s.Require().Equal(http.StatusOK, s.deliver(s.delivery(s.unit, voice)))
+
+	s.Require().NoError(s.followUp(channel))
+	s.Equal("Your appointment is confirmed", s.took(2)[1].text)
+}
+
+// A sticker and a location open the window too, each on its own. Defect caught: only some of the
+// kinds the manifest does not read moving the window.
+func (s *WhatsAppChannelSuite) TestAStickerOrALocationPastTheWindowLetsTheNextReplyOut() {
+	person := s.digits()
+	channel := s.awayOn(s.unit, person)
+	sticker := s.message(person, "sticker")
+	sticker["sticker"] = map[string]any{"mime_type": "image/webp", "sha256": "c3ludGhldGlj", "id": s.digits(), "animated": false}
+	s.Require().Equal(http.StatusOK, s.deliver(s.delivery(s.unit, sticker)))
+	s.Require().NoError(s.followUp(channel))
+	s.pastTheWindow(channel)
+	location := s.message(person, "location")
+	location["location"] = map[string]any{"latitude": 37.48, "longitude": -122.15, "name": "Dental Co"}
+	s.Require().Equal(http.StatusOK, s.deliver(s.delivery(s.unit, location)))
+
+	s.Require().NoError(s.followUp(channel))
+	s.Len(s.took(3), 3)
+}
+
+// A video without a caption is a kind the manifest has, and it skips the message for its empty
+// text. It still opens the window. Defect caught: a kind that the manifest knows but skips left out.
+func (s *WhatsAppChannelSuite) TestAVideoWithoutACaptionPastTheWindowLetsTheNextReplyOut() {
+	person := s.digits()
+	channel := s.awayOn(s.unit, person)
+	s.Require().Equal(http.StatusOK, s.deliver(s.delivery(s.unit, s.captioned(person, "video", ""))))
+
+	s.Require().NoError(s.followUp(channel))
+	s.Len(s.took(2), 2)
+}
+
+// A tap on a line still on revision 3, which reads no tap, opens the window, and its drop is
+// logged at info, since every line made before revision 4 drops taps. Defects caught: the reply
+// dropped, and a WARN for normal traffic.
+func (s *WhatsAppChannelSuite) TestATapOnARevision3LinePastTheWindowLetsTheNextReplyOut() {
+	s.pinTo(3)
+	person := s.digits()
+	channel := s.awayOn(s.unit, person)
+	s.Require().Equal(http.StatusOK, s.deliver(s.delivery(s.unit, s.tap(person, "Yes", "Yes"))))
+
+	s.Require().NoError(s.followUp(channel))
+	s.Len(s.took(2), 2)
+	s.Contains(s.logged.String(), `level=INFO msg="dropped an inbound message the revision of its connection does not read"`)
+	s.NotContains(s.logged.String(), `level=WARN msg="dropped an inbound message the revision of its connection does not read"`)
+}
+
+// A tap on a line without a waba_id goes to the unhandled destinations, and still opens the
+// window. Defect caught: the reply dropped after a tap the agent does not take.
+func (s *WhatsAppChannelSuite) TestATapOnALineWithoutAWABAIDPastTheWindowLetsTheNextReplyOut() {
+	person := s.digits()
+	channel := s.awayOn(s.unit, person)
+	s.Require().Equal(http.StatusOK, s.deliver(s.delivery(s.unit, s.tap(person, "APPT_CONFIRM_77", "Confirm"))))
+
+	s.Require().NoError(s.followUp(channel))
+	s.Len(s.took(2), 2)
+}
+
+// A message whose window the store cannot record is answered 500, so Meta delivers it again:
+// a voice note the manifest does not read, a tap on a line without a waba_id, and a tap on a
+// revision-3 line. Defect caught: the failure dropped, so the window stays closed and the next
+// reply is lost.
+func (s *WhatsAppChannelSuite) TestAMessageWhoseWindowCannotBeRecordedIsDeliveredAgain() {
+	person := s.digits()
+	s.awayOn(s.unit, person)
+	voice := s.message(person, "audio")
+	voice["audio"] = map[string]any{"mime_type": "audio/ogg; codecs=opus", "sha256": "c3ludGhldGlj", "id": s.digits(), "voice": true}
+	s.failQueries(`UPDATE "channel_threads"`)
+
+	s.Equal(http.StatusInternalServerError, s.deliver(s.delivery(s.unit, voice)))
+	s.Equal(http.StatusInternalServerError, s.deliver(s.delivery(s.unit, s.tap(person, "Yes", "Yes"))))
+	s.pinTo(3)
+	s.Equal(http.StatusInternalServerError, s.deliver(s.delivery(s.unit, s.tap(person, "Yes", "Yes"))))
+}
+
+// The control: a delivery report is Meta's news about the agent's own message, not the person
+// writing, so the window stays closed and the reply is dropped with an info line that names the
+// thread. Defect caught: any webhook on the number moving the window, so Meta refuses the reply.
+func (s *WhatsAppChannelSuite) TestADeliveryReportPastTheWindowKeepsItClosed() {
+	person := s.digits()
+	channel := s.awayOn(s.unit, person)
+	statuses := []byte(`{"object":"whatsapp_business_account","entry":[{"id":"1","changes":[{"field":"messages","value":{` +
+		`"messaging_product":"whatsapp","metadata":{"display_phone_number":"15550783881","phone_number_id":"` + s.unit + `"},` +
+		`"statuses":[{"id":"wamid.out","status":"read","timestamp":"1749416383","recipient_id":"` + person + `"}]}}]}]}`)
+	s.Require().Equal(http.StatusOK, s.deliver(statuses))
+
+	s.ErrorIs(s.followUp(channel), channelbridge.ErrOutsideWindow)
+	s.Never(func() bool { return len(s.meta.sent()) > 1 }, dropped, 20*time.Millisecond)
+	s.Contains(s.logged.String(), `level=INFO msg="dropped a reply past the reply window of its thread" connector=whatsapp app_id=`+
+		s.customerID()+` connection=`+s.connection.ID+` channel=`+channel)
+}
+
+// A config whose bindings list no template reads no store when a session opens on a WhatsApp
+// thread. Defect caught: every session open reading the thread and the connection for nothing.
+func (s *WhatsAppChannelSuite) TestALineWithoutTemplatesReadsNoStore() {
+	s.failQueries("channel_threads")
+
+	templates, err := s.bridge.(*channelbridge.Bridge).Templates(context.Background(), s.customerID(), "thread-"+s.utils.uuid(), s.config.Connectors)
+
+	s.NoError(err)
+	s.Empty(templates)
+}
+
+// Past the window, a line whose connection has no waba_id can send no template, so the run ends
+// outside_window for good without reading the config, as before templates. Defect caught: the
+// config read first, so a store that fails it has the run tried again.
+func (s *WhatsAppChannelSuite) TestATaskPastTheWindowOnALineWithoutAWABAReadsNoConfig() {
+	task, channel := s.templateTask("", "16505551234", confirmationTemplate)
+	s.pastTheWindow(channel)
+	// The update drops the config from the cache, so a read would reach Postgres.
+	s.Require().NoError(s.store.AgentConfigs.Update(context.Background(), &s.config))
+	s.failQueries(`FROM "agent_configs"`)
+
+	_, _, err := s.deliverTask(task)
+
+	s.failedAs(err, scheduling.ReasonOutsideWindow, true)
+	s.Zero(s.scheduledTurns())
 }

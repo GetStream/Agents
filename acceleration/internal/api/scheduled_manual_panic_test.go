@@ -20,7 +20,7 @@ import (
 // dereference anywhere in a delivery would.
 type panickingBridge struct{ ChannelBridge }
 
-func (panickingBridge) Reachable(context.Context, store.ChannelThread, []store.ConnectorBinding) (bool, error) {
+func (panickingBridge) Reachable(context.Context, store.ChannelThread, func(context.Context) ([]store.ConnectorBinding, error)) (bool, error) {
 	panic("a delivery that could not go on")
 }
 

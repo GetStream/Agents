@@ -32,10 +32,12 @@ var (
 // as a scheduled task's, is refused before the turn that writes it is paid for. It checks that
 // the connection still exists (store.ErrNoConnectorConnection), then what Reply checks
 // (refusesReply), then the provider's window (ErrOutsideWindow, pastWindow).
-// bindings are the connector bindings of the agent that would write the reply. Past the window
+// bindings reads the connector bindings of the agent that would write the reply. Past the window
 // the thread is still reachable when the bindings let the agent send a template (Templates), and
-// templateOnly is then true: only a template reaches the person.
-func (b *Bridge) Reachable(ctx context.Context, thread store.ChannelThread, bindings []store.ConnectorBinding) (templateOnly bool, err error) {
+// templateOnly is then true: only a template reaches the person. Reachable calls bindings only
+// then, and only on a connection with a waba_id, since most lines send no template and the read
+// can fail.
+func (b *Bridge) Reachable(ctx context.Context, thread store.ChannelThread, bindings func(context.Context) ([]store.ConnectorBinding, error)) (templateOnly bool, err error) {
 	connection, err := b.store.ConnectorConnections.Get(ctx, thread.CustomerID, thread.ConnectionID)
 	if err != nil {
 		return false, err
@@ -47,7 +49,14 @@ func (b *Bridge) Reachable(ctx context.Context, thread store.ChannelThread, bind
 	if err != nil || !windowClosed(thread, resolved) {
 		return false, err
 	}
-	if len(lineTemplates(connection, bindings)) == 0 {
+	if connection.Inputs[WABAInput] == "" {
+		return false, stack.Wrap(ErrOutsideWindow)
+	}
+	listed, err := bindings(ctx)
+	if err != nil {
+		return false, err
+	}
+	if len(lineTemplates(connection, listed)) == 0 {
 		return false, stack.Wrap(ErrOutsideWindow)
 	}
 	return true, nil

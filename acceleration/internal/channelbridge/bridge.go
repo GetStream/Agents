@@ -456,6 +456,26 @@ func (b *Bridge) Deliver(ctx context.Context, app store.ConnectorOAuthClient, me
 	return answered, nil
 }
 
+// MarkInbound records that the person wrote on the thread of each message no agent answers. The
+// events route hands it the messages its manifest does not read (core.VerifiedEvent.Unread), and
+// take hands it the ones it drops. Meta's customer service window opens again on any message the
+// person sends («When a WhatsApp user messages you or calls you, a 24-hour timer called a
+// customer service window starts»,
+// https://developers.facebook.com/documentation/business-messaging/whatsapp/messages/send-messages),
+// so after a voice note the agent's next reply is inside the window. Only a connector with a
+// window keeps the time, and only on a thread that already exists.
+func (b *Bridge) MarkInbound(ctx context.Context, app store.ConnectorOAuthClient, messages []core.InboundMessage) error {
+	for _, message := range messages {
+		if episodeSources[message.ConnectorID].window == 0 {
+			continue
+		}
+		if err := b.store.ChannelThreads.MarkInbound(ctx, app.CustomerID, message.ConnectorID, message.ProviderUnitID, message.ThreadKey); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // inboundRow is the queue row of a message in thread, due now.
 func inboundRow(thread store.ChannelThread, config store.AgentConfig, message core.InboundMessage, forward *store.ChannelInboundForward) store.ChannelInbound {
 	return store.ChannelInbound{
@@ -631,6 +651,8 @@ func (b *Bridge) reply(parent context.Context, reply conversation.FinishedReply)
 	// (https://developers.facebook.com/documentation/business-messaging/whatsapp/support/error-codes),
 	// so the reply is not sent. Only a template reaches the person then (SendTemplate).
 	if windowClosed(thread, out.resolved) {
+		b.logger.Info("dropped a reply past the reply window of its thread", "connector", thread.ConnectorID,
+			"app_id", thread.CustomerID, "connection", thread.ConnectionID, "channel", thread.ChannelID)
 		return stack.Wrap(ErrOutsideWindow)
 	}
 	text := withFiles(reply.Text, reply.Files)
@@ -757,12 +779,17 @@ func (b *Bridge) take(ctx context.Context, app store.ConnectorOAuthClient, messa
 		// The events route reads with the latest revision, so a message only a newer revision
 		// reads, such as WhatsApp's photo by its caption (revision 2, AI-2133) on a connection
 		// still on revision 1, is one this connection does not take. Delivering it again finds
-		// the same revision, so it is dropped, not answered 500. It is a warn, not an info: the
-		// same drop is a pinned revision reading the message with another thread key or id.
-		b.logger.Warn("dropped an inbound message the revision of its connection does not read",
+		// the same revision, so it is dropped, not answered 500. A kind the revision does not
+		// read is normal traffic until the connection moves to the latest revision, so it is an
+		// info. A revision that reads the message with another thread key or id is a warn.
+		level := slog.LevelWarn
+		if errors.Is(err, errUnreadKind) {
+			level = slog.LevelInfo
+		}
+		b.logger.Log(ctx, level, "dropped an inbound message the revision of its connection does not read",
 			"connector", message.ConnectorID, "app_id", app.CustomerID, "connection", connection.ID,
 			"revision", connection.DefinitionRevision)
-		return store.ChannelThread{}, store.AgentConfig{}, nil, nil
+		return store.ChannelThread{}, store.AgentConfig{}, nil, b.MarkInbound(ctx, app, []core.InboundMessage{*message})
 	}
 	if err != nil {
 		return store.ChannelThread{}, store.AgentConfig{}, nil, err
@@ -774,7 +801,7 @@ func (b *Bridge) take(ctx context.Context, app store.ConnectorOAuthClient, messa
 	if !read.TakenBy(connection.Inputs) {
 		b.logger.Info("dropped an inbound message of a kind its connection lacks an input for",
 			"connector", message.ConnectorID, "app_id", app.CustomerID, "connection", connection.ID, "input", read.Requires)
-		return store.ChannelThread{}, store.AgentConfig{}, nil, nil
+		return store.ChannelThread{}, store.AgentConfig{}, nil, b.MarkInbound(ctx, app, []core.InboundMessage{*message})
 	}
 	// A message that does not speak to the connection's own account, such as one in a Slack
 	// channel that does not mention the bot, starts no thread: it is answered only on a
@@ -948,17 +975,29 @@ func (b *Bridge) read(connection store.ConnectorConnection, definition store.Con
 	if err != nil {
 		return core.ChannelMessage{}, core.MessageRule{}, stack.Wrap(err)
 	}
+	same := func(found core.InboundMessage) bool {
+		return found.ProviderMessageID == message.ProviderMessageID && found.ThreadKey == message.ThreadKey
+	}
 	for _, found := range read.Messages {
-		if found.ProviderMessageID == message.ProviderMessageID && found.ThreadKey == message.ThreadKey {
+		if same(found.InboundMessage) {
 			return found, definition.Manifest.Channel.Messages, nil
 		}
 	}
+	notRead := errNotRead
+	if slices.ContainsFunc(read.Unread, same) {
+		notRead = errUnreadKind
+	}
 	return core.ChannelMessage{}, core.MessageRule{}, stack.Wrap(fmt.Errorf("channelbridge: revision %d of %s does not read message %s the way the event's did: %w",
-		connection.DefinitionRevision, connection.ConnectorID, message.ProviderMessageID, errNotRead))
+		connection.DefinitionRevision, connection.ConnectorID, message.ProviderMessageID, notRead))
 }
 
-// errNotRead is a message the revision of its connection does not read as the event's did.
-var errNotRead = errors.New("not read by the connection's revision")
+var (
+	// errNotRead is a message the revision of its connection does not read as the event's did.
+	errNotRead = errors.New("not read by the connection's revision")
+	// errUnreadKind is a message of a kind the revision of its connection does not read at all,
+	// such as a tap on a connection still on WhatsApp's revision 3.
+	errUnreadKind = fmt.Errorf("%w: its kind is not one the revision reads", errNotRead)
+)
 
 // streamThread is where writeInto writes a thread's message: the Stream client of the thread's
 // app and the message's author, a user of it.
