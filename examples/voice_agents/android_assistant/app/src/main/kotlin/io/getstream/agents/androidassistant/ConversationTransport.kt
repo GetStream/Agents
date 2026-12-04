@@ -4,6 +4,7 @@ import android.content.Context
 import io.getstream.agents.android.core.AgentMessage
 import io.getstream.agents.android.core.AgentSession
 import io.getstream.agents.android.core.AgentTransport
+import io.getstream.agents.android.core.AgentsException
 import io.getstream.chat.android.ai.compose.conversation.AIConversationFeed
 import io.getstream.chat.android.ai.compose.conversation.AIConversationRequest
 import io.getstream.chat.android.ai.compose.conversation.AIConversationTransport
@@ -56,8 +57,16 @@ class ConversationTransport(
         opened.value?.stop()
     }
 
+    /**
+     * Loads older messages. Their failing is [LoadFailed], which the screen shows apart from a
+     * question that went unanswered: Chat failing to connect on a first question is that.
+     */
     override suspend fun loadOlderMessages() {
-        opened.value?.loadOlderMessages()
+        try {
+            opened.value?.loadOlderMessages()
+        } catch (e: AgentsException.ChatFailed) {
+            throw LoadFailed(e.message.orEmpty())
+        }
     }
 
     /** Answers a tool call's question from the card that shows it. See [AgentTransport.decide]. */
@@ -80,3 +89,6 @@ class ConversationTransport(
         }
     }
 }
+
+/** Older messages could not load. */
+class LoadFailed(message: String) : Exception(message)
