@@ -49,7 +49,7 @@ func (b *Bridge) Reachable(ctx context.Context, thread store.ChannelThread, bind
 	if err != nil || !windowClosed(thread, resolved) {
 		return false, err
 	}
-	if connection.Inputs[WABAInput] == "" {
+	if !sendsTemplates(connection) {
 		return false, stack.Wrap(ErrOutsideWindow)
 	}
 	listed, err := bindings(ctx)
