@@ -435,7 +435,8 @@ final class AgentSession {
   ///
   /// Meanwhile nothing is let go: readers of [events] keep reading, calls waiting for the person
   /// keep waiting, and tools running keep running, what they return sent once it is back. Every
-  /// result the router has not said it settled is sent again on the socket that opens.
+  /// result the router has not said it settled is sent again on the socket that opens. An error
+  /// from the app's token provider that is not an [Exception] stops following the session.
   Future<void> _reconnect({required bool call}) async {
     _phase = _Phase.reconnecting;
     _isConnected.value = false;
@@ -477,6 +478,11 @@ final class AgentSession {
       } on Exception {
         // No token to be had, such as with no network: tried again.
         continue;
+      } on Object catch (error) {
+        // An error, rather than an exception, from the app's token provider is a mistake no
+        // later attempt gets past.
+        _gaveUp(AgentsException.reporting(error));
+        return;
       }
       if (events == null) return;
       if (!current()) {
@@ -508,6 +514,10 @@ final class AgentSession {
       return false;
     } on Exception {
       return true;
+    } on Object catch (error) {
+      // An error from the app's token provider, which no later look-up gets past.
+      _gaveUp(AgentsException.reporting(error));
+      return false;
     }
     if (now.state == SessionState.ended) {
       if (_phase == _Phase.reconnecting) _stopFollowing(null);
@@ -1077,7 +1087,8 @@ final class AgentSession {
     if (event.kind == AgentEventKind.resumed && event['complete'] == false) {
       // The router may have restarted, and then has none of the calls these ask about: allowing
       // one would run it for nothing. The ones it still waits on it asks about again after this,
-      // and they wait here again. Nor would it take a result sent again.
+      // and they wait here again. Nor would it take a result sent again: those resent on opening
+      // are answered `tool_result_ignored`, and none is kept for the next drop.
       _approvals.value = const [];
       _kept.clear();
     }

@@ -1,7 +1,8 @@
 // core, chat and rtc are kept apart inside the package: each area is self-contained under
 // lib/src/<area> and test/<area>, chat stays pure Dart, core uses Flutter only to watch the app
-// and the network, and the only way in from another area is its barrel. These tests keep that true: they read the directives of every file under
-// lib/ and test/ and fail on one that reaches where it should not.
+// and the network, and the only way in from another area is its barrel. These tests keep that
+// true: they read the directives of every file under lib/ and test/ and fail on one that reaches
+// where it should not.
 import 'dart:io';
 
 import 'package:test/test.dart';
@@ -36,11 +37,17 @@ const _portable = [
   'package:web_socket/',
 ];
 
-/// What each area kept to a list may import besides its own files: core adds Flutter and its
-/// connectivity plugin, which tell it when the app is in the background or the device offline.
+/// What each area kept to a list may import besides its own files.
 const _pureDart = {
-  'core': [..._portable, 'package:flutter/', 'package:connectivity_plus/'],
+  'core': _portable,
   'chat': [..._portable, 'package:stream_chat/', 'package:stream_agents/src/core/core.dart'],
+};
+
+/// What single files may import besides their area's list: the device watch reads Flutter and
+/// its connectivity plugin, which tell core when the app is in the background or the device
+/// offline. No other file of core imports Flutter.
+const _perFile = {
+  'lib/src/core/device_watch.dart': ['package:flutter/', 'package:connectivity_plus/'],
 };
 
 /// What a pure-Dart area's tests keep out, so they would run without Flutter: Flutter itself,
@@ -148,7 +155,10 @@ void main() {
           final wrong = [
             for (final MapEntry(key: path, value: uris) in files.entries)
               for (final uri in uris)
-                if (uri.contains(':') && !allowed.any(uri.startsWith)) '$path: $uri',
+                if (uri.contains(':') &&
+                    !allowed.any(uri.startsWith) &&
+                    !(_perFile[path] ?? const []).any(uri.startsWith))
+                  '$path: $uri',
           ];
           expect(wrong, isEmpty);
         });

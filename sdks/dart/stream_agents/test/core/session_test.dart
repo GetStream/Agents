@@ -3064,6 +3064,73 @@ void main() {
           await chat.close();
         });
 
+        test('a token provider that fails with an error stops it, with no attempt after', () async {
+          var minted = false;
+          final keyed = StreamAgents(url: router.url, apiKey: 'key')
+            ..setUser(
+              const StreamUser(id: 'ada'),
+              token: () async {
+                if (minted) throw StateError('the app lost its token store');
+                minted = true;
+                return 'tok-1';
+              },
+            );
+          addTearDown(keyed.close);
+          final chat = await keyed.chat();
+          final first = await router.socket();
+          // Refused for its token, so a fresh one is asked for.
+          router.refuseSockets = true;
+
+          first.drop();
+
+          await until(() => chat.hasStopped);
+          expect(
+            chat.failure.value,
+            isA<TransportException>().having((e) => e.cause, 'cause', isA<StateError>()),
+          );
+          final attempts = router.upgrades.length;
+          // Long enough for another attempt, which would follow at once.
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+          expect(router.upgrades, hasLength(attempts));
+        });
+
+        test(
+          'a call whose look-up meets a token provider error stops, with no attempt after',
+          () async {
+            var minted = false;
+            final keyed = StreamAgents(url: router.url, apiKey: 'key')
+              ..setUser(
+                const StreamUser(id: 'ada'),
+                token: () async {
+                  if (minted) throw StateError('the app lost its token store');
+                  minted = true;
+                  return 'tok-1';
+                },
+              );
+            addTearDown(keyed.close);
+            router
+              ..answer('POST /v1/agents/sessions', Answer(201, sessionJson(callId: 's1')))
+              // Refused for its token, so a fresh one is asked for.
+              ..answer(
+                'GET /v1/agents/sessions/s1',
+                Answer(401, errorJson('authentication', 'invalid_token', 'token expired')),
+              );
+            final call = await keyed.chat();
+            final first = await router.socket();
+
+            first.drop();
+
+            await until(() => call.hasStopped);
+            expect(
+              call.failure.value,
+              isA<TransportException>().having((e) => e.cause, 'cause', isA<StateError>()),
+            );
+            // Long enough for another attempt, which would follow at once.
+            await Future<void>.delayed(const Duration(milliseconds: 200));
+            expect(router.upgrades, hasLength(1));
+          },
+        );
+
         test('is dialled once more with a fresh token before it is looked up', () async {
           var tokens = 0;
           final keyed = StreamAgents(url: router.url, apiKey: 'key')
