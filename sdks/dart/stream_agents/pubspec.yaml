@@ -21,9 +21,13 @@ dependencies:
   web_socket: ^1.0.1
   # chat. Pure Dart, like core.
   stream_chat: ^10.4.0
+  # ai: the transport Stream Chat's AI components reach a session through, and the agent's state
+  # on a call (rtc), as they show it.
+  stream_chat_flutter_ai: ^0.3.0
   # rtc
   stream_video_flutter: ^1.6.0
-  # Makes the camera's pictures into the JPEGs the agent is sent, in pure Dart.
+  # Makes the camera's pictures, and the photos a question is asked with (ai), into the JPEGs the
+  # agent is sent, in pure Dart.
   image: ^4.12.0
 
 dev_dependencies:

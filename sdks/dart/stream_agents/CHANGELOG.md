@@ -1,3 +1,25 @@
+## Upcoming
+
+🔄 Changed
+
+- `stream_agents` depends on `stream_chat_flutter_ai` ^0.3.0, the Stream Chat AI components it
+  connects a session to.
+
+✅ Added
+
+- `aiConversation(session, actions:, signIn:)` - the `AIConversation` of a session for Stream
+  Chat's AI components, in one call.
+- `AgentTransport` - how an `AIConversation` reaches a session: its channel's messages, or an
+  incognito session's turns, each reply's whole thinking and streamed UI, what the agent is doing,
+  and the questions asked through the session.
+- `AgentTransport.open`, `session`, `approver(signIn:)`, `decide` and `images` - opening the
+  transport, answering the tools that ask first and the connectors' sign-ins, and the photos a
+  question is asked with.
+- `AgentMessage` - a message of the conversation as the AI components show it, with `message`,
+  `turn`, `customData` and `turnId`.
+- `VoiceSession.agentState` - what the agent is doing on the call, for `AIVoiceGlowView` and
+  `AIVoiceWaveView`.
+
 ## 0.8.0
 
 Released with the repository's v0.8.0.

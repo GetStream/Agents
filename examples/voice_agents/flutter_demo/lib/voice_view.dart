@@ -8,7 +8,6 @@ import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
 import 'package:stream_core_flutter/core.dart';
 import 'package:stream_agents/stream_agents.dart';
 
-import 'agent_chat.dart';
 import 'captions.dart';
 import 'demo.dart';
 import 'talking.dart';
@@ -573,4 +572,10 @@ class VoiceStyleSheet extends StatelessWidget {
       ),
     );
   }
+}
+
+/// What the agent says it is doing while its [skills] work, or null when it names none.
+String? describeWork(List<String> skills) {
+  if (skills.isEmpty) return null;
+  return 'Working on ${skills.map((skill) => skill.replaceAll('_', ' ')).join(' and ')}';
 }

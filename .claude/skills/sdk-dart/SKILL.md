@@ -15,12 +15,13 @@ are lower.
 
 ## The package
 
-One Flutter package, `stream_agents` in `sdks/dart/stream_agents`. Inside it, three areas:
+One Flutter package, `stream_agents` in `sdks/dart/stream_agents`. Inside it, four areas:
 
 ```
 lib/src/core  pure Dart: generated client, socket, conversation state
 lib/src/chat  pure Dart: the conversation's Stream Chat channel   -> core
 lib/src/rtc   joining the call over Stream Video                  -> core
+lib/src/ai    the transport for Stream Chat's AI components       -> core, chat
 ```
 
 Each area is self-contained: `lib/src/<area>` and `test/<area>` hold all of it, and the only way
@@ -29,15 +30,16 @@ in from another area is one import. `test/area_boundaries_test.dart` enforces it
 1. `core` imports only its own files, `dart:async`, `collection`, `convert`, `math`,
    `typed_data`, `http`, `meta` and `web_socket`: an allowlist, so a dependency added for `rtc`
    cannot slip in. `chat` adds `stream_chat` and `core`'s barrel to that list.
-2. `chat` and `rtc` reach `core` only, never each other.
+2. `chat` and `rtc` reach `core` only, never each other; `ai` reaches `core` and `chat`.
 3. Across areas, only through the area's barrel (`package:stream_agents/src/core/core.dart`);
    inside one, relative imports.
-4. `stream_chat` is `chat`'s alone; `stream_video_flutter` and `image` are `rtc`'s.
+4. `stream_chat` is `chat`'s and `ai`'s; `stream_video_flutter` is `rtc`'s, `image` `rtc`'s and
+   `ai`'s. `stream_chat_flutter_ai` is shared: `ai` and `rtc` (`agentState`) use it.
 5. A test under `test/<area>` imports its own area (barrel or internals), the barrels its area
    reaches, or, in `rtc` only, `package:stream_agents/stream_agents.dart`. `test/core` and
    `test/chat` import no Flutter. Every test but the boundary test is under an area.
 
-`lib/stream_agents.dart` is the only public library and exports the three barrels. A new public
+`lib/stream_agents.dart` is the only public library and exports the four barrels. A new public
 type goes in its area's barrel.
 
 - `core` has no Flutter import and no Stream dependency. `dart:io` stays out of `lib/` too, so
@@ -45,9 +47,10 @@ type goes in its area's barrel.
 - `rtc` keeps Stream Video's types out of `core`. `VoiceState.call` is the one Stream type it
   exposes, because rendering video needs it.
 - **No conversation views.** The views are Stream Chat's AI components,
-  `stream_chat_flutter_ai`, which the app adds itself, as the Swift SDK leaves them to
-  `StreamChatAI`; see [Views](#views). There was a `ui` package with widgets of its own; it went
-  the way Swift's did, so the two SDKs stay one shape.
+  `stream_chat_flutter_ai`, which `ai` connects a session to (`AgentTransport`,
+  `aiConversation`), as Swift's core does for `StreamChatAI` and Kotlin's for
+  `stream-chat-android-ai-compose`; see [Views](#views). There was a `ui` package with widgets of
+  its own; it went the way Swift's did, so the SDKs stay one shape.
 - `chat` depends on `stream_chat`, which is pure Dart, so the area stays pure Dart like
   `core`. Import it with a prefix (`as stream`): it exports a `TokenProvider` of its own.
 - Stream's packages take a caret range from a tested floor (`stream_video_flutter: ^1.6.0`,
@@ -234,17 +237,21 @@ by `close()` when the SDK made it) and mints guests itself (`Backend.guest`), wh
 ## Views
 
 The SDK ships no widgets, as Swift and Kotlin ship no views: the call's controls and its video
-are the app's, drawn over `voice.state` and `VoiceState.call`. A conversation is shown with
-Stream Chat's AI components, and
-[`flutter_demo`](../../../examples/voice_agents/flutter_demo) is where that composition lives and
-is kept working. What the router writes is what it renders:
+are the app's, drawn over `voice.state` and `VoiceState.call`, with `voice.agentState` for the
+glow. A conversation is shown with Stream Chat's AI components through `ai`:
+`aiConversation(session)` (Swift's `AIConversation(session:)`, Kotlin's
+`AIConversationState(session, ...)`; Dart can add no constructor to the components' class), over
+`AgentTransport.open(session)` (Swift's async init, Kotlin's factory) and `AgentMessage`. UI
+actions are not on the components' request yet (as in Swift; Kotlin has `uiAction`), so an app
+sends them through the session, as `flutter_assistant` does. What the router writes is what it
+renders:
 
 - A text session's reply is a message marked `ai_generated`, with `generating` true until done.
 - Its steps are `ai_reasoning` and `ai_tool_call` attachments, in order: `AIMessagePart.parseAll`
   over `(type: attachment.rawType, payload: {'id': attachment.id, ...attachment.extraData})`.
 - A reasoning step stores only its opening. The whole of it comes a window at a time on the
-  `message.updated` events; `LiveReasoning` in `chat` puts it back together, and the demo's
-  `AIMessage.reasoningText` reads it.
+  `message.updated` events; `LiveReasoning` in `chat` puts it back together, and
+  `AgentMessage.reasoningText` reads it.
 - A tool that asks first is answered by an `AIToolApprover` whose `decide` asks
   `session.shownToolCall(messages, id)` for the reply showing the call `awaiting_approval` and
   calls `session.decideShown` with it, or `session.decide` for a call only the session holds.
@@ -260,7 +267,7 @@ is kept working. What the router writes is what it renders:
   `reasoning_delta`, `tool_started`, `tool_updated` and `tool_ran` into `Turn.steps` and
   `Turn.isDone`, as Kotlin's does; `session.turnMessages` gives the channel's message shape, and
   a waiting call asks `backend.user?.id`, not `Session.userId` (the agent's name on the call).
-  `flutter_demo`'s `AgentChat.unkept` shows it.
+  `AgentTransport` shows it.
 - `AIConversationView` lays the channel out in turns, `ChatComposer` asks and stops, and
   `AIVoiceGlowView` / `AIVoiceWaveView` show the agent on a call.
 
