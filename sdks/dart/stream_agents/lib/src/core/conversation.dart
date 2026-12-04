@@ -333,7 +333,7 @@ final class Listening extends ConversationState {
 }
 
 /// The model is answering, which a reply waiting on its tools or work is still doing until the
-/// turn that carries it on begins.
+/// turn that carries it on is done.
 final class Responding extends ConversationState {
   const Responding._();
 }
@@ -564,10 +564,6 @@ final class Conversation {
                   : null,
               state: ConversationState.responding,
               failure: null,
-              // A turn begun already keeps the UI it is writing.
-              uiWritten: begun == null && carried._uiWritten.containsKey(event.turnId)
-                  ? carried._without(event.turnId)
-                  : null,
             )
             ._resumed(event.turnId, now);
 
@@ -698,10 +694,10 @@ final class Conversation {
         final left = [..._delegated]..removeAt(index);
         var settled = _with(delegated: left);
         // The last one settled with nothing to tell: no turn carries on the replies that waited
-        // on it, but for one whose calls are still out.
+        // only on it. One with a call that was not stopped is still answered.
         if (left.isEmpty && !_owesReply(event)) {
           for (final turnId in _owed) {
-            if (!_isCalling(turnId)) settled = settled._ended(turnId, now);
+            if (_callsOf(turnId).every(_isStopped)) settled = settled._ended(turnId, now);
           }
         }
         // Somebody talking, a reply being written and a conversation that ended carry on.
@@ -794,7 +790,7 @@ final class Conversation {
         if (event['complete'] != false || asked != null && !_settledCommands.contains(asked)) {
           return this;
         }
-        var ended = _with(delegated: const []);
+        var ended = _with(delegated: const [], owed: const {});
         for (final turn in turns) {
           if (turn.speaker.isAgent && !turn.isDone) {
             ended = ended._ended(turn.id, now);

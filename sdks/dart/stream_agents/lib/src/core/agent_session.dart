@@ -404,6 +404,9 @@ final class AgentSession {
   ///
   /// When it cannot be read, as with no network, it stays as it was until the next `joined`.
   Future<void> _readOnCall() async {
+    if (_phase == _Phase.closing || _phase == _Phase.closed) {
+      return;
+    }
     final reports = _conversation.value.onCallReports;
     final Session now;
     try {

@@ -2429,6 +2429,33 @@ void main() {
         await chat.close();
       });
 
+      test('a joined read while the session is read again after a resume outranks it', () async {
+        final read = Completer<void>();
+        router
+          ..answer('POST /v1/agents/sessions', Answer(201, onCall))
+          ..answer('GET /v1/agents/sessions/s1', Answer(200, sessionJson()));
+        final chat = await agents.chat();
+        (await router.socket()).drop();
+        final second = await router.socket(1);
+        router.hold('GET /v1/agents/sessions/s1', read.future);
+        final looked = router.arrived.where((request) => request.method == 'GET').length;
+        second.send('{"type":"resumed","cursor":"r5","complete":false}');
+        await until(
+          () => router.arrived.where((request) => request.method == 'GET').length > looked,
+        );
+
+        // Voice started again on another device while the session was being read.
+        final before = chat.conversation.value;
+        second.send('{"type":"joined","at":"2026-12-04T10:00:01Z","on_call":true}');
+        await until(() => chat.conversation.value != before);
+        read.complete();
+        // A wait that proves the look-up's answer, which says no call, changes nothing.
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+
+        expect(chat.isOnCall, isTrue);
+        await chat.close();
+      });
+
       test('a joined read while starting voice was asked outranks its answer', () async {
         final answered = Completer<void>();
         router

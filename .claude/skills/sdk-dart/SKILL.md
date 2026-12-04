@@ -134,8 +134,8 @@ A `responded` with `pending_work` leaves its reply open (`Turn.isDone` false, a 
 and `state` `Responding`, until the turn that carries it on begins (a `responding` for a turn an
 early frame began adds no second turn, but still carries it on), or once a call of it was
 stopped (cancelled without `rejected_at`) and none is still running or waiting, before or after
-the `responded`. The last skill it waited on settling with nothing to tell ends it too, as Dart
-alone knows that no reply follows then. An `error` in `llm` ends every open reply as an
+the `responded`. The last skill it waited on settling with nothing to tell ends it too, unless a
+call of it was not stopped, since Dart alone knows that no reply follows then. An `error` in `llm` ends every open reply as an
 interrupted one; any other context, or none (the router refusing a frame it could not read),
 ends nothing. `failure` clears only on a question or a `responding`. `left` still ends the
 conversation: the router drops the `left` of an agent a switch of voice moved off

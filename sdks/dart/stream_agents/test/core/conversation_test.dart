@@ -1172,6 +1172,34 @@ void main() {
         expect(settled.state, ConversationState.idle);
       });
 
+      test('stays open when its own responding comes again', () {
+        final again = play([...owed, '{"type":"responding","turn_id":"t1"}']);
+
+        expect(again.turns.single.isDone, isFalse);
+      });
+
+      test('is still being answered once a skill settles with nothing to tell after its call '
+          'ran', () {
+        final ran = play([
+          '{"type":"delegated","task_id":"k1","skill":"think","turn_id":"t0"}',
+          '{"type":"responding","turn_id":"t1"}',
+          '{"type":"tool_call.started","tool_call_id":"c1","tool":"weather","turn_id":"t1",'
+              '"status":"in_progress"}',
+          '{"pending_work":true,"type":"responded","turn_id":"t1","text":""}',
+          '{"type":"tool_call.finished","tool_call_id":"c1","tool":"weather","turn_id":"t1",'
+              '"status":"success"}',
+          '{"type":"task_cancelled","task_id":"k1","skill":"think","reason":"superseded"}',
+        ]);
+
+        expect(ran.state, ConversationState.responding);
+      });
+
+      test('is done once a socket resumes having lost what it missed', () {
+        final resumed = play([...owed, '{"type":"resumed","cursor":"r5","complete":false}']);
+
+        expect(resumed.turns.single.isDone, isTrue);
+      });
+
       test('is done when a model failure ends it', () {
         final failed = play([
           ...owed,
@@ -1226,6 +1254,15 @@ void main() {
           .apply(frame('{"type":"interrupted","turn_id":"t1"}'));
 
       expect(cut.state, ConversationState.idle);
+    });
+
+    test('a responding keeps the UI line written before it', () {
+      final conversation = const Conversation()
+          .apply(frame('{"type":"ui_delta","turn_id":"t1","format":"openui","delta":"root = Car"}'))
+          .apply(frame('{"type":"responding","turn_id":"t1"}'))
+          .apply(frame(r'{"type":"ui_delta","turn_id":"t1","format":"openui","delta":"d([])\n"}'));
+
+      expect(conversation.turns.single.ui?.content, 'root = Card([])');
     });
 
     test('a responding for a turn an early tool call began adds no second turn', () {
@@ -1338,10 +1375,9 @@ void main() {
           frame('{"type":"joined","at":"2026-12-04T10:00:00Z","on_call":true}'),
         );
 
-        expect(
-          onCall.apply(frame('{"type":"joined","at":"2026-12-04T10:01:00Z"}')).isOnCall,
-          isTrue,
-        );
+        final after = onCall.apply(frame('{"type":"joined","at":"2026-12-04T10:01:00Z"}'));
+
+        expect(identical(after, onCall), isTrue);
       });
 
       test('a conversation that differs only in it is not equal', () {
