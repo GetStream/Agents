@@ -3,7 +3,10 @@ package io.getstream.agents.android.core
 import android.content.Context
 import android.content.ContextWrapper
 import io.getstream.chat.android.ai.compose.conversation.AIAgentActivity
+import io.getstream.chat.android.ai.compose.conversation.AIConversationFeed
+import io.getstream.chat.android.ai.compose.conversation.AIConversationRequest
 import io.getstream.chat.android.ai.compose.conversation.AIConversationState
+import io.getstream.chat.android.ai.compose.conversation.AIConversationTransport
 import io.getstream.chat.android.ai.compose.conversation.AIMessageRole
 import io.getstream.chat.android.ai.compose.parts.AIToolCallPart
 import io.getstream.chat.android.ai.compose.ui.component.AIVoiceAgentState
@@ -84,8 +87,10 @@ private fun reply(id: String = "m2", status: String = "awaiting_approval") = Mes
 
 /** A channel as Stream Chat keeps its state: only what the transport reads of it. */
 private fun channelOf(cid: String, messages: List<Message>): ChannelState =
-    Proxy.newProxyInstance(ChannelState::class.java.classLoader, arrayOf(ChannelState::class.java)) { _, method, _ ->
+    Proxy.newProxyInstance(ChannelState::class.java.classLoader, arrayOf(ChannelState::class.java)) { proxy, method, args ->
         when (method.name) {
+            "equals" -> proxy === args?.firstOrNull()
+            "hashCode" -> System.identityHashCode(proxy)
             "getCid" -> cid
             "getMessages" -> MutableStateFlow(messages)
             "getEndOfOlderMessages" -> MutableStateFlow(true)
@@ -193,6 +198,37 @@ class AgentTransportTest {
         val after = conversation.messages.value
         assertEquals(before[0], after[0], "the question is not drawn again")
         assertNotEquals(before[1], after[1], "the reply whose thinking grew is")
+        session.close()
+    }
+
+    /**
+     * A transport written before `follow` that wraps this one connects it: the conversation still
+     * shows, and stops following once the transport's scope is cancelled, though the state's lives.
+     */
+    @Test
+    fun `the deprecated connect still shows the conversation until the transport's scope ends`() = runBlocking {
+        router.answer = { Reply(201, KEPT) }
+        val session = agents.agent("docs").sessions.create()
+        val question = Message(id = "m1", cid = "messaging:s1", text = "Can I return order A-1042?")
+        val channel = MutableStateFlow<ChannelState?>(channelOf("messaging:s1", listOf(question)))
+        val transportScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val transport = AgentTransport(session, context, transportScope, channel)
+        val wrapper = object : AIConversationTransport<AgentMessage> {
+            @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION") // What an app written before follow does.
+            override fun connect(feed: AIConversationFeed<AgentMessage>) = transport.connect(feed)
+            override suspend fun send(request: AIConversationRequest<AgentMessage>) = transport.send(request)
+            override suspend fun stop() = transport.stop()
+        }
+        val conversation = AIConversationState(wrapper, scope)
+        until { conversation.messages.value.size == 1 }
+
+        channel.value = channelOf("messaging:s1", listOf(question, reply()))
+        until { conversation.messages.value.size == 2 }
+
+        transportScope.cancel()
+        channel.value = channelOf("messaging:s1", listOf(question, reply(), reply(id = "m3")))
+        delay(300)
+        assertEquals(2, conversation.messages.value.size, "nothing follows once the transport's scope is cancelled")
         session.close()
     }
 

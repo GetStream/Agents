@@ -182,6 +182,19 @@ public class AgentTransport internal constructor(
         }
     }
 
+    /**
+     * Tells [feed] the conversation as [follow] does, in this transport's scope rather than the
+     * state's, until that scope is cancelled. For a transport that wraps this one and was written
+     * before [follow].
+     */
+    @Deprecated(
+        "Follow the feed with follow(feed): the conversation state calls it in its scope.",
+        ReplaceWith("follow(feed)"),
+    )
+    override fun connect(feed: AIConversationFeed<AgentMessage>) {
+        scope.launch { follow(feed) }
+    }
+
     /** Asks, with the photos the person picked and the action of the UI they used. */
     override suspend fun send(request: AIConversationRequest<AgentMessage>) {
         val images = Photos.sources(context, request.attachments)

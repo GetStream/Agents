@@ -41,7 +41,7 @@ Column {
 
 `AgentEvent.error` reads an `error` event as an `AgentEvent.Error`: the part of the agent that failed as an `AgentEvent.ErrorContext` (`Llm`, `Sts`, `Stt`, `Tts`, `Edge`, `Flow`, `Compaction`, `Tool`, `Command`, `Dispatch`, or `Unnamed` when the router names none), the router's `code` and its `message`. A part the router names after this SDK shipped keeps its name in `ErrorContext.wire`, so a `when` over it needs an `else`. It is null for any other event, and `event.string("context")` still reads the field as it came.
 
-`stream-agents-android-core` now depends on `stream-chat-android-ai-compose` 7.23.0, and `AgentTransport` overrides `follow(feed)` rather than the deprecated `connect(feed)`: a transport that wraps it calls `follow`.
+`stream-agents-android-core` now depends on `stream-chat-android-ai-compose` 7.23.0, and `AgentTransport` follows the conversation in `follow(feed)`. `AgentTransport.connect(feed)` still works but is deprecated: a transport that wraps it calls `follow`.
 
 ### Server SDKs: the dispatch worker logs what it does
 
