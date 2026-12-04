@@ -103,6 +103,21 @@ void main() {
     });
   });
 
+  group('ToolCallStatus', () {
+    test('every status the spec documents is a constant spelled as it is', () {
+      expect(_documented('ToolCallState', 'status'), {
+        for (final status in const [
+          ToolCallStatus.inProgress,
+          ToolCallStatus.waiting,
+          ToolCallStatus.success,
+          ToolCallStatus.failed,
+          ToolCallStatus.cancelled,
+        ])
+          status,
+      });
+    });
+  });
+
   group('SessionState', () {
     test('every state the spec documents is a constant spelled as it is', () {
       expect(_documented('Session', 'state'), {
