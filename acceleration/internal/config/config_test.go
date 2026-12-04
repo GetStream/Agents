@@ -965,6 +965,19 @@ func (s *ConfigSuite) TestARegionsOwnURLIsReadAndExported() {
 	s.Equal("https://region-1.router.example.com", os.Getenv("ROUTER_REGION_PUBLIC_URL"))
 }
 
+// Vendors get the region's own URL with a path after it, so its trailing slashes are cut once, as
+// it is read, and every URL built on it has one slash before the path.
+func (s *ConfigSuite) TestARegionsOwnURLIsReadWithoutItsTrailingSlashes() {
+	s.T().Setenv("ROUTER_PUBLIC_URL", "https://router.example.com")
+	s.T().Setenv("ROUTER_REGION_PUBLIC_URL", "https://region-1.router.example.com//")
+
+	config, _, err := Load("")
+
+	s.Require().NoError(err)
+	s.Equal("https://region-1.router.example.com", config.RegionPublicURL)
+	s.Equal("https://region-1.router.example.com", os.Getenv("ROUTER_REGION_PUBLIC_URL"))
+}
+
 // Vendors get the region's own URL with a path after it, so only a bare http or https address
 // is taken.
 func (s *ConfigSuite) TestARegionsOwnURLThatNoPathCanFollowIsRefused() {

@@ -193,7 +193,7 @@ func (s *OutcomeSuite) TestAPlacedCallIsGivenItsStatusURL() {
 func (s *OutcomeSuite) TestAPlacedCallsCallbacksGoToTheRegionsOwnURL() {
 	plan := &planStub{stub: stub{vendor: "telnyx"}}
 	s.vendor = &plan.stub
-	s.callbackURL = "https://region-1.router.example/"
+	s.callbackURL = "https://region-1.router.example"
 	s.build(plan, "https://router.example")
 
 	s.placeDetecting()

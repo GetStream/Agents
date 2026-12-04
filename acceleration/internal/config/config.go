@@ -1026,6 +1026,8 @@ func Load(path string) (Config, string, error) {
 	if config.Limits.Mode == "" {
 		config.Limits.Mode = LimitsEnforce
 	}
+	// Every reader puts a path after it, so a trailing slash would make it "//v1/...".
+	config.RegionPublicURL = strings.TrimRight(config.RegionPublicURL, "/")
 	if rawQC := strings.TrimSpace(os.Getenv("ROUTER_ASYNC_WORKER_QUEUE_CONCURRENCY")); rawQC != "" {
 		for name, rawVal := range splitPairs(rawQC) {
 			if n, err := strconv.Atoi(rawVal); err != nil || n <= 0 {

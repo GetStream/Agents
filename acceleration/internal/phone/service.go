@@ -130,6 +130,7 @@ func NewService(options ServiceOptions) (*Service, error) {
 		options.Logger = slog.Default()
 	}
 
+	publicURL := strings.TrimSuffix(options.PublicURL, "/")
 	service := &Service{
 		registry:  options.Registry,
 		store:     options.Store,
@@ -140,11 +141,11 @@ func NewService(options ServiceOptions) (*Service, error) {
 		sipTrunks: options.SIPTrunks,
 		recorder:  options.Recorder,
 		gate:      options.Gate,
-		publicURL: strings.TrimSuffix(options.PublicURL, "/"),
+		publicURL: publicURL,
 		clock:     options.Now,
 		logger:    options.Logger,
 
-		callbackURL:      strings.TrimSuffix(cmp.Or(options.CallbackURL, options.PublicURL), "/"),
+		callbackURL:      cmp.Or(options.CallbackURL, publicURL),
 		agentJoinTimeout: options.AgentJoinTimeout,
 		agentWait:        time.After,
 		closing:          make(chan struct{}),

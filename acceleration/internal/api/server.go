@@ -680,7 +680,7 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 		privateModels:      options.PrivateModelEndpoints,
 		corsOrigins:        options.CORSOrigins,
 		publicURL:          options.PublicURL,
-		callbackURL:        strings.TrimRight(options.CallbackURL, "/"),
+		callbackURL:        options.CallbackURL,
 		dashboardURL:       options.DashboardURL,
 		authenticator:      authenticator,
 		authMode:           authMode,
