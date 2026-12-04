@@ -385,8 +385,8 @@ func arrivingMessage(channel string, config store.AgentConfig) string {
 }`, channel, ConfigField, config.ID)
 }
 
-// holdsANumber gives the suite's app a number attached to a call, and returns the call.
-func (s *ForwardedDispatchSuite) holdsANumber() string {
+// holdsANumber gives the test's app a number attached to a call, and returns the call.
+func (s *RouterSuite) holdsANumber() string {
 	ctx := context.Background()
 	e164 := s.utils.number()
 	callID := "phone-" + e164
@@ -573,6 +573,17 @@ func (s *ShardedDispatchSuite) TestASessionOfAClosestAppInAnyShardHandsItsWorker
 	s.Equal("session-1", message["session_id"])
 	s.Equal("where is my order?", message["text"])
 	s.NotEmpty(workerID)
+}
+
+// Handing a hook to another node dials its address, which a node in another region cannot reach.
+func (s *ShardedDispatchSuite) TestACallIsNotCarriedToAWorkerInAnotherShard() {
+	callID := s.holdsANumber()
+	worker := s.serverClient.on(s.home).opens("/v1/dispatch")
+	s.await(worker, "ready")
+
+	s.signedly("/v1/phone/hooks/stream", arrivingCall("default:"+callID))
+
+	s.sentNothing(worker, "a call was carried to a worker in another shard")
 }
 
 func (s *ShardedDispatchSuite) TestASessionOfAnEUOnlyAppReachesAWorkerInTheEU() {
