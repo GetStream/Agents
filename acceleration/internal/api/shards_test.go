@@ -151,6 +151,57 @@ func (s *CrossShardSessionSuite) TestAMessageNamingNoCustomerIsAnsweredByNeither
 		"a channel two customers' sessions write on was answered by one of them")
 }
 
+// A scheduled task of a session a node of another shard runs is not delivered here, where the
+// session reopened would be a second one writing in its conversation: the delivery fails, and the
+// scheduler tries it again later.
+func (s *CrossShardSessionSuite) TestAScheduledTaskOfASessionRunningInAnotherShardIsTriedAgainLater() {
+	owner, carried := s.nodeThatAnswers(0)
+	id := s.utils.uuid()
+	s.nodeDirectory(owner, "there", slog.New(slog.DiscardHandler)).Hold(s.T().Context(), s.customerID(), 0, id, "", "")
+
+	_, handed, err := s.router.handDeliveryToPeer(s.T().Context(),
+		scheduledDelivery{CustomerID: s.customerID(), SessionID: id, TaskID: s.utils.uuid()})
+
+	s.False(handed)
+	s.ErrorIs(err, node.ErrInAnotherShard)
+	s.Empty(carried)
+}
+
+// The same for a session that a node of another shard runs by the time a delivery waiting on a
+// node of this shard looks again.
+func (s *CrossShardSessionSuite) TestAScheduledTaskOfASessionThatMovedToAnotherShardIsTriedAgainLater() {
+	poll, wait := s.router.scheduledPoll, s.router.scheduledPeerWait
+	s.router.scheduledPoll, s.router.scheduledPeerWait = 10*time.Millisecond, 10*time.Second
+	s.T().Cleanup(func() { s.router.scheduledPoll, s.router.scheduledPeerWait = poll, wait })
+	refusing, asked := s.nodeThatAnswers(0)
+	id := s.utils.uuid()
+	s.nodeDirectory(refusing, "here", slog.New(slog.DiscardHandler)).Hold(s.T().Context(), s.customerID(), 0, id, "", "")
+	done := make(chan error, 1)
+	go func() {
+		_, handed, err := s.router.handDeliveryToPeer(s.T().Context(),
+			scheduledDelivery{CustomerID: s.customerID(), SessionID: id, TaskID: s.utils.uuid()})
+		if handed {
+			err = fmt.Errorf("handed over: %w", err)
+		}
+		done <- err
+	}()
+	select {
+	case <-asked:
+	case <-time.After(settleFor):
+		s.FailNow("the node of this shard was never asked")
+	}
+
+	there, _ := s.nodeThatAnswers(0)
+	s.nodeDirectory(there, "there", slog.New(slog.DiscardHandler)).Hold(s.T().Context(), s.customerID(), 0, id, "", "")
+
+	select {
+	case err := <-done:
+		s.ErrorIs(err, node.ErrInAnotherShard)
+	case <-time.After(5 * time.Second):
+		s.FailNow("the delivery waited out a session that moved to another shard")
+	}
+}
+
 // endedThere is a chat the node in the other shard opened and ended, whose rows are there.
 func (s *CrossShardSessionSuite) endedThere() string {
 	opened := s.serverClient.on(s.other).createSession(textSession(nil))
