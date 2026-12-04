@@ -2,6 +2,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace GetStream.VisionAgents.Tests;
 
@@ -46,8 +48,9 @@ internal static class Fixtures
         error = new { message, type, code, doc_url = $"https://getstream.io/agents/docs/api/errors/#{code}" },
     };
 
-    public static VisionAgentsClient Client(TestRouter router) =>
-        new(new VisionAgentsOptions { Url = router.Url, CustomerId = "examples" });
+    /// <summary>A client on the test router, logging into <paramref name="logger"/> or nowhere.</summary>
+    public static VisionAgentsClient Client(TestRouter router, ILogger? logger = null) =>
+        new(new VisionAgentsOptions { Url = router.Url, CustomerId = "examples", Logger = logger ?? NullLogger.Instance });
 
     public static Edge Edge(TestRouter router) =>
         new(new EdgeOptions { ApiKey = "key", ApiSecret = Secret, BaseUrl = router.Url, MonitorUrl = "https://demo.test" });

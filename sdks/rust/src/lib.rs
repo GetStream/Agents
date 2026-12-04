@@ -16,6 +16,7 @@ pub mod folder;
 mod harness;
 mod knowledge;
 mod limits;
+mod logging;
 // Generated files keep the generator's formatting, so `generate --check` and `cargo fmt --check` agree.
 #[rustfmt::skip]
 mod operations;
@@ -46,6 +47,7 @@ pub use folder::Folder;
 pub use harness::{Harness, Sandbox, Skill, daytona};
 pub use knowledge::Knowledge;
 pub use limits::{Limit, LimitFilter, Reset, SpendLimits, Target};
+pub use logging::{Level, Logging};
 pub use operations::*;
 pub use responses::{AgentResponse, Items, ResponseRef, Responses};
 pub use router::{Ask, Audio, Completions, Recording, Router, SAMPLE_RATE, Transcriber, Voice};
