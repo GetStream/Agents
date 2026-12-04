@@ -17,10 +17,11 @@ import (
 
 // Scenario is a declarative, replayable voice conversation test case.
 type Scenario struct {
-	Name        string      `yaml:"name" json:"name"`
-	Description string      `yaml:"description,omitempty" json:"description,omitempty"`
-	Agent       AgentConfig `yaml:"agent" json:"agent"`
-	Steps       []Step      `yaml:"steps" json:"steps"`
+	Name             string      `yaml:"name" json:"name"`
+	Description      string      `yaml:"description,omitempty" json:"description,omitempty"`
+	SkipGreetingWait bool        `yaml:"skip_greeting_wait,omitempty" json:"skip_greeting_wait,omitempty"`
+	Agent            AgentConfig `yaml:"agent" json:"agent"`
+	Steps            []Step      `yaml:"steps" json:"steps"`
 }
 
 // AgentConfig configures the agent under test. CLI flags may override STT/LLM/TTS.
@@ -74,21 +75,37 @@ type Acoustics struct {
 	EchoDB float64 `yaml:"echo_db,omitempty" json:"echo_db,omitempty"`
 	// EchoDelayMs is the speakerphone acoustic roundtrip delay in milliseconds (default 60).
 	EchoDelayMs int `yaml:"echo_delay_ms,omitempty" json:"echo_delay_ms,omitempty"`
+	// EchoLowpass applies a 1-pole speakerphone coloration filter (~3.4 kHz) to the echo path.
+	EchoLowpass bool `yaml:"echo_lowpass,omitempty" json:"echo_lowpass,omitempty"`
+	// BgSpeak / BgClipFile mixes a continuous looping background talker or TV audio track
+	// simultaneously into the caller's mic at BgDB (default -12 dB).
+	BgSpeak    string  `yaml:"bg_speak,omitempty" json:"bg_speak,omitempty"`
+	BgClipFile string  `yaml:"bg_clip_file,omitempty" json:"bg_clip_file,omitempty"`
+	BgVoice    string  `yaml:"bg_voice,omitempty" json:"bg_voice,omitempty"`
+	BgDB       float64 `yaml:"bg_db,omitempty" json:"bg_db,omitempty"`
 }
 
-// Expect holds programmatic assertions checked against the step's structured event window.
+// Expect holds programmatic assertions checked against the step's structured event window
+// and recorded WebRTC acoustic envelope.
 type Expect struct {
 	MustInterrupt       bool     `yaml:"must_interrupt,omitempty" json:"must_interrupt,omitempty"`
 	MustNotInterrupt    bool     `yaml:"must_not_interrupt,omitempty" json:"must_not_interrupt,omitempty"`
 	MaxInterruptMs      int      `yaml:"max_interrupt_ms,omitempty" json:"max_interrupt_ms,omitempty"`
+	MaxAudioCutMs       int      `yaml:"max_audio_cut_ms,omitempty" json:"max_audio_cut_ms,omitempty"`
+	NoPrematureAudio    bool     `yaml:"no_premature_audio,omitempty" json:"no_premature_audio,omitempty"`
+	MaxAudioResponseMs  int      `yaml:"max_audio_response_ms,omitempty" json:"max_audio_response_ms,omitempty"`
+	MustNotHear         bool     `yaml:"must_not_hear,omitempty" json:"must_not_hear,omitempty"`
 	HeardContains       []string `yaml:"heard_contains,omitempty" json:"heard_contains,omitempty"`
+	HeardAnyOf          []string `yaml:"heard_any_of,omitempty" json:"heard_any_of,omitempty"`
 	HeardNotContains    []string `yaml:"heard_not_contains,omitempty" json:"heard_not_contains,omitempty"`
 	MaxHeardTurns       int      `yaml:"max_heard_turns,omitempty" json:"max_heard_turns,omitempty"`
 	Responded           bool     `yaml:"responded,omitempty" json:"responded,omitempty"`
 	MustNotRespond      bool     `yaml:"must_not_respond,omitempty" json:"must_not_respond,omitempty"`
 	ResponseContains    []string `yaml:"response_contains,omitempty" json:"response_contains,omitempty"`
+	ResponseAnyOf       []string `yaml:"response_any_of,omitempty" json:"response_any_of,omitempty"`
 	ResponseNotContains []string `yaml:"response_not_contains,omitempty" json:"response_not_contains,omitempty"`
 	DecisionKinds       []string `yaml:"decision_kinds,omitempty" json:"decision_kinds,omitempty"`
+	ForbiddenDecisions  []string `yaml:"forbidden_decisions,omitempty" json:"forbidden_decisions,omitempty"`
 	FloorActive         bool     `yaml:"floor_active,omitempty" json:"floor_active,omitempty"`
 	MaxRoundtripMs      int      `yaml:"max_roundtrip_ms,omitempty" json:"max_roundtrip_ms,omitempty"`
 }
@@ -176,6 +193,9 @@ func (s Scenario) Validate() error {
 		}
 		if step.Expect.Responded && step.Expect.MustNotRespond {
 			return fmt.Errorf("step %q: responded and must_not_respond cannot both be true", step.ID)
+		}
+		if step.Expect.MustNotHear && (len(step.Expect.HeardContains) > 0 || len(step.Expect.HeardAnyOf) > 0) {
+			return fmt.Errorf("step %q: must_not_hear cannot be combined with heard_contains/heard_any_of", step.ID)
 		}
 		hasAudio := step.Speak != "" || step.ClipFile != "" || len(step.Segments) > 0 || step.SilenceMs > 0
 		if !hasAudio {

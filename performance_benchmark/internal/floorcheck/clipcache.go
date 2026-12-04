@@ -25,20 +25,23 @@ var DefaultVoices = map[string]string{
 }
 
 // ClipCache resolves spoken text or WAV file references into deterministic 16 kHz mono PCM.
-// Synthesized clips are content-addressed by sha256(model + voice + text) on disk so every
-// subsequent run replays bit-identical audio without hitting TTS APIs again.
+// Synthesized clips are content-addressed by sha256(provider + model + voice + text) on disk so
+// every subsequent run replays bit-identical audio without hitting TTS APIs again.
 type ClipCache struct {
 	Dir        string
 	APIKey     string
+	OpenAIKey  string
 	ModelID    string
 	HTTPClient *http.Client
 }
 
-// NewClipCache returns a ClipCache backed by dir.
+// NewClipCache returns a ClipCache backed by dir. If elevenLabsAPIKey is empty (or rejected
+// with 401/403), OpenAI TTS is used automatically when OPENAI_API_KEY is set.
 func NewClipCache(dir, elevenLabsAPIKey string) *ClipCache {
 	return &ClipCache{
 		Dir:        dir,
 		APIKey:     elevenLabsAPIKey,
+		OpenAIKey:  os.Getenv("OPENAI_API_KEY"),
 		ModelID:    "eleven_v3",
 		HTTPClient: &http.Client{Timeout: 30 * time.Second},
 	}
@@ -75,19 +78,107 @@ func (c *ClipCache) Load(ctx context.Context, clipFile, voice, text string) ([]i
 		if pcm.Rate != audio.Rate {
 			pcm = audio.Resample(pcm, audio.Rate)
 		}
-		return pcm.Samples, nil
+		return trimSilence(pcm.Samples), nil
 	}
-	if c.APIKey == "" {
-		return nil, fmt.Errorf("clip not in cache (%s) and ELEVENLABS_API_KEY is not set for %q", cachedPath, text)
+	if c.APIKey == "" && c.OpenAIKey == "" {
+		return nil, fmt.Errorf("clip not in cache (%s) and neither ELEVENLABS_API_KEY nor OPENAI_API_KEY is set for %q", cachedPath, text)
 	}
-	samples, err := c.synthesizeElevenLabs(ctx, resolveVoiceID(voice), text)
+	var samples []int16
+	var err error
+	if c.APIKey != "" {
+		samples, err = c.synthesizeElevenLabs(ctx, resolveVoiceID(voice), text)
+		if err != nil && c.OpenAIKey != "" {
+			samples, err = c.synthesizeOpenAI(ctx, resolveOpenAIVoice(voice), text)
+		}
+	} else {
+		samples, err = c.synthesizeOpenAI(ctx, resolveOpenAIVoice(voice), text)
+	}
 	if err != nil {
 		return nil, err
 	}
 	if err := audio.WriteWAV(cachedPath, audio.PCM{Rate: audio.Rate, Samples: samples}); err != nil {
 		return nil, fmt.Errorf("write cached clip %s: %w", cachedPath, err)
 	}
-	return samples, nil
+	return trimSilence(samples), nil
+}
+
+// trimSilence strips leading and trailing dead silence from synthesized TTS clips while
+// keeping a 40 ms natural margin on each side so scenario pause_after_ms values reflect
+// true acoustic pauses rather than unpredictable vendor trailing padding.
+func trimSilence(samples []int16) []int16 {
+	const (
+		thresh = 0.008
+		margin = 2 * FrameSamples // 40 ms at 16 kHz
+	)
+	if len(samples) <= 2*margin {
+		return samples
+	}
+	firstLoud := -1
+	lastLoud := -1
+	for off := 0; off < len(samples); off += FrameSamples {
+		end := min(off+FrameSamples, len(samples))
+		if FrameRMS(samples[off:end]) > thresh {
+			if firstLoud < 0 {
+				firstLoud = off
+			}
+			lastLoud = end
+		}
+	}
+	if firstLoud < 0 {
+		return samples
+	}
+	start := max(firstLoud-margin, 0)
+	stop := min(lastLoud+margin, len(samples))
+	return samples[start:stop]
+}
+
+func (c *ClipCache) synthesizeOpenAI(ctx context.Context, voice, text string) ([]int16, error) {
+	body, err := json.Marshal(map[string]string{
+		"model":           "gpt-4o-mini-tts",
+		"voice":           voice,
+		"input":           text,
+		"response_format": "pcm",
+	})
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.openai.com/v1/audio/speech", bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.OpenAIKey)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.HTTPClient.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("openai synthesize %q: %w", text, ctx.Err())
+		}
+		return nil, fmt.Errorf("openai synthesize %q: http request failed", text)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("openai synthesize %q: HTTP status %d", text, resp.StatusCode)
+	}
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("openai synthesize %q: failed to read audio response", text)
+	}
+	// OpenAI pcm format is 24 kHz signed 16-bit little-endian mono.
+	pcm24 := audio.FromPCM16LE(raw, 24000)
+	return audio.Resample(pcm24, audio.Rate).Samples, nil
+}
+
+func resolveOpenAIVoice(voice string) string {
+	switch voice {
+	case "caller_female":
+		return "coral"
+	case "bg_female":
+		return "sage"
+	case "bg_male":
+		return "onyx"
+	default:
+		return "ash"
+	}
 }
 
 func (c *ClipCache) synthesizeElevenLabs(ctx context.Context, voiceID, text string) ([]int16, error) {
