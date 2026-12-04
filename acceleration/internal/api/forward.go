@@ -155,16 +155,10 @@ func (s *Server) owningNode(r *http.Request) (string, bool, error) {
 	if address == "" || address == s.directory.Address() {
 		return "", false, nil
 	}
-	// A socket cannot be carried over a call that answers once, and within a shard does not
-	// need to be: the relay reaches a session's events wherever the socket lands. The relay
-	// is the shard's own, so a socket for a session another shard runs is proxied there.
+	// A socket cannot be carried over a call that answers once, and does not need to be: the
+	// node is in this shard, and the relay reaches a session's events wherever the socket lands.
 	if r.Header.Get("Upgrade") != "" {
-		other, err := s.directory.InAnotherShard(r.Context(), address)
-		if err != nil {
-			s.logger.Warn("could not find out which shard a node is in", "node", address, "error", err)
-			return "", false, nil
-		}
-		return address, other, nil
+		return address, false, nil
 	}
 	return address, true, nil
 }
