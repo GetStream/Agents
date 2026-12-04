@@ -153,19 +153,23 @@ func (s *SimulationsSuite) TestADeletedSimulationIsGone() {
 }
 
 func (s *SimulationsSuite) TestASimulationWithNothingToCheckIsRefusedNamingTheField() {
-	s.refusesBlank("assertion", func(request *simulationpayload.SimulationRequest, text string) { request.Assertion = text })
+	s.refusesBlank("assertion", "a simulation needs something to check",
+		func(request *simulationpayload.SimulationRequest, text string) { request.Assertion = text })
 }
 
 func (s *SimulationsSuite) TestASimulationWithNothingToAskIsRefusedNamingTheField() {
-	s.refusesBlank("scenario", func(request *simulationpayload.SimulationRequest, text string) { request.Scenario = text })
+	s.refusesBlank("scenario", "a simulation needs something to ask",
+		func(request *simulationpayload.SimulationRequest, text string) { request.Scenario = text })
 }
 
 func (s *SimulationsSuite) TestASimulationWithoutANameIsRefusedNamingTheField() {
-	s.refusesBlank("name", func(request *simulationpayload.SimulationRequest, text string) { request.Name = text })
+	s.refusesBlank("name", "a simulation needs a name",
+		func(request *simulationpayload.SimulationRequest, text string) { request.Name = text })
 }
 
 func (s *SimulationsSuite) TestASimulationWithoutAnAgentIsRefusedNamingTheField() {
-	s.refusesBlank("config_id", func(request *simulationpayload.SimulationRequest, text string) { request.ConfigId = text })
+	s.refusesBlank("config_id", "a simulation needs an agent to run against",
+		func(request *simulationpayload.SimulationRequest, text string) { request.ConfigId = text })
 }
 
 func (s *SimulationsSuite) TestEveryBlankFieldIsNamedInOneAnswer() {
@@ -178,25 +182,20 @@ func (s *SimulationsSuite) TestEveryBlankFieldIsNamedInOneAnswer() {
 	s.NotContains(string(body), "body.config_id", "a field that is set is not named")
 }
 
-func (s *SimulationsSuite) TestTagsTheRollupsCannotCarryAreRefusedNamingTheField() {
+func (s *SimulationsSuite) TestATagKeyWithASpaceIsRefusedNamingTheField() {
+	s.refusesTags(map[string]string{"bad key": "x"}, `tag key "bad key" must match`)
+}
+
+func (s *SimulationsSuite) TestATagValueThatIsTooLongIsRefusedNamingTheField() {
+	s.refusesTags(map[string]string{"team": strings.Repeat("x", 257)}, `tag "team" is longer than 256 characters`)
+}
+
+func (s *SimulationsSuite) TestMoreTagsThanAreAllowedIsRefusedNamingTheField() {
 	tooMany := map[string]string{}
 	for range 17 {
 		tooMany[rand.Text()] = "x"
 	}
-	for name, tags := range map[string]map[string]string{
-		"a key with a space":       {"bad key": "x"},
-		"a value that is too long": {"team": strings.Repeat("x", 257)},
-		"more tags than allowed":   tooMany,
-	} {
-		request := s.against(s.data.createAgentConfig())
-		request.Tags = &tags
-
-		status, body := s.serverClient.call(http.MethodPost, "/v1/agents/simulations", request)
-
-		s.Equal(http.StatusBadRequest, status, "%s: %s", name, body)
-		s.Contains(string(body), `"code":"validation_failed"`, name)
-		s.Contains(string(body), "body.tags", name)
-	}
+	s.refusesTags(tooMany, "at most 16 tags are allowed, got 17")
 }
 
 func (s *SimulationsSuite) TestTagsTheRollupsCanCarryAreStored() {
@@ -222,25 +221,65 @@ func (s *SimulationsSuite) TestTextAroundASimulationsFieldsIsTrimmedNotRefused()
 
 func (s *SimulationsSuite) TestAnEditThatBlanksAFieldIsRefusedAndLeavesTheSimulationAsItWas() {
 	created := s.createSimulation(s.against(s.data.createAgentConfig()))
-	for field, blank := range map[string]func(*simulationpayload.SimulationRequest){
-		"name":      func(request *simulationpayload.SimulationRequest) { request.Name = " " },
-		"config_id": func(request *simulationpayload.SimulationRequest) { request.ConfigId = "" },
-		"scenario":  func(request *simulationpayload.SimulationRequest) { request.Scenario = "  " },
-		"assertion": func(request *simulationpayload.SimulationRequest) { request.Assertion = "" },
-		"tags":      func(request *simulationpayload.SimulationRequest) { request.Tags = &map[string]string{"bad key": "x"} },
-	} {
-		edited := s.against(AgentConfig{Id: created.ConfigId})
-		blank(&edited)
+	edited := s.against(AgentConfig{Id: created.ConfigId})
+	edited.Scenario = "  "
 
-		status, body := s.serverClient.call(http.MethodPut, "/v1/agents/simulations/"+created.Id, edited)
+	status, failure := s.serverClient.failure(http.MethodPut, "/v1/agents/simulations/"+created.Id, edited)
 
-		s.Equal(http.StatusBadRequest, status, "%s: %s", field, body)
-		s.Contains(string(body), `"code":"validation_failed"`, field)
-		s.Contains(string(body), "body."+field, field)
-	}
-
+	s.Equal(http.StatusBadRequest, status)
+	s.Contains(failure, "a simulation needs something to ask (body.scenario")
 	s.Equal(created.Scenario, s.simulation(created.Id).Scenario)
 	s.Equal(created.Name, s.simulation(created.Id).Name)
+}
+
+func (s *SimulationsSuite) TestAnEditWithTagsTheRollupsCannotCarryIsRefusedAndLeavesTheSimulationAsItWas() {
+	created := s.createSimulation(s.against(s.data.createAgentConfig()))
+	edited := s.against(AgentConfig{Id: created.ConfigId})
+	edited.Tags = &map[string]string{"bad key": "x"}
+
+	status, failure := s.serverClient.failure(http.MethodPut, "/v1/agents/simulations/"+created.Id, edited)
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Contains(failure, `tag key "bad key" must match`)
+	s.Nil(s.simulation(created.Id).Tags)
+	s.Equal(created.Name, s.simulation(created.Id).Name)
+}
+
+func (s *SimulationsSuite) TestAnEditToAnAgentThatIsNotThereIsRefused() {
+	created := s.createSimulation(s.against(s.data.createAgentConfig()))
+	edited := s.against(AgentConfig{Id: s.utils.uuid()})
+
+	status, failure := s.serverClient.failure(http.MethodPut, "/v1/agents/simulations/"+created.Id, edited)
+
+	s.Equal(http.StatusNotFound, status)
+	s.Contains(failure, errUnknownConfig.Message)
+	s.Equal(created.ConfigId, s.simulation(created.Id).ConfigId)
+}
+
+func (s *SimulationsSuite) TestAnotherAppsAgentCannotBeNamedByASimulationOnCreateOrReplace() {
+	theirs := s.data.createAgentConfig()
+	s.useApp(s.data.createApp())
+	own := s.createSimulation(s.against(s.data.createAgentConfig()))
+	request := s.against(theirs)
+
+	createStatus, createFailure := s.serverClient.failure(http.MethodPost, "/v1/agents/simulations", request)
+	replaceStatus, replaceFailure := s.serverClient.failure(http.MethodPut, "/v1/agents/simulations/"+own.Id, request)
+
+	s.Equal(http.StatusNotFound, createStatus)
+	s.Contains(createFailure, errUnknownConfig.Message)
+	s.Equal(http.StatusNotFound, replaceStatus)
+	s.Contains(replaceFailure, errUnknownConfig.Message)
+	s.Equal(own.ConfigId, s.simulation(own.Id).ConfigId, "the refused replace left the simulation as it was")
+}
+
+func (s *SimulationsSuite) TestAnotherAppsSimulationCannotBeReplaced() {
+	theirs := s.createSimulation(s.against(s.data.createAgentConfig()))
+	s.useApp(s.data.createApp())
+	request := s.against(s.data.createAgentConfig())
+
+	status, _ := s.serverClient.call(http.MethodPut, "/v1/agents/simulations/"+theirs.Id, request)
+
+	s.Equal(http.StatusNotFound, status)
 }
 
 func (s *SimulationsSuite) TestASimulationAgainstAnAgentThatIsNotThereIsRefused() {
@@ -409,7 +448,7 @@ func (s *SimulationsSuite) TestMoreVariationsThanARunTriesIsRefusedSayingHowMany
 
 // refusesBlank sends a simulation whose one field is empty and then only spaces, to create
 // and to replace, and expects a 400 that names the field as the caller sent it.
-func (s *SimulationsSuite) refusesBlank(field string, blank func(*simulationpayload.SimulationRequest, string)) {
+func (s *SimulationsSuite) refusesBlank(field, message string, blank func(*simulationpayload.SimulationRequest, string)) {
 	agent := s.data.createAgentConfig()
 	created := s.createSimulation(s.against(agent))
 	for _, text := range []string{"", "   ", "\t\n"} {
@@ -419,13 +458,25 @@ func (s *SimulationsSuite) refusesBlank(field string, blank func(*simulationpayl
 			http.MethodPost: "/v1/agents/simulations",
 			http.MethodPut:  "/v1/agents/simulations/" + created.Id,
 		} {
-			status, body := s.serverClient.call(method, path, request)
+			status, failure := s.serverClient.failure(method, path, request)
 
-			s.Equal(http.StatusBadRequest, status, "%s %q: %s", method, text, body)
-			s.Contains(string(body), `"code":"validation_failed"`, "%s %q", method, text)
-			s.Contains(string(body), "body."+field, "%s %q", method, text)
+			s.Equal(http.StatusBadRequest, status, "%s %q: %s", method, text, failure)
+			s.Contains(failure, message+" (body."+field, "%s %q", method, text)
 		}
 	}
+}
+
+// refusesTags sends a simulation carrying tags and expects a 400 that names body.tags and says
+// what is wrong with them.
+func (s *SimulationsSuite) refusesTags(tags map[string]string, message string) {
+	request := s.against(s.data.createAgentConfig())
+	request.Tags = &tags
+
+	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/simulations", request)
+
+	s.Equal(http.StatusBadRequest, status, failure)
+	s.Contains(failure, message)
+	s.Contains(failure, "(body.tags")
 }
 
 // against is a simulation to put one agent through, named so that two tests' rows are not
