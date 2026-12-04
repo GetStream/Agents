@@ -3,7 +3,10 @@ package io.getstream.agents.android.core
 import android.content.Context
 import android.content.ContextWrapper
 import io.getstream.chat.android.ai.compose.conversation.AIAgentActivity
+import io.getstream.chat.android.ai.compose.conversation.AIConversationFeed
+import io.getstream.chat.android.ai.compose.conversation.AIConversationRequest
 import io.getstream.chat.android.ai.compose.conversation.AIConversationState
+import io.getstream.chat.android.ai.compose.conversation.AIConversationTransport
 import io.getstream.chat.android.ai.compose.conversation.AIMessageRole
 import io.getstream.chat.android.ai.compose.parts.AIToolCallPart
 import io.getstream.chat.android.ai.compose.ui.component.AIVoiceAgentState
@@ -84,8 +87,10 @@ private fun reply(id: String = "m2", status: String = "awaiting_approval") = Mes
 
 /** A channel as Stream Chat keeps its state: only what the transport reads of it. */
 private fun channelOf(cid: String, messages: List<Message>): ChannelState =
-    Proxy.newProxyInstance(ChannelState::class.java.classLoader, arrayOf(ChannelState::class.java)) { _, method, _ ->
+    Proxy.newProxyInstance(ChannelState::class.java.classLoader, arrayOf(ChannelState::class.java)) { proxy, method, args ->
         when (method.name) {
+            "equals" -> proxy === args?.firstOrNull()
+            "hashCode" -> System.identityHashCode(proxy)
             "getCid" -> cid
             "getMessages" -> MutableStateFlow(messages)
             "getEndOfOlderMessages" -> MutableStateFlow(true)
@@ -193,6 +198,37 @@ class AgentTransportTest {
         val after = conversation.messages.value
         assertEquals(before[0], after[0], "the question is not drawn again")
         assertNotEquals(before[1], after[1], "the reply whose thinking grew is")
+        session.close()
+    }
+
+    /**
+     * A transport written before `follow` that wraps this one connects it: the conversation still
+     * shows, and stops following once the transport's scope is cancelled, though the state's lives.
+     */
+    @Test
+    fun `the deprecated connect still shows the conversation until the transport's scope ends`() = runBlocking {
+        router.answer = { Reply(201, KEPT) }
+        val session = agents.agent("docs").sessions.create()
+        val question = Message(id = "m1", cid = "messaging:s1", text = "Can I return order A-1042?")
+        val channel = MutableStateFlow<ChannelState?>(channelOf("messaging:s1", listOf(question)))
+        val transportScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val transport = AgentTransport(session, context, transportScope, channel)
+        val wrapper = object : AIConversationTransport<AgentMessage> {
+            @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION") // What an app written before follow does.
+            override fun connect(feed: AIConversationFeed<AgentMessage>) = transport.connect(feed)
+            override suspend fun send(request: AIConversationRequest<AgentMessage>) = transport.send(request)
+            override suspend fun stop() = transport.stop()
+        }
+        val conversation = AIConversationState(wrapper, scope)
+        until { conversation.messages.value.size == 1 }
+
+        channel.value = channelOf("messaging:s1", listOf(question, reply()))
+        until { conversation.messages.value.size == 2 }
+
+        transportScope.cancel()
+        channel.value = channelOf("messaging:s1", listOf(question, reply(), reply(id = "m3")))
+        delay(300)
+        assertEquals(2, conversation.messages.value.size, "nothing follows once the transport's scope is cancelled")
         session.close()
     }
 
@@ -350,6 +386,20 @@ class AgentTransportTest {
         val scale = Photos.scale(3000, 2000)
         assertEquals(1280 to 853, (3000 * scale).toInt() to Math.round(2000 * scale))
         assertEquals(1f, Photos.scale(800, 600))
+    }
+
+    /** Only the model, or the model speaking on a call, failing leaves the question unanswered. */
+    @Test
+    fun `a failure of the model leaves the question unanswered until the next reply starts`() {
+        fun event(frame: String) = assertNotNull(AgentEvent.decode(frame))
+
+        assertTrue(false.after(event("""{"type":"error","context":"llm","error":"x"}""")))
+        assertTrue(false.after(event("""{"type":"error","context":"sts","error":"x"}""")))
+        assertFalse(false.after(event("""{"type":"error","context":"tts","error":"x"}""")))
+        assertFalse(false.after(event("""{"type":"error","context":"sandbox","error":"x"}""")))
+        assertFalse(false.after(event("""{"type":"error","error":"x"}""")))
+        assertTrue(true.after(event("""{"type":"error","context":"tool","error":"x"}""")))
+        assertFalse(true.after(event("""{"type":"responding","turn_id":"t1"}""")))
     }
 
     @Test

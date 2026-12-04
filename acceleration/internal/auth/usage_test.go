@@ -59,10 +59,15 @@ func proxyAuthForUsage(t *testing.T) Authenticator {
 }
 
 func proxiedRequest(t *testing.T, categories []string) *http.Request {
+	return proxiedRequestWithKYC(t, categories, KYCVerified)
+}
+
+func proxiedRequestWithKYC(t *testing.T, categories []string, kyc string) *http.Request {
 	t.Helper()
 	tok, err := SignTokenHS256("k1", proxyUsageSecret, TokenClaims{
 		Kind:            KindAuthenticated,
 		OrganizationID:  "7",
+		OrganizationKYC: kyc,
 		AppID:           "42",
 		APIKey:          "key-a",
 		UserID:          "user-1",
@@ -81,7 +86,30 @@ func TestTheProxyNamesTheKeyAndCategories(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Equal(t, "key-a", principal.APIKey)
+	require.Equal(t, KYCVerified, principal.OrganizationKYC)
 	require.Equal(t, []string{"project:onboarding", "team:finance"}, principal.UsageCategories)
+}
+
+// A proxy JWT omitting organization_kyc is treated as not-verified so phone purchases fail closed.
+func TestTheProxyNamesKYC(t *testing.T) {
+	for _, row := range []struct {
+		name  string
+		claim string
+		want  string
+	}{
+		{"claim missing", "", KYCNotVerified},
+		{"verified", KYCVerified, KYCVerified},
+		{"not-verified with spaces", " not-verified ", KYCNotVerified},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := proxiedRequestWithKYC(t, nil, row.claim)
+
+			principal, err := proxyAuthForUsage(t).Authenticate(context.Background(), r)
+
+			require.NoError(t, err)
+			require.Equal(t, row.want, principal.OrganizationKYC)
+		})
+	}
 }
 
 func TestAProxyNamingNoCategoriesNamesNone(t *testing.T) {
@@ -93,10 +121,26 @@ func TestAProxyNamingNoCategoriesNamesNone(t *testing.T) {
 
 func TestAKeyedRequestNamesItsKey(t *testing.T) {
 	a, keyID, priv := keyedForUsage(t)
-	principal, err := a.Authenticate(context.Background(), keyedRequest(t, keyID, priv, jwt.MapClaims{"user_id": "user-1"}))
+	principal, err := a.Authenticate(context.Background(), keyedRequest(t, keyID, priv, jwt.MapClaims{
+		"user_id":          "user-1",
+		"organization_kyc": KYCVerified,
+	}))
 
 	require.NoError(t, err)
 	require.Equal(t, keyID, principal.APIKey)
+	require.Empty(t, principal.OrganizationKYC, "only the proxy names KYC")
+}
+
+func TestABackendCannotNameItsKYC(t *testing.T) {
+	a, keyID, priv := keyedForUsage(t)
+	principal, err := a.Authenticate(context.Background(), keyedRequest(t, keyID, priv, jwt.MapClaims{
+		"kind":             string(KindServer),
+		"organization_kyc": KYCVerified,
+	}))
+
+	require.NoError(t, err)
+	require.True(t, principal.ServerSide)
+	require.Empty(t, principal.OrganizationKYC, "only the proxy names KYC")
 }
 
 func TestATokensCategoriesAndTeamAreRead(t *testing.T) {
@@ -125,6 +169,7 @@ func TestNoauthNamesItselfAndCategories(t *testing.T) {
 	tok, err := UnsignedToken(TokenClaims{
 		Kind:            KindServer,
 		AppID:           "examples",
+		OrganizationKYC: KYCVerified,
 		UsageCategories: []string{"project:local"},
 	})
 	require.NoError(t, err)
@@ -138,6 +183,7 @@ func TestNoauthNamesItselfAndCategories(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, NoAuthKey, principal.APIKey)
 	require.Equal(t, []string{"project:local"}, principal.UsageCategories)
+	require.Empty(t, principal.OrganizationKYC, "only the proxy names KYC")
 }
 
 func TestInvalidCategoriesAreRefused(t *testing.T) {

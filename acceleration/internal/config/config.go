@@ -421,7 +421,7 @@ type Auth struct {
 	// SigningKeys are the HS256 keys accepted in proxy mode ("kid1:secret1,kid2:secret2").
 	SigningKeys string `koanf:"signing_keys"`
 	// ManageKeys are the HS256 keys accepted by the /v1/manage/* API ("kid1:secret1,kid2:secret2").
-	// Empty disables the management API (404 not_configured).
+	// Empty disables the management API (400 not_configured).
 	ManageKeys string `koanf:"manage_keys"`
 }
 

@@ -1556,6 +1556,7 @@ func (s *Server) guestAdmitted(ctx context.Context, principal auth.Principal) (b
 func attributionOf(principal auth.Principal) routing.Attribution {
 	attribution := routing.Attribution{
 		OrganizationID:  principal.OrganizationID,
+		OrganizationKYC: principal.OrganizationKYC,
 		APIKey:          principal.APIKey,
 		UsageCategories: principal.UsageCategories,
 	}

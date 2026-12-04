@@ -65,6 +65,12 @@ const (
 	WSAuthProtocolPrefix = "stream-auth."
 )
 
+// The OrganizationKYC values: an organization that passed identity verification, and one that has not.
+const (
+	KYCVerified    = "verified"
+	KYCNotVerified = "not-verified"
+)
+
 // Management API JWT scopes.
 const (
 	ScopeManage       = "manage"
@@ -145,6 +151,10 @@ type Principal struct {
 	// APIKey is the public key id from ?api_key=, NoAuthKey in noauth mode when absent,
 	// or empty in proxy mode when absent.
 	APIKey string
+	// OrganizationKYC is whether the organization passed identity verification ("verified" or
+	// "not-verified"), read from the proxy JWT's organization_kyc claim in proxy mode (defaulting
+	// to "not-verified" when absent). Empty in api_key and noauth modes.
+	OrganizationKYC string
 	// Levels is which sorts of end user the app its key resolved to turns away.
 	Levels Levels
 	// UsageCategories are what the customer counts the request's usage under, sorted, each
@@ -279,9 +289,19 @@ func (p proxied) Authenticate(_ context.Context, r *http.Request) (Principal, er
 	if err != nil {
 		return Principal{}, ErrUnauthenticated
 	}
-	// In proxy mode, api_key is trusted only from the proxy-signed JWT claim.
+	// In proxy mode, api_key and organization_kyc are trusted only from the proxy-signed JWT claims.
 	apiKey := stringClaim(claims, "api_key")
-	return principalFromClaims(claims, "", "", apiKey, Levels{}, true)
+	principal, err := principalFromClaims(claims, "", "", apiKey, Levels{}, true)
+	if err != nil {
+		return principal, err
+	}
+	kyc := stringClaim(claims, "organization_kyc")
+	if kyc == "" {
+		// Fail closed in proxy mode: a proxy JWT omitting organization_kyc is treated as not-verified.
+		kyc = KYCNotVerified
+	}
+	principal.OrganizationKYC = kyc
+	return principal, nil
 }
 
 func (p proxied) AuthenticateAnonymous(_ context.Context, _ *http.Request) (Principal, error) {
