@@ -1047,8 +1047,36 @@ const agent = useAgentConversation(api.agent("my-agent"), {
 });
 ```
 
-A session opened any other way, such as incognito, takes an `AgentChat` and an
-`agentChatTransport` of the app's own, as above.
+The rest of what the chat and the transport take goes through too:
+- **`session`:** what a new session is created with beside `tools`, such as `{ incognito: true }`
+  or a connector's `returnUrl`.
+- **`open`:** replaces the agent's `sessions.attach` and `sessions.create`, for an app that does
+  something first.
+- **`pageSize`:** how many messages are read at a time.
+- **`transport`:** the rest of `agentChatTransport`'s options: `images`, `reasoningEffort`,
+  `workingText` and `failedText`.
+
+`controller` is handed the chat as well, for what the app adds to the controller's options, such
+as an approver's `authorizer`:
+
+```tsx
+const agent = useAgentConversation(api.agent("my-agent"), {
+  session: { incognito: true },
+  transport: { reasoningEffort: (option) => (option?.id === "think_harder" ? "high" : undefined) },
+  adapt: fromStreamMessage<LocalMessage>,
+  controller: ({ transport, approver }, chat) =>
+    new AIConversationController({
+      transport,
+      approver: approver && {
+        ...approver,
+        authorizer: createPopupAuthorizer({ decline: async (call) => (await chat.session()).declineLogin(call.id) }),
+      },
+      // Nothing of an incognito conversation is kept to write again or edit.
+      actions: { edit: false, regenerate: false },
+    }),
+  approver: { userId: "jlahey", clientId: AIClientIdentity.installId() },
+});
+```
 
 ## A reply as it is heard
 

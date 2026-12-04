@@ -9,7 +9,7 @@ import { messageField } from "../src/message-field.js";
 import { useAgentConversation, type AgentConversationApprover, type AgentConversationOptions } from "../src/react.js";
 import { mounted, type Mounted } from "./mounted.js";
 import { TestRouter } from "./router.js";
-import { until } from "./stream-chat.js";
+import { QUERY_PATH, channelPage, chatClient, until } from "./stream-chat.js";
 
 /** What the kit's `fromStreamMessage` makes of a message, as far as these tests read it. */
 interface Shown {
@@ -24,7 +24,10 @@ class Controller {
   shown: readonly Shown[] = [];
   private disconnect: (() => void) | undefined;
 
-  constructor(readonly options: { transport: AgentTransport<Shown>; approver?: AgentConversationApprover }) {}
+  constructor(
+    readonly options: { transport: AgentTransport<Shown>; approver?: AgentConversationApprover },
+    readonly chat: AgentChat<AgentChatMessage>,
+  ) {}
 
   connect(): void {
     this.disconnect = this.options.transport.connect({
@@ -99,8 +102,8 @@ describe("useAgentConversation", () => {
   function options(more: Partial<AgentConversationOptions<AgentChatMessage, Shown, Controller>> = {}) {
     return {
       adapt: fromStreamMessage,
-      controller: (given: ConstructorParameters<typeof Controller>[0]) => {
-        const controller = new Controller(given);
+      controller: (given: ConstructorParameters<typeof Controller>[0], chat: AgentChat<AgentChatMessage>) => {
+        const controller = new Controller(given, chat);
         controllers.push(controller);
         return controller;
       },
@@ -239,6 +242,69 @@ describe("useAgentConversation", () => {
       false,
       "the last conversation is never shown once the id is cleared",
     );
+  });
+
+  it("creates the session with the app's options beside its tools, and asks with the transport's options", async () => {
+    const tools = new Tools().register({ name: "share_location", description: "Where the person is", run: () => "Lisbon" });
+    render(
+      options({
+        tools,
+        session: { incognito: true, title: "Lisbon" },
+        transport: { reasoningEffort: (option) => (option?.id === "think_harder" ? "high" : undefined) },
+      }),
+    );
+    await page!.settle(() => made !== undefined);
+    const { conversation } = made!;
+    conversation.connect();
+    const sending = conversation.options.transport.send({
+      kind: "message",
+      messageId: "m1",
+      text: "Plan a weekend",
+      attachments: [],
+      chatOption: { id: "think_harder" },
+    });
+    await router.socket();
+    await sending;
+
+    const created = router.requestsTo("POST", "/v1/agents/sessions")[0]?.body as Record<string, unknown>;
+    assert.equal(created["incognito"], true);
+    assert.equal(created["title"], "Lisbon");
+    assert.equal((created["tools"] as { name: string }[])[0]?.name, "share_location", "the tools still go with them");
+    const asked = router.requestsTo("POST", "/v1/agents/sessions/sess_1/responses")[0]?.body as Record<string, unknown>;
+    assert.equal(asked["reasoning_effort"], "high");
+  });
+
+  it("opens the session the app's own way when it gives one, and hands the controller the chat", async () => {
+    const opened: (string | undefined)[] = [];
+    render(
+      options({
+        sessionId: "sess_1",
+        open: (id) => {
+          opened.push(id);
+          return api.agent("trips").sessions.create();
+        },
+      }),
+    );
+    await page!.settle(() => made !== undefined);
+    const { chat, conversation } = made!;
+    assert.equal(controllers[0]?.chat, chat, "the controller is made with the conversation's chat");
+
+    await ask(conversation);
+
+    assert.deepEqual(opened, ["sess_1"]);
+    assert.equal(router.requestsTo("POST", "/v1/agents/sessions").length, 1, "opened as the app said, not attached to sess_1");
+  });
+
+  it("reads a channel the conversation follows a page of the app's size at a time", async () => {
+    router.serve("POST", QUERY_PATH, channelPage([]));
+    const streamChat = await chatClient(router.url);
+    render(options({ sessionId: "sess_1", pageSize: 7 }));
+    await page!.settle(() => made !== undefined);
+
+    await made!.chat.follow(streamChat.channel("agent", "support-1"));
+
+    const query = router.requestsTo("POST", QUERY_PATH)[0]?.body as { messages?: { limit?: number } };
+    assert.equal(query.messages?.limit, 7);
   });
 
   it("makes another conversation for another agent, and the next question opens that agent's session", async () => {

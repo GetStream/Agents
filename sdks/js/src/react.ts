@@ -22,11 +22,12 @@
 import { useStateStore } from "@stream-io/state-store/react-bindings";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { AgentChat, type AgentChatMessage } from "./agent-chat.js";
-import { agentChatTransport, type AgentTransport } from "./agent-chat-transport.js";
+import { AgentChat, type AgentChatMessage, type OpenAgentSession } from "./agent-chat.js";
+import { agentChatTransport, type AgentChatTransportOptions, type AgentTransport } from "./agent-chat-transport.js";
 import type { Turn } from "./conversation.js";
 import type { AgentHandle } from "./handle.js";
 import type { Session, SessionEvent } from "./session.js";
+import type { CreateSessionOptions } from "./sessions.js";
 import type { SessionState, ToolCall } from "./state-types.js";
 import { Tools, type Tool } from "./tools.js";
 
@@ -85,6 +86,25 @@ export interface AgentConversationOptions<M extends AgentChatMessage, Message, C
   /** The app's tools, which the session is opened with. */
   tools?: Tools;
   /**
+   * What a new session is created with beside `tools`, such as `{ incognito: true }` or the
+   * `returnUrl` a connector's sign-in comes back to.
+   */
+  session?: Omit<CreateSessionOptions, "tools">;
+  /**
+   * Opens the session in place of the agent's `sessions.attach` for an id and `sessions.create`
+   * for none, which `tools` and `session` are then not used for: for an app that does something
+   * first, or opens it in a way of its own.
+   */
+  open?: OpenAgentSession;
+  /** How many messages are read at a time. */
+  pageSize?: number;
+  /**
+   * The rest of `agentChatTransport`'s options: the photos the person picked as `images`, the
+   * `reasoningEffort` a composer option asks for, and what the conversation says while skills run
+   * (`workingText`) or when a reply fails (`failedText`).
+   */
+  transport?: Omit<AgentChatTransportOptions<M, Message>, "adapt">;
+  /**
    * Makes a Stream message the kit's message: `fromStreamMessage<LocalMessage>` of
    * `stream-chat-react` or `stream-chat-expo`. Name the message type, since TypeScript reads none
    * off a generic function: it is the type of the chat's messages. A kit whose
@@ -95,8 +115,13 @@ export interface AgentConversationOptions<M extends AgentChatMessage, Message, C
   /**
    * Makes the kit's controller from the transport, and the approver when `approver` is given:
    * `(options) => new AIConversationController(options)`, with options of the app's own spread in.
+   * `chat` is the conversation's, for what the app adds to them, such as an approver's
+   * `authorizer` declining a sign-in on the chat's session.
    */
-  controller: (options: { transport: AgentTransport<Message>; approver?: AgentConversationApprover }) => Conversation;
+  controller: (
+    options: { transport: AgentTransport<Message>; approver?: AgentConversationApprover },
+    chat: AgentChat<M>,
+  ) => Conversation;
   /**
    * Who answers a tool that asks first: the signed-in user, and this install
    * (`AIClientIdentity.installId()`). The answer goes through `chat.decide`.
@@ -120,9 +145,7 @@ interface Made<M extends AgentChatMessage, Conversation> {
  *
  * Only the agent's name and `sessionId` make another conversation: the other options are read
  * when one is made, so they need not be memoised. A new conversation keeps going when the app
- * passes back the id its session was given, as one that puts it in the URL does. A session
- * opened some other way, such as incognito, takes an `AgentChat` and `agentChatTransport` of
- * the app's own.
+ * passes back the id its session was given, as one that puts it in the URL does.
  *
  * ```tsx
  * const agent = useAgentConversation(api.agent("my-agent"), {
@@ -155,17 +178,23 @@ export function useAgentConversation<M extends AgentChatMessage, Message, Conver
       letGo(current);
     }
     const { agent, options } = latest.current;
-    const { tools, adapt, approver } = options;
+    const { tools, session, open, pageSize, transport: carried, adapt, approver } = options;
     const opening = tools ? { tools } : {};
     const chat = new AgentChat<M>({
       sessionId,
-      open: (id) => (id ? agent.sessions.attach(id, opening) : agent.sessions.create(opening)),
+      open:
+        open ?? ((id) => (id ? agent.sessions.attach(id, opening) : agent.sessions.create({ ...session, ...opening }))),
+      ...(pageSize === undefined ? {} : { pageSize }),
     });
-    const transport = agentChatTransport(chat, { adapt: (message, reasoningText) => adapt(message, { reasoningText }) });
+    const transport = agentChatTransport(chat, {
+      ...carried,
+      adapt: (message, reasoningText) => adapt(message, { reasoningText }),
+    });
     const conversation = options.controller(
       approver
         ? { transport, approver: { ...approver, decide: (call, allowed) => chat.decide(call.id, { allowed }) } }
         : { transport },
+      chat,
     );
     held.current = { agent: name, sessionId, value: { chat, conversation } };
     setMade(held.current);
