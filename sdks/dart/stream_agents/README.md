@@ -232,30 +232,36 @@ final ValueListenable<Conversation> listenable = rawSession.conversation.toValue
 Both `AgentChatView` and `AgentVoiceView` work inside a plain `MaterialApp` and let you override
 individual regions without rewriting the screen:
 
-- **`AgentChatView` slots**: `emptyBuilder`, `headerBuilder`, `footerBuilder`, `errorBuilder`,
-  `composerBuilder`, `reconnectingBuilder`, plus `starters`, `uiHost`, `enableSpeechToText`,
-  `onAttachmentTap`, and `onTapLink`.
-- **`AgentVoiceView` slots**: `visualizerBuilder`, `captionBuilder`, `controlsBuilder`,
-  `cameraPreviewBuilder`, `approvalBuilder`, `errorBuilder`, plus `style` (`AgentVoiceStyle.orb` or
-  `AgentVoiceStyle.wave`) and visibility flags (`showCameraPreview`, `showCaptions`,
-  `showApprovalBanner`, `showStatusLabel`).
-- **Composable widgets**: drop `AgentCameraPreview(voice: ...)`, `AgentCaptionView.controller(voice)`,
-  and `AgentApprovalBanner.voice(voice: ...)` into your own custom layouts.
-- **`AgentVoiceTheme`**: register a `ThemeExtension` on `ThemeData.extensions` to style orb/wave
-  palettes, captions, control buttons, and spacing (falls back to `StreamTheme` and `ThemeData`
-  automatically):
+- **`AgentChatView` slots**: `topBarBuilder`, `emptyBuilder`, `connectingBuilder`,
+  `connectionFailedBuilder`, `headerBuilder`, `footerBuilder`, `errorBuilder`, `composerBuilder`,
+  `reconnectingBuilder`, plus `starters`, `starterCards` (`AgentStarter`), `showToolCalls`,
+  `componentBuilders`, `backgroundColor`, `uiHost`, `enableSpeechToText`, `onAttachmentTap`, and
+  `onTapLink`.
+- **`AgentVoiceView` slots**: `topBarBuilder`, `visualizerBuilder`, `captionBuilder`,
+  `controlsBuilder`, `cameraPreviewBuilder`, `approvalBuilder`, `errorBuilder`, plus `style`
+  (`AgentVoiceStyle.orb` or `AgentVoiceStyle.wave`), `captionStyle` (`AgentCaptionStyle.pill` or
+  `AgentCaptionStyle.fading`), `autoStart`, `onRequestPermission`, `backgroundColor`, and
+  visibility flags (`showCameraPreview`, `showCaptions`, `showApprovalBanner`, `showStatusLabel`).
+- **Composable widgets**: assemble custom screens from `AgentMessageList`, `AgentComposer`,
+  `AgentVoiceIndicator`, `AgentVoiceControls`, `AgentCameraPreview`, `AgentCaptionView`,
+  `AgentApprovalBanner`, `AgentToolCallsPanel`, `AgentAudioNoteBubble`, `AgentStarterGrid`,
+  `AgentMathView`, `AgentOfflineBanner`, and `AgentErrorView`.
+- **Zero-network previews & tests**: instantiate `AISessionController.preview(...)` and
+  `AIVoiceController.preview(...)` to drive any chat or voice widget in Flutter `@Preview` entries
+  and widget tests without a backend.
+- **Unified theming (`StreamAgentsTheme` & `AgentVoiceTheme`)**: wrap your app (or pass
+  `StreamAgentsThemeData.light()` / `.dark()` / `.brand(accent: ...)` to `MaterialApp.theme`) to
+  configure Material, `StreamTheme`, `AITheme`, and `AgentVoiceTheme` in one place:
 
 ```dart
 MaterialApp(
-  theme: ThemeData(
-    extensions: const [
-      AgentVoiceTheme(
-        agentColors: [Color(0xFF005FFF), Color(0xFF00C2FF)],
-        userColors: [Color(0xFFFF2626)],
-        controlSpacing: 20,
-      ),
-    ],
-  ),
+  theme: StreamAgentsThemeData.brand(
+    accent: const Color(0xFF005FFF),
+  ).toThemeData(),
+  darkTheme: StreamAgentsThemeData.brand(
+    accent: const Color(0xFF337FFF),
+    brightness: Brightness.dark,
+  ).toThemeData(),
   home: myHome,
 );
 ```
