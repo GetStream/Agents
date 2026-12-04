@@ -3,6 +3,7 @@ package custom
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/openaicompat"
 )
 
 // CustomSuite asks a customer's endpoint, served here over real HTTP, and checks what it is
@@ -31,7 +33,14 @@ type CustomSuite struct {
 	// refuseAll answers every request with refusal, capped or not.
 	refuseAll bool
 	refusal   string
+	// refuseThinkingTools answers a request that offers tools at any reasoning effort but none
+	// the way OpenAI's chat completions answers one for gpt-6-luna.
+	refuseThinkingTools bool
 }
+
+// thinkingToolsRefusal is OpenAI's answer to function tools for gpt-6-luna on chat completions
+// sent without reasoning_effort none, as it gave it on 2026-12-03.
+const thinkingToolsRefusal = `{"error":{"message":"Function tools with reasoning_effort are not supported for gpt-6-luna in /v1/chat/completions. To use function tools, use /v1/responses or set reasoning_effort to 'none'.","type":"invalid_request_error","param":"reasoning_effort","code":null}}`
 
 // lengthRefusal is how vLLM refuses a request whose prompt and max_tokens together exceed the
 // model's length.
@@ -43,6 +52,7 @@ func TestCustomSuite(t *testing.T) {
 
 func (s *CustomSuite) SetupTest() {
 	s.bodies, s.headers, s.refuseCap, s.refuseAll, s.refusal = nil, nil, false, false, lengthRefusal
+	s.refuseThinkingTools = false
 	s.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, err := io.ReadAll(r.Body)
 		s.Require().NoError(err)
@@ -57,6 +67,12 @@ func (s *CustomSuite) SetupTest() {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = io.WriteString(w, s.refusal)
+			return
+		}
+		if _, offered := body["tools"]; offered && s.refuseThinkingTools && body["reasoning_effort"] != "none" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, thinkingToolsRefusal)
 			return
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -204,6 +220,68 @@ func (s *CustomSuite) TestTheCallersCapIsSentAsMaxTokens() {
 
 	s.EqualValues(64, body["max_tokens"], "Ollama reads only max_tokens")
 	s.EqualValues(64, body["max_completion_tokens"])
+}
+
+// toOpenAI sends what is meant for api.openai.com to the test server instead.
+type toOpenAI struct{ server string }
+
+func (t toOpenAI) Do(request *http.Request) (*http.Response, error) {
+	if request.URL.Host != "api.openai.com" {
+		return nil, errors.New("not sent to api.openai.com: " + request.URL.String())
+	}
+	request.URL.Scheme, request.URL.Host = "http", strings.TrimPrefix(t.server, "http://")
+	request.Host = ""
+	return http.DefaultClient.Do(request)
+}
+
+// onOpenAI is the provider for model on OpenAI's own API, served by the test server.
+func (s *CustomSuite) onOpenAI(model string) *openaicompat.LLM {
+	provider, err := New(Options{Name: "mine", Model: model, BaseURL: "https://api.openai.com/v1",
+		APIKey: "sk-test", HTTPClient: toOpenAI{server: s.server.URL}})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = provider.Close() })
+	return provider
+}
+
+func (s *CustomSuite) TestAReasoningModelOnOpenAIsOwnAPICanCallATool() {
+	s.refuseThinkingTools = true
+	provider := s.onOpenAI("gpt-6-luna")
+	params := hello()
+	params.Tools = []llm.Tool{{Name: "get_time", Description: "The time now."}}
+
+	stream, err := provider.Create(context.Background(), params)
+	s.Require().NoError(err, "OpenAI refuses function tools on chat completions unless told not to think")
+	response, err := llm.Collect(stream)
+	s.Require().NoError(err)
+
+	s.Equal("ok", response.OutputText)
+	s.Equal("none", s.bodies[len(s.bodies)-1]["reasoning_effort"])
+}
+
+func (s *CustomSuite) TestAReasoningModelOnOpenAIsOwnAPIIsNotRaisedPastNone() {
+	model := s.onOpenAI("gpt-6-luna").Capabilities()
+
+	s.Equal([]string{"none"}, model.ReasoningEfforts,
+		"chat completions refuses function tools at any other effort, so the reply to a tool result is not raised")
+	s.Equal("none", model.DefaultEffort)
+}
+
+func (s *CustomSuite) TestAnOpenAIModelNameOnAnotherEndpointIsSentNoEffort() {
+	// vLLM reads reasoning_effort too, and there it can switch thinking on.
+	body := s.ask("gpt-6-luna", hello())
+
+	s.NotContains(body, "reasoning_effort")
+}
+
+func (s *CustomSuite) TestAModelOnOpenAIsOwnAPIThatDoesNotReasonIsSentNoEffort() {
+	provider := s.onOpenAI("gpt-4.1-mini")
+
+	stream, err := provider.Create(context.Background(), hello())
+	s.Require().NoError(err)
+	_, err = llm.Collect(stream)
+	s.Require().NoError(err)
+
+	s.NotContains(s.bodies[len(s.bodies)-1], "reasoning_effort", "OpenAI refuses it as an unrecognized argument")
 }
 
 func (s *CustomSuite) TestAnEndpointWithNoKeyIsSentNoAuthorization() {

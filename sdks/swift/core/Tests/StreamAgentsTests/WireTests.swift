@@ -33,7 +33,7 @@ import Testing
             .subtracting(["tool_call."])
             .union(phases)
         let named: [AgentEvent.Kind] = [
-            .joined, .participantJoined, .participantLeft, .hearing, .heard, .decision, .responding,
+            .joined, .participantJoined, .participantLeft, .speechStarted, .speechStopped, .hearing, .heard, .decision, .responding,
             .responseDelta, .reasoningDelta, .uiDelta, .uiCompleted, .responded, .spoke, .turn,
             .delegated, .taskSettled, .taskCancelled, .toolCall, .toolCancel, .toolHeld, .toolStarted,
             .toolUpdated, .toolRan, .toolCallStarted, .toolCallProgress, .toolCallFinished,
@@ -546,7 +546,7 @@ import Testing
     @Test func onlyTheServerSideOnlyRefusalIsRecognisedAsOne() {
         let refusal = #"{"error":{"type":"permission","code":"server_side_only","message":"this operation is server-side only"}}"#
         #expect(AgentsError.http(HTTPFailure(status: 403, requestID: "", body: Data(refusal.utf8))).isServerSideOnly)
-        for code in ["account_suspended", "tier_limit_reached", "forbidden"] {
+        for code in ["account_suspended", "telephony_suspended", "forbidden"] {
             let other = #"{"error":{"type":"permission","code":"\#(code)","message":"refused"}}"#
             #expect(
                 !AgentsError.http(HTTPFailure(status: 403, requestID: "", body: Data(other.utf8))).isServerSideOnly,

@@ -5,6 +5,195 @@
 - `guestUser(store:)` hands back the remembered guest until their token expires, rather than
   renewing it in its last minute. A request whose token expires on the way is answered 401 and
   sent again with a renewed one, as before.
+💥 Breaking
+
+- `TurnUI` says whether the model is still writing it with `isStreaming`, rather than a
+  `status` string: `ui.status == 'streaming'` is now `ui.isStreaming`, and the constructor takes
+  `isStreaming:` in place of `status:`. `toWireJson()` is the `customData` getter, the map a
+  message's `ai_ui` field holds, as before. `raw` is removed.
+- `session.toolCalls` and `session.toolCallsForTurn(turnId)` are removed: a turn's calls are
+  `turn.toolCalls`, in order, each as the router last reported it, so
+  `session.toolCallsForTurn(turn.id)` is now `turn.toolCalls`. Find one call by its id among the
+  turns of `session.conversation`.
+- `ToolCallStep` holds the call as the router last reported it: `ToolCallStep(call:, at:)`, with
+  `step.call` a `ToolCallState`. `step.name` is now `step.call.tool`, `step.status` is
+  `step.call.status`, a `ToolCallStatus`, `step.summary` is `step.call.progress` and
+  `step.duration` is `step.call.duration`. `ToolCallStepStatus` is removed: compare with the
+  `ToolCallStatus` constants, so `running` is `inProgress` or `waiting` and `completed` is
+  `success`. Its status also says when a call waits for a person (`waiting`) or was
+  `cancelled`, which `running` and `failed` stood for before. A router from before 2026-11-18,
+  which sends no `tool_call.*` frames, shows no tool steps.
+- `AgentEventKind`, `ToolCallStatus`, `SessionState`, `SessionMode`, `SessionModality`,
+  `AgentResponseStatus`, `ResponseItemKind`, `ScheduledTaskState`, `ScheduledTaskCreatedBy`,
+  `ScheduledTaskRunTrigger` and `ScheduledTaskRunState` are extension types that implement
+  `String` rather than enums: each value is the router's name for it. A value the router added
+  after this SDK shipped keeps its name, where it used to read as `unknown` (an event kind as
+  null). Everything a Dart enum has is gone: `unknown`, `values` (and so `values.byName`),
+  `name`, `index`, a `switch` with no `default` compiling as exhaustive, and passing one where
+  an `Enum` is taken (`EnumName`, `Enum.compareByIndex`). `wire` on `AgentEventKind` and
+  `ToolCallStatus` is gone too. Compare with the constants
+  (`status == AgentResponseStatus.completed`), use the value itself as a `String` where its name
+  is wanted (`'${session.state}'` for `session.state.name`), and give a `switch` over one a
+  `default` case.
+- `ResponseStatus` is now `AgentResponseStatus`, and `ItemKind` is now `ResponseItemKind`, after
+  the types they belong to (`AgentResponse.status`, `ResponseItem.kind`).
+- `AgentEvent.kind` is never null: an event with no constant has `AgentEventKind(type)`. Where
+  `kind == null` picked out events the SDK had no name for, compare `kind` with the kinds handled.
+- `ResponseItem.type` is removed: `item.kind` is the same string.
+- `AgentResponse.status`, `ResponseItem.kind`, `Session.modality`, `ScheduledTask.state` and
+  `createdBy`, and `ScheduledTaskRun.trigger` and `state` are required by their constructors,
+  which defaulted them to `unknown`. `Session.mode` defaults to `SessionMode('')`, none reported.
+- `StreamAgents.attach` is now `Sessions.attach`: `agents.sessions.attach(id, tools:, start:)`.
+- `Sessions.stop(id)` is now `Sessions.close(id)`. It still stops the session, and
+  `AgentSession.close()` still closes one held here.
+- `AgentSession.fork` returns the new `Session` rather than an unstarted `AgentSession`, and
+  no longer waits for a change of tools under way. Follow the fork with
+  `agents.sessions.attach(fork.id, tools:)`, passing this session's tools to answer their
+  calls.
+- `Session.incognito` is now `Session.isIncognito`. `SessionOptions.incognito` and
+  `ForkOptions.incognito` keep their names.
+- `Backend.forgetGuest` is `@internal`: sign a guest out with `agents.forgetGuest(store)`.
+- `Conversation.withoutTurn` and `Conversation.withState` are `@internal`: the SDK keeps
+  `session.conversation` up to date, so read it rather than deriving one.
+- `Sessions.query` and `search` take a `SessionFilter` rather than a map:
+  `filter: SessionFilter.or([SessionFilter.projectId('a'), SessionFilter.projectId('b')])`.
+  `SessionFilter` has `projectId`, `projectIdIn`, `agent`, `and` and `or`. Search words with
+  `search(text, filter:)`, which sets the text beside the filter: a filter can no longer hold
+  `text`.
+- `SessionSort` is built from `SessionSort.lastMessageAt({ascending})` and `SessionSort.pinned`
+  rather than a field name: `SessionSort(field: 'pinned')` is `SessionSort.pinned`, and
+  `SessionSort(field: 'last_message_at', direction: 1)` is
+  `SessionSort.lastMessageAt(ascending: true)`. Its `field` and `direction` are `@internal`, and
+  a sort the router refuses, such as `review_score` or `relevance`, can no longer be written.
+- `TokenProvider` is no longer exported: `setUser(user, token:)` takes a
+  `Future<String> Function()`, written as a closure as before. `stream_video` exports a
+  `TokenProvider` class, which an app naming the type had to hide.
+- `Command` and its cases (`InterruptCommand`, `ToolResultCommand`, `ToolApprovalCommand`,
+  `CloseCommand`) and `SessionSocket` are no longer exported, and `Backend.socketUri` is
+  `@internal`: follow a session with `AgentSession`, whose `interrupt`, `decide`, `decideShown`,
+  `declineLogin` and `close` send them. `stream_chat` exports a `Command` of its own.
+- `LiveValueController` is no longer exported: state is read through `LiveValue`, and only the
+  SDK writes it.
+- `AgentSession.say` is removed. The router refuses `say` from a user's, a guest's or an
+  anonymous device: it speaks nothing and sends an `error` event. Have your backend make the
+  agent say something (`POST /v1/agents/sessions/{id}/say`); `interrupt()` still stops what the
+  agent is saying.
+- `mergeOpenUIStatements` is private: `Turn.ui` holds a reply's OpenUI program with its
+  patches already merged.
+- Every `failure` the SDK publishes is an `AgentsException`. `Conversation.failure` is an
+  `AgentsException?` holding a `ReportedException`, rather than the `error` frame's text: read
+  `failure.message` for a person, and branch on its `code` (`prompt_injection`, `invalid_image`)
+  and `context` (`stt`, `llm`, `tts`, `edge`). `VoiceState.failure` is an `AgentsException?`
+  rather than an `Object?`: what Stream Video, the microphone or the camera threw is a
+  `TransportException` with it as `cause`.
+- `CallFailure` is now `CallFailedException`, an `AgentsException`: a call Stream Video would not
+  join or change, with what it said as `message`.
+- `AgentsException` has three more cases, `ReportedException`, `CallFailedException` and
+  `ConfigurationException`, and an abstract `message`, so a `switch` over it with no `default`
+  needs the new cases and a class implementing it needs `message`.
+- `RouterErrorType` is removed, and `RouterException.type` is the `String?` the router wrote, so
+  a kind it adds later still reads: compare strings, `e.type == 'rate_limited'` where it was
+  `e.type == RouterErrorType.rateLimited`, and `'not_found'`, `'invalid_request'` and so on.
+- `RouterException.docUrl` is the `String?` the router wrote rather than a parsed `Uri?`: call
+  `Uri.parse(docUrl)` where a `Uri` is needed.
+- `SocketClosedException.code` is an `int` rather than an `int?`: 1006 when the socket ended
+  without a close code, where it was null.
+- `ConfigurationException` replaces `StateError` and `ArgumentError` where a correct app can meet
+  the refusal at runtime: `session.chat()` on a session that keeps no transcript, on a client
+  connected as somebody else or on a client still connected once no user is set;
+  `session.chat()` and `streamCredentials()` with no Stream key or no user; a Stream client let
+  go while it opens; `guestUser` on a router
+  that admits no anonymous callers; `decideShown`'s refusals, for a call the agent did not write,
+  one waiting for another user or a session with no agent; an empty, `.` or `..` id; and
+  `responses.items(responseId: '')`, `unwind(responseId: '')` and `rewind('')`. Catch
+  `ConfigurationException` (or `AgentsException`) there instead.
+- `VoiceSession.join` no longer throws its refusals: no user set, no Stream key and no client
+  handed over, a video client connected as somebody else or one let go while it opens, and a
+  join after `leave` or `end` or once the session ended each set `VoiceState.failure` to a
+  `ConfigurationException`. `join` threw a `StateError` or an `ArgumentError` for the first
+  ones, and published a `StateError` for the last.
+- `LiveUI.overlay` returns the custom data of each reply that shows the socket's UI, by message
+  id (`Map<String, Map<String, Object?>>`), rather than the messages with `ai_ui` copied in. A
+  message missing from it shows its own. Show each message as
+  `message.copyWith(extraData: live[message.id] ?? message.extraData)`, where
+  `live = liveUI.overlay(messages)`. While neither a message nor its turn's UI changes, its
+  custom data is the same map, so what you built from a reply can be kept while its map is
+  identical.
+
+🔄 Changed
+
+- A line the agent says as written, a call's greeting above all, is its turn in `conversation`,
+  finished. It was left out, so a call's transcript began with the person's answer. One cut off
+  before any of it was heard, as when the voice refused it, is taken back out.
+- A `TurnMessage` keeps a tool call's step as the router keeps it in Stream Chat: the tool's
+  `display_title`, its progress as `summary` while it runs, `cancelled` for a call that was
+  stopped or declined, with the reason it was declined as `summary`, and `duration_ms` once it
+  ended.
+- `scheduledTasks.list` sends whatever state `ScheduledTaskQuery.state` names, one with no
+  constant included, and leaves an empty one out. It used to throw an `ArgumentError` for
+  `ScheduledTaskState.unknown`. A router that does not know the state refuses it with a
+  `RouterException`.
+- `RouterException.message` is a sentence for a person, "the router answered 404: no such
+  session (request …)": read `reason` for the router's own words, which `message` was.
+- `TransportException` reads "could not get through: …" with the cause's own words, rather than
+  "could not reach the router: …" with its type name and URL, since on a voice session it also
+  holds what Stream Video or the device failed with.
+- Refusal texts read as they do across the SDKs: "connect it as the same user", "Stream Chat and
+  Video need the app's Stream key and a user: build StreamAgents with apiKey and call setUser",
+  "an api key needs a user token to go with it; call setUser first", and an id that names
+  another path says so.
+
+✅ Added
+
+- `TurnUI.openUI` - the format OpenUI Lang is written in, the one whose patches are merged.
+- `Turn.toolCalls` - the tools the agent called in a turn, in order, each as the router last
+  reported it: the ones to show under that turn's message.
+- `VoiceSession.of(session)` - joins the call of a chat moved onto it with `startVoice()`, on the
+  chat's own session: no second socket, so its tools and approvals stay on one session. `leave`
+  leaves the call only and the session goes on being followed; `end` closes it. A session held
+  in writing has no call to join, and `of` throws a `StateError`.
+- `AgentEventKind.said`, `speaking`, `modelCall`, `toolApprovalIgnored`, `toolResultIgnored`,
+  `connectorUnavailable`, `resumed` and `healthcheck` - name frames the router already sends,
+  which `kind` used to read as null.
+- `AgentResponseStatus.refused` - a turn the prompt injection screen refused, which used to read
+  as `unknown`.
+- `AgentEventKind.speechStarted` and `speechStopped` - a participant started or stopped
+  speaking, with the `line_id` their `hearing` and `heard` carry.
+- `AgentEventKind(name)` and the other open types' constructors - name a value with no constant,
+  such as `chat.on(const AgentEventKind('added_later'), handler)`.
+- `AgentsException.message` - what went wrong, for a person to read, on every case: show it
+  rather than `toString()`, which names the type.
+- `RouterException.reason` - the router's own words, which `message` used to be.
+- `ReportedException` - what the agent reported going wrong in the conversation, with the `code`
+  a program branches on, the `context` that failed and a `message` that is never empty.
+- `CallFailedException` - a call Stream Video would not join or change.
+- `ConfigurationException` - what was asked for cannot be done as things stand, such as a
+  session that ended, a client connected as somebody else or an empty id.
+- `AgentTool.isCancelled` and `AgentTool.cancelled` - whether the call a tool's `run` is running
+  for was cancelled, and a future that completes when it is, to pass to what the tool waits on
+  (`http.AbortableRequest(abortTrigger: AgentTool.cancelled)`). A call is cancelled when the
+  router stops waiting for it, its timeout passed or the person interrupted it, and when its
+  session closes, detaches, is deleted or loses its socket. Before, the tool ran to the end and
+  its result was thrown away.
+
+🐞 Fixed
+
+- `responses.create` - a question whose guest token could not be renewed, so that it throws a
+  `GuestRenewalException`, is taken back out of the conversation, as a token the app's provider
+  could not give already was. It stayed before.
+- A tool that threw told the model the error's `toString()`, so a `StateError('the order service
+  is down')` reached it as "Bad state: the order service is down". The model is now told the
+  error's message alone, cut to 1,024 characters with an ellipsis.
+- A tool that threw an `AgentsException`, such as a `RouterException` from a call it made, told
+  the model its `toString()`, "RouterException: the router answered 503: …". The model is now told
+  its `message`, "the router answered 503: …".
+- `LiveUI.overlay` showed a turn's UI that had no content, such as one whose `ui_completed`
+  carried none, blanking the card of a reply still being written. A reply now keeps its own
+  text and UI until its turn's UI has content.
+- `Conversation` - a question typed on a call showed twice when the reply to it, or to an earlier
+  one, began before the router heard it back, and the same words typed twice showed three times.
+  Each now shows once. A question that carries what the person did in a card is still the one
+  they typed, and one answered in writing is not taken for the same words said later on a call.
 
 ## 0.8.0
 

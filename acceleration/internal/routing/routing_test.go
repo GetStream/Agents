@@ -839,7 +839,7 @@ func (s *RoutingSuite) TestTagsAcceptWhateverKeysTheCustomerChooses() {
 
 func (s *RoutingSuite) TestTagsRejectTooManyLabels() {
 	tags := Tags{}
-	for i := range tagLimit + 1 {
+	for i := range TagLimit + 1 {
 		tags[fmt.Sprintf("key%d", i)] = "value"
 	}
 	s.ErrorContains(tags.Validate(), "at most 16 tags")

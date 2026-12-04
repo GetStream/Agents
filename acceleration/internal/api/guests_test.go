@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/netip"
 	"slices"
@@ -56,6 +57,16 @@ func (s *GuestsSuite) TestAnAppThatDoesNotAdmitGuestsRefusesToMintOne() {
 	status, _ := s.data.createAnonymous().call(http.MethodPost, "/v1/agents/guests", nil)
 
 	s.Equal(http.StatusForbidden, status)
+}
+
+func (s *GuestsSuite) TestAClaimOnARouterWithNoDatabaseIsNotConfigured() {
+	node, _, _ := s.otherNodeServingFrom(nil, nil, s.sealer, slog.New(slog.DiscardHandler))
+
+	status, body := s.serverClient.on(node).call(http.MethodPost, "/v1/agents/guests/claim",
+		ClaimGuestRequest{GuestId: s.data.createGuest().userID, UserId: s.utils.uuid()})
+
+	s.Equal(http.StatusBadRequest, status, string(body))
+	s.Contains(string(body), `"code":"not_configured"`)
 }
 
 func (s *GuestsSuite) TestAnIdThatIsNotAGuestOfThisAppIsRefusedToTheBackend() {

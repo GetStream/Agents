@@ -39,7 +39,7 @@ func (heldTranscript) Start(context.Context) error { return nil }
 func (heldTranscript) Reply(string)                {}
 func (heldTranscript) Close()                      {}
 
-func (t heldTranscript) Record(event agent.Event) {
+func (t heldTranscript) Publish(event agent.Event) {
 	if _, ok := event.(agent.Left); ok {
 		close(t.reached)
 		<-t.release
@@ -110,7 +110,7 @@ func (s *SessionSuite) TestALateLeftOfTheAgentACallRefusedIsNotToldToAWatcherOnc
 	// first one reads as the conversation over, though it was still going.
 	s.manages()
 	logs := make(chan store.AgentLog, 64)
-	s.manager.logs = &logRecorder{queue: logs, store: &store.Store{}}
+	s.manager.options.AgentLog = queuedLog(logs)
 	created := s.writes(Spec{})
 	events := s.watches(created)
 	s.opens = refusedEdge{newQuietEdge()}

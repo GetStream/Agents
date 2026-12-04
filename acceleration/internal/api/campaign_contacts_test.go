@@ -388,10 +388,10 @@ func (s *CampaignContactsSuite) TestAContactOfAnotherCampaignIsNotFound() {
 
 	status, payload := s.serverClient.call(http.MethodGet, s.contactPath(ours.Id, contact.Id), nil)
 	s.Equal(http.StatusNotFound, status)
-	s.Contains(string(payload), codeContactNotFound)
+	s.Contains(string(payload), `"code":"not_found"`)
 	status, payload = s.serverClient.call(http.MethodPost, s.contactPath(ours.Id, contact.Id)+"/stop", nil)
 	s.Equal(http.StatusNotFound, status)
-	s.Contains(string(payload), codeContactNotFound)
+	s.Contains(string(payload), `"code":"not_found"`)
 	s.Equal(ContactStageEnrolled, s.list(theirs.Id, "").Items[0].Stage)
 }
 
@@ -610,10 +610,10 @@ func (s *CampaignContactsSuite) TestChangingOrRemovingAContactOfAnotherCampaignF
 
 	status, payload := s.serverClient.call(http.MethodPatch, s.contactPath(ours.Id, contact.Id), map[string]any{"to_number": "+14155550194"})
 	s.Equal(http.StatusNotFound, status)
-	s.Contains(string(payload), codeContactNotFound)
+	s.Contains(string(payload), `"code":"not_found"`)
 	status, payload = s.serverClient.call(http.MethodDelete, s.contactPath(ours.Id, contact.Id), nil)
 	s.Equal(http.StatusNotFound, status)
-	s.Contains(string(payload), codeContactNotFound)
+	s.Contains(string(payload), `"code":"not_found"`)
 	s.Equal([]string{"+14155550193"}, s.numbers(s.list(theirs.Id, "").Items))
 }
 

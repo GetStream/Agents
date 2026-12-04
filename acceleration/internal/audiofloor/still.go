@@ -208,11 +208,16 @@ func (t *Transcriber) checksHeld(participant stt.Participant, heard int64) {
 	s.inFlight, s.asked, s.askedTalked = true, heard, t.talked
 	asker := t.asker
 	t.mu.Unlock()
+	audioLen := time.Duration(length) * frame
+	if t.words != nil {
+		audioLen = min(audioLen, Window)
+	}
 	c := heldCheck{participant: participant, utterance: t.utterance + 1, at: heard, talked: t.talked, paused: t.quiet,
-		voiced: time.Duration(t.talked) * frame, length: time.Duration(length) * frame, audio: t.heard.Last(time.Duration(length) * frame),
+		voiced: time.Duration(t.talked) * frame, length: time.Duration(length) * frame, audio: t.heard.Last(audioLen),
 		asked: time.Now()}
-	t.running.Add(1)
-	goroutine.Go(t.call, func() { t.checkHeld(asker, c) })
+	if t.startRunning() {
+		goroutine.Go(t.call, func() { t.checkHeld(asker, c) })
+	}
 }
 
 // newStill begins the clock of the utterance being heard. It runs on the session's goroutine, on

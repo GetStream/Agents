@@ -25,12 +25,12 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 )
 
-type IdleTimeoutSuite struct {
+type ListenerTimeoutsSuite struct {
 	suite.Suite
 }
 
-func TestIdleTimeoutSuite(t *testing.T) {
-	suite.Run(t, new(IdleTimeoutSuite))
+func TestListenerTimeoutsSuite(t *testing.T) {
+	suite.Run(t, new(ListenerTimeoutsSuite))
 }
 
 // TestEveryServerClosesIdleConnections: each http.Server the router builds sets IdleTimeout,
@@ -38,7 +38,7 @@ func TestIdleTimeoutSuite(t *testing.T) {
 // is held until its client closes it. It reads the source, so it also sees a server a
 // listener test does not start (the sandbox proxy); TestEveryListenerClosesAnIdleConnection
 // watches the listeners close a connection.
-func (s *IdleTimeoutSuite) TestEveryServerClosesIdleConnections() {
+func (s *ListenerTimeoutsSuite) TestEveryServerClosesIdleConnections() {
 	files, err := filepath.Glob("*.go")
 	s.Require().NoError(err)
 	fset := token.NewFileSet()
@@ -93,7 +93,7 @@ func idleTimeoutOf(fset *token.FileSet, literal *ast.CompositeLit) string {
 
 // TestIdleTimeoutOutlastsEveryPoolingClient: a client that pools connections to the router
 // must give up an idle one first, or it reuses a connection the router has just closed.
-func (s *IdleTimeoutSuite) TestIdleTimeoutOutlastsEveryPoolingClient() {
+func (s *ListenerTimeoutsSuite) TestIdleTimeoutOutlastsEveryPoolingClient() {
 	// The stream-accelerate gateway pools with http.DefaultTransport. Prometheus' scrape
 	// client keeps a connection for the 5 min of prometheus/common v0.66.1
 	// config/http_config.go:55.
@@ -112,66 +112,9 @@ func (s *IdleTimeoutSuite) TestIdleTimeoutOutlastsEveryPoolingClient() {
 // read times out. Each answer must come from the listener's own server: the API server has an
 // IdleTimeout too, so if it answered on another listener's address the test would prove
 // nothing about that listener.
-func (s *IdleTimeoutSuite) TestEveryListenerClosesAnIdleConnection() {
-	previous := idleTimeout
-	idleTimeout = 300 * time.Millisecond
-	s.T().Cleanup(func() { idleTimeout = previous })
-
-	settings := config.Defaults()
-	settings.Auth.Mode = string(auth.NoAuth)
-	settings.Limits.Mode = config.LimitsOff
-	listeners := []struct {
-		name    string
-		setting *string
-		path    string
-		// body is text only that listener's server answers with: pprof.Cmdline writes the
-		// process arguments, and the Prometheus handler writes TYPE lines. The API and peer
-		// servers share one handler, so for them the distinct addresses checked below and the
-		// router still running at the end show each listened on its own.
-		body string
-	}{
-		{"api", &settings.Addr, "/health", ""},
-		{"peer", &settings.Node.Listen, "/health", ""},
-		{"pprof", &settings.PprofAddr, "/debug/pprof/cmdline", os.Args[0]},
-		{"metrics", &settings.MetricsAddr, "/metrics", "# TYPE "},
-	}
-	// The process id spreads parallel packages over the range.
-	base := 20000 + (os.Getpid()%2000)*6
-	// Holding the first free port makes a call site that scans each listener from its own base
-	// pick the held port's neighbour twice, and fail.
-	held, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", s.freePort(base)))
-	s.Require().NoError(err)
-	s.T().Cleanup(func() { _ = held.Close() })
-	ports := s.freePorts(base, len(listeners))
-	addresses := map[string]string{}
-	var given []string
-	for i, listener := range listeners {
-		*listener.setting = fmt.Sprintf("127.0.0.1:%d", ports[i])
-		other, taken := addresses[*listener.setting]
-		s.Require().False(taken, "%s and %s were given one address, %s", other, listener.name, *listener.setting)
-		addresses[*listener.setting] = listener.name
-		given = append(given, *listener.setting)
-	}
-	// A table row that points at the wrong setting leaves another one empty or set twice.
-	s.Require().Equal(given, []string{settings.Addr, settings.Node.Listen, settings.PprofAddr, settings.MetricsAddr}, "a row points at the wrong setting")
-
-	stopped := make(chan error, 1)
-	go func() { stopped <- run(settings, slog.New(slog.DiscardHandler)) }()
-	s.T().Cleanup(func() {
-		select {
-		case <-stopped:
-			return
-		default:
-		}
-		s.NoError(syscall.Kill(os.Getpid(), syscall.SIGTERM))
-		select {
-		case err := <-stopped:
-			s.NoError(err)
-		// Generous for a starved CI runner: a stalled VM took 30 s to stop it once.
-		case <-time.After(60 * time.Second):
-			s.Fail("the router did not stop on SIGTERM")
-		}
-	})
+func (s *ListenerTimeoutsSuite) TestEveryListenerClosesAnIdleConnection() {
+	s.shorten(&idleTimeout, 300*time.Millisecond)
+	listeners, stopped := s.startRouter()
 
 	for _, listener := range listeners {
 		s.Run(listener.name, func() {
@@ -200,7 +143,84 @@ func (s *IdleTimeoutSuite) TestEveryListenerClosesAnIdleConnection() {
 		})
 	}
 
-	// A bind failure of the API or peer listener ends run; pprof and metrics retry instead, so their subtests check the body.
+	s.requireRunning(stopped)
+}
+
+// shorten sets a timeout of the router's to short until the test ends.
+func (s *ListenerTimeoutsSuite) shorten(timeout *time.Duration, short time.Duration) {
+	previous := *timeout
+	*timeout = short
+	s.T().Cleanup(func() { *timeout = previous })
+}
+
+// routerListener is one of the listeners startRouter serves.
+type routerListener struct {
+	name    string
+	setting *string
+	path    string
+	// body is text only that listener's server answers with: pprof.Cmdline writes the
+	// process arguments, and the Prometheus handler writes TYPE lines. The API and peer
+	// servers share one handler, so for them the distinct addresses checked below and the
+	// router still running at the end show each listened on its own.
+	body string
+}
+
+// startRouter runs the router with its API, peer, pprof and metrics listeners on free ports until the test ends, and
+// gives each listener with its address in setting. stopped gives what run returns.
+func (s *ListenerTimeoutsSuite) startRouter() (listeners []routerListener, stopped chan error) {
+	settings := config.Defaults()
+	settings.Auth.Mode = string(auth.NoAuth)
+	settings.Limits.Mode = config.LimitsOff
+	listeners = []routerListener{
+		{"api", &settings.Addr, "/health", ""},
+		{"peer", &settings.Node.Listen, "/health", ""},
+		{"pprof", &settings.PprofAddr, "/debug/pprof/cmdline", os.Args[0]},
+		{"metrics", &settings.MetricsAddr, "/metrics", "# TYPE "},
+	}
+	// The process id spreads parallel packages over the range.
+	base := 20000 + (os.Getpid()%2000)*6
+	// Holding the first free port makes a call site that scans each listener from its own base
+	// pick the held port's neighbour twice, and fail.
+	held, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", s.freePort(base)))
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = held.Close() })
+	ports := s.freePorts(base, len(listeners))
+	addresses := map[string]string{}
+	var given []string
+	for i, listener := range listeners {
+		*listener.setting = fmt.Sprintf("127.0.0.1:%d", ports[i])
+		other, taken := addresses[*listener.setting]
+		s.Require().False(taken, "%s and %s were given one address, %s", other, listener.name, *listener.setting)
+		addresses[*listener.setting] = listener.name
+		given = append(given, *listener.setting)
+	}
+	// A table row that points at the wrong setting leaves another one empty or set twice.
+	s.Require().Equal(given, []string{settings.Addr, settings.Node.Listen, settings.PprofAddr, settings.MetricsAddr}, "a row points at the wrong setting")
+
+	stopped = make(chan error, 1)
+	go func() { stopped <- run(settings, slog.New(slog.DiscardHandler)) }()
+	s.T().Cleanup(func() {
+		select {
+		case <-stopped:
+			return
+		default:
+		}
+		s.NoError(syscall.Kill(os.Getpid(), syscall.SIGTERM))
+		select {
+		case err := <-stopped:
+			s.NoError(err)
+		// Generous for a starved CI runner: a stalled VM took 30 s to stop it once.
+		case <-time.After(60 * time.Second):
+			s.Fail("the router did not stop on SIGTERM")
+		}
+	})
+
+	return listeners, stopped
+}
+
+// requireRunning requires the router still running: a listener that failed to bind ends run, while pprof and
+// metrics retry instead.
+func (s *ListenerTimeoutsSuite) requireRunning(stopped chan error) {
 	select {
 	case err := <-stopped:
 		stopped <- err // the cleanup reads it, and must not signal a router that has ended
@@ -212,7 +232,7 @@ func (s *IdleTimeoutSuite) TestEveryListenerClosesAnIdleConnection() {
 // TestFreePortsDiffer holds the first candidate port, which pushes the first listener on to
 // the next port. The ports must still all differ: scanning each from the same start would
 // give every one of them that next port.
-func (s *IdleTimeoutSuite) TestFreePortsDiffer() {
+func (s *ListenerTimeoutsSuite) TestFreePortsDiffer() {
 	start := 20000 + (os.Getpid()%2000)*6
 	held, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", s.freePort(start)))
 	s.Require().NoError(err)
@@ -229,14 +249,14 @@ func (s *IdleTimeoutSuite) TestFreePortsDiffer() {
 
 // TestFreePortWraps: a scan that starts past 32767, as the one after the last port of the
 // range does, wraps to 20000 and stays out of the ephemeral ranges.
-func (s *IdleTimeoutSuite) TestFreePortWraps() {
+func (s *ListenerTimeoutsSuite) TestFreePortWraps() {
 	port := s.freePort(32768)
 	s.GreaterOrEqual(port, 20000)
 	s.Less(port, 32768)
 }
 
 // freePorts is n different ports nothing listens on. Each scan starts after the previous port.
-func (s *IdleTimeoutSuite) freePorts(from, n int) []int {
+func (s *ListenerTimeoutsSuite) freePorts(from, n int) []int {
 	ports := make([]int, n)
 	for i := range ports {
 		ports[i] = s.freePort(from)
@@ -248,7 +268,7 @@ func (s *IdleTimeoutSuite) freePorts(from, n int) []int {
 // freePort is the first loopback port from the given one up to 32767, wrapping to 20000, that
 // nothing listens on. 20000-32767 is below the ephemeral ranges of Linux (32768-60999) and macOS
 // (49152-65535), so a client's own connection does not take the port.
-func (s *IdleTimeoutSuite) freePort(from int) int {
+func (s *ListenerTimeoutsSuite) freePort(from int) int {
 	for i := 0; i < 32768-20000; i++ {
 		port := 20000 + (from-20000+i)%(32768-20000)
 		opened, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
@@ -262,7 +282,7 @@ func (s *IdleTimeoutSuite) freePort(from int) int {
 	return 0
 }
 
-func (s *IdleTimeoutSuite) dialWhenListening(addr string) net.Conn {
+func (s *ListenerTimeoutsSuite) dialWhenListening(addr string) net.Conn {
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		conn, err := net.DialTimeout("tcp", addr, time.Second)

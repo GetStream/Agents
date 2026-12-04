@@ -505,10 +505,13 @@ func transcriptOf(participant stt.Participant, ruled audiofloor.Ruled) stt.Trans
 // model has not ended: a silence is the line's, which the agent may fill with a check-in, only
 // once nobody is talking. Their words come at a pause or at the turn's end, and with interims
 // off or the words so far unstable, a caller counting slowly was checked in on mid-count.
-func (p pauseAsker) Hearing(stt.Participant) {
+func (p pauseAsker) Hearing(participant stt.Participant) {
 	p.a.mu.Lock()
-	defer p.a.mu.Unlock()
 	p.a.lastHeardAt = time.Now()
+	p.a.mu.Unlock()
+	if p.a.converse != nil && p.a.converse.cadence != nil {
+		p.a.converse.cadence.Speaking(participant, 0)
+	}
 }
 
 // Speaking says the agent is talking, as Moment tells the model.

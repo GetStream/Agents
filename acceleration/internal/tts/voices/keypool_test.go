@@ -105,6 +105,13 @@ func (s *KeyPoolSuite) newKeys(n int) []string {
 	return keys
 }
 
+// routersKeys makes keys the router's own ElevenLabs keys, read from the variable its providers
+// read, and returns them joined. Only the router's own keys share one pool with the calls.
+func (s *KeyPoolSuite) routersKeys(keys ...string) string {
+	s.T().Setenv("ELEVENLABS_API_KEY", strings.Join(keys, ","))
+	return keypool.Getenv("ELEVENLABS_API_KEY")
+}
+
 func (s *KeyPoolSuite) refuse(status int, keys ...string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -271,7 +278,7 @@ func (s *KeyPoolSuite) TestEachClientReadsItsKeysFromTheVariableItsProviderReads
 func (s *KeyPoolSuite) TestAListRateLimitedOnTheFirstKeyFailsAndRestsItForCalls() {
 	keys := s.newKeys(2)
 	s.refuse(http.StatusTooManyRequests, keys[0])
-	joined := keys[0] + "," + keys[1]
+	joined := s.routersKeys(keys...)
 	lister, err := NewElevenLabs(ElevenLabsOptions{APIKey: joined, BaseURL: s.server.URL})
 	s.Require().NoError(err)
 	before := s.refusals("ELEVENLABS_API_KEY")
@@ -293,7 +300,7 @@ func (s *KeyPoolSuite) TestAListRateLimitedOnTheFirstKeyFailsAndRestsItForCalls(
 func (s *KeyPoolSuite) TestEveryVoiceRequestGoesOnTheFirstKey() {
 	keys := s.newKeys(2)
 	s.refuse(http.StatusUnauthorized, keys[1])
-	joined := keys[0] + "," + keys[1]
+	joined := s.routersKeys(keys...)
 	keypool.FromEnv(joined).Next()
 	lister, err := NewElevenLabs(ElevenLabsOptions{APIKey: joined, BaseURL: s.server.URL})
 	s.Require().NoError(err)
@@ -312,7 +319,7 @@ func (s *KeyPoolSuite) TestEveryVoiceRequestGoesOnTheFirstKey() {
 // their keys in order from the start.
 func (s *KeyPoolSuite) TestVoiceRequestsTakeNoTurnOnTheSharedPool() {
 	keys := s.newKeys(2)
-	joined := keys[0] + "," + keys[1]
+	joined := s.routersKeys(keys...)
 	lister, err := NewElevenLabs(ElevenLabsOptions{APIKey: joined, BaseURL: s.server.URL})
 	s.Require().NoError(err)
 
@@ -348,7 +355,7 @@ func (s *KeyPoolSuite) TestTheListerAndTheClonerSendOnTheSameKey() {
 // deleted on that key, where it lives, rather than reported gone by another account.
 func (s *KeyPoolSuite) TestAVoiceIsDeletedOnItsKeyWhileACallRestsIt() {
 	keys := s.newKeys(2)
-	joined := keys[0] + "," + keys[1]
+	joined := s.routersKeys(keys...)
 	cloner, err := NewElevenLabs(ElevenLabsOptions{APIKey: joined, BaseURL: s.server.URL})
 	s.Require().NoError(err)
 	prepared, err := cloner.Prepare(s.ctx, Request{Name: "Mine", Samples: []Sample{{Name: "a.wav", Content: []byte("RIFF")}}})

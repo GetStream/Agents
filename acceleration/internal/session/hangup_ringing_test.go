@@ -273,8 +273,11 @@ func (s *RingingSuite) TestASessionSupersededWhileItsCallRingsLeavesItToTheNewOn
 func (s *RingingSuite) TestASessionTurnedAwayForAnIdAlreadyHeldLeavesTheCallRinging() {
 	spec := s.places()
 	spec.ID = uuid.NewString()
+	// Another customer's session of the id: a second Create of the same customer's id is refused
+	// at once, while this one is joining, so only a session in another customer's name reaches
+	// the turn-away after the join.
 	other := spec
-	other.UserID = "another-instance"
+	other.CustomerID = "another-customer"
 	joining := make(chan struct{})
 	s.mu.Lock()
 	s.joining = joining

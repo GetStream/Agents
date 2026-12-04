@@ -121,7 +121,7 @@ func (s *ProviderKeysSuite) TestAKeyNoVendorIssuesIsRefused() {
 	})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure.Message, "no space, comma or control character")
+	s.Equal("api_key is up to 1024 characters, with no space, comma or control character", failure.Message)
 	s.NotContains(failure.Message, "tpuf_one")
 }
 
@@ -138,7 +138,7 @@ func (s *ProviderKeysSuite) TestDeletingAKeyThatIsNotKeptIsNotFound() {
 	status, failure := s.refused(http.MethodDelete, "/v1/agents/provider-keys/turbopuffer", nil)
 
 	s.Equal(http.StatusNotFound, status)
-	s.Equal("provider_key_not_found", failure.Code)
+	s.Equal("not_found", failure.Code)
 }
 
 func (s *ProviderKeysSuite) TestOnlyTheAppsOwnBackendMayPutListOrDeleteAKey() {

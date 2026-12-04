@@ -15,7 +15,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"runtime/pprof"
 	"slices"
 	"strconv"
 	"strings"
@@ -668,8 +667,8 @@ func (s *RouterStartSuite) TestAStartingRouterAcceptsAnAlertSignedWithTheTwilioT
 	s.Equal(http.StatusUnauthorized, s.postTwilioAlert(settings.Addr, form, other), "a signature of another token")
 }
 
-// A router given no token answers 404, so the test above fails on the wiring and not on a route that
-// always answers 204.
+// A router without a token answers 400 not_configured. This test finds a wiring fault. A route
+// that always answers 204 does not pass it.
 func (s *RouterStartSuite) TestAStartingRouterWithNoTwilioTokenHasNoTwilioEventsRoute() {
 	settings := s.settings
 	settings.Addr = freeAddress(s.T())
@@ -679,7 +678,7 @@ func (s *RouterStartSuite) TestAStartingRouterWithNoTwilioTokenHasNoTwilioEvents
 	form := url.Values{"Sid": {"NO" + rand.Text()}, "Payload": {`{"error_code":"10001"}`}}
 	signature := twiliosig.Sign("any-token", settings.PublicURL+"/v1/phone/hooks/twilio/events", form)
 
-	s.Equal(http.StatusNotFound, s.postTwilioAlert(settings.Addr, form, signature))
+	s.Equal(http.StatusBadRequest, s.postTwilioAlert(settings.Addr, form, signature))
 }
 
 // The router run builds from its settings hands TWILIO_ACCOUNT_SID to the Twilio call route; unwired,
@@ -965,13 +964,6 @@ func joined(before, now []string) string {
 		}
 	}
 	return ""
-}
-
-// goroutines is every goroutine's stack, as the pprof endpoint prints it.
-func goroutines() string {
-	var out strings.Builder
-	_ = pprof.Lookup("goroutine").WriteTo(&out, 1)
-	return out.String()
 }
 
 // listenLog drops the router's logs and tells when it logs that it is listening.

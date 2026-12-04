@@ -37,11 +37,17 @@ const clusterAddressVar = "ROUTER_TEST_REDIS_CLUSTER_ADDR"
 // clusterAddressVar, as a deployment on a Redis Cluster runs. A test of it is skipped when the
 // variable is not set.
 func (s *StoreSuite) clusterReplica() *Store {
+	return s.clusterRouter("")
+}
+
+// clusterRouter is clusterReplica in the shard named shard, which keeps what other shards read
+// in Redis.
+func (s *StoreSuite) clusterRouter(shard string) *Store {
 	address := os.Getenv(clusterAddressVar)
 	if address == "" {
 		s.T().Skipf("%s not set", clusterAddressVar)
 	}
-	replica, err := OpenShards(Options{DSN: s.dsn, ShardDSN: s.shardDSN, Redis: Redis{Address: address}})
+	replica, err := OpenShards(Options{DSN: s.dsn, ShardDSN: s.shardDSN, Shard: shard, Redis: Redis{Address: address}})
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { s.NoError(replica.Close()) })
 	return replica

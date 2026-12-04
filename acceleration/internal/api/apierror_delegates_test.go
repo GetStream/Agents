@@ -62,8 +62,6 @@ func (s *APIErrorDelegatesSuite) TestEverySharedFailureIsTheApierrValueOfItsName
 // A code pointed at another apierr code would be sent in its place.
 func (s *APIErrorDelegatesSuite) TestEveryCodeIsTheApierrCodeOfItsName() {
 	s.Equal(apierr.CodeNotConfigured, codeNotConfigured)
-	s.Equal(apierr.CodeAgentConfigNotFound, codeAgentConfigNotFound)
-	s.Equal(apierr.CodeSessionNotFound, codeSessionNotFound)
 	s.Equal(apierr.CodeInvalidTimezone, codeInvalidTimezone)
 	s.Equal(apierr.CodeAccountSuspended, codeAccountSuspended)
 	s.Equal(apierr.CodeInsufficientCredits, codeInsufficientCredits)

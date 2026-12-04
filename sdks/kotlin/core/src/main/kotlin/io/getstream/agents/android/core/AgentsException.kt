@@ -16,8 +16,8 @@ public sealed class AgentsException(message: String, cause: Throwable? = null) :
      * The router refused the request, or the socket's handshake. [reason] is what it said.
      *
      * [type] is the kind of failure, which decides the status (`invalid_request`, `permission`,
-     * `not_found`, `rate_limited`, ...), and [code] is what to branch on (`validation_failed`,
-     * `session_not_found`, ...); both are strings, because the router adds values. [docUrl]
+     * `not_found`, `rate_limited`, ...). [code] is what to branch on (`validation_failed`,
+     * `not_found`, ...). Both are strings, because the router adds values. [docUrl]
      * explains the code. All three are null when the body was not the router's, such as a
      * proxy's page, and [reason] is then that body, cut short, or the status phrase.
      *
@@ -105,8 +105,8 @@ public sealed class AgentsException(message: String, cause: Throwable? = null) :
 
     /**
      * A 403 whose code is `server_side_only`: what a device gets for a path or a field only a
-     * backend may send. The router also answers 403 for a suspended account, a tier limit and an
-     * app that admits no guests, which a backend would not get past either, so those are not this.
+     * backend may send. The router also answers 403 for a suspended account and an app that
+     * admits no guests, which a backend would not get past either, so those are not this.
      */
     public val isServerSideOnly: Boolean
         get() = this is Http && status == 403 && code == "server_side_only"

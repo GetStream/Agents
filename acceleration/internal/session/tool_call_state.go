@@ -297,7 +297,7 @@ func (t *toolCalls) isFinishedLocked(id string) bool {
 // trackToolCall sends every watcher the change event made to a tool call, if it made one.
 func (s *Session) trackToolCall(event agent.Event) {
 	if changed, ok := s.toolCalls.observe(event); ok {
-		s.broadcast(changed)
+		s.events.Publish(changed)
 	}
 }
 

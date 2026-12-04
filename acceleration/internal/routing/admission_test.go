@@ -185,7 +185,7 @@ func (s *RoutingSuite) TestAProviderIsBuiltForThePolicyFloorAsWellAsTheRequestsO
 func (s *RoutingSuite) TestPolicyTagsMustFitBesideTheRequestsBeforeRouting() {
 	router := s.newRouterAdmitting(Admission{Tags: Tags{"application": "athena"}}, "")
 	tags := Tags{}
-	for i := range tagLimit {
+	for i := range TagLimit {
 		tags[fmt.Sprintf("tag-%d", i)] = "value"
 	}
 

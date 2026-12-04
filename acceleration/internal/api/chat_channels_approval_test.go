@@ -34,9 +34,9 @@ func (s *AppHooksSuite) TestAnApprovalInAChannelTypeGoesToTheWriterOfTheMessage(
 
 	s.Equal(anya, step["target_user_id"])
 	s.Equal(http.StatusForbidden, s.approves(s.data.signedInAs(ben), cid, step, request, true), "another member")
-	s.Equal(http.StatusNotFound, s.approves(s.data.createUser(), cid, step, request, true), "someone outside the channel")
+	s.Equal(http.StatusConflict, s.approves(s.data.createUser(), cid, step, request, true), "someone outside the channel")
 	s.Equal(http.StatusForbidden, s.approves(s.data.claiming(anya), cid, step, request, true), "an anonymous caller")
-	s.Equal(http.StatusNotFound, s.approves(s.data.signedInAs(anya), cid, step, "thread_another", true), "another request")
+	s.Equal(http.StatusConflict, s.approves(s.data.signedInAs(anya), cid, step, "thread_another", true), "another request")
 	s.Equal(before, s.provider.Hits(fakeprovider.PathMCP), "nothing reached the provider before her answer")
 	s.Equal(http.StatusNoContent, s.approves(s.data.signedInAs(anya), cid, step, request, true))
 	reply := s.replyIn(cid)
@@ -45,7 +45,7 @@ func (s *AppHooksSuite) TestAnApprovalInAChannelTypeGoesToTheWriterOfTheMessage(
 	s.Equal("completed", s.stepIn(cid)["status"])
 	// The model's words alone, as on 4b4bcbaf5 (probe): no line says an approval expired.
 	s.Equal("Let me ask.\n\nLet me ask.", reply["text"])
-	s.Equal(http.StatusNotFound, s.approves(s.data.signedInAs(anya), cid, step, request, true), "answered already")
+	s.Equal(http.StatusConflict, s.approves(s.data.signedInAs(anya), cid, step, request, true), "the call was answered before")
 }
 
 // The app's backend may answer the writer's call: declined, it never runs.
@@ -89,7 +89,7 @@ func (s *AppHooksSuite) TestAnApprovalAnsweredOnAnotherNodeReachesTheCall() {
 		"her answer from the other node never reached the call")
 	s.Require().NotNil(s.replyIn(cid), "the reply never finished")
 	s.Greater(s.provider.Hits(fakeprovider.PathMCP), before, "allowed, the call ran")
-	s.Equal(http.StatusNotFound, s.approves(s.serverClient.on(other), cid, step, request, true), "answered already")
+	s.Equal(http.StatusConflict, s.approves(s.serverClient.on(other), cid, step, request, true), "the call was answered before")
 }
 
 // In an app that keeps each team's agents to its own users, the writer answers the call in a
@@ -151,7 +151,7 @@ func (s *ChannelTypeTurnSuite) TestAWritersApprovalAfterTheTurnEndsIsTooLate() {
 		twoMinutes+30*time.Second, time.Second, "the call outlived the two minutes the docs give")
 	s.T().Logf("the call was stopped %s after Anya wrote", time.Since(start).Round(time.Second))
 	s.GreaterOrEqual(time.Since(start), twoMinutes, "the call was stopped before the two minutes the docs give")
-	s.Equal(http.StatusNotFound, s.approves(s.data.signedInAs(anya), cid, step, request, true))
+	s.Equal(http.StatusConflict, s.approves(s.data.signedInAs(anya), cid, step, request, true))
 	s.Equal(before, s.provider.Hits(fakeprovider.PathMCP), "nothing reached the provider")
 	// AI-3302: the model gets no round after the turn, so the reply says the approval expired;
 	// on 4b4bcbaf5 it kept the model's words alone, which on staging were none.
@@ -275,7 +275,7 @@ func (s *AppHooksSuite) TestAWriterWhoLeftTheChannelCannotAnswer() {
 		&getstream.UpdateChannelRequest{RemoveMembers: []string{anya}})
 	s.Require().NoError(err)
 
-	s.Equal(http.StatusNotFound, s.approves(s.data.signedInAs(anya), cid, step, request, true))
+	s.Equal(http.StatusConflict, s.approves(s.data.signedInAs(anya), cid, step, request, true))
 	s.Equal(http.StatusNoContent, s.approves(s.serverClient, cid, step, request, true))
 	s.Require().NotNil(s.replyIn(cid))
 }

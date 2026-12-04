@@ -211,7 +211,7 @@ func unreadable(ctx context.Context, format Format, err error) error {
 }
 
 // xmlFailure turns an error from reading the XML of a file into an extract error: TooLarge when
-// the XML is nested too deep, Corrupt otherwise.
+// the XML is nested too deep or has a tag too long or of too many attributes, Corrupt otherwise.
 func xmlFailure(format Format, err error) error {
 	var over overLimit
 	if errors.As(err, &over) {
