@@ -1,6 +1,8 @@
 package channelbridge
 
 import (
+	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -38,7 +40,25 @@ type templateKey struct {
 type templateCache struct {
 	mu      sync.Mutex
 	entries map[templateKey]cachedTemplate
+	// reads are the reads from Meta that run now, one for each template. A session that needs a
+	// template while it is read waits for that read, so two sessions of a line do not both ask Meta.
+	reads map[templateKey]*templateRead
 }
+
+// templateRead is one read from Meta that others may wait for. Its result is set before done
+// closes.
+type templateRead struct {
+	done     chan struct{}
+	template whatsapptemplate.Template
+	err      error
+	// callerEnded is whether the read failed after the call that ran it was cancelled or ran out of
+	// time. That error is the caller's, so a waiter with time left reads again.
+	callerEnded bool
+}
+
+// errReadStopped is what a session that waited gets when the read it waited for ended without an
+// answer, because its code panicked.
+var errReadStopped = errors.New("channelbridge: the read of the template ended without an answer")
 
 type cachedTemplate struct {
 	template whatsapptemplate.Template
@@ -46,13 +66,65 @@ type cachedTemplate struct {
 }
 
 func newTemplateCache() *templateCache {
-	return &templateCache{entries: map[templateKey]cachedTemplate{}}
+	return &templateCache{entries: map[templateKey]cachedTemplate{}, reads: map[templateKey]*templateRead{}}
+}
+
+// read returns the template kept under key. When none is kept, it calls fetch and keeps its answer.
+// A second call for the same key while fetch runs waits for that answer and returns it, an error
+// included. The read runs under the first call's ctx, so it fails when that call is cancelled or
+// runs out of time. A waiter then reads again under its own ctx, so one session's short budget
+// does not cost another session the text of its template.
+func (c *templateCache) read(ctx context.Context, key templateKey,
+	fetch func() (whatsapptemplate.Template, error)) (whatsapptemplate.Template, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return whatsapptemplate.Template{}, err
+		}
+		c.mu.Lock()
+		if template, found := c.kept(key); found {
+			c.mu.Unlock()
+			return template, nil
+		}
+		running, found := c.reads[key]
+		if !found {
+			break
+		}
+		c.mu.Unlock()
+		select {
+		case <-running.done:
+		case <-ctx.Done():
+			return whatsapptemplate.Template{}, ctx.Err()
+		}
+		if !running.callerEnded {
+			return running.template, running.err
+		}
+	}
+	read := &templateRead{done: make(chan struct{}), err: errReadStopped}
+	c.reads[key] = read
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		delete(c.reads, key)
+		c.mu.Unlock()
+		close(read.done)
+	}()
+	read.template, read.err = fetch()
+	read.callerEnded = read.err != nil && ctx.Err() != nil
+	if read.err == nil {
+		c.put(key, read.template)
+	}
+	return read.template, read.err
 }
 
 // get returns the template kept under key, if it was kept less than templateTTL ago.
 func (c *templateCache) get(key templateKey) (whatsapptemplate.Template, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.kept(key)
+}
+
+// kept is get for a caller that holds c.mu.
+func (c *templateCache) kept(key templateKey) (whatsapptemplate.Template, bool) {
 	entry, found := c.entries[key]
 	if !found {
 		return whatsapptemplate.Template{}, false

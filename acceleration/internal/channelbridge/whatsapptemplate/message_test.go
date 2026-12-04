@@ -84,9 +84,20 @@ func (s *SendFailureSuite) TestAValueInTheWrongFormatAsksToCheckEachValue() {
 		"again and check each value"}, SendFailure(132012))
 }
 
+// A token without the permission Meta needs, such as one made only to send messages, is named as
+// the cause, for each code of Meta's «Authorization errors» table (3, 10 and 200-299). Defect caught:
+// a read of a messaging-only line that Meta refuses with code 3 answered «the cause is not known».
+func (s *SendFailureSuite) TestAMissingPermissionNamesTheTokenAndAsksToSendNoMoreTemplates() {
+	for _, code := range []int{3, 10, 200, 250, 299} {
+		s.Equal(Failure{Message: "the access token of this WhatsApp line does not have a permission that WhatsApp " +
+			"needs for templates: do not send another template"}, SendFailure(code), "code %d", code)
+	}
+}
+
 func (s *SendFailureSuite) TestAnyOtherCodeIsNamedAndAsksToSendNoMoreTemplates() {
-	// 131049 and 131050 come only for a marketing message, which this package never sends.
-	for _, code := range []int{131037, 131049, 131050} {
+	// 131049 and 131050 come only for a marketing message, which this package never sends. 9, 11,
+	// 199 and 300 stand just outside the permission codes.
+	for _, code := range []int{131037, 131049, 131050, 9, 11, 199, 300} {
 		s.Equal(Failure{Message: fmt.Sprintf("WhatsApp refused the template with error code %d, and the cause is not known: "+
 			"do not send another template", code)}, SendFailure(code), "code %d", code)
 	}

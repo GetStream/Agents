@@ -22,6 +22,9 @@
 # Opened December 3, 2026:
 #   [templates] https://developers.facebook.com/docs/graph-api/reference/whats-app-business-account/message_templates/
 #   [button]   https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/messages/button
+# Opened December 4, 2026:
+#   [permissions] https://developers.facebook.com/docs/permissions
+#   [errors]   https://developers.facebook.com/documentation/business-messaging/whatsapp/support/error-codes
 id: whatsapp
 # A new revision for any change to what this file says; see AGENTS.md.
 # Revision 2 (AI-2133): a photo, a video and a document with a caption are read, with the
@@ -52,6 +55,10 @@ inputs:
   # account is optional so a connection made with phone_number_id alone works as on revision 3,
   # without templates. It is not part of identity, so the bridge finds a connection by its
   # number alone. # unverified: the length; [templates]' example has 15 digits.
+  # Reading the templates needs the whatsapp_business_management permission ([templates], the
+  # «Reading» requirements), and a reply needs whatsapp_business_messaging, «Send WhatsApp messages
+  # to a specific phone number» ([permissions]). So the token of a line with a waba_id needs both.
+  # Meta refuses a token without one with error 10 or 200-299 ([errors], «Authorization errors»).
   - name: waba_id
     pattern: "[0-9]{1,32}"
     optional: true

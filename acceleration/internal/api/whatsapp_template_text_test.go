@@ -8,9 +8,11 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge/whatsapptemplate"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -147,6 +149,59 @@ func (s *WhatsAppChannelSuite) TestTheReadsOfAllTemplatesShareOneTimeout() {
 
 	// Twice describeTimeout: one timeout and the turn fit in it, three timeouts do not.
 	s.Less(time.Since(started), 6*time.Second)
+}
+
+// Three templates whose reads each take two thirds of describeTimeout are all read, since the
+// reads run at the same time. Defect caught: reads one after another, so the first uses up the
+// time and the others are offered by name only.
+func (s *WhatsAppChannelSuite) TestSlowReadsOfSeveralTemplatesAreAllRead() {
+	waba := s.digits()
+	plain := store.WhatsAppTemplate{Name: "jaspers_market_plain_text_v1", Language: "en_US"}
+	unit := s.templateLine(waba, confirmationTemplate, hello, plain)
+	s.meta.templates[waba] = [][]map[string]any{s.testWABATemplates()}
+	s.meta.readDelay = 2 * time.Second
+
+	s.templateTurn(unit, "16505551234", 1)
+
+	for _, template := range []store.WhatsAppTemplate{confirmationTemplate, hello, plain} {
+		s.toldTheTool("send_whatsapp_template", "- "+template.Name+" (en_US), ")
+	}
+	s.False(s.warnedOfUnreadTemplates(""))
+}
+
+// Two sessions of one line that open at the same time read a template from Meta once, and both
+// are told its text. Defect caught: every session reads the template itself, so the sessions of a
+// busy line multiply the reads Meta limits per hour.
+func (s *WhatsAppChannelSuite) TestTwoSessionsOpeningTogetherReadATemplateOnce() {
+	waba, person := s.digits(), "16505551234"
+	unit := s.templateLine(waba, confirmationTemplate)
+	s.meta.templates[waba] = [][]map[string]any{s.testWABATemplates()}
+	s.meta.readRefusal = &metaRefusal{status: http.StatusBadRequest, body: `{"error": {"message": "synthetic limit", "code": 80007}}`}
+	channel := s.templateTurn(unit, person, 1)
+	s.meta.mu.Lock()
+	s.meta.readRefusal = nil
+	s.meta.readDelay = time.Second
+	s.meta.mu.Unlock()
+	before := len(s.meta.reads())
+
+	answers := make([][]whatsapptemplate.Template, 2)
+	var sessions sync.WaitGroup
+	for i := range answers {
+		sessions.Add(1)
+		go func() {
+			defer sessions.Done()
+			answer, err := s.bridge.(*channelbridge.Bridge).Templates(context.Background(), s.customerID(), channel, s.config.Connectors)
+			s.NoError(err)
+			answers[i] = answer
+		}()
+	}
+	sessions.Wait()
+
+	s.Equal(1, len(s.meta.reads())-before, "one read for both sessions")
+	for _, answer := range answers {
+		s.Require().Len(answer, 1)
+		s.Equal("APPROVED", answer[0].Status, "the text of the template was read")
+	}
 }
 
 // A Graph that does not answer keeps the session waiting for describeTimeout only, not for the

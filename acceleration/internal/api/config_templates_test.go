@@ -88,7 +88,8 @@ func (s *ConfigsSuite) TestTemplatesOnASessionBindingAreRefused() {
 }
 
 // TestTemplatesOnALineWithoutAWABAAreRefused catches templates stored on a connection the bridge
-// cannot read templates from: the agent would never be offered them.
+// cannot read templates from, where the agent would never be offered them. The refusal is
+// validation_failed, as the other refusals of templates are, not invalid_request.
 func (s *ConfigsSuite) TestTemplatesOnALineWithoutAWABAAreRefused() {
 	connection := s.appWhatsApp("")
 	kept := s.createConfig(map[string]any{"name": "kept-" + s.utils.uuid()})
@@ -101,12 +102,47 @@ func (s *ConfigsSuite) TestTemplatesOnALineWithoutAWABAAreRefused() {
 		status, answered := s.refusalOf(write.method, write.path,
 			map[string]any{"name": name, "connectors": []map[string]any{fixedWhatsApp(connection, orderConfirmation)}})
 		s.Equal(http.StatusBadRequest, status, write.method)
-		s.Equal("invalid_request", answered.Code, write.method)
-		s.Equal(fmt.Sprintf(`connector binding "whatsapp" lists templates, and connection %q has no waba_id: bind a `+
-			`WhatsApp connection created with waba_id`, connection), answered.Message, write.method)
+		s.Equal("validation_failed", answered.Code, write.method)
+		s.Equal(fmt.Sprintf(`connection %q of connector binding "whatsapp" has no waba_id: bind a WhatsApp `+
+			`connection that has one`, connection), answered.Message, write.method)
 		s.Empty(s.configsNamed(name), write.method)
 	}
 	s.Empty(value(s.read(kept.Id).Connectors), "a refused write left the kept config's bindings alone")
+}
+
+// TestEveryOtherRefusalOfABindingKeepsItsCode is the control for the code above: the other
+// refusals of unboundConnectors still answer 400 invalid_request, as they did before templates.
+// Defect caught: a refusal that moved to validation_failed breaks a client that reads the old
+// code. Each row fails when its own refusal changes code.
+func (s *ConfigsSuite) TestEveryOtherRefusalOfABindingKeepsItsCode() {
+	missing := "missing-" + s.utils.uuid()
+	user := s.connection("user-" + s.utils.uuid())
+	slack := sessionSlack("inbox")
+	slack["connection"] = map[string]any{"type": "fixed", "connection_id": user}
+	otherConnector := fixedWhatsApp(s.appWhatsApp("1234567890"))
+	otherConnector["connector_id"] = "telnyx"
+	unknown := sessionWhatsApp()
+	unknown["connector_id"] = "no_such_connector"
+	for name, row := range map[string]struct {
+		binding map[string]any
+		message string
+	}{
+		"a connection the app does not have": {fixedWhatsApp(missing, orderConfirmation),
+			fmt.Sprintf(`connector binding "whatsapp" names connection %q, and the app has no such connection`, missing)},
+		"a connector that does not exist": {unknown,
+			`connector binding "whatsapp" names connector "no_such_connector", and there is no such connector`},
+		"a grant the connector leaves out": {sessionMetabase("search", "execute_sql"),
+			`which connector "metabase" leaves out`},
+		"a connection of a user":            {slack, fmt.Sprintf(`%q is a user's: bind it with connection.type session instead`, user)},
+		"a connection to another connector": {otherConnector, `names connector "telnyx", but connection`},
+	} {
+		status, answered := s.refusalOf(http.MethodPost, "/v1/agents/configs", map[string]any{"name": "refused-" + s.utils.uuid(),
+			"connectors": []map[string]any{row.binding}})
+
+		s.Equal(http.StatusBadRequest, status, name)
+		s.Equal("invalid_request", answered.Code, name+": "+answered.Message)
+		s.Contains(answered.Message, row.message, name)
+	}
 }
 
 // TestALineWithoutAWABAIsBoundWithoutTemplates is the control for the rule above: a fixed binding
@@ -216,8 +252,7 @@ func (s *ConfigsSuite) TestTemplatesOnABindingOfAnotherConnectorAreRefused() {
 	binding := sessionSlack("inbox")
 	binding["templates"] = []map[string]any{orderConfirmation}
 
-	s.refusedEverywhere(binding, `connector binding "inbox" is to connector "slack", and only a binding of connector `+
-		`"whatsapp" can have templates: remove templates from it`)
+	s.refusedEverywhere(binding, `connector binding "inbox" is not a whatsapp binding: remove templates from it`)
 }
 
 // TestTheConnectorNotTheAliasDecidesWhereTemplatesAreAllowed catches the rule reading the alias:
@@ -225,7 +260,7 @@ func (s *ConfigsSuite) TestTemplatesOnABindingOfAnotherConnectorAreRefused() {
 func (s *ConfigsSuite) TestTheConnectorNotTheAliasDecidesWhereTemplatesAreAllowed() {
 	binding := sessionSlack("whatsapp")
 	binding["templates"] = []map[string]any{orderConfirmation}
-	s.refusedEverywhere(binding, `connector binding "whatsapp" is to connector "slack"`)
+	s.refusedEverywhere(binding, `connector binding "whatsapp" is not a whatsapp binding`)
 
 	aliased := fixedWhatsApp(s.appWhatsApp("1234567890"), orderConfirmation)
 	aliased["name"] = "support_line"
@@ -324,7 +359,7 @@ func (s *SyncSuite) TestASyncWithTemplatesOnAnotherConnectorIsRefused() {
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Equal("validation_failed", answered.Code)
-	s.Contains(answered.Message, `connector binding "inbox" is to connector "slack", and only a binding of connector "whatsapp" can have templates`)
+	s.Contains(answered.Message, `connector binding "inbox" is not a whatsapp binding: remove templates from it`)
 	s.Empty(s.configsNamed("support"))
 }
 
@@ -341,7 +376,7 @@ func (s *SyncSuite) TestASyncWithTemplatesNoLineReadsIsRefused() {
 	status, answered = s.refusalOf(http.MethodPost, "/v1/agents/sync", map[string]any{"name": "support", "hash": "v1",
 		"connectors": []map[string]any{fixedWhatsApp(connection, orderConfirmation)}})
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal("invalid_request", answered.Code)
-	s.Contains(answered.Message, fmt.Sprintf(`connection %q has no waba_id`, connection))
+	s.Equal("validation_failed", answered.Code)
+	s.Contains(answered.Message, fmt.Sprintf(`connection %q of connector binding "whatsapp" has no waba_id`, connection))
 	s.Empty(s.configsNamed("support"))
 }

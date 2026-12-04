@@ -204,7 +204,12 @@ templates the agent may send (utility templates only, as below), each as `{name,
 names the line's own connection, and that connection must have a `waba_id`. The router refuses
 templates on a binding of any other connector and on a session binding with 400
 `validation_failed` (`connectorBindingsComplaint`, `api/configs.go`), and on a fixed binding whose
-connection has no `waba_id` with 400 `invalid_request` (`unboundConnectors`).
+connection has no `waba_id` with 400 `validation_failed` too (`unboundConnectors`).
+The line's access token needs two Meta permissions: `whatsapp_business_messaging` to send, and
+`whatsapp_business_management` to read the templates
+(https://developers.facebook.com/docs/graph-api/reference/whats-app-business-account/message_templates/).
+A token made with the first alone answers text, but the agent sees each template by name only and
+every send is refused; the model is told that the line's token lacks a permission.
 In agent.yaml it is `templates:` on a connector entry that also names its `connection:` (Go SDK).
 A session on a WhatsApp thread gets the tool `send_whatsapp_template` when the binding of the
 thread's line lists templates (`session/whatsapp_template_tool.go`). When the router cannot read
@@ -221,9 +226,10 @@ a marketing template and tells the model to use a utility one.
 A turn sends at most one template, since Meta bills each one: the tool refuses a second call in the
 same turn, and the person's next message starts a turn that may send one again.
 When the person taps a quick-reply button of a template, the agent gets the button's label as
-their message, so a button labelled «Unsubscribe» or «Stop» opts them out as the typed word does.
-A button labelled «Cancel», «End» or «Quit» does not opt them out: a template may use it for its own
-purpose, such as cancelling an appointment, so the agent gets the tap.
+their message. A label that starts with «Stop» or «Unsubscribe», or holds «opt out», opts them out
+instead, such as «Stop updates» or «Unsubscribe from All». Any other label reaches the agent:
+«Cancel» may cancel an appointment, and «Help» or «Start» answers the template, so neither is
+taken as the typed keyword.
 On a line without a `waba_id` the agent does not get the tap, since a template there came from your
 own backend. The tap goes to your event destinations whose `forward` is `unhandled`.
 
