@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -173,6 +172,17 @@ func (s *routingPolicyHarness) runningOn(id string) string {
 	return address
 }
 
+// keptNowhere takes every agent config of the test's app out of its geography.
+func (s *RouterSuite) keptNowhere() {
+	ctx := context.Background()
+	var configs []store.AgentConfig
+	s.Require().NoError(s.store.GlobalDB().NewSelect().Model(&configs).Where("customer_id = ?", s.customerID()).Scan(ctx))
+	for _, config := range configs {
+		config.RoutingPolicy = ""
+		s.Require().NoError(s.store.AgentConfigs.Update(ctx, &config))
+	}
+}
+
 // idle checks that nothing reaches worker.
 func (s *routingPolicyHarness) idle(worker *dispatch.Worker, complaint string) {
 	select {
@@ -185,9 +195,10 @@ func (s *routingPolicyHarness) idle(worker *dispatch.Worker, complaint string) {
 }
 
 // RoutingPolicySuite covers new work placed by its app's or its agent's routing policy, with a
-// node up in shard there, which holds a worker of the test's app too.
+// node up in shard there, which holds a worker of the test's app too. A router does not reach
+// the nodes of another shard, so every test of RoutingPolicyShardDownSuite holds here as well.
 type RoutingPolicySuite struct {
-	routingPolicyHarness
+	RoutingPolicyShardDownSuite
 
 	other         *httptest.Server
 	otherWorkers  *dispatch.Pool
@@ -222,113 +233,10 @@ func (s *RoutingPolicySuite) reaches(worker *dispatch.Worker, where string) {
 	}
 }
 
-func (s *RoutingPolicySuite) TestASessionOfAnAppKeptInUSEastIsOpenedInTheHomeShard() {
-	s.appPolicy(shardmap.PolicyUSEast)
-
-	opened := s.serverClient.createSession(policySession(nil))
-
-	s.Equal(s.other.Listener.Addr().String(), s.runningOn(opened.Id))
-}
-
-func (s *RoutingPolicySuite) TestASessionOfAnAgentKeptInTheEUIsOpenedInTheEUShardOverItsApp() {
-	config := s.agent(shardmap.PolicyEUOnly)
-
-	opened := s.serverClient.createSession(policySession(&config))
-
-	s.Equal(s.other.Listener.Addr().String(), s.runningOn(opened.Id))
-}
-
-// A caller knows an agent by its name more often than by its id.
-func (s *RoutingPolicySuite) TestASessionOfAnAgentNamedByNameIsPlacedByItsPolicy() {
-	config := s.agent(shardmap.PolicyEUOnly)
-
-	opened := s.serverClient.createSession(CreateSessionRequest{Incognito: pointerTo(true), Agent: &config.Name})
-
-	s.Equal(s.other.Listener.Addr().String(), s.runningOn(opened.Id))
-}
-
 func (s *RoutingPolicySuite) TestASessionOfAClosestAppIsOpenedWhereItLands() {
 	opened := s.serverClient.createSession(policySession(nil))
 
 	s.Equal(s.server.Listener.Addr().String(), s.runningOn(opened.Id))
-}
-
-// An agent that follows its app is placed by the app's policy, not as closest.
-func (s *RoutingPolicySuite) TestASessionOfAnAgentFollowingItsAppIsPlacedByTheApps() {
-	s.appPolicy(shardmap.PolicyEUOnly)
-	config := s.agent("")
-
-	opened := s.serverClient.createSession(policySession(&config))
-
-	s.Equal(s.other.Listener.Addr().String(), s.runningOn(opened.Id))
-}
-
-// Canada's first shard has no node: its second does the work.
-func (s *RoutingPolicySuite) TestWorkWhoseFirstShardIsDownIsDoneInTheNextShardOfItsGeography() {
-	config := s.agent(shardmap.PolicyCanadaOnly)
-
-	opened := s.serverClient.createSession(policySession(&config))
-
-	s.Equal(s.other.Listener.Addr().String(), s.runningOn(opened.Id))
-}
-
-func (s *RoutingPolicySuite) TestAWorkerOfAnAppWhoseFirstShardIsDownRegistersInTheNextShardOfItsGeography() {
-	s.appPolicy(shardmap.PolicyCanadaOnly)
-
-	s.await(s.serverClient.opens("/v1/dispatch"), "ready")
-
-	s.Len(s.otherWorkers.Workers(s.customerID()), 2, "the worker is not in Canada's second shard")
-	s.Len(s.dispatch.Workers(s.customerID()), 1, "the worker registered outside Canada")
-}
-
-// A node of Canada's first shard is listed, but nothing listens where it says it is.
-func (s *RoutingPolicySuite) TestASocketWhoseFirstShardCannotBeReachedIsServedInTheNextShardOfItsGeography() {
-	s.appPolicy(shardmap.PolicyCanadaOnly)
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	s.Require().NoError(err)
-	s.Require().NoError(listener.Close())
-	gone := httptest.NewUnstartedServer(nil)
-	gone.Listener = listener
-	s.nodeDirectory(gone, nowhere, slog.New(slog.DiscardHandler))
-	connection := s.serverClient.opens("/v1/agents/socket")
-
-	s.Require().NoError(connection.WriteJSON(map[string]any{"type": "start", "session": map[string]any{"incognito": true}}))
-	answered := s.await(connection, "session")
-
-	id, _ := answered["session"].(map[string]any)["id"].(string)
-	s.Equal(s.other.Listener.Addr().String(), s.runningOn(id))
-}
-
-// A carried run was cut at forwardTimeout, which cancelled it in the shard doing it. The cap is
-// a constant, and a run held for less passes either way, so the test waits it out.
-func (s *RoutingPolicySuite) TestARunCarriedToItsShardMayTakeLongerThanAnyOtherCarriedRequest() {
-	config := store.AgentConfig{CustomerID: s.customerID(), Name: "config-" + s.utils.uuid(), Mode: store.AgentModeText,
-		Models: store.AgentModels{LLM: "holding/holding-model"}, RoutingPolicy: string(shardmap.PolicyEUOnly)}
-	s.Require().NoError(s.store.AgentConfigs.Insert(context.Background(), &config))
-	s.holding.holds()
-	s.T().Cleanup(s.holding.answers)
-	asked := len(s.holding.requests())
-	finished := make(chan int, 1)
-	go func() {
-		status, _ := s.serverClient.call(http.MethodPost, "/v1/agents/runs", CreateRunRequest{ConfigId: config.ID, Input: "hold"})
-		finished <- status
-	}()
-	s.Require().Eventually(func() bool { return len(s.holding.requests()) > asked }, settleFor, 10*time.Millisecond,
-		"the run never reached its model")
-
-	select {
-	case status := <-finished:
-		s.FailNowf("the carried run ended before its model answered", "status %d", status)
-	case <-time.After(forwardTimeout + time.Second):
-	}
-	s.holding.answers()
-
-	select {
-	case status := <-finished:
-		s.Equal(http.StatusOK, status)
-	case <-time.After(settleFor):
-		s.FailNow("the carried run never answered once its model did")
-	}
 }
 
 func (s *RoutingPolicySuite) TestWorkKeptInAGeographyWithNoShardIsRefused() {
@@ -346,17 +254,6 @@ func (s *RoutingPolicySuite) TestARequestClaimingAPeerCarriedItIsStillKeptInItsG
 		http.MethodPost, "/v1/agents/sessions", policySession(&config)))
 }
 
-func (s *RoutingPolicySuite) TestASocketOfAnAppKeptInUSEastIsServedInTheHomeShard() {
-	s.appPolicy(shardmap.PolicyUSEast)
-	connection := s.serverClient.opens("/v1/agents/socket")
-
-	s.Require().NoError(connection.WriteJSON(map[string]any{"type": "start", "session": map[string]any{"incognito": true}}))
-	answered := s.await(connection, "session")
-
-	id, _ := answered["session"].(map[string]any)["id"].(string)
-	s.Equal(s.other.Listener.Addr().String(), s.runningOn(id))
-}
-
 // The socket is open before its agent is named, so it cannot be carried to the agent's shard.
 func (s *RoutingPolicySuite) TestASocketForAnAgentKeptInAnotherGeographyIsRefused() {
 	config := s.agent(shardmap.PolicyEUOnly)
@@ -368,48 +265,11 @@ func (s *RoutingPolicySuite) TestASocketForAnAgentKeptInAnotherGeographyIsRefuse
 	s.Equal(codeShardUnavailable, s.await(connection, "error")["code"])
 }
 
-func (s *RoutingPolicySuite) TestAMessageToAnAppKeptInUSEastIsAnsweredInTheHomeShard() {
-	s.appPolicy(shardmap.PolicyUSEast)
-
-	s.Require().Equal(http.StatusOK, s.signedly("/v1/chat/hooks/stream", arrivingMessage("chat-"+s.utils.uuid(), s.agent(""))))
-
-	s.reaches(s.there, "in the home shard")
-	s.idle(s.here, "a message of an app kept in us-east was answered where it landed")
-}
-
-func (s *RoutingPolicySuite) TestAMessageToAnAgentKeptInTheEUIsAnsweredInTheEUShard() {
-	s.Require().Equal(http.StatusOK, s.signedly("/v1/chat/hooks/stream",
-		arrivingMessage("chat-"+s.utils.uuid(), s.agent(shardmap.PolicyEUOnly))))
-
-	s.reaches(s.there, "in the EU shard")
-	s.idle(s.here, "a message to an agent kept in the EU was answered outside it")
-}
-
 func (s *RoutingPolicySuite) TestAMessageToAClosestAgentIsAnsweredWhereItLands() {
 	s.Require().Equal(http.StatusOK, s.signedly("/v1/chat/hooks/stream", arrivingMessage("chat-"+s.utils.uuid(), s.agent(""))))
 
 	s.reaches(s.here, "where it landed")
 	s.idle(s.there, "a message to a closest agent was handed to another shard")
-}
-
-func (s *RoutingPolicySuite) TestAThreadMessageToAnAgentKeptInTheEUIsAnsweredInTheEUShard() {
-	thread := s.thread(shardmap.PolicyEUOnly)
-
-	s.Require().Equal(http.StatusOK, s.signedly("/v1/chat/hooks/stream", threadMessage(thread)))
-
-	s.answersIn(s.otherSessions, thread, "in the EU shard")
-	s.answersNothingIn(s.manager, thread, "a thread kept in the EU was answered outside it")
-}
-
-func (s *RoutingPolicySuite) TestAMessageTheBridgeWroteIntoAThreadKeptInTheEUIsAnsweredInTheEUShard() {
-	thread := s.thread(shardmap.PolicyEUOnly)
-
-	turn, err := s.router.AnswerQueued(context.Background(), thread, s.written())
-
-	s.Require().NoError(err)
-	s.Nil(turn, "the turn is taken in the EU, not here")
-	s.answersIn(s.otherSessions, thread, "in the EU shard")
-	s.answersNothingIn(s.manager, thread, "a thread kept in the EU was answered outside it")
 }
 
 func (s *RoutingPolicySuite) TestAThreadMessageToAClosestAgentIsAnsweredWhereItLands() {
@@ -421,24 +281,6 @@ func (s *RoutingPolicySuite) TestAThreadMessageToAClosestAgentIsAnsweredWhereItL
 	s.answersNothingIn(s.otherSessions, thread, "a thread of a closest agent was handed to another shard")
 }
 
-func (s *RoutingPolicySuite) TestACallToAnAppKeptInUSEastIsAnsweredInTheHomeShard() {
-	s.appPolicy(shardmap.PolicyUSEast)
-
-	s.Require().Equal(http.StatusOK, s.signedly("/v1/phone/hooks/stream", s.numberOf("")))
-
-	s.reaches(s.there, "in the home shard")
-	s.idle(s.here, "a call of an app kept in us-east was answered where it landed")
-}
-
-func (s *RoutingPolicySuite) TestACallToAnAppKeptInTheEUIsAnsweredInTheEUShard() {
-	s.appPolicy(shardmap.PolicyEUOnly)
-
-	s.Require().Equal(http.StatusOK, s.signedly("/v1/phone/hooks/stream", s.numberOf("")))
-
-	s.reaches(s.there, "in the EU shard")
-	s.idle(s.here, "a call of an app kept in the EU was answered outside it")
-}
-
 func (s *RoutingPolicySuite) TestACallToAClosestAppIsAnsweredWhereItLands() {
 	s.Require().Equal(http.StatusOK, s.signedly("/v1/phone/hooks/stream", s.numberOf("")))
 
@@ -447,7 +289,7 @@ func (s *RoutingPolicySuite) TestACallToAClosestAppIsAnsweredWhereItLands() {
 }
 
 // RoutingPolicyShardDownSuite is RoutingPolicySuite with no node up in shard there: work kept
-// in a geography is done nowhere, and other work is done where it landed.
+// in a geography outside this shard is done nowhere, and other work is done where it landed.
 type RoutingPolicyShardDownSuite struct {
 	routingPolicyHarness
 }
@@ -529,8 +371,8 @@ func (s *RoutingPolicyShardDownSuite) TestAThreadMessageKeptInTheEUIsAnswered503
 }
 
 // The bridge's worker tries a message again after an error. The first try took no turn, so the
-// one made once the EU is back is answered there.
-func (s *RoutingPolicyShardDownSuite) TestAMessageTheBridgeWroteIntoAThreadKeptInTheEUIsTriedAgainOnceTheEUIsUp() {
+// one made once the agent may answer here is answered.
+func (s *RoutingPolicyShardDownSuite) TestAMessageTheBridgeWroteIntoAThreadKeptInTheEUIsTriedAgain() {
 	thread := s.thread(shardmap.PolicyEUOnly)
 	written := s.written()
 
@@ -540,11 +382,14 @@ func (s *RoutingPolicyShardDownSuite) TestAMessageTheBridgeWroteIntoAThreadKeptI
 	s.Nil(turn)
 	s.answersNothingIn(s.manager, thread, "a thread kept in the EU was answered outside it")
 
-	_, _, sessions := s.otherNodeHolding(dispatch.NewPool(), s.sealer, slog.New(slog.DiscardHandler))
-	turn, err = s.router.AnswerQueued(context.Background(), thread, written)
-	s.Require().NoError(err)
-	s.Nil(turn)
-	s.answersIn(sessions, thread, "in the EU once it was up")
+	s.keptNowhere()
+	s.Require().Eventually(func() bool {
+		turn, err = s.router.AnswerQueued(context.Background(), thread, written)
+		return err == nil
+	}, settleFor, 10*time.Millisecond, "the message tried again was refused: %v", err)
+	s.Require().NotNil(turn, "the message tried again was not taken here")
+	go turn()
+	s.answersIn(s.manager, thread, "here once it could be")
 }
 
 // Stream delivers a 503 again, by when the EU may be back.
@@ -592,9 +437,9 @@ func (s *RoutingPolicyAppSuite) rings(body string) int {
 	return response.StatusCode
 }
 
-// Stream delivers a 503 again: had the refusal recorded the delivery, the one made once the EU is
-// back would be dropped as a duplicate.
-func (s *RoutingPolicyAppSuite) TestACallRefusedWhileItsGeographyIsDownIsAnsweredWhenDeliveredAgain() {
+// Stream delivers a 503 again: had the refusal recorded the delivery, the one made once the app
+// may be answered here would be dropped as a duplicate.
+func (s *RoutingPolicyAppSuite) TestACallRefusedOutsideItsGeographyIsAnsweredWhenDeliveredAgain() {
 	ctx := context.Background()
 	s.Require().NoError(s.store.Apps.SetRoutingPolicy(ctx, s.customerID(), shardmap.PolicyEUOnly))
 	here, release := s.dispatch.Register(s.customerID(), dispatch.Registration{Capacity: 1})
@@ -617,23 +462,14 @@ func (s *RoutingPolicyAppSuite) TestACallRefusedWhileItsGeographyIsDownIsAnswere
 	case <-time.After(dropped):
 	}
 
-	there := s.euComesUp()
-	s.Require().Equal(http.StatusOK, s.rings(body))
+	s.Require().NoError(s.store.Apps.SetRoutingPolicy(ctx, s.customerID(), ""))
+	s.Require().Eventually(func() bool { return s.rings(body) == http.StatusOK }, settleFor, 10*time.Millisecond)
 
 	select {
-	case <-there.Calls():
+	case <-here.Calls():
 	case <-time.After(settleFor):
-		s.FailNow("the call delivered again once the EU was up never reached its worker there")
+		s.FailNow("the call delivered again once it could be answered here never reached its worker")
 	}
-}
-
-// euComesUp starts a node in shard there, the EU, with a worker of the test's app waiting on it.
-func (s *RoutingPolicyAppSuite) euComesUp() *dispatch.Worker {
-	workers := dispatch.NewPool()
-	s.otherNodeDispatching(workers)
-	there, release := workers.Register(s.customerID(), dispatch.Registration{Capacity: 1})
-	s.T().Cleanup(release)
-	return there
 }
 
 // writes delivers a message.new from the app, and answers with the status.
@@ -646,9 +482,9 @@ func (s *RoutingPolicyAppSuite) writes(body string) int {
 	return response.StatusCode
 }
 
-// As a call: had the refusal recorded the delivery, the one made once the EU is back would be
-// dropped as a duplicate.
-func (s *RoutingPolicyAppSuite) TestAMessageRefusedWhileItsGeographyIsDownIsAnsweredWhenDeliveredAgain() {
+// As a call: had the refusal recorded the delivery, the one made once the agent may be answered
+// here would be dropped as a duplicate.
+func (s *RoutingPolicyAppSuite) TestAMessageRefusedOutsideItsGeographyIsAnsweredWhenDeliveredAgain() {
 	ctx := context.Background()
 	config := store.AgentConfig{CustomerID: s.customerID(), Name: "config-" + s.utils.uuid(), Mode: store.AgentModeText,
 		Models: store.AgentModels{LLM: "en-low-latency"}, RoutingPolicy: string(shardmap.PolicyEUOnly)}
@@ -664,13 +500,13 @@ func (s *RoutingPolicyAppSuite) TestAMessageRefusedWhileItsGeographyIsDownIsAnsw
 	case <-time.After(dropped):
 	}
 
-	there := s.euComesUp()
-	s.Require().Equal(http.StatusOK, s.writes(body))
+	s.keptNowhere()
+	s.Require().Eventually(func() bool { return s.writes(body) == http.StatusOK }, settleFor, 10*time.Millisecond)
 
 	select {
-	case <-there.Messages():
+	case <-here.Messages():
 	case <-time.After(settleFor):
-		s.FailNow("the message delivered again once the EU was up never reached its worker there")
+		s.FailNow("the message delivered again once it could be answered here never reached its worker")
 	}
 }
 

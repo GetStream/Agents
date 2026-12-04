@@ -134,8 +134,9 @@ func (s *Server) forwardedBody(w http.ResponseWriter, r *http.Request) ([]byte, 
 }
 
 // owningNode is where to send a request this node cannot answer, and false when this node
-// is the one to answer it. It fails when the session lives in a shard no node of which answers:
-// its rows are there and nowhere else.
+// is the one to answer it. It fails when the session lives in another shard, or a node of another
+// shard runs it: its rows are there and nowhere else, and the directory names no node of another
+// shard (node.ErrInAnotherShard), since a router cannot reach one.
 func (s *Server) owningNode(r *http.Request) (string, bool, error) {
 	if s.directory == nil || s.forwarder == nil {
 		return "", false, nil
@@ -187,6 +188,9 @@ func (s *Server) nodeFor(r *http.Request) (string, bool, error) {
 		address, err := inDirectoryTime(r.Context(), func(ctx context.Context) (string, error) {
 			return s.directory.NodeByConversation(ctx, customer, cid)
 		})
+		if errors.Is(err, node.ErrInAnotherShard) {
+			return "", false, errHomeShardDown
+		}
 		if err != nil {
 			s.logger.Warn(logApprovalNodeUnknown,
 				"app_id", customer, "conversation", cid, "error", err)
@@ -214,6 +218,9 @@ func (s *Server) nodeFor(r *http.Request) (string, bool, error) {
 	address, err := inDirectoryTime(r.Context(), func(ctx context.Context) (string, error) {
 		return s.directory.Node(ctx, customer, id)
 	})
+	if errors.Is(err, node.ErrInAnotherShard) {
+		return "", false, errHomeShardDown
+	}
 	if err != nil {
 		s.logger.Warn(logSessionNodeUnknown,
 			"app_id", customer, "session", id, "error", err)
