@@ -171,22 +171,18 @@ const windowClosedNote = "\n\nThe person last wrote on WhatsApp more than 24 hou
 	"the text you write now. Only a template you send with " + session.SendTemplateTool + " reaches them."
 
 // threadTemplateOnly says whether only a template reaches the person of the task's thread, or
-// returns the reason nothing does. It asks Reachable without bindings first, so a final reason wins
-// even when the task's config is gone. It reads the config only past the window, for the templates
-// its binding lists. A config that is gone lists none.
+// returns the reason nothing does. Reachable reads the config only past the window, and only on a
+// line that can send templates, to get the templates its binding lists. A final reason is
+// returned before that read, so it holds even if the task's config was deleted. A deleted config
+// lists no templates.
 func (s *Server) threadTemplateOnly(ctx context.Context, delivery scheduledDelivery, thread store.ChannelThread) (bool, error) {
-	_, err := s.channelBridge.Reachable(ctx, thread, nil)
-	if !errors.Is(err, channelbridge.ErrOutsideWindow) {
-		return false, err
-	}
-	config, configErr := s.store.AgentConfigs.Get(ctx, delivery.CustomerID, delivery.ConfigID)
-	if errors.Is(configErr, store.ErrNoAgentConfig) {
-		return false, err
-	}
-	if configErr != nil {
-		return false, configErr
-	}
-	return s.channelBridge.Reachable(ctx, thread, config.Connectors)
+	return s.channelBridge.Reachable(ctx, thread, func(ctx context.Context) ([]store.ConnectorBinding, error) {
+		config, err := s.store.AgentConfigs.Get(ctx, delivery.CustomerID, delivery.ConfigID)
+		if errors.Is(err, store.ErrNoAgentConfig) {
+			return nil, nil
+		}
+		return config.Connectors, err
+	})
 }
 
 // taskThreadSession is the session a task's occurrence is carried out in on its thread: one a

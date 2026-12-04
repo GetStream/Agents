@@ -129,9 +129,15 @@ func (b *Bridge) template(ctx context.Context, line graph, thread store.ChannelT
 	return template, nil
 }
 
+// sendsTemplates is whether a connection can send templates: Meta reads them from the WhatsApp
+// Business Account its waba_id names, so a connection without one has none.
+func sendsTemplates(connection store.ConnectorConnection) bool {
+	return connection.Inputs[WABAInput] != ""
+}
+
 // lineTemplates are the templates bindings let an agent send through connection (Templates).
 func lineTemplates(connection store.ConnectorConnection, bindings []store.ConnectorBinding) []store.WhatsAppTemplate {
-	if connection.Inputs[WABAInput] == "" {
+	if !sendsTemplates(connection) {
 		return nil
 	}
 	for _, binding := range bindings {
@@ -170,7 +176,7 @@ func (b *Bridge) SendTemplate(ctx context.Context, customerID, channelID, name, 
 	}
 	connection := out.connection
 	waba := connection.Inputs[WABAInput]
-	if waba == "" {
+	if !sendsTemplates(connection) {
 		return "", stack.Wrap(fmt.Errorf("channelbridge: connection %s has no %s to read templates from", connection.ID, WABAInput))
 	}
 	line := b.graphOf(connection, out.scheme)

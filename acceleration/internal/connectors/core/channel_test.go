@@ -657,6 +657,29 @@ func (s *ChannelSuite) TestAlsoReadsAnotherKindByItsOwnText() {
 	}
 }
 
+// A message skipped only for its kind, such as a voice note or a photo with no caption, is in
+// Unread with who wrote it and where, since the bridge moves the reply window on it. Defects
+// caught: such a message lost, so the window stays closed; one with no author, one skip_if_present
+// leaves out, or one whose author cannot be read counted as the person writing; and an author
+// that cannot be read failing the delivery.
+func (s *ChannelSuite) TestAMessageSkippedForItsKindIsUnreadWithWhoWroteIt() {
+	m, err := ParseManifest(minimal(strings.Replace(baseChannel, "text: $.text", captioned+"\n    skip_if_present:\n      - $.echo", 1)))
+	s.Require().NoError(err)
+	person := InboundMessage{ConnectorID: m.ID, ThreadKey: "c", AuthorID: "u", ProviderMessageID: "1"}
+	for message, unread := range map[string][]InboundMessage{
+		`"from":"u","type":"audio","audio":{"id":"9"}`:            {person},
+		`"from":"u","type":"image","image":{"id":"9"}`:            {person},
+		`"from":"u","type":"text","text":"hi"`:                    nil,
+		`"type":"audio"`:                                          nil,
+		`"from":"u","type":"audio","echo":true`:                   nil,
+		`"from":{"number":"u"},"type":"audio","audio":{"id":"9"}`: nil,
+	} {
+		read, err := m.Channel.Read(m.ID, []byte(`{"chat":"c","id":"1",`+message+`}`))
+		s.Require().NoError(err, message)
+		s.Equal(unread, read.Unread, message)
+	}
+}
+
 // The first also entry whose match a message has reads it; one after it is not tried, even
 // when the first finds no text.
 func (s *ChannelSuite) TestTheFirstAlsoEntryThatMatchesReadsTheMessage() {
