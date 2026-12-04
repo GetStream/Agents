@@ -197,7 +197,7 @@ func toolsChanged(err error) error {
 		return errToolsFixed
 	case errors.Is(err, agent.ErrSpeechEnded):
 		return unavailable(agent.ErrSpeechEnded.Error())
-	case dependencyFailed(err):
+	case session.DependencyFailed(err):
 		// A speech-to-speech model given its tools over its connection, which failed.
 		return err
 	default:

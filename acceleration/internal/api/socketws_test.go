@@ -123,6 +123,18 @@ func (s *SocketSessionSuite) TestASocketThatDoesNotStartWithAStartFrameIsRefused
 	s.Contains(refused["error"], "start frame")
 }
 
+// Defect: a refusal sent as a message alone, so a client reads the text to tell one from another.
+func (s *SocketSessionSuite) TestAStartFrameThatIsNotAStartIsRefusedWithInvalidRequest() {
+	connection := s.serverClient.opens("/v1/agents/socket")
+	s.Require().NoError(connection.WriteJSON(map[string]any{"type": "hello"}))
+
+	refused := s.readFrame(connection)
+
+	s.Equal("invalid_request", refused["code"])
+	s.Equal("invalid_request", refused["error_type"])
+	s.Equal("https://getstream.io/agents/docs/api/errors/#invalid_request", refused["doc_url"])
+}
+
 // A refusal is a close the caller is given time to answer, so a proxy does not drop the
 // error frame before it.
 func (s *SocketSessionSuite) TestARefusalWaitsForTheCallerToAnswerItsClose() {

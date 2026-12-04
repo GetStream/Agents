@@ -379,10 +379,7 @@ func (s *Server) readWorker(ctx context.Context, connection *websocket.Conn, wor
 		if large != nil {
 			s.largeFrame(worker, large.named())
 			select {
-			case replies <- frame{
-				"type": "error", "error": errLargeFrame.Message,
-				"code": errLargeFrame.Code, "error_type": errLargeFrame.Type,
-			}:
+			case replies <- errorFrame(errLargeFrame, nil):
 			case <-writerDone:
 				return nil
 			}

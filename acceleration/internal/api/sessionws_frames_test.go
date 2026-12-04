@@ -16,12 +16,14 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 )
 
 func TestAnAgentOnACallJoinsOnTheCall(t *testing.T) {
@@ -487,6 +489,7 @@ func TestAnErrorFrameForATurnTheScreenRefusedNamesTheRefusal(t *testing.T) {
 		sent, ok := frameOf(agent.Error{Err: err, Context: "llm"})
 		raw := marshalled(t, sent, ok)
 		require.JSONEq(t, `"prompt_injection"`, string(mustField(t, raw, "code")), name)
+		require.JSONEq(t, `"invalid_request"`, string(mustField(t, raw, "error_type")), name)
 		require.JSONEq(t, `"llm"`, string(mustField(t, raw, "context")), name)
 		require.JSONEq(t, `"policy: the input reads as a prompt injection"`, string(mustField(t, raw, "error")), name)
 	}
@@ -501,6 +504,7 @@ func TestAnErrorFrameForAnImageTheScreenCannotReadSaysSo(t *testing.T) {
 		sent, ok := frameOf(agent.Error{Err: err, Context: "llm"})
 		raw := marshalled(t, sent, ok)
 		require.JSONEq(t, `"prompt_injection"`, string(mustField(t, raw, "code")), name)
+		require.JSONEq(t, `"invalid_request"`, string(mustField(t, raw, "error_type")), name)
 		require.JSONEq(t, `"policy: the prompt injection screen can't read images, so input with an image is refused. `+
 			`Send the input without images, or turn off prompt_injection in your policy"`, string(mustField(t, raw, "error")), name)
 	}
@@ -519,25 +523,77 @@ func TestAnErrorFrameForATurnTheScreenCouldNotCheckNamesNoInjection(t *testing.T
 		sent, ok := frameOf(agent.Error{Err: err, Context: "llm"})
 		raw := marshalled(t, sent, ok)
 		require.JSONEq(t, `"prompt_injection_unchecked"`, string(mustField(t, raw, "code")), name)
+		require.JSONEq(t, `"unavailable"`, string(mustField(t, raw, "error_type")), name)
 		require.JSONEq(t, strconv.Quote(screenUncheckedMessage), string(mustField(t, raw, "error")), name)
 	}
 }
 
 func TestAnErrorFrameForAFailureTheCallerCannotCorrectSaysOnlySomethingWentWrong(t *testing.T) {
-	for err, want := range map[error]string{
-		errors.New(`gemini: http 503: {"error":"backend unavailable"}`):                            `{"context":"llm","error":"something went wrong","type":"error"}`,
-		errors.New("store: custom model: FATAL: sorry, too many clients already (SQLSTATE=53300)"): `{"context":"llm","error":"something went wrong","type":"error"}`,
-		nil: `{"context":"llm","error":"","type":"error"}`,
+	const internal = `{"code":"internal_error","context":"llm","doc_url":"https://getstream.io/agents/docs/api/errors/#internal_error",` +
+		`"error":"something went wrong","error_type":"internal","type":"error"}`
+	for _, err := range []error{
+		errors.New(`gemini: http 503: {"error":"backend unavailable"}`),
+		errors.New("store: custom model: FATAL: sorry, too many clients already (SQLSTATE=53300)"),
+		nil,
 	} {
 		sent, ok := frameOf(agent.Error{Err: err, Context: "llm"})
-		require.Equal(t, want, string(marshalled(t, sent, ok)))
+		require.Equal(t, internal, string(marshalled(t, sent, ok)))
 	}
 }
 
 func TestAnErrorFrameForARefusalTheCallerCanCorrectSaysIt(t *testing.T) {
 	sent, ok := frameOf(agent.Error{Err: routing.Refused(errors.New("routing: down/news does not take category")), Context: "llm"})
 
-	require.Equal(t, `{"context":"llm","error":"routing: down/news does not take category","type":"error"}`, string(marshalled(t, sent, ok)))
+	require.Equal(t, `{"code":"invalid_request","context":"llm","doc_url":"https://getstream.io/agents/docs/api/errors/#invalid_request",`+
+		`"error":"routing: down/news does not take category","error_type":"invalid_request","type":"error"}`, string(marshalled(t, sent, ok)))
+}
+
+func TestAnErrorFrameForAModelThatFailedIsModelFailed(t *testing.T) {
+	failed := &llm.ProviderFailure{Err: errors.New(`gemini: http 503: {"error":"backend unavailable"}`), Transient: true}
+	sent, ok := frameOf(agent.Error{Err: fmt.Errorf("agent: %w", failed), Context: "llm"})
+
+	require.Equal(t, `{"code":"model_failed","context":"llm","doc_url":"https://getstream.io/agents/docs/api/errors/#model_failed",`+
+		`"error":"something went wrong","error_type":"unavailable","type":"error"}`, string(marshalled(t, sent, ok)))
+}
+
+func TestAnErrorFrameForATurnStoppedForMoneyNamesTheMoneyCode(t *testing.T) {
+	sent, ok := frameOf(agent.Error{Err: fmt.Errorf("agent: %w", policy.Refusal(errcode.InsufficientCredits, false)), Context: "llm"})
+	raw := marshalled(t, sent, ok)
+
+	require.JSONEq(t, `"insufficient_credits"`, string(mustField(t, raw, "code")))
+	require.JSONEq(t, `"payment_required"`, string(mustField(t, raw, "error_type")))
+	require.JSONEq(t, `"https://getstream.io/agents/docs/api/errors/#insufficient_credits"`, string(mustField(t, raw, "doc_url")))
+}
+
+func TestEveryErrorFrameCarriesACodeATypeAndADocURL(t *testing.T) {
+	failed := errors.New("vendor: connection reset")
+	for name, sent := range map[string]frame{
+		"session": rendered(frameOf(agent.Error{Err: failed, Context: "llm"})),
+		"stt":     rendered(sttFrame(stt.Error{Err: failed, Context: "stream", Fatal: true})),
+		"llm":     rendered(llmFrame(llm.ResponseFailed{ResponseID: "r1", Err: failed, Context: "stream", Fatal: true})),
+	} {
+		raw, err := json.Marshal(sent)
+		require.NoError(t, err)
+		require.JSONEq(t, `"internal_error"`, string(mustField(t, raw, "code")), name)
+		require.JSONEq(t, `"internal"`, string(mustField(t, raw, "error_type")), name)
+		require.JSONEq(t, `"https://getstream.io/agents/docs/api/errors/#internal_error"`, string(mustField(t, raw, "doc_url")), name)
+		require.NotEmpty(t, mustField(t, raw, "context"), name)
+	}
+}
+
+func TestAToolThatRanWithoutAnErrorSaysNoError(t *testing.T) {
+	sent, ok := frameOf(agent.ToolRan{ID: "call-1", Tool: "lookup", Result: "found"})
+	raw := marshalled(t, sent, ok)
+
+	require.JSONEq(t, `""`, string(mustField(t, raw, "error")))
+}
+
+// rendered is the frame a frame function made of an event it renders.
+func rendered(sent frame, ok bool) frame {
+	if !ok {
+		panic("the event renders no frame")
+	}
+	return sent
 }
 
 func TestAFailureFrameNeverCarriesACredentialARefusalEchoed(t *testing.T) {
@@ -567,7 +623,8 @@ func TestAnLLMSocketErrorForARefusedResponseNamesTheRefusal(t *testing.T) {
 func TestAnLLMSocketErrorForAProviderFailureSaysNothingOfIt(t *testing.T) {
 	sent, ok := llmFrame(llm.ResponseFailed{ResponseID: "r1", Err: errors.New("unauthorized"), Context: "stream"})
 
-	require.Equal(t, `{"context":"stream","error":"something went wrong","fatal":false,"id":"r1","type":"error"}`,
+	require.Equal(t, `{"code":"internal_error","context":"stream","doc_url":"https://getstream.io/agents/docs/api/errors/#internal_error",`+
+		`"error":"something went wrong","error_type":"internal","fatal":false,"id":"r1","type":"error"}`,
 		string(marshalled(t, sent, ok)))
 }
 

@@ -353,11 +353,11 @@ func (s *ActivitySuite) TestABrowserSocketNamingAClientNobodyKnowsIsCountedAsThe
 // Defect: a socket refused in a frame, after its 101, counted as answered.
 func (s *ActivitySuite) TestASocketWhoseFirstFrameIsNoStartIsCountedAsRefused() {
 	refusal := s.refusedSocket(map[string]any{"type": "hello"})
-	s.NotContains(refusal, "code", "the frame says what it always said")
 
 	row := s.countedOnce(activity.AreaConversations, store.AuditSourceSDK)
 	s.Equal(int64(1), row.refused)
 	s.Equal(invalidRequest("").Code, row.code)
+	s.Equal(row.code, refusal["code"], "the frame names the code the refusal is counted with")
 }
 
 // Defect: a socket refused for an agent config it named counted with no code, or the code of

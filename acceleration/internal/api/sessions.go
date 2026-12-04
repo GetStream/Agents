@@ -513,7 +513,7 @@ func settingsRefused(ctx context.Context, err error) error {
 		return errCardedSessionToNative
 	case errors.Is(err, routing.ErrCustomerKeyUnavailable):
 		return errProviderKeyUnavailable
-	case dependencyFailed(err), errors.Is(err, llmrouter.ErrCustomModelKey):
+	case session.DependencyFailed(err), errors.Is(err, llmrouter.ErrCustomModelKey):
 		return err
 	case cannotAnswer && !moneyRefused && !errors.Is(err, quota.ErrExhausted):
 		recordFailure(ctx, err, "")

@@ -1,13 +1,17 @@
 package session
 
 import (
+	"context"
 	"errors"
+	"net"
 	"slices"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	persistent "github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sts"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
@@ -36,4 +40,14 @@ func CallerMistake(err error) bool {
 		return true
 	}
 	return slices.ContainsFunc(callerMistakes, func(mistake error) bool { return errors.Is(err, mistake) })
+}
+
+// DependencyFailed reports whether err is a failure of what the router depends on rather than
+// a refusal of what the caller asked: a deadline that passed, the network, a vendor, or the
+// database. Its text names hosts, addresses, URLs, bodies and SQL, so a caller is never sent it.
+func DependencyFailed(err error) bool {
+	_, network := errors.AsType[net.Error](err)
+	_, vendor := errors.AsType[*llm.ProviderFailure](err)
+	return network || vendor || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, routing.ErrVendorsFailed) ||
+		store.Transient(err)
 }

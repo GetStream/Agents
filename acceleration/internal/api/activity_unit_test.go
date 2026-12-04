@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -162,28 +161,6 @@ func (s *AreaSuite) TestEveryOperationAnAppCallsHasAnArea() {
 	}
 }
 
-// RefusalCodeSuite covers the code a socket session's refusal is counted with (refusalCode).
-type RefusalCodeSuite struct {
-	suite.Suite
-}
-
-func TestRefusalCodeSuite(t *testing.T) {
-	suite.Run(t, new(RefusalCodeSuite))
-}
-
-// Defect: a store failure, which is no APIError, counted with no code, so the activity record
-// shows the socket answered rather than refused.
-func (s *RefusalCodeSuite) TestAFailureThatIsNoAPIErrorIsCountedAsAnInternalError() {
-	s.Equal(internalError().Code, refusalCode(errors.New("store: connection refused")))
-}
-
-// Defect: an APIError, wrapped on its way up or not, counted with another code than the one an
-// API route answers it with.
-func (s *RefusalCodeSuite) TestAnAPIErrorIsCountedWithItsOwnCode() {
-	s.Equal(errUnknownConfig.Code, refusalCode(errUnknownConfig))
-	s.Equal(errUnknownConfig.Code, refusalCode(fmt.Errorf("config: %w", errUnknownConfig)))
-}
-
 // NoteRefusalsSuite covers the code noteRefusals counts for an APIError an operation returned.
 type NoteRefusalsSuite struct {
 	suite.Suite
@@ -211,6 +188,15 @@ func (s *NoteRefusalsSuite) TestARefusalWithHeadersIsCountedWithItsCodeAndKeepsR
 	s.Equal(http.StatusServiceUnavailable, response.Code)
 	s.Equal("5", response.Header().Get("Retry-After"))
 	s.Equal(codeSpendCheckUnavailable, logged.refusal)
+}
+
+// RefusalCodeSuite covers the code an arriving call's refusal is counted with.
+type RefusalCodeSuite struct {
+	suite.Suite
+}
+
+func TestRefusalCodeSuite(t *testing.T) {
+	suite.Run(t, new(RefusalCodeSuite))
 }
 
 // Defect: an arriving call refused about money counted with another code than a session request

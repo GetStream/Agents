@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -516,10 +516,7 @@ var errUnreadableFrame = invalidRequest("a frame on this socket is not JSON it c
 // once its reader has stopped: it writes a frame and then reads.
 func refuseUnreadable(connection *websocket.Conn) {
 	connection.SetWriteDeadline(time.Now().Add(writeWait))
-	if connection.WriteJSON(frame{
-		"type": "error", "error": errUnreadableFrame.Message,
-		"code": errUnreadableFrame.Code, "error_type": errUnreadableFrame.Type,
-	}) != nil {
+	if connection.WriteJSON(errorFrame(errUnreadableFrame, nil)) != nil {
 		return
 	}
 	closeSocket(connection, websocket.ClosePolicyViolation, errUnreadableFrame.Message)
@@ -1134,7 +1131,7 @@ func frameOf(event session.Event) (frame, bool) {
 		}, true
 
 	case agent.Error:
-		return withRefusal(frame{"type": "error", "context": typed.Context, "error": errorText(typed.Err)}, typed.Err), true
+		return errorFrame(socketFailure(typed.Err), frame{"context": typed.Context}), true
 
 	case agent.Left:
 		return frame{"type": "left", "at": typed.At}, true
@@ -1293,58 +1290,50 @@ func errorText(err error) string {
 	if err == nil {
 		return ""
 	}
-	return store.SafeLogText(refusalText(err))
+	return store.SafeLogText(socketFailure(err).Message)
 }
 
-// refusalText is what a frame tells the caller of err, as an HTTP answer would: a refusal the
-// caller can correct (refusedRequest), a start frame the router would not take (startRefused)
-// and a tool call's failure the model or the caller can correct (harness.ErrCorrectable) in
-// their own words, a turn the prompt injection screen refused in the screen's fixed words
-// without the harms it found, as the turn stores them, and any other failure only that
-// something went wrong.
+// socketFailure is what a frame tells the caller of err, as an HTTP answer would: a refusal the
+// caller can correct (refusedRequest, or an APIError it carries) with its own code, a start
+// frame the router would not take (startRefused) and a tool call's failure the model or the
+// caller can correct (harness.ErrCorrectable) in their own words, a turn the prompt injection
+// screen refused in the screen's fixed words without the harms it found, as the turn stores
+// them, a failed model or vendor as model_failed, and any other failure only that something
+// went wrong. A refusal can echo a credential the caller sent, so the message goes through the
+// redactor the requests table keeps failures by, at its whole length: a refusal naming what the
+// caller sent stays whole.
 // The failure itself is kept by what reported it: the agent's log line, the socket's access
 // line or a router's request row.
-func refusalText(err error) string {
-	if errors.Is(err, policy.ErrScreenUnchecked) {
-		return screenUncheckedMessage
+func socketFailure(err error) APIError {
+	failure := internalError()
+	_, started := errors.AsType[startRefused](err)
+	answer, refused := apierr.Of(refusedRequest(err))
+	carried, carries := errors.AsType[APIError](err)
+	switch {
+	case errors.Is(err, policy.ErrScreenUnchecked):
+		failure = errRunUnchecked
+	case started || errors.Is(err, harness.ErrCorrectable):
+		failure = invalidRequest(err.Error())
+	case refused:
+		failure = answer
+	case carries && carried.Type != ErrorTypeInternal:
+		failure = carried
+	case errors.Is(err, policy.ErrScreenImages):
+		failure = APIError{Type: ErrorTypeInvalidRequest, Code: codePromptInjection, Message: policy.ErrScreenImages.Error()}
+	case errors.Is(err, policy.ErrPromptInjection):
+		failure = APIError{Type: ErrorTypeInvalidRequest, Code: codePromptInjection, Message: policy.ErrPromptInjection.Error()}
+	case session.DependencyFailed(err):
+		failure = APIError{Type: ErrorTypeUnavailable, Code: codeModelFailed, Message: somethingWentWrong}
 	}
-	if _, refused := errors.AsType[startRefused](err); refused || errors.Is(err, harness.ErrCorrectable) {
-		return err.Error()
-	}
-	if answer, refused := apierr.Of(refusedRequest(err)); refused {
-		return answer.Message
-	}
-	if errors.Is(err, policy.ErrScreenImages) {
-		return policy.ErrScreenImages.Error()
-	}
-	if errors.Is(err, policy.ErrPromptInjection) {
-		return policy.ErrPromptInjection.Error()
-	}
-	return somethingWentWrong
+	failure.Message = store.RedactLogText(failure.Message)
+	return failure
 }
 
-// dependencyFailed reports whether err is a failure of what the router depends on rather than
-// a refusal of what the caller asked: a deadline that passed, the network, a vendor, or the
-// database. Its text names hosts, addresses, URLs, bodies and SQL, so a caller is never sent it.
-func dependencyFailed(err error) bool {
-	_, network := errors.AsType[net.Error](err)
-	_, vendor := errors.AsType[*llm.ProviderFailure](err)
-	return network || vendor || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, routing.ErrVendorsFailed) ||
-		store.Transient(err)
-}
-
-// withRefusal adds the code naming a refusal to an error frame for one, so a client can tell
-// a turn the prompt injection screen refused from any other failure. Every other error frame
-// is the one it always was.
-func withRefusal(failed frame, err error) frame {
-	if errors.Is(err, policy.ErrScreenUnchecked) {
-		failed["code"] = codePromptInjectionUnchecked
-	} else if errors.Is(err, policy.ErrPromptInjection) {
-		failed["code"] = codePromptInjection
-	}
-	if answer, ok := errors.AsType[APIError](err); ok && answer.Code == codeInvalidImage {
-		failed["code"] = codeInvalidImage
-	}
+// errorFrame is the error frame of failure: its message, code, type and doc_url, the fields an
+// HTTP answer to the same failure has, with the fields of its socket beside them.
+func errorFrame(failure APIError, fields frame) frame {
+	failed := frame{"type": "error", "error": failure.Message, "code": failure.Code, "error_type": failure.Type, "doc_url": failure.DocURL()}
+	maps.Copy(failed, fields)
 	return failed
 }
 
