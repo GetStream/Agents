@@ -130,6 +130,17 @@ func TestABackendNamingACallForAPhoneSessionIsToldTheCallIsWrong(t *testing.T) {
 		answered.Error.Message)
 }
 
+// A call that is wrong in both ways is told of the phone first, as it is for the rule the controller applied before.
+func TestABackendNamingACallWithAPhoneAndNoVoiceIsToldOfThePhoneFirst(t *testing.T) {
+	backend := reqctx.WithServerSide(t.Context(), true)
+
+	status, answered := sessionCreatedAs(t, backend, `{"call":{"type":"default","id":"c1"},"phone":{"number":"+15550100"}}`)
+
+	require.Equal(t, http.StatusBadRequest, status)
+	require.Equal(t, "validation failed: cannot be sent with phone: leave call out of a phone session (body.call)",
+		answered.Error.Message)
+}
+
 // A call on a session held in writing would be dropped without a word, since such a session is on no call.
 func TestABackendNamingACallWithoutStartingVoiceIsToldTheCallIsWrong(t *testing.T) {
 	backend := reqctx.WithServerSide(t.Context(), true)
