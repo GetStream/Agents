@@ -56,9 +56,10 @@ code generation, and `--check` fails CI when the spec has moved without it.
 
 Why NSwag, and why DTOs only:
 
-- **The request layer has to be ours.** A token is minted per request, a local router takes
-  `X-Customer-Id`, a hosted one wants `api_key` and `stream-auth-type`, and sockets carry the
-  same credential. A generated client brings a runtime that decides those things, and it
+- **The request layer has to be ours.** A JWT is minted per request (`?api_key=` plus
+  `Authorization: Bearer <jwt>` on HTTP, `Sec-WebSocket-Protocol: stream-agents.v1, stream-auth.<jwt>`
+  on WebSockets, or an unsigned JWT for a local `noauth` router). A generated client brings a
+  runtime that decides those things, and it
   decides them differently. So the generator emits POCOs and `VisionAgentsClient` has one
   method per HTTP verb (`GetAsync<T>`, `PostAsync<T>`, ...), the way sdk-js does.
 - **Kiota** was the other serious option. It generates request builders over its own

@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
 import { createElement } from "react";
-import { renderToString } from "react-dom/server";
 
 import { Client, Session, toolCallTitle, turnToolCalls, type Schemas, type SessionEvent, type SessionState } from "../src/index.js";
-import { useSessionState, useToolCall, useTurnToolCalls } from "../src/react.js";
+import { useStateStore, useToolCall, useTurnToolCalls } from "../src/react.js";
 import { SessionFold } from "../src/session-state.js";
+import { mounted } from "./mounted.js";
 import { TestRouter, type Connection } from "./router.js";
 
 const started = {
@@ -207,7 +207,7 @@ describe("session.state and session.on", () => {
     await until(session, "tool_call.started");
 
     function Calls() {
-      const { toolCalls: calls } = useSessionState(session, picked);
+      const { toolCalls: calls } = useStateStore(session.state, picked);
       const call = useToolCall(session, "call-1");
       const turn = useTurnToolCalls(session, "turn-1");
       return createElement(
@@ -217,7 +217,12 @@ describe("session.state and session.on", () => {
       );
     }
 
-    assert.equal(renderToString(createElement(Calls)), "<p>2 in_progress Booking Booking</p>");
+    const shown = mounted(createElement(Calls));
+    try {
+      assert.equal(shown.html(), "<p>2 in_progress Booking Booking</p>");
+    } finally {
+      await shown.unmount();
+    }
     await session.close();
   });
 });

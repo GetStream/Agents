@@ -23,6 +23,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/simulations"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/apispec"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 )
 
 const specDescription = `Routes speech-to-text and text-to-speech traffic across providers and reports what it cost. Every path is scoped by modality, so the same provider serving two modalities is reported on separately. Who the caller is depends on ROUTER_AUTH_MODE: ` + "`api_key`" + `, the default, verifies an HS256-signed JWT against the secret belonging to the ` + "`api_key`" + ` query parameter; ` + "`proxy`" + ` verifies an HS256-signed JWT minted by the gateway using ` + "`ROUTER_AUTH_SIGNING_KEYS`" + `; ` + "`noauth`" + ` (development only, requires ` + "`DEVELOPMENT=true`" + `) parses an unsigned JWT with ` + "`alg`" + ` unset.
@@ -193,15 +194,10 @@ func withoutRefusedValues(errs []error) []error {
 	return kept
 }
 
-// refusedValueLimit is the longest refused value an error repeats. A body that is not JSON
-// at all is refused as one string, and an upload's is megabytes of a customer's document
-// that would go back in the answer and into the request log.
-const refusedValueLimit = 200
-
 // long reports whether a refused value is text too long to repeat.
 func long(value any) bool {
 	text, ok := value.(string)
-	return ok && len(text) > refusedValueLimit
+	return ok && len(text) > quote.Limit
 }
 
 // scalar reports whether a value is one thing rather than an object or a list of them.
@@ -560,14 +556,4 @@ func tidy(value any) any {
 		return float
 	}
 	return value
-}
-
-// object returns the mapping under key, adding an empty one when there is none.
-func object(parent map[string]any, key string) map[string]any {
-	if child, ok := parent[key].(map[string]any); ok {
-		return child
-	}
-	child := map[string]any{}
-	parent[key] = child
-	return child
 }

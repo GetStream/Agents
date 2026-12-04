@@ -98,10 +98,7 @@ final class HttpWire implements Wire {
     try {
       request.headers.addAll(
         anonymously
-            ? const {
-                'X-Stream-Client': streamClient,
-                'User-Agent': ?userAgent,
-              }
+            ? const {'X-Stream-Client': streamClient, 'User-Agent': ?userAgent}
             : await backend.headers(),
       );
     } on TransportException catch (error, stack) {

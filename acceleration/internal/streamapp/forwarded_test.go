@@ -382,6 +382,29 @@ func (s *StoredSuite) TestAnAppWithNoStoredTokenPullsAServerTokenFromTheMintEndp
 	mint := s.gateway()
 	forwarded := s.forwarded(mint)
 
+	// Request-scoped pull forwards the caller's vouched api_key to the gateway.
+	ctx := WithRequestKey(s.ctx, "caller-vouched-key")
+	identity, err := s.forwardedSource(forwarded).For(ctx, s.customer)
+
+	s.Require().NoError(err)
+	s.Equal(s.app, identity.StreamApp)
+	s.Equal("caller-vouched-key", identity.APIKey)
+	s.NotEmpty(identity.Token.Reveal())
+	s.Require().Len(mint.requests(), 1)
+	s.Equal("/internal/v1/apps/"+s.customer+"/server-token", mint.requests()[0]["path"])
+	s.Equal("caller-vouched-key", mint.requests()[0]["api_key"])
+
+	// Subsequent calls reuse the sealed token from Postgres without hitting mint again.
+	again, err := s.forwardedSource(forwarded).For(s.ctx, s.customer)
+	s.Require().NoError(err)
+	s.Equal(identity.Token.Reveal(), again.Token.Reveal())
+	s.Len(mint.requests(), 1)
+}
+
+func (s *StoredSuite) TestBackgroundPullWithoutRequestKeyUsesGatewayDefaultKey() {
+	mint := s.gateway()
+	forwarded := s.forwarded(mint)
+
 	identity, err := s.forwardedSource(forwarded).For(s.ctx, s.customer)
 
 	s.Require().NoError(err)
@@ -390,10 +413,5 @@ func (s *StoredSuite) TestAnAppWithNoStoredTokenPullsAServerTokenFromTheMintEndp
 	s.NotEmpty(identity.Token.Reveal())
 	s.Require().Len(mint.requests(), 1)
 	s.Equal("/internal/v1/apps/"+s.customer+"/server-token", mint.requests()[0]["path"])
-
-	// Subsequent calls reuse the sealed token from Postgres without hitting mint again.
-	again, err := s.forwardedSource(forwarded).For(s.ctx, s.customer)
-	s.Require().NoError(err)
-	s.Equal(identity.Token.Reveal(), again.Token.Reveal())
-	s.Len(mint.requests(), 1)
+	s.Empty(mint.requests()[0]["api_key"])
 }

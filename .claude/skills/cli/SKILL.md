@@ -20,8 +20,8 @@ agents_base: http://localhost:8080 # the local router
 # agents_base: https://appkey@accelerate-us-east4.gcp.stream-io-api.com # the hosted one
 ```
 
-- A bare URL names the app by its id in trusted headers (`X-Customer-Id` and `X-Stream-App-Id`), which a local router with no auth reads. The customer id is the app id from the project's `.stream/creds.yaml`.
-- `appkey@` before the host signs as the app with its key and secret, the way the hosted proxy wants it.
+- A bare URL authenticates to a local `noauth` (`DEVELOPMENT=true`) router with an unsigned JWT (`alg` unset, `app_id` from `.stream/creds.yaml`).
+- `appkey@` before the host authenticates with `?api_key=` and an HS256 JWT signed with the app's secret.
 - Left out, it is the hosted router.
 
 There is no flag or env var for it. To run one command elsewhere without editing your config, give it a home of its own:

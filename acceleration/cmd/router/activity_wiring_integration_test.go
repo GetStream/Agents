@@ -150,7 +150,7 @@ func (s *RouterStartSuite) TestARunningRouterCountsTheSimulationRunsItSettles() 
 
 	request, err := http.NewRequest(http.MethodPost, "http://"+settings.Addr+"/v1/agents/simulations/"+simulation.ID+"/run", strings.NewReader("{}"))
 	s.Require().NoError(err)
-	request.Header.Set("X-Customer-Id", customer)
+	request.Header.Set("Authorization", "Bearer "+s.noauthToken(customer))
 	// The request is counted too, under the cli, so it is not one of the rows the run's end makes.
 	request.Header.Set("X-Stream-Client", store.AuditSourceCLI)
 	response, err := http.DefaultClient.Do(request)

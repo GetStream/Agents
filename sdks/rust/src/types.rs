@@ -1731,7 +1731,7 @@ pub struct AuditEntry {
     ///Who made it, as their client named them. Absent for a change nobody signed, such as a process syncing on startup.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub actor_id: ::std::option::Option<::std::string::String>,
-    ///Their name, as their client named them. Never an email address: the only one the router keeps is the one a backend says its user signs in with, X-Stream-User-Email, which no audit entry names.
+    ///Their name, as their client named them. Never an email address: the only one the router keeps is the one a backend supplies when starting an OAuth authorization, which no audit entry names.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub actor_name: ::std::option::Option<::std::string::String>,
     ///The agent the change was to or under. Absent for a resource that belongs to no agent, such as a router.
@@ -1791,7 +1791,7 @@ pub struct AuditQuery {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub limit: ::std::option::Option<i64>,
 }
-///What the change was made to. All of them are configuration: what an agent does while it runs is traffic, and is read from the sessions and the logs instead. price_list is the deployment's own, changed through the management API, and is never listed for an app. end_user is one of the app's end users whose id was forgotten in the usage records, named by the id that replaced it. limit is one of the organization's spend limits, named by its id, a reset of one, named reset:<id>, or a grant, named grant:<id>; a change staff made through the management API is kept under the organization's id. provider_key is a key the app keeps for its own account at a vendor, named <provider>/<region>; its changes show the key's last four characters at most, never the key.
+///What the change was made to. All of them are configuration: what an agent does while it runs is traffic, and is read from the sessions and the logs instead. price_list and organization belong to the deployment, changed through the management API, and are never listed for an app. end_user is one of the app's end users whose id was forgotten in the usage records, named by the id that replaced it. limit is one of the organization's spend limits, named by its id, a reset of one, named reset:<id>, or a grant, named grant:<id>; a change staff made through the management API is kept under the organization's id. provider_key is a key the app keeps for its own account at a vendor, named <provider>/<region>; its changes show the key's last four characters at most, never the key.
 #[derive(
     ::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd,
 )]
@@ -3766,7 +3766,7 @@ pub struct ConnectionLastValidation {
 pub struct ConnectionOwner {
     #[serde(rename = "type")]
     pub type_: ConnectionOwnerType,
-    ///The user, for a user-owned connection only. It must be the user the backend acts for, named by X-Stream-User-Id.
+    ///The user, for a user-owned connection only. It must match the user_id claim in the backend's JWT.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub user_id: ::std::option::Option<::std::string::String>,
 }
@@ -3822,7 +3822,7 @@ pub struct ConnectionPage {
     pub has_more: bool,
     #[serde(deserialize_with = "::std::option::Option::deserialize")]
     pub items: ::std::option::Option<::std::vec::Vec<Connection>>,
-    ///Pass as cursor for the next page, with the same owner_type and connector_id (an omitted owner_type is app) and the same X-Stream-User-Id, or again none. Absent on the last one.
+    ///Pass as cursor for the next page, with the same owner_type and connector_id (an omitted owner_type is app) and the same JWT user_id claim, or again none. Absent on the last one.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub next_cursor: ::std::option::Option<::std::string::String>,
 }
@@ -4100,11 +4100,14 @@ pub struct Connector {
     ///What a person does at the provider before the first consent, such as registering an OAuth client. Absent when the manifest says nothing.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub setup: ::std::option::Option<ConnectorSetup>,
-    ///How the connector's tools are reached, one entry per source, by kind only: never a URL, a path or a credential. A custom connector made from an endpoint is mcp, one made from http is http.
+    ///Deprecated: use tool_sources, which has the same value. This old name will be removed.
     pub sources: ::std::vec::Vec<ConnectorSource>,
     ///The fingerprint of the file the CLI last synced onto this connector. Absent on a built-in, and on a connector that was never synced or was written since by anything that is not a sync.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub sync_hash: ::std::option::Option<::std::string::String>,
+    ///How the connector's tools are reached, one entry per source, by kind only: never a URL, a path or a credential. A custom connector made from an endpoint is mcp, one made from http is http.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub tool_sources: ::std::option::Option<::std::vec::Vec<ConnectorSource>>,
 }
 ///grant_created: a consent or a credentials write gave the connection a grant. grant_refreshed: the router renewed its credential. grant_revoked: the grant ended, because the provider refused or revoked it or the connection was deleted. token_export: the app's backend exported its access credential. proxy_call: a direct call went to the provider through the connection. tool_reapproved: the app's backend approved tools at the schema the provider lists now (POST .../tools/approve); tools names them.
 #[derive(
@@ -5171,7 +5174,7 @@ pub struct CreateSessionRequest {
     ///An agent config to start from. Everything else in this request overrides what the config says, so a caller can reuse a configuration and still change one thing about this call.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub config_id: ::std::option::Option<::std::string::String>,
-    ///The connection to use for each of the agent config's connector bindings chosen per session (connection.type session), by its alias. Each must be the verified caller's own connection to the binding's connector: an end user's, or the one a backend names with X-Stream-User-Id, never an anonymous caller's or a guest's. A binding with a fixed connection cannot be given one here, and an alias the config does not declare is refused. A session binding given none here uses the caller's own connection to its connector when exactly one of theirs is connected. Otherwise, with none connected or more than one, a required binding fails the session; an optional one is left out and reported with a connector_unavailable event (no_selection). A fork chooses the same connections again, against the config as it is then and the caller asking for the fork.
+    ///The connection to use for each of the agent config's connector bindings chosen per session (connection.type session), by its alias. Each must be the verified caller's own connection to the binding's connector: an end user's, or the one a backend names in its JWT user_id claim, never an anonymous caller's or a guest's. A binding with a fixed connection cannot be given one here, and an alias the config does not declare is refused. A session binding given none here uses the caller's own connection to its connector when exactly one of theirs is connected. Otherwise, with none connected or more than one, a required binding fails the session; an optional one is left out and reported with a connector_unavailable event (no_selection). A fork chooses the same connections again, against the config as it is then and the caller asking for the fork.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub connector_bindings: ::std::option::Option<::std::vec::Vec<SessionConnectorBinding>>,
     ///Older history was omitted from the model context.
@@ -13972,12 +13975,131 @@ impl ::std::convert::From<::serde_json::Map<::std::string::String, ::serde_json:
 ///`SyncAgentResult`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 pub struct SyncAgentResult {
+    ///What the sync added, changed or removed, sorted by kind and then name. A first sync adds each part of the directory. Empty when unchanged is true.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub changes: ::std::option::Option<::std::vec::Vec<SyncChange>>,
     pub config: AgentConfig,
     ///True when the hash matched and nothing was written.
     pub unchanged: bool,
     ///What was stored but will not work yet, such as a channel line the app has not connected.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub warnings: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+}
+///One part of an agent that a sync added, changed or removed.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+pub struct SyncChange {
+    pub action: SyncChangeAction,
+    pub kind: SyncChangeKind,
+    ///The setting as the config names it, the name of the skill or simulation, the source of the knowledge file, or the URL of the page.
+    pub name: ::std::string::String,
+}
+///What the sync did to the part.
+#[derive(
+    ::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd,
+)]
+pub enum SyncChangeAction {
+    #[serde(rename = "added")]
+    Added,
+    #[serde(rename = "changed")]
+    Changed,
+    #[serde(rename = "removed")]
+    Removed,
+    /// A value this SDK's spec does not list, as the router sent it.
+    #[serde(untagged)]
+    Unlisted(::std::string::String),
+}
+impl ::std::fmt::Display for SyncChangeAction {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Added => f.write_str("added"),
+            Self::Changed => f.write_str("changed"),
+            Self::Removed => f.write_str("removed"),
+            Self::Unlisted(ref value) => f.write_str(value),
+        }
+    }
+}
+impl ::std::str::FromStr for SyncChangeAction {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "added" => Ok(Self::Added),
+            "changed" => Ok(Self::Changed),
+            "removed" => Ok(Self::Removed),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for SyncChangeAction {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for SyncChangeAction {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///setting for a field of the config, such as instructions or guardrail. skill, knowledge, knowledge_url and simulation for one item of skills/, knowledge/, knowledge/urls.yaml and simulations/.
+#[derive(
+    ::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd,
+)]
+pub enum SyncChangeKind {
+    #[serde(rename = "setting")]
+    Setting,
+    #[serde(rename = "skill")]
+    Skill,
+    #[serde(rename = "knowledge")]
+    Knowledge,
+    #[serde(rename = "knowledge_url")]
+    KnowledgeUrl,
+    #[serde(rename = "simulation")]
+    Simulation,
+    /// A value this SDK's spec does not list, as the router sent it.
+    #[serde(untagged)]
+    Unlisted(::std::string::String),
+}
+impl ::std::fmt::Display for SyncChangeKind {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Setting => f.write_str("setting"),
+            Self::Skill => f.write_str("skill"),
+            Self::Knowledge => f.write_str("knowledge"),
+            Self::KnowledgeUrl => f.write_str("knowledge_url"),
+            Self::Simulation => f.write_str("simulation"),
+            Self::Unlisted(ref value) => f.write_str(value),
+        }
+    }
+}
+impl ::std::str::FromStr for SyncChangeKind {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "setting" => Ok(Self::Setting),
+            "skill" => Ok(Self::Skill),
+            "knowledge" => Ok(Self::Knowledge),
+            "knowledge_url" => Ok(Self::KnowledgeUrl),
+            "simulation" => Ok(Self::Simulation),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for SyncChangeKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for SyncChangeKind {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
 }
 ///`TagKeySummary`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq, Default)]

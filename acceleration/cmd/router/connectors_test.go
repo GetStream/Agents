@@ -67,7 +67,7 @@ func (s *ConnectorRegistrySuite) TestWithConnectorsOnEveryVerifierIsRegisteredBy
 	s.Len(registry.Verifiers, 3)
 }
 
-// AI-3674: a manifest's sources[].kind names mcp or http, and validate and a session find each
+// AI-3674: a manifest's tool_sources[].kind names mcp or http, and validate and a session find each
 // source by it (sourceKinds, internal/api/connection_tools.go and internal/session).
 func (s *ConnectorRegistrySuite) TestWithConnectorsOnBothToolSourcesAreRegisteredByKind() {
 	s.settings.Connectors.Enabled = true

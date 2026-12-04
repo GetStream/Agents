@@ -16,7 +16,7 @@ use GetStream\VisionAgents\Generated\ConnectionRequest;
  * The accounts the app and its users hold at connectors, such as a user's Linear: what an
  * agent's tools reach that account through. Server side only.
  *
- * Every call takes the user as `userId`, sent as the owner and as `X-Stream-User-Id` alike,
+ * Every call takes the user as `userId`, sent as the owner and as the JWT `user_id` claim alike,
  * so the two never differ: a parameter of `get` and `delete`, a field of the options object the
  * other calls take. No user is the app's own connection, and sends no header, whoever
  * the client otherwise acts for. A user's connection is reached only naming that user; the

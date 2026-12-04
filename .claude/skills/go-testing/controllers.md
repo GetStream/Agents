@@ -23,7 +23,7 @@ func (s *SessionCreateSuite) SetupTest() {
 Each test then has:
 
 - One client per sort of caller: `s.unauthenticatedClient` (no credentials), `s.anonymousClient` (the app's key, going by a name nothing proves), `s.guestClient`, `s.client` (a signed-in end user) and `s.serverClient` (the app's own backend).
-- `s.serverClient.actingFor(owner)`: the backend naming the user it acts for, with `X-Stream-User-Id`.
+- `s.serverClient.actingFor(owner)`: the backend naming the user it acts for in the JWT `user_id` claim.
 - `s.utils.uuid()`: a fresh UUIDv7.
 - `s.data.createUser()`, `createGuest()`, `createAnonymous()`: a client for a new caller of that sort.
 - `s.data.createApp()`: a new organization and app with a key, for `s.useApp`.

@@ -98,7 +98,7 @@ func (s *EventsSuite) TestSubscribingAgainRefreshesTheSameSubscription() {
 
 func (s *EventsSuite) TestEveryEventsRequestCarriesTheSourcesHeaders() {
 	binding := s.binding()
-	binding.Manifest.Sources[0].Headers = map[string]string{"X-MCP-Toolsets": "default,actions"}
+	binding.Manifest.ToolSources[0].Headers = map[string]string{"X-MCP-Toolsets": "default,actions"}
 
 	_, err := s.source.Subscribe(s.ctx, binding, s.subscription())
 	s.Require().NoError(err)

@@ -311,7 +311,7 @@ func readConnectorEvent(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
 //	each signal -> the connections of its account -> Resolver.Revoke, with when it ended
 //	the messages -> ChannelBridge.Deliver, with app
 //	  none, none skipped and no signal -> an info line
-//	a provider app's delivery -> eventforward.Forwarder.Forward, queued for the customer's event
+//	a provider app's delivery -> eventforward.Forwarder.Enqueue, queued for the customer's event
 //	  destinations, handled when a signal or an answered message was in it
 //	                                                200, or 500 so the provider retries
 //
@@ -361,8 +361,8 @@ func (s *Server) receiveEvent(w http.ResponseWriter, r *http.Request, body []byt
 	handled := len(event.Signals) > 0
 	// Only a provider app's delivery is forwarded: its route names the customer whose
 	// destinations take it. A connector's own route is the operator's app, whose events are
-	// no one customer's. Forward queues and returns, so the ack does not wait on a customer.
-	forwarding := s.eventForwarder != nil && app.CustomerID != ""
+	// no one customer's. Enqueue queues and returns, so the ack does not wait on a customer.
+	forwarding := s.connectorEvents != nil && app.CustomerID != ""
 	var forward eventforward.Event
 	if forwarding {
 		forward = eventforward.ProviderEvent(manifest, r.Header, body)
@@ -388,7 +388,7 @@ func (s *Server) receiveEvent(w http.ResponseWriter, r *http.Request, body []byt
 	}
 	if forwarding {
 		forward.Handled = handled
-		if err := s.eventForwarder.Forward(r.Context(), forward); err != nil {
+		if err := s.connectorEvents.Enqueue(r.Context(), forward); err != nil {
 			writeFailure(w, r, err)
 			return
 		}

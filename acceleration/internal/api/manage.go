@@ -209,7 +209,7 @@ func (s *Server) upsertOrganization(ctx context.Context, request *upsertOrganiza
 	if before != nil {
 		action = store.AuditUpdated
 	}
-	s.auditAs(ctx, org.ID, auditRecord{
+	s.auditAs(ctx, "", auditRecord{
 		ResourceType: store.AuditOrganization,
 		ResourceID:   org.ID,
 		ResourceName: org.Name,

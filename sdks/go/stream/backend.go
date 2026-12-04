@@ -56,7 +56,7 @@ const (
 	// Version is this SDK's release, the tag sdks/go/vX.Y.Z without its v. It is written
 	// here by hand at each release (see the sdk-go skill), because build info reads (devel)
 	// for any build not fetched by tag.
-	Version = "0.5.1"
+	Version = "0.6.0"
 	// UserAgent is what every request says this SDK is, which is how the router's request log
 	// tells which SDK, and which release of it, made a call.
 	UserAgent = "stream-agents-go/" + Version
@@ -150,8 +150,8 @@ type Backend struct {
 	// and its spend limits. 1 to 59 characters of A-Z, a-z, 0-9, _ . and -.
 	Team string
 	// UsageCategories are your own groupings the work is counted against, such as
-	// project:onboarding. Resolve sorts them and drops repeats; the router limits them as
-	// documented for the usage_categories claim.
+	// project:onboarding. Resolve refuses a bad name, a team: category, or more than 10
+	// together with Team, then sorts them and drops repeats.
 	UsageCategories []string
 	// HTTPClient is used for both the REST calls and the socket handshake. Nil uses the
 	// default client.

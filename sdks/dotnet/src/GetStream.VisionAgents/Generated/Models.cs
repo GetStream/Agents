@@ -2413,7 +2413,7 @@ namespace GetStream.VisionAgents.Models
         public string? ActorId { get; set; } = default!;
 
         /// <summary>
-        /// Their name, as their client named them. Never an email address: the only one the router keeps is the one a backend says its user signs in with, X-Stream-User-Email, which no audit entry names.
+        /// Their name, as their client named them. Never an email address: the only one the router keeps is the one a backend supplies when starting an OAuth authorization, which no audit entry names.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("actor_name")]
         public string? ActorName { get; set; } = default!;
@@ -5013,7 +5013,7 @@ namespace GetStream.VisionAgents.Models
         public string Type { get; set; } = default!;
 
         /// <summary>
-        /// The user, for a user-owned connection only. It must be the user the backend acts for, named by X-Stream-User-Id.
+        /// The user, for a user-owned connection only. It must match the user_id claim in the backend's JWT.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("user_id")]
         public string? UserId { get; set; } = default!;
@@ -5031,7 +5031,7 @@ namespace GetStream.VisionAgents.Models
         public System.Collections.Generic.List<Connection>? Items { get; set; } = default!;
 
         /// <summary>
-        /// Pass as cursor for the next page, with the same owner_type and connector_id (an omitted owner_type is app) and the same X-Stream-User-Id, or again none. Absent on the last one.
+        /// Pass as cursor for the next page, with the same owner_type and connector_id (an omitted owner_type is app) and the same JWT user_id claim, or again none. Absent on the last one.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("next_cursor")]
         public string? NextCursor { get; set; } = default!;
@@ -5442,9 +5442,10 @@ namespace GetStream.VisionAgents.Models
         public ConnectorSetup? Setup { get; set; } = default!;
 
         /// <summary>
-        /// How the connector's tools are reached, one entry per source, by kind only: never a URL, a path or a credential. A custom connector made from an endpoint is mcp, one made from http is http.
+        /// Deprecated: use tool_sources, which has the same value. This old name will be removed.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("sources")]
+        [System.Obsolete]
         public System.Collections.Generic.List<ConnectorSource> Sources { get; set; } = new System.Collections.Generic.List<ConnectorSource>();
 
         /// <summary>
@@ -5452,6 +5453,12 @@ namespace GetStream.VisionAgents.Models
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("sync_hash")]
         public string? SyncHash { get; set; } = default!;
+
+        /// <summary>
+        /// How the connector's tools are reached, one entry per source, by kind only: never a URL, a path or a credential. A custom connector made from an endpoint is mcp, one made from http is http.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("tool_sources")]
+        public System.Collections.Generic.List<ConnectorSource>? ToolSources { get; set; } = default!;
 
         private System.Collections.Generic.IDictionary<string, object>? _additionalProperties;
 
@@ -6811,7 +6818,7 @@ namespace GetStream.VisionAgents.Models
         public string? ConfigId { get; set; } = default!;
 
         /// <summary>
-        /// The connection to use for each of the agent config's connector bindings chosen per session (connection.type session), by its alias. Each must be the verified caller's own connection to the binding's connector: an end user's, or the one a backend names with X-Stream-User-Id, never an anonymous caller's or a guest's. A binding with a fixed connection cannot be given one here, and an alias the config does not declare is refused. A session binding given none here uses the caller's own connection to its connector when exactly one of theirs is connected. Otherwise, with none connected or more than one, a required binding fails the session; an optional one is left out and reported with a connector_unavailable event (no_selection). A fork chooses the same connections again, against the config as it is then and the caller asking for the fork.
+        /// The connection to use for each of the agent config's connector bindings chosen per session (connection.type session), by its alias. Each must be the verified caller's own connection to the binding's connector: an end user's, or the one a backend names in its JWT user_id claim, never an anonymous caller's or a guest's. A binding with a fixed connection cannot be given one here, and an alias the config does not declare is refused. A session binding given none here uses the caller's own connection to its connector when exactly one of theirs is connected. Otherwise, with none connected or more than one, a required binding fails the session; an optional one is left out and reported with a connector_unavailable event (no_selection). A fork chooses the same connections again, against the config as it is then and the caller asking for the fork.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("connector_bindings")]
         public System.Collections.Generic.List<SessionConnectorBinding>? ConnectorBindings { get; set; } = default!;
@@ -16477,6 +16484,12 @@ namespace GetStream.VisionAgents.Models
     public partial class SyncAgentResult
     {
 
+        /// <summary>
+        /// What the sync added, changed or removed, sorted by kind and then name. A first sync adds each part of the directory. Empty when unchanged is true.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("changes")]
+        public System.Collections.Generic.List<SyncChange>? Changes { get; set; } = default!;
+
         [System.Text.Json.Serialization.JsonPropertyName("config")]
         public AgentConfig Config { get; set; } = new AgentConfig();
 
@@ -16491,6 +16504,36 @@ namespace GetStream.VisionAgents.Models
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("warnings")]
         public System.Collections.Generic.List<string>? Warnings { get; set; } = default!;
+
+        private System.Collections.Generic.IDictionary<string, object>? _additionalProperties;
+
+        [System.Text.Json.Serialization.JsonExtensionData]
+        public System.Collections.Generic.IDictionary<string, object> AdditionalProperties
+        {
+            get { return _additionalProperties ?? (_additionalProperties = new System.Collections.Generic.Dictionary<string, object>()); }
+            set { _additionalProperties = value; }
+        }
+
+    }
+
+    /// <summary>
+    /// One part of an agent that a sync added, changed or removed.
+    /// </summary>
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.7.1.0 (NJsonSchema v11.6.1.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class SyncChange
+    {
+
+        [System.Text.Json.Serialization.JsonPropertyName("action")]
+        public string Action { get; set; } = default!;
+
+        [System.Text.Json.Serialization.JsonPropertyName("kind")]
+        public string Kind { get; set; } = default!;
+
+        /// <summary>
+        /// The setting as the config names it, the name of the skill or simulation, the source of the knowledge file, or the URL of the page.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("name")]
+        public string Name { get; set; } = default!;
 
         private System.Collections.Generic.IDictionary<string, object>? _additionalProperties;
 

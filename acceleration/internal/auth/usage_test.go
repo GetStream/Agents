@@ -64,12 +64,13 @@ func proxiedRequest(t *testing.T, categories []string) *http.Request {
 		Kind:            KindAuthenticated,
 		OrganizationID:  "7",
 		AppID:           "42",
+		APIKey:          "key-a",
 		UserID:          "user-1",
 		UsageCategories: categories,
 		ExpiresAt:       time.Now().Add(time.Hour),
 	})
 	require.NoError(t, err)
-	r := httptest.NewRequest(http.MethodGet, "/v1/calls?api_key=key-a", nil)
+	r := httptest.NewRequest(http.MethodGet, "/v1/calls", nil)
 	r.Header.Set("Authorization", "Bearer "+tok)
 	return r
 }
