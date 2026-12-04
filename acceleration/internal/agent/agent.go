@@ -587,6 +587,10 @@ type Agent struct {
 	// toolRounds is how many replies to tool results have been started since the caller
 	// last spoke (maxToolRounds).
 	toolRounds int
+	// nativeRound is the sts.ToolCall Round of the batch of native calls that the last
+	// counted tool round answered. The calls of one batch count as one round, as the
+	// cascade counts the calls of one reply.
+	nativeRound string
 	// heardCaller is set once a turn has come from somebody speaking rather than a typed
 	// instruction; until then replies are offered no tools.
 	heardCaller bool
@@ -654,12 +658,17 @@ type Agent struct {
 	// caller stopped and has not been answered, which a native reply is timed from; zero
 	// when nothing is owed. hearing is what the model has written down of the turn so far,
 	// and heardText the last turn it settled, which is what the reply is a reply to.
-	bound           stt.Participant
-	arrivals        map[string]struct{}
-	waitingSince    time.Time
-	hearing         strings.Builder
-	heardText       string
-	nativeListening bool
+	bound              stt.Participant
+	arrivals           map[string]struct{}
+	waitingSince       time.Time
+	hearing            strings.Builder
+	heardText          string
+	nativeLineID       string
+	nativeLastLineID   string
+	nativeKeptLineID   string
+	nativeHearingShown map[string]bool
+	nativeReplyLine    map[string]string
+	nativeListening    bool
 	nativeAwaiting  bool
 	nativeCalls     map[string]llm.ToolCall
 	// nativeResponses are the native model's replies open as receiveSTS saw them, each true
@@ -2641,11 +2650,6 @@ func turnStamp() string {
 	return llm.Stamp()
 }
 
-// respond asks the harness to reply to a turn.
-func (a *Agent) respond(participant stt.Participant, text string, listened heard, images []llm.ImagePart) error {
-	return a.respondTurn(replyPrefix+turnStamp(), participant, text, listened, "", images, options.LLM{}, routing.Caller{}, false, "")
-}
-
 // respondCandidate answers a settled turn. The note is what the conversation decided the
 // model should know beyond the words, and is empty on a turn that is simply answered.
 // speculated is respondTurn's.
@@ -2713,8 +2717,7 @@ func (a *Agent) respondAfterTool(turnID string) error {
 	a.generating = true
 	a.toolReply = false
 	a.toolRounds++
-	limit := cmp.Or(a.options.MaxToolRounds, maxToolRounds)
-	answers := limit > 0 && a.toolRounds >= limit
+	answers := a.toolRoundsSpentLocked()
 	continues := a.owedTurn
 	a.owedTurn = ""
 	instructions := a.prompted()
@@ -4592,8 +4595,7 @@ func (a *Agent) follow() error {
 	instructions := a.prompted()
 	tell := a.tellLocked(turnID, len(a.speakers))
 	asked := a.asked
-	limit := cmp.Or(a.options.MaxToolRounds, maxToolRounds)
-	spent := limit > 0 && a.toolRounds >= limit
+	spent := a.toolRoundsSpentLocked()
 	a.mu.Unlock()
 
 	// This turn is deliberately not measured. A Turn reports the wait between someone
@@ -5075,10 +5077,10 @@ func (a *Agent) abandonReply(participant stt.Participant, still func(turnID stri
 			a.fail(err, "tts")
 		}
 	}
-	// A native model is told to stop the reply it is speaking. It has no word for how
-	// much the caller heard beyond what it sent, so the router's own count stands in.
+	// A native model is told to stop the reply it is speaking, along with how many ms of
+	// it played out so models supporting truncation cut their context where the caller heard.
 	if model != nil {
-		if err := model.Interrupt(0); err != nil {
+		if err := model.Interrupt(int(cut.heardMs)); err != nil {
 			a.fail(err, "sts")
 		}
 	}

@@ -29,6 +29,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/sts"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 )
 
@@ -818,21 +819,35 @@ func frameOf(event session.Event) (frame, bool) {
 			"at":          typed.At,
 		}, true
 
-	case agent.Hearing:
+	case agent.SpeechStarted:
 		return withLine(frame{
+			"type":        "speech_started",
+			"participant": participantOf(typed.Participant),
+			"at":          typed.At,
+		}, typed.LineID), true
+
+	case agent.SpeechStopped:
+		return withLine(frame{
+			"type":        "speech_stopped",
+			"participant": participantOf(typed.Participant),
+			"at":          typed.At,
+		}, typed.LineID), true
+
+	case agent.Hearing:
+		return withTranscriptMeta(withLine(frame{
 			"type":        "hearing",
 			"participant": participantOf(typed.Participant),
 			"text":        typed.Text,
 			"language":    typed.Language,
-		}, typed.LineID), true
+		}, typed.LineID), typed.Revision, typed.ProviderFinality, typed.CaptureStatus), true
 
 	case agent.Heard:
-		return withLine(frame{
+		return withTranscriptMeta(withLine(frame{
 			"type":        "heard",
 			"participant": participantOf(typed.Participant),
 			"text":        typed.Text,
 			"language":    typed.Language,
-		}, typed.LineID), true
+		}, typed.LineID), typed.Revision, typed.ProviderFinality, typed.CaptureStatus), true
 
 	case agent.Said:
 		// A frame of its own rather than a responded: a client waiting on the model's answer
@@ -856,15 +871,26 @@ func frameOf(event session.Event) (frame, bool) {
 		}, typed.LineID), true
 
 	case agent.Responding:
-		return frame{
+		out := frame{
 			"type":        "responding",
 			"turn_id":     typed.TurnID,
 			"participant": participantOf(typed.Participant),
 			"prompt":      typed.Prompt,
-		}, true
+		}
+		if typed.InReplyTo != "" {
+			out["in_reply_to"] = typed.InReplyTo
+		}
+		return out, true
 
 	case agent.ResponseDelta:
-		return frame{"type": "response_delta", "turn_id": typed.TurnID, "text": typed.Text}, true
+		out := frame{"type": "response_delta", "turn_id": typed.TurnID, "text": typed.Text}
+		if typed.Replace {
+			out["replace"] = true
+		}
+		if typed.Revision > 0 {
+			out["revision"] = typed.Revision
+		}
+		return out, true
 
 	case agent.ReasoningDelta:
 		// The only way a written session with no conversation, an incognito one, shows its
@@ -1174,6 +1200,19 @@ func withLine(rendered frame, line string) frame {
 }
 
 // toolStateFrame renders one change to a tool call's state, as ToolCallState describes it.
+func withTranscriptMeta(rendered frame, revision int, finality sts.Finality, status sts.CaptureStatus) frame {
+	if revision > 0 {
+		rendered["revision"] = revision
+	}
+	if finality != "" {
+		rendered["provider_finality"] = string(finality)
+	}
+	if status != "" {
+		rendered["capture_status"] = string(status)
+	}
+	return rendered
+}
+
 func toolStateFrame(changed session.ToolCallChanged) frame {
 	state := changed.State
 	rendered := frame{

@@ -12,6 +12,7 @@ use crate::connections::Connections;
 use crate::dispatch::Dispatch;
 use crate::error::{Error, Result};
 use crate::limits::SpendLimits;
+use crate::logging::Logging;
 use crate::router::Router;
 use crate::sessions::{AgentRef, Memories};
 use crate::simulations::Simulations;
@@ -35,6 +36,7 @@ struct Inner {
     backend: Backend,
     http: reqwest::Client,
     tools: Tools,
+    logging: Logging,
 }
 
 impl Client {
@@ -43,6 +45,7 @@ impl Client {
     }
 
     fn with_tools(options: ClientOptions, tools: Tools) -> Result<Self> {
+        let logging = options.logging.clone();
         let backend = Backend::new(&options)?;
         let http = match options.http {
             Some(http) => http,
@@ -60,8 +63,37 @@ impl Client {
                 backend,
                 http,
                 tools,
+                logging,
             }),
         })
+    }
+
+    /// This client logging its workers' lines to `logging` instead, its tools and connection
+    /// pool shared. [`Logging::Off`] keeps it quiet:
+    ///
+    /// ```no_run
+    /// # fn example() -> vision_agents::Result<()> {
+    /// use vision_agents::{Client, Logging};
+    ///
+    /// let client = Client::from_env()?.with_logging(Logging::Off);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn with_logging(self, logging: Logging) -> Client {
+        Client {
+            inner: Arc::new(Inner {
+                backend: self.inner.backend.clone(),
+                http: self.inner.http.clone(),
+                tools: self.inner.tools.clone(),
+                logging,
+            }),
+        }
+    }
+
+    /// Where this client logs what its workers do, as [`ClientOptions::logging`] or
+    /// [`Client::with_logging`] said.
+    pub fn logging(&self) -> &Logging {
+        &self.inner.logging
     }
 
     /// A client configured entirely from the environment.
@@ -111,6 +143,7 @@ impl Client {
                 team: None,
                 usage_categories: Vec::new(),
                 http: Some(self.inner.http.clone()),
+                logging: self.inner.logging.clone(),
             },
             self.inner.tools.clone(),
         )
@@ -178,6 +211,7 @@ impl Client {
                 backend,
                 http: self.inner.http.clone(),
                 tools: self.inner.tools.clone(),
+                logging: self.inner.logging.clone(),
             }),
         }
     }
@@ -206,6 +240,10 @@ impl Client {
     /// opened it, until the router closes the connection. A tool's own timeout is how long the
     /// router waits for one of its calls; without one it waits 30 seconds. A worker that also
     /// answers calls or messages hosts the tools with [`Dispatch::host`] instead.
+    ///
+    /// It logs the tools it runs as it starts, a tool that fails, and every minute that saw
+    /// calls, how many it has handled, how long they took and how many failed, to wherever the
+    /// client's [`logging`](Client::with_logging) goes: standard error unless told otherwise.
     ///
     /// ```no_run
     /// # async fn example(client: vision_agents::Client) -> vision_agents::Result<()> {

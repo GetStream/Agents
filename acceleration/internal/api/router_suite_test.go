@@ -281,6 +281,9 @@ type RouterSuite struct {
 	// every example runs: a caller names its customer itself and is a backend unless it
 	// declares otherwise.
 	byCustomer bool
+	// recordsConversations writes the rows of the stub speech-to-speech model, for a suite that
+	// reads them. The other suites leave them unwritten, since their agents talk to it in every call.
+	recordsConversations bool
 	// shipping ships the conversation model's rows to a usage service of the suite's own,
 	// usage, as cmd/router's writer does.
 	shipping bool
@@ -1591,7 +1594,11 @@ func (s *RouterSuite) routers(limiter *quota.Limiter, gate routing.Gate, logger 
 	s.Require().NoError(err)
 	s.T().Cleanup(reading.Close)
 
-	conversing, err := stsrouterStub(s.routerWriter(nil, nil, nil, logger))
+	conversationStore, conversationLive, conversationGate := s.store, s.live, gate
+	if !s.recordsConversations {
+		conversationStore, conversationLive, conversationGate = nil, nil, nil
+	}
+	conversing, err := stsrouterStub(s.routerWriter(conversationStore, conversationLive, conversationGate, logger))
 	s.Require().NoError(err)
 	s.T().Cleanup(conversing.Close)
 
@@ -2150,8 +2157,9 @@ func (s *RouterSuite) otherNodeServingFrom(served *store.Store, workers *dispatc
 }
 
 // onAShardDown is the app's client on a node of the suite's databases, shard "here", whose
-// other shard, "there", has no node up; and the store that node reads.
-func (s *RouterSuite) onAShardDown() (*testClient, *store.Store) {
+// other shard, "there", has no node up; and the store that node reads. Each of adjust changes
+// the node's options.
+func (s *RouterSuite) onAShardDown(adjust ...func(*Options)) (*testClient, *store.Store) {
 	shared := testDatabase(s.T(), os.Getenv("ROUTER_POSTGRES_DSN"))
 	if s.database != "" {
 		shared = testenv.Database(shared, s.database)
@@ -2163,7 +2171,8 @@ func (s *RouterSuite) onAShardDown() (*testClient, *store.Store) {
 	served, err := store.OpenShards(store.Options{DSN: shared, ShardDSN: own, Shard: "here", Shards: []string{"here", "there"}})
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { s.NoError(served.Close()) })
-	other, _, _ := s.otherNodeServingFrom(served, nil, s.sealer, slog.New(slog.DiscardHandler))
+	other, _, _ := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler),
+		append([]func(*Options){func(o *Options) { o.Store = served }}, adjust...)...)
 	return s.serverClient.on(other), served
 }
 

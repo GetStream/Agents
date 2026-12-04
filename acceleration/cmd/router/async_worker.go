@@ -42,6 +42,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox/daytona"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/simulation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/simulation/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/slowclient"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks/asynqbackend"
@@ -314,10 +315,11 @@ func serveWorkerHealth(addr string, rt *asynqbackend.Runtime, settings config.Co
 	if err != nil {
 		return nil, nil, err
 	}
-	srv := &http.Server{Handler: mux, ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: idleTimeout}
+	srv := &http.Server{Handler: slowclient.UnreadBodies(mux, bodyTimeout), ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: idleTimeout}
+	timed := slowclient.Listener(listener, sendTimeout)
 	done := make(chan error, 1)
 	go func() {
-		if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := srv.Serve(timed); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			done <- err
 			return
 		}

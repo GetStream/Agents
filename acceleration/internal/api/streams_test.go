@@ -24,6 +24,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/live"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sts"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
@@ -46,6 +47,7 @@ func TestStreamsSuite(t *testing.T) {
 func (s *StreamsSuite) SetupSuite() {
 	s.logged = &lockedLog{}
 	s.logs = s.logged
+	s.recordsConversations = true
 	s.RouterSuite.SetupSuite()
 }
 
@@ -232,6 +234,18 @@ func (s *StreamsSuite) TestAStartPinnedToABatchModelIsRefusedAndLeavesItsHealthA
 	}, time.Second, 50*time.Millisecond, "no start_failed row counts against the model")
 }
 
+func (s *StreamsSuite) TestALiveTranscriptionStartWhosePriorityListIsTooLongIsRefusedWithTheLimit() {
+	providers := slices.Repeat([]string{"batch/" + batchModel}, routing.MaxPriorityList+1)
+
+	read, ended := s.ending(s.start("/v1/stt/stream", frame{"target": "batch/" + batchModel, "stt": frame{"providers": providers}}))
+
+	s.Require().NotEmpty(read)
+	s.Equal("providers has 17 entries: send at most 16", read[0]["error"])
+	var closed *websocket.CloseError
+	s.Require().ErrorAs(ended, &closed)
+	s.Equal(websocket.ClosePolicyViolation, closed.Code)
+}
+
 func (s *StreamsSuite) TestAStartPinnedToABatchModelEndsAsAPolicyViolation() {
 	read, ended := s.ending(s.start("/v1/stt/stream", frame{"target": "batch/" + batchModel}))
 
@@ -306,6 +320,13 @@ func (s *StreamsSuite) TestAFailureThatIsNotUTF8IsSentAsTextThatIs() {
 
 	s.True(utf8.ValidString(reason))
 	s.Equal("provider said \uFFFD and stopped", reason, "a run of bad bytes is one replacement")
+}
+
+// The 123-byte ceiling falls inside the second byte of a two-byte character.
+func (s *StreamsSuite) TestAFailureLongerThanACloseFrameIsCutBetweenCharacters() {
+	reason := closeReason(strings.Repeat("n", maxCloseReason-1) + "é" + "tail")
+
+	s.Equal(strings.Repeat("n", maxCloseReason-1), reason)
 }
 
 func (s *StreamsSuite) TestACallerThatNeverAnswersTheCloseIsHungUpOn() {
@@ -432,6 +453,58 @@ func (s *StreamsSuite) TestASecondUtteranceUnderAnIdStillBeingSpokenIsRefusedAnd
 		s.Equal("synthesis_complete", complete["type"])
 		s.Equal(id, complete["id"], "the utterance after the refused one is still heard, in order")
 	}
+}
+
+func (s *StreamsSuite) TestAnUtteranceIdOverTheLimitIsRefusedBeforeTheVoiceHearsIt() {
+	const refusal = "the id of a speak frame is longer than 128 bytes: send a shorter id"
+	for name, test := range map[string]struct {
+		id      string
+		refused bool
+	}{
+		"at the limit":               {id: strings.Repeat("a", 128)},
+		"one byte over the limit":    {id: strings.Repeat("a", 129), refused: true},
+		"far over the limit":         {id: strings.Repeat("a", 1<<20), refused: true},
+		"few characters, many bytes": {id: strings.Repeat("é", 65), refused: true},
+		"no id":                      {},
+	} {
+		s.Run(name, func() {
+			speaking := s.start("/v1/tts/stream", frame{"target": "en-low-latency"})
+			s.Equal("started", s.nextFrame(speaking)["type"])
+			line := "long id " + s.utils.uuid()
+
+			s.Require().NoError(speaking.WriteJSON(frame{"type": "speak", "id": test.id, "text": line}))
+			answer := s.nextFrame(speaking)
+
+			if test.refused {
+				s.Equal("error", answer["type"])
+				s.Equal(refusal, answer["error"])
+				s.NotContains(s.voice.spoken(), line, "a refused utterance never reaches the voice")
+				return
+			}
+			s.Equal("synthesis_complete", answer["type"])
+			s.Contains(s.voice.spoken(), line)
+			if test.id != "" {
+				s.Equal(test.id, answer["id"])
+			}
+		})
+	}
+}
+
+func (s *StreamsSuite) TestASocketThatSentAnUtteranceIdOverTheLimitStillSpeaksTheNext() {
+	speaking := s.start("/v1/tts/stream", frame{"target": "en-low-latency"})
+	s.Equal("started", s.nextFrame(speaking)["type"])
+	refused, next := "refused "+s.utils.uuid(), "next "+s.utils.uuid()
+
+	s.Require().NoError(speaking.WriteJSON(frame{
+		"type": "speak", "id": strings.Repeat("a", 129), "text": refused}))
+	s.Equal("error", s.nextFrame(speaking)["type"])
+	s.Require().NoError(speaking.WriteJSON(frame{"type": "speak", "id": "s2", "text": next}))
+
+	complete := s.nextFrame(speaking)
+	s.Equal("synthesis_complete", complete["type"])
+	s.Equal("s2", complete["id"])
+	s.Contains(s.voice.spoken(), next)
+	s.NotContains(s.voice.spoken(), refused)
 }
 
 func (s *StreamsSuite) TestTheStartedFrameNamesTheVoiceSpeaking() {
@@ -627,6 +700,36 @@ func (s *StreamsSuite) TestAPriorityListOfModelsTheCustomerDoesNotHoldIsRefusedW
 	s.Equal("error", refused["type"])
 	s.Contains(refused["error"], "custom/"+first+`" is not one of this customer's models`)
 	s.Contains(refused["error"], "custom/"+second+`" is not one of this customer's models`)
+}
+
+func (s *StreamsSuite) TestAStartFrameWhosePriorityListIsTooLongIsRefusedBeforeAnyModelIsRead() {
+	// No query fails here: s.failing.left only counts down once for each read of a custom model.
+	s.failFirstQueries("custom_models", 0)
+	providers := append(slices.Repeat([]string{"custom/not-there-" + s.utils.uuid()}, routing.MaxPriorityList),
+		"echo/echo-model")
+
+	read, ended := s.ending(s.start("/v1/llm/stream", frame{"llm": frame{"target": "echo/echo-model", "providers": providers}}))
+
+	s.Require().Len(read, 2)
+	s.Equal("providers has 17 entries: send at most 16", read[0]["error"])
+	s.Equal("closed", read[1]["type"])
+	var closed *websocket.CloseError
+	s.Require().ErrorAs(ended, &closed)
+	s.Equal(websocket.ClosePolicyViolation, closed.Code, "the caller's to change, not the router's failure")
+	s.Zero(s.failing.left.Load(), "no custom model was read")
+}
+
+func (s *StreamsSuite) TestAStartFrameWhosePriorityListIsAtTheLimitStarts() {
+	s.failFirstQueries("custom_models", 0)
+	providers := append(slices.Repeat([]string{"custom/not-there-" + s.utils.uuid()}, routing.MaxPriorityList-1),
+		"echo/echo-model")
+
+	answering := s.start("/v1/llm/stream", frame{"llm": frame{"target": "echo/echo-model", "providers": providers}})
+
+	started := s.nextFrame(answering)
+	s.Equal("started", started["type"])
+	s.Equal("echo-model", started["model"])
+	s.Negative(s.failing.left.Load(), "the custom models were read, so the count above sees a read")
 }
 
 func (s *StreamsSuite) TestAPictureAModelCannotSeeIsRefusedRatherThanSentAnyway() {
@@ -1260,3 +1363,77 @@ func (s *StreamsSuite) TestThinkingComesBackToTheModelWhereItWasWritten() {
 		{Redacted: "enc-1", AfterToolCalls: 1},
 	}, asked[len(asked)-1].Input[1].ReasoningBlocks)
 }
+
+func (s *StreamsSuite) TestSTSStreamEmitsStandardizedTranscriptMetadataAndClosingOutput() {
+	conversation, model := s.converse(frame{"target": "stub/stub-sts"})
+
+	startMs, endMs := int64(200), int64(600)
+	model.emitter.Send(sts.SpeechStarted{Participant: sts.Participant{ID: "caller"}, ItemID: "item-1", AudioStartMs: &startMs, At: time.Now()})
+	model.emitter.Send(sts.InputTranscript{
+		Participant: sts.Participant{ID: "caller"}, Mode: stt.ModeDelta, Text: "Book a ",
+		SegmentID: "item-1", EventID: "ev-1", ProviderFinality: sts.FinalityProvisional, StartMs: &startMs, EndMs: &endMs,
+	})
+	model.emitter.Send(sts.InputTranscript{
+		Participant: sts.Participant{ID: "caller"}, Mode: stt.ModeFinal, Text: "Book a table.",
+		SegmentID: "item-1", EventID: "ev-2", ProviderFinality: sts.FinalityFinal, GroupClosed: true,
+	})
+	model.emitter.Send(sts.ResponseStarted{ResponseID: "r1", Generation: 1, At: time.Now()})
+	model.emitter.Send(sts.OutputTranscript{
+		ResponseID: "r1", Generation: 1, Mode: stt.ModeDelta, Text: "Booked ", EventID: "ev-3",
+	})
+	model.emitter.Send(sts.OutputTranscript{
+		ResponseID: "r1", Generation: 1, Mode: stt.ModeDelta, Text: "for four.", EventID: "ev-4",
+	})
+	model.emitter.Send(sts.ResponseComplete{ResponseID: "r1", Generation: 1})
+
+	speechStarted := s.nextConversationFrame(conversation)
+	s.Equal("speech_started", speechStarted["type"])
+	s.Equal("item-1", speechStarted["segment_id"])
+	s.EqualValues(200, speechStarted["audio_start_ms"])
+
+	inDelta := s.nextConversationFrame(conversation)
+	s.Equal("input_transcript", inDelta["type"])
+	s.Equal("item-1", inDelta["segment_id"])
+	s.EqualValues(1, inDelta["revision"])
+	s.Equal("Book a ", inDelta["snapshot"])
+	s.Equal("provisional", inDelta["provider_finality"])
+	s.Equal(false, inDelta["group_closed"])
+	s.Equal("complete_so_far", inDelta["capture_status"])
+	s.EqualValues(200, inDelta["start_ms"])
+	s.EqualValues(600, inDelta["end_ms"])
+
+	inFinal := s.nextConversationFrame(conversation)
+	s.Equal("input_transcript", inFinal["type"])
+	s.Equal("item-1", inFinal["segment_id"])
+	s.EqualValues(2, inFinal["revision"])
+	s.Equal("Book a table.", inFinal["snapshot"])
+	s.Equal("final", inFinal["provider_finality"])
+	s.Equal(true, inFinal["group_closed"])
+
+	s.Equal("response_started", s.nextConversationFrame(conversation)["type"])
+
+	out1 := s.nextConversationFrame(conversation)
+	s.Equal("output_transcript", out1["type"])
+	s.EqualValues(1, out1["generation"])
+	s.EqualValues(1, out1["revision"])
+	s.Equal("Booked ", out1["snapshot"])
+	s.Equal(false, out1["group_closed"])
+
+	out2 := s.nextConversationFrame(conversation)
+	s.Equal("output_transcript", out2["type"])
+	s.EqualValues(2, out2["revision"])
+	s.Equal("Booked for four.", out2["snapshot"])
+
+	outFinal := s.nextConversationFrame(conversation)
+	s.Equal("output_transcript", outFinal["type"])
+	s.Equal("final", outFinal["mode"])
+	s.EqualValues(3, outFinal["revision"])
+	s.Equal("Booked for four.", outFinal["snapshot"])
+	s.Equal(true, outFinal["group_closed"])
+	s.Equal("unspecified", outFinal["provider_finality"])
+
+	complete := s.nextConversationFrame(conversation)
+	s.Equal("response_complete", complete["type"])
+	s.Equal("Booked for four.", complete["text"])
+}
+

@@ -17,7 +17,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -28,6 +27,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2cc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sensitive"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -735,11 +735,7 @@ func storedError(text string, scheme core.Scheme, credential core.AccessCredenti
 	if len(text) <= maxStoredErrorBytes {
 		return text
 	}
-	cut := maxStoredErrorBytes - len(storedErrorCut)
-	for cut > 0 && !utf8.RuneStart(text[cut]) {
-		cut--
-	}
-	return text[:cut] + storedErrorCut
+	return quote.CutAtRune(text, maxStoredErrorBytes-len(storedErrorCut)) + storedErrorCut
 }
 
 // sentValues are the header values scheme's Wrap puts on a request for credential, longest

@@ -65,7 +65,7 @@ func (u *uiStream) Add(turnID, text string) (string, []Event) {
 
 		switch u.state {
 		case uiOutside:
-			if !u.stepOutside(turnID, buf, &prose, &events) {
+			if !u.stepOutside(buf, &prose) {
 				return prose.String(), events
 			}
 		case uiInOtherFence:
@@ -138,7 +138,7 @@ func (u *uiStream) HistoryBlock() string {
 	return "```" + info + "\n" + u.content.String() + "\n```"
 }
 
-func (u *uiStream) stepOutside(turnID, buf string, prose *strings.Builder, events *[]Event) bool {
+func (u *uiStream) stepOutside(buf string, prose *strings.Builder) bool {
 	if !u.midLine {
 		trimmed := strings.TrimLeft(buf, " \t")
 		switch {

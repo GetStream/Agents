@@ -64,7 +64,7 @@ func (s *Server) ingestKnowledge(ctx context.Context, request *ingestKnowledgeRe
 		return nil, invalidRequest("a namespace is required, knowledge is never shared")
 	}
 
-	read, passages, err := s.fillKnowledge(ctx, customerID, "", namespace, request.Body.Documents, request.Body.ChunkSize)
+	read, passages, _, err := s.fillKnowledge(ctx, customerID, "", namespace, request.Body.Documents, request.Body.ChunkSize)
 	if err != nil {
 		return nil, err
 	}
@@ -277,7 +277,7 @@ func (s *Server) knowledgePassages(
 // that changed nothing in knowledge/ writes nothing and is not refused for money.
 func (s *Server) fillKnowledge(
 	ctx context.Context, customerID, region, namespace string, documents []KnowledgeDocument, chunkSize *int,
-) (_ int, _ int, err error) {
+) (_ int, _ int, _ []SyncChange, err error) {
 	size := ingest.DefaultChunk
 	if chunkSize != nil && *chunkSize > 0 {
 		size = *chunkSize
@@ -289,7 +289,7 @@ func (s *Server) fillKnowledge(
 	if s.store != nil {
 		stored, err := s.store.KnowledgeDocuments.Select(ctx, customerID, store.KnowledgeDocumentFilter{Namespace: namespace, WithText: true})
 		if err != nil {
-			return 0, 0, err
+			return 0, 0, nil, err
 		}
 		for _, document := range stored {
 			before[document.Source] = document
@@ -298,10 +298,11 @@ func (s *Server) fillKnowledge(
 
 	read, cut := 0, 0
 	var written []postedDocument
+	var changes []SyncChange
 	for _, document := range documents {
 		source := strings.TrimSpace(document.Source)
 		if source == "" {
-			return 0, 0, invalidRequest("every document needs a source, which is what its passages are keyed by")
+			return 0, 0, nil, invalidRequest("every document needs a source, which is what its passages are keyed by")
 		}
 		// A document that is only whitespace is skipped rather than refused: a directory
 		// posted whole often has one in it, and failing the lot over it helps nobody.
@@ -314,6 +315,11 @@ func (s *Server) fillKnowledge(
 		if was, had := before[source]; had && was.State == store.KnowledgeDocumentIndexed && was.Text == document.Text && was.Passages == len(split) {
 			continue
 		}
+		action := SyncChangeAction(syncAdded)
+		if _, had := before[source]; had {
+			action = syncChanged
+		}
+		changes = append(changes, SyncChange{Kind: changedKnowledge, Name: source, Action: action})
 		written = append(written, postedDocument{passages: split, KnowledgeDocument: store.KnowledgeDocument{
 			CustomerID:  customerID,
 			Namespace:   namespace,
@@ -326,24 +332,24 @@ func (s *Server) fillKnowledge(
 	}
 
 	if cut == 0 {
-		return 0, 0, invalidRequest("there is nothing to read in these documents")
+		return 0, 0, nil, invalidRequest("there is nothing to read in these documents")
 	}
 	if len(written) == 0 {
-		return read, cut, nil
+		return read, cut, changes, nil
 	}
 	writer := s.knowledgeFor(ctx, customerID, region)
 	if s.store == nil {
 		if err := writer.Upsert(ctx, namespace, passagesOf(written)); err != nil {
-			return 0, 0, err
+			return 0, 0, nil, err
 		}
-		return read, cut, nil
+		return read, cut, changes, nil
 	}
 	// Refused before any row is written, so a refused ingest leaves nothing listed.
 	if err := writer.Admit(ctx); err != nil {
-		return 0, 0, err
+		return 0, 0, nil, err
 	}
 	if err := writer.Keep(ctx, namespace); err != nil {
-		return 0, 0, err
+		return 0, 0, nil, err
 	}
 
 	agentID := s.agentOfKnowledge(ctx, customerID, namespace)
@@ -356,14 +362,14 @@ func (s *Server) fillKnowledge(
 	for range postAttempts {
 		unfinished, err = s.writeKnowledge(ctx, writer, agentID, namespace, unfinished, before)
 		if err != nil {
-			return 0, 0, err
+			return 0, 0, nil, err
 		}
 		if len(unfinished) == 0 {
-			return read, cut, nil
+			return read, cut, changes, nil
 		}
 	}
 	err = conflict("a document was removed while it was written: post it again")
-	return 0, 0, err
+	return 0, 0, nil, err
 }
 
 // postedDocument is a document and the passages it was cut into.
@@ -489,7 +495,7 @@ func (s *Server) agentOfKnowledge(ctx context.Context, customerID, namespace str
 // which is what a synced directory losing a file means.
 func (s *Server) forgetKnowledge(
 	ctx context.Context, customerID, namespace string, documents []KnowledgeDocument,
-) error {
+) ([]SyncChange, error) {
 	kept := make(map[string]struct{}, len(documents))
 	for _, document := range documents {
 		if strings.TrimSpace(document.Text) != "" {
@@ -497,19 +503,21 @@ func (s *Server) forgetKnowledge(
 		}
 	}
 
+	var removed []SyncChange
 	stored, err := s.store.KnowledgeDocuments.Select(ctx, customerID, store.KnowledgeDocumentFilter{Namespace: namespace})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for _, document := range stored {
 		if _, ok := kept[document.Source]; ok {
 			continue
 		}
 		if err := s.removeKnowledgeDocument(ctx, document); err != nil {
-			return err
+			return nil, err
 		}
+		removed = append(removed, SyncChange{Kind: changedKnowledge, Name: document.Source, Action: syncRemoved})
 	}
-	return nil
+	return removed, nil
 }
 
 // removeAttempts bounds a removal whose source an upload, a post or a read keeps writing.
