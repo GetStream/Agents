@@ -295,10 +295,8 @@ func (a *Agent) hold(turnID string, request tts.Request, message MessageSpan, co
 	defer a.mu.Unlock()
 	// The turn can be given up on after the consumer read it as still spoken, as a voice lost
 	// drops the reply held for a greeting: sent now, it would go to the voice replacing that one.
+	// What it was counted as being said went with the turn (abandonLocked).
 	if _, gone := a.abandoned[turnID]; gone {
-		if counted {
-			a.utterances = max(0, a.utterances-1)
-		}
 		return true
 	}
 	if !a.heldLocked(turnID) {

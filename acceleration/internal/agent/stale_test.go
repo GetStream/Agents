@@ -1162,6 +1162,143 @@ func (s *AgentSuite) TestATurnAfterAReplyDroppedBeforeItsFinalPieceIsAnsweredAnd
 	})
 }
 
+// lateMock is the mock voice with the first words of a reply held on their way to it, so the
+// agent can interrupt it before they land, as a router short of CPU does.
+type lateMock struct {
+	*ttsmock.TTS
+	taken, land, interrupted chan struct{}
+	took, cut                sync.Once
+}
+
+func newLateMock(s *AgentSuite) *lateMock {
+	voice, err := ttsmock.New(ttsmock.Options{})
+	s.Require().NoError(err)
+	return &lateMock{TTS: voice, taken: make(chan struct{}), land: make(chan struct{}), interrupted: make(chan struct{})}
+}
+
+func (v *lateMock) Synthesize(request tts.Request) error {
+	if request.Text != "" {
+		v.took.Do(func() {
+			close(v.taken)
+			<-v.land
+		})
+	}
+	return v.TTS.Synthesize(request)
+}
+
+func (v *lateMock) Interrupt() error {
+	defer v.cut.Do(func() { close(v.interrupted) })
+	return v.TTS.Interrupt()
+}
+
+// within waits for done, failing once the agent has nothing left to do first.
+func (s *AgentSuite) within(done <-chan struct{}, message string) {
+	select {
+	case <-done:
+	case <-time.After(settleFor):
+		s.FailNow(message)
+	}
+}
+
+// answerHeard has the caller's next words answered and the answer said, after a reply to their
+// words before was dropped.
+func (s *AgentSuite) answerHeard() {
+	s.says(nash, "wait no the third one")
+	s.eventually(func() bool { return len(s.model.requests()) == 2 }, "the turn after the dropped reply was never answered")
+	three := s.model.requests()[1].ID
+	s.model.writes(three, "The third one it is.")
+	s.model.finishes(three)
+	s.eventually(func() bool {
+		return slices.ContainsFunc(s.reported(), func(event Event) bool {
+			spoke, ok := event.(Spoke)
+			return ok && spoke.TurnID == three
+		})
+	}, "the answer to the turn after the dropped reply was never said")
+}
+
+// The benchmark's second stuck agent: a router short of CPU sent a reply's first words to the
+// mock voice after the interruption that dropped the reply. The voice kept them for a final
+// piece the agent never sends, never completed them, and every later turn waited on them.
+func (s *AgentSuite) TestATurnAfterAReplyWhoseWordsReachedTheVoiceAfterItWasDroppedIsAnswered() {
+	s.onFakeClock(func() {
+		voice := newLateMock(s)
+		s.joinWithVoice(true, func(*stubTTS) tts.TTS { return voice })
+		s.flow.then = []string{`{"disposition":"respond","floor":"continue"}`}
+		two := s.answering("two")
+		s.model.writes(two, "Which two do you mean? ")
+		s.within(voice.taken, "the reply never went to the voice")
+
+		s.mutters(nash, "wait no")
+		s.within(voice.interrupted, "the reply was never dropped")
+		close(voice.land)
+		s.answerHeard()
+		s.NotEmpty(s.edge.heard(), "none of the answer went out")
+	})
+}
+
+// A streaming voice may drop what it holds of an utterance on an interruption without
+// reporting it finished, as Fish, Gemini and Speechify do with their buffers. The agent stops
+// counting a reply it dropped all the same.
+func (s *AgentSuite) TestATurnAfterAReplyTheVoiceDroppedWithoutReportingIsAnswered() {
+	s.onFakeClock(func() {
+		s.join(true)
+		s.voice.mu.Lock()
+		s.voice.silent = true
+		s.voice.mu.Unlock()
+		s.flow.then = []string{`{"disposition":"respond","floor":"continue"}`}
+		two := s.answering("two")
+		s.model.writes(two, "Which two do you mean? ")
+		s.eventually(func() bool { return s.agent.turns.sentToVoice(two) }, "the reply never reached the voice")
+
+		s.mutters(nash, "wait no")
+		s.eventually(func() bool { return s.voice.interrupted() > 0 }, "the reply was never dropped")
+		s.voice.mu.Lock()
+		s.voice.silent = false
+		s.voice.mu.Unlock()
+		s.answerHeard()
+	})
+}
+
+// The agent stops counting a dropped reply when it drops it, so the voice reporting that reply
+// finished later must not take the count of the one the agent is saying by then.
+func (s *AgentSuite) TestAVoiceReportingADroppedReplyLateLeavesTheNextOneBeingSaid() {
+	s.onFakeClock(func() {
+		s.join(true)
+		s.voice.mu.Lock()
+		s.voice.silent = true
+		s.voice.mu.Unlock()
+		s.flow.then = []string{`{"disposition":"respond","floor":"continue"}`}
+		two := s.answering("two")
+		s.model.writes(two, "Which two do you mean? ")
+		s.eventually(func() bool { return s.agent.turns.sentToVoice(two) }, "the reply never reached the voice")
+		s.mutters(nash, "wait no")
+		s.eventually(func() bool { return s.voice.interrupted() > 0 }, "the reply was never dropped")
+
+		s.says(nash, "wait no the third one")
+		s.eventually(func() bool { return len(s.model.requests()) == 2 }, "the turn after the dropped reply was never answered")
+		three := s.model.requests()[1].ID
+		s.model.writes(three, "The third one it is.")
+		s.model.finishes(three)
+		s.eventually(func() bool {
+			s.agent.mu.Lock()
+			defer s.agent.mu.Unlock()
+			return s.agent.turnPhaseLocked() == turnSpeaking
+		}, "the answer was never being said")
+
+		s.voice.emitter.Send(tts.SynthesisComplete{SynthesisID: two, Interrupted: true})
+		s.eventually(func() bool {
+			s.agent.mu.Lock()
+			defer s.agent.mu.Unlock()
+			_, done := s.agent.finished[two]
+			return done
+		}, "the late report never reached the agent")
+		s.agent.mu.Lock()
+		phase := s.agent.turnPhaseLocked()
+		s.agent.mu.Unlock()
+		s.Equal(turnSpeaking, phase, "the dropped reply's report ended the answer being said")
+	})
+}
+
 func (s *AgentSuite) TestFinalWordsOverAReplyNobodyHeardDropIt() {
 	s.onFakeClock(func() {
 		s.join(true)

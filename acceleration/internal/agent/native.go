@@ -302,7 +302,7 @@ func (a *Agent) receiveSTS(p *pipeline, source <-chan sts.Event, events chan<- s
 			a.mu.Lock()
 			cut := a.cutShortLocked(complete.ResponseID, time.Now())
 			_, abandoned := a.abandoned[complete.ResponseID]
-			a.abandoned[complete.ResponseID] = struct{}{}
+			a.abandonLocked(complete.ResponseID)
 			playing := a.speakingTurn == complete.ResponseID
 			participant := a.lastParticipant
 			a.mu.Unlock()
@@ -514,7 +514,7 @@ func (a *Agent) recoverNative(p *pipeline, retry bool, failure error) {
 	droppedParticipant := a.lastParticipant
 	_, droppedAlready := a.abandoned[droppedTurn]
 	if droppedTurn != "" {
-		a.abandoned[droppedTurn] = struct{}{}
+		a.abandonLocked(droppedTurn)
 	}
 	failedCandidate := ""
 	if a.sts != nil && a.sts.Provider() != "" && a.sts.Model() != "" {
@@ -522,6 +522,7 @@ func (a *Agent) recoverNative(p *pipeline, retry bool, failure error) {
 	}
 	a.generating = false
 	a.utterances = 0
+	clear(a.voicing)
 	a.speakingTurn = ""
 	a.saying = ""
 	a.nativeListening = false
@@ -879,7 +880,7 @@ func (a *Agent) replyComplete(complete sts.ResponseComplete) {
 	_, alreadyAbandoned := a.abandoned[complete.ResponseID]
 	complete.Interrupted = complete.Interrupted || alreadyAbandoned
 	if complete.Interrupted {
-		a.abandoned[complete.ResponseID] = struct{}{}
+		a.abandonLocked(complete.ResponseID)
 	}
 	if a.speakingTurn == complete.ResponseID {
 		a.speakingTurn = ""

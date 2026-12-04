@@ -555,6 +555,10 @@ type Agent struct {
 	// utterances counts syntheses that have not settled, so Finish knows when the agent
 	// has stopped talking.
 	utterances int
+	// voicing is how many of utterances are each turn's. A turn abandoned stops counting
+	// there and then (abandonLocked): none of it is heard after, and a voice may never
+	// report finished what it was sent of it.
+	voicing map[string]int
 	// heard is each synthesis that has not settled, with what the voice was sent for it,
 	// for reporting when it starts being heard.
 	heard map[string]*utterance
@@ -849,6 +853,7 @@ func New(options Options) (*Agent, error) {
 		voices:           map[string]string{},
 		speakers:         map[string]nameTag{},
 		abandoned:        map[string]struct{}{},
+		voicing:          map[string]int{},
 		toldInterrupts:   map[string]struct{}{},
 		heard:            map[string]*utterance{},
 		finished:         map[string]struct{}{},
@@ -1462,7 +1467,7 @@ func (a *Agent) sayFor(text, purpose string) error {
 		a.mu.Lock()
 		a.forgetSaidLocked(opening, said)
 		if a.speakingTurn == turnID {
-			a.abandoned[turnID] = struct{}{}
+			a.abandonLocked(turnID)
 			a.speakingTurn = ""
 			a.saying = ""
 			// Nothing of it was heard, so nobody was given the floor: an earlier turn the agent
@@ -4342,7 +4347,7 @@ func (a *Agent) consumeTTS(p *pipeline, voice *ttsrouter.Session) {
 				heard, heardID = nil, ""
 			}
 			overlapping.finished(typed.SynthesisID)
-			a.settleVoice(voice)
+			a.settleVoice(voice, typed.SynthesisID)
 			a.logger.Info("finished speaking", append([]any{
 				"synthesis", typed.SynthesisID, "turn", turnOf(typed.SynthesisID),
 				"kind", a.turns.originOf(turnOf(typed.SynthesisID)).kind,
@@ -4398,7 +4403,7 @@ func (a *Agent) consumeTTS(p *pipeline, voice *ttsrouter.Session) {
 				// A failure naming an utterance still settles it, since the router turns
 				// that utterance's completion into the failed row. A nameless failure
 				// settles only while this session still owns the voice.
-				a.settleVoice(voice)
+				a.settleVoice(voice, "")
 			}
 			a.fail(typed.Err, "tts")
 		}
@@ -4714,14 +4719,14 @@ func (a *Agent) speakSentence(turnID, text string, message MessageSpan) error {
 	if !voice.Streaming() {
 		id := fmt.Sprintf("%s%s%d", turnID, sentenceSuffix, a.sentences)
 		a.sentences++
-		a.begin()
+		a.begin(turnID)
 		return a.sendSentence(voice, turnID, tts.Request{ID: id, Text: text, Final: true}, message, true)
 	}
 
 	opens := a.openTurn != turnID
 	if opens {
 		a.openTurn = turnID
-		a.begin()
+		a.begin(turnID)
 	}
 	return a.sendSentence(voice, turnID, tts.Request{ID: turnID, Text: text}, message, opens)
 }
@@ -4743,11 +4748,13 @@ func (a *Agent) speakWhole(turnID, text string) error {
 		return stack.Wrap(errors.New("agent: not joined"))
 	}
 	a.turns.ttsStarted(turnID, time.Now())
-	a.begin()
+	a.begin(turnID)
 	whole := MessageSpan{End: utf8.RuneCountInString(text)}
 	if err := a.synthesize(voice, turnID, tts.Request{ID: turnID, Text: text, Final: true}, whole); err != nil {
 		// Refused, it is never said, so it is not counted as being said either.
-		a.settle()
+		a.mu.Lock()
+		a.settleLocked(turnID)
+		a.mu.Unlock()
 		return err
 	}
 	return nil
@@ -5021,7 +5028,7 @@ func (a *Agent) abandonReply(participant stt.Participant, still func(turnID stri
 	// A reply held for the voice replacing a lost one has none of its speech in flight, and
 	// none of it was heard.
 	outstanding := a.generating || a.audioOutstandingLocked(turnID) || a.heldLocked(turnID)
-	a.abandoned[turnID] = struct{}{}
+	a.abandonLocked(turnID)
 	// A reply held for a lone greeting is never released once abandoned, and what it holds
 	// was counted as being said.
 	if a.heldLocked(turnID) && a.held.greeting {
@@ -5126,7 +5133,7 @@ func (a *Agent) abandonPlayingLocked(turnID string, now time.Time) []playingTurn
 		if _, gone := a.abandoned[heard.turnID]; gone {
 			continue
 		}
-		a.abandoned[heard.turnID] = struct{}{}
+		a.abandonLocked(heard.turnID)
 		playing = append(playing, playingTurn{turnID: heard.turnID, cut: a.cutShortLocked(heard.turnID, now)})
 	}
 	return playing
@@ -5313,14 +5320,24 @@ func (a *Agent) performing() bool {
 	return a.performs
 }
 
-// begin counts an utterance as in flight, so Finish waits for it.
-func (a *Agent) begin() {
+// begin counts an utterance of turnID as in flight, so Finish waits for it.
+func (a *Agent) begin(turnID string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.utterances++
+	a.countLocked(turnID)
 }
 
-// settle counts an utterance as finished.
+// countLocked counts an utterance of turnID as in flight. One of a turn abandoned is never
+// heard, so it is not counted. Agent.mu must be held.
+func (a *Agent) countLocked(turnID string) {
+	if _, gone := a.abandoned[turnID]; gone {
+		return
+	}
+	a.utterances++
+	a.voicing[turnID]++
+}
+
+// settle counts an utterance of a native model's reply as finished.
 func (a *Agent) settle() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -5329,13 +5346,38 @@ func (a *Agent) settle() {
 	}
 }
 
+// settleLocked counts an utterance of turnID as finished. One of a turn abandoned stopped
+// counting when the turn was, so its report would take the count of another. Agent.mu must
+// be held.
+func (a *Agent) settleLocked(turnID string) {
+	if _, gone := a.abandoned[turnID]; gone {
+		return
+	}
+	if a.voicing[turnID] > 1 {
+		a.voicing[turnID]--
+	} else {
+		delete(a.voicing, turnID)
+	}
+	if a.utterances > 0 {
+		a.utterances--
+	}
+}
+
+// abandonLocked gives up on turnID: none of it is heard after this, so none of it is counted
+// as being said either. Agent.mu must be held.
+func (a *Agent) abandonLocked(turnID string) {
+	a.abandoned[turnID] = struct{}{}
+	a.utterances = max(0, a.utterances-a.voicing[turnID])
+	delete(a.voicing, turnID)
+}
+
 // settleVoice counts a synthesis only while the session that emitted it still owns the
 // voice. Events already buffered by a retired session must not settle its replacement.
-func (a *Agent) settleVoice(voice *ttsrouter.Session) {
+func (a *Agent) settleVoice(voice *ttsrouter.Session, synthesisID string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.tts == voice && a.utterances > 0 {
-		a.utterances--
+	if a.tts == voice {
+		a.settleLocked(turnOf(synthesisID))
 	}
 }
 
