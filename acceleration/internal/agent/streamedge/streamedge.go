@@ -262,8 +262,9 @@ func videoOff(err error) bool {
 	})
 }
 
-// noVideo is a join refused for an account or a server that runs no video. It reads as the
-// refusal it wraps, so the answer a caller gets keeps Stream's words, and it is agent.ErrNoVideo.
+// noVideo is the error when Stream does not let the agent join the call, because Stream Video is
+// not enabled for the account or for the server. Its text is the text of the Stream error, for
+// the log. errors.Is finds agent.ErrNoVideo in it.
 type noVideo struct{ error }
 
 func (noVideo) Is(target error) bool { return target == agent.ErrNoVideo }

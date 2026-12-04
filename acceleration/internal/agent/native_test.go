@@ -137,6 +137,11 @@ func (s *AgentSuite) joinNativeDelegating() *nativePeer { return s.joinNativeWit
 // joinNativeWith joins a native agent over the real OpenAI adapter, with configure changing
 // its options first when given.
 func (s *AgentSuite) joinNativeWith(configure func(*Options)) *nativePeer {
+	return s.joinRealtimeWith(openairealtime.OpenAI, configure)
+}
+
+// joinRealtimeWith is joinNativeWith on vendor's realtime socket.
+func (s *AgentSuite) joinRealtimeWith(vendor openairealtime.Vendor, configure func(*Options)) *nativePeer {
 	handshake := func(conn *websocket.Conn, frames chan map[string]json.RawMessage) bool {
 		if conn.WriteJSON(map[string]any{"type": "session.created", "session": map[string]any{}}) != nil {
 			return false
@@ -150,11 +155,15 @@ func (s *AgentSuite) joinNativeWith(configure func(*Options)) *nativePeer {
 	}
 	adapter := func(url string, spec routing.Spec) (sts.STS, error) {
 		return openairealtime.New(openairealtime.Options{
-			Vendor: openairealtime.OpenAI, URL: url, APIKey: "test",
+			Vendor: vendor, URL: url, APIKey: "test",
 			Model: spec.Model, Tools: spec.Tools, Instructions: spec.STS.Instructions, InputTranscript: true,
 		})
 	}
-	return s.joinNativeOver(handshake, adapter, "openai/gpt-realtime-2", configure)
+	target := "openai/gpt-realtime-2"
+	if vendor.Provider != openairealtime.OpenAI.Provider {
+		target = vendor.Provider + "/" + vendor.Model
+	}
+	return s.joinNativeOver(handshake, adapter, target, configure)
 }
 
 // joinLiveDelegating joins a native agent over the real GPT-Live adapter, whose replies
@@ -216,12 +225,11 @@ func (s *AgentSuite) joinNativeOver(
 	config, err := routing.DefaultConfig()
 	s.Require().NoError(err)
 	speech := stsrouter.NewRegistry()
-	speech.Register("openai", func(spec routing.Spec) (sts.STS, error) {
-		return adapter("ws"+strings.TrimPrefix(server.URL, "http"), spec)
-	})
-	speech.Register("gemini", func(spec routing.Spec) (sts.STS, error) {
-		return adapter("ws"+strings.TrimPrefix(server.URL, "http"), spec)
-	})
+	for _, provider := range []string{"openai", "gemini", "xai"} {
+		speech.Register(provider, func(spec routing.Spec) (sts.STS, error) {
+			return adapter("ws"+strings.TrimPrefix(server.URL, "http"), spec)
+		})
+	}
 	router, err := stsrouter.New(stsrouter.Options{Config: config[routing.STS], Registry: speech})
 	s.Require().NoError(err)
 	s.T().Cleanup(router.Close)
@@ -824,6 +832,20 @@ func (s *AgentSuite) TestANativeCallMadeWhileTheToolsChangeIsRefused() {
 	ran := s.awaitToolRan()
 	s.ErrorContains(ran.Err, "changing")
 	s.Empty(runner.asked(), "a call that may be of either set of tools was run")
+}
+
+func (s *AgentSuite) TestANativeCallOfAnUnofferedToolWhileTheToolsChangeIsToldToCallAgain() {
+	// The tool may be in the set that is coming, so the model is told to call again rather
+	// than that the tool is not one of its own.
+	peer, _ := s.joinNativeWithALookup()
+	s.agent.mu.Lock()
+	s.agent.toolsChanging = true
+	s.agent.mu.Unlock()
+
+	s.nativeSend(peer, `{"type":"response.created","response":{"id":"r1"}}`)
+	s.nativeSend(peer, `{"type":"response.function_call_arguments.done","response_id":"r1","call_id":"call1","name":"refund_order","arguments":"{}"}`)
+
+	s.ErrorContains(s.awaitToolRan().Err, "changing")
 }
 
 func (s *AgentSuite) TestANativeCallOfAReplyOpenedWhileTheToolsChangedIsRefusedAfter() {
@@ -1645,3 +1667,60 @@ func (s *AgentSuite) TestACallerSpeakingAfterTwoNativeEndCallsKeepsTheCall() {
 	s.never(func() bool { return ender.ends() > 0 }, "the call ended on a caller still talking")
 	s.False(s.left(), "the agent left a caller still talking")
 }
+
+func (s *AgentSuite) TestNativeSpeechAnchorsLineIDAndKeepsAsyncHeardChronological() {
+	peer := s.joinNativeDelegating()
+
+	// Caller starts and stops speaking; model starts AND finishes replying BEFORE OpenAI's
+	// async input transcription arrives.
+	s.nativeSend(peer, `{"type":"input_audio_buffer.speech_started","item_id":"item-1"}`)
+	s.nativeSend(peer, `{"type":"input_audio_buffer.speech_stopped","item_id":"item-1"}`)
+	s.nativeSend(peer, `{"type":"response.created","response":{"id":"r1"}}`)
+	s.nativeSend(peer, `{"type":"response.output_audio_transcript.delta","response_id":"r1","delta":"Booked!"}`)
+	s.nativeSend(peer, `{"type":"response.output_audio_transcript.done","response_id":"r1","transcript":"Booked!"}`)
+	s.nativeSend(peer, `{"type":"response.done","response":{"id":"r1","status":"completed"}}`)
+	s.nativeSend(peer, `{"type":"conversation.item.input_audio_transcription.completed","item_id":"item-1","transcript":"Book a table for four."}`)
+
+	s.eventually(func() bool { return countOf[Heard](s.reported()) == 1 && countOf[Responded](s.reported()) == 1 }, "async heard and responded never arrived")
+
+	started, ok := firstOf[SpeechStarted](s.reported())
+	s.Require().True(ok)
+	s.Equal("line-item-1", started.LineID)
+
+	responding, ok := firstOf[Responding](s.reported())
+	s.Require().True(ok)
+	s.Equal("line-item-1", responding.InReplyTo)
+	s.Empty(responding.Prompt, "must not copy a stale prompt before async transcription finishes")
+
+	heard, ok := firstOf[Heard](s.reported())
+	s.Require().True(ok)
+	s.Equal("line-item-1", heard.LineID)
+	s.Equal("Book a table for four.", heard.Text)
+
+	s.agent.mu.Lock()
+	history := slices.Clone(s.agent.history)
+	s.agent.mu.Unlock()
+	s.Require().Len(history, 2)
+	s.Equal(llm.User, history[0].Role, "late async user transcript must sit ahead of its assistant reply in history")
+	s.Equal(llm.Assistant, history[1].Role)
+}
+
+func (s *AgentSuite) TestLateAsyncHeardForPriorTurnDoesNotClobberCurrentTurnAnchor() {
+	peer := s.joinNativeDelegating()
+
+	s.nativeSend(peer, `{"type":"input_audio_buffer.speech_started","item_id":"item-a"}`)
+	s.nativeSend(peer, `{"type":"input_audio_buffer.speech_stopped","item_id":"item-a"}`)
+	s.nativeSend(peer, `{"type":"input_audio_buffer.speech_started","item_id":"item-b"}`)
+	// Late async final for turn A arrives while turn B is active.
+	s.nativeSend(peer, `{"type":"conversation.item.input_audio_transcription.completed","item_id":"item-a","transcript":"Turn A"}`)
+	s.nativeSend(peer, `{"type":"input_audio_buffer.speech_stopped","item_id":"item-b"}`)
+	s.nativeSend(peer, `{"type":"response.created","response":{"id":"r-b"}}`)
+
+	s.eventually(func() bool { return countOf[Heard](s.reported()) == 1 && countOf[Responding](s.reported()) == 1 }, "turn A heard and turn B responding never arrived")
+
+	responding, ok := firstOf[Responding](s.reported())
+	s.Require().True(ok)
+	s.Equal("line-item-b", responding.InReplyTo, "late turn A final must not clobber turn B's InReplyTo")
+	s.Empty(responding.Prompt, "late turn A final must not leak turn A's text into turn B's Prompt")
+}
+

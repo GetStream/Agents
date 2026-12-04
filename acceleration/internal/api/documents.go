@@ -123,7 +123,7 @@ func (s *Server) readDocument(ctx context.Context, found *session.Session, sourc
 	// person's file has no use for.
 	format, err := extract.Detect(data)
 	if err != nil {
-		return sentDocument{}, documentFailure(err)
+		return sentDocument{}, documentFailure(ctx, err)
 	}
 	mime, accepted := documentFormats[format]
 	if !accepted {
@@ -132,7 +132,7 @@ func (s *Server) readDocument(ctx context.Context, found *session.Session, sourc
 	}
 	read, err := s.documents.Extract(ctx, name, data)
 	if err != nil {
-		return sentDocument{}, documentFailure(err)
+		return sentDocument{}, documentFailure(ctx, err)
 	}
 	if failure := s.readDocumentPictures(ctx, spec, &read); failure != nil {
 		return sentDocument{}, failure
@@ -279,7 +279,7 @@ func documentName(name, fallback string) string {
 }
 
 // documentFailure is the answer to a file the reader refused.
-func documentFailure(err error) error {
+func documentFailure(ctx context.Context, err error) error {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return documentTooLarge(fmt.Sprintf("the file took longer than the %s a file sent with a question may take to read", documentReadTimeout))
 	}
@@ -299,7 +299,8 @@ func documentFailure(err error) error {
 	case extract.Encrypted:
 		return documentUnreadable("the file needs a password to open")
 	default:
-		return documentUnreadable(fmt.Sprintf("the file could not be read: %v", err))
+		recordFailure(ctx, err, "")
+		return documentUnreadable("the file could not be read: it is damaged")
 	}
 }
 

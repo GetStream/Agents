@@ -12,6 +12,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
@@ -264,10 +265,10 @@ func (t Tools) Validate() error {
 		}
 		if tool.Description == "" {
 			return stack.Wrap(fmt.Errorf("harness: tool %s has no description, so the model would "+
-				"never know when to use it", tool.Name))
+				"never know when to use it", quote.Value(tool.Name)))
 		}
 		if _, duplicate := seen[tool.Name]; duplicate {
-			return stack.Wrap(fmt.Errorf("harness: tool %s is declared twice", tool.Name))
+			return stack.Wrap(fmt.Errorf("harness: tool %s is declared twice", quote.Value(tool.Name)))
 		}
 		seen[tool.Name] = struct{}{}
 	}

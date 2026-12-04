@@ -40,7 +40,7 @@ const scopeRequired = "scope_required"
 // per reply rather than once per call.
 type stepUps struct {
 	consents Consents
-	// notify sends an event to the session's watchers (Session.broadcast).
+	// notify sends an event to the session's watchers (Session.events).
 	notify func(Event)
 	logger *slog.Logger
 

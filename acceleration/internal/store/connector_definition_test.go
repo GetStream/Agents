@@ -144,7 +144,7 @@ func (s *StoreSuite) TestMetabaseRevisionTwoSeedsOverTheRevisionOneTheBuildBefor
 	s.Equal(was, now)
 	first, err := s.store.ConnectorDefinitions.Get(s.ctx, "app_1", "metabase", 1)
 	s.Require().NoError(err)
-	s.Empty(first.Manifest.Sources[0].Tools, "revision 1 names no tool")
+	s.Empty(first.Manifest.ToolSources[0].Tools, "revision 1 names no tool")
 	_, broken, err := s.store.ConnectorBrokenRevisions.Get(s.ctx, "metabase", 1)
 	s.Require().NoError(err)
 	s.False(broken)
@@ -281,7 +281,7 @@ func (s *StoreSuite) TestTheReadOnlyToolsSeedOverTheRevisionsTheBuildBeforeStore
 		s.Equal(revision, now[id], id)
 		definition, err := s.store.ConnectorDefinitions.LatestBuiltin(s.ctx, id)
 		s.Require().NoError(err)
-		s.NotEmpty(definition.Manifest.Sources[0].ReadOnlyTools, id)
+		s.NotEmpty(definition.Manifest.ToolSources[0].ReadOnlyTools, id)
 		delete(was, id)
 		delete(now, id)
 	}
@@ -577,7 +577,7 @@ func (s *StoreSuite) TestBigQueryRevisionThreeLeavesAConnectionOnRevisionTwoCurr
 	s.Equal(was, now)
 	third, err := s.store.ConnectorDefinitions.LatestBuiltin(s.ctx, "bigquery")
 	s.Require().NoError(err)
-	s.NotContains(third.Manifest.Sources[0].ReadOnlyTools, "execute_sql_readonly")
+	s.NotContains(third.Manifest.ToolSources[0].ReadOnlyTools, "execute_sql_readonly")
 	_, broken, err := s.store.ConnectorBrokenRevisions.Get(s.ctx, "bigquery", 2)
 	s.Require().NoError(err)
 	s.False(broken)
@@ -908,7 +908,7 @@ endpoints:
 schemes: [oauth2_code, test_key]
 client:
   registration: [customer]
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
 `
@@ -1356,7 +1356,7 @@ endpoints:
 schemes: [oauth2_code, test_key]
 client:
   registration: [customer]
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
 `

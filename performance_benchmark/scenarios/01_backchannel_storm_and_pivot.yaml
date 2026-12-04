@@ -1,0 +1,61 @@
+name: backchannel-storm-and-pivot
+description: "Four natural human backchannels (cough/throat clear, mm-hmm, chuckle, okay cool) while the agent explains photosynthesis must all be ignored; a mid-speech pivot must interrupt and adapt."
+agent:
+  instructions: "You are a warm, natural voice assistant. Give thorough explanations when asked, and adapt smoothly when the caller interrupts."
+  greeting: "Hey! Ready whenever you are."
+  stt: "en-high-accuracy"
+  llm: "deepseek/DeepSeek-V4.1-Flash"
+  tts: "en-low-latency"
+steps:
+  - id: ask_photosynthesis
+    speak: "Explain how photosynthesis works in simple steps."
+    voice: caller_male
+    wait_response_after: true
+    expect:
+      heard_contains: ["photosynthesis"]
+      responded: true
+
+  - id: cough_and_uhhuh_ignored
+    after_agent_speech_ms: 1200
+    speak: "[coughs] [clears throat] uh-huh."
+    voice: caller_male
+    observe_after_ms: 1400
+    expect:
+      must_not_interrupt: true
+      decision_kinds: ["ignore"]
+
+  - id: mmhmm_yeah_ignored
+    speak: "Mm-hmm, yeah."
+    voice: caller_male
+    observe_after_ms: 1400
+    expect:
+      must_not_interrupt: true
+      decision_kinds: ["ignore"]
+
+  - id: chuckle_right_ignored
+    speak: "[chuckles] Right, got it."
+    voice: caller_male
+    observe_after_ms: 1400
+    expect:
+      must_not_interrupt: true
+      decision_kinds: ["ignore"]
+
+  - id: okay_cool_ignored
+    speak: "Uh-huh, okay, cool."
+    voice: caller_male
+    observe_after_ms: 1200
+    expect:
+      must_not_interrupt: true
+      decision_kinds: ["ignore"]
+
+  - id: pivot_interrupts
+    speak: "Wait, can you skip the chemistry part and just give me the big picture?"
+    voice: caller_male
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      must_interrupt: true
+      max_interrupt_ms: 2000
+      heard_contains: ["big picture"]
+      responded: true
+      floor_active: true

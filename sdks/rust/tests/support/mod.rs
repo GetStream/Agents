@@ -18,7 +18,7 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
-use vision_agents::{Client, ClientOptions, StreamApp};
+use vision_agents::{Client, ClientOptions, Logging, StreamApp};
 
 /// One request as it arrived.
 #[derive(Debug, Clone)]
@@ -222,22 +222,24 @@ impl Server {
             .expect("the server stopped")
     }
 
-    /// A client for a router with nothing in front of it.
+    /// A client for a router with nothing in front of it, logging nothing.
     pub fn client(&self) -> Client {
         Client::new(ClientOptions {
             url: Some(self.url.clone()),
             customer_id: Some("examples".into()),
+            logging: Logging::Off,
             ..Default::default()
         })
         .unwrap()
     }
 
-    /// A client holding a key and secret, as a backend does.
+    /// A client holding a key and secret, as a backend does, logging nothing.
     pub fn backend(&self) -> Client {
         Client::new(ClientOptions {
             url: Some(self.url.clone()),
             api_key: Some("key".into()),
             api_secret: Some(SECRET.into()),
+            logging: Logging::Off,
             ..Default::default()
         })
         .unwrap()

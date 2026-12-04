@@ -13,7 +13,12 @@ describe("the state each object is to hold", () => {
     // Checked by the compiler: a state that is not a record of its fields is refused here.
     const stores = [
       new StateStore<ClientState>({ user: undefined }),
-      new StateStore<DispatchState>({ connection: { kind: "connecting" }, workerId: undefined, activeCount: 0 }),
+      new StateStore<DispatchState>({
+        connection: { kind: "connecting" },
+        workerId: undefined,
+        activeCount: 0,
+        refusal: undefined,
+      }),
       new StateStore<VoiceState>({
         call: undefined,
         client: undefined,

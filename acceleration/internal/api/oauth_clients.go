@@ -452,6 +452,10 @@ func checkOAuthClient(manifest core.Manifest, sent ConnectorOAuthClientRequest) 
 	return nil
 }
 
+// errClientUnreadable is the error when the router cannot read or open the stored OAuth client
+// of a connector. This error is a failure of the router, not a mistake of the caller.
+var errClientUnreadable = errors.New("api: read the stored OAuth client")
+
 // ConnectorClients tells oauth2_code which clients are registered in advance
 // (oauth2code.Config.Clients): the app's own, the one the router created for the app, and the
 // operator's. It runs on every exchange, refresh and revocation, so a secret saved again is the
@@ -471,10 +475,14 @@ func ConnectorClients(records *store.Store, secrets *auth.Sealer, dataKeys *appk
 		if records != nil && secrets != nil {
 			record, err := records.ConnectorOAuthClients.Get(ctx, ref.CustomerID, m.ConnectorID)
 			if err != nil && !errors.Is(err, store.ErrNoConnectorOAuthClient) {
-				return oauth2code.Client{}, false, err
+				return oauth2code.Client{}, false, fmt.Errorf("%w: %w", errClientUnreadable, err)
 			}
 			if err == nil && record.Registration == registration {
-				return openOAuthClient(ctx, records, secrets, dataKeys, record)
+				client, ok, err := openOAuthClient(ctx, records, secrets, dataKeys, record)
+				if err != nil {
+					return oauth2code.Client{}, false, fmt.Errorf("%w: %w", errClientUnreadable, err)
+				}
+				return client, ok, nil
 			}
 		}
 		if registration == core.ClientOperator {

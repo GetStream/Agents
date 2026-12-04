@@ -480,6 +480,13 @@ gives up on it. The worker declares its tools again whenever it reconnects, and 
 raises `RouterError` if the router refuses them. A worker that also answers calls or messages
 hosts them with `dispatch.host(client)` before `dispatch.run()`.
 
+The worker logs the tools it runs as it starts, a tool that raises, and every minute that saw
+calls, how many it has handled, their average and p99 time, and how many failed. The lines go
+to the `vision_agents.plugins.stream.tools` logger, which prints to stderr at INFO when the app
+has not configured logging and otherwise follows the app's configuration.
+`stream.Client(log=False)` keeps it quiet, and `log` also takes a `logging.Logger` of the app's
+own to send the lines elsewhere.
+
 ## Calling somebody
 
 `stream.Phone` is the telephony half of the backend, and `Agent(phone=...)` is where a call

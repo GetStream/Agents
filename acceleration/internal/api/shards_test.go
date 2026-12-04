@@ -116,6 +116,18 @@ func (s *CrossShardSessionSuite) TestASessionLivingInAShardNoNodeAnswersIsUnavai
 	s.Equal(codeShardUnavailable, answered.Error.Code)
 }
 
+// Defect: the logs of a session stored in another shard are read here, from rows this shard does
+// not have, when the directory that says which node serves that shard cannot be read.
+func (s *CrossShardSessionSuite) TestASessionsLogsInAnotherShardAreRefusedWhenTheDirectoryCannotBeRead() {
+	id := s.endedThere()
+	client, _ := s.onAShardDown(func(options *Options) { options.Directory = s.unreadableDirectory() })
+
+	status, payload := client.call(http.MethodGet, "/v1/agents/logs?session_id="+id, nil)
+
+	s.Equal(http.StatusServiceUnavailable, status)
+	s.Contains(string(payload), errDirectoryUnread.Message)
+}
+
 // CallShardSuite covers what a vendor or Stream says about a call, delivered to a node in a
 // shard other than the one the call lives in, and what two shards apart share: the lists and
 // stats once shipped, and an organization's calls at once.
@@ -602,6 +614,39 @@ func (s *ShardRowsSuite) TestARegionNoNodeAnswersIsUnavailable() {
 	var answered ErrorResponse
 	s.Require().NoError(json.Unmarshal(payload, &answered))
 	s.Equal(codeShardUnavailable, answered.Error.Code)
+}
+
+// The logs of a session another shard holds are refused in time while Redis hangs, rather than
+// waiting on the directory for a node of that shard.
+func (s *ShardRowsSuite) TestASessionsLogsAreRefusedInTimeWhenTheDirectoryHangs() {
+	opened := s.serverClient.createSession(textSession(nil))
+	proxy, hung, _ := s.nodeOverProxiedDirectory(s.other, nil)
+	proxy.hung.Store(true)
+
+	started := time.Now()
+	status, message := s.serverClient.on(hung).failure(http.MethodGet, "/v1/agents/logs?session_id="+opened.Id, nil)
+
+	s.Less(time.Since(started), 1500*time.Millisecond)
+	s.Equal(http.StatusServiceUnavailable, status)
+	s.Equal(errDirectorySlow.Message, message)
+}
+
+// The same for a call another shard holds.
+func (s *ShardRowsSuite) TestACallIsRefusedInTimeWhenTheDirectoryHangs() {
+	call := s.utils.uuid()
+	_, err := s.store.GlobalDB().ExecContext(context.Background(), `
+INSERT INTO call_index (shard, id, customer_id, call_type, call_id, agent_id, direction, started_at, changed_at)
+VALUES ('here', ?, ?, 'default', ?, 'agent', 'inbound', ?, now())`, call, s.customerID(), s.utils.uuid(), time.Now().UTC())
+	s.Require().NoError(err)
+	proxy, hung, _ := s.nodeOverProxiedDirectory(s.other, nil)
+	proxy.hung.Store(true)
+
+	started := time.Now()
+	status, message := s.serverClient.on(hung).failure(http.MethodGet, "/v1/agents/calls/"+call, nil)
+
+	s.Less(time.Since(started), 1500*time.Millisecond)
+	s.Equal(http.StatusServiceUnavailable, status)
+	s.Equal(errDirectorySlow.Message, message)
 }
 
 // invocations is the ids of the calls this node lists of a connection, and the shard it says

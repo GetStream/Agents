@@ -70,6 +70,10 @@ var errPrivate = errors.New("video: the URL resolves to an address that is not p
 // the URL, the addresses dialled and the DNS server.
 var ErrFetch = errors.New("video: fetching the clip")
 
+// ErrDecode is the error when ffmpeg cannot decode a frame of the clip. The full error also
+// contains the output of ffmpeg, which can contain the path of the temporary file of the clip.
+var ErrDecode = errors.New("video: decode a frame")
+
 // Frame is one moment of a clip.
 type Frame struct {
 	At    time.Duration
@@ -288,7 +292,7 @@ func frameAt(ctx context.Context, path string, at time.Duration) ([]byte, error)
 	command.Stderr = &stderr
 	jpeg, err := command.Output()
 	if err != nil || len(jpeg) == 0 {
-		return nil, stack.Wrap(fmt.Errorf("video: reading the frame at %s: %s", at, strings.TrimSpace(stderr.String())))
+		return nil, stack.Wrap(fmt.Errorf("%w at %s: %s", ErrDecode, at, strings.TrimSpace(stderr.String())))
 	}
 	return jpeg, nil
 }

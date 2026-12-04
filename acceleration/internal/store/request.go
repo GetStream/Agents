@@ -972,10 +972,6 @@ func (r *Requests) TagKeys(
 	// Coverage is measured against every request in the window, labelled or not, because a
 	// key on half the traffic breaks down half the bill and reading it as the whole of it
 	// is the mistake this number exists to prevent. Runtime is spend and not requests.
-	type shardTags struct {
-		rows, total int64
-		values      []tagValueRow
-	}
 	source := r.store.spendRows()
 	var rows, total int64
 	err = source.db.NewSelect().

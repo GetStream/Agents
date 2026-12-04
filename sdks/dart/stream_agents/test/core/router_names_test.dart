@@ -43,6 +43,8 @@ void main() {
         AgentEventKind.joined,
         AgentEventKind.participantJoined,
         AgentEventKind.participantLeft,
+        AgentEventKind.speechStarted,
+        AgentEventKind.speechStopped,
         AgentEventKind.hearing,
         AgentEventKind.heard,
         AgentEventKind.decision,

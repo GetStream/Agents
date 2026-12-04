@@ -37,6 +37,14 @@ extension type const AgentEventKind(String _) implements String {
   static const joined = AgentEventKind('joined');
   static const participantJoined = AgentEventKind('participant_joined');
   static const participantLeft = AgentEventKind('participant_left');
+
+  /// A participant started speaking: `participant`, `at`, and the `line_id` that the line's
+  /// `hearing` and `heard` carry later.
+  static const speechStarted = AgentEventKind('speech_started');
+
+  /// A participant stopped speaking: `participant`, `at` and the same `line_id`.
+  static const speechStopped = AgentEventKind('speech_stopped');
+
   static const hearing = AgentEventKind('hearing');
   static const heard = AgentEventKind('heard');
   static const decision = AgentEventKind('decision');

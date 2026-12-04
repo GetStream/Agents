@@ -39,7 +39,7 @@ These rules apply to the message of an `APIError`, the `error` of a socket error
 - Write the names of fields as they are in the JSON: `agent_id`, not "the agent ID".
 - Do not give internal details or the reason for the rule. Do not put a package prefix in the message: not `llm: ...`.
 - You can add one short clause that tells what to do, if one action fixes the problem: `the campaign with ID "c_1" is not a draft: stop it first`. Do not make the code more complex to give this clause.
-- Put each value in quotation marks (`%q`). Limit a value that the caller sent to 200 characters, as `refusedValueLimit` in `internal/api/openapi.go` does. Never put a secret in a message: an API key, a token or the phone number of an end user.
+- Put each value in quotation marks (`%q`). Cut a value that the caller sent with `quote.Value` (`internal/quote`), which keeps at most `quote.Limit` (200) bytes. Never put a secret in a message: an API key, a token or the phone number of an end user.
 
 Codes:
 
