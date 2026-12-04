@@ -40,6 +40,9 @@ private fun event(json: String): AgentEvent = requireNotNull(AgentEvent.decode(j
 /** An incognito session, which keeps no channel, as the router answers creating one. */
 private const val INCOGNITO = """{"id":"s1","call_id":"","call_type":"default","user_id":"jlahey","agent_id":"a1","state":"live","modality":"text","created_at":"2026-12-04T10:00:00Z","text":true,"incognito":true}"""
 
+/** A session that keeps its conversation in channel `messaging:s1`, as the router answers creating one. */
+private const val KEPT = """{"id":"s1","call_id":"","call_type":"default","user_id":"jlahey","agent_id":"a1","state":"live","modality":"text","created_at":"2026-12-04T10:00:00Z","text":true,"conversation_id":"messaging:s1"}"""
+
 /** A context whose application is itself, as a test has no application. */
 private val context: Context = object : ContextWrapper(null) {
     override fun getApplicationContext(): Context = this
@@ -172,6 +175,7 @@ class AgentTransportTest {
      */
     @Test
     fun `a live update redraws only its own message, and another channel's none`() = runBlocking {
+        router.answer = { Reply(201, KEPT) }
         val session = agents.agent("docs").sessions.create()
         val question = Message(id = "m1", cid = "messaging:s1", text = "Can I return order A-1042?")
         val channel = MutableStateFlow<ChannelState?>(channelOf("messaging:s1", listOf(question, reply())))
@@ -189,6 +193,28 @@ class AgentTransportTest {
         val after = conversation.messages.value
         assertEquals(before[0], after[0], "the question is not drawn again")
         assertNotEquals(before[1], after[1], "the reply whose thinking grew is")
+        session.close()
+    }
+
+    /**
+     * The first thinking of a new conversation's reply can arrive before Stream Chat has the
+     * channel's state: it is the session's channel all the same, and the reply shows it whole.
+     */
+    @Test
+    fun `thinking that arrives before the channel's state is kept`() = runBlocking {
+        router.answer = { Reply(201, KEPT) }
+        val session = agents.agent("docs").sessions.create()
+        val channel = MutableStateFlow<ChannelState?>(null)
+        val transport = AgentTransport(session, context, scope, channel)
+        val conversation = AIConversationState(transport, scope)
+        val whole = "Look up the order first. It arrived unopened, so the policy allows a refund."
+        val window = mapOf("id" to "r1", "offset" to 0, "text" to whole)
+
+        transport.receive(updated("messaging:s1", reply().copy(extraData = reply().extraData + ("reasoning" to window))))
+        channel.value = channelOf("messaging:s1", listOf(reply()))
+        until { conversation.messages.value.size == 1 }
+        val shown = conversation.messages.value.single()
+        assertEquals(whole, shown.reasoningText(assertNotNull(shown.parts.first().reasoning)))
         session.close()
     }
 
