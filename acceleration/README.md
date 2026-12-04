@@ -169,7 +169,7 @@ the other commands that read them there.
 | `TWILIO_ACCOUNT_SID`    | Twilio credentials, for buying and operating numbers. A call to `/v1/phone/hooks/twilio` that names another account is hung up |
 | `TWILIO_AUTH_TOKEN`     | Twilio credentials. With `TWILIO_API_KEY_SID` set, that key's secret |
 | `TWILIO_API_KEY_SID`    | Optional Twilio API key (SK...). Requests are signed with it instead of the account SID |
-| `TWILIO_WEBHOOK_AUTH_TOKEN` | Auth Token of the Twilio account whose webhooks the router checks (`X-Twilio-Signature`). It only checks signatures: those of the Monitor alerts and usage-trigger callbacks sent to `/v1/phone/hooks/twilio/events`, and the calls sent to `/v1/phone/hooks/twilio`, each signed over the URL Twilio was given and the path: `ROUTER_REGION_PUBLIC_URL` or `ROUTER_PUBLIC_URL`, as both are taken. Without it, or without either URL, both routes answer 404 and a Twilio number cannot be attached: an attached number's voice URL is `ROUTER_REGION_PUBLIC_URL` (or `ROUTER_PUBLIC_URL` when that is unset) and `/v1/phone/hooks/twilio`, by POST. That URL must be an https address for a Twilio attach, so a local router on `http://localhost` refuses it. A call is answered once per `CallSid`, marked in Redis for a week: a copy of it is hung up, unless the first answer did not reach Twilio, and without Redis every call is hung up. A token with whitespace in it stops the router at start |
+| `TWILIO_WEBHOOK_AUTH_TOKEN` | Auth Token of the Twilio account whose webhooks the router checks (`X-Twilio-Signature`). It only checks signatures: those of the Monitor alerts and usage-trigger callbacks sent to `/v1/phone/hooks/twilio/events`, and the calls sent to `/v1/phone/hooks/twilio`. Twilio signs the URL it was given and the path, and the router takes a signature over either `ROUTER_REGION_PUBLIC_URL` or `ROUTER_PUBLIC_URL`. Without the token, or without `ROUTER_PUBLIC_URL`, both routes answer 404 and a Twilio number cannot be attached. An attached number's voice URL is `ROUTER_REGION_PUBLIC_URL` (or `ROUTER_PUBLIC_URL` when that is unset) and `/v1/phone/hooks/twilio`, by POST. That URL must be an https address for a Twilio attach, so a local router on `http://localhost` refuses it. A call is answered once per `CallSid`, marked in Redis for a week: a copy of it is hung up, unless the first answer did not reach Twilio, and without Redis every call is hung up. A token with whitespace in it stops the router at start |
 | `TELNYX_API_KEY`        | Telnyx credentials                                         |
 | `TELNYX_CONNECTION_ID`  | The Telnyx TeXML application numbers and calls are on. Calls to the webhook from any other application are hung up |
 | `TELNYX_PUBLIC_KEY`     | Telnyx's public key (base64). It checks the calls Telnyx sends to `/v1/phone/hooks/telnyx` and the account events it sends to `/v1/phone/hooks/telnyx/events`. Without it Telnyx numbers are not answered and the events route answers 404. The router answers each call once: it keeps the call's `CallSid` in Redis for 11 minutes and hangs up a repeat. A repeat is answered only when the first answer failed to send, or Telnyx ended the request first. Without Redis the router hangs up every call. Telnyx numbers also need a key encryption keyring (`ROUTER_DEV_KEK` locally, `ROUTER_AUTH_KEK_V<n>_WRAPPED` hosted): without one they cannot be attached |
@@ -2004,10 +2004,18 @@ region_public_url: https://region-1.router.example.com # ROUTER_REGION_PUBLIC_UR
 
 With `region_public_url` set, a placed call's status, machine and answer URLs start with it, and so
 does the voice URL of a Twilio number attached in this region. The router takes a Twilio signature
-over either URL, so numbers attached before keep working; `router phone move-twilio --apply` moves
-them to this region's URL. Everything else stays on `public_url`: the app's Stream call hook (one
-for every region, so each event arrives once), connector OAuth and the registrar's reports. Left
-unset, vendors get `public_url`, as before.
+over either URL, so numbers attached before keep working. To move an app's numbers to its region's
+URL, run `router phone move-twilio --apply --app <id>` in that app's region. Without `--app` the
+command moves every app's numbers to the region it runs in (see
+[Transcripts, memory and phone](#transcripts-memory-and-phone)). Everything else stays on
+`public_url`: the app's Stream call hook (one for every region, so each event arrives once),
+connector OAuth and the registrar's reports. The router does not start with `region_public_url`
+and no `public_url`. When `region_public_url` is not set, vendors get `public_url`, as before.
+
+Before you roll a region back to a build that does not read `region_public_url`, move its numbers
+back to `public_url`: run `router phone move-twilio --apply` with `region_public_url` unset. The
+older build checks a Twilio signature over `public_url` only, so it refuses every call to a number
+that is still on the region's URL.
 
 ## Agents that are configured rather than spelled out
 
@@ -3007,9 +3015,14 @@ it first with no flag, which only lists each number and what it would do; then w
 --one <e164>`, and call that number; then with `--apply` for the rest (`--app <id>` keeps one Stream
 app's). A number already on the webhook is left alone, and so is one whose trunk credentials were
 not kept (`no stored bridge`): it needs a detach and an attach. It refuses before it asks Twilio
-anything when the webhook token, an https `ROUTER_PUBLIC_URL`, the Twilio account or the keyring
-is missing. With `ROUTER_REGION_PUBLIC_URL` set, it moves the numbers to the webhook on that URL,
-numbers on the `ROUTER_PUBLIC_URL` webhook included.
+anything when the webhook token, the Twilio account or the keyring is missing, or when the URL it
+would give Twilio is not https. That URL is `ROUTER_REGION_PUBLIC_URL`, or `ROUTER_PUBLIC_URL` when
+that is unset.
+
+With `ROUTER_REGION_PUBLIC_URL` set, it moves numbers to the webhook on that URL. This includes the
+numbers already on the `ROUTER_PUBLIC_URL` webhook. The run reads the numbers of every app, so
+without `--app` it points all of them at the one region it runs in. In a deployment with several
+regions, run it with `--app <id>` for each app, in that app's region.
 
 A Twilio number's Stream trunk takes calls only from Twilio's signalling addresses (`signalling`
 under `twilio` in `internal/phone/phone.yaml`) and still asks for its password. A trunk made now
