@@ -210,6 +210,10 @@ class AgentChat with AIConversationTransport<AgentMessage> {
       final watching = sessionId != null ? (session.start()..ignore()) : null;
       final AgentTransport transport;
       final stream.Channel channel;
+      // An open whose socket failed before left its transport following the channel, which this
+      // one reads again: let go of it first.
+      _transport?.disconnect();
+      _transport = null;
       try {
         transport = await _sessions.transport(session);
         channel = await _sessions.channel(session);

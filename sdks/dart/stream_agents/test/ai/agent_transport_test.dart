@@ -136,6 +136,17 @@ void main() {
         await until(() => '${conversation.messages.single.uiDocument?.content}'.contains('Card()'));
       });
 
+      test('a message that did not change as it was, when another arrives', () async {
+        final channel = channelOf([_question('q1')]);
+        final conversation = conversationOf(AgentTransport.following(session, channel));
+        final before = conversation.messages.single;
+
+        receive(channel, _reply('m1', text: 'It ships on Friday.'));
+        await until(() => conversation.messages.length == 2);
+
+        expect(conversation.messages.first, same(before));
+      });
+
       test("an incognito session's turns", () async {
         final conversation = conversationOf(AgentTransport.following(session, null));
         final socket = await router.socket;
@@ -247,6 +258,13 @@ void main() {
         expect((jpeg.width, jpeg.height), (1280, 720));
       });
 
+      test('with a photo one pixel high, kept one pixel high', () async {
+        final [image] = await AgentTransport.images([_png(3000, 1)]);
+
+        final jpeg = img.decodeJpg(_bytesOf(image.url))!;
+        expect((jpeg.width, jpeg.height), (1280, 1));
+      });
+
       test('with a small photo as large as it is', () async {
         final [image] = await AgentTransport.images([_png(640, 480)]);
 
@@ -273,6 +291,16 @@ void main() {
         );
         expect(router.asked, isEmpty);
       });
+    });
+
+    test('stop on a socket that dropped stops nothing, and says nothing', () async {
+      final transport = AgentTransport.following(session, channelOf());
+      addTearDown(transport.disconnect);
+
+      await (await router.socket).close();
+      await until(() => !session.isConnected);
+
+      await transport.stop();
     });
 
     test('stop interrupts the reply', () async {
@@ -392,6 +420,15 @@ void main() {
       await pumpEventQueue();
 
       expect([for (final m in conversation.messages) m.id], ['q1']);
+    });
+
+    test('lets go of the channel it watched once disconnected', () {
+      final channel = channelOf([_question('q1')]);
+      final transport = AgentTransport.following(session, channel);
+
+      transport.disconnect();
+
+      expect(channel.state, isNull);
     });
 
     test('aiConversation offers rating replies only', () async {

@@ -136,7 +136,7 @@ swift_assistant's `go run ./configure` again, which binds both:
   `StreamIcons`. The composer's slots and the agent's messages are registered with
   `streamAIComponentBuilders`.
 - **Photos** from the composer's button go with the question, shrunk to 1280 pixels across,
-  turned the way the camera held them, and inline as JPEG data URIs (`photos.dart`). The question
+  turned the way the camera held them, and inline as JPEG data URIs (`AgentTransport.images`). The question
   shows them at once; the router uploads them to the conversation's channel and writes them on
   the person's message, where the chat shows them, and the model sees them with that question's
   reply.

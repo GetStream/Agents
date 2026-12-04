@@ -20,7 +20,8 @@ abstract final class Photos {
 
   /// Each photo as a JPEG data URI at most [longestSide] across.
   ///
-  /// Throws an [ArgumentError] for a file that isn't a photo, before anything is asked.
+  /// Throws an [ArgumentError] for a file that can't be read or isn't a photo, before anything is
+  /// asked.
   static Future<List<AgentImage>> sources(List<XFile> photos) async => [
     for (final photo in photos)
       AgentImage('data:image/jpeg;base64,${base64Encode(await jpeg(photo))}'),
@@ -28,22 +29,28 @@ abstract final class Photos {
 
   /// [photo] as a JPEG at most [longestSide] across, turned the way the camera held it.
   ///
-  /// Throws an [ArgumentError] when it doesn't read as an image.
+  /// Throws an [ArgumentError] when it can't be read, or doesn't read as an image.
   static Future<Uint8List> jpeg(XFile photo) async {
-    final ui.Image image;
+    final Uint8List bytes;
     try {
-      final codec = await ui.instantiateImageCodecWithSize(
-        await ui.ImmutableBuffer.fromUint8List(await photo.readAsBytes()),
+      bytes = await photo.readAsBytes();
+    } on Exception {
+      throw ArgumentError.value(photo.name, 'photos', '${photo.name} could not be read');
+    }
+    final ui.Image image;
+    ui.Codec? codec;
+    try {
+      codec = await ui.instantiateImageCodecWithSize(
+        await ui.ImmutableBuffer.fromUint8List(bytes),
         getTargetSize: (width, height) {
           final shrink = scale(width, height);
           return ui.TargetImageSize(
-            width: (width * shrink).round(),
-            height: (height * shrink).round(),
+            width: max(1, (width * shrink).round()),
+            height: max(1, (height * shrink).round()),
           );
         },
       );
       image = (await codec.getNextFrame()).image;
-      codec.dispose();
       // The platform's decoders throw an Exception for an unreadable file, or an Error on the web.
     } on Object {
       throw ArgumentError.value(
@@ -51,6 +58,8 @@ abstract final class Photos {
         'photos',
         '${photo.name} is not a photo: the agent takes only photos',
       );
+    } finally {
+      codec?.dispose();
     }
     final rgba = await image.toByteData();
     final (width, height) = (image.width, image.height);

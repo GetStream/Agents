@@ -40,11 +40,14 @@ Future<AIConversation<AgentMessage>> aiConversation(
   Future<bool> Function(String url)? signIn,
 }) async {
   final transport = await AgentTransport.open(session);
-  return AIConversation(
-    transport: transport,
-    approver: transport.approver(signIn: signIn),
-    actions: actions,
-  );
+  final AIToolApprover approver;
+  try {
+    approver = transport.approver(signIn: signIn);
+  } on StateError {
+    transport.disconnect();
+    rethrow;
+  }
+  return AIConversation(transport: transport, approver: approver, actions: actions);
 }
 
 /// How Stream Chat's `AIConversation` reaches an agent.
@@ -134,6 +137,9 @@ final class AgentTransport with AIConversationTransport<AgentMessage> {
   /// up.
   final _liveUI = LiveUI();
 
+  /// Each message as it was last shown, with the streamed UI it was shown with.
+  final _kept = Expando<({AgentMessage message, Map<String, Object?>? live})>();
+
   final _subscriptions = <StreamSubscription<Object?>>[];
   final _approvers = <AIToolApprover>[];
   AIConversationFeed<AgentMessage>? _feed;
@@ -178,10 +184,12 @@ final class AgentTransport with AIConversationTransport<AgentMessage> {
     feed.updateActivity(_activity);
   }
 
-  /// Stops following the channel and the session, and disposes of the approvers [approver] made.
+  /// Stops following the channel and the session, lets go of the channel it watched, and
+  /// disposes of the approvers [approver] made.
   @override
   void disconnect() {
     _feed = null;
+    _channel?.dispose();
     for (final subscription in _subscriptions) {
       unawaited(subscription.cancel());
     }
@@ -201,7 +209,13 @@ final class AgentTransport with AIConversationTransport<AgentMessage> {
 
   /// Stops the reply in flight. What was written so far stays.
   @override
-  Future<void> stop() async => session.interrupt();
+  Future<void> stop() async {
+    try {
+      session.interrupt();
+    } on SocketClosedException {
+      // Nothing is answering: the reply in flight stopped with the socket.
+    }
+  }
 
   /// Loads the channel's messages before the oldest one loaded.
   @override
@@ -247,6 +261,12 @@ final class AgentTransport with AIConversationTransport<AgentMessage> {
   static Future<List<AgentImage>> images(List<XFile> files) => Photos.sources(files);
 
   void _follow() {
+    // First, as it throws for a session that is not watched, before anything is followed.
+    // A reply that fails ends with nothing written to the channel; only the socket says so, as an
+    // error of the model's. Each handler runs as its event arrives, so none falls behind.
+    _subscriptions
+      ..add(session.on(AgentEventKind.error, _read))
+      ..add(session.on(AgentEventKind.responding, _read));
     final channel = _channel;
     if (channel != null) {
       _subscriptions
@@ -259,18 +279,7 @@ final class AgentTransport with AIConversationTransport<AgentMessage> {
         ..add(session.approvals.stream.listen((_) => _publish()))
         ..add(session.connection.stream.listen((_) => _publish()));
     }
-    _subscriptions
-      ..add(session.conversation.stream.listen(_changed))
-      // A reply that fails ends with nothing written to the channel; only the socket says so, as
-      // an error of the model's.
-      ..add(
-        session.events().listen(
-          _read,
-          // A listener that fell behind is ended: what the agent does shows from the conversation
-          // still, and a failed reply no longer does.
-          onError: (Object _) {},
-        ),
-      );
+    _subscriptions.add(session.conversation.stream.listen(_changed));
   }
 
   /// Tells the conversation what it holds: the channel's messages, oldest first, each reply with
@@ -294,13 +303,19 @@ final class AgentTransport with AIConversationTransport<AgentMessage> {
     feed
       ..updateMessages([
         for (final (index, message) in shown.indexed)
-          AgentMessage.kept(
-            message,
-            _reasoning,
-            live: identical(overlaid[index], message) ? null : overlaid[index].extraData,
-          ),
+          _shown(message, identical(overlaid[index], message) ? null : overlaid[index].extraData),
       ])
       ..updateHasOlderMessages(_hasOlderMessages);
+  }
+
+  /// [message] as it was last shown with [live], or anew, so a message that did not change is not
+  /// read again as every streamed word arrives.
+  AgentMessage _shown(stream.Message message, Map<String, Object?>? live) {
+    final shown = _kept[message];
+    if (shown != null && identical(shown.live, live)) return shown.message;
+    final fresh = AgentMessage.kept(message, _reasoning, live: live);
+    _kept[message] = (message: fresh, live: live);
+    return fresh;
   }
 
   /// A live update of one of the session channel's messages; other channels' are not this
