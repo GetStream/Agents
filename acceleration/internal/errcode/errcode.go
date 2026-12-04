@@ -106,4 +106,65 @@ const (
 	// The codes the grant operations answer beside the limits' own.
 	InvalidExpiry = "invalid_expiry"
 	TooManyGrants = "too_many_grants"
+	// SandboxLimit is an agent config whose sandbox is beyond the organization's sandbox limits
+	// (internal/policy).
+	SandboxLimit = "sandbox_limit"
+)
+
+// The codes of the usage service's management API beside the shared ones (internal/usage/server).
+const (
+	DefaultTier     = "default_tier"
+	CreditNotFound  = "credit_not_found"
+	NotReversible   = "not_reversible"
+	AlreadyReversed = "already_reversed"
+)
+
+// Why a detection, a reading (OCR) or an image generation failed (internal/detection,
+// internal/ocr, internal/imagegen). Timeout is above.
+const (
+	ProviderFailed    = "provider_failed"
+	Cancelled         = "cancelled"
+	UnsupportedOption = "unsupported_option"
+	ContentFiltered   = "content_filtered"
+)
+
+// The codes a schedule can be refused with (internal/scheduling). InvalidTimezone is above.
+const (
+	ScheduleInPast   = "schedule_in_past"
+	ScheduleTooFar   = "schedule_too_far"
+	TimezoneUnknown  = "timezone_unknown"
+	InvalidRepeat    = "invalid_repeat"
+	IntervalTooShort = "interval_too_short"
+	InvalidSchedule  = "invalid_schedule"
+)
+
+// The reasons a failed or missed scheduled task run gives (internal/scheduling).
+// TierLimitReached is above.
+const (
+	DeliveryFailed     = "delivery_failed"
+	TimedOut           = "timed_out"
+	ScheduleUnreadable = "schedule_unreadable"
+	UserOnCall         = "user_on_call"
+	ChannelUnreachable = "channel_unreachable"
+	NoReply            = "no_reply"
+	ReplyFailed        = "reply_failed"
+	NoPhoneNumber      = "no_phone_number"
+	NoAgentNumber      = "no_agent_number"
+	NotAnswered        = "not_answered"
+	AlreadyCalled      = "already_called"
+	OutsideWindow      = "outside_window"
+	ThreadGone         = "thread_gone"
+	ConnectionRemoved  = "connection_removed"
+	NotInTeam          = "not_in_team"
+	TaskPaused         = "task_paused"
+)
+
+// Why a routed request did not run to its end, as its request row keeps it (internal/routing).
+// Cancelled and Timeout are above. A code a vendor's failure gives is computed where it is read.
+const (
+	Refused     = "refused"
+	KeyRefused  = "key_refused"
+	Panic       = "panic"
+	BuildFailed = "build_failed"
+	StartFailed = "start_failed"
 )

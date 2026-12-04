@@ -12,6 +12,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	sessionpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 )
@@ -163,12 +164,12 @@ func TestMemoryWithoutEnabledIsRefused(t *testing.T) {
 		for _, body := range []string{`{"memory":{}}`, `{"memory":{"app_id":"web"}}`} {
 			failure := refusedAlike(t, ctx, body)
 
-			require.Equal(t, apierr.CodeValidationFailed, failure.Code, "%s %s", name, body)
+			require.Equal(t, errcode.ValidationFailed, failure.Code, "%s %s", name, body)
 			require.Contains(t, failure.Message, "expected required property enabled to be present (body.memory", "%s %s", name, body)
 		}
 	}
 	failure := refusedAlike(t, backendAsking(), `{"memory":{"user_id":"bob"}}`)
-	require.Equal(t, apierr.CodeValidationFailed, failure.Code)
+	require.Equal(t, errcode.ValidationFailed, failure.Code)
 	require.Contains(t, failure.Message, "expected required property enabled to be present (body.memory")
 }
 
@@ -181,7 +182,7 @@ func TestABackendThatTurnsMemoryOnWithoutAUserIdIsRefused(t *testing.T) {
 		for _, body := range []string{`{"memory":{"enabled":true}}`, `{"memory":{"enabled":true,"user_id":""}}`} {
 			failure := refusedAlike(t, ctx, body)
 
-			require.Equal(t, apierr.CodeValidationFailed, failure.Code, "%s %s", name, body)
+			require.Equal(t, errcode.ValidationFailed, failure.Code, "%s %s", name, body)
 			require.Equal(t, "validation failed: is required when enabled is true: send the ID of the user whose memories "+
 				"the session keeps (body.memory.user_id)", failure.Message, "%s %s", name, body)
 		}

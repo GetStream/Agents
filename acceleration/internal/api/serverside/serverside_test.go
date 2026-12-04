@@ -7,8 +7,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 )
 
 type untaggedReq struct {
@@ -60,7 +60,7 @@ func TestRefuseFindsNestedTaggedFieldsAndSkipsArbitraryCustomMaps(t *testing.T) 
 
 	failure, refused := Refuse(context.Background(), req)
 	require.True(t, refused)
-	require.Equal(t, apierr.CodeServerSideOnly, failure.Code)
+	require.Equal(t, errcode.ServerSideOnly, failure.Code)
 	require.Equal(t,
 		"field secret can only be sent using server-side authentication; "+
 			"field nested.hidden can only be sent using server-side authentication; "+

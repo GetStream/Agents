@@ -90,7 +90,7 @@ func InvalidTimezone(message string) APIError {
 
 // ValidationFailed is a request whose fields broke a rule checked before the handler runs.
 func ValidationFailed(message string) APIError {
-	return APIError{Type: ErrorTypeInvalidRequest, Code: CodeValidationFailed, Message: message}
+	return APIError{Type: ErrorTypeInvalidRequest, Code: errcode.ValidationFailed, Message: message}
 }
 
 // Internal is the answer to a failure that is not the caller's.

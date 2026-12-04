@@ -11,6 +11,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/imagegen"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/imagerouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -212,11 +213,11 @@ type ImageErrorCode string
 
 // Defines values for ImageErrorCode.
 const (
-	ImageErrorCodeCancelled         ImageErrorCode = "cancelled"
-	ImageErrorCodeContentFiltered   ImageErrorCode = "content_filtered"
-	ImageErrorCodeProviderFailed    ImageErrorCode = "provider_failed"
-	ImageErrorCodeTimeout           ImageErrorCode = "timeout"
-	ImageErrorCodeUnsupportedOption ImageErrorCode = "unsupported_option"
+	ImageErrorCodeCancelled         ImageErrorCode = errcode.Cancelled
+	ImageErrorCodeContentFiltered   ImageErrorCode = errcode.ContentFiltered
+	ImageErrorCodeProviderFailed    ImageErrorCode = errcode.ProviderFailed
+	ImageErrorCodeTimeout           ImageErrorCode = errcode.Timeout
+	ImageErrorCodeUnsupportedOption ImageErrorCode = errcode.UnsupportedOption
 )
 
 // Valid indicates whether the value is a known member of the ImageErrorCode enum.

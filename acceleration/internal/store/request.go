@@ -17,6 +17,7 @@ import (
 	"github.com/uptrace/bun/dialect/pgdialect"
 	"github.com/uptrace/bun/driver/pgdriver"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
@@ -166,12 +167,12 @@ type InputParts struct {
 // provider answered or by closing the stream it had opened. It is not a success, but it is no
 // failure either, so the rollups count it as a request and for what it cost and leave it out
 // of errors, uptime and latency.
-const ErrorCancelled = "cancelled"
+const ErrorCancelled = errcode.Cancelled
 
 // ErrorRefused is the error code of a response the router's prompt injection screen refused.
 // The provider answered as asked, so like a cancelled request it is no failure of the
 // provider's, and the rollups leave it out of errors, uptime and latency.
-const ErrorRefused = "refused"
+const ErrorRefused = errcode.Refused
 
 // measured is the SQL condition that a request says something about its provider, neither
 // cancelled nor refused, on the request row the prefix names.
