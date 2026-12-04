@@ -1,7 +1,6 @@
 package api
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -134,28 +133,26 @@ func (s *Server) dispatchCalls(w http.ResponseWriter, r *http.Request) {
 var errWorkerShardDown = APIError{Type: ErrorTypeUnavailable, Code: codeShardUnavailable,
 	Message: "no region this app's routing policy keeps its work in could be reached"}
 
-// workerNode is a node of the shard a customer's dispatch worker registers in, empty when that
-// is this node's. Workers register in the home shard, which every other shard carries tool calls
-// and hooks to, unless the app is kept in a geography, whose shards alone may reach its workers
-// (workerShards), tried in their order. With no node of the home shard up, the worker registers
-// here rather than nowhere.
+// workerNode is the address of the node a customer's dispatch worker registers on, or empty for
+// this node. A worker registers on the node it connected to, since the gateway sends an app's
+// work to the app's region and sessions there reach the worker over the work bus. An app with a
+// strict policy is the exception: only its geography's shards may reach its workers
+// (workerShards), so a worker that connected outside the geography is carried to the first of
+// them with a node up.
 func (s *Server) workerNode(ctx context.Context, customerID string) (string, error) {
 	policy, err := s.store.Apps.RoutingPolicy(ctx, customerID, "")
-	if err != nil {
+	if err != nil || !policy.Strict() {
 		return "", err
 	}
 	here := s.directory.Shard()
-	shards := []string{cmp.Or(s.shards.Home, here)}
-	if policy.Strict() {
-		first, err := s.shards.Place(policy, here)
-		if err != nil {
-			return "", errWorkerShardDown
-		}
-		shards = []string{first}
-		for _, other := range s.shards.Allowed(policy) {
-			if other != first {
-				shards = append(shards, other)
-			}
+	first, err := s.shards.Place(policy, here)
+	if err != nil {
+		return "", errWorkerShardDown
+	}
+	shards := []string{first}
+	for _, other := range s.shards.Allowed(policy) {
+		if other != first {
+			shards = append(shards, other)
 		}
 	}
 	for _, shard := range shards {
@@ -166,14 +163,9 @@ func (s *Server) workerNode(ctx context.Context, customerID string) (string, err
 		switch {
 		case address != "":
 			return address, nil
-		case policy.Strict() && err != nil:
+		case err != nil:
 			return "", stack.Wrap(err)
-		case policy.Strict():
-			continue
 		}
-		s.logger.Warn("no node of the shard dispatch workers register in is up; registering one here",
-			"shard", shard, "app_id", customerID, "error", err)
-		return "", nil
 	}
 	return "", errWorkerShardDown
 }
