@@ -1,9 +1,12 @@
+// @vitest-environment happy-dom
 import { StateStore } from "@stream-io/state-store";
-import type { Schemas, Session, SessionState, Tools, Turn } from "@stream-io/stream-agents";
+import type { AgentHandle, Schemas, Session, SessionState, Tools, Turn } from "@stream-io/stream-agents";
 import type { VoiceSession } from "@stream-io/stream-agents/video";
-import { describe, expect, it } from "vitest";
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, describe, expect, it } from "vitest";
 
-import { ChatScreen, latestCallUITurn, THINK_HARDER_ID, type ChatScreenDeps } from "../src/chatScreen";
+import { latestCallUITurn, THINK_HARDER_ID, useChatScreen, type ChatScreen, type ChatScreenDeps } from "../src/chatScreen";
 import { offerOf, RESERVE_TABLE, reserveTable, type DiningTable } from "../src/reserveTable";
 
 type Message = { id: string; text: string; custom: Record<string, unknown> };
@@ -175,10 +178,39 @@ function router(channel = new FakeChannel()) {
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+/** The pages a test mounted, unmounted after it. */
+const pages: Root[] = [];
+
+afterEach(() => {
+  for (const page of pages.splice(0)) act(() => page.unmount());
+});
+
+/** The screen `useChatScreen` makes in a mounted component, as the app's conversation pane does. */
+function screenOf(
+  sessionId: string | undefined,
+  deps: ChatScreenDeps,
+  onStarted: (sessionId: string) => void,
+  conversationId?: string,
+): ChatScreen {
+  let screen: ChatScreen | undefined;
+  const agent = { name: "juno" } as AgentHandle;
+  function Pane() {
+    screen = useChatScreen({ agent, sessionId, deps, onStarted, conversationId });
+    return null;
+  }
+  const page = createRoot(document.createElement("div"));
+  pages.push(page);
+  act(() => page.render(createElement(Pane)));
+  if (!screen) throw new Error("the pane made no screen");
+  return screen;
+}
+
 describe("ChatScreen", () => {
   it("opens no session for a new conversation until the person writes", async () => {
     const { deps, asked, open } = router();
-    const screen = new ChatScreen(undefined, deps, () => undefined);
+    const screen = screenOf(undefined, deps, () => undefined);
     open();
     await settle();
     expect(asked).toEqual([]);
@@ -190,7 +222,7 @@ describe("ChatScreen", () => {
 
   it("deletes a new conversation's session the person left without sending", async () => {
     const { deps, sessions, open } = router();
-    const screen = new ChatScreen(undefined, deps, () => undefined);
+    const screen = screenOf(undefined, deps, () => undefined);
     screen.draftChanged("Remind me");
     open();
     await settle();
@@ -205,7 +237,7 @@ describe("ChatScreen", () => {
 
   it("shows a question at once and asks it under the id it shows with", async () => {
     const { deps, sessions, open } = router();
-    const screen = new ChatScreen(undefined, deps, () => undefined);
+    const screen = screenOf(undefined, deps, () => undefined);
 
     screen.conversation.send({ text: "What's on my calendar today?" });
     const pending = screen.conversation.state.getLatestValue().pendingMessage;
@@ -219,7 +251,7 @@ describe("ChatScreen", () => {
 
   it("asks with more time to reason when Think harder is picked", async () => {
     const { deps, sessions, open } = router();
-    const screen = new ChatScreen(undefined, deps, () => undefined);
+    const screen = screenOf(undefined, deps, () => undefined);
     open();
 
     screen.conversation.send({ text: "Plan a weekend in Lisbon", chatOption: { id: THINK_HARDER_ID, title: "Think harder" } });
@@ -230,7 +262,7 @@ describe("ChatScreen", () => {
 
   it("sends what the person did in a reply's UI as the question's UI action", async () => {
     const { deps, sessions, open } = router();
-    const screen = new ChatScreen(undefined, deps, () => undefined);
+    const screen = screenOf(undefined, deps, () => undefined);
     open();
     const uiAction = { message_id: "r1", format: "a2ui", name: "pick", payload: { day: 2 } };
 
@@ -242,14 +274,14 @@ describe("ChatScreen", () => {
 
   it("offers editing and regenerating, which the transport branches", () => {
     const { deps } = router();
-    const screen = new ChatScreen(undefined, deps, () => undefined);
+    const screen = screenOf(undefined, deps, () => undefined);
 
     expect(screen.conversation.actions).toMatchObject({ edit: true, regenerate: true, rate: true });
   });
 
   it("offers neither editing nor regenerating in an incognito chat, which keeps nothing to branch from", () => {
     const { deps } = router();
-    const screen = new ChatScreen(undefined, { ...deps, incognito: true }, () => undefined);
+    const screen = screenOf(undefined, { ...deps, incognito: true }, () => undefined);
 
     expect(screen.conversation.actions).toMatchObject({ edit: false, regenerate: false, rate: true });
   });
@@ -257,7 +289,7 @@ describe("ChatScreen", () => {
   it("names a new conversation to the list once it is asked something, and keeps it on leaving", async () => {
     const { deps, sessions, open } = router();
     const started: string[] = [];
-    const screen = new ChatScreen(undefined, deps, (id) => started.push(id));
+    const screen = screenOf(undefined, deps, (id) => started.push(id));
     open();
 
     screen.conversation.send({ text: "Plan a weekend in Lisbon" });
@@ -275,7 +307,7 @@ describe("ChatScreen", () => {
   it("counts a new conversation talked to as used: it joins the list and is kept", async () => {
     const { deps, sessions, open } = router();
     const started: string[] = [];
-    const screen = new ChatScreen(undefined, deps, (id) => started.push(id));
+    const screen = screenOf(undefined, deps, (id) => started.push(id));
     open();
 
     await screen.talk();
@@ -291,7 +323,7 @@ describe("ChatScreen", () => {
 
   it("closes voice mode when the conversation ends under it", async () => {
     const { deps, sessions, open } = router();
-    const screen = new ChatScreen(undefined, deps, () => undefined);
+    const screen = screenOf(undefined, deps, () => undefined);
     open();
     await screen.talk();
     expect(screen.get().isVoiceShown).toBe(true);
@@ -303,7 +335,7 @@ describe("ChatScreen", () => {
 
   it("closes voice mode when voice stops on another device, before the agent was seen on the call", async () => {
     const { deps, sessions, open } = router();
-    const screen = new ChatScreen(undefined, deps, () => undefined);
+    const screen = screenOf(undefined, deps, () => undefined);
     open();
     await screen.talk();
     expect(screen.get().isVoiceShown).toBe(true);
@@ -316,7 +348,7 @@ describe("ChatScreen", () => {
 
   it("does not stop voice again when it stopped on another device, which could end a call started since", async () => {
     const { deps, sessions, open } = router();
-    const screen = new ChatScreen(undefined, deps, () => undefined);
+    const screen = screenOf(undefined, deps, () => undefined);
     open();
     await screen.talk();
 
@@ -329,7 +361,7 @@ describe("ChatScreen", () => {
 
   it("still stops voice when the person hangs up", async () => {
     const { deps, sessions, open } = router();
-    const screen = new ChatScreen(undefined, deps, () => undefined);
+    const screen = screenOf(undefined, deps, () => undefined);
     open();
     await screen.talk();
 
@@ -342,7 +374,7 @@ describe("ChatScreen", () => {
 
   it("closes voice mode at once when the conversation ended as voice started", async () => {
     const { deps, sessions, open } = router();
-    const screen = new ChatScreen(undefined, deps, () => undefined);
+    const screen = screenOf(undefined, deps, () => undefined);
     open();
     await screen.chat.prepare();
     // The router ends the conversation as voice starts.
@@ -359,7 +391,7 @@ describe("ChatScreen", () => {
 
   it("shows over the call only the UI the agent made on it, not the chat's from before", async () => {
     const { deps, sessions, open } = router();
-    const screen = new ChatScreen(undefined, deps, () => undefined);
+    const screen = screenOf(undefined, deps, () => undefined);
     open();
     await screen.chat.prepare();
     const session = sessions[0]!;
@@ -384,7 +416,7 @@ describe("ChatScreen", () => {
 
   it("closes voice mode when the agent leaves the call, which the session's socket does not say", async () => {
     const { deps, open } = router();
-    const screen = new ChatScreen(undefined, deps, () => undefined);
+    const screen = screenOf(undefined, deps, () => undefined);
     open();
     voiceCall.state.remoteParticipants$.next([]);
     await screen.talk();
@@ -398,7 +430,7 @@ describe("ChatScreen", () => {
 
   it("closes voice mode when the agent leaves the call though somebody else stays on it", async () => {
     const { deps, open } = router();
-    const screen = new ChatScreen(undefined, deps, () => undefined);
+    const screen = screenOf(undefined, deps, () => undefined);
     open();
     voiceCall.state.remoteParticipants$.next([]);
     await screen.talk();
@@ -412,7 +444,7 @@ describe("ChatScreen", () => {
 
   it("keeps voice mode and the agent's call when somebody else comes and goes before the agent joins", async () => {
     const { deps, sessions, open } = router();
-    const screen = new ChatScreen(undefined, deps, () => undefined);
+    const screen = screenOf(undefined, deps, () => undefined);
     open();
     voiceCall.state.remoteParticipants$.next([]);
     await screen.talk();
@@ -431,7 +463,7 @@ describe("ChatScreen", () => {
       { id: "r1", text: "Here is a plan", custom: { ai_generated: true } },
     ];
     const { deps, sessions } = router(new FakeChannel(earlier));
-    const screen = new ChatScreen("session-1", deps, () => undefined, "agent:session-1");
+    const screen = screenOf("session-1", deps, () => undefined, "agent:session-1");
     expect(screen.chat.state.getLatestValue().isLoaded).toBe(false);
 
     await settle();
@@ -443,7 +475,7 @@ describe("ChatScreen", () => {
   it("carries a listed conversation on without naming it to the list again", async () => {
     const { deps, asked, open } = router();
     const started: string[] = [];
-    const screen = new ChatScreen("session-1", deps, (id) => started.push(id));
+    const screen = screenOf("session-1", deps, (id) => started.push(id));
     open();
 
     screen.conversation.send({ text: "Make it three days" });
@@ -456,7 +488,7 @@ describe("ChatScreen", () => {
   it("says why a conversation could not be opened", async () => {
     const { deps } = router();
     const failing: ChatScreenDeps = { ...deps, open: async () => Promise.reject(new Error("the router is down")) };
-    const screen = new ChatScreen("session-1", failing, () => undefined);
+    const screen = screenOf("session-1", failing, () => undefined);
 
     await settle();
     expect(screen.get().failure).toContain("the router is down");
@@ -469,7 +501,7 @@ describe("ChatScreen", () => {
       ...deps,
       open: async (sessionId) => (refuse ? Promise.reject(new Error("the router refused the socket")) : deps.open(sessionId)),
     };
-    const screen = new ChatScreen(undefined, flaky, () => undefined);
+    const screen = screenOf(undefined, flaky, () => undefined);
     open();
 
     screen.draftChanged("Remind me");
@@ -500,7 +532,7 @@ describe("ChatScreen", () => {
       ...deps,
       open: async (sessionId) => (refuse ? Promise.reject(new Error("the router refused the socket")) : deps.open(sessionId)),
     };
-    const screen = new ChatScreen(undefined, flaky, () => undefined);
+    const screen = screenOf(undefined, flaky, () => undefined);
     open();
 
     screen.draftChanged("Remind me");
@@ -518,7 +550,7 @@ describe("ChatScreen", () => {
 
   it("asks nothing more of the router once the screen is left", async () => {
     const { deps, asked, open } = router();
-    const screen = new ChatScreen(undefined, deps, () => undefined);
+    const screen = screenOf(undefined, deps, () => undefined);
     open();
     screen.leave();
 
@@ -539,7 +571,7 @@ describe("a card's own tool", () => {
   /** A carried-on conversation whose session is open. */
   async function opened() {
     const { deps, sessions, open } = router();
-    const screen = new ChatScreen("session-1", deps, () => undefined);
+    const screen = screenOf("session-1", deps, () => undefined);
     open();
     await settle();
     return { screen, session: sessions[0]! };
@@ -639,7 +671,7 @@ describe("a card's own tool", () => {
 
   it("is not given before the conversation has a session", async () => {
     const { deps } = router();
-    const screen = new ChatScreen(undefined, deps, () => undefined);
+    const screen = screenOf(undefined, deps, () => undefined);
 
     await screen.bring(RESERVE_TABLE, offerOf(tables), reserveTable(tables, "Alex", () => undefined));
 

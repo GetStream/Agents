@@ -5,7 +5,7 @@ import { Session, type Tools } from "@stream-io/stream-agents";
 import { VoiceSession } from "@stream-io/stream-agents/video";
 
 import { agents, Assistant, chatClient, sessions, signIn } from "./assistant";
-import { ChatScreen, type ChatScreenDeps } from "./chatScreen";
+import { useChatScreen, type ChatScreen, type ChatScreenDeps } from "./chatScreen";
 import { approverFor, ChatView } from "./ChatView";
 import { ConversationList, SidebarRail } from "./ConversationList";
 import { Conversations, displayTitle, type SessionRow } from "./conversations";
@@ -81,17 +81,11 @@ function Assistant_() {
     setSelected(sessionId);
     putConversationInUrl(sessionId, "replace");
   };
-  // Which conversation the screen was opened for. It changes only when the person picks one, so
-  // a new conversation getting its session keeps the screen it was started on.
-  const [screen, setScreen] = useState(() => new ChatScreen(conversationInUrl(), deps, started));
+  // What the screen was opened for. It changes only when the person picks a conversation, so a
+  // new conversation getting its session keeps the screen it was started on. `key` makes each
+  // pick a screen of its own, a new conversation from a new one and an incognito one included.
+  const [opening, setOpening] = useState<{ key: number; conversationId?: string }>({ key: 0 });
   const { items } = useStore(conversations);
-  const { session, isVoiceShown } = useStore(screen);
-
-  useEffect(() => {
-    const leave = () => screen.leave();
-    window.addEventListener("pagehide", leave);
-    return () => window.removeEventListener("pagehide", leave);
-  }, [screen]);
 
   useEffect(() => {
     // A page put away whole by the browser and brought back by Back left its conversation as it
@@ -115,16 +109,10 @@ function Assistant_() {
     if (isListShown && !isListed) void conversations.reload();
   }, [conversations, isListShown, isListed]);
 
-  useEffect(() => {
-    // And once each reply is written, which is when a new conversation has its title.
-    if (!isListShown) return;
-    let wasAnswering = false;
-    return screen.conversation.state.subscribe(({ status }) => {
-      const isAnswering = status === "submitted" || status === "streaming";
-      if (wasAnswering && !isAnswering) void conversations.reload();
-      wasAnswering = isAnswering;
-    });
-  }, [screen, conversations, isListShown]);
+  // And once each reply is written, which is when a new conversation has its title.
+  const answered = () => {
+    if (isListShown) void conversations.reload();
+  };
 
   useEffect(() => {
     if (!isMenuOpen) return;
@@ -136,11 +124,10 @@ function Assistant_() {
   }, [isMenuOpen]);
 
   const open = (sessionId: string | undefined) => {
-    screen.leave();
     setSelected(sessionId);
     setIncognito(false);
     const row = items.find((each) => each.id === sessionId);
-    setScreen(new ChatScreen(sessionId, deps, started, row?.conversation_id ?? undefined));
+    setOpening(({ key }) => ({ key: key + 1, conversationId: row?.conversation_id ?? undefined }));
     setMenuOpen(false);
   };
 
@@ -149,10 +136,8 @@ function Assistant_() {
    * incognito chat said is gone once it is left.
    */
   const toggleIncognito = () => {
-    screen.leave();
-    const incognito = !isIncognito;
-    setIncognito(incognito);
-    setScreen(incognito ? new ChatScreen(undefined, incognitoDeps, () => undefined) : new ChatScreen(undefined, deps, started));
+    setIncognito(!isIncognito);
+    setOpening(({ key }) => ({ key: key + 1 }));
   };
 
   /**
@@ -250,16 +235,80 @@ function Assistant_() {
           <ReplyFormatMenu />
         </header>
         <main className="content">
-          {/* A card the agent shows, in writing or on the call, can give the conversation's session a tool. */}
-          <ChatScreenContext value={screen}>
-            <ChatView incognito={isIncognito} key={String(screenKey(screen))} screen={screen} />
-            {/* Over the conversation in this pane on a wide window, over everything on a narrow one.
-                Picking another conversation in the sidebar hangs up, as leaving this one does. */}
-            {isVoiceShown && session && <VoiceMode session={session} screen={screen} />}
-          </ChatScreenContext>
+          <ConversationPane
+            conversationId={opening.conversationId}
+            deps={isIncognito ? incognitoDeps : deps}
+            incognito={isIncognito}
+            key={opening.key}
+            onAnswered={answered}
+            onStarted={isIncognito ? () => undefined : started}
+            sessionId={selected}
+          />
         </main>
       </div>
     </div>
+  );
+}
+
+/**
+ * The conversation in front: made once it mounts, and left when it unmounts, which a pick in the
+ * list does by giving it another key, or when the page goes.
+ */
+function ConversationPane({
+  sessionId,
+  conversationId,
+  deps,
+  onStarted,
+  onAnswered,
+  incognito,
+}: {
+  sessionId: string | undefined;
+  conversationId: string | undefined;
+  deps: ChatScreenDeps;
+  onStarted: (sessionId: string) => void;
+  /** Told each time a reply is written. */
+  onAnswered: () => void;
+  incognito: boolean;
+}) {
+  const screen = useChatScreen({
+    agent: agents.agent(Assistant.agentName),
+    sessionId,
+    deps,
+    onStarted,
+    conversationId,
+  });
+  const latest = useRef(onAnswered);
+  latest.current = onAnswered;
+
+  useEffect(() => {
+    if (!screen) return;
+    const leave = () => screen.leave();
+    window.addEventListener("pagehide", leave);
+    let wasAnswering = false;
+    const stop = screen.conversation.state.subscribe(({ status }) => {
+      const isAnswering = status === "submitted" || status === "streaming";
+      if (wasAnswering && !isAnswering) latest.current();
+      wasAnswering = isAnswering;
+    });
+    return () => {
+      window.removeEventListener("pagehide", leave);
+      stop();
+    };
+  }, [screen]);
+
+  return screen ? <OpenConversation incognito={incognito} screen={screen} /> : null;
+}
+
+function OpenConversation({ screen, incognito }: { screen: ChatScreen; incognito: boolean }) {
+  const { session, isVoiceShown } = useStore(screen);
+  return (
+    // A card the agent shows, in writing or on the call, can give the conversation's session a tool.
+    <ChatScreenContext value={screen}>
+      <ChatView incognito={incognito} screen={screen} />
+      {/* Over the conversation in this pane on a wide window, over everything on a narrow one.
+          Picking another conversation in the sidebar hangs up, as leaving this one does. */}
+      {isVoiceShown && session && <VoiceMode session={session} screen={screen} />}
+    </ChatScreenContext>
   );
 }
 
@@ -337,19 +386,6 @@ function putConversationInUrl(sessionId: string | undefined, how: "push" | "repl
   } else {
     window.history.replaceState(null, "", url);
   }
-}
-
-const keys = new WeakMap<ChatScreen, number>();
-let nextKey = 0;
-
-/** A key per screen, so React draws a picked conversation from scratch. */
-function screenKey(screen: ChatScreen): number {
-  let key = keys.get(screen);
-  if (key === undefined) {
-    key = nextKey++;
-    keys.set(screen, key);
-  }
-  return key;
 }
 
 function Notice({ title, children }: { title: string; children: React.ReactNode }) {
