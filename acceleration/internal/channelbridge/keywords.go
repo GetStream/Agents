@@ -40,19 +40,27 @@ import (
 // Telnyx's page: https://developers.telnyx.com/docs/messaging/messages/advanced-opt-in-out
 // (opened October 8, 2026). internal/channels/keywords.go keeps its own list until T62 moves
 // its lines here.
+//
+// The three words a button label can opt out with are named once, since the typed words and the
+// button rule both use them.
+const (
+	wordStop        = "STOP"
+	wordUnsubscribe = "UNSUBSCRIBE"
+	wordOptOut      = "OPT OUT"
+)
+
 var (
-	stopWords  = []string{"STOP", "STOPALL", "STOP ALL", "END", "UNSUBSCRIBE", "CANCEL", "QUIT", "REVOKE", "OPT OUT"}
+	stopWords  = []string{wordStop, "STOPALL", "STOP ALL", "END", wordUnsubscribe, "CANCEL", "QUIT", "REVOKE", wordOptOut}
 	startWords = []string{"START", "UNSTOP"}
 	helpWords  = []string{"HELP"}
-	// tapStopWords are the first words of a button label that opts out, and tapOptOut is a phrase
-	// that opts out anywhere in the label. A template's opt-out button says more than the word:
+	// tapStopWords are the first words of a button label that opts out, and wordOptOut opts out
+	// anywhere in the label. A template's opt-out button says more than the word:
 	// Meta's examples label quick-reply buttons «Unsubscribe from Promos» and «Unsubscribe from
 	// All» (https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/components,
 	// opened December 4, 2026), and the button webhook's example is «Unsubscribe» (whatsapp.yaml,
 	// [button]). CANCEL, END and QUIT are left out, since a template may well have a button
 	// labelled «Cancel» or «End» for its own purpose, such as cancelling an appointment.
-	tapStopWords = []string{"STOP", "UNSUBSCRIBE"}
-	tapOptOut    = "OPT OUT"
+	tapStopWords = []string{wordStop, wordUnsubscribe}
 )
 
 // keywordsOf reads a message as the keywords the bridge answers. A tap on a template's button is
@@ -71,7 +79,7 @@ func keywordsOf(message core.InboundMessage) (stop, start, help bool) {
 // or «Stopwatch» does not.
 func tapOptsOut(label string) bool {
 	first, _, _ := strings.Cut(label, " ")
-	return slices.Contains(tapStopWords, first) || strings.Contains(" "+label+" ", " "+tapOptOut+" ")
+	return slices.Contains(tapStopWords, first) || strings.Contains(" "+label+" ", " "+wordOptOut+" ")
 }
 
 // What a keyword is answered with when the line's 10DLC use case says nothing
