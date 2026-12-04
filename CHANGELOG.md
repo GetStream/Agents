@@ -8,6 +8,7 @@
 - JavaScript SDK: `session.say()` throws a `ConfigurationError` on a client without the API secret, such as a page, since the router refuses words a device puts in the agent's mouth on the socket and over HTTP alike (#2381). From a page it said nothing before and left the session showing a failure.
 - Kotlin SDK: `chat()`, `channelState()` and `VoiceSession.join()` refuse a Stream Chat or Video client the app handed over with `use` that is still connected as somebody once no user is set, as after `clearUser()`, with `AgentsException.Configuration`; it used to be used as it was, so the conversation was opened and the call joined as the user who signed out. A handed-over client connected as another user than the one set was already refused. An app that hands over its own client and never calls `setUser`, which only a router reached by customer id allows, must call it now (#2908).
 - Kotlin SDK: `AgentSession.say()` is removed. The router refuses `say` from an end user's device (`server_side_only`), so it never worked from the SDK; send `say` from your backend instead (#2934).
+- JavaScript SDK: a `webSocket` option is called the way a browser's WebSocket is, `new WebSocket(url, protocols)`, with the credential in the subprotocols, also on a backend holding the secret. `HeaderWebSocketConstructor` and `WebSocketInit` are removed, and a class that takes `{ headers }` as its second argument, such as one wrapping the `ws` package, is no longer supported; on Node 22 and newer, leave the option out and Node's own WebSocket is used.
 
 ## New Features
 

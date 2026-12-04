@@ -15,7 +15,6 @@ import {
   Socket,
   VERSION,
   type BackendOptions,
-  type WebSocketInit,
 } from "../src/index.js";
 import * as root from "../src/index.js";
 import { TestRouter, bearerClaimsOf, claimsOf, wsTokenOf } from "./router.js";
@@ -178,11 +177,13 @@ describe("Backend", () => {
     assert.deepEqual(seen, [["ws://x/y"]]);
   });
 
-  it("passes protocols as the second argument and headers as the third to custom ws-style constructors", () => {
+  it("calls a WebSocket class passed in with the URL and protocols alone, even holding the secret", () => {
+    // However the class declares its constructor, a subclass of `ws` included, it is called the
+    // way a browser's is: the credential is in the protocols, and no options object is passed.
     const seen: unknown[][] = [];
-    class RecordingWS {
-      constructor(url: string, protocols: string[], init: { headers: Record<string, string> }) {
-        seen.push([url, protocols, init]);
+    class Recording {
+      constructor(...args: unknown[]) {
+        seen.push(args);
       }
     }
 
@@ -190,13 +191,10 @@ describe("Backend", () => {
       url: router.url,
       apiKey: "vak_live_x",
       apiSecret: "shh",
-      webSocket: RecordingWS as never,
+      webSocket: Recording as never,
     }).openSocket("ws://x/y", { Authorization: "Bearer tok" }, ["stream-agents.v1", "stream-auth.tok"]);
 
-    assert.equal(seen.length, 1);
-    assert.equal(seen[0]![0], "ws://x/y");
-    assert.deepEqual(seen[0]![1], ["stream-agents.v1", "stream-auth.tok"]);
-    assert.equal((seen[0]![2] as { headers: Record<string, string> }).headers.Authorization, "Bearer tok");
+    assert.deepEqual(seen, [["ws://x/y", ["stream-agents.v1", "stream-auth.tok"]]]);
   });
 
   it("refuses a request from a backend nobody is billed for", async () => {
@@ -725,24 +723,28 @@ describe("Backend", () => {
     assert.equal(new Backend(options).url, router.url);
   });
 
-  it("takes a WebSocket class whose headers argument is required, and hands it the credential", async () => {
-    const given: WebSocketInit[] = [];
+  it("hands a backend's WebSocket class the credential as subprotocols, the way a browser's takes them", async () => {
+    // A class passed in is called as a browser's is, so one that reads its second argument as
+    // protocols, such as the `ws` package, is never handed an object it would take for options
+    // and drop the credential from.
+    const given: unknown[] = [];
     const options: BackendOptions = {
       url: router.url,
       apiKey: "key",
       apiSecret: "shh",
       webSocket: class extends WebSocket {
-        constructor(url: string, init: WebSocketInit) {
-          given.push(init);
-          super(url, init as unknown as string[]);
+        constructor(url: string, protocols?: string | string[]) {
+          given.push(protocols);
+          super(url, protocols);
         }
       },
     };
     const arriving = router.socket();
 
     const socket = await Socket.dial(new Backend(options), "/v1/dispatch");
-    await arriving;
-    assert.ok(given[0]?.headers?.["Authorization"]?.startsWith("Bearer "));
+    const connection = await arriving;
+    assert.ok(Array.isArray(given[0]), "protocols, not an options object");
+    assert.equal(claimsOf(wsTokenOf(connection.headers) ?? "")["kind"], "server");
     socket.close();
   });
 

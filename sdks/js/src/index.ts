@@ -20,9 +20,7 @@ export {
   type TokenSource,
   type UserTokenOptions,
   type VerifiedToken,
-  type HeaderWebSocketConstructor,
   type WebSocketConstructor,
-  type WebSocketInit,
   type WebSocketLike,
 } from "./backend.js";
 
