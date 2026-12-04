@@ -100,6 +100,21 @@ func (s *StoreSuite) dbName(base string) string {
 	return base + "_" + s.workerName
 }
 
+// execBulkSetup runs a heavy test-seeding SQL statement (e.g. tens of thousands of synthetic rows
+// plus ANALYZE) without hitting the serving 8s statement_timeout or 10s pgdriver read timeout
+// under parallel CI CPU load.
+func (s *StoreSuite) execBulkSetup(dsn, query string) {
+	s.T().Helper()
+	db := sql.OpenDB(pgdriver.NewConnector(
+		pgdriver.WithDSN(dsn),
+		pgdriver.WithReadTimeout(2*time.Minute),
+		pgdriver.WithConnParams(map[string]any{"statement_timeout": "0"}),
+	))
+	defer db.Close()
+	_, err := db.ExecContext(s.ctx, query)
+	s.Require().NoError(err)
+}
+
 func (s *StoreSuite) SetupSuite() {
 	s.ctx = context.Background()
 	s.dsn = s.dirtyTrackedDatabase(s.dbName("store"), "all")

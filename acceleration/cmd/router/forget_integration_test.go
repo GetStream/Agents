@@ -136,17 +136,6 @@ func (s *ForgetUserSuite) working() (stop func()) {
 	return stop
 }
 
-// emptyDatabase is a database of this suite's own, freshly cloned from the pre-migrated template.
-func (s *ForgetUserSuite) emptyDatabase(name string) string {
-	dsn := os.Getenv(dsnEnvVar)
-	if dsn == "" {
-		s.T().Skipf("%s not set", dsnEnvVar)
-	}
-	own, err := storetest.FreshDatabase(s.ctx, dsn, name)
-	s.Require().NoError(err)
-	return own
-}
-
 // recorded writes one billable row of app's user on a shard and ships its event, as the router
 // would, and answers its usage id.
 func (s *ForgetUserSuite) recorded(shard int, app, user string, cost int64) uuid.UUID {

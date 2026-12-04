@@ -99,6 +99,9 @@ func (s *ProxySuite) SequentialTests() map[string]bool {
 	return map[string]bool{
 		"TestABlindTunnelThatCannotBeDialedIsCountedAsBlindWithAServerStatus":      true,
 		"TestABodyThatStopsArrivingIsCutOff":                                       true,
+		"TestABodyThatTricklesInIsCutOff":                                          true,
+		"TestACheckPastItsSandboxsShareOfTheBudgetIsRefused":                       true,
+		"TestACheckPastTheWholeBudgetIsRefused":                                    true,
 		"TestAConnectionThatCannotBeTakenOverIsCountedAsAnError":                   true,
 		"TestAConnectionThatGivesNoTokenIsCountedAsAnError":                        true,
 		"TestACredentialThatIsNotASandboxsIsCountedAsDeniedAuth":                   true,
@@ -111,6 +114,7 @@ func (s *ProxySuite) SequentialTests() map[string]bool {
 		"TestARequestToAGrantedHostWithNoPlaceholderIsCountedAsGrantedNoToken":     true,
 		"TestARequestWithAPlaceholderIsCountedAsAToken":                            true,
 		"TestASQLReadIsCountedAsTheOtherReadsAre":                                  true,
+		"TestASQLRequestNoCheckReadsTakesNoShare":                                  true,
 		"TestASandboxHoldsAtMostItsLimitOfTunnels":                                 true,
 		"TestATunnelToAnAllowedDomainWhoseEndReadsNothingIsClosedAtTheIdleTimeout": true,
 		"TestAnAllowedDomainTunnelIsCountedAsBlindUnderOther":                      true,
