@@ -127,6 +127,20 @@ The state machine is an **immutable value**, `Conversation`, with `apply(event)`
 next value (or `this` when nothing changed, so equality skips a rebuild). That is what makes it
 testable without a network, and it is where new event handling goes.
 
+A `responded` with `pending_work` leaves its reply open (`Turn.isDone` false, a private `_owed`)
+and `state` `Responding`, until the turn that carries it on begins (a `responding` for a turn an
+early frame began adds no second turn, but still carries it on), or once a call of it was
+stopped (cancelled without `rejected_at`) and none is still running or waiting, before or after
+the `responded`. The last skill it waited on settling with nothing to tell ends it too, as Dart
+alone knows that no reply follows then. An `error` in `llm` ends every open reply as an
+interrupted one; any other context, or none (the router refusing a frame it could not read),
+ends nothing. `failure` clears only on a question or a `responding`. `left` still ends the
+conversation: the router drops the `left` of an agent a switch of voice moved off
+(`acceleration/internal/session/session.go`, `consume`). `Conversation.isOnCall` (read as
+`AgentSession.isOnCall`) starts from `session.callId` and follows `joined`'s `on_call`; an answer
+to `startVoice`, `stopVoice` or `update` sent before a `joined` read since does not undo it
+(`onCallReports`, `onCallAnswering`).
+
 `AgentSession.events()` hands each caller its own bounded stream (256), and ends a listener
 that falls that far behind with `FellBehindException`, after the events it holds, rather than
 buffering without bound or finishing as though the session had. `on()` is not bounded: its

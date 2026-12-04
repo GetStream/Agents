@@ -2323,6 +2323,92 @@ void main() {
       });
     });
 
+    group('isOnCall', () {
+      const starting = 'POST /v1/agents/sessions/s1/voice';
+      final onCall = {...sessionJson(), 'call_id': 'agent:s1', 'mode': 'voice'};
+
+      test('is true for a session opened on its call', () async {
+        router.answer('POST /v1/agents/sessions', Answer(201, onCall));
+        final chat = await agents.chat();
+
+        expect(chat.isOnCall, isTrue);
+        await chat.close();
+      });
+
+      test('is false for a session opened in writing', () async {
+        final chat = await agents.chat();
+
+        expect(chat.isOnCall, isFalse);
+        await chat.close();
+      });
+
+      test('starting voice puts the agent on the call', () async {
+        router.answer(starting, Answer(200, onCall));
+        final chat = await agents.chat();
+
+        await chat.startVoice();
+
+        expect(chat.isOnCall, isTrue);
+        await chat.close();
+      });
+
+      test('stopping voice takes the agent off the call', () async {
+        router
+          ..answer('POST /v1/agents/sessions', Answer(201, onCall))
+          ..answer('DELETE /v1/agents/sessions/s1/voice', Answer(200, sessionJson()));
+        final chat = await agents.chat();
+
+        await chat.stopVoice();
+
+        expect(chat.isOnCall, isFalse);
+        await chat.close();
+      });
+
+      test('an update says whether the agent is on the call', () async {
+        router
+          ..answer('POST /v1/agents/sessions', Answer(201, onCall))
+          ..answer('PATCH /v1/agents/sessions/s1', Answer(200, sessionJson()));
+        final chat = await agents.chat();
+
+        await chat.update(title: 'Lisbon');
+
+        expect(chat.isOnCall, isFalse);
+        await chat.close();
+      });
+
+      test('a joined saying voice stopped elsewhere takes the agent off the call', () async {
+        router.answer('POST /v1/agents/sessions', Answer(201, onCall));
+        final chat = await agents.chat();
+        final socket = await router.socket();
+
+        socket.send('{"type":"joined","at":"2026-12-04T10:00:00Z","on_call":false}');
+
+        await until(() => !chat.isOnCall);
+        await chat.close();
+      });
+
+      test('a joined read while starting voice was asked outranks its answer', () async {
+        final answered = Completer<void>();
+        router
+          ..answer(starting, Answer(200, onCall))
+          ..hold(starting, answered.future);
+        final chat = await agents.chat();
+        final socket = await router.socket();
+
+        final started = chat.startVoice();
+        await until(() => router.arrived.any((request) => request.path.endsWith('/voice')));
+        // Voice started, then stopped on another device, before this answer came.
+        final before = chat.conversation.value;
+        socket.send('{"type":"joined","at":"2026-12-04T10:00:01Z","on_call":false}');
+        await until(() => chat.conversation.value != before);
+        answered.complete();
+        await started;
+
+        expect(chat.isOnCall, isFalse);
+        await chat.close();
+      });
+    });
+
     group('tools given while it runs', () {
       const adding = 'POST /v1/agents/sessions/s1/tools';
       const withdrawing = 'DELETE /v1/agents/sessions/s1/tools/reserve_table';
