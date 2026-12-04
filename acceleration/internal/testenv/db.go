@@ -152,6 +152,119 @@ func CloneDatabase(ctx context.Context, baseDSN, name, templateDBName string, re
 	return own, nil
 }
 
+// FreezeSeedRows snapshots every row currently present in every non-empty public table
+// (except goose version tables and data_change_starts) into _test_meta.seed_rows and installs
+// BEFORE UPDATE/DELETE/TRUNCATE triggers that reject any mutation of those rows.
+//
+// Call FreezeSeedRows once inside a template preparation callback after inserting baseline
+// seed rows and before EnableDirtyTracking. CleanDirtyTables then deletes only rows added
+// after FreezeSeedRows, preserving the frozen seed rows across tests.
+func FreezeSeedRows(ctx context.Context, db *sql.DB) error {
+	_, err := db.ExecContext(ctx, `
+CREATE SCHEMA IF NOT EXISTS _test_meta;
+CREATE TABLE IF NOT EXISTS _test_meta.seed_tables (
+	table_name text PRIMARY KEY,
+	pk_expr    text NOT NULL
+);
+CREATE TABLE IF NOT EXISTS _test_meta.seed_rows (
+	table_name text NOT NULL,
+	pk         text NOT NULL,
+	PRIMARY KEY (table_name, pk)
+);
+CREATE OR REPLACE FUNCTION _test_meta.guard_immutable_seed() RETURNS trigger AS $$
+DECLARE
+	row_json jsonb := to_jsonb(OLD);
+	pk_cols  text[] := string_to_array(TG_ARGV[0], ',');
+	pk_vals  text[] := ARRAY[]::text[];
+	col      text;
+	pk_key   text;
+BEGIN
+	FOREACH col IN ARRAY pk_cols LOOP
+		pk_vals := array_append(pk_vals, COALESCE(row_json ->> col, ''));
+	END LOOP;
+	pk_key := array_to_string(pk_vals, chr(31));
+	IF EXISTS (
+		SELECT 1 FROM _test_meta.seed_rows
+		WHERE table_name = TG_TABLE_NAME AND pk = pk_key
+	) THEN
+		RAISE EXCEPTION 'immutable test seed row in % (pk=%): create a test-owned row instead of modifying seed data',
+			TG_TABLE_NAME, replace(pk_key, chr(31), ',');
+	END IF;
+	IF TG_OP = 'DELETE' THEN
+		RETURN OLD;
+	END IF;
+	RETURN NEW;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER;
+CREATE OR REPLACE FUNCTION _test_meta.guard_immutable_seed_truncate() RETURNS trigger AS $$
+BEGIN
+	RAISE EXCEPTION 'immutable test seed table %: TRUNCATE is forbidden on a seeded database', TG_TABLE_NAME;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER;
+DO $$
+DECLARE
+	t         text;
+	has_rows  boolean;
+	pk_cols   text[];
+	pk_expr   text;
+	pk_arg    text;
+BEGIN
+	FOR t IN
+		SELECT tablename FROM pg_tables
+		WHERE schemaname = 'public'
+		  AND tablename NOT LIKE 'goose\_%'
+		  AND tablename <> 'data_change_starts'
+	LOOP
+		EXECUTE format('SELECT EXISTS (SELECT 1 FROM public.%I LIMIT 1)', t) INTO has_rows;
+		IF NOT has_rows THEN
+			CONTINUE;
+		END IF;
+
+		SELECT array_agg(a.attname ORDER BY u.ord)
+		INTO pk_cols
+		FROM pg_index i
+		JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS u(attnum, ord) ON true
+		JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = u.attnum
+		WHERE i.indrelid = format('public.%I', t)::regclass
+		  AND i.indisprimary;
+
+		IF pk_cols IS NULL OR array_length(pk_cols, 1) IS NULL THEN
+			RAISE EXCEPTION 'testenv.FreezeSeedRows: table public.% has seed rows but no primary key', t;
+		END IF;
+
+		SELECT 'concat_ws(chr(31), ' || string_agg(format('COALESCE(to_jsonb(_r) ->> %L, '''')', u.c), ', ' ORDER BY u.ord) || ')'
+		INTO pk_expr
+		FROM unnest(pk_cols) WITH ORDINALITY AS u(c, ord);
+
+		pk_arg := array_to_string(pk_cols, ',');
+
+		INSERT INTO _test_meta.seed_tables (table_name, pk_expr)
+		VALUES (t, pk_expr)
+		ON CONFLICT (table_name) DO UPDATE SET pk_expr = EXCLUDED.pk_expr;
+
+		EXECUTE format(
+			'INSERT INTO _test_meta.seed_rows (table_name, pk) SELECT %L, %s FROM public.%I AS _r ON CONFLICT DO NOTHING',
+			t, pk_expr, t
+		);
+
+		EXECUTE format('DROP TRIGGER IF EXISTS _test_immutable_seed ON public.%I', t);
+		EXECUTE format(
+			'CREATE TRIGGER _test_immutable_seed BEFORE UPDATE OR DELETE ON public.%I FOR EACH ROW EXECUTE FUNCTION _test_meta.guard_immutable_seed(%L)',
+			t, pk_arg
+		);
+		EXECUTE format('ALTER TABLE public.%I ENABLE ALWAYS TRIGGER _test_immutable_seed', t);
+
+		EXECUTE format('DROP TRIGGER IF EXISTS _test_immutable_seed_truncate ON public.%I', t);
+		EXECUTE format(
+			'CREATE TRIGGER _test_immutable_seed_truncate BEFORE TRUNCATE ON public.%I FOR EACH STATEMENT EXECUTE FUNCTION _test_meta.guard_immutable_seed_truncate()',
+			t
+		);
+		EXECUTE format('ALTER TABLE public.%I ENABLE ALWAYS TRIGGER _test_immutable_seed_truncate', t);
+	END LOOP;
+END $$;`)
+	return err
+}
+
 // EnableDirtyTracking installs a lightweight statement-level AFTER INSERT trigger on every
 // public table (except goose version tables and data_change_starts) recording modified table
 // names into _test_meta.dirty. CleanDirtyTables then deletes only those tables instead of
@@ -188,19 +301,36 @@ END $$;`)
 	return err
 }
 
-// CleanDirtyTables deletes all rows from every table recorded in _test_meta.dirty under
-// session_replication_role = replica, leaving untouched tables alone.
+// CleanDirtyTables deletes all non-seed rows from every table recorded in _test_meta.dirty
+// under session_replication_role = replica, leaving untouched tables and any rows frozen by
+// FreezeSeedRows intact.
 func CleanDirtyTables(ctx context.Context, db *sql.DB) error {
 	_, err := db.ExecContext(ctx, `
 DO $$
-DECLARE t text;
+DECLARE
+	t          text;
+	has_seeds  boolean := to_regclass('_test_meta.seed_tables') IS NOT NULL;
+	pk_expr    text;
 BEGIN
 	SET LOCAL session_replication_role = replica;
 	FOR t IN
 		WITH popped AS (DELETE FROM _test_meta.dirty RETURNING name)
 		SELECT DISTINCT name FROM popped
 	LOOP
-		EXECUTE format('DELETE FROM public.%I', t);
+		pk_expr := NULL;
+		IF has_seeds THEN
+			SELECT st.pk_expr INTO pk_expr
+			FROM _test_meta.seed_tables AS st
+			WHERE st.table_name = t;
+		END IF;
+		IF pk_expr IS NOT NULL THEN
+			EXECUTE format(
+				'DELETE FROM public.%I AS _r WHERE NOT ((%s) IN (SELECT pk FROM _test_meta.seed_rows WHERE table_name = %L))',
+				t, pk_expr, t
+			);
+		ELSE
+			EXECUTE format('DELETE FROM public.%I', t);
+		END IF;
 	END LOOP;
 END $$;`)
 	return err
