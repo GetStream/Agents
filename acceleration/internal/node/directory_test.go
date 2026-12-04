@@ -1195,6 +1195,20 @@ func (s *DirectorySuite) TestASessionsNodeIsReadInOneRoundTripOnADeploymentOfOne
 	}
 }
 
+// Reading the nodes writing as an agent costs no second round trip, for their shards, on a
+// deployment of one.
+func (s *DirectorySuite) TestTheNodesWritingAsAnAgentAreReadInOneRoundTripOnADeploymentOfOne() {
+	s.directoryIn("eu-a:1", "eu").Hold(s.ctx, "acme", 7, "a", "support", "")
+	asking := s.directoryIn("unsharded:1", "")
+	before := s.roundTrips.sent.Load()
+
+	nodes, err := asking.NodesByAgent(s.ctx, "support", everyApp)
+
+	s.Require().NoError(err)
+	s.Equal(map[string]string{"acme": "eu-a:1"}, nodes)
+	s.Equal(int64(1), s.roundTrips.sent.Load()-before)
+}
+
 // A lookup that cannot read where a node is, or which shard it is in, fails rather than naming a
 // node that may be in another shard.
 func (s *DirectorySuite) TestALookupThatCannotReadRedisFails() {
