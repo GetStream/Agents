@@ -339,7 +339,8 @@ final class Backend {
   ///
   /// [refresh] is for a token the caller was told has expired: the one held is dropped and
   /// the provider asked again, unless a fresh one is already on its way, so two clients
-  /// refreshing at once fetch one token.
+  /// refreshing at once fetch one token. With no key or no user set it throws a
+  /// [ConfigurationException].
   Future<StreamCredentials> streamCredentials({bool refresh = false}) async {
     final who = _requireStreamIdentity(
       "Stream Chat and Video need the app's Stream key and a user: build StreamAgents with "
@@ -378,9 +379,23 @@ final class Backend {
     _given[kind] = client;
   }
 
-  /// Whether the app handed over its own Stream client of this [kind] with [give].
+  /// Refuses the app's own [client] Stream client, connected as [connected], unless that is the
+  /// user set, since what it opens, [what], would be somebody else's.
+  ///
+  /// With no user set it is refused too: it can only be the last user's, who signed out. Throws
+  /// a [ConfigurationException].
   @internal
-  bool gave(String kind) => _given.containsKey(kind);
+  void checkConnectedAs(String client, String connected, String what) {
+    final user = this.user;
+    if (connected == user?.id) {
+      return;
+    }
+    throw ConfigurationException(
+      'the $client client is connected as $connected but '
+      '${user == null ? 'no user is set' : 'setUser named ${user.id}'}: connect it as the same '
+      "user, or the $what is somebody else's",
+    );
+  }
 
   /// The Stream client of this [kind]: the one the app gave, or the current user's.
   ///
@@ -657,16 +672,15 @@ final class Backend {
     }
   }
 
-  /// Who Stream Chat and Video connect as, refused with [refusal]: an [ArgumentError] with no
-  /// key, a [StateError] with no user.
+  /// Who Stream Chat and Video connect as, refused with a [ConfigurationException] saying
+  /// [refusal] when there is no key or no user.
   _Identity _requireStreamIdentity(String refusal) {
-    if (apiKey.isEmpty) {
-      throw ArgumentError(refusal);
+    if (apiKey.isNotEmpty) {
+      if (_identity case final who?) {
+        return who;
+      }
     }
-    if (_identity case final who?) {
-      return who;
-    }
-    throw StateError(refusal);
+    throw ConfigurationException(refusal);
   }
 }
 

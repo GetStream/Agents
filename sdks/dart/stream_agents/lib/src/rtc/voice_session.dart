@@ -129,11 +129,12 @@ final class VoiceSession {
   /// through it, as [setCameraEnabled] says.
   ///
   /// It joins on the client handed over with `useVideo`, or else on one built from the
-  /// agents' key, user and token, which every voice session then shares. Why a join failed is
-  /// [VoiceState.failure] rather than thrown. With no user set, or with no key and no client handed
-  /// over, it joins nothing and that is a [ConfigurationException]. So is a client connected as
-  /// somebody other than the user `setUser` named, since the call is not theirs, and a built
-  /// client disconnected while it opens, by signing out, another user or
+  /// agents' key, user and token, which every voice session then shares. A join that fails with
+  /// an exception reports it in [VoiceState.failure] rather than throwing it. With no user set,
+  /// or with no key and no client handed over, it joins nothing and that is a
+  /// [ConfigurationException]. So is a client connected as somebody other than the user
+  /// `setUser` named, or still connected once no user is set, since the call is not theirs, and
+  /// a built client disconnected while it opens, by signing out, another user or
   /// [StreamAgents.disconnect].
   ///
   /// A join while one is under way, or once joined, does nothing. After [leave] or [end] it
@@ -375,14 +376,6 @@ final class VoiceSession {
 
   Future<video.StreamVideo> _client() async {
     final backend = session.backend;
-    // A client handed over needs no key, and is checked against the user below.
-    // ignore: invalid_use_of_internal_member
-    if (!backend.gave(_kind) && (backend.user == null || backend.apiKey.isEmpty)) {
-      throw const ConfigurationException(
-        '$_kind connects to Stream rather than to the router, so it needs the app\'s Stream key '
-        'and a user: build StreamAgents with apiKey and call setUser',
-      );
-    }
     final client = await backend.shared<video.StreamVideo>(
       _kind,
       // `create` rather than the singleton constructor: a library installing Stream Video's
@@ -404,19 +397,8 @@ final class VoiceSession {
       },
       disconnect: (client) => client.dispose(),
     );
-    // With nobody set, the client is still the last user's, who signed out.
-    final user =
-        backend.user ??
-        (throw ConfigurationException(
-          'the video client is connected as ${client.currentUser.id} but no user is set: '
-          'connect it as the same user, or the call is somebody else\'s',
-        ));
-    if (client.currentUser.id != user.id) {
-      throw ConfigurationException(
-        'the video client is connected as ${client.currentUser.id} but setUser named '
-        '${user.id}: connect it as the same user, or the call is somebody else\'s',
-      );
-    }
+    // ignore: invalid_use_of_internal_member
+    backend.checkConnectedAs('video', client.currentUser.id, 'call');
     return client;
   }
 

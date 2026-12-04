@@ -97,11 +97,12 @@ id.
 - `rtc`: `agents.useVideo(client)` and `VoiceSession.join()`, which joins the
   session's `callType:callId`. Leaving disposes nothing.
 - Dart has no overloading, hence `useChat` and `useVideo` rather than Kotlin's `use`. A
-  missing key is an `ArgumentError` and no user set a `StateError` from `session.chat()`. A
-  client connected as somebody other than the user set is a `ConfigurationException`, refused by
-  `session.chat()` (thrown) and `VoiceSession.join()` rather than at hand-over, since the user
-  can change after it. `join()` throws no refusal: a missing key or user is a
-  `ConfigurationException` in `VoiceState.failure` too, since an app calls `join()` unawaited.
+  missing key or no user set is a `ConfigurationException` from `Backend.shared` and
+  `streamCredentials()`. `Backend.checkConnectedAs` refuses a client handed over that is
+  connected as somebody other than the user set, or still connected once no user is set, with a
+  `ConfigurationException`; `session.chat()` throws it and `VoiceSession.join()` publishes it in
+  `VoiceState.failure`, rather than at hand-over, since the user can change after it. `join()`
+  throws no refusal, since an app calls it unawaited.
 - Chat connects `stream.User(id, name, image)` and video `User.regular(userId, name, image)`,
   so both show the user's name and picture.
 
@@ -206,9 +207,9 @@ Which to throw (agreed 2026-12-01):
   data, another client's state, timing.
 - An `ArgumentError` for a value the caller wrote that is never valid (a constructor with no key,
   a region name, a filter only a backend may send), thrown before any I/O.
-- A `StateError` for a call order that is always wrong: a request or chat before `setUser`, a
-  command before `start()` or on an unwatched session. `VoiceSession.join()` is the exception:
-  it publishes even those as a `ConfigurationException` rather than throwing.
+- A `StateError` for a call order that is always wrong: a router request before `setUser`, a
+  command before `start()` or on an unwatched session. Stream Chat and Video with no key or no
+  user are a `ConfigurationException` instead, as in Swift and Kotlin.
 - Every published `failure` (`AgentSession`, `Conversation`, `VoiceState`) is an
   `AgentsException?`. `AgentsException.reporting(error)` (`@internal`) is the one mapping: an
   `AgentsException` as it is, anything else a `TransportException` holding it.

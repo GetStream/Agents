@@ -173,7 +173,8 @@ final class UnreadableException extends AgentsException {
 final class SocketClosedException extends AgentsException {
   const SocketClosedException(this.code, this.reason);
 
-  /// The WebSocket close code, or 0 when the connection ended without one.
+  /// The WebSocket close code: 1006 when the connection ended with no close frame, and 0 when
+  /// there was no open socket to close.
   final int code;
   final String reason;
 

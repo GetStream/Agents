@@ -18,16 +18,18 @@
   `e.type == RouterErrorType.rateLimited`, and `'not_found'`, `'invalid_request'` and so on.
 - `RouterException.docUrl` is the `String?` the router wrote rather than a parsed `Uri?`: call
   `Uri.parse(docUrl)` where a `Uri` is needed.
-- `SocketClosedException.code` is an `int` rather than an `int?`: 0 when the socket ended
+- `SocketClosedException.code` is an `int` rather than an `int?`: 1006 when the socket ended
   without a close code, where it was null.
 - `ConfigurationException` replaces `StateError` and `ArgumentError` where a correct app can meet
-  the refusal at runtime: `session.chat()` on a session that keeps no transcript or on a client
-  connected as somebody else; a Stream client let go while it opens; `guestUser` on a router
+  the refusal at runtime: `session.chat()` on a session that keeps no transcript, on a client
+  connected as somebody else or on a client still connected once no user is set;
+  `session.chat()` and `streamCredentials()` with no Stream key or no user; a Stream client let
+  go while it opens; `guestUser` on a router
   that admits no anonymous callers; `decideShown`'s refusals, for a call the agent did not write,
   one waiting for another user or a session with no agent; an empty, `.` or `..` id; and
   `responses.items(responseId: '')`, `unwind(responseId: '')` and `rewind('')`. Catch
   `ConfigurationException` (or `AgentsException`) there instead.
-- `VoiceSession.join` no longer throws: no user set, no Stream key and no client handed over, a
+- `VoiceSession.join` no longer throws its refusals: no user set, no Stream key and no client handed over, a
   video client connected as somebody else or one let go while it opens, and a join after `leave`
   or `end` or once the session ended each set `VoiceState.failure` to a
   `ConfigurationException`. `join` threw a `StateError` or an `ArgumentError` for the first

@@ -129,7 +129,8 @@ final class SessionSocket {
           if (_closing || code == 1000 || code == 1005) {
             return;
           }
-          throw SocketClosedException(code ?? 0, reason);
+          // 1006 is what RFC 6455 reserves for a connection that ended with no close frame.
+          throw SocketClosedException(code ?? 1006, reason);
       }
     }
   }

@@ -24,11 +24,11 @@ extension SessionChat on AgentSession {
   ///
   /// It opens on the client handed over with `useChat`, or else on one built here and
   /// connected with the agents' key, user and token, which every session then shares. A text
-  /// or voice session keeps one unless it is incognito; asking an incognito one throws a
-  /// [ConfigurationException], and so does a client connected as somebody other than the user
-  /// `setUser` named, since the conversation is not theirs, or a built client disconnected while
-  /// it opens, by signing out, another user or [StreamAgents.disconnect]. No user set is a
-  /// [StateError].
+  /// or voice session keeps one unless it is incognito. Asking an incognito one throws a
+  /// [ConfigurationException], and so does no key or no user set, a client connected as
+  /// somebody other than the user `setUser` named or still connected once no user is set, since
+  /// the conversation is not theirs, and a built client disconnected while it opens, by signing
+  /// out, another user or [StreamAgents.disconnect].
   Future<stream.Channel> chat() async {
     final cid = session.conversationId;
     final colon = cid.indexOf(':');
@@ -43,20 +43,9 @@ extension SessionChat on AgentSession {
       open: (credentials) => _connect(backend, credentials),
       disconnect: (client) => client.dispose(),
     );
-    final connected = client.state.currentUser?.id;
-    final user = backend.user;
-    // With nobody set, a client still connected is the last user's, who signed out.
-    if (connected != null && user == null) {
-      throw StateError(
-        'the chat client is connected as $connected but no user is set: connect it as the same '
-        'user, or the conversation is somebody else\'s',
-      );
-    }
-    if (connected != null && connected != user?.id) {
-      throw ConfigurationException(
-        'the chat client is connected as $connected but setUser named ${user?.id}: connect it '
-        'as the same user, or the conversation is somebody else\'s',
-      );
+    if (client.state.currentUser?.id case final connected?) {
+      // ignore: invalid_use_of_internal_member
+      backend.checkConnectedAs('chat', connected, 'conversation');
     }
     return client.channel(cid.substring(0, colon), id: cid.substring(colon + 1));
   }
