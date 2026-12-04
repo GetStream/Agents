@@ -286,7 +286,7 @@ func (t *Transcriber) checksPause(participant stt.Participant, heard int64) bool
 	first, every, cap := t.checkTimes()
 	t.mu.Lock()
 	p := &t.pause
-	if t.asker == nil || p.state == pauseFailedFallback || heard-t.start >= int64(maxUtterance/frame) {
+	if t.asker == nil || p.state == pauseFailedFallback || (!p.isEnded() && heard-t.start >= int64(maxUtterance/frame)) {
 		t.mu.Unlock()
 		return false
 	}
@@ -419,6 +419,13 @@ func (t *Transcriber) resumed(heard int64) {
 	var asker Asker
 	switch p.state {
 	case pauseIdle, pauseDone:
+		if t.still.inFlight {
+			if t.still.resumedFrom == 0 {
+				t.still.resumedFrom = heard
+			}
+			t.still.resumedLast = heard
+			t.still.resumedTalked++
+		}
 		t.mu.Unlock()
 		return
 	case pauseEndedAwaitingWords:
@@ -431,6 +438,11 @@ func (t *Transcriber) resumed(heard int64) {
 		return
 	case pauseChecking:
 		p.resumed = true
+		if p.resumedFrom == 0 {
+			p.resumedFrom = heard
+		}
+		p.resumedLast = heard
+		p.resumedTalked++
 		if t.still.utterance == t.stillOf && t.still.written {
 			// Speech resumed after a real pause that was already checked; restart the
 			// still-words clock so checkHeld cannot fire mid-phrase before STT writes the
@@ -572,9 +584,9 @@ func (t *Transcriber) checksOver(participant stt.Participant, heard int64) bool 
 	}
 	_, every, _ := t.checkTimes()
 	t.mu.Lock()
-	asker, o := t.asker, t.over
+	asker, o, pauseEnded := t.asker, t.over, t.pause.isEnded()
 	t.mu.Unlock()
-	if asker == nil {
+	if asker == nil || pauseEnded {
 		return false
 	}
 	if o.inFlight || (o.at > 0 && time.Duration(heard-o.at)*frame < every) {
@@ -863,6 +875,8 @@ func (t *Transcriber) check(asker Asker, c pauseCheck) {
 		return
 	}
 	if err != nil {
+		hadPre := p.preSpeculated
+		p.preSpeculated = false
 		if p.resumed {
 			t.pause = pause{epoch: p.epoch + 1}
 		} else {
@@ -881,6 +895,11 @@ func (t *Transcriber) check(asker Asker, c pauseCheck) {
 		}
 		t.mu.Unlock()
 		t.resumePlayout()
+		if hadPre {
+			if pre, ok := asker.(PreSpeculator); ok {
+				pre.CancelPreSpeculate(c.participant)
+			}
+		}
 		t.logger.Debug("the chorus-asr server did not rule on a pause, its words are asked for alone",
 			"participant", c.participant.ID, "error", err)
 		return
@@ -899,7 +918,17 @@ func (t *Transcriber) check(asker Asker, c pauseCheck) {
 	if stopping != nil {
 		switch {
 		case t.words != nil:
-			stopping.Words, stopping.AudioMs, stopping.WordsMs = t.words.soFar().Text, milliseconds(c.length), milliseconds(time.Since(c.asked))
+			if text := strings.TrimSpace(t.words.soFar().Text); text != "" {
+				stopping.Words, stopping.AudioMs, stopping.WordsMs = text, milliseconds(c.length), milliseconds(time.Since(c.asked))
+			} else {
+				// External STT has not emitted words yet; defer the stop until Heard receives them.
+				if t.stopping == nil {
+					t.stopping, t.stoppingChecked = make(map[int64]Ruled), make(map[int64]Checked)
+				}
+				stopping.AudioMs = milliseconds(c.length)
+				t.stopping[c.epoch], t.stoppingChecked[c.epoch], stopping = *stopping, reported, nil
+				deferred = true
+			}
 		case p.words == nil:
 			// Handed over with the words, if they come (await), where the check is reported.
 			if t.stopping == nil {
@@ -1031,7 +1060,7 @@ func (t *Transcriber) await(c pauseCheck, said <-chan Words) {
 	}
 	if words.Err != nil {
 		if same {
-			if p.resumed {
+			if p.resumed || p.resumedTalked > 0 {
 				t.pause = pause{epoch: p.epoch + 1}
 			} else {
 				p.state = pauseFailedFallback
