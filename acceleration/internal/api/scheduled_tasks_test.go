@@ -2112,7 +2112,7 @@ func (s *ScheduledTasksSuite) TestCreatingATaskWithoutANamedUserIsRefused() {
 	status, answered := s.taskFailure(s.serverClient, http.MethodPost, "/v1/agents/scheduled-tasks", taskRequest(config))
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(answered.Error.Message, "X-Stream-User-Id")
+	s.Contains(answered.Error.Message, "user_id claim")
 }
 
 func (s *ScheduledTasksSuite) TestADeviceCannotCreateOrRunATask() {

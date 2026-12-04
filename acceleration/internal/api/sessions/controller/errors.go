@@ -27,13 +27,17 @@ func LogNotConfigured(ctx context.Context, logger *slog.Logger, appID string, er
 	}
 }
 
-// logCallerMistake logs why a session create was refused because the request was wrong. The access
-// line holds only the error code, so without this line nobody can tell which part of the request
-// was refused. It logs only when the caller was told invalid_request. The log holds the error the
-// caller read, except when a device is refused over the app's connector bindings: that caller gets
-// fixed words instead. The text is redacted and cut (store.SafeLogText), because a client-side
-// caller sets its size. It logs at info level because the router did its job, and it never logs the
-// request body.
+// logCallerMistake logs the reason when the router refuses a session create because the request is
+// wrong. The access line has only the error code. Without this line, nobody can find the part of the
+// request that the router refused.
+//
+// It logs only when the caller gets invalid_request. Usually the log has the same error text as the
+// message to the caller. In two cases, the caller gets a fixed message and the log has the full error:
+//   - the connector bindings of the app refuse a device,
+//   - Stream Video is not enabled for the Stream app of the call.
+//
+// store.SafeLogText redacts and cuts the text, because a client-side caller sets its size. It logs
+// at info level, because the router did its work correctly. It never logs the request body.
 func logCallerMistake(ctx context.Context, logger *slog.Logger, err, answer error) {
 	refused, _ := apierr.Of(answer)
 	if !session.CallerMistake(err) || refused.Code != "invalid_request" {

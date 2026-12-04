@@ -47,7 +47,7 @@ final class SessionSocket {
         'the session socket did not open within ${_opening.inSeconds} seconds',
       );
     } on WebSocketException catch (error) {
-      // Its message is the whole URL, token and all.
+      // Its message is the whole URL, the key included.
       throw TransportException(RefusedUpgrade(withoutCredentials('$error')));
     } on Exception catch (error) {
       // Off the web, a router that cannot be reached at all fails with the platform's own

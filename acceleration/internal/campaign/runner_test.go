@@ -246,6 +246,69 @@ func (s *RunnerSuite) TestAnAnsweredCallGetsItsOutcome() {
 	s.Equal("done", attempts[0].ClassifyState)
 }
 
+// A panic in one contact's dial stops that dial alone, not the router and its other calls.
+func (s *RunnerSuite) TestAPanicInOneDialLeavesTheOtherContactsCall() {
+	s.dialer.answer("+15550000002")
+	s.dialer.onDial = func(dial Dial) {
+		if dial.Contact.ToNumber == "+15550000001" {
+			panic("a dial that panics")
+		}
+	}
+	campaign := s.launched(s.single(), 2, "UTC", "+15550000001", "+15550000002")
+
+	s.tick(s.runner)
+
+	contact, attempts := s.contact(campaign, "+15550000002")
+	s.Equal(store.AwaitingOutcome, contact.Stage)
+	s.Len(attempts, 1)
+	s.Zero(s.runner.Running(), "the panicked dial is no longer in flight")
+
+	s.tick(s.runner)
+	s.Len(s.dialer.dialed(), 2, "the contact whose dial panicked waits out its lease, not rung again at once")
+}
+
+// A panic in a tick itself, outside a dial or a reading, ends that tick alone: the router keeps
+// running, and the next tick dials the due contact.
+func (s *RunnerSuite) TestAPanicInATickLeavesTheNextTickDialing() {
+	s.dialer.answer("+15550000001")
+	s.launched(s.single(), 1, "UTC", "+15550000001")
+	var calls atomic.Int64
+	runner, err := New(Options{
+		Store: s.store, Dialer: s.dialer, Transcripts: s.transcripts, Classifier: s.classifier,
+		Owner: "router-b", Tick: 10 * time.Millisecond, Logger: slog.New(slog.DiscardHandler),
+		Now: func() time.Time {
+			if calls.Add(1) == 1 {
+				panic("a clock that panics")
+			}
+			return s.clock.now()
+		},
+	})
+	s.Require().NoError(err)
+	s.T().Cleanup(runner.Close)
+
+	s.Require().NoError(runner.Start(s.ctx))
+
+	s.Eventually(func() bool { return len(s.dialer.dialed()) == 1 }, 5*time.Second, 10*time.Millisecond)
+}
+
+// A panic while an answered call is read stops that reading alone, not the router.
+func (s *RunnerSuite) TestAPanicInAReadingLeavesTheRouterRunning() {
+	s.dialer.answer("+15550000001")
+	s.classifier.panics = true
+	campaign := s.launched(s.single(), 1, "UTC", "+15550000001")
+	s.tick(s.runner)
+	_, attempts := s.contact(campaign, "+15550000001")
+	s.Require().Len(attempts, 1)
+	s.transcripts.write(attempts[0].CallID, talked())
+	s.clock.advance(11 * time.Second)
+
+	s.tick(s.runner)
+
+	s.EqualValues(1, s.classifier.asked.Load())
+	_, attempts = s.contact(campaign, "+15550000001")
+	s.NotEqual("done", attempts[0].ClassifyState)
+}
+
 func (s *RunnerSuite) TestAnAnsweredCallIsNotClassifiedBeforeItsTranscriptIsWritten() {
 	s.dialer.answer("+15550000001")
 	campaign := s.launched(s.single(), 1, "UTC", "+15550000001")
@@ -1321,10 +1384,15 @@ type stubClassifier struct {
 	outcome string
 	hold    chan struct{}
 	asked   atomic.Int32
+	// panics, set, makes every reading panic.
+	panics bool
 }
 
 func (c *stubClassifier) Classify(ctx context.Context, _ store.Campaign, _ string, _ Step, _ []chatlog.Spoken) (string, error) {
 	c.asked.Add(1)
+	if c.panics {
+		panic("a reading that panics")
+	}
 	if c.hold != nil {
 		select {
 		case <-c.hold:

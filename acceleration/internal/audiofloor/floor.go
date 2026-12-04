@@ -173,8 +173,9 @@ func (t *Transcriber) force() {
 // has settled them (settle). t.mu is held.
 func (t *Transcriber) cutLocked(c pauseCheck, stopped time.Time) {
 	said, force := t.words.end(c.utterance, stopped)
-	t.running.Add(1)
-	goroutine.Go(t.call, func() { t.settle(c, said, force) })
+	if t.startRunning() {
+		goroutine.Go(t.call, func() { t.settle(c, said, force) })
+	}
 }
 
 // settle keeps the words of the utterance check c ended, once the transcriber writing them
@@ -212,7 +213,9 @@ func (t *Transcriber) wordsEnded() bool {
 func (t *Transcriber) endOnWords(participant stt.Participant, heard int64) {
 	utterance, length, asked := t.utterance+1, time.Duration(heard-t.start)*frame, time.Now()
 	said, force := t.words.end(utterance, asked.Add(-t.quiet))
-	t.running.Add(1)
+	if !t.startRunning() {
+		return
+	}
 	goroutine.Go(t.call, func() {
 		defer t.running.Done()
 		if force {
@@ -268,6 +271,41 @@ func (t *Transcriber) flushWords(participant stt.Participant, heard int64, why s
 		"participant", participant.ID, "utterance", utterance, "why", why, "words", len(strings.Fields(words.Text)))
 	t.sendWords(participant, utterance, words, time.Duration(heard-t.start)*frame, time.Now())
 	t.nextUtterance(heard)
+	return true
+}
+
+// Flush sends any words the other transcriber had written of the utterance being heard —
+// settled runs and any open partial alike — as a final of their own, before the floor is
+// closed because the other transcriber's session ended mid-call. Safe to call from the
+// listener's goroutine right before Close.
+func (t *Transcriber) Flush(participant stt.Participant) bool {
+	if t.words == nil || t.closed.Load() {
+		return false
+	}
+	t.mu.Lock()
+	if t.floorMode != floorActive {
+		t.mu.Unlock()
+		return false
+	}
+	utterance, words, resolvedCut, ok := t.words.flush()
+	if ok {
+		// Prevent a pending finish(epoch) waiter from resurrecting over.words as a duplicate
+		// final when flush resolved its cut (or flushed the same utterance the pause ended on).
+		if t.pause.state == pauseEndedAwaitingWords && (resolvedCut || (t.pause.ended != nil && t.pause.ended.Utterance == utterance)) {
+			t.pause.state = pauseDone
+		}
+		if t.over.utterance == utterance {
+			t.over.words = ""
+		}
+	}
+	t.mu.Unlock()
+	if !ok {
+		return false
+	}
+	floorWords.WithLabelValues("handover").Inc()
+	t.logger.Info("the chorus-asr floor flushed buffered words before closing",
+		"participant", participant.ID, "utterance", utterance, "words", len(strings.Fields(words.Text)))
+	t.sendWords(participant, utterance, words, 0, time.Now())
 	return true
 }
 
@@ -342,9 +380,9 @@ func (t *Transcriber) checked(err error, deadline time.Duration, participant stt
 	t.logger.Warn("the chorus-asr server can't rule on this participant's floor, so the transcriber writing the words ends their turns until it answers again",
 		"error", err)
 	t.emitter.Send(stt.Disconnected{Provider: ProviderName, Model: t.model, Reason: stack.Wrap(err).Error(), At: time.Now()})
-	// Asked from a check, itself one of t.running: Close has not begun to wait on it.
-	t.running.Add(1)
-	goroutine.Go(t.call, func() { t.probe(participant) })
+	if t.startRunning() {
+		goroutine.Go(t.call, func() { t.probe(participant) })
+	}
 }
 
 // pauseDeadline is how long a check at a pause has for its ruling (harness.HearDeadline): a
@@ -568,10 +606,13 @@ func (w *spoken) heard(transcript stt.Transcript) (interim stt.Transcript, show,
 			if text == "" {
 				w.logger.Debug("words of a run the floor ended an utterance in, after it gave up waiting for its final, say nothing more than it ended on",
 					"provider", transcript.Provider, "run", run, "mode", transcript.Mode, "text", transcript.Text)
-				return stt.Transcript{}, false, false
+				if !transcript.Final() {
+					return stt.Transcript{}, false, false
+				}
+			} else {
+				w.logger.Debug("words of a run the floor ended an utterance in came after it gave up waiting for its final: the ones past those it ended on are the next utterance's",
+					"provider", transcript.Provider, "run", run, "mode", transcript.Mode, "ended_on", w.spentText, "kept", text)
 			}
-			w.logger.Debug("words of a run the floor ended an utterance in came after it gave up waiting for its final: the ones past those it ended on are the next utterance's",
-				"provider", transcript.Provider, "run", run, "mode", transcript.Mode, "ended_on", w.spentText, "kept", text)
 		}
 	}
 	if c := w.cut; c != nil && c.run != 0 && run != 0 && run != c.run {
@@ -597,7 +638,7 @@ func (w *spoken) heard(transcript stt.Transcript) (interim stt.Transcript, show,
 	if w.began.IsZero() && text != "" {
 		w.began = time.Now()
 	}
-	if last := len(w.settled) - 1; last >= 0 && run != 0 && w.settled[last].run == run && w.open == "" {
+	if last := len(w.settled) - 1; last >= 0 && run != 0 && w.settled[last].run == run && w.open == "" && !(transcript.Final() && text == "") {
 		// The run its last final settled carries on, restated whole, as a transcriber that took
 		// the end of a run back does, or its final came again: these are its words now.
 		w.settled = w.settled[:last]
@@ -737,6 +778,33 @@ func (w *spoken) take(utterance int64) (Words, bool) {
 		w.began = time.Time{}
 	}
 	return Words{Text: strings.TrimSpace(strings.Join(texts, " ")), Language: w.language}, true
+}
+
+// flush takes every word gathered of the utterance being heard — settled runs and any open
+// revision alike — for a transcriber session ending before the floor ended the utterance.
+// An in-flight cut waiting for its final is resolved with empty words so its waiter sends
+// nothing, and its utterance number and words are returned for synchronous delivery.
+func (w *spoken) flush() (utterance int64, words Words, resolvedCut, ok bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	utterance = w.utterance
+	if c := w.cut; c != nil {
+		if c.timer != nil {
+			c.timer.Stop()
+		}
+		utterance = c.utterance
+		w.cut = nil
+		resolvedCut = true
+		c.said <- Words{}
+	}
+	text := w.textLocked()
+	if text == "" {
+		return 0, Words{}, resolvedCut, false
+	}
+	words = Words{Text: text, Language: w.language}
+	w.settled, w.open, w.run, w.began = nil, "", 0, time.Time{}
+	w.utterance = utterance + 1
+	return utterance, words, resolvedCut, true
 }
 
 // stray says the transcriber has settled words of the utterance being heard, has nothing

@@ -57,7 +57,7 @@ func (s *RequestKeyMintSuite) gatewayCall(kind auth.Kind, user, key string, with
 				appToken(jwt.MapClaims{"exp": time.Now().Add(24 * time.Hour).Unix()})))
 		}
 	}
-	token := s.proxiedToken(auth.TokenClaims{Kind: kind, UserID: user})
+	token := s.proxiedToken(auth.TokenClaims{Kind: kind, UserID: user, APIKey: key})
 	header := http.Header{"Authorization": {"Bearer " + token}}
 	return &testClient{suite: &s.RouterSuite, header: header, apiKey: key, userID: user}
 }

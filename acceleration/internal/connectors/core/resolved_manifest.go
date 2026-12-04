@@ -38,9 +38,9 @@ type ResolvedManifest struct {
 	// OwnerEmail is the manifest's owner_email: a user-owned connection's first consent must
 	// sign in as the email its app said the owner has.
 	OwnerEmail bool
-	// Sources are the tool sources the connector offers. A ToolSource finds its own by Kind
+	// ToolSources are the tool sources the connector offers. A ToolSource finds its own by Kind
 	// and reads its endpoint from Endpoints under the role the rule names.
-	Sources []SourceRule
+	ToolSources []SourceRule
 	// Channel is the manifest's channel block, or nil when the connector is no inbound
 	// channel. It is the Manifest's own, not a copy, as Client and Scopes are: Reply only reads
 	// it.

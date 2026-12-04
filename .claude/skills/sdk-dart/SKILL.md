@@ -90,7 +90,8 @@ through their store. `Backend.forgetGuest` clears the store and forgets its gues
 after it keeps the token they came with, and a renewal for a guest set before it writes nothing
 back. `Backend.give` holds the app's own client by kind, kept whoever signs in, which `disconnect()`
 never touches. Beside a `customerId` the key is Stream's alone and the router is reached by customer
-id.
+id, with an unsigned token (`Backend.unsignedToken`: `kind`, `app_id`, `user_id`) that only a
+router in `noauth` mode with `DEVELOPMENT=true` reads.
 
 - `chat`: `agents.useChat(client)` and `session.chat()`, which answers the
   conversation's `Channel`, unwatched. A session with no conversation is a `StateError`.
@@ -137,8 +138,10 @@ happens inside `AgentSession`'s own read loop.
 - A frame that cannot be decoded is skipped, not fatal.
 - Closing is idempotent and sends 1000.
 - A handshake carries none of the SDK's headers, neither `X-Stream-Client` nor `User-Agent`
-  (off the web, dart:io sends its own `Dart/<version>`): `package:web_socket` takes no headers,
-  so a socket's credentials, and `X-Stream-Client`, are all in its query.
+  (off the web, dart:io sends its own `Dart/<version>`): `package:web_socket` takes no headers.
+  The token goes as the `stream-auth.<token>` subprotocol beside `stream-agents.v1`
+  (`Backend.socketProtocols`), never in the URL; `api_key` and `X-Stream-Client` are in the
+  query. No `Authorization` header, as JS sends one only from a backend holding the secret.
 - **No automatic reconnection.** `respond` and `tool_result` are not idempotent and the protocol
   has nothing to resume from. `AgentSession.connection` reports `Disconnected(failure)` and the
   caller decides.
@@ -147,7 +150,8 @@ happens inside `AgentSession`'s own read loop.
   `events()` listeners kept) and `start()` tries again. A refused upgrade is dialled once more
   first, with the token it sent dropped, unless the session was closed meanwhile: with no
   status to read (see Errors), every refusal is taken for an expired token, as Kotlin takes a
-  401. A socket of a customer-id router, which sends no token, is dialled once.
+  401. A socket by customer id, whose unsigned token a fresh one would not change, is dialled
+  once.
 - A tool result echoes `request_id` and `turn_id` only when the call carried a `request_id`; a
   bare `turn_id` routes to a path that fails for a persisted session.
 - `StreamAgents.attach` returns once the socket is open, and throws if it cannot;

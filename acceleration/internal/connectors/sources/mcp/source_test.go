@@ -371,7 +371,7 @@ func (s *SourceSuite) binding() core.ResolvedBinding {
 // channels:manage, which its scopes.list never asks for.
 func (s *SourceSuite) unasked() core.ResolvedBinding {
 	binding := s.binding()
-	binding.Manifest.Sources[0].Tools = append(binding.Manifest.Sources[0].Tools,
+	binding.Manifest.ToolSources[0].Tools = append(binding.Manifest.ToolSources[0].Tools,
 		core.ToolRule{Name: contracttest.ToolLarge, NeedsScopes: []string{"channels:read", "channels:manage"}})
 	return binding
 }
@@ -404,7 +404,7 @@ func manifest(endpoint string) core.ResolvedManifest {
 		ConnectorID: "custom_crm",
 		Endpoints:   map[string]string{"mcp": endpoint},
 		Scopes:      core.ScopePolicy{List: []string{"channels:read"}},
-		Sources: []core.SourceRule{{Kind: Kind, Endpoint: "mcp", Tools: []core.ToolRule{
+		ToolSources: []core.SourceRule{{Kind: Kind, Endpoint: "mcp", Tools: []core.ToolRule{
 			{Name: contracttest.ToolEcho, NeedsScopes: []string{"channels:read"}},
 		}}},
 	}

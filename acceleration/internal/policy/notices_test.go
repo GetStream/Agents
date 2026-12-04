@@ -5,6 +5,8 @@ package policy
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -98,6 +100,22 @@ func (s *PolicySuite) TestCrossingLowSendsOneEventAcrossTwoRouters() {
 		s.EqualValues(5_000_000, *event.Data.ThresholdMicros)
 		s.Equal(usage.DefaultTier, event.Data.Tier)
 	}
+}
+
+func (s *PolicySuite) TestAQueuedWarningWakesWhatSendsIt() {
+	var woken atomic.Int32
+	enforcer := s.billed(func(settings *Settings) {
+		settings.BalanceNotices = NewBalanceNotices(s.store, func() { woken.Add(1) }, slog.Default())
+	})
+	destination := s.streamDestination(s.app)
+	s.warnable(10_000_000, enforcer)
+
+	s.usage().Spend(s.T(), s.org, 6_000_000)
+
+	s.eventually(func() bool { return len(s.queued(destination)) == 1 }, 5*time.Second, 10*time.Millisecond, "the warning is queued")
+	s.eventually(func() bool { return woken.Load() == 1 }, 5*time.Second, 10*time.Millisecond, "the sender is woken")
+	time.Sleep(10 * quick.Fresh)
+	s.EqualValues(1, woken.Load(), "once for the one warning")
 }
 
 func (s *PolicySuite) TestAGrantRearmsTheWarning() {

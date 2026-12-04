@@ -4642,7 +4642,7 @@ pub struct ListAgentConfigsQuery {
 /// The query string `listConnections` takes. A field left `None` is left out.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct ListConnectionsQuery {
-    /// app lists the app's own; user lists those of the user the backend acts for, named by X-Stream-User-Id, or every user's when it names none. Omitted is app.
+    /// app lists the app's own; user lists those of the user named in the backend JWT's user_id claim, or every user's when the claim is omitted. Omitted is app.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub owner_type: Option<String>,
     /// Keeps one connector's.

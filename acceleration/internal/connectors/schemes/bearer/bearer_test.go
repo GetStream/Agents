@@ -139,7 +139,7 @@ name: Acme
 endpoints:
   mcp: https://mcp.acme.example/mcp
 schemes: [bearer]
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp` + rules))
 	s.Require().NoError(err)

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -147,9 +148,55 @@ func (*SimulationDeclaration) TransformSchema(_ huma.Registry, schema *huma.Sche
 
 // SyncAgentResult is the config a sync left stored.
 type SyncAgentResult struct {
-	Unchanged bool        `json:"unchanged" doc:"True when the hash matched and nothing was written."`
-	Config    AgentConfig `json:"config"`
-	Warnings  []string    `json:"warnings,omitempty" doc:"What was stored but will not work yet, such as a channel line the app has not connected."`
+	Unchanged bool         `json:"unchanged" doc:"True when the hash matched and nothing was written."`
+	Config    AgentConfig  `json:"config"`
+	Warnings  []string     `json:"warnings,omitempty" doc:"What was stored but will not work yet, such as a channel line the app has not connected."`
+	Changes   []SyncChange `json:"changes" required:"false" nullable:"false" doc:"What the sync added, changed or removed, sorted by kind and then name. A first sync adds each part of the directory. Empty when unchanged is true."`
+}
+
+// SyncChange is one part of an agent that a sync wrote.
+type SyncChange struct {
+	Kind   SyncChangeKind   `json:"kind"`
+	Name   string           `json:"name" doc:"The setting as the config names it, the name of the skill or simulation, the source of the knowledge file, or the URL of the page."`
+	Action SyncChangeAction `json:"action"`
+}
+
+func (*SyncChange) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
+	schema.Description = "One part of an agent that a sync added, changed or removed."
+	return schema
+}
+
+// SyncChangeKind is which part of an agent a sync wrote.
+type SyncChangeKind string
+
+const (
+	changedSetting      = "setting"
+	changedSkill        = "skill"
+	changedKnowledge    = "knowledge"
+	changedKnowledgeURL = "knowledge_url"
+	changedSimulation   = "simulation"
+)
+
+func (SyncChangeKind) Schema(registry huma.Registry) *huma.Schema {
+	return namedEnum(registry, "SyncChangeKind",
+		"setting for a field of the config, such as instructions or guardrail. skill, knowledge, "+
+			"knowledge_url and simulation for one item of skills/, knowledge/, knowledge/urls.yaml "+
+			"and simulations/.",
+		changedSetting, changedSkill, changedKnowledge, changedKnowledgeURL, changedSimulation)
+}
+
+// SyncChangeAction is what a sync did to one part of an agent.
+type SyncChangeAction string
+
+const (
+	syncAdded   = "added"
+	syncChanged = "changed"
+	syncRemoved = "removed"
+)
+
+func (SyncChangeAction) Schema(registry huma.Registry) *huma.Schema {
+	return namedEnum(registry, "SyncChangeAction", "What the sync did to the part.",
+		syncAdded, syncChanged, syncRemoved)
 }
 
 type syncAgentRequest struct {
@@ -231,7 +278,7 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 			return nil, err
 		}
 		if !drifted {
-			return &syncAgentResponse{Body: SyncAgentResult{Unchanged: true, Config: agentConfigOf(existing)}}, nil
+			return &syncAgentResponse{Body: SyncAgentResult{Unchanged: true, Config: agentConfigOf(existing), Changes: []SyncChange{}}}, nil
 		}
 	}
 	// Before anything is written, for the same reason as the simulations in syncComplaint.
@@ -369,14 +416,17 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 	// The writes are the agent's work, so a base nothing was written to is made in its region
 	// and one kept in another refuses them.
 	namespace := ""
+	changes := []SyncChange{}
 	if len(documents) > 0 {
 		if s.knowledge == nil {
 			return nil, errNoKnowledge
 		}
 		namespace = name
-		if _, _, err := s.fillKnowledge(ctx, customerID, config.Region, namespace, documents, nil); err != nil {
+		_, _, written, err := s.fillKnowledge(ctx, customerID, config.Region, namespace, documents, nil)
+		if err != nil {
 			return nil, err
 		}
+		changes = append(changes, written...)
 	}
 	if body.KnowledgeUrls != nil && len(*body.KnowledgeUrls) > 0 {
 		if s.pages == nil {
@@ -389,19 +439,32 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 				return nil, err
 			}
 		}
+		subscribed, err := s.pages.List(ctx, customerID, namespace)
+		if err != nil {
+			return nil, err
+		}
+		before := make(map[string]store.KnowledgeURL, len(subscribed))
+		for _, page := range subscribed {
+			before[page.ID] = page
+		}
 		declared := make(map[string]struct{}, len(*body.KnowledgeUrls))
 		for _, page := range *body.KnowledgeUrls {
 			wanted := urls.Subscription{Namespace: namespace, URL: page.Url}
 			wanted.Title = value(page.Title)
 			wanted.Description = value(page.Description)
 			wanted.RefreshHours = value(page.RefreshHours)
-			subscribed, err := s.pages.Add(ctx, customerID, wanted)
+			added, err := s.pages.Add(ctx, customerID, wanted)
 			if errors.Is(err, urls.ErrRefused) {
 				return nil, invalidRequest(err.Error())
 			} else if err != nil {
 				return nil, err
 			}
-			declared[subscribed.ID] = struct{}{}
+			declared[added.ID] = struct{}{}
+			if was, had := before[added.ID]; !had {
+				changes = append(changes, SyncChange{Kind: changedKnowledgeURL, Name: added.URL, Action: syncAdded})
+			} else if was.DeclaredTitle != added.DeclaredTitle || was.Description != added.Description || was.RefreshHours != added.RefreshHours {
+				changes = append(changes, SyncChange{Kind: changedKnowledgeURL, Name: added.URL, Action: syncChanged})
+			}
 		}
 		// The pages declared are the whole of the base's pages, so one subscribed to some
 		// other way, or taken out of the directory, is unsubscribed.
@@ -416,14 +479,17 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 			if err := s.removeKnowledgeURL(ctx, page); err != nil && !errors.Is(err, store.ErrNoKnowledgeURL) {
 				return nil, err
 			}
+			changes = append(changes, SyncChange{Kind: changedKnowledgeURL, Name: page.URL, Action: syncRemoved})
 		}
 	}
 	// The directory is the whole of what its knowledge base holds, so a file taken out of
 	// it is taken out of the base too, including the last one.
 	if s.knowledge != nil && (namespace != "" || existing.KnowledgeNamespace == name) {
-		if err := s.forgetKnowledge(ctx, customerID, name, documents); err != nil {
+		forgotten, err := s.forgetKnowledge(ctx, customerID, name, documents)
+		if err != nil {
 			return nil, err
 		}
+		changes = append(changes, forgotten...)
 	}
 
 	config.Instructions = value(body.Instructions)
@@ -451,18 +517,54 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 		was = agentConfigOf(existing)
 	}
 	synced := auditDiff(was, agentConfigOf(config))
+	settings := synced
+	if !found {
+		// Measured from an agent an empty directory makes, so a new agent lists what its
+		// directory set rather than every default.
+		empty := store.AgentConfig{CustomerID: customerID, Name: name, Mode: store.AgentModeVoice, Region: pricing.DefaultRegion}
+		settings = auditDiff(agentConfigOf(empty), agentConfigOf(config))
+	}
+	for _, change := range settings {
+		// Each skill and knowledge file is a change of its own, and the name never moves.
+		if change.Field == "skills" || change.Field == "knowledge_namespace" || change.Field == "name" {
+			continue
+		}
+		action := SyncChangeAction(syncChanged)
+		if !found || change.Before == nil {
+			action = syncAdded
+		} else if change.After == nil {
+			action = syncRemoved
+		}
+		changes = append(changes, SyncChange{Kind: changedSetting, Name: change.Field, Action: action})
+	}
+	for _, skill := range existing.Skills {
+		if !slices.Contains(named, skill) {
+			changes = append(changes, SyncChange{Kind: changedSkill, Name: skill, Action: syncRemoved})
+		}
+	}
 
 	// The skills and simulations belong to the config, so they are written after it: a new
 	// agent has no id to hang them off until it has been stored.
 	if len(skills) > 0 {
-		if err := s.upsertSkills(ctx, customerID, config.ID, skills); err != nil {
+		moved, err := s.upsertSkills(ctx, customerID, config.ID, skills)
+		if err != nil {
 			return nil, err
+		}
+		// A skill the agent did not name is added even when a row of it was kept from before.
+		for _, skill := range named {
+			if !slices.Contains(existing.Skills, skill) {
+				changes = append(changes, SyncChange{Kind: changedSkill, Name: skill, Action: syncAdded})
+			} else if slices.Contains(moved, skill) {
+				changes = append(changes, SyncChange{Kind: changedSkill, Name: skill, Action: syncChanged})
+			}
 		}
 	}
 	if body.Simulations != nil {
-		if err := s.replaceSimulations(ctx, customerID, config.ID, *body.Simulations); err != nil {
+		replaced, err := s.replaceSimulations(ctx, customerID, config.ID, *body.Simulations)
+		if err != nil {
 			return nil, err
 		}
+		changes = append(changes, replaced...)
 	}
 	// Only over the config as this sync left it: one saved since no longer holds what the
 	// directory says, and is written again by the next sync of it.
@@ -482,7 +584,12 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 		ResourceType: store.AuditAgentConfig, ResourceID: config.ID, ResourceName: config.Name,
 		Action: store.AuditSynced, Changes: synced,
 	})
-	return &syncAgentResponse{Body: SyncAgentResult{Unchanged: false, Config: agentConfigOf(config), Warnings: warnings}}, nil
+	slices.SortFunc(changes, func(a, b SyncChange) int {
+		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Name, b.Name))
+	})
+	return &syncAgentResponse{Body: SyncAgentResult{
+		Unchanged: false, Config: agentConfigOf(config), Warnings: warnings, Changes: changes,
+	}}, nil
 }
 
 // syncComplaint reports what is wrong with the settings a directory declared, if
@@ -547,10 +654,10 @@ func syncComplaint(ctx context.Context, body SyncAgentRequest) (string, bool) {
 
 // replaceSimulations makes the config's simulations exactly the ones declared, finding each
 // by name so its runs stay attached to it.
-func (s *Server) replaceSimulations(ctx context.Context, customerID, configID string, declared []SimulationDeclaration) error {
+func (s *Server) replaceSimulations(ctx context.Context, customerID, configID string, declared []SimulationDeclaration) ([]SyncChange, error) {
 	all, err := s.store.Simulations.Select(ctx, customerID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	stored := map[string]store.Simulation{}
 	for _, simulation := range all {
@@ -559,6 +666,7 @@ func (s *Server) replaceSimulations(ctx context.Context, customerID, configID st
 		}
 	}
 
+	var changes []SyncChange
 	for _, declaration := range declared {
 		simulation := simulationpayload.SimulationRequest{
 			Name:         declaration.Name,
@@ -580,21 +688,26 @@ func (s *Server) replaceSimulations(ctx context.Context, customerID, configID st
 		if ok {
 			simulation.ID = existing.ID
 			if err := s.store.Simulations.Update(ctx, &simulation); err != nil {
-				return err
+				return nil, err
+			}
+			if len(auditDiff(simulationpayload.SimulationOf(existing), simulationpayload.SimulationOf(simulation))) > 0 {
+				changes = append(changes, SyncChange{Kind: changedSimulation, Name: simulation.Name, Action: syncChanged})
 			}
 			continue
 		}
 		if err := s.store.Simulations.Insert(ctx, &simulation); err != nil {
-			return err
+			return nil, err
 		}
+		changes = append(changes, SyncChange{Kind: changedSimulation, Name: simulation.Name, Action: syncAdded})
 	}
 
 	for _, simulation := range stored {
 		if err := s.store.Simulations.Delete(ctx, customerID, simulation.ID); err != nil {
-			return err
+			return nil, err
 		}
+		changes = append(changes, SyncChange{Kind: changedSimulation, Name: simulation.Name, Action: syncRemoved})
 	}
-	return nil
+	return changes, nil
 }
 
 func simulationsOf(list *[]SimulationDeclaration) []SimulationDeclaration {
@@ -704,7 +817,7 @@ func documentsOf(list *[]KnowledgeDocument) []KnowledgeDocument {
 	return *list
 }
 
-func (s *Server) upsertSkills(ctx context.Context, customerID, configID string, skills []SkillRequest) error {
+func (s *Server) upsertSkills(ctx context.Context, customerID, configID string, skills []SkillRequest) ([]string, error) {
 	names := make([]string, 0, len(skills))
 	for _, skill := range skills {
 		names = append(names, strings.TrimSpace(skill.Name))
@@ -712,13 +825,14 @@ func (s *Server) upsertSkills(ctx context.Context, customerID, configID string, 
 
 	stored, err := s.store.Skills.GetByNames(ctx, customerID, configID, names)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	known := map[string]store.Skill{}
 	for _, skill := range stored {
 		known[skill.Name] = skill
 	}
 
+	var moved []string
 	for _, skill := range skills {
 		// The directory names the skill and the config owns it, so the caller does not
 		// repeat the config id per skill and it is filled in here.
@@ -728,22 +842,25 @@ func (s *Server) upsertSkills(ctx context.Context, customerID, configID string, 
 			row.ID = existing.ID
 			row.CreatedAt = existing.CreatedAt
 			if err := s.store.Skills.Update(ctx, &row); err != nil {
-				return err
+				return nil, err
+			}
+			changes := auditDiff(skillOf(existing), skillOf(row))
+			if len(changes) > 0 {
+				moved = append(moved, row.Name)
 			}
 			s.audit(ctx, auditRecord{
 				ResourceType: store.AuditSkill, ResourceID: row.ID, ResourceName: row.Name,
-				AgentID: configID, Action: store.AuditUpdated,
-				Changes: auditDiff(skillOf(existing), skillOf(row)),
+				AgentID: configID, Action: store.AuditUpdated, Changes: changes,
 			})
 			continue
 		}
 		if err := s.store.Skills.Insert(ctx, &row); err != nil {
-			return err
+			return nil, err
 		}
 		s.audit(ctx, auditRecord{
 			ResourceType: store.AuditSkill, ResourceID: row.ID, ResourceName: row.Name,
 			AgentID: configID, Action: store.AuditCreated, Changes: auditDiff(nil, skillOf(row)),
 		})
 	}
-	return nil
+	return moved, nil
 }

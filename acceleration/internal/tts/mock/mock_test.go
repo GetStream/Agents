@@ -109,6 +109,24 @@ func (s *MockTTSSuite) TestBargeInStopsTheRestOfTheUtterance() {
 		"barge-in should not bill the whole utterance")
 }
 
+// The agent counts an utterance as being said until it completes, so one dropped before its
+// final piece that never completed left the agent talking for the rest of the call.
+func (s *MockTTSSuite) TestAnUtteranceInterruptedBeforeItsFinalPieceStillCompletes() {
+	s.Require().NoError(s.provider.Synthesize(tts.Request{ID: "u1", Text: "Which two "}))
+	s.Require().NoError(s.provider.Synthesize(tts.Request{ID: "u1", Text: "do you mean?"}))
+
+	s.Require().NoError(s.provider.Interrupt())
+
+	complete, chunks := s.settled(s.provider)
+	s.Equal("u1", complete.SynthesisID)
+	s.True(complete.Interrupted)
+	s.EqualValues(len("Which two do you mean?"), complete.Characters)
+	s.Empty(chunks, "none of an utterance cut off before its final piece is said")
+	s.Require().NoError(s.provider.Synthesize(tts.Request{ID: "u2", Text: sentence, Final: true}))
+	next, _ := s.settled(s.provider)
+	s.Equal("u2", next.SynthesisID, "the interrupted utterance completed twice")
+}
+
 func (s *MockTTSSuite) TestTextBeforeTheSessionIsOpenIsRefused() {
 	provider, err := New(Options{})
 	s.Require().NoError(err)

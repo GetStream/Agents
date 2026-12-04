@@ -313,12 +313,13 @@ func TestProxyModeHS256(t *testing.T) {
 		Kind:            KindAuthenticated,
 		OrganizationID:  "org-9",
 		AppID:           "app-9",
+		APIKey:          "public-key-1",
 		UserID:          "bob",
 		UsageCategories: []string{"team:alpha", "feature:voice"},
 		ExpiresAt:       time.Now().Add(time.Hour),
 	})
 	require.NoError(t, err)
-	req := httptest.NewRequest(http.MethodGet, "/v1/agents/sessions?api_key=public-key-1", nil)
+	req := httptest.NewRequest(http.MethodGet, "/v1/agents/sessions?api_key=spoofed-query-key", nil)
 	req.Header.Set("Authorization", "Bearer "+tok)
 
 	p, err := a.Authenticate(context.Background(), req)
@@ -331,19 +332,18 @@ func TestProxyModeHS256(t *testing.T) {
 	require.Equal(t, "public-key-1", p.APIKey)
 	require.Equal(t, []string{"feature:voice", "team:alpha"}, p.UsageCategories)
 
-	// Signed api_key claim takes precedence over ?api_key= query param.
-	claimedKeyTok, err := SignTokenHS256("v2", testKeyTwo, TokenClaims{
+	// Unsigned ?api_key= query param is ignored when the proxy JWT omits the api_key claim.
+	noKeyClaimTok, err := SignTokenHS256("v2", testKeyTwo, TokenClaims{
 		Kind:      KindServer,
 		AppID:     "app-9",
-		APIKey:    "signed-key-1",
 		ExpiresAt: time.Now().Add(time.Hour),
 	})
 	require.NoError(t, err)
-	claimedKeyReq := httptest.NewRequest(http.MethodGet, "/v1/agents/sessions?api_key=spoofed-query-key", nil)
-	claimedKeyReq.Header.Set("Authorization", "Bearer "+claimedKeyTok)
-	p, err = a.Authenticate(context.Background(), claimedKeyReq)
+	noKeyClaimReq := httptest.NewRequest(http.MethodGet, "/v1/agents/sessions?api_key=spoofed-query-key", nil)
+	noKeyClaimReq.Header.Set("Authorization", "Bearer "+noKeyClaimTok)
+	p, err = a.Authenticate(context.Background(), noKeyClaimReq)
 	require.NoError(t, err)
-	require.Equal(t, "signed-key-1", p.APIKey)
+	require.Empty(t, p.APIKey)
 
 	// WebSocket upgrade in proxy mode ALSO uses Authorization: Bearer (gateway injects header).
 	wsReq := httptest.NewRequest(http.MethodGet, "/v1/agents/socket?api_key=public-key-1", nil)

@@ -37,10 +37,7 @@ void main() {
       expect(chat.isConnected, isTrue);
       final upgrade = router.upgrades.single;
       expect(upgrade.path, '/v1/agents/sessions/s1/events');
-      expect(upgrade.query, {
-        'decisions': 'false',
-        'X-Stream-Client': streamClient,
-      });
+      expect(upgrade.query, {'decisions': 'false', 'X-Stream-Client': streamClient});
       expect(upgrade.wsToken, Backend.unsignedToken(appId: 'acme', userId: 'ada'));
       await chat.close();
     });

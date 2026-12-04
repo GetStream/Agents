@@ -16,6 +16,7 @@ use Psr\Http\Client\ClientInterface;
 use Psr\Http\Message\RequestFactoryInterface;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\StreamFactoryInterface;
+use Psr\Log\LoggerInterface;
 
 /**
  * The router held once: where it is, who is calling it, and its resources.
@@ -40,12 +41,16 @@ final readonly class Client
     public Teams $teams;
     /** The app's tools, registered once for every agent and run by `runDispatch()`. An agent is offered one only where a tool group of its agent.yaml names it. */
     public Tools $tools;
+    /** Where this client's workers log the tools they run, a tool that throws and how their calls went. */
+    public LoggerInterface $logger;
     private ClientInterface $http;
     private RequestFactoryInterface $requests;
     private StreamFactoryInterface $streams;
 
     /**
      * @param ?Tools $tools the app's tools, shared with a client this one is derived from
+     * @param ?LoggerInterface $logger where workers log what they do; standard error unless
+     *     given, and `new NullLogger()` keeps them quiet
      */
     public function __construct(
         ?Backend $backend = null,
@@ -53,9 +58,11 @@ final readonly class Client
         ?RequestFactoryInterface $requests = null,
         ?StreamFactoryInterface $streams = null,
         ?Tools $tools = null,
+        ?LoggerInterface $logger = null,
     ) {
         $this->backend = $backend ?? new Backend();
         $this->tools = $tools ?? new Tools();
+        $this->logger = $logger ?? new StderrLogger();
         $this->requests = $requests ?? Http::requests();
         $this->streams = $streams ?? Http::streams();
         $this->http = $http ?? Http::client();
@@ -85,7 +92,7 @@ final readonly class Client
 
     public function withBackend(Backend $backend): self
     {
-        return new self($backend, $this->http, $this->requests, $this->streams, $this->tools);
+        return new self($backend, $this->http, $this->requests, $this->streams, $this->tools, $this->logger);
     }
 
     /**
@@ -102,7 +109,8 @@ final readonly class Client
      * Runs the app's tools for every session they are offered to, whoever opened it, until the
      * socket closes or the process is signalled. A tool's own timeout is how long the router
      * waits for one of its calls; without one it waits 30 seconds. A worker that also answers
-     * calls or messages hosts the tools with `Dispatch::host()` instead.
+     * calls or messages hosts the tools with `Dispatch::host()` instead. What it does is logged
+     * to `$logger`.
      *
      *     $client = new Client();
      *     $client->tools->register('lookup', 'Look up an order', $schema, $run);

@@ -761,7 +761,7 @@ func (r *Sessions) Select(ctx context.Context, customerID string, filter Session
 		filter.Order.By = SessionSortLastMessage
 	}
 
-	lists, err := indexedLists(ctx, r.store, indexedSessions, customerID, func(query *bun.SelectQuery) *bun.SelectQuery {
+	lists, err := indexedLists(ctx, r.store, indexedSessions, func(query *bun.SelectQuery) *bun.SelectQuery {
 		query = query.ColumnExpr("?TableColumns").Where("?TableAlias.customer_id = ?", customerID)
 		query = orderSessions(query, filter.Order, "", nil, filter.Cursor)
 		return narrowSessions(query, filter)
@@ -795,7 +795,7 @@ func (r *Sessions) Search(ctx context.Context, customerID, text string, filter S
 	words, args := searchedFor(text)
 	rank := "ts_rank(searchable, " + words + ")"
 	filter.Order = SessionOrder{By: SessionSortRelevance}
-	lists, err := indexedLists(ctx, r.store, indexedSessions, customerID, func(query *bun.SelectQuery) *bun.SelectQuery {
+	lists, err := indexedLists(ctx, r.store, indexedSessions, func(query *bun.SelectQuery) *bun.SelectQuery {
 		query = query.ColumnExpr("?TableColumns").
 			ColumnExpr(rank+" AS rank", args...).
 			Where("?TableAlias.customer_id = ?", customerID).

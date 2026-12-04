@@ -4,6 +4,7 @@ package policy
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -127,6 +128,10 @@ func (s *PolicySuite) limit(limit store.Limit) store.Limit {
 // when the test ends.
 func (s *PolicySuite) newEnforcer(configs *store.Store, logger *slog.Logger, change ...func(*Settings)) *Enforcer {
 	settings := quick
+	if configs != nil {
+		// As cmd/router wires it: warnings go to the store and its stream destinations.
+		settings.BalanceNotices = NewBalanceNotices(configs, nil, cmp.Or(logger, slog.Default()))
+	}
 	for _, apply := range change {
 		apply(&settings)
 	}

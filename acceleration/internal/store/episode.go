@@ -452,7 +452,7 @@ func (r *Episodes) closeCardsWithSessions(ctx context.Context, customerID string
 	if len(ids) == 0 {
 		return nil
 	}
-	lists, err := indexedLists(ctx, r.store, indexedSessions, customerID, func(query *bun.SelectQuery) *bun.SelectQuery {
+	lists, err := indexedLists(ctx, r.store, indexedSessions, func(query *bun.SelectQuery) *bun.SelectQuery {
 		return query.Column("id", "closed_at").
 			Where("?TableAlias.customer_id = ?", customerID).
 			Where("?TableAlias.id IN (?)", bun.In(ids)).

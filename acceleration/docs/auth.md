@@ -72,7 +72,7 @@ sequenceDiagram
     C->>P: Client auth (cookie / IdP JWT / ?api_key= + SDK JWT)<br/>WS: Sec-WebSocket-Protocol: stream-agents.v1, stream-auth.CLIENT_JWT
     P->>P: Verify caller, strip untrusted headers, resolve org/app/kind/user
     P->>P: Mint short-lived HS256 JWT (kid from ROUTER_AUTH_SIGNING_KEYS)
-    P->>R: HTTP or WS Upgrade: Authorization: Bearer PROXY_JWT<br/>(?api_key= kept for usage attribution, stream-auth.* stripped)
+    P->>R: HTTP or WS Upgrade: Authorization: Bearer PROXY_JWT<br/>(api_key signed in JWT claims, stream-auth.* stripped)
     R->>R: Verify HS256 + exp against ROUTER_AUTH_SIGNING_KEYS
     R-->>P: Response / WS stream
     P-->>C: Response / WS stream
@@ -253,7 +253,7 @@ curl -sS "http://localhost:8080/v1/agents/configs" \
 ### 1. HTTP Transport
 
 1. For `api_key` mode, the client sends the public key ID in the `api_key` query parameter (`?api_key=<key_id>`).
-2. For `proxy` mode, the `api_key` query parameter is optional. When present (or signed into the JWT `api_key` claim), the router uses it for usage tracking and logs.
+2. For `proxy` mode, the router reads `api_key` only from the signed JWT `api_key` claim (the unsigned `?api_key=` query parameter is ignored).
 3. For `noauth` mode, the `api_key` query parameter is optional. When absent, the router records `noauth`.
 4. The client sends the JWT in the `Authorization` header with the `Bearer` scheme:
    ```http
@@ -293,7 +293,7 @@ Every Router API JWT is a compact JWS (`<base64url-header>.<base64url-payload>.<
 | `user_id` | string | Conditional | Required for `"authenticated"` and `"guest"`. Must be empty for `"anonymous"`. Optional for `"server"` (set when a backend acts on behalf of a user). |
 | `app_id` | string | Conditional | Required in `proxy` and `noauth` modes. Ignored in `api_key` mode (the DB lookup for `?api_key=` is authoritative). |
 | `organization_id` | string | Conditional | Read from claims in `proxy` and `noauth` modes (recommended on every proxied request). Ignored in `api_key` mode (the DB lookup is authoritative). |
-| `api_key` | string | No | Optional in `proxy` mode. When present, the router prefers this signed claim over `?api_key=` for usage attribution and token minting. |
+| `api_key` | string | No | Optional in `proxy` mode. Carried inside the proxy-signed JWT for usage attribution, logs, and token minting; unsigned `?api_key=` query parameters are ignored in `proxy` mode. |
 | `exp` | number (Unix seconds) | Conditional | Required in `api_key` and `proxy` modes. Optional in `noauth` mode. |
 | `iat` | number (Unix seconds) | No | Recommended on all tokens. |
 | `team` | string | No | 1 to 59 characters matching `[A-Za-z0-9_.-]` (no `:`). The router normalizes it to `team:<name>` inside usage categories. |
@@ -391,7 +391,7 @@ Execute these steps in order for every Router API request:
    - Sign with the active secret from `ROUTER_AUTH_SIGNING_KEYS`.
 6. **Attach upstream headers and forward.**
    - Set `Authorization: Bearer <proxy_jwt>` on the upstream request. This applies to **both** HTTP requests and WebSocket upgrade requests.
-   - Keep `?api_key=` (if present) and `X-Stream-Client` so router usage attribution and audit logs remain accurate.
+   - Include `api_key` in the signed JWT claims (if the caller authenticated with an API key) and forward `X-Stream-Client` so router usage attribution and audit logs remain accurate.
    - Forward the request to the router over your private network and relay the HTTP response or WebSocket frames back to the client.
 
 ### 4. Sync Organizations and Apps to the Router

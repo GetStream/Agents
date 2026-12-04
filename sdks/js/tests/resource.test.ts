@@ -7,6 +7,7 @@ import {
   NoCallError,
   RouterError,
   Session,
+  SocketClosedError,
   type CreateSessionOptions,
   type GuestStore,
   type Schemas,
@@ -174,6 +175,167 @@ describe("sessions", () => {
       "with nothing to say over what it ran with, it is read as it is",
     );
     await held.close();
+  });
+
+  describe("attached with start: false", () => {
+    beforeEach(() => {
+      router.serve("GET", "/v1/agents/sessions/session-4", {
+        body: session({ id: "session-4", conversation_id: "agent:support-4", state: "ended" }),
+      });
+      router.serve("POST", "/v1/agents/sessions/session-4/stop", { status: 204 });
+    });
+
+    it("returns the session before dialling, and start() opens its socket", async () => {
+      const held = await api.agent("docs").sessions.attach("session-4", { start: false });
+
+      assert.equal(held.conversationId, "agent:support-4", "read before any socket");
+      assert.equal(await router.socketWithin(50), undefined, "nothing dialled before start()");
+      assert.deepEqual(held.state.getLatestValue().connection, { kind: "disconnected", reason: "unwatched" });
+      assert.throws(() => held.interrupt(), /has not been started: call start\(\) first/);
+
+      const starting = held.start();
+      assert.equal(held.state.getLatestValue().connection.kind, "connecting");
+      const connection = await router.socket();
+      await starting;
+
+      assert.equal(connection.path, "/v1/agents/sessions/session-4/events");
+      assert.equal(connection.query.get("healthcheck"), "true");
+      assert.equal(held.state.getLatestValue().connection.kind, "connected");
+      await held.start();
+      assert.equal(await router.socketWithin(50), undefined, "a second start() dials nothing");
+      void held.interrupt();
+      assert.deepEqual(await connection.next(), { type: "interrupt" });
+      await held.close();
+    });
+
+    it("stays unwatched with the cause when the socket is refused, and start() tries again", async () => {
+      let refuse = true;
+      router.refuseSockets(() => refuse);
+      const held = await api.agent("docs").sessions.attach("session-4", { start: false, reconnect: false });
+
+      await assert.rejects(() => held.start());
+      const refused = held.state.getLatestValue().connection;
+      assert.equal(refused.kind, "disconnected");
+      assert.equal(refused.kind === "disconnected" && refused.reason, "unwatched");
+      assert.ok(refused.kind === "disconnected" && refused.cause instanceof Error, "says why");
+
+      refuse = false;
+      const starting = held.start();
+      await router.socket();
+      await starting;
+      assert.equal(held.state.getLatestValue().connection.kind, "connected");
+      await held.close();
+    });
+
+    it("lets go of one never started: wait() returns, and start() refuses", async () => {
+      const held = await api.agent("docs").sessions.attach("session-4", { start: false });
+
+      await held.detach();
+      await held.wait();
+      await assert.rejects(() => held.start(), SocketClosedError);
+      assert.equal(held.state.getLatestValue().connection.kind, "disconnected");
+      assert.equal(await router.socketWithin(50), undefined);
+    });
+
+    it("closes one never started over HTTP", async () => {
+      const held = await api.agent("docs").sessions.attach("session-4", { start: false });
+
+      await held.close();
+      await held.wait();
+      assert.equal(router.requestsTo("POST", "/v1/agents/sessions/session-4/stop").length, 1);
+    });
+
+    it("leaves the resume to start(), so it returns before the conversation is carried on", async () => {
+      router.serve("POST", "/v1/agents/sessions/session-4/resume", {
+        body: session({ id: "session-4", conversation_id: "agent:support-4", state: "live" }),
+      });
+      const tools = new Tools().register({ name: "lookup_order", description: "Finds an order", run: () => "found" });
+      const held = await api.agent("docs").sessions.attach("session-4", { tools, tool_timeout_ms: 180_000, start: false });
+
+      assert.equal(router.requestsTo("POST", "/v1/agents/sessions/session-4/resume").length, 0, "not carried on yet");
+      assert.equal(held.state.getLatestValue().session.state, "ended");
+
+      const starting = held.start();
+      await router.socket();
+      await starting;
+      const resumes = router.requestsTo("POST", "/v1/agents/sessions/session-4/resume");
+      assert.equal(resumes.length, 1);
+      assert.deepEqual(resumes[0]?.body, {
+        tool_timeout_ms: 180_000,
+        tools: [{ name: "lookup_order", description: "Finds an order" }],
+      });
+      assert.equal(held.state.getLatestValue().session.state, "live", "takes what the resume answered");
+      await held.close();
+    });
+
+    it("stops one whose resume is under way only once the resume has answered", async () => {
+      let answer: () => void = () => undefined;
+      const answered = new Promise<void>((resolve) => {
+        answer = resolve;
+      });
+      router.serve("POST", "/v1/agents/sessions/session-4/resume", async () => {
+        await answered;
+        return { body: session({ id: "session-4", conversation_id: "agent:support-4", state: "live" }) };
+      });
+      const tools = new Tools().register({ name: "lookup_order", description: "Finds an order", run: () => "found" });
+      const held = await api.agent("docs").sessions.attach("session-4", { tools, start: false });
+
+      const starting = held.start();
+      starting.catch(() => undefined);
+      while (router.requestsTo("POST", "/v1/agents/sessions/session-4/resume").length === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 1));
+      }
+      const closing = held.close();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      assert.equal(router.requestsTo("POST", "/v1/agents/sessions/session-4/stop").length, 0, "not before the resume lands");
+
+      answer();
+      await closing;
+      assert.equal(router.requestsTo("POST", "/v1/agents/sessions/session-4/stop").length, 1);
+      // The socket may open before the stop is answered, and closes with the session.
+      await starting.catch(() => undefined);
+      await held.wait();
+      assert.equal(held.state.getLatestValue().connection.kind, "disconnected");
+    });
+
+    it("ends one never started as let go of when close fails, rather than leaving wait() on a live one", async () => {
+      router.serve("POST", "/v1/agents/sessions/session-4/stop", {
+        status: 500,
+        body: { error: { message: "lost", type: "internal_error" } },
+      });
+      const held = await api.agent("docs").sessions.attach("session-4", { start: false });
+
+      await assert.rejects(() => held.close());
+      await held.wait();
+      const connection = held.state.getLatestValue().connection;
+      assert.equal(connection.kind, "disconnected");
+      assert.equal(connection.kind === "disconnected" && connection.reason, "detached");
+      await assert.rejects(() => held.start(), SocketClosedError);
+    });
+
+    it("still carries an unwatched one on with its tool timeout, start: false being ignored", async () => {
+      router.serve("POST", "/v1/agents/sessions/session-4/resume", {
+        body: session({ id: "session-4", conversation_id: "agent:support-4", state: "live" }),
+      });
+      const held = await api.agent("docs").sessions.attach("session-4", {
+        watch: false,
+        tool_timeout_ms: 180_000,
+        start: false,
+      });
+
+      assert.deepEqual(router.requestsTo("POST", "/v1/agents/sessions/session-4/resume")[0]?.body, {
+        tool_timeout_ms: 180_000,
+      });
+      assert.equal(held.state.getLatestValue().session.state, "live");
+      await held.close();
+    });
+
+    it("has nothing to start when it is not watched", async () => {
+      const held = await api.agent("docs").sessions.attach("session-4", { start: false, watch: false });
+
+      assert.throws(() => held.start(), ConfigurationError);
+      await held.close();
+    });
   });
 
   it("resumes with a tool timeout and its tools by asking the router to carry it on", async () => {

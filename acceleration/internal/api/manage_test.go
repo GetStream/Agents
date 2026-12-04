@@ -160,6 +160,7 @@ func (s *ManageSuite) TestUpsertOrganizationAndAppViaManageAPI() {
 	s.Require().NoError(s.store.GlobalDB().NewSelect().Model(&orgEntries).
 		Where("resource_type = ? AND resource_id = ?", store.AuditOrganization, orgID).Scan(context.Background()))
 	s.Require().Len(orgEntries, 2)
+	s.Empty(orgEntries[0].CustomerID)
 	s.Equal(s.actorID, orgEntries[0].ActorID)
 	s.Equal(store.AuditSourceManage, orgEntries[0].Source)
 
@@ -181,6 +182,20 @@ func (s *ManageSuite) TestUpsertOrganizationAndAppViaManageAPI() {
 		UpsertOrganizationRequest{Name: "Blocked"}, nil))
 	s.Equal(http.StatusForbidden, reader.do(http.MethodPut, "/v1/manage/apps/"+appID,
 		UpsertAppRequest{OrganizationID: orgID, Name: "Blocked"}, nil))
+}
+
+func (s *ManageSuite) TestOrganizationAuditDoesNotLeakToCollidingApp() {
+	collidingID := s.customerID()
+
+	var org ManagedOrganization
+	s.Require().Equal(http.StatusOK, s.staff.do(http.MethodPut, "/v1/manage/organizations/"+collidingID,
+		UpsertOrganizationRequest{Name: "Colliding Org", Tier: "scale"}, &org))
+
+	orgType := AuditResourceType(store.AuditOrganization)
+	var page AuditPage
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/audit/query",
+		AuditQuery{Filter: &AuditFilter{ResourceType: &orgType}}, &page))
+	s.Empty(page.Items, "organization audit rows must not appear in an app's audit query even when org_id == app_id")
 }
 
 func (s *ManageSuite) TestStaffOperationsAreTaggedStaffAndUseManageAuth() {

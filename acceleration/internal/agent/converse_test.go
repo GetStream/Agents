@@ -2104,13 +2104,16 @@ func (s *ConverseSuite) TestWordsThatKeepChangingAreStillWaitedOn() {
 	// Only silence runs the patience out. Somebody who is still talking is finishing their
 	// thought, and asking them what they meant is interrupting them to do it.
 	first := s.settle("could you", s.quiet())
+	// The retry is put off for an hour, so only the new words can put anything to the controller.
+	// A retry that fired during the sleep below would put "could you" again ahead of them, and
+	// the ruling for those old words has nothing left to act on.
 	s.converse.Ruled(harness.Decided{
 		CandidateID: first.ID,
 		Disposition: harness.Wait,
 		Floor:       harness.Continue,
+		Again:       time.Hour,
 	}, s.quiet())
 
-	time.Sleep(2 * testPatience)
 	second := s.settle("could you book", s.quiet())
 	actions := s.converse.Ruled(harness.Decided{
 		CandidateID: second.ID,
@@ -2640,7 +2643,8 @@ func (s *ConverseSuite) TestOnlyTheFirstPauseOfATurnIsItsFirst() {
 	s.True(s.converse.firstPause(again))
 
 	s.converse.Settled(again, s.quiet())
-	s.converse.Ruled(harness.Decided{CandidateID: again.ID, Disposition: harness.Wait, Floor: harness.Continue}, s.quiet())
+	// A retry that fired before the new words would put the old ones to the controller again.
+	s.converse.Ruled(harness.Decided{CandidateID: again.ID, Disposition: harness.Wait, Floor: harness.Continue, Again: time.Hour}, s.quiet())
 	more := s.settle("my number is four one", s.quiet())
 	s.False(s.converse.firstPause(more))
 }

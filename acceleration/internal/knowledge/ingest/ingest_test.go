@@ -145,6 +145,14 @@ func (s *DocumentsSuite) TestAHeadingLimitOfZeroRepeatsNoHeading() {
 	}
 }
 
+func (s *DocumentsSuite) TestAHeadingLimitOfZeroCutsAHeadingThatIsNotUTF8() {
+	content := "# \x80\x80 Refunds\n\n" + strings.Repeat("Refunds take thirty days.\n\n", 200)
+
+	s.NotPanics(func() {
+		Split("refunds.md", content, DefaultChunk, Limits{MinChunk: DefaultLimits.MinChunk, MaxHeading: 0})
+	})
+}
+
 func (s *DocumentsSuite) TestThePassageSizeMultipleStaysInTheLimits() {
 	s.InDelta(2.6, DefaultLimits.SizeMultiple(), 0.05)
 	s.InDelta(5.7, Limits{MinChunk: 500, MaxHeading: 300}.SizeMultiple(), 0.05)
