@@ -16,7 +16,8 @@
   `step.duration` is `step.call.duration`. `ToolCallStepStatus` is removed: compare with the
   `ToolCallStatus` constants, so `running` is `inProgress` or `waiting` and `completed` is
   `success`. Its status also says when a call waits for a person (`waiting`) or was
-  `cancelled`, which `running` and `failed` stood for before.
+  `cancelled`, which `running` and `failed` stood for before. A router from before 2026-11-18,
+  which sends no `tool_call.*` frames, shows no tool steps.
 - `AgentEventKind`, `ToolCallStatus`, `SessionState`, `SessionMode`, `SessionModality`,
   `AgentResponseStatus`, `ResponseItemKind`, `ScheduledTaskState`, `ScheduledTaskCreatedBy`,
   `ScheduledTaskRunTrigger` and `ScheduledTaskRunState` are extension types that implement
