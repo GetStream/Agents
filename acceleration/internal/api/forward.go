@@ -190,10 +190,7 @@ func (s *Server) nodeFor(r *http.Request) (string, bool, error) {
 		if err != nil {
 			s.logger.Warn(logApprovalNodeUnknown,
 				"app_id", customer, "conversation", cid, "error", err)
-			if errors.Is(err, errDirectorySlow) {
-				return "", false, err
-			}
-			return "", false, nil
+			return "", false, directoryRefusal(err)
 		}
 		return address, true, nil
 	}
@@ -217,10 +214,7 @@ func (s *Server) nodeFor(r *http.Request) (string, bool, error) {
 	if err != nil {
 		s.logger.Warn(logSessionNodeUnknown,
 			"app_id", customer, "session", id, "error", err)
-		if errors.Is(err, errDirectorySlow) {
-			return "", false, err
-		}
-		return "", false, nil
+		return "", false, directoryRefusal(err)
 	}
 	if address == "" {
 		return s.homeNode(r.Context(), customer, id)
@@ -228,7 +222,7 @@ func (s *Server) nodeFor(r *http.Request) (string, bool, error) {
 	return address, true, nil
 }
 
-// What a refusal because of a slow directory says in the log, with the id that finds it.
+// What a refusal because of a slow or unreadable directory says in the log, with the id that finds it.
 const (
 	logApprovalNodeUnknown = "could not find out which node is answering in a conversation"
 	logSessionNodeUnknown  = "could not find out which node is running a session"
@@ -239,6 +233,18 @@ const (
 // Answering it here instead would tell the caller that a session another node runs does not exist.
 var errDirectorySlow = unavailable("the node that answers this request could not be found in time: try again shortly")
 
+// errDirectoryUnread refuses a request when the directory could not be read at all, so the request is not answered
+// here as one about a session that does not exist.
+var errDirectoryUnread = unavailable("the node that answers this request could not be found: try again shortly")
+
+// directoryRefusal is what a request is refused with when the directory read that would find its node failed.
+func directoryRefusal(err error) error {
+	if errors.Is(err, errDirectorySlow) {
+		return errDirectorySlow
+	}
+	return errDirectoryUnread
+}
+
 // inDirectoryTime returns what read answers within directoryTimeout, or errDirectorySlow after that,
 // so a Redis that takes a command and never answers does not hold the caller.
 func inDirectoryTime[T any](ctx context.Context, read func(context.Context) (T, error)) (T, error) {
@@ -246,8 +252,10 @@ func inDirectoryTime[T any](ctx context.Context, read func(context.Context) (T, 
 	defer cancel()
 	answer, err := node.InTime(bounded, func() (T, error) { return read(bounded) })
 	// We test err and not bounded.Err(): rueidis sets the deadline on the connection and can give up a
-	// moment before bounded ends (pipe.go, v1.0.79).
-	if errors.Is(err, context.DeadlineExceeded) {
+	// moment before bounded ends (pipe.go, v1.0.79). A dial to Redis still waiting then fails with
+	// os.ErrDeadlineExceeded rather than context.DeadlineExceeded, since Go's connect returns the poller's
+	// error when its deadline fires before the context's own timer (net/fd_unix.go, Go 1.27).
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) {
 		return answer, errDirectorySlow
 	}
 	return answer, err
