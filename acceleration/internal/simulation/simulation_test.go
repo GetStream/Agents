@@ -11,9 +11,11 @@ import (
 
 	"github.com/stretchr/testify/suite"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/llmtest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -465,10 +467,24 @@ func (s *SimulationSuite) TestACaseThatErroredKeepsNothingOfAVendorsAnswer() {
 
 	s.Equal(store.SimulationErrored, kase.State)
 	s.Equal("simulation: could not get a ruling", kase.Error)
+	s.Equal(errcode.InternalError, kase.ErrorCode)
 
 	silent := runner.errored(store.SimulationCase{ID: "case-2"}, "finish the conversation", fmt.Errorf("%w: %w", errNoAnswer, vendor))
 	s.Equal("simulation: the agent did not answer", silent.Error,
 		"the agent's turn failed with the vendor's answer, which stays in the log")
+	s.Equal(errcode.ModelFailed, silent.ErrorCode, "the agent gave no answer, as a run that gets none says")
+}
+
+// Defect: a case the credit ran out on stored as a failure of the router, so the customer never
+// learns to top up.
+func (s *SimulationSuite) TestACaseStoppedForMoneyKeepsTheMoneyCode() {
+	runner := &Runner{logger: slog.New(slog.DiscardHandler)}
+
+	kase := runner.errored(store.SimulationCase{ID: "case-1"}, "start the caller",
+		fmt.Errorf("simulation: %w", policy.Refusal(errcode.InsufficientCredits, false)))
+
+	s.Equal("simulation: could not start the caller", kase.Error)
+	s.Equal(errcode.InsufficientCredits, kase.ErrorCode)
 }
 
 func (s *SimulationSuite) TestACaseThatErroredForAReasonOfOursSaysIt() {

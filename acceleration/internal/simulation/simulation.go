@@ -24,7 +24,9 @@ import (
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/simulation/tasks"
@@ -226,7 +228,7 @@ func (r *Runner) Start(ctx context.Context, customerID, id string) (store.Simula
 		}, tasks.WithTaskID("simulation:run:"+run.ID)); err != nil &&
 			!errors.Is(err, tasks.ErrTaskIDConflict) && !errors.Is(err, tasks.ErrDuplicateTask) {
 			run.State = store.SimulationErrored
-			run.Error = "could not queue simulation run"
+			run.Error, run.ErrorCode = "could not queue simulation run", errcode.InternalError
 			_ = r.store.SimulationRuns.Finish(context.WithoutCancel(ctx), run)
 			return store.SimulationRun{}, stack.Wrap(err)
 		}
@@ -476,7 +478,7 @@ func (r *Runner) play(
 		// The conversation is still judged on what was said before it stopped. A run that
 		// ran out of turns is a failure with evidence, and only a run with no evidence at
 		// all is an error.
-		kase.Error = r.failed(kase, "finish the conversation", err)
+		kase.Error, kase.ErrorCode = r.failed(kase, "finish the conversation", err)
 		if len(so) == 0 {
 			kase.State = store.SimulationErrored
 			return kase
@@ -645,27 +647,31 @@ func ended(ctx context.Context, run store.SimulationRun) string {
 // that was ruled against.
 func (r *Runner) errored(kase store.SimulationCase, step string, err error) store.SimulationCase {
 	kase.State = store.SimulationErrored
-	kase.Error = r.failed(kase, step, err)
+	kase.Error, kase.ErrorCode = r.failed(kase, step, err)
 	return kase
 }
 
-// told is a failure this package words for whoever reads the case.
-type told struct{ reason string }
+// told is a failure this package words for whoever reads the case, with its code.
+type told struct{ reason, code string }
 
 func (t *told) Error() string { return t.reason }
 
 // errNoAnswer is an agent that said nothing in time. What its turn failed with, if anything,
 // is wrapped after it for the log.
-var errNoAnswer = &told{"simulation: the agent did not answer"}
+var errNoAnswer = &told{reason: "simulation: the agent did not answer", code: errcode.ModelFailed}
 
-// failed logs why a conversation stopped and returns what its case says. Only a told reason
-// is kept: any other error can carry a model vendor's answer, a host or a query.
-func (r *Runner) failed(kase store.SimulationCase, step string, err error) string {
+// failed logs why a conversation stopped and returns what its case says, and its code. Only a
+// told reason is kept: any other error can carry a model vendor's answer, a host or a query. A
+// refusal for money keeps its code, so the customer learns to add credit.
+func (r *Runner) failed(kase store.SimulationCase, step string, err error) (reason, code string) {
 	r.logger.Warn("a simulated conversation stopped", "case", kase.ID, "step", step, "error", store.SafeLogText(err.Error()))
-	if reason, ok := errors.AsType[*told](err); ok {
-		return reason.reason
+	if code := policy.Code(err); code != "" {
+		return "simulation: could not " + step, code
 	}
-	return "simulation: could not " + step
+	if told, ok := errors.AsType[*told](err); ok {
+		return told.reason, told.code
+	}
+	return "simulation: could not " + step, errcode.InternalError
 }
 
 // turnsOf is how many times the caller may speak.

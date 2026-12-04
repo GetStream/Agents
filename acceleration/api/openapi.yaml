@@ -10109,6 +10109,9 @@ components:
           type: string
         error:
           type: string
+        error_code:
+          description: 'The code of error, for a program to branch on: a code of the error envelope, such as model_failed, not_configured or insufficient_credits. Absent when error is absent, and for a conversation recorded before the router kept the code.'
+          type: string
         finished_at:
           format: date-time
           type: string
@@ -10303,6 +10306,9 @@ components:
             $ref: '#/components/schemas/SimulationCase'
           type: array
         error:
+          type: string
+        error_code:
+          description: 'The code of error, for a program to branch on: a code of the error envelope, such as internal_error or unavailable (the router that held the run stopped: run it again). Absent when error is absent, and for a run recorded before the router kept the code.'
           type: string
         failed:
           type: integer
