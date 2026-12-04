@@ -457,6 +457,13 @@ func (s *Server) forwardedMessage(ctx context.Context, origin hookOrigin, event 
 			"channel", event.ChannelID, "stream_app", origin.app, "error", err)
 		return true, true
 	}
+	// A router cannot reach that node, and answered here the message would get a second agent
+	// writing into the conversation. A later try may find the session ended.
+	if errors.Is(err, node.ErrInAnotherShard) {
+		s.logger.Warn("not answering a message in a channel a session in another region answers in",
+			"channel", event.ChannelID, "stream_app", origin.app)
+		return true, false
+	}
 	if err != nil {
 		s.logger.Warn("could not find out which node is answering in a channel",
 			"channel", event.ChannelID, "error", err)
@@ -490,7 +497,8 @@ func (s *Server) forwardedMessage(ctx context.Context, origin hookOrigin, event 
 // customer, among the sessions in the hook's app (origin.owns), by customer as liveSessionOn
 // picks one here: the hook's customer's, and in the deployment's app the customer's the channel
 // names or else the store does. While neither does, it is the only customer's writing as the
-// agent, and store.ErrAmbiguousHook when there are more.
+// agent, and store.ErrAmbiguousHook when there are more. It is node.ErrInAnotherShard when a node
+// of another shard runs that session.
 func (s *Server) answeringNode(ctx context.Context, origin hookOrigin, event messageEvent) (customerID, address string, err error) {
 	if !origin.deployment {
 		address, err = s.directory.NodeByAgent(ctx, origin.customer, origin.app, event.ChannelID)
@@ -500,22 +508,29 @@ func (s *Server) answeringNode(ctx context.Context, origin hookOrigin, event mes
 	if err != nil || len(nodes) == 0 {
 		return "", "", err
 	}
+	// NodesByAgent lists a customer whose node is in another shard with no address.
+	nodeOf := func(customer string) (string, string, error) {
+		if address, listed := nodes[customer]; !listed || address != "" {
+			return customer, address, nil
+		}
+		return customer, "", stack.Wrap(node.ErrInAnotherShard)
+	}
 	if owner, stamped := event.ChannelCustom[conversation.CustomerField]; stamped {
 		customer, _ := owner.(string)
-		return customer, nodes[customer], nil
+		return nodeOf(customer)
 	}
 	owner, known, err := s.storedOwnerOf(ctx, origin, event)
 	if err != nil {
 		return "", "", err
 	}
 	if known {
-		return owner, nodes[owner], nil
+		return nodeOf(owner)
 	}
 	if len(nodes) > 1 {
 		return "", "", store.ErrAmbiguousHook
 	}
-	for customer, address := range nodes {
-		return customer, address, nil
+	for customer := range nodes {
+		return nodeOf(customer)
 	}
 	return "", "", nil
 }

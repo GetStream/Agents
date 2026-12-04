@@ -134,6 +134,23 @@ func (s *CrossShardSessionSuite) TestAnApprovalInAConversationOnlyAnotherCustome
 	s.Empty(carried)
 }
 
+// A message naming no customer, in a channel this customer's session here and another customer's
+// session in another shard both write as the agent on, is answered by neither: it may be the
+// other customer's.
+func (s *CrossShardSessionSuite) TestAMessageNamingNoCustomerIsAnsweredByNeitherWhileTheOtherRunsInAnotherShard() {
+	channel, written := "chat-"+s.utils.uuid(), "is anybody there? "+s.utils.uuid()
+	s.nodeDirectory(s.other, "there", slog.New(slog.DiscardHandler)).
+		Hold(s.T().Context(), "another-customer", 0, s.utils.uuid(), channel, "")
+	s.serverClient.createSession(CreateSessionRequest{
+		AgentId: &channel, Llm: pointerTo("vision/vision-model"), Incognito: pointerTo(true),
+	})
+
+	s.Require().Equal(http.StatusOK, s.signedly("/v1/chat/hooks/stream", writtenTo(channel, `{}`, written)))
+
+	s.Never(func() bool { return s.wasAsked(written) }, 2*time.Second, 10*time.Millisecond,
+		"a channel two customers' sessions write on was answered by one of them")
+}
+
 // endedThere is a chat the node in the other shard opened and ended, whose rows are there.
 func (s *CrossShardSessionSuite) endedThere() string {
 	opened := s.serverClient.on(s.other).createSession(textSession(nil))

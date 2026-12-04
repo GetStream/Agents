@@ -539,8 +539,7 @@ func (d *Directory) ownNode(ctx context.Context, lookup, customerID, ownKey, idK
 // what an arriving message has to be answered by. An agent id is any customer's to choose, so
 // each customer's is held apart, and one customer starting a session as another's agent does not
 // move where the other's messages go. Each app's is held apart too, as a message is answered only
-// in the app it was written in. A node of another shard is not named: the message is answered
-// where it landed.
+// in the app it was written in. It is ErrInAnotherShard when a node of another shard runs it.
 func (d *Directory) NodeByAgent(ctx context.Context, customerID string, app int64, agentID string) (string, error) {
 	entry, err := d.redis.Do(ctx, d.redis.B().Hget().Key(d.writingAsIn+agentID).Field(writerField(customerID, app)).Build()).ToString()
 	if rueidis.IsRedisNil(err) {
@@ -553,18 +552,16 @@ func (d *Directory) NodeByAgent(ctx context.Context, customerID string, app int6
 	if !live {
 		return "", nil
 	}
-	address, err = d.inThisShard(ctx, lookupAgent, address)
-	if errors.Is(err, ErrInAnotherShard) {
-		return "", nil
-	}
-	return address, err
+	return d.inThisShard(ctx, lookupAgent, address)
 }
 
 // NodesByAgent is where the other nodes running the sessions that write as an agent can be
 // reached, by customer, among the sessions admits takes by their customer and Stream app, for a
 // message that names no customer. A customer with sessions in two apps it admits is one entry,
 // either node. This node is never among them: what runs here is what its own sessions say, and a
-// claim of a session that ended here lasts until it lapses. Nor is a node of another shard.
+// claim of a session that ended here lasts until it lapses. A customer whose node is in another
+// shard is there with an empty address: its session still decides who may answer the message,
+// and its node is not dialled.
 func (d *Directory) NodesByAgent(ctx context.Context, agentID string, admits func(customer string, app int64) bool) (map[string]string, error) {
 	entries, err := d.redis.Do(ctx, d.redis.B().Hgetall().Key(d.writingAsIn+agentID).Build()).AsStrMap()
 	if err != nil {
@@ -601,7 +598,7 @@ func (d *Directory) NodesByAgent(ctx context.Context, agentID string, admits fun
 	for i, customerID := range customers {
 		if d.otherShard(shards[i]) {
 			otherShardLookups.WithLabelValues(lookupAgents).Inc()
-			delete(nodes, customerID)
+			nodes[customerID] = ""
 		}
 	}
 	return nodes, nil

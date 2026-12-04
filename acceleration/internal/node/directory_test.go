@@ -1097,8 +1097,9 @@ func (s *DirectorySuite) TestAnotherShardHasNoNode() {
 }
 
 // A session, an agent's writer or a conversation that a node of another shard runs is not
-// carried there: the session and the conversation are said to be elsewhere, so the request about
-// them is refused, and the agent's message is answered here.
+// carried there: each is said to be elsewhere, so the request about it is refused and the message
+// is not answered here. Among the writers for a message naming no customer, that customer is
+// listed with no node to dial, so it still counts for who may answer.
 func (s *DirectorySuite) TestWhatANodeOfAnotherShardRunsIsNotNamed() {
 	s.directoryIn("eu-a:1", "eu").Hold(s.ctx, "acme", 7, "order-42", "support", "messaging:42")
 	us := s.directoryIn("us-a:1", "us")
@@ -1114,10 +1115,12 @@ func (s *DirectorySuite) TestWhatANodeOfAnotherShardRunsIsNotNamed() {
 	address, err = us.NodeByConversation(s.ctx, "acme", "messaging:42")
 	s.Require().ErrorIs(err, ErrInAnotherShard)
 	s.Empty(address)
-	s.Empty(s.writingAs(us, "acme", 7, "support"))
+	address, err = us.NodeByAgent(s.ctx, "acme", 7, "support")
+	s.Require().ErrorIs(err, ErrInAnotherShard)
+	s.Empty(address)
 	nodes, err := us.NodesByAgent(s.ctx, "support", everyApp)
 	s.Require().NoError(err)
-	s.Empty(nodes)
+	s.Equal(map[string]string{"acme": ""}, nodes)
 
 	for lookup, was := range before {
 		s.Equal(was+1, counted(lookup), lookup)
@@ -1160,15 +1163,15 @@ func (s *DirectorySuite) TestWhatANodeOfThisShardRunsIsNamed() {
 	}
 }
 
-// Of the nodes writing as an agent, only those of another shard are left out.
-func (s *DirectorySuite) TestTheNodesWritingAsAnAgentLeaveOutOnlyThoseOfAnotherShard() {
+// Of the nodes writing as an agent, only the addresses of those of another shard are left out.
+func (s *DirectorySuite) TestTheNodesWritingAsAnAgentLeaveOutOnlyTheAddressesOfAnotherShard() {
 	s.directoryIn("eu-a:1", "eu").Hold(s.ctx, "acme", 7, "a", "support", "")
 	s.directoryIn("us-a:1", "us").Hold(s.ctx, "globex", 7, "b", "support", "")
 	s.directoryIn("unsaid:1", "").Hold(s.ctx, "initech", 7, "c", "support", "")
 
 	nodes, err := s.directoryIn("eu-b:1", "eu").NodesByAgent(s.ctx, "support", everyApp)
 	s.Require().NoError(err)
-	s.Equal(map[string]string{"acme": "eu-a:1", "initech": "unsaid:1"}, nodes)
+	s.Equal(map[string]string{"acme": "eu-a:1", "globex": "", "initech": "unsaid:1"}, nodes)
 }
 
 // Reading where a session runs costs a second round trip, for its node's shard, only on a

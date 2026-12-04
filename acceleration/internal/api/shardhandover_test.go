@@ -5,6 +5,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -208,6 +209,19 @@ func (s *ShardHandoverSuite) TestAMessageToAnAgentOfAnotherRegionIsAnsweredHere(
 	s.Require().Equal(http.StatusOK, s.signedly("/v1/chat/hooks/stream", hook))
 
 	s.Equal(channel, s.messaged(s.here, "where it landed").ChannelID)
+	s.idle(s.there, "a message was handed to another shard")
+}
+
+// A conversation a session in another region answers in is not answered here: a router cannot
+// reach that session's node, and an agent here would be a second one writing in the conversation.
+func (s *ShardHandoverSuite) TestAMessageInAConversationRunningInAnotherRegionIsNotAnsweredHere() {
+	channel, hook := s.channelTo("us")
+	s.nodeDirectory(s.other, "there", slog.New(slog.DiscardHandler)).
+		Hold(s.T().Context(), s.customerID(), 0, s.utils.uuid(), channel, "")
+
+	s.Require().Equal(http.StatusOK, s.signedly("/v1/chat/hooks/stream", hook))
+
+	s.idle(s.here, "a message in a conversation running in another region was answered here")
 	s.idle(s.there, "a message was handed to another shard")
 }
 
