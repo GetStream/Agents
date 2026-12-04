@@ -411,11 +411,11 @@ func (b *Bridge) Close() {
 // delivery is not the one that carries them.
 //
 // unread is the messages of the event that the manifest does not read (core.VerifiedEvent.Unread).
-// Their people wrote them all the same, and so did the people whose messages take drops for their
-// kind, such as a tap on a line that takes none. Deliver records all of those in one statement
-// (markInbound) once every message is taken, since Meta batches several people into one delivery
-// and a window the store cannot record must not keep another person's message from being queued.
-// The error then reaches the endpoint, so the provider delivers the event again.
+// A person wrote each of them all the same, and also the messages take drops for their kind, such
+// as a tap on a line that takes none. Deliver records the window of all of those in one statement
+// (markInbound) after every message is taken. It waits because Meta batches several people into one
+// delivery, and a store failure on one person's window must not stop another person's message from
+// being queued. The error then reaches the endpoint, so the provider delivers the event again.
 func (b *Bridge) Deliver(ctx context.Context, app store.ConnectorOAuthClient, messages, unread []core.InboundMessage, unanswered *eventforward.Event) (answered bool, err error) {
 	var forward *store.ChannelInboundForward
 	if unanswered != nil {
@@ -424,7 +424,7 @@ func (b *Bridge) Deliver(ctx context.Context, app store.ConnectorOAuthClient, me
 			forward.HeadersUntil = &unanswered.HeadersUntil
 		}
 	}
-	// A copy, so the dropped messages are not appended into the caller's slice.
+	// slices.Clone keeps the dropped messages out of the caller's slice, since append could write into its spare capacity.
 	recorded := slices.Clone(unread)
 	for _, message := range messages {
 		thread, config, waiting, dropped, err := b.take(ctx, app, &message)
