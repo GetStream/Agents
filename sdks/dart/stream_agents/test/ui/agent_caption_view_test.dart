@@ -125,6 +125,33 @@ void main() {
       expect(fitted, startsWith('…'));
       expect(fitted, endsWith('fourteen'));
       expect(fitted.length, lessThan(longText.length));
+
+      // AgentCaptionStyle.fading renders centered ShaderMask transcript without the dark pill box
+      // and defaults maxLines to 4.
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 240,
+                child: AgentCaptionView(
+                  caption: VoiceCaption(text: longCaption, isUser: false),
+                  style: AgentCaptionStyle.fading,
+                  showSpeaker: false,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      final fadingWidget = tester.widget<AgentCaptionView>(find.byType(AgentCaptionView));
+      expect(fadingWidget.maxLines, 4);
+      expect(find.byType(ShaderMask), findsOneWidget);
+      expect(find.byWidgetPredicate((w) => w is Container && w.decoration != null), findsNothing);
+      final fadingText = tester.widget<Text>(find.byType(Text));
+      expect(fadingText.textAlign, TextAlign.center);
+      expect(fadingText.maxLines, 4);
     });
   });
 }

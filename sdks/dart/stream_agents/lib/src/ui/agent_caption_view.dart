@@ -5,6 +5,15 @@ import 'package:stream_agents/src/state/state.dart';
 
 import 'agent_voice_theme.dart';
 
+/// Visual presentation style for [AgentCaptionView].
+enum AgentCaptionStyle {
+  /// Compact rounded dark pill container holding tail-fitted captions.
+  pill,
+
+  /// Borderless centered multi-line transcript with a smooth vertical fade toward the bottom edge.
+  fading,
+}
+
 /// Closed-caption overlay for spoken agent and user turns.
 ///
 /// Long live transcripts are tail-fitted to [maxLines] using [LayoutBuilder] and [TextPainter] so
@@ -17,7 +26,8 @@ class AgentCaptionView extends StatefulWidget {
   const AgentCaptionView({
     super.key,
     required this.caption,
-    this.maxLines = 2,
+    this.style = AgentCaptionStyle.pill,
+    int? maxLines,
     this.textStyle,
     this.speakerStyle,
     this.backgroundColor,
@@ -26,13 +36,15 @@ class AgentCaptionView extends StatefulWidget {
     this.userLabel = 'You',
     this.agentLabel = 'Agent',
   }) : voice = null,
-       assert(maxLines >= 1, 'maxLines must be at least 1');
+       maxLines = maxLines ?? (style == AgentCaptionStyle.fading ? 4 : 2),
+       assert(maxLines == null || maxLines >= 1, 'maxLines must be at least 1');
 
   /// Creates an [AgentCaptionView] bound directly to [voice]'s [AIVoiceController.caption].
   const AgentCaptionView.controller(
     AIVoiceController this.voice, {
     super.key,
-    this.maxLines = 2,
+    this.style = AgentCaptionStyle.pill,
+    int? maxLines,
     this.textStyle,
     this.speakerStyle,
     this.backgroundColor,
@@ -41,7 +53,8 @@ class AgentCaptionView extends StatefulWidget {
     this.userLabel = 'You',
     this.agentLabel = 'Agent',
   }) : caption = null,
-       assert(maxLines >= 1, 'maxLines must be at least 1');
+       maxLines = maxLines ?? (style == AgentCaptionStyle.fading ? 4 : 2),
+       assert(maxLines == null || maxLines >= 1, 'maxLines must be at least 1');
 
   /// The caption to display when constructed directly.
   final VoiceCaption? caption;
@@ -50,7 +63,12 @@ class AgentCaptionView extends StatefulWidget {
   /// [AgentCaptionView.controller].
   final AIVoiceController? voice;
 
-  /// Maximum number of lines shown for the caption transcript. Defaults to `2`.
+  /// Presentation style for the caption transcript. Defaults to [AgentCaptionStyle.pill].
+  final AgentCaptionStyle style;
+
+  /// Maximum number of lines shown for the caption transcript.
+  ///
+  /// Defaults to `2` for [AgentCaptionStyle.pill] and `4` for [AgentCaptionStyle.fading].
   final int maxLines;
 
   /// Optional override for the caption transcript text style.
@@ -174,24 +192,99 @@ class _AgentCaptionViewState extends State<AgentCaptionView> {
       return const SizedBox.shrink();
     }
 
+    final voiceThemeOverride = AgentVoiceTheme.maybeOf(context);
     final voiceTheme = AgentVoiceTheme.of(context);
     final reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
-    final background =
-        widget.backgroundColor ??
-        voiceTheme.captionBackgroundColor ??
-        Colors.black.withValues(alpha: 0.7);
-    final baseTextStyle =
-        widget.textStyle ??
-        voiceTheme.captionTextStyle ??
-        const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w500);
+    final isFading = widget.style == AgentCaptionStyle.fading;
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+
+    final baseTextStyle = isFading
+        ? (widget.textStyle ??
+              voiceThemeOverride?.captionTextStyle ??
+              TextStyle(color: onSurface, fontSize: 16, fontWeight: FontWeight.w500, height: 1.4))
+        : (widget.textStyle ??
+              voiceTheme.captionTextStyle ??
+              const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w500));
     final effectiveTextStyle = widget.textStyle?.fontStyle != null
         ? baseTextStyle
         : baseTextStyle.copyWith(fontStyle: caption.isUser ? FontStyle.italic : FontStyle.normal);
-    final effectiveSpeakerStyle =
-        widget.speakerStyle ??
-        voiceTheme.captionSpeakerStyle ??
-        const TextStyle(color: Colors.white70, fontSize: 12, fontWeight: FontWeight.w600);
+    final effectiveSpeakerStyle = isFading
+        ? (widget.speakerStyle ??
+              voiceThemeOverride?.captionSpeakerStyle ??
+              TextStyle(
+                color: onSurface.withValues(alpha: 0.65),
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ))
+        : (widget.speakerStyle ??
+              voiceTheme.captionSpeakerStyle ??
+              const TextStyle(color: Colors.white70, fontSize: 12, fontWeight: FontWeight.w600));
     final speakerLabel = caption.isUser ? widget.userLabel : widget.agentLabel;
+
+    final content = LayoutBuilder(
+      builder: (context, constraints) {
+        final textDirection = Directionality.of(context);
+        final textScaler = MediaQuery.textScalerOf(context);
+        final fitted = _tailFor(
+          text: caption.text.trim(),
+          style: effectiveTextStyle,
+          width: constraints.maxWidth,
+          maxLines: widget.maxLines,
+          scaler: textScaler,
+          direction: textDirection,
+        );
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (widget.showSpeaker && speakerLabel.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 2),
+                child: Text(
+                  speakerLabel,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: effectiveSpeakerStyle,
+                ),
+              ),
+            Text(
+              fitted,
+              maxLines: widget.maxLines,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
+              style: effectiveTextStyle,
+            ),
+          ],
+        );
+      },
+    );
+
+    final Widget surface;
+    if (isFading) {
+      surface = Padding(
+        padding: widget.padding ?? const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
+        child: ShaderMask(
+          blendMode: BlendMode.dstIn,
+          shaderCallback: (bounds) => const LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [Color(0xFFFFFFFF), Color(0xFFFFFFFF), Color(0x99FFFFFF), Color(0x33FFFFFF)],
+            stops: [0.0, 0.45, 0.78, 1.0],
+          ).createShader(bounds),
+          child: content,
+        ),
+      );
+    } else {
+      final background =
+          widget.backgroundColor ??
+          voiceTheme.captionBackgroundColor ??
+          Colors.black.withValues(alpha: 0.7);
+      surface = Container(
+        padding: widget.padding ?? const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        decoration: BoxDecoration(color: background, borderRadius: BorderRadius.circular(10)),
+        child: content,
+      );
+    }
 
     return AnimatedOpacity(
       opacity: caption.isVisible ? 1 : 0,
@@ -200,47 +293,7 @@ class _AgentCaptionViewState extends State<AgentCaptionView> {
       child: Semantics(
         liveRegion: caption.isVisible,
         label: widget.showSpeaker ? '$speakerLabel: ${caption.text}' : caption.text,
-        child: Container(
-          padding: widget.padding ?? const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-          decoration: BoxDecoration(color: background, borderRadius: BorderRadius.circular(10)),
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final textDirection = Directionality.of(context);
-              final textScaler = MediaQuery.textScalerOf(context);
-              final fitted = _tailFor(
-                text: caption.text.trim(),
-                style: effectiveTextStyle,
-                width: constraints.maxWidth,
-                maxLines: widget.maxLines,
-                scaler: textScaler,
-                direction: textDirection,
-              );
-              return Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (widget.showSpeaker && speakerLabel.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 2),
-                      child: Text(
-                        speakerLabel,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        textAlign: TextAlign.center,
-                        style: effectiveSpeakerStyle,
-                      ),
-                    ),
-                  Text(
-                    fitted,
-                    maxLines: widget.maxLines,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.center,
-                    style: effectiveTextStyle,
-                  ),
-                ],
-              );
-            },
-          ),
-        ),
+        child: surface,
       ),
     );
   }

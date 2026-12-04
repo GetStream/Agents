@@ -164,5 +164,109 @@ void main() {
         });
       },
     );
+
+    testWidgets(
+      'supports preview controller, topBarBuilder, starterCards, showToolCalls, AgentErrorView, '
+      'AgentMessageList, and AgentComposer',
+      (tester) async {
+        final preview = AISessionController.preview(
+          onSend: (text) async => 'Reply:$text',
+          activeToolCalls: [
+            AgentToolCallUIState(
+              id: 'tc-1',
+              name: 'search_orders',
+              title: 'Searching orders',
+              status: AgentToolCallUIStatus.completed,
+              duration: const Duration(milliseconds: 420),
+            ),
+          ],
+        );
+
+        const starters = [
+          AgentStarter(
+            title: 'Track package',
+            subtitle: 'Check live delivery status',
+            prompt: 'Where is order A-1042?',
+            icon: Icons.local_shipping_outlined,
+          ),
+        ];
+
+        Widget buildChat({bool showToolCalls = true}) => MaterialApp(
+          home: Scaffold(
+            body: AgentChatView(
+              controller: preview,
+              backgroundColor: Colors.transparent,
+              topBarBuilder: (_, snapshot) => Text('TopBar:${snapshot.hasMessages}'),
+              starterCards: starters,
+              showToolCalls: showToolCalls,
+            ),
+          ),
+        );
+
+        await tester.pumpWidget(buildChat(showToolCalls: true));
+        await tester.pump();
+
+        expect(find.text('TopBar:false'), findsOneWidget);
+        expect(find.byType(AgentStarterGrid), findsOneWidget);
+        expect(find.text('Track package'), findsOneWidget);
+        expect(find.text('Searching orders'), findsOneWidget);
+
+        // Toggle showToolCalls: false hides AgentToolCallsPanel.
+        await tester.pumpWidget(buildChat(showToolCalls: false));
+        await tester.pump();
+        expect(find.text('Searching orders'), findsNothing);
+
+        // Tapping a starter card sends starter.prompt and flips snapshot.hasMessages to true.
+        await tester.tap(find.text('Track package'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+
+        expect(find.text('TopBar:true'), findsOneWidget);
+        expect(find.text('Reply:Where is order A-1042?'), findsOneWidget);
+
+        // Standalone AgentMessageList and AgentComposer work outside AgentChatView.
+        var voiceTapped = false;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Column(
+                children: [
+                  Expanded(child: AgentMessageList(controller: preview)),
+                  AgentComposer(controller: preview, onVoicePressed: () => voiceTapped = true),
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(find.text('Reply:Where is order A-1042?'), findsOneWidget);
+        await tester.tap(find.byTooltip('Start voice'));
+        await tester.pump();
+        expect(voiceTapped, isTrue);
+
+        // Initial connection failure renders AgentErrorView and retries cleanly.
+        final failed = AISessionController.preview(
+          isConnected: false,
+          isOffline: true,
+          error: const TransportException('offline'),
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(body: AgentChatView(controller: failed)),
+          ),
+        );
+        await tester.pump();
+
+        expect(find.byType(AgentErrorView), findsOneWidget);
+        await tester.tap(find.text('Retry'));
+        await tester.pump();
+        expect(find.byType(AgentErrorView), findsNothing);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        preview.dispose();
+        failed.dispose();
+      },
+    );
   });
 }
