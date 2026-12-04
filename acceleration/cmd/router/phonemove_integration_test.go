@@ -457,6 +457,21 @@ func (s *PhoneMoveSuite) TestAttachingANumberAttachedEarlierAgainMovesIt() {
 	s.Len(s.twilio.posted(), 1, "a number on the webhook is not written again")
 }
 
+// A region with its own URL moves a number attached earlier there when it is attached again. The
+// region's URL is the one Twilio is given, so it is the one that must be https: here the public
+// URL is not.
+func (s *PhoneMoveSuite) TestAttachingAgainInARegionMovesTheNumberToTheRegionsURL() {
+	number := s.attachedEarlier()
+	regional := s.ready().with(func(m *moverSettings) {
+		m.publicURL, m.callbackURL = "http://router.example.test", "https://region-1.router.example.test"
+	})
+
+	_, err := s.service(regional).Attach(s.ctx, phone.Attachment{CustomerID: s.customer, E164: number})
+
+	s.Require().NoError(err)
+	s.Equal("https://region-1.router.example.test/v1/phone/hooks/twilio", s.twilio.voiceURL(number))
+}
+
 // A run stops at the first number it could not move, naming it, and moves none after it: a
 // password the keyring does not open, a number Twilio does not hold, an update Twilio refused.
 func (s *PhoneMoveSuite) TestARunStopsAtTheFirstNumberItCouldNotMove() {
@@ -597,8 +612,33 @@ func (s *PhoneMoveSuite) TestTheCommandRunsTheChecksOnTheRoutersConfig() {
 	err = dispatchCommand("phone", []string{"move-twilio"}, settings, slog.New(slog.DiscardHandler))
 	s.ErrorContains(err, "ROUTER_PUBLIC_URL")
 
+	settings.RegionPublicURL = "http://region-1.router.example.test"
+	err = dispatchCommand("phone", []string{"move-twilio"}, settings, slog.New(slog.DiscardHandler))
+	s.ErrorContains(err, "must be an https address", "the region's own URL is the one checked")
+
 	s.ErrorContains(dispatchCommand("phone", nil, settings, nil), "move-twilio")
 	s.ErrorContains(dispatchCommand("phone", []string{"move"}, settings, nil), `unknown phone command "move"`)
+}
+
+// With a region's own URL, a number on the public URL's webhook is moved to the webhook on the
+// region's URL. The run moves every number it reads to the region it runs in, whatever app the
+// number is in, so a deployment with several regions runs it with --app in each app's region.
+// A second run moves nothing.
+func (s *PhoneMoveSuite) TestARegionsOwnURLMovesANumberOnThePublicWebhookThere() {
+	number := s.attachedEarlier()
+	s.twilio.point(number, moveTestHookURL, http.MethodPost)
+	regional := s.ready().with(func(m *moverSettings) { m.callbackURL = "https://region-1.router.example.test" })
+
+	out, err := s.move(regional, "--apply")
+
+	s.Require().NoError(err)
+	s.Contains(out, number+"\tapp deployment\tmoved\t")
+	s.Equal("https://region-1.router.example.test/v1/phone/hooks/twilio", s.twilio.voiceURL(number))
+
+	again, err := s.move(regional, "--apply")
+
+	s.Require().NoError(err)
+	s.Contains(again, number+"\tapp deployment\talready moved\t")
 }
 
 // releaseAll gives back every number an earlier test or subtest left held.
@@ -617,6 +657,8 @@ func (s *PhoneMoveSuite) move(settings moverSettings, args ...string) (string, e
 // moverSettings are what a deployment has for its Twilio numbers.
 type moverSettings struct {
 	token, account, publicURL string
+	// callbackURL is the region's own URL, empty for none.
+	callbackURL string
 	// sealed is a deployment with a keyring, of kek.
 	sealed bool
 	kek    string
@@ -673,7 +715,7 @@ func (s *PhoneMoveSuite) serviceOn(db *store.Store, settings moverSettings) *pho
 	}
 	service, err := phone.NewService(phone.ServiceOptions{
 		Registry: registry, Store: db, Stream: phone.NewStreamFromClient(s.chat.Client), Apps: settings.apps, Sealer: sealer,
-		DataKeys: settings.dataKeys, PublicURL: settings.publicURL, Logger: logger,
+		DataKeys: settings.dataKeys, PublicURL: settings.publicURL, CallbackURL: settings.callbackURL, Logger: logger,
 	})
 	s.Require().NoError(err)
 	return service
