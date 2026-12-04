@@ -2,7 +2,6 @@
 package payload
 
 import (
-	"context"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -79,15 +78,11 @@ func (*CreateSessionRequest) TransformSchema(_ huma.Registry, s *huma.Schema) *h
 	return s
 }
 
-// CreateSessionProblems is what is wrong with a new session's request. internal/api sets it,
-// because the rules read the caller. This is a workaround.
-var CreateSessionProblems func(ctx context.Context, r *CreateSessionRequest, prefix *huma.PathBuffer) []error
-
 // Resolve refuses a new session's request before anything is made for it, as Huma runs it
 // after the request is read and before createSession. The session socket reads the same
 // request from its first frame and refuses it by the same rules, so both answer alike.
 func (r *CreateSessionRequest) Resolve(ctx huma.Context, prefix *huma.PathBuffer) []error {
-	return CreateSessionProblems(ctx.Context(), r, prefix)
+	return r.Problems(ctx.Context(), prefix)
 }
 
 // SessionConnectorBinding is the connection a session uses for one of its config's connector

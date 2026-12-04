@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	sessionpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
 )
 
 // SocketSessionSuite covers the socket a voice conversation is held over when there is no
@@ -283,13 +285,13 @@ func (s *SocketSessionSuite) TestAStartFrameForAConversationNobodyHoldsIsAnUnkno
 func (s *SocketSessionSuite) TestADeviceMayNotHandTheSocketAnotherAgentIdentity() {
 	for _, device := range []*testClient{s.client, s.guestClient, s.anonymousClient} {
 		s.Run("user_id/"+string(device.kind), func() {
-			s.assertSocketRefuses(device, map[string]any{"user_id": "someone-else"}, errDeviceAgentUser)
+			s.assertSocketRefuses(device, map[string]any{"user_id": "someone-else"}, sessionpayload.ErrDeviceAgentUser)
 		})
 		s.Run("agent_id/"+string(device.kind), func() {
-			s.assertSocketRefuses(device, map[string]any{"agent_id": "support"}, errDeviceAgentID)
+			s.assertSocketRefuses(device, map[string]any{"agent_id": "support"}, sessionpayload.ErrDeviceAgentID)
 		})
 		s.Run("user_name/"+string(device.kind), func() {
-			s.assertSocketRefuses(device, map[string]any{"user_name": "Your Bank"}, errDeviceAgentUserName)
+			s.assertSocketRefuses(device, map[string]any{"user_name": "Your Bank"}, sessionpayload.ErrDeviceAgentUserName)
 		})
 	}
 }

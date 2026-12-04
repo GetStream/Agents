@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/danielgtaylor/huma/v2"
 	"github.com/stretchr/testify/require"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
@@ -69,4 +70,21 @@ func TestAConfigsTeamTagIsATeamsName(t *testing.T) {
 
 	_, ok = teamTagComplaint(map[string]string{"team": "customer support"}, map[string]string{"team": "customer support"})
 	require.True(t, ok, "a tag the config already held is let through")
+}
+
+func TestATeamRefusalPointsAtTheTeamField(t *testing.T) {
+	var prefix huma.PathBuffer
+	prefix.Push("body")
+	for name, ctx := range map[string]context.Context{"malformed": backendAsking(), "not the signed one": backendAsking("team:sales")} {
+		team := "fin:ance"
+		if name != "malformed" {
+			team = "finance"
+		}
+		problems := (&CreateSessionRequest{Team: &team}).Problems(ctx, &prefix)
+
+		require.Len(t, problems, 1, name)
+		detail, ok := problems[0].(*huma.ErrorDetail)
+		require.True(t, ok, name)
+		require.Equal(t, "body.team", detail.Location, name)
+	}
 }

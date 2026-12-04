@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
+	sessionpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
@@ -23,7 +24,7 @@ func TestADeviceMayNotNameAnotherUserForTheAgentToJoinAndWriteAs(t *testing.T) {
 		failure, refused := refuseSessionRequest(deviceAsking(kind, "alice"), CreateSessionRequest{UserId: new("bob")})
 
 		require.True(t, refused, string(kind))
-		require.Equal(t, errDeviceAgentUser, failure, string(kind))
+		require.Equal(t, sessionpayload.ErrDeviceAgentUser, failure, string(kind))
 	}
 }
 
@@ -31,7 +32,7 @@ func TestAnAnonymousCallerMayNotNameItsOwnClaimedIdForTheAgent(t *testing.T) {
 	failure, refused := refuseSessionRequest(deviceAsking(auth.KindAnonymous, "bob"), CreateSessionRequest{UserId: new("bob")})
 
 	require.True(t, refused, "an anonymous caller's name is a claim nobody checked")
-	require.Equal(t, errDeviceAgentUser, failure)
+	require.Equal(t, sessionpayload.ErrDeviceAgentUser, failure)
 }
 
 func TestASignedInDeviceMayNameItsOwnUserIdForTheAgent(t *testing.T) {
@@ -47,7 +48,7 @@ func TestADeviceMayNotNameTheAgentsId(t *testing.T) {
 		failure, refused := refuseSessionRequest(deviceAsking(kind, "alice"), CreateSessionRequest{AgentId: new("alice")})
 
 		require.True(t, refused, string(kind))
-		require.Equal(t, errDeviceAgentID, failure, string(kind))
+		require.Equal(t, sessionpayload.ErrDeviceAgentID, failure, string(kind))
 	}
 }
 
@@ -56,7 +57,7 @@ func TestADeviceMayNotRenameTheAgentsChatUser(t *testing.T) {
 		CreateSessionRequest{UserName: new("Your Bank")})
 
 	require.True(t, refused)
-	require.Equal(t, errDeviceAgentUserName, failure)
+	require.Equal(t, sessionpayload.ErrDeviceAgentUserName, failure)
 }
 
 // Generated clients fill in the schema defaults, so a device that sends them is let through.
@@ -64,6 +65,16 @@ func TestADeviceSendingTheDefaultAgentIdentityIsLetThrough(t *testing.T) {
 	sent := CreateSessionRequest{
 		UserId: new(session.DefaultUserID), UserName: new(session.DefaultUserName), AgentId: new(""),
 	}
+	for _, kind := range []auth.Kind{auth.KindAuthenticated, auth.KindGuest, auth.KindAnonymous} {
+		_, refused := refuseSessionRequest(deviceAsking(kind, "alice"), sent)
+
+		require.False(t, refused, string(kind))
+	}
+}
+
+// A memory that names no user id reads nobody's memories, so any device may send its app id and filter.
+func TestADeviceSendingMemoryWithoutAUserIdIsLetThrough(t *testing.T) {
+	sent := CreateSessionRequest{Memory: &SessionMemory{AppId: new("web"), Filter: &map[string]string{"company": "acme"}}}
 	for _, kind := range []auth.Kind{auth.KindAuthenticated, auth.KindGuest, auth.KindAnonymous} {
 		_, refused := refuseSessionRequest(deviceAsking(kind, "alice"), sent)
 

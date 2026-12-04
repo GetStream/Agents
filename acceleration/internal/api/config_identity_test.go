@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
+	sessionpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
@@ -190,7 +191,9 @@ func (s *SessionOwnershipSuite) TestADeviceNamingTheAgentsIdentityIsRefusedWhenT
 	name, _ := s.identifiedConfig()
 	guest := s.data.createGuest()
 	for asked, refusal := range map[string]APIError{
-		"agent_id": errDeviceAgentID, "user_id": errDeviceAgentUser, "user_name": errDeviceAgentUserName,
+		"agent_id":  sessionpayload.ErrDeviceAgentID,
+		"user_id":   sessionpayload.ErrDeviceAgentUser,
+		"user_name": sessionpayload.ErrDeviceAgentUserName,
 	} {
 		status, code, message := s.refusedWith(guest, http.MethodPost, "/v1/agents/sessions",
 			map[string]any{"agent": name, asked: "someone-" + s.utils.uuid()})

@@ -14,7 +14,7 @@ import (
 )
 
 // ThreadConversationSuite covers which session is held on a thread channel. A device's agent id is refused before this
-// is asked (errDeviceAgentID), so its half is not reached over HTTP.
+// is asked (sessionpayload.ErrDeviceAgentID), so its half is not reached over HTTP.
 type ThreadConversationSuite struct {
 	RouterSuite
 

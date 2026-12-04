@@ -98,6 +98,17 @@ func TestABackendsCallIdThatWouldBecomeAReservedAgentIdIsRefused(t *testing.T) {
 	require.Contains(t, failure.Message, "(body.call.id: !anon)")
 }
 
+// A voice session that names its own agent id is keyed under that id, so its call id never becomes the agent id.
+func TestABackendsReservedCallIdIsLetThroughWhenTheSessionNamesItsAgentId(t *testing.T) {
+	t.Setenv(reservedIDsSwitch.Env, "true")
+
+	_, refused := refuseSessionRequest(backendAsking(), CreateSessionRequest{
+		Call: &SessionCall{Type: "default", Id: "!anon"}, AgentId: new("support"), StartVoice: new(true),
+	})
+
+	require.False(t, refused)
+}
+
 // Until its switch is on, the change keeps the old answer: the request is let through.
 func TestWithTheSwitchOffAReservedActingForIdOrCallIdIsLetThrough(t *testing.T) {
 	_, refused := refuseSessionRequest(actingFor("!anon"), CreateSessionRequest{
