@@ -9753,8 +9753,7 @@ pub struct PriceChangeInput {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub effective_at: ::std::option::Option<::std::string::String>,
     ///Each replaces its item's entry under its when whole: its cost, its price and every tier of both.
-    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
-    pub entries: ::std::option::Option<::std::vec::Vec<PriceEntryInput>>,
+    pub entries: ::std::vec::Vec<PriceEntryInput>,
     ///1 to 48 characters of a-z, 0-9 and _. The change is named with the UTC time it was made before it.
     pub name: ::std::string::String,
     ///What changed, from what to what. At least one sentence; trimmed, and refused when blank.

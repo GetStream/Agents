@@ -26,10 +26,6 @@ import (
 // idempotencyHeader carries the key a price change is written once under.
 const idempotencyHeader = "Idempotency-Key"
 
-// maxIdempotencyKeyLength is the longest an idempotency key may be, in characters: the usage
-// service's limit, so one key a caller makes fits both.
-const maxIdempotencyKeyLength = 255
-
 // confirmationFactor is how far a price may move before a change must be confirmed: by this
 // factor or more either way, which is a misplaced decimal point rather than a new price.
 const confirmationFactor = 2
@@ -49,7 +45,6 @@ var (
 		Message: "a price change of that name was made this second: send it under another name, or again in a moment"}
 	errPriceChangeInPast = invalidRequest(fmt.Sprintf("effective_at is more than %s ago: a change never "+
 		"rewrites what was already billed. A time up to then is taken as now", store.PriceChangeGrace))
-	errNothingToChange = invalidRequest("a price change sets at least one entry")
 )
 
 // priceListBusyRetry is the wait a write refused with price_list_busy is told to take: about
@@ -83,20 +78,14 @@ func refusedSKU(err error) error {
 	return nil
 }
 
-// checkIdempotencyKey refuses a key the usage service would refuse too: 1 to 255 characters of
-// UTF-8 with no control character. An absent key is refused only when required.
-func checkIdempotencyKey(key string, required bool) error {
-	if key == "" && !required {
+// idempotencyKeyProblem refuses a key the usage service would refuse too: its length is the
+// header's tags, and what is left is UTF-8 with no control character.
+func idempotencyKeyProblem(key string) *huma.ErrorDetail {
+	if utf8.ValidString(key) && !strings.ContainsFunc(key, unicode.IsControl) {
 		return nil
 	}
-	if n := utf8.RuneCountInString(key); n == 0 || n > maxIdempotencyKeyLength {
-		return invalidRequest(fmt.Sprintf("a price change is made once under its %s: 1 to %d characters",
-			idempotencyHeader, maxIdempotencyKeyLength))
-	}
-	if !utf8.ValidString(key) || strings.ContainsFunc(key, unicode.IsControl) {
-		return invalidRequest("the " + idempotencyHeader + " is not UTF-8 or holds a control character")
-	}
-	return nil
+	return invalid(&huma.PathBuffer{}, "header."+idempotencyHeader,
+		"the "+idempotencyHeader+" is not UTF-8 or holds a control character", nil)
 }
 
 // PriceRate is US dollars for every Per units of a meter.
@@ -220,7 +209,7 @@ type PriceChangeInput struct {
 	Reason      string            `json:"reason" minLength:"1" maxLength:"2000" doc:"What changed, from what to what. At least one sentence; trimmed, and refused when blank."`
 	Source      string            `json:"source" minLength:"1" maxLength:"1000" doc:"The vendor's page and the date it was read, or the operator's own decision. Trimmed, and refused when blank."`
 	EffectiveAt *time.Time        `json:"effective_at,omitempty" doc:"When the change takes effect. Absent is now; it may be up to two years ahead, but never more than 5 minutes in the past, and a time up to 5 minutes past is taken as now."`
-	Entries     []PriceEntryInput `json:"entries,omitempty" maxItems:"1000" doc:"Each replaces its item's entry under its when whole: its cost, its price and every tier of both."`
+	Entries     []PriceEntryInput `json:"entries" required:"true" nullable:"false" minItems:"1" maxItems:"1000" doc:"Each replaces its item's entry under its when whole: its cost, its price and every tier of both."`
 	Confirm     bool              `json:"confirm,omitempty" doc:"Required when the preview answers confirmation_required."`
 }
 
@@ -282,13 +271,40 @@ func (*PriceTier) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Sc
 	return schema
 }
 
+// Resolve refuses a change whose own content is wrong: a reason or source of only spaces, a date
+// years ahead, and entries that contradict themselves or each other. What the list in force
+// decides (SKUs, whether the entries make a list) is the handler's. Entries are looked at only
+// once the fields are fine, so a caller fixes one kind of problem at a time.
+func (r *PriceChangeInput) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	var ahead *huma.ErrorDetail
+	if r.EffectiveAt != nil && r.EffectiveAt.After(time.Now().Add(maxEffectiveAhead)) {
+		ahead = invalid(prefix, "effective_at", "effective_at is more than two years ahead", nil)
+	}
+	if found := problems(
+		blankProblem(prefix, "reason", r.Reason, "a price change says why, in reason: it may not be blank"),
+		blankProblem(prefix, "source", r.Source, "a price change says from where, in source: it may not be blank"),
+		ahead,
+	); len(found) > 0 {
+		return found
+	}
+	if refusal := entriesProblem(r.Entries); refusal != nil {
+		return []error{refusal}
+	}
+	return nil
+}
+
+// Resolve refuses a reason of only spaces, which minLength counts as there.
+func (r *CancelPriceChangeInput) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	return problems(blankProblem(prefix, "reason", r.Reason, "a cancel says why, in reason: it may not be blank"))
+}
+
 func (*CancelPriceChangeInput) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
 	schema.AdditionalProperties = false
 	return schema
 }
 
 type getActivePriceListRequest struct {
-	At string `query:"at" format:"date-time" doc:"The moment to read the list at, RFC 3339. Omitted is now."`
+	At optionalParam[time.Time] `query:"at" doc:"The moment to read the list at, RFC 3339. Omitted is now."`
 }
 
 type priceListResponse struct {
@@ -323,14 +339,24 @@ type pricePreviewResponse struct {
 }
 
 type createPriceChangeRequest struct {
-	IdempotencyKey string `header:"Idempotency-Key" doc:"Required: 1 to 255 characters. The change is written once under it."`
+	IdempotencyKey string `header:"Idempotency-Key" required:"true" maxLength:"255" doc:"Required: 1 to 255 characters. The change is written once under it."`
 	Body           PriceChangeInput
 }
 
+// Resolve refuses a key the usage service would refuse.
+func (r *createPriceChangeRequest) Resolve(_ huma.Context) []error {
+	return problems(idempotencyKeyProblem(r.IdempotencyKey))
+}
+
 type cancelPriceChangeRequest struct {
-	Name           string `path:"name" doc:"The change's name."`
-	IdempotencyKey string `header:"Idempotency-Key" doc:"Optional: 1 to 255 characters. A change is cancelled once whatever it says; a cancel sent again changes nothing."`
+	Name           string                `path:"name" doc:"The change's name."`
+	IdempotencyKey optionalParam[string] `header:"Idempotency-Key" maxLength:"255" doc:"Optional: 1 to 255 characters. A change is cancelled once whatever it says; a cancel sent again changes nothing."`
 	Body           CancelPriceChangeInput
+}
+
+// Resolve refuses a key the usage service would refuse.
+func (r *cancelPriceChangeRequest) Resolve(_ huma.Context) []error {
+	return problems(idempotencyKeyProblem(r.IdempotencyKey.Value))
 }
 
 // routedConfig is the routing config of every modality this deployment serves.
@@ -358,12 +384,8 @@ func (s *Server) getActivePriceList(ctx context.Context, request *getActivePrice
 		return nil, errNoPriceList
 	}
 	at := time.Now()
-	if request.At != "" {
-		parsed, err := time.Parse(time.RFC3339Nano, request.At)
-		if err != nil {
-			return nil, invalidRequest("at is not an RFC 3339 time")
-		}
-		at = parsed
+	if named := request.At.ptr(); named != nil {
+		at = *named
 	}
 	snapshot, err := s.store.PriceEntries.At(ctx, at)
 	if err != nil {
@@ -441,14 +463,8 @@ func (s *Server) previewPriceChange(ctx context.Context, request *previewPriceCh
 	if s.store == nil {
 		return nil, errNoPriceList
 	}
-	input, err := normalized(request.Body)
-	if err != nil {
-		return nil, err
-	}
-	writes, err := priceEntryWrites(input)
-	if err != nil {
-		return nil, err
-	}
+	input := normalized(request.Body)
+	writes := priceEntryWrites(input.Entries)
 	before, err := s.store.PriceEntries.Before(ctx, input.EffectiveAt)
 	if errors.Is(err, store.ErrPriceChangeInPast) {
 		return nil, errPriceChangeInPast
@@ -474,17 +490,8 @@ func (s *Server) createPriceChange(ctx context.Context, request *createPriceChan
 	if s.store == nil {
 		return nil, errNoPriceList
 	}
-	if err := checkIdempotencyKey(request.IdempotencyKey, true); err != nil {
-		return nil, err
-	}
-	input, err := normalized(request.Body)
-	if err != nil {
-		return nil, err
-	}
-	writes, err := priceEntryWrites(input)
-	if err != nil {
-		return nil, err
-	}
+	input := normalized(request.Body)
+	writes := priceEntryWrites(input.Entries)
 	actor := managedBy(ctx)
 	change, rows, replayed, err := s.store.PriceChanges.Insert(ctx, store.PriceChangeWrite{
 		Name: input.Name, Reason: input.Reason, Source: input.Source, EffectiveAt: input.EffectiveAt,
@@ -529,13 +536,7 @@ func (s *Server) cancelPriceChange(ctx context.Context, request *cancelPriceChan
 	if s.store == nil {
 		return nil, errNoPriceList
 	}
-	if err := checkIdempotencyKey(request.IdempotencyKey, false); err != nil {
-		return nil, err
-	}
 	reason := strings.TrimSpace(request.Body.Reason)
-	if reason == "" {
-		return nil, invalidRequest("a cancel says why: reason is 1 to 2000 characters")
-	}
 	actor := managedBy(ctx)
 	change, rows, cancelled, err := s.store.PriceChanges.Cancel(ctx, request.Name, reason, actor.ID, actor.Name)
 	switch {
@@ -578,59 +579,56 @@ func confirmationRequired(items []PriceItem) APIError {
 // its year rather than a vendor's announced price.
 const maxEffectiveAhead = 2 * 365 * 24 * time.Hour
 
-// normalized is a change's input as it is checked and stored: its reason and source trimmed.
-// One with either blank, or scheduled further ahead than maxEffectiveAhead, is refused.
-func normalized(input PriceChangeInput) (PriceChangeInput, error) {
+// normalized is a change's input as it is stored: its reason and source trimmed. A blank one
+// never gets here: PriceChangeInput.Resolve refused it.
+func normalized(input PriceChangeInput) PriceChangeInput {
 	input.Reason, input.Source = strings.TrimSpace(input.Reason), strings.TrimSpace(input.Source)
-	if input.Reason == "" || input.Source == "" {
-		return PriceChangeInput{}, invalidRequest("a price change says why, in reason, and from where, in source: neither may be blank")
-	}
-	if input.EffectiveAt != nil && input.EffectiveAt.After(time.Now().Add(maxEffectiveAhead)) {
-		return PriceChangeInput{}, APIError{Type: ErrorTypeInvalidRequest, Code: codeValidationFailed,
-			Message: "effective_at is more than two years ahead"}
-	}
-	return input, nil
+	return input
 }
 
-// priceEntryWrites checks what a change asks for before the database is read: at least one
-// entry, and no entry setting what no column holds, writing an item twice, withdrawing with a
-// rate, a price or a SKU, or a price that is not in the shape of its vendor cost. Whether its
-// entries make a list, and their SKUs, are checked against the list in force.
-func priceEntryWrites(input PriceChangeInput) ([]store.PriceEntryWrite, error) {
-	if len(input.Entries) == 0 {
-		return nil, errNothingToChange
+// priceEntryWrites is what a change's entries write, which PriceChangeInput.Resolve has checked.
+func priceEntryWrites(entries []PriceEntryInput) []store.PriceEntryWrite {
+	writes := make([]store.PriceEntryWrite, 0, len(entries))
+	for _, entry := range entries {
+		writes = append(writes, store.PriceEntryWrite{Entry: pricingEntryOf(entry), Withdrawn: entry.Withdrawn})
 	}
-	writes := make([]store.PriceEntryWrite, 0, len(input.Entries))
+	return writes
+}
+
+// entriesProblem is the refusal of the first entry whose own content is wrong: one setting what
+// no column holds, writing an item twice, withdrawing with a rate, a price or a SKU, or priced
+// out of the shape of its vendor cost. Each keeps the code its operation documents. Whether the
+// entries make a list, and their SKUs, are checked against the list in force.
+func entriesProblem(entries []PriceEntryInput) error {
 	seen := map[string]bool{}
-	for _, entry := range input.Entries {
+	for _, entry := range entries {
 		written := pricingEntryOf(entry)
 		name := prices.Name(written)
 		priced := len(entry.Rates) > 0 || len(entry.Tiers) > 0 || len(entry.Prices) > 0 || len(entry.PriceTiers) > 0
 		switch {
 		case entry.Local:
-			return nil, invalidPrice(name + " sets local: a model is local when the routing config says so")
+			return invalidPrice(name + " sets local: a model is local when the routing config says so")
 		case entry.Version != "":
-			return nil, invalidPrice(name + " sets a version: an entry's version is the change that writes it")
+			return invalidPrice(name + " sets a version: an entry's version is the change that writes it")
 		case seen[name]:
-			return nil, invalidPrice(name + " is in the change twice")
+			return invalidPrice(name + " is in the change twice")
 		case entry.Withdrawn && (entry.Free || priced || entry.SKU != ""):
-			return nil, invalidPrice(name + " is withdrawn and priced at once: a withdrawal carries no rate, price or SKU")
+			return invalidPrice(name + " is withdrawn and priced at once: a withdrawal carries no rate, price or SKU")
 		case entry.Free && (len(entry.Prices) > 0 || len(entry.PriceTiers) > 0):
-			return nil, invalidPrice(name + " is free and has a price: a free entry carries none")
+			return invalidPrice(name + " is free and has a price: a free entry carries none")
 		case !entry.Free && !entry.Withdrawn && len(entry.Rates) == 0:
-			return nil, invalidPrice(name + " has no rates: an entry that is not free sets the vendor's cost in rates and its price in prices")
+			return invalidPrice(name + " has no rates: an entry that is not free sets the vendor's cost in rates and its price in prices")
 		}
 		if !entry.Free && !entry.Withdrawn {
 			if err := pricing.Validate(written); errors.Is(err, pricing.ErrPriceMeters) {
-				return nil, APIError{Type: ErrorTypeInvalidRequest, Code: codePriceMetersMismatch, Message: strings.TrimPrefix(err.Error(), "pricing: ")}
+				return APIError{Type: ErrorTypeInvalidRequest, Code: codePriceMetersMismatch, Message: strings.TrimPrefix(err.Error(), "pricing: ")}
 			} else if errors.Is(err, pricing.ErrPriceTiers) {
-				return nil, APIError{Type: ErrorTypeInvalidRequest, Code: codePriceTiersMismatch, Message: strings.TrimPrefix(err.Error(), "pricing: ")}
+				return APIError{Type: ErrorTypeInvalidRequest, Code: codePriceTiersMismatch, Message: strings.TrimPrefix(err.Error(), "pricing: ")}
 			}
 		}
 		seen[name] = true
-		writes = append(writes, store.PriceEntryWrite{Entry: written, Withdrawn: entry.Withdrawn})
 	}
-	return writes, nil
+	return nil
 }
 
 // withTwins is writes, each of a modality a customer may bring their own key for followed by its

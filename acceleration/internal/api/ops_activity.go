@@ -21,10 +21,7 @@ import (
 const defaultActivityPage = 500
 
 var (
-	errActivityReversed = invalidRequest("to may not be before from")
-	errActivitySpan     = invalidRequest(fmt.Sprintf("from and to may span at most %d days, what is kept", store.ActivityKeepDays))
-	errActivityFilters  = invalidRequest("cursor was handed out for another from, to, org_id or app_id")
-	errActivityText     = func(field string) error { return invalidRequest(field + " is UTF-8 text without a NUL") }
+	errActivityFilters = invalidRequest("cursor was handed out for another from, to, org_id or app_id")
 )
 
 // isActivityText is whether text is one the query reads as it is: bun drops a NUL from a value
@@ -82,6 +79,28 @@ type listActivityRequest struct {
 	Cursor string                `query:"cursor" doc:"The next_cursor of the previous page, sent with the same from, to, org_id and app_id. A cursor sent with others is refused."`
 }
 
+// Resolve refuses a range that runs backwards or past what is kept, and an id the query would
+// read as another.
+func (r *listActivityRequest) Resolve(_ huma.Context) []error {
+	at := &huma.PathBuffer{}
+	var window *huma.ErrorDetail
+	switch {
+	case r.To.Before(r.From):
+		window = invalid(at, "query.to", "to may not be before from", nil)
+	case r.To.Sub(r.From) >= store.ActivityKeepDays*24*time.Hour:
+		window = invalid(at, "query.to", fmt.Sprintf("from and to may span at most %d days, what is kept", store.ActivityKeepDays), nil)
+	}
+	return problems(window, activityTextProblem(at, "org_id", r.OrgId.Value), activityTextProblem(at, "app_id", r.AppId.Value))
+}
+
+// activityTextProblem refuses a filter that is not UTF-8 text without a NUL.
+func activityTextProblem(at *huma.PathBuffer, field, text string) *huma.ErrorDetail {
+	if isActivityText(text) {
+		return nil
+	}
+	return invalid(at, "query."+field, field+" is UTF-8 text without a NUL", nil)
+}
+
 type listActivityResponse struct{ Body ActivityPage }
 
 // listActivity returns a page of what every organization's apps did over a range of UTC days,
@@ -89,18 +108,6 @@ type listActivityResponse struct{ Body ActivityPage }
 func (s *Server) listActivity(ctx context.Context, request *listActivityRequest) (*listActivityResponse, error) {
 	if s.store == nil {
 		return nil, errNoActivity
-	}
-	if request.To.Before(request.From) {
-		return nil, errActivityReversed
-	}
-	if request.To.Sub(request.From) >= store.ActivityKeepDays*24*time.Hour {
-		return nil, errActivitySpan
-	}
-	if !isActivityText(request.OrgId.Value) {
-		return nil, errActivityText("org_id")
-	}
-	if !isActivityText(request.AppId.Value) {
-		return nil, errActivityText("app_id")
 	}
 	filters := activityFilters{
 		From: request.From.Format(time.DateOnly), To: request.To.Format(time.DateOnly),

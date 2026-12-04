@@ -17,13 +17,13 @@ final readonly class PriceChangeInput
         public string $reason,
         // The vendor's page and the date it was read, or the operator's own decision. Trimmed, and refused when blank.
         public string $source,
+        // Each replaces its item's entry under its when whole: its cost, its price and every tier of both.
+        /** @var list<PriceEntryInput> */
+        public array $entries,
         // Required when the preview answers confirmation_required.
         public ?bool $confirm = null,
         // When the change takes effect. Absent is now; it may be up to two years ahead, but never more than 5 minutes...
         public ?\DateTimeImmutable $effectiveAt = null,
-        // Each replaces its item's entry under its when whole: its cost, its price and every tier of both.
-        /** @var list<PriceEntryInput>|null */
-        public ?array $entries = null,
     ) {
     }
 
@@ -36,9 +36,9 @@ final readonly class PriceChangeInput
             name: Json::string($data, 'name'),
             reason: Json::string($data, 'reason'),
             source: Json::string($data, 'source'),
+            entries: array_map(PriceEntryInput::fromArray(...), Json::objects($data, 'entries')),
             confirm: array_key_exists('confirm', $data) && $data['confirm'] !== null ? Json::bool($data, 'confirm') : null,
             effectiveAt: array_key_exists('effective_at', $data) && $data['effective_at'] !== null ? Json::date($data, 'effective_at') : null,
-            entries: array_key_exists('entries', $data) && $data['entries'] !== null ? array_map(PriceEntryInput::fromArray(...), Json::objects($data, 'entries')) : null,
         );
     }
 
@@ -53,14 +53,12 @@ final readonly class PriceChangeInput
         $out['name'] = $this->name;
         $out['reason'] = $this->reason;
         $out['source'] = $this->source;
+        $out['entries'] = array_map(static fn (PriceEntryInput $each): array => $each->toArray(), $this->entries);
         if ($this->confirm !== null) {
             $out['confirm'] = $this->confirm;
         }
         if ($this->effectiveAt !== null) {
             $out['effective_at'] = Json::dateValue($this->effectiveAt);
-        }
-        if ($this->entries !== null) {
-            $out['entries'] = array_map(static fn (PriceEntryInput $each): array => $each->toArray(), $this->entries);
         }
         return $out;
     }

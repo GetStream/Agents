@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strings"
 	"time"
@@ -78,6 +79,25 @@ type ConnectorProviderAppRequest struct {
 	ConfigRefreshToken string `json:"config_refresh_token,omitempty" writeOnly:"true" doc:"The refresh token of an app configuration token a workspace admin generated in Slack's app settings. Required the first time; the router rotates it and keeps the result sealed. Sent again, it replaces the one kept. Never returned."`
 	// settings.allowed_ip_address_ranges: «Maximum 10 items» (https://docs.slack.dev/reference/app-manifest).
 	AllowedIPAddressRanges []string `json:"allowed_ip_address_ranges,omitempty" maxItems:"10" doc:"IP addresses or CIDR ranges the app's tokens work from, at most 10. Left out, they work from anywhere."`
+}
+
+// Resolve refuses an allowed range that is neither an IP address nor a CIDR range, which Slack
+// would refuse after the router had spent a configuration token on the call.
+func (r *ConnectorProviderAppRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	var refused []*huma.ErrorDetail
+	prefix.Push("allowed_ip_address_ranges")
+	defer prefix.Pop()
+	for i, allowed := range r.AllowedIPAddressRanges {
+		if _, err := netip.ParsePrefix(allowed); err == nil {
+			continue
+		}
+		if _, err := netip.ParseAddr(allowed); err != nil {
+			prefix.PushIndex(i)
+			refused = append(refused, invalid(prefix, "", "must be an IP address or a CIDR range", allowed))
+			prefix.Pop()
+		}
+	}
+	return problems(refused...)
 }
 
 func (*ConnectorProviderAppRequest) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
@@ -268,9 +288,9 @@ func (s *Server) setConnectorProviderApp(ctx context.Context, request *providerA
 		RedirectURL:            connectorCallbackURL(public),
 		AllowedIPAddressRanges: request.Body.AllowedIPAddressRanges,
 	}
-	initial, err := slackapps.ManifestFor(manifest, template)
+	initial, err := providerAppManifest(manifest, template)
 	if err != nil {
-		return nil, invalidRequest(err.Error())
+		return nil, err
 	}
 	// The pin of a new record, read before anything is created at Slack.
 	var pin int64
@@ -514,9 +534,9 @@ func (s *Server) applyProviderAppManifest(ctx context.Context, manifest core.Man
 	if manifest.Channel != nil {
 		template.RequestURL = strings.TrimRight(s.publicURL, "/") + providerAppEventsPath + manifest.ID + "/" + appID
 	}
-	applied, err := slackapps.ManifestFor(manifest, template)
+	applied, err := providerAppManifest(manifest, template)
 	if err != nil {
-		return invalidRequest(err.Error())
+		return err
 	}
 	err = s.slackApps.Update(ctx, token, appID, applied)
 	if errors.Is(err, slackapps.ErrAppNotFound) {
@@ -526,6 +546,22 @@ func (s *Server) applyProviderAppManifest(ctx context.Context, manifest core.Man
 		return slackFailure(err)
 	}
 	return nil
+}
+
+// errManifestRefused is what a connector asks of Slack beyond its app manifest's limits. The
+// request's own fields are refused by Resolve and the connector's kind by whyNotManaged, so
+// only the connector's events are left; the cause names this deployment's URLs too, which
+// are the operator's.
+var errManifestRefused = invalidRequest("Slack cannot take an app made from this connector: " +
+	"check that its scopes and events are within Slack's app manifest limits")
+
+// providerAppManifest is the Slack manifest of the connector's app, or errManifestRefused.
+func providerAppManifest(manifest core.Manifest, template slackapps.Template) (slackapps.Manifest, error) {
+	built, err := slackapps.ManifestFor(manifest, template)
+	if err != nil {
+		return slackapps.Manifest{}, errManifestRefused
+	}
+	return built, nil
 }
 
 // deleteOrphan deletes an app Slack created that could not be recorded, so no app is left in
@@ -687,11 +723,15 @@ func slackFailure(err error) error {
 	return err
 }
 
+// errRegistrationNotListed is a record whose registration the connector's latest manifest
+// stopped listing since the handler read it.
+var errRegistrationNotListed = invalidRequest("the connector's client.registration does not list this registration")
+
 // providerAppPutFailure is the answer to a provider app record the store refused.
 func providerAppPutFailure(err error) error {
 	switch {
 	case errors.Is(err, store.ErrOAuthClientRegistrationNotListed):
-		return invalidRequest(err.Error())
+		return errRegistrationNotListed
 	// 409: the request conflicts with the state of the resource (RFC 9110 section 15.5.10).
 	case errors.Is(err, store.ErrOAuthClientRegistration):
 		return conflict("the customer's OAuth client for this connector is of another registration; remove it first")

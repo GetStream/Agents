@@ -156,7 +156,8 @@ func (s *Server) requireStaffKey() func(huma.Context, func(huma.Context)) {
 // as it is when it is printable ASCII without a %, and percent-encoded otherwise, so a name
 // holding a % is always an encoding: one that does not decode to UTF-8 is refused rather
 // than stored as it was sent. It decodes with PathUnescape, which leaves a + alone where
-// QueryUnescape would read a space.
+// QueryUnescape would read a space. It is middleware, not a Resolve: it must refuse before
+// Huma binds, on every management operation, none of which declares these headers.
 func manageActor(ctx huma.Context) (Actor, APIError, bool) {
 	id := strings.TrimSpace(ctx.Header(actorIDHeader))
 	if id == "" || utf8.RuneCountInString(id) > actorIDLimit {

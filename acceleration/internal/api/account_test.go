@@ -418,7 +418,7 @@ func (s *AccountSuite) TestUsageEventsRefuseWhatTheyCannotAnswer() {
 		"app_id=another-app":                                "another app",
 		"scope=organization&user_id=u1":                     "user_id needs app_id",
 		"team=finance&category=support":                     "team or category",
-		"from=2026-10-02T00:00:00Z&to=2026-10-01T00:00:00Z": "to must be after from",
+		"from=2026-10-02T00:00:00Z&to=2026-10-01T00:00:00Z": "must be after from (query.to)",
 	} {
 		status, failure := s.serverClient.failure(http.MethodGet, "/v1/usage/events?"+query, nil)
 		s.Equal(http.StatusBadRequest, status, "%s: %s", query, failure)

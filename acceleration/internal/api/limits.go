@@ -32,7 +32,6 @@ var (
 	errNoLimits    = notConfigured("spend limits are not available: no database configured")
 	errNoSuchLimit = APIError{Type: ErrorTypeNotFound, Code: codeLimitNotFound,
 		Message: "there is no such limit in the organization"}
-	errManageOrganization = invalidRequest("a management call on limits names its organization in organization_id")
 	// errNoSuchApp answers another organization's app as it answers an app that does not
 	// exist, so the answer says nothing of whose it is.
 	errNoSuchApp = notFound("app_id names no app of the organization")
@@ -48,6 +47,19 @@ var (
 	limitKeyID  = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 	limitUserID = regexp.MustCompile(`^[@\w .-]{1,255}$`)
 )
+
+const userIDMessage = "user_id is 1 to 255 characters of A-Z, a-z, 0-9, @, _, ., - and space, as Stream Chat's user ids are"
+
+// validUserID is whether id is one a limit or a user's policy may name.
+func validUserID(id string) bool {
+	return limitUserID.MatchString(id) && usage.IDProblem(id) == ""
+}
+
+// manageOrganizationProblem refuses a management write that names no organization, which
+// minLength counts as there when it is only spaces.
+func manageOrganizationProblem(prefix *huma.PathBuffer, organization string) *huma.ErrorDetail {
+	return blankProblem(prefix, "organization_id", organization, "a management call on limits names its organization")
+}
 
 // LimitSubject is what a limit is on: whose spend it counts.
 type LimitSubject string
@@ -171,6 +183,11 @@ func (*LimitInput) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.S
 	return closed(schema, "A spend limit to create. Every limit is the customer's; an unknown field is refused.")
 }
 
+// Resolve refuses a subject, a level and ids that do not fit together.
+func (i *LimitInput) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	return limitTargetProblems(targetAt{prefix: prefix, keyField: "api_key"}, i.LimitTarget, i.Level)
+}
+
 // ManageLimitInput is a limit staff create for an organization.
 type ManageLimitInput struct {
 	LimitInput
@@ -179,6 +196,11 @@ type ManageLimitInput struct {
 
 func (*ManageLimitInput) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
 	return closed(schema, "A spend limit staff create for an organization, for support. It is the customer's like any other.")
+}
+
+// Resolve is LimitInput's, and refuses an organization named in spaces.
+func (i *ManageLimitInput) Resolve(ctx huma.Context, prefix *huma.PathBuffer) []error {
+	return append(i.LimitInput.Resolve(ctx, prefix), problems(manageOrganizationProblem(prefix, i.OrganizationId))...)
 }
 
 // LimitChange is what an update changes: the amount and the note. What a limit is on never
@@ -269,6 +291,11 @@ func (*LimitResetInput) TransformSchema(_ huma.Registry, schema *huma.Schema) *h
 	return closed(schema, "A reset of one subject's spend for its limits, in the current windows of the intervals named.")
 }
 
+// Resolve refuses ids that are not the subject's own.
+func (i *LimitResetInput) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	return limitTargetProblems(targetAt{prefix: prefix, keyField: "api_key"}, i.LimitTarget, subjectLevel(i.Subject))
+}
+
 // ManageLimitResetInput is a reset staff make for an organization.
 type ManageLimitResetInput struct {
 	LimitResetInput
@@ -277,6 +304,11 @@ type ManageLimitResetInput struct {
 
 func (*ManageLimitResetInput) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
 	return closed(schema, "A reset staff make of one subject's spend for its limits, for support.")
+}
+
+// Resolve is LimitResetInput's, and refuses an organization named in spaces.
+func (i *ManageLimitResetInput) Resolve(ctx huma.Context, prefix *huma.PathBuffer) []error {
+	return append(i.LimitResetInput.Resolve(ctx, prefix), problems(manageOrganizationProblem(prefix, i.OrganizationId))...)
 }
 
 // ListLimitsParams pick the limits a list answers.
@@ -298,9 +330,6 @@ type manageListLimitsRequest struct {
 	OrganizationId string `query:"organization_id" required:"true"`
 }
 
-// maxUsageSubjects is the most subjects one usage read names.
-const maxUsageSubjects = 100
-
 // LimitUsageParams name the subjects a usage read is of: each id the subject has, repeated for
 // several subjects, a list of one going with every subject.
 type LimitUsageParams struct {
@@ -312,21 +341,17 @@ type LimitUsageParams struct {
 	Category []string     `query:"category,explode" maxItems:"100" doc:"The usage category of each subject, for subject category or app_category."`
 }
 
+// lists are the ids the params name, by the parameter that carries them.
+func (p *LimitUsageParams) lists() map[string][]string {
+	return map[string][]string{"app_id": p.AppId, "api_key_id": p.ApiKeyId, "user_id": p.UserId, "team": p.Team, "category": p.Category}
+}
+
 // targets are the subjects the params name, in order: every list of more than one names that
 // many subjects, each taking its place's id, and a list of one goes with every subject.
-func (p *LimitUsageParams) targets() ([]LimitTarget, error) {
-	lists := map[string][]string{"app_id": p.AppId, "api_key_id": p.ApiKeyId, "user_id": p.UserId, "team": p.Team, "category": p.Category}
+func (p *LimitUsageParams) targets() []LimitTarget {
 	count := 1
-	for _, list := range lists {
+	for _, list := range p.lists() {
 		count = max(count, len(list))
-	}
-	if count > maxUsageSubjects {
-		return nil, invalidRequest(fmt.Sprintf("a usage read names at most %d subjects, this one %d", maxUsageSubjects, count))
-	}
-	for _, name := range slices.Sorted(maps.Keys(lists)) {
-		if list := lists[name]; len(list) > 1 && len(list) != count {
-			return nil, invalidRequest(fmt.Sprintf("%s names %d subjects and another list %d: send each list once per subject, or one value for all of them", name, len(list), count))
-		}
 	}
 	at := func(list []string, i int) string {
 		switch len(list) {
@@ -342,7 +367,39 @@ func (p *LimitUsageParams) targets() ([]LimitTarget, error) {
 		targets[i] = LimitTarget{Subject: p.Subject, AppId: at(p.AppId, i), ApiKey: at(p.ApiKeyId, i), UserId: at(p.UserId, i),
 			Team: at(p.Team, i), Category: at(p.Category, i)}
 	}
-	return targets, nil
+	return targets
+}
+
+// Resolve refuses lists that name different numbers of subjects, and the first subject whose
+// ids are not the subject's own.
+func (p *LimitUsageParams) Resolve(_ huma.Context, _ *huma.PathBuffer) []error {
+	query := &huma.PathBuffer{}
+	query.Push("query")
+	lists := p.lists()
+	count := 1
+	for _, list := range lists {
+		count = max(count, len(list))
+	}
+	var uneven []*huma.ErrorDetail
+	for _, name := range slices.Sorted(maps.Keys(lists)) {
+		if n := len(lists[name]); n > 1 && n != count {
+			uneven = append(uneven, invalid(query, name, fmt.Sprintf(
+				"%s names %d subjects and another list %d: send each list once per subject, or one value for all of them", name, n, count), nil))
+		}
+	}
+	if len(uneven) > 0 {
+		return problems(uneven...)
+	}
+	for i, sent := range p.targets() {
+		at := targetAt{prefix: query, keyField: "api_key_id"}
+		if count > 1 {
+			at.subject = i + 1
+		}
+		if found := limitTargetProblems(at, sent, subjectLevel(sent.Subject)); len(found) > 0 {
+			return found
+		}
+	}
+	return nil
 }
 
 type manageLimitUsageRequest struct {
@@ -439,9 +496,6 @@ func (s *Server) registerLimits(api huma.API) {
 			return nil, errNoLimits
 		}
 		organization := strings.TrimSpace(request.Body.OrganizationId)
-		if organization == "" {
-			return nil, errManageOrganization
-		}
 		return s.createLimit(ctx, organization, true, request.Body.LimitInput, s.manageAudit(ctx, organization))
 	})
 
@@ -538,9 +592,6 @@ func (s *Server) registerLimits(api huma.API) {
 			return nil, errNoLimits
 		}
 		organization := strings.TrimSpace(request.Body.OrganizationId)
-		if organization == "" {
-			return nil, errManageOrganization
-		}
 		return s.resetLimitUsage(ctx, organization, true, request.Body.LimitResetInput, s.manageAudit(ctx, organization))
 	})
 }
@@ -601,7 +652,7 @@ func (s *Server) billedOrganization(ctx context.Context) bool { return Organizat
 // apps. The caller's own app is its organization's whatever is recorded, which a request that
 // names another organization can change meanwhile (recordOrganization, Enforcer.Join). An app in
 // no organization (billed false) holds only itself: an organization whose id is the same as the
-// app's is another customer's. The apps a read names, up to maxUsageSubjects, are looked up
+// app's is another customer's. The apps a read names, up to 100, are looked up
 // together.
 func (s *Server) checkLimitApps(ctx context.Context, organization string, billed bool, refs ...usage.SubjectRef) error {
 	own, _ := CustomerFrom(ctx)
@@ -650,79 +701,141 @@ func actorName(audit store.LimitAudit) string {
 	return audit.Source
 }
 
-// target is the subject, the level and the ids a write names, as the table keeps them. A team
-// is kept as the category team:<name>. A refusal names the key by keyField: api_key in a body,
-// api_key_id in a usage read's query.
-func target(sent LimitTarget, level LimitLevel, organization, keyField string) (usage.SubjectRef, store.LimitLevel, error) {
-	ref := usage.SubjectRef{OrganizationID: organization, AppID: strings.TrimSpace(sent.AppId), APIKey: sent.ApiKey, UserID: sent.UserId}
-	if _, team := usage.TeamOf(sent.Category); team {
-		return ref, "", APIError{Type: ErrorTypeInvalidRequest, Code: codeUseTeam,
-			Message: fmt.Sprintf("category %q names a team: send subject team or app_team with team", sent.Category)}
+// targetAt is where a request names a limit's subject, so a refusal locates the field the
+// caller sent: in a body, or in a usage read's query, which names the key api_key_id.
+type targetAt struct {
+	prefix   *huma.PathBuffer
+	keyField string
+	// subject is which one of several a usage read names, counting from 1; 0 for a request
+	// that names one.
+	subject int
+}
+
+// name is what the request calls a field of the subject.
+func (at targetAt) name(field string) string {
+	if field == "api_key" {
+		return at.keyField
 	}
+	return field
+}
+
+func (at targetAt) invalid(field, message string) *huma.ErrorDetail {
+	if at.subject > 0 {
+		message = fmt.Sprintf("subject %d: %s", at.subject, message)
+	}
+	return invalid(at.prefix, at.name(field), message, nil)
+}
+
+// limitTargetProblems is what is wrong with the subject, the level and the ids a request names,
+// which depends on the request alone. level is the one sent, or empty for the level of the most
+// specific id.
+func limitTargetProblems(at targetAt, sent LimitTarget, level LimitLevel) []error {
+	if _, team := usage.TeamOf(sent.Category); team {
+		return []error{APIError{Type: ErrorTypeInvalidRequest, Code: codeUseTeam,
+			Message: fmt.Sprintf("category %q names a team: send subject team or app_team with team", sent.Category)}}
+	}
+	var found []*huma.ErrorDetail
+	add := func(field, message string) { found = append(found, at.invalid(field, message)) }
 	switch sent.Subject {
 	case LimitSubjectTeam, LimitSubjectAppTeam:
 		if sent.Category != "" {
-			return ref, "", invalidRequest("a team's limit names its team in team, not category")
+			add("category", "a team's limit names its team in team, not category")
 		}
-		if err := usage.CheckCategories([]string{usage.TeamPrefix + sent.Team}); err != nil || sent.Team == "" {
-			return ref, "", invalidRequest(fmt.Sprintf("team %q is not 1 to %d characters of A-Z, a-z, 0-9, _ . and -", sent.Team, usage.MaxTeamLength))
+		if sent.Team == "" || usage.CheckCategories([]string{usage.TeamPrefix + sent.Team}) != nil {
+			add("team", fmt.Sprintf("team %q is not 1 to %d characters of A-Z, a-z, 0-9, _ . and -", sent.Team, usage.MaxTeamLength))
 		}
+	case LimitSubjectCategory, LimitSubjectAppCategory:
+		if sent.Team != "" {
+			add("team", "team is for subject team or app_team")
+		}
+		if sent.Category == "" || usage.CheckCategories([]string{sent.Category}) != nil {
+			add("category", fmt.Sprintf("category %q is not 1 to 64 characters of A-Z, a-z, 0-9, _ . : and -", sent.Category))
+		}
+	case LimitSubjectOrganization, LimitSubjectApp, LimitSubjectAPIKey, LimitSubjectUser:
+		if sent.Team != "" {
+			add("team", "team and category are only for a team's or a category's limit")
+		}
+		if sent.Category != "" {
+			add("category", "team and category are only for a team's or a category's limit")
+		}
+	default:
+		// The subject's enum has refused it.
+		return nil
+	}
+	ref := refOf(sent, "")
+	chosen := levelOf(ref, level)
+	if !slices.Contains(store.LimitLevels(ref.Subject), chosen) {
+		add("level", fmt.Sprintf("a limit on %s is not at level %s", sent.Subject, chosen))
+		return problems(found...)
+	}
+	// The ids are the level's: a default names no key or user, and the organization's level no app.
+	for _, id := range []struct {
+		field, value string
+		wanted       bool
+		valid        func(string) (string, bool)
+	}{
+		{"app_id", ref.AppID, chosen != store.LevelOrganization, func(id string) (string, bool) {
+			return "app_id holds a character an id may not, or is over 255 bytes", usage.IDProblem(id) == ""
+		}},
+		{"api_key", ref.APIKey, chosen == store.LevelAPIKey, func(id string) (string, bool) {
+			return at.keyField + " is 1 to 128 characters of A-Z, a-z, 0-9, _ and -, and an origin such as hook:chat is no key", limitKeyID.MatchString(id)
+		}},
+		{"user_id", ref.UserID, chosen == store.LevelUser, func(id string) (string, bool) {
+			return userIDMessage, validUserID(id)
+		}},
+	} {
+		switch {
+		case id.wanted && id.value == "":
+			add(id.field, fmt.Sprintf("a limit on %s at level %s names %s", sent.Subject, chosen, at.name(id.field)))
+		case !id.wanted && id.value != "":
+			add(id.field, fmt.Sprintf("a limit on %s at level %s names no %s", sent.Subject, chosen, at.name(id.field)))
+		case id.value != "":
+			if message, ok := id.valid(id.value); !ok {
+				add(id.field, message)
+			}
+		}
+	}
+	return problems(found...)
+}
+
+// refOf is the subject a request names, as the table keeps it: a team is kept as the category
+// team:<name>. Its ids are those limitTargetProblems has checked.
+func refOf(sent LimitTarget, organization string) usage.SubjectRef {
+	ref := usage.SubjectRef{OrganizationID: organization, AppID: strings.TrimSpace(sent.AppId), APIKey: sent.ApiKey,
+		UserID: sent.UserId, Subject: usage.Subject(sent.Subject)}
+	switch sent.Subject {
+	case LimitSubjectTeam, LimitSubjectAppTeam:
 		ref.Category = usage.TeamPrefix + sent.Team
 		ref.Subject = usage.SubjectCategory
 		if sent.Subject == LimitSubjectAppTeam {
 			ref.Subject = usage.SubjectAppCategory
 		}
 	case LimitSubjectCategory, LimitSubjectAppCategory:
-		if sent.Team != "" {
-			return ref, "", invalidRequest("team is for subject team or app_team")
-		}
-		if err := usage.CheckCategories([]string{sent.Category}); err != nil || sent.Category == "" {
-			return ref, "", invalidRequest(fmt.Sprintf("category %q is not 1 to 64 characters of A-Z, a-z, 0-9, _ . : and -", sent.Category))
-		}
-		ref.Category, ref.Subject = sent.Category, usage.Subject(sent.Subject)
-	case LimitSubjectOrganization, LimitSubjectApp, LimitSubjectAPIKey, LimitSubjectUser:
-		if sent.Team != "" || sent.Category != "" {
-			return ref, "", invalidRequest("team and category are only for a team's or a category's limit")
-		}
-		ref.Subject = usage.Subject(sent.Subject)
-	default:
-		return ref, "", invalidRequest(fmt.Sprintf("subject %q is not one a limit is on", sent.Subject))
+		ref.Category = sent.Category
 	}
-	chosen := store.LimitLevel(level)
-	if chosen == "" {
-		chosen = impliedLevel(ref)
+	return ref
+}
+
+// levelOf is the level sent, or the level of the most specific id the subject names.
+func levelOf(ref usage.SubjectRef, sent LimitLevel) store.LimitLevel {
+	if sent != "" {
+		return store.LimitLevel(sent)
 	}
-	if !slices.Contains(store.LimitLevels(ref.Subject), chosen) {
-		return ref, "", invalidRequest(fmt.Sprintf("a limit on %s is not at level %s", sent.Subject, chosen))
+	return impliedLevel(ref)
+}
+
+// subjectLevel is the level a usage read, a reset or a grant names, whose ids are exactly the
+// subject's own: never a default.
+func subjectLevel(subject LimitSubject) LimitLevel {
+	switch subject {
+	case LimitSubjectApp, LimitSubjectAppCategory, LimitSubjectAppTeam:
+		return LimitLevel(store.LevelApp)
+	case LimitSubjectAPIKey:
+		return LimitLevel(store.LevelAPIKey)
+	case LimitSubjectUser:
+		return LimitLevel(store.LevelUser)
 	}
-	// The ids are the level's: a default names no key or user, and the organization's level no app.
-	wants := map[string]bool{
-		"app_id":  chosen != store.LevelOrganization,
-		"api_key": chosen == store.LevelAPIKey,
-		"user_id": chosen == store.LevelUser,
-	}
-	for name, value := range map[string]string{"app_id": ref.AppID, "api_key": ref.APIKey, "user_id": ref.UserID} {
-		field := name
-		if name == "api_key" {
-			field = keyField
-		}
-		switch {
-		case wants[name] && value == "":
-			return ref, "", invalidRequest(fmt.Sprintf("a limit on %s at level %s names %s", sent.Subject, chosen, field))
-		case !wants[name] && value != "":
-			return ref, "", invalidRequest(fmt.Sprintf("a limit on %s at level %s names no %s", sent.Subject, chosen, field))
-		}
-	}
-	if ref.AppID != "" && usage.IDProblem(ref.AppID) != "" {
-		return ref, "", invalidRequest("app_id holds a character an id may not, or is over 255 bytes")
-	}
-	if ref.APIKey != "" && !limitKeyID.MatchString(ref.APIKey) {
-		return ref, "", invalidRequest(keyField + " is 1 to 128 characters of A-Z, a-z, 0-9, _ and -, and an origin such as hook:chat is no key")
-	}
-	if ref.UserID != "" && (!limitUserID.MatchString(ref.UserID) || usage.IDProblem(ref.UserID) != "") {
-		return ref, "", invalidRequest("user_id is 1 to 255 characters of A-Z, a-z, 0-9, @, _, ., - and space, as Stream Chat's user ids are")
-	}
-	return ref, chosen, nil
+	return LimitLevel(store.LevelOrganization)
 }
 
 // impliedLevel is the level of the most specific id a write names.
@@ -865,14 +978,9 @@ func (s *Server) listLimits(ctx context.Context, organization string, request *L
 }
 
 func (s *Server) createLimit(ctx context.Context, organization string, billed bool, sent LimitInput, audit store.LimitAudit) (*createdLimitResponse, error) {
-	ref, level, err := target(sent.LimitTarget, sent.Level, organization, "api_key")
-	if err != nil {
-		return nil, err
-	}
+	ref := refOf(sent.LimitTarget, organization)
+	level := levelOf(ref, sent.Level)
 	interval := usage.Interval(sent.Interval)
-	if !interval.Valid() {
-		return nil, invalidRequest(fmt.Sprintf("interval %q is not daily, weekly, biweekly or monthly", sent.Interval))
-	}
 	if err := s.checkLimitApps(ctx, organization, billed, ref); err != nil {
 		return nil, err
 	}
@@ -977,32 +1085,11 @@ func (s *Server) deleteLimit(ctx context.Context, organization string, id int64,
 	return nil
 }
 
-// usageTarget is the subject a read or a reset names, whose ids are exactly the subject's own:
-// a usage read is of one subject, never a default.
-func usageTarget(sent LimitTarget, organization, keyField string) (usage.SubjectRef, error) {
-	level := store.LevelOrganization
-	switch sent.Subject {
-	case LimitSubjectApp, LimitSubjectAppCategory, LimitSubjectAppTeam:
-		level = store.LevelApp
-	case LimitSubjectAPIKey:
-		level = store.LevelAPIKey
-	case LimitSubjectUser:
-		level = store.LevelUser
-	}
-	ref, _, err := target(sent, LimitLevel(level), organization, keyField)
-	return ref, err
-}
-
 func (s *Server) limitUsage(ctx context.Context, organization string, billed bool, request *LimitUsageParams) (*subjectUsagesResponse, error) {
-	targets, err := request.targets()
-	if err != nil {
-		return nil, err
-	}
+	targets := request.targets()
 	refs := make([]usage.SubjectRef, len(targets))
 	for i, sent := range targets {
-		if refs[i], err = usageTarget(sent, organization, "api_key_id"); err != nil {
-			return nil, err
-		}
+		refs[i] = refOf(sent, organization)
 	}
 	if err := s.checkLimitApps(ctx, organization, billed, refs...); err != nil {
 		return nil, err
@@ -1122,17 +1209,11 @@ func hardLimitUsage(limits usage.Limits, windows usage.SpendWindows, held policy
 }
 
 func (s *Server) resetLimitUsage(ctx context.Context, organization string, billed bool, sent LimitResetInput, audit store.LimitAudit) (*subjectUsageResponse, error) {
-	ref, err := usageTarget(sent.LimitTarget, organization, "api_key")
-	if err != nil {
-		return nil, err
-	}
+	ref := refOf(sent.LimitTarget, organization)
 	intervals := usage.Intervals
 	if len(sent.Intervals) > 0 {
 		intervals = nil
 		for _, interval := range sent.Intervals {
-			if !usage.Interval(interval).Valid() {
-				return nil, invalidRequest(fmt.Sprintf("interval %q is not daily, weekly, biweekly or monthly", interval))
-			}
 			if !slices.Contains(intervals, usage.Interval(interval)) {
 				intervals = append(intervals, usage.Interval(interval))
 			}

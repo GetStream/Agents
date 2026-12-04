@@ -7901,7 +7901,7 @@ components:
           items:
             $ref: '#/components/schemas/PriceEntryInput'
           maxItems: 1000
-          nullable: true
+          minItems: 1
           type: array
         name:
           description: 1 to 48 characters of a-z, 0-9 and _. The change is named with the UTC time it was made before it.
@@ -7921,6 +7921,7 @@ components:
         - name
         - reason
         - source
+        - entries
       type: object
     PriceChangeKind:
       description: 'What wrote the change: seed is a database''s first load from the router''s price files, release the items a release''s price files had that the database lacked, and api a change made through the management API.'
@@ -23126,8 +23127,10 @@ paths:
         - description: 'Required: 1 to 255 characters. The change is written once under it.'
           in: header
           name: Idempotency-Key
+          required: true
           schema:
             description: 'Required: 1 to 255 characters. The change is written once under it.'
+            maxLength: 255
             type: string
       requestBody:
         content:
@@ -23224,6 +23227,7 @@ paths:
           name: Idempotency-Key
           schema:
             description: 'Optional: 1 to 255 characters. A change is cancelled once whatever it says; a cancel sent again changes nothing.'
+            maxLength: 255
             type: string
       requestBody:
         content:

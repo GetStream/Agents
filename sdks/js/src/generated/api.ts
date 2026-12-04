@@ -9123,7 +9123,7 @@ export type components = {
              */
             readonly effective_at?: string;
             /** @description Each replaces its item's entry under its when whole: its cost, its price and every tier of both. */
-            readonly entries?: readonly components["schemas"]["PriceEntryInput"][] | null;
+            readonly entries: readonly components["schemas"]["PriceEntryInput"][];
             /** @description 1 to 48 characters of a-z, 0-9 and _. The change is named with the UTC time it was made before it. */
             readonly name: string;
             /** @description What changed, from what to what. At least one sentence; trimmed, and refused when blank. */

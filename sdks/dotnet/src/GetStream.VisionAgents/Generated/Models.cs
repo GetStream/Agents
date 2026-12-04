@@ -11608,7 +11608,7 @@ namespace GetStream.VisionAgents.Models
         /// Each replaces its item's entry under its when whole: its cost, its price and every tier of both.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("entries")]
-        public System.Collections.Generic.List<PriceEntryInput>? Entries { get; set; } = default!;
+        public System.Collections.Generic.List<PriceEntryInput> Entries { get; set; } = new System.Collections.Generic.List<PriceEntryInput>();
 
         /// <summary>
         /// 1 to 48 characters of a-z, 0-9 and _. The change is named with the UTC time it was made before it.
