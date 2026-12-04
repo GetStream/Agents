@@ -1191,7 +1191,7 @@ void main() {
     test("reports the router's own words and status, not a status phrase", () async {
       router.answer(
         'GET /v1/agents/sessions/s1',
-        Answer(404, errorJson('not_found', 'session_not_found', 'no such session')),
+        Answer(404, errorJson('not_found', 'not_found', 'no such session')),
       );
 
       await expectLater(
@@ -1234,7 +1234,7 @@ void main() {
     test('a refusal says its status, the router\'s words and the request id to quote', () async {
       router.answer(
         'GET /v1/agents/sessions/s1',
-        Answer(404, errorJson('not_found', 'session_not_found', 'no such session'), {
+        Answer(404, errorJson('not_found', 'not_found', 'no such session'), {
           'X-Request-Id': 'req-7f3a',
         }),
       );

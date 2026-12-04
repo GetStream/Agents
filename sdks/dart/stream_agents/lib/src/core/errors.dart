@@ -63,9 +63,9 @@ final class RouterException extends AgentsException {
   /// router's.
   final String? type;
 
-  /// What went wrong, for a program to branch on: `not_configured`, `validation_failed`,
-  /// `session_not_found` and more as the router adds them, so expect one this SDK does not
-  /// know. Null when the body was not the router's.
+  /// What went wrong. A program branches on it: `not_configured`, `validation_failed`,
+  /// `not_found` and others. The router adds more codes, so expect a code that this SDK does
+  /// not know. Null when the body was not the router's.
   final String? code;
 
   /// Where [code] is explained, as the router wrote it. Null when the body was not the

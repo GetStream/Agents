@@ -8,8 +8,28 @@
 - JavaScript SDK: `session.say()` throws a `ConfigurationError` on a client without the API secret, such as a page, since the router refuses words a device puts in the agent's mouth on the socket and over HTTP alike (#2381). From a page it said nothing before and left the session showing a failure.
 - Kotlin SDK: `chat()`, `channelState()` and `VoiceSession.join()` refuse a Stream Chat or Video client the app handed over with `use` that is still connected as somebody once no user is set, as after `clearUser()`, with `AgentsException.Configuration`; it used to be used as it was, so the conversation was opened and the call joined as the user who signed out. A handed-over client connected as another user than the one set was already refused. An app that hands over its own client and never calls `setUser`, which only a router reached by customer id allows, must call it now (#2908).
 - Kotlin SDK: `AgentSession.say()` is removed. The router refuses `say` from an end user's device (`server_side_only`), so it never worked from the SDK; send `say` from your backend instead (#2934).
+- Kotlin SDK: `ShownToolCall` takes `writtenBy`, who wrote the message showing the call, and `targetUserId`; `decide(call)` refuses a call not on the agent's own reply or waiting for somebody else. A `ShownToolCall` built by hand must now say who wrote it; read it with `shownToolCall()` instead (#2948).
+- Router API and Go SDK: a request for a resource that does not exist gets 404 `not_found`. The router no longer sends the 22 `*_not_found` codes, including `session_not_found`, or `telephony_not_suspended`. A request for a feature that the deployment does not have gets 400 `not_configured`. This code replaces `modality_not_routed` and `billing_not_enabled`. A name that is not a modality gets 400 `validation_failed`. A request that conflicts with the state of a resource gets 409 `conflict` or 409 `no_limit`. `tier_limit_reached` is always a 400. In the generated Go SDK, 9 response types no longer have `JSON404` and `GetJSON404()`. They are `GetAccountResponse`, `ListCreditsResponse`, `ListUsageEventsResponse`, `ListTeamsResponse`, `ListProvidersResponse`, `ListRoutesResponse`, `SearchPhoneNumbersResponse`, `BuyPhoneNumberResponse` and `AnswerConversationToolApprovalResponse` (#2946).
 
 ## New Features
+
+### Kotlin: a conversation in one call, and the voice state from the session
+
+`AIConversationState(session, context, scope)` makes Stream Chat's `AIConversationState` for a session, so an app shows a conversation without writing a transport or a message type of its own:
+
+```kotlin
+val conversation = AIConversationState(session, context, viewModelScope)
+
+Column {
+    AIConversation(state = conversation, modifier = Modifier.weight(1f))
+    ChatComposer(state = conversation)
+}
+```
+
+- `AgentTransport` is the components' `AIConversationTransport` for one session, and `AgentMessage` their `AIMessage`. The transport shows the session's channel, or an incognito session's turns, each reply with the whole of its thinking and, while it is written, the UI its turn streamed; asks with `responses.create`, photos shrunk to 1280 pixels and sent as JPEG data URIs, any other file refused with `AgentsException.Configuration`; says what the agent is doing, and that it could not answer when the model fails (`llm` or `sts`); and stops with `interrupt()`. `transport.approver(signIn)` answers the tools that ask first as the user `setUser` named, from the agent's own reply (`shownToolCall`), falling back to `approvals`; given `signIn`, it offers connector sign-ins and declines them with `declineLogin` on Not now.
+- `VoiceSession.agentState` is what the agent is doing on the call, as `AIVoiceAgentState`, for `AIVoiceGlow` or `AIVoiceWave`.
+- `stream-agents-android-core` now depends on `stream-chat-android-ai-compose` 7.19.0, the first with `AIConversationTransport`, and with it on Jetpack Compose. An app that wrote its own `AgentTransport` and `AgentMessage` keeps building on its own types.
+- `AgentEvent.Kind` names `SpeechStarted` and `SpeechStopped`, which the router sends when a caller starts and stops speaking on a call.
 
 ### Server SDKs: the dispatch worker logs what it does
 

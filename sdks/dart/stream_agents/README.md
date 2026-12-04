@@ -128,7 +128,22 @@ final lookup = AgentTool(
 final session = await agents.agent('support').sessions.create(SessionOptions(tools: [lookup]));
 ```
 
-The agent only sees what the tool returns.
+The agent only sees what the tool returns. A tool that throws tells the model it failed, in the
+error's message (a `StateError`'s without "Bad state:"), cut to 1,024 characters.
+
+A call the router stops waiting for, because its timeout passed or the person interrupted it, is
+cancelled, as is every call still running when the session closes, detaches, is deleted or loses
+its socket. What the tool returns after that is not sent. `AgentTool.isCancelled` says so, and
+`AgentTool.cancelled` completes then, for the tool to end what it waits on:
+
+```dart
+run: (arguments) async {
+  final response = await client.send(
+    http.AbortableRequest('GET', uri, abortTrigger: AgentTool.cancelled),
+  );
+  return response.stream.bytesToString();
+},
+```
 
 Dart has no reflection, so to read the arguments into a class of your own, give the tool its
 `fromJson`. The model is still shown `parameters`; arguments that do not read, such as a missing

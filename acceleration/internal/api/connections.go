@@ -29,10 +29,7 @@ var errConnectorsOff = notConfigured("connections cannot be created: connectors 
 // made, it is another app's, another user's, or it was deleted. One answer, so a guessed id
 // learns nothing (architecture doc, PolicyContract: «a guessed connection id gives
 // not-found»).
-var errNoSuchConnection = APIError{
-	Type: ErrorTypeNotFound, Code: codeConnectionNotFound,
-	Message: "no such connection",
-}
+var errNoSuchConnection = notFound("no such connection")
 
 // Connection is one account at one connector, as a caller is shown it. Its stored
 // credentials are never part of it.

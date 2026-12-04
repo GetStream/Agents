@@ -57,12 +57,21 @@
 - `CallFailedException` - a call Stream Video would not join or change.
 - `ConfigurationException` - what was asked for cannot be done as things stand, such as a
   session that ended, a client connected as somebody else or an empty id.
+- `AgentTool.isCancelled` and `AgentTool.cancelled` - whether the call a tool's `run` is running
+  for was cancelled, and a future that completes when it is, to pass to what the tool waits on
+  (`http.AbortableRequest(abortTrigger: AgentTool.cancelled)`). A call is cancelled when the
+  router stops waiting for it, its timeout passed or the person interrupted it, and when its
+  session closes, detaches, is deleted or loses its socket. Before, the tool ran to the end and
+  its result was thrown away.
 
 🐞 Fixed
 
 - `responses.create` - a question whose guest token could not be renewed, so that it throws a
   `GuestRenewalException`, is taken back out of the conversation, as a token the app's provider
   could not give already was. It stayed before.
+- A tool that threw told the model the error's `toString()`, so a `StateError('the order service
+  is down')` reached it as "Bad state: the order service is down". The model is now told the
+  error's message alone, cut to 1,024 characters with an ellipsis.
 
 ## 0.8.0
 

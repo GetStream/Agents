@@ -844,7 +844,7 @@ describe("sessions", () => {
   });
 
   it("says the router does not know a session whose tokens, timeline or decisions were asked for", async () => {
-    const noSession = { error: { message: "no such session", type: "not_found", code: "session_not_found" } };
+    const noSession = { error: { message: "no such session", type: "not_found", code: "not_found" } };
     router.serve("GET", "/v1/agents/sessions/someone-elses/tokens", { status: 404, body: noSession });
     // The router lists none of another customer's calls, so the session has none to read.
     router.serve("GET", "/v1/agents/calls", { body: [] });
@@ -852,7 +852,7 @@ describe("sessions", () => {
 
     await assert.rejects(
       sessions.tokens("someone-elses"),
-      (error: unknown) => error instanceof RouterError && error.code === "session_not_found",
+      (error: unknown) => error instanceof RouterError && error.status === 404 && error.code === "not_found",
     );
     await assert.rejects(sessions.timeline("someone-elses"), NoCallError);
     await assert.rejects(sessions.decisions("someone-elses"), NoCallError);
