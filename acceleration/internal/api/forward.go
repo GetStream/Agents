@@ -133,9 +133,10 @@ func (s *Server) forwardedBody(w http.ResponseWriter, r *http.Request) ([]byte, 
 	return body, nil
 }
 
-// owningNode is where to send a request this node cannot answer, and false when this node
-// is the one to answer it. It fails when the session lives in a shard no node of which answers:
-// its rows are there and nowhere else.
+// owningNode returns the node to send a request to when this node cannot answer it, and false when
+// this node is the one to answer. It fails when the session lives in another shard, or a node of
+// another shard runs it: the router cannot reach a node there, so the directory never names one
+// (node.ErrInAnotherShard).
 func (s *Server) owningNode(r *http.Request) (string, bool, error) {
 	if s.directory == nil || s.forwarder == nil {
 		return "", false, nil
@@ -154,16 +155,10 @@ func (s *Server) owningNode(r *http.Request) (string, bool, error) {
 	if address == "" || address == s.directory.Address() {
 		return "", false, nil
 	}
-	// A socket cannot be carried over a call that answers once, and within a shard does not
-	// need to be: the relay reaches a session's events wherever the socket lands. The relay
-	// is the shard's own, so a socket for a session another shard runs is proxied there.
+	// A socket cannot be carried over a call that answers once, and does not need to be: the
+	// node is in this shard, and the relay reaches a session's events wherever the socket lands.
 	if r.Header.Get("Upgrade") != "" {
-		other, err := s.directory.InAnotherShard(r.Context(), address)
-		if err != nil {
-			s.logger.Warn("could not find out which shard a node is in", "node", address, "error", err)
-			return "", false, nil
-		}
-		return address, other, nil
+		return address, false, nil
 	}
 	return address, true, nil
 }
@@ -187,6 +182,9 @@ func (s *Server) nodeFor(r *http.Request) (string, bool, error) {
 		address, err := inDirectoryTime(r.Context(), func(ctx context.Context) (string, error) {
 			return s.directory.NodeByConversation(ctx, customer, cid)
 		})
+		if errors.Is(err, node.ErrInAnotherShard) {
+			return "", false, errHomeShardDown
+		}
 		if err != nil {
 			s.logger.Warn(logApprovalNodeUnknown,
 				"app_id", customer, "conversation", cid, "error", err)
@@ -211,6 +209,9 @@ func (s *Server) nodeFor(r *http.Request) (string, bool, error) {
 	address, err := inDirectoryTime(r.Context(), func(ctx context.Context) (string, error) {
 		return s.directory.Node(ctx, customer, id)
 	})
+	if errors.Is(err, node.ErrInAnotherShard) {
+		return "", false, errHomeShardDown
+	}
 	if err != nil {
 		s.logger.Warn(logSessionNodeUnknown,
 			"app_id", customer, "session", id, "error", err)
@@ -460,6 +461,13 @@ func (s *Server) forwardedMessage(ctx context.Context, origin hookOrigin, event 
 			"channel", event.ChannelID, "stream_app", origin.app, "error", err)
 		return true, true
 	}
+	// A router cannot reach that node, and answered here the message would get a second agent
+	// writing into the conversation. A later try may find the session ended.
+	if errors.Is(err, node.ErrInAnotherShard) {
+		s.logger.Warn("not answering a message in a channel a session in another region answers in",
+			"channel", event.ChannelID, "stream_app", origin.app)
+		return true, false
+	}
 	if err != nil {
 		s.logger.Warn("could not find out which node is answering in a channel",
 			"channel", event.ChannelID, "error", err)
@@ -493,7 +501,8 @@ func (s *Server) forwardedMessage(ctx context.Context, origin hookOrigin, event 
 // customer, among the sessions in the hook's app (origin.owns), by customer as liveSessionOn
 // picks one here: the hook's customer's, and in the deployment's app the customer's the channel
 // names or else the store does. While neither does, it is the only customer's writing as the
-// agent, and store.ErrAmbiguousHook when there are more.
+// agent, and store.ErrAmbiguousHook when there are more. It is node.ErrInAnotherShard when a node
+// of another shard runs that session.
 func (s *Server) answeringNode(ctx context.Context, origin hookOrigin, event messageEvent) (customerID, address string, err error) {
 	if !origin.deployment {
 		address, err = s.directory.NodeByAgent(ctx, origin.customer, origin.app, event.ChannelID)
@@ -503,22 +512,29 @@ func (s *Server) answeringNode(ctx context.Context, origin hookOrigin, event mes
 	if err != nil || len(nodes) == 0 {
 		return "", "", err
 	}
+	// NodesByAgent lists a customer whose node is in another shard with no address.
+	nodeOf := func(customer string) (string, string, error) {
+		if address, listed := nodes[customer]; !listed || address != "" {
+			return customer, address, nil
+		}
+		return customer, "", stack.Wrap(node.ErrInAnotherShard)
+	}
 	if owner, stamped := event.ChannelCustom[conversation.CustomerField]; stamped {
 		customer, _ := owner.(string)
-		return customer, nodes[customer], nil
+		return nodeOf(customer)
 	}
 	owner, known, err := s.storedOwnerOf(ctx, origin, event)
 	if err != nil {
 		return "", "", err
 	}
 	if known {
-		return owner, nodes[owner], nil
+		return nodeOf(owner)
 	}
 	if len(nodes) > 1 {
 		return "", "", store.ErrAmbiguousHook
 	}
-	for customer, address := range nodes {
-		return customer, address, nil
+	for customer := range nodes {
+		return nodeOf(customer)
 	}
 	return "", "", nil
 }
@@ -544,7 +560,7 @@ func (s *Server) forwardedToWorkers(ctx context.Context, handOver func(context.C
 
 	// A read that times out falls through to the workers here, as a read that fails does.
 	addresses, err := inDirectoryTime(ctx, func(ctx context.Context) ([]string, error) {
-		return s.directory.Waiting(ctx, customerID)
+		return s.directory.WaitingInThisShard(ctx, customerID)
 	})
 	if err != nil {
 		s.logger.Warn("could not find out which nodes have a customer's workers",

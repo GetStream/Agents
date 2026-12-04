@@ -353,6 +353,10 @@ type RouterSuite struct {
 	// shards are the shards every node of the suite knows (Options.Shards), for a suite to set
 	// before it starts the harness.
 	shards []string
+	// reachesWorkers gives the suite's node a view of the workers on every node over the work
+	// bus, as cmd/router builds one wherever there is Redis, for a suite whose sessions on other
+	// nodes use a worker connected here.
+	reachesWorkers bool
 
 	// unauthenticatedClient sends no credentials. The rest hold the app's key:
 	// anonymousClient goes by a name nothing proves, guestClient and client are signed-in
@@ -539,6 +543,9 @@ type RouterSuite struct {
 	// them unset, as a deployment that never set them has.
 	publicURL    string
 	dashboardURL string
+	// callbackURL is the router's ROUTER_REGION_PUBLIC_URL, for a suite about telephony vendors'
+	// webhooks to set before it starts the harness. Empty leaves it unset.
+	callbackURL string
 
 	// imageHTTP is what runs fetch their images with, for a suite whose images are served on
 	// loopback. Nil reaches only public hosts.
@@ -798,6 +805,10 @@ func (s *RouterSuite) SetupSuite() {
 		Consents: ConnectorConsents(pgStore, s.connectors, s.sealer, dataKeys, s.publicURL), ApprovalWait: s.approvalWait}, policies, logger)
 	s.inbound = s.channels(sessions, logger)
 	s.dispatch = dispatch.NewPool()
+	var everyWorker *node.Workers
+	if s.reachesWorkers {
+		everyWorker = s.deploymentWorkers(s.dispatch, directory, s.workBus(logger))
+	}
 	s.streams = streams
 	s.modalities = map[routing.Modality]routing.Inspector{
 		routing.LLM:           streams.LLM,
@@ -901,6 +912,7 @@ func (s *RouterSuite) SetupSuite() {
 		Voices:            s.voiceService(policies),
 		VoiceLibrary:      s.library,
 		Dispatch:          s.dispatch,
+		Workers:           everyWorker,
 		Policies:          policies,
 		Documents:         s.documentReader(),
 		Connectors:        s.connectors,
@@ -908,6 +920,7 @@ func (s *RouterSuite) SetupSuite() {
 		ConnectorSecrets:   connectorSecrets,
 		ConnectorDataKeys:  dataKeys,
 		PublicURL:          s.publicURL,
+		CallbackURL:        s.callbackURL,
 		DashboardURL:       s.dashboardURL,
 		Quota:              s.limiter,
 		DataRetention:      time.Hour,

@@ -1620,6 +1620,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		DataRetention:         settings.DataMove.Retention,
 		PrivateModelEndpoints: settings.Models.PrivateEndpoints,
 		PublicURL:             settings.PublicURL,
+		CallbackURL:           settings.RegionPublicURL,
 		DashboardURL:          settings.DashboardURL,
 		Auth:                  authenticator,
 		Release:               release,
@@ -2807,6 +2808,7 @@ func buildPhone(
 		SIPTrunks: trunks,
 
 		AgentJoinTimeout: settings.Phone.AgentJoinTimeout,
+		CallbackURL:      settings.RegionPublicURL,
 	})
 	if err != nil {
 		return nil, nil, err
