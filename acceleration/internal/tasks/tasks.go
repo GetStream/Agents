@@ -111,11 +111,6 @@ type EnqueueOptions struct {
 // Option configures a single task enqueue or task defaults.
 type Option func(*EnqueueOptions)
 
-// WithQueue overrides the task's default queue.
-func WithQueue(q Queue) Option {
-	return func(o *EnqueueOptions) { o.Queue = q }
-}
-
 // InShards places the task in shards. EnqueueOptions.Shards and Strict say how.
 func InShards(shards []string, strict bool) Option {
 	return func(o *EnqueueOptions) {
@@ -326,12 +321,6 @@ func MaxRetry(ctx context.Context) (int, bool) {
 		return m.MaxRetry, true
 	}
 	return 0, false
-}
-
-// TaskID returns the current task's ID, if available.
-func TaskID(ctx context.Context) string {
-	m, _ := MetaFrom(ctx)
-	return m.TaskID
 }
 
 // WithResultRecorder installs a callback used by taskstest to capture a handler's result.

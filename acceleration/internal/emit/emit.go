@@ -1,4 +1,5 @@
-// Package emit fans provider events out to a single consumer channel.
+// Package emit delivers one provider's events to a single consumer channel, blocking
+// the provider when the consumer falls behind.
 //
 // Providers hold an Emitter rather than managing a channel and its close semantics
 // themselves, which is the same problem for every modality: events arrive on the

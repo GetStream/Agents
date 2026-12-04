@@ -201,7 +201,8 @@ public class Backend(
     /** What the model is told when one of the app's tools throws. See [StreamAgents.onToolError]. */
     @Volatile internal var onToolError: ((call: AgentEvent.ToolCall, error: Throwable) -> String)? = null
     @Volatile private var identity: Identity? = null
-    @Volatile private var cached: String? = null
+    /** The token held, with whom it was fetched for, so a request pinned to another is never sent with it. */
+    @Volatile private var cached: Held? = null
     /** Held while [cached] is compared and dropped, so a token fetched meanwhile is not. */
     private val tokenHeld = Any()
     /** The store each guest handed out here came from, by guest id, so their token can be renewed through it. */
@@ -233,6 +234,20 @@ public class Backend(
 
     /** Who this is acting for, or null until [setUser]. */
     public val user: User? get() = identity?.user
+
+    /**
+     * Who this is acting for, and how to prove it, as one value: a request reads it once and builds
+     * every attempt's [headers] from it, so a user set in between never has it sent as theirs.
+     */
+    internal val acting: Identity? get() = identity
+
+    /**
+     * Whom a retry of a request first sent as [who] goes as: [who] set again with a new token is
+     * still them, and goes with it. Null once anybody else is set, or nobody: the retry is not
+     * sent, and its first refusal stands, since a token for [who] would come from the provider
+     * of a user signed out, which for a guest with a store renews the guest who left.
+     */
+    internal fun againAs(who: Identity?): Identity? = identity?.takeIf { it.user.id == who?.user?.id }
 
     /**
      * Says who this device is acting for, and how to prove it.
@@ -328,7 +343,7 @@ public class Backend(
                     "with apiKey and call setUser",
             )
         }
-        val token = token(who, stale = if (refresh) cached ?: "" else null)
+        val token = token(who, stale = if (refresh) cached?.takeIf { it.who === who }?.token ?: "" else null)
         return StreamCredentials(apiKey, who.user, token)
     }
 
@@ -352,13 +367,34 @@ public class Backend(
     } catch (e: Exception) {
         // Nothing reaches the app through Stream's own clients, so why is written where it shows,
         // logcat: such as a guest renewed into somebody new, whom setUser has to be given.
-        warn("a token for Stream Chat or Video could not be had, so it is empty", e)
+        warn("a token for Stream Chat or Video could not be had, so it is empty (${described(e)})")
         ""
     }
 
     /** Records a Stream client the app owns, so it is used rather than another being built. */
     internal fun give(kind: String, client: Any) {
         given[kind] = client
+    }
+
+    /**
+     * Refuses a [client] Stream client connected as [connected] unless that is the user set, since
+     * opening [what] on it would act as somebody else. With no user set it is refused too: it can
+     * only be the last user's, who signed out. One built here already needs a user, so it is the
+     * app's own that this can refuse.
+     */
+    internal fun checkConnectedAs(client: String, connected: String, what: String) {
+        val user = user
+        if (connected == user?.id) return
+        throw AgentsException.Configuration(
+            if (user != null) {
+                "the $client client is connected as $connected but setUser named ${user.id}: " +
+                    "connect it as the same user, or the $what is somebody else's"
+            } else {
+                "the $client client is still connected as $connected but no user is set, as after " +
+                    "signing out: call setUser with the user it is for, or disconnect it, or the " +
+                    "$what would be opened as somebody who signed out"
+            },
+        )
     }
 
     /**
@@ -437,9 +473,9 @@ public class Backend(
             entry.disconnect(client)
         } catch (e: CancellationException) {
             currentCoroutineContext().ensureActive()
-            warn("a Stream client could not be disconnected", e)
+            warn("a Stream client could not be disconnected (${described(e)})")
         } catch (e: Exception) {
-            warn("a Stream client could not be disconnected", e)
+            warn("a Stream client could not be disconnected (${described(e)})")
         }
     }
 
@@ -474,14 +510,16 @@ public class Backend(
      *
      * `X-Stream-Client` names this SDK and its release, which the router counts its requests
      * under, and `User-Agent` names them again for its request log.
+     *
+     * [who] is whom they are for: whoever is set now, or the one a request read before its first
+     * attempt, which its retry goes as too.
      */
-    internal suspend fun headers(): Map<String, String> {
+    internal suspend fun headers(who: Identity? = identity): Map<String, String> {
         val headers = linkedMapOf(
             "Stream-Auth-Type" to "jwt",
             CLIENT_HEADER to CLIENT,
             "User-Agent" to USER_AGENT,
         )
-        val who = identity
         if (customerId.isNotEmpty()) {
             headers["X-Customer-Id"] = customerId
             if (who != null) headers["X-Stream-User-Id"] = who.user.id
@@ -569,15 +607,18 @@ public class Backend(
     /**
      * Drops the token held if it is [refused], the token a request was refused for, so the next
      * request asks the provider again; one fetched since is kept, and the retry goes with it. Null
-     * drops whatever is held. Reports whether there was a provider to ask, which is whether a retry
-     * could go any differently.
+     * drops whatever is held. Reports whether a retry could go any differently and should be sent:
+     * there is a provider to ask, and it is still for [sentFor], the id of the user the request was
+     * sent for. A request is written for whoever sent it, so once another user is set, or none, its
+     * 401 is final and nothing is dropped; the same user with a new token is still them.
      */
-    internal fun expireToken(refused: String? = null): Boolean {
+    internal fun expireToken(refused: String?, sentFor: String?): Boolean {
+        if (identity?.user?.id != sentFor) return false
         val held = refused?.removePrefix("Bearer ")
         synchronized(tokenHeld) {
             // A token fetched since the refused one went out is kept: it is what the refused
             // request is tried again with, and asking again would renew a guest twice.
-            if (held == null || cached == held) cached = null
+            if (held == null || cached?.token == held) cached = null
         }
         return customerId.isEmpty() && apiKey.isNotEmpty() && identity != null
     }
@@ -625,18 +666,25 @@ public class Backend(
         if (client.isInitialized()) client.value.close()
     }
 
-    /** The token held, or a fresh one when the one held is [stale]. */
+    /**
+     * [who]'s token held, or a fresh one when the one held is [stale]. One held for somebody set
+     * since is not theirs: their provider is asked, and what it gives is not kept.
+     */
     private suspend fun token(who: Identity, stale: String? = null): String {
-        if (stale == null) cached?.let { return it }
+        if (stale == null) cached?.takeIf { it.who === who }?.let { return it.token }
         return lock.withLock {
             // Asked once however many requests were waiting for it.
-            cached?.takeIf { it != stale } ?: who.token.token().also {
-                synchronized(tokenHeld) { if (identity === who) cached = it }
+            cached?.takeIf { it.who === who && it.token != stale }?.token ?: who.token.token().also {
+                synchronized(tokenHeld) { if (identity === who) cached = Held(who, it) }
             }
         }
     }
 
-    private class Identity(val user: User, val token: TokenProvider)
+    /** A user and their token provider, as [setUser] was given them. */
+    internal class Identity(val user: User, val token: TokenProvider)
+
+    /** A token, and whom it was fetched for. */
+    private class Held(val who: Identity, val token: String)
 
     private class Built(val opening: Deferred<Any>, val disconnect: suspend (Any) -> Unit)
 }

@@ -73,7 +73,7 @@ refresh:
   # consent, which this field cannot say.
   refresh_ttl: 720h
 # No rate_limit: neither [mcp], [start] nor [client] documents one. # unverified
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
     # The tools that only read, from the «complete list of Notion MCP tools» in

@@ -26,10 +26,13 @@ sits beside Stream's own `stream-video-android-*` and `stream-chat-android-*` in
 and says which product it is.
 
 - `core` is a `com.android.library`. It holds the conversation, `session.chat(context)`,
-  `session.channelState(context, scope)` and `VoiceSession`, and depends on
-  `stream-chat-android-client` and `stream-video-android-core`.
-- It ships no views. Apps compose Stream Chat's AI components
-  (`stream-chat-android-ai-compose`), the way Swift apps compose `StreamChatAI`.
+  `session.channelState(context, scope)`, `VoiceSession` and the glue to Stream Chat's AI
+  components, and depends on `stream-chat-android-client`, `stream-video-android-core` and
+  `stream-chat-android-ai-compose` (7.19.0+, the first with `AIConversationTransport`).
+- It ships no views. Apps compose Stream Chat's AI components, the way Swift apps compose
+  `StreamChatAI`, on what core makes for them: `AIConversationState(session, context, scope)`
+  (`AgentTransport` + `AgentMessage` + `transport.approver(signIn)`) for the conversation, and
+  `VoiceSession.agentState` (`AIVoiceAgentState`) for the voice glow.
 - Stream Chat 7.15.0+ comes from `https://stream-io-repo.com`, not Maven Central;
   `settings.gradle.kts` lists it for `io.getstream` only.
 - AGP 9 compiles Kotlin itself: apply `com.android.library`, never
@@ -85,7 +88,11 @@ session and its request builders are coroutine-native; bare OkHttp is callbacks.
   attempt is made until `ON_START`, which wakes the wait. A socket that opens in the background
   with the grace over is let go at once (`letGoIfAway`). A session moved onto a call
   (`session.callId` not empty) keeps its socket and may reopen it in the background; the network
-  going still lets it go. A process already in the background when the watch starts (the
+  going still lets it go. That reads only what this device last heard from a request: whether the
+  agent is on the call is `Conversation.isOnCall` (`AgentSession.isOnCall`), seeded from
+  `session.callId` and then following `joined`'s `on_call`, sent each time voice starts or stops
+  on any device. An answer to `startVoice`, `stopVoice` or `update` sent before a `joined` the
+  socket read since does not undo it (`onCallReports`, counted per `joined` that says). A process already in the background when the watch starts (the
   observer is added while `ProcessLifecycleOwner` is below `STARTED`, so no `ON_STOP` comes) is
   taken as away: `Recovery.Signal.Watching(appStarted = false)` decides `TimeGrace`, as `ON_STOP`
   does, and the grace timer starts. The watch stops on `close()`, `detach()`, the socket stopping, and
@@ -160,12 +167,21 @@ frames with no network; most new event handling belongs there.
   and completes when the turn writes text or UI, calls a tool, answers or is cut off, and is timed
   from when the turn was asked or went on (a private `resumedAt`, counted in equality as
   `uiWritten` is); a `TurnStep.ToolCall` holds its call's latest state as `call`. A turn is
-  `isDone` on `responded` with no `pending_work`, or `interrupted`. An incognito session has no
+  `isDone` on `responded` with no `pending_work`, or `interrupted`. A `responded` with
+  `pending_work` keeps its reply open (a private `owed` set) and the state `Responding` (unless
+  skills are working), so an indicator stays on while its tools run or a call waits for the
+  person. The reply ends when the turn that carries it on begins, once a call of it was stopped
+  (cancelled without `rejected_at`; a declined call is answered by the model) and none is still
+  running or waiting, or when the model fails writing it; one in that state at its `responded`
+  is never owed. A `responding` for a turn an early delta or tool call already started adds no
+  turn but still ends the owed replies; one that came again for a turn already done ends nothing. An `error` in `llm`, or naming no part, ends every open reply and
+  leaves somebody talking `Listening`; one in `sts`, `stt`, `tts` or a tool ends nothing.
+  `left` ends the conversation and owes nothing more. A reported `failure` lasts until the person
+  asks again or a `responding` begins. An incognito session has no
   channel, so `chat()` throws: `AgentSession.turnMessages` (`TurnMessage.messages`) is the
   conversation in the channel's shape, one reply per question, steps as `type to fields` for
   `AIMessagePart.parts`, rounds numbered across the reply, a call in `approvals` as
-  `awaiting_approval` for the user `setUser` named. `android_assistant`'s `AgentTransport` shows
-  one from it.
+  `awaiting_approval` for the user `setUser` named. `AgentTransport` shows one from it.
 
 ## The generated models
 
@@ -196,7 +212,22 @@ parsing a message. Every `failure` the SDK publishes is one: `AgentSession.failu
 `VoiceSession.failure` (Stream Video's and the device's errors as `Transport`, with them as the
 cause) and `Conversation.failure`, the router's `error` frame as `Reported`.
 `AgentsException.reporting` is how an error becomes one, and a cancellation becomes none. A 401
-with a `TokenProvider` refreshes once and retries once, single-flighted behind a `Mutex`.
+with a `TokenProvider` refreshes once and retries once, single-flighted behind a `Mutex`, and
+only while the user set is the one it was sent for (`expireToken(refused, sentFor)`): a body
+written for one user is never sent again as the next. The `Identity` is read once (`acting`) and
+both attempts' `headers(who)` are built from it (the retry from the same user set again with a new
+token, `againAs`), as are `SessionSocket.open`'s two dials, so a `setUser` between the check and
+the retry cannot send it as the new user. `againAs` is null once another user, or none, is set,
+and the first 401 (or socket refusal) stands: no provider of a user signed out is asked, which
+for a guest with a store would renew the guest who left. The token held
+(`cached`) is kept with whom it was fetched for, and another user's is never used.
+
+A log line names no host or URL. `warn` takes no throwable, since logcat would print its stack
+trace and OkHttp's messages in it name the router's host and port; what failed goes in as
+`described(e)`: an `Http`'s status and request id; the type alone for a `Transport`, an
+`IOException` or anything either caused, whose message can name the host; otherwise the type and
+its message, so an app's own handler or `TokenProvider` failure says what it was. An anonymous
+class is named by the nearest type it extends that has a name.
 
 `Http` is read by one function, `refusal` in `Requests.kt`, for a request and a refused socket
 handshake alike: `reason` is the envelope's `message`, beside `type`, `code` and `docUrl` as
@@ -277,8 +308,8 @@ which `sdks/kotlin/.gitignore` covers.
 
 Reject it if it:
 
-- exposes a generated type, or a Stream type anywhere but `chat()`, `channelState()` and
-  `VoiceSession`;
+- exposes a generated type, or a Stream type anywhere but `chat()`, `channelState()`,
+  `VoiceSession` and the AI components' glue (`AgentTransport`, `AgentMessage`, `AIConversationState`);
 - sends a schema default the caller did not set;
 - answers tools from a collector, starts a second read loop, or replays `respond`/`tool_result`;
 - treats an unknown frame or enum value as fatal;

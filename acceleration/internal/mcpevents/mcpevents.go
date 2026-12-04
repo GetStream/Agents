@@ -535,7 +535,7 @@ func (s *Service) eventSource(ctx context.Context, connection store.ConnectorCon
 		Manifest: manifest,
 		HTTP:     s.transports.Client(core.ConnectionRef{CustomerID: connection.CustomerID, ConnectionID: connection.ID}, scheme),
 	}
-	for _, rule := range manifest.Sources {
+	for _, rule := range manifest.ToolSources {
 		if source, ok := s.registry.ToolSources[rule.Kind].(core.EventSource); ok {
 			return binding, source, nil
 		}

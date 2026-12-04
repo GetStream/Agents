@@ -2308,7 +2308,7 @@ module GetStream
           required: [].freeze, open: false
         }.freeze,
         "Connector" => {
-          properties: %w[category channel client created_at custom description id inputs name redirect_uri revision sandbox schemes scopes setup sources sync_hash].freeze,
+          properties: %w[category channel client created_at custom description id inputs name redirect_uri revision sandbox schemes scopes setup sources sync_hash tool_sources].freeze,
           required: %w[id revision name custom schemes inputs scopes sources client channel created_at].freeze, open: false
         }.freeze,
         "ConnectorAuditCredential" => {
@@ -3256,8 +3256,12 @@ module GetStream
           required: %w[name hash].freeze, open: false
         }.freeze,
         "SyncAgentResult" => {
-          properties: %w[config unchanged warnings].freeze,
+          properties: %w[changes config unchanged warnings].freeze,
           required: %w[unchanged config].freeze, open: false
+        }.freeze,
+        "SyncChange" => {
+          properties: %w[action kind name].freeze,
+          required: %w[kind name action].freeze, open: false
         }.freeze,
         "TagKeySummary" => {
           properties: %w[cost_micros_total coverage key request_count top_values value_count].freeze,

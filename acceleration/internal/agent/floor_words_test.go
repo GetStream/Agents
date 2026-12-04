@@ -355,3 +355,90 @@ func (s *AgentSuite) TestWithoutChorusASRTheTranscribersWordsHoldingStillAreATur
 		s.False(s.agent.actsOnChorusASR())
 	})
 }
+
+// Session test-ebb97f0e: when the transcriber writing a participant's words disconnects
+// mid-utterance while chorus-asr rules on the floor (e.g. right after shortening a reply),
+// any open or settled words buffered on the floor must be flushed as a final before the floor
+// closes, rather than silently dropped while the caller waits and gets an idle check-in.
+func (s *AgentSuite) TestActingOnChorusASRFlushesOpenWordsWhenTranscriberDropsMidUtterance() {
+	s.floorRules(endsAtOnce)
+	s.join(true)
+	participant := stt.Participant{ID: "alice"}
+
+	// Turn 1: caller asks a question and agent starts replying.
+	s.asksOverTheFloor(participant, "Can you tell me something in Japanese?")
+	s.eventually(func() bool { return len(s.model.turns()) == 1 }, "the first turn was never answered")
+	s.replyWentOut()
+	s.edge.holdSpeech(true)
+	turnID := s.agent.floor().Speaking
+	s.Require().NotEmpty(turnID)
+
+	// Caller interrupts (shorten) and starts a follow-up that only reaches an interim before
+	// the STT session disconnects.
+	line := &callerLine{s: s, participant: participant}
+	line.say(400, true)
+	s.transcriberWrites(participant, 2, stt.ModeReplacement, "And now in Spanish")
+	s.agent.perform(Action{Kind: ActShorten, Participant: participant, TurnID: turnID,
+		Interruption: interruption{cause: causeShortened, words: "And now in Spanish"}})
+	s.eventually(func() bool { return countOf[Interrupted](s.reported()) == 1 }, "the shortened reply was never cut")
+	s.edge.holdSpeech(false)
+
+	// STT disconnects mid-utterance without emitting a final; the next audio opens a new one.
+	cut := s.ears
+	s.ears = newStubSTT()
+	cut.emitter.Send(stt.Disconnected{Provider: "stub", Model: "stub-model", Reason: "eof", Clean: false})
+
+	// The buffered partial must be flushed and answered rather than lost.
+	s.eventually(func() bool {
+		return slices.Contains(s.heardLines(), "And now in Spanish")
+	}, "the open words were lost when the transcriber dropped")
+	s.eventually(func() bool { return len(s.model.turns()) == 2 }, "the flushed utterance was never answered")
+	second := harness.WithoutNotes(s.model.turns()[1].Input)
+	s.Equal("And now in Spanish", second[len(second)-1].Content)
+
+	// A subsequent turn after STT reopens on the next audio frame works normally.
+	s.asksOverTheFloor(participant, "Thanks, that helps.")
+	s.eventually(func() bool { return len(s.model.turns()) == 3 }, "the turn after STT reopened was never answered")
+	third := harness.WithoutNotes(s.model.turns()[2].Input)
+	s.Equal("Thanks, that helps.", third[len(third)-1].Content)
+}
+
+// Echo must be stripped in consumeSTT before audiofloor.Heard can slice a long run with
+// pastWords; otherwise an echo run whose prefix timed out leaves a short tail under
+// echoWords (e.g. "step rundown.") that droppingEcho in consumeFloor cannot recognize.
+func (s *AgentSuite) TestEchoRunIsDroppedInConsumeSTTBeforeFloorCanSliceIt() {
+	s.floorRules(ignoresAtOnce)
+	s.join(true)
+	// Unified second opinion agrees with Chorus's ignore on the first partial, leaving
+	// the agent's in-flight line ("Here's the five-step rundown...") intact.
+	s.model.reply = []string{"[ignore]"}
+	participant := stt.Participant{ID: "alice"}
+
+	// Put the agent in the middle of speaking the echoed sentence (as in a real reply).
+	s.agent.mu.Lock()
+	s.agent.saying = "Here's the five-step rundown of how a commercial jet engine works."
+	s.agent.voiceOut = voiceOut{from: time.Now().Add(-3 * time.Second), to: time.Now().Add(5 * time.Second)}
+	s.agent.mu.Unlock()
+
+	// Run 3 begins with a misheard 2-word fragment ("Here's the -- I've") that times out on
+	// finalWait (setting spentText), then finishes with the full 5-word echo.
+	line := &callerLine{s: s, participant: participant}
+	line.say(400, true)
+	s.transcriberWrites(participant, 3, stt.ModeReplacement, "Here's the -- I've")
+	line.say(260, false)
+	s.eventually(func() bool {
+		return slices.Contains(s.heardLines(), "Here's the -- I've")
+	}, "first timed-out partial never settled")
+
+	line.say(400, true)
+	s.transcriberWrites(participant, 3, stt.ModeFinal, "Here's the -- five step rundown.")
+	line.say(260, false)
+
+	// Without consumeSTT echo stripping before floor.Heard, pastWords slices the full echo
+	// down to "step rundown." (2 words < echoWords) and delivers it as a new Heard turn.
+	s.never(func() bool {
+		return slices.ContainsFunc(s.heardLines(), func(line string) bool {
+			return strings.Contains(strings.ToLower(line), "step rundown")
+		})
+	}, "sliced echo tail leaked past consumeSTT into Heard")
+}

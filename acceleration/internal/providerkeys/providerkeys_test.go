@@ -1,6 +1,7 @@
 package providerkeys
 
 import (
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
@@ -64,6 +65,11 @@ func (s *ProviderKeysSuite) TestAKeyNoVendorIssuesIsRefused() {
 		_, err := Seal(s.T().Context(), s.sealer, nil, "acme", "anthropic", "us", malformed)
 		s.ErrorIs(err, ErrMalformedKey, "%q", malformed)
 	}
+}
+
+func (s *ProviderKeysSuite) TestTheTextAboutAMalformedKeyNamesTheLimitValidTakes() {
+	s.Contains(KeyShape, strconv.Itoa(MaxKeyLength))
+	s.Contains(ErrMalformedKey.Error(), KeyShape)
 }
 
 func (s *ProviderKeysSuite) TestAShortKeyHasNoHint() {

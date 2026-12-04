@@ -34,7 +34,9 @@ public fun StreamAgents.use(client: ChatClient) {
  * It opens on the client handed over with [use], or else on one built here and connected as the
  * user `setUser` named, with the agents' key, which every session then shares. `ChatClient` is
  * one per process, so one the app built without handing it over is used if it is connected as
- * the same user and refused otherwise, rather than replaced.
+ * the same user and refused otherwise, rather than replaced. A client handed over and connected as
+ * somebody else is refused, and so is one still connected once no user is set, as after signing
+ * out: it can only be the last user's.
  */
 public suspend fun AgentSession.chat(context: Context): ChannelClient {
     val (client, channel) = open(context)
@@ -69,7 +71,6 @@ private suspend fun AgentSession.open(context: Context): Pair<ChatClient, String
                 "session never has one",
         )
     }
-    val user = backend.user
     if (ChatClient.isInitialized && ChatClient.instance() !== builtHere) {
         adopt(backend, ChatClient.instance())
     }
@@ -78,13 +79,7 @@ private suspend fun AgentSession.open(context: Context): Pair<ChatClient, String
         open = { connect(context, backend, it.apiKey, it.user, it.token) },
         disconnect = { it.disconnect(flushPersistence = false).await() },
     )
-    val connected = client.getCurrentUser()?.id
-    if (connected != null && user != null && connected != user.id) {
-        throw AgentsException.Configuration(
-            "the chat client is connected as $connected but setUser named ${user.id}: connect " +
-                "it as the same user, or the conversation is somebody else's",
-        )
-    }
+    client.getCurrentUser()?.id?.let { backend.checkConnectedAs("chat", it, "conversation") }
     return client to channel
 }
 

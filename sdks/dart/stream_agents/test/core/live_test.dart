@@ -116,10 +116,10 @@ void main() {
         expect(kept.said, contains('Ada'));
 
         final fork = await session.fork(ForkOptions(responseId: kept.id));
-        opened.add(fork);
         expect(fork.id, isNot(session.id));
         expect((await agents.sessions.get(fork.id)).forkedFrom, session.id);
         expect((await session.responses.list()).items, hasLength(2));
+        await agents.sessions.close(fork.id);
       });
 
       test('a response created over HTTP is read back item by item', () async {
@@ -131,10 +131,10 @@ void main() {
 
         await _until(() async {
           final items = await session.responses.items(responseId: response.id);
-          return items.items.any((item) => item.kind == ItemKind.answer);
+          return items.items.any((item) => item.kind == ResponseItemKind.answer);
         }, seconds: 45);
         final items = await session.responses.unwind(responseId: response.id).toList();
-        expect(items.first.kind, ItemKind.said);
+        expect(items.first.kind, ResponseItemKind.said);
         expect(items.map((item) => item.text).join(' ').toLowerCase(), contains('pineapple'));
       });
 
@@ -147,7 +147,7 @@ void main() {
         final listed = await agents
             .agent(_agent)
             .sessions
-            .query(filter: {'project_id': 'dart-sdk'});
+            .query(filter: const SessionFilter.projectId('dart-sdk'));
 
         expect(found.items.first.id, session.id);
         expect(listed.items.map((s) => s.id), contains(session.id));
@@ -220,8 +220,8 @@ void main() {
             throwsA(
               isA<RouterException>()
                   .having((e) => e.status, 'status', 400)
-                  .having((e) => e.type, 'type', RouterErrorType.invalidRequest)
-                  .having((e) => e.message, 'message', startsWith('return_url: ')),
+                  .having((e) => e.type, 'type', 'invalid_request')
+                  .having((e) => e.reason, 'reason', startsWith('return_url: ')),
             ),
           );
         },

@@ -155,6 +155,12 @@ fun ChatScreen(viewModel: ChatViewModel, modifier: Modifier = Modifier) {
     }
 }
 
+/**
+ * What a turn that went unanswered shows. The router's reason is a provider's raw error, with
+ * its billing links and response body, so it isn't shown.
+ */
+private const val UNANSWERED: String = "Juno couldn't answer."
+
 /** Why the latest question went unanswered, under it, and the way to ask it again. */
 @Composable
 private fun Unanswered(reason: String, onRetry: () -> Unit, modifier: Modifier = Modifier) {

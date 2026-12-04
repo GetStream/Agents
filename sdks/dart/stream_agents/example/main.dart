@@ -132,11 +132,11 @@ class _ExampleState extends State<Example> {
               Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  StreamBuilder<Object?>(
+                  StreamBuilder<AgentsException?>(
                     stream: voice.failure.stream,
                     initialData: voice.failure.value,
                     builder: (context, snapshot) => switch (snapshot.data) {
-                      final failure? => Text('$failure'),
+                      final failure? => Text(failure.message),
                       null => const SizedBox.shrink(),
                     },
                   ),

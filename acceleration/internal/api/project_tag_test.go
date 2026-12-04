@@ -320,6 +320,58 @@ func (s *ProjectTagSuite) TestACarriedOnSessionIsTaggedAsItWasOpened() {
 	}
 }
 
+func (s *ProjectTagSuite) TestACarriedOnSessionKeepsTheTagsItWasOpenedWith() {
+	config := s.taggedConfig(map[string]string{"agent": "support", "pass": "config"})
+	for name, carry := range map[string]func(*testClient, string) []string{
+		"ended here": func(client *testClient, id string) []string {
+			s.endHere(id)
+			return s.costTags(client, id)
+		},
+		"from its row": func(client *testClient, id string) []string {
+			s.stop(id)
+			return s.costTags(client, id)
+		},
+		"on another router": func(client *testClient, id string) []string {
+			s.stop(id)
+			other, server := s.otherRouter(nil)
+			tags := s.costTags(client.on(other), id)
+			s.closeOn(server.sessions, id)
+			return tags
+		},
+	} {
+		s.Run(name, func() {
+			owner := s.data.createUser()
+			backend := s.serverClient.actingFor(owner)
+			request := textSession(nil)
+			request.ConfigId = &config
+			request.Tags = &map[string]string{"pass": "second", "cost_project": "beta"}
+			opened := backend.createSession(request)
+			s.Equal([]string{"support,second,beta"}, s.costTags(backend, opened.Id), "as opened")
+
+			s.Equal([]string{"support,second,beta"}, carry(backend, opened.Id), "carried on by its backend")
+			s.Equal([]string{"support,second,beta"}, carry(owner, opened.Id), "carried on by its user's device")
+		})
+	}
+}
+
+func (s *ProjectTagSuite) TestAForkKeepsItsParentsTags() {
+	config := s.taggedConfig(map[string]string{"agent": "support", "pass": "config"})
+	for name, bring := range s.parents() {
+		s.Run(name, func() {
+			backend := s.serverClient.actingFor(s.data.createUser())
+			request := textSession(nil)
+			request.ConfigId = &config
+			request.Tags = &map[string]string{"pass": "second", "cost_project": "beta"}
+			parent := backend.createSession(request)
+			bring(parent.Id)
+
+			forked := s.fork(backend, parent.Id, ForkSessionRequest{})
+
+			s.Equal([]string{"support,second,beta"}, s.costTags(backend, forked.Id))
+		})
+	}
+}
+
 func (s *ProjectTagSuite) TestARowSaysItsProjectTag() {
 	for want, opened := range map[string]Session{
 		"alpha:alpha": s.open(s.serverClient, "alpha"), ":alpha": s.open(s.client, "alpha"),
@@ -475,6 +527,22 @@ func (s *ProjectTagSuite) tags(query string, args ...any) []string {
 		return err == nil && len(projects) > 0
 	}, 10*time.Second, 50*time.Millisecond, "nothing was recorded")
 	return projects
+}
+
+// costTags asks a session a question and returns the agent, pass and cost_project tags its
+// usage since carries, comma-joined, each combination once.
+func (s *ProjectTagSuite) costTags(client *testClient, id string) []string {
+	since := time.Now()
+	respondIn(&s.RouterSuite, client, id, "hello")
+	var tags []string
+	s.Require().Eventually(func() bool {
+		err := s.store.ShardDB().NewSelect().Model((*store.Request)(nil)).
+			ColumnExpr("DISTINCT concat_ws(',', tags->>'agent', tags->>'pass', tags->>'cost_project')").
+			Where("session_id = ? AND modality = 'llm' AND started_at >= ?", id, since).
+			Scan(context.Background(), &tags)
+		return err == nil && len(tags) > 0
+	}, 10*time.Second, 50*time.Millisecond, "nothing was recorded")
+	return tags
 }
 
 // stop ends a session, which this router then no longer holds, once its row is written.

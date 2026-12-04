@@ -456,7 +456,7 @@ func (s *RunsSuite) TestAConfigThatDoesNotExistIsNotFound() {
 	status, failure := s.runFails(CreateRunRequest{ConfigId: s.utils.uuid(), Input: "hello"})
 
 	s.Equal(http.StatusNotFound, status)
-	s.Equal(codeAgentConfigNotFound, failure.Code)
+	s.Equal("not_found", failure.Code)
 }
 
 func (s *RunsSuite) TestOnlyTheAppsBackendMayRunAnAgent() {

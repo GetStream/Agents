@@ -79,10 +79,13 @@ type STT struct {
 	// lastAudioAt is when audio was last handed to Deepgram, so latency can be
 	// reported as the delay between sending audio and hearing about it.
 	lastAudioAt time.Time
-	// utterance counts the runs of speech seen so far, and ended marks that the current
-	// one is over so the next transcript starts a new one.
+	// utterance counts the runs of speech seen so far, ended marks that the current one is
+	// over so the next transcript starts a new one, and turnIndex/hasTurn track Flux's own
+	// turn_index so an Update followed by StartOfTurn for the same turn stays one utterance.
 	utterance int64
 	ended     bool
+	turnIndex int
+	hasTurn   bool
 	started   bool
 	closed    bool
 }
@@ -291,7 +294,8 @@ func (s *STT) handleTurnInfo(turn *msginterfaces.TurnInfoResponse) {
 		s.sendTranscript(participant, turn, text, stt.ModeFinal, latencyMs)
 		s.endUtterance()
 	case msginterfaces.TurnEventStartOfTurn:
-		s.endUtterance()
+		// Flux can emit Update before StartOfTurn with the same turn_index; utteranceID
+		// advances only when EndOfTurn closed the previous turn or turn_index moved on.
 		s.sendTranscript(participant, turn, text, stt.ModeReplacement, latencyMs)
 	case msginterfaces.TurnEventTurnResumed:
 		// A resumed turn is the same run of speech carrying on after Flux thought it had
@@ -316,7 +320,7 @@ func (s *STT) sendTranscript(
 	s.emitter.Send(stt.Transcript{
 		Participant:      participant,
 		Mode:             mode,
-		Utterance:        s.utteranceID(),
+		Utterance:        s.utteranceID(turn.TurnIndex),
 		Text:             text,
 		Confidence:       turn.EndOfTurnConfidence,
 		Language:         firstLanguage(turn.Languages),
@@ -339,14 +343,16 @@ func (s *STT) endUtterance() {
 }
 
 // utteranceID numbers the run of speech the next transcript belongs to.
-func (s *STT) utteranceID() int64 {
+func (s *STT) utteranceID(turnIndex int) int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.utterance == 0 || s.ended {
+	if s.utterance == 0 || s.ended || (s.hasTurn && turnIndex != s.turnIndex) {
 		s.utterance++
 		s.ended = false
 	}
+	s.turnIndex = turnIndex
+	s.hasTurn = true
 	return s.utterance
 }
 

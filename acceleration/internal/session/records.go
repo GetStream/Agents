@@ -676,6 +676,7 @@ func sessionRow(created *Session) store.AgentSession {
 		Project:         spec.Project,
 		Custom:          spec.Custom,
 		ModelOverwrites: spec.ModelOverwrites,
+		Tags:            spec.ownTags(),
 		ResumeHistory:   spec.ResumeHistory,
 		FloorControl:    spec.FloorControl,
 		ToolTimeoutMs:   spec.ToolTimeoutMs,

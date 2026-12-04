@@ -202,7 +202,8 @@ public class AgentSession internal constructor(
     private var closing = false
     private val lifecycle = Any()
 
-    private val state = MutableStateFlow(Conversation())
+    /** Seeded with whether the session was opened on its call, which `joined` then follows. */
+    private val state = MutableStateFlow(Conversation().onCall(session.callId.isNotEmpty()))
     private val connected = MutableStateFlow(false)
     private val stoppedBy = MutableStateFlow<AgentsException?>(null)
     /** Whether this has stopped following the conversation, which one never started has not. */
@@ -232,6 +233,13 @@ public class AgentSession internal constructor(
     public val conversation: StateFlow<Conversation> = state.asStateFlow()
 
     /**
+     * Whether the agent is on the session's call: voice started here or on another device, and not
+     * stopped since. [session]'s `callId` says only what this device last heard from a request.
+     * Observe it as [conversation]'s [Conversation.isOnCall].
+     */
+    public val isOnCall: Boolean get() = state.value.isOnCall
+
+    /**
      * Whether the socket is carrying the conversation. False while a socket that
      * dropped is opened again, when [failure] is still null.
      */
@@ -252,11 +260,11 @@ public class AgentSession internal constructor(
      * subscribed before this returns, so it misses nothing sent after.
      *
      * A handler that throws, an `Error` such as `TODO()`'s included, is not called again for that
-     * event, and goes on hearing the next ones: what it threw is written to logcat, tagged
-     * `StreamAgents`, and neither stops the session nor crashes the app. So does a
+     * event, and goes on hearing the next ones: the type of what it threw is written to logcat,
+     * tagged `StreamAgents`, and neither stops the session nor crashes the app. So does a
      * `CancellationException` of the handler's own, such as the one `withTimeout` throws:
      * only cancelling the returned job, or closing the session, ends the subscription. Catch inside
-     * the handler to deal with a failure yourself.
+     * the handler to deal with a failure yourself, or to see its stack trace.
      */
     public fun on(kind: AgentEvent.Kind, handler: suspend (AgentEvent) -> Unit): Job =
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -269,7 +277,7 @@ public class AgentSession internal constructor(
                     currentCoroutineContext().ensureActive()
                     // The session's scope has no handler of its own, so a throw left to escape
                     // here would reach the thread's and crash the app over one handler's mistake.
-                    warn("a handler of ${kind.wire} events threw, and goes on hearing them", e)
+                    warn("a handler of ${kind.wire} events threw, and goes on hearing them (${described(e)})")
                 }
             }
         }
@@ -336,7 +344,7 @@ public class AgentSession internal constructor(
         }
         // Whether it is on a call is decided now: a text session moved onto one later keeps the
         // rules of one in writing, as its conversation outlives the call.
-        val call = onCall
+        val call = session.callId.isNotEmpty()
         // Watched from before the socket opens, so nothing the device says meanwhile is missed.
         watching()
         val events = try {
@@ -372,7 +380,8 @@ public class AgentSession internal constructor(
      * the model is told the person declined, and the call's step shows [summary]. A call that
      * is not waiting is left alone, so answering twice does nothing; one the conversation shows
      * waiting that this session was never asked is answered with a [ShownToolCall]. If the answer
-     * cannot be sent, the call waits again, unless the router cancelled it meanwhile.
+     * cannot be sent, the call waits again, unless the router cancelled it meanwhile or the
+     * session was closed, let go of or ended.
      */
     public suspend fun decide(toolCallId: String, allowed: Boolean, summary: String = "") {
         // A conversation nothing is watching has nowhere to send the answer.
@@ -384,7 +393,7 @@ public class AgentSession internal constructor(
     /**
      * Answers the call claimed in [answered] if it is waiting in [approvals], and says whether it
      * was. If the answer cannot be sent, its claim is let go and the call waits again, unless the
-     * router cancelled it meanwhile.
+     * router cancelled it meanwhile or the session no longer runs.
      */
     private suspend fun decideHeld(toolCallId: String, allowed: Boolean, summary: String): Boolean {
         val socket = held()
@@ -405,7 +414,15 @@ public class AgentSession internal constructor(
             // is remembered before it is taken out of the calls waiting, so it is either seen
             // here or takes the call out after it is put back.
             if (e !is AgentsException && e !is CancellationException) throw e
-            held.update { it.toMutableList().apply { add(minOf(index, size), decided) } }
+            // Only while the session still runs: closing it, letting go of it or its ending
+            // emptied the calls waiting, and one put back after would wait where nothing can
+            // answer it. Decided holding [lifecycle], which the session leaves running under
+            // before it empties them.
+            synchronized(lifecycle) {
+                if (phase == Phase.Connected || phase == Phase.Reconnecting) {
+                    held.update { it.toMutableList().apply { add(minOf(index, size), decided) } }
+                }
+            }
             if (call.id in cancelled) held.update { waiting -> waiting.filterNot { it.id == call.id } }
             answered -= call.id
             throw e
@@ -435,10 +452,28 @@ public class AgentSession internal constructor(
      * Read [call] with [shownToolCall], which takes it only from a reply the agent wrote and only
      * from a step still `awaiting_approval` that asks this person: anybody in the channel can post
      * a message carrying a step, and an allowed call runs here with the arguments it shows. A call
-     * built any other way is answered as given, so it must have been checked the same way.
+     * built any other way must have been checked the same way.
+     *
+     * Only the agent's own reply asks for a tool: a call whose [ShownToolCall.writtenBy] is not the
+     * session's agent, [Session.agentId], is refused with [AgentsException.Configuration], and so
+     * is one whose [ShownToolCall.targetUserId] names another person than the user
+     * [StreamAgents.setUser] set.
      */
     public suspend fun decide(call: ShownToolCall, allowed: Boolean, summary: String = "") {
         val socket = held()
+        val agentId = session.agentId
+        if (agentId.isEmpty() || call.writtenBy != agentId) {
+            throw AgentsException.Configuration(
+                "tool call ${call.id} is shown on a message ${call.writtenBy.ifEmpty { "nobody" }} wrote, not on the " +
+                    "agent's reply: only the agent asks for a tool",
+            )
+        }
+        val userId = backend.user?.id.orEmpty()
+        if (call.targetUserId.isNotEmpty() && call.targetUserId != userId) {
+            throw AgentsException.Configuration(
+                "tool call ${call.id} waits for ${call.targetUserId}, whose it is to answer, not ${userId.ifEmpty { "a user not set" }}",
+            )
+        }
         if (call.id in cancelled || !answered.add(call.id)) return
         if (decideHeld(call.id, allowed, summary) || call.id in cancelled) return
         try {
@@ -470,10 +505,16 @@ public class AgentSession internal constructor(
     }
 
     /** Puts the agent on the session's call, `agent:<session id>`. See [Sessions.startVoice]. */
-    public suspend fun startVoice(): Session = Sessions(backend).startVoice(session.id).also { session = it }
+    public suspend fun startVoice(): Session {
+        val reports = state.value.onCallReports
+        return took(Sessions(backend).startVoice(session.id), askedAfter = reports)
+    }
 
     /** Takes the agent off the call and carries on in writing. See [Sessions.stopVoice]. */
-    public suspend fun stopVoice(): Session = Sessions(backend).stopVoice(session.id).also { session = it }
+    public suspend fun stopVoice(): Session {
+        val reports = state.value.onCallReports
+        return took(Sessions(backend).stopVoice(session.id), askedAfter = reports)
+    }
 
     /** Renames this conversation or relabels it, and returns it as it now is. See [Sessions.update]. */
     public suspend fun update(
@@ -481,7 +522,21 @@ public class AgentSession internal constructor(
         description: String? = null,
         custom: JsonObject? = null,
         pinned: Boolean? = null,
-    ): Session = Sessions(backend).update(session.id, title, description, custom, pinned).also { session = it }
+    ): Session {
+        val reports = state.value.onCallReports
+        return took(Sessions(backend).update(session.id, title, description, custom, pinned), askedAfter = reports)
+    }
+
+    /**
+     * Holds [answer], the session as the router answered a request sent when the socket had said
+     * [askedAfter] times whether the agent is on the call, and what it says of the call, unless a
+     * `joined` read since says so more lately.
+     */
+    private fun took(answer: Session, askedAfter: Int): Session {
+        session = answer
+        state.update { it.onCall(it.isOnCall(answering = answer.callId, askedAfter = askedAfter)) }
+        return answer
+    }
 
     /** Pins this conversation, and returns it with its [Session.pinnedAt]. See [Sessions.pin]. */
     public suspend fun pin(): Session = update(pinned = true)
@@ -620,7 +675,7 @@ public class AgentSession internal constructor(
             // A 404 is a session already gone, which is what closing wanted; anything else leaves
             // it to the router's own timeout, as nothing here watches it any more.
             if (!(e is AgentsException.Http && e.status == 404)) {
-                warn("session ${session.id} was let go of, but the router could not be told to stop it", e)
+                warn("session ${session.id} was let go of, but the router could not be told to stop it (${described(e)})")
             }
         }
     }
@@ -766,8 +821,32 @@ public class AgentSession internal constructor(
         if (resumed && !reconnected) return
         if (resumed) info("session ${session.id}: resumed, complete=${!event.missedSome}")
         apply(event)
+        if (resumed && event.missedSome) readOnCall()
         // Before the frames after it, which answer the question if it is asked.
         if (resumed) askAgain(event)
+    }
+
+    /**
+     * Reads the session again after a socket resumed without some of the frames it missed, one of
+     * which may have been a `joined` saying voice stopped or started on another device, and takes
+     * from it whether the agent is on the call, unless a `joined` read since says so more lately.
+     * Not read, as with no network, it stays as it was until the next `joined`.
+     */
+    private fun readOnCall() {
+        val reports = state.value.onCallReports
+        synchronized(lifecycle) {
+            if (closing) return
+            scope.launch {
+                val now = try {
+                    Sessions(backend).get(session.id)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    return@launch
+                }
+                state.update { it.onCall(it.isOnCall(answering = now.callId, askedAfter = reports)) }
+            }
+        }
     }
 
     /**
@@ -867,8 +946,13 @@ public class AgentSession internal constructor(
         }
     }
 
-    /** Whether the session has moved onto a call, which keeps the app running in the background. */
-    private val onCall: Boolean get() = session.callId.isNotEmpty()
+    /**
+     * Whether the session is on a call now, which keeps its socket in the background and lets it
+     * be opened again there: it has moved onto one, and no `joined` has said since that the
+     * agent left it, as when voice stopped here or on another device ([isOnCall]). Unlike what
+     * [start] decides once, this follows the call as it goes.
+     */
+    internal val onCall: Boolean get() = session.callId.isNotEmpty() && state.value.isOnCall
 
     /**
      * Lets go of a socket that just opened when the app went to the background while it was
@@ -1199,6 +1283,17 @@ public data class ShownToolCall(
     val name: String,
     /** The arguments as JSON, or null when they were too long for the step to keep. */
     val arguments: String?,
+    /**
+     * Who wrote the message that shows the call: its author's user id. A channel can hold other
+     * people, and a step one of them posted would run a tool here with arguments they chose, so
+     * only a call on the agent's own reply, [Session.agentId], is answered.
+     */
+    val writtenBy: String,
+    /**
+     * Whom the call waits for, the step's `target_user_id`. Empty when the step names nobody,
+     * which is the person the conversation is with.
+     */
+    val targetUserId: String = "",
     /** The request the call is part of, `support_runtime.command_id`. Empty when the reply has none. */
     val requestId: String = "",
     /** The turn the call is part of, `support_runtime.turn_id`. Empty when the reply has none. */

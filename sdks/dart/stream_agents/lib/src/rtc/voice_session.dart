@@ -19,16 +19,6 @@ extension VideoClients on StreamAgents {
   void useVideo(video.StreamVideo client) => backend.give(_kind, client);
 }
 
-/// Joining or changing the call failed; [message] is what Stream Video said.
-final class CallFailure implements Exception {
-  const CallFailure(this.message);
-
-  final String message;
-
-  @override
-  String toString() => message;
-}
-
 /// A spoken conversation: the agent on a call, and this device on the same call.
 ///
 /// Two things happen, in this order, and the order matters:
@@ -39,9 +29,10 @@ final class CallFailure implements Exception {
 ///
 /// The transcript comes over the session socket rather than out of the call, so what is said
 /// is readable even before anybody is listening to it. That is [session], the same
-/// [AgentSession] a text conversation uses.
+/// [AgentSession] a text conversation uses. A chat moved onto its call joins it on its own
+/// session with [of].
 final class VoiceSession {
-  VoiceSession._(this.session, {required this._createdLocally});
+  VoiceSession._(this.session, this._holding);
 
   /// Starts an agent on a new session's call and prepares to join it, so a person tapping
   /// "talk to the agent" needs no id from anywhere.
@@ -53,7 +44,7 @@ final class VoiceSession {
     final session = await (agent == null
         ? agents.voice(options)
         : agents.agent(agent).voice(options));
-    return VoiceSession._(session, createdLocally: true);
+    return VoiceSession._(session, _Holding.owned);
   }
 
   /// Joins a call an agent is already on, without creating a session.
@@ -64,17 +55,35 @@ final class VoiceSession {
     StreamAgents agents,
     String sessionId, {
     List<AgentTool> tools = const [],
-  }) async => VoiceSession._(await agents.attach(sessionId, tools: tools), createdLocally: false);
+  }) async =>
+      VoiceSession._(await agents.sessions.attach(sessionId, tools: tools), _Holding.watching);
+
+  /// Joins the call of a session that already has voice on, on that session: a chat moved onto
+  /// its call with [AgentSession.startVoice].
+  ///
+  /// There is no second socket: the chat's runs its tools and holds its approvals, since the
+  /// conversation outlives the call. [leave] leaves the call only, and [session] goes on being
+  /// followed; [end] closes it. Throws a [StateError] for a session held in writing, which has no
+  /// call to join.
+  static VoiceSession of(AgentSession session) {
+    if (session.session.callId.isEmpty) {
+      throw StateError(
+        'this conversation is held in writing, so there is no call to join: start voice with '
+        'session.startVoice() first',
+      );
+    }
+    return VoiceSession._(session, _Holding.handed);
+  }
 
   /// The conversation: the transcript, and what the agent is doing.
   final AgentSession session;
 
-  /// True when this device called [start]. Leaving closes only a session this device owns.
-  final bool _createdLocally;
+  /// How [session] came, which says what [leave] does to it.
+  final _Holding _holding;
   final _call = LiveValueController<video.Call?>(null);
   final _isMuted = LiveValueController(false);
   final _isCameraEnabled = LiveValueController(false);
-  final _failure = LiveValueController<Object?>(null);
+  final _failure = LiveValueController<AgentsException?>(null);
 
   /// Whether the call is being joined, is joined or was left, which says what a join, a leave
   /// and a change arriving at each other's awaits may do.
@@ -84,7 +93,7 @@ final class VoiceSession {
   StreamSubscription<Connection>? _following;
 
   /// Why the call was left when [session] ended under it, which a later join says again.
-  StateError? _hungUp;
+  ConfigurationException? _hungUp;
   late final _shots = CameraShots(_shot, cameraJpeg);
 
   /// The Stream call this device is on, once it has joined, or null.
@@ -101,11 +110,13 @@ final class VoiceSession {
   ///
   /// A join that works clears it; a mute or camera change that works leaves it as it is. Kept
   /// rather than thrown, so a join that nobody awaits still reports why it failed. A session
-  /// that ended normally while the call was joined leaves the call, and this is a [StateError]
-  /// saying so. One whose socket dropped keeps the call, since the agent may still be on it, and
-  /// this is the session's [AgentSession.failure]. A socket that dropped before a join is shown
-  /// again just after the join clears it.
-  LiveValue<Object?> get failure => _failure;
+  /// that ended normally while the call was joined leaves the call, and this is a
+  /// [ConfigurationException] saying so. One whose socket dropped keeps the call, since the
+  /// agent may still be on it, and this is the session's [AgentSession.failure]. A socket that
+  /// dropped before a join is shown again just after the join clears it. A call Stream Video
+  /// would not join or change is a [CallFailedException], and what Stream Video, the microphone
+  /// or the camera threw is a [TransportException] holding it.
+  LiveValue<AgentsException?> get failure => _failure;
 
   /// Joins the call from this device.
   ///
@@ -117,24 +128,26 @@ final class VoiceSession {
   /// through it, as [setCameraEnabled] says.
   ///
   /// It joins on the client handed over with `useVideo`, or else on one built from the
-  /// agents' key, user and token, which every voice session then shares. Without a key there is
-  /// nothing to join with, which is an [ArgumentError]. No user set is a [StateError], as is a
-  /// client connected as somebody other than the user `setUser` named: the call is not theirs.
-  /// So is a built client disconnected while it opens, by signing out, another user or
+  /// agents' key, user and token, which every voice session then shares. A join that fails with
+  /// an exception reports it in [failure] rather than throwing it. With no user set,
+  /// or with no key and no client handed over, it joins nothing and that is a
+  /// [ConfigurationException]. So is a client connected as somebody other than the user
+  /// `setUser` named, or still connected once no user is set, since the call is not theirs, and
+  /// a built client disconnected while it opens, by signing out, another user or
   /// [StreamAgents.disconnect].
   ///
   /// A join while one is under way, or once joined, does nothing. After [leave] or [end] it
-  /// joins nothing and sets [failure] to a [StateError]; start or attach a new voice session
-  /// instead. Leaving while a join is under way wins: the call it joined is left again. A join
-  /// that failed can be tried again. Once [session] has ended it joins nothing, and sets
-  /// [failure] to a [StateError] saying so.
+  /// joins nothing and sets [failure] to a [ConfigurationException]; start or attach
+  /// a new voice session instead. Leaving while a join is under way wins: the call it joined is
+  /// left again. A join that failed can be tried again. Once [session] has ended it joins
+  /// nothing, and sets [failure] to a [ConfigurationException] saying so.
   Future<void> join({bool camera = false}) async {
     final next = _phase.join();
     if (next == null) {
       if (_phase.step == CallStep.leaving || _phase.step == CallStep.ended) {
         _failure.value =
             _hungUp ??
-            StateError(
+            const ConfigurationException(
               'this voice session has left its call; start or attach a voice session again',
             );
       }
@@ -170,7 +183,7 @@ final class VoiceSession {
         connectOptions: connectOptions(muted: joinedMuted, camera: camera),
       );
       if (result case video.Failure(error: final failure)) {
-        error = CallFailure(failure.message);
+        error = CallFailedException(failure.message);
         return;
       }
       final on = _phase.joined(generation);
@@ -205,7 +218,7 @@ final class VoiceSession {
       if (_phase.failed(generation) case final idle?) {
         _phase = idle;
         if (error != null) {
-          _failure.value = error;
+          _failure.value = AgentsException.reporting(error);
         }
       }
     }
@@ -217,7 +230,7 @@ final class VoiceSession {
       } on Exception catch (exception) {
         if (identical(_call.value, published)) {
           _isMuted.value = joinedMuted;
-          _failure.value = exception;
+          _failure.value = AgentsException.reporting(exception);
         }
       }
     }
@@ -277,12 +290,14 @@ final class VoiceSession {
   /// Leaves this device's call.
   ///
   /// Closes the router session only if this device started it; an attached device navigating
-  /// away leaves it running and closes only its own socket. The Video client stays connected
-  /// for the next call, until the user signs out or changes, or [StreamAgents.disconnect].
-  Future<void> leave() => _leave(closeSession: _createdLocally);
+  /// away leaves it running and closes only its own socket; a session handed over with [of] is
+  /// left as it was, still followed, since whoever handed it over carries on with it. The Video
+  /// client stays connected for the next call, until the user signs out or changes, or
+  /// [StreamAgents.disconnect].
+  Future<void> leave() => _leave(_holding);
 
-  /// Hangs up: leaves the call and ends the agent session, whoever started it.
-  Future<void> end() => _leave(closeSession: true);
+  /// Hangs up: leaves the call and ends the agent session, however it came.
+  Future<void> end() => _leave(_Holding.owned);
 
   /// Hangs up when [session] stops following the conversation under the joined call.
   ///
@@ -301,17 +316,20 @@ final class VoiceSession {
       final ended = _hungUp = _ended();
       // Nobody awaits this leave, so a call whose leave threw says so here.
       unawaited(
-        _leave(closeSession: false, because: ended).catchError((Object error) {
-          _failure.value = error;
+        _leave(
+          _holding == _Holding.handed ? _Holding.handed : _Holding.watching,
+          because: ended,
+        ).catchError((Object error) {
+          _failure.value = AgentsException.reporting(error);
         }),
       );
     }
   }
 
-  StateError _ended() =>
-      StateError('this session has ended; start or attach a voice session again');
+  ConfigurationException _ended() =>
+      const ConfigurationException('this session has ended; start or attach a voice session again');
 
-  Future<void> _leave({required bool closeSession, Object? because}) async {
+  Future<void> _leave(_Holding held, {AgentsException? because}) async {
     // A leave of its own is not the session ending under the call.
     unawaited(_following?.cancel());
     _following = null;
@@ -330,10 +348,13 @@ final class VoiceSession {
     } finally {
       // Even when the call's leave threw: the session is let go of either way.
       _phase = _phase.left();
-      if (closeSession) {
-        await session.close();
-      } else {
-        await session.detach();
+      switch (held) {
+        case _Holding.owned:
+          await session.close();
+        case _Holding.watching:
+          await session.detach();
+        case _Holding.handed:
+          break;
       }
     }
   }
@@ -382,15 +403,8 @@ final class VoiceSession {
       },
       disconnect: (client) => client.dispose(),
     );
-    final user = backend.user;
-    // With nobody set, the client is still the last user's, who signed out.
-    if (client.currentUser.id != user?.id) {
-      throw StateError(
-        'the video client is connected as ${client.currentUser.id} but '
-        '${user == null ? 'no user is set' : 'setUser named ${user.id}'}: connect it as the '
-        'user setUser names, or the call is somebody else\'s',
-      );
-    }
+    // ignore: invalid_use_of_internal_member
+    backend.checkConnectedAs('video', client.currentUser.id, 'call');
     return client;
   }
 
@@ -432,9 +446,23 @@ final class VoiceSession {
 
   bool _failed(video.Result<video.None> result) {
     if (result case video.Failure(:final error)) {
-      _failure.value = CallFailure(error.message);
+      _failure.value = CallFailedException(error.message);
       return true;
     }
     return false;
   }
+}
+
+/// How a voice session holds its [AgentSession], which says what [VoiceSession.leave] does to it.
+enum _Holding {
+  /// [VoiceSession.start] opened it: leaving closes it, ending the session.
+  owned,
+
+  /// [VoiceSession.attach] opened a socket of its own on a session something else holds:
+  /// leaving detaches it.
+  watching,
+
+  /// Handed over by whoever holds it, such as a chat moved onto its call: leaving leaves the
+  /// call only.
+  handed,
 }

@@ -191,6 +191,16 @@ can take its call, and is cancelled when the router gives up on it. If the route
 tools, `RunDispatchAsync` throws `InvalidOperationException` with the reason. A worker that also
 answers calls or messages hosts them with `dispatch.Host(client)` before `RunAsync`.
 
+The worker logs the tools it runs as it starts, a tool that throws, and every minute that saw
+calls, how many it has handled, their average and p99 time, and how many failed. With nothing
+set the lines go to standard error as `[stream-agents] ...`; `VisionAgentsOptions.Logger` takes
+any `ILogger` to send them to the app's own logging, and `NullLogger.Instance` there (or on
+`client.Logger`, even while a worker runs) keeps it quiet:
+
+```csharp
+using var client = new VisionAgentsClient(new VisionAgentsOptions { Logger = loggerFactory.CreateLogger<VisionAgentsClient>() });
+```
+
 ## An agent written down as a directory
 
 ```

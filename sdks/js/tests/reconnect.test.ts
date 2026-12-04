@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { createElement } from "react";
-import { renderToString } from "react-dom/server";
 import { AgentChat } from "../src/chat.js";
 import {
   Client,
@@ -23,7 +22,8 @@ import {
   Watchdog,
   type Network,
 } from "../src/reconnect.js";
-import { useAgentChatSessionState, useDispatchState, useSessionState } from "../src/react.js";
+import { useAgentChatSessionState, useStateStore } from "../src/react.js";
+import { mounted } from "./mounted.js";
 import { TestRouter, type Connection } from "./router.js";
 import { until } from "./stream-chat.js";
 
@@ -264,7 +264,7 @@ describe("Session reconnecting", () => {
       router.refuseSockets(() => true);
       router.serve("GET", "/v1/agents/sessions/sess_1", {
         status,
-        body: { error: { message: "no", type: "not_found", code: "session_not_found" } },
+        body: { error: { message: "no", type: "not_found", code: "not_found" } },
       });
       first.socket.terminate();
       await session.wait();
@@ -585,6 +585,18 @@ describe("Session reconnecting", () => {
     await ended.wait();
     assert.throws(() => ended.say("anything"), SocketClosedError);
     assert.throws(() => ended.interrupt(), SocketClosedError);
+  });
+
+  it("refuses say from a page before sending anything, since the router lets only a backend put words in the agent's mouth", async () => {
+    const page = new Client({ url: router.url, customerId: "local", maxRetries: 0 });
+    await page.setUser({ id: "ada" }, "token-for-ada");
+    const session = await Session.open(page, {}, { watch: false });
+
+    assert.throws(() => session.say("anything"), ConfigurationError);
+    assert.throws(() => session.say("anything", { interrupt: true }), /server side only/);
+    assert.equal(router.requestsTo("POST", "/v1/agents/sessions/sess_1/say").length, 0);
+    assert.equal(router.requestsTo("POST", "/v1/agents/sessions/sess_1/interrupt").length, 0);
+    await session.close();
   });
 
   it("refuses reconnect options that would dial with no wait or never give up, before dialling", async () => {
@@ -1110,12 +1122,17 @@ describe("AgentChat reconnecting", () => {
       const shown = useAgentChatSessionState(chat, connected);
       return createElement("p", null, shown?.connection.kind ?? "no session");
     }
-    assert.equal(renderToString(createElement(Banner)), "<p>no session</p>");
+    const shown = mounted(createElement(Banner));
+    try {
+      assert.equal(shown.html(), "<p>no session</p>");
 
-    const preparing = chat.prepare();
-    await router.socket();
-    await preparing;
-    assert.equal(renderToString(createElement(Banner)), "<p>connected</p>");
+      const preparing = chat.prepare();
+      await router.socket();
+      await preparing;
+      await shown.settle(() => shown.html() === "<p>connected</p>");
+    } finally {
+      await shown.unmount();
+    }
     await chat.close();
   });
 
@@ -1186,10 +1203,10 @@ describe("Dispatch reconnecting", () => {
 });
 
 /**
- * Rendered on the server, since this suite has no DOM to re-render in: what it checks is that
- * a hook reads where the socket is now, from the state it is given.
+ * Rendered in a happy-dom document with `mounted`: what it checks is that a hook reads where
+ * the socket is now, from the state it is given, and shows it again when that changes.
  */
-describe("useDispatchState and useSessionState", () => {
+describe("a state read with useStateStore", () => {
   let router: TestRouter;
 
   beforeEach(async () => {
@@ -1206,15 +1223,20 @@ describe("useDispatchState and useSessionState", () => {
     const api = new Client({ url: router.url, customerId: "local" });
     const dispatch = new Dispatch({ client: api }).onCall(() => undefined);
     function Banner() {
-      const { connection } = useDispatchState(dispatch, connected);
+      const { connection } = useStateStore(dispatch.state, connected);
       return createElement("p", null, connection.kind);
     }
-    assert.equal(renderToString(createElement(Banner)), "<p>disconnected</p>");
+    const shown = mounted(createElement(Banner));
+    let running: Promise<void>;
+    try {
+      assert.equal(shown.html(), "<p>disconnected</p>");
 
-    const running = dispatch.run();
-    await router.socket();
-    await until(() => dispatch.state.getLatestValue().connection.kind === "connected");
-    assert.equal(renderToString(createElement(Banner)), "<p>connected</p>");
+      running = dispatch.run();
+      await router.socket();
+      await shown.settle(() => shown.html() === "<p>connected</p>");
+    } finally {
+      await shown.unmount();
+    }
     dispatch.stop();
     await running;
   });
@@ -1227,14 +1249,18 @@ describe("useDispatchState and useSessionState", () => {
     const first = await router.socket();
     const session = await opening;
     function Banner() {
-      const { connection } = useSessionState(session, connected);
+      const { connection } = useStateStore(session.state, connected);
       return createElement("p", null, connection.kind === "reconnecting" ? `Reconnecting, attempt ${connection.attempt}` : connection.kind);
     }
-    assert.equal(renderToString(createElement(Banner)), "<p>connected</p>");
+    const shown = mounted(createElement(Banner));
+    try {
+      assert.equal(shown.html(), "<p>connected</p>");
 
-    first.socket.terminate();
-    await until(() => session.state.getLatestValue().connection.kind === "reconnecting");
-    assert.equal(renderToString(createElement(Banner)), "<p>Reconnecting, attempt 1</p>");
+      first.socket.terminate();
+      await shown.settle(() => shown.html() === "<p>Reconnecting, attempt 1</p>");
+    } finally {
+      await shown.unmount();
+    }
     await session.detach();
   });
 });

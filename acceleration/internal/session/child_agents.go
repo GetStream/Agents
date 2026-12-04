@@ -162,7 +162,7 @@ func (r *childRunner) Run(ctx context.Context, call llm.ToolCall) ([]llm.Content
 
 	run, err := r.manager.Run(ctx, spec, input, nil)
 	// Spent is spent, whether or not the child answered.
-	r.parent.broadcast(ChildRan{Tool: call.Name, Usage: run.Usage})
+	r.parent.events.Publish(ChildRan{Tool: call.Name, Usage: run.Usage})
 	switch {
 	case err != nil:
 		return nil, err

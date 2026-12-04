@@ -145,10 +145,17 @@ func echoed(text, reference string) (string, int) {
 		return text, 0
 	}
 	var left []string
+	hasWords := false
 	for i, f := range fields {
 		if !drop[i] {
 			left = append(left, f)
+			if len(echoTokens(f)) > 0 {
+				hasWords = true
+			}
 		}
+	}
+	if !hasWords {
+		return "", echo
 	}
 	return strings.Join(left, " "), echo
 }
