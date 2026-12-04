@@ -157,7 +157,7 @@ the other commands that read them there.
 | `ROUTER_TRUSTED_PROXIES` | CIDR ranges your own proxies sit in, comma separated, e.g. `10.0.0.0/8`. Decides how much of `X-Forwarded-For` is believed. Unset means none of it is, and the connection's address is used |
 | `ROUTER_DATA_MOVE_RETENTION` | How long recorded changes are kept while a customer moves between deployments, defaults to `168h`. See [Moving a customer](#moving-a-customer) |
 | `ROUTER_SHARD_ROUTING_DEFAULT`, `ROUTER_SHARD_ROUTING_COUNTRIES`, `ROUTER_SHARD_ROUTING_REGIONS` | Which shard a hook's work is done in (`shard_routing`): the shard for a country not listed, a dialled number's country to its shard (`DE=eu-1,US=us-1`), and an agent region other than `us` to its shard (`eu=eu-1`). Every router of a deployment holds the same. Unset: every hook is done where it lands. See [Shards](#shards) |
-| `ROUTER_SHARD_ROUTING_HOME`, `ROUTER_SHARD_ROUTING_RESIDENCY` | Where an app's or agent's `routing_policy` places its work: the shard holding the configs, which `us_east` sends everything to (`us-1`), and each geography `us`, `eu` or `ca` to its shards in order of preference, which `us_only`, `eu_only` and `canada_only` keep work in and never leave (`us=us-1\|us-2,eu=eu-1,ca=ca-1`). Every shard named must be in `ROUTER_SHARDS` |
+| `ROUTER_SHARD_ROUTING_HOME`, `ROUTER_SHARD_ROUTING_RESIDENCY` | Where an app's or agent's `routing_policy` places its work: the shard holding the configs (`us-1`), and each geography `us`, `eu` or `ca` to its shards in order of preference, which `us_only`, `eu_only` and `canada_only` keep work in and never leave (`us=us-1\|us-2,eu=eu-1,ca=ca-1`). Every shard named must be in `ROUTER_SHARDS` |
 | `ROUTER_LOG_LEVEL`      | `debug`, `info` (default), `warn` or `error`               |
 | `HARNESS_SKILLS`        | Path to a skill set; defaults to the built-in one          |
 | `MEM0_API_KEY`          | mem0 credentials. Without it the agent remembers nothing   |
@@ -1931,14 +1931,14 @@ redis:
 ```
 
 A shard reads and writes its own database and the global one, never another shard's. A request
-about a call or session another shard holds is forwarded to a router of that shard; lists and
+about a call or session another shard holds is refused (see
+[How a request reaches its app's region](#how-a-request-reaches-its-apps-region)); lists and
 stats read the copies every shard ships to the global database; and work about every shard's
 rows (forgetting a user, a guest's sessions) is a job each shard runs on its own. Each database
 runs the migration set it holds: `migrations/global` on the global one and `migrations/shard`
 on each shard's, both on the one database of a single node (`schema/global.sql` and
-`schema/shard.sql` list what each set leaves). A socket for a session held in another shard is
-proxied to the node holding it, since that shard's relay is not this one's. Empty shard settings
-fall back to the global ones, which is the single-node setup.
+`schema/shard.sql` list what each set leaves). Empty shard settings fall back to the global
+ones, which is the single-node setup.
 
 `shard_dsn` without `shards` is refused, and so is `postgres.shards` (`ROUTER_POSTGRES_SHARDS`),
 the list of every shard's DSN routers once read: set `shards` (`ROUTER_SHARDS`, such as
@@ -1952,21 +1952,43 @@ count rather than recomputed. A router with shards cannot be a move's source: it
 tables record no changes after an export, so `GET /v1/data/export` and `GET /v1/data/changes`
 answer 400 `not_configured` there (see [Moving a customer](#moving-a-customer)). It can be a move's target.
 
-Stream sends a hook to whichever router its load balancer picks, so with `shard_routing` set a
-router hands it to a node of the shard where its work belongs. A call follows the dialled
-number's country. A message follows the agent's region when that is not the default, and
-otherwise the shard that last served its writer's own client, which each router keeps in
-`users.shard` (a backend's request and a forwarded one keep nothing). A conversation already
-running stays on its node, and a hook a peer handed over is never handed on to another shard.
-With no node of that shard up, the work is done where it landed and counted in
-`router_shard_handover_fallbacks_total`, which an alert should watch.
+With `shard_routing` set, a router still works out the shard a hook's work belongs in. A call
+follows the dialled number's country. A message follows the agent's region when that is not the
+default, and otherwise the shard that last served its writer's own client, which each router
+keeps in `users.shard` (a backend's request keeps nothing). A router does not hand the hook to
+that shard, though: it does the work where the hook landed and counts it in
+`router_shard_handover_fallbacks_total`.
 
-Work a router claims from the global database is claimed the same way. A scheduled task goes
+Work a router claims from the global database is claimed by shard too. A scheduled task goes
 to its agent's region's shard, or else its user's `users.shard`; a campaign's dials and their
 take-overs go to the shard of the country of the number it rings from. Work meant for no shard
 the deployment has (`shard_routing` or `shards`), such as a user no client of theirs
 has reached yet, is claimed anywhere, and so is work left unclaimed five minutes past when it
 could have been, so a shard that is down holds up nothing for longer.
+
+### How a request reaches its app's region
+
+Each app is served in one region. A hosted deployment puts a gateway in front of its routers,
+and the gateway sends each request, socket and hook to the routers of its app's region. A router
+does not send a request to a node of another shard, because the network between regions does not
+let it reach one: the node register names no node of another shard to it.
+
+A request can still land in the wrong region, for example one about a session that started
+before its app moved. The router answers it at once:
+
+| The request | The answer |
+| --- | --- |
+| New work (a session, a run, a placed call, a hook) whose `routing_policy` is not strict | Done on the router it landed on, and counted in `router_shard_handover_fallbacks_total` |
+| New work whose `routing_policy` keeps it in a geography outside this shard | 503 `shard_unavailable` |
+| A request about a session, a call or a conversation that another shard holds or runs, or a read of another shard's logs or invocations | 503 `shard_unavailable`: send it to the routers of that region |
+| A vendor's callback about a call another shard placed | 503 `shard_unavailable`, so the vendor sends it again |
+| A message in a conversation that a session in another shard answers in | Not answered here, so the conversation never has two agents writing in it |
+| A message or a call for a dispatch worker connected in another shard | Given to a worker connected in this shard. With none connected here, the call is refused and the message is left unanswered, as when no worker is connected at all |
+
+`router_node_other_shard_lookups_total` counts each time a lookup found a node of another shard and
+the router did not use it. Its `lookup` label says which lookup it was. A request that landed
+outside its app's region counts there. So does work placed in another shard, for example by its
+number's country or its user's last shard (`lookup="shard"`), which is then done here or refused.
 
 ## Agents that are configured rather than spelled out
 

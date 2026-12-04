@@ -507,12 +507,14 @@ func (s *ShardedDispatchSuite) TestAWorkerOfAnEUOnlyAppLandingInTheEUStaysThere(
 	s.Empty(s.homeWorkers.Workers(s.customerID()))
 }
 
-func (s *ShardedDispatchSuite) TestAWorkerOfAnEUOnlyAppLandingInTheHomeShardRegistersInTheEU() {
+func (s *ShardedDispatchSuite) TestAWorkerOfAnEUOnlyAppLandingInTheHomeShardIsRefused() {
 	s.keptIn(shardmap.PolicyEUOnly)
 
-	s.await(s.serverClient.on(s.home).opens("/v1/dispatch"), "ready")
+	status, message := s.serverClient.on(s.home).refusal("/v1/dispatch")
 
-	s.Len(s.dispatch.Workers(s.customerID()), 1, "the worker is not in the EU")
+	s.Equal(http.StatusServiceUnavailable, status)
+	s.Equal(errWorkerShardDown.Message, message)
+	s.Empty(s.dispatch.Workers(s.customerID()), "the worker registered in another shard")
 	s.Empty(s.homeWorkers.Workers(s.customerID()), "the worker registered outside the EU")
 }
 

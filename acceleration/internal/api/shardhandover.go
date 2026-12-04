@@ -180,10 +180,11 @@ func (s *Server) carriedToPlace(w http.ResponseWriter, r *http.Request, place pl
 			s.doneHere(shard, shardWorkRequest, address, err)
 			return false
 		}
-		s.logger.Warn("no node of a shard new work is kept in could take it", "shard", shard, "node", address, "error", err)
 	}
-	s.logger.Error("no shard of the geography new work is kept in could take it; refusing it",
-		"shards", place.shards, "path", loggedPath(s.mux, r))
+	if s.shardLogs.Due("refused:"+strings.Join(place.shards, ",")+":"+shardWorkRequest, time.Minute) {
+		s.logger.Warn("no shard of the geography new work is kept in could take it; refusing it",
+			"shards", place.shards, "path", loggedPath(s.mux, r))
+	}
 	writeError(w, errResidencyDown)
 	return true
 }
@@ -417,10 +418,11 @@ func (s *Server) handedToShard(ctx context.Context, handOver func(context.Contex
 			s.doneHere(shard, work, address, err)
 			return false, false, false
 		}
-		s.logger.Warn("no node of a shard work is kept in could take it", "shard", shard, "work", work, "node", address, "error", err)
 	}
-	s.logger.Error("no shard of the geography work is kept in could take it; not doing it here",
-		"shards", place.shards, "work", work)
+	if s.shardLogs.Due("refused:"+strings.Join(place.shards, ",")+":"+work, time.Minute) {
+		s.logger.Warn("no shard of the geography work is kept in could take it; not doing it here",
+			"shards", place.shards, "work", work)
+	}
 	return true, false, true
 }
 
@@ -448,11 +450,13 @@ func (s *Server) handTo(ctx context.Context, handOver func(context.Context, stri
 	return false, nil
 }
 
-// doneHere counts and logs work meant for shard that this node does instead.
+// doneHere counts work meant for shard that this node does instead, and logs it once a minute.
 func (s *Server) doneHere(shard, work, address string, err error) {
 	shardFallbacks.WithLabelValues(shard, work).Inc()
-	s.logger.Error("no node of the shard work is meant for could take it; doing it here",
-		"shard", shard, "work", work, "node", address, "error", err)
+	if s.shardLogs.Due("here:"+shard+":"+work, time.Minute) {
+		s.logger.Warn("no node of the shard work is meant for could take it; doing it here",
+			"shard", shard, "work", work, "node", address, "error", err)
+	}
 }
 
 // userShard is the shard a user's work under an agent of region is done in

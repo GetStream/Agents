@@ -134,10 +134,12 @@ var errWorkerShardDown = APIError{Type: ErrorTypeUnavailable, Code: codeShardUna
 	Message: "no region this app's routing policy keeps its work in could be reached"}
 
 // workerNode returns the address of the node a customer's dispatch worker must register on, or
-// empty when this node is the one. A worker of an app with a strict routing policy goes to a
-// node in the app's geography (workerShards), so its work never leaves it. Any other worker
-// registers on the node it connected to, because the gateway sends an app's work to the app's
-// region and the sessions there reach the worker over the work bus.
+// empty when this node is the one. A worker of an app with a strict routing policy registers here
+// when this shard is in the app's geography (workerShards). When it is not, the worker is refused
+// with errWorkerShardDown, so its work never leaves the geography: the directory names no node of
+// another shard (NodeInShard), since a router cannot reach one. Any other worker registers on the
+// node it connected to, because the gateway sends an app's work to the app's region and the
+// sessions there reach the worker over the work bus.
 func (s *Server) workerNode(ctx context.Context, customerID string) (string, error) {
 	policy, err := s.store.Apps.RoutingPolicy(ctx, customerID, "")
 	if err != nil || !policy.Strict() {

@@ -447,6 +447,10 @@ type Server struct {
 	// forkRecallLogs throttles the line a reopened fork whose parent's turns cannot be read
 	// logs, to once a minute per app.
 	forkRecallLogs quota.Throttle
+	// shardLogs throttles the lines that work meant for another shard logs, done here or refused,
+	// to once a minute per shard and work. Placement by a number's country or a user's last shard
+	// names another shard for every such call or message, and no router reaches its nodes.
+	shardLogs quota.Throttle
 	// connectorSecrets seals consent attempts; credentials stores what a consent got. Both
 	// are nil when connectors are off.
 	connectorSecrets *auth.Sealer
