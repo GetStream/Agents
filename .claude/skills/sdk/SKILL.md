@@ -211,7 +211,8 @@ What each ships:
 * JS: one package, `@stream-io/stream-agents`, for Node and the browser, with chat and video as its `chat` and
   `video` entry points over the optional peers `stream-chat` and `@stream-io/video-client`.
 * Swift: one package, `core` (`StreamAgents`), with voice and chat in it. Its views are Stream Chat's AI
-  components (`StreamChatAI`).
+  components (`StreamChatAI`), which core depends on: `AIConversation(session:)` connects them to a
+  session through `AgentTransport` and `AgentMessage`.
 * Kotlin: one module, `core` (`io.getstream.agents.android.core`), with voice and chat in it. Its views
   are Stream Chat's AI components (`stream-chat-android-ai-compose`).
 * Dart: one Flutter package, `stream_agents`, with core (state and API), chat (the conversation's Stream
