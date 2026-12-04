@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/fielderr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
@@ -56,7 +57,7 @@ func (r *CreateResponseRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer)
 	if len(files) > 0 && r.Audio != nil {
 		// Keeps a request within its body limit: a file and a voice note as data URIs would
 		// not fit together.
-		return problems(invalid(prefix, "files", "a file and a voice note go in separate responses", nil))
+		return fielderr.List(fielderr.Invalid(prefix, "files", "a file and a voice note go in separate responses", nil))
 	}
 	if err := refuseOversizeWithoutAudio(r.Audio, r.size()); err != nil {
 		return []error{err}
@@ -66,13 +67,13 @@ func (r *CreateResponseRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer)
 	}
 	var question, action *huma.ErrorDetail
 	if r.Text == "" && r.Audio == nil && len(value(r.Images)) == 0 && len(files) == 0 {
-		question = invalid(prefix, "text", "there is nothing to answer", nil)
+		question = fielderr.Invalid(prefix, "text", "there is nothing to answer", nil)
 	}
 	if !conversation.ValidUIAction(value(r.UiAction)) {
-		action = invalid(prefix, "ui_action",
+		action = fielderr.Invalid(prefix, "ui_action",
 			fmt.Sprintf("a ui_action names message_id, format and name, in at most %d bytes", conversation.MaxUIAction), nil)
 	}
-	return problems(question, action)
+	return fielderr.List(question, action)
 }
 
 // replacesProblems is what is wrong with a request that regenerates or edits a response, which
@@ -80,15 +81,15 @@ func (r *CreateResponseRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer)
 func (r *CreateResponseRequest) replacesProblems(prefix *huma.PathBuffer) []error {
 	var replaces, requestID, text *huma.ErrorDetail
 	if *r.Replaces == "" {
-		replaces = invalid(prefix, "replaces", "names the response to regenerate or edit", nil)
+		replaces = fielderr.Invalid(prefix, "replaces", "names the response to regenerate or edit", nil)
 	}
 	if value(r.RequestId) == "" {
-		requestID = invalid(prefix, "request_id", "is required with replaces", nil)
+		requestID = fielderr.Invalid(prefix, "request_id", "is required with replaces", nil)
 	}
 	if r.Audio != nil || len(value(r.Images)) > 0 || len(value(r.Videos)) > 0 || len(value(r.Files)) > 0 || r.UiAction != nil {
-		text = invalid(prefix, "replaces", "a regenerate or an edit takes text alone: images, audio, videos, files and ui_action cannot go with replaces", nil)
+		text = fielderr.Invalid(prefix, "replaces", "a regenerate or an edit takes text alone: images, audio, videos, files and ui_action cannot go with replaces", nil)
 	}
-	return problems(replaces, requestID, text)
+	return fielderr.List(replaces, requestID, text)
 }
 
 // createResponse asks the agent something and names the turn it answers as.

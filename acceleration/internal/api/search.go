@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/fielderr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/search"
@@ -168,9 +169,9 @@ type SearchRequest struct {
 func (r *SearchRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
 	var query *huma.ErrorDetail
 	if strings.TrimSpace(r.Query) == "" {
-		query = invalid(prefix, "query", "there is nothing to look for", nil)
+		query = fielderr.Invalid(prefix, "query", "there is nothing to look for", nil)
 	}
-	return problems(topLevelModelProblem(prefix, r.Model), query, tagsProblem(prefix, r.Tags))
+	return fielderr.List(topLevelModelProblem(prefix, r.Model), query, tagsProblem(prefix, r.Tags))
 }
 
 // SearchResult is the SearchResult schema.

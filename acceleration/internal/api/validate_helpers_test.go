@@ -3,6 +3,8 @@ package api
 import (
 	"reflect"
 	"strings"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/serverside"
 )
 
 // deviceRefusal is what an end user's device is told when it sends field of a new session's
@@ -10,8 +12,8 @@ import (
 func deviceRefusal(field string) APIError {
 	for sent := range reflect.TypeFor[CreateSessionRequest]().Fields() {
 		if name, _, _ := strings.Cut(sent.Tag.Get("json"), ","); name == field {
-			if !isServerSideField(sent) {
-				panic(field + " is not marked " + serverSideTag)
+			if !serverside.Marked(sent) {
+				panic(field + " is not marked " + serverside.Tag)
 			}
 			return APIError{
 				Type:    ErrorTypePermission,

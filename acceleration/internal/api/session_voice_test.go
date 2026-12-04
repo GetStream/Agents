@@ -116,7 +116,7 @@ func (s *SessionVoiceSuite) TestVoiceOnAPhoneSessionTakesNoCall() {
 		StartSessionVoiceRequest{Call: &call})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal(errCallWithPhone.Message, failure)
+	s.Equal(apierr.ErrCallWithPhone.Message, failure)
 }
 
 func (s *SessionVoiceSuite) TestADeviceMayNotNameACall() {

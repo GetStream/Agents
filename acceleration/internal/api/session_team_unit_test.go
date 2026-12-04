@@ -80,7 +80,7 @@ func TestATeamRefusalPointsAtTheTeamField(t *testing.T) {
 		if name != "malformed" {
 			team = "finance"
 		}
-		problems := (&CreateSessionRequest{Team: &team}).Problems(ctx, &prefix)
+		problems := (&CreateSessionRequest{Team: &team}).Check(ctx, &prefix)
 
 		require.Len(t, problems, 1, name)
 		detail, ok := problems[0].(*huma.ErrorDetail)

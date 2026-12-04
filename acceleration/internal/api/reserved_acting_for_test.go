@@ -5,6 +5,8 @@ package api
 import (
 	"net/http"
 	"testing"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reservedid"
 )
 
 // ReservedActingForSuite covers a backend acting for a user id Stream keeps for itself (!),
@@ -20,7 +22,7 @@ func TestReservedActingForSuite(t *testing.T) {
 
 func (s *ReservedActingForSuite) SetupTest() {
 	s.useApp(s.data.createApp())
-	s.T().Cleanup(reservedIDsSwitch.EnableForApp(s.customerID()))
+	s.T().Cleanup(reservedid.Switch.EnableForApp(s.customerID()))
 }
 
 // reserved is the backend acting for a user id Stream keeps for itself.

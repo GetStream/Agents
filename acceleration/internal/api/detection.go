@@ -10,6 +10,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/fielderr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/detection"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/detectionrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -170,7 +171,7 @@ func (r DetectionRequest) looking() detection.Request {
 // Resolve refuses what a detection request may not hold, before the model is asked.
 func (r *DetectionRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
 	r.resolved = r.looking()
-	return problems(topLevelModelProblem(prefix, r.Model), problemOf(prefix, "", r.resolved.Validate()), tagsProblem(prefix, r.Tags))
+	return fielderr.List(topLevelModelProblem(prefix, r.Model), problemOf(prefix, "", r.resolved.Validate()), tagsProblem(prefix, r.Tags))
 }
 
 // DetectionOptions is the DetectionOptions schema.

@@ -78,12 +78,9 @@ func (*CreateSessionRequest) TransformSchema(_ huma.Registry, s *huma.Schema) *h
 	return s
 }
 
-// Resolve refuses a new session's request before anything is made for it, as Huma runs it
-// after the request is read and before createSession. It lists the rules for call
-// (callProblems) before the rest of Problems. The session socket reads the same request from its first frame
-// but runs Problems only: it takes no call, and answers one with errSocketCall.
+// Resolve is Check for POST /v1/agents/sessions, with the rules for call.
 func (r *CreateSessionRequest) Resolve(ctx huma.Context, prefix *huma.PathBuffer) []error {
-	return r.problemsAfter(ctx.Context(), prefix, callProblems(ctx.Context(), r, prefix))
+	return r.Check(ctx.Context(), prefix, r.validateCall(prefix)...)
 }
 
 // SessionConnectorBinding is the connection a session uses for one of its config's connector

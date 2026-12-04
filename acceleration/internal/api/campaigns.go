@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/fielderr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/campaign"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -795,7 +796,7 @@ type createCampaignRequest struct {
 
 // Resolve requires a non-blank name when creating a campaign.
 func (r *createCampaignRequest) Resolve(_ huma.Context) []error {
-	return problems(blankProblem(&huma.PathBuffer{}, "body.name", value(r.Body.Name), "a campaign needs a name"))
+	return fielderr.List(fielderr.Blank(&huma.PathBuffer{}, "body.name", value(r.Body.Name), "a campaign needs a name"))
 }
 
 type campaignRequest struct {
@@ -1024,12 +1025,12 @@ func (*CampaignRequest) TransformSchema(_ huma.Registry, schema *huma.Schema) *h
 func (r *CampaignRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
 	var name, hours *huma.ErrorDetail
 	if r.Name != nil {
-		name = blankProblem(prefix, "name", *r.Name, "a campaign needs a name")
+		name = fielderr.Blank(prefix, "name", *r.Name, "a campaign needs a name")
 	}
 	if _, err := callingHoursOf(r.CallingHours); err != nil {
-		hours = invalid(prefix, "calling_hours", err.Error(), nil)
+		hours = fielderr.Invalid(prefix, "calling_hours", err.Error(), nil)
 	}
-	return problems(name, hours, tagsProblem(prefix, r.Tags))
+	return fielderr.List(name, hours, tagsProblem(prefix, r.Tags))
 }
 
 // CampaignPage is one page of a customer's campaigns.

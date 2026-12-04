@@ -15,6 +15,8 @@ import (
 	"github.com/getsentry/sentry-go"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/fielderr"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reservedid"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/scheduling"
@@ -192,7 +194,7 @@ func (s *Server) createScheduledTask(ctx context.Context, request *createSchedul
 	if failure != nil {
 		return nil, failure
 	}
-	if failure, refused := refuseReservedActingFor(ctx, "CreateScheduledTask"); refused {
+	if failure, refused := reservedid.RefuseActingFor(ctx, "CreateScheduledTask"); refused {
 		return nil, failure
 	}
 	body := request.Body
@@ -1075,9 +1077,9 @@ type CreateScheduledTaskRequest struct {
 func (r *CreateScheduledTaskRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
 	_, deliverErr := deliverToOf(r.DeliverTo)
 	_, quietErr := quietHoursOf(r.QuietHours)
-	return problems(
-		blankProblem(prefix, "title", r.Title, "title cannot be empty"),
-		blankProblem(prefix, "instructions", r.Instructions, "instructions cannot be empty"),
+	return fielderr.List(
+		fielderr.Blank(prefix, "title", r.Title, "title cannot be empty"),
+		fielderr.Blank(prefix, "instructions", r.Instructions, "instructions cannot be empty"),
 		problemOf(prefix, "deliver_to", deliverErr),
 		problemOf(prefix, "quiet_hours", quietErr),
 	)
@@ -1098,10 +1100,10 @@ type UpdateScheduledTaskRequest struct {
 func (r *UpdateScheduledTaskRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
 	var title, instructions, deliverTo, quietHours *huma.ErrorDetail
 	if r.Title != nil {
-		title = blankProblem(prefix, "title", *r.Title, "title cannot be empty")
+		title = fielderr.Blank(prefix, "title", *r.Title, "title cannot be empty")
 	}
 	if r.Instructions != nil {
-		instructions = blankProblem(prefix, "instructions", *r.Instructions, "instructions cannot be empty")
+		instructions = fielderr.Blank(prefix, "instructions", *r.Instructions, "instructions cannot be empty")
 	}
 	if r.DeliverTo != nil {
 		_, err := deliverToOf(*r.DeliverTo)
@@ -1111,7 +1113,7 @@ func (r *UpdateScheduledTaskRequest) Resolve(_ huma.Context, prefix *huma.PathBu
 		_, err := quietHoursOf(r.QuietHours)
 		quietHours = problemOf(prefix, "quiet_hours", err)
 	}
-	return problems(title, instructions, deliverTo, quietHours)
+	return fielderr.List(title, instructions, deliverTo, quietHours)
 }
 
 // ScheduledTask is a scheduled task as the API renders it.

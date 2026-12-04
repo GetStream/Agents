@@ -15,6 +15,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reservedid"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/returnurl"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/serverside"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/memory"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/scheduling"
@@ -54,24 +55,37 @@ const createSessionOperation = "CreateSession"
 // teamField is where a refusal of the request's team points.
 const teamField = "team"
 
-// Problems is what is wrong with the request, as the caller is told it. A device's request
-// that names who the agent is, or whose memories to read, in a way its credential does not
-// allow is refused alone with the 403 that says so, and a caller acting for a user Stream
-// keeps for itself is refused alone too. Otherwise it is every field that is wrong.
-func (r *CreateSessionRequest) Problems(ctx context.Context, prefix *huma.PathBuffer) []error {
-	return r.problemsAfter(ctx, prefix, nil)
+// Check refuses a new session's request before anything is made for it. It runs its steps in
+// this order and answers with the first step that refuses:
+//
+//  1. fields only a backend may send, sent by a device: 403 server_side_only
+//  2. who the caller may name or act for: 403, or 400 for a reserved user id
+//  3. every field that is wrong, all in one answer: 400 validation_failed
+//  4. a timezone nobody knows: 400 invalid_timezone
+//
+// found are field problems found before, which step 3 lists first. POST /v1/agents/sessions
+// passes the rules for call (Resolve); the session socket passes none, as it takes no call.
+func (r *CreateSessionRequest) Check(ctx context.Context, prefix *huma.PathBuffer, found ...error) []error {
+	if failure, refused := serverside.Refuse(ctx, r); refused {
+		return []error{failure}
+	}
+	if failure, refused := refuseCaller(ctx, r); refused {
+		return []error{failure}
+	}
+	if problems := append(found, r.validateFields(ctx, prefix)...); len(problems) > 0 {
+		return problems
+	}
+	if zone := schema.Value(r.Timezone); zone != "" {
+		if _, err := scheduling.LoadZone(zone); err != nil {
+			return []error{apierr.InvalidTimezone("timezone: " + err.Error())}
+		}
+	}
+	return nil
 }
 
-// problemsAfter is Problems with the problems already found listed first. A refusal that is
-// answered alone drops them.
-func (r *CreateSessionRequest) problemsAfter(ctx context.Context, prefix *huma.PathBuffer, found []error) []error {
-	if failure, refused := reservedid.RefuseActingFor(ctx, createSessionOperation); refused {
-		return []error{failure}
-	}
-	if failure, refused := refuseDeviceIdentity(ctx, r); refused {
-		return []error{failure}
-	}
-	problems := found
+// validateFields lists every field of the request that is wrong.
+func (r *CreateSessionRequest) validateFields(ctx context.Context, prefix *huma.PathBuffer) []error {
+	var problems []error
 	// The same rules as createAuthorization's, since it is the same attempt that seals it.
 	if returnURL := schema.Value(r.ReturnUrl); returnURL != "" {
 		if err := returnurl.Check(returnURL); err != nil {
@@ -91,10 +105,12 @@ func (r *CreateSessionRequest) problemsAfter(ctx context.Context, prefix *huma.P
 				fmt.Sprintf("is not the team %q the token was signed for, which the session is counted under", signed), *team))
 		}
 	}
-	for _, named := range [][2]string{
-		{"user_id", schema.Value(r.UserId)}, {"agent_id", schema.Value(r.AgentId)}, {"memory.user_id", memoryUserID(r.Memory)},
+	for _, named := range []struct{ field, userID string }{
+		{"user_id", schema.Value(r.UserId)},
+		{"agent_id", schema.Value(r.AgentId)},
+		{"memory.user_id", memoryUserID(r.Memory)},
 	} {
-		if problem := reservedid.Problem(prefix, named[0], named[1]); problem != nil {
+		if problem := reservedid.Problem(prefix, named.field, named.userID); problem != nil {
 			problems = append(problems, problem)
 		}
 	}
@@ -108,24 +124,21 @@ func (r *CreateSessionRequest) problemsAfter(ctx context.Context, prefix *huma.P
 	if problem := reservedid.Problem(prefix, "call.id", callAgentID(*r)); problem != nil && reservedid.Applies(ctx, createSessionOperation) {
 		problems = append(problems, problem)
 	}
-	// A zone nobody knows is refused where it is named, rather than at the first task
-	// that would have run in it. It has a code of its own, so it is answered as it is.
-	if zone := schema.Value(r.Timezone); zone != "" {
-		if _, err := scheduling.LoadZone(zone); err != nil {
-			return append(problems, apierr.InvalidTimezone("timezone: "+err.Error()))
-		}
-	}
 	return problems
 }
 
-// refuseDeviceIdentity reports the failure a new session is refused with when an end user's
-// device names who the agent is or whose memories it reads, otherwise than its credential
-// allows. The router's own credentials act as that identity, so a device may ask for the
-// default, or, for user_id, its own verified user id.
+// refuseCaller reports the failure a new session is refused with for who its caller is: a
+// backend acting for a user id Stream keeps for itself, or an end user's device naming who the
+// agent is or whose memories it reads, otherwise than its credential allows. The router's own
+// credentials act as that identity, so a device may ask for the default, or, for user_id, its
+// own verified user id.
 //
 // Why: clients generated before the schema dropped its defaults (CHA-7262) fill them in for
 // user_id and user_name, so a device sending exactly those is let through rather than refused.
-func refuseDeviceIdentity(ctx context.Context, r *CreateSessionRequest) (apierr.APIError, bool) {
+func refuseCaller(ctx context.Context, r *CreateSessionRequest) (apierr.APIError, bool) {
+	if failure, refused := reservedid.RefuseActingFor(ctx, createSessionOperation); refused {
+		return failure, true
+	}
 	if schema.Value(r.LegacyConversationId) != "" && !reqctx.KindFrom(ctx).Verified() {
 		return ErrAnonymousConversation, true
 	}
@@ -157,17 +170,15 @@ func refuseDeviceIdentity(ctx context.Context, r *CreateSessionRequest) (apierr.
 	return apierr.APIError{}, false
 }
 
-// callProblems lists what is wrong with the call in a backend's request. Only POST
+// validateCall lists what is wrong with the call in a backend's request. Only POST
 // /v1/agents/sessions runs it: the session socket takes no call and answers one with
-// errSocketCall. It skips a device's request, because a device may not send call at all and
-// Huma runs Resolve before the server-side field check, so the device should get that
-// check's 403, not advice on how to fix the call.
-func callProblems(ctx context.Context, r *CreateSessionRequest, prefix *huma.PathBuffer) []error {
-	if r.Call == nil || !reqctx.ServerSideFrom(ctx) {
-		return nil
-	}
+// errSocketCall. A device is never told these: Check refuses its call as a field only a backend
+// may send before it lists them.
+func (r *CreateSessionRequest) validateCall(prefix *huma.PathBuffer) []error {
 	var problem string
 	switch {
+	case r.Call == nil:
+		return nil
 	case r.Phone != nil:
 		problem = "cannot be sent with phone: leave call out of a phone session"
 	case !schema.Value(r.StartVoice):

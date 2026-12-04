@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/fielderr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -788,7 +789,7 @@ type ReviewUseCaseRequest struct {
 // Resolve requires notes unless the use case is approved, since the app reads them to fix it.
 func (r *ReviewUseCaseRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
 	if r.Decision != dlc.Approve {
-		return problems(blankProblem(prefix, "notes", r.Notes, "say what is wrong in notes: the app reads them to fix it"))
+		return fielderr.List(fielderr.Blank(prefix, "notes", r.Notes, "say what is wrong in notes: the app reads them to fix it"))
 	}
 	return nil
 }

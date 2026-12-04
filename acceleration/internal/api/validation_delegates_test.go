@@ -4,10 +4,8 @@ import (
 	"context"
 	"testing"
 
-	"github.com/danielgtaylor/huma/v2"
 	"github.com/stretchr/testify/suite"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/fielderr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reservedid"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/returnurl"
@@ -16,26 +14,10 @@ import (
 
 type ValidationDelegatesSuite struct {
 	suite.Suite
-	prefix huma.PathBuffer
 }
 
 func TestValidationDelegatesSuite(t *testing.T) {
 	suite.Run(t, new(ValidationDelegatesSuite))
-}
-
-func (s *ValidationDelegatesSuite) SetupTest() {
-	s.prefix = huma.PathBuffer{}
-	s.prefix.Push("body")
-}
-
-// A delegate that swaps its arguments would locate the refusal at the wrong field or answer with the wrong text.
-func (s *ValidationDelegatesSuite) TestEveryFieldRefusalIsTheFielderrOneOfItsName() {
-	s.Equal(fielderr.Invalid(&s.prefix, "name", "is wrong", "sent"), invalid(&s.prefix, "name", "is wrong", "sent"))
-	s.Equal(fielderr.Blank(&s.prefix, "name", "  ", "is blank"), blankProblem(&s.prefix, "name", "  ", "is blank"))
-	s.Nil(blankProblem(&s.prefix, "name", "text", "is blank"))
-
-	first, second := invalid(&s.prefix, "a", "is wrong", nil), invalid(&s.prefix, "b", "is wrong", nil)
-	s.Equal([]error{first, second}, problems(first, nil, second))
 }
 
 // A delegate pointed at another rule would let a reserved user id through, or refuse an ordinary one.

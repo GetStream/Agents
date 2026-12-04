@@ -13,6 +13,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 )
 
 // A device opens a session on the models, limits, greeting, cost labels and phone line its
@@ -88,8 +89,9 @@ func TestCreateSessionRefusesItsRequestOverHTTP(t *testing.T) {
 	}{
 		`{"llm":"openai/gpt-5"}`:                           {http.StatusForbidden, codeServerSideOnly},
 		`{"timezone":"Mars/Olympus"}`:                      {http.StatusBadRequest, codeInvalidTimezone},
-		`{"llm":"openai/gpt-5","timezone":"Mars/Olympus"}`: {http.StatusBadRequest, codeInvalidTimezone},
-		`{"team":""}`: {http.StatusBadRequest, codeValidationFailed},
+		`{"llm":"openai/gpt-5","timezone":"Mars/Olympus"}`: {http.StatusForbidden, codeServerSideOnly},
+		`{"team":""}`:           {http.StatusForbidden, codeServerSideOnly},
+		`{"start_voice":"yes"}`: {http.StatusBadRequest, codeValidationFailed},
 	} {
 		request := httptest.NewRequest(http.MethodPost, "/v1/agents/sessions", strings.NewReader(body))
 		request.Header.Set("Content-Type", "application/json")
@@ -203,4 +205,30 @@ func TestACallThatIsNotAnObjectIsRefusedAtBodyCall(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, status)
 	require.Equal(t, codeValidationFailed, answered.Error.Code)
 	require.Contains(t, answered.Error.Message, "body.call")
+}
+
+// The session socket reads the same request as POST /v1/agents/sessions, so a device that sends a field only a
+// backend may send, and an agent it may not name, is told the same over both.
+func TestHTTPAndTheSocketRefuseADevicesRequestAlike(t *testing.T) {
+	device := deviceAsking(auth.KindAuthenticated, "alice")
+
+	status, answered := sessionCreatedAs(t, device, `{"team":"finance","agent_id":"support"}`)
+	failure, refused := refuseSessionRequest(device, CreateSessionRequest{Team: new("finance"), AgentId: new("support")})
+
+	require.True(t, refused)
+	require.Equal(t, http.StatusForbidden, status)
+	require.Equal(t, codeServerSideOnly, answered.Error.Code)
+	require.Equal(t, answered.Error.Code, failure.Code)
+	require.Equal(t, answered.Error.Message, failure.Message)
+}
+
+// An unknown timezone has a code of its own, but it does not hide the other fields that are wrong: the caller
+// would fix the timezone and only then learn of them.
+func TestAnUnknownTimezoneDoesNotHideTheFieldsThatAreWrong(t *testing.T) {
+	status, answered := sessionCreatedAs(t, backendAsking(),
+		`{"return_url":"http://example.com/done","timezone":"Mars/Olympus"}`)
+
+	require.Equal(t, http.StatusBadRequest, status)
+	require.Equal(t, codeValidationFailed, answered.Error.Code)
+	require.Contains(t, answered.Error.Message, "body.return_url")
 }

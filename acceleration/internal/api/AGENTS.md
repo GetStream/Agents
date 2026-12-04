@@ -26,6 +26,7 @@ New HTTP operations are controllers grouped by resource. They replace `register`
 - `fielderr/`: the refusals of one field that a request type's `Resolve` returns.
 - `reservedid/`: refuses the user ids Stream keeps for itself (`!anon`) where a request names one.
 - `returnurl/`: checks the `return_url` a consent or a session goes back to.
+- `serverside/`: refuses the fields only a backend may send (`serverside:"true"`) when a device sends them.
 
 ## Controllers
 
@@ -176,6 +177,11 @@ Validate input as the root `AGENTS.md` «HTTP API» section says: tags, then `Re
 `Handle`, with no check repeated in a later layer. The one addition here is that `humabind`
 runs the API's validators (`validateServerSideFields`, which refuses `serverside` fields from
 a client) between `Resolve` and `Handle`, so always register through it.
+
+A request whose `Resolve` refuses for who the caller is (a 403) runs `serverside.Refuse` first,
+so a device is told it may not send a field before it is told how to fix one.
+`CreateSessionRequest.Check` is the example: one ordered list of steps, which `Resolve` and the
+session socket both call.
 
 `TestRequestStructsFollowTheValidationRules` walks every subpackage, payloads included, and
 `TestRequestsFollowTheValidationRules` checks every operation `newAPI` mounts. Neither needs

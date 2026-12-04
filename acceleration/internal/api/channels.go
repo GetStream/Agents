@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reservedid"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channels"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -162,7 +163,7 @@ func (s *Server) linkChannelNumber(ctx context.Context, request *linkChannelRequ
 			"so there is nothing to link: set channels.identity to link to need a code")
 	}
 
-	if failure, refused := refuseReservedUserID("user_id", request.Body.UserId); refused {
+	if failure, refused := reservedid.Refuse("user_id", request.Body.UserId); refused {
 		return nil, failure
 	}
 	link, err := s.channels.Link(ctx, customerID, config.ID, request.Body.UserId)

@@ -10,6 +10,8 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/agentconfig"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/fielderr"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reservedid"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/controller"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
@@ -38,7 +40,7 @@ func (s *Server) configFor(ctx context.Context, customerID string, configID, nam
 
 // resumeSession carries a conversation on with what the caller says about its tools.
 func (s *Server) resumeSession(ctx context.Context, request *resumeSessionRequest) (*getSessionResponse, error) {
-	if failure, refused := refuseReservedActingFor(ctx, "ResumeSession"); refused {
+	if failure, refused := reservedid.RefuseActingFor(ctx, "ResumeSession"); refused {
 		return nil, failure
 	}
 	var over resumed
@@ -64,7 +66,7 @@ func (s *Server) resumeSession(ctx context.Context, request *resumeSessionReques
 
 // forkSession continues a conversation as a new one.
 func (s *Server) forkSession(ctx context.Context, request *forkSessionRequest) (*forkSessionResponse, error) {
-	if failure, refused := refuseReservedActingFor(ctx, "ForkSession"); refused {
+	if failure, refused := reservedid.RefuseActingFor(ctx, "ForkSession"); refused {
 		return nil, failure
 	}
 	customerID, ok := CustomerFrom(ctx)
@@ -359,7 +361,7 @@ func (r *RespondRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []erro
 		return []error{err}
 	}
 	if r.Text == "" && r.Audio == nil && len(value(r.Images)) == 0 {
-		return problems(invalid(prefix, "text", "there is nothing to answer", nil))
+		return fielderr.List(fielderr.Invalid(prefix, "text", "there is nothing to answer", nil))
 	}
 	return nil
 }
@@ -1715,7 +1717,7 @@ type RewindSessionRequest struct {
 // Resolve refuses a rewind that names no response.
 func (r *RewindSessionRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
 	if r.ResponseId == "" {
-		return problems(invalid(prefix, "response_id", "name the response to carry on from", nil))
+		return fielderr.List(fielderr.Invalid(prefix, "response_id", "name the response to carry on from", nil))
 	}
 	return nil
 }
@@ -1729,7 +1731,7 @@ type SayRequest struct {
 // SDKs generated from it, for what is one rule among those Resolve holds the request to.
 func (r *SayRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
 	if r.Text == "" {
-		return problems(invalid(prefix, "text", "there is nothing to say", nil))
+		return fielderr.List(fielderr.Invalid(prefix, "text", "there is nothing to say", nil))
 	}
 	return nil
 }

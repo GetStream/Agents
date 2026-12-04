@@ -14,6 +14,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/fielderr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -51,7 +52,7 @@ func (q *SessionQuery) Resolve(ctx huma.Context, prefix *huma.PathBuffer) []erro
 		if refused, ok := errors.AsType[queryFieldError](err); ok {
 			field = refused.field
 		}
-		return []error{invalid(prefix, field, err.Error(), nil)}
+		return []error{fielderr.Invalid(prefix, field, err.Error(), nil)}
 	}
 	q.query = query
 	return nil

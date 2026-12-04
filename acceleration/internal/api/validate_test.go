@@ -19,7 +19,9 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/fielderr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/serverside"
 )
 
 type probeBody struct {
@@ -37,7 +39,7 @@ type probeInner struct {
 // Resolve is the rule a tag cannot say.
 func (b *probeBody) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
 	if b.Other != nil && *b.Other == "same" && b.Name == "same" {
-		return problems(invalid(prefix, "other", "cannot repeat name", nil))
+		return fielderr.List(fielderr.Invalid(prefix, "other", "cannot repeat name", nil))
 	}
 	return nil
 }
@@ -176,16 +178,16 @@ func TestRequestsFollowTheValidationRules(t *testing.T) {
 					continue
 				}
 				checked++
-				for _, field := range serverSideFieldsOf(body) {
-					switch field.kind {
+				for _, field := range serverside.FieldsOf(body) {
+					switch field.Kind {
 					case reflect.Pointer, reflect.Slice, reflect.Map, reflect.Interface:
 					default:
 						t.Errorf("%s: %s is marked %s but is not a pointer, slice, map or interface, so a zero value cannot be told from not sent",
-							name, field.location, serverSideTag)
+							name, field.Location, serverside.Tag)
 					}
 				}
 				for _, tagged := range taggedServerSide(body, map[reflect.Type]bool{}) {
-					require.Equal(t, "true", tagged.Tag.Get(serverSideTag), `%s: %s must be tagged serverside:"true"`, name, tagged.Name)
+					require.Equal(t, "true", tagged.Tag.Get(serverside.Tag), `%s: %s must be tagged serverside:"true"`, name, tagged.Name)
 				}
 			}
 		}
@@ -219,7 +221,7 @@ func TestRequestStructsFollowTheValidationRules(t *testing.T) {
 			if pointer && len(field.Names) == 1 && field.Names[0].Name == "Body" && tag.Get("required") == "true" {
 				t.Errorf("%s: a required body is a value, not a pointer tagged required", at)
 			}
-			value, ok := tag.Lookup(serverSideTag)
+			value, ok := tag.Lookup(serverside.Tag)
 			if !ok {
 				return true
 			}
@@ -234,7 +236,7 @@ func TestRequestStructsFollowTheValidationRules(t *testing.T) {
 				switch field.Type.(type) {
 				case *ast.ArrayType, *ast.MapType, *ast.InterfaceType:
 				default:
-					t.Errorf("%s: a %s parameter marked %s is not a slice, map or interface, so a zero value cannot be told from not sent", at, parameter, serverSideTag)
+					t.Errorf("%s: a %s parameter marked %s is not a slice, map or interface, so a zero value cannot be told from not sent", at, parameter, serverside.Tag)
 				}
 			}
 			return true
@@ -256,7 +258,7 @@ func taggedServerSide(t reflect.Type, seen map[reflect.Type]bool) []reflect.Stru
 	seen[t] = true
 	var found []reflect.StructField
 	for field := range t.Fields() {
-		if _, marked := field.Tag.Lookup(serverSideTag); marked {
+		if _, marked := field.Tag.Lookup(serverside.Tag); marked {
 			found = append(found, field)
 		}
 		if field.IsExported() {

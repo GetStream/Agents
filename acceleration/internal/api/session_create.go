@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/callapp"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/controller"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
@@ -26,23 +25,17 @@ func keyDeviceAgent(ctx context.Context, spec *session.Spec) {
 	controller.KeyDeviceAgent(ServerSideFrom(ctx), spec)
 }
 
-// refuseSessionRequest checks a new session's request before anything is created for it, and returns the refusal if
-// there is one. The session socket calls it for its first frame. It checks the server-side fields and runs Problems,
-// as an HTTP request does through Huma. The call rules are the exception: Resolve runs them over HTTP only. The
-// socket takes no call, so openSocketSession refuses any call itself with errSocketCall.
+// refuseSessionRequest is CreateSessionRequest.Check for the session socket's first frame,
+// as the answer the socket sends. The socket takes no call, so it passes no rules for one, and
+// openSocketSession refuses any call itself with errSocketCall.
 func refuseSessionRequest(ctx context.Context, request CreateSessionRequest) (APIError, bool) {
-	if failure, refused := refuseServerSideFields(ctx, &request); refused {
-		return failure, true
-	}
 	var prefix huma.PathBuffer
 	prefix.Push("body")
-	if problems := request.Problems(ctx, &prefix); len(problems) > 0 {
+	if problems := request.Check(ctx, &prefix); len(problems) > 0 {
 		return validationRefusal(problems), true
 	}
 	return APIError{}, false
 }
-
-var errCallWithPhone = apierr.ErrCallWithPhone
 
 func (s *Server) refuseCallOutside(ctx context.Context, customerID string, call SessionCall, acting int64) error {
 	return callapp.RefuseOutside(ctx, s.sessions, s.store, s.stream, customerID, call.Type, call.Id, acting)

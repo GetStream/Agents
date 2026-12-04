@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/refusal"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/socketedge"
@@ -84,7 +85,7 @@ func (s *Server) startSessionVoice(ctx context.Context, request *startSessionVoi
 	var call session.Call
 	if named != nil {
 		if found.Spec().Phone != nil {
-			return nil, errCallWithPhone
+			return nil, apierr.ErrCallWithPhone
 		}
 		if found.Spec().Edge != nil {
 			return nil, errSocketCall
