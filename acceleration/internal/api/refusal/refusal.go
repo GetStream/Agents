@@ -12,6 +12,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
@@ -40,23 +41,23 @@ var moneyRefusals = []struct {
 	answer func(message string) apierr.APIError
 }{
 	{policy.ErrSuspended, func(message string) apierr.APIError {
-		return apierr.APIError{Type: apierr.ErrorTypePermission, Code: apierr.CodeAccountSuspended, Message: message}
+		return apierr.APIError{Type: apierr.ErrorTypePermission, Code: errcode.AccountSuspended, Message: message}
 	}},
 	{policy.ErrNoCredits, func(message string) apierr.APIError {
-		return apierr.PaymentRequired(apierr.CodeInsufficientCredits, message)
+		return apierr.PaymentRequired(errcode.InsufficientCredits, message)
 	}},
-	{policy.ErrTopUpRequired, func(message string) apierr.APIError { return apierr.PaymentRequired(apierr.CodeTopUpRequired, message) }},
+	{policy.ErrTopUpRequired, func(message string) apierr.APIError { return apierr.PaymentRequired(errcode.TopUpRequired, message) }},
 	{policy.ErrSystemLimit, func(message string) apierr.APIError {
-		return apierr.PaymentRequired(apierr.CodeSystemLimitReached, message)
+		return apierr.PaymentRequired(errcode.SystemLimitReached, message)
 	}},
 	{policy.ErrBudgetSpent, func(message string) apierr.APIError {
-		return apierr.PaymentRequired(apierr.CodeSpendLimitReached, message)
+		return apierr.PaymentRequired(errcode.SpendLimitReached, message)
 	}},
 	{policy.ErrUserLimit, func(message string) apierr.APIError {
-		return apierr.APIError{Type: apierr.ErrorTypeRateLimited, Code: apierr.CodeUserLimitReached, Message: message}
+		return apierr.APIError{Type: apierr.ErrorTypeRateLimited, Code: errcode.UserLimitReached, Message: message}
 	}},
 	{policy.ErrSpendCheckUnavailable, func(message string) apierr.APIError {
-		return apierr.APIError{Type: apierr.ErrorTypeUnavailable, Code: apierr.CodeSpendCheckUnavailable, Message: message}
+		return apierr.APIError{Type: apierr.ErrorTypeUnavailable, Code: errcode.SpendCheckUnavailable, Message: message}
 	}},
 }
 

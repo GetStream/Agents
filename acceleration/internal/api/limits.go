@@ -13,7 +13,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -22,10 +22,10 @@ import (
 
 // The codes the limits operations answer beside the shared ones.
 const (
-	codeLimitAboveParent = apierr.CodeLimitAboveParent
-	codeLimitExists      = apierr.CodeLimitExists
-	codeNoLimit          = apierr.CodeNoLimit
-	codeUseTeam          = apierr.CodeUseTeam
+	codeLimitAboveParent = errcode.LimitAboveParent
+	codeLimitExists      = errcode.LimitExists
+	codeNoLimit          = errcode.NoLimit
+	codeUseTeam          = errcode.UseTeam
 )
 
 var (

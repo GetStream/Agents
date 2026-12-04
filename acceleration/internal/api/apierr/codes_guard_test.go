@@ -22,7 +22,7 @@ type codeSource struct {
 	expr string
 }
 
-// codesElsewhere are the code uses that the guard does not check against codes.go.
+// codesElsewhere are the code uses that the guard does not check against internal/errcode.
 // The key is the file and the code expression. Each entry has a reason.
 var codesElsewhere = map[codeSource]string{
 	{"api/apierr/constructors.go", "code"}:     "PaymentRequired sends the code that its caller gives. The guard checks each call",
@@ -39,7 +39,7 @@ type codeUse struct {
 	code      string
 	// resolved is false when the guard cannot read the code as a string.
 	resolved bool
-	// declared is true when the code names a constant of codes.go. The name can go through other names.
+	// declared is true when the code names a constant of internal/errcode. The name can go through other names.
 	declared bool
 }
 
@@ -108,8 +108,8 @@ func (s *APIErrSuite) TestACodeHasOneType() {
 	s.Empty(found, "a code has only one type in all locations")
 }
 
-// The rules check the codes of codes.go only. A code with no constant in codes.go is not checked.
-func (s *APIErrSuite) TestACodeIsDeclaredInCodesGo() {
+// The rules check the codes of internal/errcode only. A code with no constant there is not checked.
+func (s *APIErrSuite) TestACodeIsDeclaredInErrcode() {
 	matched := map[codeSource]bool{}
 	var found []string
 	for _, use := range s.codeUses() {
@@ -121,7 +121,7 @@ func (s *APIErrSuite) TestACodeIsDeclaredInCodesGo() {
 		case !use.resolved:
 			found = append(found, use.position+" a code that the guard cannot read")
 		case !use.declared:
-			found = append(found, use.position+" "+use.code+" is not a constant of codes.go")
+			found = append(found, use.position+" "+use.code+" is not a constant of internal/errcode")
 		}
 	}
 	for source := range codesElsewhere {
@@ -130,7 +130,7 @@ func (s *APIErrSuite) TestACodeIsDeclaredInCodesGo() {
 		}
 	}
 	slices.Sort(found)
-	s.Empty(found, "declare each code as a constant in internal/api/apierr/codes.go. "+
+	s.Empty(found, "declare each code as a constant in internal/errcode. "+
 		"Add a code that must stay in its own package to codesElsewhere, with the reason")
 }
 
@@ -145,7 +145,7 @@ func (s *APIErrSuite) codeUses() []codeUse {
 	s.Require().NoError(err)
 	moduleDir := filepath.Dir(root)
 	apierrDir := filepath.Join(root, "api", "apierr")
-	codesFile := filepath.Join(apierrDir, "codes.go")
+	codesFile := filepath.Join(root, "errcode", "errcode.go")
 	files := token.NewFileSet()
 	parsed := map[string]*ast.File{}
 	packages := map[string]string{}
@@ -225,7 +225,7 @@ func (s *APIErrSuite) codeUses() []codeUse {
 		return "", "", false
 	}
 	// resolve returns the string value of a code expression.
-	// declared is true when the expression names a constant of codes.go.
+	// declared is true when the expression names a constant of internal/errcode.
 	var resolve func(in *scope, expr ast.Expr) (code string, declared, ok bool)
 	resolve = func(in *scope, expr ast.Expr) (string, bool, bool) {
 		switch expr := expr.(type) {
