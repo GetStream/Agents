@@ -195,10 +195,12 @@ public class AgentTransport internal constructor(
         scope.launch { follow(feed) }
     }
 
-    /** Asks, with the photos the person picked and the action of the UI they used. */
+    /** Asks, with any photos or voice note the person picked and the action of the UI they used. */
     override suspend fun send(request: AIConversationRequest<AgentMessage>) {
-        val images = Photos.sources(context, request.attachments)
-        session.responses.create(request.text, images = images, uiAction = request.uiAction?.json)
+        val (audioUris, imageUris) = request.attachments.partition { AudioNotes.isAudioUri(context, it) }
+        val images = Photos.sources(context, imageUris)
+        val audio = audioUris.firstOrNull()?.let { AudioNotes.source(context, it) }
+        session.responses.create(request.text, images = images, audio = audio, uiAction = request.uiAction?.json)
     }
 
     /** Stops the reply in flight. What was written so far stays. */
