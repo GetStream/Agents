@@ -114,7 +114,11 @@ void main() {
         await until(() => conversation.error != null);
         // The session still says it responds.
         socket.add('{"type":"error","context":"tts","error":"no voice"}');
-        await until(() => chat.session!.conversation.value.failure == 'no voice');
+        await until(
+          () =>
+              chat.session!.conversation.value.failure ==
+              ReportedException(context: 'tts', message: 'no voice'),
+        );
         await pumpEventQueue();
 
         expect(conversation.error, isA<AIAgentError>());
@@ -515,7 +519,10 @@ void main() {
           final chat = closing(AgentChat('s1', sessions: sessions));
           await chat.open();
 
-          await expectLater(chat.decide(scheduling, allowed: true), throwsStateError);
+          await expectLater(
+            chat.decide(scheduling, allowed: true),
+            throwsA(isA<ConfigurationException>()),
+          );
           expect(sessions.said.where((frame) => frame.contains('"tool_approval"')), isEmpty);
         },
       );

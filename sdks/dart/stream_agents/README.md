@@ -100,7 +100,7 @@ transcript and tools are what it is for.
 
 `SessionOptions(watch: false)` opens it without a socket, for a caller reading and writing turns
 over HTTP alone: no tool is declared, turns go in through `responses.create` and are read back
-from `responses.items`, and `say`, `interrupt`, `events` and `addTools` throw a `StateError`.
+from `responses.items`, and `interrupt`, `events` and `addTools` throw a `StateError`.
 
 `session.conversation` is a `LiveValue<Conversation>`: the current transcript and what the
 agent is doing, plus a stream of every change. A widget renders it with a `StreamBuilder`:
@@ -217,8 +217,6 @@ final stream.Channel channel = await session.chat();
 await channel.watch();
 ```
 
-Import `stream_chat` with a prefix: it exports a `TokenProvider` of its own.
-
 The channel opens on the app's own client when it hands one over, connected as the same user:
 
 ```dart
@@ -237,7 +235,8 @@ An approval card tapped in that channel is answered with
 only from a reply the agent wrote, still waiting and asking this user, since anybody in the
 channel can post a card, and an allowed call runs with the arguments it shows.
 
-Asking an incognito session for its channel throws a `StateError`, since it keeps none.
+Asking an incognito session for its channel throws a `ConfigurationException`, since it keeps
+none.
 
 Show an incognito session from its socket instead: `session.turnMessages` is the conversation in
 the channel's shape. Read it again whenever `conversation`, `approvals` or `connection` changes:
@@ -276,15 +275,27 @@ final voice = await VoiceSession.start(agents, agent: 'support');
 await voice.join();
 ```
 
-`voice.state` is a `LiveValue<VoiceState>`: whether the device is muted, whether the camera is
-on, and why joining failed. The app draws the call's controls over it, with `setMuted`,
-`setCameraEnabled` and `end`. `voice.session` is the `AgentSession`, with the same transcript as a
-written conversation. To show the agent while it talks, use `AIVoiceGlowView` or
-`AIVoiceWaveView` from `stream_chat_flutter_ai`, with `voice.agentState`: connecting until this
-device has joined, then speaking, listening or thinking.
+`voice.call`, `voice.isMuted`, `voice.isCameraEnabled` and `voice.failure` are `LiveValue`s: the
+call once joined, whether the device is muted, whether the camera is on, and why joining or a
+change failed. The app draws the call's controls over them, with `setMuted`, `setCameraEnabled`
+and `end`.
+`voice.session` is the `AgentSession`, with the same transcript as a written conversation. To show
+the agent while it talks, use `AIVoiceGlowView` or `AIVoiceWaveView` from `stream_chat_flutter_ai`,
+with `voice.agentState`: connecting until this device has joined, then speaking, listening or
+thinking.
 
-`voice.leave()` leaves the call, and ends the session only if this device started it.
-`voice.end()` leaves the call and ends the session, whoever started it.
+A chat moved onto its call with `session.startVoice()` joins it on the chat's own session, so
+its tools and approvals stay on one socket:
+
+```dart
+await session.startVoice();
+final voice = VoiceSession.of(session);
+await voice.join();
+```
+
+`voice.leave()` leaves the call. It ends a session this device started with `start`, lets go of
+one it attached to with `attach`, and leaves one handed over with `of` as it was, still
+followed. `voice.end()` leaves the call and ends the session, however it came.
 
 ### Let the agent look through the camera
 
@@ -294,7 +305,7 @@ await voice.join(camera: true); // or later: await voice.setCameraEnabled(true);
 
 With the camera on, when the agent's vision skill asks what the camera shows, the session
 answers with pictures of the call's own video, taken then, as JPEGs. Nothing is taken until the
-agent asks. To show the video, render the participants of `voice.state.value.call` with
+agent asks. To show the video, render the participants of `voice.call.value` with
 `stream_video_flutter`.
 
 ### The Stream Video client
@@ -323,7 +334,7 @@ a new token keeps it. The app's own is left alone.
 - `Sessions`, `Responses` - past conversations and their turns
 - `SessionOptions` - tools, memory, time zone, incognito and the other settings for a session
 - `LiveReasoning` - an agent's reasoning, put back together from the channel's live updates
-- `VoiceSession`, `VoiceState` - the call and its state
+- `VoiceSession` - the call, and its state as `LiveValue`s
 - `AgentsException` - what a failed call throws: `RouterException`, `TransportException` and
   the others, and the `FellBehindException` a listener of `events()` gets when it falls behind
 

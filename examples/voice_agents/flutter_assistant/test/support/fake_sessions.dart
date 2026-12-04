@@ -98,7 +98,7 @@ class FakeSessions extends AgentSessions {
       ..answer('POST /v1/agents/sessions/$id/responses', 202, responseJson(id))
       ..answer('POST /v1/agents/sessions/$id/tools', 204)
       ..answer('DELETE /v1/agents/sessions/$id/tools/reserve_table', 204);
-    return sessionId != null ? _agents.attach(sessionId, start: false) : _agents.chat();
+    return sessionId != null ? _agents.sessions.attach(sessionId, start: false) : _agents.chat();
   }
 
   @override

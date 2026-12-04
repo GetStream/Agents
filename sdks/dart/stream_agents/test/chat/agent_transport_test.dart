@@ -21,7 +21,7 @@ void main() {
       agents = StreamAgents(url: router.url, customerId: 'acme')
         ..setUser(const StreamUser(id: 'ada'), token: () async => 'token');
       client = stream.StreamChatClient('stream-key');
-      session = await agents.attach('s1');
+      session = await agents.sessions.attach('s1');
     });
 
     tearDown(() async {
@@ -287,7 +287,7 @@ void main() {
               messageId: 'q1',
             ),
           ),
-          throwsArgumentError,
+          throwsA(isA<ConfigurationException>()),
         );
         expect(router.asked, isEmpty);
       });
@@ -350,14 +350,20 @@ void main() {
         );
         addTearDown(transport.disconnect);
 
-        await expectLater(transport.decide(_call('call-issue'), allowed: true), throwsStateError);
+        await expectLater(
+          transport.decide(_call('call-issue'), allowed: true),
+          throwsA(isA<ConfigurationException>()),
+        );
       });
 
       test('refuses a call nothing shows waiting', () async {
         final transport = AgentTransport(session, channelOf());
         addTearDown(transport.disconnect);
 
-        await expectLater(transport.decide(_call('call-1'), allowed: true), throwsStateError);
+        await expectLater(
+          transport.decide(_call('call-1'), allowed: true),
+          throwsA(isA<ConfigurationException>()),
+        );
       });
     });
 

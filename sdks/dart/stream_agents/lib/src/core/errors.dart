@@ -1,65 +1,37 @@
+import 'package:http/http.dart' as http;
 import 'package:meta/meta.dart';
 
-/// What went wrong talking to the router, or reading what it sent.
+/// What went wrong talking to the router, or, for a voice session, to Stream Video or the
+/// device's microphone and camera.
 ///
-/// Sealed so a caller can switch over every case. Six kinds, kept apart on purpose: a request
-/// that never got an answer, an answer that said no, an answer this SDK cannot read, a socket
-/// that ended, a guest whose token could not be renewed for them, and a reader of a session's
-/// events that fell behind. Never classify one by parsing its message.
+/// Sealed so a caller can switch over every case: an answer that said no, a request that never
+/// got through, an answer this SDK cannot read, a socket that ended, a guest whose token could
+/// not be renewed for them, a reader of a session's events that fell behind, something the agent
+/// reported going wrong, a call Stream Video would not join or change, and something asked for
+/// that cannot be done as things stand. Never classify one by parsing its message.
+///
+/// Every `failure` this SDK publishes is one of these. A value the caller wrote that is never
+/// valid is an [ArgumentError] instead, and a call made in an order that is always wrong a
+/// [StateError], both thrown before anything is sent.
 sealed class AgentsException implements Exception {
   const AgentsException();
-}
 
-/// The kind of failure the router named, which decides the status it answered with.
-enum RouterErrorType {
-  /// 400.
-  invalidRequest,
+  /// What went wrong, for a person to read. Its wording may change: branch on the case, and on
+  /// a field such as [RouterException.code] or [ReportedException.code].
+  String get message;
 
-  /// 401.
-  authentication,
-
-  /// 403.
-  permission,
-
-  /// 404.
-  notFound,
-
-  /// 405.
-  methodNotAllowed,
-
-  /// 406.
-  notAcceptable,
-
-  /// 409.
-  conflict,
-
-  /// 410.
-  gone,
-
-  /// 413.
-  payloadTooLarge,
-
-  /// 415.
-  unsupportedMediaType,
-
-  /// 429.
-  rateLimited,
-
-  /// 500, which says only "something went wrong": quote [RouterException.requestId].
-  internal,
-
-  /// 503.
-  unavailable,
-
-  /// A type this SDK has never heard of.
-  unknown,
+  /// What to publish [error] as: itself when it is one of these, and otherwise a failure to get
+  /// through, which keeps it.
+  @internal
+  static AgentsException reporting(Object error) =>
+      error is AgentsException ? error : TransportException(error);
 }
 
 /// The router answered, and refused.
 final class RouterException extends AgentsException {
   const RouterException(
     this.status,
-    this.message, {
+    this.reason, {
     this.operation = '',
     this.type,
     this.code,
@@ -71,24 +43,34 @@ final class RouterException extends AgentsException {
   /// The HTTP status.
   final int status;
 
-  /// What went wrong, for a person to read: the router's own words, the text of a body
-  /// something in front of it answered with, or the status phrase when there was neither.
-  /// Its wording may change; branch on [code].
-  final String message;
+  /// What the router said went wrong: its own words, the text of a body something in front of
+  /// it answered with, or the status phrase when there was neither. Its wording may change;
+  /// branch on [code].
+  final String reason;
+
+  /// What went wrong, for a person to read: the status, [reason] and [requestId], such as
+  /// "the router answered 404: no such session (request 9f2c)".
+  @override
+  String get message =>
+      'the router answered $status: $reason${requestId == null ? '' : ' (request $requestId)'}';
 
   /// The operation id the request was for, empty when it was not one.
   final String operation;
 
-  /// The kind of failure. Null when the body was not the router's.
-  final RouterErrorType? type;
+  /// The kind of failure, which decides the status: `invalid_request`, `authentication`,
+  /// `permission`, `not_found`, `conflict`, `rate_limited`, `internal`, `unavailable` and a few
+  /// more. A string, so a kind the router adds later still reads. Null when the body was not the
+  /// router's.
+  final String? type;
 
   /// What went wrong. A program branches on it: `not_configured`, `validation_failed`,
   /// `not_found` and others. The router adds more codes, so expect a code that this SDK does
   /// not know. Null when the body was not the router's.
   final String? code;
 
-  /// Where [code] is explained.
-  final Uri? docUrl;
+  /// Where [code] is explained, as the router wrote it. Null when the body was not the
+  /// router's.
+  final String? docUrl;
 
   /// The response's `X-Request-Id`, which is what to quote to support: a 500 says only
   /// "something went wrong", and this is how the rest of it is found.
@@ -108,12 +90,15 @@ final class RouterException extends AgentsException {
   @override
   String toString() =>
       'RouterException: the router answered $status'
-      '${operation.isEmpty ? '' : ' to $operation'}: $message'
+      '${operation.isEmpty ? '' : ' to $operation'}: $reason'
       '${code == null ? '' : ' ($code)'}'
-      '${requestId == null ? '' : ' [request $requestId]'}';
+      '${requestId == null ? '' : ' (request $requestId)'}';
 }
 
 /// The request never got an answer.
+///
+/// On a voice session it is also whatever Stream Video, the microphone or the camera threw,
+/// which [cause] says.
 final class TransportException extends AgentsException {
   const TransportException(this.cause) : sent = true;
 
@@ -121,6 +106,7 @@ final class TransportException extends AgentsException {
   @internal
   const TransportException.internal(this.cause, {required this.sent});
 
+  /// What failed: the HTTP client's or socket's error, or what Stream Video or the device threw.
   final Object cause;
 
   /// Whether the HTTP wire's request may have reached the router.
@@ -132,9 +118,21 @@ final class TransportException extends AgentsException {
   final bool sent;
 
   @override
-  String toString() =>
-      'TransportException: could not reach the router: ${withoutCredentials('$cause')}';
+  String get message => 'could not get through: ${withoutCredentials(_words(cause))}';
+
+  @override
+  String toString() => 'TransportException: $message';
 }
+
+/// What [cause] says: an HTTP client failure's own message, without the URL it adds, or else
+/// its text without the type name its `toString` opens with by convention, such as
+/// `HttpException: `.
+String _words(Object cause) => switch (cause) {
+  http.ClientException(:final message) => message,
+  _ => '$cause'.replaceFirst(_typeName, ''),
+};
+
+final _typeName = RegExp(r'^\w*(Exception|Error): ');
 
 /// [text] with the credentials a socket URL carries in its query blanked out, so a message
 /// a person or a log reads never holds a token. Not exported.
@@ -162,7 +160,10 @@ final class UnreadableException extends AgentsException {
   final bool sent;
 
   @override
-  String toString() => "UnreadableException: could not read the router's answer: $what";
+  String get message => "could not read the router's answer: $what";
+
+  @override
+  String toString() => 'UnreadableException: $message';
 }
 
 /// The session socket ended before the session did.
@@ -172,14 +173,19 @@ final class UnreadableException extends AgentsException {
 final class SocketClosedException extends AgentsException {
   const SocketClosedException(this.code, this.reason);
 
-  /// The WebSocket close code, or null when the connection dropped without one.
-  final int? code;
+  /// The WebSocket close code, or a stand-in when the router sent none.
+  ///
+  /// 1006 when the connection ended with no close frame, and 0 when the SDK raised this itself,
+  /// with no close code from the router: no open socket to send on, or a frame over the size
+  /// limit.
+  final int code;
   final String reason;
 
   @override
-  String toString() =>
-      'SocketClosedException: the session socket closed (${code ?? 'no code'})'
-      '${reason.isEmpty ? '' : ': $reason'}';
+  String get message => 'the session socket closed ($code)${reason.isEmpty ? '' : ': $reason'}';
+
+  @override
+  String toString() => 'SocketClosedException: $message';
 }
 
 /// A guest's token was not renewed for them: they were signed out, or replaced by a fresh guest,
@@ -190,6 +196,7 @@ final class SocketClosedException extends AgentsException {
 final class GuestRenewalException extends AgentsException {
   const GuestRenewalException(this.message);
 
+  @override
   final String message;
 
   @override
@@ -207,7 +214,81 @@ final class FellBehindException extends AgentsException {
   final int events;
 
   @override
-  String toString() =>
-      'FellBehindException: a reader of the session\'s events fell $events behind, so its '
-      'stream ended; the session goes on';
+  String get message =>
+      'a reader of the session\'s events fell $events behind, so its stream ended; the session '
+      'goes on';
+
+  @override
+  String toString() => 'FellBehindException: $message';
+}
+
+/// The agent reported something going wrong in the conversation, over its socket rather than
+/// in answer to a request: `Conversation.failure`.
+final class ReportedException extends AgentsException {
+  ReportedException({this.code = '', this.context = '', String message = ''})
+    : message = message.isNotEmpty
+          ? message
+          : 'the agent reported a failure${context.isEmpty ? '' : ' in $context'}'
+                '${code.isEmpty ? '' : ' ($code)'}';
+
+  /// What a program branches on, such as `prompt_injection` for a question the screen refused,
+  /// or empty when the router named none.
+  final String code;
+
+  /// The part of the agent that failed, such as `stt`, `llm`, `tts` or `edge`, or empty when
+  /// the router named none.
+  final String context;
+
+  /// What went wrong, for a person to read.
+  ///
+  /// Never empty: when the agent gave no sentence it says what the report does name, such as
+  /// "the agent reported a failure in llm (rate_limited)", so a banner showing it is never blank.
+  @override
+  final String message;
+
+  /// Equal when [code], [context] and [message] are, so a conversation reporting the same thing
+  /// again is equal to the one before.
+  @override
+  bool operator ==(Object other) =>
+      other is ReportedException &&
+      other.code == code &&
+      other.context == context &&
+      other.message == message;
+
+  @override
+  int get hashCode => Object.hash(code, context, message);
+
+  @override
+  String toString() => 'ReportedException${code.isEmpty ? '' : ' ($code)'}: $message';
+}
+
+/// Stream Video answered a join, a mute or a camera change with a failure; [message] is what it
+/// said.
+///
+/// What it threw instead of answering is a [TransportException].
+final class CallFailedException extends AgentsException {
+  const CallFailedException(this.message);
+
+  @override
+  final String message;
+
+  @override
+  String toString() => 'CallFailedException: $message';
+}
+
+/// What was asked for cannot be done as things stand.
+///
+/// Not a mistake in how the app calls this SDK, but something a correct app can meet: a session
+/// that ended or keeps no transcript, a voice session that left its call, a Stream client
+/// connected as somebody else or let go while it opened, a router that admits no anonymous
+/// guests, a tool call shown on a message the agent did not write or waiting for somebody else,
+/// or an empty id. [message] says which, and what to do instead.
+final class ConfigurationException extends AgentsException {
+  const ConfigurationException(this.message);
+
+  @override
+  final String message;
+
+  @override
+  String toString() => 'ConfigurationException: $message';
 }

@@ -43,7 +43,7 @@ Future<AIConversation<AgentMessage>> aiConversation(
   final AIToolApprover approver;
   try {
     approver = transport.approver(signIn: signIn);
-  } on StateError {
+  } on ConfigurationException {
     transport.disconnect();
     rethrow;
   }
@@ -166,12 +166,15 @@ final class AgentTransport with AIConversationTransport<AgentMessage> {
   /// [signIn], the sign-ins the agent's connectors wait for.
   ///
   /// [signIn] opens a sign-in page, such as in a browser tab, and says whether the person
-  /// connected their account. "Not now" on a sign-in declines it. Throws a [StateError] when no
-  /// user is set. [disconnect] disposes of the approvers made here.
+  /// connected their account. "Not now" on a sign-in declines it. Throws a
+  /// [ConfigurationException] when no user is set. [disconnect] disposes of the approvers made
+  /// here.
   AIToolApprover approver({Future<bool> Function(String url)? signIn}) {
     final user = session.backend.user;
     if (user == null) {
-      throw StateError('no user is set: setUser names who answers the tools that ask first');
+      throw const ConfigurationException(
+        'no user is set: setUser names who answers the tools that ask first',
+      );
     }
     final approver = AIToolApprover(
       identity: AIClientIdentity(userId: user.id, clientId: _clientId),
@@ -247,7 +250,7 @@ final class AgentTransport with AIConversationTransport<AgentMessage> {
   /// asked, so the answer carries what the agent's reply shows of it
   /// ([SessionChat.shownToolCall]). Only the agent's own reply is read: anybody else in the
   /// channel can post a step under a real call's id, with arguments they chose. Throws a
-  /// [StateError] when no reply of the agent's shows the call waiting and the session holds none
+  /// [ConfigurationException] when no reply of the agent's shows the call waiting and the session holds none
   /// by its id, so the card can be answered again.
   Future<void> decide(AIToolCallPart call, {required bool allowed}) async {
     final shown = session.shownToolCall(_channel?.state?.messages ?? const [], call.id);
@@ -256,7 +259,9 @@ final class AgentTransport with AIConversationTransport<AgentMessage> {
       return;
     }
     if (!session.approvals.value.any((request) => request.id == call.id)) {
-      throw StateError("no reply of the agent's shows tool call ${call.id} waiting for an answer");
+      throw ConfigurationException(
+        "no reply of the agent's shows tool call ${call.id} waiting for an answer",
+      );
     }
     session.decide(call.id, allowed: allowed);
   }
@@ -266,8 +271,8 @@ final class AgentTransport with AIConversationTransport<AgentMessage> {
   ///
   /// A phone has nowhere public to put a photo, and one straight off the camera is several
   /// megabytes, more than a model needs to read it. [send] asks with them; an app that asks
-  /// itself, such as with options of its own, passes them to `responses.create`. Throws an
-  /// [ArgumentError] for a file that is not an image.
+  /// itself, such as with options of its own, passes them to `responses.create`. Throws a
+  /// [ConfigurationException] for a file that is not an image.
   static Future<List<AgentImage>> images(List<XFile> files) => Photos.sources(files);
 
   void _follow() {
@@ -311,12 +316,9 @@ final class AgentTransport with AIConversationTransport<AgentMessage> {
       for (final message in channel.state?.messages ?? const <stream.Message>[])
         if (message.deletedAt == null) message,
     ];
-    final overlaid = _liveUI.overlay(shown);
+    final live = _liveUI.overlay(shown);
     feed
-      ..updateMessages([
-        for (final (index, message) in shown.indexed)
-          _shown(message, identical(overlaid[index], message) ? null : overlaid[index].extraData),
-      ])
+      ..updateMessages([for (final message in shown) _shown(message, live[message.id])])
       ..updateHasOlderMessages(_hasOlderMessages);
   }
 

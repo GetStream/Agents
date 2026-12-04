@@ -26,7 +26,7 @@ class AgentSessions {
   /// router carries an ended conversation on first, which takes seconds, and its channel is
   /// read meanwhile.
   Future<AgentSession> start(String? sessionId) => sessionId != null
-      ? Assistant.agents.attach(sessionId, tools: Assistant.tools, start: false)
+      ? Assistant.agents.sessions.attach(sessionId, tools: Assistant.tools, start: false)
       : Assistant.agents
             .agent(Assistant.agentName)
             .chat(SessionOptions(tools: Assistant.tools, returnUrl: Assistant.returnUrl));
@@ -281,7 +281,7 @@ class AgentChat with AIConversationTransport<AgentMessage> {
 
   /// Says why the session's socket stopped, and lets go of what waits for a reply that ended.
   void _sessionChanged(AgentSession session) {
-    _sessionFailure.value = session.failure?.toString();
+    _sessionFailure.value = session.failure?.message;
     _checkIdle();
   }
 
@@ -313,17 +313,22 @@ class AgentChat with AIConversationTransport<AgentMessage> {
     final stops = _stops;
     final session = await open();
     _checkNotStopped(stops, request);
-    final List<AgentImage> images;
-    try {
-      images = await AgentTransport.images(request.attachments);
-    } on ArgumentError catch (failure) {
+    // One at a time, so every photo that does not read goes back out of the question.
+    final images = <AgentImage>[];
+    final unread = <XFile>[];
+    for (final file in request.attachments) {
+      try {
+        images.addAll(await AgentTransport.images([file]));
+      } on ConfigurationException {
+        unread.add(file);
+      }
+    }
+    if (unread.isNotEmpty) {
       _checkNotClosed();
-      final unread = [
-        for (final file in request.attachments)
-          if (file.name == failure.invalidValue) file,
-      ];
       _restore(request, without: unread);
-      _failure.value = 'Could not read ${failure.invalidValue} as a photo. Send again without it.';
+      _failure.value =
+          'Could not read ${unread.map((file) => file.name).join(', ')} as a photo. '
+          'Send again without it.';
       throw const AIConversationCancelledException();
     }
     // A card's tool still being added is waited for, so the reply can call it.
@@ -429,7 +434,7 @@ class AgentChat with AIConversationTransport<AgentMessage> {
   /// this person is answered: one answered elsewhere is not run here, and a card another member
   /// posted never supplies the arguments.
   ///
-  /// Throws a [StateError] when no loaded reply shows the call waiting and the session holds
+  /// Throws a [ConfigurationException] when no loaded reply shows the call waiting and the session holds
   /// none by its id, so the card can be answered again.
   Future<void> decide(AIToolCallPart call, {required bool allowed}) async {
     await open();

@@ -149,7 +149,7 @@ class _AgentConversationState extends State<_AgentConversation> {
   void initState() {
     super.initState();
     _connection = _session.connection.stream.listen(
-      (_) => _sessionFailure.value = _session.failure?.toString(),
+      (_) => _sessionFailure.value = _session.failure?.message,
     );
   }
 
@@ -198,7 +198,7 @@ class _AgentConversationState extends State<_AgentConversation> {
                       _conversation.status.isAnswering && activity?.text != null
                       ? AITypingIndicatorView(text: activity!.text!)
                       : null,
-                  emptyContent: _session.session.incognito
+                  emptyContent: _session.session.isIncognito
                       ? Notice(
                           icon: context.streamIcons.lock,
                           title: 'Incognito chat',

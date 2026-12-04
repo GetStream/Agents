@@ -342,9 +342,10 @@ func (t *Transcriber) checksPause(participant stt.Participant, heard int64) bool
 		participant: participant, asked: time.Now()}
 	c.began = c.asked.Add(-time.Duration(heard-t.voicedFrom) * frame)
 	// The check that asks for words sends the whole utterance: the model decides on its
-	// last 16 s and writes all of it. The others send what a decision hears.
+	// last 16 s and writes all of it. The others, and any floor that rules alone (whose
+	// words come from another transcriber), send only what a decision hears.
 	length := c.length
-	if !c.first {
+	if !c.first || t.words != nil {
 		length = min(length, Window)
 	}
 	c.audio = t.heard.Last(length)
@@ -430,11 +431,20 @@ func (t *Transcriber) resumed(heard int64) {
 		return
 	case pauseChecking:
 		p.resumed = true
+		if t.still.utterance == t.stillOf && t.still.written {
+			// Speech resumed after a real pause that was already checked; restart the
+			// still-words clock so checkHeld cannot fire mid-phrase before STT writes the
+			// newly resumed words.
+			t.still.since, t.still.sinceTalked, t.still.confirmed = heard, t.talked, false
+		}
 		if p.preSpeculated {
 			p.preSpeculated = false
 			cancelPre, participant, asker = true, p.participant, t.asker
 		}
 	case pauseWaitingNextCheck, pauseStandingOverAgent, pauseFailedFallback:
+		if t.still.utterance == t.stillOf && t.still.written {
+			t.still.since, t.still.sinceTalked, t.still.confirmed = heard, t.talked, false
+		}
 		if p.preSpeculated {
 			cancelPre, participant, asker = true, p.participant, t.asker
 		}

@@ -127,7 +127,6 @@ final class AgentSession {
   final _conversation = LiveValueController(const Conversation());
   final _connection = LiveValueController<Connection>(Connection.notStarted);
   final _approvals = LiveValueController<List<ToolApprovalRequest>>(const []);
-  final _toolCalls = LiveValueController<Map<String, ToolCallState>>(const {});
   final Set<_Subscriber> _subscribers = {};
 
   /// The calls running here, by id, each with its cancellation, which the router cancelling
@@ -167,17 +166,6 @@ final class AgentSession {
   /// first.
   LiveValue<List<ToolApprovalRequest>> get approvals => _approvals;
 
-  /// Every tool call of the session by its id, as it was last reported: running, waiting for a
-  /// person's approval, or how it ended, whichever process runs it. Finished calls stay.
-  LiveValue<Map<String, ToolCallState>> get toolCalls => _toolCalls;
-
-  /// The calls one agent turn made, in the order they started: the ones to show under that
-  /// turn's message. Build it from [toolCalls]' stream to redraw as they change.
-  List<ToolCallState> toolCallsForTurn(String turnId) => [
-    for (final call in _toolCalls.value.values)
-      if (call.turnId == turnId) call,
-  ];
-
   List<Turn> get turns => _conversation.value.turns;
   ConversationState get state => _conversation.value.state;
   bool get isConnected => _connection.value is Connected;
@@ -191,8 +179,9 @@ final class AgentSession {
   /// Opens the socket and starts following the conversation. Calling it again, even while it
   /// is opening, opens nothing more, and after [close] it opens nothing at all.
   ///
-  /// Throws a [TransportException] when the socket cannot be opened, and a [StateError] for a
-  /// session opened with `watch: false`. A socket that never opened, such as one the router
+  /// Throws a [TransportException] when the socket cannot be opened, a [StateError] for a
+  /// session opened with `watch: false`, and a [ConfigurationException] for a session whose id
+  /// is empty, `.` or `..`. A socket that never opened, such as one the router
   /// refused, leaves the conversation as it was, so calling this again tries again. A refused
   /// socket is dialled once more with a fresh token before this throws, since an expired token
   /// is the likeliest reason for it. One that stopped once open is not opened again: nothing
@@ -231,8 +220,7 @@ final class AgentSession {
     _connection.value = Connection.connected;
     _pump = events.listen(
       _apply,
-      onError: (Object error) =>
-          _stopped(error is AgentsException ? error : TransportException(error)),
+      onError: (Object error) => _stopped(AgentsException.reporting(error)),
       onDone: () => _stopped(null),
     );
   }
@@ -304,17 +292,6 @@ final class AgentSession {
   StreamSubscription<AgentEvent> on(AgentEventKind kind, void Function(AgentEvent event) handler) =>
       _events(kind: kind).listen(handler);
 
-  /// Speaks this without going through the model.
-  ///
-  /// [interrupt] stops what the agent is saying first, rather than waiting for it to finish.
-  void say(String text, {bool interrupt = false}) {
-    final socket = _held();
-    if (interrupt) {
-      socket.send(const InterruptCommand());
-    }
-    socket.send(SayCommand(text));
-  }
-
   /// Abandons the reply in flight.
   ///
   /// With [requestId], the `request_id` a reply answers (as `command_accepted` and its tool
@@ -383,26 +360,26 @@ final class AgentSession {
   /// takes it only from a reply the agent wrote, still waiting and asking this user: anybody in
   /// the channel can post a card, and an allowed call runs with the arguments it shows. A call
   /// written by anybody but the agent, [Session.agentId], or waiting for another user than
-  /// [Backend.user] is refused with an [ArgumentError], and nothing is sent or run. On a
-  /// session that names no agent no reply is the agent's, so every call is refused there, with
-  /// a [StateError].
+  /// [Backend.user] is refused with a [ConfigurationException], and nothing is sent or run. On
+  /// a session that names no agent no reply is the agent's, so every call is refused there, in
+  /// the same way.
   void decideShown(ShownToolCall call, {required bool allowed, String summary = ''}) {
     if (session.agentId.isEmpty) {
-      throw StateError(
+      throw const ConfigurationException(
         'this session names no agent, so no tool call shown in the conversation is known to be '
         'the agent\'s',
       );
     }
     if (call.writtenBy != session.agentId) {
-      throw ArgumentError(
+      throw ConfigurationException(
         'tool call ${call.id} is shown on a message ${call.writtenBy} wrote, not on the agent\'s '
         'reply: only the agent asks for a tool',
       );
     }
     if (call.targetUserId.isNotEmpty && call.targetUserId != _backend.user?.id) {
-      throw ArgumentError(
+      throw ConfigurationException(
         'tool call ${call.id} waits for ${call.targetUserId}, whose it is to answer, not '
-        '${_backend.user?.id}',
+        '${_backend.user?.id ?? 'no user'}',
       );
     }
     final socket = _held();
@@ -547,27 +524,12 @@ final class AgentSession {
   /// Unpins this conversation, and returns [session] as it now is.
   Future<Session> unpin() => update(pinned: false);
 
-  /// Continues this conversation as a new session, leaving this one as it was.
+  /// Continues this conversation as a new session held in writing, leaving this one as it was.
   ///
-  /// The fork keeps this session's tools as they are now, those added since it opened and not
-  /// those removed, as the router gives it them: they are here in this process, and a
-  /// conversation continued without them would offer the model tools it cannot run. One whose
-  /// adding or removing got no answer that settles it is unsettled in the fork too, so the
-  /// fork's own next change of it settles it. It is returned unstarted.
-  ///
-  /// It waits for a change of tools under way, so the router and the fork are given the same
-  /// ones, and that change waits for the reply in progress and every call it made. So do not
-  /// wait for this from inside one of this session's tools while its tools are changing: it
-  /// waits for that call.
-  Future<AgentSession> fork([ForkOptions options = const ForkOptions()]) => _oneAtATime(
-    () async => AgentSession(
-      await _sessions.fork(id, options),
-      backend: _backend,
-      sessions: _sessions,
-      tools: _tools.values.toList(),
-      watch: _watch,
-    ).._unsettled.addAll(_unsettled),
-  );
+  /// The router offers the fork the tools this session has now, but nothing here answers their
+  /// calls until the fork is followed with [Sessions.attach], passing those tools. Forking an
+  /// incognito session is refused, since nothing was recorded to fork from.
+  Future<Session> fork([ForkOptions options = const ForkOptions()]) => _sessions.fork(id, options);
 
   /// Stops the session and closes the socket. Safe to call more than once, and while
   /// [start] is still opening it.
@@ -654,7 +616,7 @@ final class AgentSession {
   /// Stops the session on the router, which may have stopped it already.
   Future<void> _stop() async {
     try {
-      await _sessions.stop(id);
+      await _sessions.close(id);
     } on RouterException catch (error) {
       if (error.status != 404) {
         rethrow;
@@ -685,9 +647,8 @@ final class AgentSession {
     _unsettled.remove(name);
   }
 
-  /// Runs one change of tools at a time, in the order they were asked for, and a fork between
-  /// them, so the fork is given the tools the router gives it. A handler is put in place
-  /// before the router is asked and taken back when it refuses, so two changes interleaved
+  /// Runs one change of tools at a time, in the order they were asked for. A handler is put in
+  /// place before the router is asked and taken back when it refuses, so two changes interleaved
   /// across their requests could take back what the other put in place.
   Future<T> _oneAtATime<T>(Future<T> Function() change) {
     final changed = _changingTools.then((_) => change());
@@ -727,9 +688,6 @@ final class AgentSession {
 
   void _apply(AgentEvent event) {
     _conversation.value = _conversation.value.apply(event);
-    if (event.toolCallState case final call?) {
-      _toolCalls.value = {..._toolCalls.value, call.id: call};
-    }
     switch (event.kind) {
       case AgentEventKind.toolCall:
         _answer(event.toolCall!);
@@ -938,7 +896,6 @@ final class AgentSession {
     _conversation.close();
     _connection.close();
     _approvals.close();
-    _toolCalls.close();
   }
 }
 

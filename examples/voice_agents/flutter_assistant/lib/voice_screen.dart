@@ -10,7 +10,6 @@ import 'package:stream_chat_flutter_ai_openui/stream_chat_flutter_ai_openui.dart
 import 'package:stream_core_flutter/core.dart';
 import 'package:stream_video_flutter/stream_video_flutter.dart' as video;
 
-import 'assistant.dart';
 import 'brand_theme.dart';
 import 'captions.dart';
 import 'permissions.dart';
@@ -175,7 +174,9 @@ class _VoiceScreenState extends State<VoiceScreen> with WidgetsBindingObserver {
       }
       await session.startVoice();
       if (!mounted) return;
-      final voice = _voice = await VoiceSession.attach(Assistant.agents, session.id);
+      // On the chat's own session, so the call has the chat's socket, tools and approvals rather
+      // than a second socket of its own.
+      final voice = _voice = VoiceSession.of(session);
       if (!mounted) return;
       _subscriptions
         ..add(voice.session.conversation.stream.listen(_conversationChanged))
@@ -187,8 +188,11 @@ class _VoiceScreenState extends State<VoiceScreen> with WidgetsBindingObserver {
         )
         // The card over the call shows the chat session's first question.
         ..add(session.approvals.stream.listen((_) => setState(() {})))
-        ..add(voice.state.stream.listen(_voiceChanged));
-      // The call's session is attached: the controls and the status read it.
+        ..add(voice.call.stream.listen(_callChanged))
+        // The camera's preview and the failure line come and go in this screen's layout.
+        ..add(voice.isCameraEnabled.stream.listen((_) => setState(() {})))
+        ..add(voice.failure.stream.listen((_) => setState(() {})));
+      // The voice session is ready: the controls and the status read it.
       setState(() {});
       await voice.join();
     } on Object catch (error) {
@@ -199,8 +203,8 @@ class _VoiceScreenState extends State<VoiceScreen> with WidgetsBindingObserver {
   /// Leaves [voice]'s call and takes the agent off [chat]'s session, which carries the
   /// conversation on in writing.
   ///
-  /// Leaving an attached call keeps the session, and so does not closing the call's own
-  /// session: closing one ends the session, the chat's included.
+  /// Leaving the call keeps [chat]'s session, which carries the conversation on: the voice
+  /// session was handed it, so it does not close it.
   ///
   /// Both are sent at once, and neither failing stops the other. Stopping voice when the agent
   /// has already left succeeds, so a failure here is a real one: the agent may still be on the
@@ -216,8 +220,7 @@ class _VoiceScreenState extends State<VoiceScreen> with WidgetsBindingObserver {
     ]);
   }
 
-  void _voiceChanged(VoiceState state) {
-    final call = state.call;
+  void _callChanged(video.Call? call) {
     if (call != null && _participants == null) {
       _before = {for (final turn in _voice!.session.turns) turn.id};
       _participants = call.state.valueStream.listen((callState) {
@@ -230,7 +233,7 @@ class _VoiceScreenState extends State<VoiceScreen> with WidgetsBindingObserver {
       _lastTick = _clock.elapsed;
       _meter = Timer.periodic(const Duration(milliseconds: 33), (_) => _tick());
     }
-    // The call, its camera and its failure are read from the voice state in build.
+    // The call is read from the voice session in build.
     setState(() {});
   }
 
@@ -316,7 +319,7 @@ class _VoiceScreenState extends State<VoiceScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _toggleCamera(VoiceSession voice) async {
-    final enabled = voice.state.value.isCameraEnabled;
+    final enabled = voice.isCameraEnabled.value;
     try {
       if (!enabled && !await Permissions.allOf([Permission.camera], needed: true)) {
         if (mounted) {
@@ -339,7 +342,7 @@ class _VoiceScreenState extends State<VoiceScreen> with WidgetsBindingObserver {
     }
   }
 
-  bool get _inCall => _voice?.state.value.call != null;
+  bool get _inCall => _voice?.call.value != null;
 
   ({AIVoiceAgentState state, String status}) get _presence {
     final voice = _voice;
@@ -376,13 +379,12 @@ class _VoiceScreenState extends State<VoiceScreen> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final voice = _voice;
-    final voiceState = voice?.state.value;
-    final call = voiceState?.call;
+    final call = voice?.call.value;
     final colors = context.streamColorScheme;
     final text = context.streamTextTheme;
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
     final request = widget.session.approvals.value.firstOrNull;
-    final failure = _failure ?? voiceState?.failure?.toString() ?? _trouble;
+    final failure = _failure ?? voice?.failure.value?.message ?? _trouble;
 
     return Scaffold(
       body: SafeArea(
@@ -402,7 +404,7 @@ class _VoiceScreenState extends State<VoiceScreen> with WidgetsBindingObserver {
                 ),
               ),
             ),
-            if (call != null && voiceState!.isCameraEnabled) _CameraPreview(call: call),
+            if (call != null && voice!.isCameraEnabled.value) _CameraPreview(call: call),
             Expanded(
               child: Column(
                 spacing: 16,
@@ -596,29 +598,42 @@ class _CallControls extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final state = voice.state.value;
-    final muted = state.isMuted;
-    final camera = state.isCameraEnabled;
+    // Rebuilt by the screen when the call is joined or left.
+    final joined = voice.call.value != null;
     final icons = context.streamIcons;
     return Row(
       mainAxisAlignment: MainAxisAlignment.center,
       spacing: 24,
       children: [
-        StreamButton.icon(
-          style: .secondary,
-          size: .large,
-          isSelected: camera,
-          tooltip: camera ? 'Stop showing Juno' : 'Show Juno the camera',
-          onPressed: state.isJoined ? onCamera : null,
-          icon: Icon(camera ? icons.videoFill : icons.videoOffFill),
+        StreamBuilder(
+          stream: voice.isCameraEnabled.stream,
+          initialData: voice.isCameraEnabled.value,
+          builder: (context, snapshot) {
+            final camera = snapshot.requireData;
+            return StreamButton.icon(
+              style: .secondary,
+              size: .large,
+              isSelected: camera,
+              tooltip: camera ? 'Stop showing Juno' : 'Show Juno the camera',
+              onPressed: joined ? onCamera : null,
+              icon: Icon(camera ? icons.videoFill : icons.videoOffFill),
+            );
+          },
         ),
-        StreamButton.icon(
-          style: .secondary,
-          size: .large,
-          isSelected: muted,
-          tooltip: muted ? 'Unmute' : 'Mute',
-          onPressed: state.isJoined ? () => voice.setMuted(!muted) : null,
-          icon: Icon(muted ? icons.voiceOffFill : icons.voiceFill),
+        StreamBuilder(
+          stream: voice.isMuted.stream,
+          initialData: voice.isMuted.value,
+          builder: (context, snapshot) {
+            final muted = snapshot.requireData;
+            return StreamButton.icon(
+              style: .secondary,
+              size: .large,
+              isSelected: muted,
+              tooltip: muted ? 'Unmute' : 'Mute',
+              onPressed: joined ? () => voice.setMuted(!muted) : null,
+              icon: Icon(muted ? icons.voiceOffFill : icons.voiceFill),
+            );
+          },
         ),
         StreamButton.icon(
           style: .destructive,
@@ -730,7 +745,7 @@ class _VoiceLiveUI extends StatelessWidget {
   Widget build(BuildContext context) {
     final ui = turn.ui;
     if (ui == null) return const SizedBox.shrink();
-    final document = AIUIDocument.fromCustomData({'ai_ui': ui.toWireJson()});
+    final document = AIUIDocument.fromCustomData({'ai_ui': ui.customData});
     if (document == null) return const SizedBox.shrink();
     host.receive([_VoiceAIMessage(turn, document)]);
     return AIUIView(host: host, document: document, messageId: turn.id);

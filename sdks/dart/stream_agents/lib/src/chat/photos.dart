@@ -20,7 +20,7 @@ abstract final class Photos {
 
   /// Each photo as a JPEG data URI at most [longestSide] across.
   ///
-  /// Throws an [ArgumentError] for a file that can't be read or isn't a photo, before anything is
+  /// Throws a [ConfigurationException] for a file that can't be read or isn't a photo, before anything is
   /// asked.
   static Future<List<AgentImage>> sources(List<XFile> photos) async => [
     for (final photo in photos)
@@ -29,13 +29,13 @@ abstract final class Photos {
 
   /// [photo] as a JPEG at most [longestSide] across, turned the way the camera held it.
   ///
-  /// Throws an [ArgumentError] when it can't be read, or doesn't read as an image.
+  /// Throws a [ConfigurationException] when it can't be read, or doesn't read as an image.
   static Future<Uint8List> jpeg(XFile photo) async {
     final Uint8List bytes;
     try {
       bytes = await photo.readAsBytes();
     } on Exception {
-      throw ArgumentError.value(photo.name, 'photos', '${photo.name} could not be read');
+      throw ConfigurationException('${photo.name} could not be read');
     }
     final ui.Image image;
     ui.Codec? codec;
@@ -53,11 +53,7 @@ abstract final class Photos {
       image = (await codec.getNextFrame()).image;
       // The platform's decoders throw an Exception for an unreadable file, or an Error on the web.
     } on Object {
-      throw ArgumentError.value(
-        photo.name,
-        'photos',
-        '${photo.name} is not a photo: the agent takes only photos',
-      );
+      throw ConfigurationException('${photo.name} is not a photo: the agent takes only photos');
     } finally {
       codec?.dispose();
     }

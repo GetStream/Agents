@@ -1,6 +1,9 @@
 import 'dart:math';
 
+import 'package:meta/meta.dart';
+
 import 'agent_event.dart';
+import 'errors.dart';
 
 /// Who said a turn.
 sealed class Speaker {
@@ -35,54 +38,55 @@ final class TurnUI {
   const TurnUI({
     required this.format,
     this.version,
-    required this.status,
+    required this.isStreaming,
     required this.content,
-    this.raw = '',
   });
 
+  /// The format OpenUI Lang is written in, the one whose patches are merged.
+  static const openUI = 'openui';
+
+  /// The format it is written in, such as `openui` or `a2ui`.
   final String format;
+
+  /// The format's version, when the model named one.
   final String? version;
 
-  /// Either `streaming` or `complete`.
-  final String status;
+  /// Whether the model is still writing it.
+  final bool isStreaming;
 
   /// The UI to show. While OpenUI streams, that is its finished statements only: the one no
   /// newline has ended yet is held back, so a card grows a statement at a time rather than
   /// reflowing with every delta (a gauge reading 8 before 86). A turn has no UI until one is
-  /// finished.
+  /// finished. A patch, which changes only some statements of the turn before's OpenUI, is
+  /// already merged onto it here.
   final String content;
 
-  /// Unmerged turn-local source accumulated before patch merging. While OpenUI streams, it can
-  /// lag behind what was written: a delta that ends no line is kept, but leaves this as it was
-  /// until the next one that does.
-  final String raw;
-
-  bool get isStreaming => status == 'streaming';
-
-  /// Wire representation matching Stream Chat's `custom.ai_ui` envelope.
-  Map<String, Object?> toWireJson() => {
+  /// The UI as a message's `ai_ui` custom field holds it.
+  ///
+  /// The shape Stream's AI components read under that key, as `AIUIDocument.fromCustomData`
+  /// does.
+  Map<String, Object?> get customData => {
     'v': 1,
     'format': format,
-    if (version != null && version!.isNotEmpty) 'version': version,
-    'status': status,
+    'status': isStreaming ? 'streaming' : 'complete',
     'content': content,
+    'version': ?version,
   };
 
-  /// Compares what shows, not [raw]: the text written so far is kept by [Conversation], which
-  /// counts it, so no delta is lost to a holder that skips equal values.
   @override
   bool operator ==(Object other) =>
       other is TurnUI &&
       other.format == format &&
       other.version == version &&
-      other.status == status &&
+      other.isStreaming == isStreaming &&
       other.content == content;
 
   @override
-  int get hashCode => Object.hash(format, version, status, content);
+  int get hashCode => Object.hash(format, version, isStreaming, content);
 
   @override
-  String toString() => 'TurnUI($format, $status, ${content.length} chars)';
+  String toString() =>
+      'TurnUI($format, ${isStreaming ? 'streaming' : 'complete'}, ${content.length} chars)';
 }
 
 /// One line of a conversation.
@@ -112,6 +116,15 @@ final class Turn {
 
   /// Whether the agent answered with nothing left to come, or was cut off.
   final bool isDone;
+
+  /// The tools the agent called in this turn, in the order it called them.
+  ///
+  /// The [ToolCallStep]s of [steps], each as the router last reported it. Empty on a
+  /// participant's turn.
+  List<ToolCallState> get toolCalls => [
+    for (final step in steps)
+      if (step is ToolCallStep) step.call,
+  ];
 
   Turn _withText(String text) => _copy(text: text);
 
@@ -165,18 +178,25 @@ final class Turn {
     return settled.isDone ? settled : settled._copy(isDone: true);
   }
 
+  /// Shows [call] as it now is: in place of the step it had, or as a new step after the
+  /// thinking it ends.
+  ///
   /// A provider may give a call a round's id (`r1`), so only calls are compared.
-  Turn _called(ToolCallStep call) => steps.any((step) => step is ToolCallStep && step.id == call.id)
-      ? this
-      : _copy(steps: [...steps, call]);
-
-  Turn _changedCall(String id, ToolCallStep Function(ToolCallStep) change) {
-    final index = steps.indexWhere(
-      (step) => step is ToolCallStep && step.id == id && step.status == ToolCallStepStatus.running,
-    );
-    if (index == -1) return this;
+  Turn _tracked(ToolCallState call, DateTime now) {
+    final index = steps.indexWhere((step) => step is ToolCallStep && step.id == call.id);
+    if (index == -1) {
+      final settled = _settled(now);
+      return settled._copy(
+        steps: [
+          ...settled.steps,
+          ToolCallStep(call: call, at: now),
+        ],
+      );
+    }
+    final shown = steps[index] as ToolCallStep;
+    if (shown.call == call) return this;
     final changed = [...steps];
-    changed[index] = change(steps[index] as ToolCallStep);
+    changed[index] = ToolCallStep(call: call, at: shown.at);
     return _copy(steps: changed);
   }
 
@@ -262,73 +282,30 @@ final class ReasoningStep extends TurnStep {
   String toString() => 'ReasoningStep($id, ${isStreaming ? 'streaming' : 'completed'})';
 }
 
-/// A call of a tool: what was called and how it went, not what it was given or gave.
+/// A call of a tool, as the router last reported it: what was called, whether it runs, waits
+/// for a person or how it ended, not what it was given or gave.
 final class ToolCallStep extends TurnStep {
-  const ToolCallStep({
-    required this.id,
-    required this.name,
-    required this.status,
-    this.summary = '',
-    required this.at,
-    this.duration,
-  });
+  const ToolCallStep({required this.call, required this.at});
+
+  /// The call's state, which each `tool_call.*` frame replaces whole.
+  final ToolCallState call;
 
   /// The call's id, which [AgentSession.decide] answers it by while it waits in `approvals`.
   @override
-  final String id;
+  String get id => call.id;
 
-  /// The tool.
-  final String name;
-
-  /// Whether it is running, or how it ended.
-  final ToolCallStepStatus status;
-
-  /// The last `tool_updated` text that is not to be said verbatim, or empty.
-  final String summary;
-
+  /// When the turn first showed it.
   @override
   final DateTime at;
 
-  /// How long it ran, once it is no longer running.
-  final Duration? duration;
-
-  ToolCallStep _copy({ToolCallStepStatus? status, String? summary, Duration? duration}) =>
-      ToolCallStep(
-        id: id,
-        name: name,
-        status: status ?? this.status,
-        summary: summary ?? this.summary,
-        at: at,
-        duration: duration ?? this.duration,
-      );
+  @override
+  bool operator ==(Object other) => other is ToolCallStep && other.call == call && other.at == at;
 
   @override
-  bool operator ==(Object other) =>
-      other is ToolCallStep &&
-      other.id == id &&
-      other.name == name &&
-      other.status == status &&
-      other.summary == summary &&
-      other.at == at &&
-      other.duration == duration;
+  int get hashCode => Object.hash(call, at);
 
   @override
-  int get hashCode => Object.hash(id, name, status, summary, at, duration);
-
-  @override
-  String toString() => 'ToolCallStep($id, $name, ${status.wire})';
-}
-
-/// How a tool call went.
-enum ToolCallStepStatus {
-  running('running'),
-  completed('completed'),
-  failed('failed');
-
-  const ToolCallStepStatus(this.wire);
-
-  /// Its name in a kept reply's `ai_tool_call` step.
-  final String wire;
+  String toString() => 'ToolCallStep($id, ${call.tool}, ${call.status})';
 }
 
 /// What the agent is doing.
@@ -384,14 +361,15 @@ final class Ended extends ConversationState {
 /// socket around it. Folding in an event returns a new conversation, or this one untouched
 /// when the event changes nothing, so `identical` is a cheap test for "did anything happen".
 final class Conversation {
-  /// A conversation built here has no UI being written; derive from an existing one
-  /// ([withoutTurn], [withState]) to keep it.
+  /// A conversation built here has no UI being written.
   const Conversation({this.turns = const [], this.state = ConversationState.idle, this.failure})
     : _uiWritten = const {},
       _resumedAt = const {},
       _delegated = const [],
       _cut = const {},
-      _unheard = const {};
+      _unheard = const {},
+      _unspoken = const {},
+      _echoed = const [];
 
   const Conversation._(
     this.turns,
@@ -402,17 +380,20 @@ final class Conversation {
     this._delegated,
     this._cut,
     this._unheard,
+    this._unspoken,
+    this._echoed,
   );
 
   /// Oldest first. The agent's turn in flight is the last entry and grows as deltas arrive.
   final List<Turn> turns;
   final ConversationState state;
 
-  /// What the agent reported going wrong, or null.
+  /// What the agent reported going wrong, as a [ReportedException], or null.
   ///
-  /// Reported rather than thrown, because nobody is awaiting the socket. The next question,
-  /// the next line heard or the next reply clears it.
-  final String? failure;
+  /// Reported rather than thrown, because nobody is awaiting the socket. Branch on its
+  /// [ReportedException.code] and [ReportedException.context] rather than its words. The next
+  /// question, the next line heard or the next reply clears it.
+  final AgentsException? failure;
 
   /// What each turn's UI block has written so far, unmerged, until the turn's UI is settled.
   final Map<String, _PendingUI> _uiWritten;
@@ -430,7 +411,18 @@ final class Conversation {
   /// The questions typed here that the router has not said it heard yet, by turn id.
   ///
   /// A `heard` with the same words is that question coming back, not somebody saying it again.
+  /// One the router answers without hearing it back, as a text session does, is heard by then.
   final Set<String> _unheard;
+
+  /// The lines the agent said as written (`said`), by turn id, until one of their sounds is
+  /// heard: an `interrupted` before then means the caller heard none of it.
+  final Set<String> _unspoken;
+
+  /// The words of the typed questions heard back whose `responding` has not come yet.
+  ///
+  /// On a call the router hears a typed question back before it answers it, so that
+  /// `responding` is not another question of the same words being answered unheard.
+  final List<String> _echoed;
 
   /// Whatever the caller typed, shown before the router has confirmed hearing it.
   ///
@@ -450,6 +442,7 @@ final class Conversation {
 
   /// The conversation without the turn [id], such as a question that started no turn. A card
   /// the agent is still writing keeps what it has written so far.
+  @internal
   Conversation withoutTurn(String id) => _with(
     turns: [
       for (final turn in turns)
@@ -459,6 +452,7 @@ final class Conversation {
   );
 
   /// The conversation with this state instead.
+  @internal
   Conversation withState(ConversationState state) =>
       state == this.state ? this : _with(state: state);
 
@@ -475,7 +469,12 @@ final class Conversation {
         // words said twice are two lines.
         final typed = _typedAndUnheard(event.text);
         if (typed != null) {
-          return _with(state: _resting, failure: null, unheard: {..._unheard}..remove(typed));
+          return _with(
+            state: _resting,
+            failure: null,
+            unheard: {..._unheard}..remove(typed),
+            echoed: [..._echoed, event.text.trim()],
+          );
         }
         return _with(
           turns: [
@@ -495,15 +494,17 @@ final class Conversation {
         return withState(ConversationState.listening);
 
       case AgentEventKind.responding:
-        return _with(
-          turns: [
-            ...turns,
-            Turn(id: event.turnId, speaker: Speaker.agent, text: '', at: now),
-          ],
-          state: ConversationState.responding,
-          failure: null,
-          uiWritten: _uiWritten.containsKey(event.turnId) ? _without(event.turnId) : null,
-        )._resumed(event.turnId, now);
+        return _answering(_text(event['prompt']))
+            ._with(
+              turns: [
+                ...turns,
+                Turn(id: event.turnId, speaker: Speaker.agent, text: '', at: now),
+              ],
+              state: ConversationState.responding,
+              failure: null,
+              uiWritten: _uiWritten.containsKey(event.turnId) ? _without(event.turnId) : null,
+            )
+            ._resumed(event.turnId, now);
 
       case AgentEventKind.responseDelta:
         // Writing ends the round of thinking under way, and the next one is timed from here.
@@ -521,36 +522,22 @@ final class Conversation {
         final began = _resumedAt[event.turnId] ?? now;
         return _amend(event.turnId, (turn) => turn._think(event.text, began), startingAt: now);
 
-      case AgentEventKind.toolStarted:
-        final call = ToolCallStep(
-          id: _text(event['tool_call_id']),
-          name: _text(event['tool']),
-          status: ToolCallStepStatus.running,
-          at: now,
-        );
-        return _amend(event.turnId, (turn) => turn._settled(now)._called(call), startingAt: now);
-
-      case AgentEventKind.toolUpdated:
-        // Words to say as written are a line of the reply, not how the call is going.
-        if (event['verbatim'] == true || event.text.isEmpty) {
+      case AgentEventKind.toolCallStarted ||
+          AgentEventKind.toolCallProgress ||
+          AgentEventKind.toolCallFinished:
+        // Each carries the call's whole state, so the latest is the step. The router still sends
+        // `tool_started`, `tool_updated` and `tool_ran` beside them, which are left alone so that
+        // no call is shown twice.
+        final call = event.toolCallState;
+        if (call == null) {
           return this;
         }
+        // Only a call's first frame starts a turn this never saw begin, as any other event that
+        // begins something does; a later one for such a turn is left alone.
         return _amend(
-          event.turnId,
-          (turn) =>
-              turn._changedCall(_text(event['id']), (call) => call._copy(summary: event.text)),
-        );
-
-      case AgentEventKind.toolRan:
-        final status = event.errorText.isEmpty
-            ? ToolCallStepStatus.completed
-            : ToolCallStepStatus.failed;
-        return _amend(
-          event.turnId,
-          (turn) => turn._changedCall(
-            _text(event['tool_call_id']),
-            (call) => call._copy(status: status, duration: now.difference(call.at)),
-          ),
+          call.turnId,
+          (turn) => turn._tracked(call, now),
+          startingAt: event.kind == AgentEventKind.toolCallStarted ? now : null,
         );
 
       case AgentEventKind.uiDelta:
@@ -572,7 +559,7 @@ final class Conversation {
         );
         final written = went._with(uiWritten: {..._uiWritten, event.turnId: pending});
         // Only the line still being written grew, so no statement finished: nothing shown changes.
-        final updated = format == 'openui' && !delta.contains('\n')
+        final updated = format == TurnUI.openUI && !delta.contains('\n')
             ? written
             : written._writeUI(event.turnId, now, pending, _Keep.finished);
         final nextState = state is Working ? state : ConversationState.responding;
@@ -642,8 +629,37 @@ final class Conversation {
           delegated: left,
         );
 
+      case AgentEventKind.said:
+        // A line the agent says as written, such as a call's greeting, which a voice reports in
+        // place of `responded`, before any of it is heard. It is the whole turn, and done:
+        // nothing more is written.
+        return _write(event.turnId, now, (_) => event.text, event.text)
+            ._amend(event.turnId, (turn) => turn.isDone ? turn : turn._copy(isDone: true))
+            ._with(unspoken: {..._unspoken, event.turnId});
+
+      case AgentEventKind.speaking:
+        return _unspoken.contains(event.turnId)
+            ? _with(unspoken: {..._unspoken}..remove(event.turnId))
+            : this;
+
       case AgentEventKind.interrupted:
-        return _ended(event.turnId, now)._cutOff(event.turnId).withState(_resting);
+        final unspoken = _unspoken.contains(event.turnId)
+            ? ({..._unspoken}..remove(event.turnId))
+            : null;
+        // A line said as written that was cut off before any of it was heard was never said, and
+        // the transcript takes it back out. The router takes it out of what the model was told
+        // when the voice refused it.
+        if (unspoken != null && _text(event['synthesis_id']).isEmpty) {
+          return _with(
+            turns: [
+              for (final turn in turns)
+                if (turn.id != event.turnId || !turn.speaker.isAgent) turn,
+            ],
+            unspoken: unspoken,
+          );
+        }
+        final ended = _ended(event.turnId, now)._cutOff(event.turnId);
+        return (unspoken == null ? ended : ended._with(unspoken: unspoken)).withState(_resting);
 
       case AgentEventKind.error:
         // Flagged by the prompt injection screen, or held because the screen could not check it
@@ -652,7 +668,13 @@ final class Conversation {
         final refused = code == 'prompt_injection' || code == 'prompt_injection_unchecked'
             ? _refused()
             : this;
-        return refused._with(failure: event.errorText);
+        return refused._with(
+          failure: ReportedException(
+            code: _text(code),
+            context: _text(event['context']),
+            message: event.errorText,
+          ),
+        );
 
       case AgentEventKind.left:
         return _with(state: ConversationState.ended, delegated: const []);
@@ -676,22 +698,46 @@ final class Conversation {
 
   static List<String> _skills(List<_Delegation> delegated) => [for (final d in delegated) d.skill];
 
-  /// The oldest question typed here since the agent last spoke, not heard back yet, of these
-  /// words, so the same words typed twice are each heard back once.
+  /// The oldest question typed here, not heard back yet, that [text] is.
   ///
-  /// What was typed is shown trimmed, so the echo is compared trimmed too.
+  /// Not only the last turn: a second question can be typed, or a reply begun, before the first
+  /// is heard back. The router hears back and answers a question as typed, but for a note it adds
+  /// after a blank line, such as what the person did in a card. What was typed is shown trimmed
+  /// but sent as typed, so [text] is compared trimmed, and space typed before the note is skipped.
   String? _typedAndUnheard(String text) {
     final words = text.trim();
-    String? oldest;
-    for (final turn in turns.reversed) {
-      if (turn.speaker.isAgent) {
-        break;
-      }
-      if (_unheard.contains(turn.id) && turn.text == words) {
-        oldest = turn.id;
+    for (final turn in turns) {
+      if (!turn.speaker.isAgent &&
+          _unheard.contains(turn.id) &&
+          (words == turn.text ||
+              words.startsWith(turn.text) &&
+                  _noteAfter.hasMatch(words.substring(turn.text.length)))) {
+        return turn.id;
       }
     }
-    return oldest;
+    return null;
+  }
+
+  /// The blank line the router puts between a typed question and a note it adds, after any space
+  /// typed at the end of the question.
+  static final _noteAfter = RegExp(r'^\s*\n\n');
+
+  /// This conversation with the question [prompt] being answered.
+  ///
+  /// An echo of it heard back is used up, or else the oldest typed question of those words is
+  /// answered without one, so a line said later in the same words is not taken for its echo. A
+  /// reply carrying on after its tools names no question.
+  Conversation _answering(String prompt) {
+    final words = prompt.trim();
+    if (words.isEmpty) {
+      return this;
+    }
+    final echo = _echoed.indexOf(words);
+    if (echo != -1) {
+      return _with(echoed: [..._echoed]..removeAt(echo));
+    }
+    final typed = _typedAndUnheard(words);
+    return typed == null ? this : _with(unheard: {..._unheard}..remove(typed));
   }
 
   /// Changes the agent turn this event belongs to, starting one if the router sent a delta
@@ -772,7 +818,7 @@ final class Conversation {
   /// or one that is not OpenUI, the turn shows no UI, and Stream Chat's copy, which the router
   /// merged, is the one that shows.
   Conversation _writeUI(String turnId, DateTime now, _PendingUI pending, _Keep keep) {
-    final openUI = pending.format == 'openui';
+    final openUI = pending.format == TurnUI.openUI;
     var content = openUI && keep != _Keep.all
         ? _splitOpenUIStatements(pending.raw, keep: keep).join('\n')
         : pending.raw;
@@ -790,18 +836,17 @@ final class Conversation {
           )
           .firstOrNull
           ?.ui;
-      if (base == null || base.format != 'openui') {
+      if (base == null || base.format != TurnUI.openUI) {
         return index == -1 ? this : _showing(index, null);
       }
-      content = mergeOpenUIStatements(base.content, content);
+      content = _mergeOpenUIStatements(base.content, content);
     }
     final streaming = keep == _Keep.finished;
     final ui = TurnUI(
       format: pending.format,
       version: pending.version,
-      status: streaming ? 'streaming' : 'complete',
+      isStreaming: streaming,
       content: content,
-      raw: streaming ? pending.raw : '',
     );
     if (index == -1) {
       return _with(
@@ -832,20 +877,25 @@ final class Conversation {
     List<_Delegation>? delegated,
     Set<String>? cut,
     Set<String>? unheard,
+    Set<String>? unspoken,
+    List<String>? echoed,
   }) => Conversation._(
     turns ?? this.turns,
     state ?? this.state,
-    identical(failure, _keep) ? this.failure : failure as String?,
+    identical(failure, _keep) ? this.failure : failure as AgentsException?,
     uiWritten ?? _uiWritten,
     resumedAt ?? _resumedAt,
     delegated ?? _delegated,
     cut ?? _cut,
     unheard ?? _unheard,
+    unspoken ?? _unspoken,
+    echoed ?? _echoed,
   );
 
-  /// The UI written so far, [_resumedAt], the turns cut off and the questions not heard back
-  /// yet count, or a frame that changes only them would be lost to a holder that skips equal
-  /// values, and the next one would land on stale state.
+  /// The UI written so far, [_resumedAt], the turns cut off, the questions not heard back yet,
+  /// the lines said as written that nobody has heard yet and the echoes not answered yet count,
+  /// or a frame that changes only them would be lost to a holder that skips equal values, and the
+  /// next one would land on stale state.
   @override
   bool operator ==(Object other) =>
       other is Conversation &&
@@ -856,7 +906,9 @@ final class Conversation {
       _sameEntries(other._resumedAt, _resumedAt) &&
       _same(other._delegated, _delegated) &&
       _sameSet(other._cut, _cut) &&
-      _sameSet(other._unheard, _unheard);
+      _sameSet(other._unheard, _unheard) &&
+      _sameSet(other._unspoken, _unspoken) &&
+      _same(other._echoed, _echoed);
 
   @override
   int get hashCode => Object.hash(
@@ -868,6 +920,8 @@ final class Conversation {
     Object.hashAll(_delegated),
     Object.hashAllUnordered(_cut),
     Object.hashAllUnordered(_unheard),
+    Object.hashAllUnordered(_unspoken),
+    Object.hashAll(_echoed),
   );
 }
 
@@ -891,7 +945,7 @@ final _openUIIdent = RegExp(r'^\$?[A-Za-z_][A-Za-z0-9_]*$');
 /// Merges an OpenUI statement patch onto an earlier OpenUI program, updating matching
 /// identifiers in place, removing component identifiers assigned `null`, and appending newly
 /// introduced identifiers at the end.
-String mergeOpenUIStatements(String base, String patch) {
+String _mergeOpenUIStatements(String base, String patch) {
   if (base.trim().isEmpty) return patch;
   if (patch.trim().isEmpty) return base;
 
