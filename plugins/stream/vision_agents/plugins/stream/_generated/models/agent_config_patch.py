@@ -146,12 +146,12 @@ class AgentConfigPatch:
                 write over a newer one: read the config again and make the change on that. Left out, the change is made on the
                 config as it now is, and every field it does not send keeps what is stored.
             routing_policy (RoutingPolicy | Unset): Which regions work may be placed in. With closest or us_east, the work
-                is done in the region your request reached. us_east no longer moves work to the region holding the configs.
-                us_only, eu_only and canada_only keep the work (sessions, calls, runs, reminders, dials and dispatch workers) in
-                that geography: a request that reaches a region outside it is refused with 503 shard_unavailable, so send it to
-                a region of that geography. Some data is still stored in the region holding the configs whatever the policy:
-                configs, the global index of sessions, inbound message bodies, task instructions, knowledge and contacts. Empty
-                is the app's own on an agent config, and closest on the app.
+                is done in the region your request reached. With us_only, eu_only and canada_only the work (sessions, calls,
+                runs, reminders, dials and dispatch workers) stays in that geography: a request that reaches a region outside it
+                is refused with 503 shard_unavailable, so send it to a region of that geography. Some data is still stored in
+                the region holding the configs whatever the policy: configs, the global index of sessions, inbound message
+                bodies, task instructions, knowledge and contacts. Empty is the app's own on an agent config, and closest on the
+                app.
             identity (AgentIdentity | Unset): Who an agent config's agent is in Stream Chat, set by the app's backend. An
                 unknown field is refused rather than ignored.
             prompt_cache_ttl (PromptCacheTtl | Unset): How long the model keeps the agent's tools and instructions cached
