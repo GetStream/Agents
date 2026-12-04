@@ -38,13 +38,13 @@ type Step struct {
 	ID string `yaml:"id" json:"id"`
 
 	// Trigger controls when this step starts relative to agent speech or the previous step.
-	WaitAgentQuiet      bool `yaml:"wait_agent_quiet,omitempty" json:"wait_agent_quiet,omitempty"`
-	AfterAgentSpeechMs  int  `yaml:"after_agent_speech_ms,omitempty" json:"after_agent_speech_ms,omitempty"`
-	DelayMs             int  `yaml:"delay_ms,omitempty" json:"delay_ms,omitempty"`
-	ObserveAfterMs      int  `yaml:"observe_after_ms,omitempty" json:"observe_after_ms,omitempty"`
-	WaitResponseAfter   bool `yaml:"wait_response_after,omitempty" json:"wait_response_after,omitempty"`
-	WaitQuietAfter      bool `yaml:"wait_quiet_after,omitempty" json:"wait_quiet_after,omitempty"`
-	MaxWaitMs           int  `yaml:"max_wait_ms,omitempty" json:"max_wait_ms,omitempty"`
+	WaitAgentQuiet     bool `yaml:"wait_agent_quiet,omitempty" json:"wait_agent_quiet,omitempty"`
+	AfterAgentSpeechMs int  `yaml:"after_agent_speech_ms,omitempty" json:"after_agent_speech_ms,omitempty"`
+	DelayMs            int  `yaml:"delay_ms,omitempty" json:"delay_ms,omitempty"`
+	ObserveAfterMs     int  `yaml:"observe_after_ms,omitempty" json:"observe_after_ms,omitempty"`
+	WaitResponseAfter  bool `yaml:"wait_response_after,omitempty" json:"wait_response_after,omitempty"`
+	WaitQuietAfter     bool `yaml:"wait_quiet_after,omitempty" json:"wait_quiet_after,omitempty"`
+	MaxWaitMs          int  `yaml:"max_wait_ms,omitempty" json:"max_wait_ms,omitempty"`
 
 	// Audio to play: either a single Speak/ClipFile, multi-segment Segments, or SilenceMs.
 	Speak     string    `yaml:"speak,omitempty" json:"speak,omitempty"`
@@ -83,6 +83,9 @@ type Acoustics struct {
 	BgClipFile string  `yaml:"bg_clip_file,omitempty" json:"bg_clip_file,omitempty"`
 	BgVoice    string  `yaml:"bg_voice,omitempty" json:"bg_voice,omitempty"`
 	BgDB       float64 `yaml:"bg_db,omitempty" json:"bg_db,omitempty"`
+	// PacketLossPct simulates bursty uplink packet loss by dropping complete 20 ms caller
+	// frames (0 = off, valid range 0..50).
+	PacketLossPct float64 `yaml:"packet_loss_pct,omitempty" json:"packet_loss_pct,omitempty"`
 }
 
 // Expect holds programmatic assertions checked against the step's structured event window
@@ -90,6 +93,7 @@ type Acoustics struct {
 type Expect struct {
 	MustInterrupt       bool     `yaml:"must_interrupt,omitempty" json:"must_interrupt,omitempty"`
 	MustNotInterrupt    bool     `yaml:"must_not_interrupt,omitempty" json:"must_not_interrupt,omitempty"`
+	MaxInterrupts       int      `yaml:"max_interrupts,omitempty" json:"max_interrupts,omitempty"`
 	MaxInterruptMs      int      `yaml:"max_interrupt_ms,omitempty" json:"max_interrupt_ms,omitempty"`
 	MaxAudioCutMs       int      `yaml:"max_audio_cut_ms,omitempty" json:"max_audio_cut_ms,omitempty"`
 	NoPrematureAudio    bool     `yaml:"no_premature_audio,omitempty" json:"no_premature_audio,omitempty"`
@@ -196,6 +200,9 @@ func (s Scenario) Validate() error {
 		}
 		if step.Expect.MustNotHear && (len(step.Expect.HeardContains) > 0 || len(step.Expect.HeardAnyOf) > 0) {
 			return fmt.Errorf("step %q: must_not_hear cannot be combined with heard_contains/heard_any_of", step.ID)
+		}
+		if step.Acoustics.PacketLossPct < 0 || step.Acoustics.PacketLossPct > 50 {
+			return fmt.Errorf("step %q: packet_loss_pct %.1f out of range [0, 50]", step.ID, step.Acoustics.PacketLossPct)
 		}
 		hasAudio := step.Speak != "" || step.ClipFile != "" || len(step.Segments) > 0 || step.SilenceMs > 0
 		if !hasAudio {

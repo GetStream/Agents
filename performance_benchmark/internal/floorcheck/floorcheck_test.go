@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/performance_benchmark/internal/rtc/audio"
 	"github.com/GetStream/Vision-Agents/performance_benchmark/internal/rtc/transport"
 	"github.com/stretchr/testify/suite"
 )
@@ -134,7 +135,7 @@ func (s *FloorcheckSuite) TestEvaluatePassesBackchannelIgnoreAndCatchesFalseInte
 func (s *FloorcheckSuite) TestCommittedScenariosLoadAndValidate() {
 	scenarios, err := LoadDir(filepath.Join("..", "..", "scenarios"), "")
 	s.Require().NoError(err)
-	s.GreaterOrEqual(len(scenarios), 16)
+	s.GreaterOrEqual(len(scenarios), 26)
 }
 
 func (s *FloorcheckSuite) TestAcousticMixerLoopsBackgroundSpeechAndLowpassesEcho() {
@@ -240,6 +241,37 @@ func (s *FloorcheckSuite) TestEvaluateChecksAcousticEnvelopeAndForbiddenDecision
 	s.False(badRep.Steps[2].Passed, "echo self-transcription must fail must_not_hear")
 }
 
+func (s *FloorcheckSuite) TestClipCacheOpenAIFallbackDoesNotPoisonElevenLabsCache() {
+	dir := s.T().TempDir()
+	cache := NewClipCache(dir, "")
+	elKey := cache.CacheKey("caller_male", "hello world")
+	oaKey := cache.providerCacheKey("openai", "gpt-4o-mini-tts", resolveOpenAIVoice("caller_male"), "hello world")
+	s.NotEqual(elKey, oaKey, "OpenAI fallback must use a distinct cache key from ElevenLabs")
+
+	// Seed an OpenAI-cached clip; a run with an ElevenLabs key set must NOT read the OpenAI entry as ElevenLabs.
+	oaSamples := make([]int16, 8*FrameSamples)
+	for i := range oaSamples {
+		oaSamples[i] = 4000
+	}
+	s.Require().NoError(audio.WriteWAV(filepath.Join(dir, oaKey), audio.PCM{Rate: audio.Rate, Samples: oaSamples}))
+
+	// OpenAI-only config reads the OpenAI cache cleanly without network.
+	oaOnly := NewClipCache(dir, "")
+	oaOnly.OpenAIKey = "sk-test"
+	got, err := oaOnly.Load(context.Background(), "", "caller_male", "hello world")
+	s.Require().NoError(err)
+	s.NotEmpty(got)
+
+	// Offline run with neither key must not mistake the OpenAI entry for an ElevenLabs cache hit.
+	offline := NewClipCache(dir, "")
+	_, err = offline.Load(context.Background(), "", "caller_male", "hello world")
+	s.NoError(err, "offline run with no ElevenLabs file can still read cached OpenAI fallback")
+
+	// Verify ElevenLabs file itself was never created/poisoned by the OpenAI clip.
+	_, statErr := os.Stat(filepath.Join(dir, elKey))
+	s.True(os.IsNotExist(statErr), "ElevenLabs cache path must remain untouched by OpenAI fallback")
+}
+
 func (s *FloorcheckSuite) TestTrimSilenceStripsDeadVendorPadding() {
 	// 500ms lead silence + 200ms loud speech + 800ms dead trailing silence.
 	samples := make([]int16, 75*FrameSamples)
@@ -253,6 +285,58 @@ func (s *FloorcheckSuite) TestTrimSilenceStripsDeadVendorPadding() {
 	trimmed := trimSilence(samples)
 	// Expected: 40ms lead margin + 200ms loud + 40ms tail margin = 280ms (14 frames).
 	s.Equal(14*FrameSamples, len(trimmed))
+}
+
+func (s *FloorcheckSuite) TestAcousticMixerPacketLossDeterministicAndBounded() {
+	m1 := NewAcousticMixer()
+	m2 := NewAcousticMixer()
+	m1.SetAcoustics(Acoustics{PacketLossPct: 10})
+	m2.SetAcoustics(Acoustics{PacketLossPct: 10})
+	loud := make([]int16, FrameSamples)
+	for i := range loud {
+		loud[i] = 8000
+	}
+	dropped1, dropped2 := 0, 0
+	for range 500 {
+		f1 := m1.Mix(loud)
+		f2 := m2.Mix(loud)
+		s.Equal(f1, f2, "packet loss must be deterministic across runs")
+		if FrameRMS(f1) == 0 {
+			dropped1++
+		}
+		if FrameRMS(f2) == 0 {
+			dropped2++
+		}
+	}
+	s.Greater(dropped1, 15, "10%% packet loss should drop frames")
+	s.Less(dropped1, 120, "10%% packet loss should not drop most frames")
+	s.Equal(dropped1, dropped2)
+
+	bad := Scenario{Name: "bad-loss", Steps: []Step{{ID: "s1", Speak: "hi", Acoustics: Acoustics{PacketLossPct: 60}}}}
+	s.Error(bad.Validate())
+}
+
+func (s *FloorcheckSuite) TestEvaluateMaxInterrupts() {
+	sc := Scenario{
+		Name: "max-int",
+		Steps: []Step{{
+			ID:     "cut",
+			Speak:  "stop",
+			Expect: Expect{MustInterrupt: true, MaxInterrupts: 1},
+		}},
+	}
+	okTrace := []TraceEvent{
+		{AtMs: 100, Kind: "step_start", Step: "cut"},
+		{AtMs: 200, Kind: "caller_start", Step: "cut"},
+		{AtMs: 500, Kind: "interrupted"},
+		{AtMs: 900, Kind: "step_end", Step: "cut"},
+	}
+	s.True(Evaluate(sc, "c1", okTrace).Passed)
+	badTrace := append(append([]TraceEvent(nil), okTrace[:3]...),
+		TraceEvent{AtMs: 650, Kind: "interrupted"},
+		okTrace[3],
+	)
+	s.False(Evaluate(sc, "c2", badTrace).Passed)
 }
 
 func (s *FloorcheckSuite) TestEvaluateFailsWhenStepStartMarkerIsMissing() {
@@ -327,11 +411,11 @@ type fakeMedia struct {
 	sendErr error
 }
 
-func (f *fakeMedia) Send([]int16) error               { return f.sendErr }
-func (f *fakeMedia) Recv() <-chan transport.Frame     { return f.recv }
+func (f *fakeMedia) Send([]int16) error                 { return f.sendErr }
+func (f *fakeMedia) Recv() <-chan transport.Frame       { return f.recv }
 func (f *fakeMedia) WaitForAgent(context.Context) error { return nil }
-func (f *fakeMedia) Dropped() int                     { return 0 }
-func (f *fakeMedia) Close() error                     { return nil }
+func (f *fakeMedia) Dropped() int                       { return 0 }
+func (f *fakeMedia) Close() error                       { return nil }
 
 func (s *FloorcheckSuite) TestPlayerPreservesBurstInboundFramesAndPropagatesErrors() {
 	fm := &fakeMedia{recv: make(chan transport.Frame, 8)}

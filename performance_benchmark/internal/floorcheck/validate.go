@@ -242,6 +242,9 @@ func evaluateStep(step Step, startMs, endMs, callerStartMs int64, hasCallerStart
 	if exp.MustNotInterrupt {
 		add("must_not_interrupt", sr.Interrupts == 0, fmt.Sprintf("interrupts=%d", sr.Interrupts))
 	}
+	if exp.MaxInterrupts > 0 {
+		add("max_interrupts", sr.Interrupts <= exp.MaxInterrupts, fmt.Sprintf("interrupts=%d limit=%d", sr.Interrupts, exp.MaxInterrupts))
+	}
 	if exp.MaxInterruptMs > 0 {
 		ok := postSpeechInterrupts > 0 && sr.FirstIntMs <= int64(exp.MaxInterruptMs)
 		add("max_interrupt_ms", ok, fmt.Sprintf("first_interrupt_ms=%d limit=%d pre_speech=%d", sr.FirstIntMs, exp.MaxInterruptMs, preSpeechInterrupts))

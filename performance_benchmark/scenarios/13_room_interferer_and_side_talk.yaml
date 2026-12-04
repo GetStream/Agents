@@ -24,7 +24,7 @@ steps:
       noise_db: -38
     observe_after_ms: 1600
     expect:
-      responded: false
+      must_not_respond: true
       decision_kinds: ["ignore"]
 
   - id: caller_question_over_simultaneous_room_chatter

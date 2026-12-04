@@ -47,15 +47,21 @@ func NewClipCache(dir, elevenLabsAPIKey string) *ClipCache {
 	}
 }
 
-// CacheKey returns the deterministic filename key for a voice + text pair.
+// CacheKey returns the deterministic filename key for an ElevenLabs voice + text pair.
 func (c *ClipCache) CacheKey(voice, text string) string {
-	voiceID := resolveVoiceID(voice)
-	model := c.ModelID
+	return c.providerCacheKey("elevenlabs", c.ModelID, resolveVoiceID(voice), text)
+}
+
+func (c *ClipCache) providerCacheKey(provider, model, voiceID, text string) string {
 	if model == "" {
 		model = "eleven_v3"
 	}
-	sum := sha256.Sum256([]byte(model + "\x00" + voiceID + "\x00" + text))
-	return hex.EncodeToString(sum[:12]) + ".wav"
+	if provider == "elevenlabs" {
+		sum := sha256.Sum256([]byte(model + "\x00" + voiceID + "\x00" + text))
+		return hex.EncodeToString(sum[:12]) + ".wav"
+	}
+	sum := sha256.Sum256([]byte(provider + "\x00" + model + "\x00" + voiceID + "\x00" + text))
+	return provider + "_" + hex.EncodeToString(sum[:12]) + ".wav"
 }
 
 // Load returns 16 kHz mono PCM samples for either a pre-recorded clipFile or synthesized text.
@@ -73,31 +79,55 @@ func (c *ClipCache) Load(ctx context.Context, clipFile, voice, text string) ([]i
 	if err := os.MkdirAll(c.Dir, 0o755); err != nil {
 		return nil, err
 	}
-	cachedPath := filepath.Join(c.Dir, c.CacheKey(voice, text))
-	if pcm, err := audio.ReadWAV(cachedPath); err == nil {
+	elevenPath := filepath.Join(c.Dir, c.CacheKey(voice, text))
+	openAIVoice := resolveOpenAIVoice(voice)
+	openAIPath := filepath.Join(c.Dir, c.providerCacheKey("openai", "gpt-4o-mini-tts", openAIVoice, text))
+
+	readCached := func(path string) ([]int16, bool) {
+		pcm, err := audio.ReadWAV(path)
+		if err != nil {
+			return nil, false
+		}
 		if pcm.Rate != audio.Rate {
 			pcm = audio.Resample(pcm, audio.Rate)
 		}
-		return trimSilence(pcm.Samples), nil
+		return trimSilence(pcm.Samples), true
+	}
+
+	if c.APIKey != "" || c.OpenAIKey == "" {
+		if samples, ok := readCached(elevenPath); ok {
+			return samples, nil
+		}
+	}
+	if c.APIKey == "" {
+		if samples, ok := readCached(openAIPath); ok {
+			return samples, nil
+		}
 	}
 	if c.APIKey == "" && c.OpenAIKey == "" {
-		return nil, fmt.Errorf("clip not in cache (%s) and neither ELEVENLABS_API_KEY nor OPENAI_API_KEY is set for %q", cachedPath, text)
+		return nil, fmt.Errorf("clip not in cache (%s) and neither ELEVENLABS_API_KEY nor OPENAI_API_KEY is set for %q", elevenPath, text)
 	}
 	var samples []int16
 	var err error
+	targetPath := elevenPath
 	if c.APIKey != "" {
 		samples, err = c.synthesizeElevenLabs(ctx, resolveVoiceID(voice), text)
 		if err != nil && c.OpenAIKey != "" {
-			samples, err = c.synthesizeOpenAI(ctx, resolveOpenAIVoice(voice), text)
+			if cached, ok := readCached(openAIPath); ok {
+				return cached, nil
+			}
+			samples, err = c.synthesizeOpenAI(ctx, openAIVoice, text)
+			targetPath = openAIPath
 		}
 	} else {
-		samples, err = c.synthesizeOpenAI(ctx, resolveOpenAIVoice(voice), text)
+		samples, err = c.synthesizeOpenAI(ctx, openAIVoice, text)
+		targetPath = openAIPath
 	}
 	if err != nil {
 		return nil, err
 	}
-	if err := audio.WriteWAV(cachedPath, audio.PCM{Rate: audio.Rate, Samples: samples}); err != nil {
-		return nil, fmt.Errorf("write cached clip %s: %w", cachedPath, err)
+	if err := audio.WriteWAV(targetPath, audio.PCM{Rate: audio.Rate, Samples: samples}); err != nil {
+		return nil, fmt.Errorf("write cached clip %s: %w", targetPath, err)
 	}
 	return trimSilence(samples), nil
 }

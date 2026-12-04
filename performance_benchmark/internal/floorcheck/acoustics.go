@@ -25,11 +25,13 @@ type AcousticMixer struct {
 	bgSamples  []int16
 	bgOffset   int
 	bgGain     float64
+	lossState  uint32
+	inLoss     bool
 }
 
 // NewAcousticMixer creates a deterministic mixer initialized with a fixed seed.
 func NewAcousticMixer() *AcousticMixer {
-	return &AcousticMixer{noiseState: 1}
+	return &AcousticMixer{noiseState: 1, lossState: 0x9e3779b9}
 }
 
 // SetAcoustics updates the active acoustic environment for subsequent frames.
@@ -39,9 +41,11 @@ func (m *AcousticMixer) SetAcoustics(a Acoustics) {
 		m.echoBuf = nil
 		m.echoLP = 0
 	}
+	if a.PacketLossPct == 0 {
+		m.inLoss = false
+	}
 }
 
-// SetBackground installs (or clears when samples is empty) a continuous looping
 // SetBackground configures a looping simultaneous background room speaker mixed into
 // outgoing caller frames at db (defaults to -12 dB), with a natural 1.5 s conversational
 // breath gap between repeats when the clip is at least 1 s long.
@@ -112,7 +116,28 @@ func (m *AcousticMixer) Mix(caller []int16) []int16 {
 			}
 		}
 	}
+	if m.acoustics.PacketLossPct > 0 && m.shouldDropFrame() {
+		return make([]int16, FrameSamples)
+	}
 	return out
+}
+
+// shouldDropFrame implements a deterministic 2-state Gilbert-Elliott bursty loss model
+// targeting m.acoustics.PacketLossPct% average loss with an average burst length of 2 frames (40 ms).
+func (m *AcousticMixer) shouldDropFrame() bool {
+	m.lossState = m.lossState*1664525 + 1013904223
+	r := float64(m.lossState>>16) / 65536.0
+	p := m.acoustics.PacketLossPct / 100.0
+	const pRecover = 0.5 // mean burst length = 1 / pRecover = 2 frames (40 ms)
+	pEnter := p * pRecover / max(1.0-p, 1e-6)
+	if m.inLoss {
+		if r < pRecover {
+			m.inLoss = false
+		}
+	} else if r < pEnter {
+		m.inLoss = true
+	}
+	return m.inLoss
 }
 
 func (m *AcousticMixer) echoDelayFrames() int {
