@@ -2593,6 +2593,8 @@ func (s *Session) failTurns(where string, cause error, refusedTurn string) {
 		reason, code = policy.ErrPromptInjection.Error(), errcode.PromptInjection
 	case policy.Code(cause) != "":
 		code = policy.Code(cause)
+	case CallerMistake(cause):
+		code = errcode.InvalidRequest
 	case DependencyFailed(cause):
 		code = errcode.ModelFailed
 	}

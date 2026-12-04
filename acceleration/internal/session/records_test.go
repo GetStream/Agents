@@ -378,6 +378,18 @@ func (s *RecordSuite) TestATurnWhoseModelFailedKeepsModelFailed() {
 	s.Equal(errcode.ModelFailed, s.held.finished[1].failureCode, "time ran out")
 }
 
+// Defect: a turn refused for the caller's mistake stored as a failure of the router, while its
+// error frame says invalid_request.
+func (s *RecordSuite) TestATurnRefusedForTheCallersMistakeKeepsInvalidRequest() {
+	s.took(
+		agent.Responding{TurnID: "turn-1", Prompt: "Hello"},
+		agent.Error{Context: "llm", Err: routing.Refused(errors.New("routing: down/news does not take category"))},
+	)
+
+	s.Require().Len(s.held.finished, 1)
+	s.Equal(errcode.InvalidRequest, s.held.finished[0].failureCode)
+}
+
 // Defect: a turn the credit ran out on stored as a failed model, so the client never learns to
 // top up.
 func (s *RecordSuite) TestATurnStoppedForMoneyKeepsTheMoneyCode() {

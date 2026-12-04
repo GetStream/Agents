@@ -487,6 +487,18 @@ func (s *SimulationSuite) TestACaseStoppedForMoneyKeepsTheMoneyCode() {
 	s.Equal(errcode.InsufficientCredits, kase.ErrorCode)
 }
 
+// Defect: an agent whose turn the credit ran out on stored with another text than an agent that
+// did not answer, or with model_failed.
+func (s *SimulationSuite) TestAnAgentThatDidNotAnswerForMoneySaysSoWithTheMoneyCode() {
+	runner := &Runner{logger: slog.New(slog.DiscardHandler)}
+
+	kase := runner.errored(store.SimulationCase{ID: "case-1"}, "finish the conversation",
+		fmt.Errorf("%w: %w", errNoAnswer, policy.Refusal(errcode.InsufficientCredits, false)))
+
+	s.Equal("simulation: the agent did not answer", kase.Error)
+	s.Equal(errcode.InsufficientCredits, kase.ErrorCode)
+}
+
 func (s *SimulationSuite) TestACaseThatErroredForAReasonOfOursSaysIt() {
 	_, err := s.ruledBy(&llmtest.Thinker{Thinks: judgeTokens + llm.ThinkingRoom - len(ruling) + 20, Answer: ruling})
 	s.Require().Error(err)

@@ -665,13 +665,14 @@ var errNoAnswer = &told{reason: "simulation: the agent did not answer", code: er
 // refusal for money keeps its code, so the customer learns to add credit.
 func (r *Runner) failed(kase store.SimulationCase, step string, err error) (reason, code string) {
 	r.logger.Warn("a simulated conversation stopped", "case", kase.ID, "step", step, "error", store.SafeLogText(err.Error()))
-	if code := policy.Code(err); code != "" {
-		return "simulation: could not " + step, code
-	}
+	reason, code = "simulation: could not "+step, errcode.InternalError
 	if told, ok := errors.AsType[*told](err); ok {
-		return told.reason, told.code
+		reason, code = told.reason, told.code
 	}
-	return "simulation: could not " + step, errcode.InternalError
+	if money := policy.Code(err); money != "" {
+		code = money
+	}
+	return reason, code
 }
 
 // turnsOf is how many times the caller may speak.
