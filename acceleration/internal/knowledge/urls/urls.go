@@ -27,6 +27,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/ingest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/urls/tasks"
@@ -443,7 +444,7 @@ func (s *Service) ProcessIndex(ctx context.Context, payload urlstasks.IndexURL) 
 		last = retried >= limit
 		s.logger.Warn("could not read a page into a knowledge base",
 			"url", page.URL, "namespace", page.Namespace, "attempt", retried+1, "error", err)
-		page.Error = reason(err)
+		page.Error, page.ErrorCode = reason(err)
 		if last {
 			page.State = store.KnowledgeURLFailed
 		}
@@ -502,7 +503,7 @@ func (s *Service) write(ctx context.Context, writer knowledge.Writer, page *stor
 	indexed := time.Now().UTC()
 	page.Title = read.Title
 	page.State = store.KnowledgeURLIndexed
-	page.Error = ""
+	page.Error, page.ErrorCode = "", ""
 	page.Passages = len(passages)
 	page.LastIndexedAt = &indexed
 	return nil
@@ -531,18 +532,19 @@ var spendRefusals = []error{
 	policy.ErrSuspended, policy.ErrNoCredits, policy.ErrSystemLimit, policy.ErrBudgetSpent, policy.ErrUserLimit,
 }
 
-// reason is why a read failed, as the row tells the caller. A crawler's or a store's answer
-// names hosts and bodies, so only the reasons this package or a spend refusal wrote are kept.
-func reason(err error) string {
+// reason is why a read failed, as the row tells the caller, and its code. A crawler's or a
+// store's answer names hosts and bodies, so only the reasons this package or a spend refusal
+// wrote are kept. Any other failure is read again at the page's next refresh.
+func reason(err error) (text, code string) {
 	if errors.Is(err, errEmpty) {
-		return errEmpty.Error()
+		return errEmpty.Error(), errcode.DocumentUnreadable
 	}
 	for _, refusal := range spendRefusals {
 		if errors.Is(err, refusal) {
-			return refusal.Error()
+			return refusal.Error(), policy.Code(refusal)
 		}
 	}
-	return "urls: the page could not be read"
+	return "urls: the page could not be read", errcode.Unavailable
 }
 
 // kept is errRemoved once the page is no longer subscribed to.

@@ -5934,6 +5934,9 @@ components:
         error:
           description: Why the uploaded file could not be read, why the passages of posted text could not all be written, that the document's removal did not finish, or that a read of a removed document of its source may have written over its passages, written for whoever sent it. Set while a read that failed is tried again or the file's passages are written again because another write or a removal met them, and once it has failed for good.
           type: string
+        error_code:
+          description: 'The code of error, for a program to branch on: a code of the error envelope, such as document_unreadable, document_too_large, insufficient_credits or unavailable (the router reads the file again). Absent when error is absent, and for a document written before the router kept the code.'
+          type: string
         id:
           type: string
         namespace:
@@ -6115,6 +6118,9 @@ components:
           type: string
         error:
           description: Why the last read failed. Empty otherwise.
+          type: string
+        error_code:
+          description: 'The code of error, for a program to branch on: a code of the error envelope, such as document_unreadable, insufficient_credits or unavailable (the router reads the page again at its next refresh). Absent when error is absent, and for a page read before the router kept the code.'
           type: string
         id:
           type: string

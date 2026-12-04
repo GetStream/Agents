@@ -204,6 +204,9 @@ func knowledgeURLOf(page store.KnowledgeURL) KnowledgeUrl {
 	if page.Error != "" {
 		described.Error = &page.Error
 	}
+	if page.ErrorCode != "" {
+		described.ErrorCode = &page.ErrorCode
+	}
 	if page.RefreshHours > 0 {
 		described.RefreshHours = &page.RefreshHours
 	}
@@ -353,6 +356,7 @@ type KnowledgeUrl struct {
 	CreatedAt     time.Time         `json:"created_at"`
 	Description   *string           `json:"description,omitempty" doc:"What the page was subscribed as being. Empty unless it was given one."`
 	Error         *string           `json:"error,omitempty" doc:"Why the last read failed. Empty otherwise."`
+	ErrorCode     *string           `json:"error_code,omitempty" doc:"The code of error, for a program to branch on: a code of the error envelope, such as document_unreadable, insufficient_credits or unavailable (the router reads the page again at its next refresh). Absent when error is absent, and for a page read before the router kept the code."`
 	Id            string            `json:"id"`
 	LastIndexedAt *time.Time        `json:"last_indexed_at,omitempty" doc:"When it was last read successfully. Absent means never, which is what separates a page that has never worked from one that worked and has since broken." nullable:"true"`
 	Namespace     string            `json:"namespace"`
