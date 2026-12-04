@@ -133,10 +133,10 @@ func (s *Server) forwardedBody(w http.ResponseWriter, r *http.Request) ([]byte, 
 	return body, nil
 }
 
-// owningNode is where to send a request this node cannot answer, and false when this node
-// is the one to answer it. It fails when the session lives in another shard, or a node of another
-// shard runs it: its rows are there and nowhere else, and the directory names no node of another
-// shard (node.ErrInAnotherShard), since a router cannot reach one.
+// owningNode returns the node to send a request to when this node cannot answer it, and false when
+// this node is the one to answer. It fails when the session lives in another shard, or a node of
+// another shard runs it: the router cannot reach a node there, so the directory never names one
+// (node.ErrInAnotherShard).
 func (s *Server) owningNode(r *http.Request) (string, bool, error) {
 	if s.directory == nil || s.forwarder == nil {
 		return "", false, nil

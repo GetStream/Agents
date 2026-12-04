@@ -34,12 +34,12 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
 
-// ErrInAnotherShard is a session or conversation that a node of another shard runs. Each shard
-// is a region, and a router cannot reach the nodes of another region, so the caller refuses the
-// request instead of dialling a node that never answers.
-var ErrInAnotherShard = errors.New("node: the node running it is in another shard")
+// ErrInAnotherShard means a node of another shard runs the session or conversation. A router
+// cannot reach the nodes of another region, so the caller refuses the request instead of dialling
+// a node that never answers.
+var ErrInAnotherShard = errors.New("node: the session or conversation is run by a node of another shard")
 
-// The lookups that otherShardLookups counts by.
+// The values of the lookup label of otherShardLookups, one for each kind of lookup.
 const (
 	lookupShard        = "shard"
 	lookupSession      = "session"
@@ -250,8 +250,8 @@ func (d *Directory) otherShard(shard string) bool {
 	return d.shard != "" && shard != "" && shard != d.shard
 }
 
-// inThisShard is address, the node a lookup found, and ErrInAnotherShard when that node is in
-// another shard.
+// inThisShard returns address, the node a lookup found, when that node is in this shard. It
+// returns ErrInAnotherShard when the node is in another shard.
 func (d *Directory) inThisShard(ctx context.Context, lookup, address string) (string, error) {
 	if address == "" || address == d.address {
 		return address, nil
@@ -681,10 +681,10 @@ func (d *Directory) TakesHere(ctx context.Context, customerID string) (bool, err
 	return allowed == nil || slices.Contains(allowed, d.shard), nil
 }
 
-// kept is the nodes of addresses that a customer's work may be carried to (KeepWithin). With
-// thisShard it leaves out the nodes of another shard too. A node that has not said which shard it
-// is in counts as one of this shard, but of no shard KeepWithin allows. Each node's shard is read
-// once.
+// kept returns the nodes of addresses that a customer's work may be carried to (KeepWithin). With
+// thisShard it also leaves out the nodes of another shard. A node that has not said which shard it
+// is in counts as being in this shard, and is in no shard KeepWithin allows. It reads each node's
+// shard once.
 func (d *Directory) kept(ctx context.Context, customerID string, addresses []string, thisShard bool) ([]string, error) {
 	if len(addresses) == 0 {
 		return addresses, nil
