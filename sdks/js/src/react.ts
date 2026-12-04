@@ -129,11 +129,21 @@ export interface AgentConversationOptions<M extends AgentChatMessage, Message, C
   approver?: { userId: string; clientId: string };
 }
 
+/**
+ * What `useAgentConversation` answers: the `AgentChat` and the kit's controller over it. A
+ * function that takes the hook's answer names the message type only, as
+ * `AgentConversation<LocalMessage>`.
+ */
+export interface AgentConversation<M extends AgentChatMessage = AgentChatMessage, Conversation = unknown> {
+  readonly chat: AgentChat<M>;
+  readonly conversation: Conversation;
+}
+
 /** A conversation the hook made, and what it was made for. */
 interface Made<M extends AgentChatMessage, Conversation> {
   readonly agent: string;
   readonly sessionId: string | undefined;
-  readonly value: { readonly chat: AgentChat<M>; readonly conversation: Conversation };
+  readonly value: AgentConversation<M, Conversation>;
 }
 
 /**
@@ -158,7 +168,7 @@ interface Made<M extends AgentChatMessage, Conversation> {
 export function useAgentConversation<M extends AgentChatMessage, Message, Conversation extends { dispose(): void }>(
   agent: AgentHandle,
   options: AgentConversationOptions<M, Message, Conversation>,
-): { readonly chat: AgentChat<M>; readonly conversation: Conversation } | undefined {
+): AgentConversation<M, Conversation> | undefined {
   const latest = useRef({ agent, options });
   latest.current = { agent, options };
   const { name } = agent;

@@ -1047,6 +1047,9 @@ const agent = useAgentConversation(api.agent("my-agent"), {
 });
 ```
 
+A function that takes what the hook answers names it `AgentConversation<LocalMessage>`, which
+leaves the controller's type open.
+
 The rest of what the chat and the transport take goes through too:
 - **`session`:** what a new session is created with beside `tools`, such as `{ incognito: true }`
   or a connector's `returnUrl`.

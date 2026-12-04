@@ -6,7 +6,12 @@ import { createElement } from "react";
 import type { AgentChat, AgentChatMessage, AgentTransport } from "../src/chat.js";
 import { Client, Tools } from "../src/index.js";
 import { messageField } from "../src/message-field.js";
-import { useAgentConversation, type AgentConversationApprover, type AgentConversationOptions } from "../src/react.js";
+import {
+  useAgentConversation,
+  type AgentConversation,
+  type AgentConversationApprover,
+  type AgentConversationOptions,
+} from "../src/react.js";
 import { mounted, type Mounted } from "./mounted.js";
 import { TestRouter } from "./router.js";
 import { QUERY_PATH, channelPage, chatClient, until } from "./stream-chat.js";
@@ -62,7 +67,7 @@ describe("useAgentConversation", () => {
   let api: Client;
   let page: Mounted | undefined;
   /** What the hook answered on its latest render. */
-  let made: { readonly chat: AgentChat<AgentChatMessage>; readonly conversation: Controller } | undefined;
+  let made: AgentConversation<AgentChatMessage, Controller> | undefined;
   let controllers: Controller[];
   /** Each render: what it asked for, and what the hook answered. */
   let renders: { readonly agent: string; readonly sessionId: string | undefined; readonly made: typeof made }[];
