@@ -84,7 +84,7 @@ final class AgentTransport with AIConversationTransport<AgentMessage> {
   /// whether the channel holds messages older than those loaded, and
   /// `clientId` is this install's, which [approver] answers as.
   @internal
-  AgentTransport.following(
+  AgentTransport(
     this.session,
     this._channel, {
     this._ownsChannel = false,
@@ -102,7 +102,7 @@ final class AgentTransport with AIConversationTransport<AgentMessage> {
   static Future<AgentTransport> open(AgentSession session) async {
     final clientId = await _installId();
     if (session.session.conversationId.isEmpty) {
-      return AgentTransport.following(session, null, clientId: clientId);
+      return AgentTransport(session, null, clientId: clientId);
     }
     final channel = await session.chat();
     // The client hands back the channel it holds for this conversation: one already watched is
@@ -112,7 +112,7 @@ final class AgentTransport with AIConversationTransport<AgentMessage> {
       final watched = await channel.watch(
         messagesPagination: const stream.PaginationParams(limit: _pageSize),
       );
-      return AgentTransport.following(
+      return AgentTransport(
         session,
         channel,
         ownsChannel: owns,

@@ -109,7 +109,7 @@ class FakeSessions extends AgentSessions {
     channel.state = stream.ChannelClientState(channel, stream.ChannelState(messages: history));
     // The SDK's own way to follow a channel already read, which the app's opens and watches.
     // ignore: invalid_use_of_internal_member
-    return AgentTransport.following(
+    return AgentTransport(
       session,
       channel,
       ownsChannel: true,

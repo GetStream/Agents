@@ -58,7 +58,7 @@ void main() {
     }
 
     AIConversation<AgentMessage> keptConversation([List<stream.Message> messages = const []]) =>
-        conversationOf(AgentTransport.following(session, channelOf(messages)));
+        conversationOf(AgentTransport(session, channelOf(messages)));
 
     group('shows', () {
       test("the channel's messages, but those deleted", () {
@@ -73,7 +73,7 @@ void main() {
 
       test('a message the channel receives', () async {
         final channel = channelOf([_question('q1')]);
-        final conversation = conversationOf(AgentTransport.following(session, channel));
+        final conversation = conversationOf(AgentTransport(session, channel));
 
         receive(channel, _reply('m1', text: 'It ships on Friday.'));
 
@@ -84,7 +84,7 @@ void main() {
         final channel = channelOf([
           _reply('m1', generating: true, attachments: [_thinking]),
         ]);
-        final conversation = conversationOf(AgentTransport.following(session, channel));
+        final conversation = conversationOf(AgentTransport(session, channel));
 
         for (final (offset, text) in [(0, 'Checking '), (9, 'the refund policy.')]) {
           update(
@@ -104,7 +104,7 @@ void main() {
         final channel = channelOf([
           _reply('m1', generating: true, attachments: [_thinking]),
         ]);
-        final conversation = conversationOf(AgentTransport.following(session, channel));
+        final conversation = conversationOf(AgentTransport(session, channel));
         final before = conversation.messages.single;
 
         update('messaging:elsewhere', _reply('m1', generating: true, reasoning: (0, 'Forged.')));
@@ -138,7 +138,7 @@ void main() {
 
       test('a message that did not change as it was, when another arrives', () async {
         final channel = channelOf([_question('q1')]);
-        final conversation = conversationOf(AgentTransport.following(session, channel));
+        final conversation = conversationOf(AgentTransport(session, channel));
         final before = conversation.messages.single;
 
         receive(channel, _reply('m1', text: 'It ships on Friday.'));
@@ -148,7 +148,7 @@ void main() {
       });
 
       test("an incognito session's turns", () async {
-        final conversation = conversationOf(AgentTransport.following(session, null));
+        final conversation = conversationOf(AgentTransport(session, null));
         final socket = await router.socket;
 
         socket
@@ -249,7 +249,7 @@ void main() {
       });
 
       test('with a photo, shrunk to 1280 pixels', () async {
-        final transport = AgentTransport.following(session, channelOf());
+        final transport = AgentTransport(session, channelOf());
         addTearDown(transport.disconnect);
 
         final [image] = await AgentTransport.images([_png(2560, 1440)]);
@@ -273,7 +273,7 @@ void main() {
       });
 
       test('nothing with a file that is not a photo', () async {
-        final transport = AgentTransport.following(session, channelOf());
+        final transport = AgentTransport(session, channelOf());
         addTearDown(transport.disconnect);
 
         await expectLater(
@@ -294,7 +294,7 @@ void main() {
     });
 
     test('stop on a socket that dropped stops nothing, and says nothing', () async {
-      final transport = AgentTransport.following(session, channelOf());
+      final transport = AgentTransport(session, channelOf());
       addTearDown(transport.disconnect);
 
       await (await router.socket).close();
@@ -304,7 +304,7 @@ void main() {
     });
 
     test('stop interrupts the reply', () async {
-      final transport = AgentTransport.following(session, channelOf());
+      final transport = AgentTransport(session, channelOf());
       addTearDown(transport.disconnect);
 
       await transport.stop();
@@ -314,7 +314,7 @@ void main() {
 
     group('decide', () {
       test("answers a call as the agent's own reply shows it", () async {
-        final transport = AgentTransport.following(
+        final transport = AgentTransport(
           session,
           channelOf([
             _question('q1'),
@@ -342,7 +342,7 @@ void main() {
       });
 
       test('reads no call from a reply somebody else wrote', () async {
-        final transport = AgentTransport.following(
+        final transport = AgentTransport(
           session,
           channelOf([
             _reply('m1', author: 'mallory', attachments: [_waiting('call-issue')]),
@@ -354,7 +354,7 @@ void main() {
       });
 
       test('refuses a call nothing shows waiting', () async {
-        final transport = AgentTransport.following(session, channelOf());
+        final transport = AgentTransport(session, channelOf());
         addTearDown(transport.disconnect);
 
         await expectLater(transport.decide(_call('call-1'), allowed: true), throwsStateError);
@@ -363,21 +363,21 @@ void main() {
 
     group('approver', () {
       test('answers as the user setUser named', () {
-        final transport = AgentTransport.following(session, channelOf());
+        final transport = AgentTransport(session, channelOf());
         addTearDown(transport.disconnect);
 
         expect(transport.approver().identity.userId, 'ada');
       });
 
       test('offers no sign-in without signIn', () {
-        final transport = AgentTransport.following(session, channelOf());
+        final transport = AgentTransport(session, channelOf());
         addTearDown(transport.disconnect);
 
         expect(transport.approver().authorizer, isNull);
       });
 
       test('opens a sign-in at the URL the call waits on', () async {
-        final transport = AgentTransport.following(session, channelOf());
+        final transport = AgentTransport(session, channelOf());
         addTearDown(transport.disconnect);
         final opened = <String>[];
 
@@ -396,7 +396,7 @@ void main() {
       });
 
       test('declines a sign-in on Not now', () async {
-        final transport = AgentTransport.following(session, channelOf());
+        final transport = AgentTransport(session, channelOf());
         addTearDown(transport.disconnect);
 
         await transport.approver(signIn: (_) async => true).authorizer!.decline(_call('call-1'));
@@ -411,7 +411,7 @@ void main() {
 
     test('shows nothing more once disconnected', () async {
       final channel = channelOf([_question('q1')]);
-      final transport = AgentTransport.following(session, channel);
+      final transport = AgentTransport(session, channel);
       final conversation = conversationOf(transport);
 
       transport.disconnect();
@@ -424,7 +424,7 @@ void main() {
 
     test('lets go of the channel it set up once disconnected', () {
       final channel = channelOf([_question('q1')]);
-      final transport = AgentTransport.following(session, channel, ownsChannel: true);
+      final transport = AgentTransport(session, channel, ownsChannel: true);
 
       transport.disconnect();
 
@@ -433,7 +433,7 @@ void main() {
 
     test("leaves a channel somebody else watched to them once disconnected", () {
       final channel = channelOf([_question('q1')]);
-      final transport = AgentTransport.following(session, channel);
+      final transport = AgentTransport(session, channel);
 
       transport.disconnect();
 
