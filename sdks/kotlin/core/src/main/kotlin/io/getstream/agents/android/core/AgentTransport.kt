@@ -213,11 +213,15 @@ public class AgentTransport internal constructor(
         session.decide(call.id, allowed)
     }
 
-    /** A live update of one of the session channel's messages; other channels' are not this conversation. */
+    /**
+     * A live update of one of the session channel's messages; other channels' are not this
+     * conversation. The channel is the session's from the start, so an update that arrives before
+     * Stream Chat has its state is kept.
+     */
     internal fun receive(event: ChatEvent) {
         if (event !is MessageUpdatedEvent) return
-        val cid = channel?.value?.cid ?: return
-        if (event.cid != cid) return
+        val cid = session.session.conversationId
+        if (cid.isEmpty() || event.cid != cid) return
         reasoning.read(event.message)
         val id = event.message.id
         thinking.update { it + (id to (it[id] ?: 0) + 1) }
