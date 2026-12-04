@@ -3,6 +3,7 @@ import 'dart:math';
 import 'package:meta/meta.dart';
 
 import 'agent_session.dart';
+import 'audio_notes.dart';
 import 'backend.dart';
 import 'convert.dart';
 import 'errors.dart';
@@ -282,6 +283,10 @@ final class Responses {
   /// asks again. A conversation kept in Stream Chat takes [images] as data URIs only, and
   /// uploads them to its channel.
   ///
+  /// [audio] is a voice note to answer, such as one encoded with [AudioNotes.fromBytes]. The
+  /// router transcribes it and answers what was said, after [text] when both are sent; [text]
+  /// may then be empty.
+  ///
   /// [maxOutputTokens] caps this answer, reasoning included, and [reasoningEffort] is how long
   /// the model may think first, one of the efforts the session's model accepts. Both cover the
   /// replies that finish it after its tools; left null, the session's own apply.
@@ -302,6 +307,7 @@ final class Responses {
   Future<AgentResponse> create(
     String text, {
     List<AgentImage> images = const [],
+    AgentAudio? audio,
     int? maxOutputTokens,
     String? reasoningEffort,
     Map<String, Object?>? uiAction,
@@ -309,6 +315,7 @@ final class Responses {
     api.CreateResponseRequest asked(String requestId) => api.CreateResponseRequest(
       text: text,
       images: imagesOf(images),
+      audio: audioOf(audio),
       maxOutputTokens: maxOutputTokens,
       reasoningEffort: reasoningEffort,
       requestId: requestId,

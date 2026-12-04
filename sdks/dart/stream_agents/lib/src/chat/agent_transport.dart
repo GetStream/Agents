@@ -13,7 +13,12 @@ import 'session_chat.dart';
 @immutable
 final class AgentRequestOptions {
   /// Creates options for a single request sent through [AgentTransport].
-  const AgentRequestOptions({this.maxOutputTokens, this.reasoningEffort, this.uiAction});
+  const AgentRequestOptions({
+    this.maxOutputTokens,
+    this.reasoningEffort,
+    this.uiAction,
+    this.audio,
+  });
 
   /// Caps the answer, reasoning included. Left null, the session's own applies.
   final int? maxOutputTokens;
@@ -23,6 +28,40 @@ final class AgentRequestOptions {
 
   /// What the person did in an earlier reply's generated UI, such as `AIUIAction.toJson()`.
   final Map<String, Object?>? uiAction;
+
+  /// A voice note to answer alongside or instead of text, such as one encoded with
+  /// [AudioNotes.fromBytes].
+  final AgentAudio? audio;
+
+  /// Returns a copy of these options with the given fields replaced.
+  AgentRequestOptions copyWith({
+    int? maxOutputTokens,
+    String? reasoningEffort,
+    Map<String, Object?>? uiAction,
+    AgentAudio? audio,
+  }) => AgentRequestOptions(
+    maxOutputTokens: maxOutputTokens ?? this.maxOutputTokens,
+    reasoningEffort: reasoningEffort ?? this.reasoningEffort,
+    uiAction: uiAction ?? this.uiAction,
+    audio: audio ?? this.audio,
+  );
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is AgentRequestOptions &&
+          other.maxOutputTokens == maxOutputTokens &&
+          other.reasoningEffort == reasoningEffort &&
+          _sameJsonValue(other.uiAction, uiAction) &&
+          other.audio == audio;
+
+  @override
+  int get hashCode => Object.hash(maxOutputTokens, reasoningEffort, _deepJsonHash(uiAction), audio);
+
+  @override
+  String toString() =>
+      'AgentRequestOptions(maxOutputTokens: $maxOutputTokens, '
+      'reasoningEffort: $reasoningEffort, uiAction: $uiAction, audio: $audio)';
 }
 
 /// Opens an [AIConversation] directly from an [AgentSession].
@@ -307,6 +346,7 @@ final class AgentTransport with AIConversationTransport<AgentMessage> {
     await session.responses.create(
       request.text,
       images: images,
+      audio: options?.audio,
       maxOutputTokens: options?.maxOutputTokens,
       reasoningEffort: options?.reasoningEffort,
       uiAction: options?.uiAction,
@@ -580,4 +620,36 @@ Future<String?> _installId() async {
   } on Object {
     return null;
   }
+}
+
+bool _sameJsonValue(Object? a, Object? b) {
+  if (identical(a, b)) return true;
+  if (a is Map<Object?, Object?> && b is Map<Object?, Object?>) {
+    if (a.length != b.length) return false;
+    for (final MapEntry(:key, :value) in a.entries) {
+      if (!b.containsKey(key) || !_sameJsonValue(value, b[key])) return false;
+    }
+    return true;
+  }
+  if (a is List<Object?> && b is List<Object?>) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (!_sameJsonValue(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  return a == b;
+}
+
+int _deepJsonHash(Object? value) {
+  if (value is Map<Object?, Object?>) {
+    return Object.hashAllUnordered([
+      for (final MapEntry(:key, :value) in value.entries)
+        Object.hash(_deepJsonHash(key), _deepJsonHash(value)),
+    ]);
+  }
+  if (value is List<Object?>) {
+    return Object.hashAll([for (final item in value) _deepJsonHash(item)]);
+  }
+  return value.hashCode;
 }

@@ -385,6 +385,17 @@ void main() {
         });
 
         await _withHarness((h) async {
+          final voiceNote = AudioNotes.fromBytes(Uint8List.fromList([1, 2, 3, 4]));
+          final baseOptions = AgentRequestOptions(
+            maxOutputTokens: 256,
+            reasoningEffort: 'high',
+            uiAction: {'v': 1, 'name': 'choose', 'text_seen': 'Compare plans'},
+          );
+          final withAudio = baseOptions.copyWith(audio: voiceNote);
+          expect(withAudio, isNot(baseOptions));
+          expect(withAudio.hashCode, baseOptions.copyWith(audio: voiceNote).hashCode);
+          expect(withAudio.toString(), contains('audio:'));
+
           final transport = AgentTransport(
             h.session,
             h.channelOf(),
@@ -392,6 +403,7 @@ void main() {
               maxOutputTokens: 256,
               reasoningEffort: 'high',
               uiAction: {'v': 1, 'name': 'choose', 'text_seen': request.text},
+              audio: voiceNote,
             ),
           );
           h.track(transport.disconnect);
@@ -406,6 +418,7 @@ void main() {
 
           expect(h.router.asked.single, {
             'text': 'Compare plans',
+            'audio': {'url': voiceNote.url},
             'max_output_tokens': 256,
             'reasoning_effort': 'high',
             'ui_action': {'v': 1, 'name': 'choose', 'text_seen': 'Compare plans'},

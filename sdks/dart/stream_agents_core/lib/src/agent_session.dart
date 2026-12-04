@@ -1061,11 +1061,13 @@ final class AgentSession {
   }
 
   void Function() _asked(String text, String requestId, AskAgain again) {
-    final asked = _conversation.value.said(text.trim());
+    _awaiting = (requestId: requestId, at: DateTime.now(), again: again);
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return () {};
+    final asked = _conversation.value.said(trimmed);
     final id = asked.turns.last.id;
     _conversation.value = asked;
     _syncTurnMessages();
-    _awaiting = (requestId: requestId, at: DateTime.now(), again: again);
     return () {
       _conversation.value = _conversation.value.withoutTurn(id);
       _syncTurnMessages();
