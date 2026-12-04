@@ -188,7 +188,7 @@ Never classify one by parsing its message.
 | `RouterException` | the router answered and refused: status, `reason` (the router's words), operation; `isServerSideOnly` on a 403 `server_side_only` |
 | `TransportException` | could not get through: no answer at all, and on a voice session what Stream Video, the microphone or the camera threw, as `cause` |
 | `UnreadableException` | an answer that is not what the spec says |
-| `SocketClosedException` | the session socket ended before the session did: `code` (0 when it ended without one, as in Swift and Kotlin) and `reason` |
+| `SocketClosedException` | the session socket ended before the session did: `code` (1006 for a connection that ended with no close frame, 0 when the SDK raised it itself: no open socket to send on, or a frame over the size limit) and `reason` |
 | `GuestRenewalException` | a guest's token not renewed for them: signed out or replaced meanwhile, or answered as somebody new |
 | `FellBehindException` | a listener of `events()` fell 256 behind; its stream ended, the session goes on |
 | `ReportedException` | the agent's `error` frame: `code` to branch on, `context` (`stt`, `llm`, `tts`, `edge`), `message` never empty; compared by value, since `Conversation` is |
