@@ -1,0 +1,48 @@
+name: room-interferer-and-side-talk
+description: "Cocktail-party / household side-talk: a background voice talking to the caller while the agent speaks must be ignored, and the caller asking a clear question over continuous -14 dB room chatter must still be answered accurately."
+agent:
+  instructions: "You are a helpful travel assistant. Ignore side conversations clearly directed to other people in the room, and answer questions directed to you concisely."
+  greeting: "Hey! Ready whenever you are."
+  stt: "en-high-accuracy"
+  llm: "deepseek/DeepSeek-V4.1-Flash"
+  tts: "en-low-latency"
+steps:
+  - id: start_rome_guide
+    speak: "Tell me about the best historic sites to visit in Rome over a three-day weekend."
+    voice: caller_male
+    wait_response_after: true
+    expect:
+      heard_contains: ["rome"]
+      responded: true
+
+  - id: side_talk_from_roommate_ignored
+    after_agent_speech_ms: 1400
+    speak: "Honey, did you remember to lock the back door and feed the dog?"
+    voice: bg_female
+    acoustics:
+      gain_db: -9
+      noise_db: -38
+    observe_after_ms: 1600
+    expect:
+      decision_kinds: ["ignore"]
+      forbidden_decisions: ["answer", "ask"]
+      response_not_contains: ["back door", "dog"]
+
+  - id: caller_question_over_simultaneous_room_chatter
+    wait_agent_quiet: true
+    delay_ms: 400
+    speak: "Sorry about that, what is the best time of day to visit the Colosseum?"
+    voice: caller_male
+    acoustics:
+      noise_db: -42
+      bg_speak: "Yeah I left the keys right by the kitchen sink next to the groceries, don't forget your jacket before heading out."
+      bg_voice: bg_female
+      bg_db: -14
+    wait_response_after: true
+    wait_quiet_after: true
+    max_wait_ms: 20000
+    expect:
+      heard_any_of: ["colosseum", "coliseum", "time"]
+      responded: true
+      response_any_of: ["colosseum", "coliseum", "morning", "early", "evening", "afternoon"]
+      floor_active: true

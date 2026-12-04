@@ -245,6 +245,26 @@ func (s *PausesSuite) firstCheck() time.Duration {
 	return first
 }
 
+// Resuming speech after a checked pause must reset the still-words clock; otherwise a
+// 350-450 ms thinking pause followed by new speech trips checkHeld before STT emits the
+// new words, cutting the caller off mid-sentence even when Chorus returns wait.
+func (s *FloorSuite) TestResumingAfterCheckedPauseDoesNotTripCheckHeldMidPhrase() {
+	s.ending(0.01)
+	s.writes(1, stt.ModeReplacement, "What I actually wanted to ask was")
+	_, _, ended := s.holding(600, true)
+	s.Require().False(ended)
+
+	// Thinking pause long enough for a pause check (which returns wait at p_eot=0.01).
+	_, _, ended = s.holding(400, false)
+	s.Require().False(ended, "pause check returned wait")
+
+	// Caller resumes speaking; STT takes ~400 ms before emitting the next word.
+	// Elapsed since last word is 1400 ms (> stillFor) with >50% voiced, but checkHeld
+	// must NOT fire right after resuming from a checked pause.
+	_, _, ended = s.holding(400, true)
+	s.Require().False(ended, "resuming speech after a checked pause must not end the turn mid-phrase")
+}
+
 // newUtteranceLocked must invalidate t.still so a stale checkHeld from an ended utterance
 // cannot fire during quiet frames and rewind t.start/t.ended or emit a duplicate ruling.
 func (s *PausesSuite) TestNewUtteranceInvalidatesStaleCheckHeld() {

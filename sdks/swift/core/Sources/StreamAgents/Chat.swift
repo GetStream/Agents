@@ -207,7 +207,7 @@ public struct LiveUI: Sendable, Hashable {
         return overlaid
     }
 
-    private static func isAgentReply(_ custom: [String: RawJSON]) -> Bool {
+    static func isAgentReply(_ custom: [String: RawJSON]) -> Bool {
         custom["ai_generated"]?.boolValue == true
             || custom["support_runtime"]?.dictionaryValue?["role"]?.stringValue == "assistant"
     }

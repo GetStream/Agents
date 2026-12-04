@@ -43,6 +43,7 @@ var (
 	ErrInstructionsFixed = errors.New("sts: this model takes its instructions only when the session opens")
 	ErrToolsFixed        = errors.New("sts: this model takes its tools only when the session opens")
 	ErrNoCallUpdates     = errors.New("sts: this model cannot be told how an open tool call is going")
+	ErrNoToolChoice      = errors.New("sts: this model cannot be asked for a reply that calls no tool; check AnswersWithoutTools before calling AnswerWithoutTools")
 )
 
 // Capabilities is what one model can be asked for.
@@ -179,6 +180,16 @@ type CallUpdater interface {
 	// UpdateCall has the model speak about an open call. It calls no tool for that, and the
 	// call still waits for its Answer. One that takes none returns ErrNoCallUpdates.
 	UpdateCall(update CallUpdate) error
+}
+
+// ToolFreeAnswerer is a model whose reply to a tool result can be asked to call no tool. The
+// agent asks for that reply when a chain of tool calls reaches its limit.
+type ToolFreeAnswerer interface {
+	// AnswersWithoutTools reports whether this session takes AnswerWithoutTools.
+	AnswersWithoutTools() bool
+	// AnswerWithoutTools is Answer, but the reply it asks for may call no tool. A model that
+	// cannot do this returns ErrNoToolChoice.
+	AnswerWithoutTools(callID string, output string, err error) error
 }
 
 // CallUpdate is what a model is told about a call that is still open.

@@ -17,6 +17,22 @@ void main() {
       return conversation;
     }
 
+    /// `call_1`'s `tool_call.<phase>` frame on turn `t1`, as the router writes it.
+    String callFrame(
+      String phase,
+      String status,
+      int durationMs, {
+      String progress = '',
+      String extra = '',
+    }) =>
+        '{"type":"tool_call.$phase","tool_call_id":"call_1","tool":"weather","turn_id":"t1",'
+        '"status":"$status","started_at":"2026-11-19T09:00:01.5Z","duration_ms":$durationMs,'
+        '"display_title":"Checking the weather"'
+        '${progress.isEmpty ? '' : ',"progress":"$progress"'}$extra}';
+
+    TurnMessage reply(Conversation conversation) =>
+        TurnMessage.messages(conversation, userId: 'ada', isConnected: true).last;
+
     // A question, and a reply that waits on a tool and carries on in a turn of its own.
     final asked = const Conversation().said('Weather in Lisbon?', at: ms(0));
     final toolTurn = [
@@ -28,16 +44,9 @@ void main() {
         '{"pending_work":true,"type":"responded","turn_id":"t1","text":"Let me look.",'
             '"time_to_first_token_ms":90}',
       ),
-      (1500, '{"type":"tool_started","tool_call_id":"call_1","tool":"weather","turn_id":"t1"}'),
-      (
-        1600,
-        '{"type":"tool_updated","id":"call_1","turn_id":"t1","tool":"weather",'
-            '"text":"Reading the forecast","verbatim":false}',
-      ),
-      (
-        2000,
-        '{"type":"tool_ran","tool_call_id":"call_1","turn_id":"t1","tool":"weather","error":""}',
-      ),
+      (1500, callFrame('started', 'in_progress', 0)),
+      (1600, callFrame('progress', 'in_progress', 100, progress: 'Reading the forecast')),
+      (2000, callFrame('finished', 'success', 500, progress: 'Reading the forecast')),
     ];
     final answerTurn = [
       (2200, '{"type":"responding","turn_id":"t2"}'),
@@ -73,7 +82,7 @@ void main() {
             'id': 'call_1',
             'name': 'weather',
             'status': 'completed',
-            'summary': 'Reading the forecast',
+            'display_title': 'Checking the weather',
             'duration_ms': 500,
           },
         ],
@@ -137,8 +146,6 @@ void main() {
               r'"content":"root = Card([])"}',
         ),
       ], from: asked);
-      TurnMessage reply(Conversation conversation) =>
-          TurnMessage.messages(conversation, userId: 'ada', isConnected: true).last;
 
       // Built twice from the same conversation, with maps that are not the same objects.
       expect(reply(running), reply(running));
@@ -154,15 +161,8 @@ void main() {
               r'"content":"root = Card([])"}',
         ),
       ], from: asked);
-      TurnMessage reply(Conversation conversation) =>
-          TurnMessage.messages(conversation, userId: 'ada', isConnected: true).last;
 
-      final ran = play([
-        (
-          2000,
-          '{"type":"tool_ran","tool_call_id":"call_1","turn_id":"t1","tool":"weather","error":""}',
-        ),
-      ], from: running);
+      final ran = play([(2000, callFrame('finished', 'success', 500))], from: running);
       expect(reply(ran), isNot(reply(running)));
     });
 
@@ -175,8 +175,6 @@ void main() {
               r'"content":"root = Card([])"}',
         ),
       ], from: asked);
-      TurnMessage reply(Conversation conversation) =>
-          TurnMessage.messages(conversation, userId: 'ada', isConnected: true).last;
 
       final recarded = play([
         (
@@ -186,6 +184,66 @@ void main() {
         ),
       ], from: running);
       expect(reply(recarded), isNot(reply(running)));
+    });
+
+    test("a running call's step says how it is going, and nothing of how long", () {
+      final running = play(toolTurn.take(5).toList(), from: asked);
+
+      expect(reply(running).steps.last.payload, {
+        'id': 'call_1',
+        'name': 'weather',
+        'status': 'running',
+        'display_title': 'Checking the weather',
+        'summary': 'Reading the forecast',
+      });
+    });
+
+    test("a declined call's step says why it did not run", () {
+      final declined = play([
+        ...toolTurn.take(4),
+        (
+          1700,
+          callFrame(
+            'finished',
+            'cancelled',
+            200,
+            extra: ',"rejected_at":"2026-11-19T09:00:01.7Z","error":"Not allowed in time"',
+          ),
+        ),
+      ], from: asked);
+
+      expect(reply(declined).steps.last.payload, {
+        'id': 'call_1',
+        'name': 'weather',
+        'status': 'cancelled',
+        'display_title': 'Checking the weather',
+        'summary': 'Not allowed in time',
+        'duration_ms': 200,
+      });
+    });
+
+    test("a failed call's step shows it as failed", () {
+      final failed = play([
+        ...toolTurn.take(4),
+        (1700, callFrame('finished', 'failed', 200, extra: ',"error":"weather unreachable"')),
+      ], from: asked);
+
+      expect(reply(failed).steps.last.payload['status'], 'failed');
+    });
+
+    test("a call stopped rather than declined says nothing of why on its step", () {
+      final stopped = play([
+        ...toolTurn.take(4),
+        (1700, callFrame('finished', 'cancelled', 200, extra: ',"error":"the reply was stopped"')),
+      ], from: asked);
+
+      expect(reply(stopped).steps.last.payload.containsKey('summary'), isFalse);
+    });
+
+    test('a call status this SDK does not know is passed on as it came', () {
+      final paused = play([...toolTurn.take(4), (1700, callFrame('progress', 'paused', 200))]);
+
+      expect(reply(paused).steps.last.payload['status'], 'paused');
     });
 
     test('a reply with UI carries its latest card as a kept one does', () {

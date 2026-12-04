@@ -419,6 +419,58 @@ func (s *DeepgramSuite) TestTeardownErrorsAreNotReportedAsFailures() {
 	s.Empty(s.drain(provider), "our own teardown should not be billed as a failed request")
 }
 
+func (s *DeepgramSuite) TestUpdateBeforeStartOfTurnWithSameTurnIndexKeepsOneUtterance() {
+	// Live Deepgram Flux streams Update before StartOfTurn with the same turn_index.
+	// Advancing the utterance on StartOfTurn splits the first word into its own run,
+	// causing audiofloor to concatenate them ("My My phone number...", "Two Tell me...").
+	provider := s.newSTT(Options{})
+
+	provider.handleTurnInfo(&msginterfaces.TurnInfoResponse{
+		EventType:  msginterfaces.TurnEventUpdate,
+		TurnIndex:  0,
+		Transcript: "Two",
+	})
+	provider.handleTurnInfo(&msginterfaces.TurnInfoResponse{
+		EventType:  msginterfaces.TurnEventStartOfTurn,
+		TurnIndex:  0,
+		Transcript: "Tell me",
+	})
+	provider.handleTurnInfo(&msginterfaces.TurnInfoResponse{
+		EventType:  msginterfaces.TurnEventEndOfTurn,
+		TurnIndex:  0,
+		Transcript: "Tell me a story.",
+	})
+
+	events := s.drain(provider)
+	s.Require().Len(events, 3)
+	for i, event := range events {
+		transcript, ok := event.(stt.Transcript)
+		s.Require().True(ok)
+		s.Equal(int64(1), transcript.Utterance, "event %d belongs to turn_index 0", i)
+	}
+	s.Equal(stt.ModeFinal, events[2].(stt.Transcript).Mode)
+}
+
+func (s *DeepgramSuite) TestNewTurnIndexStartsNewUtteranceWithoutEndOfTurn() {
+	provider := s.newSTT(Options{})
+
+	provider.handleTurnInfo(&msginterfaces.TurnInfoResponse{
+		EventType:  msginterfaces.TurnEventUpdate,
+		TurnIndex:  0,
+		Transcript: "first",
+	})
+	provider.handleTurnInfo(&msginterfaces.TurnInfoResponse{
+		EventType:  msginterfaces.TurnEventStartOfTurn,
+		TurnIndex:  1,
+		Transcript: "second",
+	})
+
+	events := s.drain(provider)
+	s.Require().Len(events, 2)
+	s.Equal(int64(1), events[0].(stt.Transcript).Utterance)
+	s.Equal(int64(2), events[1].(stt.Transcript).Utterance)
+}
+
 func (s *DeepgramSuite) TestSatisfiesSTTInterface() {
 	var _ stt.STT = s.newSTT(Options{})
 }

@@ -37,9 +37,9 @@ public class RouterException(int status, string operation, string message, Excep
     public string? Type { get; init; }
 
     /// <summary>
-    /// What went wrong, for a program to branch on: <c>not_configured</c>,
-    /// <c>validation_failed</c>, <c>session_not_found</c> and more as the router learns them,
-    /// so expect one this SDK does not know. Null when the body was not the router's.
+    /// What went wrong. A program branches on it: <c>not_configured</c>,
+    /// <c>validation_failed</c>, <c>not_found</c> and others. The router adds more codes,
+    /// so expect a code that this SDK does not know. Null when the body was not the router's.
     /// </summary>
     public string? Code { get; init; }
 

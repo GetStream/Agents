@@ -28,10 +28,7 @@ var errNoVoices = notConfigured("voices of your own are not available: this depl
 var errNoLibrary = notConfigured("no speech provider configured here publishes a voice library, so a voice is whatever id the provider knows it by")
 
 // errUnknownVoice is what a caller is told about a voice that is not theirs, or not there.
-var errUnknownVoice = APIError{
-	Type: ErrorTypeNotFound, Code: codeVoiceNotFound,
-	Message: "there is no such voice",
-}
+var errUnknownVoice = notFound("there is no such voice")
 
 // errVoiceNameTaken is a create or a rename to a name another of the customer's voices has.
 var errVoiceNameTaken = APIError{

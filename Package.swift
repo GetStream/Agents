@@ -17,13 +17,14 @@ let package = Package(
     // The one package an app depends on. The conversation comes off the session socket; a
     // text session's channel opens on Stream Chat and a call is joined on Stream Video, as
     // the user `setUser` named. The views are Stream Chat's AI components (StreamChatAI, in
-    // the same stream-chat-swift package), which an app adds itself. 5.13 is the first
-    // stream-chat-swift with them, so an app adding them resolves the version this does.
+    // the same stream-chat-swift package), and `AgentTransport` connects their
+    // `AIConversation` to a session. 5.17 is the first stream-chat-swift whose StreamChatAI
+    // builds with Xcode 26 over SwiftPM.
     // StreamCore is what both of them stand on: the generated client runs on its runtime, as
     // theirs does, and `User` and `RawJSON` are its own.
     dependencies: [
         .package(url: "https://github.com/GetStream/stream-core-swift.git", from: "0.13.0"),
-        .package(url: "https://github.com/GetStream/stream-chat-swift", from: "5.13.0"),
+        .package(url: "https://github.com/GetStream/stream-chat-swift", from: "5.17.0"),
         .package(url: "https://github.com/GetStream/stream-video-swift", from: "1.54.0"),
     ],
     targets: [
@@ -32,13 +33,17 @@ let package = Package(
             dependencies: [
                 .product(name: "StreamCore", package: "stream-core-swift"),
                 .product(name: "StreamChat", package: "stream-chat-swift"),
+                .product(name: "StreamChatAI", package: "stream-chat-swift"),
                 .product(name: "StreamVideo", package: "stream-video-swift"),
             ],
             path: "sdks/swift/core/Sources/StreamAgents"
         ),
         .testTarget(
             name: "StreamAgentsTests",
-            dependencies: ["StreamAgents"],
+            dependencies: [
+                "StreamAgents",
+                .product(name: "StreamChatAI", package: "stream-chat-swift"),
+            ],
             path: "sdks/swift/core/Tests/StreamAgentsTests"
         ),
     ]

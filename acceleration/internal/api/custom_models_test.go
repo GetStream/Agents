@@ -6,12 +6,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys/appkeystest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/providerkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -172,6 +175,61 @@ func (s *CustomModelsSuite) TestAnUpdateToAPrivateBaseURLGetsTheSameAnswer() {
 		answers[failure] = true
 	}
 	s.Equal(map[string]bool{"base_url must be a public https URL without userinfo, query or fragment": true}, answers)
+}
+
+// A model's key is checked as a provider key is, so a key no vendor issues is never stored.
+func (s *CustomModelsSuite) TestAKeyLongerThanAProviderKeyIsRefused() {
+	key := "sk-" + strings.Repeat("a", providerkeys.MaxKeyLength)
+
+	status, payload := s.serverClient.call(http.MethodPost, "/v1/agents/models", map[string]any{
+		"name": "long", "base_url": "https://8.8.8.8/v1", "model": "a", "api_key": key,
+	})
+
+	s.Equal(http.StatusBadRequest, status)
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(payload, &answered))
+	s.Equal("validation_failed", answered.Error.Code)
+	s.Equal("validation failed: must be up to 1024 characters, with no space, comma or control character (body.api_key)",
+		answered.Error.Message)
+	s.NotContains(string(payload), "sk-aaaa")
+	var page CustomModelPage
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/models", nil, &page))
+	s.Empty(page.Items)
+}
+
+func (s *CustomModelsSuite) TestAKeyWithASpaceACommaOrAControlCharacterIsRefused() {
+	for i, key := range []string{"sk-one two", "sk-one,sk-two", "sk-one\ttwo", "sk-one\x00two", " "} {
+		status, payload := s.serverClient.call(http.MethodPost, "/v1/agents/models", map[string]any{
+			"name": fmt.Sprintf("odd-%d", i), "base_url": "https://8.8.8.8/v1", "model": "a", "api_key": key,
+		})
+
+		s.Equal(http.StatusBadRequest, status, "%q", key)
+		var answered ErrorResponse
+		s.Require().NoError(json.Unmarshal(payload, &answered), "%q", key)
+		s.Equal("validation_failed", answered.Error.Code, "%q", key)
+		s.Contains(answered.Error.Message, "no space, comma or control character", "%q", key)
+		s.NotContains(string(payload), "sk-one", "%q", key)
+	}
+}
+
+func (s *CustomModelsSuite) TestAKeyAsLongAsAProviderKeyIsKept() {
+	key := strings.Repeat("k", providerkeys.MaxKeyLength)
+
+	created := s.createModel(map[string]any{"name": "longest", "base_url": "https://8.8.8.8/v1", "model": "a", "api_key": key})
+
+	s.Equal(key, s.storedKey(created.Id))
+}
+
+func (s *CustomModelsSuite) TestAnUpdateWithAKeyNoVendorIssuesKeepsTheStoredOne() {
+	created := s.createModel(map[string]any{"name": "steady", "base_url": "https://8.8.8.8/v1", "model": "a", "api_key": "sk-kept"})
+
+	status, failure := s.serverClient.failure(http.MethodPut, "/v1/agents/models/"+created.Id, map[string]any{
+		"name": "steady", "base_url": "https://8.8.8.8/v1", "model": "a", "api_key": "sk-new key",
+	})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Contains(failure, "no space, comma or control character")
+	s.Equal("sk-kept", s.storedKey(created.Id))
 }
 
 func (s *CustomModelsSuite) TestHalfADataPolicyIsRefused() {

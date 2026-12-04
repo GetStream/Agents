@@ -13,17 +13,14 @@ var ErrNoConfigs = NotConfigured("agent configs are not available: no database c
 
 // ErrUnknownConfig is what a caller is told about a config that is not theirs, which is the
 // same thing they are told about one that never existed.
-var ErrUnknownConfig = APIError{
-	Type: ErrorTypeNotFound, Code: CodeAgentConfigNotFound,
-	Message: "no such agent config",
-}
+var ErrUnknownConfig = NotFound("no such agent config")
 
 // ErrNoSessions is what every session path says on a deployment that only inspects routing.
 var ErrNoSessions = NotConfigured("this deployment does not run sessions")
 
 // ErrUnknownSession is what a caller is told about a session that is not theirs, which is the
 // same thing they are told about one that never existed.
-var ErrUnknownSession = APIError{Type: ErrorTypeNotFound, Code: CodeSessionNotFound, Message: "no such session"}
+var ErrUnknownSession = NotFound("no such session")
 
 // ErrTeamsUnreadable refuses a config to an end user whose teams Stream did not tell, in an
 // app that keeps each team's configs to its own users. Opening it anyway would let anybody in

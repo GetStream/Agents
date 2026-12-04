@@ -27,63 +27,107 @@ final class Participant {
   int get hashCode => Object.hash(id, userId, name);
 }
 
-/// The events the router documents. A frame outside this set is still delivered.
-enum AgentEventKind {
-  joined('joined'),
-  participantJoined('participant_joined'),
-  participantLeft('participant_left'),
-  hearing('hearing'),
-  heard('heard'),
-  decision('decision'),
-  responding('responding'),
-  responseDelta('response_delta'),
-  reasoningDelta('reasoning_delta'),
-  uiDelta('ui_delta'),
-  uiCompleted('ui_completed'),
-  responded('responded'),
-  blocked('blocked'),
-  spoke('spoke'),
-  turn('turn'),
-  delegated('delegated'),
-  taskSettled('task_settled'),
-  taskCancelled('task_cancelled'),
-  toolCall('tool_call'),
-  toolCancel('tool_cancel'),
-  toolHeld('tool_held'),
-  toolStarted('tool_started'),
-  toolUpdated('tool_updated'),
-  toolRan('tool_ran'),
-  toolCallStarted('tool_call.started'),
-  toolCallProgress('tool_call.progress'),
-  toolCallFinished('tool_call.finished'),
-  transferred('transferred'),
-  pressed('pressed'),
-  lookedUp('looked_up'),
-  backchannel('backchannel'),
-  interrupted('interrupted'),
-  overlapDecided('overlap_decided'),
-  conversationCompacted('conversation_compacted'),
-  conversationUpdated('conversation_updated'),
-  connectorScopeRequired('connector_scope_required'),
-  commandAccepted('command_accepted'),
-  commandStopped('command_stopped'),
-  modelsChanged('models_changed'),
-  error('error'),
-  left('left');
+/// The router's name for an event, kept as the string it sent.
+///
+/// The events the router documents are named here. One it added after this SDK shipped is kept
+/// as it came, equal to none of the names here, so a `switch` with a `default` covers both, and
+/// an event named here later breaks no app. Two kinds are equal when their names are, and a
+/// kind is that name wherever a `String` is taken. `AgentSession.on` takes any of them.
+extension type const AgentEventKind(String _) implements String {
+  static const joined = AgentEventKind('joined');
+  static const participantJoined = AgentEventKind('participant_joined');
+  static const participantLeft = AgentEventKind('participant_left');
 
-  const AgentEventKind(this.wire);
+  /// A participant started speaking: `participant`, `at`, and the `line_id` that the line's
+  /// `hearing` and `heard` carry later.
+  static const speechStarted = AgentEventKind('speech_started');
 
-  /// The router's name for it.
-  final String wire;
+  /// A participant stopped speaking: `participant`, `at` and the same `line_id`.
+  static const speechStopped = AgentEventKind('speech_stopped');
 
-  static final Map<String, AgentEventKind> _byWire = {for (final kind in values) kind.wire: kind};
+  static const hearing = AgentEventKind('hearing');
+  static const heard = AgentEventKind('heard');
+  static const decision = AgentEventKind('decision');
+  static const responding = AgentEventKind('responding');
+  static const responseDelta = AgentEventKind('response_delta');
+  static const reasoningDelta = AgentEventKind('reasoning_delta');
+  static const uiDelta = AgentEventKind('ui_delta');
+  static const uiCompleted = AgentEventKind('ui_completed');
+  static const responded = AgentEventKind('responded');
+
+  /// A guardrail refused the turn, saying why in `reason`.
+  static const blocked = AgentEventKind('blocked');
+  static const spoke = AgentEventKind('spoke');
+  static const turn = AgentEventKind('turn');
+  static const delegated = AgentEventKind('delegated');
+  static const taskSettled = AgentEventKind('task_settled');
+  static const taskCancelled = AgentEventKind('task_cancelled');
+  static const toolCall = AgentEventKind('tool_call');
+  static const toolCancel = AgentEventKind('tool_cancel');
+  static const toolHeld = AgentEventKind('tool_held');
+  static const toolStarted = AgentEventKind('tool_started');
+  static const toolUpdated = AgentEventKind('tool_updated');
+  static const toolRan = AgentEventKind('tool_ran');
+  static const toolCallStarted = AgentEventKind('tool_call.started');
+  static const toolCallProgress = AgentEventKind('tool_call.progress');
+  static const toolCallFinished = AgentEventKind('tool_call.finished');
+  static const transferred = AgentEventKind('transferred');
+  static const pressed = AgentEventKind('pressed');
+  static const lookedUp = AgentEventKind('looked_up');
+  static const backchannel = AgentEventKind('backchannel');
+  static const interrupted = AgentEventKind('interrupted');
+  static const overlapDecided = AgentEventKind('overlap_decided');
+  static const conversationCompacted = AgentEventKind('conversation_compacted');
+
+  /// A persistent text session's message as it now is: `conversation_id` and `message`.
+  static const conversationUpdated = AgentEventKind('conversation_updated');
+  static const connectorScopeRequired = AgentEventKind('connector_scope_required');
+
+  /// A command the router took, with its receipt.
+  static const commandAccepted = AgentEventKind('command_accepted');
+
+  /// A command an `interrupt` naming its request stopped, with its last receipt.
+  static const commandStopped = AgentEventKind('command_stopped');
+
+  /// The session moved onto other models partway through a call.
+  static const modelsChanged = AgentEventKind('models_changed');
+  static const error = AgentEventKind('error');
+  static const left = AgentEventKind('left');
+
+  /// A line the agent says as written rather than asking the model, such as its greeting. On
+  /// a call it comes in place of `responded`, the model's answer to somebody.
+  static const said = AgentEventKind('said');
+
+  /// One of the agent's utterances started being heard on the call. It comes before its
+  /// `spoke`.
+  static const speaking = AgentEventKind('speaking');
+
+  /// One attempt at a provider: what for, which model, and how long it took.
+  static const modelCall = AgentEventKind('model_call');
+
+  /// A `tool_approval` no waiting call took, with the ids it named and `reason`.
+  static const toolApprovalIgnored = AgentEventKind('tool_approval_ignored');
+
+  /// A `tool_result` no call took, with the ids it named and `reason`.
+  static const toolResultIgnored = AgentEventKind('tool_result_ignored');
+
+  /// An optional connector the session opened without: `name`, `connector_id` and `reason`.
+  static const connectorUnavailable = AgentEventKind('connector_unavailable');
+
+  /// The first frame of a socket opened to resume: the `cursor` it carries on from, and
+  /// `complete`, false when some frames after it were no longer kept.
+  static const resumed = AgentEventKind('resumed');
+
+  /// Sent every `interval_ms` to a socket opened with `healthcheck=true`, so a client that
+  /// cannot see the WebSocket pings can tell the socket is dead. It carries no `cursor`.
+  static const healthcheck = AgentEventKind('healthcheck');
 }
 
 /// One event on a session's socket.
 ///
 /// The fields are kept as they arrived, so an event added to the router after this SDK
-/// shipped still reaches the caller: [kind] is null and [type] names it. Switching on [kind]
-/// covers what is known; `event['whatever']` covers the rest.
+/// shipped still reaches the caller, its [kind] carrying the router's name for it. Switching on
+/// [kind] covers what is known; `event['whatever']` covers the rest.
 final class AgentEvent {
   const AgentEvent(this.type, [this.fields = const {}]);
 
@@ -114,8 +158,9 @@ final class AgentEvent {
   /// The event's fields, flattened as the router sends them.
   final Map<String, Object?> fields;
 
-  /// This event as one of the kinds the SDK knows, or null for one it does not.
-  AgentEventKind? get kind => AgentEventKind._byWire[type];
+  /// What kind of event this is, which is one of the constants on [AgentEventKind] unless the
+  /// router added it after this SDK shipped.
+  AgentEventKind get kind => AgentEventKind(type);
 
   Object? operator [](String key) => fields[key];
 
@@ -156,7 +201,7 @@ final class AgentEvent {
       id: _text(fields['tool_call_id']),
       tool: _text(fields['tool']),
       turnId: turnId,
-      status: ToolCallStatus._byWire[_text(fields['status'])] ?? ToolCallStatus.unknown,
+      status: ToolCallStatus(_text(fields['status'])),
       progress: _text(fields['progress']),
       startedAt: parseRouterDate(_text(fields['started_at'])),
       duration: Duration(
@@ -286,28 +331,21 @@ final class ToolCall {
   }
 }
 
-/// Where a tool call stands. [unknown] is a status the router added after this SDK shipped.
-enum ToolCallStatus {
-  inProgress('in_progress'),
+/// Where a tool call stands, as the router names it.
+///
+/// A status the router added after this SDK shipped is kept as it came, equal to none of the
+/// names here, so a `switch` over it needs a `default`.
+extension type const ToolCallStatus(String _) implements String {
+  static const inProgress = ToolCallStatus('in_progress');
 
   /// Held for a person's approval.
-  waiting('waiting'),
-  success('success'),
-  failed('failed'),
-  cancelled('cancelled'),
-  unknown('');
+  static const waiting = ToolCallStatus('waiting');
+  static const success = ToolCallStatus('success');
+  static const failed = ToolCallStatus('failed');
+  static const cancelled = ToolCallStatus('cancelled');
 
-  const ToolCallStatus(this.wire);
-
-  /// The router's name for it.
-  final String wire;
-
-  /// Whether the call is over.
+  /// Whether the call is over. A status this SDK does not know is not.
   bool get isFinished => this == success || this == failed || this == cancelled;
-
-  static final Map<String, ToolCallStatus> _byWire = {
-    for (final status in values) status.wire: status,
-  };
 }
 
 /// One tool call as the session last reported it, whichever process runs it.

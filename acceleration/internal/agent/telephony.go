@@ -310,6 +310,32 @@ func spokenResults(history []llm.Message) []llm.Message {
 // and a query corrected once. It is the default Options.MaxToolRounds overrides.
 const maxToolRounds = 8
 
+// toolRoundsSpentLocked reports whether the turn has had all the tool rounds it may, so its
+// next reply must answer rather than call another tool. The caller holds the lock.
+func (a *Agent) toolRoundsSpentLocked() bool {
+	limit := cmp.Or(a.options.MaxToolRounds, maxToolRounds)
+	return limit > 0 && a.toolRounds >= limit
+}
+
+// nativeToolRoundLocked counts a tool round when the model gets the result of a call of the
+// batch round. All the calls of one batch are one round, and a call with no round is a round
+// of its own. It returns true when the model's reply to this result must answer without
+// calling a tool. The caller holds the lock.
+func (a *Agent) nativeToolRoundLocked(round string) bool {
+	if round == "" || round != a.nativeRound {
+		a.toolRounds++
+		a.nativeRound = round
+	}
+	return a.toolRoundsSpentLocked()
+}
+
+// nativeRoundsOverLocked reports whether a native call of the batch round came after the
+// turn's last tool round. Such a call is refused when the model cannot be asked to answer
+// without tools. The caller holds the lock.
+func (a *Agent) nativeRoundsOverLocked(round string) bool {
+	return a.toolRoundsSpentLocked() && (round == "" || round != a.nativeRound)
+}
+
 // lateResult introduces the result of a call answered with stillRunning. It comes after
 // other turns, where a tool result answering an earlier call is refused, so it is the
 // caller's message, which every provider takes anywhere.
@@ -823,8 +849,16 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 		if ctx.Err() == nil {
 			a.mu.Lock()
 			a.nativeAwaiting = true
+			// A call refused past the limit opens no round of its own, so the reply it came in stays refused.
+			answers := refusal == errToolRoundsSpent || a.nativeToolRoundLocked(requested.Round)
 			a.mu.Unlock()
-			err := model.Answer(requested.Call.ID, result, nil)
+			// The reply after the turn's last tool round must answer, as the cascade's does
+			// (respondAfterTool). A model that cannot be asked that has its next calls refused.
+			answer := model.Answer
+			if answers && model.AnswersWithoutTools() {
+				answer = model.AnswerWithoutTools
+			}
+			err := answer(requested.Call.ID, result, nil)
 			if err == nil {
 				a.askedApproval(requested.Call.ID)
 				if bye := a.goodbyeOf(requested.Call.ID, false); bye != nil {
@@ -1049,6 +1083,11 @@ func (a *Agent) callTool(ctx context.Context, call llm.ToolCall) ([]llm.ContentP
 	result, err := a.options.ToolRunner.Run(ctx, call)
 	return result, false, err
 }
+
+// errToolRoundsSpent refuses a native call made after the turn's last tool round. It gives the
+// model the same AnswerNow note the cascade's last reply gets, without its final period, since
+// executeTool adds a sentence of its own after it.
+var errToolRoundsSpent = harness.Correctable(errors.New(strings.TrimSuffix(harness.AnswerNow, ".")))
 
 // notOffered is the refusal of a call for a tool the model was not offered. It names only the
 // tool the model asked for, since a tool the session hides must not be described to it.

@@ -26,10 +26,7 @@ var errNoProviderKeySealer = notConfigured("a provider key cannot be stored: no 
 var errProviderKeyUnavailable = apierr.ErrProviderKeyUnavailable
 
 // errUnknownProviderKey is a delete of a key the customer does not keep.
-var errUnknownProviderKey = APIError{
-	Type: ErrorTypeNotFound, Code: codeProviderKeyNotFound,
-	Message: "there is no key for that provider in that region",
-}
+var errUnknownProviderKey = notFound("there is no key for that provider in that region")
 
 // listProviderKeys returns a page of the keys the calling customer keeps, by provider and then
 // region. A key itself is never returned, only its last four characters.
@@ -84,7 +81,7 @@ func (s *Server) putProviderKey(ctx context.Context, request *putProviderKeyRequ
 		return nil, failure
 	}
 	if !providerkeys.Valid(sent.ApiKey) {
-		return nil, invalidRequest("api_key is up to 1024 characters, with no space, comma or control character")
+		return nil, invalidRequest("api_key is " + providerkeys.KeyShape)
 	}
 	if s.secrets == nil {
 		return nil, errNoProviderKeySealer

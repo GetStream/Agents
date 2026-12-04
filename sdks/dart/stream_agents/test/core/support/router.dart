@@ -115,7 +115,7 @@ final class TestRouter {
         request.response
           ..statusCode = 404
           ..headers.contentType = ContentType.json
-          ..write(jsonEncode(errorJson('not_found', 'session_not_found', 'no such session')));
+          ..write(jsonEncode(errorJson('not_found', 'not_found', 'no such session')));
         await request.response.close();
         return;
       }

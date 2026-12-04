@@ -137,7 +137,7 @@ class _ExampleState extends State<Example> {
                   return Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      if (state.failure case final failure?) Text('$failure'),
+                      if (state.failure case final failure?) Text(failure.message),
                       OverflowBar(
                         children: [
                           TextButton(

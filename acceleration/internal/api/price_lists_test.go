@@ -811,7 +811,7 @@ func (s *PriceListsSuite) TestAnUnknownChangeIsNotFound() {
 	s.Equal(http.StatusNotFound, status)
 	var answered ErrorResponse
 	s.Require().NoError(json.Unmarshal(payload, &answered))
-	s.Equal(codePriceChangeNotFound, answered.Error.Code)
+	s.Equal("not_found", answered.Error.Code)
 }
 
 func (s *PriceListsSuite) TestTheActiveListSaysWhatIsUnpriced() {

@@ -139,6 +139,21 @@ func (s *FloorSuite) TestAPauseIsAskedAboutAloneAndEndsOnTheOtherTranscribersWor
 	s.none()
 }
 
+// A floor that rules alone (NewFloor) never asks the server to transcribe, only to decide
+// on the last Window (16 s) of audio; first pause checks on utterances longer than Window
+// must cap the audio sent to Window rather than uploading the whole utterance.
+func (s *FloorSuite) TestFirstPauseCheckCapsAudioAtWindowWhenFloorRulesAlone() {
+	s.say(20000, true)
+	s.writes(1, stt.ModeFinal, "Long monologue that exceeds sixteen seconds.")
+	s.say(220, false)
+
+	_ = s.final()
+	asked := s.requests()
+	s.Require().NotEmpty(asked)
+	maxSamples := int(Window/time.Second)*SampleRate + frameSamples*2
+	s.LessOrEqual(asked[0], maxSamples, "NewFloor first pause check must cap audio at Window")
+}
+
 // A run of speech the other transcriber ends on its own while the caller talks on, as it may at
 // a breath, is a run: its final is no turn, and the utterance's words are its finals since the
 // floor last ended one, the one it was asked for at the floor's end included.

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"slices"
@@ -55,10 +56,31 @@ func (s *StreamsSuite) SetupTest() {
 	s.useFixture("standard")
 }
 
-func (s *StreamsSuite) TestAModalityThisDeploymentDoesNotRouteIsNotFound() {
-	_, status := s.serverClient.watch("/v1/nonsense/stream")
+func (s *StreamsSuite) TestAModalityThatDoesNotExistIsNotValid() {
+	_, response, err := s.serverClient.dial("/v1/nonsense/stream")
+	s.Require().Error(err)
+	s.Require().NotNil(response)
+	body, err := readAll(response)
+	s.Require().NoError(err)
 
-	s.Equal(http.StatusNotFound, status)
+	s.Equal(http.StatusBadRequest, response.StatusCode)
+	s.Contains(string(body), `"code":"validation_failed"`)
+	s.Contains(string(body), `the modality \"nonsense\" does not exist`)
+}
+
+func (s *StreamsSuite) TestAModalityThisDeploymentDoesNotRouteIsNotConfigured() {
+	streams := *s.streams
+	streams.STT = nil
+	node, _, _ := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler), func(o *Options) { o.Streams = &streams })
+
+	_, response, err := s.serverClient.on(node).dial("/v1/stt/stream")
+	s.Require().Error(err)
+	s.Require().NotNil(response)
+	body, err := readAll(response)
+	s.Require().NoError(err)
+
+	s.Equal(http.StatusBadRequest, response.StatusCode)
+	s.Contains(string(body), `"code":"not_configured"`)
 }
 
 func (s *StreamsSuite) TestAudioSentUpComesBackTranscribed() {
@@ -453,6 +475,58 @@ func (s *StreamsSuite) TestASecondUtteranceUnderAnIdStillBeingSpokenIsRefusedAnd
 		s.Equal("synthesis_complete", complete["type"])
 		s.Equal(id, complete["id"], "the utterance after the refused one is still heard, in order")
 	}
+}
+
+func (s *StreamsSuite) TestAnUtteranceIdOverTheLimitIsRefusedBeforeTheVoiceHearsIt() {
+	const refusal = "the id of a speak frame is longer than 128 bytes: send a shorter id"
+	for name, test := range map[string]struct {
+		id      string
+		refused bool
+	}{
+		"at the limit":               {id: strings.Repeat("a", 128)},
+		"one byte over the limit":    {id: strings.Repeat("a", 129), refused: true},
+		"far over the limit":         {id: strings.Repeat("a", 1<<20), refused: true},
+		"few characters, many bytes": {id: strings.Repeat("é", 65), refused: true},
+		"no id":                      {},
+	} {
+		s.Run(name, func() {
+			speaking := s.start("/v1/tts/stream", frame{"target": "en-low-latency"})
+			s.Equal("started", s.nextFrame(speaking)["type"])
+			line := "long id " + s.utils.uuid()
+
+			s.Require().NoError(speaking.WriteJSON(frame{"type": "speak", "id": test.id, "text": line}))
+			answer := s.nextFrame(speaking)
+
+			if test.refused {
+				s.Equal("error", answer["type"])
+				s.Equal(refusal, answer["error"])
+				s.NotContains(s.voice.spoken(), line, "a refused utterance never reaches the voice")
+				return
+			}
+			s.Equal("synthesis_complete", answer["type"])
+			s.Contains(s.voice.spoken(), line)
+			if test.id != "" {
+				s.Equal(test.id, answer["id"])
+			}
+		})
+	}
+}
+
+func (s *StreamsSuite) TestASocketThatSentAnUtteranceIdOverTheLimitStillSpeaksTheNext() {
+	speaking := s.start("/v1/tts/stream", frame{"target": "en-low-latency"})
+	s.Equal("started", s.nextFrame(speaking)["type"])
+	refused, next := "refused "+s.utils.uuid(), "next "+s.utils.uuid()
+
+	s.Require().NoError(speaking.WriteJSON(frame{
+		"type": "speak", "id": strings.Repeat("a", 129), "text": refused}))
+	s.Equal("error", s.nextFrame(speaking)["type"])
+	s.Require().NoError(speaking.WriteJSON(frame{"type": "speak", "id": "s2", "text": next}))
+
+	complete := s.nextFrame(speaking)
+	s.Equal("synthesis_complete", complete["type"])
+	s.Equal("s2", complete["id"])
+	s.Contains(s.voice.spoken(), next)
+	s.NotContains(s.voice.spoken(), refused)
 }
 
 func (s *StreamsSuite) TestTheStartedFrameNamesTheVoiceSpeaking() {

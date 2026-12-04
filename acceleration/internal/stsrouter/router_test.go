@@ -72,6 +72,15 @@ func (s *stubSTS) Model() string                  { return "stub-model" }
 func (s *stubSTS) SampleRate() int                { return 24_000 }
 func (s *stubSTS) Capabilities() sts.Capabilities { return s.capabilities }
 
+// toolFreeSTS is a stubSTS that can be asked for a reply that calls no tool.
+type toolFreeSTS struct{ *stubSTS }
+
+func (s toolFreeSTS) AnswersWithoutTools() bool { return true }
+func (s toolFreeSTS) AnswerWithoutTools(callID, output string, _ error) error {
+	s.answers = append(s.answers, callID+"="+output+" (no tools)")
+	return nil
+}
+
 type STSRouterSuite struct {
 	suite.Suite
 	ctx context.Context
@@ -639,6 +648,23 @@ func (s *STSRouterSuite) TestTheSessionForwardsWhatItIsAskedTo() {
 	s.Equal([]string{`call_1={"ok":true}`}, provider.answers)
 	s.Equal(24_000, session.SampleRate())
 	s.True(session.Capabilities().Tools)
+}
+
+func (s *STSRouterSuite) TestTheSessionAsksForAReplyWithoutToolsOnlyOfAModelThatTakesIt() {
+	plain, provider := s.newSession()
+	recorder := routing.NewRecorder(routing.STS, nil, nil, nil, slog.Default())
+	s.T().Cleanup(recorder.Close)
+	toolFree := toolFreeSTS{newStubSTS()}
+	session := newSession(context.Background(), toolFree, routing.ProviderConfig{Provider: "stub", Model: "stub-model"},
+		routing.Owner{CustomerID: "acme"}, recorder, recorder.For(routing.LLM), nil)
+	s.T().Cleanup(func() { _ = session.Close() })
+
+	s.False(plain.AnswersWithoutTools())
+	s.ErrorIs(plain.AnswerWithoutTools("call_1", "done", nil), sts.ErrNoToolChoice)
+	s.Empty(provider.answers)
+	s.True(session.AnswersWithoutTools())
+	s.Require().NoError(session.AnswerWithoutTools("call_1", "done", nil))
+	s.Equal([]string{"call_1=done (no tools)"}, toolFree.answers)
 }
 
 func (s *STSRouterSuite) TestDuplicateCompletionsLeaveTheNextTurnsAudioUnbilled() {

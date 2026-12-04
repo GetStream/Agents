@@ -190,10 +190,7 @@ func (s *Server) nodeFor(r *http.Request) (string, bool, error) {
 		if err != nil {
 			s.logger.Warn(logApprovalNodeUnknown,
 				"app_id", customer, "conversation", cid, "error", err)
-			if errors.Is(err, errDirectorySlow) {
-				return "", false, err
-			}
-			return "", false, nil
+			return "", false, directoryRefusal(err)
 		}
 		return address, true, nil
 	}
@@ -217,10 +214,7 @@ func (s *Server) nodeFor(r *http.Request) (string, bool, error) {
 	if err != nil {
 		s.logger.Warn(logSessionNodeUnknown,
 			"app_id", customer, "session", id, "error", err)
-		if errors.Is(err, errDirectorySlow) {
-			return "", false, err
-		}
-		return "", false, nil
+		return "", false, directoryRefusal(err)
 	}
 	if address == "" {
 		return s.homeNode(r.Context(), customer, id)
@@ -228,16 +222,29 @@ func (s *Server) nodeFor(r *http.Request) (string, bool, error) {
 	return address, true, nil
 }
 
-// What a refusal because of a slow directory says in the log, with the id that finds it.
+// The log line of each refusal because the directory could not say which node answers. The id that finds
+// the request goes beside it.
 const (
 	logApprovalNodeUnknown = "could not find out which node is answering in a conversation"
 	logSessionNodeUnknown  = "could not find out which node is running a session"
-	logShardNodeSlow       = "could not find out in time which node answers in a shard"
+	logShardNodeUnknown    = "could not find out which node answers in a shard"
 )
 
 // errDirectorySlow refuses a request when the directory does not say in time which node answers it.
 // Answering it here instead would tell the caller that a session another node runs does not exist.
 var errDirectorySlow = unavailable("the node that answers this request could not be found in time: try again shortly")
+
+// errDirectoryUnread refuses a request when the directory could not be read at all, so the request is not answered
+// here as one about a session that does not exist.
+var errDirectoryUnread = unavailable("the node that answers this request could not be found: try again shortly")
+
+// directoryRefusal is what a request is refused with when the directory read that would find its node failed.
+func directoryRefusal(err error) error {
+	if errors.Is(err, errDirectorySlow) {
+		return errDirectorySlow
+	}
+	return errDirectoryUnread
+}
 
 // inDirectoryTime returns what read answers within directoryTimeout, or errDirectorySlow after that,
 // so a Redis that takes a command and never answers does not hold the caller.
@@ -245,21 +252,24 @@ func inDirectoryTime[T any](ctx context.Context, read func(context.Context) (T, 
 	bounded, cancel := context.WithTimeout(ctx, directoryTimeout)
 	defer cancel()
 	answer, err := node.InTime(bounded, func() (T, error) { return read(bounded) })
-	// We test err and not bounded.Err(): rueidis sets the deadline on the connection and can give up a
-	// moment before bounded ends (pipe.go, v1.0.79).
-	if errors.Is(err, context.DeadlineExceeded) {
+	// Redis can give up on a connect a moment before bounded ends, and then the error is
+	// os.ErrDeadlineExceeded, not context.DeadlineExceeded. Both mean the directory was too slow, so we
+	// test err and not bounded.Err().
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) {
 		return answer, errDirectorySlow
 	}
 	return answer, err
 }
 
 // nodeInShard returns a node of shard, as node.Directory.NodeInShard does, waiting at most directoryTimeout.
+// A read that fails or is too slow is refused as directoryRefusal says.
 func (s *Server) nodeInShard(ctx context.Context, shard string) (string, error) {
 	address, err := inDirectoryTime(ctx, func(ctx context.Context) (string, error) { return s.directory.NodeInShard(ctx, shard) })
-	if errors.Is(err, errDirectorySlow) {
-		s.logger.Warn(logShardNodeSlow, "shard", shard, "error", err)
+	if err != nil {
+		s.logger.Warn(logShardNodeUnknown, "shard", shard, "error", err)
+		return "", directoryRefusal(err)
 	}
-	return address, err
+	return address, nil
 }
 
 // errHomeShardDown is a session whose shard has no node answering. Its rows are there alone,

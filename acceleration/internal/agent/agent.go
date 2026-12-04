@@ -587,6 +587,10 @@ type Agent struct {
 	// toolRounds is how many replies to tool results have been started since the caller
 	// last spoke (maxToolRounds).
 	toolRounds int
+	// nativeRound is the sts.ToolCall Round of the batch of native calls that the last
+	// counted tool round answered. The calls of one batch count as one round, as the
+	// cascade counts the calls of one reply.
+	nativeRound string
 	// heardCaller is set once a turn has come from somebody speaking rather than a typed
 	// instruction; until then replies are offered no tools.
 	heardCaller bool
@@ -2074,22 +2078,31 @@ func (a *Agent) consumeSTT(participant stt.Participant, session *sttrouter.Sessi
 					"provider", typed.Provider, "participant", typed.Participant.ID, "mode", typed.Mode)
 				continue
 			}
-			if floor != nil && floor.Heard(typed) {
-				if empty {
+			if floor != nil {
+				forFloor := typed
+				if !empty && floor.Active() {
+					// Drop the agent's own voice before the floor can slice a long run
+					// with pastWords, which would leave a short echo tail under echoWords.
+					forFloor.Floor = true
+					forFloor.Text, _ = a.droppingEcho(forFloor, "the transcriber")
+				}
+				if floor.Heard(forFloor) {
+					if strings.TrimSpace(forFloor.Text) == "" {
+						continue
+					}
+					// The floor's to settle into its utterances: the words, not when the turn ends.
+					count(forFloor)
+					a.logger.Debug("transcribed, for the floor",
+						"provider", forFloor.Provider, "model", forFloor.Model,
+						"participant", forFloor.Participant.ID, "mode", forFloor.Mode, "text", forFloor.Text,
+						"utterance", forFloor.Utterance, "latency_ms", forFloor.ProcessingTimeMs)
+					a.mu.Lock()
+					a.lastHeardAt = time.Now()
+					a.lastParticipant = forFloor.Participant
+					a.lastWriter = writer{}
+					a.mu.Unlock()
 					continue
 				}
-				// The floor's to settle into its utterances: the words, not when the turn ends.
-				count(typed)
-				a.logger.Debug("transcribed, for the floor",
-					"provider", typed.Provider, "model", typed.Model,
-					"participant", typed.Participant.ID, "mode", typed.Mode, "text", typed.Text,
-					"utterance", typed.Utterance, "latency_ms", typed.ProcessingTimeMs)
-				a.mu.Lock()
-				a.lastHeardAt = time.Now()
-				a.lastParticipant = typed.Participant
-				a.lastWriter = writer{}
-				a.mu.Unlock()
-				continue
 			}
 			if empty {
 				continue
@@ -2713,8 +2726,7 @@ func (a *Agent) respondAfterTool(turnID string) error {
 	a.generating = true
 	a.toolReply = false
 	a.toolRounds++
-	limit := cmp.Or(a.options.MaxToolRounds, maxToolRounds)
-	answers := limit > 0 && a.toolRounds >= limit
+	answers := a.toolRoundsSpentLocked()
 	continues := a.owedTurn
 	a.owedTurn = ""
 	instructions := a.prompted()
@@ -4343,6 +4355,7 @@ func (a *Agent) consumeTTS(p *pipeline, voice *ttsrouter.Session) {
 			}
 			overlapping.finished(typed.SynthesisID)
 			a.settleVoice(voice)
+			abandoned := a.abandonedTurn(turnOf(typed.SynthesisID))
 			a.logger.Info("finished speaking", append([]any{
 				"synthesis", typed.SynthesisID, "turn", turnOf(typed.SynthesisID),
 				"kind", a.turns.originOf(turnOf(typed.SynthesisID)).kind,
@@ -4350,10 +4363,14 @@ func (a *Agent) consumeTTS(p *pipeline, voice *ttsrouter.Session) {
 				// The voice stopping its synthesis early, not the turn: a reply abandoned after
 				// its last sentence was synthesised is turn_abandoned with this false.
 				"synthesis_cut", typed.Interrupted,
-				"turn_abandoned", a.abandonedTurn(turnOf(typed.SynthesisID)),
+				"turn_abandoned", abandoned,
 			}, queue.finished(typed.SynthesisID)...)...)
 			a.respondQueued()
-			a.turns.spoke(turnOf(typed.SynthesisID), typed.TimeToFirstByteMs, typed.AudioDurationMs)
+			if abandoned {
+				a.turns.spokeCut(turnOf(typed.SynthesisID), typed.TimeToFirstByteMs, typed.AudioDurationMs)
+			} else {
+				a.turns.spoke(turnOf(typed.SynthesisID), typed.TimeToFirstByteMs, typed.AudioDurationMs)
+			}
 			if !typed.Interrupted {
 				// An interrupted utterance was not heard in full, so it must not be
 				// recorded as a finished spoken reply.
@@ -4592,8 +4609,7 @@ func (a *Agent) follow() error {
 	instructions := a.prompted()
 	tell := a.tellLocked(turnID, len(a.speakers))
 	asked := a.asked
-	limit := cmp.Or(a.options.MaxToolRounds, maxToolRounds)
-	spent := limit > 0 && a.toolRounds >= limit
+	spent := a.toolRoundsSpentLocked()
 	a.mu.Unlock()
 
 	// This turn is deliberately not measured. A Turn reports the wait between someone
