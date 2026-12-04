@@ -91,7 +91,7 @@ func TestCreateSessionRefusesItsRequestOverHTTP(t *testing.T) {
 		`{"llm":"openai/gpt-5"}`:                           {http.StatusForbidden, codeServerSideOnly},
 		`{"timezone":"Mars/Olympus"}`:                      {http.StatusBadRequest, codeInvalidTimezone},
 		`{"llm":"openai/gpt-5","timezone":"Mars/Olympus"}`: {http.StatusForbidden, codeServerSideOnly},
-		`{"team":""}`: {http.StatusBadRequest, codeValidationFailed},
+		`{"team":""}`:                                      {http.StatusBadRequest, codeValidationFailed},
 	} {
 		request := httptest.NewRequest(http.MethodPost, "/v1/agents/sessions", strings.NewReader(body))
 		request.Header.Set("Content-Type", "application/json")
@@ -293,9 +293,9 @@ func TestDecodeSocketSessionEnforcesSchemaTags(t *testing.T) {
 func TestCreateSessionValidatesFloorControlAndEndOfTurnBeforeHandle(t *testing.T) {
 	backend := backendAsking()
 	for body, wants := range map[string]string{
-		`{"floor_control":{"max_wait_ms":1100}}`:                              "floor_control.model is required",
-		`{"floor_control":{"model":"flow-controller","max_wait_ms":800}}`:     "floor_control.max_wait_ms is stream/chorus-asr's",
-		`{"end_of_turn":{"max_wait_ms":1100}}`:                                apierr.ErrEndOfTurn.Message,
+		`{"floor_control":{"max_wait_ms":1100}}`:                          "floor_control.model is required",
+		`{"floor_control":{"model":"flow-controller","max_wait_ms":800}}`: "floor_control.max_wait_ms is stream/chorus-asr's",
+		`{"end_of_turn":{"max_wait_ms":1100}}`:                            apierr.ErrEndOfTurn.Message,
 	} {
 		status, answered := sessionCreatedAs(t, backend, body)
 		require.Equal(t, http.StatusBadRequest, status, body)

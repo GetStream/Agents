@@ -10,7 +10,7 @@ import (
 // told another one.
 func (s *SessionCreateSuite) TestTheFirstThingWrongWithARequestIsTheOneItIsToldOf() {
 	call := &SessionCall{Type: "default", Id: "call-" + s.utils.uuid()}
-	floor := &FloorControl{MaxWaitMs: new(5)}
+	floor := &FloorControl{Model: new("stream/chorus-asr")}
 	missing := new(s.utils.uuid())
 	const callWithoutVoice = "validation failed: needs start_voice set to true (body.call)"
 	for _, row := range []struct {
