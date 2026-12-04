@@ -251,7 +251,7 @@ internal val Conversation.State.activity: AIAgentActivity?
  * people to read, so the conversation says it in words of its own.
  */
 internal fun Boolean.after(event: AgentEvent): Boolean = when {
-    event.kind == AgentEvent.Kind.Error && event.string("context") in setOf("llm", "sts") -> true
+    event.error?.context.let { it == AgentEvent.ErrorContext.Llm || it == AgentEvent.ErrorContext.Sts } -> true
     event.kind == AgentEvent.Kind.Responding -> false
     else -> this
 }

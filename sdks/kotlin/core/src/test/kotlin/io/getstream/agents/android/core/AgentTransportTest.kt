@@ -352,6 +352,20 @@ class AgentTransportTest {
         assertEquals(1f, Photos.scale(800, 600))
     }
 
+    /** Only the model, or the model speaking on a call, failing leaves the question unanswered. */
+    @Test
+    fun `a failure of the model leaves the question unanswered until the next reply starts`() {
+        fun event(frame: String) = assertNotNull(AgentEvent.decode(frame))
+
+        assertTrue(false.after(event("""{"type":"error","context":"llm","error":"x"}""")))
+        assertTrue(false.after(event("""{"type":"error","context":"sts","error":"x"}""")))
+        assertFalse(false.after(event("""{"type":"error","context":"tts","error":"x"}""")))
+        assertFalse(false.after(event("""{"type":"error","context":"sandbox","error":"x"}""")))
+        assertFalse(false.after(event("""{"type":"error","error":"x"}""")))
+        assertTrue(true.after(event("""{"type":"error","context":"tool","error":"x"}""")))
+        assertFalse(true.after(event("""{"type":"responding","turn_id":"t1"}""")))
+    }
+
     @Test
     fun `the glow shows the agent connecting, listening, thinking and speaking`() {
         val idle = Conversation.State.Idle
