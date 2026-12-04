@@ -137,8 +137,9 @@ func (s *Server) openSocketSession(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = connection.SetReadDeadline(time.Time{})
 
-	// The start frame carries POST /v1/agents/sessions's body, so a request is refused here
-	// as it is refused there.
+	// The start frame carries POST /v1/agents/sessions's body, so the server-side fields and Problems
+	// refuse it here as they refuse it there. The call rules run only over HTTP, so the check below
+	// refuses any call.
 	if failure, refused := refuseSessionRequest(ctx, start.Session); refused {
 		refuseWith(refusedByRouter, failure)
 		return

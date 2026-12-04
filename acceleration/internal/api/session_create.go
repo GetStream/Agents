@@ -27,9 +27,10 @@ func keyDeviceAgent(ctx context.Context, spec *session.Spec) {
 }
 
 // refuseSessionRequest reports the failure a new session's request is refused with before
-// anything is made for it. The session socket calls it for its first frame; an HTTP request
-// is refused by Huma, from the same Resolve and the same serverside tags, so a request one
-// of them refuses the other refuses too, with the same error.
+// anything is made for it. The session socket calls it for its first frame. It checks the
+// server-side fields and runs Problems, and an HTTP request meets the same two through Huma.
+// Only HTTP also runs the call rules, since Resolve runs them before Problems. The socket takes
+// no call, so openSocketSession refuses any call with errSocketCall.
 func refuseSessionRequest(ctx context.Context, request CreateSessionRequest) (APIError, bool) {
 	if failure, refused := refuseServerSideFields(ctx, &request); refused {
 		return failure, true
