@@ -239,7 +239,7 @@ func (d *Directory) InAnotherShard(ctx context.Context, address string) (bool, e
 	if d.shard == "" {
 		return false, nil
 	}
-	shard, err := d.lookup(ctx, d.shards+address)
+	shard, _, err := d.lookup(ctx, d.shards+address)
 	return d.otherShard(shard), err
 }
 
@@ -514,11 +514,25 @@ func (d *Directory) Release(ctx context.Context, customerID, sessionID string) {
 // when the customer's is not there. Ids are still unique across customers in every row that
 // release writes, and the node it names answers only a session of the caller's own.
 func (d *Directory) Node(ctx context.Context, customerID, sessionID string) (string, error) {
-	address, err := d.lookup(ctx, d.sessionKey(heldSession{customerID, sessionID}), d.sessions+sessionID)
+	return d.ownNode(ctx, lookupSession, customerID, d.sessionKey(heldSession{customerID, sessionID}), d.sessions+sessionID)
+}
+
+// ownNode is the node that the customer's own key names, or else the key of the id alone, for
+// Node and NodeByConversation. Every router writes the id's key for a session of any customer,
+// so a node of another shard found by it alone is taken as none: the request is answered here
+// as one about an id nothing runs, as that node would answer it for another customer's session.
+// Refused instead, the answer would tell the caller that another customer runs it, and where.
+// A caller that names no customer asks about any session of the id, and is told.
+func (d *Directory) ownNode(ctx context.Context, lookup, customerID, ownKey, idKey string) (string, error) {
+	address, found, err := d.lookup(ctx, ownKey, idKey)
 	if err != nil {
 		return "", err
 	}
-	return d.inThisShard(ctx, lookupSession, address)
+	address, err = d.inThisShard(ctx, lookup, address)
+	if errors.Is(err, ErrInAnotherShard) && found == idKey && customerID != "" {
+		return "", nil
+	}
+	return address, err
 }
 
 // NodeByAgent is the same for a customer's session in a Stream app writing as an agent, which is
@@ -602,11 +616,7 @@ func (d *Directory) NodesByAgent(ctx context.Context, agentID string, admits fun
 // only for a session of the caller's own, and a customer whose session holds the cid on a node of
 // this release is found by its own key first.
 func (d *Directory) NodeByConversation(ctx context.Context, customerID, conversationID string) (string, error) {
-	address, err := d.lookup(ctx, d.answeringKey(customerID, conversationID), d.channels+conversationID)
-	if err != nil {
-		return "", err
-	}
-	return d.inThisShard(ctx, lookupConversation, address)
+	return d.ownNode(ctx, lookupConversation, customerID, d.answeringKey(customerID, conversationID), d.channels+conversationID)
 }
 
 // Wait says this node has a dispatch worker connected for a customer, and goes on saying
@@ -797,20 +807,21 @@ func (d *Directory) Close() {
 	}
 }
 
-// lookup is the first of keys that is set, in one round trip, and empty when none is.
-func (d *Directory) lookup(ctx context.Context, keys ...string) (string, error) {
+// lookup is the value of the first of keys that is set, and that key, in one round trip, both
+// empty when none is.
+func (d *Directory) lookup(ctx context.Context, keys ...string) (string, string, error) {
 	gets := make([]rueidis.Completed, 0, len(keys))
 	for _, key := range keys {
 		gets = append(gets, d.redis.B().Get().Key(key).Build())
 	}
-	for _, result := range d.redis.DoMulti(ctx, gets...) {
+	for i, result := range d.redis.DoMulti(ctx, gets...) {
 		address, err := result.ToString()
 		if rueidis.IsRedisNil(err) {
 			continue
 		}
-		return address, err
+		return address, keys[i], err
 	}
-	return "", nil
+	return "", "", nil
 }
 
 // sessionKey is where a customer's session is held: node:session:<customer>:<id>. A session id

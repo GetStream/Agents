@@ -85,6 +85,55 @@ func (s *CrossShardSessionSuite) TestAnApprovalInAConversationRunningInAnotherSh
 	s.Empty(carried)
 }
 
+// Another app's session running in another shard is answered as an id nothing runs: the answer
+// does not say that it runs, nor where.
+func (s *CrossShardSessionSuite) TestAnotherAppsSessionRunningInAnotherShardIsAnsweredAsNone() {
+	opened := s.serverClient.on(s.other).createSession(CreateSessionRequest{Incognito: pointerTo(true)})
+	s.useApp(s.data.createApp())
+	wantStatus, wantMessage := s.serverClient.failure(http.MethodGet, "/v1/agents/sessions/"+s.utils.uuid(), nil)
+
+	status, message := s.serverClient.failure(http.MethodGet, "/v1/agents/sessions/"+opened.Id, nil)
+
+	s.Require().Equal(http.StatusNotFound, wantStatus)
+	s.Equal(wantStatus, status, "the answer tells another app's session from none")
+	s.Equal(wantMessage, message)
+}
+
+// The same for a session id only another customer's session has, on a node of another shard.
+func (s *CrossShardSessionSuite) TestASessionIdOnlyAnotherCustomerRunsInAnotherShardIsAnsweredAsNone() {
+	owner, carried := s.nodeThatAnswers(0)
+	id := s.utils.uuid()
+	wantStatus, wantMessage := s.serverClient.failure(http.MethodGet, "/v1/agents/sessions/"+id, nil)
+
+	s.nodeDirectory(owner, "there", slog.New(slog.DiscardHandler)).
+		Hold(s.T().Context(), "another-customer", 0, id, "", "")
+	status, message := s.serverClient.failure(http.MethodGet, "/v1/agents/sessions/"+id, nil)
+
+	s.Require().Equal(http.StatusNotFound, wantStatus)
+	s.Equal(wantStatus, status, "the answer tells another customer's session from none")
+	s.Equal(wantMessage, message)
+	s.Empty(carried)
+}
+
+// An approval in a conversation only another customer's session answers in, on a node of another
+// shard, is answered as one in a conversation nothing answers in. Refused, another customer's
+// session would hold up this customer's approvals in a conversation of the same cid.
+func (s *CrossShardSessionSuite) TestAnApprovalInAConversationOnlyAnotherCustomerRunsInAnotherShardIsAnsweredAsNone() {
+	owner, carried := s.nodeThatAnswers(0)
+	body := map[string]any{"tool_call_id": "call-1", "request_id": "request-1", "allowed": true}
+	cid := "messaging:" + s.utils.uuid()
+	wantStatus, wantMessage := s.serverClient.failure(http.MethodPost, "/v1/agents/conversations/"+cid+"/tool_approvals", body)
+
+	s.nodeDirectory(owner, "there", slog.New(slog.DiscardHandler)).
+		Hold(s.T().Context(), "another-customer", 0, s.utils.uuid(), "", cid)
+	status, message := s.serverClient.failure(http.MethodPost, "/v1/agents/conversations/"+cid+"/tool_approvals", body)
+
+	s.Require().Equal(http.StatusNotFound, wantStatus)
+	s.Equal(wantStatus, status, "the answer tells another customer's conversation from none")
+	s.Equal(wantMessage, message)
+	s.Empty(carried)
+}
+
 // endedThere is a chat the node in the other shard opened and ended, whose rows are there.
 func (s *CrossShardSessionSuite) endedThere() string {
 	opened := s.serverClient.on(s.other).createSession(textSession(nil))

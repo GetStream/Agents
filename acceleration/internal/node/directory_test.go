@@ -1124,6 +1124,23 @@ func (s *DirectorySuite) TestWhatANodeOfAnotherShardRunsIsNotNamed() {
 	}
 }
 
+// The keys of the id alone are any customer's, so a node of another shard found only by them runs
+// no session of the caller's, and is none: another customer's session or conversation there is not
+// said to be elsewhere. A caller that names no customer asks about any session, and is told.
+func (s *DirectorySuite) TestAnotherCustomersSessionOnANodeOfAnotherShardIsNone() {
+	s.directoryIn("eu-a:1", "eu").Hold(s.ctx, "acme", 7, "order-42", "support", "messaging:42")
+	us := s.directoryIn("us-a:1", "us")
+
+	address, err := us.Node(s.ctx, "globex", "order-42")
+	s.Require().NoError(err)
+	s.Empty(address)
+	address, err = us.NodeByConversation(s.ctx, "globex", "messaging:42")
+	s.Require().NoError(err)
+	s.Empty(address)
+	_, err = us.Node(s.ctx, "", "order-42")
+	s.Require().ErrorIs(err, ErrInAnotherShard)
+}
+
 // A node of the same shard, and a node that never said which shard it is in, are found as before.
 // So is every node from a directory of a deployment of one.
 func (s *DirectorySuite) TestWhatANodeOfThisShardRunsIsNamed() {
