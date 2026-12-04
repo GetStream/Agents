@@ -319,6 +319,58 @@ func (s *TemplateCacheSuite) TestAWaitingSessionReadsAgainWhenTheFirstRunsOutOfT
 	})
 }
 
+// endedWhenSet is a context that reports Canceled from Err once end is called. Its Done channel never
+// closes, so a session that waits with it learns of the end only by asking Err.
+type endedWhenSet struct {
+	context.Context
+	ended atomic.Bool
+}
+
+func (c *endedWhenSet) Done() <-chan struct{} { return nil }
+
+func (c *endedWhenSet) Err() error {
+	if c.ended.Load() {
+		return context.Canceled
+	}
+	return nil
+}
+
+// A session whose own context ended while it waited does not read again for the session it waited
+// for. Defect caught: the waiter sees the first read end, becomes the reader and calls Meta with a
+// context that is already done.
+func (s *TemplateCacheSuite) TestAWaitingSessionWhoseContextEndedDoesNotReadAgain() {
+	synctest.Test(s.T(), func(t *testing.T) {
+		cache := newTemplateCache()
+		first, cancelFirst := context.WithCancel(t.Context())
+		waiter := &endedWhenSet{Context: t.Context()}
+		var fetches atomic.Int32
+		go func() {
+			_, _ = cache.read(first, cacheKey("c1"), func() (whatsapptemplate.Template, error) {
+				<-first.Done()
+				fetches.Add(1)
+				waiter.ended.Store(true)
+				return whatsapptemplate.Template{}, first.Err()
+			})
+		}()
+		synctest.Wait()
+		answer := make(chan error, 1)
+		go func() {
+			_, err := cache.read(waiter, cacheKey("c1"), func() (whatsapptemplate.Template, error) {
+				fetches.Add(1)
+				return approvedTemplate, nil
+			})
+			answer <- err
+		}()
+		synctest.Wait()
+
+		cancelFirst()
+		synctest.Wait()
+
+		s.ErrorIs(<-answer, context.Canceled)
+		s.EqualValues(1, fetches.Load(), "only the first session's read ran")
+	})
+}
+
 // A session that waits for a read Meta failed gets that failure and does not ask Meta again.
 // Defect caught: every waiting session reads again after any failure, so a slow or failing Meta
 // gets one read from each session that opens.

@@ -77,6 +77,9 @@ func newTemplateCache() *templateCache {
 func (c *templateCache) read(ctx context.Context, key templateKey,
 	fetch func() (whatsapptemplate.Template, error)) (whatsapptemplate.Template, error) {
 	for {
+		if err := ctx.Err(); err != nil {
+			return whatsapptemplate.Template{}, err
+		}
 		c.mu.Lock()
 		if template, found := c.kept(key); found {
 			c.mu.Unlock()
