@@ -398,6 +398,9 @@ func responseOf(row store.AgentResponse) AgentResponse {
 	if row.Error != "" {
 		rendered.Error = &row.Error
 	}
+	if row.ErrorCode != "" {
+		rendered.ErrorCode = &row.ErrorCode
+	}
 	return rendered
 }
 
@@ -526,6 +529,7 @@ type listResponseItemsResponse struct {
 type AgentResponse struct {
 	CreatedAt        time.Time           `json:"created_at"`
 	Error            *string             `json:"error,omitempty"`
+	ErrorCode        *string             `json:"error_code,omitempty" doc:"The code of error, for a program to branch on: a code of the error envelope, such as model_failed or insufficient_credits. Absent when error is absent, and for a turn recorded before the router kept the code."`
 	FinishedAt       *time.Time          `json:"finished_at,omitempty"`
 	Id               string              `json:"id"`
 	ParentResponseId *string             `json:"parent_response_id,omitempty" doc:"The response this one was answered after, absent for a session's first."`

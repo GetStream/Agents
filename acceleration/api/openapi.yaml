@@ -1287,6 +1287,9 @@ components:
           type: string
         error:
           type: string
+        error_code:
+          description: 'The code of error, for a program to branch on: a code of the error envelope, such as model_failed or insufficient_credits. Absent when error is absent, and for a turn recorded before the router kept the code.'
+          type: string
         finished_at:
           format: date-time
           type: string
