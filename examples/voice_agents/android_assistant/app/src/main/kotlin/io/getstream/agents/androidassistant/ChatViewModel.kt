@@ -15,6 +15,7 @@ import io.getstream.chat.android.ai.compose.parts.AIClientIdentity
 import io.getstream.chat.android.ai.compose.ui.component.AIToolApprover
 import io.getstream.chat.android.ai.compose.ui.component.AIToolAuthorizer
 import io.getstream.chat.android.ai.openui.generativeui.OpenUIRenderer
+import io.getstream.agents.android.core.AgentMessage
 import io.getstream.agents.android.core.AgentSession
 import io.getstream.agents.android.core.AgentsException
 import io.getstream.agents.android.core.Conversation
@@ -398,11 +399,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Carries on the conversation's session, or starts one for a new conversation. */
-    private fun newTransport(): AgentTransport {
+    private fun newTransport(): ConversationTransport {
         val sessionId = openedFor
         // Only true is sent: left out, the session is kept, as the router's default is.
         val keepsNothing = incognito.value.takeIf { it }
-        return AgentTransport(
+        return ConversationTransport(
             context = getApplication(),
             scope = screenScope,
             start = {
@@ -431,7 +432,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
      * the page comes back to this app with `status=connected` when the account is connected, and
      * the call carries on at the router. Not now ends the call there.
      */
-    private fun approver(transport: AgentTransport): AIToolApprover {
+    private fun approver(transport: ConversationTransport): AIToolApprover {
         val authorizer = AIToolAuthorizer(
             connect = { _, url -> signIn?.authenticate(Uri.parse(url))?.getQueryParameter("status") == "connected" },
             decline = { call -> transport.session.value?.declineLogin(call.id) },

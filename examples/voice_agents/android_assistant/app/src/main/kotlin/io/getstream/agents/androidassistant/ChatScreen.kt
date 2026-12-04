@@ -48,6 +48,7 @@ import io.getstream.chat.android.ai.compose.ui.component.ComposerTrailingContent
 import io.getstream.chat.android.ai.compose.ui.component.LocalChatAiComponentFactory
 import io.getstream.chat.android.ai.compose.ui.component.MessageData
 import io.getstream.chat.android.ai.openui.rendering.ProvideOpenUITheme
+import io.getstream.agents.android.core.AgentsException
 import java.util.Calendar
 
 private val starters = listOf(
@@ -90,8 +91,8 @@ fun ChatScreen(viewModel: ChatViewModel, modifier: Modifier = Modifier) {
     val isWelcoming = messages.isEmpty() && pending == null
     // Older messages that could not load show with the other failures, over the composer; a
     // question that went unanswered, under it with a way to try again.
-    val failure = opening ?: (error as? LoadFailed)?.message
-    val unanswered = error?.takeIf { it !is LoadFailed && status == AIConversationStatus.Error }
+    val failure = opening ?: (error as? AgentsException.ChatFailed)?.message
+    val unanswered = error?.takeIf { it !is AgentsException.ChatFailed && status == AIConversationStatus.Error }
 
     CompositionLocalProvider(LocalChatAiComponentFactory provides views) {
         Box(modifier.fillMaxSize()) {
@@ -154,6 +155,12 @@ fun ChatScreen(viewModel: ChatViewModel, modifier: Modifier = Modifier) {
         }
     }
 }
+
+/**
+ * What a turn that went unanswered shows. The router's reason is a provider's raw error, with
+ * its billing links and response body, so it isn't shown.
+ */
+private const val UNANSWERED: String = "Juno couldn't answer."
 
 /** Why the latest question went unanswered, under it, and the way to ask it again. */
 @Composable
