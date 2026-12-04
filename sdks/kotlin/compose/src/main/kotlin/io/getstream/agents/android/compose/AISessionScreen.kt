@@ -35,6 +35,7 @@ import io.getstream.chat.android.ai.compose.conversation.AIMessage
 import io.getstream.chat.android.ai.compose.ui.component.AIConversation
 import io.getstream.chat.android.ai.compose.ui.component.AIConversationAssistantMessageParams
 import io.getstream.chat.android.ai.compose.ui.component.AIConversationAttachmentParams
+import io.getstream.chat.android.ai.compose.ui.component.AIConversationReplyActionsParams
 import io.getstream.chat.android.ai.compose.ui.component.AISuggestions
 import io.getstream.chat.android.ai.compose.ui.component.ChatAiComponentFactory
 import io.getstream.chat.android.ai.compose.ui.component.ChatComposer
@@ -245,7 +246,11 @@ private fun WithAudioNoteComponentFactory(
     )
 }
 
-/** Default factory enabling [AIAudioNoteBubble] and Markdown + LaTeX ([AIMarkdownMessage]). */
+/**
+ * Default factory enabling [AIAudioNoteBubble] and Markdown + LaTeX ([AIMarkdownMessage]),
+ * while hiding the default reply-action bar (copy/share/thumbs) unless a custom
+ * [ChatAiComponentFactory] is provided.
+ */
 @Stable
 private class AudioNoteDefaultFactory(
     private val delegate: ChatAiComponentFactory,
@@ -263,6 +268,11 @@ private class AudioNoteDefaultFactory(
         } else {
             delegate.AIConversationAttachment(params)
         }
+    }
+
+    @Composable
+    override fun AIConversationReplyActions(params: AIConversationReplyActionsParams) {
+        // Hidden in the default UI; pass a custom ChatAiComponentFactory to show reply actions.
     }
 }
 
