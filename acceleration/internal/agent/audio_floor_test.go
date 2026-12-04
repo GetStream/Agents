@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -301,3 +302,45 @@ func TestAPauseChecksRulingIsKeptWithoutTheAgentsEcho(t *testing.T) {
 		})
 	}
 }
+
+// Echo must be stripped from a transcriber's transcript before audiofloor.Heard can slice
+// a long run with pastWords; otherwise a multi-word echo run whose prefix timed out leaves
+// a short tail under echoWords (e.g. "step rundown.") that droppingEcho cannot recognize.
+func TestEchoIsDroppedBeforeFloorSlicesLongRun(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/info":
+			_, _ = w.Write([]byte(floorInfo))
+		case "/v1/agents":
+			_, _ = w.Write([]byte(`{"agent":"a"}`))
+		default:
+			_, _ = w.Write([]byte(`{"answer":"continue","answer_probability":0.99,"options":[],"decide_ms":1,"ruling":{"disposition":"ignore","floor":"continue"}}`))
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	client := audiofloor.New(srv.URL, audiofloor.Opus, nil)
+	floor := audiofloor.NewFloor(client, nil, nil, quietLogger())
+	require.NoError(t, floor.Start(context.Background()))
+	t.Cleanup(func() { _ = floor.Close() })
+	require.True(t, floor.Active())
+
+	a := &Agent{
+		logger:   quietLogger(),
+		saying:   "Here's the five-step rundown of how a commercial jet engine works.",
+		voiceOut: voiceOut{from: time.Now().Add(-3 * time.Second), to: time.Now()},
+	}
+	participant := stt.Participant{ID: "p"}
+
+	for _, tr := range []stt.Transcript{
+		{Participant: participant, Provider: "deepgram", Mode: stt.ModeReplacement, Utterance: 3, Text: "Here's the five", AudioDurationMs: 900, ProcessingTimeMs: 15},
+		{Participant: participant, Provider: "deepgram", Mode: stt.ModeFinal, Utterance: 3, Text: "Here's the -- five step rundown.", AudioDurationMs: 1500, ProcessingTimeMs: 15},
+	} {
+		forFloor := tr
+		forFloor.Floor = true
+		forFloor.Text, _ = a.droppingEcho(forFloor, "the transcriber")
+		require.True(t, floor.Heard(forFloor))
+		require.Empty(t, strings.TrimSpace(forFloor.Text), "pure echo %q must be stripped before reaching the floor", tr.Text)
+	}
+}
+

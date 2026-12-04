@@ -342,9 +342,10 @@ func (t *Transcriber) checksPause(participant stt.Participant, heard int64) bool
 		participant: participant, asked: time.Now()}
 	c.began = c.asked.Add(-time.Duration(heard-t.voicedFrom) * frame)
 	// The check that asks for words sends the whole utterance: the model decides on its
-	// last 16 s and writes all of it. The others send what a decision hears.
+	// last 16 s and writes all of it. The others, and any floor that rules alone (whose
+	// words come from another transcriber), send only what a decision hears.
 	length := c.length
-	if !c.first {
+	if !c.first || t.words != nil {
 		length = min(length, Window)
 	}
 	c.audio = t.heard.Last(length)
