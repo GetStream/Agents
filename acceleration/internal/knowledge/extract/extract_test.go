@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/xml"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -2181,4 +2183,304 @@ func (s *ExtractSuite) TestAWorkbookThatSaysItUnpacksPastTheLimitIsRefusedBefore
 		s.requireReason(err, TooLarge)
 		s.Contains(err.Error(), "unpacks to more than")
 	}
+}
+
+// wordTables is a Word document of these tables. A row with no cells is an empty row element, as
+// a file can hold one.
+func (s *ExtractSuite) wordTables(tables ...[][]string) []byte {
+	var body strings.Builder
+	body.WriteString(`<w:document><w:body>`)
+	for _, rows := range tables {
+		body.WriteString(`<w:tbl>`)
+		for _, row := range rows {
+			body.WriteString(`<w:tr>`)
+			for _, cell := range row {
+				body.WriteString(`<w:tc><w:p><w:r><w:t>` + cell + `</w:t></w:r></w:p></w:tc>`)
+			}
+			body.WriteString(`</w:tr>`)
+		}
+		body.WriteString(`</w:tbl>`)
+	}
+	body.WriteString(`</w:body></w:document>`)
+	return s.rezip(s.fixture("handbook.docx"), map[string][]byte{"word/document.xml": []byte(body.String())})
+}
+
+// openDocumentTable is an OpenDocument text of one table with these rows.
+func (s *ExtractSuite) openDocumentTable(rows [][]string) []byte {
+	var content strings.Builder
+	content.WriteString(`<office:document-content><office:body><office:text><table:table>`)
+	for _, row := range rows {
+		content.WriteString(`<table:table-row>`)
+		for _, cell := range row {
+			content.WriteString(`<table:table-cell><text:p>` + cell + `</text:p></table:table-cell>`)
+		}
+		content.WriteString(`</table:table-row>`)
+	}
+	content.WriteString(`</table:table></office:text></office:body></office:document-content>`)
+	return s.rezip(s.fixture("handbook.odt"), map[string][]byte{"content.xml": []byte(content.String())})
+}
+
+// richTextTable is an RTF document of one table with these rows. RTF drops a row with no cells.
+func (s *ExtractSuite) richTextTable(rows [][]string) []byte {
+	var b strings.Builder
+	b.WriteString(`{\rtf1\ansi `)
+	for _, row := range rows {
+		b.WriteString(`\trowd `)
+		for _, cell := range row {
+			b.WriteString(`\intbl ` + cell + `\cell `)
+		}
+		b.WriteString(`\row `)
+	}
+	b.WriteString(`}`)
+	return []byte(b.String())
+}
+
+// paddedRows is a table whose header has width cells, followed by rows rows of the given cells
+// and a last row of one cell, so that no row is dropped as a trailing empty one.
+func paddedRows(width, rows int, row []string) [][]string {
+	table := [][]string{slices.Repeat([]string{"h"}, width)}
+	for range rows {
+		table = append(table, row)
+	}
+	return append(table, []string{"end"})
+}
+
+// paddedWidth is the width of a table's header in the tests of the table budget: rows of no cells
+// under it are written as wide.
+const paddedWidth = 4096
+
+// paddedPastTheBudget is how many rows under a header of paddedWidth cells make a table a quarter
+// longer than maxDocumentTables. It is that close to the budget so that a check before writing
+// that counts less than each row's least length lets the table be written.
+const paddedPastTheBudget = 5 * maxDocumentTables / (4 * (3*paddedWidth + 2))
+
+// requireRefusedWithinABudget reads a document of one table padded past the budget, and requires
+// that it is refused as too large for its format without the table being written.
+func (s *ExtractSuite) requireRefusedWithinABudget(format Format, data []byte) {
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	_, err := s.extractor.Extract(context.Background(), "padded", data)
+	runtime.ReadMemStats(&after)
+
+	s.requireReason(err, TooLarge)
+	var failed *Error
+	s.Require().ErrorAs(err, &failed)
+	s.Equal(format, failed.Format)
+	s.Contains(err.Error(), "the document's tables are longer than")
+	// Writing the table up to the budget and refusing it there allocates about six times the
+	// budget. Refused before any of it is written, the read allocates only for the rows the file
+	// holds, a small part of the budget.
+	s.Less(after.TotalAlloc-before.TotalAlloc, uint64(maxDocumentTables/2), format)
+}
+
+// A Word table pads every row to its widest, so a wide row over many empty row elements is a long
+// table from a small file.
+func (s *ExtractSuite) TestAWordTablePaddedPastTheBudgetIsRefusedBeforeItIsWritten() {
+	data := s.wordTables(paddedRows(paddedWidth, paddedPastTheBudget, nil))
+	s.Less(len(data), 64<<10, "the file is small")
+
+	s.requireRefusedWithinABudget(DOCX, data)
+}
+
+func (s *ExtractSuite) TestAnOpenDocumentTablePaddedPastTheBudgetIsRefusedBeforeItIsWritten() {
+	data := s.openDocumentTable(paddedRows(paddedWidth, paddedPastTheBudget, nil))
+	s.Less(len(data), 64<<10, "the file is small")
+
+	s.requireRefusedWithinABudget(ODT, data)
+}
+
+// RTF drops a row with no cells, so its short rows hold one empty cell.
+func (s *ExtractSuite) TestARichTextTablePaddedPastTheBudgetIsRefusedBeforeItIsWritten() {
+	data := s.richTextTable(paddedRows(paddedWidth, paddedPastTheBudget, []string{""}))
+	s.Less(len(data), 1<<20, "the file is small")
+
+	s.requireRefusedWithinABudget(RTF, data)
+}
+
+// An ordinary table reads as it did before tables had a budget: short rows padded, an empty
+// column dropped and a pipe escaped.
+func (s *ExtractSuite) TestAnOrdinaryTableReadsAsBefore() {
+	rows := [][]string{{"Shift length", "Break", ""}, {"6 hours", "30 minutes"}, {"", "45 | 60 minutes"}, {"8 hours"}}
+	want := "| Shift length | Break |\n| --- | --- |\n| 6 hours | 30 minutes |\n|  | 45 \\| 60 minutes |\n| 8 hours |  |"
+	for format, data := range map[Format][]byte{
+		DOCX: s.wordTables(rows),
+		ODT:  s.openDocumentTable(rows),
+		RTF:  s.richTextTable(rows),
+	} {
+		read, err := s.extractor.Extract(context.Background(), "ordinary", data)
+
+		s.Require().NoError(err, format)
+		s.Require().Len(read.Pages, 1, format)
+		s.Equal(want, read.Pages[0].Text, format)
+	}
+}
+
+// The budget is of the whole document: two tables that come to the budget are read as before,
+// and one more character in the second refuses the document.
+func (s *ExtractSuite) TestTheTablesOfADocumentMayBeAsLongAsTheBudgetAndNoLonger() {
+	first := paddedRows(paddedWidth, 2700, nil)
+	second := paddedRows(paddedWidth, 2751, nil)
+	second[len(second)-1] = []string{"end" + strings.Repeat("x", 9562)}
+
+	read, err := s.extractor.Extract(context.Background(), "budget.docx", s.wordTables(first, second))
+
+	s.Require().NoError(err)
+	s.Require().Len(read.Pages, 1)
+	text := read.Pages[0].Text
+	// The two tables are the budget, and the blank line between them is not a table's.
+	s.Len(text, maxDocumentTables+2)
+	// The same document read before tables had a budget.
+	s.Equal("1f7aeb50bc1da75369e65d27b7cf7b87be7dd89c0cdfb0960105fa7e7a31b0ac", fmt.Sprintf("%x", sha256.Sum256([]byte(text))))
+
+	second[len(second)-1] = []string{"end" + strings.Repeat("x", 9563)}
+	_, err = s.extractor.Extract(context.Background(), "budget.docx", s.wordTables(first, second))
+
+	s.requireReason(err, TooLarge)
+}
+
+// rowsJustUnderTheBudget is how many rows under a header of paddedWidth cells make the least
+// length counted before writing fit the budget, while the table as written is a little longer.
+const rowsJustUnderTheBudget = (maxDocumentTables+1)/(3*paddedWidth+2) - 2
+
+// readAllocation reads a Word document and returns what the read allocated and its error.
+func (s *ExtractSuite) readAllocation(data []byte) (uint64, error) {
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	_, err := s.extractor.Extract(context.Background(), "tables.docx", data)
+	runtime.ReadMemStats(&after)
+	return after.TotalAlloc - before.TotalAlloc, err
+}
+
+// A table refused while it is written spends nothing of the budget, so once one is refused the
+// tables after it are not written at all: the work does not grow with their number.
+func (s *ExtractSuite) TestTablesAfterARefusedTableAreNotWritten() {
+	table := paddedRows(paddedWidth, rowsJustUnderTheBudget, nil)
+	one, err := s.readAllocation(s.wordTables(table))
+	s.requireReason(err, TooLarge)
+
+	tables := make([][][]string, 8)
+	for i := range tables {
+		tables[i] = table
+	}
+	eight, err := s.readAllocation(s.wordTables(tables...))
+
+	s.requireReason(err, TooLarge)
+	s.Less(eight, 2*one)
+}
+
+// The work of writing a table is that of its kept columns, not of its widest row: a row of a
+// million empty cells and one filled, over many empty rows, is read within the deadline.
+func (s *ExtractSuite) TestAWideTableOfTwoColumnsReadsWithinItsDeadline() {
+	const width, rows = 1 << 20, 200000
+	body := `<w:tbl><w:tr>` + strings.Repeat(`<w:tc/>`, width) + `<w:tc><w:p>x</w:p></w:tc></w:tr>` +
+		strings.Repeat(`<w:tr/>`, rows) + `<w:tr><w:tc><w:p>end</w:p></w:tc></w:tr></w:tbl>`
+	data := s.rezip(s.fixture("handbook.docx"), map[string][]byte{"word/document.xml": []byte(`<w:document><w:body>` + body + `</w:body></w:document>`)})
+	extractor := New(Options{Timeout: 10 * time.Second})
+	defer extractor.Close()
+
+	read, err := extractor.Extract(context.Background(), "wide.docx", data)
+
+	s.Require().NoError(err)
+	s.Require().Len(read.Pages, 1)
+	want := "|  | x |\n| --- | --- |\n" + strings.Repeat("|  |  |\n", rows) + "| end |  |"
+	s.True(want == read.Pages[0].Text, "the table is its two columns, every row padded to them")
+}
+
+// A narrow table over its limit is refused before any row is written: the deadline, asked before
+// each row, is never asked.
+func (s *ExtractSuite) TestANarrowTableOverItsLimitIsRefusedBeforeItIsWritten() {
+	rows := [][]string{{"a", "b"}}
+	for range 100 {
+		rows = append(rows, nil)
+	}
+	// Each of the 101 rows is at least "|  |  |\n", 8 bytes.
+	_, err := tableWithin(&stopsAfter{Context: context.Background(), left: 0}, rows, 101*8-2)
+
+	s.Require().ErrorIs(err, errTableTooLong)
+}
+
+// tokensThroughTable is how many XML tokens a part holds up to and with the end of its first
+// table, the element named end. Its reader asks for the deadline once before each token.
+func (s *ExtractSuite) tokensThroughTable(data []byte, part, end string) int {
+	archive, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	s.Require().NoError(err)
+	body, err := zipFile(archive, part)
+	s.Require().NoError(err)
+	decoder := xml.NewDecoder(bytes.NewReader(body))
+	for count := 1; ; count++ {
+		token, err := decoder.Token()
+		s.Require().NoError(err)
+		if element, ok := token.(xml.EndElement); ok && element.Name.Local == end {
+			return count
+		}
+	}
+}
+
+// The deadline is checked between the rows of a document's table as it is written. A table within
+// the budget can still take long to write, and the read is stopped a few rows into it.
+func (s *ExtractSuite) TestADocumentTableIsWrittenOnlyUntilTheDeadline() {
+	rows := paddedRows(paddedWidth, paddedPastTheBudget/4, nil)
+	word := s.wordTables(rows)
+	openDocument := s.openDocumentTable(rows)
+	richText := s.richTextTable(paddedRows(paddedWidth, paddedPastTheBudget/4, []string{""}))
+	// RTF writes its table once every token is read.
+	richTokens := 0
+	s.Require().NoError(rtfTokens(richText, func(rtfToken) error { richTokens++; return nil }))
+
+	for format, test := range map[Format]struct {
+		asked int
+		read  func(ctx context.Context) error
+	}{
+		DOCX: {s.tokensThroughTable(word, "word/document.xml", "tbl"), func(ctx context.Context) error {
+			_, err := readDOCX(ctx, word)
+			return err
+		}},
+		ODT: {s.tokensThroughTable(openDocument, "content.xml", "table"), func(ctx context.Context) error {
+			_, err := readODT(ctx, openDocument)
+			return err
+		}},
+		RTF: {richTokens, func(ctx context.Context) error {
+			_, err := readRTF(ctx, richText)
+			return err
+		}},
+	} {
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		err := test.read(&stopsAfter{Context: context.Background(), left: test.asked + 5})
+		runtime.ReadMemStats(&after)
+
+		s.Require().ErrorIs(err, context.DeadlineExceeded, format)
+		_, ok := ReasonOf(err)
+		s.False(ok, "%s: a document stopped at the deadline is not called corrupt or too large", format)
+		// Written whole, the table allocates nearly twice the budget before the read looks at the
+		// deadline again.
+		s.Less(after.TotalAlloc-before.TotalAlloc, uint64(maxDocumentTables/2), format)
+	}
+}
+
+// A legacy Word document's table is written within the deadline too, and the read fails there.
+func (s *ExtractSuite) TestALegacyWordTableIsWrittenOnlyUntilTheDeadline() {
+	// Each cell ends in 0x07 and each row in one more.
+	text := []rune("Item\aPrice\a\aSandwich\a4.50\a\aLemonade\a2.25\a\a")
+	markdown, err := docMarkdown(context.Background(), text)
+	s.Require().NoError(err)
+	s.Equal("| Item | Price |\n| --- | --- |\n| Sandwich | 4.50 |\n| Lemonade | 2.25 |", markdown)
+
+	_, err = docMarkdown(&stopsAfter{Context: context.Background(), left: 1}, text)
+
+	s.Require().ErrorIs(err, context.DeadlineExceeded)
+	s.ErrorContains(err, "read the doc:")
+
+	// The last time the read asks for the deadline is between the last two rows of its table.
+	data := s.fixture("policies.doc")
+	counted := &stopsAfter{Context: context.Background(), left: math.MaxInt}
+	_, err = readDOC(counted, data)
+	s.Require().NoError(err)
+
+	_, err = readDOC(&stopsAfter{Context: context.Background(), left: math.MaxInt - counted.left - 1}, data)
+
+	s.Require().ErrorIs(err, context.DeadlineExceeded)
 }

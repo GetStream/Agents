@@ -222,6 +222,20 @@ func (s *ServerSuite) TestEveryChangeIsRecordedAgainstTheActor() {
 	s.Equal([]string{"staff-1", "Ada"}, []string{entries[0].Actor, entries[0].ActorName})
 }
 
+func (s *ServerSuite) TestAnActorNameIsCutAtACharacter() {
+	for name, want := range map[string]string{
+		strings.Repeat("a", 300):       strings.Repeat("a", 200),
+		strings.Repeat("a", 199) + "Ł": strings.Repeat("a", 199),
+		strings.Repeat("Ł", 150):       strings.Repeat("Ł", 100),
+		strings.Repeat("a", 200):       strings.Repeat("a", 200),
+	} {
+		s.ok(http.StatusOK, nil, http.MethodPut, "/v1/manage/tiers/tier-a", server.TierSettings{FailMode: usage.FailOpen},
+			"X-Stream-Actor-Name", url.PathEscape(name))
+		audits := s.audits()
+		s.Equal(want, audits[len(audits)-1].ActorName, "name of %d bytes", len(name))
+	}
+}
+
 func (s *ServerSuite) TestAStandingAnswersTheTierItWasAskedAbout() {
 	file := s.seedDevTiers()
 

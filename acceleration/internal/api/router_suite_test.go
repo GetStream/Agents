@@ -281,6 +281,9 @@ type RouterSuite struct {
 	// every example runs: a caller names its customer itself and is a backend unless it
 	// declares otherwise.
 	byCustomer bool
+	// recordsConversations writes the rows of the stub speech-to-speech model, for a suite that
+	// reads them. The other suites leave them unwritten, since their agents talk to it in every call.
+	recordsConversations bool
 	// shipping ships the conversation model's rows to a usage service of the suite's own,
 	// usage, as cmd/router's writer does.
 	shipping bool
@@ -1591,7 +1594,11 @@ func (s *RouterSuite) routers(limiter *quota.Limiter, gate routing.Gate, logger 
 	s.Require().NoError(err)
 	s.T().Cleanup(reading.Close)
 
-	conversing, err := stsrouterStub(s.routerWriter(nil, nil, nil, logger))
+	conversationStore, conversationLive, conversationGate := s.store, s.live, gate
+	if !s.recordsConversations {
+		conversationStore, conversationLive, conversationGate = nil, nil, nil
+	}
+	conversing, err := stsrouterStub(s.routerWriter(conversationStore, conversationLive, conversationGate, logger))
 	s.Require().NoError(err)
 	s.T().Cleanup(conversing.Close)
 

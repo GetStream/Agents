@@ -343,6 +343,169 @@ func (s *ForwardedSessionSuite) TestAMessageNamingNoCustomerIsAnsweredByNeitherT
 		"the session where the message landed answered before the directory did")
 }
 
+// A request about a session that does not run here is refused in time while Redis hangs. If this
+// node answered it instead, the caller would be told the session does not exist.
+func (s *ForwardedSessionSuite) TestASessionRequestIsRefusedInTimeWhenTheDirectoryHangs() {
+	proxy, hung, _ := s.nodeOverProxiedDirectory(s.other, nil)
+	proxy.hung.Store(true)
+
+	started := time.Now()
+	status, answered := s.sent(s.serverClient.on(hung), http.MethodGet, "/v1/agents/sessions/"+s.utils.uuid(), nil)
+
+	s.Less(time.Since(started), 1500*time.Millisecond)
+	s.Equal(http.StatusServiceUnavailable, status)
+	s.Contains(answered, errDirectorySlow.Message)
+}
+
+// The same while another read of the directory, which has no limit, dials the connection this one
+// waits for: the Redis client has every caller wait for that dial, whatever their own context says.
+func (s *ForwardedSessionSuite) TestASessionRequestIsRefusedInTimeWhileAnotherReadDialsTheHungDirectory() {
+	proxy, hung, asOtherNode := s.nodeOverProxiedDirectory(s.other, nil)
+	proxy.hung.Store(true)
+	proxy.stop()
+	proxy.down.Store(false)
+	reading, stop := context.WithCancel(s.T().Context())
+	defer stop()
+	var others sync.WaitGroup
+	others.Go(func() { _, _ = asOtherNode.Node(reading, "another-customer", "no-session") })
+	s.Require().Eventually(func() bool {
+		proxy.mu.Lock()
+		defer proxy.mu.Unlock()
+		return len(proxy.conns) > 0
+	}, settleFor, time.Millisecond, "nothing dials the directory")
+
+	started := time.Now()
+	status, answered := s.sent(s.serverClient.on(hung), http.MethodGet, "/v1/agents/sessions/"+s.utils.uuid(), nil)
+
+	s.Less(time.Since(started), 1500*time.Millisecond)
+	s.Equal(http.StatusServiceUnavailable, status)
+	s.Contains(answered, errDirectorySlow.Message)
+	stop()
+	proxy.stop()
+	others.Wait()
+}
+
+// The same for an answer to a call held for approval, which names a conversation.
+func (s *ForwardedSessionSuite) TestAnApprovalIsRefusedInTimeWhenTheDirectoryHangs() {
+	proxy, hung, _ := s.nodeOverProxiedDirectory(s.other, nil)
+	proxy.hung.Store(true)
+	body, err := json.Marshal(anApproval)
+	s.Require().NoError(err)
+
+	started := time.Now()
+	status, answered := s.sent(s.serverClient.on(hung), http.MethodPost, approvalsIn("messaging:"+s.utils.uuid()), bytes.NewReader(body))
+
+	s.Less(time.Since(started), 1500*time.Millisecond)
+	s.Equal(http.StatusServiceUnavailable, status)
+	s.Contains(answered, errDirectorySlow.Message)
+}
+
+// The same for a read of another region's rows, which asks the directory for a node of that region.
+func (s *ForwardedSessionSuite) TestARegionsLogsAreRefusedInTimeWhenTheDirectoryHangs() {
+	proxy, hung, _ := s.nodeOverProxiedDirectory(s.other, nil, func(options *Options) { options.Shards = []string{"there"} })
+	proxy.hung.Store(true)
+
+	started := time.Now()
+	status, answered := s.sent(s.serverClient.on(hung), http.MethodGet, "/v1/agents/logs?region=there", nil)
+
+	s.Less(time.Since(started), 1500*time.Millisecond)
+	s.Equal(http.StatusServiceUnavailable, status)
+	s.Contains(answered, errDirectorySlow.Message)
+}
+
+// A request refused because the directory hangs leaves a warning that names what it was about, as
+// one the directory failed to answer does.
+func (s *ForwardedSessionSuite) TestARefusalOnAHungDirectoryIsLoggedWithTheSessionItNames() {
+	logged := &lockedLog{}
+	proxy, hung, _ := s.nodeOverProxiedDirectory(s.other, nil,
+		func(options *Options) { options.Logger = slog.New(slog.NewTextHandler(logged, nil)) })
+	proxy.hung.Store(true)
+	id := s.utils.uuid()
+
+	status, _ := s.sent(s.serverClient.on(hung), http.MethodGet, "/v1/agents/sessions/"+id, nil)
+
+	s.Equal(http.StatusServiceUnavailable, status)
+	s.Contains(logged.String(), logSessionNodeUnknown)
+	s.Contains(logged.String(), id)
+}
+
+func (s *ForwardedSessionSuite) TestARefusalOnAHungDirectoryIsLoggedWithTheConversationItNames() {
+	logged := &lockedLog{}
+	proxy, hung, _ := s.nodeOverProxiedDirectory(s.other, nil,
+		func(options *Options) { options.Logger = slog.New(slog.NewTextHandler(logged, nil)) })
+	proxy.hung.Store(true)
+	body, err := json.Marshal(anApproval)
+	s.Require().NoError(err)
+	conversation := "messaging:" + s.utils.uuid()
+
+	status, _ := s.sent(s.serverClient.on(hung), http.MethodPost, approvalsIn(conversation), bytes.NewReader(body))
+
+	s.Equal(http.StatusServiceUnavailable, status)
+	s.Contains(logged.String(), logApprovalNodeUnknown)
+	s.Contains(logged.String(), conversation)
+}
+
+func (s *ForwardedSessionSuite) TestARefusalOnAHungDirectoryIsLoggedWithTheShardItNames() {
+	logged := &lockedLog{}
+	proxy, hung, _ := s.nodeOverProxiedDirectory(s.other, nil, func(options *Options) {
+		options.Shards = []string{"there"}
+		options.Logger = slog.New(slog.NewTextHandler(logged, nil))
+	})
+	proxy.hung.Store(true)
+
+	status, _ := s.sent(s.serverClient.on(hung), http.MethodGet, "/v1/agents/logs?region=there", nil)
+
+	s.Equal(http.StatusServiceUnavailable, status)
+	s.Contains(logged.String(), logShardNodeSlow)
+	s.Contains(logged.String(), "shard=there")
+}
+
+// Many requests at once on a hung directory each get the refusal in time, and no read of the directory
+// stays behind once its bound has passed. The test catches a read that no cancellation reaches, such as
+// one given a context cut loose from the request's cancellation.
+func (s *ForwardedSessionSuite) TestRequestsOnAHungDirectoryLeaveNoReadBehind() {
+	proxy, hung, _ := s.nodeOverProxiedDirectory(s.other, nil)
+	proxy.hung.Store(true)
+
+	const callers = 40
+	statuses := make([]int, callers)
+	started := time.Now()
+	var all sync.WaitGroup
+	for i := range callers {
+		all.Go(func() {
+			statuses[i], _ = s.sent(s.serverClient.on(hung), http.MethodGet, "/v1/agents/sessions/"+s.utils.uuid(), nil)
+		})
+	}
+	all.Wait()
+
+	s.Less(time.Since(started), 2500*time.Millisecond)
+	for _, status := range statuses {
+		s.Equal(http.StatusServiceUnavailable, status)
+	}
+	s.Eventually(func() bool { return readsInFlight() == 0 }, 3*time.Second, 50*time.Millisecond,
+		"reads of the directory still in flight after their bound")
+}
+
+// readsInFlight is how many goroutines are inside a bounded read of the directory.
+func readsInFlight() int {
+	var stacks bytes.Buffer
+	_ = pprof.Lookup("goroutine").WriteTo(&stacks, 2)
+	return strings.Count(stacks.String(), "api.inDirectoryTime[")
+}
+
+// A directory that is slow to answer is waited for: the request still reaches the node running the
+// session.
+func (s *ForwardedSessionSuite) TestASessionIsReadBackThroughANodeWhoseDirectoryIsSlow() {
+	opened := s.onTheOtherNode(CreateSessionRequest{})
+	proxy, slow, asOtherNode := s.nodeOverProxiedDirectory(s.other, nil)
+	asOtherNode.Hold(s.T().Context(), s.customerID(), 0, opened.Id, "", "")
+	proxy.lag.Store(int64(700 * time.Millisecond))
+
+	read := s.serverClient.on(slow).getSession(opened.Id)
+
+	s.Equal(opened.Id, read.Id)
+}
+
 // A channel stamped with its customer is answered in the hook's app: that customer's session
 // writing as the agent in another app is not where the message goes, and with nothing of theirs
 // running in this app, their worker here is handed it.
@@ -851,6 +1014,21 @@ func (s *RouterSuite) directoryOver(redis rueidis.Client, address string) *node.
 	s.Require().NoError(err)
 	s.T().Cleanup(directory.Close)
 	return directory
+}
+
+// nodeOverProxiedDirectory starts another node, dispatching to workers, whose directory reaches Redis
+// through a proxy the test can make hang or lag. Each of adjust changes the node's options.
+//
+// The proxy uses a different Redis database from the one the suite's nodes write their claims to,
+// so asOtherNode is a directory that writes claims for the node other into the proxy's database.
+func (s *RouterSuite) nodeOverProxiedDirectory(other *httptest.Server, workers *dispatch.Pool, adjust ...func(*Options)) (proxy *redisProxy, at *httptest.Server, asOtherNode *node.Directory) {
+	proxy, redis := newRedisProxy(s.T())
+	directory := s.directoryOver(redis, "proxied")
+	adjust = append(adjust, func(options *Options) { options.Directory = directory })
+	at, _, _ = s.otherNodeHolding(workers, s.sealer, slog.New(slog.DiscardHandler), adjust...)
+	// A request that waits on a hung directory fails the test rather than holding it up.
+	at.Client().Timeout = 10 * time.Second
+	return proxy, at, s.directoryOver(redis, other.Listener.Addr().String())
 }
 
 // signedlyOn is signedly delivered to the node at rather than the suite's own.
