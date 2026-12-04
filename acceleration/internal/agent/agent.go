@@ -652,6 +652,7 @@ type Agent struct {
 	pausedTotal       time.Duration
 	voicedPausedAt    time.Duration
 	playoutPauseTimer *time.Timer
+	playoutPauseArmed bool
 	// The native agent's own state. A speech-to-speech model takes one stream, so bound
 	// is the participant whose audio it hears and arrivals is everyone whose audio has
 	// come in, heard or not, which is what a warm transfer counts. waitingSince is when the
@@ -1657,6 +1658,7 @@ func (a *Agent) close() error {
 	cancel := a.cancel
 	a.stopReleasingLocked()
 	paused, _ := a.clearPlayoutPauseLocked(time.Now())
+	a.playoutPauseTimer = nil
 	a.mu.Unlock()
 	if paused {
 		if playout, ok := a.options.Edge.(PausablePlayout); ok {

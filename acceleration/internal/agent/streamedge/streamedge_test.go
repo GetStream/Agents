@@ -697,12 +697,21 @@ func (s *StreamEdgeSuite) TestPauseResumeDropAndClose() {
 		}
 	}
 	s.Zero(testing.AllocsPerRun(10, func() { _, _ = talker.NextSample(s.ctx) }))
+	s.Zero(testing.AllocsPerRun(10, func() {
+		talker.pause()
+		talker.resume()
+	}))
+	talker.pause()
 	s.Zero(talker.stats().Dropped)
 
 	talker.resume()
 	talker.resume()
 	s.Len(s.drain(talker), 4)
 	s.False(talker.pending())
+	talker.mu.Lock()
+	s.Nil(talker.frames)
+	s.Nil(talker.armed)
+	talker.mu.Unlock()
 
 	// Audible playout marks must wait until playback resumes.
 	record := new(playoutRecord)

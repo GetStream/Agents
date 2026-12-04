@@ -604,17 +604,23 @@ func (a *Agent) pausePlayout() {
 	a.playoutPausedTurn = turnID
 	a.playoutPausedFrom = now
 	if ctx := a.ctx; ctx != nil {
-		pausedAt := now
 		a.running.Add(1)
-		a.playoutPauseTimer = time.AfterFunc(maxPlayoutPause, func() {
-			goroutine.Go(ctx, func() {
-				defer a.running.Done()
-				a.resumePlayoutAt(pausedAt)
+		a.playoutPauseArmed = true
+		if a.playoutPauseTimer == nil {
+			a.playoutPauseTimer = time.AfterFunc(maxPlayoutPause, func() {
+				goroutine.Go(ctx, func() {
+					defer a.running.Done()
+					a.resumePlayoutTimeout()
+				})
 			})
-		})
+		} else {
+			a.playoutPauseTimer.Reset(maxPlayoutPause)
+		}
 	}
 	a.mu.Unlock()
-	a.logger.Debug("muted agent playout on caller speech onset", "turn", turnID)
+	if a.logger != nil && a.logger.Enabled(context.Background(), slog.LevelDebug) {
+		a.logger.Debug("muted agent playout on caller speech onset", "turn", turnID)
+	}
 }
 
 func (a *Agent) canSoftPauseLocked(turnID string) bool {
@@ -622,15 +628,17 @@ func (a *Agent) canSoftPauseLocked(turnID string) bool {
 		turnID != "" && !strings.HasPrefix(turnID, backchannelPrefix) && a.unheard.turnID != turnID
 }
 
-func (a *Agent) resumePlayout() { a.resumePlayoutAt(time.Time{}) }
+func (a *Agent) resumePlayout() { a.resumePlayoutIf(false) }
 
-func (a *Agent) resumePlayoutAt(pausedAt time.Time) {
+func (a *Agent) resumePlayoutTimeout() { a.resumePlayoutIf(true) }
+
+func (a *Agent) resumePlayoutIf(timedOut bool) {
 	a.playoutMu.Lock()
 	defer a.playoutMu.Unlock()
 
 	now := time.Now()
 	a.mu.Lock()
-	if !a.playoutPaused || (!pausedAt.IsZero() && !a.playoutPausedFrom.Equal(pausedAt)) {
+	if !a.playoutPaused || (timedOut && now.Before(a.playoutPausedFrom.Add(maxPlayoutPause))) {
 		a.mu.Unlock()
 		return
 	}
@@ -645,16 +653,15 @@ func (a *Agent) resumePlayoutAt(pausedAt time.Time) {
 	if playout, ok := a.options.Edge.(PausablePlayout); ok {
 		playout.ResumeSpeech()
 	}
-	if !pausedAt.IsZero() {
+	if timedOut && a.logger != nil && a.logger.Enabled(context.Background(), slog.LevelDebug) {
 		a.logger.Debug("resumed agent playout after pause timeout", "turn", pausedTurn)
 	}
 }
 
 func (a *Agent) clearPlayoutPauseLocked(now time.Time) (paused bool, pausedFrom time.Time) {
-	if a.playoutPauseTimer != nil {
-		timer := a.playoutPauseTimer
-		a.playoutPauseTimer = nil
-		if timer.Stop() {
+	if a.playoutPauseArmed {
+		a.playoutPauseArmed = false
+		if a.playoutPauseTimer != nil && a.playoutPauseTimer.Stop() {
 			a.running.Done()
 		}
 	}
@@ -666,6 +673,7 @@ func (a *Agent) clearPlayoutPauseLocked(now time.Time) (paused bool, pausedFrom 
 		a.pausedTotal += now.Sub(pausedFrom)
 	}
 	a.playoutPaused = false
+	a.playoutPausedTurn = ""
 	a.playoutPausedFrom = time.Time{}
 	return paused, pausedFrom
 }

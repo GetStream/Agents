@@ -415,9 +415,12 @@ func (t *Transcriber) nextUtterance(heard int64) {
 	t.utterance++
 	t.start, t.ended, t.voiced, t.fresh, t.quiet, t.spoken, t.talked = heard, heard, false, false, 0, 0, 0
 	t.mu.Lock()
+	asker := t.asker
 	t.newUtteranceLocked()
 	t.mu.Unlock()
-	t.resumePlayout()
+	if pauser, ok := asker.(PlayoutPauser); ok {
+		pauser.ResumePlayout()
+	}
 	t.reportDroppedStops()
 }
 

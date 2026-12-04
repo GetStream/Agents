@@ -313,7 +313,11 @@ func (s *speaker) next() (webrtcmedia.Sample, agent.PlayoutMarks, time.Time) {
 	if len(frame) <= dtxFrameBytes {
 		frame = nil
 	}
+	s.frames[0] = nil
 	s.frames = s.frames[1:]
+	if len(s.frames) == 0 {
+		s.frames = nil
+	}
 	seq := s.head
 	s.head++
 	s.speaking = true
@@ -330,12 +334,19 @@ func (s *speaker) next() (webrtcmedia.Sample, agent.PlayoutMarks, time.Time) {
 		s.armed[0] = armedMark{}
 		s.armed = s.armed[1:]
 	}
-	if len(s.armed) == 0 || s.armed[0].seq != seq {
+	if len(s.armed) == 0 {
+		s.armed = nil
+		return sample, nil, time.Time{}
+	}
+	if s.armed[0].seq != seq {
 		return sample, nil, time.Time{}
 	}
 	marked := s.armed[0]
 	s.armed[0] = armedMark{}
 	s.armed = s.armed[1:]
+	if len(s.armed) == 0 {
+		s.armed = nil
+	}
 	return sample, marked.marks, s.now()
 }
 

@@ -299,6 +299,9 @@ func (e *Edge) playout() {
 		n := min(size, len(e.queue))
 		frame := audio.PcmData{Samples: e.queue[:n:n], SampleRate: e.rate, Channels: 1}
 		e.queue = e.queue[n:]
+		if len(e.queue) == 0 {
+			e.queue = nil
+		}
 		e.signalLocked()
 		e.mu.Unlock()
 

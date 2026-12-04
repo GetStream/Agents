@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
@@ -193,9 +194,55 @@ func (s *AgentSuite) TestSoftBargeInShortenWatchdogAndClose() {
 		s.InDelta(heardAtPause+200.0, s.agent.cutShortLocked(said.TurnID, time.Now()).heardMs, 30.0)
 		s.agent.mu.Unlock()
 
+		// Reused timer re-arms and auto-resumes on a second pause after an earlier timeout.
+		pauseAsker{s.agent}.PausePlayout()
+		s.Require().True(edge.paused.Load())
+		time.Sleep(maxPlayoutPause + 20*time.Millisecond)
+		s.eventually(func() bool { return !edge.paused.Load() }, "reused watchdog did not auto-resume")
+
 		pauseAsker{s.agent}.PausePlayout()
 		s.Require().True(edge.paused.Load())
 		s.Require().NoError(s.agent.Close())
 		s.False(edge.paused.Load())
+		s.agent.mu.Lock()
+		s.Nil(s.agent.playoutPauseTimer)
+		s.Empty(s.agent.playoutPausedTurn)
+		s.True(s.agent.playoutPausedFrom.IsZero())
+		s.agent.mu.Unlock()
 	})
+}
+
+func (s *AgentSuite) TestSoftBargeInPauseResumeZeroAlloc() {
+	var edge *pausableTestEdge
+	s.edgeFactory = func(base *loopbackEdge) Edge {
+		edge = &pausableTestEdge{loopbackEdge: base}
+		return edge
+	}
+	s.actsOnChorusASR()
+	s.join(true)
+	s.speak(stt.Participant{ID: "alice"})
+	s.eventually(s.agent.actsOnChorusASR, "chorus-asr never heard caller")
+
+	edge.holdSpeech(true)
+	said := s.sayQuietly("Here is a steady reply for allocation checks.")
+	s.synthesises(said.TurnID)
+	s.replyWentOut()
+
+	// Warm up lazily initialized watchdog timer once per Agent lifetime.
+	pauseAsker{s.agent}.PausePlayout()
+	s.Require().True(edge.paused.Load())
+	pauseAsker{s.agent}.ResumePlayout()
+	s.Require().False(edge.paused.Load())
+
+	s.Zero(testing.AllocsPerRun(50, func() {
+		pauseAsker{s.agent}.PausePlayout()
+		pauseAsker{s.agent}.ResumePlayout()
+	}))
+
+	s.agent.mu.Lock()
+	pausedTurn := s.agent.playoutPausedTurn
+	pausedFrom := s.agent.playoutPausedFrom
+	s.agent.mu.Unlock()
+	s.Empty(pausedTurn)
+	s.True(pausedFrom.IsZero())
 }

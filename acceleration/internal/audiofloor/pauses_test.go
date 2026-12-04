@@ -1921,4 +1921,12 @@ func (s *PausesSuite) TestSoftPauseDecisionsAndErrorRecovery() {
 	<-s.agent.pausedCh
 	<-s.agent.resumedCh
 	s.Equal(before+int64((220+360)/20), s.transcriber.heard.Frames())
+
+	s.agent.mu.Lock()
+	s.agent.pausedCh, s.agent.resumedCh = nil, nil
+	s.agent.mu.Unlock()
+	s.Zero(testing.AllocsPerRun(50, func() {
+		s.transcriber.pausePlayout()
+		s.transcriber.resumePlayout()
+	}))
 }

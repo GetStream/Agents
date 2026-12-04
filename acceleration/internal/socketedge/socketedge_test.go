@@ -713,6 +713,10 @@ func (s *SocketEdgeSuite) TestPauseHoldsSpeechAndResumeContinuesWithoutClearingB
 	s.mu.Lock()
 	s.Zero(s.cleared)
 	s.mu.Unlock()
+	s.Zero(testing.AllocsPerRun(100, func() {
+		s.edge.PauseSpeech()
+		s.edge.ResumeSpeech()
+	}))
 }
 
 func (s *SocketEdgeSuite) TestDropSpeechWhilePausedClearsPauseAndAllowsNextReply() {

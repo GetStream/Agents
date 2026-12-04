@@ -786,4 +786,9 @@ func TestReplyHeardAndCutShortExcludeMutedPauseDuration(t *testing.T) {
 	a.mu.Unlock()
 	require.Equal(t, pausedTotal+200*time.Millisecond, s3.pausedAtStart)
 	require.InDelta(t, 100.0, s3Cut.heardMs, 0.01)
+	require.Zero(t, testing.AllocsPerRun(50, func() {
+		a.mu.Lock()
+		_, _ = s3.heardBy(pausedFrom.Add(350 * time.Millisecond))
+		a.mu.Unlock()
+	}))
 }

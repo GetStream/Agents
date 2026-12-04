@@ -421,11 +421,16 @@ func TestPausedSpeechWindowShiftsVoiceOutOnResumeAndClampsOnDrop(t *testing.T) {
 	require.Equal(t, t0.Add(ms(1700)), v.until)
 
 	// Pausing from +200 ms to +600 ms shifts pending end of before and all later windows by 400 ms.
+	allocV := v
 	v.resumed(t0.Add(ms(200)), t0.Add(ms(600)))
 	require.Equal(t, [2]time.Time{t0, t0.Add(ms(700))}, v.before)
 	require.Equal(t, t0.Add(ms(1800)), v.from)
 	require.Equal(t, t0.Add(ms(2100)), v.to)
 	require.Equal(t, t0.Add(ms(2100)), v.until)
+	require.Zero(t, testing.AllocsPerRun(100, func() {
+		copyV := allocV
+		copyV.resumed(t0.Add(ms(200)), t0.Add(ms(600)))
+	}))
 
 	// Dropping at +1000 ms promotes the shifted before window rather than keeping an unshifted bound.
 	v.dropped(t0.Add(ms(1000)))
