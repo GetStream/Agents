@@ -456,8 +456,21 @@ func (s *ForwardedSessionSuite) TestARefusalOnAHungDirectoryIsLoggedWithTheShard
 	status, _ := s.sent(s.serverClient.on(hung), http.MethodGet, "/v1/agents/logs?region=there", nil)
 
 	s.Equal(http.StatusServiceUnavailable, status)
-	s.Contains(logged.String(), logShardNodeSlow)
+	s.Contains(logged.String(), logShardNodeUnknown)
 	s.Contains(logged.String(), "shard=there")
+}
+
+// A read of another region's rows is refused with the same 503 when the directory cannot be read.
+func (s *ForwardedSessionSuite) TestARegionsLogsAreRefusedWhenTheDirectoryCannotBeRead() {
+	unread, _, _ := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler), func(options *Options) {
+		options.Directory = s.unreadableDirectory()
+		options.Shards = []string{"there"}
+	})
+
+	status, answered := s.sent(s.serverClient.on(unread), http.MethodGet, "/v1/agents/logs?region=there", nil)
+
+	s.Equal(http.StatusServiceUnavailable, status)
+	s.Contains(answered, errDirectoryUnread.Message)
 }
 
 // A request about a session another node runs is refused when the directory cannot be read. If this node answered

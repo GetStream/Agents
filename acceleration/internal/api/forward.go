@@ -222,11 +222,12 @@ func (s *Server) nodeFor(r *http.Request) (string, bool, error) {
 	return address, true, nil
 }
 
-// What a refusal because of a slow or unreadable directory says in the log, with the id that finds it.
+// The log line of each refusal because the directory could not say which node answers. The id that finds
+// the request goes beside it.
 const (
 	logApprovalNodeUnknown = "could not find out which node is answering in a conversation"
 	logSessionNodeUnknown  = "could not find out which node is running a session"
-	logShardNodeSlow       = "could not find out in time which node answers in a shard"
+	logShardNodeUnknown    = "could not find out which node answers in a shard"
 )
 
 // errDirectorySlow refuses a request when the directory does not say in time which node answers it.
@@ -251,10 +252,9 @@ func inDirectoryTime[T any](ctx context.Context, read func(context.Context) (T, 
 	bounded, cancel := context.WithTimeout(ctx, directoryTimeout)
 	defer cancel()
 	answer, err := node.InTime(bounded, func() (T, error) { return read(bounded) })
-	// We test err and not bounded.Err(): rueidis sets the deadline on the connection and can give up a
-	// moment before bounded ends (pipe.go, v1.0.79). A dial to Redis still waiting then fails with
-	// os.ErrDeadlineExceeded rather than context.DeadlineExceeded, since Go's connect returns the poller's
-	// error when its deadline fires before the context's own timer (net/fd_unix.go, Go 1.27).
+	// Redis can give up on a connect a moment before bounded ends, and then the error is
+	// os.ErrDeadlineExceeded, not context.DeadlineExceeded. Both mean the directory was too slow, so we
+	// test err and not bounded.Err().
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) {
 		return answer, errDirectorySlow
 	}
@@ -262,12 +262,14 @@ func inDirectoryTime[T any](ctx context.Context, read func(context.Context) (T, 
 }
 
 // nodeInShard returns a node of shard, as node.Directory.NodeInShard does, waiting at most directoryTimeout.
+// A read that fails or is too slow is refused as directoryRefusal says.
 func (s *Server) nodeInShard(ctx context.Context, shard string) (string, error) {
 	address, err := inDirectoryTime(ctx, func(ctx context.Context) (string, error) { return s.directory.NodeInShard(ctx, shard) })
-	if errors.Is(err, errDirectorySlow) {
-		s.logger.Warn(logShardNodeSlow, "shard", shard, "error", err)
+	if err != nil {
+		s.logger.Warn(logShardNodeUnknown, "shard", shard, "error", err)
+		return "", directoryRefusal(err)
 	}
-	return address, err
+	return address, nil
 }
 
 // errHomeShardDown is a session whose shard has no node answering. Its rows are there alone,
