@@ -206,26 +206,6 @@ func (s *OutcomeSuite) TestAPlacedCallsCallbacksGoToTheRegionsOwnURL() {
 		s.vendor.dialed.AnswerURL)
 }
 
-// A region's own URL is enough for a vendor's callbacks, with no public URL.
-func (s *OutcomeSuite) TestARegionsOwnURLAloneGetsAPlacedCallItsCallbacks() {
-	plan := &planStub{stub: stub{vendor: "telnyx"}}
-	s.vendor = &plan.stub
-	s.callbackURL = "https://region-1.router.example"
-	s.build(plan, "")
-
-	placed := s.placeDetecting()
-
-	s.True(strings.HasPrefix(s.vendor.dialed.StatusURL, "https://region-1.router.example/v1/phone/status/"),
-		s.vendor.dialed.StatusURL)
-	s.True(strings.HasPrefix(s.vendor.dialed.MachineURL, "https://region-1.router.example/v1/phone/machine/"),
-		s.vendor.dialed.MachineURL)
-	s.True(strings.HasPrefix(s.vendor.dialed.AnswerURL, "https://region-1.router.example/v1/phone/answer/"),
-		s.vendor.dialed.AnswerURL)
-	call, err := s.service.Outcomes().Read(s.ctx, s.customer, placed.CallID)
-	s.Require().NoError(err)
-	s.True(call.Reports)
-}
-
 func (s *OutcomeSuite) TestWithoutAPublicURLNoStatusURLIsSent() {
 	s.build(s.vendor, "")
 

@@ -956,7 +956,8 @@ func (s *ConfigSuite) TestARegionsOwnURLIsReadAndExported() {
 	s.Empty(config.RegionPublicURL)
 
 	path := filepath.Join(s.T().TempDir(), "router.yaml")
-	s.Require().NoError(os.WriteFile(path, []byte("region_public_url: https://region-1.router.example.com\n"), 0o600))
+	s.Require().NoError(os.WriteFile(path, []byte("public_url: https://router.example.com\n"+
+		"region_public_url: https://region-1.router.example.com\n"), 0o600))
 	config, _, err = Load(path)
 
 	s.Require().NoError(err)
@@ -982,9 +983,24 @@ func (s *ConfigSuite) TestARegionsOwnURLThatNoPathCanFollowIsRefused() {
 
 		s.ErrorContains(err, "region_public_url (ROUTER_REGION_PUBLIC_URL) must be an http or https address", region)
 	}
+	s.T().Setenv("ROUTER_PUBLIC_URL", "http://localhost:8080")
 	s.T().Setenv("ROUTER_REGION_PUBLIC_URL", "http://localhost:8080/")
 	_, _, err := Load("")
 	s.NoError(err, "a local router's address is taken")
+}
+
+// The app's Stream call hook only goes to the public URL, so a region URL without one would
+// leave every inbound call unanswered: the router does not start.
+func (s *ConfigSuite) TestARegionsOwnURLWithoutAPublicURLIsRefused() {
+	s.T().Setenv("ROUTER_REGION_PUBLIC_URL", "https://region-1.router.example.com")
+
+	_, _, err := Load("")
+
+	s.ErrorContains(err, "public_url (ROUTER_PUBLIC_URL) is not: set public_url as well")
+
+	s.T().Setenv("ROUTER_PUBLIC_URL", "https://router.example.com")
+	_, _, err = Load("")
+	s.NoError(err)
 }
 
 func (s *ConfigSuite) TestNoUsageServiceIsTheDefault() {

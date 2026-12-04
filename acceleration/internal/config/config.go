@@ -1120,6 +1120,12 @@ func (c Config) validate() error {
 			return fmt.Errorf("config: region_public_url (ROUTER_REGION_PUBLIC_URL) must be an http or https address "+
 				"with no user, query or fragment, such as https://region-1.router.example.com, got %q", c.RegionPublicURL)
 		}
+		// The app's Stream call hook is only ever put on public_url, so with a region URL alone
+		// a number would ring and no agent would be told of the call.
+		if c.PublicURL == "" {
+			return errors.New("config: region_public_url (ROUTER_REGION_PUBLIC_URL) is set but public_url " +
+				"(ROUTER_PUBLIC_URL) is not: set public_url as well")
+		}
 	}
 	switch c.Agent.AudioFloorAudio {
 	case "", "opus", "pcm":
