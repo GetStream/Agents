@@ -782,12 +782,12 @@ func (b *Bridge) take(ctx context.Context, app store.ConnectorOAuthClient, messa
 	}
 	read, rule, err := b.read(connection, definition, *message)
 	if errors.Is(err, errNotRead) {
-		// The events route reads with the latest revision, so a message only a newer revision
-		// reads, such as WhatsApp's photo by its caption (revision 2, AI-2133) on a connection
-		// still on revision 1, is one this connection does not take. Delivering it again finds
-		// the same revision, so it is dropped, not answered 500. A kind the revision does not
-		// read is normal traffic until the connection moves to the latest revision, so it is an
-		// info. A revision that reads the message with another thread key or id is a warn.
+		// The events route reads with the latest revision, so it can accept a message that this
+		// connection's older revision does not read, such as WhatsApp's photo with a caption
+		// (revision 2, AI-2133) on a connection still on revision 1. Delivering it again finds the
+		// same revision, so we drop it instead of answering 500. A kind the revision does not read
+		// at all is normal traffic until the connection moves to the latest revision, so we log it
+		// at info. A revision that reads the message with another thread key or id is a warn.
 		level := slog.LevelWarn
 		if errors.Is(err, errUnreadKind) {
 			level = slog.LevelInfo
@@ -1000,8 +1000,8 @@ func (b *Bridge) read(connection store.ConnectorConnection, definition store.Con
 var (
 	// errNotRead is a message the revision of its connection does not read as the event's did.
 	errNotRead = errors.New("not read by the connection's revision")
-	// errUnreadKind is a message of a kind the revision of its connection does not read at all,
-	// such as a tap on a connection still on WhatsApp's revision 3.
+	// errUnreadKind marks a message of a kind the connection's revision does not read at all, such
+	// as a tap on a connection still on WhatsApp's revision 3.
 	errUnreadKind = fmt.Errorf("%w: its kind is not one the revision reads", errNotRead)
 )
 

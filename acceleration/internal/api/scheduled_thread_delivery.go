@@ -171,9 +171,10 @@ const windowClosedNote = "\n\nThe person last wrote on WhatsApp more than 24 hou
 	"the text you write now. Only a template you send with " + session.SendTemplateTool + " reaches them."
 
 // threadTemplateOnly says whether only a template reaches the person of the task's thread, or
-// returns the reason nothing does. Reachable reads the config only past the window, on a line that
-// can send templates, for the templates its binding lists, so a final reason wins even when the
-// task's config is gone. A config that is gone lists none.
+// returns the reason nothing does. Reachable reads the config only past the window, and only on a
+// line that can send templates, to get the templates its binding lists. A final reason is
+// returned before that read, so it holds even if the task's config was deleted. A deleted config
+// lists no templates.
 func (s *Server) threadTemplateOnly(ctx context.Context, delivery scheduledDelivery, thread store.ChannelThread) (bool, error) {
 	return s.channelBridge.Reachable(ctx, thread, func(ctx context.Context) ([]store.ConnectorBinding, error) {
 		config, err := s.store.AgentConfigs.Get(ctx, delivery.CustomerID, delivery.ConfigID)

@@ -1119,9 +1119,10 @@ func (rule MessageRule) read(root any, bound []int) (message ChannelMessage, ski
 			break
 		}
 		if caption == "" && len(file) == 0 {
-			// A shape the block cannot read here skips the message as before, rather than fail
-			// the delivery with the messages beside it, so the error is dropped. identify returns
-			// no message then, nor for a message it skips.
+			// A message whose paths have a shape the block cannot read is skipped, not failed, so
+			// one odd message does not fail the delivery of the messages beside it. The error of
+			// identify is dropped for that reason. Its message is empty on an error and for a
+			// message it skips; otherwise it names who wrote the message.
 			unread, _, _ := rule.identify(root, bound)
 			return unread, "match " + differs, nil
 		}
