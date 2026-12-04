@@ -457,10 +457,14 @@ func (s *PhoneMoveSuite) TestAttachingANumberAttachedEarlierAgainMovesIt() {
 	s.Len(s.twilio.posted(), 1, "a number on the webhook is not written again")
 }
 
-// A region with its own URL moves a number attached earlier there when it is attached again.
+// A region with its own URL moves a number attached earlier there when it is attached again. The
+// region's URL is the one Twilio is given, so it is the one that must be https: here the public
+// URL is not.
 func (s *PhoneMoveSuite) TestAttachingAgainInARegionMovesTheNumberToTheRegionsURL() {
 	number := s.attachedEarlier()
-	regional := s.ready().with(func(m *moverSettings) { m.callbackURL = "https://region-1.router.example.test" })
+	regional := s.ready().with(func(m *moverSettings) {
+		m.publicURL, m.callbackURL = "http://router.example.test", "https://region-1.router.example.test"
+	})
 
 	_, err := s.service(regional).Attach(s.ctx, phone.Attachment{CustomerID: s.customer, E164: number})
 
