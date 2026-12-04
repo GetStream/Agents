@@ -463,8 +463,9 @@ server-side only and not here.
 
 Core has none. An app shows a conversation with Stream Chat's AI components (`StreamChatAI`)
 through `AIConversation(session:)`, and `AgentTransport` and `AgentMessage` are where that
-composition lives and is tested (`AgentTransportTests`). `swift_demo` and `swift_assistant` still
-keep a copy of their own in `AgentChat.swift`. What the router writes is what it renders:
+composition lives and is tested (`AgentTransportTests`). `swift_assistant`'s `AgentChat` wraps an
+`AgentTransport`, since its session opens on the first message and it asks with options of its
+own (`AgentTransport.images`); `swift_demo` still keeps a copy of its own in `AgentChat.swift`. What the router writes is what it renders:
 
 - A text session's reply is a message marked `ai_generated`, with `generating` true until done:
   `StreamingMessageView(content:isGenerating:)`.

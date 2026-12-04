@@ -202,8 +202,10 @@ public final class AgentTransport: AIConversationTransport {
 
     /// Each file as an image for the model, a JPEG data URI at most 1280 pixels on its longest
     /// side: a phone has nowhere public to put a photo, and one straight off the camera is
-    /// several megabytes, more than a model needs to read it.
-    @concurrent nonisolated static func images(_ files: [URL]) async throws -> [ImageSource] {
+    /// several megabytes, more than a model needs to read it. `send(_:)` asks with them; an app
+    /// that asks itself, such as with options of its own, passes them to `responses.create`.
+    /// Throws for a file that is not an image.
+    @concurrent public nonisolated static func images(_ files: [URL]) async throws -> [ImageSource] {
         try files.map { file in
             guard let image = UIImage(contentsOfFile: file.path),
                 let jpeg = resized(image, longestSide: 1280).jpegData(compressionQuality: 0.7)
