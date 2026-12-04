@@ -1970,7 +1970,7 @@ could have been, so a shard that is down holds up nothing for longer.
 
 Each app is served in one region. A hosted deployment puts a gateway in front of its routers,
 and the gateway sends each request, socket and hook to the routers of its app's region. A router
-does not send a request to a node of another shard, because the network between regions does not
+does not dial a node of another shard, because the network between regions does not
 let it reach one: the node register names no node of another shard to it.
 
 A request can still land in the wrong region, for example one about a session that started
