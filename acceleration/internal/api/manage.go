@@ -122,7 +122,7 @@ func staffOperation(operation *huma.Operation) bool {
 // there. A management operation on a deployment with no manage key answers 404
 // not_configured, as the rest of a feature the deployment lacks does, and one called with
 // the key must name its actor, who is what ActorFrom and managedBy answer from then on.
-func (s *Server) requireStaffKey(api huma.API) func(huma.Context, func(huma.Context)) {
+func (s *Server) requireStaffKey() func(huma.Context, func(huma.Context)) {
 	return func(ctx huma.Context, next func(huma.Context)) {
 		keys := s.staffKeys(ctx.Operation())
 		if len(keys) == 0 {

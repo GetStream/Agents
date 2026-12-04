@@ -4,9 +4,13 @@ package api
 
 import (
 	"crypto/rand"
+	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 )
 
 // ToolOutputRetentionSuite covers what a recorded session keeps of its tools once the
@@ -58,6 +62,61 @@ func (s *ToolOutputRetentionSuite) TestASessionDeclaringAToolNoGroupNamesIsRefus
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Contains(failure, "no tool group of the agent's config names the tool: cancel_order")
+}
+
+func (s *ToolOutputRetentionSuite) TestASessionDeclaringAToolWithALongNameNoGroupNamesRepeatsOnlyTheStartOfIt() {
+	config := s.createConfig(map[string]any{"name": "orders", "llm": "tooling/tool-model", "tools": []any{
+		map[string]any{"name": "orders", "tools": []any{lookupOrder}},
+	}})
+	name, kept := aLongToolName()
+
+	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/sessions", map[string]any{
+		"config_id": config.Id,
+		"tools":     []any{map[string]any{"name": name, "description": "cancel an order"}},
+	})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Contains(failure, "no tool group of the agent's config names the tool: "+kept)
+	s.NotContains(failure, kept+"n")
+	s.Less(len(failure), 1000)
+}
+
+// Every ungrouped name is listed in the answer, so many names of any length are cut together.
+func (s *ToolOutputRetentionSuite) TestASessionDeclaringManyToolsNoGroupNamesRepeatsOnlyTheStartOfThem() {
+	config := s.createConfig(map[string]any{"name": "orders", "llm": "tooling/tool-model", "tools": []any{
+		map[string]any{"name": "orders", "tools": []any{lookupOrder}},
+	}})
+
+	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/sessions", map[string]any{
+		"config_id": config.Id, "tools": manyToolsNoGroupNames(),
+	})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Less(len(failure), 1000)
+}
+
+func (s *ToolOutputRetentionSuite) TestToolsNoGroupNamesGivenToARunningSessionRepeatOnlyTheStartOfThem() {
+	config := s.createConfig(map[string]any{"name": "orders", "llm": "tooling/tool-model", "tools": []any{
+		map[string]any{"name": "orders", "tools": []any{lookupOrder}},
+	}})
+	opened := s.serverClient.createSession(CreateSessionRequest{ConfigId: &config.Id})
+
+	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/tools",
+		map[string]any{"tools": manyToolsNoGroupNames()})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Less(len(failure), 1000)
+}
+
+// manyToolsNoGroupNames is more tools than an answer should list, each with a name of the
+// most a message repeats.
+func manyToolsNoGroupNames() []any {
+	tools := make([]any, 0, 500)
+	for i := range 500 {
+		name := fmt.Sprintf("t%04d_", i)
+		tools = append(tools, map[string]any{"name": name + strings.Repeat("n", quote.Limit-len(name)), "description": "d"})
+	}
+	return tools
 }
 
 func (s *ToolOutputRetentionSuite) TestWithoutARetentionAToolsOutputIsRecordedWhole() {

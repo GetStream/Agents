@@ -155,7 +155,7 @@ name: Fake
 endpoints:
   mcp: ` + s.provider.URL + fakeprovider.PathMCP + `
 schemes: [` + bearer.Name + `]
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
 `))

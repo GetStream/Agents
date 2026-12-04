@@ -79,7 +79,7 @@ func (t *Transcriber) send(transcript stt.Transcript) string {
 	case transcript.Final():
 	case transcript.Utterance < s.utterance || (same && upTo <= s.upTo):
 		return "late"
-	case transcript.Interim && same && scripts(transcript.Text)&^scripts(s.text) != 0:
+	case transcript.Interim && same && scripts(s.text) != 0 && scripts(transcript.Text)&^scripts(s.text) != 0:
 		return "unstable"
 	case transcript.Interim && same && s.stable && !carriesOn(s.text, transcript.Text):
 		return "unstable"
@@ -245,7 +245,10 @@ func (t *Transcriber) interim(participant stt.Participant, heard int64) {
 	}
 	t.interimOut.Store(true)
 	talked, last := t.talked, t.heard.Last(length)
-	t.running.Add(1)
+	if !t.startRunning() {
+		t.interimOut.Store(false)
+		return
+	}
 	goroutine.Go(t.call, func() { t.writeInterim(participant, utterance, heard, talked, last, languages, spoken) })
 }
 

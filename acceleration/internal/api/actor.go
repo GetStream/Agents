@@ -8,6 +8,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -100,9 +101,5 @@ func trimmedTo(value string, most int) string {
 	if len(trimmed) <= most {
 		return trimmed
 	}
-	cut := most
-	for cut > 0 && !utf8.RuneStart(trimmed[cut]) {
-		cut--
-	}
-	return trimmed[:cut]
+	return quote.CutAtRune(trimmed, most)
 }

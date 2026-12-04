@@ -298,7 +298,7 @@ func (s *ChildAgentsSuite) readOnlyHTTPConnector() (string, string) {
 	manifest.ID = "custom_t" + strings.ReplaceAll(s.utils.uuid(), "-", "")
 	manifest.Endpoints = maps.Clone(manifest.Endpoints)
 	manifest.Endpoints[core.SourceKindHTTP] = "https://8.8.8.8/api"
-	manifest.Sources = []core.SourceRule{{Kind: core.SourceKindHTTP, Endpoint: core.SourceKindHTTP, HTTPTools: []core.HTTPTool{tool}}}
+	manifest.ToolSources = []core.SourceRule{{Kind: core.SourceKindHTTP, Endpoint: core.SourceKindHTTP, HTTPTools: []core.HTTPTool{tool}}}
 	_, err = s.store.ConnectorDefinitions.Revise(ctx, s.customerID(), manifest)
 	s.Require().NoError(err)
 	digest, err := httpsource.ToolSchemaDigest(tool)

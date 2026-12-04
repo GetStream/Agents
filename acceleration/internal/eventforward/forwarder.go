@@ -3,7 +3,7 @@
 // full platform, customizations, pass-through», modes B and C).
 //
 // The events route verifies a provider delivery with the provider app's secret and acts on it,
-// then hands it to Forward, which queues it in Postgres for each destination that takes it and
+// then hands it to Enqueue, which queues it in Postgres for each destination that takes it and
 // returns: the provider's ack never waits on a customer's URL. A worker on every router takes
 // the queued forwards and sends each one with the provider's body and verification headers as
 // they came, signed on top in the Standard Webhooks shape with the destination's own secret,
@@ -32,6 +32,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/eventforward/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/publish"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
@@ -63,7 +64,7 @@ const attemptTimeout = 15 * time.Second
 const lease = time.Minute
 
 // defaultPoll is the shortest wait before a worker looks again for deliveries while some are
-// queued (sendDue), besides when Forward queues one, which it sends at once. The shortest wait
+// queued (sendDue), besides when Enqueue queues one, which it sends at once. The shortest wait
 // in defaultRetries is 5 s, so a retry goes out at most a second late. A choice, not a spec
 // value.
 const defaultPoll = time.Second
@@ -263,9 +264,9 @@ func New(options Options) (*Forwarder, error) {
 		retries:    retries,
 		poll:       poll,
 		lease:      leaseFor,
-		activity:  options.Activity,
-		tasks:     options.Tasks,
-		logger:    logger,
+		activity:   options.Activity,
+		tasks:      options.Tasks,
+		logger:     logger,
 		kick:       make(chan struct{}, 1),
 		slots:      make(chan struct{}, inFlight),
 		sending:    map[string]int{},
@@ -276,7 +277,7 @@ func New(options Options) (*Forwarder, error) {
 }
 
 // Start runs the worker until Close. It looks for deliveries at start, for the ones a router
-// queued before it stopped, then when Forward or a finished send wakes it, at the first one
+// queued before it stopped, then when Enqueue or a finished send wakes it, at the first one
 // due, and at least once a lease: with no deliveries it sends Postgres 2 queries a minute, not
 // one a second (AI-926).
 func (f *Forwarder) Start() {
@@ -309,11 +310,11 @@ func (f *Forwarder) Close() {
 	f.working.Wait()
 }
 
-// Forward queues one delivery for each of the customer's destinations of the connector that
+// Enqueue queues one delivery for each of the customer's destinations of the connector that
 // takes it, and wakes the worker. It touches Postgres alone and sends nothing, so it is safe on
 // the request path of a provider that waits a few seconds at most (Slack: «respond ... within
 // three seconds», https://docs.slack.dev/apis/events-api/). An error is the store failing.
-func (f *Forwarder) Forward(ctx context.Context, event Event) error {
+func (f *Forwarder) Enqueue(ctx context.Context, event Event) error {
 	forwards := []string{store.ForwardAll}
 	if !event.Handled {
 		forwards = append(forwards, store.ForwardUnhandled)
@@ -321,12 +322,19 @@ func (f *Forwarder) Forward(ctx context.Context, event Event) error {
 	return f.queue(ctx, event, forwards)
 }
 
-// ForwardUnanswered queues a delivery for the destinations that take what the router does not
-// handle, alone, and wakes the worker. It is for a delivery Forward counted as handled for a
+var _ publish.Enqueuer[Event] = (*Forwarder)(nil)
+
+// Unhandled is the forwarder's publisher of deliveries the router did not handle.
+func (f *Forwarder) Unhandled() publish.Enqueuer[Event] { return unhandled{f} }
+
+type unhandled struct{ f *Forwarder }
+
+// Enqueue queues a delivery for the destinations that take what the router does not handle,
+// alone, and wakes the worker. It is for a delivery Forwarder.Enqueue counted as handled for a
 // message an agent was to answer, whose write into its thread channel failed after the ack
 // (channelbridge.Bridge.Deliver): the destinations of every event already have it.
-func (f *Forwarder) ForwardUnanswered(ctx context.Context, event Event) error {
-	return f.queue(ctx, event, []string{store.ForwardUnhandled})
+func (u unhandled) Enqueue(ctx context.Context, event Event) error {
+	return u.f.queue(ctx, event, []string{store.ForwardUnhandled})
 }
 
 // queue queues the event for the customer's destinations whose forward is one of forwards.
@@ -466,7 +474,7 @@ func sign(id string, at time.Time, body []byte, secrets ...string) (string, erro
 	return strings.Join(signatures, " "), nil
 }
 
-// Wake tells the worker that something outside Forward queued deliveries, such as the
+// Wake tells the worker that something outside Enqueue queued deliveries, such as the
 // policies' warning that an organization's credit is running out, so it sends them now rather
 // than at its next look.
 func (f *Forwarder) Wake() { f.wake() }

@@ -5,8 +5,11 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 )
 
 type RouterConfigsSuite struct {
@@ -66,6 +69,27 @@ func (s *RouterConfigsSuite) TestAConfigFallingBackToASearchNobodyOffersIsRefuse
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Contains(failure, "altavista")
+}
+
+// A config holding a priority list that routing refuses would fail every request made under it.
+func (s *RouterConfigsSuite) TestAConfigWhosePriorityListIsTooLongIsRefusedNamingIt() {
+	tooLong := slices.Repeat([]string{"stub/stub-model"}, routing.MaxPriorityList+1)
+	for _, block := range []string{"stt", "tts", "sts", "llm", "search"} {
+		status, failure := s.serverClient.failure(http.MethodPost, "/v1/router/configs",
+			map[string]any{"name": "clinic", block: map[string]any{"providers": tooLong}})
+
+		s.Equal(http.StatusBadRequest, status, block)
+		s.Equal(block+".providers has 17 entries: send at most 16", failure, block)
+	}
+}
+
+func (s *RouterConfigsSuite) TestAConfigWhosePriorityListIsAtTheLimitIsStored() {
+	atTheLimit := slices.Repeat([]string{"stub/stub-model"}, routing.MaxPriorityList)
+
+	created := s.createConfig(map[string]any{"name": "clinic",
+		"stt": map[string]any{"providers": atTheLimit}, "llm": map[string]any{"providers": atTheLimit}})
+
+	s.Equal(atTheLimit, value(s.readConfig(created.Id).Llm.Providers))
 }
 
 func (s *RouterConfigsSuite) TestARouterConfigIsFoundByNameAsWellAsById() {

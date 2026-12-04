@@ -11,8 +11,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
 
@@ -228,11 +228,7 @@ func labelPrefix(label string) string {
 	if len(label) <= most {
 		return label
 	}
-	cut := most
-	for cut > 0 && !utf8.RuneStart(label[cut]) {
-		cut--
-	}
-	return label[:cut]
+	return quote.CutAtRune(label, most)
 }
 
 // relabelLogged bounds the line about a wrong label: a client that labels every video frame

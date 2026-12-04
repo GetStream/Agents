@@ -3,9 +3,11 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/agentconfig"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
@@ -18,6 +20,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/outcome"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -180,6 +183,10 @@ func (s *Server) forkSession(ctx context.Context, request *forkSessionRequest) (
 	}
 	if err != nil {
 		s.logNotConfigured(ctx, customerID, err)
+		// The caller gets a fixed message. The request log keeps the error of Stream.
+		if errors.Is(err, agent.ErrNoVideo) {
+			recordFailure(ctx, err, "")
+		}
 		return nil, refusedRequest(refusalFor(ctx, err))
 	}
 	return &forkSessionResponse{Body: sessionOf(ctx, created)}, nil
@@ -481,16 +488,25 @@ func (s *Server) setSessionSettings(ctx context.Context, request *setSessionSett
 		settings.Verbosity = &verbosity
 	}
 	if err := found.SetSettings(ctx, settings); err != nil {
-		return nil, settingsRefused(err)
+		return nil, settingsRefused(ctx, err)
 	}
 	return &setSessionSettingsResponse{Body: sessionOf(ctx, found)}, nil
 }
 
-// settingsRefused turns an error from a settings move into the answer sent to the caller.
-// Opening a model reads the customer's model from the database and asks the vendor for a word, so a failure there is the router's and not the caller's.
-// Any other failure means the move itself was refused.
-// A key under the app's data key that cannot be opened gets the same 503 as in refusedRequest.
-func settingsRefused(err error) error {
+// settingsRefused gives the error for the caller when a change of the models of a running
+// session fails.
+//
+// A network, vendor or database failure is a failure of the router. settingsRefused returns it
+// unchanged, and the caller gets a 500. A provider key of the app that the router cannot open gets
+// the same 503 as in refusedRequest.
+//
+// When the new model fails the test request, the caller gets a fixed message, and the request log
+// keeps the error. A money refusal or a quota refusal of the test request keeps its text.
+//
+// All other errors are a refusal of the change, and they keep their text.
+func settingsRefused(ctx context.Context, err error) error {
+	failed, cannotAnswer := errors.AsType[*agent.CannotAnswerError](err)
+	_, moneyRefused := moneyError(err)
 	switch {
 	case errors.Is(err, session.ErrCardedToNative):
 		return errCardedSessionToNative
@@ -498,6 +514,9 @@ func settingsRefused(err error) error {
 		return errProviderKeyUnavailable
 	case dependencyFailed(err), errors.Is(err, llmrouter.ErrCustomModelKey):
 		return err
+	case cannotAnswer && !moneyRefused && !errors.Is(err, quota.ErrExhausted):
+		recordFailure(ctx, err, "")
+		return invalidRequest(fmt.Sprintf("the model %q cannot answer", failed.Target))
 	default:
 		return invalidRequest(err.Error())
 	}

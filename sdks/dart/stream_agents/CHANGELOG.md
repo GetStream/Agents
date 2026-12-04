@@ -128,6 +128,8 @@
   which `kind` used to read as null.
 - `AgentResponseStatus.refused` - a turn the prompt injection screen refused, which used to read
   as `unknown`.
+- `AgentEventKind.speechStarted` and `speechStopped` - a participant started or stopped
+  speaking, with the `line_id` their `hearing` and `heard` carry.
 - `AgentEventKind(name)` and the other open types' constructors - name a value with no constant,
   such as `chat.on(const AgentEventKind('added_later'), handler)`.
 

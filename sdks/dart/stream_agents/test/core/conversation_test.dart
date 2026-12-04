@@ -1192,6 +1192,14 @@ void main() {
       });
     });
 
+    test('a speech_started frame is speechStarted', () {
+      expect(frame('{"type":"speech_started","line_id":"l1"}').kind, AgentEventKind.speechStarted);
+    });
+
+    test('a speech_stopped frame is speechStopped', () {
+      expect(frame('{"type":"speech_stopped","line_id":"l1"}').kind, AgentEventKind.speechStopped);
+    });
+
     test('an event the router added later keeps its name as its kind', () {
       final event = frame('{"type":"astonished"}');
 

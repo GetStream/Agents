@@ -10,7 +10,7 @@ import (
 
 // says puts a line on the session's stream the way the agent saying it would.
 func says(running *Session, text string) {
-	running.broadcast(agent.Said{Text: text})
+	running.events.Publish(agent.Said{Text: text})
 }
 
 // drain reads what a watcher has been sent so far.

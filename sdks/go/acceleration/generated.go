@@ -3190,6 +3190,54 @@ func (e StsOptionsTurnDetection) Valid() bool {
 	}
 }
 
+// Defines values for SyncChangeAction.
+const (
+	Added   SyncChangeAction = "added"
+	Changed SyncChangeAction = "changed"
+	Removed SyncChangeAction = "removed"
+)
+
+// Valid indicates whether the value is a known member of the SyncChangeAction enum.
+func (e SyncChangeAction) Valid() bool {
+	switch e {
+	case Added:
+		return true
+	case Changed:
+		return true
+	case Removed:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SyncChangeKind.
+const (
+	SyncChangeKindKnowledge    SyncChangeKind = "knowledge"
+	SyncChangeKindKnowledgeUrl SyncChangeKind = "knowledge_url"
+	SyncChangeKindSetting      SyncChangeKind = "setting"
+	SyncChangeKindSimulation   SyncChangeKind = "simulation"
+	SyncChangeKindSkill        SyncChangeKind = "skill"
+)
+
+// Valid indicates whether the value is a known member of the SyncChangeKind enum.
+func (e SyncChangeKind) Valid() bool {
+	switch e {
+	case SyncChangeKindKnowledge:
+		return true
+	case SyncChangeKindKnowledgeUrl:
+		return true
+	case SyncChangeKindSetting:
+		return true
+	case SyncChangeKindSimulation:
+		return true
+	case SyncChangeKindSkill:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for TextContentPartType.
 const (
 	TextContentPartTypeText TextContentPartType = "text"
@@ -5942,11 +5990,15 @@ type Connector struct {
 	// Setup What a person does at the provider before the first consent.
 	Setup *ConnectorSetup `json:"setup,omitempty"`
 
-	// Sources How the connector's tools are reached, one entry per source, by kind only: never a URL, a path or a credential. A custom connector made from an endpoint is mcp, one made from http is http.
+	// Sources Deprecated: use tool_sources, which has the same value. This old name will be removed.
+	// Deprecated: this property has been marked as deprecated upstream, but no `x-deprecated-reason` was set
 	Sources []ConnectorSource `json:"sources"`
 
 	// SyncHash The fingerprint of the file the CLI last synced onto this connector. Absent on a built-in, and on a connector that was never synced or was written since by anything that is not a sync.
 	SyncHash *string `json:"sync_hash,omitempty"`
+
+	// ToolSources How the connector's tools are reached, one entry per source, by kind only: never a URL, a path or a credential. A custom connector made from an endpoint is mcp, one made from http is http.
+	ToolSources *[]ConnectorSource `json:"tool_sources,omitempty"`
 }
 
 // ConnectorAuditAction grant_created: a consent or a credentials write gave the connection a grant. grant_refreshed: the router renewed its credential. grant_revoked: the grant ended, because the provider refused or revoked it or the connection was deleted. token_export: the app's backend exported its access credential. proxy_call: a direct call went to the provider through the connection. tool_reapproved: the app's backend approved tools at the schema the provider lists now (POST .../tools/approve); tools names them.
@@ -10853,7 +10905,9 @@ type SyncAgentRequest_Plugins_Item struct {
 
 // SyncAgentResult defines model for SyncAgentResult.
 type SyncAgentResult struct {
-	Config AgentConfig `json:"config"`
+	// Changes What the sync added, changed or removed, sorted by kind and then name. A first sync adds each part of the directory. Empty when unchanged is true.
+	Changes *[]SyncChange `json:"changes,omitempty"`
+	Config  AgentConfig   `json:"config"`
 
 	// Unchanged True when the hash matched and nothing was written.
 	Unchanged bool `json:"unchanged"`
@@ -10861,6 +10915,24 @@ type SyncAgentResult struct {
 	// Warnings What was stored but will not work yet, such as a channel line the app has not connected.
 	Warnings *[]string `json:"warnings,omitempty"`
 }
+
+// SyncChange One part of an agent that a sync added, changed or removed.
+type SyncChange struct {
+	// Action What the sync did to the part.
+	Action SyncChangeAction `json:"action"`
+
+	// Kind setting for a field of the config, such as instructions or guardrail. skill, knowledge, knowledge_url and simulation for one item of skills/, knowledge/, knowledge/urls.yaml and simulations/.
+	Kind SyncChangeKind `json:"kind"`
+
+	// Name The setting as the config names it, the name of the skill or simulation, the source of the knowledge file, or the URL of the page.
+	Name string `json:"name"`
+}
+
+// SyncChangeAction What the sync did to the part.
+type SyncChangeAction string
+
+// SyncChangeKind setting for a field of the config, such as instructions or guardrail. skill, knowledge, knowledge_url and simulation for one item of skills/, knowledge/, knowledge/urls.yaml and simulations/.
+type SyncChangeKind string
 
 // TagKeySummary defines model for TagKeySummary.
 type TagKeySummary struct {

@@ -665,6 +665,14 @@ describe("Agent", () => {
         assert.equal("image" in bare, false, "a bare image: says nothing, as in Go and Python");
       });
 
+      it("sends agent.yaml's prompt_cache_ttl, and leaves the stored one when it names none", async () => {
+        const hour = await syncedFrom("name: jean\nmode: text\nprompt_cache_ttl: 1h\n");
+        const unsaid = await syncedFrom("name: jean\nmode: text\n");
+
+        assert.equal(hour["prompt_cache_ttl"], "1h");
+        assert.equal("prompt_cache_ttl" in unsaid, false, "a file that names none leaves the stored one");
+      });
+
       it("sends agent.yaml's tool groups as written, an empty list that removes them included", async () => {
         const grouped = await syncedFrom(
           [

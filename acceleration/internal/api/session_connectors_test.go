@@ -150,8 +150,8 @@ func (s *SessionConnectorsSuite) TestAStalePinNeverRunsAWriteAsARead() {
 // taking its api_key, with tool as its one tool.
 func (s *SessionConnectorsSuite) reviseHTTP(id string, tool core.HTTPTool) {
 	manifest := core.Manifest{ID: id, Name: "API", Schemes: []string{apikey.Name},
-		Endpoints: map[string]string{core.SourceKindHTTP: s.provider.URL + fakeprovider.PathAPI},
-		Sources:   []core.SourceRule{{Kind: core.SourceKindHTTP, Endpoint: core.SourceKindHTTP, HTTPTools: []core.HTTPTool{tool}}}}
+		Endpoints:   map[string]string{core.SourceKindHTTP: s.provider.URL + fakeprovider.PathAPI},
+		ToolSources: []core.SourceRule{{Kind: core.SourceKindHTTP, Endpoint: core.SourceKindHTTP, HTTPTools: []core.HTTPTool{tool}}}}
 	_, err := s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
 	s.Require().NoError(err)
 }
@@ -890,7 +890,7 @@ name: CRM
 endpoints:
   mcp: ` + provider.URL + fakeprovider.PathMCP + `
 schemes: [bearer]
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
 `

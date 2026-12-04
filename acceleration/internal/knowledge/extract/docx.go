@@ -63,14 +63,18 @@ func readDOCX(ctx context.Context, data []byte) (Document, error) {
 		return Document{}, err
 	}
 	parts := newMedia(archive)
-	reader := &wordReader{styles: styles, bullets: bullets, media: func(id string) []byte {
+	reader := &wordReader{writer: newWriter(ctx, DOCX), styles: styles, bullets: bullets, media: func(id string) []byte {
 		return parts.part(images[id])
 	}}
 	reader.numbered = bytes.Contains(body, []byte("lastRenderedPageBreak"))
 	if err := reader.read(ctx, body); err != nil {
 		return Document{}, unreadable(ctx, DOCX, err)
 	}
-	return Document{Pages: reader.pages(), Pictures: reader.pictures.kept}, nil
+	pages, err := reader.pages()
+	if err != nil {
+		return Document{}, err
+	}
+	return Document{Pages: pages, Pictures: reader.pictures.kept}, nil
 }
 
 // wordImages is where in the archive each picture the document names is kept, by the id it

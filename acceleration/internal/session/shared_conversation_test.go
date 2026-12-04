@@ -124,7 +124,7 @@ name: Inbox
 endpoints:
   mcp: https://inbox.invalid/mcp
 schemes: [none]
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
 `))

@@ -1810,7 +1810,7 @@ capture:
     from: token_response
     path: $.authed_user.id
 identity: [team_id, user_id]
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
 ` + extra
@@ -1898,7 +1898,7 @@ capture:
     path: $.email_verified
     optional: true
 identity: [sub]
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
 ` + extra))

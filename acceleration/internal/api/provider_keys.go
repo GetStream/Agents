@@ -84,7 +84,7 @@ func (s *Server) putProviderKey(ctx context.Context, request *putProviderKeyRequ
 		return nil, failure
 	}
 	if !providerkeys.Valid(sent.ApiKey) {
-		return nil, invalidRequest("api_key is up to 1024 characters, with no space, comma or control character")
+		return nil, invalidRequest("api_key is " + providerkeys.KeyShape)
 	}
 	if s.secrets == nil {
 		return nil, errNoProviderKeySealer
