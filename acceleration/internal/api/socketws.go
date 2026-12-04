@@ -42,7 +42,6 @@ var errSocketSampleRate = invalidRequest(fmt.Sprintf(
 // was its call, and stopping voice hung that call up.
 var errSocketVoiceEnded = invalidRequest("voice on a socket session cannot be started again once stopped: open a new socket")
 
-
 // openSocketSession holds a voice conversation over the socket itself rather than a call.
 //
 // The caller sends a `start` frame naming the session, the way POST /v1/agents/sessions
