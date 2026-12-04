@@ -191,6 +191,9 @@ type Event struct {
 	PendingWork      bool
 	Interrupted      bool
 	Error            string
+	// ErrorCode is the code of an error event's Error, for a program to branch on, such as
+	// insufficient_credits.
+	ErrorCode string
 	// Files are what a task_settled's code handed back, uploaded where the person can see
 	// them.
 	Files []Attachment
@@ -1359,6 +1362,7 @@ func eventOf(frame Frame) Event {
 		Interrupted:      frame.Bool("interrupted"),
 		PendingWork:      frame.Bool("pending_work"),
 		Error:            frame.String("error"),
+		ErrorCode:        frame.String("code"),
 		Frame:            frame,
 	}
 	event.ToolCall, _ = toolCallOf(frame)

@@ -33,6 +33,9 @@ class KnowledgeUrl:
         refresh_hours (int | Unset): How often the page is read again on its own, in hours. Absent means never.
         title (str | Unset): What the page is called: the title it was subscribed with, or what it called itself when it
             was last read.
+        error_code (str | Unset): The code of error, for a program to branch on: a code of the error envelope, such as
+            document_unreadable, insufficient_credits or unavailable (the router reads the page again at its next refresh).
+            Absent when error is absent, and for a page read before the router kept the code.
     """
 
     created_at: datetime.datetime
@@ -47,6 +50,7 @@ class KnowledgeUrl:
     last_indexed_at: datetime.datetime | None | Unset = UNSET
     refresh_hours: int | Unset = UNSET
     title: str | Unset = UNSET
+    error_code: str | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -80,6 +84,8 @@ class KnowledgeUrl:
 
         title = self.title
 
+        error_code = self.error_code
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -103,6 +109,8 @@ class KnowledgeUrl:
             field_dict["refresh_hours"] = refresh_hours
         if title is not UNSET:
             field_dict["title"] = title
+        if error_code is not UNSET:
+            field_dict["error_code"] = error_code
 
         return field_dict
 
@@ -148,6 +156,8 @@ class KnowledgeUrl:
 
         title = d.pop("title", UNSET)
 
+        error_code = d.pop("error_code", UNSET)
+
         knowledge_url = cls(
             created_at=created_at,
             id=id,
@@ -161,6 +171,7 @@ class KnowledgeUrl:
             last_indexed_at=last_indexed_at,
             refresh_hours=refresh_hours,
             title=title,
+            error_code=error_code,
         )
 
         knowledge_url.additional_properties = d

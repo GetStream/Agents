@@ -47,6 +47,9 @@ class IndexedKnowledgeDocument:
         text (str | Unset): The document as it was last posted, or as its file was read: Markdown, each page of a file
             opening with an <!-- page N --> comment. Only reading one document fills it in, and one written before its text
             was kept has none.
+        error_code (str | Unset): The code of error, for a program to branch on: a code of the error envelope, such as
+            document_unreadable, document_too_large, insufficient_credits or unavailable (the router reads the file again).
+            Absent when error is absent, and for a document written before the router kept the code.
     """
 
     bytes_: int
@@ -61,6 +64,7 @@ class IndexedKnowledgeDocument:
     updated_at: datetime.datetime
     error: str | Unset = UNSET
     text: str | Unset = UNSET
+    error_code: str | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -88,6 +92,8 @@ class IndexedKnowledgeDocument:
 
         text = self.text
 
+        error_code = self.error_code
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -108,6 +114,8 @@ class IndexedKnowledgeDocument:
             field_dict["error"] = error
         if text is not UNSET:
             field_dict["text"] = text
+        if error_code is not UNSET:
+            field_dict["error_code"] = error_code
 
         return field_dict
 
@@ -138,6 +146,8 @@ class IndexedKnowledgeDocument:
 
         text = d.pop("text", UNSET)
 
+        error_code = d.pop("error_code", UNSET)
+
         indexed_knowledge_document = cls(
             bytes_=bytes_,
             content_type=content_type,
@@ -151,6 +161,7 @@ class IndexedKnowledgeDocument:
             updated_at=updated_at,
             error=error,
             text=text,
+            error_code=error_code,
         )
 
         indexed_knowledge_document.additional_properties = d

@@ -1317,6 +1317,9 @@ pub struct AgentResponse {
     pub created_at: ::std::string::String,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub error: ::std::option::Option<::std::string::String>,
+    ///The code of error, for a program to branch on: a code of the error envelope, such as model_failed or insufficient_credits. Absent when error is absent, and for a turn recorded before the router kept the code.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub error_code: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub finished_at: ::std::option::Option<::std::string::String>,
     pub id: ::std::string::String,
@@ -7388,6 +7391,9 @@ pub struct IndexedKnowledgeDocument {
     ///Why the uploaded file could not be read, why the passages of posted text could not all be written, that the document's removal did not finish, or that a read of a removed document of its source may have written over its passages, written for whoever sent it. Set while a read that failed is tried again or the file's passages are written again because another write or a removal met them, and once it has failed for good.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub error: ::std::option::Option<::std::string::String>,
+    ///The code of error, for a program to branch on: a code of the error envelope, such as document_unreadable, document_too_large, insufficient_credits or unavailable (the router reads the file again). Absent when error is absent, and for a document written before the router kept the code.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub error_code: ::std::option::Option<::std::string::String>,
     pub id: ::std::string::String,
     pub namespace: ::std::string::String,
     ///How many pages the uploaded file has. 0 for text, and for a file without pages, such as a spreadsheet.
@@ -7646,6 +7652,9 @@ pub struct KnowledgeUrl {
     ///Why the last read failed. Empty otherwise.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub error: ::std::option::Option<::std::string::String>,
+    ///The code of error, for a program to branch on: a code of the error envelope, such as document_unreadable, insufficient_credits or unavailable (the router reads the page again at its next refresh). Absent when error is absent, and for a page read before the router kept the code.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub error_code: ::std::option::Option<::std::string::String>,
     pub id: ::std::string::String,
     ///When it was last read successfully. Absent means never, which is what separates a page that has never worked from one that worked and has since broken.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -12619,6 +12628,9 @@ pub struct SimulationCase {
     pub ended: ::std::option::Option<SimulationCaseEnded>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub error: ::std::option::Option<::std::string::String>,
+    ///The code of error, for a program to branch on: a code of the error envelope, such as model_failed, not_configured or insufficient_credits. Absent when error is absent, and for a conversation recorded before the router kept the code.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub error_code: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub finished_at: ::std::option::Option<::std::string::String>,
     pub id: ::std::string::String,
@@ -12997,6 +13009,9 @@ pub struct SimulationRun {
     pub conversations: ::std::option::Option<::std::vec::Vec<SimulationCase>>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub error: ::std::option::Option<::std::string::String>,
+    ///The code of error, for a program to branch on: a code of the error envelope, such as internal_error or unavailable (the router that held the run stopped: run it again). Absent when error is absent, and for a run recorded before the router kept the code.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub error_code: ::std::option::Option<::std::string::String>,
     pub failed: i64,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub finished_at: ::std::option::Option<::std::string::String>,
@@ -13251,6 +13266,9 @@ pub struct Speech {
     pub created_at: ::std::string::String,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub error: ::std::option::Option<::std::string::String>,
+    ///The code of error, for a program to branch on: a code of the error envelope, such as invalid_request (the request is the caller's to correct), model_failed or insufficient_credits. Absent when error is absent, and for a job recorded before the router kept the code.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub error_code: ::std::option::Option<::std::string::String>,
     ///What the audio is encoded as, which is what was asked for.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub format: ::std::option::Option<::std::string::String>,
@@ -14854,6 +14872,9 @@ pub struct Transcription {
     ///Why the job failed, if it did.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub error: ::std::option::Option<::std::string::String>,
+    ///The code of error, for a program to branch on: a code of the error envelope, such as invalid_request (the request is the caller's to correct), model_failed or insufficient_credits. Absent when error is absent, and for a job recorded before the router kept the code.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub error_code: ::std::option::Option<::std::string::String>,
     pub id: ::std::string::String,
     ///What was spoken, whether it was asked for or detected.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -15738,6 +15759,9 @@ pub struct VoiceBinding {
     ///Why the provider would not take the recordings, when it would not.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub error: ::std::option::Option<::std::string::String>,
+    ///The code of error, for a program to branch on: a code of the error envelope, such as model_failed. Absent when error is absent, and for a binding written before the router kept the code.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub error_code: ::std::option::Option<::std::string::String>,
     ///What this provider calls the voice.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub external_id: ::std::option::Option<::std::string::String>,

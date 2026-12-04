@@ -35,6 +35,9 @@ class Speech:
             inline instead.
         voice (str | Unset): The voice it was spoken in, as the provider knows it, which is the provider's default when
             none was asked for. Absent when the provider cannot say.
+        error_code (str | Unset): The code of error, for a program to branch on: a code of the error envelope, such as
+            invalid_request (the request is the caller's to correct), model_failed or insufficient_credits. Absent when
+            error is absent, and for a job recorded before the router kept the code.
     """
 
     created_at: datetime.datetime
@@ -51,6 +54,7 @@ class Speech:
     provider: str | Unset = UNSET
     url: str | Unset = UNSET
     voice: str | Unset = UNSET
+    error_code: str | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -84,6 +88,8 @@ class Speech:
 
         voice = self.voice
 
+        error_code = self.error_code
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -114,6 +120,8 @@ class Speech:
             field_dict["url"] = url
         if voice is not UNSET:
             field_dict["voice"] = voice
+        if error_code is not UNSET:
+            field_dict["error_code"] = error_code
 
         return field_dict
 
@@ -153,6 +161,8 @@ class Speech:
 
         voice = d.pop("voice", UNSET)
 
+        error_code = d.pop("error_code", UNSET)
+
         speech = cls(
             created_at=created_at,
             id=id,
@@ -168,6 +178,7 @@ class Speech:
             provider=provider,
             url=url,
             voice=voice,
+            error_code=error_code,
         )
 
         speech.additional_properties = d

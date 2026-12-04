@@ -317,6 +317,7 @@ final class AgentResponse {
     this.branch,
     required this.createdAt,
     this.error,
+    this.errorCode,
     this.finishedAt,
     required this.id,
     this.parentResponseId,
@@ -337,6 +338,10 @@ final class AgentResponse {
       error: switch (json['error']) {
         null => null,
         final Object value => _string(value, 'AgentResponse.error'),
+      },
+      errorCode: switch (json['error_code']) {
+        null => null,
+        final Object value => _string(value, 'AgentResponse.error_code'),
       },
       finishedAt: switch (json['finished_at']) {
         null => null,
@@ -363,6 +368,7 @@ final class AgentResponse {
   final ResponseBranch? branch;
   final DateTime createdAt;
   final String? error;
+  final String? errorCode;
   final DateTime? finishedAt;
   final String id;
   final String? parentResponseId;
@@ -375,6 +381,7 @@ final class AgentResponse {
     if (branch case final value?) 'branch': value.toJson(),
     'created_at': createdAt.toUtc().toIso8601String(),
     'error': ?error,
+    'error_code': ?errorCode,
     if (finishedAt case final value?) 'finished_at': value.toUtc().toIso8601String(),
     'id': id,
     'parent_response_id': ?parentResponseId,

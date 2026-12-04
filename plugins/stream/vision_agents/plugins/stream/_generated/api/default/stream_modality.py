@@ -135,11 +135,13 @@ def sync_detailed(
     allows it, `frame` with an `image_url` for a model that sees, `tool_result` with `tool_call_id` and
     `output` or `error`, and `interrupt` with an optional `played_ms` saying how much of the reply the
     listener heard. What the routed model cannot do is refused with an `error` frame rather than
-    dropped. All four report failures as `error` frames and end with `closed`. A refusal about money
-    also carries `code` and `error_type`, as an HTTP request is refused: `account_suspended`
-    (`permission`) for any model, and `insufficient_credits`, `system_limit_reached` or
-    `spend_limit_reached` (`payment_required`) for a model that costs money, while one that costs
-    nothing is still served; the socket then closes with 1008.
+    dropped. All four report failures as `error` frames and end with `closed`. Every `error` frame
+    carries `error`, the message, `code`, `error_type` and `doc_url`, as an HTTP request is refused: a
+    failed model is `model_failed` (`unavailable`), any other failure of the router `internal_error`
+    (`internal`), and a refusal about money `account_suspended` (`permission`) for any model, and
+    `insufficient_credits`, `system_limit_reached` or `spend_limit_reached` (`payment_required`) for a
+    model that costs money, while one that costs nothing is still served; the socket then closes with
+    1008. A socket that closes on a failure gives the failure's `code` as the close reason.
     A server-side caller is told what each unit cost and when its organization's credit runs low; an end
     user's device is told neither. A settled `transcript`, a `synthesis_complete` and a `complete` carry
     `cost_micros`, what that turn, utterance or response cost in millionths of a dollar. What is
@@ -247,11 +249,13 @@ def sync(
     allows it, `frame` with an `image_url` for a model that sees, `tool_result` with `tool_call_id` and
     `output` or `error`, and `interrupt` with an optional `played_ms` saying how much of the reply the
     listener heard. What the routed model cannot do is refused with an `error` frame rather than
-    dropped. All four report failures as `error` frames and end with `closed`. A refusal about money
-    also carries `code` and `error_type`, as an HTTP request is refused: `account_suspended`
-    (`permission`) for any model, and `insufficient_credits`, `system_limit_reached` or
-    `spend_limit_reached` (`payment_required`) for a model that costs money, while one that costs
-    nothing is still served; the socket then closes with 1008.
+    dropped. All four report failures as `error` frames and end with `closed`. Every `error` frame
+    carries `error`, the message, `code`, `error_type` and `doc_url`, as an HTTP request is refused: a
+    failed model is `model_failed` (`unavailable`), any other failure of the router `internal_error`
+    (`internal`), and a refusal about money `account_suspended` (`permission`) for any model, and
+    `insufficient_credits`, `system_limit_reached` or `spend_limit_reached` (`payment_required`) for a
+    model that costs money, while one that costs nothing is still served; the socket then closes with
+    1008. A socket that closes on a failure gives the failure's `code` as the close reason.
     A server-side caller is told what each unit cost and when its organization's credit runs low; an end
     user's device is told neither. A settled `transcript`, a `synthesis_complete` and a `complete` carry
     `cost_micros`, what that turn, utterance or response cost in millionths of a dollar. What is
@@ -354,11 +358,13 @@ async def asyncio_detailed(
     allows it, `frame` with an `image_url` for a model that sees, `tool_result` with `tool_call_id` and
     `output` or `error`, and `interrupt` with an optional `played_ms` saying how much of the reply the
     listener heard. What the routed model cannot do is refused with an `error` frame rather than
-    dropped. All four report failures as `error` frames and end with `closed`. A refusal about money
-    also carries `code` and `error_type`, as an HTTP request is refused: `account_suspended`
-    (`permission`) for any model, and `insufficient_credits`, `system_limit_reached` or
-    `spend_limit_reached` (`payment_required`) for a model that costs money, while one that costs
-    nothing is still served; the socket then closes with 1008.
+    dropped. All four report failures as `error` frames and end with `closed`. Every `error` frame
+    carries `error`, the message, `code`, `error_type` and `doc_url`, as an HTTP request is refused: a
+    failed model is `model_failed` (`unavailable`), any other failure of the router `internal_error`
+    (`internal`), and a refusal about money `account_suspended` (`permission`) for any model, and
+    `insufficient_credits`, `system_limit_reached` or `spend_limit_reached` (`payment_required`) for a
+    model that costs money, while one that costs nothing is still served; the socket then closes with
+    1008. A socket that closes on a failure gives the failure's `code` as the close reason.
     A server-side caller is told what each unit cost and when its organization's credit runs low; an end
     user's device is told neither. A settled `transcript`, a `synthesis_complete` and a `complete` carry
     `cost_micros`, what that turn, utterance or response cost in millionths of a dollar. What is
@@ -464,11 +470,13 @@ async def asyncio(
     allows it, `frame` with an `image_url` for a model that sees, `tool_result` with `tool_call_id` and
     `output` or `error`, and `interrupt` with an optional `played_ms` saying how much of the reply the
     listener heard. What the routed model cannot do is refused with an `error` frame rather than
-    dropped. All four report failures as `error` frames and end with `closed`. A refusal about money
-    also carries `code` and `error_type`, as an HTTP request is refused: `account_suspended`
-    (`permission`) for any model, and `insufficient_credits`, `system_limit_reached` or
-    `spend_limit_reached` (`payment_required`) for a model that costs money, while one that costs
-    nothing is still served; the socket then closes with 1008.
+    dropped. All four report failures as `error` frames and end with `closed`. Every `error` frame
+    carries `error`, the message, `code`, `error_type` and `doc_url`, as an HTTP request is refused: a
+    failed model is `model_failed` (`unavailable`), any other failure of the router `internal_error`
+    (`internal`), and a refusal about money `account_suspended` (`permission`) for any model, and
+    `insufficient_credits`, `system_limit_reached` or `spend_limit_reached` (`payment_required`) for a
+    model that costs money, while one that costs nothing is still served; the socket then closes with
+    1008. A socket that closes on a failure gives the failure's `code` as the close reason.
     A server-side caller is told what each unit cost and when its organization's credit runs low; an end
     user's device is told neither. A settled `transcript`, a `synthesis_complete` and a `complete` carry
     `cost_micros`, what that turn, utterance or response cost in millionths of a dollar. What is

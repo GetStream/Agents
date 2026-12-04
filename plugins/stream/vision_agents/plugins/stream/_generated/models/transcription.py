@@ -40,6 +40,9 @@ class Transcription:
         summary (str | Unset):
         text (str | Unset): The whole transcript as prose.
         words (list[TranscriptWord] | Unset): Present when word-level timestamps were asked for.
+        error_code (str | Unset): The code of error, for a program to branch on: a code of the error envelope, such as
+            invalid_request (the request is the caller's to correct), model_failed or insufficient_credits. Absent when
+            error is absent, and for a job recorded before the router kept the code.
     """
 
     created_at: datetime.datetime
@@ -58,6 +61,7 @@ class Transcription:
     summary: str | Unset = UNSET
     text: str | Unset = UNSET
     words: list[TranscriptWord] | Unset = UNSET
+    error_code: str | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -107,6 +111,8 @@ class Transcription:
                 words_item = words_item_data.to_dict()
                 words.append(words_item)
 
+        error_code = self.error_code
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -141,6 +147,8 @@ class Transcription:
             field_dict["text"] = text
         if words is not UNSET:
             field_dict["words"] = words
+        if error_code is not UNSET:
+            field_dict["error_code"] = error_code
 
         return field_dict
 
@@ -201,6 +209,8 @@ class Transcription:
 
                 words.append(words_item)
 
+        error_code = d.pop("error_code", UNSET)
+
         transcription = cls(
             created_at=created_at,
             id=id,
@@ -218,6 +228,7 @@ class Transcription:
             summary=summary,
             text=text,
             words=words,
+            error_code=error_code,
         )
 
         transcription.additional_properties = d

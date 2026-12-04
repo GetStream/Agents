@@ -31,6 +31,8 @@ final readonly class IndexedKnowledgeDocument
         public ?string $error = null,
         // The document as it was last posted, or as its file was read: Markdown, each page of a file opening with an...
         public ?string $text = null,
+        // The code of error, for a program to branch on: a code of the error envelope, such as document_unreadable, d...
+        public ?string $errorCode = null,
     ) {
     }
 
@@ -52,6 +54,7 @@ final readonly class IndexedKnowledgeDocument
             updatedAt: Json::date($data, 'updated_at'),
             error: array_key_exists('error', $data) && $data['error'] !== null ? Json::string($data, 'error') : null,
             text: array_key_exists('text', $data) && $data['text'] !== null ? Json::string($data, 'text') : null,
+            errorCode: array_key_exists('error_code', $data) && $data['error_code'] !== null ? Json::string($data, 'error_code') : null,
         );
     }
 
@@ -78,6 +81,9 @@ final readonly class IndexedKnowledgeDocument
         }
         if ($this->text !== null) {
             $out['text'] = $this->text;
+        }
+        if ($this->errorCode !== null) {
+            $out['error_code'] = $this->errorCode;
         }
         return $out;
     }

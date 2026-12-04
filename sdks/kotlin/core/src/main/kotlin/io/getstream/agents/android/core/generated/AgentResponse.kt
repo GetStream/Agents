@@ -44,6 +44,7 @@ import kotlinx.serialization.encoding.Encoder
  * @param status cancelled is a turn the caller interrupted, which is a different thing from one that failed: nothing went wrong, and what had already been said still counts. refused is a turn the prompt injection screen refused: a rewind or a fork carries what it asked forward as withheld.
  * @param branch 
  * @param error 
+ * @param errorCode The code of error, for a program to branch on: a code of the error envelope, such as model_failed or insufficient_credits. Absent when error is absent, and for a turn recorded before the router kept the code.
  * @param finishedAt 
  * @param parentResponseId The response this one was answered after, absent for a session's first.
  * @param rewoundTo 
@@ -71,6 +72,10 @@ internal data class AgentResponse (
 
     @SerialName(value = "error")
     val error: kotlin.String? = null,
+
+    /* The code of error, for a program to branch on: a code of the error envelope, such as model_failed or insufficient_credits. Absent when error is absent, and for a turn recorded before the router kept the code. */
+    @SerialName(value = "error_code")
+    val errorCode: kotlin.String? = null,
 
     @SerialName(value = "finished_at")
     val finishedAt: kotlin.String? = null,

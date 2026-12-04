@@ -1843,6 +1843,12 @@ namespace GetStream.VisionAgents.Models
         [System.Text.Json.Serialization.JsonPropertyName("error")]
         public string? Error { get; set; } = default!;
 
+        /// <summary>
+        /// The code of error, for a program to branch on: a code of the error envelope, such as model_failed or insufficient_credits. Absent when error is absent, and for a turn recorded before the router kept the code.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("error_code")]
+        public string? ErrorCode { get; set; } = default!;
+
         [System.Text.Json.Serialization.JsonPropertyName("finished_at")]
         public System.DateTimeOffset? FinishedAt { get; set; } = default!;
 
@@ -8818,6 +8824,12 @@ namespace GetStream.VisionAgents.Models
         [System.Text.Json.Serialization.JsonPropertyName("error")]
         public string? Error { get; set; } = default!;
 
+        /// <summary>
+        /// The code of error, for a program to branch on: a code of the error envelope, such as document_unreadable, document_too_large, insufficient_credits or unavailable (the router reads the file again). Absent when error is absent, and for a document written before the router kept the code.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("error_code")]
+        public string? ErrorCode { get; set; } = default!;
+
         [System.Text.Json.Serialization.JsonPropertyName("id")]
         public string Id { get; set; } = default!;
 
@@ -9092,6 +9104,12 @@ namespace GetStream.VisionAgents.Models
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("error")]
         public string? Error { get; set; } = default!;
+
+        /// <summary>
+        /// The code of error, for a program to branch on: a code of the error envelope, such as document_unreadable, insufficient_credits or unavailable (the router reads the page again at its next refresh). Absent when error is absent, and for a page read before the router kept the code.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("error_code")]
+        public string? ErrorCode { get; set; } = default!;
 
         [System.Text.Json.Serialization.JsonPropertyName("id")]
         public string Id { get; set; } = default!;
@@ -14871,6 +14889,12 @@ namespace GetStream.VisionAgents.Models
         [System.Text.Json.Serialization.JsonPropertyName("error")]
         public string? Error { get; set; } = default!;
 
+        /// <summary>
+        /// The code of error, for a program to branch on: a code of the error envelope, such as model_failed, not_configured or insufficient_credits. Absent when error is absent, and for a conversation recorded before the router kept the code.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("error_code")]
+        public string? ErrorCode { get; set; } = default!;
+
         [System.Text.Json.Serialization.JsonPropertyName("finished_at")]
         public System.DateTimeOffset? FinishedAt { get; set; } = default!;
 
@@ -15160,6 +15184,12 @@ namespace GetStream.VisionAgents.Models
         [System.Text.Json.Serialization.JsonPropertyName("error")]
         public string? Error { get; set; } = default!;
 
+        /// <summary>
+        /// The code of error, for a program to branch on: a code of the error envelope, such as internal_error or unavailable (the router that held the run stopped: run it again). Absent when error is absent, and for a run recorded before the router kept the code.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("error_code")]
+        public string? ErrorCode { get; set; } = default!;
+
         [System.Text.Json.Serialization.JsonPropertyName("failed")]
         public int Failed { get; set; } = default!;
 
@@ -15428,6 +15458,12 @@ namespace GetStream.VisionAgents.Models
 
         [System.Text.Json.Serialization.JsonPropertyName("error")]
         public string? Error { get; set; } = default!;
+
+        /// <summary>
+        /// The code of error, for a program to branch on: a code of the error envelope, such as invalid_request (the request is the caller's to correct), model_failed or insufficient_credits. Absent when error is absent, and for a job recorded before the router kept the code.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("error_code")]
+        public string? ErrorCode { get; set; } = default!;
 
         /// <summary>
         /// What the audio is encoded as, which is what was asked for.
@@ -17347,6 +17383,12 @@ namespace GetStream.VisionAgents.Models
         [System.Text.Json.Serialization.JsonPropertyName("error")]
         public string? Error { get; set; } = default!;
 
+        /// <summary>
+        /// The code of error, for a program to branch on: a code of the error envelope, such as invalid_request (the request is the caller's to correct), model_failed or insufficient_credits. Absent when error is absent, and for a job recorded before the router kept the code.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("error_code")]
+        public string? ErrorCode { get; set; } = default!;
+
         [System.Text.Json.Serialization.JsonPropertyName("id")]
         public string Id { get; set; } = default!;
 
@@ -18861,6 +18903,12 @@ namespace GetStream.VisionAgents.Models
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("error")]
         public string? Error { get; set; } = default!;
+
+        /// <summary>
+        /// The code of error, for a program to branch on: a code of the error envelope, such as model_failed. Absent when error is absent, and for a binding written before the router kept the code.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("error_code")]
+        public string? ErrorCode { get; set; } = default!;
 
         /// <summary>
         /// What this provider calls the voice.
