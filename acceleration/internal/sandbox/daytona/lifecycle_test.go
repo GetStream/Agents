@@ -22,7 +22,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox/daytona/daytonatest"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv/parallel"
 )
 
 // told is what a sandbox told its meter, in order.
@@ -81,7 +81,7 @@ type LifecycleSuite struct {
 }
 
 func TestLifecycleSuite(t *testing.T) {
-	testenv.RunParallelSuite(t, 8, func(worker int) *LifecycleSuite { return &LifecycleSuite{workerID: worker} })
+	parallel.RunParallelSuite(t, 8, func(worker int) *LifecycleSuite { return &LifecycleSuite{workerID: worker} })
 }
 
 func (s *LifecycleSuite) SetupTest() {

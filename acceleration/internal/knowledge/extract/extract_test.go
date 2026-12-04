@@ -2377,7 +2377,13 @@ func (s *ExtractSuite) TestAWideTableOfTwoColumnsReadsWithinItsDeadline() {
 	body := `<w:tbl><w:tr>` + strings.Repeat(`<w:tc/>`, width) + `<w:tc><w:p>x</w:p></w:tc></w:tr>` +
 		strings.Repeat(`<w:tr/>`, rows) + `<w:tr><w:tc><w:p>end</w:p></w:tc></w:tr></w:tbl>`
 	data := s.rezip(s.fixture("handbook.docx"), map[string][]byte{"word/document.xml": []byte(`<w:document><w:body>` + body + `</w:body></w:document>`)})
-	extractor := New(Options{Timeout: 10 * time.Second})
+	timeout := 10 * time.Second
+	if raceDetector {
+		// -race slows parsing a million XML tokens ~15x; keep the linear-time bound without
+		// flaking under parallel package load.
+		timeout = 30 * time.Second
+	}
+	extractor := New(Options{Timeout: timeout})
 	defer extractor.Close()
 
 	read, err := extractor.Extract(context.Background(), "wide.docx", data)

@@ -42,7 +42,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sttrouter"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv/parallel"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/ttsrouter"
 )
@@ -1098,7 +1098,7 @@ type AgentSuite struct {
 }
 
 func TestAgentSuite(t *testing.T) {
-	testenv.RunParallelSuite(t, 8, func(int) *AgentSuite { return new(AgentSuite) })
+	parallel.RunParallelSuite(t, 8, func(int) *AgentSuite { return new(AgentSuite) })
 }
 
 func (s *AgentSuite) SequentialTests() map[string]bool {

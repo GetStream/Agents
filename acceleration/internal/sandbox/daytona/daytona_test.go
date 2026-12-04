@@ -22,7 +22,7 @@ import (
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv/parallel"
 )
 
 // platform stands in for Daytona so the wire contract can be tested without a key.
@@ -540,7 +540,7 @@ type DaytonaSuite struct {
 }
 
 func TestDaytonaSuite(t *testing.T) {
-	testenv.RunParallelSuite(t, 8, func(int) *DaytonaSuite { return new(DaytonaSuite) })
+	parallel.RunParallelSuite(t, 8, func(int) *DaytonaSuite { return new(DaytonaSuite) })
 }
 
 func (s *DaytonaSuite) SequentialTests() map[string]bool {

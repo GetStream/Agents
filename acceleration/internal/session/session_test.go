@@ -35,7 +35,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stsrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sttrouter"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv/parallel"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/ttsrouter"
 )
@@ -528,7 +528,7 @@ func TestSessionSuite(t *testing.T) {
 	t.Cleanup(func() {
 		hangupTimeout, inboundStartTimeout, outboundStartTimeout = hangup, answered, placed
 	})
-	testenv.RunParallelSuite(t, 8, func(int) *SessionSuite { return new(SessionSuite) })
+	parallel.RunParallelSuite(t, 8, func(int) *SessionSuite { return new(SessionSuite) })
 }
 
 func (s *SessionSuite) SequentialTests() map[string]bool {
