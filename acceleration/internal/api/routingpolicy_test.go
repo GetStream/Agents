@@ -212,6 +212,8 @@ func TestRoutingPolicySuite(t *testing.T) {
 }
 
 func (s *RoutingPolicySuite) SetupSuite() {
+	s.logged = &lockedLog{}
+	s.logs = s.logged
 	s.setUp()
 	s.otherWorkers = dispatch.NewPool()
 	s.other, _, s.otherSessions = s.otherNodeHolding(s.otherWorkers, s.sealer, slog.New(slog.DiscardHandler))
