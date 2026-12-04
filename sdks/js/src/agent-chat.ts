@@ -90,7 +90,7 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
   /**
    * The conversation, as one value: its messages, each reply's thinking, what the agent is
    * doing and the session it is held in. Follow a part of it with `subscribeWithSelector`, or
-   * in React with `useAgentChatState`.
+   * in React with `useStateStore` of the `/react` entry.
    */
   readonly state: StateStore<AgentChatState<M>>;
 
@@ -544,7 +544,9 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
         since: state.failure?.at ?? 0,
         unkept: session.conversationId
           ? undefined
-          : new TurnMessages(state.session.user_id, (message) => void this.think(message)),
+          : // A waiting call is shown to the person signed in, as a kept reply's step is: the
+            // session's own user_id is the name the agent joined the call as.
+            new TurnMessages(session.openedAs || state.session.user_id, (message) => void this.think(message)),
         connection: state.connection,
       };
     }

@@ -332,9 +332,9 @@ func (b *Bridge) writeQueued(ctx context.Context, message store.ChannelInbound) 
 }
 
 // forwardUnanswered hands a given-up message's delivery to the customer's event destinations of
-// unhandled events (Options.Unanswered), for store.ChannelInbounds.Fail to call: only the first
+// unhandled events (Options.Unhandled), for store.ChannelInbounds.Fail to call: only the first
 // given-up message of a delivery whose forward is queued does, so two of them are one forward.
-// Nil without Options.Unanswered.
+// Nil without Options.Unhandled.
 func (b *Bridge) forwardUnanswered(message store.ChannelInbound) func(context.Context) error {
 	if b.unanswered == nil || message.Forward == nil {
 		return nil
@@ -347,7 +347,7 @@ func (b *Bridge) forwardUnanswered(message store.ChannelInbound) func(context.Co
 		event.HeadersUntil = *message.Forward.HeadersUntil
 	}
 	return func(ctx context.Context) error {
-		err := b.unanswered(ctx, event)
+		err := b.unanswered.Enqueue(ctx, event)
 		if err != nil {
 			b.logger.Error("could not forward a delivery no agent got", "connector", message.ConnectorID,
 				"app_id", message.CustomerID, "error", err)

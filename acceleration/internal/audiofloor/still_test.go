@@ -244,3 +244,15 @@ func (s *PausesSuite) firstCheck() time.Duration {
 	first, _, _ := s.transcriber.checkTimes()
 	return first
 }
+
+// newUtteranceLocked must invalidate t.still so a stale checkHeld from an ended utterance
+// cannot fire during quiet frames and rewind t.start/t.ended or emit a duplicate ruling.
+func (s *PausesSuite) TestNewUtteranceInvalidatesStaleCheckHeld() {
+	s.transcriber.mu.Lock()
+	s.transcriber.still = stillWords{utterance: 1, inFlight: true}
+	s.transcriber.newUtteranceLocked()
+	utterance, inFlight := s.transcriber.still.utterance, s.transcriber.still.inFlight
+	s.transcriber.mu.Unlock()
+	s.Zero(utterance, "newUtteranceLocked must clear still.utterance")
+	s.False(inFlight, "newUtteranceLocked must clear still.inFlight")
+}

@@ -23,6 +23,6 @@ endpoints:
 # «Bearer Token»: the bearer scheme (RFC 6750 section 2.1). A Developer Platform API key
 # has no OAuth client, scopes or refresh, and names no account.
 schemes: [bearer]
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp

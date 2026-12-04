@@ -515,7 +515,7 @@ func (r *Runner) hold(
 ) (transport, error) {
 	spec := r.spec(simulation, config, kase)
 	if simulation.Mode == store.SimulationAudio {
-		return r.converse(ctx, spec, simulation, kase)
+		return r.converse(ctx, spec, simulation)
 	}
 	return r.speak(ctx, spec)
 }

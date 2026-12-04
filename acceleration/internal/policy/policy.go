@@ -40,6 +40,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/publish"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -108,14 +109,14 @@ type Settings struct {
 	// Now says which UTC day and month the spend hard limit and budgets are counted in;
 	// time.Now.
 	Now func() time.Time
-	// Notified is called once a warning that an organization's credit is running out has been
-	// queued for its stream destinations, so whatever sends them looks at once. Nil leaves them
-	// to its next look.
-	Notified func()
-	// LimitHit is told of every refusal of an organization at its credit, Stream's spend hard
+	// BalanceNotices takes the warnings that an organization's credit is running out
+	// (NewBalanceNotices). Nil warns nobody, which only tests do: cmd/router sets it whenever
+	// there is a store, and New refuses to run without one.
+	BalanceNotices publish.Enqueuer[BalanceWarning]
+	// LimitHits is told of every refusal of an organization at its credit, Stream's spend hard
 	// limit or its own spend limits, and in shadow of every one that would have been, on the
 	// admission's goroutine: it must not block. Nil tells nobody.
-	LimitHit func(LimitHit)
+	LimitHits publish.Publisher[LimitHit]
 }
 
 // LimitHit is an organization refused at a money limit, or one that would have been in shadow.

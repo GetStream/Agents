@@ -76,15 +76,15 @@ func (s *OpenAISuite) TestAnEffortTheModelDoesNotAcceptIsRefused() {
 func (s *OpenAISuite) TestAModelIsRecognisedByItsFamily() {
 	// A dated snapshot is the same model, so it accepts the same efforts.
 	s.Equal(modelCapabilities["gpt-5.6"].ReasoningEfforts,
-		capabilitiesFor("gpt-5.6-sol-2026-02-11").ReasoningEfforts)
-	s.Equal(fallbackCapabilities, capabilitiesFor("some-future-model"))
+		CapabilitiesFor("gpt-5.6-sol-2026-02-11").ReasoningEfforts)
+	s.Equal(fallbackCapabilities, CapabilitiesFor("some-future-model"))
 }
 
 func (s *OpenAISuite) TestAModelAcceptsImages() {
-	s.Contains(capabilitiesFor("gpt-5.6-luna").InputModalities, "image")
-	s.Contains(capabilitiesFor("gpt-5.5-chat").InputModalities, "image")
-	s.Contains(capabilitiesFor("gpt-6-luna").InputModalities, "image")
-	s.Contains(capabilitiesFor("gpt-6-astra").InputModalities, "image")
+	s.Contains(CapabilitiesFor("gpt-5.6-luna").InputModalities, "image")
+	s.Contains(CapabilitiesFor("gpt-5.5-chat").InputModalities, "image")
+	s.Contains(CapabilitiesFor("gpt-6-luna").InputModalities, "image")
+	s.Contains(CapabilitiesFor("gpt-6-astra").InputModalities, "image")
 }
 
 func (s *OpenAISuite) TestGPT6LunaSolAndTerraCanBeToldNotToThink() {

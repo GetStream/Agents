@@ -80,12 +80,16 @@ type Manifest struct {
 	Scopes      ScopePolicy       `yaml:"scopes,omitempty" json:"scopes,omitzero"`
 	// Identity names the inputs and captured values that make the account id, in order,
 	// joined by ":". Empty means the provider gives no id and the account stays unverified.
-	Identity  []string            `yaml:"identity,omitempty" json:"identity,omitempty"`
-	Capture   []CaptureRule       `yaml:"capture,omitempty" json:"capture,omitempty"`
-	Refresh   RefreshPolicy       `yaml:"refresh,omitempty" json:"refresh,omitzero"`
-	RateLimit RateLimitRule       `yaml:"rate_limit,omitempty" json:"rate_limit,omitzero"`
-	Sources   []SourceRule        `yaml:"sources,omitempty" json:"sources,omitempty"`
-	Hooks     map[string]HookName `yaml:"hooks,omitempty" json:"hooks,omitempty"`
+	Identity  []string      `yaml:"identity,omitempty" json:"identity,omitempty"`
+	Capture   []CaptureRule `yaml:"capture,omitempty" json:"capture,omitempty"`
+	Refresh   RefreshPolicy `yaml:"refresh,omitempty" json:"refresh,omitzero"`
+	RateLimit RateLimitRule `yaml:"rate_limit,omitempty" json:"rate_limit,omitzero"`
+	// ToolSources are where the connector's tools come from. A manifest file names them
+	// tool_sources, and a stored definition keeps the JSON key sources, its old name, so a build
+	// from before the rename, an older pod in a rolling deploy or a rollback, still reads every
+	// row. Each decoder also takes the other name (UnmarshalYAML, UnmarshalJSON).
+	ToolSources []SourceRule        `yaml:"tool_sources,omitempty" json:"sources,omitempty"`
+	Hooks       map[string]HookName `yaml:"hooks,omitempty" json:"hooks,omitempty"`
 	// OwnerEmail makes the first consent of a user-owned connection sign in as its owner: the
 	// email captured from the id_token must be the one the app's backend last said that user
 	// signs in with, or the grant is refused and nothing is stored. It needs a capture rule
@@ -134,12 +138,12 @@ func (m Manifest) ReadsAsConnection(other Manifest) bool {
 func (m Manifest) connectionReads() Manifest {
 	m.Revision, m.BrokenRevisions, m.Sensitive = 0, nil, false
 	m.Category, m.Description, m.Setup = "", "", Setup{}
-	m.Sources = slices.Clone(m.Sources)
-	for i := range m.Sources {
-		m.Sources[i].Outbound, m.Sources[i].ReadOnlyTools = nil, nil
-		m.Sources[i].HTTPTools = slices.Clone(m.Sources[i].HTTPTools)
-		for j := range m.Sources[i].HTTPTools {
-			m.Sources[i].HTTPTools[j].ReadOnly = false
+	m.ToolSources = slices.Clone(m.ToolSources)
+	for i := range m.ToolSources {
+		m.ToolSources[i].Outbound, m.ToolSources[i].ReadOnlyTools = nil, nil
+		m.ToolSources[i].HTTPTools = slices.Clone(m.ToolSources[i].HTTPTools)
+		for j := range m.ToolSources[i].HTTPTools {
+			m.ToolSources[i].HTTPTools[j].ReadOnly = false
 		}
 	}
 	if m.Sandbox != nil {
@@ -317,7 +321,7 @@ func (r SourceRule) SendsOutTool(name string) bool {
 // conversation: whether any of m's sources may send it (SourceRule.SendsOutTool), as a grant
 // by name does not say which source the tool comes from. A manifest with no source sends none.
 func (m Manifest) SendsOutTool(name string) bool {
-	return slices.ContainsFunc(m.Sources, func(source SourceRule) bool { return source.SendsOutTool(name) })
+	return slices.ContainsFunc(m.ToolSources, func(source SourceRule) bool { return source.SendsOutTool(name) })
 }
 
 // ToolRule is what a manifest says about one tool of a source.
@@ -332,7 +336,7 @@ type ToolRule struct {
 	NeedsScopes []string `yaml:"needs_scopes" json:"needs_scopes"`
 }
 
-// SourceKindMCP is the sources[].kind of the mcp source.
+// SourceKindMCP is the tool_sources[].kind of the mcp source.
 const SourceKindMCP = "mcp"
 
 // MCPSource is the first mcp source of sources, or nil. The mcp source and a config save pick
@@ -365,7 +369,7 @@ func (r SourceRule) UnaskedScopes(scopes ScopePolicy, tool string) []string {
 func (m Manifest) checkCoveredBy(fail func(field, format string, args ...any)) {
 	for _, scope := range slices.Sorted(maps.Keys(m.Scopes.CoveredBy)) {
 		field := "scopes.covered_by." + scope
-		if !slices.ContainsFunc(m.Sources, func(source SourceRule) bool {
+		if !slices.ContainsFunc(m.ToolSources, func(source SourceRule) bool {
 			return slices.ContainsFunc(source.Tools, func(tool ToolRule) bool { return slices.Contains(tool.NeedsScopes, scope) })
 		}) {
 			fail(field, "%q is a scope no tool needs", scope)
@@ -493,7 +497,7 @@ var (
 	// may use: PS256 is what Microsoft requires for certificate credentials (architecture
 	// doc, stress-test row 8), RS256 the common default for the rest.
 	assertionAlgs = []string{"RS256", "PS256"}
-	// sourceHeaderOwned are the request headers, lowercase, that sources[].headers may not
+	// sourceHeaderOwned are the request headers, lowercase, that tool_sources[].headers may not
 	// set, because something else writes them: the credential (Authorization and
 	// Proxy-Authorization, RFC 9110 sections 11.6.2 and 11.7.2; Cookie, RFC 6265 section
 	// 5.4), the HTTP connection (Host, Content-Length, and the hop-by-hop headers of RFC 9110
@@ -588,6 +592,64 @@ func ParseManifest(raw []byte) (Manifest, error) {
 		return Manifest{}, err
 	}
 	return m, nil
+}
+
+// manifestFields is Manifest without its decoders, so they can decode into it.
+type manifestFields Manifest
+
+// manifestWithOtherName is a manifest as it may be written: with its tool sources under
+// tool_sources or under sources. A manifest file says tool_sources, and one written before the
+// rename says sources. Stored JSON says sources, the key a build from before the rename reads,
+// and the decoder takes tool_sources too.
+type manifestWithOtherName struct {
+	manifestFields `yaml:",inline"`
+	// OtherName holds the same list under the other name: `sources` in a manifest file, `tool_sources` in stored JSON.
+	OtherName []SourceRule `yaml:"sources" json:"tool_sources"`
+}
+
+// manifest is the decoded manifest, its tool sources taken from whichever name holds them. A
+// field given under both names is refused, since nothing says which of the two lists is meant.
+func (m manifestWithOtherName) manifest() (Manifest, error) {
+	decoded := Manifest(m.manifestFields)
+	if m.OtherName == nil {
+		return decoded, nil
+	}
+	if decoded.ToolSources != nil {
+		return Manifest{}, errors.New("sources and tool_sources are both set: sources is the old name, so keep only tool_sources")
+	}
+	decoded.ToolSources = m.OtherName
+	return decoded, nil
+}
+
+// UnmarshalYAML reads a manifest with its tool sources under either name. It takes the
+// decode function rather than the node, since that function keeps ParseManifest's refusal of
+// a field the schema does not know, which a node's own Decode drops.
+func (m *Manifest) UnmarshalYAML(decode func(any) error) error {
+	var written manifestWithOtherName
+	if err := decode(&written); err != nil {
+		return err
+	}
+	decoded, err := written.manifest()
+	if err != nil {
+		return err
+	}
+	*m = decoded
+	return nil
+}
+
+// UnmarshalJSON reads a stored manifest with its tool sources under either name. Marshal
+// writes sources.
+func (m *Manifest) UnmarshalJSON(raw []byte) error {
+	var written manifestWithOtherName
+	if err := json.Unmarshal(raw, &written); err != nil {
+		return err
+	}
+	decoded, err := written.manifest()
+	if err != nil {
+		return err
+	}
+	*m = decoded
+	return nil
 }
 
 // Validate reports every problem at once, each naming the field and, for a template, the
@@ -793,8 +855,8 @@ func (m Manifest) Validate() error {
 		fail("rate_limit.max_concurrent_calls", "cannot be negative")
 	}
 
-	for i, source := range m.Sources {
-		field := fmt.Sprintf("sources[%d]", i)
+	for i, source := range m.ToolSources {
+		field := fmt.Sprintf("tool_sources[%d]", i)
 		if !identifier.MatchString(source.Kind) {
 			fail(field+".kind", "%q is not a lowercase identifier", source.Kind)
 		}
@@ -833,7 +895,7 @@ func (m Manifest) Validate() error {
 		}
 		if source.Kind == SourceKindHTTP {
 			// The http source reads only the first one (HTTPSource), as the mcp source does.
-			if HTTPSource(m.Sources) != &m.Sources[i] {
+			if HTTPSource(m.ToolSources) != &m.ToolSources[i] {
 				fail(field+".kind", "is http a second time: a manifest has at most one http source")
 			}
 			checkHTTPSource(fail, field, source)
@@ -967,7 +1029,7 @@ func (m Manifest) Resolve(scheme string, inputs, metadata map[string]string) (Re
 		OwnerEmail:      m.OwnerEmail,
 		Refresh:         m.Refresh,
 		RateLimit:       m.RateLimit,
-		Sources:         slices.Clone(m.Sources),
+		ToolSources:     slices.Clone(m.ToolSources),
 	}, nil
 }
 

@@ -66,7 +66,7 @@ func (s *ForwarderSuite) stored(id string) store.EventDestination {
 
 // forwardTo queues one forward to the app's destinations.
 func (s *ForwarderSuite) forwardTo(router *Forwarder, customerID, body string) {
-	s.Require().NoError(router.Forward(s.ctx, Event{CustomerID: customerID, ConnectorID: "slack_bot", Body: []byte(body)}))
+	s.Require().NoError(router.Enqueue(s.ctx, Event{CustomerID: customerID, ConnectorID: "slack_bot", Body: []byte(body)}))
 }
 
 // verified asserts the request carries one signature for each secret and verifies under each.

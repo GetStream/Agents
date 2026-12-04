@@ -133,7 +133,7 @@ func (s *Server) updateSession(ctx context.Context, request *updateSessionReques
 	live := found.Live
 	if moving {
 		if err := live.SetSettings(ctx, settings); err != nil {
-			return nil, settingsRefused(err)
+			return nil, settingsRefused(ctx, err)
 		}
 	}
 	if labels.Title != nil || labels.Description != nil || labels.Custom != nil {

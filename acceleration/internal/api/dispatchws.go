@@ -328,6 +328,9 @@ func (s *Server) readWorker(ctx context.Context, connection *websocket.Conn, wor
 	connection.SetPongHandler(func(string) error {
 		return connection.SetReadDeadline(time.Now().Add(pongWait))
 	})
+	// Each hold is answered from its own goroutine, which waits for the writer. A worker that sends holds faster
+	// than it reads the answers would otherwise add one goroutine per frame, so the reader waits for a free slot.
+	holding := make(chan struct{}, maxCapacity)
 
 	for {
 		var report struct {
@@ -438,7 +441,13 @@ func (s *Server) readWorker(ctx context.Context, connection *websocket.Conn, wor
 		case "tool_hold":
 			// The conversation may be on another node, so the answer is a round trip that
 			// the worker's other frames are not held up behind.
+			select {
+			case holding <- struct{}{}:
+			case <-writerDone:
+				return nil
+			}
 			go func(id string) {
+				defer func() { <-holding }()
 				reply := frame{"type": "tool_held", "id": id}
 				if sessionID, held := worker.Hold(id); !held {
 					reply = frame{"type": "tool_cancel", "id": id, "session_id": sessionID}

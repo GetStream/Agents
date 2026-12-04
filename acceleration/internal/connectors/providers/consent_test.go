@@ -472,9 +472,9 @@ func (s *ConsentSuite) TestLinearAppConnectsWithTheCustomersClientAtItsPinnedEnd
 	s.Equal("https://api.linear.app", manifest.Endpoints["api_base"])
 	s.Equal("https://mcp.linear.app/mcp", manifest.Endpoints["mcp"])
 	s.Equal("https://api.linear.app/oauth/revoke", manifest.Endpoints["revoke"], "a disconnect revokes the token at Linear")
-	s.Require().Len(manifest.Sources, 1, "the MCP tools")
+	s.Require().Len(manifest.ToolSources, 1, "the MCP tools")
 	// Its read_only_tools are linear.yaml's (TestToolsetSuite/TestLinearAppListsTheReadOnlyToolsLinearDoes).
-	source := manifest.Sources[0]
+	source := manifest.ToolSources[0]
 	source.ReadOnlyTools = nil
 	s.Equal(core.SourceRule{Kind: "mcp", Endpoint: "mcp"}, source, "the MCP tools")
 	s.Equal(core.RateLimitPerUser, manifest.RateLimit.Per)
@@ -544,7 +544,7 @@ func (s *ConsentSuite) TestNessyConnectsWithTheAppsClientAtItsPinnedIssuer() {
 		"revoke":    "https://nessy.getstream.io/api/oauth/revoke",
 		"resource":  "https://nessy.getstream.io/mcp",
 	}, manifest.Endpoints)
-	s.Equal([]core.SourceRule{{Kind: "mcp", Endpoint: "mcp", Outbound: new(false)}}, manifest.Sources)
+	s.Equal([]core.SourceRule{{Kind: "mcp", Endpoint: "mcp", Outbound: new(false)}}, manifest.ToolSources)
 	s.Equal(core.RateLimitPerUser, manifest.RateLimit.Per)
 	resolved := s.atFake(srv, manifest)
 	wire := &tokenWire{next: srv.Client().Transport}

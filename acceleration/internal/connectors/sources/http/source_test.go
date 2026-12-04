@@ -45,7 +45,7 @@ func TestHTTPSourceContract(t *testing.T) {
 			Calls:   p.calls,
 			// The manifest is the provider's list, so a changed schema is a changed manifest.
 			ChangeSchema: func() {
-				binding.Manifest.Sources[0].HTTPTools[0].Parameters["loud"] = core.HTTPParameter{Type: "boolean"}
+				binding.Manifest.ToolSources[0].HTTPTools[0].Parameters["loud"] = core.HTTPParameter{Type: "boolean"}
 			},
 		}
 	}})
@@ -258,11 +258,11 @@ func (s *SourceSuite) TestOpenRefusesASourceThatBreaksARuleOfValidation() {
 		tool.ReadOnly = true
 		binding := s.binding(tool)
 		grants := s.grants(binding, contracttest.ToolEcho)
-		change(&binding.Manifest.Sources[0])
+		change(&binding.Manifest.ToolSources[0])
 
 		set, err := s.source.Open(s.ctx, binding, grants)
 
-		s.ErrorContains(err, `http: connector "custom_crm": sources[http]`, name)
+		s.ErrorContains(err, `http: connector "custom_crm": tool_sources[http]`, name)
 		s.Nil(set, name)
 	}
 	s.Empty(s.provider.requests())
@@ -666,7 +666,7 @@ func (s *SourceSuite) TestABindingWithNoClientIsRefused() {
 
 func (s *SourceSuite) TestAManifestWithNoHTTPSourceOrNoEndpointIsRefused() {
 	noSource := s.binding(echoTool())
-	noSource.Manifest.Sources = []core.SourceRule{{Kind: core.SourceKindMCP, Endpoint: core.SourceKindMCP}}
+	noSource.Manifest.ToolSources = []core.SourceRule{{Kind: core.SourceKindMCP, Endpoint: core.SourceKindMCP}}
 	noEndpoint := s.binding(echoTool())
 	noEndpoint.Manifest.Endpoints = map[string]string{}
 
@@ -972,7 +972,7 @@ func (p *provider) binding(t *testing.T, timeout time.Duration, tools ...core.HT
 			ConnectorID: "custom_crm",
 			Scheme:      bearer.Name,
 			Endpoints:   map[string]string{Kind: p.URL + "/api"},
-			Sources: []core.SourceRule{{Kind: Kind, Endpoint: Kind, HTTPTools: tools,
+			ToolSources: []core.SourceRule{{Kind: Kind, Endpoint: Kind, HTTPTools: tools,
 				Headers: map[string]string{"X-Api-Version": "2"}}},
 		},
 		HTTP: transports.Client(core.ConnectionRef{CustomerID: "app", ConnectionID: "crm-1"}, bearer.New()),

@@ -80,7 +80,7 @@ scopes:
 # token lifetimes or rotation. # unverified
 # So refresh.rotating is left unset, which is unknown, as in sentry.yaml.
 # No rate_limit: neither [mcp] nor [tools] documents one. # unverified
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
     # Each tool whose «Permission scope» in [tools] is one scopes.list leaves out: the mcp

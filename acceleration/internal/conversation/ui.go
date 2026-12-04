@@ -69,12 +69,6 @@ func uiFormatModeOf(info string) (format, version, mode string, ok bool) {
 	return format, version, mode, displayID.MatchString(format)
 }
 
-// uiFormatOf reads a fence's info string as a UI format, and its version when it names one.
-func uiFormatOf(info string) (format, version string, ok bool) {
-	format, version, _, ok = uiFormatModeOf(info)
-	return format, version, ok
-}
-
 // splitUIWithBase separates a reply's text into the words people read and its UI, merging
 // statement patches against baseContent when the fence requests patch mode.
 func splitUIWithBase(text string, finished bool, baseFormat, baseContent string) (string, map[string]any) {

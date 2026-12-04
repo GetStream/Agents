@@ -24,7 +24,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
 
-// Kind is the name a manifest's sources[].kind gives this source, and its key in
+// Kind is the name a manifest's tool_sources[].kind gives this source, and its key in
 // core.Registry.ToolSources.
 const Kind = core.SourceKindMCP
 
@@ -303,7 +303,7 @@ func listTools(ctx context.Context, session *mcp.ClientSession) ([]*mcp.Tool, er
 
 // sourceRule is the manifest's mcp source, or nil.
 func sourceRule(m core.ResolvedManifest) *core.SourceRule {
-	return core.MCPSource(m.Sources)
+	return core.MCPSource(m.ToolSources)
 }
 
 // asked is listed without each tool the manifest says needs a scope its scopes.list never
@@ -390,7 +390,7 @@ func (refuseAuthorization) Authorize(_ context.Context, _ *http.Request, respons
 	return fmt.Errorf("mcp: the server refused the request with %d %s", response.StatusCode, http.StatusText(response.StatusCode))
 }
 
-// capped sets headers, the manifest's sources[].headers, on a copy of each request, hands it to
+// capped sets headers, the manifest's tool_sources[].headers, on a copy of each request, hands it to
 // base and caps what can be read of the response at maxResponseBytes.
 type capped struct {
 	base    http.RoundTripper
