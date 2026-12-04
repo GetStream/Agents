@@ -28,7 +28,7 @@ Which one a deployment uses is a property of the deployment rather than a choice
 
 | Credential | Who it is | Reaches |
 | --- | --- | --- |
-| `customerId` | A router with nothing in front of it, which is a laptop | everything |
+| `customerId` | A local router in `noauth` mode, which is a laptop | everything |
 | `customerId` + `setUser` | A page on that laptop | the conversations that user owns |
 | `apiKey` + `apiSecret` | A process you run | everything |
 | `apiKey` + `token` | A browser | the conversations that user owns |
@@ -60,15 +60,17 @@ with only an `apiKey` where `STREAM_API_SECRET` is set, as in server-side render
 app's secret until `setUser` names a user: pass `apiSecret: ""` to a client meant to act for a
 user rather than for the app.
 
-The hosted router is reached through Stream's authenticating proxy, which wants the
-credential spelled its own way; that is on by default for it. A self-hosted deployment
-behind the same proxy passes `authenticate: true`, or sets `STREAM_ACCELERATION_AUTHENTICATE`:
+The hosted router is reached with the app's key and a signed token, sent as
+`Authorization: Bearer` with the key as `api_key` in the query; that is on by default for it.
+A self-hosted deployment reached the same way passes `authenticate: true`, or sets
+`STREAM_ACCELERATION_AUTHENTICATE`:
 
 ```ts
 const api = new Client({ url: "https://agents.example.com", authenticate: true });
 ```
 
-A router running locally with nothing in front of it is reached by customer id:
+A router running locally in `noauth` mode (`DEVELOPMENT=true`) is reached by customer id. The
+SDK sends an unsigned token naming the app and the user, which no other mode accepts:
 
 ```ts
 const api = new Client({ url: "http://localhost:8080", customerId: "examples" });
@@ -78,11 +80,9 @@ A page there names its user with `setUser`, and is then that user rather than th
 backend: it lists only their conversations, and `serverSide` is false. A server that passes
 `userId` instead stays the backend, acting for that user.
 
-It is a switch rather than an extra header or two because the two spellings contradict each
-other: a router reached directly needs `Stream-Auth-Type: server` before it admits a
-backend, and that is the one thing the proxy refuses. Opt in rather than let the presence of
-a credential decide, because a Stream key and secret are in the environment for plenty of
-reasons that have nothing to do with this router.
+`authenticate` is opt-in rather than decided by the presence of a credential, because a Stream
+key and secret are in the environment for plenty of reasons that have nothing to do with this
+router.
 
 A page that signs somebody out calls `api.clearUser()`, and a guest from `api.guestUser()` is
 acted as with `api.setUser(guest)`, which takes the token it was minted with. The router stops
@@ -247,7 +247,7 @@ await api.connections.list({ userId: "alice" }); // or one connector's: { connec
 await api.connections.delete(connection.id, { userId: "alice" });
 ```
 
-`userId` is named on each call, and the SDK sends it as the owner and as `X-Stream-User-Id`, so
+`userId` is named on each call, and the SDK sends it as the owner and as the token's `user_id`, so
 the two never differ. Without it a call is about the app's own connections, which any of its
 agents may be bound to. Another user's connection is not found, the same as one that does not
 exist; the app's are reached whatever `userId` a call names, but `list({ userId })` lists only
@@ -1301,12 +1301,12 @@ for await (const message of socket.messages()) {
 }
 ```
 
-A page's credentials go in the query string, because a browser WebSocket carries no headers of
-its own. A backend holding the secret sends its credential as headers instead, so its token, which
-speaks for the whole app, is never written into an access log with the URL; `Socket.open` adds
-them. A socket never says it is a backend: `Stream-Auth-Type: server` has no query
-counterpart on purpose, and the proxy is only ever told `stream-auth-type=jwt`, which is how
-it reads a user's token.
+A socket carries its token in `Sec-WebSocket-Protocol`, as `stream-auth.<jwt>` beside
+`stream-agents.v1`, because a browser WebSocket carries no other header. Only the public key is in
+the query, as `api_key`, so no token is written into an access log with the URL. A backend
+holding the secret also sends it as an `Authorization` upgrade header where its WebSocket takes
+headers, as Node's own does. A socket is the kind its token says, so one opened from a page
+cannot claim to be a backend.
 
 ## Working on this package
 
@@ -1349,7 +1349,7 @@ none at all beside a `StreamChat` the app handed over with `client.use`, nobody 
 after `client.disconnect()`, and no push device but the app's own. Sockets are counted off
 Node's diagnostics channels, so they are the connections that actually left the process.
 
-The posture half needs a router that verifies credentials, which the Docker one in proxy mode
+The posture half needs a router that verifies credentials, which a local one in `noauth` mode
 does not. Mint a key against its Postgres and run a second router in `api_key` mode beside it:
 
 ```bash
