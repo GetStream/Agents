@@ -26,6 +26,7 @@ Column {
 - `AgentTransport` is the components' `AIConversationTransport` for one session, and `AgentMessage` their `AIMessage`. The transport shows the session's channel, or an incognito session's turns, each reply with the whole of its thinking and, while it is written, the UI its turn streamed; asks with `responses.create`, photos shrunk to 1280 pixels and sent as JPEG data URIs, any other file refused with `AgentsException.Configuration`; says what the agent is doing, and that it could not answer when the model fails (`llm` or `sts`); and stops with `interrupt()`. `transport.approver(signIn)` answers the tools that ask first as the user `setUser` named, from the agent's own reply (`shownToolCall`), falling back to `approvals`; given `signIn`, it offers connector sign-ins and declines them with `declineLogin` on Not now.
 - `VoiceSession.agentState` is what the agent is doing on the call, as `AIVoiceAgentState`, for `AIVoiceGlow` or `AIVoiceWave`.
 - `stream-agents-android-core` now depends on `stream-chat-android-ai-compose` 7.19.0, the first with `AIConversationTransport`, and with it on Jetpack Compose. An app that wrote its own `AgentTransport` and `AgentMessage` keeps building on its own types.
+- `AgentEvent.Kind` names `SpeechStarted` and `SpeechStopped`, which the router sends when a caller starts and stops speaking on a call.
 
 ### Server SDKs: the dispatch worker logs what it does
 

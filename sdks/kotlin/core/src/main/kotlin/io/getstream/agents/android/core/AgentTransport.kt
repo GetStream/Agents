@@ -113,7 +113,9 @@ public class AgentTransport internal constructor(
 ) : AIConversationTransport<AgentMessage> {
     /** Each reply's thinking in full, from its live updates. A stored step keeps only its opening. */
     private val reasoning = LiveReasoning()
-    private val thinking = MutableStateFlow(0)
+
+    /** How many live updates each message had, by its id, so only the message that changed redraws. */
+    private val thinking = MutableStateFlow<Map<String, Int>>(emptyMap())
 
     /** Each reply's UI as the session's socket streams it, which shows before the channel catches up. */
     private val liveUi = LiveUI()
@@ -147,9 +149,9 @@ public class AgentTransport internal constructor(
             } else {
                 val kept = channel.flatMapLatest { it?.messages ?: flowOf(emptyList()) }
                     .map { messages -> messages.filter { it.deletedAt == null } }
-                combine(kept, thinking, streamed) { messages, version, _ ->
+                combine(kept, thinking, streamed) { messages, versions, _ ->
                     val live = liveUi.overlay(messages)
-                    messages.map { AgentMessage(it, reasoning, version, live[it.id]) }
+                    messages.map { AgentMessage(it, reasoning, versions[it.id] ?: 0, live[it.id]) }
                 }
             }
             messages.collect { if (feed.isConnected) feed.update(messages = it) }
@@ -211,10 +213,14 @@ public class AgentTransport internal constructor(
         session.decide(call.id, allowed)
     }
 
+    /** A live update of one of the session channel's messages; other channels' are not this conversation. */
     internal fun receive(event: ChatEvent) {
         if (event !is MessageUpdatedEvent) return
+        val cid = channel?.value?.cid ?: return
+        if (event.cid != cid) return
         reasoning.read(event.message)
-        thinking.update { it + 1 }
+        val id = event.message.id
+        thinking.update { it + (id to (it[id] ?: 0) + 1) }
     }
 }
 

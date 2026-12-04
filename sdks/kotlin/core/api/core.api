@@ -110,6 +110,8 @@ public final class io/getstream/agents/android/core/AgentEvent$Kind$Companion {
 	public final fun getResumed-U5o-5EQ ()Ljava/lang/String;
 	public final fun getSaid-U5o-5EQ ()Ljava/lang/String;
 	public final fun getSpeaking-U5o-5EQ ()Ljava/lang/String;
+	public final fun getSpeechStarted-U5o-5EQ ()Ljava/lang/String;
+	public final fun getSpeechStopped-U5o-5EQ ()Ljava/lang/String;
 	public final fun getSpoke-U5o-5EQ ()Ljava/lang/String;
 	public final fun getTaskCancelled-U5o-5EQ ()Ljava/lang/String;
 	public final fun getTaskSettled-U5o-5EQ ()Ljava/lang/String;
