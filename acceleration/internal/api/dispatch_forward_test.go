@@ -621,7 +621,7 @@ func (s *ShardedDispatchSuite) hostedInTheUSUntilKeptInTheEU() (string, *websock
 }
 
 // keptIn sets the test's app's routing policy, and waits until every node reads it.
-func (s *ShardedDispatchSuite) keptIn(policy shardmap.Policy) {
+func (s *RouterSuite) keptIn(policy shardmap.Policy) {
 	ctx := context.Background()
 	s.Require().NoError(s.store.Apps.SetRoutingPolicy(ctx, s.customerID(), policy))
 	s.Require().Eventually(func() bool {
@@ -657,8 +657,8 @@ func (s *HomeShardDownDispatchSuite) TestAWorkerOfAClosestAppRegistersWhereItLan
 }
 
 // HomeShardElsewhereDispatchSuite is a deployment whose home shard, us, is in another region. Its
-// one node counts each request it gets and answers none, since a node address in another
-// region cannot be reached.
+// one node counts each request it gets and answers it with a 503, as a router does when a node
+// address in another region cannot be reached.
 type HomeShardElsewhereDispatchSuite struct {
 	RouterSuite
 
@@ -693,12 +693,7 @@ func (s *HomeShardElsewhereDispatchSuite) TestAWorkerOfAClosestAppRegistersWitho
 // The map lists no shard of the EU, so an eu_only worker has nowhere to register.
 func (s *HomeShardElsewhereDispatchSuite) TestAWorkerOfAnAppKeptInAGeographyWithNoShardIsRefused() {
 	s.useApp(s.data.createApp())
-	ctx := context.Background()
-	s.Require().NoError(s.store.Apps.SetRoutingPolicy(ctx, s.customerID(), shardmap.PolicyEUOnly))
-	s.Require().Eventually(func() bool {
-		policy, err := s.store.Apps.RoutingPolicy(ctx, s.customerID(), "")
-		return err == nil && policy == shardmap.PolicyEUOnly
-	}, settleFor, 10*time.Millisecond, "the routing policy was never read back")
+	s.keptIn(shardmap.PolicyEUOnly)
 
 	status, message := s.serverClient.refusal("/v1/dispatch")
 
