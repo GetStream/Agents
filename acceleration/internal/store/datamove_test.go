@@ -870,6 +870,21 @@ func (s *DataMoveSuite) TestTheCachedPartOfARowNamesTheSameKeysAsTheWholeRow() {
 	}
 }
 
+// A voice with a binding names the binding's key in the cached part of its row, so a
+// write that forgets the cached keys of a voice forgets its binding too.
+func (s *DataMoveSuite) TestTheCachedPartOfAVoiceNamesItsBindings() {
+	customer := "part-" + newID()
+	voice := s.seedVoice(s.source, customer, "narrator")
+	_, err := s.source.GlobalDB().ExecContext(s.ctx,
+		"INSERT INTO voice_bindings (id, voice_id, provider, external_id, state) VALUES (?, ?, 'elevenlabs', 'x', 'ready')",
+		newID(), voice)
+	s.Require().NoError(err)
+	var part []byte
+	s.Require().NoError(s.source.GlobalDB().QueryRowContext(s.ctx, fmt.Sprintf(
+		"SELECT %s FROM voices AS t WHERE t.id = ?", cachedRow("voices", "t")), voice).Scan(&part))
+	s.Contains(cachedKeys(customer, "voices", part), voiceBindingKey(customer, voice, "elevenlabs"))
+}
+
 func (s *DataMoveSuite) TestARefusedRowIsNamedByEveryColumnOfItsKey() {
 	session := AgentSession{ID: "session-1", CustomerID: "acme", State: SessionClosed}
 	s.Require().NoError(session.Validate())
