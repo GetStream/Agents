@@ -206,18 +206,12 @@ export type WebSocketLike = Pick<
 export type WebSocketConstructor = new (url: string, protocols?: string | string[]) => WebSocketLike;
 
 /**
- * What a Node WebSocket opens with besides the URL: optional headers and subprotocols.
+ * Node's own WebSocket, which also takes headers beside the subprotocols as its second argument.
  */
-export interface WebSocketInit {
-  headers?: Record<string, string>;
-  protocols?: string | string[];
-}
-
-/**
- * A WebSocket class that takes `WebSocketInit` as its second argument, which Node's own
- * WebSocket accepts.
- */
-export type HeaderWebSocketConstructor = new (url: string, init: WebSocketInit) => WebSocketLike;
+type NodeWebSocketConstructor = new (
+  url: string,
+  init: { headers: Record<string, string>; protocols?: string[] },
+) => WebSocketLike;
 
 export interface BackendOptions {
   /**
@@ -328,11 +322,10 @@ export interface BackendOptions {
   /** Used for every request. Defaults to the global fetch. */
   fetch?: typeof fetch;
   /**
-   * Used for every socket. Defaults to the global WebSocket. With `apiSecret` it is called with
-   * a second argument, `{ headers }`, which carry the credential, as Node's own WebSocket and
-   * the `ws` package take them.
+   * Used for every socket. Defaults to the global WebSocket. It is called the way a browser's is,
+   * with the URL and the subprotocols that carry the credential.
    */
-  webSocket?: WebSocketConstructor | HeaderWebSocketConstructor;
+  webSocket?: WebSocketConstructor;
 }
 
 /**
@@ -399,7 +392,7 @@ export class Backend {
    */
   private minted = new Map<string, { token: Promise<string>; expiresAt: number }>();
   private readonly fetchImpl: typeof fetch;
-  private readonly webSocketImpl: WebSocketConstructor | HeaderWebSocketConstructor | undefined;
+  private readonly webSocketImpl: WebSocketConstructor | undefined;
 
   constructor(options: BackendOptions = {}) {
     this.team = options.team || undefined;
@@ -829,8 +822,8 @@ export class Backend {
   }
 
   /**
-   * Opens a socket with the runtime's WebSocket, or the one that was passed in, sending
-   * `headers` where there are any.
+   * Opens a socket with the runtime's WebSocket, or the one that was passed in. Only Node's own
+   * WebSocket is sent `headers`; every other one carries the credential in `protocols` alone.
    *
    * @internal
    */
@@ -845,29 +838,11 @@ export class Backend {
       );
     }
     const isGlobal = this.webSocketImpl === globalWebSocket();
-    if (headers) {
-      const mergedHeaders = { ...clientHeaders(), ...headers };
-      if (!isGlobal && protocols && this.webSocketImpl.length >= 3) {
-        // Third-party Node WebSocket libraries such as `ws` take (url, protocols, options)
-        // and ignore a `protocols` field inside the options object.
-        return new (this.webSocketImpl as unknown as new (
-          url: string,
-          protocols: string[],
-          init: { headers: Record<string, string> },
-        ) => WebSocketLike)(url, protocols, { headers: mergedHeaders });
-      }
-      const init: WebSocketInit = {
-        headers: mergedHeaders,
-        ...(protocols ? { protocols } : {}),
-      };
-      return new (this.webSocketImpl as HeaderWebSocketConstructor)(url, init);
-    }
     if (isGlobal && runsOnNode()) {
-      const init: WebSocketInit = {
-        headers: clientHeaders(),
+      return new (this.webSocketImpl as unknown as NodeWebSocketConstructor)(url, {
+        headers: { ...clientHeaders(), ...headers },
         ...(protocols ? { protocols } : {}),
-      };
-      return new (this.webSocketImpl as HeaderWebSocketConstructor)(url, init);
+      });
     }
     if (isGlobal) {
       const named = new URL(url);
