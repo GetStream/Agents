@@ -10,7 +10,7 @@ export type Authorization = Schemas["Authorization"];
 /** Whose connection a call is about. */
 export interface ConnectionUser {
   /**
-   * The end user whose connection it is, sent as the owner and as `X-Stream-User-Id`. Left out or
+   * The end user whose connection it is, sent as the owner and as the token's `user_id`. Left out or
    * empty, it is the app's own connection, and the call adds no user (a client built with a
    * `userId` of its own still sends that one, as on its other calls). Only a server holding the
    * API secret may name one: a device or page gets a `ConfigurationError`.
@@ -50,8 +50,8 @@ const PAGE = 200;
  * token with a 403 `server_side_only`.
  *
  * The user is a parameter of each call, never a client of its own. With `userId` the call is
- * about that user's connections: the user goes to the router as the owner and as
- * `X-Stream-User-Id` alike, on reads too, so the two never differ. Without it the call is about
+ * about that user's connections: the user goes to the router as the owner and as the
+ * token's `user_id` alike, on reads too, so the two never differ. Without it the call is about
  * the app's own connections. An app's connection is reached whatever `userId` a call names; a
  * user's only with that user's id, and for anybody else it is not found, the same as one that
  * does not exist.
