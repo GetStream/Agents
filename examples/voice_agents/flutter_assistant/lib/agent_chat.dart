@@ -85,9 +85,10 @@ class AgentChat with AIConversationTransport<AgentMessage> {
   ValueListenable<String?> get usedSessionId => _usedSessionId;
   final _usedSessionId = ValueNotifier<String?>(null);
 
-  /// Why the session's socket stopped, or null: it dropped, such as when the phone changed
-  /// networks, after which the tools and the questions they ask stop until the conversation
-  /// is opened again.
+  /// Why the session's socket stopped for good, or null: the router refused it back, such as
+  /// for a session that is gone, after which the tools and the questions they ask stop until
+  /// the conversation is opened again. A socket that only dropped, such as when the phone
+  /// changed networks, is opened again by the session, and is not this.
   ///
   /// A reply the agent could not write is the conversation's error instead, as [failedReply]
   /// says it.
@@ -325,7 +326,7 @@ class AgentChat with AIConversationTransport<AgentMessage> {
   void _follow(AgentSession session) {
     _subscriptions
       ..add(session.conversation.stream.listen((_) => _sessionChanged(session)))
-      ..add(session.connection.stream.listen((_) => _sessionChanged(session)))
+      ..add(session.failure.stream.listen((_) => _sessionChanged(session)))
       // A reply that fails ends with nothing written in the channel: only the socket says so.
       ..add(
         session.events().listen(
@@ -361,7 +362,7 @@ class AgentChat with AIConversationTransport<AgentMessage> {
   /// Tells the conversation what the agent is doing, which keeps it waiting for a reply that
   /// takes long, such as one that runs a skill.
   void _sessionChanged(AgentSession session) {
-    _sessionFailure.value = session.failure?.message;
+    _sessionFailure.value = session.failure.value?.message;
     if (!_unanswered) _tell(activityOf(session.state));
     if (liveUI.observe(session.conversation.value)) {
       _publish();

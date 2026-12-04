@@ -2,6 +2,9 @@
 
 💥 Breaking
 
+- `VoiceState` and `VoiceSession.state` are removed: `VoiceSession` has `call`, `isMuted`,
+  `isCameraEnabled` and `failure`, each a `LiveValue` of its own. `voice.call` was the call and
+  is now a `LiveValue`: read `voice.call.value`, and `voice.call.value != null` for `isJoined`.
 - `TurnUI` says whether the model is still writing it with `isStreaming`, rather than a
   `status` string: `ui.status == 'streaming'` is now `ui.isStreaming`, and the constructor takes
   `isStreaming:` in place of `status:`. `toWireJson()` is the `customData` getter, the map a
@@ -78,7 +81,7 @@
 - Every `failure` the SDK publishes is an `AgentsException`. `Conversation.failure` is an
   `AgentsException?` holding a `ReportedException`, rather than the `error` frame's text: read
   `failure.message` for a person, and branch on its `code` (`prompt_injection`, `invalid_image`)
-  and `context` (`stt`, `llm`, `tts`, `edge`). `VoiceState.failure` is an `AgentsException?`
+  and `context` (`stt`, `llm`, `tts`, `edge`). `VoiceSession.failure` is an `AgentsException?`
   rather than an `Object?`: what Stream Video, the microphone or the camera threw is a
   `TransportException` with it as `cause`.
 - `CallFailure` is now `CallFailedException`, an `AgentsException`: a call Stream Video would not
@@ -104,9 +107,14 @@
   `ConfigurationException` (or `AgentsException`) there instead.
 - `VoiceSession.join` no longer throws its refusals: no user set, no Stream key and no client
   handed over, a video client connected as somebody else or one let go while it opens, and a
-  join after `leave` or `end` or once the session ended each set `VoiceState.failure` to a
+  join after `leave` or `end` or once the session ended each set `VoiceSession.failure` to a
   `ConfigurationException`. `join` threw a `StateError` or an `ArgumentError` for the first
   ones, and published a `StateError` for the last.
+- `AgentSession.connection` is removed, and with it `Connection`, `NotStarted`, `Connected` and
+  `Disconnected`. `isConnected` is a `LiveValue<bool>` and `failure` a
+  `LiveValue<AgentsException?>`: read `.value`, or listen to `.stream` where code listened to
+  `connection.stream`. A session is over once `conversation.state` is `ConversationState.ended`;
+  wait for that where code waited for `Disconnected`.
 - `LiveUI.overlay` returns the custom data of each reply that shows the socket's UI, by message
   id (`Map<String, Map<String, Object?>>`), rather than the messages with `ai_ui` copied in. A
   message missing from it shows its own. Show each message as
@@ -128,6 +136,37 @@
   UI being written, no longer clears it.
 - A `responding` for a turn an early tool call already began no longer adds a second turn with
   the same id.
+- A session's socket that drops is opened again by itself, carrying on after the last event it
+  read: a connection lost, a close with any code but 1000, three of the router's healthcheck
+  intervals with nothing read, the device losing or changing its network, or 10 seconds with the
+  app in the background. It is tried until it opens, with growing waits up to 25 seconds and
+  none while the device is offline or the app in the background, unless a call keeps it running.
+  `isConnected` is false meanwhile, `failure` stays null, readers of `events()` read on and are
+  sent a `resumed` event, and tool results are sent again on the socket that opens. `failure` is
+  set, and the conversation ends, only when the router refuses it for good, or a call's socket
+  is closed as the router goes down. It used to end the conversation on any drop.
+- `interrupt` and `decide` while the socket is opened again throw the
+  `SocketClosedException` it dropped with.
+- A question the router stopped answering while it restarted is asked once more, if it was asked
+  in the last five minutes; a conversation kept in Stream Chat shows the person's message twice.
+- `close()` while the socket is opened again stops the session with a request, once an opening
+  under way is over. A socket that drops while `close()` waits for the router to hang up no
+  longer sets `failure`, and the session is stopped with a request, since the close may not
+  have arrived.
+- `clearUser()`, `forgetGuest()` and `setUser()` with another user detach every session opened
+  as the last one, as `detach()` does: its socket closes and its tools stop answering, while the
+  conversation stays on the router. The first user set detaches a session opened before any
+  was. The same user with a new token keeps them. They used to go on following the
+  conversation with the last user's token.
+- A frame over 16 MiB ends the conversation with an `UnreadableException` rather than a
+  `SocketClosedException`.
+- The package depends on `connectivity_plus` (`^7.0.0`), which Stream Video already brought, to
+  hear the device lose its network. On Android it needs `ACCESS_NETWORK_STATE`, which the
+  README already lists.
+- `VoiceSession.leave` and `end` keep `isMuted` as it was. In 0.8.0 they set it to false.
+- A `VoiceSession` join that works clears `failure`. In 0.8.0 it set it to the session's failure.
+- A `VoiceSession` mute or camera change that works leaves `failure` as it is. In 0.8.0 it set it
+  to the session's failure.
 - A line the agent says as written, a call's greeting above all, is its turn in `conversation`,
   finished. It was left out, so a call's transcript began with the person's answer. One cut off
   before any of it was heard, as when the voice refused it, is taken back out.
@@ -153,7 +192,9 @@
 
 - `Conversation.isOnCall` - whether the agent is on the session's call: voice started here or on
   another device, and not stopped since. It follows each `joined` that says so, and an answer to
-  `startVoice()`, `stopVoice()` or `update()` sent before such a `joined` does not undo it.
+  `startVoice()`, `stopVoice()` or `update()` sent before such a `joined` does not undo it. A
+  socket that comes back having lost some of the frames it missed reads the session again for
+  it.
 - `AgentSession.isOnCall` - the same, read from `conversation`. It starts from whether the
   session was opened on its call.
 - `TurnUI.openUI` - the format OpenUI Lang is written in, the one whose patches are merged.

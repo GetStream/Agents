@@ -339,7 +339,7 @@ void main() {
       await until(() => conversation.messages.length == 3);
       socketOpens.complete();
       await opening;
-      expect(chat.session!.isConnected, isTrue);
+      expect(chat.session!.isConnected.value, isTrue);
       expect(chat.takesQuestions, isTrue);
     });
 
@@ -360,7 +360,7 @@ void main() {
 
         sessions.refuseSockets = false;
         final session = await chat.open();
-        expect(session.isConnected, isTrue);
+        expect(session.isConnected.value, isTrue);
         expect(chat.takesQuestions, isTrue);
         // Left running for whoever else follows it, as one that could not be attached is: after
         // the round trips of opening again, a stop would have arrived.
@@ -474,7 +474,7 @@ void main() {
       final chat = closing(AgentChat(null, sessions: sessions));
       final conversation = conversationOf(chat);
       await chat.open();
-      await until(() => chat.session!.isConnected);
+      await until(() => chat.session!.isConnected.value);
       conversation.send('Plan a weekend');
       await until(() => sessions.asked == 1);
 
@@ -496,21 +496,22 @@ void main() {
       expect(chat.sessionFailure.value, isNull);
     });
 
-    test('sessionFailure says the socket dropped', () async {
+    test('sessionFailure says why the socket stopped for good', () async {
       final chat = closing(AgentChat('s1', sessions: sessions));
       await chat.open();
 
-      await (await sessions.socket()).close(1011, 'router restarting');
-      await until(() => !chat.session!.isConnected);
+      // A frame larger than any the router sends, which is not read and not opened again for.
+      (await sessions.socket()).add('x' * (17 * 1024 * 1024));
+      await until(() => chat.session!.failure.value != null);
 
-      expect(chat.sessionFailure.value, contains('router restarting'));
+      expect(chat.sessionFailure.value, contains('16 MiB'));
     });
 
-    test('stop does nothing once the socket has closed', () async {
+    test('stop does nothing once the socket has stopped for good', () async {
       final chat = closing(AgentChat('s1', sessions: sessions));
       await chat.open();
-      await (await sessions.socket()).close(1011);
-      await until(() => !chat.session!.isConnected);
+      (await sessions.socket()).add('x' * (17 * 1024 * 1024));
+      await until(() => chat.session!.failure.value != null);
 
       await expectLater(chat.stop(), completes);
     });

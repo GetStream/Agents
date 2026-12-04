@@ -163,6 +163,11 @@ final class Backend {
   /// built next waits for, so two of a kind are never connected at once.
   Future<void>? _leaving;
 
+  /// How to detach each session following a conversation for the user set now, which a change
+  /// of user lets go of. A session joins as it starts and leaves once it stops following, so
+  /// none is held here past that.
+  final _live = <Object, Future<void> Function()>{};
+
   Future<String>? _pendingToken;
 
   /// What [_pendingToken] was fetched as, once it has finished: what a 401 is checked against,
@@ -194,8 +199,11 @@ final class Backend {
   /// names the end user; behind a verifying deployment the token is the whole of it. The token
   /// held for whoever was set before is dropped, and one still being fetched for them is never
   /// kept. Another user than the one set disconnects the Stream Chat and Video clients built
-  /// for the last one, which would go on receiving what was theirs; the same user with a new
-  /// token keeps them.
+  /// for the last one, which would go on receiving what was theirs, and detaches every session
+  /// still following a conversation for them, as `AgentSession.detach` does: its socket closes
+  /// and its tools stop answering, while the conversation stays on the router. The first user
+  /// set does the same to a session opened before any was, which would otherwise go on as
+  /// nobody. The same user with a new token keeps all of it.
   ///
   /// [token] hands over a token for the user, and a fresh one when asked again. It is a
   /// function rather than a string, because a token expires and a long conversation should not
@@ -219,7 +227,10 @@ final class Backend {
   /// Forgets the user, which is what signing out is, and disconnects the Stream Chat and Video
   /// clients built for them.
   ///
-  /// The ones the app gave with `useChat` and `useVideo` stay connected. One that throws while
+  /// Every session still following a conversation for them is detached, as
+  /// `AgentSession.detach` does: its socket closes and its tools stop answering, while the
+  /// conversation stays on the router. The clients the app gave with `useChat` and `useVideo`
+  /// stay connected. One that throws while
   /// it disconnects is reported as uncaught in the zone this was called in, as on [setUser] with
   /// another user and on `StreamAgents.disconnect`.
   void clearUser() {
@@ -227,6 +238,26 @@ final class Backend {
     _dropToken();
     _leaving = _disconnecting([..._built.values], after: _leaving);
     _built.clear();
+    _detachAll();
+  }
+
+  /// Counts [session] as following a conversation for the user set now, until it [left];
+  /// [detach] lets go of it when that user signs out or is replaced.
+  @internal
+  void following(Object session, Future<void> Function() detach) => _live[session] = detach;
+
+  /// [session] stopped following its conversation.
+  @internal
+  void left(Object session) => _live.remove(session);
+
+  /// Detaches every session following a conversation for the user who was set, so nothing more
+  /// of theirs is shown or answered here.
+  void _detachAll() {
+    final detaching = [..._live.values];
+    _live.clear();
+    for (final detach in detaching) {
+      unawaited(detach());
+    }
   }
 
   /// Forgets the guest [store] holds without minting another, and the user, which is what
@@ -561,8 +592,10 @@ final class Backend {
     ];
     _built.removeWhere((_, entry) => entry.user != identity.user.id);
     _leaving = _disconnecting(left, after: _leaving);
+    final changed = _identity?.user.id != identity.user.id;
     _identity = identity;
     _dropToken();
+    if (changed) _detachAll();
   }
 
   /// The guest [store] holds, or a new one: what `StreamAgents.guestUser` answers.

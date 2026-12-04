@@ -7,27 +7,38 @@ import 'agent_event.dart';
 import 'command.dart';
 import 'errors.dart';
 
-/// The socket carrying one conversation.
+/// One opening of the socket carrying a conversation.
 ///
 /// Hand-written because OpenAPI stops at the upgrade. `package:web_socket` rather than
-/// `dart:io` because it is the same code in a browser, and the platform answers the router's
-/// pings itself, so there is no keepalive here.
+/// `dart:io` because it is the same code in a browser. The platform answers the router's pings
+/// itself and says nothing of them, so a socket whose network went away without a close is
+/// noticed by the router's healthchecks instead: once the first one has come, three of their
+/// intervals with nothing read lets it go as dropped.
 ///
-/// There is no automatic reconnection, on purpose: `respond` and `tool_result` are not
-/// idempotent and the protocol has nothing to resume from, so replaying after a reconnect
-/// would duplicate turns and tool results. The stream ends and the caller decides.
+/// It is opened once. The session opens another, after the last frame it read, when one drops.
 final class SessionSocket {
   SessionSocket(this.uri);
 
   final Uri uri;
   WebSocket? _socket;
   bool _closing = false;
+  StreamController<AgentEvent>? _events;
+
+  /// When a frame was last read, by [_clock].
+  Duration _heard = Duration.zero;
+
+  /// The router's healthcheck interval, from its last healthcheck, or null before the first.
+  Duration? _interval;
+  Timer? _watchdog;
+  final _clock = Stopwatch()..start();
 
   /// Opens the socket and returns its events.
   ///
   /// The stream is returned rather than kept as a property so it cannot be listened to twice:
   /// two readers of one socket take half the frames each. It ends when the router closes the
-  /// socket normally, and ends with a [SocketClosedException] when the connection is lost.
+  /// socket normally, and ends with a [SocketClosedException] when the connection is lost, the
+  /// router closes it with any other code, or it is [drop]ped here, with code 0. A frame larger
+  /// than any the router sends ends it with an [UnreadableException].
   ///
   /// Throws a [TransportException] when it cannot open: the router refused the upgrade, it
   /// could not be reached, or it did not answer in time.
@@ -59,7 +70,19 @@ final class SessionSocket {
       await _closeQuietly(socket);
       return const Stream.empty();
     }
-    return _read(socket);
+    _heard = _clock.elapsed;
+    final events = _events = StreamController<AgentEvent>(sync: true);
+    final reading = socket.events.listen(
+      (event) => _read(socket, event),
+      onError: (Object error) =>
+          _end(SocketClosedException(_connectionLost, withoutCredentials('$error'))),
+      onDone: () => _end(null),
+    );
+    events
+      ..onPause = reading.pause
+      ..onResume = reading.resume
+      ..onCancel = reading.cancel;
+    return events.stream;
   }
 
   /// Sends one command. Throws a [SocketClosedException] when the socket is not open.
@@ -82,56 +105,125 @@ final class SessionSocket {
       return;
     }
     _closing = true;
+    _end(null);
     if (_socket case final socket?) {
       await _closeQuietly(socket);
     }
   }
 
-  /// Ends the conversation on a frame larger than any the router sends, rather than reading
-  /// whatever a broken or hostile server sends next.
-  Future<Never> _tooLarge(WebSocket socket) async {
+  /// Lets the socket go as lost, for [reason]: its events end with a [SocketClosedException]
+  /// with code 0, rather than wait for a connection nothing will come over. The router reads a
+  /// close from this side as a watcher leaving, never as the session ending. Does nothing once
+  /// the socket has ended.
+  void drop(String reason) {
+    final socket = _socket;
+    if (socket == null || _closing || _events == null) {
+      return;
+    }
     _closing = true;
-    await _closeQuietly(socket);
-    throw const SocketClosedException(0, 'the router sent a frame over 16 MiB');
+    _end(SocketClosedException(0, reason));
+    unawaited(_closeQuietly(socket));
   }
 
+  /// Ends the events, with [failure] or without, once.
+  void _end(AgentsException? failure) {
+    _watchdog?.cancel();
+    final events = _events;
+    _events = null;
+    if (events == null) {
+      return;
+    }
+    if (failure != null) {
+      events.addError(failure);
+    }
+    unawaited(events.close());
+  }
+
+  void _read(WebSocket socket, WebSocketEvent event) {
+    _heard = _clock.elapsed;
+    switch (event) {
+      case TextDataReceived(:final text):
+        // A string is at least as many bytes as it has code units.
+        if (text.length > _largestFrame) {
+          return _tooLarge(socket);
+        }
+        _take(text);
+      case BinaryDataReceived(:final data):
+        if (data.length > _largestFrame) {
+          return _tooLarge(socket);
+        }
+        _take(utf8.decode(data, allowMalformed: true));
+      case CloseReceived(:final code, :final reason):
+        // 1000 is the router saying the session ended. A close that names no code, which
+        // arrives as 1005, is read the same way: nothing in it says anything went wrong.
+        if (_closing || code == 1000 || code == 1005) {
+          return _end(null);
+        }
+        _closing = true;
+        _end(SocketClosedException(code ?? _connectionLost, reason));
+    }
+  }
+
+  /// Hands on one frame. A frame this SDK cannot read is skipped rather than ending the
+  /// conversation, which is what the router does with a command it cannot read. A healthcheck
+  /// is this socket's alone, so it only sets the interval watched.
+  void _take(String text) {
+    final parsed = AgentEvent.tryParse(text);
+    if (parsed == null) {
+      return;
+    }
+    if (parsed.kind == AgentEventKind.healthcheck) {
+      return _healthcheck(parsed['interval_ms']);
+    }
+    _events?.add(parsed);
+  }
+
+  /// Watches for silence from the first healthcheck on, at the router's interval: a router from
+  /// before healthchecks sends none, and a socket on it is never taken for dead. An interval
+  /// too short to keep up with, or too long to notice anything by, is held to [_shortest] and
+  /// [_longest].
+  void _healthcheck(Object? intervalMs) {
+    // One with no interval says nothing to time by.
+    if (intervalMs is! num || intervalMs.isNaN || intervalMs <= 0) {
+      return;
+    }
+    final ms = intervalMs.clamp(_shortest.inMilliseconds, _longest.inMilliseconds).toInt();
+    _interval = Duration(milliseconds: ms);
+    if (_watchdog == null) {
+      _watch();
+    }
+  }
+
+  /// Lets the socket go once nothing has been read for [_healthchecksMissed] intervals.
+  void _watch() {
+    final interval = _interval;
+    if (interval == null || _events == null) {
+      return;
+    }
+    final silence = interval * _healthchecksMissed;
+    final left = _heard + silence - _clock.elapsed;
+    if (left <= Duration.zero) {
+      return drop('nothing came from the router for ${silence.inMilliseconds / 1000} seconds');
+    }
+    _watchdog = Timer(left, _watch);
+  }
+
+  /// Ends the conversation on a frame larger than any the router sends, rather than reading
+  /// whatever a broken or hostile server sends next. Not a drop: opened again, the socket would
+  /// be sent the same frame.
+  void _tooLarge(WebSocket socket) {
+    _closing = true;
+    _end(const UnreadableException('the router sent a frame over 16 MiB'));
+    unawaited(_closeQuietly(socket));
+  }
+
+  // Always 1000: a browser, and so package:web_socket everywhere, lets a page close with no
+  // other code below 3000.
   Future<void> _closeQuietly(WebSocket socket) async {
     try {
       await socket.close(1000, 'closed by the client');
     } on WebSocketConnectionClosed {
       // Already gone, which is what closing wanted.
-    }
-  }
-
-  Stream<AgentEvent> _read(WebSocket socket) async* {
-    await for (final event in socket.events) {
-      switch (event) {
-        case TextDataReceived(:final text):
-          // A string is at least as many bytes as it has code units.
-          if (text.length > _largestFrame) {
-            await _tooLarge(socket);
-          }
-          // A frame this SDK cannot read is skipped rather than ending the conversation,
-          // which is what the router does with a command it cannot read.
-          if (AgentEvent.tryParse(text) case final parsed?) {
-            yield parsed;
-          }
-        case BinaryDataReceived(:final data):
-          if (data.length > _largestFrame) {
-            await _tooLarge(socket);
-          }
-          if (AgentEvent.tryParse(utf8.decode(data, allowMalformed: true)) case final parsed?) {
-            yield parsed;
-          }
-        case CloseReceived(:final code, :final reason):
-          // 1000 is the router saying the session ended. A close that names no code, which
-          // arrives as 1005, is read the same way: nothing in it says anything went wrong.
-          if (_closing || code == 1000 || code == 1005) {
-            return;
-          }
-          // 1006 is what RFC 6455 reserves for a connection that ended with no close frame.
-          throw SocketClosedException(code ?? 1006, reason);
-      }
     }
   }
 }
@@ -141,6 +233,16 @@ const _opening = Duration(seconds: 15);
 
 /// The largest frame read, well past the router's own 5 MiB.
 const _largestFrame = 16 * 1024 * 1024;
+
+/// How many healthcheck intervals with nothing read make the connection lost.
+const _healthchecksMissed = 3;
+
+/// The shortest and longest healthcheck interval taken from the router.
+const _shortest = Duration(seconds: 1);
+const _longest = Duration(minutes: 5);
+
+/// What a connection lost with no close frame reads as.
+const _connectionLost = 1006;
 
 /// Why a socket did not open, when the router answered its upgrade with something else: the
 /// [TransportException.cause] that tells a refusal apart, which a token that expired is the

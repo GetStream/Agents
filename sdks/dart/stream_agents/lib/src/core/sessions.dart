@@ -238,15 +238,18 @@ final class Sessions {
 api.SessionSort _sortOf(SessionSort sort) =>
     api.SessionSort(field: sort.field, direction: sort.direction);
 
+/// Asks a question once more, as it was asked, under a fresh request id: the id, and the
+/// request on its way.
+typedef AskAgain = ({String requestId, Future<void> sent}) Function();
+
+/// Takes in a question as it is asked: its words, its request id and how to ask it once more.
+/// What it returns takes the question back, for one that started no turn.
+typedef Asking = void Function() Function(String text, String requestId, AskAgain again);
+
 /// The turns of a session being held here, which show each question in [asking] as it is
 /// asked.
-///
-/// What [asking] returns takes the question back, for one that started no turn.
-Responses heldResponses(
-  Sessions sessions,
-  String id, {
-  required void Function() Function(String text) asking,
-}) => Responses._(sessions._operations, id, asking: asking);
+Responses heldResponses(Sessions sessions, String id, {required Asking asking}) =>
+    Responses._(sessions._operations, id, asking: asking);
 
 /// A conversation's turns, and what each was made of.
 final class Responses {
@@ -254,7 +257,7 @@ final class Responses {
 
   final api.Operations _operations;
   final String sessionId;
-  final void Function() Function(String text)? _asking;
+  final Asking? _asking;
 
   /// Asks the agent something and names the turn that answers it.
   ///
@@ -289,21 +292,24 @@ final class Responses {
     String? reasoningEffort,
     Map<String, Object?>? uiAction,
   }) async {
-    final takeBack = _asking?.call(text);
-    try {
-      return responseOf(
-        await _operations.createResponse(
-          id: sessionId,
-          body: api.CreateResponseRequest(
-            text: text,
-            images: imagesOf(images),
-            maxOutputTokens: maxOutputTokens,
-            reasoningEffort: reasoningEffort,
-            requestId: _requestId(),
-            uiAction: uiAction == null || uiAction.isEmpty ? null : uiAction,
-          ),
-        ),
+    api.CreateResponseRequest asked(String requestId) => api.CreateResponseRequest(
+      text: text,
+      images: imagesOf(images),
+      maxOutputTokens: maxOutputTokens,
+      reasoningEffort: reasoningEffort,
+      requestId: requestId,
+      uiAction: uiAction == null || uiAction.isEmpty ? null : uiAction,
+    );
+    final requestId = _requestId();
+    final takeBack = _asking?.call(text, requestId, () {
+      final again = _requestId();
+      return (
+        requestId: again,
+        sent: _operations.createResponse(id: sessionId, body: asked(again)),
       );
+    });
+    try {
+      return responseOf(await _operations.createResponse(id: sessionId, body: asked(requestId)));
     } on Object catch (error) {
       if (_startedNothing(error)) takeBack?.call();
       rethrow;

@@ -56,7 +56,7 @@ void main() {
         expect(session.session.isText, isTrue);
         expect(session.session.callId, isEmpty);
         expect(session.session.state, SessionState.live);
-        expect(session.isConnected, isTrue);
+        expect(session.isConnected.value, isTrue);
       });
 
       test('asking something gets an answer, one delta at a time', () async {
@@ -72,7 +72,7 @@ void main() {
         await _until(() => session.state == ConversationState.idle && session.turns.length >= 2);
         expect(session.turns.last.speaker.isAgent, isTrue);
         expect(session.turns.last.text, isNotEmpty);
-        expect(session.failure, isNull);
+        expect(session.failure.value, isNull);
       });
 
       test('a tool on this side is called and answered', () async {
@@ -244,8 +244,8 @@ void main() {
           [for (final answer in answers) answer['tool_call_id']],
           ['no-such-call', 'no-such-call'],
         );
-        expect(session.isConnected, isTrue);
-        expect(session.failure, isNull);
+        expect(session.isConnected.value, isTrue);
+        expect(session.failure.value, isNull);
         await session.delete();
       });
 
