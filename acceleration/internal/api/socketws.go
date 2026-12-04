@@ -137,9 +137,9 @@ func (s *Server) openSocketSession(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = connection.SetReadDeadline(time.Time{})
 
-	// A backend is told that the socket takes no call before the rules POST /v1/agents/sessions
-	// has for one, since no change to the call would let the frame through. A device's call
-	// is refused below as a field it may not send.
+	// A backend's call is refused here, before the call rules of POST /v1/agents/sessions, because
+	// the socket never takes a call and fixing it to pass those rules would not help. A device's
+	// call is refused below as a server-side field.
 	if start.Session.Call != nil && ServerSideFrom(ctx) {
 		refuseWith(refusedByRouter, errSocketCall)
 		return
