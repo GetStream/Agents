@@ -4,11 +4,10 @@ import (
 	"context"
 	"testing"
 
-	sessionpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
-
 	"github.com/stretchr/testify/require"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
+	sessionpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
@@ -66,6 +65,16 @@ func TestADeviceSendingTheDefaultAgentIdentityIsLetThrough(t *testing.T) {
 	sent := CreateSessionRequest{
 		UserId: new(session.DefaultUserID), UserName: new(session.DefaultUserName), AgentId: new(""),
 	}
+	for _, kind := range []auth.Kind{auth.KindAuthenticated, auth.KindGuest, auth.KindAnonymous} {
+		_, refused := refuseSessionRequest(deviceAsking(kind, "alice"), sent)
+
+		require.False(t, refused, string(kind))
+	}
+}
+
+// A memory that names no user id reads nobody's memories, so any device may send its app id and filter.
+func TestADeviceSendingMemoryWithoutAUserIdIsLetThrough(t *testing.T) {
+	sent := CreateSessionRequest{Memory: &SessionMemory{AppId: new("web"), Filter: &map[string]string{"company": "acme"}}}
 	for _, kind := range []auth.Kind{auth.KindAuthenticated, auth.KindGuest, auth.KindAnonymous} {
 		_, refused := refuseSessionRequest(deviceAsking(kind, "alice"), sent)
 

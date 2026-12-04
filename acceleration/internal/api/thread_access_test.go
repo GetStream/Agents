@@ -13,9 +13,8 @@ import (
 	"sync"
 	"time"
 
-	sessionpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
-
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
+	sessionpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"

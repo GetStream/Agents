@@ -9,9 +9,8 @@ import (
 	"strings"
 	"time"
 
-	sessionpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
-
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
+	sessionpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"

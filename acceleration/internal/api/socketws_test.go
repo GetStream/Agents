@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	sessionpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
-
 	"github.com/gorilla/websocket"
+
+	sessionpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
 )
 
 // SocketSessionSuite covers the socket a voice conversation is held over when there is no
