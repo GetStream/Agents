@@ -4,7 +4,7 @@ import { AppState } from 'react-native';
 
 import { isLive, type Session, type SessionActivity, type SessionState } from '@stream-io/stream-agents';
 import { type OpenAgentSession } from '@stream-io/stream-agents/chat';
-import { useAgentConversation } from '@stream-io/stream-agents/react';
+import { type AgentConversation, useAgentConversation } from '@stream-io/stream-agents/react';
 import type { Channel, LocalMessage, StreamChat } from 'stream-chat';
 import { useStableCallback, useStateStore } from 'stream-chat-expo';
 import {
@@ -177,33 +177,43 @@ const openSession: OpenAgentSession = (sessionId) =>
       });
 
 /** A conversation the provider shows, and its state for the AI components. */
-type Shown = { chat: Chat; conversation: AIConversationController };
+type Shown = AgentConversation<LocalMessage, AIConversationController>;
 
 /**
  * The conversation the provider shows: the one to carry on, or none for a new one. `then` is done
- * in it once it shows, such as asking it a flow's text.
+ * in it once it shows, such as asking it a flow's text. Each one shown has a `key` of its own, so
+ * a new conversation started from a new one is another conversation.
  */
-type Target = { sessionId?: string; then?: (shown: Shown) => void };
+type Target = { key: number; sessionId?: string; then?: (shown: Shown) => void };
+
+/** The conversation made for the target with `key`, or undefined until it is made. */
+type MadeFor = { key: number; made: Shown | undefined };
 
 // What was last asked of the agent in each conversation, so it can be asked again when it
 // couldn't answer.
 const lastRequests = new WeakMap<Chat, AgentRequest>();
 
-export const AppProvider = ({ client, children }: PropsWithChildren<{ client: StreamChat }>) => {
-  const [target, setTarget] = useState<Target>({});
-  const [failure, setFailure] = useState<string>();
-  const [isReady, setIsReady] = useState(false);
-  const [agentState, setAgentState] = useState<SessionActivity>(IDLE);
-  const [conversationsVersion, setConversationsVersion] = useState(0);
-  // The conversation the agent was asked to open, about an event.
-  const [awaitedChat, setAwaitedChat] = useState<Chat>();
-
-  // The conversation's state over the chat. Asking goes through the session, which records the
-  // question in the channel and answers it there, with photos as data URIs. Each question is
-  // kept as it goes out, so it can be asked again. Another session id makes another
-  // conversation, and the one before it is let go of.
+/**
+ * Makes the conversation the provider shows, and hands it up with the target's key. Unmounting
+ * it, as another `key` does, lets the conversation go.
+ *
+ * Asking goes through the session, which records the question in the channel and answers it
+ * there, with photos as data URIs. Each question is kept as it goes out, so it can be asked
+ * again, and `onAsked` hears of it.
+ */
+const ConversationMaker = ({
+  targetKey,
+  sessionId,
+  onAsked,
+  onMade,
+}: {
+  targetKey: number;
+  sessionId: string | undefined;
+  onAsked: () => void;
+  onMade: (made: MadeFor) => void;
+}) => {
   const made = useAgentConversation(agents.agent(AgentConfig.agentName), {
-    sessionId: target.sessionId,
+    sessionId,
     open: openSession,
     transport: { images: imagesOf },
     // Every tool's step is titled, the backend's too.
@@ -222,14 +232,31 @@ export const AppProvider = ({ client, children }: PropsWithChildren<{ client: St
             if (request.kind !== 'regenerate') {
               lastRequests.set(chat, { custom: request.custom, text: request.text });
             }
-            setFailure(undefined);
+            onAsked();
             return transport.send(request);
           },
         },
       }),
     approver: { clientId, userId: AgentConfig.user.id },
   });
-  // Nothing is shown until the router knows who this is.
+  useEffect(() => onMade({ key: targetKey, made }), [targetKey, made, onMade]);
+  return null;
+};
+
+export const AppProvider = ({ client, children }: PropsWithChildren<{ client: StreamChat }>) => {
+  const [target, setTarget] = useState<Target>({ key: 0 });
+  const [madeFor, setMadeFor] = useState<MadeFor>();
+  const [failure, setFailure] = useState<string>();
+  const clearFailure = useStableCallback(() => setFailure(undefined));
+  const [isReady, setIsReady] = useState(false);
+  const [agentState, setAgentState] = useState<SessionActivity>(IDLE);
+  const [conversationsVersion, setConversationsVersion] = useState(0);
+  // The conversation the agent was asked to open, about an event.
+  const [awaitedChat, setAwaitedChat] = useState<Chat>();
+
+  // The one made for the target shown, not the one before it while that is let go of. Nothing is
+  // shown until the router knows who this is.
+  const made = madeFor?.key === target.key ? madeFor.made : undefined;
   const shown = isReady ? made : undefined;
   const current = useRef(shown);
   current.current = shown;
@@ -252,14 +279,10 @@ export const AppProvider = ({ client, children }: PropsWithChildren<{ client: St
     );
   }, [lastReply]);
 
-  // The router lists a new conversation once something used it, and from then on it is carried
-  // on by its id: starting another makes a new one.
+  // The router lists a new conversation once something used it.
   useEffect(() => {
     if (!chat) return;
-    return whenUsed(chat, () => {
-      setConversationsVersion((version) => version + 1);
-      setTarget({ sessionId: chat.id });
-    });
+    return whenUsed(chat, () => setConversationsVersion((version) => version + 1));
   }, [chat]);
 
   // Does what the target asked for in its conversation once it shows, once.
@@ -274,17 +297,21 @@ export const AppProvider = ({ client, children }: PropsWithChildren<{ client: St
   // that is never asked anything isn't left in the drawer.
   const startConversation = useStableCallback(() => {
     setFailure(undefined);
-    setTarget({});
+    setTarget(({ key }) => ({ key: key + 1 }));
   });
 
   const startConversationWith = useStableCallback((text: string) => {
     setFailure(undefined);
-    setTarget({ then: ({ conversation }) => void conversation.send({ text }) });
+    setTarget(({ key }) => ({
+      key: key + 1,
+      then: ({ conversation }) => void conversation.send({ text }),
+    }));
   });
 
   const startConversationAbout = useStableCallback((kind: CrewEvent) => {
     setFailure(undefined);
-    setTarget({
+    setTarget(({ key }) => ({
+      key: key + 1,
       then: ({ chat: next }) => {
         lastRequests.set(next, { event: kind });
         setAwaitedChat(next);
@@ -295,7 +322,7 @@ export const AppProvider = ({ client, children }: PropsWithChildren<{ client: St
           if (current.current?.chat === next) setFailure(messageOf(error));
         });
       },
-    });
+    }));
   });
 
   const sendVoiceMemo = useStableCallback(async (uri: string) => {
@@ -340,7 +367,8 @@ export const AppProvider = ({ client, children }: PropsWithChildren<{ client: St
       return;
     }
     setFailure(undefined);
-    setTarget({
+    setTarget(({ key }) => ({
+      key: key + 1,
       sessionId,
       // The channel, when the drawer named it: reading it is quick, and carrying the session on,
       // which waits for something to need it, would also mark the conversation active.
@@ -353,7 +381,7 @@ export const AppProvider = ({ client, children }: PropsWithChildren<{ client: St
           if (current.current?.chat === next) setFailure(messageOf(error));
         });
       },
-    });
+    }));
   });
 
   // The session's socket drops once the app has been in the background a while. Coming back, the
@@ -439,7 +467,18 @@ export const AppProvider = ({ client, children }: PropsWithChildren<{ client: St
     ],
   );
 
-  return <AppContext.Provider value={contextValue}>{children}</AppContext.Provider>;
+  return (
+    <AppContext.Provider value={contextValue}>
+      <ConversationMaker
+        key={target.key}
+        onAsked={clearFailure}
+        onMade={setMadeFor}
+        sessionId={target.sessionId}
+        targetKey={target.key}
+      />
+      {children}
+    </AppContext.Provider>
+  );
 };
 
 export const useAppContext = () => React.useContext(AppContext);
