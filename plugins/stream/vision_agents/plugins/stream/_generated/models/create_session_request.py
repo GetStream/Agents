@@ -153,11 +153,10 @@ class CreateSessionRequest:
             a device sending it is refused with a 403.
         user_id (str | Unset): The name the agent joins the call as. It is not the owner of the session. The owner is
             the caller, from its auth. A backend opens a session for one of its end users with the query parameter user_id.
-            Left out, it is the user the agent config names, or vision-agent. Server-side only: a device may send only
-            vision-agent or its own user id, and is refused with a 403 for any other.
+            Left out, it is the user the agent config names, or vision-agent. Server-side only: a device sending it is
+            refused with a 403.
         user_name (str | Unset): The name the agent joins the call and writes Chat messages under. Left out, it is the
-            name the agent config gives, or Vision Agent. Server-side only: a device may send only Vision Agent, and is
-            refused with a 403 for any other.
+            name the agent config gives, or Vision Agent. Server-side only: a device sending it is refused with a 403.
         video (SessionVideo | Unset):
         voice (str | Unset): The voice to speak in: a provider's own voice id, or one of your voices by id or by the
             name you gave it. Prefix it with custom: to mean only the latter: without the prefix a name that is not one of

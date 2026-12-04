@@ -7,7 +7,7 @@ final class SessionMemory: Sendable, Codable, JSONEncodable {
     let appId: String?
     /// Your own labels, which narrow recall further. A filter never widens recall, because it is applied together with the user id. A device may set it or leave it out, so it does not keep a user's memories apart. To keep memories apart by group, such as workspaces, name a different user id for each group from your backend.
     let filter: [String: String]?
-    /// Who the memories belong to. Empty means the customer. An end user's device may only name its own user id, and an anonymous caller none; a backend may name any of its users.
+    /// The user the memories belong to. A backend may name any of its users, and if it sends none the session remembers nothing. A device may send only its own user id: its session always uses the user of its token, and an anonymous caller gets no memory.
     let userId: String?
 
     init(appId: String? = nil, filter: [String: String]? = nil, userId: String? = nil) {
