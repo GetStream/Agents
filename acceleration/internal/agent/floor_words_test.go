@@ -442,3 +442,31 @@ func (s *AgentSuite) TestEchoRunIsDroppedInConsumeSTTBeforeFloorCanSliceIt() {
 		})
 	}, "sliced echo tail leaked past consumeSTT into Heard")
 }
+
+// A server-initiated Clean: true WebSocket close (RFC 6455 1000/1001) must still drop the
+// dead listener and flush buffered floor words so the participant is not left deaf.
+func (s *AgentSuite) TestCleanServerDisconnectDropsListenerAndReopensOnNextAudio() {
+	s.floorRules(endsAtOnce)
+	s.join(true)
+	participant := stt.Participant{ID: "alice"}
+
+	s.asksOverTheFloor(participant, "First turn")
+	s.eventually(func() bool { return len(s.model.turns()) == 1 }, "first turn never answered")
+
+	// Start a second utterance, then server closes the STT socket cleanly (1000/1001).
+	line := &callerLine{s: s, participant: participant}
+	line.say(300, true)
+	s.transcriberWrites(participant, 2, stt.ModeReplacement, "Buffered before clean close")
+
+	cut := s.ears
+	s.ears = newStubSTT()
+	cut.emitter.Send(stt.Disconnected{Provider: "stub", Model: "stub-model", Reason: "normal closure", Clean: true})
+
+	s.eventually(func() bool {
+		return slices.Contains(s.heardLines(), "Buffered before clean close")
+	}, "buffered words were not flushed on server-initiated clean close")
+
+	// Next audio must open the replacement STT session and answer normally.
+	s.asksOverTheFloor(participant, "Still listening")
+	s.eventually(func() bool { return len(s.model.turns()) == 3 }, "participant stayed deaf after clean disconnect")
+}
