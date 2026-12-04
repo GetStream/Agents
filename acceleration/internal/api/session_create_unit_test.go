@@ -89,7 +89,7 @@ func TestCreateSessionRefusesItsRequestOverHTTP(t *testing.T) {
 		`{"llm":"openai/gpt-5"}`:                           {http.StatusForbidden, codeServerSideOnly},
 		`{"timezone":"Mars/Olympus"}`:                      {http.StatusBadRequest, codeInvalidTimezone},
 		`{"llm":"openai/gpt-5","timezone":"Mars/Olympus"}`: {http.StatusBadRequest, codeInvalidTimezone},
-		`{"team":""}`:                                      {http.StatusBadRequest, codeValidationFailed},
+		`{"team":""}`: {http.StatusBadRequest, codeValidationFailed},
 	} {
 		request := httptest.NewRequest(http.MethodPost, "/v1/agents/sessions", strings.NewReader(body))
 		request.Header.Set("Content-Type", "application/json")
