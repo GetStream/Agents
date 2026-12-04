@@ -39,6 +39,9 @@ class FakeSessions extends AgentSessions {
   /// What opening a session's transport fails with, or null.
   Object? channelFailure;
 
+  /// What reading the channel a transport opened fails with, or null.
+  Object? channelReadFailure;
+
   int started = 0;
   final deleted = <String>[];
 
@@ -118,7 +121,10 @@ class FakeSessions extends AgentSessions {
   }
 
   @override
-  Future<stream.Channel> channel(AgentSession session) async => _channel!;
+  Future<stream.Channel> channel(AgentSession session) async {
+    if (channelReadFailure case final failure?) throw failure;
+    return _channel!;
+  }
 
   @override
   Future<void> delete(String sessionId) async => deleted.add(sessionId);

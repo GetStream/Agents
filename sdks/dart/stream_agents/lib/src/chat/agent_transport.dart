@@ -221,13 +221,11 @@ final class AgentTransport with AIConversationTransport<AgentMessage> {
   }
 
   /// Stops the reply in flight. What was written so far stays.
+  ///
+  /// Throws the [SocketClosedException] the socket dropped with while it is opened again.
   @override
   Future<void> stop() async {
-    try {
-      session.interrupt();
-    } on SocketClosedException {
-      // Nothing is answering: the reply in flight stopped with the socket.
-    }
+    session.interrupt();
   }
 
   /// Loads the channel's messages before the oldest one loaded.

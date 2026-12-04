@@ -209,6 +209,7 @@ class AgentChat with AIConversationTransport<AgentMessage> {
       final session = await _sessions.start(sessionId);
       // `ignore` keeps a refusal before the channel is read from going uncaught; awaited below.
       final watching = sessionId != null ? (session.start()..ignore()) : null;
+      AgentTransport? opened;
       final AgentTransport transport;
       final stream.Channel channel;
       // An open whose socket failed before left its transport following the channel, which this
@@ -216,11 +217,13 @@ class AgentChat with AIConversationTransport<AgentMessage> {
       _transport?.disconnect();
       _transport = null;
       try {
-        transport = await _sessions.transport(session);
+        transport = opened = await _sessions.transport(session);
         channel = await _sessions.channel(session);
       } on Object {
         // A session that opened but whose channel did not is let go of, and a new one deleted,
         // so asking again does not leave another socket open and another conversation listed.
+        // Its transport, if it opened, stops following the channel and lets go of it.
+        opened?.disconnect();
         unawaited(_discard(session));
         rethrow;
       }

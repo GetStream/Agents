@@ -397,6 +397,15 @@ void main() {
       expect(chat.session, isNull);
     });
 
+    test('an open whose channel is not read lets go of the channel its transport opened', () async {
+      sessions.channelReadFailure = StateError('no channel');
+      final chat = closing(AgentChat('s1', sessions: sessions));
+
+      await expectLater(chat.open(), throwsStateError);
+
+      expect(sessions.opened!.state, isNull);
+    });
+
     test('opens again after an open that failed', () async {
       sessions.startFailure = StateError('offline');
       final chat = closing(AgentChat('s1', sessions: sessions));

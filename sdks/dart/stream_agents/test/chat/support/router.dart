@@ -13,11 +13,24 @@ class TestRouter {
       }
       final body = await utf8.decodeStream(request);
       final asking = request.uri.path.endsWith('/responses');
+      final querying = request.uri.path.endsWith('/query');
       if (asking) asked.add(jsonDecode(body) as Map<String, Object?>);
+      if (querying) queried.add(jsonDecode(body) as Map<String, Object?>);
+      final refusing = asking && refuseAsking;
       request.response
-        ..statusCode = 200
+        ..statusCode = refusing ? 503 : 200
         ..headers.contentType = ContentType.json
-        ..write(jsonEncode(asking ? _answer : _session));
+        ..write(
+          jsonEncode(
+            querying
+                ? _page(request.uri.pathSegments)
+                : refusing
+                ? _refusal
+                : asking
+                ? _answer
+                : _session,
+          ),
+        );
       await request.response.close();
     });
   }
@@ -34,12 +47,50 @@ class TestRouter {
   /// The body of each question asked, in order.
   final asked = <Map<String, Object?>>[];
 
+  /// Whether asking is refused, as a router that is down refuses it.
+  bool refuseAsking = false;
+
+  /// The body of each query of a Stream Chat channel, in order.
+  final queried = <Map<String, Object?>>[];
+
+  /// The ids of the messages a channel query answers with, oldest first.
+  List<String> page = const [];
+
+  Map<String, Object?> _page(List<String> path) {
+    final type = path[path.length - 3];
+    final id = path[path.length - 2];
+    return {
+      'channel': {'id': id, 'type': type, 'cid': '$type:$id'},
+      'messages': [
+        for (final message in page)
+          {
+            'id': message,
+            'text': message,
+            'type': 'regular',
+            'user': {'id': 'a1'},
+            'created_at': '2026-09-24T15:54:56Z',
+          },
+      ],
+      'members': <Object?>[],
+      'duration': '1ms',
+    };
+  }
+
   Uri get url => Uri.parse('http://127.0.0.1:${_server.port}');
 
   Future<void> close() async {
     if (_socket.isCompleted) await (await _socket.future).close();
     await _server.close(force: true);
   }
+
+  static const _refusal = {
+    'error': {
+      'message': 'the router is down',
+      'type': 'api_error',
+      'code': 'unavailable',
+      'doc_url': '',
+    },
+  };
 
   static const _answer = {
     'id': 'r1',

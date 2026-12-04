@@ -207,9 +207,10 @@ also the app's own. Tapping a free table asks to reserve it.
   as `session` while it is given.
 - **The UI streams in over the socket.** The router sends a reply's UI on the session's socket
   as the model writes it (`ui_delta`, then `ui_completed`), and writes it on the reply's message
-  in Chat later, on a slower tick. `AgentChat` reads each turn's UI into the SDK's `LiveUI`, which
-  shows it on the reply until the message's own `ai_ui` is complete. Each part of the card
-  animates in as it arrives, and the reply's text gives way to it rather than jumping.
+  in Chat later, on a slower tick. The SDK's `AgentTransport` reads each turn's UI into its
+  `LiveUI`, which shows it on the reply until the message's own `ai_ui` is complete. Each part
+  of the card animates in as it arrives, and the reply's text gives way to it rather than
+  jumping.
 - **A change to the last card is a patch.** Asked to change the card it just wrote, the agent
   writes only the statements that change, in an ```` ```openui-patch ```` block. The router
   merges them into that card before it writes the message, and the SDK does the same with what

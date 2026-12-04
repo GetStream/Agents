@@ -20,7 +20,7 @@ void main() {
       router = await TestRouter.start();
       agents = StreamAgents(url: router.url, customerId: 'acme')
         ..setUser(const StreamUser(id: 'ada'), token: () async => 'token');
-      client = stream.StreamChatClient('stream-key');
+      client = stream.StreamChatClient('stream-key', baseURL: router.url.toString());
       session = await agents.sessions.attach('s1');
     });
 
@@ -293,14 +293,78 @@ void main() {
       });
     });
 
-    test('stop on a socket that dropped stops nothing, and says nothing', () async {
+    group('loads older messages', () {
+      final older = [for (var i = 0; i < 30; i++) 'old$i'];
+
+      setUp(
+        () => client.connectUser(
+          stream.User(id: 'ada'),
+          'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VyX2lkIjoiYWRhIn0.c2ln',
+          connectWebSocket: false,
+        ),
+      );
+
+      test('before the oldest one loaded', () async {
+        router.page = older;
+        final conversation = conversationOf(
+          AgentTransport(session, channelOf([_question('q1')]), hasOlderMessages: true),
+        );
+
+        await conversation.loadOlderMessages();
+
+        final pagination = router.queried.single['messages']! as Map<String, Object?>;
+        expect((pagination['id_lt'], pagination['limit']), ('q1', 30));
+        expect([for (final m in conversation.messages) m.id], [...older, 'q1']);
+      });
+
+      test('and says there are more after a full page', () async {
+        router.page = older;
+        final conversation = conversationOf(
+          AgentTransport(session, channelOf([_question('q1')]), hasOlderMessages: true),
+        );
+
+        await conversation.loadOlderMessages();
+
+        expect(conversation.hasOlderMessages, isTrue);
+      });
+
+      test('and says there are none after a page one short', () async {
+        router.page = older.sublist(1);
+        final conversation = conversationOf(
+          AgentTransport(session, channelOf([_question('q1')]), hasOlderMessages: true),
+        );
+
+        await conversation.loadOlderMessages();
+
+        expect(conversation.hasOlderMessages, isFalse);
+      });
+    });
+
+    test('send throws what asking failed with', () async {
+      router.refuseAsking = true;
+      final transport = AgentTransport(session, channelOf());
+      addTearDown(transport.disconnect);
+
+      await expectLater(
+        transport.send(
+          AIConversationRequest(
+            kind: AIConversationRequestKind.message,
+            text: 'Where is order A-1042?',
+            messageId: 'q1',
+          ),
+        ),
+        throwsA(isA<RouterException>()),
+      );
+    });
+
+    test('stop on a socket that is reconnecting throws', () async {
       final transport = AgentTransport(session, channelOf());
       addTearDown(transport.disconnect);
 
       await (await router.socket).close();
       await until(() => !session.isConnected.value);
 
-      await transport.stop();
+      await expectLater(transport.stop(), throwsA(isA<SocketClosedException>()));
     });
 
     test('stop interrupts the reply', () async {
