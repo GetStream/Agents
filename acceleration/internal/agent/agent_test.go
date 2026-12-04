@@ -1563,6 +1563,12 @@ func (s *AgentSuite) replyWentOut() {
 	}, "the reply never went out")
 }
 
+// murmuring has the agent go on saying a murmur, which nothing stops, so it is not quiet once
+// the reply it was saying is stopped: a reply stopped no longer counts as being said.
+func (s *AgentSuite) murmuring() {
+	s.agent.begin(backchannelPrefix + "murmur")
+}
+
 // actsOnChorusASR has the agent joined next act on the chorus-asr model, at a server that
 // never answers, so the flow controller rules every turn the model is asked about, with the
 // stub transcriber standing in for chorus-asr's (pausingSTT).
@@ -4866,7 +4872,8 @@ func (s *AgentSuite) TestAStopIsSpentOnItsWordsAndACorrectionAfterThemIsAnswered
 						Words: words, Speaking: true, Overheard: true, AudioMs: 700, WordsMs: 100, Utterance: 2})
 					if i == 0 {
 						s.eventually(func() bool { return countOf[Interrupted](s.reported()) == 1 }, "the stop was not acted on")
-						s.Require().False(s.agent.floor().Quiet, "the voice is still on the reply it stopped")
+						s.murmuring()
+						s.Require().False(s.agent.floor().Quiet, "the agent is still saying a murmur")
 					}
 				}
 				stops := slices.DeleteFunc(s.reported(), func(event Event) bool {
@@ -5003,6 +5010,7 @@ func (s *AgentSuite) TestAStopBegunOverTheReplyIsSpentOnItsWords() {
 					Words: c.stopped, Speaking: true, Overheard: true, Began: time.Now(), AudioMs: 700, WordsMs: 100, Utterance: 2}
 				pauseAsker{s.agent}.Overheard(participant, stop)
 				s.eventually(func() bool { return countOf[Interrupted](s.reported()) == 1 }, "the stop was not acted on")
+				s.murmuring()
 
 				s.model.reply = []string{"Six, and gluten free."}
 				s.ears.emitter.Send(stt.Transcript{Participant: participant, Mode: stt.ModeFinal, Utterance: 2, Text: said,
@@ -5038,6 +5046,7 @@ func (s *AgentSuite) TestAStopOverAToolFollowUpIsSpentOnWhatTheReplyBehindItSaid
 			Words: "Wait.", Speaking: true, Overheard: true, Began: time.Now(), AudioMs: 700, WordsMs: 100, Utterance: 2}
 		pauseAsker{s.agent}.Overheard(participant, stop)
 		s.eventually(func() bool { return s.agent.abandonedTurn(reply) && s.agent.abandonedTurn(toolTurn) }, "the stop was not acted on")
+		s.murmuring()
 
 		s.ears.emitter.Send(stt.Transcript{Participant: participant, Mode: stt.ModeFinal, Utterance: 2, Text: "Wait.",
 			Provider: audiofloor.ProviderName, Language: "en", Confidence: 1})
@@ -8535,9 +8544,10 @@ func (s *AgentSuite) TestAStreamedReplyTheLostVoiceWasToldWasOverIsEndedByTheNex
 }
 
 func (s *AgentSuite) TestSentencesWrittenWhileTheNextVoiceOpensAreNotCountedAsSaidWhenTheCallerTalksOver() {
-	// The sentences held for the next voice were never counted as being said. Letting go
-	// of them takes a count off the one sentence that is, and the agent looks idle while
-	// it is still sending.
+	// The sentences held for the next voice were never counted as being said, and the one
+	// sentence that is stops counting with the reply the caller talked over. Letting go of
+	// the held ones, or the next voice reporting that sentence finished, takes no count off
+	// what the agent goes on to say.
 	s.join(true)
 	s.voice.silent = true
 	s.replacement = newStubTTS(true)
@@ -8579,14 +8589,21 @@ func (s *AgentSuite) TestSentencesWrittenWhileTheNextVoiceOpensAreNotCountedAsSa
 		return s.agent.held == nil
 	}, "the held reply was never let go of")
 
+	s.False(s.agent.Busy(), "the reply the caller talked over is still counted as being said")
+
+	s.murmuring()
+	sentence := s.replacement.spoken()[0].ID
+	s.replacement.emitter.Send(tts.SynthesisComplete{SynthesisID: sentence, Provider: "stub", Model: "stub-tts"})
+	s.eventually(func() bool {
+		s.agent.mu.Lock()
+		defer s.agent.mu.Unlock()
+		_, done := s.agent.finished[sentence]
+		return done
+	}, "the next voice's report never reached the agent")
 	s.agent.mu.Lock()
 	utterances := s.agent.utterances
 	s.agent.mu.Unlock()
-	s.Equal(1, utterances, "the sentence in flight lost its count to sentences never counted")
-	s.True(s.agent.Busy(), "the agent looked idle while a sentence was still being sent")
-
-	s.replacement.emitter.Send(tts.SynthesisComplete{SynthesisID: s.replacement.spoken()[0].ID, Provider: "stub", Model: "stub-tts"})
-	s.eventually(func() bool { return !s.agent.Busy() }, "the agent never went idle once the sentence was said")
+	s.Equal(1, utterances, "the sentence of the reply talked over took the count of what the agent went on to say")
 }
 
 func (s *AgentSuite) TestAReplyEndedWithNothingMoreWrittenOpensNoUtteranceInTheNextVoice() {

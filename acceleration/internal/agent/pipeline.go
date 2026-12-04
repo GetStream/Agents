@@ -887,6 +887,7 @@ func (a *Agent) loseVoice(p *pipeline, lost *ttsrouter.Session) string {
 		return ""
 	}
 	a.utterances = 0
+	clear(a.voicing)
 	// What a reply cut off with the voice had been heard of, and what it had been sent,
 	// before it is forgotten.
 	var cutShort cutShort
@@ -948,7 +949,7 @@ func (a *Agent) loseVoice(p *pipeline, lost *ttsrouter.Session) string {
 			}
 		} else if !a.generating {
 			cut = a.speakingTurn
-			a.abandoned[cut] = struct{}{}
+			a.abandonLocked(cut)
 			a.speakingTurn = ""
 			a.saying = ""
 		}
@@ -1030,7 +1031,7 @@ func (a *Agent) loseVoice(p *pipeline, lost *ttsrouter.Session) string {
 		if resay {
 			for i := range held.unsaid {
 				if held.unsaid[i].counts && !held.unsaid[i].counted {
-					a.utterances++
+					a.countLocked(held.turnID)
 					held.unsaid[i].counted = true
 				}
 			}
@@ -1158,7 +1159,7 @@ func (a *Agent) sayAgain(voice *ttsrouter.Session, held *heldReply) {
 func (a *Agent) unsentLocked(held *heldReply) {
 	for _, unsent := range held.unsaid {
 		if unsent.counted {
-			a.utterances = max(0, a.utterances-1)
+			a.settleLocked(held.turnID)
 		}
 	}
 	held.unsaid = nil
@@ -1183,7 +1184,7 @@ func (a *Agent) unsay(held *heldReply) {
 		a.stopReleasingLocked()
 	}
 	if owed {
-		a.abandoned[held.turnID] = struct{}{}
+		a.abandonLocked(held.turnID)
 		a.speakingTurn = ""
 		a.saying = ""
 	}
