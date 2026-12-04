@@ -18,6 +18,18 @@ const _connectingPresence = VoicePresence(
   statusLabel: 'Connecting',
 );
 
+/// Listening voice presence used when a preview voice session starts.
+const _listeningPresence = VoicePresence(
+  agentState: AIVoiceAgentState.listening,
+  statusLabel: 'Listening',
+);
+
+/// Speaking voice presence used as the default for an already-joined preview voice session.
+const _speakingPresence = VoicePresence(
+  agentState: AIVoiceAgentState.speaking,
+  statusLabel: 'Speaking',
+);
+
 /// Unified Flutter state holder for a Stream Agents voice call.
 ///
 /// Works both standalone ([AIVoiceController.standalone]) and attached to an [AISessionController]
@@ -33,7 +45,8 @@ final class AIVoiceController extends ChangeNotifier {
     this._agent,
     this._options = const SessionOptions(),
   }) : _openSession = null,
-       _ownsSession = true;
+       _ownsSession = true,
+       _isPreview = false;
 
   /// Creates a voice controller attached to an existing session provider (such as
   /// `AISessionController`).
@@ -46,13 +59,57 @@ final class AIVoiceController extends ChangeNotifier {
     this._ownsSession = false,
   }) : _agents = null,
        _agent = null,
-       _options = const SessionOptions();
+       _options = const SessionOptions(),
+       _isPreview = false;
+
+  /// Creates a zero-network voice controller pre-populated with preview state for widget
+  /// previews, demos, and tests.
+  ///
+  /// Performs no router, Stream Video, or hardware I/O. Interactive controls ([start], [leave],
+  /// [end], [toggleMute], [setMuted], [toggleCamera], [setCameraEnabled], [switchCamera],
+  /// [setCameraFacing], [setSpeakerEnabled], [approve], and [decline]) update the exposed
+  /// [ValueListenable]s directly in memory.
+  AIVoiceController.preview({
+    VoicePresence? presence,
+    VoiceCaption? caption,
+    bool isStarting = false,
+    bool isJoined = false,
+    bool isMuted = false,
+    bool isCameraEnabled = false,
+    CameraFacing cameraFacing = CameraFacing.back,
+    AgentsException? failure,
+    ToolApprovalRequest? pendingApproval,
+    AIToolApprovalState approvalState = const AIToolApprovalIdle(),
+  }) : _agents = null,
+       _agent = null,
+       _options = const SessionOptions(),
+       _openSession = null,
+       _ownsSession = false,
+       _isPreview = true {
+    _presence.value =
+        presence ??
+        (isJoined
+            ? _speakingPresence
+            : isStarting
+            ? _connectingPresence
+            : _idlePresence);
+    _caption.value = caption;
+    _isStarting.value = isStarting;
+    _isJoined.value = isJoined;
+    _isMuted.value = isMuted;
+    _isCameraEnabled.value = isCameraEnabled;
+    _cameraFacing.value = cameraFacing;
+    _failure.value = failure;
+    _pendingApproval.value = pendingApproval;
+    _approvalState.value = approvalState;
+  }
 
   final StreamAgents? _agents;
   final String? _agent;
   final SessionOptions _options;
   final Future<AgentSession> Function()? _openSession;
   final bool _ownsSession;
+  final bool _isPreview;
 
   final _presence = ValueNotifier<VoicePresence>(_idlePresence);
   final _caption = ValueNotifier<VoiceCaption?>(null);
@@ -141,6 +198,19 @@ final class AIVoiceController extends ChangeNotifier {
   /// session, starting voice, or joining the call are published to [failure] rather than thrown.
   Future<void> start({bool camera = false, CameraFacing facing = CameraFacing.back}) {
     if (_disposed) return Future<void>.value();
+    if (_isPreview) {
+      _batchUpdate(() {
+        var changed = false;
+        if (_set(_isStarting, false)) changed = true;
+        if (_set(_isJoined, true)) changed = true;
+        if (_set(_presence, _listeningPresence)) changed = true;
+        if (_set(_failure, null)) changed = true;
+        if (_set(_isCameraEnabled, camera)) changed = true;
+        if (_set(_cameraFacing, facing)) changed = true;
+        return changed;
+      });
+      return Future<void>.value();
+    }
     if (_starting case final inFlight?) return inFlight;
     if (_voice?.call.value != null) return Future<void>.value();
 
@@ -287,6 +357,11 @@ final class AIVoiceController extends ChangeNotifier {
 
   Future<void> _stop({required bool endSession}) {
     if (_disposed) return Future<void>.value();
+    if (_isPreview) {
+      _approvalStates.clear();
+      _resetState();
+      return Future<void>.value();
+    }
     if (_voice == null && _creating == null && _session == null) {
       if (_stopping case final stopping?) return stopping;
       return Future<void>.value();
@@ -373,6 +448,10 @@ final class AIVoiceController extends ChangeNotifier {
   /// Turns the microphone off when [muted] is true, or on when false.
   Future<void> setMuted(bool muted) async {
     if (_disposed) return;
+    if (_isPreview) {
+      _batchUpdate(() => _set(_isMuted, muted));
+      return;
+    }
     final voice = _voice;
     if (voice == null) {
       _pendingMuted = muted;
@@ -389,6 +468,15 @@ final class AIVoiceController extends ChangeNotifier {
   /// Enables or disables the camera on the active call, optionally selecting [facing].
   Future<void> setCameraEnabled(bool enabled, {CameraFacing? facing}) async {
     if (_disposed) return;
+    if (_isPreview) {
+      _batchUpdate(() {
+        var changed = false;
+        if (_set(_isCameraEnabled, enabled)) changed = true;
+        if (facing != null && _set(_cameraFacing, facing)) changed = true;
+        return changed;
+      });
+      return;
+    }
     final voice = _voice;
     if (voice == null) return;
     await voice.setCameraEnabled(enabled, facing: facing);
@@ -397,14 +485,38 @@ final class AIVoiceController extends ChangeNotifier {
   /// Switches between the front and back camera lenses.
   Future<void> switchCamera() async {
     if (_disposed) return;
+    if (_isPreview) {
+      final next = _cameraFacing.value == CameraFacing.back
+          ? CameraFacing.front
+          : CameraFacing.back;
+      _batchUpdate(() => _set(_cameraFacing, next));
+      return;
+    }
     final voice = _voice;
     if (voice == null) return;
     await voice.switchCamera();
   }
 
+  /// Selects the specified camera lens [facing].
+  Future<void> setCameraFacing(CameraFacing facing) async {
+    if (_disposed) return;
+    if (_isPreview) {
+      _batchUpdate(() => _set(_cameraFacing, facing));
+      return;
+    }
+    if (_cameraFacing.value == facing) return;
+    final voice = _voice;
+    if (voice == null) return;
+    if (_isCameraEnabled.value) {
+      await voice.setCameraEnabled(true, facing: facing);
+    } else {
+      await voice.switchCamera();
+    }
+  }
+
   /// Routes call audio to the loudspeaker when [enabled] is true, or the earpiece otherwise.
   Future<void> setSpeakerEnabled(bool enabled) async {
-    if (_disposed) return;
+    if (_disposed || _isPreview) return;
     final voice = _voice;
     if (voice == null) return;
     await voice.setSpeakerEnabled(enabled);
@@ -423,6 +535,18 @@ final class AIVoiceController extends ChangeNotifier {
     String summary = '',
   }) async {
     if (_disposed) return;
+    if (_isPreview) {
+      _approvalStates.remove(request.id);
+      if (_pendingApproval.value?.id == request.id) {
+        _batchUpdate(() {
+          var changed = false;
+          if (_set(_pendingApproval, null)) changed = true;
+          if (_set(_approvalState, const AIToolApprovalIdle())) changed = true;
+          return changed;
+        });
+      }
+      return;
+    }
     final decision = allowed ? AIToolApprovalDecision.allowed : AIToolApprovalDecision.declined;
     final session = _voice?.session ?? _session;
     if (session == null) {
