@@ -10,6 +10,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	persistent "github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
 
@@ -31,13 +32,13 @@ var ErrNoCallerTool = errors.New("session: the session's caller has no tool by t
 // them from the next turn.
 func (s *Session) AddTools(ctx context.Context, tools []harness.Tool) error {
 	if ungrouped := s.loading.ungrouped(tools); len(ungrouped) > 0 {
-		return stack.Wrap(fmt.Errorf("%w: %s", ErrToolNotConfigured, strings.Join(ungrouped, ", ")))
+		return stack.Wrap(fmt.Errorf("%w: %s", ErrToolNotConfigured, quote.Value(strings.Join(ungrouped, ", "))))
 	}
 	return s.changeTools(ctx, func(declared []harness.Tool) ([]harness.Tool, error) {
 		next := slices.Clone(declared)
 		for _, tool := range tools {
 			if slices.ContainsFunc(next, named(tool.Name)) {
-				return nil, stack.Wrap(fmt.Errorf("%w: %s", ErrCallerHasTool, tool.Name))
+				return nil, stack.Wrap(fmt.Errorf("%w: %s", ErrCallerHasTool, quote.Value(tool.Name)))
 			}
 			next = append(next, tool)
 		}
@@ -84,7 +85,7 @@ func (s *Session) changeTools(ctx context.Context, change func([]harness.Tool) (
 	}
 	for _, tool := range next {
 		if slices.ContainsFunc(s.otherTools, named(tool.Name)) {
-			return stack.Wrap(fmt.Errorf("%w: %s", ErrToolTaken, tool.Name))
+			return stack.Wrap(fmt.Errorf("%w: %s", ErrToolTaken, quote.Value(tool.Name)))
 		}
 	}
 	if err := s.current().SetTools(ctx, s.offering(next), func() {

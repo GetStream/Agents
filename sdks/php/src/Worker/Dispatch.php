@@ -78,15 +78,19 @@ final class Dispatch
     private ?DeferredFuture $pong = null;
     /** The last round trip measured, from this side, because this is the side audio crosses. */
     private float $latencyMs = 0.0;
+    private readonly ToolCallStats $toolCalls;
 
     /**
      * @param int $capacity how many calls this worker takes at once
      * @param float $reportEvery seconds between load reports
+     * @param float $logEvery seconds between the summaries of the hosted calls handled, logged
+     *     to the client's logger whenever calls arrived since the last
      */
     public function __construct(
         public readonly int $capacity = self::DEFAULT_CAPACITY,
         private readonly float $reportEvery = 15.0,
         ?Client $client = null,
+        private readonly float $logEvery = 60.0,
     ) {
         if ($capacity < 1) {
             throw new ConfigurationException('a worker that can hold no calls cannot answer any');
@@ -94,6 +98,7 @@ final class Dispatch
         $this->client = $client ?? new Client();
         $this->channels = new LocalKeyedMutex();
         $this->holds = new Holds();
+        $this->toolCalls = new ToolCallStats();
     }
 
     /**
@@ -209,12 +214,24 @@ final class Dispatch
         if ($this->onCall === null && $this->onMessage === null && $this->hosted === []) {
             throw new ConfigurationException('register a handler with waitForCall or waitForMessage, or host tools, before running');
         }
+        $hostedNames = [];
+        foreach ($this->hosted as $offer) {
+            foreach ($offer['tools']->declared() as $tool) {
+                $hostedNames[] = $tool->name;
+            }
+        }
+        if ($hostedNames !== []) {
+            $this->client->logger->info('running tool dispatch for tools: [' . implode(', ', $hostedNames) . ']');
+        }
         $socket = Socket::open($this->client, '/v1/dispatch', $this->waiting());
         $this->socket = $socket;
         $this->hosting = false;
         $this->holds = new Holds();
 
         $watchers = [EventLoop::repeat($this->reportEvery, fn () => $this->report())];
+        if ($hostedNames !== []) {
+            $watchers[] = EventLoop::repeat($this->logEvery, fn () => $this->logToolCalls());
+        }
         if (\extension_loaded('pcntl')) {
             foreach ([\SIGINT, \SIGTERM] as $signal) {
                 $watchers[] = EventLoop::onSignal($signal, fn () => $this->stop());
@@ -246,6 +263,7 @@ final class Dispatch
             }
             $this->holds->release();
             Future\awaitAll($this->running);
+            $this->logToolCalls();
             $this->hostedCalls = [];
             $this->answering = [];
             $socket->close();
@@ -326,6 +344,7 @@ final class Dispatch
             }
         }
         if ($tools === null) {
+            $this->client->logger->warning("the router sent a call of {$name}, which this worker does not run");
             $this->tell(['type' => 'tool_result', 'tool_call_id' => $id, 'id' => $id, 'error' => "this worker does not run {$name}"]);
             return;
         }
@@ -335,6 +354,8 @@ final class Dispatch
         $this->hostedCalls[$key] = $toolCallContext;
         $this->track(function () use ($tools, $id, $name, $arguments, $key, $toolCallContext): void {
             $result = ['type' => 'tool_result', 'tool_call_id' => $id, 'id' => $id];
+            $started = hrtime(true);
+            $failed = null;
             try {
                 $result['output'] = $tools->call($name, is_string($arguments) ? $arguments : Json::encode($arguments), $toolCallContext);
             } catch (Throwable $failed) {
@@ -344,6 +365,10 @@ final class Dispatch
             // Gone from the table means cancelled: the model has moved on without it.
             if (($this->hostedCalls[$key] ?? null) === $toolCallContext) {
                 unset($this->hostedCalls[$key]);
+                if ($failed !== null) {
+                    $this->client->logger->warning("tool {$name} failed: {$failed->getMessage()}");
+                }
+                $this->toolCalls->add((hrtime(true) - $started) / 1e6, $failed !== null);
                 $this->tell($result);
             }
         });
@@ -463,6 +488,17 @@ final class Dispatch
         } catch (CancelledException) {
         } finally {
             $this->pong = null;
+        }
+    }
+
+    /**
+     * Sums up the hosted calls handled so far, unless none arrived since the last summary.
+     */
+    private function logToolCalls(): void
+    {
+        $summary = $this->toolCalls->summary();
+        if ($summary !== null) {
+            $this->client->logger->info($summary);
         }
     }
 

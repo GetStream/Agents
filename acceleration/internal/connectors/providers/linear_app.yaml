@@ -77,7 +77,7 @@ refresh:
 rate_limit:
   # [rate]: an OAuth App's requests are limited «per User (or App User)», 5,000 an hour.
   per: user
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
     # The tools that only read: linear.yaml's read_only_tools (revision 3), which come from the

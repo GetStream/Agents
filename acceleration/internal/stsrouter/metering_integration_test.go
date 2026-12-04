@@ -455,9 +455,9 @@ func (s *MeteringSuite) TestXAIVoiceBillsTheAudioXAICountsAndTypedTurns() {
 
 	reply := func(id string, billable int) {
 		socket.send(`{"type":"response.created","response":{"id":"` + id + `"}}`)
-		socket.send(`{"type":"response.done","response":{"id":"` + id + `","status":"completed","usage":{}},` +
-			`"usage":{"input_tokens":7,"output_tokens":119,"output_token_details":{"text_tokens":7,"audio_tokens":112},` +
-			`"billable_audio_seconds":` + strconv.Itoa(billable) + `}}`)
+		socket.send(`{"type":"response.done","response":{"id":"` + id + `","status":"completed",` +
+			`"usage":{"input_tokens":0,"output_tokens":0,"total_tokens":0}},` +
+			`"usage":{"output_audio_seconds":2.24,"billable_audio_seconds":` + strconv.Itoa(billable) + `}}`)
 		for event := range session.Events() {
 			if complete, ok := event.(sts.ResponseComplete); ok && complete.ResponseID == id {
 				return
@@ -536,9 +536,9 @@ func (x xaiSession) created(id string) {
 }
 
 func (x xaiSession) done(id string, billable int) {
-	x.socket.send(`{"type":"response.done","response":{"id":"` + id + `","status":"completed","usage":{}},` +
-		`"usage":{"input_tokens":7,"output_tokens":119,"output_token_details":{"text_tokens":7,"audio_tokens":112},` +
-		`"billable_audio_seconds":` + strconv.Itoa(billable) + `}}`)
+	x.socket.send(`{"type":"response.done","response":{"id":"` + id + `","status":"completed",` +
+		`"usage":{"input_tokens":0,"output_tokens":0,"total_tokens":0}},` +
+		`"usage":{"output_audio_seconds":2.24,"billable_audio_seconds":` + strconv.Itoa(billable) + `}}`)
 }
 
 // settled waits for the session to pass on the reply's completion.
@@ -622,14 +622,36 @@ func counter(name, provider, model string, labels ...string) float64 {
 	return 0
 }
 
-// TestAReplyHungUpOnBeforeXAICountedItIsBilledOnAnEstimate: the caller hangs up a second into
-// the second reply, and xAI never answers the cancel. The reply is one row, of the input the
-// first reply read and xAI's 50 output tokens a second, marked estimated and counted as a cut,
-// and the second of speech it sent, which xAI bills, is billed by the session's last row.
-func (s *MeteringSuite) TestAReplyHungUpOnBeforeXAICountedItIsBilledOnAnEstimate() {
+// TestACountedXAIReplyIsNotEstimated: xAI counts a reply that streamed a second of speech by
+// its billable audio alone, with no tokens. The row bills that audio, carries no tokens and is
+// not estimated, so no usage alert is raised for it.
+func (s *MeteringSuite) TestACountedXAIReplyIsNotEstimated() {
+	session := s.xai()
+	estimated := counter("router_usage_estimated_total", "xai", "grok-voice-3.0", "reason", "missing")
+	missing := counter("router_usage_missing_total", "xai", "grok-voice-3.0")
+
+	session.created("resp_1")
+	session.socket.send(`{"type":"response.output_audio.delta","response_id":"resp_1","item_id":"item_1","delta":"` +
+		base64.StdEncoding.EncodeToString(make([]byte, 24_000*2)) + `"}`)
+	session.done("resp_1", 2)
+	s.settledReply(session.Session, "resp_1")
+	s.closed(session.Session, session.recorder)
+
+	rows := s.rows(session.customer)
+	s.Require().NotEmpty(rows)
+	s.EqualValues(2_000, rows[0].AudioMs, "the growth in what xAI bills")
+	s.Zero(rows[0].OutputTokens)
+	s.Empty(rows[0].Attributes[routing.AttributeUsageEstimated])
+	s.Equal(estimated, counter("router_usage_estimated_total", "xai", "grok-voice-3.0", "reason", "missing"))
+	s.Equal(missing, counter("router_usage_missing_total", "xai", "grok-voice-3.0"))
+}
+
+// TestTheSpeechOfAReplyHungUpOnBeforeXAICountedItIsBilledByTheLastRow: the caller hangs up a
+// second into the second reply, and xAI never answers the cancel. The reply is one row with no
+// tokens, and the second of speech it sent, which xAI bills, is billed by the session's last row.
+func (s *MeteringSuite) TestTheSpeechOfAReplyHungUpOnBeforeXAICountedItIsBilledByTheLastRow() {
 	session := s.xai()
 	missing := counter("router_usage_missing_total", "xai", "grok-voice-3.0")
-	cut := counter("router_usage_estimated_total", "xai", "grok-voice-3.0", "reason", "cancelled")
 
 	session.created("resp_1")
 	session.done("resp_1", 2)
@@ -647,13 +669,11 @@ func (s *MeteringSuite) TestAReplyHungUpOnBeforeXAICountedItIsBilledOnAnEstimate
 	rows := s.rows(session.customer)
 	s.Require().Len(rows, 3, "one row a reply, the one hung up on too, then the session's last")
 	hungUp := rows[1]
-	s.EqualValues(7, hungUp.InputTokens, "what the conversation read at the last reply xAI counted")
-	s.EqualValues(50, hungUp.OutputTokens)
-	s.Equal("true", hungUp.Attributes[routing.AttributeUsageEstimated])
+	s.Zero(hungUp.OutputTokens, "xAI reports no tokens, so none are estimated")
+	s.Empty(hungUp.Attributes[routing.AttributeUsageEstimated])
 	s.Equal([]int64{2_000, 0, 1_000}, s.audioOf(session.customer), "the speech it sent is billed once, by the last row")
 	s.Positive(rows[2].CostMicros)
 	s.Equal(missing, counter("router_usage_missing_total", "xai", "grok-voice-3.0"))
-	s.Equal(cut+1, counter("router_usage_estimated_total", "xai", "grok-voice-3.0", "reason", "cancelled"))
 }
 
 // TestAStrayXAIReportLeavesItsGrowthToTheNextReply: a response.done with no reply open

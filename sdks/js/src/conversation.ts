@@ -14,6 +14,12 @@ export interface TurnUI {
   readonly content: string;
 }
 
+/** Provider recognition finality for a transcript update. */
+export type TranscriptFinality = "provisional" | "final" | "unspecified";
+
+/** Completeness of transcript capture for a segment. */
+export type TranscriptCaptureStatus = "complete_so_far" | "gap_detected" | "incomplete";
+
 /** One line of a conversation. */
 export interface Turn {
   /** The router's turn id for an agent turn, and one of our own for a participant's. */
@@ -24,6 +30,21 @@ export interface Turn {
   readonly participant?: Participant;
   /** What was said. The agent's turn in flight grows as its deltas arrive. */
   readonly text: string;
+  /**
+   * True while a participant turn is still being spoken or transcribed (`speech_started` /
+   * `hearing`). Absent once settled by `heard`.
+   */
+  readonly interim?: boolean;
+  /** Stable router line id tying `speech_started`, `hearing`, `heard`, and `inReplyTo` together. */
+  readonly lineId?: string;
+  /** Monotonic revision within `lineId` or `id`, when reported by the router. */
+  readonly revision?: number;
+  /** Provider recognition finality, distinct from application turn closure. */
+  readonly providerFinality?: TranscriptFinality;
+  /** Capture completeness status, surfacing gaps or incomplete drain. */
+  readonly captureStatus?: TranscriptCaptureStatus;
+  /** The participant `lineId` that this agent turn answers, when known. */
+  readonly inReplyTo?: string;
   /** Interactive UI generated for an agent turn, streaming in and then complete. */
   readonly ui?: TurnUI;
   /**

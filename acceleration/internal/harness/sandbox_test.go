@@ -580,6 +580,21 @@ func (s *HarnessSuite) TestASkillsFileIsReadOnlyWhenTheSubagentAsksForIt() {
 	s.Equal("# Forms\nUse field names as printed.", last.Content)
 }
 
+func (s *HarnessSuite) TestAMissingSkillFileGetsTheNamesOfTheFilesOfTheSkill() {
+	s.skills = pdfSkills()
+	s.build(true)
+	s.slow.calls = readSkillFile("call-1", "reference/missing.md")
+	s.slow.automatic = "Done."
+	s.respond("turn-1", "fill in my form")
+
+	s.reply("turn-1", `<ask skill="pdf">fill in my form</ask>`)
+
+	s.Equal(Done, s.awaitSettled(1)[0].State)
+	s.Require().Len(s.slow.requests(), 2)
+	last := s.slow.requests()[1].Input[len(s.slow.requests()[1].Input)-1]
+	s.Equal(`harness: the skill has no file "reference/missing.md"; it has: reference/forms.md, scripts/fill.py`, last.Content)
+}
+
 func (s *HarnessSuite) TestASkillsFilesAreWrittenToTheSandboxOnceBeforeItsCodeRuns() {
 	s.box = &stubSandbox{result: sandbox.Result{Output: "filled"}}
 	s.skills = pdfSkills()

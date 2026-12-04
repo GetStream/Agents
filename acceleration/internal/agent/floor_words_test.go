@@ -355,3 +355,50 @@ func (s *AgentSuite) TestWithoutChorusASRTheTranscribersWordsHoldingStillAreATur
 		s.False(s.agent.actsOnChorusASR())
 	})
 }
+
+// Session test-ebb97f0e: when the transcriber writing a participant's words disconnects
+// mid-utterance while chorus-asr rules on the floor (e.g. right after shortening a reply),
+// any open or settled words buffered on the floor must be flushed as a final before the floor
+// closes, rather than silently dropped while the caller waits and gets an idle check-in.
+func (s *AgentSuite) TestActingOnChorusASRFlushesOpenWordsWhenTranscriberDropsMidUtterance() {
+	s.floorRules(endsAtOnce)
+	s.join(true)
+	participant := stt.Participant{ID: "alice"}
+
+	// Turn 1: caller asks a question and agent starts replying.
+	s.asksOverTheFloor(participant, "Can you tell me something in Japanese?")
+	s.eventually(func() bool { return len(s.model.turns()) == 1 }, "the first turn was never answered")
+	s.replyWentOut()
+	s.edge.holdSpeech(true)
+	turnID := s.agent.floor().Speaking
+	s.Require().NotEmpty(turnID)
+
+	// Caller interrupts (shorten) and starts a follow-up that only reaches an interim before
+	// the STT session disconnects.
+	line := &callerLine{s: s, participant: participant}
+	line.say(400, true)
+	s.transcriberWrites(participant, 2, stt.ModeReplacement, "And now in Spanish")
+	s.agent.perform(Action{Kind: ActShorten, Participant: participant, TurnID: turnID,
+		Interruption: interruption{cause: causeShortened, words: "And now in Spanish"}})
+	s.eventually(func() bool { return countOf[Interrupted](s.reported()) == 1 }, "the shortened reply was never cut")
+	s.edge.holdSpeech(false)
+
+	// STT disconnects mid-utterance without emitting a final; the next audio opens a new one.
+	cut := s.ears
+	s.ears = newStubSTT()
+	cut.emitter.Send(stt.Disconnected{Provider: "stub", Model: "stub-model", Reason: "eof", Clean: false})
+
+	// The buffered partial must be flushed and answered rather than lost.
+	s.eventually(func() bool {
+		return slices.Contains(s.heardLines(), "And now in Spanish")
+	}, "the open words were lost when the transcriber dropped")
+	s.eventually(func() bool { return len(s.model.turns()) == 2 }, "the flushed utterance was never answered")
+	second := harness.WithoutNotes(s.model.turns()[1].Input)
+	s.Equal("And now in Spanish", second[len(second)-1].Content)
+
+	// A subsequent turn after STT reopens on the next audio frame works normally.
+	s.asksOverTheFloor(participant, "Thanks, that helps.")
+	s.eventually(func() bool { return len(s.model.turns()) == 3 }, "the turn after STT reopened was never answered")
+	third := harness.WithoutNotes(s.model.turns()[2].Input)
+	s.Equal("Thanks, that helps.", third[len(third)-1].Content)
+}

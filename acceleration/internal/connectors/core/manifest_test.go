@@ -87,24 +87,24 @@ func (s *ManifestSuite) TestAManifestWithoutSetupMarshalsWithoutIt() {
 // A source that says nothing may write, and a tool that writes sends data out; only
 // outbound: false says otherwise.
 func (s *ManifestSuite) TestASourceSendsDataOutUnlessItSaysOutboundFalse() {
-	endpoints := "endpoints:\n  mcp: https://example.com/mcp\nsources:\n  - kind: mcp\n    endpoint: mcp\n"
+	endpoints := "endpoints:\n  mcp: https://example.com/mcp\ntool_sources:\n  - kind: mcp\n    endpoint: mcp\n"
 	for written, sends := range map[string]bool{"": true, "    outbound: true\n": true, "    outbound: false\n": false} {
 		parsed, err := ParseManifest(minimal("sensitive: true\n" + endpoints + written))
 		s.Require().NoError(err)
 
 		s.True(parsed.Sensitive)
-		s.Equal(sends, MCPSource(parsed.Sources).SendsOut(), written)
+		s.Equal(sends, MCPSource(parsed.ToolSources).SendsOut(), written)
 	}
 }
 
 // A source that offers tools that write beside ones that read sends out only the ones it does
 // not list in read_only_tools, and a source that says outbound: false sends out none.
 func (s *ManifestSuite) TestASourceSendsOutEveryToolItDoesNotListAsReadOnly() {
-	endpoints := "endpoints:\n  mcp: https://example.com/mcp\nsources:\n  - kind: mcp\n    endpoint: mcp\n" +
+	endpoints := "endpoints:\n  mcp: https://example.com/mcp\ntool_sources:\n  - kind: mcp\n    endpoint: mcp\n" +
 		"    read_only_tools: [read_doc]\n"
 	parsed, err := ParseManifest(minimal(endpoints))
 	s.Require().NoError(err)
-	source := MCPSource(parsed.Sources)
+	source := MCPSource(parsed.ToolSources)
 
 	s.False(source.SendsOutTool("read_doc"))
 	s.True(source.SendsOutTool("update_doc"))
@@ -112,7 +112,7 @@ func (s *ManifestSuite) TestASourceSendsOutEveryToolItDoesNotListAsReadOnly() {
 
 	parsed, err = ParseManifest(minimal(endpoints + "    outbound: false\n"))
 	s.Require().NoError(err)
-	s.False(MCPSource(parsed.Sources).SendsOutTool("update_doc"))
+	s.False(MCPSource(parsed.ToolSources).SendsOutTool("update_doc"))
 }
 
 // A tool granted by name does not say which source it comes from, so a manifest sends it out
@@ -133,26 +133,26 @@ func (s *ManifestSuite) TestAManifestSendsOutAToolAnyOfItsSourcesMaySend() {
 		"not listed by the first source":    {[]SourceRule{writes, reads}, true},
 		"read only in every source":         {[]SourceRule{reads, closed}, false},
 	} {
-		s.Equal(test.sends, Manifest{Sources: test.sources}.SendsOutTool("read_doc"), name)
+		s.Equal(test.sends, Manifest{ToolSources: test.sources}.SendsOutTool("read_doc"), name)
 	}
 }
 
 func (s *ManifestSuite) TestAnEmptyReadOnlyToolIsRejected() {
-	_, err := ParseManifest(minimal("endpoints:\n  mcp: https://example.com/mcp\nsources:\n  - kind: mcp\n" +
+	_, err := ParseManifest(minimal("endpoints:\n  mcp: https://example.com/mcp\ntool_sources:\n  - kind: mcp\n" +
 		"    endpoint: mcp\n    read_only_tools: [read_doc, \"\"]\n"))
-	s.ErrorContains(err, "sources[0].read_only_tools[1]: is empty")
+	s.ErrorContains(err, "tool_sources[0].read_only_tools[1]: is empty")
 }
 
 func (s *ManifestSuite) TestAReadOnlyToolNamedTwiceIsRejected() {
-	_, err := ParseManifest(minimal("endpoints:\n  mcp: https://example.com/mcp\nsources:\n  - kind: mcp\n" +
+	_, err := ParseManifest(minimal("endpoints:\n  mcp: https://example.com/mcp\ntool_sources:\n  - kind: mcp\n" +
 		"    endpoint: mcp\n    read_only_tools: [read_doc, read_doc]\n"))
-	s.ErrorContains(err, `sources[0].read_only_tools[1]: "read_doc" is named twice`)
+	s.ErrorContains(err, `tool_sources[0].read_only_tools[1]: "read_doc" is named twice`)
 }
 
 // readsAsConnection is a connector at revision 1 with a source that lists a tool that only
 // reads, as bigquery.yaml revision 2 did.
 const readsAsConnection = "endpoints:\n  mcp: https://example.com/mcp\nscopes:\n  list: [read]\n" +
-	"sources:\n  - kind: mcp\n    endpoint: mcp\n    read_only_tools: [list_tables, run_select]\n"
+	"tool_sources:\n  - kind: mcp\n    endpoint: mcp\n    read_only_tools: [list_tables, run_select]\n"
 
 // revisedFrom is the pinned manifest with old replaced by new, at revision 2.
 func (s *ManifestSuite) revisedFrom(old, new string) Manifest {
@@ -263,11 +263,11 @@ func filled(t reflect.Type) reflect.Value {
 // sources/mcp/source.go, refresh schemes/oauth2cc/scheme.go, channel channelbridge/bridge.go,
 // sandbox per google_drive.yaml revision 5).
 func (s *ManifestSuite) TestEveryFieldCountsForAConnectionUnlessItIsNamedAsIgnored() {
-	base := Manifest{Sources: []SourceRule{{}}}
+	base := Manifest{ToolSources: []SourceRule{{}}}
 	seen := map[string]bool{}
 	check := func(name string, change func(*Manifest)) {
 		seen[name] = true
-		changed := Manifest{Sources: []SourceRule{{}}}
+		changed := Manifest{ToolSources: []SourceRule{{}}}
 		change(&changed)
 		s.Equal(readsAsConnectionIgnores[name], base.ReadsAsConnection(changed), name)
 		s.Equal(readsAsConnectionIgnores[name], changed.ReadsAsConnection(base), name)
@@ -286,7 +286,7 @@ func (s *ManifestSuite) TestEveryFieldCountsForAConnectionUnlessItIsNamedAsIgnor
 		f := st.Field(i)
 		s.Require().True(f.IsExported(), f.Name)
 		check("SourceRule."+f.Name, func(m *Manifest) {
-			reflect.ValueOf(&m.Sources[0]).Elem().Field(i).Set(filled(f.Type))
+			reflect.ValueOf(&m.ToolSources[0]).Elem().Field(i).Set(filled(f.Type))
 		})
 	}
 	sb := reflect.TypeFor[SandboxRule]()
@@ -322,7 +322,7 @@ func (s *ManifestSuite) TestReadsAsConnectionLeavesBothManifestsAsTheyWere() {
 	pinned.ReadsAsConnection(later)
 
 	s.Equal(s.pinned(), pinned)
-	s.Equal([]string{"list_tables"}, later.Sources[0].ReadOnlyTools)
+	s.Equal([]string{"list_tables"}, later.ToolSources[0].ReadOnlyTools)
 
 	reads := []SandboxRead{{Host: "api.example.com", Method: "POST", Path: "/search"}}
 	sandboxed := Manifest{Sandbox: &SandboxRule{Env: "EXAMPLE_TOKEN", Hosts: []string{"api.example.com"}, Reads: reads}}
@@ -338,7 +338,7 @@ func (s *ManifestSuite) TestReadsAsConnectionLeavesBothManifestsAsTheyWere() {
 // A manifest that says neither marshals as it did before the fields existed, so the seeder
 // finds a stored built-in unchanged (store.sameManifest).
 func (s *ManifestSuite) TestAManifestWithoutSensitiveOrOutboundMarshalsWithoutThem() {
-	parsed, err := ParseManifest(minimal("endpoints:\n  mcp: https://example.com/mcp\nsources:\n  - kind: mcp\n    endpoint: mcp\n"))
+	parsed, err := ParseManifest(minimal("endpoints:\n  mcp: https://example.com/mcp\ntool_sources:\n  - kind: mcp\n    endpoint: mcp\n"))
 	s.Require().NoError(err)
 	raw, err := json.Marshal(parsed)
 	s.Require().NoError(err)
@@ -847,7 +847,7 @@ func (s *ManifestSuite) TestAnUnknownCaptureSourceIsRejected() {
 // toolSource is a manifest with two scopes and an mcp source whose tools are extra.
 func toolSource(extra string) []byte {
 	return minimal("endpoints:\n  mcp: https://mcp.example.com/mcp\nscopes:\n  list: [chat:write, channels:read]\n" +
-		"sources:\n  - kind: mcp\n    endpoint: mcp\n    tools:\n" + extra)
+		"tool_sources:\n  - kind: mcp\n    endpoint: mcp\n    tools:\n" + extra)
 }
 
 func (s *ManifestSuite) TestTheScopesAToolNeedsReachTheResolvedManifest() {
@@ -857,7 +857,7 @@ func (s *ManifestSuite) TestTheScopesAToolNeedsReachTheResolvedManifest() {
 	resolved, err := m.Resolve("oauth2_code", nil, nil)
 
 	s.Require().NoError(err)
-	s.Equal([]SourceRule{{Kind: "mcp", Endpoint: "mcp", Tools: []ToolRule{{Name: "list_channels", NeedsScopes: []string{"channels:read"}}}}}, resolved.Sources)
+	s.Equal([]SourceRule{{Kind: "mcp", Endpoint: "mcp", Tools: []ToolRule{{Name: "list_channels", NeedsScopes: []string{"channels:read"}}}}}, resolved.ToolSources)
 }
 
 // TestAToolMayNeedAScopeTheManifestNeverAsksFor: the source leaves such a tool out (AI-1394),
@@ -869,7 +869,7 @@ func (s *ManifestSuite) TestAToolMayNeedAScopeTheManifestNeverAsksFor() {
 	resolved, err := m.Resolve("oauth2_code", nil, nil)
 
 	s.Require().NoError(err)
-	s.Equal([]ToolRule{{Name: "delete_channel", NeedsScopes: []string{"channels:read", "channels:manage"}}}, resolved.Sources[0].Tools)
+	s.Equal([]ToolRule{{Name: "delete_channel", NeedsScopes: []string{"channels:read", "channels:manage"}}}, resolved.ToolSources[0].Tools)
 }
 
 // TestUnaskedScopesAreTheOnesScopesListLeavesOut: what both the mcp source and a config save
@@ -878,7 +878,7 @@ func (s *ManifestSuite) TestUnaskedScopesAreTheOnesScopesListLeavesOut() {
 	m, err := ParseManifest(toolSource("      - name: delete_channel\n        needs_scopes: [channels:read, channels:manage]\n" +
 		"      - name: list_channels\n        needs_scopes: [channels:read]\n"))
 	s.Require().NoError(err)
-	rule := m.Sources[0]
+	rule := m.ToolSources[0]
 
 	s.Equal([]string{"channels:manage"}, rule.UnaskedScopes(m.Scopes, "delete_channel"))
 	s.Empty(rule.UnaskedScopes(m.Scopes, "list_channels"), "every scope it needs is asked for")
@@ -889,7 +889,7 @@ func (s *ManifestSuite) TestUnaskedScopesAreTheOnesScopesListLeavesOut() {
 // files.own, which files.all covers; more YAML under scopes.covered_by in extra.
 func coveredSource(extra string) []byte {
 	return minimal("endpoints:\n  mcp: https://mcp.example.com/mcp\nscopes:\n  list: [files.readonly, files.all]\n" +
-		"  covered_by:\n" + extra + "sources:\n  - kind: mcp\n    endpoint: mcp\n    tools:\n" +
+		"  covered_by:\n" + extra + "tool_sources:\n  - kind: mcp\n    endpoint: mcp\n    tools:\n" +
 		"      - name: create_file\n        needs_scopes: [files.own]\n")
 }
 
@@ -924,7 +924,7 @@ func (s *ManifestSuite) TestAScopeNoEntryCoversIsMetOnlyByItself() {
 func (s *ManifestSuite) TestAToolWhoseScopeAnAskedScopeCoversIsAsked() {
 	m, err := ParseManifest(coveredSource("    files.own: [files.all]\n"))
 	s.Require().NoError(err)
-	rule := m.Sources[0]
+	rule := m.ToolSources[0]
 
 	s.Empty(rule.UnaskedScopes(m.Scopes, "create_file"))
 	m.Scopes.CoveredBy = nil
@@ -938,7 +938,7 @@ func (s *ManifestSuite) TestACoveringScopeTheManifestNeverAsksForIsAccepted() {
 	s.Require().NoError(err)
 
 	s.True(m.Scopes.Meets([]string{"files.everything"}, "files.own"))
-	s.Equal([]string{"files.own"}, m.Sources[0].UnaskedScopes(m.Scopes, "create_file"), "no consent asks for it")
+	s.Equal([]string{"files.own"}, m.ToolSources[0].UnaskedScopes(m.Scopes, "create_file"), "no consent asks for it")
 }
 
 func (s *ManifestSuite) TestACoveredByEntryForAScopeNoToolNeedsIsRejected() {
@@ -990,7 +990,7 @@ func (s *ManifestSuite) TestAnEmptyOrNullCoveredByIsNoEntry() {
 	s.Require().NoError(err)
 	for _, value := range []string{"{}", "null"} {
 		m, err := ParseManifest([]byte(strings.Replace(string(toolSource("      - name: send\n        needs_scopes: [chat:write]\n")),
-			"sources:", "  covered_by: "+value+"\nsources:", 1)))
+			"tool_sources:", "  covered_by: "+value+"\ntool_sources:", 1)))
 		s.Require().NoError(err, value)
 		got, err := json.Marshal(m)
 		s.Require().NoError(err)
@@ -1013,17 +1013,17 @@ func (s *ManifestSuite) TestTheMCPSourceIsTheFirstOfThatKind() {
 
 func (s *ManifestSuite) TestAToolNamedTwiceIsRejected() {
 	_, err := ParseManifest(toolSource("      - name: send\n        needs_scopes: [chat:write]\n      - name: send\n        needs_scopes: [chat:write]\n"))
-	s.ErrorContains(err, `sources[0].tools[1].name: "send" is named twice`)
+	s.ErrorContains(err, `tool_sources[0].tools[1].name: "send" is named twice`)
 }
 
 func (s *ManifestSuite) TestAToolNeedingNoScopeIsRejected() {
 	_, err := ParseManifest(toolSource("      - name: send\n        needs_scopes: []\n"))
-	s.ErrorContains(err, "sources[0].tools[0].needs_scopes: is required")
+	s.ErrorContains(err, "tool_sources[0].tools[0].needs_scopes: is required")
 }
 
 // headerSource is a manifest with an mcp source whose headers are extra.
 func headerSource(extra string) []byte {
-	return minimal("endpoints:\n  mcp: https://mcp.example.com/mcp\nsources:\n  - kind: mcp\n    endpoint: mcp\n    headers:\n" + extra)
+	return minimal("endpoints:\n  mcp: https://mcp.example.com/mcp\ntool_sources:\n  - kind: mcp\n    endpoint: mcp\n    headers:\n" + extra)
 }
 
 func (s *ManifestSuite) TestASourcesHeadersReachTheResolvedManifest() {
@@ -1033,27 +1033,27 @@ func (s *ManifestSuite) TestASourcesHeadersReachTheResolvedManifest() {
 	resolved, err := m.Resolve("oauth2_code", nil, nil)
 
 	s.Require().NoError(err)
-	s.Equal(map[string]string{"X-MCP-Toolsets": "default,actions"}, resolved.Sources[0].Headers)
+	s.Equal(map[string]string{"X-MCP-Toolsets": "default,actions"}, resolved.ToolSources[0].Headers)
 }
 
 func (s *ManifestSuite) TestASourceCannotSetAHeaderTheCredentialTheConnectionOrMCPWrites() {
 	for _, name := range []string{"Authorization", "Proxy-Authorization", "cookie", "Host", "Content-Length", "Connection", "Proxy-Connection", "Keep-Alive", "TE", "Trailer", "Transfer-Encoding", "Upgrade", "Accept", "Content-Type", "Last-Event-ID", "Mcp-Session-Id", "MCP-Protocol-Version", "Mcp-Method"} {
 		_, err := ParseManifest(headerSource("      " + name + ": x\n"))
-		s.ErrorContains(err, "sources[0].headers."+name+": is written by the credential, the HTTP connection or the MCP transport", name)
+		s.ErrorContains(err, "tool_sources[0].headers."+name+": is written by the credential, the HTTP connection or the MCP transport", name)
 	}
 }
 
 func (s *ManifestSuite) TestASourceHeaderNamedTwiceInAnotherCaseIsRejected() {
 	_, err := ParseManifest(headerSource("      X-Toolsets: a\n      x-toolsets: b\n"))
-	s.ErrorContains(err, "sources[0].headers.x-toolsets: is named twice, in another case")
+	s.ErrorContains(err, "tool_sources[0].headers.x-toolsets: is named twice, in another case")
 }
 
 func (s *ManifestSuite) TestASourceHeaderNeedsAHeaderNameAndAOneLineValue() {
 	_, err := ParseManifest(headerSource("      \"X Toolsets\": a\n"))
-	s.ErrorContains(err, `sources[0].headers.X Toolsets: "X Toolsets" is not a header name`)
+	s.ErrorContains(err, `tool_sources[0].headers.X Toolsets: "X Toolsets" is not a header name`)
 	for _, value := range []string{`""`, `"a\r\nX-Injected: b"`, `" a"`, `"a\tb"`, `"a  b"`} {
 		_, err = ParseManifest(headerSource("      X-Toolsets: " + value + "\n"))
-		s.ErrorContains(err, "sources[0].headers.X-Toolsets: is not visible ASCII words separated by single spaces", value)
+		s.ErrorContains(err, "tool_sources[0].headers.X-Toolsets: is not visible ASCII words separated by single spaces", value)
 	}
 }
 
@@ -1099,6 +1099,93 @@ func (s *ManifestSuite) TestAManifestWithoutACapOnCallsInFlightMarshalsWithoutIt
 func (s *ManifestSuite) TestAnUnknownFieldIsRejected() {
 	_, err := ParseManifest(minimal("scope_separator: \",\"\n"))
 	s.ErrorContains(err, "field scope_separator not found")
+}
+
+// toolSources is one mcp source, as the YAML of minimal's manifest writes it under a field name.
+func toolSources(field string) string {
+	return "endpoints:\n  mcp: https://example.com/mcp\n" + field + ":\n  - kind: mcp\n    endpoint: mcp\n"
+}
+
+func (s *ManifestSuite) TestAManifestWithTheOldNameSourcesReadsAsOneWithToolSources() {
+	current, err := ParseManifest(minimal(toolSources("tool_sources")))
+	s.Require().NoError(err)
+	s.Equal([]SourceRule{{Kind: SourceKindMCP, Endpoint: "mcp"}}, current.ToolSources)
+
+	old, err := ParseManifest(minimal(toolSources("sources")))
+	s.Require().NoError(err)
+	s.Equal(current, old)
+}
+
+func (s *ManifestSuite) TestAManifestWithBothSourcesAndToolSourcesIsRefused() {
+	for name, extra := range map[string]string{
+		"both lists":         toolSources("tool_sources") + "sources:\n  - kind: mcp\n    endpoint: mcp\n",
+		"an empty new list":  toolSources("sources") + "tool_sources: []\n",
+		"an empty old list":  toolSources("tool_sources") + "sources: []\n",
+		"the old name first": toolSources("sources") + "tool_sources:\n  - kind: mcp\n    endpoint: mcp\n",
+	} {
+		_, err := ParseManifest(minimal(extra))
+		s.EqualError(err, "manifest: sources and tool_sources are both set: sources is the old name, so keep only tool_sources", name)
+	}
+}
+
+func (s *ManifestSuite) TestAnOldNameThatIsNotAListIsRefused() {
+	for name, extra := range map[string]string{
+		"a string":  "sources: mcp\n",
+		"an object": "sources: {kind: mcp}\n",
+	} {
+		_, err := ParseManifest(minimal(extra))
+		s.ErrorContains(err, "cannot unmarshal", name)
+	}
+	// A null is no list, as a null tool_sources is.
+	m, err := ParseManifest(minimal("sources: null\n"))
+	s.Require().NoError(err)
+	s.Nil(m.ToolSources)
+}
+
+// A manifest is stored under the JSON key sources, so a router from before the rename, an older pod in a rolling
+// deploy or a rollback, reads its tool sources. That router's Manifest is this one with ToolSources named Sources and
+// tagged json:"sources"; every other field is the same, so the one field is the shape to check.
+func (s *ManifestSuite) TestAStoredManifestReadsWithItsToolSourcesOnARouterFromBeforeTheRename() {
+	current := s.load("github")
+	s.Require().NotEmpty(current.ToolSources)
+	stored, err := json.Marshal(current)
+	s.Require().NoError(err)
+
+	var before struct {
+		Sources []SourceRule `json:"sources"`
+	}
+	s.Require().NoError(json.Unmarshal(stored, &before))
+	s.Equal(current.ToolSources, before.Sources)
+	s.NotContains(string(stored), "tool_sources")
+}
+
+func (s *ManifestSuite) TestAStoredManifestWithTheNewNameToolSourcesReadsAsOneWithSources() {
+	current := s.load("github")
+	stored, err := json.Marshal(current)
+	s.Require().NoError(err)
+	s.Require().Contains(string(stored), `"sources":[`)
+
+	var renamed Manifest
+	s.Require().NoError(json.Unmarshal([]byte(strings.Replace(string(stored), `"sources":`, `"tool_sources":`, 1)), &renamed))
+	s.Equal(current, renamed)
+}
+
+func (s *ManifestSuite) TestAStoredManifestWithBothSourcesAndToolSourcesIsRefused() {
+	source := `[{"kind":"mcp","endpoint":"mcp"}]`
+	for name, raw := range map[string]string{
+		"both lists":        `{"id":"example","tool_sources":` + source + `,"sources":` + source + `}`,
+		"an empty new list": `{"id":"example","tool_sources":[],"sources":` + source + `}`,
+		"an empty old list": `{"id":"example","tool_sources":` + source + `,"sources":[]}`,
+	} {
+		var m Manifest
+		s.EqualError(json.Unmarshal([]byte(raw), &m),
+			"sources and tool_sources are both set: sources is the old name, so keep only tool_sources", name)
+	}
+	// A null is no list, so it names nothing twice.
+	var m Manifest
+	s.Require().NoError(json.Unmarshal([]byte(`{"id":"example","tool_sources":`+source+`,"sources":null}`), &m))
+	s.Equal([]SourceRule{{Kind: SourceKindMCP, Endpoint: "mcp"}}, m.ToolSources)
+	s.Error(json.Unmarshal([]byte(`{"id":"example","sources":"mcp"}`), &m), "a string")
 }
 
 func (s *ManifestSuite) TestAManifestStoredAsJSONReadsBackTheSame() {

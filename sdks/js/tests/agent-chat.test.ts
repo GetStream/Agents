@@ -1349,6 +1349,25 @@ describe("AgentChat over an incognito session", () => {
     assert.deepEqual(await connection.next(), { type: "close" });
   });
 
+  it("shows a call waiting for the person to whoever is signed in, not to the name the agent joined as", async () => {
+    await api.setUser({ id: "ana" }, "token-for-ana");
+    const tools = new Tools().register({
+      name: "share_location",
+      description: "Where the person is",
+      approval: { title: "Share your location?" },
+      run: () => "Lisbon",
+    });
+    const { chat, connection, shown } = await asked(tools);
+
+    connection.send({ type: "responding", turn_id: "t1" });
+    connection.send({ type: "tool_started", tool_call_id: "call_9", tool: "share_location", turn_id: "t1", started_at: "2026-11-18T09:00:01Z" });
+    connection.send({ type: "tool_call", id: "call_9", name: "share_location", arguments: "{}", turn_id: "t1" });
+    await until(() => shown().at(-1)?.steps[0]?.["status"] === "awaiting_approval", "the call never asked");
+
+    assert.equal(shown().at(-1)?.steps[0]?.["target_user_id"], "ana");
+    await chat.close();
+  });
+
   it("asks the person about a call waiting for them on its step, and answers it through the session", async () => {
     const tools = new Tools().register<{ why: string }>({
       name: "share_location",
@@ -1370,7 +1389,7 @@ describe("AgentChat over an incognito session", () => {
     await until(() => shown().at(-1)?.steps[0]?.["status"] === "awaiting_approval", "the call never asked");
 
     const step = shown().at(-1)?.steps[0];
-    assert.equal(step?.["target_user_id"], "jlahey", "the session's user, whom the approver answers for");
+    assert.equal(step?.["target_user_id"], "jlahey", "with nobody signed in, the session's user");
     assert.deepEqual(step?.["approval"], { title: "Share your location?", reason: "to find trips nearby", allow_title: "Share" });
 
     await chat.decide("call_9", { allowed: true });

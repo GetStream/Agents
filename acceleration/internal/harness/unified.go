@@ -132,12 +132,6 @@ func ParseUnified(text string) (Disposition, int, int) {
 	return Respond, 0, 0
 }
 
-// StripUnifiedTag removes a ruling tag from the opening of text.
-func StripUnifiedTag(text string) string {
-	_, from, to := ParseUnified(text)
-	return text[:from] + text[to:]
-}
-
 // Rule reports a ruling that was not asked of the flow controller, so it reaches the agent
 // on the same events a controller's ruling does.
 func (h *Harness) Rule(decided Decided) {

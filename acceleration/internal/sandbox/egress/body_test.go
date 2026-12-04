@@ -116,6 +116,12 @@ func (s *ProxySuite) stop(credential string, c bodyRead) *tls.Conn {
 
 // cutOff reads the proxy's answer in conn to c's stopped body: a 408 that closes the tunnel, then the tunnel's end.
 func (s *ProxySuite) cutOff(conn *tls.Conn, c bodyRead) {
+	s.cutOffWith(conn, c, cutOffAnswer)
+}
+
+// cutOffWith reads the proxy's answer in conn to c's body: a 408 whose text is message, that closes the tunnel, then
+// the tunnel's end.
+func (s *ProxySuite) cutOffWith(conn *tls.Conn, c bodyRead, message string) {
 	reader := bufio.NewReader(conn)
 	response, err := http.ReadResponse(reader, nil)
 	s.Require().NoError(err, c.name)
@@ -125,9 +131,9 @@ func (s *ProxySuite) cutOff(conn *tls.Conn, c bodyRead) {
 	s.Equal(http.StatusRequestTimeout, response.StatusCode, c.name)
 	s.True(response.Close, "%s: the 408 says Connection: close", c.name)
 	if c.lfs {
-		s.Equal(lfsErrorBody(cutOffAnswer), string(answer), c.name)
+		s.Equal(lfsErrorBody(message), string(answer), c.name)
 	} else {
-		s.Equal(cutOffAnswer+"\n", string(answer), c.name)
+		s.Equal(message+"\n", string(answer), c.name)
 	}
 	rest, err := io.ReadAll(reader)
 	s.NoError(err, "%s: the proxy closes the tunnel", c.name)
@@ -237,6 +243,89 @@ func (s *ProxySuite) TestAStalledBodyLeavesAnotherSandboxsRequestsAlone() {
 	}
 }
 
+// The rate and grace of the tests below: a body must keep up 2000 bytes a second once its first 200 ms have passed.
+const (
+	testRate  = 2000
+	testGrace = 200 * time.Millisecond
+	// slowAnswer is what the sandbox reads in the 408 of a body that fell behind testRate.
+	slowAnswer = "egress: the request body arrived too slowly: send at least 2000 bytes a second after the first 200ms"
+)
+
+// atTestRate has the proxy cut off a body that falls behind testRate after testGrace.
+func atTestRate(options *egress.Options) { options.BodyRate, options.BodyGrace = testRate, testGrace }
+
+// trickle sends c's request in a tunnel of credential's, as stop does, but leaves 10,000 bytes of a sized body unsent
+// and then sends 100 bytes every bodyWait/3, 1000 bytes a second: above the proxy's default rate and below testRate, so
+// no read waits the body timeout for a byte and the body is cut off only because the proxy keeps the rate it was
+// given. A large body sends less at once, so it is still kept or streamed; a check's small one declares more. A
+// chunked body sends each piece as a chunk of its own; one with a trailer sends the trailer's next bytes instead. It
+// stops once a write fails.
+func (s *ProxySuite) trickle(credential string, c bodyRead) *tls.Conn {
+	if c.declared > 10_000 {
+		c.sent = c.sent[:min(len(c.sent), c.declared-10_000)]
+	} else if c.declared >= 0 {
+		c.declared = len(c.sent) + 10_000
+	}
+	conn := s.stop(credential, c)
+	piece := strings.Repeat("x", 100)
+	switch {
+	case c.after != "":
+		piece = strings.Repeat("a", 100)
+	case c.declared < 0:
+		piece = "64\r\n" + piece + "\r\n"
+	}
+	done := make(chan struct{})
+	s.T().Cleanup(func() { close(done) })
+	go func() {
+		for {
+			select {
+			case <-done:
+				return
+			case <-time.After(bodyWait / 3):
+			}
+			if _, err := io.WriteString(conn, piece); err != nil {
+				return
+			}
+		}
+	}()
+	return conn
+}
+
+// TestABodyThatTricklesInIsCutOff: a body that sends 100 bytes every 100 ms, each piece sooner than the body timeout,
+// falls behind testRate, and keeps above the default rate, so only the rate in Options cuts it off. On every path that
+// reads a body it gets a 408 that says so and closes the tunnel, after the grace and within the body timeout and a few
+// bytes more, and the tunnel is given back. One cut off before the forward reaches no host and is counted as
+// denied_request; one cut off as it streamed is counted under its decision, token. On the base (477f66396) no such body
+// got an answer before the test's 5 s deadline.
+func (s *ProxySuite) TestABodyThatTricklesInIsCutOff() {
+	for _, c := range s.bodyReads() {
+		s.answerAt("")
+		s.granted.forget()
+		c.grant()
+		s.waitingForBodies(oneTunnel, atTestRate)
+		denied := s.requestCount(c.host, http.MethodPost, "denied_request", "4xx")
+		forwarded := s.requestCount(c.host, http.MethodPost, "token", "4xx")
+		reached := s.dialed()
+
+		started := time.Now()
+		conn := s.trickle(s.credential, c)
+		s.cutOffWith(conn, c, slowAnswer)
+
+		s.GreaterOrEqual(time.Since(started), testGrace, c.name)
+		s.Less(time.Since(started), 2*time.Second, c.name)
+		s.givenBack(c.host, c.name)
+		if c.streamed {
+			s.Equal(forwarded+1, s.requestCount(c.host, http.MethodPost, "token", "4xx"), c.name)
+			s.Equal(denied, s.requestCount(c.host, http.MethodPost, "denied_request", "4xx"), c.name)
+			continue
+		}
+		s.Equal(reached, s.dialed(), "%s: no host is dialed", c.name)
+		s.Equal(denied+1, s.requestCount(c.host, http.MethodPost, "denied_request", "4xx"), c.name)
+		s.Equal(forwarded, s.requestCount(c.host, http.MethodPost, "token", "4xx"), c.name)
+	}
+	s.Contains(s.logs.String(), "cut off a request body that arrived too slowly")
+}
+
 // paced is a body sent in pieces, gap apart: its bytes keep coming, each piece sooner than the body timeout, the
 // whole body later.
 type paced struct {
@@ -262,17 +351,18 @@ func (p *paced) Read(b []byte) (int, error) {
 	return n, nil
 }
 
-// TestASlowSteadyBodyGoesThrough is the control: a body whose pieces come 100 ms apart, twice the body timeout or
-// more in all, to the GraphQL check, kept to send again, or streamed past keptBody, sized or chunked, reaches the
-// host whole and gets its answer: a 200, as on the base (aa4c2d4d9, probe of this test without the timeout there).
-// Each piece is 8 KiB at least, over the client's 4 KiB write buffer, so its bytes leave when it is read.
-func (s *ProxySuite) TestASlowSteadyBodyGoesThrough() {
-	cases := []struct {
-		name, target, contentType string
-		pieces                    []string
-		chunked                   bool
-		grant                     func()
-	}{
+// steadyBody is a body sent in pieces, bodyWait/3 apart, to a host that reads it.
+type steadyBody struct {
+	name, target, contentType string
+	pieces                    []string
+	chunked                   bool
+	grant                     func()
+}
+
+// steadyBodies are a body to the GraphQL check, one kept to send again, and one streamed past keptBody, sized or
+// chunked. Each piece is 8 KiB at least, over the client's 4 KiB write buffer, so its bytes leave when it is read.
+func (s *ProxySuite) steadyBodies() []steadyBody {
+	return []steadyBody{
 		{"the GraphQL check", "https://api.github.test/graphql", "application/json",
 			append(append([]string{`{"query":"query { viewer { login } }"`}, repeat(strings.Repeat(" ", 8<<10), 7)...), "}"), false,
 			func() { s.readGraphQL() }},
@@ -285,31 +375,86 @@ func (s *ProxySuite) TestASlowSteadyBodyGoesThrough() {
 		{"a chunked body that streams", "https://api.github.test/o/r.git/git-upload-pack", "",
 			repeat(strings.Repeat("x", keptBody/4), 12), true, s.readsUploadPack},
 	}
-	for _, c := range cases {
-		c.grant()
-		s.waitingForBodies()
-		s.granted.forget()
-		whole := strings.Join(c.pieces, "")
-		request, err := http.NewRequestWithContext(s.ctx, http.MethodPost, c.target, &paced{pieces: c.pieces, gap: bodyWait / 3})
-		s.Require().NoError(err, c.name)
-		if !c.chunked {
-			request.ContentLength = int64(len(whole))
-		}
-		request.Header.Set("Authorization", "Bearer "+s.placeholder)
-		if c.contentType != "" {
-			request.Header.Set("Content-Type", c.contentType)
-		}
-		started := time.Now()
+}
 
-		response, _, err := s.send(s.sandbox(s.credential), request)
-
-		s.Require().NoError(err, c.name)
-		s.Equal(http.StatusOK, response.StatusCode, c.name)
-		s.GreaterOrEqual(time.Since(started), 2*bodyWait, "%s: the body took longer than the timeout", c.name)
-		requests := s.granted.requests()
-		s.Require().Len(requests, 1, c.name)
-		s.Equal(digest([]byte(whole)), digest([]byte(requests[0].Body)), c.name)
+// sendsSteadily sends c, its pieces bodyWait/3 apart, to a proxy with change, and checks that it reaches the host
+// whole, takes twice the body timeout or more, and gets a 200.
+func (s *ProxySuite) sendsSteadily(c steadyBody, change ...func(*egress.Options)) {
+	c.grant()
+	s.waitingForBodies(change...)
+	s.granted.forget()
+	whole := strings.Join(c.pieces, "")
+	request, err := http.NewRequestWithContext(s.ctx, http.MethodPost, c.target, &paced{pieces: c.pieces, gap: bodyWait / 3})
+	s.Require().NoError(err, c.name)
+	if !c.chunked {
+		request.ContentLength = int64(len(whole))
 	}
+	request.Header.Set("Authorization", "Bearer "+s.placeholder)
+	if c.contentType != "" {
+		request.Header.Set("Content-Type", c.contentType)
+	}
+	started := time.Now()
+
+	response, _, err := s.send(s.sandbox(s.credential), request)
+
+	s.Require().NoError(err, c.name)
+	s.Equal(http.StatusOK, response.StatusCode, c.name)
+	s.GreaterOrEqual(time.Since(started), 2*bodyWait, "%s: the body took longer than the timeout", c.name)
+	requests := s.granted.requests()
+	s.Require().Len(requests, 1, c.name)
+	s.Equal(digest([]byte(whole)), digest([]byte(requests[0].Body)), c.name)
+}
+
+// TestASlowSteadyBodyGoesThrough is the control: a body whose pieces come 100 ms apart, twice the body timeout or
+// more in all, on each path of steadyBodies, reaches the host whole and gets its answer: a 200, as on the base
+// (aa4c2d4d9, probe of this test without the timeout there).
+func (s *ProxySuite) TestASlowSteadyBodyGoesThrough() {
+	for _, c := range s.steadyBodies() {
+		s.sendsSteadily(c)
+	}
+}
+
+// TestABodyJustAboveTheRateGoesThrough is the control of the rate: a body that keeps up a third more than the rate,
+// on each path of steadyBodies, reaches the host whole and gets its 200, as the same body did on the base (477f66396,
+// probe of this test with no rate there). The rate is three quarters of the body's average pace over its pieces, and
+// the grace is 200 ms.
+func (s *ProxySuite) TestABodyJustAboveTheRateGoesThrough() {
+	for _, c := range s.steadyBodies() {
+		pace := len(strings.Join(c.pieces, "")) * int(time.Second/(bodyWait/3)) / len(c.pieces)
+		s.sendsSteadily(c, func(options *egress.Options) { options.BodyRate, options.BodyGrace = pace*3/4, testGrace })
+	}
+}
+
+// TestAPauseInTheGraceOrInTheSavedTimeGoesThrough is the control of the grace and of the time a body saves: a body
+// that starts 250 ms after its head, inside a 500 ms grace, then sends ten seconds' worth at once and pauses 750 ms,
+// inside the 1 s body timeout it saved, reaches the host whole and gets its 200, as on the base (477f66396, probe of
+// this test with no rate there).
+func (s *ProxySuite) TestAPauseInTheGraceOrInTheSavedTimeGoesThrough() {
+	s.readsUploadPack()
+	s.waitingForBodies(func(options *egress.Options) {
+		options.BodyTimeout, options.BodyGrace, options.BodyRate = time.Second, 500*time.Millisecond, testRate
+	})
+	s.granted.forget()
+	ahead, last := strings.Repeat("0032want ", 10*testRate/9), strings.Repeat("x", testRate)
+	conn := s.tunnelFor(s.credential, "api.github.test", &tls.Config{})
+
+	_, err := fmt.Fprintf(conn, "POST /o/r.git/git-upload-pack HTTP/1.1\r\nHost: api.github.test\r\nAuthorization: Bearer %s\r\n"+
+		"Content-Length: %d\r\n\r\n", s.placeholder, len(ahead)+len(last))
+	s.Require().NoError(err)
+	time.Sleep(250 * time.Millisecond)
+	_, err = io.WriteString(conn, ahead)
+	s.Require().NoError(err)
+	time.Sleep(750 * time.Millisecond)
+	_, err = io.WriteString(conn, last)
+	s.Require().NoError(err)
+	response, err := http.ReadResponse(bufio.NewReader(conn), nil)
+
+	s.Require().NoError(err)
+	_ = response.Body.Close()
+	s.Equal(http.StatusOK, response.StatusCode)
+	requests := s.granted.requests()
+	s.Require().Len(requests, 1)
+	s.Equal(digest([]byte(ahead+last)), digest([]byte(requests[0].Body)))
 }
 
 func repeat(piece string, n int) []string {

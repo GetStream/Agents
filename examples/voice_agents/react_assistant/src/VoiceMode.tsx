@@ -1,9 +1,9 @@
 import { StateStore } from "@stream-io/state-store";
 import type { SessionState, ToolApprovalRequest, Turn } from "@stream-io/stream-agents";
-import { useSessionState, useStateStore } from "@stream-io/stream-agents/react";
+import { useStateStore } from "@stream-io/stream-agents/react";
 import type { VoiceState } from "@stream-io/stream-agents/video";
 import type { Call, StreamVideoParticipant } from "@stream-io/video-client";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AIToolApprovalCard,
   AIUIHost,
@@ -64,9 +64,10 @@ export function VoiceMode({ screen, session }: { screen: ChatScreen; session: Se
   const { voice, voiceFailure, voiceOpenedAt, turnsBeforeCall } = useStore(screen);
   const snapshot = useStateStore(voice?.state ?? NOT_JOINED, callShown);
   // Only the parts this shows, so the reply streaming into the transcript redraws none of it.
-  const { approvals, failure } = useSessionState(session, asksAndFails);
+  const { approvals, failure } = useStateStore(session.state, asksAndFails);
   // The UI of what is said on the call: the chat's, from before it, the chat showed already.
-  const [latestVoiceTurn] = useSessionState(session, ({ turns }) => [latestCallUITurn(turns, turnsBeforeCall)] as const);
+  const latestTurn = useCallback(({ turns }: SessionState) => [latestCallUITurn(turns, turnsBeforeCall)] as const, [turnsBeforeCall]);
+  const [latestVoiceTurn] = useStateStore(session.state, latestTurn);
   // What the agent cannot do on the call right now: the call stays up when it fails, so without
   // this voice mode would go on saying it is listening to someone it cannot hear. A failure from
   // before voice mode opened belongs to the chat.

@@ -976,6 +976,23 @@ VALUES ('there', ?, ?, 'default', ?, 'agent', 'inbound', ?, now())`, elsewhere, 
 	s.Contains(failure, errCallShardDown.Message)
 }
 
+// Defect: a call kept in another shard, read through a node whose directory cannot be read, is
+// answered as not found, or as a failure of the router, rather than as a directory that could not
+// be read.
+func (s *CallsSuite) TestACallReadOfAnotherShardIsRefusedWhenTheDirectoryCannotBeRead() {
+	client, served := s.onAShardDown(func(options *Options) { options.Directory = s.unreadableDirectory() })
+	elsewhere := s.utils.uuid()
+	_, err := served.GlobalDB().ExecContext(context.Background(), `
+INSERT INTO call_index (shard, id, customer_id, call_type, call_id, agent_id, direction, started_at, changed_at)
+VALUES ('there', ?, ?, 'default', ?, 'agent', 'inbound', ?, now())`, elsewhere, s.customerID(), s.utils.uuid(), time.Now().UTC())
+	s.Require().NoError(err)
+
+	status, failure := client.failure(http.MethodGet, "/v1/agents/calls/"+elsewhere, nil)
+
+	s.Equal(http.StatusServiceUnavailable, status)
+	s.Contains(failure, errDirectoryUnread.Message)
+}
+
 // callEventsOnClosedRedis has the decisions and floor checks every read of the suite's store
 // makes come from a Redis that is closed, as an unreachable one is. The test's end puts them back.
 func (s *CallsSuite) callEventsOnClosedRedis() {

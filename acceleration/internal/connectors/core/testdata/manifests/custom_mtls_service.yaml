@@ -16,6 +16,6 @@ endpoints:
 # Client certificate and key, no token: row 11. A bearer bound to the certificate is a
 # second scheme on the connection, not a field here.
 schemes: [mtls]
-sources:
+tool_sources:
   - kind: http
     endpoint: api_base

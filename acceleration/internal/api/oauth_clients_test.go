@@ -785,7 +785,7 @@ endpoints:
 schemes: [oauth2_code]
 client:
 ` + client + `
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
 `))

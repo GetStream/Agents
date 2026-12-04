@@ -26,6 +26,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/alerts"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/slowclient"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage/ledger"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage/server"
@@ -56,6 +57,10 @@ var (
 	// connection Prometheus is about to reuse. 10 min is twice that, as the router's
 	// idleTimeout (cmd/router/main.go).
 	metricsIdleTimeout = 10 * time.Minute
+	// sendTimeout closes a connection when the client takes none of the bytes of an answer for this long. It is nginx's
+	// send_timeout default (https://nginx.org/en/docs/http/ngx_http_core_module.html#send_timeout), as the router's
+	// (cmd/router/main.go).
+	sendTimeout = 60 * time.Second
 )
 
 const (
@@ -302,6 +307,8 @@ func seedTiers(ctx context.Context, opened *ledger.Ledger, file *ledger.TierFile
 
 // serve runs the service until ctx is done, then drains it.
 func serve(ctx context.Context, settings settings, logger *slog.Logger) error {
+	// Read here, since a test shortens it while the goroutines below may still be running.
+	send := sendTimeout
 	var tierFile *ledger.TierFile
 	if settings.TiersFile != "" {
 		var err error
@@ -343,18 +350,21 @@ func serve(ctx context.Context, settings settings, logger *slog.Logger) error {
 		alerts.New(alerts.Options{Logger: logger, Source: "usage/" + host}, server.Conditions()...).Run(background)
 	})
 	wg.Go(func() { prune(background, opened, logger) })
+	// An unread request body waits readTimeout, the same 30 s the API server allows a whole request, since a client
+	// still sending after that would have been cut off by ReadTimeout had the handler read the body.
 	if settings.MetricsAddr != "" {
-		metrics := &http.Server{Addr: settings.MetricsAddr, Handler: metricsHandler(), ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: metricsIdleTimeout}
-		wg.Go(func() { listen(metrics, "metrics", logger) })
+		metrics := &http.Server{Addr: settings.MetricsAddr, Handler: slowclient.UnreadBodies(metricsHandler(), readTimeout),
+			ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: metricsIdleTimeout}
+		wg.Go(func() { listen(metrics, "metrics", send, logger) })
 		defer metrics.Close() //nolint:errcheck // the process is ending
 	}
 
 	httpServer := &http.Server{
-		Addr: settings.Addr, Handler: api.Handler(),
+		Addr: settings.Addr, Handler: slowclient.UnreadBodies(api.Handler(), readTimeout),
 		ReadHeaderTimeout: readHeaderTimeout, ReadTimeout: readTimeout, IdleTimeout: idleTimeout,
 	}
 	failed := make(chan error, 1)
-	go func() { failed <- httpServer.ListenAndServe() }()
+	go func() { failed <- listenAndServe(httpServer, send) }()
 	logger.Info("usage service serving", "address", settings.Addr, "metrics", settings.MetricsAddr, "mirror", mirror != nil,
 		"management", settings.ManageKey != "", "tiers_file", settings.TiersFile)
 
@@ -379,9 +389,18 @@ func metricsHandler() http.Handler {
 	return mux
 }
 
+// listenAndServe is server.ListenAndServe with the send timeout on each connection the server takes.
+func listenAndServe(server *http.Server, send time.Duration) error {
+	listener, err := net.Listen("tcp", server.Addr)
+	if err != nil {
+		return err
+	}
+	return server.Serve(slowclient.Listener(listener, send))
+}
+
 // listen serves server until it is closed.
-func listen(server *http.Server, name string, logger *slog.Logger) {
-	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+func listen(server *http.Server, name string, send time.Duration, logger *slog.Logger) {
+	if err := listenAndServe(server, send); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		logger.Error("a listener stopped", "listener", name, "address", server.Addr, "error", err)
 	}
 }

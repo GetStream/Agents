@@ -28,6 +28,8 @@ export {
 
 export {
   Client,
+  type ClientOptions,
+  type Logger,
   type Method,
   type PathsWith,
   type RequestOptions,
@@ -174,6 +176,8 @@ export {
   mergeOpenUIStatements,
   type ReasoningStep,
   type ToolCallStep,
+  type TranscriptCaptureStatus,
+  type TranscriptFinality,
   type Turn,
   type TurnStep,
   type TurnUI,

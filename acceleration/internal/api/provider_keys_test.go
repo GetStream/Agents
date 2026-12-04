@@ -121,7 +121,7 @@ func (s *ProviderKeysSuite) TestAKeyNoVendorIssuesIsRefused() {
 	})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure.Message, "no space, comma or control character")
+	s.Equal("api_key is up to 1024 characters, with no space, comma or control character", failure.Message)
 	s.NotContains(failure.Message, "tpuf_one")
 }
 

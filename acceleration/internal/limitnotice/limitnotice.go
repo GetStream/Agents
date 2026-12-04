@@ -49,7 +49,7 @@ type Links struct {
 	Staff string
 }
 
-// Notifier takes policy.Settings.LimitHit's hits and posts the first of each.
+// Notifier is policy.Settings.LimitHits's publisher: it takes its hits and posts the first of each.
 type Notifier struct {
 	sender *Sender
 	logger *slog.Logger
@@ -74,8 +74,8 @@ func New(sender *Sender, logger *slog.Logger) *Notifier {
 	return n
 }
 
-// Hit takes one refusal, without blocking.
-func (n *Notifier) Hit(hit policy.LimitHit) {
+// Publish takes one refusal, without blocking.
+func (n *Notifier) Publish(hit policy.LimitHit) {
 	key := hit.OrganizationID + "\x00" + hit.Kind
 	if _, loaded := n.seen.LoadOrStore(key, struct{}{}); loaded {
 		return

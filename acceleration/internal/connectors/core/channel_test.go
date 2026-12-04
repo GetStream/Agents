@@ -79,7 +79,7 @@ func (s *ChannelSuite) variant(old, new string) error {
 func (s *ChannelSuite) TestAManifestWithOnlyAChannelBlockLoads() {
 	for _, id := range []string{"telegram", "linq"} {
 		m := s.load(id)
-		s.Empty(m.Sources, id)
+		s.Empty(m.ToolSources, id)
 		s.NotNil(m.Channel, id)
 	}
 	_, err := ParseManifest(minimal(baseChannel))
@@ -89,7 +89,7 @@ func (s *ChannelSuite) TestAManifestWithOnlyAChannelBlockLoads() {
 func (s *ChannelSuite) TestAManifestWithSourcesAndAChannelLoads() {
 	for _, id := range []string{"slack_bot", "whatsapp"} {
 		m := s.load(id)
-		s.NotEmpty(m.Sources, id)
+		s.NotEmpty(m.ToolSources, id)
 		s.NotNil(m.Channel, id)
 	}
 }
