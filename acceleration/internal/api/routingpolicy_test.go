@@ -535,6 +535,48 @@ func (s *RoutingPolicyAppSuite) TestAMessageRefusedOutsideItsGeographyIsAnswered
 	}
 }
 
+// A message from the app's own Stream app, in a channel whose agent's session runs on a node of
+// another shard, is answered by that session's node, not by a second agent here.
+func (s *RoutingPolicyAppSuite) TestAMessageInAConversationRunningInAnotherRegionIsNotAnsweredHere() {
+	ctx := context.Background()
+	config := store.AgentConfig{CustomerID: s.customerID(), Name: "config-" + s.utils.uuid(), Mode: store.AgentModeText,
+		Models: store.AgentModels{LLM: "en-low-latency"}}
+	s.Require().NoError(s.store.AgentConfigs.Insert(ctx, &config))
+	here, release := s.dispatch.Register(s.customerID(), dispatch.Registration{Capacity: 1})
+	s.T().Cleanup(release)
+	channel := "chat-" + s.utils.uuid()
+	there := httptest.NewServer(http.NotFoundHandler())
+	s.T().Cleanup(there.Close)
+	s.nodeDirectory(there, "there", slog.New(slog.DiscardHandler)).
+		Hold(ctx, s.customerID(), s.appID(), s.utils.uuid(), channel, "")
+
+	s.Require().Equal(http.StatusOK, s.writes(arrivingMessage(channel, config)))
+
+	select {
+	case answered := <-here.Messages():
+		s.FailNowf("a message in a conversation running in another region was answered here", "channel %s", answered.ChannelID)
+	case <-time.After(dropped):
+	}
+}
+
+// Control: with no session anywhere, the same message reaches the worker here.
+func (s *RoutingPolicyAppSuite) TestAMessageInAConversationRunningNowhereIsAnsweredHere() {
+	ctx := context.Background()
+	config := store.AgentConfig{CustomerID: s.customerID(), Name: "config-" + s.utils.uuid(), Mode: store.AgentModeText,
+		Models: store.AgentModels{LLM: "en-low-latency"}}
+	s.Require().NoError(s.store.AgentConfigs.Insert(ctx, &config))
+	here, release := s.dispatch.Register(s.customerID(), dispatch.Registration{Capacity: 1})
+	s.T().Cleanup(release)
+
+	s.Require().Equal(http.StatusOK, s.writes(arrivingMessage("chat-"+s.utils.uuid(), config)))
+
+	select {
+	case <-here.Messages():
+	case <-time.After(settleFor):
+		s.FailNow("a message in a conversation running nowhere never reached its worker")
+	}
+}
+
 func (s *RoutingPolicyShardDownSuite) TestACallToAnAppKeptInUSEastIsAnsweredHereWithTheHomeDown() {
 	s.appPolicy(shardmap.PolicyUSEast)
 
