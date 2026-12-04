@@ -19,6 +19,7 @@ use Closure;
 use GetStream\VisionAgents\Backend;
 use GetStream\VisionAgents\Client;
 use GetStream\VisionAgents\Json;
+use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
 
 use function Amp\delay;
@@ -71,9 +72,12 @@ final class LocalSocketServer implements WebsocketClientHandler, WebsocketAccept
         $this->url = 'http://' . $address->toString();
     }
 
-    public function client(): Client
+    /**
+     * A client of this server, quiet unless handed a logger, so tests do not write to stderr.
+     */
+    public function client(?LoggerInterface $logger = null): Client
     {
-        return new Client(new Backend(url: $this->url, customerId: 'examples'));
+        return new Client(new Backend(url: $this->url, customerId: 'examples'), logger: $logger ?? new NullLogger());
     }
 
     public function handleHandshake(Request $request): Response

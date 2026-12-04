@@ -19,7 +19,7 @@ describe("Dispatch", () => {
 
   beforeEach(async () => {
     router = await TestRouter.start();
-    api = new Client({ url: router.url, customerId: "local" });
+    api = new Client({ url: router.url, customerId: "local", logging: false });
   });
 
   afterEach(async () => {
@@ -797,6 +797,57 @@ describe("Dispatch", () => {
     assert.equal((await connection.next())["output"], "found");
     stop.abort();
     await running;
+  });
+
+  it("logs the tools it runs, a tool that fails, and how its calls went", async () => {
+    const lines: string[] = [];
+    api.logging = { info: (line) => lines.push(line), warn: (line) => lines.push(line) };
+    api.tools.register({ name: "lookup", description: "Look up", run: () => "found" });
+    api.tools.register({
+      name: "broken",
+      description: "Fail",
+      run: () => {
+        throw new Error("no such order");
+      },
+    });
+    const dispatch = new Dispatch({ client: api, logEveryMs: 20 }).host(api);
+
+    const running = dispatch.run();
+    const connection = await router.socket();
+    assert.deepEqual(lines, ["[stream-agents] running tool dispatch for tools: [lookup, broken]"]);
+
+    connection.send({ type: "tool_call", id: "call_1", name: "lookup", arguments: "{}" });
+    await connection.next();
+    connection.send({ type: "tool_call", id: "call_2", name: "broken", arguments: "{}" });
+    await connection.next();
+    assert.equal(lines[1], "[stream-agents] tool broken failed: no such order");
+
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    const summaries = lines.filter((line) => line.includes("so far"));
+    assert.equal(summaries.length, 1, "a quiet worker does not repeat its summary");
+    assert.match(
+      summaries[0] ?? "",
+      /^\[stream-agents\] so far handled 2 tool calls: [\d.]+ m?s average, [\d.]+ m?s p99, 50% success rate, 1 error$/,
+    );
+    dispatch.stop();
+    await running;
+  });
+
+  it("logs nothing once the client's logging is off", async () => {
+    const lines: string[] = [];
+    const logger = { info: (line: string) => lines.push(line), warn: (line: string) => lines.push(line) };
+    const quiet = new Client({ url: router.url, customerId: "local", logging: logger });
+    quiet.logging = false;
+    quiet.tools.register({ name: "lookup", description: "Look up", run: () => "found" });
+    const stop = new AbortController();
+
+    const running = quiet.runDispatch(stop.signal);
+    const connection = await router.socket();
+    connection.send({ type: "tool_call", id: "call_1", name: "lookup", arguments: "{}" });
+    await connection.next();
+    stop.abort();
+    await running;
+    assert.deepEqual(lines, []);
   });
 
   it("answers the second message on a channel from the session that answered the first", async () => {

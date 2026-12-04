@@ -357,6 +357,11 @@ up on it; without its own `timeout:` the router waits 30 seconds for a call. A r
 `$dispatch->host($client)` before `run()`, and `$dispatch->hosting` says whether the router
 accepted them.
 
+The worker logs the tools it runs as it starts, a tool that throws, and every minute that saw
+calls, how many it has handled, their average and p99 time, and how many failed. The lines go to
+standard error by default; `new Client(logger: $logger)` sends them to any PSR-3 logger instead,
+and `new Client(logger: new NullLogger())` keeps it quiet.
+
 ## Guests
 
 ```php

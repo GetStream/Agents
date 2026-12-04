@@ -93,7 +93,11 @@ func readDOC(ctx context.Context, data []byte) (Document, error) {
 	if err != nil {
 		return Document{}, unreadable(ctx, DOC, err)
 	}
-	return Document{Pages: []Page{{Text: docMarkdown(text)}}}, nil
+	markdown, err := docMarkdown(ctx, text)
+	if err != nil {
+		return Document{}, err
+	}
+	return Document{Pages: []Page{{Text: markdown}}}, nil
 }
 
 // docText reads the main document's characters out of the pieces they are stored in.
@@ -258,9 +262,9 @@ func docPieces(text []rune) []docPiece {
 // cells a row has. Which paragraphs are in a table is formatting the text does not
 // carry, so a paragraph between rows is taken as the start of the next cell when the
 // piece after it ends one, and as the end of the table when it does not.
-func docMarkdown(text []rune) string {
+func docMarkdown(ctx context.Context, text []rune) (string, error) {
 	pieces := docPieces(text)
-	var w writer
+	w := newWriter(ctx, DOC)
 	var row []string
 	var rows [][]string
 	var prefix []string
@@ -319,5 +323,9 @@ func docMarkdown(text []rune) string {
 	for _, held := range prefix {
 		w.line(held)
 	}
-	return w.pages()[0].Text
+	pages, err := w.pages()
+	if err != nil {
+		return "", err
+	}
+	return pages[0].Text, nil
 }

@@ -22,6 +22,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/simulations"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/apispec"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 )
 
 const specDescription = `Routes speech-to-text and text-to-speech traffic across providers and reports what it cost. Every path is scoped by modality, so the same provider serving two modalities is reported on separately. Who the caller is depends on ROUTER_AUTH_MODE: ` + "`api_key`" + `, the default, wants an API key and a token signed with its secret; ` + "`proxy`" + ` believes the X-Stream- headers something in front of the router set; ` + "`noauth`" + ` reads a trusted X-Customer-Id header and takes every caller for that customer's own backend.
@@ -240,15 +241,10 @@ func withoutRefusedValues(errs []error) []error {
 	return kept
 }
 
-// refusedValueLimit is the longest refused value an error repeats. A body that is not JSON
-// at all is refused as one string, and an upload's is megabytes of a customer's document
-// that would go back in the answer and into the request log.
-const refusedValueLimit = 200
-
 // long reports whether a refused value is text too long to repeat.
 func long(value any) bool {
 	text, ok := value.(string)
-	return ok && len(text) > refusedValueLimit
+	return ok && len(text) > quote.Limit
 }
 
 // scalar reports whether a value is one thing rather than an object or a list of them.

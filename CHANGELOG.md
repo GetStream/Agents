@@ -10,6 +10,18 @@
 
 ## New Features
 
+### Server SDKs: the dispatch worker logs what it does
+
+A worker hosting tools says which ones it runs as it starts (`running tool dispatch for tools: [weather_lookup]`), warns of a tool that fails and of a call of a tool it does not run, and every minute that saw calls sums them up: `so far handled 10 tool calls: 42 ms average, 180 ms p99, 90% success rate, 1 error`. It sums up once more as it stops. The average is over every call, the p99 over the latest 1,000, and a call the router cancelled is not counted. It is on by default, writing to standard error, and set on the client in each SDK's own way:
+
+- **JavaScript:** `new Client({ logging: false })` or `client.logging = false`; `logging` also takes a `Logger` (anything with `info` and `warn`). `Dispatch` takes `logEveryMs`.
+- **Python:** `stream.Client(log=False)` or `client.log = False`; `log` also takes a `logging.Logger`. The default logger, `vision_agents.plugins.stream.tools`, prints to stderr only when the app configured no logging. `Dispatch` takes `log_every`.
+- **Ruby:** `Client.new(logger: nil)` or `client.logger = nil`; `logger:` takes any `Logger`. `Dispatch` takes `log_every:`.
+- **PHP:** `new Client(logger: new NullLogger())`; `logger` takes any PSR-3 logger, and the default is `StderrLogger`. `composer.json` now requires `psr/log`. `Dispatch` takes `logEvery`.
+- **Go:** `client.WithLogger`, which already existed, now also reaches `RunDispatch`; `slog.New(slog.DiscardHandler)` turns it off. The lines are structured `slog` records. `DispatchOptions.LogEvery` sets the interval. A hosted tool that panics is now recovered and answered as failed rather than crashing the worker, and the per-call `running a hosted tool` line moved from Info to Debug.
+- **.NET:** `VisionAgentsOptions.Logger` and `VisionAgentsClient.Logger` take an `ILogger`; `NullLogger.Instance` turns it off. The library now references `Microsoft.Extensions.Logging.Abstractions` 10.0.0. `DispatchOptions.LogEvery` sets the interval.
+- **Rust:** `ClientOptions::logging` or `client.with_logging(..)` takes `Logging::Stderr` (the default), `Logging::Off` or `Logging::custom(|level, line| ..)`, which can forward to `tracing` or `log`. `dispatch.log_every(..)` sets the interval.
+
 ### JavaScript: public API names follow Swift and Kotlin
 
 `RouterError.isServerSideOnly` says the router refused a path or field only a backend may send (403 `server_side_only`), as Swift's `AgentsError.isServerSideOnly` and Kotlin's `AgentsException.isServerSideOnly` do; another 403, such as a suspended account, is not. The README's snooze example counts 15 minutes from the task's pending `next_run_at` rather than from now, which the router refuses with `interval_too_short` when the run is further off, and it says to rename `Message`, `User`, `Call` and `RequestOptions` on import in an app that also imports them from `stream-chat` or `@stream-io/video-client`. `Branching`, the type the public `Responses` constructor takes, is exported; an app still reads a session's turns from `session.responses`.

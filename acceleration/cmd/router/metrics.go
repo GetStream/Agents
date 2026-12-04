@@ -12,6 +12,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/live"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/slowclient"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -43,13 +44,16 @@ func serveMetrics(addr string, overlap bool, logger *slog.Logger) (stop, handOve
 	keypool.ServeRateLimited(rateLimitedKeyVars...)
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", promhttp.HandlerFor(prometheus.DefaultGatherer, promhttp.HandlerOpts{EnableOpenMetrics: true}))
-	server := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: idleTimeout}
+	server := &http.Server{Addr: addr, Handler: slowclient.UnreadBodies(mux, bodyTimeout), ReadHeaderTimeout: readHeaderTimeout,
+		IdleTimeout: idleTimeout}
 	logger.Info("serving metrics", "address", addr, "setting", "metrics_addr")
+	// We copy sendTimeout into a local first, since a test shortens it while the goroutine below may still be running.
+	sendTimeout := sendTimeout
 	go func() {
 		// A router taking over finds the address held until the one before it starts
 		// draining and hands it over, or ends, so it keeps trying rather than going without.
 		for {
-			err := server.ListenAndServe()
+			err := listenAndServe(server, sendTimeout)
 			if errors.Is(err, http.ErrServerClosed) {
 				return
 			}

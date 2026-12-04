@@ -1,8 +1,8 @@
 import { StateStore } from "@stream-io/state-store";
 
 import type { Agent } from "./agent.js";
-import { speakingFor, type BackendOptions } from "./backend.js";
-import { Client } from "./client.js";
+import { speakingFor } from "./backend.js";
+import { Client, type ClientOptions, type Logger } from "./client.js";
 import { ConfigurationError, HostingRefusedError, SocketClosedError } from "./errors/index.js";
 import { callOf, messageOf, type InboundCall, type InboundMessage } from "./inbound.js";
 import { type ConnectionState, reconnectDelay, wait } from "./reconnect.js";
@@ -32,9 +32,15 @@ const DEFAULT_MAX_RECONNECTS = 10;
  */
 const DEFAULT_STOP_GRACE_MS = 10_000;
 
+/** How often the log sums up the hosted calls, when any arrived since it last did. */
+const DEFAULT_LOG_EVERY_MS = 60_000;
+
+/** How many of the latest hosted calls the p99 is read from, so a worker up for weeks holds no more. */
+const TIMINGS_KEPT = 1_000;
+
 export interface DispatchOptions {
   /** The router to wait on. */
-  client?: Client | BackendOptions;
+  client?: Client | ClientOptions;
   /**
    * How many calls and messages to hold at once.
    *
@@ -51,6 +57,11 @@ export interface DispatchOptions {
    * error the first time.
    */
   maxReconnects?: number;
+  /**
+   * How often the client's log sums up the hosted tool calls handled so far, when any arrived
+   * since it last did. Defaults to a minute.
+   */
+  logEveryMs?: number;
 }
 
 /** What to do with an arriving call. */
@@ -129,7 +140,9 @@ export class Dispatch {
   );
 
   private readonly reportEveryMs: number;
+  private readonly logEveryMs: number;
   private readonly maxReconnects: number;
+  private readonly toolCalls = new ToolCallStats();
   private readonly running = new Set<Promise<void>>();
   /**
    * The hosted calls running, by session and id, which is what `tool_cancel` names: what
@@ -168,6 +181,7 @@ export class Dispatch {
       throw new ConfigurationError("a worker that can hold no calls cannot answer any");
     }
     this.reportEveryMs = options.reportEveryMs ?? DEFAULT_REPORT_EVERY_MS;
+    this.logEveryMs = options.logEveryMs ?? DEFAULT_LOG_EVERY_MS;
     this.maxReconnects = options.maxReconnects ?? DEFAULT_MAX_RECONNECTS;
     if (!Number.isInteger(this.maxReconnects) || this.maxReconnects < 0) {
       throw new ConfigurationError(`maxReconnects is a count of attempts, not ${String(options.maxReconnects)}`);
@@ -317,6 +331,11 @@ export class Dispatch {
     // What a hosted call runs under: the caller's signal alone, so `stop` lets one finish.
     const hostedSignal = signal ?? new AbortController().signal;
     const reporting = setInterval(() => void this.report(), this.reportEveryMs);
+    const hostedNames = this.hosted.flatMap((offer) => offer.tools.declared().map((tool) => tool.name));
+    if (hostedNames.length > 0) {
+      this.log("info", `running tool dispatch for tools: [${hostedNames.join(", ")}]`);
+    }
+    const summing = hostedNames.length > 0 ? setInterval(() => this.logToolCalls(), this.logEveryMs) : undefined;
     let ended: Extract<ConnectionState, { kind: "disconnected" }> = { kind: "disconnected", reason: "closed" };
     this.change({ connection: { kind: "connecting" } });
 
@@ -374,7 +393,9 @@ export class Dispatch {
     } finally {
       this.change({ connection: ended });
       clearInterval(reporting);
+      clearInterval(summing);
       await this.drain();
+      this.logToolCalls();
       this.answering.clear();
       this.socket?.close();
       this.socket = undefined;
@@ -611,6 +632,7 @@ export class Dispatch {
     const offer = this.hosted.find((one) => one.tools.has(name));
     // id is tool_call_id under the name a router from before it reads.
     if (!offer) {
+      this.log("warn", `the router sent a call of ${name}, which this worker does not run`);
       this.tell({ type: "tool_result", tool_call_id: id, id, error: `this worker does not run ${name}` });
       return;
     }
@@ -621,6 +643,8 @@ export class Dispatch {
     const toolCallContext = toolCallContextOf(frame, "", line, signal);
     const work = (async () => {
         const result: Record<string, unknown> = { type: "tool_result", tool_call_id: id, id };
+        const started = performance.now();
+        let failed = false;
         try {
           result["output"] = await offer.tools.call(
             name,
@@ -629,13 +653,18 @@ export class Dispatch {
             toolCallContext,
           );
         } catch (cause) {
+          failed = true;
           // What the model is told is the tools' own choice (`onError`), since it may repeat it.
           result["error"] = offer.tools.failure(name, id, cause);
+          if (!cancel.signal.aborted) {
+            this.log("warn", `tool ${name} failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+          }
         } finally {
           this.holds.forget(id);
         }
         // A call the router cancelled has no answer to give: the router gave up on it.
         if (!cancel.signal.aborted) {
+          this.toolCalls.add(performance.now() - started, failed);
           this.tell(result);
         }
       })().catch(() => undefined);
@@ -719,6 +748,77 @@ export class Dispatch {
   private async drain(): Promise<void> {
     await Promise.all([...this.running]);
   }
+
+  /** Writes one line to the client's log, read each time so turning it off takes effect at once. */
+  private log(level: keyof Logger, line: string): void {
+    const { logging } = this.client;
+    if (logging === false) {
+      return;
+    }
+    (logging === true ? console : logging)[level](`[stream-agents] ${line}`);
+  }
+
+  /** Sums up the hosted calls handled so far, unless none arrived since the last summary. */
+  private logToolCalls(): void {
+    const summary = this.toolCalls.summary();
+    if (summary) {
+      this.log("info", summary);
+    }
+  }
+}
+
+/** How the hosted calls answered so far went, for the log. */
+class ToolCallStats {
+  private handled = 0;
+  private errors = 0;
+  private totalMs = 0;
+  /** The latest `TIMINGS_KEPT` durations, oldest overwritten first. */
+  private readonly recentMs: number[] = [];
+  private oldest = 0;
+  /** `handled` when the last summary was written, so a quiet worker repeats nothing. */
+  private summarized = 0;
+
+  add(ms: number, failed: boolean): void {
+    this.handled += 1;
+    this.totalMs += ms;
+    if (failed) {
+      this.errors += 1;
+    }
+    if (this.recentMs.length < TIMINGS_KEPT) {
+      this.recentMs.push(ms);
+    } else {
+      this.recentMs[this.oldest] = ms;
+      this.oldest = (this.oldest + 1) % TIMINGS_KEPT;
+    }
+  }
+
+  /** One line on every call so far, or undefined when none arrived since the last one. */
+  summary(): string | undefined {
+    if (this.handled === this.summarized) {
+      return undefined;
+    }
+    this.summarized = this.handled;
+    const sorted = [...this.recentMs].sort((a, b) => a - b);
+    const p99 = sorted[Math.ceil(sorted.length * 0.99) - 1] ?? 0;
+    // Rounded down, so a worker with one failure in a thousand never reads 100%.
+    const success = Math.floor(((this.handled - this.errors) / this.handled) * 1000) / 10;
+    return (
+      `so far handled ${counted(this.handled, "tool call")}: ` +
+      `${duration(this.totalMs / this.handled)} average, ${duration(p99)} p99, ` +
+      `${success}% success rate, ${counted(this.errors, "error")}`
+    );
+  }
+}
+
+function counted(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`;
+}
+
+function duration(ms: number): string {
+  if (ms >= 1000) {
+    return `${(ms / 1000).toFixed(1)} s`;
+  }
+  return ms < 10 ? `${ms.toFixed(1)} ms` : `${Math.round(ms)} ms`;
 }
 
 /** A hosted call's id within its session: two sessions' models can pick the same one. */
