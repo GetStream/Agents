@@ -382,20 +382,29 @@ func (s *SocketSessionSuite) TestTheSocketTakesNoCall() {
 	s.Equal(errSocketCall.Message, refused["error"])
 }
 
-// A backend's start frame that names a call is told the socket takes none, even when the call is also wrong for
-// POST /v1/agents/sessions: no change to the call would let the frame through.
-func (s *SocketSessionSuite) TestTheSocketTakesNoCallBeforeTheRulesOfACall() {
-	for _, session := range []map[string]any{
-		{"call": map[string]any{"type": "default", "id": s.utils.uuid()}, "start_voice": false},
-		{"call": map[string]any{"type": "default", "id": s.utils.uuid()}, "start_voice": true, "phone": map[string]any{"number": "+15550100"}},
+// A backend's start frame that names a call is answered as before the call rules of POST /v1/agents/sessions: the
+// frame's other faults first, and the socket's own refusal of a call after them. Those rules do not apply on the socket.
+func (s *SocketSessionSuite) TestTheSocketAnswersACallAsItDidBeforeTheRulesOfACall() {
+	call := map[string]any{"type": "default", "id": s.utils.uuid()}
+	for _, row := range []struct {
+		name    string
+		session map[string]any
+		code    string
+		message string
+	}{
+		{"bad timezone", map[string]any{"call": call, "timezone": "Mars/Olympus"}, codeInvalidTimezone, ""},
+		{"call with phone", map[string]any{"call": call, "start_voice": true, "phone": map[string]any{"number": "+15550100"}}, errSocketCall.Code, errSocketCall.Message},
+		{"call without voice", map[string]any{"call": call, "start_voice": false}, errSocketCall.Code, errSocketCall.Message},
 	} {
 		connection := s.serverClient.opens("/v1/agents/socket")
-		s.Require().NoError(connection.WriteJSON(map[string]any{"type": "start", "session": session}))
+		s.Require().NoError(connection.WriteJSON(map[string]any{"type": "start", "session": row.session}))
 
 		refused := s.readFrame(connection)
 
-		s.Equal(errSocketCall.Message, refused["error"], "%v", session)
-		s.Equal(errSocketCall.Code, refused["code"], "%v", session)
+		s.Equal(row.code, refused["code"], row.name)
+		if row.message != "" {
+			s.Equal(row.message, refused["error"], row.name)
+		}
 	}
 }
 
