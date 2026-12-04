@@ -187,9 +187,10 @@ func KeyDeviceAgent(serverSide bool, spec *session.Spec) {
 
 // identifyAs gives a new session the identity its config sets wherever the request named none.
 //
-// Why: only a backend may name who the agent is (user_id, user_name and agent_id are server-side
-// only), so the app's backend names it once on the config for its devices' sessions. A user_id or user_name at its default counts as naming none:
-// clients generated before the schema dropped its defaults (CHA-7262) still send them. A session carrying on a conversation is given no agent id: opening the conversation
+// Why: user_id, user_name and agent_id are server-side only, so the app's backend names the agent
+// once on the config for its devices' sessions. A user_id or user_name at its default counts as
+// naming none: clients generated before the schema dropped its defaults (CHA-7262) still send them.
+// A session carrying on a conversation is given no agent id: opening the conversation
 // refuses any but the one it was kept under, which the conversation supplies. Nor is an
 // incognito session, which keeps no conversation: a message hook hands a message in
 // agent:<agent id> to the newest session under that id that keeps none (routeArrivingMessage),
