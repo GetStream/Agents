@@ -99,7 +99,7 @@ class VoiceModeTest {
 
         assertFalse(voice.isOnCall.value)
         val failure = assertIs<AgentsException.Configuration>(voice.failure.first { it != null })
-        assertTrue(failure.message.orEmpty().contains("RECORD_AUDIO"), failure.message)
+        assertEquals("talking to the agent needs the microphone, which wasn't allowed", failure.message)
         delay(200)
         assertEquals(0, requests("POST"))
         assertEquals(0, gate.asked.get())

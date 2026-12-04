@@ -148,14 +148,14 @@ public class VoiceMode(
      */
     public fun talk(camera: Boolean = false) {
         val missing = buildList {
-            add(Manifest.permission.RECORD_AUDIO)
-            if (camera) add(Manifest.permission.CAMERA)
-        }.filter { context.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+            add(Manifest.permission.RECORD_AUDIO to "the microphone")
+            if (camera) add(Manifest.permission.CAMERA to "the camera")
+        }.filter { (permission, _) -> context.checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED }
         synchronized(lock) {
             if (talking.value || !scope.isActive) return
             if (missing.isNotEmpty()) {
                 refused.value = AgentsException.Configuration(
-                    "talking to the agent needs ${missing.joinToString(" and ")}: ask for it first",
+                    "talking to the agent needs ${missing.joinToString(" and ") { it.second }}, which wasn't allowed",
                 )
                 return
             }
