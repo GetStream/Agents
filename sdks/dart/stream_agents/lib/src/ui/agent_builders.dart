@@ -22,6 +22,9 @@ final class AISessionSnapshot {
     required this.activeSessionId,
     required this.error,
     required this.pendingApprovals,
+    this.isOffline = false,
+    this.activeToolCalls = const [],
+    this.toolCallStartTimes = const {},
   });
 
   /// Captures the current state of [controller] and its [AISessionController.conversation].
@@ -38,6 +41,9 @@ final class AISessionSnapshot {
       activeSessionId: controller.activeSessionId.value,
       error: controller.error.value,
       pendingApprovals: List<ToolApprovalRequest>.unmodifiable(controller.pendingApprovals.value),
+      isOffline: controller.isOffline.value,
+      activeToolCalls: List<AgentToolCallUIState>.unmodifiable(controller.activeToolCalls.value),
+      toolCallStartTimes: Map<String, DateTime>.unmodifiable(controller.toolCallStartTimes.value),
     );
   }
 
@@ -71,6 +77,18 @@ final class AISessionSnapshot {
   /// Tool approval requests currently waiting for a decision on this session.
   final List<ToolApprovalRequest> pendingApprovals;
 
+  /// Whether the session currently reports an offline or unreachable network state.
+  final bool isOffline;
+
+  /// Live UI states for tool calls in the latest agent turn.
+  final List<AgentToolCallUIState> activeToolCalls;
+
+  /// First-seen start timestamps for tool calls observed in this session, keyed by tool call id.
+  final Map<String, DateTime> toolCallStartTimes;
+
+  /// Whether the conversation currently contains at least one message.
+  bool get hasMessages => messages.isNotEmpty;
+
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -84,7 +102,10 @@ final class AISessionSnapshot {
           other.canSend == canSend &&
           other.activeSessionId == activeSessionId &&
           other.error == error &&
-          listEquals(other.pendingApprovals, pendingApprovals);
+          listEquals(other.pendingApprovals, pendingApprovals) &&
+          other.isOffline == isOffline &&
+          listEquals(other.activeToolCalls, activeToolCalls) &&
+          mapEquals(other.toolCallStartTimes, toolCallStartTimes);
 
   @override
   int get hashCode => Object.hash(
@@ -98,6 +119,11 @@ final class AISessionSnapshot {
     activeSessionId,
     error,
     Object.hashAll(pendingApprovals),
+    isOffline,
+    Object.hashAll(activeToolCalls),
+    Object.hashAllUnordered(
+      toolCallStartTimes.entries.map((entry) => Object.hash(entry.key, entry.value)),
+    ),
   );
 }
 

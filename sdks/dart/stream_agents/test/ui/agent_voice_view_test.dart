@@ -154,5 +154,96 @@ void main() {
         await router.close();
       });
     });
+
+    testWidgets('supports preview autoStart, onRequestPermission, topBarBuilder, and standalone '
+        'AgentVoiceIndicator & AgentVoiceControls', (tester) async {
+      final voice = AIVoiceController.preview();
+      var allowPermission = false;
+      var permissionChecks = 0;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: AgentVoiceView(
+              voice: voice,
+              autoStart: true,
+              backgroundColor: Colors.transparent,
+              captionStyle: AgentCaptionStyle.fading,
+              topBarBuilder: (_, snapshot) => Text('VoiceTop:${snapshot.isJoined}'),
+              onRequestPermission: () async {
+                permissionChecks++;
+                return allowPermission;
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+
+      expect(permissionChecks, 1);
+      expect(voice.isJoined.value, isFalse);
+      expect(find.text('VoiceTop:false'), findsOneWidget);
+      expect(find.text('Try again'), findsOneWidget);
+
+      // Grant permission and retry -> voice joins cleanly.
+      allowPermission = true;
+      await tester.tap(find.text('Try again'));
+      await tester.pump();
+      await tester.pump();
+
+      expect(permissionChecks, 2);
+      expect(voice.isJoined.value, isTrue);
+      expect(find.text('VoiceTop:true'), findsOneWidget);
+      expect(find.text('Try again'), findsNothing);
+
+      // autoStart without onRequestPermission joins immediately on mount.
+      final autoVoice = AIVoiceController.preview();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: AgentVoiceView(voice: autoVoice, autoStart: true)),
+        ),
+      );
+      await tester.pump();
+      expect(autoVoice.isJoined.value, isTrue);
+
+      // Standalone AgentVoiceIndicator and AgentVoiceControls (with showStartWhenIdle).
+      final idleVoice = AIVoiceController.preview();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                const AgentVoiceIndicator(
+                  state: AIVoiceAgentState.speaking,
+                  audioLevel: 0.7,
+                  statusLabel: 'Speaking',
+                  size: 160,
+                ),
+                AgentVoiceControls(voice: idleVoice, showStartWhenIdle: true),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.byType(AIVoiceGlowView), findsOneWidget);
+      expect(find.text('Speaking'), findsOneWidget);
+      expect(find.text('Talk'), findsOneWidget);
+
+      await tester.tap(find.text('Talk'));
+      await tester.pump();
+      expect(idleVoice.isJoined.value, isTrue);
+      expect(find.text('Talk'), findsNothing);
+      expect(find.byTooltip('Mute'), findsOneWidget);
+      expect(find.byTooltip('End call'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      voice.dispose();
+      autoVoice.dispose();
+      idleVoice.dispose();
+    });
   });
 }
