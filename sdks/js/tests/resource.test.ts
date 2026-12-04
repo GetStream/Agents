@@ -1133,6 +1133,53 @@ describe("responses", () => {
     );
   });
 
+  /** The request ids two questions went out under, asked while the runtime has only `crypto` and `random`. */
+  async function idsAskedUnder(crypto: Record<string, unknown>, random: () => number = Math.random): Promise<string[]> {
+    router.serve("POST", "/v1/agents/sessions/session-1/responses", {
+      status: 202,
+      body: { id: "response-1", session_id: "session-1", status: "running", created_at: new Date().toISOString() },
+    });
+    const native = Object.getOwnPropertyDescriptor(globalThis, "crypto");
+    assert.ok(native);
+    const nativeRandom = Math.random;
+    Object.defineProperty(globalThis, "crypto", { configurable: true, value: crypto });
+    Math.random = random;
+    try {
+      await held.responses.create("How tall is it?");
+      await held.responses.create("Where is it?");
+    } finally {
+      Object.defineProperty(globalThis, "crypto", native);
+      Math.random = nativeRandom;
+    }
+    const ids = router
+      .requestsTo("POST", "/v1/agents/sessions/session-1/responses")
+      .map(({ body }) => String((body as Record<string, unknown>)["request_id"]));
+    assert.equal(ids.length, 2);
+    for (const id of ids) {
+      assert.match(id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    }
+    return ids;
+  }
+
+  it("asks where the runtime has no crypto.randomUUID, as React Native's Hermes, each question under its own id", async () => {
+    const { subtle } = globalThis.crypto;
+
+    const [first, second] = await idsAskedUnder({ subtle });
+
+    assert.notEqual(first, second, "a second question is not a retry of the first");
+  });
+
+  it("makes the ids from the runtime's random bytes where it has them but no randomUUID, as a page served over http", async () => {
+    const native = globalThis.crypto;
+
+    const [first, second] = await idsAskedUnder(
+      { subtle: native.subtle, getRandomValues: (bytes: Uint8Array) => native.getRandomValues(bytes) },
+      () => 0.5,
+    );
+
+    assert.notEqual(first, second, "not from Math.random, which this runtime gives the same number every time");
+  });
+
   describe("a question whose answer was lost", () => {
     const turn = (id: string, said: string, status = "completed") => ({
       id,
