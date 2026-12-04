@@ -689,3 +689,20 @@ func (s *HomeShardElsewhereDispatchSuite) TestAWorkerOfAClosestAppRegistersWitho
 	s.Len(s.dispatch.Workers(s.customerID()), 1)
 	s.Zero(s.reached.Load(), "a node of the home shard was asked")
 }
+
+// The map lists no shard of the EU, so an eu_only worker has nowhere to register.
+func (s *HomeShardElsewhereDispatchSuite) TestAWorkerOfAnAppKeptInAGeographyWithNoShardIsRefused() {
+	s.useApp(s.data.createApp())
+	ctx := context.Background()
+	s.Require().NoError(s.store.Apps.SetRoutingPolicy(ctx, s.customerID(), shardmap.PolicyEUOnly))
+	s.Require().Eventually(func() bool {
+		policy, err := s.store.Apps.RoutingPolicy(ctx, s.customerID(), "")
+		return err == nil && policy == shardmap.PolicyEUOnly
+	}, settleFor, 10*time.Millisecond, "the routing policy was never read back")
+
+	status, message := s.serverClient.refusal("/v1/dispatch")
+
+	s.Equal(http.StatusServiceUnavailable, status)
+	s.Equal(errWorkerShardDown.Message, message)
+	s.Empty(s.dispatch.Workers(s.customerID()))
+}
