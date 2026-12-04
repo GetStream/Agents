@@ -15,13 +15,13 @@ are lower.
 
 ## The package
 
-One Flutter package, `stream_agents` in `sdks/dart/stream_agents`. Inside it, four areas:
+One Flutter package, `stream_agents` in `sdks/dart/stream_agents`. Inside it, three areas:
 
 ```
 lib/src/core  pure Dart: generated client, socket, conversation state
-lib/src/chat  pure Dart: the conversation's Stream Chat channel   -> core
+lib/src/chat  the Stream Chat channel, and the transport of
+              Stream Chat's AI components                         -> core
 lib/src/rtc   joining the call over Stream Video                  -> core
-lib/src/ai    the transport for Stream Chat's AI components       -> core, chat
 ```
 
 Each area is self-contained: `lib/src/<area>` and `test/<area>` hold all of it, and the only way
@@ -29,17 +29,17 @@ in from another area is one import. `test/area_boundaries_test.dart` enforces it
 
 1. `core` imports only its own files, `dart:async`, `collection`, `convert`, `math`,
    `typed_data`, `http`, `meta` and `web_socket`: an allowlist, so a dependency added for `rtc`
-   cannot slip in. `chat` adds `stream_chat` and `core`'s barrel to that list.
-2. `chat` and `rtc` reach `core` only, never each other; `ai` reaches `core` and `chat`.
+   cannot slip in.
+2. `chat` and `rtc` reach `core` only, never each other.
 3. Across areas, only through the area's barrel (`package:stream_agents/src/core/core.dart`);
    inside one, relative imports.
-4. `stream_chat` is `chat`'s and `ai`'s; `stream_video_flutter` is `rtc`'s, `image` `rtc`'s and
-   `ai`'s. `stream_chat_flutter_ai` is shared: `ai` and `rtc` (`agentState`) use it.
+4. `stream_chat` is `chat`'s; `stream_video_flutter` is `rtc`'s; `image` is `rtc`'s and `chat`'s.
+   `stream_chat_flutter_ai` is shared: `chat` and `rtc` (`agentState`) use it.
 5. A test under `test/<area>` imports its own area (barrel or internals), the barrels its area
-   reaches, or, in `rtc` only, `package:stream_agents/stream_agents.dart`. `test/core` and
-   `test/chat` import no Flutter. Every test but the boundary test is under an area.
+   reaches, or, in `rtc` only, `package:stream_agents/stream_agents.dart`. `test/core` imports no
+   Flutter. Every test but the boundary test is under an area.
 
-`lib/stream_agents.dart` is the only public library and exports the four barrels. A new public
+`lib/stream_agents.dart` is the only public library and exports the three barrels. A new public
 type goes in its area's barrel.
 
 - `core` has no Flutter import and no Stream dependency. `dart:io` stays out of `lib/` too, so
@@ -47,12 +47,12 @@ type goes in its area's barrel.
 - `rtc` keeps Stream Video's types out of `core`. `VoiceState.call` is the one Stream type it
   exposes, because rendering video needs it.
 - **No conversation views.** The views are Stream Chat's AI components,
-  `stream_chat_flutter_ai`, which `ai` connects a session to (`AgentTransport`,
+  `stream_chat_flutter_ai`, which `chat` connects a session to (`AgentTransport`,
   `aiConversation`), as Swift's core does for `StreamChatAI` and Kotlin's for
   `stream-chat-android-ai-compose`; see [Views](#views). There was a `ui` package with widgets of
   its own; it went the way Swift's did, so the SDKs stay one shape.
-- `chat` depends on `stream_chat`, which is pure Dart, so the area stays pure Dart like
-  `core`. Import it with a prefix (`as stream`): it exports a `TokenProvider` of its own.
+- `chat` depends on `stream_chat` and, for the transport, on `stream_chat_flutter_ai` and Flutter,
+  as the package does anyway through `stream_video_flutter`. Import `stream_chat` with a prefix (`as stream`): it exports a `TokenProvider` of its own.
 - Stream's packages take a caret range from a tested floor (`stream_video_flutter: ^1.6.0`,
   `stream_chat: ^10.4.0`), as Swift's `from:` and JavaScript's `^` do: a published package
   pinned to one version would refuse every app on another patch. Raising a floor is a
@@ -238,7 +238,7 @@ by `close()` when the SDK made it) and mints guests itself (`Backend.guest`), wh
 
 The SDK ships no widgets, as Swift and Kotlin ship no views: the call's controls and its video
 are the app's, drawn over `voice.state` and `VoiceState.call`, with `voice.agentState` for the
-glow. A conversation is shown with Stream Chat's AI components through `ai`:
+glow. A conversation is shown with Stream Chat's AI components through `chat`:
 `aiConversation(session)` (Swift's `AIConversation(session:)`, Kotlin's
 `AIConversationState(session, ...)`; Dart can add no constructor to the components' class), over
 `AgentTransport.open(session)` (Swift's async init, Kotlin's factory) and `AgentMessage`. UI
@@ -319,7 +319,7 @@ Results are `Result<T>`; a `Failure` becomes `VoiceState.failure`.
 
 ## Tests
 
-`package:test` in core and chat, `flutter_test` in rtc, all run by `flutter test`. Never mock; assert on state and outputs,
+`package:test` in core and the channel's tests, `flutter_test` in rtc and the transport's, all run by `flutter test`. Never mock; assert on state and outputs,
 never on a call happening.
 
 1. **The state machine**, on real frames, with no network.

@@ -1,8 +1,9 @@
 import 'package:meta/meta.dart';
 import 'package:stream_chat/stream_chat.dart' as stream;
 import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
-import 'package:stream_agents/src/chat/chat.dart';
 import 'package:stream_agents/src/core/core.dart';
+
+import 'session_chat.dart';
 
 /// A message of a conversation with an agent, as Stream Chat's AI components show it.
 ///

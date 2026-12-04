@@ -3,11 +3,11 @@ import 'dart:async';
 import 'package:meta/meta.dart';
 import 'package:stream_chat/stream_chat.dart' as stream;
 import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
-import 'package:stream_agents/src/chat/chat.dart';
 import 'package:stream_agents/src/core/core.dart';
 
 import 'agent_message.dart';
 import 'photos.dart';
+import 'session_chat.dart';
 
 /// The conversation of [session], for Stream Chat's AI components.
 ///

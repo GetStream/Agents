@@ -4,7 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 import 'package:stream_chat/stream_chat.dart' as stream;
 import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
-import 'package:stream_agents/src/ai/ai.dart';
+import 'package:stream_agents/src/chat/chat.dart';
 import 'package:stream_agents/src/core/core.dart';
 
 import 'support/router.dart';

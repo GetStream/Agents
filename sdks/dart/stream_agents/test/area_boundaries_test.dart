@@ -1,27 +1,24 @@
-// core, chat, rtc and ai are kept apart inside the package: each area is self-contained under
-// lib/src/<area> and test/<area>, core and chat stay pure Dart, and the only way in from another
+// core, chat and rtc are kept apart inside the package: each area is self-contained under
+// lib/src/<area> and test/<area>, core stays pure Dart, and the only way in from another
 // area is its barrel. These tests keep that true: they read the directives of every file under
 // lib/ and test/ and fail on one that reaches where it should not.
 import 'dart:io';
 
 import 'package:test/test.dart';
 
-const _areas = ['core', 'chat', 'rtc', 'ai'];
+const _areas = ['core', 'chat', 'rtc'];
 
-/// What each area may import from another: core nothing, chat and rtc core's barrel, and ai
-/// core's and chat's.
+/// What each area may import from another: core nothing, chat and rtc core's barrel.
 const _reaches = {
   'core': <String>[],
   'chat': ['core'],
   'rtc': ['core'],
-  'ai': ['core', 'chat'],
 };
 
 /// The third-party packages only the areas listing them use. A package in no list is shared.
 const _owned = {
-  'chat': ['stream_chat'],
+  'chat': ['stream_chat', 'image'],
   'rtc': ['stream_video_flutter', 'image'],
-  'ai': ['stream_chat', 'image'],
 };
 
 /// What core may import besides its own files: the libraries every platform has, a browser
@@ -40,10 +37,7 @@ const _portable = [
 ];
 
 /// What each pure-Dart area may import besides its own files.
-const _pureDart = {
-  'core': _portable,
-  'chat': [..._portable, 'package:stream_chat/', 'package:stream_agents/src/core/core.dart'],
-};
+const _pureDart = {'core': _portable};
 
 /// What a pure-Dart area's tests keep out, so they would run without Flutter: Flutter itself,
 /// and the public library, which brings rtc and Stream Video with it.
@@ -99,9 +93,8 @@ void main() {
     expect(stray, isEmpty);
   });
 
-  test('the public library exports the four area barrels and nothing else', () {
+  test('the public library exports the three area barrels and nothing else', () {
     expect(_directives('lib/')['lib/stream_agents.dart'], [
-      'src/ai/ai.dart',
       'src/chat/chat.dart',
       'src/core/core.dart',
       'src/rtc/rtc.dart',

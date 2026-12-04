@@ -25,9 +25,8 @@ It has three parts, all behind one import:
 | Part | What it adds |
 | --- | --- |
 | core | The API client, the session socket, and the conversation as state an app can render. |
-| chat | The Stream Chat channel a conversation is kept in, on one shared client. |
+| chat | The Stream Chat channel a conversation is kept in, on one shared client, and the transport that shows it with Stream Chat's AI components in one call. |
 | rtc | Joining the agent's call over Stream Video, so the conversation can be spoken. |
-| ai | The transport between a session and Stream Chat's AI components, so a conversation shows with one call. |
 
 It ships no conversation views. A conversation shows with Stream Chat's AI components,
 [`stream_chat_flutter_ai`](https://pub.dev/packages/stream_chat_flutter_ai), and
