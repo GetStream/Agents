@@ -677,7 +677,20 @@ export class Backend {
   get serverSide(): boolean {
     // A router reached by customer id is never shown the secret, so there it is what the
     // requests say that counts: a page names its user and is that user.
-    return this.byCustomer ? !this.isPage : Boolean(this.apiSecret);
+    return this.byCustomer ? this.customerKind === "server" : Boolean(this.apiSecret);
+  }
+
+  /**
+   * What a router reached by customer id is told this caller is, in the unsigned token's `kind`,
+   * as the Swift, Kotlin and Dart clients tell it. Acting for a user, and a process on Node, is
+   * the app's server. A page or a device is the user it names, or anonymous when it names none:
+   * the router refuses `authenticated` with no `user_id`, and has no `user_id` on `anonymous`.
+   */
+  private get customerKind(): "server" | "authenticated" | "anonymous" {
+    if (this.actingForValue || (!this.isPage && runsOnNode())) {
+      return "server";
+    }
+    return this.userId ? "authenticated" : "anonymous";
   }
 
   /**
@@ -729,7 +742,7 @@ export class Backend {
    */
   private async requestToken(): Promise<string> {
     if (this.byCustomer) {
-      const kind = this.actingForValue ? "server" : this.isPage ? "authenticated" : "server";
+      const kind = this.customerKind;
       const userId = this.actingForValue || this.userId;
       return unsignedToken({
         kind,
