@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 )
 
@@ -97,4 +99,86 @@ func TestCreateSessionRefusesItsRequestOverHTTP(t *testing.T) {
 		require.Equal(t, refusal.status, recorded.Code, body)
 		require.Contains(t, recorded.Body.String(), `"code":"`+refusal.code+`"`, body)
 	}
+}
+
+// sessionCreatedAs posts body to createSession on a router that runs no sessions, with ctx's caller, and returns
+// the status and the error it answered. A request that passes Resolve is answered ErrNoSessions.
+func sessionCreatedAs(t *testing.T, ctx context.Context, body string) (int, ErrorResponse) {
+	t.Helper()
+	router := chi.NewRouter()
+	(&Server{}).newAPI(router)
+	request := httptest.NewRequestWithContext(reqctx.WithCustomer(ctx, "acme"), http.MethodPost, "/v1/agents/sessions",
+		strings.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	recorded := httptest.NewRecorder()
+	router.ServeHTTP(recorded, request)
+	var answered ErrorResponse
+	require.NoError(t, json.Unmarshal(recorded.Body.Bytes(), &answered), recorded.Body.String())
+	return recorded.Code, answered
+}
+
+// A call on a phone session would be dropped without a word, since a phone session is on the call it places.
+func TestABackendNamingACallForAPhoneSessionIsToldTheCallIsWrong(t *testing.T) {
+	backend := reqctx.WithServerSide(t.Context(), true)
+
+	status, answered := sessionCreatedAs(t, backend,
+		`{"call":{"type":"default","id":"c1"},"start_voice":true,"phone":{"number":"+15550100"}}`)
+
+	require.Equal(t, http.StatusBadRequest, status)
+	require.Equal(t, codeValidationFailed, answered.Error.Code)
+	require.Equal(t, "validation failed: cannot be sent with phone: leave call out of a phone session (body.call)",
+		answered.Error.Message)
+}
+
+// A call on a session held in writing would be dropped without a word, since such a session is on no call.
+func TestABackendNamingACallWithoutStartingVoiceIsToldTheCallIsWrong(t *testing.T) {
+	backend := reqctx.WithServerSide(t.Context(), true)
+	for _, body := range []string{
+		`{"call":{"type":"default","id":"c1"}}`,
+		`{"call":{"type":"default","id":"c1"},"start_voice":false}`,
+	} {
+		status, answered := sessionCreatedAs(t, backend, body)
+
+		require.Equal(t, http.StatusBadRequest, status, body)
+		require.Equal(t, codeValidationFailed, answered.Error.Code, body)
+		require.Equal(t, "validation failed: needs start_voice set to true (body.call)", answered.Error.Message, body)
+	}
+}
+
+// A call that starts voice, and a phone session that names no call, are what a backend sends to open a voice
+// session, so neither is refused for its call.
+func TestABackendStartingVoiceOnACallOrAPhoneSessionPassesTheCallRules(t *testing.T) {
+	backend := reqctx.WithServerSide(t.Context(), true)
+	for _, body := range []string{
+		`{"call":{"type":"default","id":"c1"},"start_voice":true}`,
+		`{"phone":{"number":"+15550100"}}`,
+		`{"phone":{"number":"+15550100"},"start_voice":true}`,
+	} {
+		status, answered := sessionCreatedAs(t, backend, body)
+
+		require.Equal(t, apierr.ErrNoSessions.GetStatus(), status, body)
+		require.Equal(t, apierr.ErrNoSessions.Code, answered.Error.Code, body)
+	}
+}
+
+// A device may not send call at all, so it is told that rather than how to fix the call.
+func TestADeviceNamingACallIsRefusedTheFieldItMayNotSend(t *testing.T) {
+	for _, body := range []string{
+		`{"call":{"type":"default","id":"c1"}}`,
+		`{"call":{"type":"default","id":"c1"},"start_voice":true,"phone":{"number":"+15550100"}}`,
+	} {
+		status, answered := sessionCreatedAs(t, t.Context(), body)
+
+		require.Equal(t, http.StatusForbidden, status, body)
+		require.Equal(t, codeServerSideOnly, answered.Error.Code, body)
+	}
+}
+
+// A call that is not an object is refused at body.call, as the rules on a call are.
+func TestACallThatIsNotAnObjectIsRefusedAtBodyCall(t *testing.T) {
+	status, answered := sessionCreatedAs(t, reqctx.WithServerSide(t.Context(), true), `{"call":5,"start_voice":true}`)
+
+	require.Equal(t, http.StatusBadRequest, status)
+	require.Equal(t, codeValidationFailed, answered.Error.Code)
+	require.Contains(t, answered.Error.Message, "body.call")
 }
