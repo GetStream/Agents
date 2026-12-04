@@ -12,7 +12,6 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/endpoint"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/refusal"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/outcome"
@@ -96,12 +95,6 @@ func (c CreateSession) Handle(ctx context.Context, in *payload.CreateSessionInpu
 func (c CreateSession) refuseCall(ctx context.Context, appID string, request payload.CreateSessionRequest) error {
 	if request.Call == nil {
 		return nil
-	}
-	if request.Phone != nil {
-		return apierr.ErrCallWithPhone
-	}
-	if !schema.Value(request.StartVoice) {
-		return apierr.ErrCallWithoutVoice
 	}
 	acting, err := callapp.PinApp(ctx, c.Deps.Store(), c.Deps.Stream(), appID, request.Call.Type, request.Call.Id)
 	if err != nil {

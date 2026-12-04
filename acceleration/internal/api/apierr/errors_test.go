@@ -13,7 +13,6 @@ func (s *APIErrSuite) TestEverySharedFailureKeepsItsTypeCodeAndMessage() {
 			"stream/chorus-asr: leave floor_control out, send {}, or name flow-controller"}},
 		{ErrEndOfTurn, APIError{Type: "invalid_request", Code: "invalid_request", Message: "end_of_turn is no longer read: send floor_control: " +
 			"{model: stream/chorus-asr, max_wait_ms: N}, where max_wait_ms is how long a caller may wait once they stop"}},
-		{ErrCallWithoutVoice, APIError{Type: "invalid_request", Code: "invalid_request", Message: "call needs start_voice: a session held in writing is on no call"}},
 		{ErrCallWithPhone, APIError{Type: "invalid_request", Code: "invalid_request", Message: "call cannot be given with phone: " +
 			"a phone session is on its own call, agent:<session id>"}},
 		{ErrCallInAnotherApp, APIError{Type: "invalid_request", Code: "invalid_request", Message: "the call is in another Stream app than the one this session acts in"}},
