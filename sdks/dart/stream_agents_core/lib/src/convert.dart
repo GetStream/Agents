@@ -1,5 +1,6 @@
 // Between the generated wire types and the hand-written public ones. Not exported.
 
+import 'audio_notes.dart';
 import 'errors.dart';
 import 'generated/api.dart' as api;
 import 'models.dart';
@@ -145,6 +146,10 @@ api.SessionTool sessionToolOf(AgentTool tool) => api.SessionTool(
 List<api.ImageSource>? imagesOf(List<AgentImage> images) => images.isEmpty
     ? null
     : [for (final image in images) api.ImageSource(url: image.url, detail: image.detail?.name)];
+
+/// Converts [audio] into a wire [api.AudioSource], or null when absent.
+api.AudioSource? audioOf(AgentAudio? audio) =>
+    audio == null ? null : api.AudioSource(url: audio.url);
 
 /// A name the caller left empty, which means the same as leaving it out.
 String? _set(String? value) => value == null || value.isEmpty ? null : value;
