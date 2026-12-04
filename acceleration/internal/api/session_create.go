@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/callapp"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/serverside"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/controller"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/danielgtaylor/huma/v2"
@@ -25,16 +26,20 @@ func keyDeviceAgent(ctx context.Context, spec *session.Spec) {
 	controller.KeyDeviceAgent(ServerSideFrom(ctx), spec)
 }
 
-// refuseSessionRequest is CreateSessionRequest.Check for the session socket's first frame,
-// as the answer the socket sends. The socket takes no call, so it passes no rules for one, and
-// openSocketSession refuses any call itself with errSocketCall.
+// refuseSessionRequest refuses the session socket's first frame as POST /v1/agents/sessions
+// refuses its body, in the same order: the fields (Check), then the fields only a backend may
+// send, then who the caller may name (RefuseCaller). The socket takes no call, so it passes no
+// rules for one, and openSocketSession refuses any call itself with errSocketCall.
 func refuseSessionRequest(ctx context.Context, request CreateSessionRequest) (APIError, bool) {
 	var prefix huma.PathBuffer
 	prefix.Push("body")
 	if problems := request.Check(ctx, &prefix); len(problems) > 0 {
 		return validationRefusal(problems), true
 	}
-	return APIError{}, false
+	if failure, refused := serverside.Refuse(ctx, &request); refused {
+		return failure, true
+	}
+	return request.RefuseCaller(ctx)
 }
 
 func (s *Server) refuseCallOutside(ctx context.Context, customerID string, call SessionCall, acting int64) error {

@@ -89,9 +89,8 @@ func TestCreateSessionRefusesItsRequestOverHTTP(t *testing.T) {
 	}{
 		`{"llm":"openai/gpt-5"}`:                           {http.StatusForbidden, codeServerSideOnly},
 		`{"timezone":"Mars/Olympus"}`:                      {http.StatusBadRequest, codeInvalidTimezone},
-		`{"llm":"openai/gpt-5","timezone":"Mars/Olympus"}`: {http.StatusForbidden, codeServerSideOnly},
-		`{"team":""}`:           {http.StatusForbidden, codeServerSideOnly},
-		`{"start_voice":"yes"}`: {http.StatusBadRequest, codeValidationFailed},
+		`{"llm":"openai/gpt-5","timezone":"Mars/Olympus"}`: {http.StatusBadRequest, codeInvalidTimezone},
+		`{"team":""}`: {http.StatusBadRequest, codeValidationFailed},
 	} {
 		request := httptest.NewRequest(http.MethodPost, "/v1/agents/sessions", strings.NewReader(body))
 		request.Header.Set("Content-Type", "application/json")
@@ -208,18 +207,21 @@ func TestACallThatIsNotAnObjectIsRefusedAtBodyCall(t *testing.T) {
 }
 
 // The session socket reads the same request as POST /v1/agents/sessions, so a device that sends a field only a
-// backend may send, and an agent it may not name, is told the same over both.
+// backend may send, or names an agent it may not, is told the same over both.
 func TestHTTPAndTheSocketRefuseADevicesRequestAlike(t *testing.T) {
 	device := deviceAsking(auth.KindAuthenticated, "alice")
+	for body, request := range map[string]CreateSessionRequest{
+		`{"team":"finance","agent_id":"support"}`: {Team: new("finance"), AgentId: new("support")},
+		`{"agent_id":"support"}`:                  {AgentId: new("support")},
+	} {
+		status, answered := sessionCreatedAs(t, device, body)
+		failure, refused := refuseSessionRequest(device, request)
 
-	status, answered := sessionCreatedAs(t, device, `{"team":"finance","agent_id":"support"}`)
-	failure, refused := refuseSessionRequest(device, CreateSessionRequest{Team: new("finance"), AgentId: new("support")})
-
-	require.True(t, refused)
-	require.Equal(t, http.StatusForbidden, status)
-	require.Equal(t, codeServerSideOnly, answered.Error.Code)
-	require.Equal(t, answered.Error.Code, failure.Code)
-	require.Equal(t, answered.Error.Message, failure.Message)
+		require.True(t, refused, body)
+		require.Equal(t, http.StatusForbidden, status, body)
+		require.Equal(t, answered.Error.Code, failure.Code, body)
+		require.Equal(t, answered.Error.Message, failure.Message, body)
+	}
 }
 
 // An unknown timezone has a code of its own, but it does not hide the other fields that are wrong: the caller

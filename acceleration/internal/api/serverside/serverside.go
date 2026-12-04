@@ -1,7 +1,6 @@
 // Package serverside refuses the request fields only a backend may send when an end user's
-// device sends them. Package api runs it before every handler, and a payload package runs it
-// first in its own checks, so a device is told it may not send a field before it is told how to
-// fix one.
+// device sends them. Package api runs it before every handler, and on the session socket's first
+// frame.
 package serverside
 
 import (

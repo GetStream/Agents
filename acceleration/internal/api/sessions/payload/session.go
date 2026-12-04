@@ -80,7 +80,7 @@ func (*CreateSessionRequest) TransformSchema(_ huma.Registry, s *huma.Schema) *h
 
 // Resolve is Check for POST /v1/agents/sessions, with the rules for call.
 func (r *CreateSessionRequest) Resolve(ctx huma.Context, prefix *huma.PathBuffer) []error {
-	return r.Check(ctx.Context(), prefix, r.validateCall(prefix)...)
+	return r.Check(ctx.Context(), prefix, r.validateCall(ctx.Context(), prefix)...)
 }
 
 // SessionConnectorBinding is the connection a session uses for one of its config's connector

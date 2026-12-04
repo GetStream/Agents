@@ -94,15 +94,15 @@ var _ controller.Deps = Deps{}
 
 // sessions/routes.go
 func Register(api *humabind.API, d Deps) {
-	sessionsAPI := api.With(humabind.Require(d.Sessions() != nil, apierr.ErrNoSessions))
-	humabind.Post(sessionsAPI, "/v1/agents/sessions", controller.CreateSession{Deps: d})
+	humabind.Post(api.With(refuseSessionCaller, humabind.Require(d.Sessions() != nil, apierr.ErrNoSessions)),
+		"/v1/agents/sessions", controller.CreateSession{Deps: d})
 }
 ```
 
 `*humabind.API` is immutable: `humabind.New` takes the global validators once in `Server.newAPI`, and
 `api.With` returns a copy whose validators run after them for those routes only. `humabind.Require` refuses
 every request with the error it is given when its condition is false. Sessions passes `apierr.ErrNoSessions`
-on `sessionsAPI`, so guarded controllers read `Sessions()` without a nil check while leaving the unguarded
+on its route, so guarded controllers read `Sessions()` without a nil check while leaving the unguarded
 `api` available for routes that tolerate a missing layer (such as `querySessions`). When operations in one
 resource need different layers, derive a named API per route group with `api.With` rather than shadowing
 `api` or guarding the whole resource with every layer.
@@ -178,10 +178,9 @@ Validate input as the root `AGENTS.md` «HTTP API» section says: tags, then `Re
 runs the API's validators (`validateServerSideFields`, which refuses `serverside` fields from
 a client) between `Resolve` and `Handle`, so always register through it.
 
-A request whose `Resolve` refuses for who the caller is (a 403) runs `serverside.Refuse` first,
-so a device is told it may not send a field before it is told how to fix one.
-`CreateSessionRequest.Check` is the example: one ordered list of steps, which `Resolve` and the
-session socket both call.
+`Resolve` says only whether the request is well formed. A refusal for who the caller is (a 403)
+is a validator of its own route, added with `api.With`, so it runs after `validateServerSideFields`.
+`sessions/routes.go` is the example: `refuseSessionCaller` runs `CreateSessionRequest.RefuseCaller`.
 
 `TestRequestStructsFollowTheValidationRules` walks every subpackage, payloads included, and
 `TestRequestsFollowTheValidationRules` checks every operation `newAPI` mounts. Neither needs

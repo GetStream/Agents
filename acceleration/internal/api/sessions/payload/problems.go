@@ -15,7 +15,6 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reservedid"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/returnurl"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/serverside"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/memory"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/scheduling"
@@ -55,23 +54,14 @@ const createSessionOperation = "CreateSession"
 // teamField is where a refusal of the request's team points.
 const teamField = "team"
 
-// Check refuses a new session's request before anything is made for it. It runs its steps in
-// this order and answers with the first step that refuses:
+// Check lists what is wrong with a new session's request: every field that is wrong, all in one
+// answer (400 validation_failed), else a timezone nobody knows (400 invalid_timezone). found are
+// problems found before, listed first: POST /v1/agents/sessions passes the rules for call
+// (Resolve), and the session socket passes none, as it takes no call.
 //
-//  1. fields only a backend may send, sent by a device: 403 server_side_only
-//  2. who the caller may name or act for: 403, or 400 for a reserved user id
-//  3. every field that is wrong, all in one answer: 400 validation_failed
-//  4. a timezone nobody knows: 400 invalid_timezone
-//
-// found are field problems found before, which step 3 lists first. POST /v1/agents/sessions
-// passes the rules for call (Resolve); the session socket passes none, as it takes no call.
+// Who may send a field is not checked here. The fields only a backend may send and RefuseCaller
+// are checked after it, so a device learns what it may not send only once its request is well formed.
 func (r *CreateSessionRequest) Check(ctx context.Context, prefix *huma.PathBuffer, found ...error) []error {
-	if failure, refused := serverside.Refuse(ctx, r); refused {
-		return []error{failure}
-	}
-	if failure, refused := refuseCaller(ctx, r); refused {
-		return []error{failure}
-	}
 	if problems := append(found, r.validateFields(ctx, prefix)...); len(problems) > 0 {
 		return problems
 	}
@@ -127,7 +117,7 @@ func (r *CreateSessionRequest) validateFields(ctx context.Context, prefix *huma.
 	return problems
 }
 
-// refuseCaller reports the failure a new session is refused with for who its caller is: a
+// RefuseCaller reports the failure a new session is refused with for who its caller is: a
 // backend acting for a user id Stream keeps for itself, or an end user's device naming who the
 // agent is or whose memories it reads, otherwise than its credential allows. The router's own
 // credentials act as that identity, so a device may ask for the default, or, for user_id, its
@@ -135,7 +125,7 @@ func (r *CreateSessionRequest) validateFields(ctx context.Context, prefix *huma.
 //
 // Why: clients generated before the schema dropped its defaults (CHA-7262) fill them in for
 // user_id and user_name, so a device sending exactly those is let through rather than refused.
-func refuseCaller(ctx context.Context, r *CreateSessionRequest) (apierr.APIError, bool) {
+func (r *CreateSessionRequest) RefuseCaller(ctx context.Context) (apierr.APIError, bool) {
 	if failure, refused := reservedid.RefuseActingFor(ctx, createSessionOperation); refused {
 		return failure, true
 	}
@@ -172,13 +162,15 @@ func refuseCaller(ctx context.Context, r *CreateSessionRequest) (apierr.APIError
 
 // validateCall lists what is wrong with the call in a backend's request. Only POST
 // /v1/agents/sessions runs it: the session socket takes no call and answers one with
-// errSocketCall. A device is never told these: Check refuses its call as a field only a backend
-// may send before it lists them.
-func (r *CreateSessionRequest) validateCall(prefix *huma.PathBuffer) []error {
+// errSocketCall. It skips a device's request, because a device may not send call at all and
+// Huma runs Resolve before the check of fields only a backend may send, so the device should get
+// that check's 403, not advice on how to fix the call.
+func (r *CreateSessionRequest) validateCall(ctx context.Context, prefix *huma.PathBuffer) []error {
+	if r.Call == nil || !reqctx.ServerSideFrom(ctx) {
+		return nil
+	}
 	var problem string
 	switch {
-	case r.Call == nil:
-		return nil
 	case r.Phone != nil:
 		problem = "cannot be sent with phone: leave call out of a phone session"
 	case !schema.Value(r.StartVoice):
