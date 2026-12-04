@@ -1,3 +1,5 @@
+import 'package:meta/meta.dart';
+
 import 'tools.dart';
 
 /// Whether the agent is still in the conversation, as the router names it.
@@ -62,7 +64,7 @@ final class Session {
     this.projectId = '',
     this.team = '',
     this.custom = const {},
-    this.incognito = false,
+    this.isIncognito = false,
     this.forkedFrom = '',
     this.closedAt,
     this.lastResponseAt,
@@ -117,7 +119,7 @@ final class Session {
   final Map<String, Object?> custom;
 
   /// Nothing about the session was recorded, so it cannot be listed, rewound or forked.
-  final bool incognito;
+  final bool isIncognito;
 
   /// The session this one was forked from, empty for one opened fresh.
   final String forkedFrom;
@@ -154,7 +156,7 @@ final class Session {
       other.projectId == projectId &&
       other.team == team &&
       _sameJson(other.custom, custom) &&
-      other.incognito == incognito &&
+      other.isIncognito == isIncognito &&
       other.forkedFrom == forkedFrom &&
       other.createdAt == createdAt &&
       other.closedAt == closedAt &&
@@ -186,7 +188,7 @@ final class Session {
     projectId,
     team,
     Object.hashAllUnordered(custom.keys),
-    incognito,
+    isIncognito,
     forkedFrom,
     createdAt,
     closedAt,
@@ -460,7 +462,7 @@ final class SessionOptions {
   /// reports what the agent is doing word by word.
   ///
   /// False opens it without a socket: [tools] are not declared, nothing here answers a call,
-  /// and `say`, `interrupt`, `decide`, `events` and `addTools` throw a [StateError]. Turns go
+  /// and `interrupt`, `decide`, `events` and `addTools` throw a [StateError]. Turns go
   /// in through `responses.create` and are read back from `responses.items`. A session opened
   /// with `voice()` is followed whatever this says, since the call's transcript and tools are
   /// what it is for.
@@ -530,20 +532,172 @@ final class ForkOptions {
   final bool withoutHistory;
 }
 
-/// One key to order conversations by.
+/// Which of this caller's conversations to list, in the shape the router reads.
 ///
-/// [field] is the router's own name for it: `last_message_at`, when the agent last answered;
-/// `pinned`, the pinned ones first, which comes first and may be followed by
-/// `last_message_at`; or `relevance`, best match first, which only sorts a query whose filter
-/// has `text`. Ordering by review score is a backend's, not a device's, and is refused before
-/// anything is sent.
-final class SessionSort {
-  const SessionSort({required this.field, this.direction = -1});
+/// Each one is a condition, and [SessionFilter.and] and [SessionFilter.or] put conditions
+/// together: each takes 1 to 10 filters, and they nest at most 3 deep.
+///
+///     SessionFilter.or([SessionFilter.projectId('a'), SessionFilter.projectId('b')])
+///     SessionFilter.and([SessionFilter.projectIdIn(['a', 'b']), SessionFilter.agent('support')])
+///
+/// A device only ever lists its own user's conversations, so there is no filter by user, and
+/// none by review score, which only a backend may read. Words are searched for with
+/// `Sessions.search`, which is why there is no filter by text either.
+sealed class SessionFilter {
+  const SessionFilter._();
 
-  /// `last_message_at`, `pinned` or `relevance`.
+  /// Only this project's: `{"project_id": {"$eq": id}}`.
+  const factory SessionFilter.projectId(String id) = _ProjectId;
+
+  /// Any of these projects', up to 50: `{"project_id": {"$in": ids}}`.
+  const factory SessionFilter.projectIdIn(List<String> ids) = _ProjectIdIn;
+
+  /// Only the ones opened against the agent of this name: `{"agent": name}`.
+  ///
+  /// An agent's own `Sessions` already names its agent, and one named at the top of the
+  /// filter is replaced by it.
+  const factory SessionFilter.agent(String name) = _Agent;
+
+  /// Every one of these holds: `{"$and": [...]}`.
+  const factory SessionFilter.and(List<SessionFilter> filters) = _And;
+
+  /// At least one of these holds: `{"$or": [...]}`.
+  const factory SessionFilter.or(List<SessionFilter> filters) = _Or;
+
+  /// The filter as it goes on the wire, with the router's own key names.
+  Map<String, Object?> toJson();
+}
+
+final class _ProjectId extends SessionFilter {
+  const _ProjectId(this.id) : super._();
+
+  final String id;
+
+  @override
+  Map<String, Object?> toJson() => {
+    'project_id': {r'$eq': id},
+  };
+
+  @override
+  bool operator ==(Object other) => other is _ProjectId && other.id == id;
+
+  @override
+  int get hashCode => id.hashCode;
+
+  @override
+  String toString() => 'SessionFilter.projectId($id)';
+}
+
+final class _ProjectIdIn extends SessionFilter {
+  const _ProjectIdIn(this.ids) : super._();
+
+  final List<String> ids;
+
+  @override
+  Map<String, Object?> toJson() => {
+    'project_id': {r'$in': ids},
+  };
+
+  @override
+  bool operator ==(Object other) => other is _ProjectIdIn && _sameList(other.ids, ids);
+
+  @override
+  int get hashCode => Object.hashAll(ids);
+
+  @override
+  String toString() => 'SessionFilter.projectIdIn($ids)';
+}
+
+final class _Agent extends SessionFilter {
+  const _Agent(this.name) : super._();
+
+  final String name;
+
+  @override
+  Map<String, Object?> toJson() => {'agent': name};
+
+  @override
+  bool operator ==(Object other) => other is _Agent && other.name == name;
+
+  @override
+  int get hashCode => name.hashCode;
+
+  @override
+  String toString() => 'SessionFilter.agent($name)';
+}
+
+final class _And extends SessionFilter {
+  const _And(this.filters) : super._();
+
+  final List<SessionFilter> filters;
+
+  @override
+  Map<String, Object?> toJson() => {
+    r'$and': [for (final filter in filters) filter.toJson()],
+  };
+
+  @override
+  bool operator ==(Object other) => other is _And && _sameList(other.filters, filters);
+
+  @override
+  int get hashCode => Object.hash(_And, Object.hashAll(filters));
+
+  @override
+  String toString() => 'SessionFilter.and($filters)';
+}
+
+final class _Or extends SessionFilter {
+  const _Or(this.filters) : super._();
+
+  final List<SessionFilter> filters;
+
+  @override
+  Map<String, Object?> toJson() => {
+    r'$or': [for (final filter in filters) filter.toJson()],
+  };
+
+  @override
+  bool operator ==(Object other) => other is _Or && _sameList(other.filters, filters);
+
+  @override
+  int get hashCode => Object.hash(_Or, Object.hashAll(filters));
+
+  @override
+  String toString() => 'SessionFilter.or($filters)';
+}
+
+bool _sameList<T>(List<T> a, List<T> b) {
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
+}
+
+/// One step of the order a query lists conversations in.
+///
+/// Leaving the sort out is `[SessionSort.lastMessageAt()]`. `[SessionSort.pinned]` or
+/// `[SessionSort.pinned, SessionSort.lastMessageAt()]` lists the pinned ones first. A device
+/// cannot sort by review score, and there is no sort by relevance: a search, `Sessions.search`,
+/// is in order of how well it matched and takes no sort.
+final class SessionSort {
+  const SessionSort._(this.field, this.direction);
+
+  /// By when the agent last answered, or when the session began if it has not: most recent
+  /// first, or oldest first when [ascending].
+  const SessionSort.lastMessageAt({bool ascending = false})
+    : field = 'last_message_at',
+      direction = ascending ? 1 : -1;
+
+  /// The pinned conversations first. It comes first in a sort, and [lastMessageAt] may follow.
+  static const pinned = SessionSort._('pinned', -1);
+
+  /// The router's name for the field: `last_message_at` or `pinned`.
+  @internal
   final String field;
 
-  /// -1 is descending and 1 ascending. `pinned` and `relevance` only sort descending.
+  /// -1 is descending and 1 ascending.
+  @internal
   final int direction;
 
   @override

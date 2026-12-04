@@ -2,6 +2,6 @@ Swift's `VoiceSession` can be built on a session the app already holds (no spec 
 
 A voice session now says how it holds its session, in place of `createdLocally`: owned (`start`: `leave()` closes it), watching (`attach`: `leave()` detaches it) and handed (`of`: `leave()` leaves the call only, and the session stays followed, since the chat goes on). `end()` closes it in every case.
 
-Kotlin (`VoiceSession.kt`) and Dart (`voice_session.dart`) have only `start` and `attach`, with `createdLocally`: give them the same.
+Kotlin does the same now: `VoiceSession.of(context, session)` and its `Holding` (`VoiceSession.kt:433`, `:72`, #2872). Dart (`voice_session.dart`) has only `start` and `attach`, with `createdLocally`: give it the same.
 
 What they will meet: a router from before #2845 sends the session's watchers the `left` of the agent it moves off when voice starts or stops, or when a start the call refuses closes the agent it built, so a handed session's conversation reads ended right after voice starts (in JavaScript, whose ended state is sticky, for good), and a screen that hangs up on that hangs up at once. #2845 sends a `left` only for the session's current agent, or while the session closes. `swift_assistant`'s voice mode runs on the chat's own session from this change, so it needs the router from #2845.

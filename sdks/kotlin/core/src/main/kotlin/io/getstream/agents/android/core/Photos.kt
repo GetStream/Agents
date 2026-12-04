@@ -1,4 +1,4 @@
-package io.getstream.agents.androidassistant
+package io.getstream.agents.android.core
 
 import android.content.Context
 import android.graphics.Bitmap
@@ -7,7 +7,6 @@ import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
 import android.util.Base64
-import io.getstream.agents.android.core.ImageSource
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import kotlin.math.max
@@ -18,20 +17,25 @@ import kotlinx.coroutines.withContext
 /**
  * Photos from the composer, as the router takes them.
  *
- * The composer hands over photos on the phone; a question takes an image by URL, and a phone has
- * nowhere public to put one. So each is shrunk and sent inline, as a data URI: a photo straight
- * off the camera is several megabytes, which is more than a model needs to read it.
+ * A question takes an image by URL, and a phone has nowhere public to put one. So each is shrunk
+ * and sent inline, as a data URI: a photo straight off the camera is several megabytes, which is
+ * more than a model needs to read it.
  */
-object Photos {
+internal object Photos {
     /** The longest side a photo is sent at, in pixels. */
-    private const val LONGEST_SIDE = 1280
+    const val LONGEST_SIDE = 1280
 
     private const val JPEG_QUALITY = 70
 
-    /** Each photo that reads as an image, ready to ask with. One that does not is left out. */
+    /**
+     * Each photo as a JPEG data URI at most [LONGEST_SIDE] across. Throws
+     * [AgentsException.Configuration] for a file that isn't a photo, before anything is asked.
+     */
     suspend fun sources(context: Context, photos: Collection<Uri>): List<ImageSource> = withContext(Dispatchers.IO) {
-        photos.mapNotNull { photo ->
-            val image = decode(context, photo) ?: return@mapNotNull null
+        photos.map { photo ->
+            val image = decode(context, photo) ?: throw AgentsException.Configuration(
+                "${photo.lastPathSegment ?: photo} is not a photo: the agent takes only photos",
+            )
             val jpeg = ByteArrayOutputStream().use {
                 image.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, it)
                 it.toByteArray()
@@ -75,6 +79,7 @@ object Photos {
         null
     }
 
-    private fun scale(width: Int, height: Int): Float =
+    /** How much a photo [width] by [height] shrinks to fit, never growing one. */
+    fun scale(width: Int, height: Int): Float =
         if (width <= 0 || height <= 0) 1f else minOf(1f, LONGEST_SIDE.toFloat() / max(width, height))
 }

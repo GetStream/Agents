@@ -27,7 +27,7 @@ class AgentSessions {
   /// router carries an ended conversation on first, which takes seconds, and its channel is
   /// read meanwhile.
   Future<AgentSession> start(String? sessionId) => sessionId != null
-      ? Assistant.agents.attach(sessionId, tools: Assistant.tools, start: false)
+      ? Assistant.agents.sessions.attach(sessionId, tools: Assistant.tools, start: false)
       : Assistant.agents
             .agent(Assistant.agentName)
             .chat(SessionOptions(tools: Assistant.tools, returnUrl: Assistant.returnUrl));
@@ -347,7 +347,7 @@ class AgentChat with AIConversationTransport<AgentMessage> {
   /// Tells the conversation what the agent is doing, which keeps it waiting for a reply that
   /// takes long, such as one that runs a skill.
   void _sessionChanged(AgentSession session) {
-    _sessionFailure.value = session.failure?.toString();
+    _sessionFailure.value = session.failure?.message;
     if (!_unanswered) _tell(activityOf(session.state));
     if (liveUI.observe(session.conversation.value)) {
       _publish();

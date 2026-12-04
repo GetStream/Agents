@@ -216,7 +216,11 @@ void main() {
         // It then ends the reply with nothing written, and the session still says it responds.
         sessions.update(_agentReply(id: 'r1', extraData: {'generating': false}));
         socket.add('{"type":"error","context":"tts","error":"no voice"}');
-        await until(() => chat.session!.conversation.value.failure == 'no voice');
+        await until(
+          () =>
+              chat.session!.conversation.value.failure ==
+              ReportedException(context: 'tts', message: 'no voice'),
+        );
         await pumpEventQueue();
 
         expect(

@@ -246,7 +246,7 @@ func (s *ManageOffSuite) TestManagementIsOffWithoutAKey() {
 
 		status, body := caller.call(http.MethodGet, "/v1/manage/status", nil)
 
-		s.Equal(http.StatusNotFound, status)
+		s.Equal(http.StatusBadRequest, status)
 		var answered ErrorResponse
 		s.Require().NoError(json.Unmarshal(body, &answered))
 		s.Equal(codeNotConfigured, answered.Error.Code)

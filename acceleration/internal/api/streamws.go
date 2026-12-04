@@ -162,6 +162,11 @@ func (s *Server) streamModality(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	modality := routing.Modality(r.PathValue("modality"))
+	if !Modality(modality).Valid() {
+		writeError(w, APIError{Type: ErrorTypeInvalidRequest, Code: codeValidationFailed,
+			Message: fmt.Sprintf("the modality %q does not exist", quote.Value(string(modality)))})
+		return
+	}
 	if s.streams == nil {
 		writeError(w, errNoStreams)
 		return

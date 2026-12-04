@@ -124,7 +124,10 @@ final class AgentSession {
   final _approvals = LiveValueController<List<ToolApprovalRequest>>(const []);
   final _toolCalls = LiveValueController<Map<String, ToolCallState>>(const {});
   final Set<_Subscriber> _subscribers = {};
-  final Set<String> _running = {};
+
+  /// The calls running here, by id, each with its cancellation, which the router cancelling
+  /// the call, or the session stopping, completes.
+  final Map<String, Completer<void>> _running = {};
 
   /// The calls the router cancelled, which nothing here answers or runs.
   final Set<String> _cancelled = {};
@@ -183,8 +186,9 @@ final class AgentSession {
   /// Opens the socket and starts following the conversation. Calling it again, even while it
   /// is opening, opens nothing more, and after [close] it opens nothing at all.
   ///
-  /// Throws a [TransportException] when the socket cannot be opened, and a [StateError] for a
-  /// session opened with `watch: false`. A socket that never opened, such as one the router
+  /// Throws a [TransportException] when the socket cannot be opened, a [StateError] for a
+  /// session opened with `watch: false`, and a [ConfigurationException] for a session whose id
+  /// is empty, `.` or `..`. A socket that never opened, such as one the router
   /// refused, leaves the conversation as it was, so calling this again tries again. A refused
   /// socket is dialled once more with a fresh token before this throws, since an expired token
   /// is the likeliest reason for it. One that stopped once open is not opened again: nothing
@@ -223,8 +227,7 @@ final class AgentSession {
     _connection.value = Connection.connected;
     _pump = events.listen(
       _apply,
-      onError: (Object error) =>
-          _stopped(error is AgentsException ? error : TransportException(error)),
+      onError: (Object error) => _stopped(AgentsException.reporting(error)),
       onDone: () => _stopped(null),
     );
   }
@@ -296,17 +299,6 @@ final class AgentSession {
   StreamSubscription<AgentEvent> on(AgentEventKind kind, void Function(AgentEvent event) handler) =>
       _events(kind: kind).listen(handler);
 
-  /// Speaks this without going through the model.
-  ///
-  /// [interrupt] stops what the agent is saying first, rather than waiting for it to finish.
-  void say(String text, {bool interrupt = false}) {
-    final socket = _held();
-    if (interrupt) {
-      socket.send(const InterruptCommand());
-    }
-    socket.send(SayCommand(text));
-  }
-
   /// Abandons the reply in flight.
   ///
   /// With [requestId], the `request_id` a reply answers (as `command_accepted` and its tool
@@ -375,26 +367,26 @@ final class AgentSession {
   /// takes it only from a reply the agent wrote, still waiting and asking this user: anybody in
   /// the channel can post a card, and an allowed call runs with the arguments it shows. A call
   /// written by anybody but the agent, [Session.agentId], or waiting for another user than
-  /// [Backend.user] is refused with an [ArgumentError], and nothing is sent or run. On a
-  /// session that names no agent no reply is the agent's, so every call is refused there, with
-  /// a [StateError].
+  /// [Backend.user] is refused with a [ConfigurationException], and nothing is sent or run. On
+  /// a session that names no agent no reply is the agent's, so every call is refused there, in
+  /// the same way.
   void decideShown(ShownToolCall call, {required bool allowed, String summary = ''}) {
     if (session.agentId.isEmpty) {
-      throw StateError(
+      throw const ConfigurationException(
         'this session names no agent, so no tool call shown in the conversation is known to be '
         'the agent\'s',
       );
     }
     if (call.writtenBy != session.agentId) {
-      throw ArgumentError(
+      throw ConfigurationException(
         'tool call ${call.id} is shown on a message ${call.writtenBy} wrote, not on the agent\'s '
         'reply: only the agent asks for a tool',
       );
     }
     if (call.targetUserId.isNotEmpty && call.targetUserId != _backend.user?.id) {
-      throw ArgumentError(
+      throw ConfigurationException(
         'tool call ${call.id} waits for ${call.targetUserId}, whose it is to answer, not '
-        '${_backend.user?.id}',
+        '${_backend.user?.id ?? 'no user'}',
       );
     }
     final socket = _held();
@@ -539,27 +531,12 @@ final class AgentSession {
   /// Unpins this conversation, and returns [session] as it now is.
   Future<Session> unpin() => update(pinned: false);
 
-  /// Continues this conversation as a new session, leaving this one as it was.
+  /// Continues this conversation as a new session held in writing, leaving this one as it was.
   ///
-  /// The fork keeps this session's tools as they are now, those added since it opened and not
-  /// those removed, as the router gives it them: they are here in this process, and a
-  /// conversation continued without them would offer the model tools it cannot run. One whose
-  /// adding or removing got no answer that settles it is unsettled in the fork too, so the
-  /// fork's own next change of it settles it. It is returned unstarted.
-  ///
-  /// It waits for a change of tools under way, so the router and the fork are given the same
-  /// ones, and that change waits for the reply in progress and every call it made. So do not
-  /// wait for this from inside one of this session's tools while its tools are changing: it
-  /// waits for that call.
-  Future<AgentSession> fork([ForkOptions options = const ForkOptions()]) => _oneAtATime(
-    () async => AgentSession(
-      await _sessions.fork(id, options),
-      backend: _backend,
-      sessions: _sessions,
-      tools: _tools.values.toList(),
-      watch: _watch,
-    ).._unsettled.addAll(_unsettled),
-  );
+  /// The router offers the fork the tools this session has now, but nothing here answers their
+  /// calls until the fork is followed with [Sessions.attach], passing those tools. Forking an
+  /// incognito session is refused, since nothing was recorded to fork from.
+  Future<Session> fork([ForkOptions options = const ForkOptions()]) => _sessions.fork(id, options);
 
   /// Stops the session and closes the socket. Safe to call more than once, and while
   /// [start] is still opening it.
@@ -580,6 +557,7 @@ final class AgentSession {
 
   Future<void> _close() async {
     _phase = _Phase.closing;
+    _cancelRunning();
     final socket = _socket;
     var told = false;
     if (isConnected && socket != null) {
@@ -625,6 +603,7 @@ final class AgentSession {
   }
 
   Future<void> _hangUp() async {
+    _cancelRunning();
     await _socket?.close();
     await _pump?.cancel();
     _stopped(null);
@@ -644,7 +623,7 @@ final class AgentSession {
   /// Stops the session on the router, which may have stopped it already.
   Future<void> _stop() async {
     try {
-      await _sessions.stop(id);
+      await _sessions.close(id);
     } on RouterException catch (error) {
       if (error.status != 404) {
         rethrow;
@@ -675,9 +654,8 @@ final class AgentSession {
     _unsettled.remove(name);
   }
 
-  /// Runs one change of tools at a time, in the order they were asked for, and a fork between
-  /// them, so the fork is given the tools the router gives it. A handler is put in place
-  /// before the router is asked and taken back when it refuses, so two changes interleaved
+  /// Runs one change of tools at a time, in the order they were asked for. A handler is put in
+  /// place before the router is asked and taken back when it refuses, so two changes interleaved
   /// across their requests could take back what the other put in place.
   Future<T> _oneAtATime<T>(Future<T> Function() change) {
     final changed = _changingTools.then((_) => change());
@@ -727,6 +705,7 @@ final class AgentSession {
         final id = event['id'];
         if (id is String) {
           _cancelled.add(id);
+          _running.remove(id)?.complete();
         }
         _approvals.value = [
           for (final request in _approvals.value)
@@ -781,7 +760,7 @@ final class AgentSession {
     // question back in front of the person, and running it again would do what it does twice.
     if (!allowed &&
         (_answered.contains(call.id) ||
-            _running.contains(call.id) ||
+            _running.containsKey(call.id) ||
             _approvals.value.any((request) => request.id == call.id))) {
       return;
     }
@@ -846,12 +825,17 @@ final class AgentSession {
 
   /// Runs a tool and sends back what it returned.
   ///
-  /// A tool that throws is answered with the error: the model is waiting, and can only say
-  /// something useful about a tool that did not work if it is told so.
+  /// A tool that throws is answered with its error's message: the model is waiting, and can
+  /// only say something useful about a tool that did not work if it is told so.
   void _run(ToolCall call, AgentTool tool) {
     // Answered by this session from here on, also once it has finished and left `_running`:
     // the same call sent again afterwards is not run again.
     _answered.add(call.id);
+    // Cancelled while the person's answer to it was on its way, or asked for as the session
+    // closes: nothing could send what it returns.
+    if (_cancelled.contains(call.id) || _phase == _Phase.closing || _phase == _Phase.closed) {
+      return;
+    }
     _reply(call, () async {
       try {
         final output = await tool.run(call.argumentValues);
@@ -865,7 +849,7 @@ final class AgentSession {
       } catch (error) {
         return ToolResultCommand(
           call.id,
-          error: '$error',
+          error: toolFailure(error),
           requestId: call.requestId,
           turnId: call.turnId,
         );
@@ -873,17 +857,21 @@ final class AgentSession {
     });
   }
 
-  /// Sends back the result [answer] comes to for [call], unless the router cancelled the call
-  /// or the conversation ended meanwhile.
+  /// Sends back the result [answer] comes to for [call], unless the call was cancelled or the
+  /// conversation ended meanwhile.
   ///
   /// On its own, not awaited, so a slow answer holds up neither the transcript nor the
-  /// `tool_cancel` that might be on its way for it. [answer] does not throw.
+  /// `tool_cancel` that might be on its way for it. [answer] runs as the call, so
+  /// `AgentTool.cancelled` tells it when the call is cancelled. [answer] does not throw.
   void _reply(ToolCall call, Future<ToolResultCommand> Function() answer) {
-    _running.add(call.id);
+    final cancellation = Completer<void>();
+    _running[call.id] = cancellation;
     unawaited(() async {
-      final result = await answer();
-      _running.remove(call.id);
-      if (_cancelled.contains(call.id) || !isConnected) {
+      final result = await runCall(cancellation, answer);
+      if (_running[call.id] == cancellation) {
+        _running.remove(call.id);
+      }
+      if (cancellation.isCompleted || _cancelled.contains(call.id) || !isConnected) {
         return;
       }
       try {
@@ -894,12 +882,21 @@ final class AgentSession {
     }());
   }
 
+  /// Cancels every call running here: nothing could send what they return.
+  void _cancelRunning() {
+    for (final cancellation in _running.values) {
+      cancellation.complete();
+    }
+    _running.clear();
+  }
+
   void _stopped(AgentsException? failure) {
     _phase = _Phase.closed;
     if (_connection.value is Disconnected) {
       return;
     }
     _connection.value = Disconnected(failure);
+    _cancelRunning();
     _conversation.value = _conversation.value.withState(ConversationState.ended);
     for (final subscriber in _subscribers) {
       subscriber.controller.close();

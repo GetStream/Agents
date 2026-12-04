@@ -99,7 +99,7 @@ transcript and tools are what it is for.
 
 `SessionOptions(watch: false)` opens it without a socket, for a caller reading and writing turns
 over HTTP alone: no tool is declared, turns go in through `responses.create` and are read back
-from `responses.items`, and `say`, `interrupt`, `events` and `addTools` throw a `StateError`.
+from `responses.items`, and `interrupt`, `events` and `addTools` throw a `StateError`.
 
 `session.conversation` is a `LiveValue<Conversation>`: the current transcript and what the
 agent is doing, plus a stream of every change. A widget renders it with a `StreamBuilder`:
@@ -128,7 +128,22 @@ final lookup = AgentTool(
 final session = await agents.agent('support').sessions.create(SessionOptions(tools: [lookup]));
 ```
 
-The agent only sees what the tool returns.
+The agent only sees what the tool returns. A tool that throws tells the model it failed, in the
+error's message (a `StateError`'s without "Bad state:"), cut to 1,024 characters.
+
+A call the router stops waiting for, because its timeout passed or the person interrupted it, is
+cancelled, as is every call still running when the session closes, detaches, is deleted or loses
+its socket. What the tool returns after that is not sent. `AgentTool.isCancelled` says so, and
+`AgentTool.cancelled` completes then, for the tool to end what it waits on:
+
+```dart
+run: (arguments) async {
+  final response = await client.send(
+    http.AbortableRequest('GET', uri, abortTrigger: AgentTool.cancelled),
+  );
+  return response.stream.bytesToString();
+},
+```
 
 Dart has no reflection, so to read the arguments into a class of your own, give the tool its
 `fromJson`. The model is still shown `parameters`; arguments that do not read, such as a missing
@@ -173,8 +188,6 @@ final stream.Channel channel = await session.chat();
 await channel.watch();
 ```
 
-Import `stream_chat` with a prefix: it exports a `TokenProvider` of its own.
-
 The channel opens on the app's own client when it hands one over, connected as the same user:
 
 ```dart
@@ -193,7 +206,8 @@ An approval card tapped in that channel is answered with
 only from a reply the agent wrote, still waiting and asking this user, since anybody in the
 channel can post a card, and an allowed call runs with the arguments it shows.
 
-Asking an incognito session for its channel throws a `StateError`, since it keeps none.
+Asking an incognito session for its channel throws a `ConfigurationException`, since it keeps
+none.
 
 Show an incognito session from its socket instead: `session.turnMessages` is the conversation in
 the channel's shape. Read it again whenever `conversation`, `approvals` or `connection` changes:

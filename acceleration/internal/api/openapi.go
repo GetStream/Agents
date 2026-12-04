@@ -132,7 +132,9 @@ var sharedResponses = map[string]string{
 }
 
 var responseDescriptions = map[string]string{
-	"BadRequest":   "The request was malformed",
+	"BadRequest": "The router refused the request. The code gives the reason. For a field that is " +
+		"not valid, the code is validation_failed. For a feature that this deployment does not " +
+		"have, the code is not_configured. The description of ErrorDetail.code gives the other codes.",
 	"Unauthorized": "The customer header is missing",
 	"PaymentRequired": "The organization may not spend money now, so work that costs money is " +
 		"refused: its credit is spent (insufficient_credits), its spend hard limit for the day " +
@@ -144,7 +146,7 @@ var responseDescriptions = map[string]string{
 		"which means it cannot be reached from an end user's device. With code " +
 		"account_suspended, the organization is suspended, and every request is refused until " +
 		"it is restored; the message says to contact support.",
-	"NotFound": "No such modality, provider or shortcut",
+	"NotFound": "The resource does not exist. The code is not_found.",
 	"InternalError": "Something went wrong that is not the caller's doing. The body says " +
 		"only that: quote the response's X-Request-Id to find out more.",
 	"Unavailable": "The request cannot be served now and may be retried. With code " +

@@ -1,6 +1,9 @@
 import 'dart:math';
 
+import 'package:meta/meta.dart';
+
 import 'agent_event.dart';
+import 'errors.dart';
 
 /// Who said a turn.
 sealed class Speaker {
@@ -384,8 +387,7 @@ final class Ended extends ConversationState {
 /// socket around it. Folding in an event returns a new conversation, or this one untouched
 /// when the event changes nothing, so `identical` is a cheap test for "did anything happen".
 final class Conversation {
-  /// A conversation built here has no UI being written; derive from an existing one
-  /// ([withoutTurn], [withState]) to keep it.
+  /// A conversation built here has no UI being written.
   const Conversation({this.turns = const [], this.state = ConversationState.idle, this.failure})
     : _uiWritten = const {},
       _resumedAt = const {},
@@ -408,11 +410,12 @@ final class Conversation {
   final List<Turn> turns;
   final ConversationState state;
 
-  /// What the agent reported going wrong, or null.
+  /// What the agent reported going wrong, as a [ReportedException], or null.
   ///
-  /// Reported rather than thrown, because nobody is awaiting the socket. The next question,
-  /// the next line heard or the next reply clears it.
-  final String? failure;
+  /// Reported rather than thrown, because nobody is awaiting the socket. Branch on its
+  /// [ReportedException.code] and [ReportedException.context] rather than its words. The next
+  /// question, the next line heard or the next reply clears it.
+  final AgentsException? failure;
 
   /// What each turn's UI block has written so far, unmerged, until the turn's UI is settled.
   final Map<String, _PendingUI> _uiWritten;
@@ -450,6 +453,7 @@ final class Conversation {
 
   /// The conversation without the turn [id], such as a question that started no turn. A card
   /// the agent is still writing keeps what it has written so far.
+  @internal
   Conversation withoutTurn(String id) => _with(
     turns: [
       for (final turn in turns)
@@ -459,6 +463,7 @@ final class Conversation {
   );
 
   /// The conversation with this state instead.
+  @internal
   Conversation withState(ConversationState state) =>
       state == this.state ? this : _with(state: state);
 
@@ -652,7 +657,13 @@ final class Conversation {
         final refused = code == 'prompt_injection' || code == 'prompt_injection_unchecked'
             ? _refused()
             : this;
-        return refused._with(failure: event.errorText);
+        return refused._with(
+          failure: ReportedException(
+            code: _text(code),
+            context: _text(event['context']),
+            message: event.errorText,
+          ),
+        );
 
       case AgentEventKind.left:
         return _with(state: ConversationState.ended, delegated: const []);
@@ -793,7 +804,7 @@ final class Conversation {
       if (base == null || base.format != 'openui') {
         return index == -1 ? this : _showing(index, null);
       }
-      content = mergeOpenUIStatements(base.content, content);
+      content = _mergeOpenUIStatements(base.content, content);
     }
     final streaming = keep == _Keep.finished;
     final ui = TurnUI(
@@ -835,7 +846,7 @@ final class Conversation {
   }) => Conversation._(
     turns ?? this.turns,
     state ?? this.state,
-    identical(failure, _keep) ? this.failure : failure as String?,
+    identical(failure, _keep) ? this.failure : failure as AgentsException?,
     uiWritten ?? _uiWritten,
     resumedAt ?? _resumedAt,
     delegated ?? _delegated,
@@ -891,7 +902,7 @@ final _openUIIdent = RegExp(r'^\$?[A-Za-z_][A-Za-z0-9_]*$');
 /// Merges an OpenUI statement patch onto an earlier OpenUI program, updating matching
 /// identifiers in place, removing component identifiers assigned `null`, and appending newly
 /// introduced identifiers at the end.
-String mergeOpenUIStatements(String base, String patch) {
+String _mergeOpenUIStatements(String base, String patch) {
   if (base.trim().isEmpty) return patch;
   if (patch.trim().isEmpty) return base;
 

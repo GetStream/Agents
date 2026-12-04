@@ -1052,10 +1052,10 @@ func (s *ConnectionProxyOffSuite) SetupTest() {
 	s.useFixture("standard")
 }
 
-// TestTheConnectionEndpointsAnswerAsOnBase: the answers base ad3fffd0 gave with connectors off
-// (probe, <scratchpad>/pr-w3d-t44/probe-base.txt): a missing connection is connection_not_found
-// and a list without owner_type a validation failure, which since AI-1293 lists the app's own
-// as owner_type=app does.
+// TestTheConnectionEndpointsAnswerAsOnBase: with connectors off, the connection endpoints
+// answer as at commit ad3fffd0. Only the code for a missing resource is different. A missing
+// connection is a 404 not_found. A list without owner_type shows the connections of the app. A
+// list with owner_type=app shows the same connections.
 func (s *ConnectionProxyOffSuite) TestTheConnectionEndpointsAnswerAsOnBase() {
 	// An app of its own with one connection: the fixture's app is shared, and a connection
 	// another suite made there was validated between the two lists below, so they differed.
@@ -1074,7 +1074,7 @@ func (s *ConnectionProxyOffSuite) TestTheConnectionEndpointsAnswerAsOnBase() {
 
 	status, body := s.serverClient.call(http.MethodGet, "/v1/agents/connections/x", nil)
 	s.Equal(http.StatusNotFound, status)
-	s.JSONEq(`{"error":{"message":"no such connection","type":"not_found","code":"connection_not_found","doc_url":"https://getstream.io/agents/docs/api/errors/#connection_not_found"}}`, withoutDuration(body))
+	s.JSONEq(`{"error":{"message":"no such connection","type":"not_found","code":"not_found","doc_url":"https://getstream.io/agents/docs/api/errors/#not_found"}}`, withoutDuration(body))
 
 	status, body = s.serverClient.call(http.MethodGet, "/v1/agents/connections", nil)
 	appStatus, apps := s.serverClient.call(http.MethodGet, "/v1/agents/connections?owner_type=app", nil)
