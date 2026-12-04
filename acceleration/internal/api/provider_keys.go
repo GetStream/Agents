@@ -26,10 +26,7 @@ var errNoProviderKeySealer = notConfigured("a provider key cannot be stored: no 
 var errProviderKeyUnavailable = apierr.ErrProviderKeyUnavailable
 
 // errUnknownProviderKey is a delete of a key the customer does not keep.
-var errUnknownProviderKey = APIError{
-	Type: ErrorTypeNotFound, Code: codeProviderKeyNotFound,
-	Message: "there is no key for that provider in that region",
-}
+var errUnknownProviderKey = notFound("there is no key for that provider in that region")
 
 // listProviderKeys returns a page of the keys the calling customer keeps, by provider and then
 // region. A key itself is never returned, only its last four characters.

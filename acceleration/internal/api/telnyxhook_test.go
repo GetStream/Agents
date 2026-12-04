@@ -575,6 +575,7 @@ func (s *TelnyxHookUnconfiguredSuite) TestWithoutAKeyNoCallIsAnswered() {
 	body, err := io.ReadAll(response.Body)
 	s.Require().NoError(err)
 
-	s.Equal(http.StatusNotFound, response.StatusCode)
+	s.Equal(http.StatusBadRequest, response.StatusCode)
+	s.Contains(string(body), `"code":"not_configured"`)
 	s.Contains(string(body), "not configured")
 }

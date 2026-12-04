@@ -100,11 +100,6 @@ def _parse_response(
 
         return response_403
 
-    if response.status_code == 404:
-        response_404 = ErrorResponse.from_dict(response.json())
-
-        return response_404
-
     if response.status_code == 500:
         response_500 = ErrorResponse.from_dict(response.json())
 
@@ -149,13 +144,17 @@ def sync_detailed(
 ) -> Response[ErrorResponse | UsageEventPage]:
     """List the usage events
 
-     Every unit of work recorded for the calling app, or with scope=organization for every app of its
-    organization (app_id narrows that to one), newest first: by when it happened, then by usage_id. Each
-    names who it was for, what it was, how much of it there was and what the organization is charged.
-    Narrow it by from and to, meter, origin, user_id, and team or category; send the filters again with
-    cursor for the next page. Work reaches the list once the router has shipped it to the usage service,
-    so the newest may take a moment to appear. With no usage service, or for an app in no organization,
-    it answers 404 billing_not_enabled. A suspended organization reads it all the same.
+     Each unit of work that the router recorded for the calling app, newest first. With
+    scope=organization, the list has the work of each app of the organization. Use app_id to narrow the
+    list to one app. The order is by the time of the work, then by usage_id. Each event gives the user,
+    the work, the quantity and the charge to the organization.
+
+    Narrow the list by from and to, meter, origin, user_id, and team or category. For the next page,
+    send the filters again with cursor. Work gets to the list after the router sends it to the usage
+    service. The newest work can appear after a short delay.
+
+    If the deployment has no usage service, the router answers 400 not_configured. It gives the same
+    answer for an app in no organization. A suspended organization can also use this operation.
 
     Server-side only: a request that is not server-side answers 403 server_side_only.
 
@@ -224,13 +223,17 @@ def sync(
 ) -> ErrorResponse | UsageEventPage | None:
     """List the usage events
 
-     Every unit of work recorded for the calling app, or with scope=organization for every app of its
-    organization (app_id narrows that to one), newest first: by when it happened, then by usage_id. Each
-    names who it was for, what it was, how much of it there was and what the organization is charged.
-    Narrow it by from and to, meter, origin, user_id, and team or category; send the filters again with
-    cursor for the next page. Work reaches the list once the router has shipped it to the usage service,
-    so the newest may take a moment to appear. With no usage service, or for an app in no organization,
-    it answers 404 billing_not_enabled. A suspended organization reads it all the same.
+     Each unit of work that the router recorded for the calling app, newest first. With
+    scope=organization, the list has the work of each app of the organization. Use app_id to narrow the
+    list to one app. The order is by the time of the work, then by usage_id. Each event gives the user,
+    the work, the quantity and the charge to the organization.
+
+    Narrow the list by from and to, meter, origin, user_id, and team or category. For the next page,
+    send the filters again with cursor. Work gets to the list after the router sends it to the usage
+    service. The newest work can appear after a short delay.
+
+    If the deployment has no usage service, the router answers 400 not_configured. It gives the same
+    answer for an app in no organization. A suspended organization can also use this operation.
 
     Server-side only: a request that is not server-side answers 403 server_side_only.
 
@@ -294,13 +297,17 @@ async def asyncio_detailed(
 ) -> Response[ErrorResponse | UsageEventPage]:
     """List the usage events
 
-     Every unit of work recorded for the calling app, or with scope=organization for every app of its
-    organization (app_id narrows that to one), newest first: by when it happened, then by usage_id. Each
-    names who it was for, what it was, how much of it there was and what the organization is charged.
-    Narrow it by from and to, meter, origin, user_id, and team or category; send the filters again with
-    cursor for the next page. Work reaches the list once the router has shipped it to the usage service,
-    so the newest may take a moment to appear. With no usage service, or for an app in no organization,
-    it answers 404 billing_not_enabled. A suspended organization reads it all the same.
+     Each unit of work that the router recorded for the calling app, newest first. With
+    scope=organization, the list has the work of each app of the organization. Use app_id to narrow the
+    list to one app. The order is by the time of the work, then by usage_id. Each event gives the user,
+    the work, the quantity and the charge to the organization.
+
+    Narrow the list by from and to, meter, origin, user_id, and team or category. For the next page,
+    send the filters again with cursor. Work gets to the list after the router sends it to the usage
+    service. The newest work can appear after a short delay.
+
+    If the deployment has no usage service, the router answers 400 not_configured. It gives the same
+    answer for an app in no organization. A suspended organization can also use this operation.
 
     Server-side only: a request that is not server-side answers 403 server_side_only.
 
@@ -367,13 +374,17 @@ async def asyncio(
 ) -> ErrorResponse | UsageEventPage | None:
     """List the usage events
 
-     Every unit of work recorded for the calling app, or with scope=organization for every app of its
-    organization (app_id narrows that to one), newest first: by when it happened, then by usage_id. Each
-    names who it was for, what it was, how much of it there was and what the organization is charged.
-    Narrow it by from and to, meter, origin, user_id, and team or category; send the filters again with
-    cursor for the next page. Work reaches the list once the router has shipped it to the usage service,
-    so the newest may take a moment to appear. With no usage service, or for an app in no organization,
-    it answers 404 billing_not_enabled. A suspended organization reads it all the same.
+     Each unit of work that the router recorded for the calling app, newest first. With
+    scope=organization, the list has the work of each app of the organization. Use app_id to narrow the
+    list to one app. The order is by the time of the work, then by usage_id. Each event gives the user,
+    the work, the quantity and the charge to the organization.
+
+    Narrow the list by from and to, meter, origin, user_id, and team or category. For the next page,
+    send the filters again with cursor. Work gets to the list after the router sends it to the usage
+    service. The newest work can appear after a short delay.
+
+    If the deployment has no usage service, the router answers 400 not_configured. It gives the same
+    answer for an app in no organization. A suspended organization can also use this operation.
 
     Server-side only: a request that is not server-side answers 403 server_side_only.
 

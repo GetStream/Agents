@@ -151,6 +151,10 @@ public data class AgentEvent(
 
             public val ParticipantLeft: Kind = Kind("participant_left")
 
+            public val SpeechStarted: Kind = Kind("speech_started")
+
+            public val SpeechStopped: Kind = Kind("speech_stopped")
+
             public val Hearing: Kind = Kind("hearing")
 
             public val Heard: Kind = Kind("heard")

@@ -525,13 +525,13 @@ func (s *SelfHostedAccountSuite) SetupTest() {
 	s.useApp(s.data.createApp())
 }
 
-func (s *SelfHostedAccountSuite) TestNoUsageServiceAnswersNotEnabled() {
+func (s *SelfHostedAccountSuite) TestNoUsageServiceAnswersNotConfigured() {
 	for _, path := range []string{"/v1/account", "/v1/account/credits", "/v1/usage/events"} {
 		status, payload := s.serverClient.call(http.MethodGet, path, nil)
-		s.Equal(http.StatusNotFound, status, path)
+		s.Equal(http.StatusBadRequest, status, path)
 		var answered ErrorResponse
 		s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
-		s.Equal(codeBillingNotEnabled, answered.Error.Code, path)
+		s.Equal("not_configured", answered.Error.Code, path)
 	}
 }
 

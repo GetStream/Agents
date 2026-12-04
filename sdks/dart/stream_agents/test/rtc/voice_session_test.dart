@@ -101,7 +101,7 @@ void main() {
   group('VoiceSession', () {
     test('a voice session on a session held in writing throws, as it has no call', () async {
       router.session['call_id'] = '';
-      final chat = await agents.attach('voice-1');
+      final chat = await agents.sessions.attach('voice-1');
 
       expect(
         () => VoiceSession.of(chat),
@@ -111,7 +111,7 @@ void main() {
     });
 
     test('a voice session on a session with a call follows it on the same socket', () async {
-      final chat = await agents.attach('voice-1');
+      final chat = await agents.sessions.attach('voice-1');
 
       final voice = VoiceSession.of(chat);
 
@@ -121,7 +121,7 @@ void main() {
     });
 
     test('leaving a call on a session handed over keeps the session followed', () async {
-      final chat = await agents.attach('voice-1');
+      final chat = await agents.sessions.attach('voice-1');
       final voice = VoiceSession.of(chat);
 
       await voice.leave();
@@ -134,7 +134,7 @@ void main() {
     });
 
     test('hanging up a call on a session handed over ends the session', () async {
-      final chat = await agents.attach('voice-1');
+      final chat = await agents.sessions.attach('voice-1');
       final voice = VoiceSession.of(chat);
 
       await voice.end();
@@ -175,7 +175,10 @@ void main() {
 
       await voice.join();
 
-      expect(voice.state.value.failure, isA<HttpException>());
+      expect(
+        voice.state.value.failure,
+        isA<TransportException>().having((e) => e.cause, 'cause', isA<HttpException>()),
+      );
       expect(voice.call, isNull);
       await voice.end();
       keyed.close();
@@ -184,10 +187,27 @@ void main() {
     test('joining needs the Stream app\'s key, which a customer id alone is not', () async {
       final voice = await VoiceSession.attach(agents, 'voice-1');
 
-      await expectLater(voice.join(), throwsArgumentError);
+      await voice.join();
+
+      expect(voice.state.value.failure, isA<ConfigurationException>());
 
       expect(voice.call, isNull);
       await voice.end();
+    });
+
+    test('a join with no user set joins nothing, and says to set one', () async {
+      final keyed = StreamAgents(url: router.url, customerId: 'acme', apiKey: 'stream-key');
+      final voice = await VoiceSession.attach(keyed, 'voice-1');
+
+      await voice.join();
+
+      expect(
+        voice.state.value.failure,
+        isA<ConfigurationException>().having((e) => e.message, 'message', contains('setUser')),
+      );
+      expect(voice.call, isNull);
+      await voice.end();
+      keyed.close();
     });
 
     test('a video client connected as somebody else joins no call of theirs', () async {
@@ -203,8 +223,9 @@ void main() {
       keyed.useVideo(bobs);
       final voice = await VoiceSession.attach(keyed, 'voice-1');
 
-      await expectLater(voice.join(), throwsStateError);
+      await voice.join();
 
+      expect(voice.state.value.failure, isA<ConfigurationException>());
       expect(voice.call, isNull);
       await voice.end();
       await bobs.dispose();
@@ -226,7 +247,16 @@ void main() {
         ..clearUser();
       final voice = await VoiceSession.attach(keyed, 'voice-1');
 
-      await expectLater(voice.join(), throwsStateError);
+      await voice.join();
+
+      expect(
+        voice.state.value.failure,
+        isA<ConfigurationException>().having(
+          (e) => e.message,
+          'message',
+          contains('connected as ada but no user is set'),
+        ),
+      );
 
       expect(voice.call, isNull);
       await voice.end();
@@ -321,7 +351,11 @@ void main() {
 
       expect(
         voice.state.value.failure,
-        isA<HttpException>().having((e) => e.message, 'message', 'backend unavailable (2)'),
+        isA<TransportException>().having(
+          (e) => e.cause,
+          'cause',
+          isA<HttpException>().having((e) => e.message, 'message', 'backend unavailable (2)'),
+        ),
       );
       await voice.end();
       keyed.close();
@@ -344,7 +378,7 @@ void main() {
 
         expect(
           voice.state.value.failure,
-          isA<StateError>(),
+          isA<ConfigurationException>(),
           reason: 'a join after $how said nothing',
         );
         keyed.close();
@@ -369,10 +403,14 @@ void main() {
 
       await voice.join();
 
-      expect(voice.state.value.failure, isA<StateError>());
+      expect(voice.state.value.failure, isA<ConfigurationException>());
       token.completeError(const HttpException('backend unavailable'));
       await joining;
-      expect(voice.state.value.failure, isA<StateError>(), reason: 'the earlier join cleared it');
+      expect(
+        voice.state.value.failure,
+        isA<ConfigurationException>(),
+        reason: 'the earlier join cleared it',
+      );
       keyed.close();
     });
 
@@ -449,7 +487,11 @@ void main() {
 
       expect(
         voice.state.value.failure,
-        isA<StateError>().having((e) => e.message, 'message', contains('session has ended')),
+        isA<ConfigurationException>().having(
+          (e) => e.message,
+          'message',
+          contains('session has ended'),
+        ),
       );
       keyed.close();
     });
@@ -466,7 +508,10 @@ void main() {
 
       await voice.join();
 
-      expect(voice.state.value.failure, isA<HttpException>());
+      expect(
+        voice.state.value.failure,
+        isA<TransportException>().having((e) => e.cause, 'cause', isA<HttpException>()),
+      );
       await voice.end();
       keyed.close();
     });
