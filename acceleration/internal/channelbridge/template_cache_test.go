@@ -250,6 +250,108 @@ func (s *TemplateCacheSuite) TestASessionThatWaitsEndsWithItsContextOrWhenTheRea
 	})
 }
 
+type readAnswer struct {
+	template whatsapptemplate.Template
+	err      error
+}
+
+// waitForContext is a read from Meta that answers only when its session's context ends.
+func waitForContext(ctx context.Context) func() (whatsapptemplate.Template, error) {
+	return func() (whatsapptemplate.Template, error) {
+		<-ctx.Done()
+		return whatsapptemplate.Template{}, ctx.Err()
+	}
+}
+
+// waitBehindFirstRead starts a session that reads cacheKey("c1") with ctx while first runs the read,
+// and returns what that session gets. It must run in a synctest bubble.
+func waitBehindFirstRead(cache *templateCache, first context.Context, ctx context.Context) chan readAnswer {
+	go func() {
+		_, _ = cache.read(first, cacheKey("c1"), waitForContext(first))
+	}()
+	synctest.Wait()
+	answer := make(chan readAnswer, 1)
+	go func() {
+		template, err := cache.read(ctx, cacheKey("c1"), func() (whatsapptemplate.Template, error) {
+			return approvedTemplate, nil
+		})
+		answer <- readAnswer{template: template, err: err}
+	}()
+	synctest.Wait()
+	return answer
+}
+
+// A session that waits for another session's read reads again when that session is cancelled.
+// Defect caught: the waiting session gets the other one's context.Canceled and lists the template
+// by its name only, while its own time is not up.
+func (s *TemplateCacheSuite) TestAWaitingSessionReadsAgainWhenTheFirstIsCancelled() {
+	synctest.Test(s.T(), func(t *testing.T) {
+		cache := newTemplateCache()
+		first, cancel := context.WithCancel(t.Context())
+		answer := waitBehindFirstRead(cache, first, t.Context())
+
+		cancel()
+
+		got := <-answer
+		s.Require().NoError(got.err)
+		s.Equal(approvedTemplate, got.template)
+		_, kept := cache.get(cacheKey("c1"))
+		s.True(kept, "the second read keeps the template")
+	})
+}
+
+// A session with 5 s left that waits for a read whose session had 100 ms reads again when those
+// 100 ms are up. Defect caught: the waiting session gets context.DeadlineExceeded at 100 ms.
+func (s *TemplateCacheSuite) TestAWaitingSessionReadsAgainWhenTheFirstRunsOutOfTime() {
+	synctest.Test(s.T(), func(t *testing.T) {
+		cache := newTemplateCache()
+		first, cancelFirst := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		defer cancelFirst()
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		answer := waitBehindFirstRead(cache, first, ctx)
+
+		time.Sleep(100 * time.Millisecond)
+
+		got := <-answer
+		s.Require().NoError(got.err)
+		s.Equal(approvedTemplate, got.template)
+	})
+}
+
+// A session that waits for a read Meta failed gets that failure and does not ask Meta again.
+// Defect caught: every waiting session reads again after any failure, so a slow or failing Meta
+// gets one read from each session that opens.
+func (s *TemplateCacheSuite) TestAWaitingSessionGetsMetasFailureWithoutReadingAgain() {
+	synctest.Test(s.T(), func(t *testing.T) {
+		cache := newTemplateCache()
+		failed := errors.New("meta is down")
+		release := make(chan struct{})
+		go func() {
+			_, _ = cache.read(t.Context(), cacheKey("c1"), func() (whatsapptemplate.Template, error) {
+				<-release
+				return whatsapptemplate.Template{}, failed
+			})
+		}()
+		synctest.Wait()
+		var asked atomic.Int32
+		answer := make(chan error, 1)
+		go func() {
+			_, err := cache.read(t.Context(), cacheKey("c1"), func() (whatsapptemplate.Template, error) {
+				asked.Add(1)
+				return approvedTemplate, nil
+			})
+			answer <- err
+		}()
+		synctest.Wait()
+
+		close(release)
+
+		s.ErrorIs(<-answer, failed)
+		s.Zero(asked.Load())
+	})
+}
+
 // stubResolver and stubScheme stand in for what a bridge needs to build a client and never use.
 type stubResolver struct{ core.Resolver }
 

@@ -51,6 +51,9 @@ type templateRead struct {
 	done     chan struct{}
 	template whatsapptemplate.Template
 	err      error
+	// callerEnded is whether the read failed after the call that ran it was cancelled or ran out of
+	// time. That error is the caller's, so a waiter with time left reads again.
+	callerEnded bool
 }
 
 // errReadStopped is what a session that waited gets when the read it waited for ended without an
@@ -67,22 +70,30 @@ func newTemplateCache() *templateCache {
 }
 
 // read returns the template kept under key. When none is kept, it calls fetch and keeps its answer.
-// A second call for the same key while fetch runs waits for that answer, or for its own ctx. The
-// answer, an error too, is the one of the first call, so it runs under the first call's ctx.
+// A second call for the same key while fetch runs waits for that answer and returns it, an error
+// included. The read runs under the first call's ctx, so it fails when that call is cancelled or
+// runs out of time. A waiter then reads again under its own ctx, so one session's short budget
+// does not cost another session the text of its template.
 func (c *templateCache) read(ctx context.Context, key templateKey,
 	fetch func() (whatsapptemplate.Template, error)) (whatsapptemplate.Template, error) {
-	c.mu.Lock()
-	if template, found := c.kept(key); found {
-		c.mu.Unlock()
-		return template, nil
-	}
-	if running, found := c.reads[key]; found {
+	for {
+		c.mu.Lock()
+		if template, found := c.kept(key); found {
+			c.mu.Unlock()
+			return template, nil
+		}
+		running, found := c.reads[key]
+		if !found {
+			break
+		}
 		c.mu.Unlock()
 		select {
 		case <-running.done:
-			return running.template, running.err
 		case <-ctx.Done():
 			return whatsapptemplate.Template{}, ctx.Err()
+		}
+		if !running.callerEnded {
+			return running.template, running.err
 		}
 	}
 	read := &templateRead{done: make(chan struct{}), err: errReadStopped}
@@ -95,6 +106,7 @@ func (c *templateCache) read(ctx context.Context, key templateKey,
 		close(read.done)
 	}()
 	read.template, read.err = fetch()
+	read.callerEnded = read.err != nil && ctx.Err() != nil
 	if read.err == nil {
 		c.put(key, read.template)
 	}
