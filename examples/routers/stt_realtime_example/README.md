@@ -172,7 +172,7 @@ go run ./cmd/router
 ```
 
 It is up at `msg=listening address=:8080`. `running without authentication` in that output is
-expected locally: the router trusts the customer header rather than a credential.
+expected locally: the router reads an unsigned token rather than checking a credential.
 
 The `.env` needs `ROUTER_POSTGRES_DSN`, and the key for whichever model answers: that is
 `DEEPGRAM_API_KEY` for both fast configs as written, `META_API_KEY` for the accurate one,

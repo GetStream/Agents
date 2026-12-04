@@ -4,10 +4,10 @@ import StreamChat
 
 /// Where the router is, where the token backend is, and who this phone is.
 ///
-/// There is no sign-in. The router runs in the mode where it trusts the customer and user ids
-/// it is given, `ROUTER_AUTH_MODE=proxy`, so these constants are the whole configuration. In
-/// front of a real deployment the router is reached by the key and the same token, and
-/// nothing else here would change.
+/// There is no sign-in. The router runs in the mode where it trusts the customer and user ids it
+/// is given, `ROUTER_AUTH_MODE=noauth` with `DEVELOPMENT=true`, so these constants are the whole
+/// configuration. In front of a real deployment the router is reached by the key and the same
+/// token, and nothing else here would change.
 enum Assistant {
     /// The simulator reaches the Mac's localhost. On a device, put your Mac's address on the
     /// network here, for example http://192.168.1.20:8080.
