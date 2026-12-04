@@ -7,7 +7,6 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/fielderr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -114,7 +113,7 @@ func (DispatchSetting) Schema(registry huma.Registry) *huma.Schema {
 
 // Resolve refuses retired fields and any patched field that breaks a rule no tag can say.
 func (p *AgentConfigPatch) Resolve(ctx huma.Context, prefix *huma.PathBuffer) []error {
-	found := fielderr.List(retiredProblems(prefix, p.Plugins, p.PluginEvents, p.McpServers)...)
+	found := problems(retiredProblems(prefix, p.Plugins, p.PluginEvents, p.McpServers)...)
 	name := "kept"
 	if p.Name != nil {
 		name = *p.Name
@@ -134,7 +133,7 @@ func (p *AgentConfigPatch) Resolve(ctx huma.Context, prefix *huma.PathBuffer) []
 		ChatChannels:   p.ChatChannels,
 		Identity:       p.Identity,
 	}); !ok {
-		found = append(found, fielderr.Invalid(prefix, "", message, nil))
+		found = append(found, invalid(prefix, "", message, nil))
 	}
 	return found
 }

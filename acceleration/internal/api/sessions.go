@@ -10,7 +10,6 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/agentconfig"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/fielderr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reservedid"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/controller"
@@ -361,7 +360,7 @@ func (r *RespondRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []erro
 		return []error{err}
 	}
 	if r.Text == "" && r.Audio == nil && len(value(r.Images)) == 0 {
-		return fielderr.List(fielderr.Invalid(prefix, "text", "there is nothing to answer", nil))
+		return problems(invalid(prefix, "text", "there is nothing to answer", nil))
 	}
 	return nil
 }
@@ -1717,7 +1716,7 @@ type RewindSessionRequest struct {
 // Resolve refuses a rewind that names no response.
 func (r *RewindSessionRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
 	if r.ResponseId == "" {
-		return fielderr.List(fielderr.Invalid(prefix, "response_id", "name the response to carry on from", nil))
+		return problems(invalid(prefix, "response_id", "name the response to carry on from", nil))
 	}
 	return nil
 }
@@ -1731,7 +1730,7 @@ type SayRequest struct {
 // SDKs generated from it, for what is one rule among those Resolve holds the request to.
 func (r *SayRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
 	if r.Text == "" {
-		return fielderr.List(fielderr.Invalid(prefix, "text", "there is nothing to say", nil))
+		return problems(invalid(prefix, "text", "there is nothing to say", nil))
 	}
 	return nil
 }

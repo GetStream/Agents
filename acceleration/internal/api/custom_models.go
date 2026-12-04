@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/fielderr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
@@ -366,7 +365,7 @@ func (r *CustomModelRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []
 	if r.ApiKey == nil || *r.ApiKey == "" || providerkeys.Valid(*r.ApiKey) {
 		return nil
 	}
-	return fielderr.List(fielderr.Invalid(prefix, "api_key", "must be "+providerkeys.KeyShape, nil))
+	return problems(invalid(prefix, "api_key", "must be "+providerkeys.KeyShape, nil))
 }
 
 // CustomModel is the CustomModel schema.

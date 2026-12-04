@@ -36,16 +36,21 @@ type probeInner struct {
 	Hidden *int `json:"hidden,omitempty" serverside:"true"`
 }
 
-// Resolve is the rule a tag cannot say.
-func (b *probeBody) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
-	if b.Other != nil && *b.Other == "same" && b.Name == "same" {
-		return fielderr.List(fielderr.Invalid(prefix, "other", "cannot repeat name", nil))
+// Validate is the transport-free rule a tag cannot say.
+func (r *probeRequest) Validate(_ context.Context) error {
+	var errs fielderr.Errors
+	if r.Cursor == "bad" {
+		errs = append(errs, *fielderr.Invalid("query.cursor", "is not a valid cursor", r.Cursor))
 	}
-	return nil
+	if r.Body.Other != nil && *r.Body.Other == "same" && r.Body.Name == "same" {
+		errs = append(errs, *fielderr.Invalid("body.other", "cannot repeat name", nil))
+	}
+	return errs.Err()
 }
 
 type probeRequest struct {
-	Body probeBody
+	Cursor string `query:"cursor"`
+	Body   probeBody
 }
 
 type probeResponse struct {
@@ -121,6 +126,15 @@ func TestAResolverRefusalNamesTheFieldAndIsABadRequest(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, status, "a tag refuses before the handler")
 	require.Equal(t, codeValidationFailed, failure.Code)
 	require.Contains(t, failure.Message, "body.name")
+
+	recorded := api.Post("/probe?cursor=bad", strings.NewReader(`{"name":"ok"}`))
+	require.Equal(t, http.StatusBadRequest, recorded.Code)
+	var envelope struct {
+		Error APIError `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal(recorded.Body.Bytes(), &envelope))
+	require.Equal(t, codeValidationFailed, envelope.Error.Code)
+	require.Equal(t, "validation failed: is not a valid cursor (query.cursor: bad)", envelope.Error.Message)
 
 	status, _ = answerOf(t, api, ``)
 	require.Equal(t, http.StatusBadRequest, status, "a body is required when it is not a pointer")

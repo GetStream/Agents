@@ -9,7 +9,6 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/fielderr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/ocr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/ocrrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -148,7 +147,7 @@ type OcrRequest struct {
 // Resolve refuses what a reading request may not hold, before the page is read.
 func (r *OcrRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
 	r.resolved = ocr.Request{Image: r.Image}
-	return fielderr.List(topLevelModelProblem(prefix, r.Model), problemOf(prefix, "", r.resolved.Validate()), tagsProblem(prefix, r.Tags))
+	return problems(topLevelModelProblem(prefix, r.Model), problemOf(prefix, "", r.resolved.Validate()), tagsProblem(prefix, r.Tags))
 }
 
 // OcrOptions is the OcrOptions schema.

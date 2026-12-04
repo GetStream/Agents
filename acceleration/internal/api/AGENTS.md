@@ -23,7 +23,7 @@ New HTTP operations are controllers grouped by resource. They replace `register`
 - `callapp/`: which Stream app a call is in, and whether a session acting in an app may name that call.
 - `userteams/`: reads an end user's teams from Stream, and says which agent configs those teams let them open.
 - `agentconfig/`: finds the agent config a request names, and reads config fields from a request.
-- `fielderr/`: the refusals of one field that a request type's `Resolve` returns.
+- `fielderr/`: the transport-free field refusals a request type's `Validate` method returns.
 - `reservedid/`: refuses the user ids Stream keeps for itself (`!anon`) where a request names one.
 - `returnurl/`: checks the `return_url` a consent or a session goes back to.
 - `serverside/`: refuses the fields only a backend may send (`serverside:"true"`) when a device sends them.
@@ -94,7 +94,7 @@ var _ controller.Deps = Deps{}
 
 // sessions/routes.go
 func Register(api *humabind.API, d Deps) {
-	humabind.Post(api.With(refuseSessionCaller, humabind.Require(d.Sessions() != nil, apierr.ErrNoSessions)),
+	humabind.Post(api.With(humabind.Require(d.Sessions() != nil, apierr.ErrNoSessions)),
 		"/v1/agents/sessions", controller.CreateSession{Deps: d})
 }
 ```
@@ -173,14 +173,22 @@ An ID in the request body that refers to nothing is a 400 `validation_failed`.
 
 ## Validation
 
-Validate input as the root `AGENTS.md` «HTTP API» section says: tags, then `Resolve`, then
-`Handle`, with no check repeated in a later layer. The one addition here is that `humabind`
-runs the API's validators (`validateServerSideFields`, which refuses `serverside` fields from
-a client) between `Resolve` and `Handle`, so always register through it.
+Validate input in a fixed order before `Handle`, with no check repeated in a later layer:
 
-`Resolve` says only whether the request is well formed. A refusal for who the caller is (a 403)
-is a validator of its own route, added with `api.With`, so it runs after `validateServerSideFields`.
-`sessions/routes.go` is the example: `refuseSessionCaller` runs `CreateSessionRequest.RefuseCaller`.
+1. **Struct tags** (`minLength`, `minimum`, `enum`, `pattern`, `maxItems`, ...): Huma validates
+   the decoded body against the OpenAPI schema (`400 validation_failed`).
+2. **`validateServerSideFields`** (`serverside:"true"`): refuses fields only a backend may send
+   when a device sends them (`403 server_side_only`).
+3. **Controller authorization** (`endpoint.Authorizer[Input]`): bound at `humabind.AuthorizeHook`
+   for controllers with caller-dependent field permissions (see `sessions/controller/authorize.go`).
+4. **`validateInput`**: runs `Validate(ctx context.Context) error` on request types for rules
+   a tag cannot express, returning `fielderr.Errors` (`400 validation_failed`) or an
+   `apierr.APIError` when the refusal needs its own status or code (such as `400 invalid_timezone`).
+5. **Route validators** (`api.With(humabind.Require(...))`): deployment-layer availability checks.
+
+New controllers implement `endpoint.Authorizer` (when needed) and `Validate` on their payload
+with no `huma/v2` dependency (see `sessions/controller/authorize.go`, `sessions/payload/session.go`,
+and `simulations/payload/simulation.go`).
 
 `TestRequestStructsFollowTheValidationRules` walks every subpackage, payloads included, and
 `TestRequestsFollowTheValidationRules` checks every operation `newAPI` mounts. Neither needs

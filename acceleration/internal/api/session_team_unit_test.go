@@ -2,11 +2,12 @@ package api
 
 import (
 	"context"
+	"errors"
 	"testing"
 
-	"github.com/danielgtaylor/huma/v2"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/fielderr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -73,18 +74,17 @@ func TestAConfigsTeamTagIsATeamsName(t *testing.T) {
 }
 
 func TestATeamRefusalPointsAtTheTeamField(t *testing.T) {
-	var prefix huma.PathBuffer
-	prefix.Push("body")
 	for name, ctx := range map[string]context.Context{"malformed": backendAsking(), "not the signed one": backendAsking("team:sales")} {
 		team := "fin:ance"
 		if name != "malformed" {
 			team = "finance"
 		}
-		problems := (&CreateSessionRequest{Team: &team}).Check(ctx, &prefix)
+		err := (&CreateSessionRequest{Team: &team}).Check(ctx)
 
-		require.Len(t, problems, 1, name)
-		detail, ok := problems[0].(*huma.ErrorDetail)
+		errs, ok := errors.AsType[fielderr.Errors](err)
 		require.True(t, ok, name)
-		require.Equal(t, "body.team", detail.Location, name)
+		require.Len(t, errs, 1, name)
+		require.Equal(t, "team", errs[0].Field, name)
+		require.Contains(t, errs.Prefix("body").Error(), "(body.team:", name)
 	}
 }

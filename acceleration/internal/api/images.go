@@ -11,7 +11,6 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/fielderr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/imagegen"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/imagerouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -71,7 +70,7 @@ func (r *ImageGenerationRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer
 	if err == nil {
 		err = drawing.Validate()
 	}
-	return fielderr.List(topLevelModelProblem(prefix, r.Model), problemOf(prefix, "", err), tagsProblem(prefix, r.Tags))
+	return problems(topLevelModelProblem(prefix, r.Model), problemOf(prefix, "", err), tagsProblem(prefix, r.Tags))
 }
 
 // imageRequestOf reads what to draw out of the request.

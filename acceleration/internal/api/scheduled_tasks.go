@@ -15,7 +15,6 @@ import (
 	"github.com/getsentry/sentry-go"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/fielderr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reservedid"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -1077,9 +1076,9 @@ type CreateScheduledTaskRequest struct {
 func (r *CreateScheduledTaskRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
 	_, deliverErr := deliverToOf(r.DeliverTo)
 	_, quietErr := quietHoursOf(r.QuietHours)
-	return fielderr.List(
-		fielderr.Blank(prefix, "title", r.Title, "title cannot be empty"),
-		fielderr.Blank(prefix, "instructions", r.Instructions, "instructions cannot be empty"),
+	return problems(
+		blankProblem(prefix, "title", r.Title, "title cannot be empty"),
+		blankProblem(prefix, "instructions", r.Instructions, "instructions cannot be empty"),
 		problemOf(prefix, "deliver_to", deliverErr),
 		problemOf(prefix, "quiet_hours", quietErr),
 	)
@@ -1100,10 +1099,10 @@ type UpdateScheduledTaskRequest struct {
 func (r *UpdateScheduledTaskRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
 	var title, instructions, deliverTo, quietHours *huma.ErrorDetail
 	if r.Title != nil {
-		title = fielderr.Blank(prefix, "title", *r.Title, "title cannot be empty")
+		title = blankProblem(prefix, "title", *r.Title, "title cannot be empty")
 	}
 	if r.Instructions != nil {
-		instructions = fielderr.Blank(prefix, "instructions", *r.Instructions, "instructions cannot be empty")
+		instructions = blankProblem(prefix, "instructions", *r.Instructions, "instructions cannot be empty")
 	}
 	if r.DeliverTo != nil {
 		_, err := deliverToOf(*r.DeliverTo)
@@ -1113,7 +1112,7 @@ func (r *UpdateScheduledTaskRequest) Resolve(_ huma.Context, prefix *huma.PathBu
 		_, err := quietHoursOf(r.QuietHours)
 		quietHours = problemOf(prefix, "quiet_hours", err)
 	}
-	return fielderr.List(title, instructions, deliverTo, quietHours)
+	return problems(title, instructions, deliverTo, quietHours)
 }
 
 // ScheduledTask is a scheduled task as the API renders it.

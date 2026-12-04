@@ -11,7 +11,6 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/callapp"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/fielderr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
@@ -1625,19 +1624,19 @@ func (r *PlaceCallRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []er
 	var sessionID, ringTimeout, custom *huma.ErrorDetail
 	if r.SessionId != nil {
 		if _, ok := conversation.SessionID(*r.SessionId); !ok {
-			sessionID = fielderr.Invalid(prefix, "session_id", "session_id must be up to 64 letters, digits, - and _", nil)
+			sessionID = invalid(prefix, "session_id", "session_id must be up to 64 letters, digits, - and _", nil)
 		}
 	}
 	if r.RingTimeoutSeconds != nil && *r.RingTimeoutSeconds < 0 {
-		ringTimeout = fielderr.Invalid(prefix, "ring_timeout_seconds", "a call cannot ring for less than no time", *r.RingTimeoutSeconds)
+		ringTimeout = invalid(prefix, "ring_timeout_seconds", "a call cannot ring for less than no time", *r.RingTimeoutSeconds)
 	}
 	if r.Custom != nil {
 		// The call hook hands a call naming a number to the agent of whoever holds it.
 		if _, named := (*r.Custom)[phone.NumberKey]; named {
-			custom = fielderr.Invalid(prefix, "custom", "custom cannot set "+phone.NumberKey, nil)
+			custom = invalid(prefix, "custom", "custom cannot set "+phone.NumberKey, nil)
 		}
 	}
-	return fielderr.List(tagsProblem(prefix, r.Tags), sessionID, ringTimeout, custom)
+	return problems(tagsProblem(prefix, r.Tags), sessionID, ringTimeout, custom)
 }
 
 // PlacedCall is the PlacedCall schema.

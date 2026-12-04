@@ -17,7 +17,6 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/agentconfig"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/fielderr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reservedid"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
@@ -72,22 +71,22 @@ func (retiredPlugin) Schema(huma.Registry) *huma.Schema {
 func retiredProblems(prefix *huma.PathBuffer, plugins *[]retiredPlugin, events, servers *[]map[string]any) []*huma.ErrorDetail {
 	var found []*huma.ErrorDetail
 	if plugins != nil && len(*plugins) > 0 {
-		found = append(found, fielderr.Invalid(prefix, "plugins", errPluginsRetired.Message, nil))
+		found = append(found, invalid(prefix, "plugins", errPluginsRetired.Message, nil))
 	}
 	if events != nil && len(*events) > 0 {
-		found = append(found, fielderr.Invalid(prefix, "plugin_events", errPluginEventsRetired.Message, nil))
+		found = append(found, invalid(prefix, "plugin_events", errPluginEventsRetired.Message, nil))
 	}
 	if servers != nil && len(*servers) > 0 {
-		found = append(found, fielderr.Invalid(prefix, "mcp_servers", errMCPServersRetired.Message, nil))
+		found = append(found, invalid(prefix, "mcp_servers", errMCPServersRetired.Message, nil))
 	}
 	return found
 }
 
 // Resolve refuses an agent config whose own fields break a rule no tag can say.
 func (r *AgentConfigRequest) Resolve(ctx huma.Context, prefix *huma.PathBuffer) []error {
-	found := fielderr.List(retiredProblems(prefix, r.Plugins, r.PluginEvents, r.McpServers)...)
+	found := problems(retiredProblems(prefix, r.Plugins, r.PluginEvents, r.McpServers)...)
 	if message, ok := configComplaint(ctx.Context(), *r); !ok {
-		found = append(found, fielderr.Invalid(prefix, "", message, nil))
+		found = append(found, invalid(prefix, "", message, nil))
 	}
 	return found
 }
@@ -1431,36 +1430,36 @@ func keytermsOf(list *[]string) []string {
 // is named where the skill is created or changed, since a config's sync names it by the
 // request itself.
 func (r *SkillRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
-	found := fielderr.List(
-		fielderr.Blank(prefix, "name", r.Name, "a skill needs a name"),
-		fielderr.Blank(prefix, "description", r.Description, "a skill needs a description, which is how the model decides when to use it"),
-		fielderr.Blank(prefix, "instructions", r.Instructions, "a skill needs instructions, which is what the subagent answers under"),
+	found := problems(
+		blankProblem(prefix, "name", r.Name, "a skill needs a name"),
+		blankProblem(prefix, "description", r.Description, "a skill needs a description, which is how the model decides when to use it"),
+		blankProblem(prefix, "instructions", r.Instructions, "a skill needs instructions, which is what the subagent answers under"),
 	)
 	files := value(r.Files)
 	if len(files) > maxSkillFiles {
-		return append(found, fielderr.Invalid(prefix, "files", fmt.Sprintf("a skill may bring at most %d files", maxSkillFiles), nil))
+		return append(found, invalid(prefix, "files", fmt.Sprintf("a skill may bring at most %d files", maxSkillFiles), nil))
 	}
 	size := 0
 	for _, name := range slices.Sorted(maps.Keys(files)) {
 		if !harness.ValidSkillFile(name) {
-			found = append(found, fielderr.Invalid(prefix, "files", fmt.Sprintf("skill file %.64q is not a path inside the skill's folder", name), nil))
+			found = append(found, invalid(prefix, "files", fmt.Sprintf("skill file %.64q is not a path inside the skill's folder", name), nil))
 		}
 		size += len(files[name])
 	}
 	if size > maxSkillBytes {
-		found = append(found, fielderr.Invalid(prefix, "files", fmt.Sprintf("a skill's files may hold at most %d bytes in all", maxSkillBytes), nil))
+		found = append(found, invalid(prefix, "files", fmt.Sprintf("a skill's files may hold at most %d bytes in all", maxSkillBytes), nil))
 	}
 	return found
 }
 
 // Resolve names the agent config the skill is created for.
 func (r *createSkillRequest) Resolve(_ huma.Context) []error {
-	return fielderr.List(fielderr.Blank(&huma.PathBuffer{}, "body.config_id", r.Body.ConfigId, "a skill belongs to an agent config, so one has to be named"))
+	return problems(blankProblem(&huma.PathBuffer{}, "body.config_id", r.Body.ConfigId, "a skill belongs to an agent config, so one has to be named"))
 }
 
 // Resolve names the agent config the skill belongs to.
 func (r *updateSkillRequest) Resolve(_ huma.Context) []error {
-	return fielderr.List(fielderr.Blank(&huma.PathBuffer{}, "body.config_id", r.Body.ConfigId, "a skill belongs to an agent config, so one has to be named"))
+	return problems(blankProblem(&huma.PathBuffer{}, "body.config_id", r.Body.ConfigId, "a skill belongs to an agent config, so one has to be named"))
 }
 
 // skillNameComplaint refuses a name a skill is being given that its folder in the sandbox

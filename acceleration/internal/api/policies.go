@@ -8,7 +8,6 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/fielderr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -61,9 +60,9 @@ func (p *Policy) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
 	}
 	var retention *huma.ErrorDetail
 	if message, ok := toolOutputRetentionComplaint("tool_output_retention", options.Retention(value(p.ToolOutputRetention))); !ok {
-		retention = fielderr.Invalid(prefix, "tool_output_retention", message, nil)
+		retention = invalid(prefix, "tool_output_retention", message, nil)
 	}
-	return fielderr.List(
+	return problems(
 		retention,
 		problemOf(prefix, "data_policy", policyDataPolicyOf(p.DataPolicy).Floor().Validate()),
 		problemOf(prefix, "tags", routing.Tags(p.Tags).Validate()),

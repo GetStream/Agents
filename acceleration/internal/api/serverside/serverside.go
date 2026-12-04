@@ -9,8 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-
-	"github.com/danielgtaylor/huma/v2"
+	"sync"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
@@ -41,19 +40,33 @@ func FieldsOf(request reflect.Type) []Field {
 	return collect(request, "", map[reflect.Type]bool{})
 }
 
+// hasTaggedCache remembers whether a reflect.Type can reach any field tagged serverside.
+// Caching skips untagged requests and arbitrary JSON subtrees (such as map[string]any) on the
+// hot path without walking or sorting their keys.
+var hasTaggedCache sync.Map // reflect.Type -> bool
+
+func hasTaggedFields(t reflect.Type) bool {
+	if cached, ok := hasTaggedCache.Load(t); ok {
+		return cached.(bool)
+	}
+	has := len(FieldsOf(t)) > 0
+	hasTaggedCache.Store(t, has)
+	return has
+}
+
 // Refuse is the failure a request is refused with when a caller that is not server-side sent a
 // field marked serverside. It names every such field.
 func Refuse(ctx context.Context, request any) (apierr.APIError, bool) {
-	if reqctx.ServerSideFrom(ctx) {
+	if reqctx.ServerSideFrom(ctx) || request == nil {
 		return apierr.APIError{}, false
 	}
-	found := sent(reflect.ValueOf(request), "", nil)
-	if len(found) == 0 {
+	v := reflect.ValueOf(request)
+	if !hasTaggedFields(v.Type()) {
 		return apierr.APIError{}, false
 	}
-	messages := make([]string, 0, len(found))
-	for _, detail := range found {
-		messages = append(messages, "field "+detail.Location+" "+detail.Message)
+	messages := sent(v, "", nil)
+	if len(messages) == 0 {
+		return apierr.APIError{}, false
 	}
 	return apierr.APIError{
 		Type:    apierr.ErrorTypePermission,
@@ -62,20 +75,23 @@ func Refuse(ctx context.Context, request any) (apierr.APIError, bool) {
 	}, true
 }
 
-// sent is the fields marked serverside that value holds, located by the names a request spells
-// them with.
-func sent(value reflect.Value, at string, found []*huma.ErrorDetail) []*huma.ErrorDetail {
+// sent collects refusal messages for fields marked serverside that value holds, located by the
+// names a request spells them with.
+func sent(value reflect.Value, at string, found []string) []string {
 	switch value.Kind() {
 	case reflect.Pointer, reflect.Interface:
 		if !value.IsNil() {
 			found = sent(value.Elem(), at, found)
 		}
 	case reflect.Slice, reflect.Array:
+		if !hasTaggedFields(value.Type().Elem()) {
+			return found
+		}
 		for i := range value.Len() {
 			found = sent(value.Index(i), at+"["+strconv.Itoa(i)+"]", found)
 		}
 	case reflect.Map:
-		if value.Type().Key().Kind() == reflect.String {
+		if value.Type().Key().Kind() == reflect.String && hasTaggedFields(value.Type().Elem()) {
 			keys := make([]string, 0, value.Len())
 			for _, key := range value.MapKeys() {
 				keys = append(keys, key.String())
@@ -86,6 +102,9 @@ func sent(value reflect.Value, at string, found []*huma.ErrorDetail) []*huma.Err
 			}
 		}
 	case reflect.Struct:
+		if !hasTaggedFields(value.Type()) {
+			return found
+		}
 		for i := range value.NumField() {
 			field := value.Type().Field(i)
 			if !field.IsExported() {
@@ -93,13 +112,12 @@ func sent(value reflect.Value, at string, found []*huma.ErrorDetail) []*huma.Err
 			}
 			where := location(at, field)
 			switch {
-			case !Marked(field):
+			case Marked(field):
+				if isSent(value.Field(i)) {
+					found = append(found, "field "+where+" can only be sent using server-side authentication")
+				}
+			case hasTaggedFields(field.Type):
 				found = sent(value.Field(i), where, found)
-			case isSent(value.Field(i)):
-				found = append(found, &huma.ErrorDetail{
-					Message:  "can only be sent using server-side authentication",
-					Location: where,
-				})
 			}
 		}
 	}

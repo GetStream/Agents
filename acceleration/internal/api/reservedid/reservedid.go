@@ -6,8 +6,6 @@ import (
 	"context"
 	"strings"
 
-	"github.com/danielgtaylor/huma/v2"
-
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/fielderr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
@@ -24,7 +22,7 @@ const Prefix = "!"
 // storing a reserved id on its own writes, but not the token the router signs locally or the
 // call it joins, so the router checks them where they come in.
 func Refuse(field, userID string) (apierr.APIError, bool) {
-	if is(userID) {
+	if isReserved(userID) {
 		return apierr.InvalidRequest(field + " " + message), true
 	}
 	return apierr.APIError{}, false
@@ -32,18 +30,18 @@ func Refuse(field, userID string) (apierr.APIError, bool) {
 
 const message = "may not start with " + Prefix + ": Stream keeps those user ids for itself"
 
-// is reports whether userID is one Stream keeps for itself.
-func is(userID string) bool {
+// isReserved reports whether userID is one Stream keeps for itself.
+func isReserved(userID string) bool {
 	return strings.HasPrefix(strings.TrimSpace(userID), Prefix)
 }
 
-// Problem is Refuse for a Resolve: what is wrong with the user id
-// the request names at field, or nil.
-func Problem(prefix *huma.PathBuffer, field, userID string) *huma.ErrorDetail {
-	if !is(userID) {
+// Check is Refuse for a request's Validate: returns the field error when userID
+// starts with Prefix, or nil.
+func Check(field, userID string) *fielderr.Error {
+	if !isReserved(userID) {
 		return nil
 	}
-	return fielderr.Invalid(prefix, field, message, userID)
+	return fielderr.Invalid(field, message, userID)
 }
 
 // RefuseActingFor refuses a backend's session, run, task or connection made for a user

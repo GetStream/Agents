@@ -12,7 +12,6 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/fielderr"
 	simulationpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/simulations/payload"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/urls"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
@@ -599,13 +598,13 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 // Resolve refuses missing name/hash, retired fields, and any directory setting that breaks a
 // rule no tag can say, before the hash is read.
 func (r *SyncAgentRequest) Resolve(ctx huma.Context, prefix *huma.PathBuffer) []error {
-	found := fielderr.List(
-		fielderr.Blank(prefix, "name", r.Name, "an agent config needs a name"),
-		fielderr.Blank(prefix, "hash", r.Hash, "a hash is required, so a second sync can do nothing"),
+	found := problems(
+		blankProblem(prefix, "name", r.Name, "an agent config needs a name"),
+		blankProblem(prefix, "hash", r.Hash, "a hash is required, so a second sync can do nothing"),
 	)
-	found = append(found, fielderr.List(retiredProblems(prefix, r.Plugins, r.PluginEvents, r.McpServers)...)...)
+	found = append(found, problems(retiredProblems(prefix, r.Plugins, r.PluginEvents, r.McpServers)...)...)
 	if message, ok := syncComplaint(ctx.Context(), *r); !ok {
-		found = append(found, fielderr.Invalid(prefix, "", message, nil))
+		found = append(found, invalid(prefix, "", message, nil))
 	}
 	return found
 }

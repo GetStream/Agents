@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/fielderr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/decisionmodel"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/decisionrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
@@ -92,13 +91,13 @@ func classifyFailed(ctx context.Context, err error) error {
 func (r *ClassifyRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
 	var state *huma.ErrorDetail
 	if text, ok := r.State.(string); r.State == nil || ok && strings.TrimSpace(text) == "" {
-		state = fielderr.Invalid(prefix, "state", "there is nothing to judge", nil)
+		state = invalid(prefix, "state", "there is nothing to judge", nil)
 	}
 	asked, err := decisionRequestOf(*r)
 	if err == nil {
 		err = asked.Validate()
 	}
-	return fielderr.List(state, problemOf(prefix, "questions", err), tagsProblem(prefix, r.Tags))
+	return problems(state, problemOf(prefix, "questions", err), tagsProblem(prefix, r.Tags))
 }
 
 // decisionRequestOf builds the questions through decisionmodel's constructors, which are what keep each

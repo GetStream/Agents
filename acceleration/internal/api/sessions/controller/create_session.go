@@ -103,11 +103,11 @@ func (c CreateSession) refuseCall(ctx context.Context, appID string, request pay
 	return callapp.RefuseOutside(ctx, c.Deps.Sessions(), c.Deps.Store(), c.Deps.Stream(), appID, request.Call.Type, request.Call.Id, acting)
 }
 
-// refuseFloorControl returns the error that refuses a new session for the floor_control or end_of_turn it sent, or nil
-// when the request is fine.
+// refuseFloorControl checks what only this deployment and its chorus-asr server can decide
+// about floor_control; pure input rules ran in CreateSessionInput.Validate.
 func (c CreateSession) refuseFloorControl(ctx context.Context, request payload.CreateSessionRequest) error {
-	failure, refused := agentconfig.SessionFloorRefusal(
-		ctx, c.Deps.AudioFloor(), c.Deps.Logger(), request.FloorControl, request.EndOfTurn,
+	failure, refused := agentconfig.SessionFloorRuntimeRefusal(
+		ctx, c.Deps.AudioFloor(), c.Deps.Logger(), request.FloorControl,
 	)
 	if refused {
 		return failure

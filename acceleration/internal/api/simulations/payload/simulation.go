@@ -3,6 +3,8 @@
 package payload
 
 import (
+	"context"
+	"fmt"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -10,6 +12,13 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/fielderr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+)
+
+const (
+	// maxSimulationVariations and maxSimulationTurns match store's simulation bounds so an
+	// out-of-range request is refused before touching the database.
+	maxSimulationVariations = 10
+	maxSimulationTurns      = 200
 )
 
 type ListSimulationsInput struct{}
@@ -20,6 +29,11 @@ type ListSimulationsOutput struct {
 
 type CreateSimulationInput struct {
 	Body SimulationRequest
+}
+
+// Validate forwards body validation to SimulationRequest, scoping field paths under "body".
+func (in *CreateSimulationInput) Validate(ctx context.Context) error {
+	return fielderr.Prefix("body", in.Body.Validate(ctx))
 }
 
 type CreateSimulationOutput struct {
@@ -37,6 +51,11 @@ type GetSimulationOutput struct {
 type UpdateSimulationInput struct {
 	Id   string `path:"id" doc:"The resource, as returned when it was created."`
 	Body SimulationRequest
+}
+
+// Validate forwards body validation to SimulationRequest, scoping field paths under "body".
+func (in *UpdateSimulationInput) Validate(ctx context.Context) error {
+	return fielderr.Prefix("body", in.Body.Validate(ctx))
 }
 
 type UpdateSimulationOutput struct {
@@ -132,23 +151,33 @@ func (*SimulationRequest) TransformSchema(_ huma.Registry, schema *huma.Schema) 
 	return schema
 }
 
-// Resolve refuses a simulation that cannot be run, before anything is stored. A text of only
+// Validate refuses a simulation that cannot be run, before anything is stored. A text of only
 // spaces counts as blank, because Stored trims it. Whether config_id names an agent config
 // is left to the handler, since only the store can say.
-func (r *SimulationRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
-	var tags *huma.ErrorDetail
+func (r *SimulationRequest) Validate(_ context.Context) error {
+	var tags, variations, maxTurns *fielderr.Error
 	if r.Tags != nil {
 		if err := routing.Tags(*r.Tags).Validate(); err != nil {
-			tags = fielderr.Invalid(prefix, "tags", err.Error(), nil)
+			tags = fielderr.Invalid("tags", err.Error(), nil)
 		}
 	}
+	if r.Variations != nil && (*r.Variations < 0 || *r.Variations > maxSimulationVariations) {
+		variations = fielderr.Invalid("variations",
+			fmt.Sprintf("variations is not between 1 and %d", maxSimulationVariations), *r.Variations)
+	}
+	if r.MaxTurns != nil && (*r.MaxTurns < 0 || *r.MaxTurns > maxSimulationTurns) {
+		maxTurns = fielderr.Invalid("max_turns",
+			fmt.Sprintf("max_turns is not between 1 and %d", maxSimulationTurns), *r.MaxTurns)
+	}
 	return fielderr.List(
-		fielderr.Blank(prefix, "name", r.Name, "a simulation needs a name"),
-		fielderr.Blank(prefix, "config_id", r.ConfigId, "a simulation needs an agent to run against"),
-		fielderr.Blank(prefix, "scenario", r.Scenario, "a simulation needs something to ask"),
-		fielderr.Blank(prefix, "assertion", r.Assertion, "a simulation needs something to check"),
+		fielderr.Blank("name", r.Name, "a simulation needs a name"),
+		fielderr.Blank("config_id", r.ConfigId, "a simulation needs an agent to run against"),
+		fielderr.Blank("scenario", r.Scenario, "a simulation needs something to ask"),
+		fielderr.Blank("assertion", r.Assertion, "a simulation needs something to check"),
+		variations,
+		maxTurns,
 		tags,
-	)
+	).Err()
 }
 
 // SimulationMode is the SimulationMode schema.

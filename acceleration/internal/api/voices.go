@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/fielderr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/voiceid"
@@ -786,7 +785,7 @@ type VoicePreviewRequest struct {
 // Resolve refuses a preview that names no provider.
 func (r *VoicePreviewRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
 	if strings.TrimSpace(r.Provider) == "" {
-		return fielderr.List(fielderr.Invalid(prefix, "provider", "name the provider to hear the voice through", nil))
+		return problems(invalid(prefix, "provider", "name the provider to hear the voice through", nil))
 	}
 	return nil
 }
@@ -804,7 +803,7 @@ type VoiceRequest struct {
 
 // Resolve refuses a voice with no name.
 func (r *VoiceRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
-	return fielderr.List(fielderr.Blank(prefix, "name", r.Name, "a voice needs a name"))
+	return problems(blankProblem(prefix, "name", r.Name, "a voice needs a name"))
 }
 
 // VoiceSample is the VoiceSample schema.
@@ -828,7 +827,7 @@ type VoiceSampleRequest struct {
 // Resolve refuses an empty recording.
 func (r *VoiceSampleRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
 	if len(r.Audio) == 0 {
-		return fielderr.List(fielderr.Invalid(prefix, "audio", "a recording with no audio in it is not a recording", nil))
+		return problems(invalid(prefix, "audio", "a recording with no audio in it is not a recording", nil))
 	}
 	return nil
 }

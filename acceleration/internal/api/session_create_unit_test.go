@@ -14,6 +14,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 )
 
 // A device opens a session on the models, limits, greeting, cost labels and phone line its
@@ -89,7 +90,7 @@ func TestCreateSessionRefusesItsRequestOverHTTP(t *testing.T) {
 	}{
 		`{"llm":"openai/gpt-5"}`:                           {http.StatusForbidden, codeServerSideOnly},
 		`{"timezone":"Mars/Olympus"}`:                      {http.StatusBadRequest, codeInvalidTimezone},
-		`{"llm":"openai/gpt-5","timezone":"Mars/Olympus"}`: {http.StatusBadRequest, codeInvalidTimezone},
+		`{"llm":"openai/gpt-5","timezone":"Mars/Olympus"}`: {http.StatusForbidden, codeServerSideOnly},
 		`{"team":""}`: {http.StatusBadRequest, codeValidationFailed},
 	} {
 		request := httptest.NewRequest(http.MethodPost, "/v1/agents/sessions", strings.NewReader(body))
@@ -233,4 +234,80 @@ func TestAnUnknownTimezoneDoesNotHideTheFieldsThatAreWrong(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, status)
 	require.Equal(t, codeValidationFailed, answered.Error.Code)
 	require.Contains(t, answered.Error.Message, "body.return_url")
+}
+
+// A device sending a server-side field whose value breaks a field rule is told it may not send
+// the field (403 server_side_only), not how to fix a field it cannot use.
+func TestADeviceSendingAnInvalidServerSideFieldIsRefusedServerSideOnly(t *testing.T) {
+	for name, body := range map[string]string{
+		"phone voicemail": `{"phone":{"number":"+15550100","voicemail":{"action":"leave_message"}}}`,
+		"malformed team":  `{"team":"fin:ance"}`,
+		"reserved call":   `{"call":{"type":"default","id":"!anon"},"start_voice":true}`,
+	} {
+		status, answered := sessionCreatedAs(t, t.Context(), body)
+
+		require.Equal(t, http.StatusForbidden, status, name)
+		require.Equal(t, codeServerSideOnly, answered.Error.Code, name)
+	}
+}
+
+// A long unknown timezone is cut to quote.Limit rather than echoed back whole.
+func TestALongUnknownTimezoneIsTruncatedInTheRefusal(t *testing.T) {
+	long := strings.Repeat("Z", quote.Limit*3)
+	status, answered := sessionCreatedAs(t, backendAsking(), `{"timezone":"`+long+`"}`)
+
+	require.Equal(t, http.StatusBadRequest, status)
+	require.Equal(t, codeInvalidTimezone, answered.Error.Code)
+	require.NotContains(t, answered.Error.Message, long)
+	require.Less(t, len(answered.Error.Message), quote.Limit+128)
+}
+
+// The session socket validates start.session against the same OpenAPI schema tags as
+// POST /v1/agents/sessions, so tag violations are refused on the socket too.
+func TestDecodeSocketSessionEnforcesSchemaTags(t *testing.T) {
+	ctx := backendAsking()
+
+	for name, raw := range map[string]string{
+		"negative tool timeout": `{"tools":[{"name":"lookup","timeout_ms":-5}]}`,
+		"bad connector alias":   `{"connector_bindings":[{"name":"INVALID!","connection_id":"c1"}]}`,
+		"too many video frames": `{"video":{"max_frames":99}}`,
+	} {
+		_, failure, refused, malformed := decodeSocketSession(ctx, json.RawMessage(raw))
+
+		require.False(t, malformed, name)
+		require.True(t, refused, name)
+		require.Equal(t, codeValidationFailed, failure.Code, name)
+	}
+
+	_, _, refused, malformed := decodeSocketSession(ctx, nil)
+	require.False(t, malformed)
+	require.False(t, refused, "omitted session defaults to empty")
+
+	_, _, refused, malformed = decodeSocketSession(ctx, json.RawMessage(`123`))
+	require.True(t, malformed, "non-object session is a malformed start frame")
+	require.False(t, refused)
+}
+
+// Pure floor_control and retired end_of_turn rules run in Validate before Handle (and before
+// route-level ErrNoSessions), while a device sending floor_control is still refused 403 first.
+func TestCreateSessionValidatesFloorControlAndEndOfTurnBeforeHandle(t *testing.T) {
+	backend := backendAsking()
+	for body, wants := range map[string]string{
+		`{"floor_control":{"max_wait_ms":1100}}`:                              "floor_control.model is required",
+		`{"floor_control":{"model":"flow-controller","max_wait_ms":800}}`:     "floor_control.max_wait_ms is stream/chorus-asr's",
+		`{"end_of_turn":{"max_wait_ms":1100}}`:                                apierr.ErrEndOfTurn.Message,
+	} {
+		status, answered := sessionCreatedAs(t, backend, body)
+		require.Equal(t, http.StatusBadRequest, status, body)
+		require.Equal(t, string(ErrorTypeInvalidRequest), answered.Error.Code, body)
+		require.Contains(t, answered.Error.Message, wants, body)
+	}
+
+	status, answered := sessionCreatedAs(t, t.Context(), `{"floor_control":{"max_wait_ms":1100}}`)
+	require.Equal(t, http.StatusForbidden, status)
+	require.Equal(t, codeServerSideOnly, answered.Error.Code)
+
+	status, answered = sessionCreatedAs(t, backend, `{"floor_control":{"model":"stream/chorus-asr","max_wait_ms":1100}}`)
+	require.Equal(t, apierr.ErrNoSessions.GetStatus(), status, "valid floor_control reaches deployment checks")
+	require.Equal(t, apierr.ErrNoSessions.Code, answered.Error.Code)
 }

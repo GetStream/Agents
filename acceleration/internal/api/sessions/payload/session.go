@@ -2,16 +2,42 @@
 package payload
 
 import (
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/fielderr"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reservedid"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/returnurl"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/memory"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/scheduling"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
+)
+
+const (
+	// createSessionOperation is the endpoint name the reserved user id switch logs for createSession.
+	createSessionOperation = "CreateSession"
+
+	// teamField is where a refusal of the request's team points.
+	teamField = "team"
 )
 
 // CreateSessionInput is the createSession request.
 type CreateSessionInput struct {
 	Body CreateSessionRequest
+}
+
+// Validate forwards body validation to CreateSessionRequest, scoping field paths under "body".
+func (in *CreateSessionInput) Validate(ctx context.Context) error {
+	return fielderr.Prefix("body", in.Body.Validate(ctx))
 }
 
 // CreateSessionOutput is the createSession response.
@@ -78,9 +104,117 @@ func (*CreateSessionRequest) TransformSchema(_ huma.Registry, s *huma.Schema) *h
 	return s
 }
 
-// Resolve is Check for POST /v1/agents/sessions, with the rules for call.
-func (r *CreateSessionRequest) Resolve(ctx huma.Context, prefix *huma.PathBuffer) []error {
-	return r.Check(ctx.Context(), prefix, r.validateCall(ctx.Context(), prefix)...)
+// Validate checks POST /v1/agents/sessions's body, including the rules for call.
+// It runs after server-side field checks and controller authorization.
+func (r *CreateSessionRequest) Validate(ctx context.Context) error {
+	return r.Check(ctx, r.validateCall())
+}
+
+// Check checks what is wrong with a new session's request: every field that is wrong, all in one
+// fielderr.Errors answer (400 validation_failed), else a timezone nobody knows (400
+// invalid_timezone), else an invalid floor_control or retired end_of_turn (400 invalid_request).
+// extra are field errors found before, listed first: Validate passes the rules for call, and the
+// session socket passes none, as it takes no call.
+//
+// Who may send a field is checked before Check runs (serverside.Refuse and controller.Authorize),
+// so a device is refused with 403 before field rules run on fields it may not send.
+func (r *CreateSessionRequest) Check(ctx context.Context, extra ...*fielderr.Error) error {
+	found := append(fielderr.List(extra...), r.validateFields(ctx)...)
+	if len(found) > 0 {
+		return found
+	}
+	if zone := schema.Value(r.Timezone); zone != "" {
+		if _, err := scheduling.LoadZone(zone); err != nil {
+			return apierr.InvalidTimezone("timezone: " + err.Error())
+		}
+	}
+	if r.EndOfTurn != nil {
+		return apierr.ErrEndOfTurn
+	}
+	if err := r.FloorControl.Validate(); err != nil {
+		return apierr.InvalidRequest(err.Error())
+	}
+	return nil
+}
+
+// validateFields lists every field of the request that is wrong.
+func (r *CreateSessionRequest) validateFields(ctx context.Context) fielderr.Errors {
+	var errs fielderr.Errors
+	// The same rules as createAuthorization's, since it is the same attempt that seals it.
+	if returnURL := schema.Value(r.ReturnUrl); returnURL != "" {
+		if err := returnurl.Check(returnURL); err != nil {
+			errs = append(errs, *fielderr.Invalid("return_url", err.Error(), nil))
+		}
+	}
+	if plan := r.Phone; plan != nil && plan.Voicemail != nil &&
+		plan.Voicemail.Action == VoicemailActionLeaveMessage && strings.TrimSpace(schema.Value(plan.Voicemail.Message)) == "" {
+		errs = append(errs, *fielderr.Invalid("phone.voicemail.message", "is required to leave a message", nil))
+	}
+	if team := r.Team; team != nil {
+		if err := usage.CheckTeam(*team); err != nil {
+			errs = append(errs, *fielderr.Invalid(teamField,
+				fmt.Sprintf("is not 1 to %d letters, digits, _ . and -", usage.MaxTeamLength), *team))
+		} else if signed := routing.AttributionFrom(ctx).Team(); signed != "" && signed != *team {
+			errs = append(errs, *fielderr.Invalid(teamField,
+				fmt.Sprintf("is not the team %q the token was signed for, which the session is counted under", signed), *team))
+		}
+	}
+	for _, named := range []struct{ field, userID string }{
+		{"user_id", schema.Value(r.UserId)},
+		{"agent_id", schema.Value(r.AgentId)},
+		{"memory.user_id", memoryUserID(r.Memory)},
+	} {
+		if err := reservedid.Check(named.field, named.userID); err != nil {
+			errs = append(errs, *err)
+		}
+	}
+	if r.Memory != nil && r.Memory.Filter != nil {
+		for _, label := range slices.Sorted(maps.Keys(*r.Memory.Filter)) {
+			if memory.Reserved(label) {
+				errs = append(errs, *fielderr.Invalid("memory.filter", "may not name "+label+", which the router writes", nil))
+			}
+		}
+	}
+	if err := reservedid.Check("call.id", callAgentID(*r)); err != nil && reservedid.Applies(ctx, createSessionOperation) {
+		errs = append(errs, *err)
+	}
+	return errs
+}
+
+// validateCall reports what is wrong with the call in a backend's request. Only POST
+// /v1/agents/sessions runs it: the session socket takes no call and answers one with
+// errSocketCall.
+func (r *CreateSessionRequest) validateCall() *fielderr.Error {
+	if r.Call == nil {
+		return nil
+	}
+	var msg string
+	switch {
+	case r.Phone != nil:
+		msg = "cannot be sent with phone: leave call out of a phone session"
+	case !schema.Value(r.StartVoice):
+		msg = "needs start_voice set to true"
+	default:
+		return nil
+	}
+	return fielderr.Invalid("call", msg, nil)
+}
+
+// callAgentID is the call id a voice session is keyed under as its agent id, when it names no
+// agent id of its own (Spec.KeyedAgentID), and empty otherwise.
+func callAgentID(request CreateSessionRequest) string {
+	if request.Call == nil || schema.Value(request.AgentId) != "" {
+		return ""
+	}
+	return request.Call.Id
+}
+
+// memoryUserID is the user id a session's memory names, empty when it names none.
+func memoryUserID(memory *SessionMemory) string {
+	if memory == nil {
+		return ""
+	}
+	return schema.Value(memory.UserId)
 }
 
 // SessionConnectorBinding is the connection a session uses for one of its config's connector

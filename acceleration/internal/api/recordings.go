@@ -14,7 +14,6 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/fielderr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -35,16 +34,16 @@ var errNoRecordingStore = notConfigured("recordings are not available: no databa
 
 // Resolve refuses what a transcription request may not hold, before it is queued.
 func (r *TranscriptionRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
-	return fielderr.List(topLevelModelProblem(prefix, r.Model), tagsProblem(prefix, r.Tags))
+	return problems(topLevelModelProblem(prefix, r.Model), tagsProblem(prefix, r.Tags))
 }
 
 // Resolve refuses what a speech request may not hold, before it is queued.
 func (r *SpeechRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
 	var text *huma.ErrorDetail
 	if strings.TrimSpace(r.Text) == "" {
-		text = fielderr.Invalid(prefix, "text", "there is nothing to say", nil)
+		text = invalid(prefix, "text", "there is nothing to say", nil)
 	}
-	return fielderr.List(topLevelModelProblem(prefix, r.Model), text, tagsProblem(prefix, r.Tags))
+	return problems(topLevelModelProblem(prefix, r.Model), text, tagsProblem(prefix, r.Tags))
 }
 
 // recordingDeadline bounds one job. Transcription runs far faster than real time, but a
