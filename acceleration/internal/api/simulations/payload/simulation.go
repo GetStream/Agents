@@ -7,7 +7,9 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/fielderr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 )
 
 type ListSimulationsInput struct{}
@@ -128,6 +130,25 @@ func (*SimulationRequest) TransformSchema(_ huma.Registry, schema *huma.Schema) 
 	schema.Properties["max_turns"].Format = ""
 	schema.Properties["variations"].Format = ""
 	return schema
+}
+
+// Resolve refuses a simulation that cannot be run, before anything is stored. A text of only
+// spaces counts as blank, because Stored trims it. Whether config_id names an agent config
+// is left to the handler, since only the store can say.
+func (r *SimulationRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	var tags *huma.ErrorDetail
+	if r.Tags != nil {
+		if err := routing.Tags(*r.Tags).Validate(); err != nil {
+			tags = fielderr.Invalid(prefix, "tags", err.Error(), nil)
+		}
+	}
+	return fielderr.List(
+		fielderr.Blank(prefix, "name", r.Name, "a simulation needs a name"),
+		fielderr.Blank(prefix, "config_id", r.ConfigId, "a simulation needs an agent to run against"),
+		fielderr.Blank(prefix, "scenario", r.Scenario, "a simulation needs something to ask"),
+		fielderr.Blank(prefix, "assertion", r.Assertion, "a simulation needs something to check"),
+		tags,
+	)
 }
 
 // SimulationMode is the SimulationMode schema.
