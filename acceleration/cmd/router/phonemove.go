@@ -48,7 +48,7 @@ func runPhone(args []string, settings config.Config, logger *slog.Logger) error 
 		}
 		defer pgStore.Close()
 		defer closeDataKeys()
-		return moveTwilioNumbers(ctx, args[1:], service, os.Stdout)
+		return moveTwilioNumbers(ctx, args[1:], service, settings.RegionPublicURL != "", os.Stdout)
 	}
 	return fmt.Errorf("unknown phone command %q\n\n%s", args[0], phoneUsage)
 }
@@ -90,8 +90,8 @@ func numberMover(ctx context.Context, settings config.Config, logger *slog.Logge
 }
 
 // moveTwilioNumbers runs router phone move-twilio on service, writing a line a number to out.
-// A line names the number and its app only.
-func moveTwilioNumbers(ctx context.Context, args []string, service *phone.Service, out io.Writer) error {
+// A line names the number and its app only. regional is a router with a URL of its region's own.
+func moveTwilioNumbers(ctx context.Context, args []string, service *phone.Service, regional bool, out io.Writer) error {
 	flags := flag.NewFlagSet("phone move-twilio", flag.ContinueOnError)
 	apply := flags.Bool("apply", false, "point the numbers at the webhook and set their trunks' addresses")
 	one := flags.String("one", "", "only this number, in E.164")
@@ -109,6 +109,11 @@ func moveTwilioNumbers(ctx context.Context, args []string, service *phone.Servic
 			return fmt.Errorf("--app is a Stream app id, not %q", *app)
 		}
 		move.App = &pin
+	}
+	// The run reads the numbers of every app, and each app's numbers belong in that app's region.
+	if regional && *apply && move.App == nil {
+		return errors.New("--apply moves the numbers of every app to this region's URL (ROUTER_REGION_PUBLIC_URL): " +
+			"name one app with --app, and run it in that app's region")
 	}
 
 	counted := map[phone.Move]int{}

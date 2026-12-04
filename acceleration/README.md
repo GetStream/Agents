@@ -2006,9 +2006,9 @@ With `region_public_url` set, a placed call's status, machine and answer URLs st
 does the voice URL of a Twilio number attached in this region. A number already on the webhook at
 `public_url` stays there when its program attaches it again. The router takes a Twilio signature
 over either URL, so numbers attached before keep working. To move an app's numbers to its region's
-URL, run `router phone move-twilio --apply --app <id>` in that app's region. Without `--app` the
-command moves every app's numbers to the region it runs in (see
-[Transcripts, memory and phone](#transcripts-memory-and-phone)). Everything else stays on
+URL, run `router phone move-twilio --apply --app <id>` in that app's region. The command refuses
+`--apply` without `--app` here, because it would move every app's numbers to the region it runs in
+(see [Transcripts, memory and phone](#transcripts-memory-and-phone)). Everything else stays on
 `public_url`: the app's Stream call hook (one for every region, so each event arrives once),
 connector OAuth and the registrar's reports. The router does not start with `region_public_url`
 and no `public_url`. When `region_public_url` is not set, vendors get `public_url`, as before.
@@ -3022,8 +3022,8 @@ that is unset.
 
 With `ROUTER_REGION_PUBLIC_URL` set, it moves numbers to the webhook on that URL. This includes the
 numbers already on the `ROUTER_PUBLIC_URL` webhook. The run reads the numbers of every app, so
-without `--app` it points all of them at the one region it runs in. In a deployment with several
-regions, run it with `--app <id>` for each app, in that app's region.
+with that URL set it refuses `--apply` without `--app`: run it with `--app <id>` for each app, in
+that app's region.
 
 A Twilio number's Stream trunk takes calls only from Twilio's signalling addresses (`signalling`
 under `twilio` in `internal/phone/phone.yaml`) and still asks for its password. A trunk made now

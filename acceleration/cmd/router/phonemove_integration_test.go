@@ -568,7 +568,7 @@ func (s *PhoneMoveSuite) TestARunWhoseNumbersCannotBeReadFails() {
 	s.Require().NoError(closed.Close())
 
 	var out bytes.Buffer
-	err = moveTwilioNumbers(s.ctx, []string{"--apply"}, s.serviceOn(closed, s.ready()), &out)
+	err = moveTwilioNumbers(s.ctx, []string{"--apply"}, s.serviceOn(closed, s.ready()), false, &out)
 
 	s.ErrorContains(err, "attached numbers")
 	s.Empty(s.twilio.asked())
@@ -612,6 +612,10 @@ func (s *PhoneMoveSuite) TestTheCommandRunsTheChecksOnTheRoutersConfig() {
 	err = dispatchCommand("phone", []string{"move-twilio"}, settings, slog.New(slog.DiscardHandler))
 	s.ErrorContains(err, "ROUTER_PUBLIC_URL")
 
+	settings.RegionPublicURL = "https://region-1.router.example.test"
+	err = dispatchCommand("phone", []string{"move-twilio", "--apply"}, settings, slog.New(slog.DiscardHandler))
+	s.ErrorContains(err, "--app", "a region's own URL needs an app named")
+
 	settings.RegionPublicURL = "http://region-1.router.example.test"
 	err = dispatchCommand("phone", []string{"move-twilio"}, settings, slog.New(slog.DiscardHandler))
 	s.ErrorContains(err, "must be an https address", "the region's own URL is the one checked")
@@ -620,25 +624,49 @@ func (s *PhoneMoveSuite) TestTheCommandRunsTheChecksOnTheRoutersConfig() {
 	s.ErrorContains(dispatchCommand("phone", []string{"move"}, settings, nil), `unknown phone command "move"`)
 }
 
-// With a region's own URL, a number on the public URL's webhook is moved to the webhook on the
-// region's URL. The run moves every number it reads to the region it runs in, whatever app the
-// number is in, so a deployment with several regions runs it with --app in each app's region.
-// A second run moves nothing.
+// With a region's own URL, a number of the app named on the public URL's webhook is moved to the
+// webhook on the region's URL. A second run moves nothing.
 func (s *PhoneMoveSuite) TestARegionsOwnURLMovesANumberOnThePublicWebhookThere() {
 	number := s.attachedEarlier()
+	_, err := s.store.GlobalDB().ExecContext(s.ctx, "UPDATE phone_numbers SET stream_app_pk = 4242 WHERE e164 = ?", number)
+	s.Require().NoError(err)
 	s.twilio.point(number, moveTestHookURL, http.MethodPost)
 	regional := s.ready().with(func(m *moverSettings) { m.callbackURL = "https://region-1.router.example.test" })
 
-	out, err := s.move(regional, "--apply")
+	out, err := s.move(regional, "--apply", "--app", "4242")
 
 	s.Require().NoError(err)
-	s.Contains(out, number+"\tapp deployment\tmoved\t")
+	s.Contains(out, number+"\tapp 4242\tmoved\t")
 	s.Equal("https://region-1.router.example.test/v1/phone/hooks/twilio", s.twilio.voiceURL(number))
 
-	again, err := s.move(regional, "--apply")
+	again, err := s.move(regional, "--apply", "--app", "4242")
 
 	s.Require().NoError(err)
-	s.Contains(again, number+"\tapp deployment\talready moved\t")
+	s.Contains(again, number+"\tapp 4242\talready moved\t")
+}
+
+// The run reads the numbers of every app, so with a region's own URL and no --app it would move
+// every app's numbers to the one region it runs in. It is refused before Twilio is asked anything,
+// --one included, and a dry run still lists them.
+func (s *PhoneMoveSuite) TestApplyInARegionWithoutAnAppIsRefused() {
+	number := s.attachedEarlier()
+	s.twilio.point(number, moveTestHookURL, http.MethodPost)
+	s.twilio.forget()
+	regional := s.ready().with(func(m *moverSettings) { m.callbackURL = "https://region-1.router.example.test" })
+
+	for _, args := range [][]string{{"--apply"}, {"--apply", "--one", number}} {
+		out, err := s.move(regional, args...)
+
+		s.ErrorContains(err, "--app", args)
+		s.Empty(out, args)
+		s.Empty(s.twilio.asked(), args)
+		s.Equal(moveTestHookURL, s.twilio.voiceURL(number), args)
+	}
+
+	out, err := s.move(regional)
+
+	s.Require().NoError(err)
+	s.Contains(out, number+"\tapp deployment\twould move\t")
 }
 
 // releaseAll gives back every number an earlier test or subtest left held.
@@ -650,7 +678,7 @@ func (s *PhoneMoveSuite) releaseAll() {
 // move runs router phone move-twilio with args on a service with settings.
 func (s *PhoneMoveSuite) move(settings moverSettings, args ...string) (string, error) {
 	var out bytes.Buffer
-	err := moveTwilioNumbers(s.ctx, args, s.service(settings), &out)
+	err := moveTwilioNumbers(s.ctx, args, s.service(settings), settings.callbackURL != "", &out)
 	return out.String(), err
 }
 
