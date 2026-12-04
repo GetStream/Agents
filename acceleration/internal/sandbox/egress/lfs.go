@@ -33,10 +33,11 @@ var (
 
 // onlyDownloads says whether r is one Git LFS batch request that asks to download, or why not.
 // It reads the body and puts back the same bytes, so the host gets them as the sandbox sent them.
-// Each check refuses a request whose operation the host could read another way than the proxy:
-// from the URL, another media type or charset, a content coding, a member the proxy does not
-// read, or a key sent twice.
-func onlyDownloads(r *http.Request) error {
+// release gives back the body's share of the budget of kept bodies; it runs once the request has
+// gone to the host. Each check refuses a request whose operation the host could read another way
+// than the proxy: from the URL, another media type or charset, a content coding, a member the
+// proxy does not read, or a key sent twice.
+func onlyDownloads(r *http.Request, release func()) error {
 	if r.URL.RawQuery != "" {
 		return errors.New("an LFS batch POST with a URL query")
 	}
@@ -54,7 +55,7 @@ func onlyDownloads(r *http.Request) error {
 	}
 	// A body cut short is checked as far as it came, and the host gets those bytes.
 	body, _ := io.ReadAll(io.LimitReader(r.Body, maxLFSBody+1))
-	keep(r, body, nil)
+	keep(r, body, release)
 	switch {
 	case len(body) > maxLFSBody:
 		return errors.New("an LFS batch POST over the size the proxy reads")

@@ -133,6 +133,7 @@ TABLE agent_sessions
     state text NOT NULL
     stream_app_pk bigint
     superseded_at timestamp with time zone
+    tags jsonb
     team text NOT NULL DEFAULT ''::text
     title text NOT NULL DEFAULT ''::text
     tool_timeout_ms integer

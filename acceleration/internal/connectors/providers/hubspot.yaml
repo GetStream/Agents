@@ -52,7 +52,7 @@ client:
 # No identity, capture or refresh policy: «OAuth access tokens expire after a set period»
 # ([setup]) and nothing more. # unverified
 # So refresh.rotating is left unset, which is unknown.
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
     # The tools that only read, from «Available tools» in [setup] (opened again 2026-11-05; 32

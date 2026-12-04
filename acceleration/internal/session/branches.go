@@ -384,7 +384,7 @@ func (s *Session) branch(ctx context.Context, id, responseID, text, clientID str
 	if err != nil {
 		return Branched{}, stack.Wrap(err)
 	}
-	s.broadcast(receipt)
+	s.events.Publish(receipt)
 
 	branched := Branched{CommandReceipt: receipt, ParentResponseID: turn.ParentResponseID, QuestionResponseID: turn.QuestionResponseID,
 		RewoundTo: RewoundTo{MessageID: rewind.MessageID, Inclusive: rewind.Inclusive}, Rewound: outcome.Rewound}

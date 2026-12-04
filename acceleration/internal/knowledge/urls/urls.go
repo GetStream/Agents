@@ -49,12 +49,6 @@ const (
 	// againSuffix names the one read queued behind a read already under way, which may have
 	// fetched the page before the read was asked for again.
 	againSuffix = ":again"
-	// indexTimeout is past the crawler's own timeout, so a slow read fails as the
-	// crawler's error rather than as the task being cut off.
-	indexTimeout = 2 * time.Minute
-	// maxRetry is how many more times a read that failed is tried before the page is
-	// marked failed.
-	maxRetry = 3
 	// concurrency is how many pages are read at once.
 	concurrency = 4
 	// sweep is how often pages are looked over for one due a refresh, unless

@@ -219,7 +219,7 @@ func (s *Server) chatChannelSession(ctx context.Context, origin hookOrigin, conf
 	spec.PersistConversation = true
 	spec.ConversationID, spec.Dispatched = cid, true
 	spec.AgentID = config.ID
-	spec.Attribution = chatHookAttribution(config.CustomerID, event)
+	spec.Attribution = chatHookAttribution(event)
 	opening := conversation.RouterOpensDispatched(ctx, cid)
 	if config.AnswersOnlyMentionsIn(event.ChannelType) {
 		// What was written since the last reply without mentioning the agent was never answered:

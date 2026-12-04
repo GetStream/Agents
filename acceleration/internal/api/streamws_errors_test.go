@@ -89,7 +89,7 @@ func errorFrames(t *testing.T, failure error) map[string]string {
 			return writeTTS(out, tts.Error{SynthesisID: "s1", Err: failure, Context: "stream"}, nil)
 		}),
 		"sts": sentOver(t, func(out *socket) error {
-			return writeSTS(out, sts.Error{ResponseID: "r1", Err: failure, Context: "stream"})
+			return writeSTS(out, sts.Error{ResponseID: "r1", Err: failure, Context: "stream"}, nil)
 		}),
 	}
 }

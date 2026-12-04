@@ -604,6 +604,9 @@ from .sync_agent_request_plugin_events_item import SyncAgentRequestPluginEventsI
 from .sync_agent_request_plugins_item_type_1 import SyncAgentRequestPluginsItemType1
 from .sync_agent_request_tags import SyncAgentRequestTags
 from .sync_agent_result import SyncAgentResult
+from .sync_change import SyncChange
+from .sync_change_action import SyncChangeAction
+from .sync_change_kind import SyncChangeKind
 from .tag_key_summary import TagKeySummary
 from .tag_stats_bucket import TagStatsBucket
 from .tag_value_summary import TagValueSummary
@@ -1287,6 +1290,9 @@ __all__ = (
     "SyncAgentRequestPluginsItemType1",
     "SyncAgentRequestTags",
     "SyncAgentResult",
+    "SyncChange",
+    "SyncChangeAction",
+    "SyncChangeKind",
     "TagKeySummary",
     "TagStatsBucket",
     "TagValueSummary",

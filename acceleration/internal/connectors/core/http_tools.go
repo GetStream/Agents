@@ -12,7 +12,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
 
-// SourceKindHTTP is the sources[].kind of the http source: the tools are the ones the manifest
+// SourceKindHTTP is the tool_sources[].kind of the http source: the tools are the ones the manifest
 // lists (SourceRule.HTTPTools), each one HTTP request to the source's endpoint.
 const SourceKindHTTP = "http"
 
@@ -111,7 +111,7 @@ func CheckHTTPSource(source SourceRule) error {
 	var errs []error
 	checkHTTPSource(func(field, format string, args ...any) {
 		errs = append(errs, fmt.Errorf("%s: %s", field, fmt.Sprintf(format, args...)))
-	}, "sources[http]", source)
+	}, "tool_sources[http]", source)
 	if len(errs) > 0 {
 		return stack.Wrap(errors.Join(errs...))
 	}

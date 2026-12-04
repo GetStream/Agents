@@ -65,7 +65,7 @@ func (s *ConnectorSealerSuite) TestProxyStartsWithoutAKEKWhenConnectorsAreOff() 
 	s.Require().NoError(err)
 	s.Nil(sealer)
 
-	_, err = newAuthenticator(s.T().Context(), s.settings, nil, sealer, slog.New(slog.DiscardHandler))
+	_, err = newAuthenticator(s.settings, nil, sealer, slog.New(slog.DiscardHandler))
 	s.NoError(err)
 }
 
@@ -704,7 +704,7 @@ func (s *ConnectorSealerSuite) TestAnAPIKeyStartUnwrapsTheKeyOnce() {
 
 	secrets, err := newSecretSealer(s.T().Context(), s.settings)
 	s.Require().NoError(err)
-	authenticator, err := newAuthenticator(s.T().Context(), s.settings, configs, secrets, slog.New(slog.DiscardHandler))
+	authenticator, err := newAuthenticator(s.settings, configs, secrets, slog.New(slog.DiscardHandler))
 	s.Require().NoError(err)
 	s.NotNil(authenticator)
 	s.Equal(int64(1), fake.decrypts.Load())
@@ -717,7 +717,7 @@ func (s *ConnectorSealerSuite) TestAnAPIKeyStartWithoutTheKeyringUnwrapsNothing(
 	configs := s.apiKeyConfigs()
 	s.T().Setenv("ROUTER_AUTH_KEK_V1_WRAPPED", fake.kms.wrap("first-key", "router-kek-v1"))
 
-	_, err := newAuthenticator(s.T().Context(), s.settings, configs, nil, slog.New(slog.DiscardHandler))
+	_, err := newAuthenticator(s.settings, configs, nil, slog.New(slog.DiscardHandler))
 	s.EqualError(err, "auth.mode=api_key needs a key encryption keyring to seal the secrets it holds: "+
 		"set ROUTER_DEV_KEK on a laptop or in CI (once, to any random string such as `openssl rand -hex 32`, kept for good; compose reads it from .env), or ROUTER_AUTH_KEK_V1_WRAPPED with auth.kms_key "+
 		"(ROUTER_AUTH_KMS_KEY) on a hosted router")
@@ -729,7 +729,7 @@ func (s *ConnectorSealerSuite) TestAnAPIKeyStartWithoutAKeyIsRefusedAsBefore() {
 
 	secrets, err := newSecretSealer(s.T().Context(), s.settings)
 	s.Require().NoError(err)
-	_, err = newAuthenticator(s.T().Context(), s.settings, configs, secrets, slog.New(slog.DiscardHandler))
+	_, err = newAuthenticator(s.settings, configs, secrets, slog.New(slog.DiscardHandler))
 	s.EqualError(err, "auth.mode=api_key needs a key encryption keyring to seal the secrets it holds: "+
 		"set ROUTER_DEV_KEK on a laptop or in CI (once, to any random string such as `openssl rand -hex 32`, kept for good; compose reads it from .env), or ROUTER_AUTH_KEK_V1_WRAPPED with auth.kms_key "+
 		"(ROUTER_AUTH_KMS_KEY) on a hosted router")
@@ -741,7 +741,7 @@ func (s *ConnectorSealerSuite) TestAnAPIKeyStartWithTheDevKEKAuthenticates() {
 
 	secrets, err := newSecretSealer(s.T().Context(), s.settings)
 	s.Require().NoError(err)
-	authenticator, err := newAuthenticator(s.T().Context(), s.settings, configs, secrets, slog.New(slog.DiscardHandler))
+	authenticator, err := newAuthenticator(s.settings, configs, secrets, slog.New(slog.DiscardHandler))
 	s.Require().NoError(err)
 	s.NotNil(authenticator)
 }

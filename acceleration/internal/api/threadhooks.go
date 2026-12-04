@@ -191,7 +191,7 @@ func (s *Server) answerHosted(ctx context.Context, origin hookOrigin, cid, custo
 	// texting line, which no model is told. So each person goes under "Speaker N". The people in
 	// a channel of a type an agent config answers in are the customer's own Stream users, whom a
 	// tool may need to name: each goes under their name and user id (agent.WithWriter).
-	attributed := routing.WithAttribution(context.WithoutCancel(ctx), chatHookAttribution(customer, event))
+	attributed := routing.WithAttribution(context.WithoutCancel(ctx), chatHookAttribution(event))
 	written := agent.WithAuthor(attributed, event.Message.User.ID)
 	if event.ChannelType != chatlog.ChannelType {
 		written = agent.WithWriter(attributed, event.Message.User.ID, conversation.AuthorName(event.Message.User.Name))
@@ -365,7 +365,7 @@ func (s *Server) threadSession(ctx context.Context, origin hookOrigin, thread st
 		return nil, errors.New("the customer no longer writes in the app the hook came from")
 	}
 	spec := threadSpec(config, thread)
-	spec.Attribution = chatHookAttribution(thread.CustomerID, event)
+	spec.Attribution = chatHookAttribution(event)
 	if person, personal := threadPerson(thread); personal && event.Message.User.ID == person {
 		spec.ThreadPerson, spec.ThreadChannel, spec.ThreadDelivery = person, thread.ChannelID, personalThreads[thread.ConnectorID]
 	}

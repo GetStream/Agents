@@ -42,9 +42,11 @@ class Connector:
                 it is reconnected.
             schemes (list[str] | None): How a connection may authenticate, such as oauth2_code.
             scopes (list[str] | None): The scopes a consent asks for.
-            sources (list[ConnectorSource]): How the connector's tools are reached, one entry per source, by kind only:
-                never a URL, a path or a credential. A custom connector made from an endpoint is mcp, one made from http is
-                http.
+            sources (list[ConnectorSource]): Deprecated: use tool_sources, which has the same value. This old name will be
+                removed.
+            tool_sources (list[ConnectorSource] | Unset): How the connector's tools are reached, one entry per source, by
+                kind only: never a URL, a path or a credential. A custom connector made from an endpoint is mcp, one made from
+                http is http.
             category (str | Unset):
             description (str | Unset):
             redirect_uri (str | Unset): The redirect URI an OAuth client registered for this connector has to list: where
@@ -69,6 +71,7 @@ class Connector:
     schemes: list[str] | None
     scopes: list[str] | None
     sources: list[ConnectorSource]
+    tool_sources: list[ConnectorSource] | Unset = UNSET
     category: str | Unset = UNSET
     description: str | Unset = UNSET
     redirect_uri: str | Unset = UNSET
@@ -121,6 +124,13 @@ class Connector:
             sources_item = sources_item_data.to_dict()
             sources.append(sources_item)
 
+        tool_sources: list[dict[str, Any]] | Unset = UNSET
+        if not isinstance(self.tool_sources, Unset):
+            tool_sources = []
+            for tool_sources_item_data in self.tool_sources:
+                tool_sources_item = tool_sources_item_data.to_dict()
+                tool_sources.append(tool_sources_item)
+
         category = self.category
 
         description = self.description
@@ -154,6 +164,8 @@ class Connector:
                 "sources": sources,
             }
         )
+        if tool_sources is not UNSET:
+            field_dict["tool_sources"] = tool_sources
         if category is not UNSET:
             field_dict["category"] = category
         if description is not UNSET:
@@ -251,6 +263,15 @@ class Connector:
 
             sources.append(sources_item)
 
+        _tool_sources = d.pop("tool_sources", UNSET)
+        tool_sources: list[ConnectorSource] | Unset = UNSET
+        if _tool_sources is not UNSET:
+            tool_sources = []
+            for tool_sources_item_data in _tool_sources:
+                tool_sources_item = ConnectorSource.from_dict(tool_sources_item_data)
+
+                tool_sources.append(tool_sources_item)
+
         category = d.pop("category", UNSET)
 
         description = d.pop("description", UNSET)
@@ -285,6 +306,7 @@ class Connector:
             schemes=schemes,
             scopes=scopes,
             sources=sources,
+            tool_sources=tool_sources,
             category=category,
             description=description,
             redirect_uri=redirect_uri,

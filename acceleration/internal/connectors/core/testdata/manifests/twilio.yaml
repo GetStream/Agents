@@ -17,6 +17,6 @@ endpoints:
 schemes: [basic]
 # Operations (Messages.json, form bodies) are the http source's own data, not this schema:
 # row 9; T25 in acceleration/docs/connectors/subtasks.md.
-sources:
+tool_sources:
   - kind: http
     endpoint: api_base

@@ -36,7 +36,9 @@ func (Delegated) isHarnessEvent() {}
 type ToolRequested struct {
 	// TurnID is the reply the call was made in.
 	TurnID string
-	Call   llm.ToolCall
+	// Round is the batch of calls a speech-to-speech model made this one in (sts.ToolCall).
+	Round string
+	Call  llm.ToolCall
 	// Tool is the tool as the reply was offered it: what the call is checked against, its
 	// approval included, until it settles, whatever the tools are changed to meanwhile.
 	Tool Tool
