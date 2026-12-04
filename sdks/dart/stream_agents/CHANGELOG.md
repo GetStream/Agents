@@ -2,6 +2,9 @@
 
 💥 Breaking
 
+- `VoiceState` and `VoiceSession.state` are removed: `VoiceSession` has `call`, `isMuted`,
+  `isCameraEnabled` and `failure`, each a `LiveValue` of its own. `voice.call` was the call and
+  is now a `LiveValue`: read `voice.call.value`, and `voice.call.value != null` for `isJoined`.
 - `TurnUI` says whether the model is still writing it with `isStreaming`, rather than a
   `status` string: `ui.status == 'streaming'` is now `ui.isStreaming`, and the constructor takes
   `isStreaming:` in place of `status:`. `toWireJson()` is the `customData` getter, the map a
@@ -78,7 +81,7 @@
 - Every `failure` the SDK publishes is an `AgentsException`. `Conversation.failure` is an
   `AgentsException?` holding a `ReportedException`, rather than the `error` frame's text: read
   `failure.message` for a person, and branch on its `code` (`prompt_injection`, `invalid_image`)
-  and `context` (`stt`, `llm`, `tts`, `edge`). `VoiceState.failure` is an `AgentsException?`
+  and `context` (`stt`, `llm`, `tts`, `edge`). `VoiceSession.failure` is an `AgentsException?`
   rather than an `Object?`: what Stream Video, the microphone or the camera threw is a
   `TransportException` with it as `cause`.
 - `CallFailure` is now `CallFailedException`, an `AgentsException`: a call Stream Video would not
@@ -104,7 +107,7 @@
   `ConfigurationException` (or `AgentsException`) there instead.
 - `VoiceSession.join` no longer throws its refusals: no user set, no Stream key and no client
   handed over, a video client connected as somebody else or one let go while it opens, and a
-  join after `leave` or `end` or once the session ended each set `VoiceState.failure` to a
+  join after `leave` or `end` or once the session ended each set `VoiceSession.failure` to a
   `ConfigurationException`. `join` threw a `StateError` or an `ArgumentError` for the first
   ones, and published a `StateError` for the last.
 - `AgentSession.connection` is removed, and with it `Connection`, `NotStarted`, `Connected` and
@@ -149,6 +152,10 @@
 - The package depends on `connectivity_plus` (`^7.0.0`), which Stream Video already brought, to
   hear the device lose its network. On Android it needs `ACCESS_NETWORK_STATE`, which the
   README already lists.
+- `VoiceSession.leave` and `end` keep `isMuted` as it was. In 0.8.0 they set it to false.
+- A `VoiceSession` join that works clears `failure`. In 0.8.0 it set it to the session's failure.
+- A `VoiceSession` mute or camera change that works leaves `failure` as it is. In 0.8.0 it set it
+  to the session's failure.
 - A line the agent says as written, a call's greeting above all, is its turn in `conversation`,
   finished. It was left out, so a call's transcript began with the person's answer. One cut off
   before any of it was heard, as when the voice refused it, is taken back out.

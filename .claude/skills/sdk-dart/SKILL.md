@@ -46,7 +46,7 @@ type goes in its area's barrel.
   `connectivity_plus`), and runs without either: with no binding, as in a test of core or a
   background isolate, nothing is heard. `dart:io` stays out of `lib/`, so it runs on the web:
   `package:http` and `package:web_socket` pick the platform themselves.
-- `rtc` keeps Stream Video's types out of `core`. `VoiceState.call` is the one Stream type it
+- `rtc` keeps Stream Video's types out of `core`. `VoiceSession.call` is the one Stream type it
   exposes, because rendering video needs it.
 - **No conversation views.** The views are Stream Chat's AI components,
   `stream_chat_flutter_ai`, which the app adds itself, as the Swift SDK leaves them to
@@ -104,7 +104,7 @@ id.
   `streamCredentials()`. `Backend.checkConnectedAs` refuses a client handed over that is
   connected as somebody other than the user set, or still connected once no user is set, with a
   `ConfigurationException`; `session.chat()` throws it and `VoiceSession.join()` publishes it in
-  `VoiceState.failure`, rather than at hand-over, since the user can change after it. `join()`
+  `VoiceSession.failure`, rather than at hand-over, since the user can change after it. `join()`
   throws no refusal, since an app calls it unawaited.
 - Chat connects `stream.User(id, name, image)` and video `User.regular(userId, name, image)`,
   so both show the user's name and picture.
@@ -246,7 +246,7 @@ Which to throw (agreed 2026-12-01):
 - A `StateError` for a call order that is always wrong: a router request before `setUser`, a
   command before `start()` or on an unwatched session. Stream Chat and Video with no key or no
   user are a `ConfigurationException` instead, as in Swift and Kotlin.
-- Every published `failure` (`AgentSession`, `Conversation`, `VoiceState`) is an
+- Every published `failure` (`AgentSession`, `Conversation`, `VoiceSession`) is an
   `AgentsException?`. `AgentsException.reporting(error)` (`@internal`) is the one mapping: an
   `AgentsException` as it is, anything else a `TransportException` holding it.
 
@@ -304,8 +304,8 @@ by `close()` when the SDK made it) and mints guests itself (`Backend.guest`), wh
 ## Views
 
 The SDK ships no widgets, as Swift and Kotlin ship no views: the call's controls and its video
-are the app's, drawn over `voice.state` and `VoiceState.call`. A conversation is shown with
-Stream Chat's AI components, and
+are the app's, drawn over `voice.isMuted`, `voice.isCameraEnabled`, `voice.failure` and
+`voice.call`. A conversation is shown with Stream Chat's AI components, and
 [`flutter_demo`](../../../examples/voice_agents/flutter_demo) is where that composition lives and
 is kept working. What the router writes is what it renders:
 
@@ -348,8 +348,8 @@ CallConnectOptions(microphone:, camera:, cameraFacingMode: FacingMode.environmen
 speakerDefaultOn: true))` (which creates the call too), `setMicrophoneEnabled`,
 `setCameraEnabled(constraints: CameraConstraints(...))`, `call.leave()`, `dispose()`,
 `call.state.value`, `call.getTrack(...).captureScreenshot()`.
-Results are `Result<T>`; a `Failure` becomes a `CallFailedException` in `VoiceState.failure`, and
-what Stream Video throws a `TransportException` there.
+Results are `Result<T>`; a `Failure` becomes a `CallFailedException` in `VoiceSession.failure`,
+and what Stream Video throws a `TransportException` there.
 
 - A token provider, not a token: `tokenLoader` asks the agents' token function again when the
   token expires an hour in.

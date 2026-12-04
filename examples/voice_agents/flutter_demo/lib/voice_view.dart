@@ -7,6 +7,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
 import 'package:stream_core_flutter/core.dart';
 import 'package:stream_agents/stream_agents.dart';
+import 'package:stream_video_flutter/stream_video_flutter.dart' as video;
 
 import 'agent_chat.dart';
 import 'captions.dart';
@@ -144,7 +145,7 @@ class _VoiceViewState extends State<VoiceView> {
         ..add(voice.session.conversation.stream.listen(_handleConversation))
         // A tool asked first, or its question was answered: the approval card comes or goes.
         ..add(voice.session.approvals.stream.listen((_) => setState(() {})))
-        ..add(voice.state.stream.listen(_handleVoiceState));
+        ..add(voice.call.stream.listen(_callChanged));
       await voice.join();
       // Let go of while it joined, because the conversation ended or the screen went away:
       // leaving then found no call yet, so the call it just joined is left here.
@@ -160,12 +161,12 @@ class _VoiceViewState extends State<VoiceView> {
     }
   }
 
-  void _handleVoiceState(VoiceState state) {
-    if (state.call != null && _meter == null) {
+  void _callChanged(video.Call? call) {
+    if (call != null && _meter == null) {
       _lastTick = _clock.elapsed;
       _meter = Timer.periodic(_meterInterval, (_) => _tick());
     }
-    // Joined, muted or failed: the controls follow.
+    // Joined or left: the status and the controls follow.
     setState(() {});
   }
 
@@ -177,7 +178,8 @@ class _VoiceViewState extends State<VoiceView> {
     final elapsed = now - _lastTick;
     _lastTick = now;
 
-    final participants = voice.call?.state.value.callParticipants ?? const [];
+    final participants =
+        voice.call.value?.state.value.callParticipants ?? const [];
     final person = participants.where((p) => p.isLocal).firstOrNull;
     final agent = participants
         .where((p) => !p.isLocal && p.isAudioEnabled)
@@ -266,7 +268,7 @@ class _VoiceViewState extends State<VoiceView> {
     _captions = Captions();
   }
 
-  bool get _inCall => _voice?.state.value.call != null;
+  bool get _inCall => _voice?.call.value != null;
 
   @override
   Widget build(BuildContext context) {
@@ -278,59 +280,62 @@ class _VoiceViewState extends State<VoiceView> {
     return SafeArea(
       child: Column(
         children: [
-          const Spacer(),
-          ValueListenableBuilder(
-            valueListenable: _heard,
-            builder: (context, heard, _) {
-              final presence = voicePresence(
-                isStarting: _starting,
-                session: voice?.session.state,
-                isJoined: _inCall,
-                heard: heard,
-              );
-              final level = heard?.level;
-              final colors = heard?.isPerson ?? false
-                  ? _personColors
-                  : _agentColors;
-              return Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(
-                      maxWidth: 320,
-                      maxHeight: 320,
-                    ),
-                    child: AspectRatio(
-                      aspectRatio: 1,
-                      child: switch (widget.style) {
-                        VoiceStyle.orb => AIVoiceGlowView(
-                          state: presence.state,
-                          colors: colors,
-                          audioLevel: level,
+          // The glow shrinks to what is left, as a failure or a question below takes room.
+          Expanded(
+            child: ValueListenableBuilder(
+              valueListenable: _heard,
+              builder: (context, heard, _) {
+                final presence = voicePresence(
+                  isStarting: _starting,
+                  session: voice?.session.state,
+                  isJoined: _inCall,
+                  heard: heard,
+                );
+                final level = heard?.level;
+                final colors = heard?.isPerson ?? false
+                    ? _personColors
+                    : _agentColors;
+                return Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Flexible(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(
+                          maxWidth: 320,
+                          maxHeight: 320,
                         ),
-                        VoiceStyle.wave => AIVoiceWaveView(
-                          state: presence.state,
-                          colors: colors,
-                          audioLevel: level,
+                        child: AspectRatio(
+                          aspectRatio: 1,
+                          child: switch (widget.style) {
+                            VoiceStyle.orb => AIVoiceGlowView(
+                              state: presence.state,
+                              colors: colors,
+                              audioLevel: level,
+                            ),
+                            VoiceStyle.wave => AIVoiceWaveView(
+                              state: presence.state,
+                              colors: colors,
+                              audioLevel: level,
+                            ),
+                          },
                         ),
-                      },
-                    ),
-                  ),
-                  AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 200),
-                    child: Text(
-                      presence.status,
-                      key: ValueKey(presence.status),
-                      style: text.bodyEmphasis.copyWith(
-                        color: scheme.textSecondary,
                       ),
                     ),
-                  ),
-                ],
-              );
-            },
+                    AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 200),
+                      child: Text(
+                        presence.status,
+                        key: ValueKey(presence.status),
+                        style: text.bodyEmphasis.copyWith(
+                          color: scheme.textSecondary,
+                        ),
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
           ),
-          const Spacer(),
           ValueListenableBuilder(
             valueListenable: _caption,
             builder: (context, shown, _) =>
@@ -383,47 +388,56 @@ class _CallControls extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final state = voice.state.value;
-    final muted = state.isMuted;
+    // Rebuilt by the view when the call is joined or left.
+    final joined = voice.call.value != null;
     final icons = context.streamIcons;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      spacing: 16,
-      children: [
-        if (state.failure case final failure?)
-          Text(
-            failure.message,
-            textAlign: TextAlign.center,
-            style: context.streamTextTheme.captionDefault.copyWith(
-              color: context.streamColorScheme.accentError,
+    return StreamBuilder(
+      stream: voice.failure.stream,
+      initialData: voice.failure.value,
+      builder: (context, failure) => Column(
+        mainAxisSize: MainAxisSize.min,
+        spacing: 16,
+        children: [
+          if (failure.data case final failure?)
+            Text(
+              failure.message,
+              textAlign: TextAlign.center,
+              style: context.streamTextTheme.captionDefault.copyWith(
+                color: context.streamColorScheme.accentError,
+              ),
             ),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            spacing: 24,
+            children: [
+              StreamBuilder(
+                stream: voice.isMuted.stream,
+                initialData: voice.isMuted.value,
+                builder: (context, snapshot) {
+                  final muted = snapshot.requireData;
+                  return StreamButton.icon(
+                    style: .secondary,
+                    size: .large,
+                    isSelected: muted,
+                    tooltip: muted ? 'Unmute' : 'Mute',
+                    onPressed: joined ? () => voice.setMuted(!muted) : null,
+                    icon: Icon(muted ? icons.voiceOffFill : icons.voiceFill),
+                  );
+                },
+              ),
+              StreamButton.icon(
+                style: .destructive,
+                size: .large,
+                tooltip: 'Hang up',
+                // Not until the call is joined, or failed to: leaving while it is still being
+                // joined would let the join land after it, in a call nobody can leave.
+                onPressed: joined || failure.data != null ? onHangUp : null,
+                icon: Icon(icons.phoneDownFill),
+              ),
+            ],
           ),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          spacing: 24,
-          children: [
-            StreamButton.icon(
-              style: .secondary,
-              size: .large,
-              isSelected: muted,
-              tooltip: muted ? 'Unmute' : 'Mute',
-              onPressed: state.isJoined ? () => voice.setMuted(!muted) : null,
-              icon: Icon(muted ? icons.voiceOffFill : icons.voiceFill),
-            ),
-            StreamButton.icon(
-              style: .destructive,
-              size: .large,
-              tooltip: 'Hang up',
-              // Not until the call is joined, or failed to: leaving while it is still being
-              // joined would let the join land after it, in a call nobody can leave.
-              onPressed: state.isJoined || state.failure != null
-                  ? onHangUp
-                  : null,
-              icon: Icon(icons.phoneDownFill),
-            ),
-          ],
-        ),
-      ],
+        ],
+      ),
     );
   }
 }

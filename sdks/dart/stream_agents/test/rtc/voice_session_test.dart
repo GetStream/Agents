@@ -152,7 +152,7 @@ void main() {
       expect(created.containsKey('call_id'), isFalse);
       expect(created.containsKey('text'), isFalse);
       expect(voice.session.isConnected.value, isTrue);
-      expect(voice.state.value.isJoined, isFalse);
+      expect(voice.call.value, isNull);
       await voice.end();
     });
 
@@ -176,10 +176,10 @@ void main() {
       await voice.join();
 
       expect(
-        voice.state.value.failure,
+        voice.failure.value,
         isA<TransportException>().having((e) => e.cause, 'cause', isA<HttpException>()),
       );
-      expect(voice.call, isNull);
+      expect(voice.call.value, isNull);
       await voice.end();
       keyed.close();
     });
@@ -189,9 +189,9 @@ void main() {
 
       await voice.join();
 
-      expect(voice.state.value.failure, isA<ConfigurationException>());
+      expect(voice.failure.value, isA<ConfigurationException>());
 
-      expect(voice.call, isNull);
+      expect(voice.call.value, isNull);
       await voice.end();
     });
 
@@ -202,10 +202,10 @@ void main() {
       await voice.join();
 
       expect(
-        voice.state.value.failure,
+        voice.failure.value,
         isA<ConfigurationException>().having((e) => e.message, 'message', contains('setUser')),
       );
-      expect(voice.call, isNull);
+      expect(voice.call.value, isNull);
       await voice.end();
       keyed.close();
     });
@@ -225,8 +225,8 @@ void main() {
 
       await voice.join();
 
-      expect(voice.state.value.failure, isA<ConfigurationException>());
-      expect(voice.call, isNull);
+      expect(voice.failure.value, isA<ConfigurationException>());
+      expect(voice.call.value, isNull);
       await voice.end();
       await bobs.dispose();
       keyed.close();
@@ -250,7 +250,7 @@ void main() {
       await voice.join();
 
       expect(
-        voice.state.value.failure,
+        voice.failure.value,
         isA<ConfigurationException>().having(
           (e) => e.message,
           'message',
@@ -258,7 +258,7 @@ void main() {
         ),
       );
 
-      expect(voice.call, isNull);
+      expect(voice.call.value, isNull);
       await voice.end();
       await adas.dispose();
       keyed.close();
@@ -269,7 +269,7 @@ void main() {
 
       await voice.setCameraEnabled(true);
 
-      expect(voice.state.value.isCameraEnabled, isFalse);
+      expect(voice.isCameraEnabled.value, isFalse);
       await voice.end();
     });
 
@@ -332,8 +332,8 @@ void main() {
       token.completeError(const HttpException('backend unavailable'));
       await joining;
 
-      expect(voice.state.value.isJoined, isFalse);
-      expect(voice.state.value.failure, isNull);
+      expect(voice.call.value, isNull);
+      expect(voice.failure.value, isNull);
       keyed.close();
     });
 
@@ -350,7 +350,7 @@ void main() {
       await voice.join();
 
       expect(
-        voice.state.value.failure,
+        voice.failure.value,
         isA<TransportException>().having(
           (e) => e.cause,
           'cause',
@@ -377,7 +377,7 @@ void main() {
         await voice.join();
 
         expect(
-          voice.state.value.failure,
+          voice.failure.value,
           isA<ConfigurationException>(),
           reason: 'a join after $how said nothing',
         );
@@ -403,11 +403,11 @@ void main() {
 
       await voice.join();
 
-      expect(voice.state.value.failure, isA<ConfigurationException>());
+      expect(voice.failure.value, isA<ConfigurationException>());
       token.completeError(const HttpException('backend unavailable'));
       await joining;
       expect(
-        voice.state.value.failure,
+        voice.failure.value,
         isA<ConfigurationException>(),
         reason: 'the earlier join cleared it',
       );
@@ -434,7 +434,7 @@ void main() {
         onTimeout: () => fail('a second join waited on the first'),
       );
 
-      expect(voice.state.value.failure, isNull);
+      expect(voice.failure.value, isNull);
       await voice.end();
       token.completeError(const HttpException('backend unavailable'));
       await joining;
@@ -446,8 +446,17 @@ void main() {
 
       await voice.setMuted(true);
 
-      expect(voice.state.value.isMuted, isTrue, reason: 'a mute before joining was dropped');
+      expect(voice.isMuted.value, isTrue, reason: 'a mute before joining was dropped');
       await voice.end();
+    });
+
+    test('a mute outlasts leaving', () async {
+      final voice = await VoiceSession.attach(agents, 'voice-1');
+      await voice.setMuted(true);
+
+      await voice.leave();
+
+      expect(voice.isMuted.value, isTrue);
     });
 
     test('a mute set while the token is being fetched outlasts the join failing', () async {
@@ -469,7 +478,7 @@ void main() {
       token.completeError(const HttpException('backend unavailable'));
       await joining;
 
-      expect(voice.state.value.isMuted, isTrue);
+      expect(voice.isMuted.value, isTrue);
       await voice.end();
       keyed.close();
     });
@@ -486,7 +495,7 @@ void main() {
       await voice.join();
 
       expect(
-        voice.state.value.failure,
+        voice.failure.value,
         isA<ConfigurationException>().having(
           (e) => e.message,
           'message',
@@ -510,7 +519,7 @@ void main() {
       await voice.join();
 
       expect(
-        voice.state.value.failure,
+        voice.failure.value,
         isA<TransportException>().having((e) => e.cause, 'cause', isA<HttpException>()),
       );
       await voice.end();
