@@ -13,7 +13,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
-// ResponsesListSuite covers what GET /v1/agents/sessions/{id}/responses says of a turn.
+// ResponsesListSuite tests the turns that GET /v1/agents/sessions/{id}/responses returns.
 type ResponsesListSuite struct {
 	RouterSuite
 }
@@ -26,7 +26,7 @@ func (s *ResponsesListSuite) SetupTest() {
 	s.useFixture("standard")
 }
 
-// listed is each turn of the session as the list answers it, by id.
+// listed returns each turn of the session from the list, by id.
 func (s *ResponsesListSuite) listed(sessionID string) map[string]map[string]any {
 	var page struct {
 		Items []map[string]any `json:"items"`
@@ -56,7 +56,8 @@ func (s *ResponsesListSuite) finished(sessionID, failure, code string) string {
 	return id
 }
 
-// Defect: a failed turn listed with its error alone, so a client tells failures apart by the text.
+// Defect: the list returned a failed turn with only its error. A client then had only the text
+// to identify the failure.
 func (s *ResponsesListSuite) TestAFailedResponseSaysItsErrorCode() {
 	opened := s.serverClient.createSession(CreateSessionRequest{})
 	failed := s.finished(opened.Id, "llm failed", errcode.ModelFailed)
@@ -67,8 +68,8 @@ func (s *ResponsesListSuite) TestAFailedResponseSaysItsErrorCode() {
 	s.Equal(errcode.ModelFailed, turn["error_code"])
 }
 
-// Defect: a turn recorded before codes were kept listed with an empty error_code, which a client
-// would read as a code.
+// Defect: the list returned an empty error_code for a turn that the router wrote before it stored
+// codes. A client can read the empty value as a code.
 func (s *ResponsesListSuite) TestAResponseRecordedBeforeCodesHasNoErrorCode() {
 	opened := s.serverClient.createSession(CreateSessionRequest{})
 	earlier := s.finished(opened.Id, "llm failed", "")

@@ -8,8 +8,8 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 )
 
-// Defect: a file that failed kept its error without its code, or kept the code once a read
-// of it began again and finished.
+// Defect: the store stored the error of a failed file without its code. Or the file still had
+// the code after a new read of it started and finished.
 func (s *StoreSuite) TestAFailedDocumentKeepsItsCodeAndAReadThatFinishesClearsIt() {
 	document := KnowledgeDocument{CustomerID: "acme-app", Namespace: "docs", Source: "faq.pdf", ObjectKey: "one"}
 	s.Require().NoError(s.store.KnowledgeDocuments.Pend(s.ctx, &document))
@@ -36,7 +36,7 @@ func (s *StoreSuite) TestAFailedDocumentKeepsItsCodeAndAReadThatFinishesClearsIt
 	s.Empty(read.ErrorCode)
 }
 
-// Defect: a removal that did not finish said so without a code.
+// Defect: the store recorded a removal that did not finish without a code.
 func (s *StoreSuite) TestADocumentWhoseRemovalDidNotFinishHasInternalError() {
 	document := s.knowledgeDocument("acme-app", "docs", "faq.md")
 

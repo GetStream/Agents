@@ -1430,19 +1430,20 @@ func (s *socket) ping() error {
 	return s.connection.WriteControl(websocket.PingMessage, nil, time.Now().Add(writeWait))
 }
 
-// failed reports a failure to the caller, which is all that can be done about one here, with
-// the code and type an HTTP request is refused with, so a caller can, for one, send its user
-// to top up.
+// failed sends a failure to the caller. This is all that the router can do about a failure
+// here. The frame has the code and type that an HTTP request is refused with, so a caller can,
+// for example, send its user to top up.
 func (s *socket) failed(err error) {
 	s.frame(errorFrame(socketFailure(err), nil))
 }
 
-// end sends the close frame after the last frame: 1000, or a failure code with the failure's
-// code as the reason; the error frame before it carries the message. A request the router
+// end sends the close frame after the last frame. The close code is 1000, or a failure code
+// with the code of the failure as the reason. The error frame before it contains the message.
+// A request the router
 // refused (routing.ErrRequest), or refused for money, is the caller's to change, so it ends
 // with 1008, policy violation; any other failure, as often a provider's as a caller's, with
 // 1011, an unexpected condition (RFC 6455 section 7.4.1,
-// https://www.rfc-editor.org/rfc/rfc6455#section-7.4.1). It says why the socket closed
+// https://www.rfc-editor.org/rfc/rfc6455#section-7.4.1). It returns why the socket closed
 // (closedWith).
 func (s *socket) end(failure error) socketEnd {
 	code, reason := websocket.CloseNormalClosure, ""

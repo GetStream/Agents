@@ -600,9 +600,10 @@ func inlineResult(ctx context.Context, job store.Recording, provider, model stri
 	return job
 }
 
-// recordingReason is what a job that failed tells its caller, and its code: the refusal when it
-// is theirs to correct (an unknown voice, target or region), otherwise store.RecordingFailure. A
-// refusal for money keeps its code, so the customer learns to add credit.
+// recordingReason returns the text and the code that a failed job gives its caller. It returns
+// the refusal when the caller can correct it (an unknown voice, target or region). Otherwise it
+// returns store.RecordingFailure. A refusal for money gives its own code, so the customer can
+// add credit.
 func recordingReason(failure error) (reason, code string) {
 	if errors.Is(failure, routing.ErrRequest) {
 		return store.SafeLogText(failure.Error()), errcode.InvalidRequest
@@ -778,7 +779,7 @@ type Transcription struct {
 	CreatedAt       time.Time           `json:"created_at"`
 	Entities        *[]TranscriptEntity `json:"entities,omitempty"`
 	Error           *string             `json:"error,omitempty" doc:"Why the job failed, if it did."`
-	ErrorCode       *string             `json:"error_code,omitempty" doc:"The code of error, for a program to branch on: a code of the error envelope, such as invalid_request (the request is the caller's to correct), model_failed or insufficient_credits. Absent when error is absent, and for a job recorded before the router kept the code."`
+	ErrorCode       *string             `json:"error_code,omitempty" doc:"The code of the error. A program can use it to select an action. It is a code of the error envelope, for example invalid_request, model_failed or insufficient_credits. For invalid_request, the caller can correct the request. The field is absent when error is absent. It is also absent for a job that the router wrote before it stored the code."`
 	Id              string              `json:"id"`
 	Language        *string             `json:"language,omitempty" doc:"What was spoken, whether it was asked for or detected."`
 	Model           *string             `json:"model,omitempty"`

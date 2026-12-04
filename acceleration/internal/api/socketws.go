@@ -94,9 +94,9 @@ func (s *Server) openSocketSession(w http.ResponseWriter, r *http.Request) {
 	}
 	// A refusal ends the socket with closeSocket: nothing else reads it yet, and the caller
 	// is held to answer the close so the error frame before it is not lost. Its code is
-	// noted for the activity record, which would count the 101 as answered. The frame names
-	// the failure's code and type, which are what POST /v1/agents/sessions answers the same
-	// failure with. ended is why the socket closed, for its access line.
+	// noted for the activity record, which would count the 101 as answered. The frame contains
+	// the code and type of the failure. POST /v1/agents/sessions answers the same failure with
+	// the same code and type. ended is why the socket closed, for its access line.
 	refusal := socketEnd{cause: refusedByRouter, code: websocket.ClosePolicyViolation}
 	refuse := func(ended socketEnd, failure APIError) {
 		noteRefusal(w, failure.Code)

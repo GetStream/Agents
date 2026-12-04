@@ -168,8 +168,8 @@ func (s *VoicesSuite) TestALibraryVoiceIdThatIsNotTheVendorsIsRefusedNamingTheFi
 
 // A Cartesia id is a UUID, the same voice in any case: an upper case copy of another
 // customer's id is as much theirs as the id, and the owner may still preview with either.
-// Defect: a binding the provider refused read back with its error alone, so a client tells
-// failures apart by the text.
+// Defect: the router returned a binding that the provider refused with only its error. A client
+// then had only the text to identify the failure.
 func (s *VoicesSuite) TestAFailedBindingIsReadBackWithItsErrorCode() {
 	created := s.createVoice(map[string]any{"name": "founder"})
 	s.Require().NoError(s.store.VoiceBindings.Upsert(context.Background(), &store.VoiceBinding{

@@ -190,7 +190,7 @@ func (s *NoteRefusalsSuite) TestARefusalWithHeadersIsCountedWithItsCodeAndKeepsR
 	s.Equal(codeSpendCheckUnavailable, logged.refusal)
 }
 
-// RefusalCodeSuite covers the code an arriving call's refusal is counted with.
+// RefusalCodeSuite tests the code that the refusal of an arriving call is counted with.
 type RefusalCodeSuite struct {
 	suite.Suite
 }

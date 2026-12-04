@@ -357,7 +357,7 @@ func (s *ActivitySuite) TestASocketWhoseFirstFrameIsNoStartIsCountedAsRefused() 
 	row := s.countedOnce(activity.AreaConversations, store.AuditSourceSDK)
 	s.Equal(int64(1), row.refused)
 	s.Equal(invalidRequest("").Code, row.code)
-	s.Equal(row.code, refusal["code"], "the frame names the code the refusal is counted with")
+	s.Equal(row.code, refusal["code"], "the frame contains the code that the refusal is counted with")
 }
 
 // Defect: a socket refused for an agent config it named counted with no code, or the code of

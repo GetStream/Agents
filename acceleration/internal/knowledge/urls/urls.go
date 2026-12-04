@@ -532,9 +532,10 @@ var spendRefusals = []error{
 	policy.ErrSuspended, policy.ErrNoCredits, policy.ErrSystemLimit, policy.ErrBudgetSpent, policy.ErrUserLimit,
 }
 
-// reason is why a read failed, as the row tells the caller, and its code. A crawler's or a
-// store's answer names hosts and bodies, so only the reasons this package or a spend refusal
-// wrote are kept. Any other failure is read again at the page's next refresh.
+// reason returns the text and the code of a failed read for the row. An answer of a crawler or
+// a store contains hosts and bodies, so reason returns only the texts that this package or a
+// spend refusal wrote. The router reads the page again at its next refresh after any other
+// failure.
 func reason(err error) (text, code string) {
 	if errors.Is(err, errEmpty) {
 		return errEmpty.Error(), errcode.DocumentUnreadable

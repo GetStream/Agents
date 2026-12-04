@@ -173,8 +173,8 @@ func (r *Responses) Insert(ctx context.Context, response *AgentResponse) error {
 	return nil
 }
 
-// Finish records how a turn ended, with failureCode the code of failure, and stamps the
-// session's last activity, which is what a most-recently-used ordering of conversations reads.
+// Finish records how a turn ended and stores failureCode, the code of failure. It also sets the
+// last activity time of the session. A most-recently-used order of conversations reads this time.
 func (r *Responses) Finish(ctx context.Context, customerID, id, status, failure, failureCode string, at time.Time) error {
 	if customerID == "" || id == "" {
 		return stack.Wrap(errors.New("store: a customer and a response id are required"))

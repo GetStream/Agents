@@ -124,7 +124,7 @@ func (s *KnowledgeFilesSuite) TestAFileWithAPasswordFailsSayingSo() {
 	s.Equal(KnowledgeDocumentStateFailed, read.State)
 	s.Require().NotNil(read.Error)
 	s.Contains(*read.Error, "protected with a password")
-	s.Require().NotNil(read.ErrorCode, "a client tells the failure apart by its code, not its text")
+	s.Require().NotNil(read.ErrorCode, "a client uses the code to identify the failure")
 	s.Equal(errcode.DocumentUnreadable, *read.ErrorCode)
 	s.Zero(read.Passages)
 }

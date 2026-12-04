@@ -134,7 +134,7 @@ func (s *SpeechRecordersSuite) TestAnUnknownTargetSpokenInlineStillFailsTheSpeec
 
 	s.Equal(RecordingStatusFailed, spoken.Status)
 	s.Equal(`routing: unknown target "nope/nope"`, value(spoken.Error))
-	s.Equal(errcode.InvalidRequest, value(spoken.ErrorCode), "the caller's to correct")
+	s.Equal(errcode.InvalidRequest, value(spoken.ErrorCode), "the caller can correct this error")
 }
 
 func (s *SpeechRecordersSuite) TestAnUnknownTargetAsAJobIsStillQueued() {

@@ -1,9 +1,10 @@
-// Package errcode holds every error code that a client can read: the code of an API failure,
-// of a socket error frame, and the error_code of a stored resource. Declare a new code here.
+// Package errcode contains every error code that a client can read. These are the code of an
+// API failure, the code of a socket error frame and the error_code of a stored resource. Declare
+// a new code here.
 package errcode
 
 // The code of each type of failure (apierr.ErrorType). A failure has the code of its type when
-// no code below names it better.
+// no code below describes it better.
 const (
 	InvalidRequest       = "invalid_request"
 	Unauthenticated      = "unauthenticated"
@@ -106,12 +107,13 @@ const (
 	// The codes the grant operations answer beside the limits' own.
 	InvalidExpiry = "invalid_expiry"
 	TooManyGrants = "too_many_grants"
-	// SandboxLimit is an agent config whose sandbox is beyond the organization's sandbox limits
-	// (internal/policy).
+	// SandboxLimit is for an agent config with a sandbox that exceeds the sandbox limits of the
+	// organization (internal/policy).
 	SandboxLimit = "sandbox_limit"
 )
 
-// The codes of the usage service's management API beside the shared ones (internal/usage/server).
+// The management API of the usage service returns these codes in addition to the shared codes
+// (internal/usage/server).
 const (
 	DefaultTier     = "default_tier"
 	CreditNotFound  = "credit_not_found"
@@ -119,8 +121,8 @@ const (
 	AlreadyReversed = "already_reversed"
 )
 
-// Why a detection, a reading (OCR) or an image generation failed (internal/detection,
-// internal/ocr, internal/imagegen). Timeout is above.
+// These codes give why a detection, an OCR read or an image generation failed
+// (internal/detection, internal/ocr, internal/imagegen). Timeout is in the first group.
 const (
 	ProviderFailed    = "provider_failed"
 	Cancelled         = "cancelled"
@@ -128,7 +130,8 @@ const (
 	ContentFiltered   = "content_filtered"
 )
 
-// The codes a schedule can be refused with (internal/scheduling). InvalidTimezone is above.
+// The router refuses a schedule with these codes (internal/scheduling). InvalidTimezone is in an
+// earlier group.
 const (
 	ScheduleInPast   = "schedule_in_past"
 	ScheduleTooFar   = "schedule_too_far"
@@ -138,8 +141,8 @@ const (
 	InvalidSchedule  = "invalid_schedule"
 )
 
-// The reasons a failed or missed scheduled task run gives (internal/scheduling).
-// TierLimitReached is above.
+// These codes are the reasons of a failed or missed scheduled task run (internal/scheduling).
+// TierLimitReached is in an earlier group.
 const (
 	DeliveryFailed     = "delivery_failed"
 	TimedOut           = "timed_out"
@@ -159,8 +162,9 @@ const (
 	TaskPaused         = "task_paused"
 )
 
-// Why a routed request did not run to its end, as its request row keeps it (internal/routing).
-// Cancelled and Timeout are above. A code a vendor's failure gives is computed where it is read.
+// These codes are the reasons that a routed request did not finish. Its request row stores the
+// code (internal/routing). Cancelled and Timeout are in an earlier group. The code of a vendor
+// failure is computed where it is read.
 const (
 	Refused     = "refused"
 	KeyRefused  = "key_refused"

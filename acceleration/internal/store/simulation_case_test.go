@@ -10,7 +10,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 )
 
-// Defect: a case that errored kept its error without its code.
+// Defect: the store stored the error of a case without its code.
 func (s *StoreSuite) TestACasesErrorCodeIsKept() {
 	run := s.startedRun("app", time.Minute)
 	cases, err := s.store.SimulationCases.Select(s.ctx, run.ID)

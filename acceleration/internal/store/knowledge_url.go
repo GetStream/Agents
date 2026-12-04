@@ -46,7 +46,7 @@ type KnowledgeURL struct {
 	State string `bun:"state,notnull"`
 	// Error is why the last read failed, and is empty otherwise.
 	Error string `bun:"error,notnull"`
-	// ErrorCode is the code of Error, a code of internal/errcode; empty with no Error.
+	// ErrorCode is the code of Error, from internal/errcode. It is empty when Error is empty.
 	ErrorCode string `bun:"error_code,nullzero"`
 	// Passages is how many the page was last cut into.
 	Passages int `bun:"passages,notnull"`

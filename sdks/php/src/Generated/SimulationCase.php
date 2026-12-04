@@ -34,7 +34,7 @@ final readonly class SimulationCase
         public ?array $transcript = null,
         // What in the conversation decided it.
         public ?string $verdict = null,
-        // The code of error, for a program to branch on: a code of the error envelope, such as model_failed, not_conf...
+        // The code of the error. A program can use it to select an action. It is a code of the error envelope, for ex...
         public ?string $errorCode = null,
     ) {
     }

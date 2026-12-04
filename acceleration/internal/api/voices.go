@@ -739,7 +739,7 @@ type PrepareVoiceRequest struct {
 // VoiceBinding is the VoiceBinding schema.
 type VoiceBinding struct {
 	Error      *string           `json:"error,omitempty" doc:"Why the provider would not take the recordings, when it would not."`
-	ErrorCode  *string           `json:"error_code,omitempty" doc:"The code of error, for a program to branch on: a code of the error envelope, such as model_failed. Absent when error is absent, and for a binding written before the router kept the code."`
+	ErrorCode  *string           `json:"error_code,omitempty" doc:"The code of the error. A program can use it to select an action. It is a code of the error envelope, for example model_failed. The field is absent when error is absent. It is also absent for a binding that the router wrote before it stored the code."`
 	ExternalId *string           `json:"external_id,omitempty" doc:"What this provider calls the voice."`
 	Provider   string            `json:"provider"`
 	State      VoiceBindingState `json:"state" enum:"pending,ready,failed"`

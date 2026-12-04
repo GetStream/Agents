@@ -356,7 +356,8 @@ type Transcript struct {
 	Provider string
 	Model    string
 	Error    string
-	// ErrorCode is the code of Error, for a program to branch on, such as insufficient_credits.
+	// ErrorCode is the code of Error, for example insufficient_credits. A program can use it to
+	// select an action.
 	ErrorCode string
 	// CostMicros is what the turn a final transcript ends cost, told to a backend only.
 	CostMicros int64
@@ -440,7 +441,8 @@ type Audio struct {
 	CostMicros int64
 	// Error is why nothing was spoken, when that is what happened.
 	Error string
-	// ErrorCode is the code of Error, for a program to branch on, such as insufficient_credits.
+	// ErrorCode is the code of Error, for example insufficient_credits. A program can use it to
+	// select an action.
 	ErrorCode string
 	// Balance is set, and nothing else is, when the organization's credit went down into low
 	// or exhausted.
@@ -553,7 +555,8 @@ type Answer struct {
 	CostMicros int64
 	// Error is why there is no answer, when that is what happened.
 	Error string
-	// ErrorCode is the code of Error, for a program to branch on, such as insufficient_credits.
+	// ErrorCode is the code of Error, for example insufficient_credits. A program can use it to
+	// select an action.
 	ErrorCode string
 	// Balance is set, and nothing else is, when the organization's credit went down into low
 	// or exhausted.

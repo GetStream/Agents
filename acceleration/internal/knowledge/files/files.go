@@ -315,7 +315,7 @@ func (s *Service) enqueue(ctx context.Context, document store.KnowledgeDocument)
 // again, while it waited or was read.
 var errOvertaken = errors.New("files: the document no longer waits for this file")
 
-// unreadable is a file no attempt will read, with what its sender is told and its code.
+// unreadable is a file that no attempt can read. It has the reason for its sender and the code.
 type unreadable struct{ reason, code string }
 
 func (u *unreadable) Error() string { return u.reason }

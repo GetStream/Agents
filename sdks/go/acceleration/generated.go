@@ -4505,7 +4505,7 @@ type AgentResponse struct {
 	CreatedAt time.Time       `json:"created_at"`
 	Error     *string         `json:"error,omitempty"`
 
-	// ErrorCode The code of error, for a program to branch on: a code of the error envelope, such as model_failed or insufficient_credits. Absent when error is absent, and for a turn recorded before the router kept the code.
+	// ErrorCode The code of the error. A program can use it to select an action. It is a code of the error envelope, for example model_failed or insufficient_credits. The field is absent when error is absent. It is also absent for a turn that the router wrote before it stored the code.
 	ErrorCode  *string    `json:"error_code,omitempty"`
 	FinishedAt *time.Time `json:"finished_at,omitempty"`
 	Id         string     `json:"id"`
@@ -7510,7 +7510,7 @@ type IndexedKnowledgeDocument struct {
 	// Error Why the uploaded file could not be read, why the passages of posted text could not all be written, that the document's removal did not finish, or that a read of a removed document of its source may have written over its passages, written for whoever sent it. Set while a read that failed is tried again or the file's passages are written again because another write or a removal met them, and once it has failed for good.
 	Error *string `json:"error,omitempty"`
 
-	// ErrorCode The code of error, for a program to branch on: a code of the error envelope, such as document_unreadable, document_too_large, insufficient_credits or unavailable (the router reads the file again). Absent when error is absent, and for a document written before the router kept the code.
+	// ErrorCode The code of the error. A program can use it to select an action. It is a code of the error envelope, for example document_unreadable, document_too_large, insufficient_credits or unavailable. For unavailable, the router reads the file again. The field is absent when error is absent. It is also absent for a document that the router wrote before it stored the code.
 	ErrorCode *string `json:"error_code,omitempty"`
 	Id        string  `json:"id"`
 	Namespace string  `json:"namespace"`
@@ -7630,7 +7630,7 @@ type KnowledgeUrl struct {
 	// Error Why the last read failed. Empty otherwise.
 	Error *string `json:"error,omitempty"`
 
-	// ErrorCode The code of error, for a program to branch on: a code of the error envelope, such as document_unreadable, insufficient_credits or unavailable (the router reads the page again at its next refresh). Absent when error is absent, and for a page read before the router kept the code.
+	// ErrorCode The code of the error. A program can use it to select an action. It is a code of the error envelope, for example document_unreadable, insufficient_credits or unavailable. For unavailable, the router reads the page again at its next refresh. The field is absent when error is absent. It is also absent for a page that the router wrote before it stored the code.
 	ErrorCode *string `json:"error_code,omitempty"`
 	Id        string  `json:"id"`
 
@@ -10203,7 +10203,7 @@ type SimulationCase struct {
 	Ended *SimulationCaseEnded `json:"ended,omitempty"`
 	Error *string              `json:"error,omitempty"`
 
-	// ErrorCode The code of error, for a program to branch on: a code of the error envelope, such as model_failed, not_configured or insufficient_credits. Absent when error is absent, and for a conversation recorded before the router kept the code.
+	// ErrorCode The code of the error. A program can use it to select an action. It is a code of the error envelope, for example model_failed, not_configured or insufficient_credits. The field is absent when error is absent. It is also absent for a conversation that the router wrote before it stored the code.
 	ErrorCode  *string    `json:"error_code,omitempty"`
 	FinishedAt *time.Time `json:"finished_at,omitempty"`
 	Id         string     `json:"id"`
@@ -10332,7 +10332,7 @@ type SimulationRun struct {
 	Conversations *[]SimulationCase `json:"conversations,omitempty"`
 	Error         *string           `json:"error,omitempty"`
 
-	// ErrorCode The code of error, for a program to branch on: a code of the error envelope, such as internal_error or unavailable (the router that held the run stopped: run it again). Absent when error is absent, and for a run recorded before the router kept the code.
+	// ErrorCode The code of the error. A program can use it to select an action. It is a code of the error envelope, for example internal_error or unavailable. unavailable means that the router that had the run stopped. Start the run again. The field is absent when error is absent. It is also absent for a run that the router wrote before it stored the code.
 	ErrorCode    *string            `json:"error_code,omitempty"`
 	Failed       int                `json:"failed"`
 	FinishedAt   *time.Time         `json:"finished_at,omitempty"`
@@ -10441,7 +10441,7 @@ type Speech struct {
 	CreatedAt   time.Time  `json:"created_at"`
 	Error       *string    `json:"error,omitempty"`
 
-	// ErrorCode The code of error, for a program to branch on: a code of the error envelope, such as invalid_request (the request is the caller's to correct), model_failed or insufficient_credits. Absent when error is absent, and for a job recorded before the router kept the code.
+	// ErrorCode The code of the error. A program can use it to select an action. It is a code of the error envelope, for example invalid_request, model_failed or insufficient_credits. For invalid_request, the caller can correct the request. The field is absent when error is absent. It is also absent for a job that the router wrote before it stored the code.
 	ErrorCode *string `json:"error_code,omitempty"`
 
 	// Format What the audio is encoded as, which is what was asked for.
@@ -11338,7 +11338,7 @@ type Transcription struct {
 	// Error Why the job failed, if it did.
 	Error *string `json:"error,omitempty"`
 
-	// ErrorCode The code of error, for a program to branch on: a code of the error envelope, such as invalid_request (the request is the caller's to correct), model_failed or insufficient_credits. Absent when error is absent, and for a job recorded before the router kept the code.
+	// ErrorCode The code of the error. A program can use it to select an action. It is a code of the error envelope, for example invalid_request, model_failed or insufficient_credits. For invalid_request, the caller can correct the request. The field is absent when error is absent. It is also absent for a job that the router wrote before it stored the code.
 	ErrorCode *string `json:"error_code,omitempty"`
 	Id        string  `json:"id"`
 
@@ -11963,7 +11963,7 @@ type VoiceBinding struct {
 	// Error Why the provider would not take the recordings, when it would not.
 	Error *string `json:"error,omitempty"`
 
-	// ErrorCode The code of error, for a program to branch on: a code of the error envelope, such as model_failed. Absent when error is absent, and for a binding written before the router kept the code.
+	// ErrorCode The code of the error. A program can use it to select an action. It is a code of the error envelope, for example model_failed. The field is absent when error is absent. It is also absent for a binding that the router wrote before it stored the code.
 	ErrorCode *string `json:"error_code,omitempty"`
 
 	// ExternalId What this provider calls the voice.

@@ -35,9 +35,9 @@ class AgentResponse:
         branch (ResponseBranch | Unset):
         parent_response_id (str | Unset): The response this one was answered after, absent for a session's first.
         rewound_to (RewoundTo | Unset):
-        error_code (str | Unset): The code of error, for a program to branch on: a code of the error envelope, such as
-            model_failed or insufficient_credits. Absent when error is absent, and for a turn recorded before the router
-            kept the code.
+        error_code (str | Unset): The code of the error. A program can use it to select an action. It is a code of the
+            error envelope, for example model_failed or insufficient_credits. The field is absent when error is absent. It
+            is also absent for a turn that the router wrote before it stored the code.
     """
 
     created_at: datetime.datetime

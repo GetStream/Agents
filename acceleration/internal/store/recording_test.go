@@ -29,8 +29,8 @@ func (s *StoreSuite) TestAFinishedRecordingKeepsTheReasonItFailedWith() {
 	}
 }
 
-// Defect: a failed job kept its reason without its code, so a client tells failures apart by
-// the text.
+// Defect: the store stored the reason of a failed job without its code. A client then had only
+// the text to identify the failure.
 func (s *StoreSuite) TestAFinishedRecordingKeepsTheCodeItFailedWith() {
 	failed, completed := Recording{CustomerID: "acme", Modality: "stt"}, Recording{CustomerID: "acme", Modality: "stt"}
 	s.Require().NoError(s.store.Recordings.Insert(s.ctx, &failed))

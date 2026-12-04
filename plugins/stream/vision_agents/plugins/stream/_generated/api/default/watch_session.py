@@ -138,8 +138,8 @@ def sync_detailed(
     cut, how many milliseconds of it had been, and where all it had been sent is in the reply's message,
     when any of it had), `overlap_decided`, `conversation_compacted`, `models_changed`, `error` and
     `left`.
-    Every `error` frame carries `error`, the message, `code`, `error_type` and `doc_url`, with the
-    values the HTTP answer to the same failure has: a failed model is `model_failed`, and any other
+    Every `error` frame contains `error` (the message), `code`, `error_type` and `doc_url`. They have
+    the values of the HTTP answer to the same failure. A failed model is `model_failed`. Any other
     failure of the router is `internal_error`. An `error` frame for a turn the prompt injection screen
     refused carries `code` `prompt_injection`, and the turn's `responded` has empty text: what streamed
     before the verdict is not the answer.
@@ -404,8 +404,8 @@ def sync(
     cut, how many milliseconds of it had been, and where all it had been sent is in the reply's message,
     when any of it had), `overlap_decided`, `conversation_compacted`, `models_changed`, `error` and
     `left`.
-    Every `error` frame carries `error`, the message, `code`, `error_type` and `doc_url`, with the
-    values the HTTP answer to the same failure has: a failed model is `model_failed`, and any other
+    Every `error` frame contains `error` (the message), `code`, `error_type` and `doc_url`. They have
+    the values of the HTTP answer to the same failure. A failed model is `model_failed`. Any other
     failure of the router is `internal_error`. An `error` frame for a turn the prompt injection screen
     refused carries `code` `prompt_injection`, and the turn's `responded` has empty text: what streamed
     before the verdict is not the answer.
@@ -665,8 +665,8 @@ async def asyncio_detailed(
     cut, how many milliseconds of it had been, and where all it had been sent is in the reply's message,
     when any of it had), `overlap_decided`, `conversation_compacted`, `models_changed`, `error` and
     `left`.
-    Every `error` frame carries `error`, the message, `code`, `error_type` and `doc_url`, with the
-    values the HTTP answer to the same failure has: a failed model is `model_failed`, and any other
+    Every `error` frame contains `error` (the message), `code`, `error_type` and `doc_url`. They have
+    the values of the HTTP answer to the same failure. A failed model is `model_failed`. Any other
     failure of the router is `internal_error`. An `error` frame for a turn the prompt injection screen
     refused carries `code` `prompt_injection`, and the turn's `responded` has empty text: what streamed
     before the verdict is not the answer.
@@ -929,8 +929,8 @@ async def asyncio(
     cut, how many milliseconds of it had been, and where all it had been sent is in the reply's message,
     when any of it had), `overlap_decided`, `conversation_compacted`, `models_changed`, `error` and
     `left`.
-    Every `error` frame carries `error`, the message, `code`, `error_type` and `doc_url`, with the
-    values the HTTP answer to the same failure has: a failed model is `model_failed`, and any other
+    Every `error` frame contains `error` (the message), `code`, `error_type` and `doc_url`. They have
+    the values of the HTTP answer to the same failure. A failed model is `model_failed`. Any other
     failure of the router is `internal_error`. An `error` frame for a turn the prompt injection screen
     refused carries `code` `prompt_injection`, and the turn's `responded` has empty text: what streamed
     before the verdict is not the answer.

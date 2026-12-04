@@ -2576,8 +2576,7 @@ func (s *Session) abandonTurns() {
 // the prompt injection screen refused, with every reply that continued it, is closed as
 // refused, so what it asked is never replayed to a model; the others failed with it.
 // Callers read the reason back, so it names the part that failed and never the cause's text,
-// which whoever reported it logged. Its code is the one the error frame of the same failure
-// carries.
+// which whoever reported it logged. The error frame of the same failure has the same code.
 func (s *Session) failTurns(where string, cause error, refusedTurn string) {
 	reason := "the turn failed"
 	if where != "" {
@@ -2618,8 +2617,8 @@ func (s *Session) failTurns(where string, cause error, refusedTurn string) {
 	}
 }
 
-// endTurn closes the row, with failureCode the code of failure, and forgets the turn, so a
-// session that runs for hours does not accumulate a map entry per turn it took.
+// endTurn closes the row and stores failureCode, the code of failure. It also removes the turn
+// from the map, so a session that runs for hours does not add a map entry for each turn.
 func (s *Session) endTurn(turnID, status, failure, failureCode string) {
 	s.turnsMu.Lock()
 	turn, open := s.turns[turnID]

@@ -1293,17 +1293,17 @@ func errorText(err error) string {
 	return store.SafeLogText(socketFailure(err).Message)
 }
 
-// socketFailure is what a frame tells the caller of err, as an HTTP answer would: a refusal the
-// caller can correct (refusedRequest, or an APIError it carries) with its own code, a start
-// frame the router would not take (startRefused) and a tool call's failure the model or the
-// caller can correct (harness.ErrCorrectable) in their own words, a turn the prompt injection
-// screen refused in the screen's fixed words without the harms it found, as the turn stores
-// them, a failed model or vendor as model_failed, and any other failure only that something
-// went wrong. A refusal can echo a credential the caller sent, so the message goes through the
-// redactor the requests table keeps failures by, at its whole length: a refusal naming what the
-// caller sent stays whole.
-// The failure itself is kept by what reported it: the agent's log line, the socket's access
-// line or a router's request row.
+// socketFailure returns the failure that a frame sends the caller for err, as an HTTP answer
+// would. A run that the screen did not check (policy.ErrScreenUnchecked) has its own code. A
+// start frame that the router refused (startRefused) and a tool call failure that the model or
+// the caller can correct (harness.ErrCorrectable) have their own words. A refusal that the
+// caller can correct (refusedRequest, or a non-internal APIError in err) has its own code. A
+// turn that the prompt injection screen refused gets the fixed words of the screen, without the
+// harms that it found, as the turn stores them. A failed model or vendor is model_failed, and
+// any other failure is only that something went wrong. The redactor of the requests table
+// redacts the message at its whole length, because a refusal can contain a credential that the
+// caller sent. A refusal that contains what the caller sent thus stays whole. The agent log line, the socket access line or the request row of a router
+// records the failure itself.
 func socketFailure(err error) APIError {
 	failure := internalError()
 	_, started := errors.AsType[startRefused](err)
@@ -1329,8 +1329,9 @@ func socketFailure(err error) APIError {
 	return failure
 }
 
-// errorFrame is the error frame of failure: its message, code, type and doc_url, the fields an
-// HTTP answer to the same failure has, with the fields of its socket beside them.
+// errorFrame returns the error frame of failure. The frame has the message, code, type and
+// doc_url of failure, the fields that an HTTP answer to the same failure has. fields adds the
+// fields of the socket.
 func errorFrame(failure APIError, fields frame) frame {
 	failed := frame{"type": "error", "error": failure.Message, "code": failure.Code, "error_type": failure.Type, "doc_url": failure.DocURL()}
 	maps.Copy(failed, fields)

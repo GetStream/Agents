@@ -29,7 +29,7 @@ final readonly class KnowledgeUrl
         public ?int $refreshHours = null,
         // What the page is called: the title it was subscribed with, or what it called itself when it was last read.
         public ?string $title = null,
-        // The code of error, for a program to branch on: a code of the error envelope, such as document_unreadable, i...
+        // The code of the error. A program can use it to select an action. It is a code of the error envelope, for ex...
         public ?string $errorCode = null,
     ) {
     }

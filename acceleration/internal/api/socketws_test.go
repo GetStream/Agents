@@ -123,7 +123,8 @@ func (s *SocketSessionSuite) TestASocketThatDoesNotStartWithAStartFrameIsRefused
 	s.Contains(refused["error"], "start frame")
 }
 
-// Defect: a refusal sent as a message alone, so a client reads the text to tell one from another.
+// Defect: the router sent a refusal with only a message. A client then had only the text to
+// identify the refusal.
 func (s *SocketSessionSuite) TestAStartFrameThatIsNotAStartIsRefusedWithInvalidRequest() {
 	connection := s.serverClient.opens("/v1/agents/socket")
 	s.Require().NoError(connection.WriteJSON(map[string]any{"type": "hello"}))

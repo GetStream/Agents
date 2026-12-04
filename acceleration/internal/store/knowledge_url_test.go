@@ -8,8 +8,8 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 )
 
-// Defect: a page whose read failed kept its error without its code, or kept the code once a
-// later read succeeded.
+// Defect: the store stored the error of a failed page read without its code. Or the page still
+// had the code after a later read succeeded.
 func (s *StoreSuite) TestAnUpdatedPageKeepsItsErrorCode() {
 	page := s.knowledgeURL("acme-app", "https://acme.example/faq", 24)
 	page.State, page.Error, page.ErrorCode = KnowledgeURLFailed, "urls: the page could not be read", errcode.Unavailable

@@ -41,9 +41,10 @@ class SimulationRun:
         judge_target (str | Unset):
         mode (SimulationRunMode | Unset):
         scenario (str | Unset):
-        error_code (str | Unset): The code of error, for a program to branch on: a code of the error envelope, such as
-            internal_error or unavailable (the router that held the run stopped: run it again). Absent when error is absent,
-            and for a run recorded before the router kept the code.
+        error_code (str | Unset): The code of the error. A program can use it to select an action. It is a code of the
+            error envelope, for example internal_error or unavailable. unavailable means that the router that had the run
+            stopped. Start the run again. The field is absent when error is absent. It is also absent for a run that the
+            router wrote before it stored the code.
     """
 
     cases: int

@@ -191,8 +191,8 @@ type Event struct {
 	PendingWork      bool
 	Interrupted      bool
 	Error            string
-	// ErrorCode is the code of an error event's Error, for a program to branch on, such as
-	// insufficient_credits.
+	// ErrorCode is the code of the Error of an error event, for example insufficient_credits. A
+	// program can use it to select an action.
 	ErrorCode string
 	// Files are what a task_settled's code handed back, uploaded where the person can see
 	// them.

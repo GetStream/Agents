@@ -99,9 +99,9 @@ func (r *Recordings) Insert(ctx context.Context, recording *Recording) error {
 	return nil
 }
 
-// Finish writes the result a job produced, or, when reason is set, that it failed and why,
-// with code the code of reason. The caller reads reason back, so it is one written for them,
-// RecordingFailure unless the failure is theirs to correct.
+// Finish writes the result that a job produced. When reason is set, it writes that the job
+// failed and why, and code is the code of reason. The caller reads reason back, so it is one
+// written for them, RecordingFailure unless the failure is theirs to correct.
 func (r *Recordings) Finish(ctx context.Context, customerID, id, provider, model string, result json.RawMessage, reason, code string) error {
 	if customerID == "" || id == "" {
 		return stack.Wrap(errors.New("store: a customer and a recording id are required"))

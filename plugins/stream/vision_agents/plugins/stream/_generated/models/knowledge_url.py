@@ -33,9 +33,10 @@ class KnowledgeUrl:
         refresh_hours (int | Unset): How often the page is read again on its own, in hours. Absent means never.
         title (str | Unset): What the page is called: the title it was subscribed with, or what it called itself when it
             was last read.
-        error_code (str | Unset): The code of error, for a program to branch on: a code of the error envelope, such as
-            document_unreadable, insufficient_credits or unavailable (the router reads the page again at its next refresh).
-            Absent when error is absent, and for a page read before the router kept the code.
+        error_code (str | Unset): The code of the error. A program can use it to select an action. It is a code of the
+            error envelope, for example document_unreadable, insufficient_credits or unavailable. For unavailable, the
+            router reads the page again at its next refresh. The field is absent when error is absent. It is also absent for
+            a page that the router wrote before it stored the code.
     """
 
     created_at: datetime.datetime

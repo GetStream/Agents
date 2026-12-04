@@ -37,7 +37,7 @@ final readonly class Transcription
         // Present when word-level timestamps were asked for.
         /** @var list<TranscriptWord>|null */
         public ?array $words = null,
-        // The code of error, for a program to branch on: a code of the error envelope, such as invalid_request (the r...
+        // The code of the error. A program can use it to select an action. It is a code of the error envelope, for ex...
         public ?string $errorCode = null,
     ) {
     }

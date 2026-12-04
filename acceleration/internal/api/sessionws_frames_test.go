@@ -588,7 +588,8 @@ func TestAToolThatRanWithoutAnErrorSaysNoError(t *testing.T) {
 	require.JSONEq(t, `""`, string(mustField(t, raw, "error")))
 }
 
-// rendered is the frame a frame function made of an event it renders.
+// rendered returns the frame that a frame function makes of an event. It panics when the
+// function makes no frame.
 func rendered(sent frame, ok bool) frame {
 	if !ok {
 		panic("the event renders no frame")
@@ -844,4 +845,3 @@ func TestOptionalTranscriptAnchoringAndReplaceFieldsAreOmittedWhenUnset(t *testi
 	require.Equal(t, true, replaceDelta["replace"])
 	require.Equal(t, 3, replaceDelta["revision"])
 }
-

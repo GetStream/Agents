@@ -1,9 +1,10 @@
 -- +goose Up
 SET LOCAL lock_timeout = '5s';
 
--- The code of the error next to it, for a program to branch on: a code of internal/errcode, the
--- one the HTTP answer to the same failure has. NULL is a row with no error, or one written
--- before the code was kept.
+-- error_code contains the code of the error in the error column. A program can use it to select
+-- an action. The value is a code from internal/errcode, the same code as the HTTP answer to the
+-- same failure. NULL means that the row has no error, or that the router wrote the row before it
+-- stored the code.
 ALTER TABLE agent_responses ADD COLUMN IF NOT EXISTS error_code text;
 ALTER TABLE recordings ADD COLUMN IF NOT EXISTS error_code text;
 

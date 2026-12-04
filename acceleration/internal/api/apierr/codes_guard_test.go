@@ -363,8 +363,9 @@ func (s *APIErrSuite) codeUses() []codeUse {
 				return true
 			})
 		}
-		// stored is the code of a stored error, an ErrorCode field. A code computed at run time,
-		// such as a vendor's, cannot be read and is not checked, and the empty one clears it.
+		// stored is the code of a stored error, an ErrorCode field. The guard does not check a
+		// code that the program computes at run time, for example a code from a vendor. An empty
+		// code clears the field and is not checked.
 		stored := func(pos token.Pos, codeExpr ast.Expr) {
 			if code, declared, resolved := resolve(in, codeExpr); resolved && code != "" {
 				uses = append(uses, codeUse{

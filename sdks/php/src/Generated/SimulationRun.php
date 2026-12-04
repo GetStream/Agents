@@ -31,7 +31,7 @@ final readonly class SimulationRun
         public ?string $judgeTarget = null,
         public ?string $mode = null,
         public ?string $scenario = null,
-        // The code of error, for a program to branch on: a code of the error envelope, such as internal_error or unav...
+        // The code of the error. A program can use it to select an action. It is a code of the error envelope, for ex...
         public ?string $errorCode = null,
     ) {
     }

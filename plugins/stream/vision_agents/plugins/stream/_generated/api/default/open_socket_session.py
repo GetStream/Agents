@@ -77,16 +77,17 @@ def sync_detailed(
     one up for the records. A `text` session is refused, because the socket carries audio. A field that
     `createSession` refuses from an end user's device is refused here too: `history`, `instructions`,
     `call`, `phone`, the models and limits, `greeting` and `tags` are server-side only. A `call` is
-    refused from a backend too: the socket carries the audio, so the session joins no Stream call.
+    refused from a backend too. The socket sends the audio, so the session joins no Stream call.
     The server answers `session`, with the `Session` and the `sample_rate` in use. Then binary frames
     are PCM16 mono at that rate in both directions: the caller's audio in, and the agent's speech out at
     the pace it would be heard on a call. A `cleared` frame says speech already sent was thrown away
     because the caller cut in. Tool calls and every other event go over the session's events socket, as
     they do for a call.
-    A refused start is an `error` frame, and the socket closes. The frame carries `error`, the message,
-    and `code`, `error_type` and `doc_url`, the `code` and `type` that `createSession` answers the same
-    refusal with: a session refused for money is `account_suspended` (`permission`), or
-    `insufficient_credits`, `system_limit_reached` or `spend_limit_reached` (`payment_required`).
+    A refused start is an `error` frame, and the socket closes. The frame contains `error` (the
+    message), `code`, `error_type` and `doc_url`. `code` and `error_type` are the `code` and `type` that
+    `createSession` answers the same refusal with. A session refused for money is `account_suspended`
+    (`permission`), or `insufficient_credits`, `system_limit_reached` or `spend_limit_reached`
+    (`payment_required`).
     A caller who has spent their daily quota is refused the handshake with 429 and `Retry-After`, and a
     speech-to-speech conversation that spends it closes.
     The session lasts as long as the socket. Closing the socket, or sending `stop`, ends the
@@ -123,16 +124,17 @@ def sync(
     one up for the records. A `text` session is refused, because the socket carries audio. A field that
     `createSession` refuses from an end user's device is refused here too: `history`, `instructions`,
     `call`, `phone`, the models and limits, `greeting` and `tags` are server-side only. A `call` is
-    refused from a backend too: the socket carries the audio, so the session joins no Stream call.
+    refused from a backend too. The socket sends the audio, so the session joins no Stream call.
     The server answers `session`, with the `Session` and the `sample_rate` in use. Then binary frames
     are PCM16 mono at that rate in both directions: the caller's audio in, and the agent's speech out at
     the pace it would be heard on a call. A `cleared` frame says speech already sent was thrown away
     because the caller cut in. Tool calls and every other event go over the session's events socket, as
     they do for a call.
-    A refused start is an `error` frame, and the socket closes. The frame carries `error`, the message,
-    and `code`, `error_type` and `doc_url`, the `code` and `type` that `createSession` answers the same
-    refusal with: a session refused for money is `account_suspended` (`permission`), or
-    `insufficient_credits`, `system_limit_reached` or `spend_limit_reached` (`payment_required`).
+    A refused start is an `error` frame, and the socket closes. The frame contains `error` (the
+    message), `code`, `error_type` and `doc_url`. `code` and `error_type` are the `code` and `type` that
+    `createSession` answers the same refusal with. A session refused for money is `account_suspended`
+    (`permission`), or `insufficient_credits`, `system_limit_reached` or `spend_limit_reached`
+    (`payment_required`).
     A caller who has spent their daily quota is refused the handshake with 429 and `Retry-After`, and a
     speech-to-speech conversation that spends it closes.
     The session lasts as long as the socket. Closing the socket, or sending `stop`, ends the
@@ -165,16 +167,17 @@ async def asyncio_detailed(
     one up for the records. A `text` session is refused, because the socket carries audio. A field that
     `createSession` refuses from an end user's device is refused here too: `history`, `instructions`,
     `call`, `phone`, the models and limits, `greeting` and `tags` are server-side only. A `call` is
-    refused from a backend too: the socket carries the audio, so the session joins no Stream call.
+    refused from a backend too. The socket sends the audio, so the session joins no Stream call.
     The server answers `session`, with the `Session` and the `sample_rate` in use. Then binary frames
     are PCM16 mono at that rate in both directions: the caller's audio in, and the agent's speech out at
     the pace it would be heard on a call. A `cleared` frame says speech already sent was thrown away
     because the caller cut in. Tool calls and every other event go over the session's events socket, as
     they do for a call.
-    A refused start is an `error` frame, and the socket closes. The frame carries `error`, the message,
-    and `code`, `error_type` and `doc_url`, the `code` and `type` that `createSession` answers the same
-    refusal with: a session refused for money is `account_suspended` (`permission`), or
-    `insufficient_credits`, `system_limit_reached` or `spend_limit_reached` (`payment_required`).
+    A refused start is an `error` frame, and the socket closes. The frame contains `error` (the
+    message), `code`, `error_type` and `doc_url`. `code` and `error_type` are the `code` and `type` that
+    `createSession` answers the same refusal with. A session refused for money is `account_suspended`
+    (`permission`), or `insufficient_credits`, `system_limit_reached` or `spend_limit_reached`
+    (`payment_required`).
     A caller who has spent their daily quota is refused the handshake with 429 and `Retry-After`, and a
     speech-to-speech conversation that spends it closes.
     The session lasts as long as the socket. Closing the socket, or sending `stop`, ends the
@@ -209,16 +212,17 @@ async def asyncio(
     one up for the records. A `text` session is refused, because the socket carries audio. A field that
     `createSession` refuses from an end user's device is refused here too: `history`, `instructions`,
     `call`, `phone`, the models and limits, `greeting` and `tags` are server-side only. A `call` is
-    refused from a backend too: the socket carries the audio, so the session joins no Stream call.
+    refused from a backend too. The socket sends the audio, so the session joins no Stream call.
     The server answers `session`, with the `Session` and the `sample_rate` in use. Then binary frames
     are PCM16 mono at that rate in both directions: the caller's audio in, and the agent's speech out at
     the pace it would be heard on a call. A `cleared` frame says speech already sent was thrown away
     because the caller cut in. Tool calls and every other event go over the session's events socket, as
     they do for a call.
-    A refused start is an `error` frame, and the socket closes. The frame carries `error`, the message,
-    and `code`, `error_type` and `doc_url`, the `code` and `type` that `createSession` answers the same
-    refusal with: a session refused for money is `account_suspended` (`permission`), or
-    `insufficient_credits`, `system_limit_reached` or `spend_limit_reached` (`payment_required`).
+    A refused start is an `error` frame, and the socket closes. The frame contains `error` (the
+    message), `code`, `error_type` and `doc_url`. `code` and `error_type` are the `code` and `type` that
+    `createSession` answers the same refusal with. A session refused for money is `account_suspended`
+    (`permission`), or `insufficient_credits`, `system_limit_reached` or `spend_limit_reached`
+    (`payment_required`).
     A caller who has spent their daily quota is refused the handshake with 429 and `Retry-After`, and a
     speech-to-speech conversation that spends it closes.
     The session lasts as long as the socket. Closing the socket, or sending `stop`, ends the

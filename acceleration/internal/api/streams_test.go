@@ -275,7 +275,7 @@ func (s *StreamsSuite) TestAStartPinnedToABatchModelEndsAsAPolicyViolation() {
 	var closed *websocket.CloseError
 	s.Require().ErrorAs(ended, &closed)
 	s.Equal(websocket.ClosePolicyViolation, closed.Code, "the caller's to change, not the router's failure")
-	s.Equal(read[0]["code"], closed.Text, "the refusal's code is the reason; the frame before it carries the message")
+	s.Equal(read[0]["code"], closed.Text, "the close reason is the code of the refusal. The frame before it contains the message")
 	s.NotEmpty(read[0]["error"])
 }
 
@@ -383,7 +383,7 @@ func (s *StreamsSuite) TestARefusalTooLongForACloseFrameClosesWithItsCodeAndSays
 	s.Require().ErrorAs(ended, &closed)
 	s.Equal(websocket.ClosePolicyViolation, closed.Code)
 	s.Equal(read[0]["code"], closed.Text)
-	s.Contains(read[0]["error"], target, "the frame carries what the close cannot")
+	s.Contains(read[0]["error"], target, "the error frame contains the whole message, which the close frame cannot contain")
 }
 
 func (s *StreamsSuite) TestASocketTheRouterEndsWithoutAFailureClosesNormally() {
@@ -1455,4 +1455,3 @@ func (s *StreamsSuite) TestSTSStreamEmitsStandardizedTranscriptMetadataAndClosin
 	s.Equal("response_complete", complete["type"])
 	s.Equal("Booked for four.", complete["text"])
 }
-

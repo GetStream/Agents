@@ -363,8 +363,8 @@ func (s *RecordSuite) TestAFailedTurnKeepsWhichPartFailedAndNothingOfTheCause() 
 	s.Equal("llm failed", s.held.items[1].Text)
 }
 
-// Defect: a turn whose model failed stored with another code than the error frame of the same
-// turn gives, so a client reads two answers for one failure.
+// Defect: the session stored a turn whose model failed with a code different from the code of
+// its error frame. A client then read two answers for one failure.
 func (s *RecordSuite) TestATurnWhoseModelFailedKeepsModelFailed() {
 	s.took(
 		agent.Responding{TurnID: "turn-1", Prompt: "Hello"},
@@ -378,8 +378,8 @@ func (s *RecordSuite) TestATurnWhoseModelFailedKeepsModelFailed() {
 	s.Equal(errcode.ModelFailed, s.held.finished[1].failureCode, "time ran out")
 }
 
-// Defect: a turn refused for the caller's mistake stored as a failure of the router, while its
-// error frame says invalid_request.
+// Defect: the session stored a turn refused for a mistake of the caller as a failure of the
+// router. Its error frame has invalid_request.
 func (s *RecordSuite) TestATurnRefusedForTheCallersMistakeKeepsInvalidRequest() {
 	s.took(
 		agent.Responding{TurnID: "turn-1", Prompt: "Hello"},
@@ -390,8 +390,8 @@ func (s *RecordSuite) TestATurnRefusedForTheCallersMistakeKeepsInvalidRequest() 
 	s.Equal(errcode.InvalidRequest, s.held.finished[0].failureCode)
 }
 
-// Defect: a turn the credit ran out on stored as a failed model, so the client never learns to
-// top up.
+// Defect: the session stored a turn that stopped for no credit as a failed model. The client
+// then did not know that it must top up.
 func (s *RecordSuite) TestATurnStoppedForMoneyKeepsTheMoneyCode() {
 	s.took(
 		agent.Responding{TurnID: "turn-1", Prompt: "Hello"},

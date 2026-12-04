@@ -204,7 +204,7 @@ func (s *RecordingsSuite) TestAnInlineTranscriptionTheProviderFailedSaysSoInNone
 
 	s.Equal(RecordingStatusFailed, transcript.Status)
 	s.Equal(store.RecordingFailure, value(transcript.Error))
-	s.Equal(errcode.ModelFailed, value(transcript.ErrorCode), "a client tells the failure apart by its code, not its text")
+	s.Equal(errcode.ModelFailed, value(transcript.ErrorCode), "a client uses the code to identify the failure")
 }
 
 func (s *RecordingsSuite) TestARecordingWithANullModelIsServedAsOneWithNone() {

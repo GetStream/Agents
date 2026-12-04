@@ -38,7 +38,7 @@ type KnowledgeDocument struct {
 	// failed when that could not be done, and indexed otherwise. Error says why it failed.
 	State string `bun:"state,notnull"`
 	Error string `bun:"error,notnull"`
-	// ErrorCode is the code of Error, a code of internal/errcode; empty with no Error.
+	// ErrorCode is the code of Error, from internal/errcode. It is empty when Error is empty.
 	ErrorCode string `bun:"error_code,nullzero"`
 	// Pages is how many pages the uploaded file had, 0 for text and for a file without pages.
 	Pages int `bun:"pages,notnull"`
@@ -235,8 +235,8 @@ func (r *KnowledgeDocuments) Finish(ctx context.Context, document *KnowledgeDocu
 	return updatedOne(result, "finish knowledge document")
 }
 
-// Fail records why a file could not be read, with code the code of reason, as long as
-// objectKey still holds the row. A last failure marks the document failed and lets go of the
+// Fail records why a file could not be read, and code is the code of reason. It writes only
+// while objectKey still holds the row. A last failure marks the document failed and lets go of the
 // file; an earlier one leaves it pending, to be tried again.
 func (r *KnowledgeDocuments) Fail(ctx context.Context, customerID, id, objectKey, reason, code string, last bool) (bool, error) {
 	query := r.store.global.NewUpdate().Model((*KnowledgeDocument)(nil)).

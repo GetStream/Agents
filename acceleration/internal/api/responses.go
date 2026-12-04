@@ -529,7 +529,7 @@ type listResponseItemsResponse struct {
 type AgentResponse struct {
 	CreatedAt        time.Time           `json:"created_at"`
 	Error            *string             `json:"error,omitempty"`
-	ErrorCode        *string             `json:"error_code,omitempty" doc:"The code of error, for a program to branch on: a code of the error envelope, such as model_failed or insufficient_credits. Absent when error is absent, and for a turn recorded before the router kept the code."`
+	ErrorCode        *string             `json:"error_code,omitempty" doc:"The code of the error. A program can use it to select an action. It is a code of the error envelope, for example model_failed or insufficient_credits. The field is absent when error is absent. It is also absent for a turn that the router wrote before it stored the code."`
 	FinishedAt       *time.Time          `json:"finished_at,omitempty"`
 	Id               string              `json:"id"`
 	ParentResponseId *string             `json:"parent_response_id,omitempty" doc:"The response this one was answered after, absent for a session's first."`

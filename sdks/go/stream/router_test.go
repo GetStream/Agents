@@ -27,11 +27,11 @@ type routed struct {
 	searched []acceleration.SearchJSONRequestBody
 	// failing makes a job fail, which is the other half of what a job does.
 	failing bool
-	// refusing makes every socket answer what it is sent with an error frame.
+	// refusing makes every socket send an error frame for each message it receives.
 	refusing bool
 }
 
-// moneyRefusal is the error frame a refusing router answers with.
+// moneyRefusal is the error frame that a refusing router sends.
 var moneyRefusal = Frame{"type": "error", "error": "no credit left", "code": "insufficient_credits",
 	"error_type": "payment_required", "doc_url": "https://getstream.io/agents/docs/api/errors/#insufficient_credits"}
 
@@ -282,7 +282,7 @@ func TestAModelAnswersAsItIsWritten(t *testing.T) {
 	}
 }
 
-// A caller tells a refusal for money from any other failure by its code, not its text.
+// A caller uses the code to find a refusal for money.
 func TestATranscriptThatFailedSaysItsErrorCode(t *testing.T) {
 	backend := newRouted(t)
 	backend.refusing = true

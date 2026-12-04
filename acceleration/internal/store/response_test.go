@@ -19,8 +19,8 @@ func (s *StoreSuite) branchAnswered(into *Store, id, parent, question string, at
 	s.Require().NoError(into.Responses.Finish(s.ctx, "app", id, ResponseCompleted, "", "", at.Add(time.Second)))
 }
 
-// Defect: a failed turn kept its error without its code, so a client tells failures apart by the
-// text.
+// Defect: the store stored the error of a failed turn without its code. A client then had only
+// the text to identify the failure.
 func (s *StoreSuite) TestAFinishedResponseKeepsItsFailureCode() {
 	s.opened("one", "app", s.base, nil)
 	s.Require().NoError(s.store.Responses.Insert(s.ctx, &AgentResponse{ID: "failed", SessionID: "one", CustomerID: "app"}))

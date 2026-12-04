@@ -8,7 +8,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 )
 
-// Defect: a run that errored kept its error without its code.
+// Defect: the store stored the error of a run without its code.
 func (s *StoreSuite) TestARunFinishedWithAnErrorKeepsItsCode() {
 	run := s.startedRun("app", time.Minute)
 	run.State, run.Error, run.ErrorCode = SimulationErrored, "could not queue simulation run", errcode.InternalError

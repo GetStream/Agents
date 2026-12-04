@@ -10,8 +10,8 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 )
 
-// Defect: a failed binding kept its error without its code, or kept the code once the voice was
-// made after all.
+// Defect: the store stored the error of a failed binding without its code. Or the binding still
+// had the code after the voice was made.
 func (s *StoreSuite) TestAFailedBindingKeepsItsCodeAndAReadyOneHasNone() {
 	voice := Voice{CustomerID: "acme", Name: "founder " + rand.Text()}
 	s.Require().NoError(s.store.Voices.Insert(s.ctx, &voice))

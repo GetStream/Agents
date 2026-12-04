@@ -9,7 +9,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 )
 
-// RefusalTextSuite covers what a frame of the session socket says of a refusal (socketFailure).
+// RefusalTextSuite tests the text that socketFailure gives a refusal.
 type RefusalTextSuite struct {
 	suite.Suite
 }

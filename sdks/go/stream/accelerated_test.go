@@ -962,7 +962,7 @@ func TestWhatTheBackendDidArrivesAsEvents(t *testing.T) {
 	}
 }
 
-// A caller tells a turn stopped for money from any other failure by its code, not its text.
+// A caller uses the code to find a refusal for money.
 func TestAnErrorEventSaysItsErrorCode(t *testing.T) {
 	backend := newRouter(t, func(t *testing.T, connection *websocket.Conn) {
 		_ = connection.WriteJSON(map[string]any{"type": "error", "context": "llm", "error": "no credit left",

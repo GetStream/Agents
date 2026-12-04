@@ -192,7 +192,7 @@ type SimulationCase struct {
 	CallId     *string              `json:"call_id,omitempty" doc:"The session that held it, which is what the call and transcript paths take. It is written as soon as it exists, so a conversation still going can be watched."`
 	Ended      *SimulationCaseEnded `json:"ended,omitempty" doc:"Why the conversation stopped." enum:"complete,turns,timeout,failed"`
 	Error      *string              `json:"error,omitempty"`
-	ErrorCode  *string              `json:"error_code,omitempty" doc:"The code of error, for a program to branch on: a code of the error envelope, such as model_failed, not_configured or insufficient_credits. Absent when error is absent, and for a conversation recorded before the router kept the code."`
+	ErrorCode  *string              `json:"error_code,omitempty" doc:"The code of the error. A program can use it to select an action. It is a code of the error envelope, for example model_failed, not_configured or insufficient_credits. The field is absent when error is absent. It is also absent for a conversation that the router wrote before it stored the code."`
 	FinishedAt *time.Time           `json:"finished_at,omitempty"`
 	Id         string               `json:"id"`
 	Passed     *bool                `json:"passed,omitempty" doc:"The judge's ruling. Absent when it never got as far as ruling, which is not the same as having ruled against."`
@@ -288,7 +288,7 @@ type SimulationRun struct {
 	ConfigId      *string            `json:"config_id,omitempty"`
 	Conversations *[]SimulationCase  `json:"conversations,omitempty" doc:"The conversations this run had. Present when one run is asked for, and left out of a list so that reading the log does not mean reading every transcript."`
 	Error         *string            `json:"error,omitempty"`
-	ErrorCode     *string            `json:"error_code,omitempty" doc:"The code of error, for a program to branch on: a code of the error envelope, such as internal_error or unavailable (the router that held the run stopped: run it again). Absent when error is absent, and for a run recorded before the router kept the code."`
+	ErrorCode     *string            `json:"error_code,omitempty" doc:"The code of the error. A program can use it to select an action. It is a code of the error envelope, for example internal_error or unavailable. unavailable means that the router that had the run stopped. Start the run again. The field is absent when error is absent. It is also absent for a run that the router wrote before it stored the code."`
 	Failed        int                `json:"failed"`
 	FinishedAt    *time.Time         `json:"finished_at,omitempty"`
 	Id            string             `json:"id"`

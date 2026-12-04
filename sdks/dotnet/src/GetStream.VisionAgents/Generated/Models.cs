@@ -1844,7 +1844,7 @@ namespace GetStream.VisionAgents.Models
         public string? Error { get; set; } = default!;
 
         /// <summary>
-        /// The code of error, for a program to branch on: a code of the error envelope, such as model_failed or insufficient_credits. Absent when error is absent, and for a turn recorded before the router kept the code.
+        /// The code of the error. A program can use it to select an action. It is a code of the error envelope, for example model_failed or insufficient_credits. The field is absent when error is absent. It is also absent for a turn that the router wrote before it stored the code.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("error_code")]
         public string? ErrorCode { get; set; } = default!;
@@ -8825,7 +8825,7 @@ namespace GetStream.VisionAgents.Models
         public string? Error { get; set; } = default!;
 
         /// <summary>
-        /// The code of error, for a program to branch on: a code of the error envelope, such as document_unreadable, document_too_large, insufficient_credits or unavailable (the router reads the file again). Absent when error is absent, and for a document written before the router kept the code.
+        /// The code of the error. A program can use it to select an action. It is a code of the error envelope, for example document_unreadable, document_too_large, insufficient_credits or unavailable. For unavailable, the router reads the file again. The field is absent when error is absent. It is also absent for a document that the router wrote before it stored the code.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("error_code")]
         public string? ErrorCode { get; set; } = default!;
@@ -9106,7 +9106,7 @@ namespace GetStream.VisionAgents.Models
         public string? Error { get; set; } = default!;
 
         /// <summary>
-        /// The code of error, for a program to branch on: a code of the error envelope, such as document_unreadable, insufficient_credits or unavailable (the router reads the page again at its next refresh). Absent when error is absent, and for a page read before the router kept the code.
+        /// The code of the error. A program can use it to select an action. It is a code of the error envelope, for example document_unreadable, insufficient_credits or unavailable. For unavailable, the router reads the page again at its next refresh. The field is absent when error is absent. It is also absent for a page that the router wrote before it stored the code.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("error_code")]
         public string? ErrorCode { get; set; } = default!;
@@ -14890,7 +14890,7 @@ namespace GetStream.VisionAgents.Models
         public string? Error { get; set; } = default!;
 
         /// <summary>
-        /// The code of error, for a program to branch on: a code of the error envelope, such as model_failed, not_configured or insufficient_credits. Absent when error is absent, and for a conversation recorded before the router kept the code.
+        /// The code of the error. A program can use it to select an action. It is a code of the error envelope, for example model_failed, not_configured or insufficient_credits. The field is absent when error is absent. It is also absent for a conversation that the router wrote before it stored the code.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("error_code")]
         public string? ErrorCode { get; set; } = default!;
@@ -15185,7 +15185,7 @@ namespace GetStream.VisionAgents.Models
         public string? Error { get; set; } = default!;
 
         /// <summary>
-        /// The code of error, for a program to branch on: a code of the error envelope, such as internal_error or unavailable (the router that held the run stopped: run it again). Absent when error is absent, and for a run recorded before the router kept the code.
+        /// The code of the error. A program can use it to select an action. It is a code of the error envelope, for example internal_error or unavailable. unavailable means that the router that had the run stopped. Start the run again. The field is absent when error is absent. It is also absent for a run that the router wrote before it stored the code.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("error_code")]
         public string? ErrorCode { get; set; } = default!;
@@ -15460,7 +15460,7 @@ namespace GetStream.VisionAgents.Models
         public string? Error { get; set; } = default!;
 
         /// <summary>
-        /// The code of error, for a program to branch on: a code of the error envelope, such as invalid_request (the request is the caller's to correct), model_failed or insufficient_credits. Absent when error is absent, and for a job recorded before the router kept the code.
+        /// The code of the error. A program can use it to select an action. It is a code of the error envelope, for example invalid_request, model_failed or insufficient_credits. For invalid_request, the caller can correct the request. The field is absent when error is absent. It is also absent for a job that the router wrote before it stored the code.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("error_code")]
         public string? ErrorCode { get; set; } = default!;
@@ -17384,7 +17384,7 @@ namespace GetStream.VisionAgents.Models
         public string? Error { get; set; } = default!;
 
         /// <summary>
-        /// The code of error, for a program to branch on: a code of the error envelope, such as invalid_request (the request is the caller's to correct), model_failed or insufficient_credits. Absent when error is absent, and for a job recorded before the router kept the code.
+        /// The code of the error. A program can use it to select an action. It is a code of the error envelope, for example invalid_request, model_failed or insufficient_credits. For invalid_request, the caller can correct the request. The field is absent when error is absent. It is also absent for a job that the router wrote before it stored the code.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("error_code")]
         public string? ErrorCode { get; set; } = default!;
@@ -18905,7 +18905,7 @@ namespace GetStream.VisionAgents.Models
         public string? Error { get; set; } = default!;
 
         /// <summary>
-        /// The code of error, for a program to branch on: a code of the error envelope, such as model_failed. Absent when error is absent, and for a binding written before the router kept the code.
+        /// The code of the error. A program can use it to select an action. It is a code of the error envelope, for example model_failed. The field is absent when error is absent. It is also absent for a binding that the router wrote before it stored the code.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("error_code")]
         public string? ErrorCode { get; set; } = default!;

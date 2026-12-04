@@ -651,7 +651,8 @@ func (r *Runner) errored(kase store.SimulationCase, step string, err error) stor
 	return kase
 }
 
-// told is a failure this package words for whoever reads the case, with its code.
+// told is a failure with a reason and a code. This package writes the reason for the reader of
+// the case.
 type told struct{ reason, code string }
 
 func (t *told) Error() string { return t.reason }
@@ -660,9 +661,10 @@ func (t *told) Error() string { return t.reason }
 // is wrapped after it for the log.
 var errNoAnswer = &told{reason: "simulation: the agent did not answer", code: errcode.ModelFailed}
 
-// failed logs why a conversation stopped and returns what its case says, and its code. Only a
-// told reason is kept: any other error can carry a model vendor's answer, a host or a query. A
-// refusal for money keeps its code, so the customer learns to add credit.
+// failed logs why a conversation stopped. It returns the reason and the code for the case. It
+// returns only the reason of a told error, because any other error can contain the answer of a
+// model vendor, a host or a query. A refusal for money gives its own code, so the customer can
+// add credit.
 func (r *Runner) failed(kase store.SimulationCase, step string, err error) (reason, code string) {
 	r.logger.Warn("a simulated conversation stopped", "case", kase.ID, "step", step, "error", store.SafeLogText(err.Error()))
 	reason, code = "simulation: could not "+step, errcode.InternalError

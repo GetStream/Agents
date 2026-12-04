@@ -472,11 +472,11 @@ func (s *SimulationSuite) TestACaseThatErroredKeepsNothingOfAVendorsAnswer() {
 	silent := runner.errored(store.SimulationCase{ID: "case-2"}, "finish the conversation", fmt.Errorf("%w: %w", errNoAnswer, vendor))
 	s.Equal("simulation: the agent did not answer", silent.Error,
 		"the agent's turn failed with the vendor's answer, which stays in the log")
-	s.Equal(errcode.ModelFailed, silent.ErrorCode, "the agent gave no answer, as a run that gets none says")
+	s.Equal(errcode.ModelFailed, silent.ErrorCode, "the agent gave no answer, and a run without an answer has the same code")
 }
 
-// Defect: a case the credit ran out on stored as a failure of the router, so the customer never
-// learns to top up.
+// Defect: the runner stored a case that stopped for no credit as a failure of the router. The
+// customer then did not know that it must top up.
 func (s *SimulationSuite) TestACaseStoppedForMoneyKeepsTheMoneyCode() {
 	runner := &Runner{logger: slog.New(slog.DiscardHandler)}
 
@@ -487,8 +487,8 @@ func (s *SimulationSuite) TestACaseStoppedForMoneyKeepsTheMoneyCode() {
 	s.Equal(errcode.InsufficientCredits, kase.ErrorCode)
 }
 
-// Defect: an agent whose turn the credit ran out on stored with another text than an agent that
-// did not answer, or with model_failed.
+// Defect: the runner stored an agent whose turn stopped for no credit with a text different from
+// an agent that did not answer. Or the runner stored it with model_failed.
 func (s *SimulationSuite) TestAnAgentThatDidNotAnswerForMoneySaysSoWithTheMoneyCode() {
 	runner := &Runner{logger: slog.New(slog.DiscardHandler)}
 

@@ -377,8 +377,8 @@ func (s *SimulationsSuite) TestARunIsReadBackWithTheConversationsItHad() {
 	s.NotNil(read.Conversations, "one run asked for by itself carries its transcripts")
 }
 
-// Defect: a run and a conversation that errored read back with their error alone, so a client
-// tells failures apart by the text.
+// Defect: the router returned a failed run and conversation with only their error. A client then
+// had only the text to identify the failure.
 func (s *SimulationsSuite) TestARunAndItsConversationsAreReadBackWithTheirErrorCodes() {
 	created := s.createSimulation(s.against(s.data.createAgentConfig()))
 	ctx := s.T().Context()
