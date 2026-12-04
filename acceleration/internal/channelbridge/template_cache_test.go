@@ -293,7 +293,7 @@ func (s *TemplateCacheSuite) TestAWaitingSessionReadsAgainWhenTheFirstIsCancelle
 		cancel()
 
 		got := <-answer
-		s.Require().NoError(got.err)
+		s.NoError(got.err)
 		s.Equal(approvedTemplate, got.template)
 		_, kept := cache.get(cacheKey("c1"))
 		s.True(kept, "the second read keeps the template")
@@ -314,7 +314,7 @@ func (s *TemplateCacheSuite) TestAWaitingSessionReadsAgainWhenTheFirstRunsOutOfT
 		time.Sleep(100 * time.Millisecond)
 
 		got := <-answer
-		s.Require().NoError(got.err)
+		s.NoError(got.err)
 		s.Equal(approvedTemplate, got.template)
 	})
 }
