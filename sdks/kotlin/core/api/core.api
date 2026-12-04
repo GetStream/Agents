@@ -214,6 +214,26 @@ public final class io/getstream/agents/android/core/AgentEvent$ToolCallState$Sta
 	public final fun getWaiting-_a-VkhU ()Ljava/lang/String;
 }
 
+public final class io/getstream/agents/android/core/AgentMessage : io/getstream/chat/android/ai/compose/conversation/AIMessage {
+	public final fun component1 ()Lio/getstream/chat/android/models/Message;
+	public final fun component2 ()Lio/getstream/agents/android/core/TurnMessage;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun getAttachments ()Ljava/util/List;
+	public final fun getCustomData ()Ljava/util/Map;
+	public fun getId ()Ljava/lang/String;
+	public final fun getMessage ()Lio/getstream/chat/android/models/Message;
+	public fun getParts ()Ljava/util/List;
+	public fun getRole-i3P7V6k ()Ljava/lang/String;
+	public fun getText ()Ljava/lang/String;
+	public final fun getTurn ()Lio/getstream/agents/android/core/TurnMessage;
+	public final fun getTurnId ()Ljava/lang/String;
+	public fun getUiDocument ()Lio/getstream/chat/android/ai/compose/generativeui/AIUIDocument;
+	public fun hashCode ()I
+	public fun isGenerating ()Z
+	public fun reasoningText (Lio/getstream/chat/android/ai/compose/parts/AIReasoningPart;)Ljava/lang/String;
+	public fun toString ()Ljava/lang/String;
+}
+
 public final class io/getstream/agents/android/core/AgentResponse {
 	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()Ljava/lang/String;
@@ -352,6 +372,25 @@ public final class io/getstream/agents/android/core/AgentTool$Executor : java/la
 	public static fun getEntries ()Lkotlin/enums/EnumEntries;
 	public static fun valueOf (Ljava/lang/String;)Lio/getstream/agents/android/core/AgentTool$Executor;
 	public static fun values ()[Lio/getstream/agents/android/core/AgentTool$Executor;
+}
+
+public final class io/getstream/agents/android/core/AgentTransport : io/getstream/chat/android/ai/compose/conversation/AIConversationTransport {
+	public final fun approver (Lkotlin/jvm/functions/Function2;)Lio/getstream/chat/android/ai/compose/ui/component/AIToolApprover;
+	public static synthetic fun approver$default (Lio/getstream/agents/android/core/AgentTransport;Lkotlin/jvm/functions/Function2;ILjava/lang/Object;)Lio/getstream/chat/android/ai/compose/ui/component/AIToolApprover;
+	public fun connect (Lio/getstream/chat/android/ai/compose/conversation/AIConversationFeed;)V
+	public final fun decide (Lio/getstream/chat/android/ai/compose/parts/AIToolCallPart;ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun getSession ()Lio/getstream/agents/android/core/AgentSession;
+	public fun loadOlderMessages (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun rate (Lio/getstream/agents/android/core/AgentMessage;Lio/getstream/chat/android/ai/compose/conversation/AIMessageRating;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public synthetic fun rate (Lio/getstream/chat/android/ai/compose/conversation/AIMessage;Lio/getstream/chat/android/ai/compose/conversation/AIMessageRating;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun send (Lio/getstream/chat/android/ai/compose/conversation/AIConversationRequest;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun stop (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public final class io/getstream/agents/android/core/AgentTransportKt {
+	public static final fun AIConversationState (Lio/getstream/agents/android/core/AgentSession;Landroid/content/Context;Lkotlinx/coroutines/CoroutineScope;Lkotlin/jvm/functions/Function2;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun AIConversationState$default (Lio/getstream/agents/android/core/AgentSession;Landroid/content/Context;Lkotlinx/coroutines/CoroutineScope;Lkotlin/jvm/functions/Function2;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public static final fun AgentTransport (Lio/getstream/agents/android/core/AgentSession;Landroid/content/Context;Lkotlinx/coroutines/CoroutineScope;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
 
 public abstract class io/getstream/agents/android/core/AgentsException : java/lang/Exception {
@@ -1540,6 +1579,7 @@ public final class io/getstream/agents/android/core/VoiceSession {
 	public static final field Companion Lio/getstream/agents/android/core/VoiceSession$Companion;
 	public synthetic fun <init> (Landroid/content/Context;Lio/getstream/agents/android/core/AgentSession;Lio/getstream/agents/android/core/VoiceSession$Holding;Lkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun end (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun getAgentState ()Lkotlinx/coroutines/flow/StateFlow;
 	public final fun getCall ()Lkotlinx/coroutines/flow/StateFlow;
 	public final fun getFailure ()Lkotlinx/coroutines/flow/StateFlow;
 	public final fun getSession ()Lio/getstream/agents/android/core/AgentSession;

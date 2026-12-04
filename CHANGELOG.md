@@ -10,6 +10,23 @@
 
 ## New Features
 
+### Kotlin: a conversation in one call, and the voice state from the session
+
+`AIConversationState(session, context, scope)` makes Stream Chat's `AIConversationState` for a session, so an app shows a conversation without writing a transport or a message type of its own:
+
+```kotlin
+val conversation = AIConversationState(session, context, viewModelScope)
+
+Column {
+    AIConversation(state = conversation, modifier = Modifier.weight(1f))
+    ChatComposer(state = conversation)
+}
+```
+
+- `AgentTransport` is the components' `AIConversationTransport` for one session, and `AgentMessage` their `AIMessage`. The transport shows the session's channel, or an incognito session's turns, each reply with the whole of its thinking and, while it is written, the UI its turn streamed; asks with `responses.create`, photos shrunk to 1280 pixels and sent as JPEG data URIs, any other file refused with `AgentsException.Configuration`; says what the agent is doing, and that it could not answer when the model fails (`llm` or `sts`); and stops with `interrupt()`. `transport.approver(signIn)` answers the tools that ask first as the user `setUser` named, from the agent's own reply (`shownToolCall`), falling back to `approvals`; given `signIn`, it offers connector sign-ins and declines them with `declineLogin` on Not now.
+- `VoiceSession.agentState` is what the agent is doing on the call, as `AIVoiceAgentState`, for `AIVoiceGlow` or `AIVoiceWave`.
+- `stream-agents-android-core` now depends on `stream-chat-android-ai-compose` 7.19.0, the first with `AIConversationTransport`, and with it on Jetpack Compose. An app that wrote its own `AgentTransport` and `AgentMessage` keeps building on its own types.
+
 ### Server SDKs: the dispatch worker logs what it does
 
 A worker hosting tools says which ones it runs as it starts (`running tool dispatch for tools: [weather_lookup]`), warns of a tool that fails and of a call of a tool it does not run, and every minute that saw calls sums them up: `so far handled 10 tool calls: 42 ms average, 180 ms p99, 90% success rate, 1 error`. It sums up once more as it stops. The average is over every call, the p99 over the latest 1,000, and a call the router cancelled is not counted. It is on by default, writing to standard error, and set on the client in each SDK's own way:
