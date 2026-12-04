@@ -119,7 +119,7 @@ def sync_detailed(
     """The scheduled tasks of the user, or of the customer
 
      Newest first, cursor-paged. A device lists its own user's tasks, including the ones its backend made
-    in its name. A backend naming a user with X-Stream-User-Id lists that user's; a backend naming
+    in its name. A backend naming a user in its JWT user_id claim lists that user's; a backend naming
     nobody lists every task of the customer, instructions included: a customer's whole task list is
     support-visible, so put nothing in instructions a user must not have read back to them. Devices see
     instructions too, for the same reason.
@@ -166,7 +166,7 @@ def sync(
     """The scheduled tasks of the user, or of the customer
 
      Newest first, cursor-paged. A device lists its own user's tasks, including the ones its backend made
-    in its name. A backend naming a user with X-Stream-User-Id lists that user's; a backend naming
+    in its name. A backend naming a user in its JWT user_id claim lists that user's; a backend naming
     nobody lists every task of the customer, instructions included: a customer's whole task list is
     support-visible, so put nothing in instructions a user must not have read back to them. Devices see
     instructions too, for the same reason.
@@ -208,7 +208,7 @@ async def asyncio_detailed(
     """The scheduled tasks of the user, or of the customer
 
      Newest first, cursor-paged. A device lists its own user's tasks, including the ones its backend made
-    in its name. A backend naming a user with X-Stream-User-Id lists that user's; a backend naming
+    in its name. A backend naming a user in its JWT user_id claim lists that user's; a backend naming
     nobody lists every task of the customer, instructions included: a customer's whole task list is
     support-visible, so put nothing in instructions a user must not have read back to them. Devices see
     instructions too, for the same reason.
@@ -253,7 +253,7 @@ async def asyncio(
     """The scheduled tasks of the user, or of the customer
 
      Newest first, cursor-paged. A device lists its own user's tasks, including the ones its backend made
-    in its name. A backend naming a user with X-Stream-User-Id lists that user's; a backend naming
+    in its name. A backend naming a user in its JWT user_id claim lists that user's; a backend naming
     nobody lists every task of the customer, instructions included: a customer's whole task list is
     support-visible, so put nothing in instructions a user must not have read back to them. Devices see
     instructions too, for the same reason.

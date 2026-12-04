@@ -279,17 +279,13 @@ func (p proxied) Authenticate(_ context.Context, r *http.Request) (Principal, er
 	if err != nil {
 		return Principal{}, ErrUnauthenticated
 	}
-	// Prefer a gateway-signed api_key claim when present; fall back to ?api_key=.
+	// In proxy mode, api_key is trusted only from the proxy-signed JWT claim.
 	apiKey := stringClaim(claims, "api_key")
-	if apiKey == "" {
-		apiKey = strings.TrimSpace(r.URL.Query().Get(APIKeyParam))
-	}
 	return principalFromClaims(claims, "", "", apiKey, Levels{}, true)
 }
 
-func (p proxied) AuthenticateAnonymous(_ context.Context, r *http.Request) (Principal, error) {
-	apiKey := strings.TrimSpace(r.URL.Query().Get(APIKeyParam))
-	return Principal{Kind: KindAnonymous, APIKey: apiKey}, nil
+func (p proxied) AuthenticateAnonymous(_ context.Context, _ *http.Request) (Principal, error) {
+	return Principal{Kind: KindAnonymous}, nil
 }
 
 // keyed verifies ?api_key= and an HS256 JWT signed with that key's symmetric secret.

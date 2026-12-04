@@ -248,6 +248,13 @@ A worker that also answers calls or messages hosts the tools with `dispatch.host
 before `run`. If the router refuses the tools, `run_dispatch` returns `Error::Failed` with the
 reason.
 
+The worker logs the tools it runs as it starts, a tool that fails, and every minute that saw
+calls, how many it has handled, their average and p99 time, and how many failed. The lines go
+to standard error with no setup; `client.with_logging(Logging::Off)` (or `logging` in
+`ClientOptions`) keeps it quiet, and `Logging::custom(|level, line| ...)` hands each line to
+the app's own logger, such as `tracing` or `log`. `dispatch.log_every(duration)` changes the
+minute.
+
 Every caller to an attached number gets a session of their own: the `call` handed to a worker
 carries its `session_id`, and `answer` joins that session with voice on. `wait_for_call(number)`
 attaches the number and answers the next caller itself. Placing a call outward:

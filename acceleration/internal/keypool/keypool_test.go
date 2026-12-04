@@ -2,6 +2,7 @@ package keypool
 
 import (
 	"context"
+	"crypto/rand"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -416,6 +417,44 @@ func (s *KeyPoolSuite) TestProvidersBuiltFromTheSameKeysShareAPool() {
 
 	s.Same(fromEnv, explicit)
 	s.NotSame(fromEnv, FromEnv("shared-1"))
+}
+
+// A customer's key is in no variable the router reads, and a pool kept for it would stay in
+// memory until the router restarts, so every provider built with one gets a pool of its own.
+func (s *KeyPoolSuite) TestAPoolOfACustomersKeyIsNotKept() {
+	before := keptPools()
+	key := "customer-" + rand.Text()
+
+	first := FromEnv(key, "KEYPOOL_TEST_CUSTOMER")
+	for range 3 {
+		FromEnv("customer-"+rand.Text(), "KEYPOOL_TEST_CUSTOMER")
+	}
+
+	s.Equal(before, keptPools())
+	s.NotSame(first, FromEnv(key, "KEYPOOL_TEST_CUSTOMER"))
+}
+
+// The router's own keys keep one pool per key set however many providers are built with them,
+// so a key one session rested is rested for the next.
+func (s *KeyPoolSuite) TestThePoolOfTheRoutersKeysIsKeptOnce() {
+	keyVar := "KEYPOOL_TEST_KEPT_" + rand.Text()
+	s.T().Setenv(keyVar, "kept-"+rand.Text()+",kept-"+rand.Text())
+	before := keptPools()
+
+	pool := FromEnv("", keyVar)
+	for range 3 {
+		s.Same(pool, FromEnv("", keyVar))
+		s.Same(pool, FromEnv(Getenv(keyVar), "KEYPOOL_TEST_CUSTOMER"))
+	}
+
+	s.Equal(before+1, keptPools())
+}
+
+// keptPools is how many pools FromEnv keeps for the providers built after it.
+func keptPools() int {
+	sharedMu.Lock()
+	defer sharedMu.Unlock()
+	return len(shared)
 }
 
 func (s *KeyPoolSuite) TestARefusedHandshakeIsDialledAgainOnTheNextKey() {

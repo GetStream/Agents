@@ -53,8 +53,10 @@ var routerHeaders = []string{
 	"Stream-Auth-Type",
 	"X-Stream-User-Id",
 	"X-Stream-User-Email",
-	"X-Customer-Id",
-	"Sec-WebSocket-Protocol",
+		"X-Customer-Id",
+		"X-Stream-Organization-Id",
+		"X-Stream-App-Id",
+		"Sec-WebSocket-Protocol",
 }
 
 // plainHeaders are the caller's headers a direct call may forward and still have its error

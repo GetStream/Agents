@@ -42,8 +42,12 @@ func documentHandWritten(api huma.API) {
 			"carrying a `type` and the fields of that event.\n" +
 			"The server sends what the conversation did: `joined` (on_call: whether the agent is on the " +
 			"session's call, false for one holding the conversation in writing; sent again each time voice " +
-			"starts or stops, and the only frame that says it did), `heard`, `responding`, " +
-			"`response_delta`, `reasoning_delta` (turn_id and text: the next piece of the model's thinking " +
+			"starts or stops, and the only frame that says it did), `speech_started` and `speech_stopped` " +
+			"(participant, line_id and at, anchoring a caller's utterance chronologically ahead of any " +
+			"overlapping reply), `heard` (carrying line_id and optional revision, provider_finality and " +
+			"capture_status), `responding` (carrying optional in_reply_to naming the caller's line_id), " +
+			"`response_delta` (carrying optional replace: true when superseding accumulated text and revision), " +
+			"`reasoning_delta` (turn_id and text: the next piece of the model's thinking " +
 			"on a written reply, never spoken), `responded` (pending_work remains true while tools or delegated work " +
 			"are outstanding), `said` (a line the agent says as written rather than asking the model, " +
 			"such as its greeting, with the purpose it has), `speaking` (an utterance started being heard: " +
@@ -388,9 +392,13 @@ func documentHandWritten(api huma.API) {
 			"produced before being cut off.\n" +
 			"Speech-to-speech takes binary PCM at the `sample_rate` the start frame named, 16 kHz " +
 			"mono by default, and returns the model's own voice as binary audio alongside JSON " +
-			"frames: `speech_started` and `speech_stopped` when the model's own detector hears the " +
-			"caller begin and finish, `input_transcript` and `output_transcript` for what it heard " +
-			"and said, `response_started` and `response_complete` around each reply, and `tool_call` " +
+			"frames: `speech_started` and `speech_stopped` (with `segment_id` and optional audio " +
+			"offsets) when the model's own detector hears the caller begin and finish, " +
+			"`input_transcript` and `output_transcript` (each carrying `segment_id`, monotonic " +
+			"`revision`, `mode`, `text`, assembled `snapshot`, `provider_finality`, `group_closed`, " +
+			"`capture_status`, and optional `event_id`, `generation`, `start_ms`, `end_ms`) for what " +
+			"it heard and said, `response_started` and `response_complete` (with assembled `text` " +
+			"and `cost_micros`) around each reply, and `tool_call` " +
 			"and `tool_cancel` when it wants a function run. Each audio frame opens with a " +
 			"sixteen-byte little-endian header of a uint32 sample rate, a uint16 channel count, a " +
 			"uint16 header version, a uint32 generation and a uint32 chunk index, so a client can " +
@@ -632,9 +640,9 @@ func documentHandWritten(api huma.API) {
 				"with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash " +
 				"(%5C), which a provider could resolve to leave api_base, is refused. The body is at " +
 				"most 1 MiB. Point a provider's own SDK at this URL as its base " +
-				"URL, with a server-side token as its token and X-Api-Key and Stream-Auth-Type as extra " +
-				"headers. An app-owned connection is the app's backend's; a user-owned one is reached " +
-				"only by a backend acting for that user (X-Stream-User-Id). Each call that is sent " +
+				"URL, with a server-side JWT in Authorization: Bearer <jwt> and your public key ID in " +
+				"?api_key=<key_id>. An app-owned connection is the app's backend's; a user-owned one is reached " +
+				"only by a backend acting for that user (user_id claim in the JWT). Each call that is sent " +
 				"leaves one proxy_call audit row.\n\n" +
 				"Server-side only: it needs a server-side token, so it cannot be reached from an end " +
 				"user's device.",

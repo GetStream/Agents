@@ -110,13 +110,12 @@ func (s *KeptBodySuite) TestAKeptBodyWhoseRoundTripHasNotReturnedKeepsItsBytes()
 	runtime.KeepAlive(request)
 }
 
-// TestACheckedBodyWithNoBudgetLetsGoOfItsBytesToo: a body a check kept, which takes nothing from the budget, lets go
-// of its bytes the same way.
-func (s *KeptBodySuite) TestACheckedBodyWithNoBudgetLetsGoOfItsBytesToo() {
+// TestACheckedBodyLetsGoOfItsBytesToo: a body a check kept lets go of its bytes the same way.
+func (s *KeptBodySuite) TestACheckedBodyLetsGoOfItsBytesToo() {
 	body := []byte(strings.Repeat("x", 1<<20))
 	bytes := weak.Make(&body[0])
 	request := httptest.NewRequest(http.MethodPost, "https://api.github.test/graphql", nil)
-	keep(request, body, nil)
+	keep(request, body, func() {})
 	body = nil
 	transport := &roundTrip{}
 
@@ -129,16 +128,17 @@ func (s *KeptBodySuite) TestACheckedBodyWithNoBudgetLetsGoOfItsBytesToo() {
 }
 
 // TestABodyACheckReadGoesOnceItsRequestWentToTheHost: the body the GraphQL, SQL and LFS checks read and keep for the
-// host is a kept body, so it goes too once its request has gone to the host, and its GetBody then has no bytes to give.
+// host is a kept body, so it goes too once its request has gone to the host, its share of the budget goes back once,
+// and its GetBody then has no bytes to give.
 func (s *KeptBodySuite) TestABodyACheckReadGoesOnceItsRequestWentToTheHost() {
 	checks := []struct {
 		name, target, contentType, body string
-		check                           func(*http.Request) error
+		check                           func(*http.Request, func()) error
 	}{
 		{"the GraphQL check", "https://api.github.test/graphql", "application/json", `{"query":"query { viewer { login } }"}`, onlyQueries},
 		{"the SQL check", "https://bigquery.github.test/bigquery/v2/projects/p/queries", "application/json", `{"query":"SELECT 1"}`,
-			func(r *http.Request) error {
-				_, err := onlyOneQuery(r)
+			func(r *http.Request, release func()) error {
+				_, err := onlyOneQuery(r, release)
 				return err
 			}},
 		{"the LFS check", "https://github.test/o/r.git/info/lfs/objects/batch", "application/vnd.git-lfs+json",
@@ -149,13 +149,16 @@ func (s *KeptBodySuite) TestABodyACheckReadGoesOnceItsRequestWentToTheHost() {
 		s.Require().True(json.Valid([]byte(c.body)), c.name)
 		request := httptest.NewRequest(http.MethodPost, c.target, strings.NewReader(c.body))
 		request.Header.Set("Content-Type", c.contentType)
-		s.Require().NoError(c.check(request), c.name)
+		released := 0
+		s.Require().NoError(c.check(request, func() { released++ }), c.name)
+		s.Zero(released, "%s: the share is held until the request has gone to the host", c.name)
 		transport := &roundTrip{}
 
 		_, err := givesKeptBack{next: transport}.RoundTrip(request)
 		s.Require().NoError(err, c.name)
 		s.Require().NoError(transport.again.Close(), c.name)
 
+		s.Equal(1, released, "%s: the share is given back once", c.name)
 		s.Equal([]string{c.body, c.body}, transport.read, c.name)
 		_, err = request.GetBody()
 		s.ErrorIs(err, errGivenBack, c.name)
@@ -166,12 +169,12 @@ func (s *KeptBodySuite) TestABodyACheckReadGoesOnceItsRequestWentToTheHost() {
 // a body may of the budget, and streams with no GetBody. Once the transport has closed it, which it does once the
 // body has gone to the host, the share is given back, once, and its first bytes are no longer read.
 func (s *KeptBodySuite) TestALargeBodyGivesItsShareBackOnceTheTransportClosesIt() {
-	proxy := &Proxy{keptBudget: maxKeptBodies}
+	proxy := &Proxy{bodies: newKeptBudget(maxKeptBodies, maxSandboxKeptBodies)}
 	body := strings.Repeat("x", maxResentBody+1<<10)
 	request := httptest.NewRequest(http.MethodPost, "https://api.github.test/o/r.git/git-upload-pack", strings.NewReader(body))
 	request.ContentLength = -1
 
-	release := proxy.resendable(request)
+	release := proxy.resendable(request, "sandbox-a")
 
 	s.Nil(request.GetBody)
 	s.Equal(int64(maxResentBody), proxy.KeptBodies())

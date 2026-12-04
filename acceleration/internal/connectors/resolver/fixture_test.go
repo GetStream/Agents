@@ -51,7 +51,7 @@ client:
   registration: [operator]
 scopes:
   list: [read]
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
 `

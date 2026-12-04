@@ -211,8 +211,9 @@ type Turn struct {
 	Generation uint64
 }
 
-// answerNow is the note a reply that Answers is given.
-const answerNow = "No more tools this turn: answer now from what the tools returned, " +
+// AnswerNow tells the model to answer now without more tools. The cascade adds it to its last
+// reply; a speech-to-speech model gets it as the refusal of a tool call past the limit.
+const AnswerNow = "No more tools this turn: answer now from what the tools returned, " +
 	"and say plainly what you could not get."
 
 // Harness decides what the fast model is asked and what becomes of what it answers.
@@ -1323,7 +1324,7 @@ func (h *Harness) prompt(turn Turn, working []string) (instructions string, carr
 		now = append(now, fmt.Sprintf(stillWorking, strings.Join(working, " and "), strings.Join(drops, " or ")))
 	}
 	if turn.Answers {
-		now = append(now, answerNow)
+		now = append(now, AnswerNow)
 	}
 	if turn.Note != "" {
 		now = append(now, turn.Note)

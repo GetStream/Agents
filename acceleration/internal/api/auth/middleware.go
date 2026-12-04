@@ -140,7 +140,9 @@ func RequireManage(m *ManageAuth, allowedScopes ...string) func(huma.Context, fu
 	dispatch := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cont := r.Context().Value(humaNextKey{}).(humaContinuation)
 		if m == nil {
-			http.Error(w, "management API is not configured", http.StatusNotFound)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":{"type":"invalid_request","code":"not_configured","message":"The management API is turned off because no manage keys are set. Set ROUTER_AUTH_MANAGE_KEYS on the router to turn it on."}}` + "\n"))
 			return
 		}
 		if m.OnOperation != nil {

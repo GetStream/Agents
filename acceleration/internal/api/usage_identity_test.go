@@ -487,7 +487,7 @@ func (s *ProxiedUsageSuite) TestATierChangeReachesARunningSession() {
 
 // proxiedClient is a signed-in user of the app as the proxy signs one.
 func (s *ProxiedUsageSuite) proxiedClient(userID string, categories ...string) *testClient {
-	token := s.proxiedToken(auth.TokenClaims{Kind: auth.KindAuthenticated, UserID: userID, UsageCategories: categories})
+	token := s.proxiedToken(auth.TokenClaims{Kind: auth.KindAuthenticated, UserID: userID, APIKey: s.app.key, UsageCategories: categories})
 	header := http.Header{"Authorization": {"Bearer " + token}}
 	return &testClient{suite: &s.RouterSuite, header: header, apiKey: s.app.key, kind: user, userID: userID, token: token}
 }

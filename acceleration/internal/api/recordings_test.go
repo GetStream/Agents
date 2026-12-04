@@ -11,9 +11,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -97,6 +99,19 @@ func (s *RecordingsSuite) TestARecordingWithNothingToTranscribeIsRefused() {
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Contains(failure, "url or the audio")
+}
+
+func (s *RecordingsSuite) TestARecordingWhosePriorityListIsTooLongIsRefusedWithTheLimit() {
+	providers := slices.Repeat([]string{"stub/stub-model"}, routing.MaxPriorityList+1)
+	for path, body := range map[string]map[string]any{
+		"/v1/stt/recordings": {"source": map[string]any{"url": "https://example.test/call.mp3"}, "options": map[string]any{"providers": providers}},
+		"/v1/tts/recordings": {"text": "hello", "options": map[string]any{"providers": providers}},
+	} {
+		status, failure := s.serverClient.failure(http.MethodPost, path, body)
+
+		s.Equal(http.StatusBadRequest, status, path)
+		s.Contains(failure, "providers has 17 entries: send at most 16", path)
+	}
 }
 
 func (s *RecordingsSuite) TestAnOutputFormatNobodyRendersIsRefusedBeforeTheJobRuns() {

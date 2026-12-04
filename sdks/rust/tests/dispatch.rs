@@ -1,7 +1,7 @@
 mod support;
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use axum::http::Method;
@@ -9,8 +9,8 @@ use serde_json::json;
 use support::{Server, claims, response, session};
 use tokio::sync::mpsc;
 use vision_agents::{
-    Agent, Client, Dispatch, Error, InboundCall, InboundImage, InboundMessage, ToolCallContext,
-    ToolCallUpdate, types,
+    Agent, Client, ClientOptions, Dispatch, Error, InboundCall, InboundImage, InboundMessage,
+    Level, Logging, ToolCallContext, ToolCallUpdate, types,
 };
 
 fn stream_support(client: Client) -> Client {
@@ -163,6 +163,204 @@ async fn run_dispatch_runs_the_clients_tools_for_every_agent() {
     socket.close().await;
     running.await.unwrap().unwrap();
 }
+
+type Lines = Arc<StdMutex<Vec<(Level, String)>>>;
+
+/// `client` with its log lines kept, for reading back.
+fn logged(client: Client) -> (Client, Lines) {
+    let lines: Lines = Default::default();
+    let kept = lines.clone();
+    let client = client.with_logging(Logging::custom(move |level, line| {
+        kept.lock().unwrap().push((level, line.to_string()));
+    }));
+    (client, lines)
+}
+
+fn read(lines: &Lines) -> Vec<(Level, String)> {
+    lines.lock().unwrap().clone()
+}
+
+fn summaries(lines: &Lines) -> Vec<String> {
+    read(lines)
+        .into_iter()
+        .filter(|(_, line)| line.contains("so far"))
+        .map(|(level, line)| {
+            assert_eq!(level, Level::Info, "{line}");
+            line
+        })
+        .collect()
+}
+
+/// Whether `text` is a duration as the summary writes one, such as `42 ms` or `1.2 s`.
+fn is_duration(text: &str) -> bool {
+    let Some((number, unit)) = text.split_once(' ') else {
+        return false;
+    };
+    matches!(unit, "ms" | "s") && number.parse::<f64>().is_ok()
+}
+
+/// Checks a summary's two durations, between `opening` and `closing`.
+fn assert_summary(line: &str, opening: &str, closing: &str) {
+    let timings = line
+        .strip_prefix(opening)
+        .and_then(|rest| rest.strip_suffix(closing))
+        .unwrap_or_else(|| panic!("{line}"));
+    let (average, p99) = timings.split_once(", ").unwrap_or_else(|| panic!("{line}"));
+    let average = average.strip_suffix(" average").unwrap_or_default();
+    let p99 = p99.strip_suffix(" p99").unwrap_or_default();
+    assert!(is_duration(average) && is_duration(p99), "{line}");
+}
+
+#[test]
+fn a_client_logs_to_standard_error_unless_told_otherwise() {
+    assert!(matches!(ClientOptions::default().logging, Logging::Stderr));
+    let client = Client::new(ClientOptions {
+        url: Some("http://localhost:1".into()),
+        customer_id: Some("examples".into()),
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(matches!(client.logging(), Logging::Stderr));
+    assert!(matches!(
+        client.with_logging(Logging::Off).logging(),
+        Logging::Off
+    ));
+}
+
+#[tokio::test]
+async fn a_worker_logs_the_tools_it_runs_a_tool_that_fails_and_how_its_calls_went() {
+    let server = Server::start().await;
+    let (client, lines) = logged(server.client());
+    client
+        .tools()
+        .register("lookup", "Look up", json!({}), |_| async {
+            Ok::<_, String>("found")
+        });
+    client
+        .tools()
+        .register("broken", "Fail", json!({}), |_| async {
+            Err::<String, _>("no such order")
+        });
+    let dispatch = Dispatch::new(client.clone());
+    dispatch
+        .host(&client, None)
+        .log_every(Duration::from_millis(150));
+
+    let running = {
+        let dispatch = dispatch.clone();
+        tokio::spawn(async move { dispatch.run().await })
+    };
+    let mut socket = server.accept().await;
+    // In the order the tools were registered, not by name.
+    assert_eq!(
+        read(&lines),
+        [(
+            Level::Info,
+            "[stream-agents] running tool dispatch for tools: [lookup, broken]".to_string()
+        )]
+    );
+
+    socket
+        .send(json!({"type": "tool_call", "id": "c1", "session_id": "s", "name": "lookup", "arguments": "{}"}))
+        .await;
+    socket.expect("tool_result").await;
+    socket
+        .send(json!({"type": "tool_call", "id": "c2", "session_id": "s", "name": "broken", "arguments": "{}"}))
+        .await;
+    socket.expect("tool_result").await;
+    assert_eq!(
+        read(&lines)[1],
+        (
+            Level::Warn,
+            "[stream-agents] tool broken failed: no such order".to_string()
+        )
+    );
+    // Not one of this worker's calls, so not counted among them.
+    socket
+        .send(json!({"type": "tool_call", "id": "c3", "session_id": "s", "name": "deploy", "arguments": "{}"}))
+        .await;
+    socket.expect("tool_result").await;
+    assert_eq!(
+        read(&lines)[2],
+        (
+            Level::Warn,
+            "[stream-agents] the router sent a call of deploy, which this worker does not run"
+                .to_string()
+        )
+    );
+
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let summed = summaries(&lines);
+    assert_eq!(
+        summed.len(),
+        1,
+        "a quiet worker repeated its summary: {summed:?}"
+    );
+    assert_summary(
+        &summed[0],
+        "[stream-agents] so far handled 2 tool calls: ",
+        ", 50% success rate, 1 error",
+    );
+
+    dispatch.stop();
+    running.await.unwrap().unwrap();
+    assert_eq!(
+        summaries(&lines).len(),
+        1,
+        "nothing new to sum up on the way out"
+    );
+}
+
+#[tokio::test]
+async fn run_dispatch_sums_up_its_calls_as_it_ends() {
+    let server = Server::start().await;
+    let (client, lines) = logged(stream_support(server.client()));
+
+    let running = tokio::spawn(async move { client.run_dispatch().await });
+    let mut socket = server.accept().await;
+    socket
+        .send(json!({"type": "tool_call", "id": "c1", "session_id": "s", "name": "investigate_sdk", "arguments": r#"{"sdk":"ios"}"#}))
+        .await;
+    socket.expect("tool_result").await;
+    socket.close().await;
+    running.await.unwrap().unwrap();
+
+    let logged = read(&lines);
+    assert_eq!(logged.len(), 2, "{logged:?}");
+    assert_eq!(
+        logged[0].1,
+        "[stream-agents] running tool dispatch for tools: [investigate_sdk]"
+    );
+    assert_summary(
+        &logged[1].1,
+        "[stream-agents] so far handled 1 tool call: ",
+        ", 100% success rate, 0 errors",
+    );
+}
+
+#[tokio::test]
+async fn a_worker_logs_nothing_once_the_clients_logging_is_off() {
+    let server = Server::start().await;
+    let (client, lines) = logged(stream_support(server.client()));
+    let quiet = client.with_logging(Logging::Off);
+
+    let running = tokio::spawn(async move { quiet.run_dispatch().await });
+    let mut socket = server.accept().await;
+    socket
+        .send(json!({"type": "tool_call", "id": "c1", "session_id": "s", "name": "investigate_sdk", "arguments": "{}"}))
+        .await;
+    socket.expect("tool_result").await;
+    socket
+        .send(json!({"type": "tool_call", "id": "c2", "session_id": "s", "name": "deploy", "arguments": "{}"}))
+        .await;
+    socket.expect("tool_result").await;
+    socket.close().await;
+    running.await.unwrap().unwrap();
+
+    let logged = read(&lines);
+    assert!(logged.is_empty(), "{logged:?}");
+}
+
 #[tokio::test]
 async fn a_worker_answers_calls_and_tells_the_router_how_each_went() {
     let server = Server::start().await;

@@ -47,8 +47,9 @@ refuses the two together. An `.env` that still sets `ROUTER_AUTH_KEK` is refused
 
 - Dev-only. `src/api/agents.ts` throws outside `import.meta.env.DEV`.
 - Browser calls `/__agents/<orgId>/<appId>/v1/...`; `scripts/agents-dev-proxy.ts` (mounted in
-  `vite.config.ts`) strips credentials, sets `X-Customer-Id` = app id, and forwards to
-  `AGENTS_ROUTER_URL`. Configs under `examples` in the router won't show up; they live under
+  `vite.config.ts`) strips credentials, mints an unsigned/proxy JWT carrying `app_id` and
+  `organization_id`, and forwards to `AGENTS_ROUTER_URL`. Configs under `examples` in the router
+  won't show up; they live under
   the numeric app id.
 - Requests go through `agentRequest` / `agentQueryOptions` (`src/queries/agents/`). Don't
   call `fetch` directly.

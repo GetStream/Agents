@@ -988,11 +988,10 @@ func (s *LogAppProxiedSuite) SetupTest() {
 }
 
 func (s *LogAppProxiedSuite) TestTheAccessLineNamesTheKeyTheProxySaidTheCallerUsed() {
-	token := s.proxiedToken(auth.TokenClaims{Kind: auth.KindServer})
+	token := s.proxiedToken(auth.TokenClaims{Kind: auth.KindServer, APIKey: s.app.key})
 	caller := &testClient{
 		suite:  &s.RouterSuite,
 		header: http.Header{"Authorization": {"Bearer " + token}},
-		apiKey: s.app.key,
 	}
 
 	line := s.servedAs(caller)

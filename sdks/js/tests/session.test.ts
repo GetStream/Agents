@@ -1351,9 +1351,10 @@ describe("Session", () => {
           () => session.decide("call_1", { allowed: true, call: { ...shown, targetUserId: "ana" } }),
           (raised: unknown) => raised instanceof ToolCallNotYoursError && raised.waitsFor === "ana",
         );
-        session.say("still there?");
+        // The next frame a page can send, to show nothing went before it.
+        void session.interrupt();
 
-        assert.deepEqual(await connection.next(), { type: "say", text: "still there?" });
+        assert.deepEqual(await connection.next(), { type: "interrupt" });
         assert.deepEqual(ran, []);
         await session.close();
       });

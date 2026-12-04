@@ -475,9 +475,9 @@ func (s *RefusedAttemptsSuite) TestAPoolOfKeysPassedInTakesTheVariableTheSameKey
 	id := rand.Text()
 	keys := []string{fmt.Sprintf("ra-adopted-%s-1", id), fmt.Sprintf("ra-adopted-%s-2", id)}
 	keyVar := fmt.Sprintf("RA_ADOPTED_%s_API_KEY", id)
-	passed := FromEnv(strings.Join(keys, ","))
 	s.T().Setenv(keyVar, strings.Join(keys, ","))
 	FromEnv("", keyVar)
+	passed := FromEnv(strings.Join(keys, ","))
 	s.answer(http.StatusTooManyRequests, keys[0])
 
 	s.Equal(http.StatusOK, s.post(passed))
@@ -498,20 +498,21 @@ func (s *RefusedAttemptsSuite) TestAPoolKeepsTheFirstVariableItsKeysWereReadFrom
 	s.Empty(s.counted(second))
 }
 
-// A customer's key two providers are built with is counted under the variable of whichever is
-// built first, as no variable it was read from names it.
-func (s *RefusedAttemptsSuite) TestACustomersKeyKeepsTheFirstVariableItIsNamedFor() {
+// A customer's key two providers are built with is counted under the variable of the provider
+// that sent it, as each provider has a pool of its own for it.
+func (s *RefusedAttemptsSuite) TestACustomersKeyIsCountedUnderTheVariableOfItsProvider() {
 	id := rand.Text()
 	keys := []string{fmt.Sprintf("ra-customer-%s-1", id), fmt.Sprintf("ra-customer-%s-2", id)}
 	first, second := fmt.Sprintf("RA_CFIRST_%s_API_KEY", id), fmt.Sprintf("RA_CSECOND_%s_API_KEY", id)
 	pool := FromEnv(strings.Join(keys, ","), first)
-	FromEnv(strings.Join(keys, ","), second)
+	other := FromEnv(strings.Join(keys, ","), second)
 	s.answer(http.StatusTooManyRequests, keys[0])
 
 	s.Equal(http.StatusOK, s.post(pool))
+	s.Equal(http.StatusOK, s.post(other))
 
 	s.Equal(map[string]float64{"429": 1}, s.counted(first))
-	s.Empty(s.counted(second))
+	s.Equal(map[string]float64{"429": 1}, s.counted(second))
 }
 
 // Of several variables, the pool is counted under the one its keys were read from, as the
@@ -626,9 +627,9 @@ func (s *RefusedAttemptsSuite) TestARefusedCustomersKeyIsCountedAsTheirs() {
 	}
 }
 
-// Keys passed in before the router reads the same keys from a variable are its own from then
-// on, as they take that variable's name: the pool is the same.
-func (s *RefusedAttemptsSuite) TestKeysPassedInThatTheRouterReadsLaterAreOurs() {
+// Keys passed in are the customer's until the router reads the same keys from a variable. A
+// provider built with them after that shares the pool of that variable, so they are ours.
+func (s *RefusedAttemptsSuite) TestKeysPassedInAfterTheRouterReadsThemAreOurs() {
 	id := rand.Text()
 	keys := []string{fmt.Sprintf("ra-later-%s-1", id), fmt.Sprintf("ra-later-%s-2", id)}
 	keyVar := fmt.Sprintf("RA_LATER_%s_API_KEY", id)
@@ -639,7 +640,7 @@ func (s *RefusedAttemptsSuite) TestKeysPassedInThatTheRouterReadsLaterAreOurs() 
 
 	s.T().Setenv(keyVar, strings.Join(keys, ","))
 	FromEnv("", keyVar)
-	s.post(passed)
+	s.post(FromEnv(strings.Join(keys, ","), keyVar))
 
 	s.Equal(map[string]float64{"customer": 1, "ours": 1}, owners(s.T(), keyVar, "401"))
 }

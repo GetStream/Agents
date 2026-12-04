@@ -29,7 +29,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
@@ -40,6 +39,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
 
@@ -768,11 +768,7 @@ func (p *puller) keep(text string) {
 	if !p.debug {
 		return
 	}
-	n := min(len(text), max(0, rawBytes-p.raw.Len()))
-	for n > 0 && n < len(text) && !utf8.RuneStart(text[n]) {
-		n--
-	}
-	p.raw.WriteString(text[:n])
+	p.raw.WriteString(quote.CutAtRune(text, max(0, rawBytes-p.raw.Len())))
 }
 
 // text records a piece of the answer, as thinking when it is inside the thought channel.

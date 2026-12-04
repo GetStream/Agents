@@ -330,6 +330,24 @@ func (s *AgentSuite) TestAMoveOntoAModelThatAnswersNothingIsRefusedRatherThanGoi
 	s.Zero(countOf[ModelsChanged](s.reported()))
 }
 
+func (s *AgentSuite) TestAChangeFromSpeechToSpeechToAModelThatFailsTheTestRequestNamesTheModel() {
+	s.onFakeClock(func() {
+		w := s.joinSwappable()
+		native := cascadeOnStub
+		native.STSTarget = "openai/gpt-realtime-2"
+		s.Require().NoError(s.agent.SetSettings(s.ctx, native))
+		w.refuse("other", errors.New("403 Forbidden"))
+
+		err := s.agent.SetSettings(s.ctx, Settings{
+			LLMTarget: "other/other-model", STTTarget: "stub/stub-model", TTSTarget: "stub/stub-model",
+		})
+
+		failed, ok := errors.AsType[*CannotAnswerError](err)
+		s.Require().True(ok, "the restart path marks the failure of the model: %v", err)
+		s.Equal("other/other-model", failed.Target)
+	})
+}
+
 func (s *AgentSuite) TestASessionCanMoveOffAModelThatFailsEveryTurn() {
 	s.onFakeClock(func() {
 		w := s.joinSwappable()

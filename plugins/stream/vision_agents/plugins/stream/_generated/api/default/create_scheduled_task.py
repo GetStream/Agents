@@ -107,13 +107,14 @@ def sync_detailed(
 ) -> Response[ErrorResponse | ScheduledTask]:
     """Schedule a task for a user
 
-     Server-side only. The task belongs to the user named with X-Stream-User-Id, and without one there is
-    nobody for it to belong to, so the create is refused. The agent is named by agent or config_id, or
-    taken from session_id's own config, and the follow-up lands in that session's conversation; without
-    a session, the first occurrence opens one. An id the caller chooses may be sent again only to be
-    told it is taken (409), the same answer session create gives. scheduling.enabled on the config is
-    not required: that flag only offers the tools to the model. deliver_to says where an occurrence
-    goes, in order, and quiet_hours holds one that comes due in them until they end.
+     Server-side only. The task belongs to the user named in the backend JWT's user_id claim, and without
+    one there is nobody for it to belong to, so the create is refused. The agent is named by agent or
+    config_id, or taken from session_id's own config, and the follow-up lands in that session's
+    conversation; without a session, the first occurrence opens one. An id the caller chooses may be
+    sent again only to be told it is taken (409), the same answer session create gives.
+    scheduling.enabled on the config is not required: that flag only offers the tools to the model.
+    deliver_to says where an occurrence goes, in order, and quiet_hours holds one that comes due in them
+    until they end.
 
     Args:
         body (CreateScheduledTaskRequest):
@@ -144,13 +145,14 @@ def sync(
 ) -> ErrorResponse | ScheduledTask | None:
     """Schedule a task for a user
 
-     Server-side only. The task belongs to the user named with X-Stream-User-Id, and without one there is
-    nobody for it to belong to, so the create is refused. The agent is named by agent or config_id, or
-    taken from session_id's own config, and the follow-up lands in that session's conversation; without
-    a session, the first occurrence opens one. An id the caller chooses may be sent again only to be
-    told it is taken (409), the same answer session create gives. scheduling.enabled on the config is
-    not required: that flag only offers the tools to the model. deliver_to says where an occurrence
-    goes, in order, and quiet_hours holds one that comes due in them until they end.
+     Server-side only. The task belongs to the user named in the backend JWT's user_id claim, and without
+    one there is nobody for it to belong to, so the create is refused. The agent is named by agent or
+    config_id, or taken from session_id's own config, and the follow-up lands in that session's
+    conversation; without a session, the first occurrence opens one. An id the caller chooses may be
+    sent again only to be told it is taken (409), the same answer session create gives.
+    scheduling.enabled on the config is not required: that flag only offers the tools to the model.
+    deliver_to says where an occurrence goes, in order, and quiet_hours holds one that comes due in them
+    until they end.
 
     Args:
         body (CreateScheduledTaskRequest):
@@ -176,13 +178,14 @@ async def asyncio_detailed(
 ) -> Response[ErrorResponse | ScheduledTask]:
     """Schedule a task for a user
 
-     Server-side only. The task belongs to the user named with X-Stream-User-Id, and without one there is
-    nobody for it to belong to, so the create is refused. The agent is named by agent or config_id, or
-    taken from session_id's own config, and the follow-up lands in that session's conversation; without
-    a session, the first occurrence opens one. An id the caller chooses may be sent again only to be
-    told it is taken (409), the same answer session create gives. scheduling.enabled on the config is
-    not required: that flag only offers the tools to the model. deliver_to says where an occurrence
-    goes, in order, and quiet_hours holds one that comes due in them until they end.
+     Server-side only. The task belongs to the user named in the backend JWT's user_id claim, and without
+    one there is nobody for it to belong to, so the create is refused. The agent is named by agent or
+    config_id, or taken from session_id's own config, and the follow-up lands in that session's
+    conversation; without a session, the first occurrence opens one. An id the caller chooses may be
+    sent again only to be told it is taken (409), the same answer session create gives.
+    scheduling.enabled on the config is not required: that flag only offers the tools to the model.
+    deliver_to says where an occurrence goes, in order, and quiet_hours holds one that comes due in them
+    until they end.
 
     Args:
         body (CreateScheduledTaskRequest):
@@ -211,13 +214,14 @@ async def asyncio(
 ) -> ErrorResponse | ScheduledTask | None:
     """Schedule a task for a user
 
-     Server-side only. The task belongs to the user named with X-Stream-User-Id, and without one there is
-    nobody for it to belong to, so the create is refused. The agent is named by agent or config_id, or
-    taken from session_id's own config, and the follow-up lands in that session's conversation; without
-    a session, the first occurrence opens one. An id the caller chooses may be sent again only to be
-    told it is taken (409), the same answer session create gives. scheduling.enabled on the config is
-    not required: that flag only offers the tools to the model. deliver_to says where an occurrence
-    goes, in order, and quiet_hours holds one that comes due in them until they end.
+     Server-side only. The task belongs to the user named in the backend JWT's user_id claim, and without
+    one there is nobody for it to belong to, so the create is refused. The agent is named by agent or
+    config_id, or taken from session_id's own config, and the follow-up lands in that session's
+    conversation; without a session, the first occurrence opens one. An id the caller chooses may be
+    sent again only to be told it is taken (409), the same answer session create gives.
+    scheduling.enabled on the config is not required: that flag only offers the tools to the model.
+    deliver_to says where an occurrence goes, in order, and quiet_hours holds one that comes due in them
+    until they end.
 
     Args:
         body (CreateScheduledTaskRequest):

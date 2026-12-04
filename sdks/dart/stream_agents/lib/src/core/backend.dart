@@ -90,8 +90,8 @@ final class StreamCredentials {
 /// to be let in, and which one a deployment takes is its `ROUTER_AUTH_MODE`, not a choice
 /// made per request:
 ///
-/// * `customerId`, for a router in `noauth` mode, which believes the header. The user
-///   [setUser] names is the end user, since there is no token to name them.
+/// * `customerId`, for a router in `noauth` mode, which reads the unsigned token sent in place
+///   of a signed one: it names the app and the user [setUser] names, and nothing verifies it.
 /// * `apiKey` with the token [setUser] is given, which a backend minted for this user, or a
 ///   guest's token, for a router verifying tokens. With nobody set yet, the one thing it may
 ///   do is ask for a guest.
@@ -102,8 +102,10 @@ final class StreamCredentials {
 /// another user, disconnects it. Beside a `customerId` the key is Stream's alone, and the router
 /// is still reached by customer id.
 ///
-/// Every request and handshake is sent as a device's: `Stream-Auth-Type: jwt` on requests,
-/// and `stream-auth-type=jwt` in a socket's query.
+/// Every request carries its token as `Authorization: Bearer`, and every socket as the
+/// `stream-auth.<token>` subprotocol beside `stream-agents.v1`; neither puts it in a URL. By
+/// customer id the token is an unsigned one naming the app and the user, which only a router
+/// in `noauth` mode reads.
 final class Backend {
   /// An injected [httpClient] is the caller's and is never closed here; pass one to share the
   /// app's connection pool, proxy and certificate pinning.
@@ -139,7 +141,7 @@ final class Backend {
   /// The router's base URL. Stream's hosted router unless another is named.
   final Uri url;
 
-  /// Which tenant's agents these are, for a router that believes the header.
+  /// Which tenant's agents these are, for a router in `noauth` mode, named in an unsigned token.
   final String customerId;
 
   /// The public half of a credential, for a router verifying tokens, and the Stream app's key.
@@ -176,7 +178,7 @@ final class Backend {
 
   bool get _byCustomer => customerId.isNotEmpty;
 
-  /// Whether a guest is asked for anonymously: `Stream-Auth-Type: anonymous` and no token.
+  /// Whether a guest is asked for anonymously: the key in the query and no token.
   ///
   /// It is, while this holds the app's key and nobody to act for yet, or acts for a guest it
   /// has a store for. A guest's own token is not sent, since renewing it is what the request is
@@ -257,14 +259,18 @@ final class Backend {
   }
 
   /// WebSocket subprotocol negotiated with the router.
+  @internal
   static const String wsProtocol = 'stream-agents.v1';
 
   /// WebSocket subprotocol prefix carrying the JWT.
+  @internal
   static const String wsAuthPrefix = 'stream-auth.';
 
   /// Builds an unsigned noauth JWT with `alg` unset (`{"typ":"JWT"}`) and an empty signature.
+  @internal
   static String unsignedToken({required String appId, String? userId}) {
-    String b64(Object value) => base64Url.encode(utf8.encode(jsonEncode(value))).replaceAll('=', '');
+    String b64(Object value) =>
+        base64Url.encode(utf8.encode(jsonEncode(value))).replaceAll('=', '');
     final claims = <String, Object>{
       'kind': (userId != null && userId.isNotEmpty) ? 'authenticated' : 'anonymous',
       'app_id': appId,
@@ -276,9 +282,7 @@ final class Backend {
   /// What every request carries: `Authorization: Bearer <jwt>`, `X-Stream-Client`, and [userAgent].
   @internal
   Future<Map<String, String>> headers() async {
-    final token = _byCustomer
-        ? unsignedToken(appId: customerId, userId: user?.id)
-        : await _token();
+    final token = _byCustomer ? unsignedToken(appId: customerId, userId: user?.id) : await _token();
     return {
       'Authorization': 'Bearer $token',
       'X-Stream-Client': streamClient,
@@ -304,9 +308,7 @@ final class Backend {
   /// The WebSocket subprotocols for a socket handshake: `stream-agents.v1` and `stream-auth.<jwt>`.
   @internal
   Future<List<String>> socketProtocols() async {
-    final token = _byCustomer
-        ? unsignedToken(appId: customerId, userId: user?.id)
-        : await _token();
+    final token = _byCustomer ? unsignedToken(appId: customerId, userId: user?.id) : await _token();
     return [wsProtocol, '$wsAuthPrefix$token'];
   }
 

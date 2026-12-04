@@ -138,7 +138,7 @@ func (s *ToolsetSuite) TestEveryToolMetabaseOffersOnlyReads() {
 		names = append(names, spec.Name)
 	}
 	s.Len(names, 11)
-	s.ElementsMatch(names, manifest.Sources[0].ReadOnlyTools)
+	s.ElementsMatch(names, manifest.ToolSources[0].ReadOnlyTools)
 }
 
 // TestLinearAppListsTheReadOnlyToolsLinearDoes: linear_app.yaml and linear.yaml reach the same
@@ -148,10 +148,10 @@ func (s *ToolsetSuite) TestLinearAppListsTheReadOnlyToolsLinearDoes() {
 	app, linear := s.manifest("linear_app"), s.manifest("linear")
 
 	s.Equal(linear.Endpoints["mcp"], app.Endpoints["mcp"])
-	s.Require().Len(app.Sources, 1)
-	s.Require().Len(linear.Sources, 1)
-	s.Require().NotEmpty(linear.Sources[0].ReadOnlyTools)
-	s.Equal(linear.Sources[0].ReadOnlyTools, app.Sources[0].ReadOnlyTools)
+	s.Require().Len(app.ToolSources, 1)
+	s.Require().Len(linear.ToolSources, 1)
+	s.Require().NotEmpty(linear.ToolSources[0].ReadOnlyTools)
+	s.Equal(linear.ToolSources[0].ReadOnlyTools, app.ToolSources[0].ReadOnlyTools)
 }
 
 // TestAGrantOfDriveMeetsWhatGoogleWriteToolsNeed: Google's tool pages take drive for each write
@@ -270,7 +270,7 @@ func (s *ToolsetSuite) manifest(id string) core.Manifest {
 }
 
 func (s *ToolsetSuite) hasMCPSource(id string) bool {
-	return slices.ContainsFunc(s.manifest(id).Sources, func(rule core.SourceRule) bool { return rule.Kind == mcp.Kind })
+	return slices.ContainsFunc(s.manifest(id).ToolSources, func(rule core.SourceRule) bool { return rule.Kind == mcp.Kind })
 }
 
 // binding is the built-in id resolved with its first scheme, its mcp endpoint the fake's, and
@@ -284,7 +284,7 @@ func (s *ToolsetSuite) binding(srv *fakeprovider.Server, id string) core.Resolve
 	}[id]
 	resolved, err := manifest.Resolve(manifest.Schemes[0], inputs, nil)
 	s.Require().NoError(err, id)
-	rule := resolved.Sources[slices.IndexFunc(resolved.Sources, func(rule core.SourceRule) bool { return rule.Kind == mcp.Kind })]
+	rule := resolved.ToolSources[slices.IndexFunc(resolved.ToolSources, func(rule core.SourceRule) bool { return rule.Kind == mcp.Kind })]
 	resolved.Endpoints[rule.Endpoint] = srv.URL + fakeprovider.PathMCP
 	client := srv.Client()
 	return core.ResolvedBinding{

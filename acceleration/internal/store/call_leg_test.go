@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -655,6 +656,79 @@ func (s *StoreSuite) TestManyRoutersPlacingAtOnceKeepToTheLimit() {
 	wg.Wait()
 
 	s.EqualValues(3, placed.Load())
+}
+
+// A Redis Cluster refuses a script whose keys sit in different slots, and an organization's
+// counts and the organizations a shard holds counts of are keys of different slots.
+func (s *StoreSuite) TestARouterOnAClusterKeepsToItsOrganizationsCallsAtOnce() {
+	router := s.clusterRouter("us-east4")
+	organization := newID()
+	client := router.cache.Client()
+	slots := map[int64]bool{}
+	for _, key := range []string{openLegsKey(organization), openLegsShardKey(router.ShardName())} {
+		slot, err := client.Do(s.ctx, client.B().ClusterKeyslot().Key(key).Build()).AsInt64()
+		s.Require().NoError(err)
+		slots[slot] = true
+	}
+	s.Require().Len(slots, 2, "the keys sit in different slots")
+
+	s.Require().NoError(s.placeWithin(router, organization, 2))
+	s.Require().NoError(s.placeWithin(router, organization, 2))
+	count, err := client.Do(s.ctx, client.B().Hget().Key(openLegsKey(organization)).Field(router.ShardName()).Build()).ToString()
+	s.Require().NoError(err)
+	s.True(strings.HasPrefix(count, "2 "), "other shards read the two placed legs, not %q", count)
+	s.Require().ErrorIs(s.placeWithin(router, organization, 2), ErrCallsAtOnce)
+
+	held, err := client.Do(s.ctx, client.B().Smembers().Key(openLegsShardKey(router.ShardName())).Build()).AsStrSlice()
+	s.Require().NoError(err)
+	s.Contains(held, organization, "Heal finds the organization")
+}
+
+// A placement whose count is written but whose shard set write fails is not placed. Its count
+// stands, so other shards count one call too many, until openLegsStale passes.
+func (s *ShardedStoreSuite) TestAPlacementWhoseShardSetFailsLeavesItsCountUntilItIsStale() {
+	s.requireRedis()
+	client := s.store.cache.Client()
+	held := openLegsShardKey(s.store.ShardName())
+	s.Require().NoError(client.Do(s.ctx, client.B().Del().Key(held).Build()).Error())
+	// A string where Redis expects a set makes the SADD fail.
+	s.Require().NoError(client.Do(s.ctx, client.B().Set().Key(held).Value("not a set").Build()).Error())
+	s.T().Cleanup(func() { client.Do(context.WithoutCancel(s.ctx), client.B().Del().Key(held).Build()) })
+	organization := newID()
+
+	err := s.placeWithin(s.store, organization, 1)
+
+	s.Require().Error(err)
+	s.NotErrorIs(err, ErrCallsAtOnce)
+	total, _, err := s.store.CallLegs.CountOpen(s.ctx, organization, s.base.Add(-time.Minute), "", "")
+	s.Require().NoError(err)
+	s.Zero(total, "the leg is not placed")
+	count, err := client.Do(s.ctx, client.B().Hget().Key(openLegsKey(organization)).Field(s.store.ShardName()).Build()).ToString()
+	s.Require().NoError(err)
+	s.True(strings.HasPrefix(count, "1 "), "the count stands, not %q", count)
+	s.Require().ErrorIs(s.placeWithin(s.other, organization, 1), ErrCallsAtOnce, "the other shard counts it")
+
+	stale := strconv.FormatInt(time.Now().Add(-openLegsStale-time.Second).Unix(), 10)
+	s.Require().NoError(client.Do(s.ctx, client.B().Hset().Key(openLegsKey(organization)).FieldValue().
+		FieldValue(s.store.ShardName(), "1 "+stale).Build()).Error())
+	s.NoError(s.placeWithin(s.other, organization, 1), "a stale count no longer holds the call")
+}
+
+// Heal reports a count it could not write, not only a failed write of the shard set after it.
+func (s *ShardedStoreSuite) TestHealReportsACountItCouldNotWrite() {
+	s.requireRedis()
+	organization := newID()
+	s.Require().NoError(s.placeWithin(s.store, organization, 2))
+	client := s.store.cache.Client()
+	// A string where Redis expects a hash makes the HSET fail. The SADD after it succeeds.
+	s.Require().NoError(client.Do(s.ctx, client.B().Set().Key(openLegsKey(organization)).Value("not a hash").Build()).Error())
+	s.T().Cleanup(func() {
+		ctx := context.WithoutCancel(s.ctx)
+		client.Do(ctx, client.B().Del().Key(openLegsKey(organization)).Build())
+		client.Do(ctx, client.B().Srem().Key(openLegsShardKey(s.store.ShardName())).Member(organization).Build())
+	})
+
+	s.Error(s.store.OpenLegs.Heal(s.ctx, s.base.Add(-time.Minute)))
 }
 
 // holdPlacing holds, from a connection of its own, the lock each organization's calls are placed
