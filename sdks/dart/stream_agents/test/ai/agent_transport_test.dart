@@ -422,13 +422,22 @@ void main() {
       expect([for (final m in conversation.messages) m.id], ['q1']);
     });
 
-    test('lets go of the channel it watched once disconnected', () {
+    test('lets go of the channel it set up once disconnected', () {
+      final channel = channelOf([_question('q1')]);
+      final transport = AgentTransport.following(session, channel, ownsChannel: true);
+
+      transport.disconnect();
+
+      expect(channel.state, isNull);
+    });
+
+    test("leaves a channel somebody else watched to them once disconnected", () {
       final channel = channelOf([_question('q1')]);
       final transport = AgentTransport.following(session, channel);
 
       transport.disconnect();
 
-      expect(channel.state, isNull);
+      expect(channel.state, isNotNull);
     });
 
     test('aiConversation offers rating replies only', () async {

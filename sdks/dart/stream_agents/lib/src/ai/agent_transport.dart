@@ -79,12 +79,15 @@ final class AgentTransport with AIConversationTransport<AgentMessage> {
   /// Follows [session] and its [channel], already watched, or its socket alone for an incognito
   /// session, whose [channel] is null.
   ///
-  /// `hasOlderMessages` says whether the channel holds messages older than those loaded, and
+  /// `ownsChannel` says whether this transport set the channel up, and so lets go of it once
+  /// disconnected; a channel another holder already watched stays theirs. `hasOlderMessages` says
+  /// whether the channel holds messages older than those loaded, and
   /// `clientId` is this install's, which [approver] answers as.
   @internal
   AgentTransport.following(
     this.session,
     this._channel, {
+    this._ownsChannel = false,
     this._hasOlderMessages = false,
     this._clientId,
   }) {
@@ -102,6 +105,9 @@ final class AgentTransport with AIConversationTransport<AgentMessage> {
       return AgentTransport.following(session, null, clientId: clientId);
     }
     final channel = await session.chat();
+    // The client hands back the channel it holds for this conversation: one already watched is
+    // somebody else's.
+    final owns = channel.state == null;
     try {
       final watched = await channel.watch(
         messagesPagination: const stream.PaginationParams(limit: _pageSize),
@@ -109,11 +115,12 @@ final class AgentTransport with AIConversationTransport<AgentMessage> {
       return AgentTransport.following(
         session,
         channel,
+        ownsChannel: owns,
         hasOlderMessages: (watched.messages?.length ?? 0) >= _pageSize,
         clientId: clientId,
       );
     } on Object {
-      channel.dispose();
+      if (owns) channel.dispose();
       rethrow;
     }
   }
@@ -126,6 +133,9 @@ final class AgentTransport with AIConversationTransport<AgentMessage> {
 
   /// The session's channel, or null for an incognito session.
   final stream.Channel? _channel;
+
+  /// Whether this transport set [_channel] up, and so lets go of it.
+  final bool _ownsChannel;
 
   /// This install's id, which an approver answers as, or null when it could not be read.
   final String? _clientId;
@@ -184,12 +194,12 @@ final class AgentTransport with AIConversationTransport<AgentMessage> {
     feed.updateActivity(_activity);
   }
 
-  /// Stops following the channel and the session, lets go of the channel it watched, and
+  /// Stops following the channel and the session, lets go of the channel if it set it up, and
   /// disposes of the approvers [approver] made.
   @override
   void disconnect() {
     _feed = null;
-    _channel?.dispose();
+    if (_ownsChannel) _channel?.dispose();
     for (final subscription in _subscriptions) {
       unawaited(subscription.cancel());
     }
