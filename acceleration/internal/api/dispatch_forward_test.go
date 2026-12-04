@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -467,22 +468,34 @@ func TestShardedDispatchSuite(t *testing.T) {
 func (s *ShardedDispatchSuite) SetupSuite() {
 	s.shard, s.otherShard = "eu", "us"
 	s.shardRouting = shardmap.Map{Home: "us", Residency: map[string][]string{"us": {"us"}, "eu": {"eu"}, "ca": {"ca"}}}
+	s.reachesWorkers = true
 	s.RouterSuite.SetupSuite()
 	logger := slog.New(slog.DiscardHandler)
 	s.homeWorkers = dispatch.NewPool()
 	s.home, _, _ = s.otherNodeHolding(s.homeWorkers, s.sealer, logger, func(o *Options) { s.homeReach = o.Workers })
-	s.euReach = s.deploymentWorkers(s.dispatch, s.router.directory, s.workBus(logger))
+	s.euReach = s.router.workers
 }
 
 func (s *ShardedDispatchSuite) SetupTest() {
 	s.useApp(s.data.createApp())
 }
 
-func (s *ShardedDispatchSuite) TestAWorkerOfAClosestAppLandingOutsideTheHomeShardRegistersThere() {
+func (s *ShardedDispatchSuite) TestAWorkerOfAClosestAppRegistersInTheShardItConnectedTo() {
 	s.await(s.serverClient.opens("/v1/dispatch"), "ready")
 
-	s.Len(s.homeWorkers.Workers(s.customerID()), 1, "the worker is not in the home shard")
-	s.Empty(s.dispatch.Workers(s.customerID()), "the worker registered where it landed")
+	s.Len(s.dispatch.Workers(s.customerID()), 1, "the worker is not in the shard it connected to")
+	s.Empty(s.homeWorkers.Workers(s.customerID()), "the worker was carried to the home shard")
+}
+
+// A us_east app's work is placed in the home shard, but the policy is not strict, so its worker
+// stays where it connected as a closest app's does.
+func (s *ShardedDispatchSuite) TestAWorkerOfAUSEastAppRegistersInTheShardItConnectedTo() {
+	s.keptIn(shardmap.PolicyUSEast)
+
+	s.await(s.serverClient.opens("/v1/dispatch"), "ready")
+
+	s.Len(s.dispatch.Workers(s.customerID()), 1, "the worker is not in the shard it connected to")
+	s.Empty(s.homeWorkers.Workers(s.customerID()), "the worker was carried to the home shard")
 }
 
 func (s *ShardedDispatchSuite) TestAWorkerOfAnEUOnlyAppLandingInTheEUStaysThere() {
@@ -515,8 +528,8 @@ func (s *ShardedDispatchSuite) TestAWorkerOfAnAppKeptWhereNoNodeIsUpIsRefused() 
 	s.Empty(s.homeWorkers.Workers(s.customerID()))
 }
 
-// The worker landed in the EU and was carried home, and sessions in either shard run its tools.
-func (s *ShardedDispatchSuite) TestASessionOfAClosestAppInAnyShardReachesTheHomeWorker() {
+// The worker registered in the EU, and sessions in either shard run its tools over the work bus.
+func (s *ShardedDispatchSuite) TestASessionOfAClosestAppInAnyShardReachesItsWorker() {
 	agent := "agent-" + s.utils.uuid()
 	worker := s.serverClient.opens("/v1/dispatch")
 	s.await(worker, "ready")
@@ -641,4 +654,38 @@ func (s *HomeShardDownDispatchSuite) TestAWorkerOfAClosestAppRegistersWhereItLan
 	s.await(s.serverClient.opens("/v1/dispatch"), "ready")
 
 	s.Len(s.dispatch.Workers(s.customerID()), 1)
+}
+
+// HomeShardElsewhereDispatchSuite is a deployment whose home shard, us, is in another region. Its
+// one node counts each request it gets and answers none, since a node address in another
+// region cannot be reached.
+type HomeShardElsewhereDispatchSuite struct {
+	RouterSuite
+
+	reached atomic.Int64
+}
+
+func TestHomeShardElsewhereDispatchSuite(t *testing.T) {
+	runSuite(t, new(HomeShardElsewhereDispatchSuite))
+}
+
+func (s *HomeShardElsewhereDispatchSuite) SetupSuite() {
+	s.shard = "eu"
+	s.shardRouting = shardmap.Map{Home: "us"}
+	s.RouterSuite.SetupSuite()
+	home := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		s.reached.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	s.T().Cleanup(home.Close)
+	s.nodeDirectory(home, "us", slog.New(slog.DiscardHandler))
+}
+
+func (s *HomeShardElsewhereDispatchSuite) TestAWorkerOfAClosestAppRegistersWithoutAskingTheHomeShard() {
+	s.useApp(s.data.createApp())
+
+	s.await(s.serverClient.opens("/v1/dispatch"), "ready")
+
+	s.Len(s.dispatch.Workers(s.customerID()), 1)
+	s.Zero(s.reached.Load(), "a node of the home shard was asked")
 }
