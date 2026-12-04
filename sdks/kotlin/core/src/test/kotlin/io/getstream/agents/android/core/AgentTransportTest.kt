@@ -7,9 +7,13 @@ import io.getstream.chat.android.ai.compose.conversation.AIConversationState
 import io.getstream.chat.android.ai.compose.conversation.AIMessageRole
 import io.getstream.chat.android.ai.compose.parts.AIToolCallPart
 import io.getstream.chat.android.ai.compose.ui.component.AIVoiceAgentState
+import io.getstream.chat.android.client.channel.state.ChannelState
+import io.getstream.chat.android.client.events.MessageUpdatedEvent
 import io.getstream.chat.android.models.Attachment
 import io.getstream.chat.android.models.Message
 import io.getstream.chat.android.models.User as ChatUser
+import java.lang.reflect.Proxy
+import java.util.Date
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -23,6 +27,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
@@ -71,6 +77,29 @@ private fun reply(id: String = "m2", status: String = "awaiting_approval") = Mes
         "generating" to true,
         "support_runtime" to mapOf("role" to "assistant", "command_id" to "m1", "turn_id" to "t1"),
     ),
+)
+
+/** A channel as Stream Chat keeps its state: only what the transport reads of it. */
+private fun channelOf(cid: String, messages: List<Message>): ChannelState =
+    Proxy.newProxyInstance(ChannelState::class.java.classLoader, arrayOf(ChannelState::class.java)) { _, method, _ ->
+        when (method.name) {
+            "getCid" -> cid
+            "getMessages" -> MutableStateFlow(messages)
+            "getEndOfOlderMessages" -> MutableStateFlow(true)
+            else -> null
+        }
+    } as ChannelState
+
+/** A live update of [message] in channel [cid], as Stream Chat delivers it. */
+private fun updated(cid: String, message: Message) = MessageUpdatedEvent(
+    type = "message.updated",
+    createdAt = Date(),
+    rawCreatedAt = "",
+    user = ChatUser(id = "a1"),
+    cid = cid,
+    channelType = cid.substringBefore(':'),
+    channelId = cid.substringAfter(':'),
+    message = message,
 )
 
 /**
@@ -135,6 +164,32 @@ class AgentTransportTest {
         val unkept = AgentMessage(TurnMessage.messages(conversation, userId = "jlahey", isConnected = true).last())
         val round = assertNotNull(unkept.parts.first().reasoning)
         assertEquals("Look up its hours.", unkept.reasoningText(round))
+    }
+
+    /**
+     * A live update redraws the one message it is for, so a streaming reply leaves the rest of the
+     * conversation as it was, and an update in another channel of the same client changes nothing.
+     */
+    @Test
+    fun `a live update redraws only its own message, and another channel's none`() = runBlocking {
+        val session = agents.agent("docs").sessions.create()
+        val question = Message(id = "m1", cid = "messaging:s1", text = "Can I return order A-1042?")
+        val channel = MutableStateFlow<ChannelState?>(channelOf("messaging:s1", listOf(question, reply())))
+        val transport = AgentTransport(session, context, scope, channel)
+        val conversation = AIConversationState(transport, scope)
+        until { conversation.messages.value.size == 2 }
+        val before = conversation.messages.value
+
+        transport.receive(updated("messaging:other", reply()))
+        delay(300)
+        assertEquals(before, conversation.messages.value, "another channel's update changes nothing")
+
+        transport.receive(updated("messaging:s1", reply()))
+        until { conversation.messages.value != before }
+        val after = conversation.messages.value
+        assertEquals(before[0], after[0], "the question is not drawn again")
+        assertNotEquals(before[1], after[1], "the reply whose thinking grew is")
+        session.close()
     }
 
     /** While Chat is still writing a reply, the UI its turn streamed on the socket shows. */
@@ -253,9 +308,13 @@ class AgentTransportTest {
         router.script.send(Script.Send("""{"type":"responding","turn_id":"t1","prompt":"Where is order A-1042?"}"""))
         // The conversation hears the session's events from when it connects to the transport.
         until { conversation.activity.value?.state == AIAgentActivity.State.Thinking }
-        router.script.send(Script.Send("""{"code":"provider_error","context":"llm","error":"upstream returned 500","type":"error"}"""))
-
-        until { conversation.activity.value?.state == AIAgentActivity.State.Error }
+        // The events reader behind the error has no replay, and the thinking above doesn't show it
+        // listening yet: the error is sent again until it is heard.
+        until {
+            router.script.send(Script.Send("""{"code":"provider_error","context":"llm","error":"upstream returned 500","type":"error"}"""))
+            delay(100)
+            conversation.activity.value?.state == AIAgentActivity.State.Error
+        }
         session.close()
     }
 
@@ -278,5 +337,7 @@ class AgentTransportTest {
         assertEquals(AIVoiceAgentState.Thinking, voiceAgentState(false, true, emptyList(), Conversation.State.Working(emptyList())))
         assertEquals(AIVoiceAgentState.Idle, voiceAgentState(false, true, emptyList(), idle))
         assertEquals(AIVoiceAgentState.Idle, voiceAgentState(true, true, listOf(false), Conversation.State.Responding))
+        // Left: over before joining again, not connecting.
+        assertEquals(AIVoiceAgentState.Idle, voiceAgentState(true, false, emptyList(), idle))
     }
 }

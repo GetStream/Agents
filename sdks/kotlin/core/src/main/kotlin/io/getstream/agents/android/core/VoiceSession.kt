@@ -92,6 +92,9 @@ public class VoiceSession private constructor(
     private val cameraOn = MutableStateFlow(false)
     private val stoppedBy = MutableStateFlow<AgentsException?>(null)
 
+    /** Whether this device left the call, by [leave], [end] or the session ending under it. */
+    private val left = MutableStateFlow(false)
+
     /** What the camera showed lately, while it is on, for the agent to look at. */
     private val frames = CameraFrames()
     private var looking: CameraFilter? = null
@@ -134,16 +137,17 @@ public class VoiceSession private constructor(
      * What the agent is doing on the call, for Stream Chat's `AIVoiceGlow` or `AIVoiceWave`:
      * connecting until this device has joined, then speaking or listening as the call's active
      * speakers say, and between turns thinking while the session works on a reply. Speaking comes
-     * from the call, since a reply is written before it is spoken. Idle once [failure] is set.
+     * from the call, since a reply is written before it is spoken. Idle once [failure] is set or
+     * this device has left the call.
      */
     @OptIn(ExperimentalCoroutinesApi::class)
     public val agentState: StateFlow<AIVoiceAgentState> = combine(
-        failure,
+        combine(failure, left) { failure, left -> failure != null || left },
         call,
         call.flatMapLatest { it?.state?.activeSpeakers ?: flowOf(emptyList()) },
         session.conversation,
-    ) { failure, call, speakers, conversation ->
-        voiceAgentState(failure != null, call != null, speakers.map { it.isLocal }, conversation.state)
+    ) { over, call, speakers, conversation ->
+        voiceAgentState(over, call != null, speakers.map { it.isLocal }, conversation.state)
     }.stateIn(watch, SharingStarted.WhileSubscribed(), AIVoiceAgentState.Connecting)
 
     /**
@@ -230,6 +234,7 @@ public class VoiceSession private constructor(
                 phase = on
                 cameraOn.value = camera
                 stoppedBy.value = null
+                left.value = false
                 joined.value = call
                 joining = null
                 following = watch.launch { hangUpWhenEnded() }
@@ -357,6 +362,7 @@ public class VoiceSession private constructor(
             stopLooking()
             cameraOn.value = false
             because?.let { stoppedBy.value = it }
+            left.value = true
             joined.value.also { joined.value = null }
         }
         try {
@@ -488,17 +494,18 @@ private object VoicePermissions : StreamPermissionCheck {
 }
 
 /**
- * What the agent is doing on a call: whether it [failed], whether this device has [joined], which
- * of the call's active [speakers] are this device (`true`) or someone else, the agent, and what
- * the session is doing.
+ * What the agent is doing on a call: whether the call is [over] for this device, failed or left,
+ * whether this device has [joined], which of the call's active [speakers] are this device (`true`)
+ * or someone else, the agent, and what the session is doing. Connecting only before the first
+ * join: a call left is idle.
  */
 internal fun voiceAgentState(
-    failed: Boolean,
+    over: Boolean,
     joined: Boolean,
     speakers: List<Boolean>,
     state: Conversation.State,
 ): AIVoiceAgentState = when {
-    failed -> AIVoiceAgentState.Idle
+    over -> AIVoiceAgentState.Idle
     !joined -> AIVoiceAgentState.Connecting
     speakers.any { !it } -> AIVoiceAgentState.Speaking
     speakers.any { it } -> AIVoiceAgentState.Listening
