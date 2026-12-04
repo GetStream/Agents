@@ -15,7 +15,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"runtime/pprof"
 	"slices"
 	"strconv"
 	"strings"
@@ -77,6 +76,16 @@ func (s *RouterStartSuite) SetupSuite() {
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { db.Close() })
 	s.db = db
+}
+
+func (s *RouterStartSuite) noauthToken(customer string) string {
+	tok, err := auth.UnsignedToken(auth.TokenClaims{
+		Kind:           auth.KindServer,
+		AppID:          customer,
+		OrganizationID: "org-" + customer,
+	})
+	s.Require().NoError(err)
+	return tok
 }
 
 // The prunes and the redaction run as the router starts, not a day, an hour or ten minutes later.
@@ -604,7 +613,7 @@ func (s *RouterStartSuite) holdingASession(settings config.Config, customer stri
 		strings.NewReader(`{"llm": "mock/mock-llm", "incognito": true}`))
 	s.Require().NoError(err)
 	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("X-Customer-Id", customer)
+	request.Header.Set("Authorization", "Bearer "+s.noauthToken(customer))
 	response, err := http.DefaultClient.Do(request)
 	s.Require().NoError(err)
 	body, _ := io.ReadAll(response.Body)
@@ -844,7 +853,7 @@ func (s *RouterStartSuite) TestARunningRouterCountsAnAppsRequestAndWritesItWhenI
 
 	request, err := http.NewRequest(http.MethodGet, "http://"+settings.Addr+"/v1/agents/skills", nil)
 	s.Require().NoError(err)
-	request.Header.Set("X-Customer-Id", customer)
+	request.Header.Set("Authorization", "Bearer "+s.noauthToken(customer))
 	request.Header.Set("X-Stream-Client", store.AuditSourceCLI)
 	response, err := http.DefaultClient.Do(request)
 	s.Require().NoError(err)
@@ -976,13 +985,6 @@ func joined(before, now []string) string {
 		}
 	}
 	return ""
-}
-
-// goroutines is every goroutine's stack, as the pprof endpoint prints it.
-func goroutines() string {
-	var out strings.Builder
-	_ = pprof.Lookup("goroutine").WriteTo(&out, 1)
-	return out.String()
 }
 
 // listenLog drops the router's logs and tells when it logs that it is listening.

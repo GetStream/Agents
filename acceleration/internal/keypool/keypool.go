@@ -8,8 +8,8 @@
 // sent again at once with the next key; only when every key has been refused does the
 // refusal reach the router, which then fails over to another provider as it always did.
 //
-// A pool is shared by every provider built from the same keys, so a key one session wore
-// out is not handed to the next.
+// A pool of the router's own keys is shared by every provider built from them, so a key one
+// session wore out is not handed to the next.
 package keypool
 
 import (
@@ -131,11 +131,17 @@ const spendLimitStatus = "spend_limit"
 // same refusal gets at the handshake as an HTTP 402.
 var outOfFundsStatus = strconv.Itoa(http.StatusPaymentRequired)
 
-// FromEnv is the shared pool for explicit when it names any key, or else for the keys Env
-// finds under envVars. Every metric names the pool by the variable Env read its keys from; the
-// refusal counter names keys never read from one, such as a customer's own, by the first of
-// envVars, and the vendor metrics keep none for them. A pool with such a variable has its
-// rate-limit refusal series served at 0 from when it is built.
+// FromEnv returns the pool for the keys in explicit, or, when explicit holds none, for the keys
+// Env finds under envVars.
+//
+// Keys that Env read share one pool with every provider built from them, so a key that one
+// session wore out is rested for all of them. Any other keys, such as a customer's own, get a
+// pool of their own, which goes with the provider.
+//
+// Metrics name a pool by the variable Env read its keys from. The refusal counter names keys
+// that were never read from a variable by the first of envVars, and the vendor metrics keep no
+// series for them. A pool that has such a variable is served with its rate-limit refusal series
+// at 0 from the moment it is built.
 func FromEnv(explicit string, envVars ...string) *Pool {
 	keys := Parse(explicit)
 	if len(keys) == 0 {
@@ -145,15 +151,20 @@ func FromEnv(explicit string, envVars ...string) *Pool {
 
 	sharedMu.Lock()
 	defer sharedMu.Unlock()
-	pool, ok := shared[id]
-	if !ok {
+	source, ours := readFrom[id]
+	pool, kept := shared[id]
+	if !kept {
 		pool = &Pool{ring: newRing(keys)}
-		shared[id] = pool
+		// Only the router's own keys are kept, since nothing removes a pool from shared: a
+		// customer's key kept there would stay in memory until the router restarts.
+		if ours {
+			shared[id] = pool
+		}
 	}
 	if len(envVars) > 0 {
 		pool.name(envVars[0])
 	}
-	if source, ok := readFrom[id]; ok {
+	if ours {
 		pool.from(source)
 		zeroRateLimited(source, len(keys))
 	}
@@ -280,8 +291,7 @@ func (r *ring) take() string {
 }
 
 // name gives the ring the variable a refusal of keys Env never read is counted under, unless
-// it has one. A pool is shared by key set, so a customer's key two providers are built with
-// is named by whichever is built first.
+// it has one.
 func (r *ring) name(keyVar string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

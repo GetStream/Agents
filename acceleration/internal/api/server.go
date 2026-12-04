@@ -70,6 +70,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/publish"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/relay"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -88,9 +89,6 @@ import (
 
 // tracer records the spans this package opens around work a route pattern does not say.
 var tracer = tracing.Tracer("api")
-
-// requestKeyContextKey holds the key of the app the proxy vouched for the request with.
-type requestKeyContextKey struct{}
 
 // clientAccessibleExtension is what the spec marks the few operations an end user's device
 // may reach with. Everything else is server-side only, and the check reads the mark from
@@ -441,6 +439,7 @@ type Server struct {
 	eventSecrets      EventSecretLookup
 	channelBridge     ChannelBridge
 	eventForwarder    *eventforward.Forwarder
+	connectorEvents   publish.Enqueuer[eventforward.Event]
 	// kickScheduler wakes the scheduled-task worker after a task changes, so
 	// a task due now is claimed now rather than at the worker's next look.
 	// Set by the process wiring (SetSchedulerKick); nil where no worker runs.
@@ -559,6 +558,12 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 	if len(options.Routers) == 0 {
 		return nil, errors.New("api: at least one router is required")
 	}
+	// The events route queues a verified delivery on the forwarder. A nil *Forwarder in the
+	// interface would not be a nil interface.
+	var connectorEvents publish.Enqueuer[eventforward.Event]
+	if options.EventForwarder != nil {
+		connectorEvents = options.EventForwarder
+	}
 	for modality, router := range options.Routers {
 		if router == nil {
 			return nil, errors.New("api: router for " + string(modality) + " is nil")
@@ -676,6 +681,7 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 		channelBridge:      options.ChannelBridge,
 		eventForwarder:     options.EventForwarder,
 		taskReceiver:       options.TaskReceiver,
+		connectorEvents:    connectorEvents,
 		mcpEvents:          options.MCPEvents,
 		episodes:           options.Episodes,
 		readCallStats:      streamCallStats,
@@ -1471,7 +1477,7 @@ func (s *Server) wrapAppHTTP(allowAnonymous bool, next http.Handler) http.Handle
 				Kind:       principal.Kind,
 				ServerSide: principal.ServerSide,
 			})
-			ctx = context.WithValue(ctx, requestKeyContextKey{}, s.vouchedKey(principal))
+			ctx = streamapp.WithRequestKey(ctx, s.vouchedKey(principal))
 			ctx = WithLoggedApp(ctx, principal.AppID, principal.APIKey)
 			ctx = context.WithValue(ctx, actorContextKey{}, actorOf(r, principal.ServerSide))
 			ctx = routing.WithAttribution(ctx, attributionOf(principal))
@@ -1696,8 +1702,7 @@ func KindFrom(ctx context.Context) auth.Kind { return reqctx.KindFrom(ctx) }
 
 // requestKeyFrom is the app's key the request was made with, empty where no proxy said.
 func requestKeyFrom(ctx context.Context) string {
-	key, _ := ctx.Value(requestKeyContextKey{}).(string)
-	return key
+	return streamapp.RequestKeyFrom(ctx)
 }
 
 // OwnerFrom is who the request may reach sessions as: the customer, the end user behind

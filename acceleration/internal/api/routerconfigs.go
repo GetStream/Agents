@@ -191,6 +191,21 @@ func (s *Server) routerConfigComplaint(request RouterConfigRequest) (string, boo
 	if request.Stt != nil && request.Stt.Keyterms != nil && len(*request.Stt.Keyterms) > stt.MaxKeyterms {
 		return fmt.Sprintf("a config may name at most %d keyterms", stt.MaxKeyterms), false
 	}
+	// Routing refuses a priority list that is too long, so a config holding one would fail every request.
+	for _, block := range []struct {
+		name      string
+		providers []string
+	}{
+		{"stt", sttOptionsOf(request.Stt).Providers},
+		{"tts", ttsOptionsOf(request.Tts).Providers},
+		{"sts", stsOptionsOf(request.Sts).Providers},
+		{"llm", llmOptionsOf(request.Llm).Providers},
+		{"search", searchOptionsOf(request.Search).Providers},
+	} {
+		if err := routing.CheckPriorityList(block.providers); err != nil {
+			return block.name + "." + err.Error(), false
+		}
+	}
 
 	held := sttOptionsOf(request.Stt)
 	if err := held.Validate(); err != nil {

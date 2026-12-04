@@ -23,8 +23,12 @@ export interface ScheduledTaskQuery {
  * find it, move it, pause it and cancel it.
  *
  * ```ts
- * const page = await api.scheduledTasks.list();
- * await api.scheduledTasks.update(page.items[0].id, { next: { in: "PT15M" } });
+ * const [task] = (await api.scheduledTasks.list({ state: "active" })).items;
+ * if (task?.next_run_at) {
+ *   // A snooze is counted from the run still to come: a device can only move it later.
+ *   const seconds = Math.ceil((Date.parse(task.next_run_at) - Date.now()) / 1000) + 15 * 60;
+ *   await api.scheduledTasks.update(task.id, { next: { in: `PT${seconds}S` } });
+ * }
  * ```
  */
 export class ScheduledTasks {
@@ -59,10 +63,14 @@ export class ScheduledTasks {
    * Changes a task and answers it as it now is. A field left out is left as it is.
    *
    * `schedule` replaces the whole schedule, but for a timezone it leaves out. `next` moves only
-   * the next occurrence: a snooze, or a skip when it lands past the one after. Either lands 15
-   * minutes from now at the soonest, unless it is no earlier than the current next occurrence.
-   * An empty `deliver_to` is the conversation alone, and `quiet_hours` with both ends empty
-   * clears the hold.
+   * the next occurrence: a snooze, or a skip when it lands past the one after. From a device,
+   * either moves it only to or past the next occurrence still to come, never sooner, and `next`
+   * with none to come is refused; both are a 400 whose code is `interval_too_short`. An empty
+   * `deliver_to` is the conversation alone, and `quiet_hours` with both ends empty clears the
+   * hold.
+   *
+   * A 409 whose code is `task_changed` means the task changed while this was being saved, and
+   * nothing was: `get` it again and retry. A completed task is a final 409.
    */
   update(id: string, changes: Schemas["UpdateScheduledTaskRequest"]): Promise<Schemas["ScheduledTask"]> {
     return this.client.patch("/v1/agents/scheduled-tasks/{id}", { path: { id }, body: changes });
@@ -71,6 +79,9 @@ export class ScheduledTasks {
   /**
    * Holds a task: nothing comes due while it is paused, and what it slept through is never
    * replayed.
+   *
+   * A 409 whose code is `task_changed` means the task changed while this was being saved, and
+   * nothing was: `get` it again and retry. A completed task is a final 409.
    */
   pause(id: string): Promise<Schemas["ScheduledTask"]> {
     return this.client.post("/v1/agents/scheduled-tasks/{id}/pause", { path: { id } });
@@ -80,6 +91,10 @@ export class ScheduledTasks {
    * Starts a paused or failed task again, counting its next occurrence from now. A one-shot
    * whose time came while it was paused is completed instead, and a task with no occurrence
    * left needs a new schedule first.
+   *
+   * A 409 whose code is `task_changed` means the task changed while this was being saved, and
+   * nothing was: `get` it again and retry. Any other 409 is final: a completed task, or
+   * `too_many_tasks` at the active limit.
    */
   resume(id: string): Promise<Schemas["ScheduledTask"]> {
     return this.client.post("/v1/agents/scheduled-tasks/{id}/resume", { path: { id } });

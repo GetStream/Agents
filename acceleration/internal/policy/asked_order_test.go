@@ -25,7 +25,7 @@ type policyReads struct {
 func (*policyReads) BeforeQuery(ctx context.Context, _ *bun.QueryEvent) context.Context { return ctx }
 
 func (r *policyReads) AfterQuery(_ context.Context, event *bun.QueryEvent) {
-	if !strings.Contains(event.Query, "LEFT JOIN app_organizations AS ao") || !strings.Contains(event.Query, "'"+r.app+"'") {
+	if !strings.Contains(event.Query, "LEFT JOIN apps AS ap") || !strings.Contains(event.Query, "'"+r.app+"'") {
 		return
 	}
 	gate := make(chan struct{})

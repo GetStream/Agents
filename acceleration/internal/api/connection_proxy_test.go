@@ -246,6 +246,8 @@ func (s *ConnectionProxySuite) TestNoneOfTheRoutersCredentialsOrCallerNamesReach
 		"X-Stream-User-Id",
 		"X-Stream-User-Email",
 		"X-Customer-Id",
+		"X-Stream-Organization-Id",
+		"X-Stream-App-Id",
 		"Sec-WebSocket-Protocol",
 	}
 	extra := http.Header{}

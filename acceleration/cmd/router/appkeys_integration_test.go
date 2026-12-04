@@ -54,7 +54,7 @@ category: Testing
 endpoints:
   mcp: https://mcp.datakeys.example/mcp
 schemes: [bearer]
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
 `
@@ -235,7 +235,7 @@ client:
   auth_method: client_secret_post
 scopes:
   list: [read]
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
 `))
@@ -346,7 +346,7 @@ name: Data keys
 endpoints:
   mcp: https://mcp.datakeys.example/mcp
 schemes: [api_key]
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
 `))
@@ -379,7 +379,7 @@ func (s *RouterStartSuite) ask(method, url, customer string, body any) (int, []b
 	request, err := http.NewRequest(method, url, &sent)
 	s.Require().NoError(err)
 	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("X-Customer-Id", customer)
+	request.Header.Set("Authorization", "Bearer "+s.noauthToken(customer))
 	response, err := http.DefaultClient.Do(request)
 	s.Require().NoError(err)
 	defer response.Body.Close()
@@ -420,8 +420,8 @@ func (s *RouterStartSuite) TestARunningRouterMovesAProviderKeyToTheAppsDataKeyWh
 	s.Require().NoError(err)
 	s.start(settings)
 
-	header := http.Header{"X-Customer-Id": {customer}}
-	socket, _, err := websocket.DefaultDialer.Dial("ws://"+settings.Addr+"/v1/llm/stream", header)
+	dialer := websocket.Dialer{Subprotocols: []string{auth.WSProtocol, auth.WSAuthProtocolPrefix + s.noauthToken(customer)}}
+	socket, _, err := dialer.Dial("ws://"+settings.Addr+"/v1/llm/stream", nil)
 	s.Require().NoError(err)
 	defer socket.Close() //nolint:errcheck // the test is done with it
 	s.Require().NoError(socket.WriteJSON(map[string]any{"type": "start", "target": "anthropic/claude-haiku-5-5"}))
@@ -532,8 +532,8 @@ func (s *RouterStartSuite) TestARunningRouterMovesACustomModelsKeyToTheAppsDataK
 	s.Require().NoError(s.db.CustomModels.Insert(s.ctx, &model))
 	s.start(settings)
 
-	header := http.Header{"X-Customer-Id": {customer}}
-	socket, _, err := websocket.DefaultDialer.Dial("ws://"+settings.Addr+"/v1/llm/stream", header)
+	dialer := websocket.Dialer{Subprotocols: []string{auth.WSProtocol, auth.WSAuthProtocolPrefix + s.noauthToken(customer)}}
+	socket, _, err := dialer.Dial("ws://"+settings.Addr+"/v1/llm/stream", nil)
 	s.Require().NoError(err)
 	defer socket.Close() //nolint:errcheck // the test is done with it
 	s.Require().NoError(socket.WriteJSON(map[string]any{"type": "start", "target": "custom/tuned"}))

@@ -23,6 +23,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/ocrrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/searchrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -339,9 +340,10 @@ func (s *Server) streamSTT(
 				if transcript, settled := event.(stt.Transcript); settled && transcript.Final() {
 					cost.stamp(encoded)
 				}
-				if err := out.frame(encoded); err != nil {
-					return
-				}
+				// After a failed write the loop keeps reading and drops the events. The session stops at the
+				// first event nobody takes, and what it would have billed after that is lost. The connection
+				// fails every later write at once, so the dropped events cost no I/O.
+				_ = out.frame(encoded)
 			}
 		}
 	}()
@@ -375,6 +377,15 @@ func (s *Server) streamSTT(
 	writing.Wait()
 	return unpaid
 }
+
+// maxUtteranceIDLength is the longest id, in bytes, that a speak frame may carry. The session
+// remembers the last 256 ids it settled, so an id of megabytes would stay in memory for as long as
+// the socket is open. It is the length a request_id may have on the HTTP API (maxEchoedID).
+const maxUtteranceIDLength = maxEchoedID
+
+// errUtteranceIDTooLong answers a speak frame whose id is over maxUtteranceIDLength.
+var errUtteranceIDTooLong = invalidRequest(fmt.Sprintf(
+	"the id of a speak frame is longer than %d bytes: send a shorter id", maxUtteranceIDLength))
 
 // streamTTS speaks what the caller sends and returns the audio as binary frames.
 func (s *Server) streamTTS(
@@ -422,9 +433,10 @@ func (s *Server) streamTTS(
 	go func() {
 		defer writing.Done()
 		for event := range session.Events() {
-			if err := writeTTS(out, event, cost); err != nil {
-				return
-			}
+			// After a failed write the loop keeps reading and drops the events. The session stops at the
+			// first event nobody takes, and what it would have billed after that is lost. The connection
+			// fails every later write at once, so the dropped events cost no I/O.
+			_ = writeTTS(out, event, cost)
 		}
 	}()
 
@@ -445,6 +457,10 @@ func (s *Server) streamTTS(
 
 		switch command.Type {
 		case "speak":
+			if len(command.ID) > maxUtteranceIDLength {
+				out.failed(errUtteranceIDTooLong)
+				continue
+			}
 			final := true
 			if command.Final != nil {
 				final = *command.Final
@@ -631,6 +647,7 @@ func (s *Server) streamSTS(
 		sampleRate = defaultSampleRate
 	}
 	updates := newCallUpdates(session, held.Instructions, s.logger)
+	cost := unitCostOf(ctx)
 
 	var writing sync.WaitGroup
 	writing.Add(1)
@@ -638,9 +655,10 @@ func (s *Server) streamSTS(
 		defer writing.Done()
 		for event := range session.Events() {
 			updates.heard(event)
-			if err := writeSTS(out, event); err != nil {
-				return
-			}
+			// After a failed write the loop keeps reading and drops the events. The session stops at the
+			// first event nobody takes, and what it would have billed after that is lost. The connection
+			// fails every later write at once, so the dropped events cost no I/O.
+			_ = writeSTS(out, event, cost)
 		}
 	}()
 
@@ -668,6 +686,7 @@ func (s *Server) streamSTS(
 		}
 	}()
 
+	var unpaid error
 	speaker := stt.Participant{ID: "caller"}
 	for {
 		kind, payload, err := out.connection.ReadMessage()
@@ -680,6 +699,10 @@ func (s *Server) streamSTS(
 		if kind == websocket.BinaryMessage {
 			pcm := audio.FromBytes(payload, sampleRate, 1)
 			if err := session.ProcessAudio(pcm, speaker); err != nil {
+				if _, refused := moneyError(err); refused {
+					unpaid = err
+					break
+				}
 				out.failed(err)
 			}
 			continue
@@ -691,13 +714,17 @@ func (s *Server) streamSTS(
 			continue
 		}
 		if err := command.apply(session, updates, out, speaker); err != nil {
+			if _, refused := moneyError(err); refused {
+				unpaid = err
+				break
+			}
 			out.failed(err)
 		}
 	}
 
 	session.Close()
 	writing.Wait()
-	return nil
+	return unpaid
 }
 
 // converse is a JSON frame on the speech-to-speech socket. Type says which fields matter.
@@ -807,33 +834,57 @@ func stsAudioMessage(chunk sts.AudioChunk) []byte {
 
 // writeSTS sends one conversation event: binary for the model's voice, JSON for everything
 // it heard, said and asked for.
-func writeSTS(out *socket, event sts.Event) error {
+func writeSTS(out *socket, event sts.Event, cost *unitCost) error {
 	switch typed := event.(type) {
 	case sts.AudioChunk:
 		return out.binary(stsAudioMessage(typed))
 	case sts.SpeechStarted:
-		return out.frame(frame{"type": "speech_started", "participant": typed.Participant.ID})
+		encoded := frame{"type": "speech_started", "participant": typed.Participant.ID}
+		if typed.ItemID != "" {
+			encoded["segment_id"] = typed.ItemID
+		}
+		if typed.AudioStartMs != nil {
+			encoded["audio_start_ms"] = *typed.AudioStartMs
+		}
+		return out.frame(encoded)
 	case sts.SpeechStopped:
-		return out.frame(frame{"type": "speech_stopped", "participant": typed.Participant.ID})
+		encoded := frame{"type": "speech_stopped", "participant": typed.Participant.ID}
+		if typed.ItemID != "" {
+			encoded["segment_id"] = typed.ItemID
+		}
+		if typed.AudioEndMs != nil {
+			encoded["audio_end_ms"] = *typed.AudioEndMs
+		}
+		if typed.Answered {
+			encoded["answered"] = true
+		}
+		return out.frame(encoded)
 	case sts.InputTranscript:
-		return out.frame(frame{
+		encoded := frame{
 			"type":        "input_transcript",
 			"participant": typed.Participant.ID,
 			"mode":        string(typed.Mode),
 			"text":        typed.Text,
 			"language":    typed.Language,
-		})
+		}
+		stampTranscriptMeta(encoded, typed.SegmentID, typed.EventID, typed.Revision, typed.Snapshot, typed.ProviderFinality, typed.GroupClosed, typed.CaptureStatus, typed.StartMs, typed.EndMs)
+		return out.frame(encoded)
 	case sts.OutputTranscript:
-		return out.frame(frame{
+		encoded := frame{
 			"type": "output_transcript",
 			"id":   typed.ResponseID,
 			"mode": string(typed.Mode),
 			"text": typed.Text,
-		})
+		}
+		if typed.Generation > 0 {
+			encoded["generation"] = typed.Generation
+		}
+		stampTranscriptMeta(encoded, typed.SegmentID, typed.EventID, typed.Revision, typed.Snapshot, typed.ProviderFinality, typed.GroupClosed, typed.CaptureStatus, typed.StartMs, typed.EndMs)
+		return out.frame(encoded)
 	case sts.ResponseStarted:
 		return out.frame(frame{"type": "response_started", "id": typed.ResponseID, "generation": typed.Generation})
 	case sts.ResponseComplete:
-		return out.frame(frame{
+		encoded := frame{
 			"type":                  "response_complete",
 			"id":                    typed.ResponseID,
 			"generation":            typed.Generation,
@@ -848,7 +899,21 @@ func writeSTS(out *socket, event sts.Event) error {
 			"output_tokens":         typed.Usage.OutputTokens,
 			"input_audio_tokens":    typed.Usage.InputAudioTokens,
 			"output_audio_tokens":   typed.Usage.OutputAudioTokens,
-		})
+		}
+		if typed.Text != "" {
+			encoded["text"] = typed.Text
+		}
+		if typed.Usage.InputTextTokens > 0 {
+			encoded["input_text_tokens"] = typed.Usage.InputTextTokens
+		}
+		if typed.Usage.OutputTextTokens > 0 {
+			encoded["output_text_tokens"] = typed.Usage.OutputTextTokens
+		}
+		if typed.Usage.ReasoningTokens > 0 {
+			encoded["reasoning_tokens"] = typed.Usage.ReasoningTokens
+		}
+		cost.stamp(encoded)
+		return out.frame(encoded)
 	case sts.ToolCall:
 		return out.frame(frame{
 			"type":      "tool_call",
@@ -871,6 +936,41 @@ func writeSTS(out *socket, event sts.Event) error {
 		})
 	default:
 		return nil
+	}
+}
+
+func stampTranscriptMeta(
+	encoded frame,
+	segmentID, eventID string,
+	revision int,
+	snapshot string,
+	finality sts.Finality,
+	groupClosed bool,
+	status sts.CaptureStatus,
+	startMs, endMs *int64,
+) {
+	if segmentID != "" {
+		encoded["segment_id"] = segmentID
+	}
+	if eventID != "" {
+		encoded["event_id"] = eventID
+	}
+	if revision > 0 {
+		encoded["revision"] = revision
+		encoded["snapshot"] = snapshot
+	}
+	if finality != "" {
+		encoded["provider_finality"] = string(finality)
+	}
+	encoded["group_closed"] = groupClosed
+	if status != "" {
+		encoded["capture_status"] = string(status)
+	}
+	if startMs != nil {
+		encoded["start_ms"] = *startMs
+	}
+	if endMs != nil {
+		encoded["end_ms"] = *endMs
 	}
 }
 
@@ -1435,9 +1535,5 @@ func closeReason(message string) string {
 	if len(message) <= maxCloseReason {
 		return message
 	}
-	cut := maxCloseReason
-	for !utf8.RuneStart(message[cut]) {
-		cut--
-	}
-	return message[:cut]
+	return quote.CutAtRune(message, maxCloseReason)
 }

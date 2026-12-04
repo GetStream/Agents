@@ -548,20 +548,27 @@ func (s *SessionSuite) TestACreateTurnedAwayIsNoFailedCreate() {
 	before := s.allEnds()
 
 	first := newJoiningEdge()
-	lost := make(chan error, 1)
+	opened := make(chan *Session, 1)
 	go func() {
-		_, err := s.manager.Create(s.ctx, Spec{
+		created, err := s.manager.Create(s.ctx, Spec{
 			ID: "session-dup", CallID: "call-1", CustomerID: "acme", Edge: first,
 			LLMTarget: "en-low-latency", STTTarget: "en-low-latency", TTSTarget: "en-low-latency",
 		})
-		lost <- err
+		s.NoError(err)
+		opened <- created
 	}()
 	<-first.entered
-	s.joins(Spec{ID: "session-dup", CallID: "call-2"})
+	_, err := s.manager.Create(s.ctx, Spec{
+		ID: "session-dup", CallID: "call-2", CustomerID: "acme",
+		LLMTarget: "en-low-latency", STTTarget: "en-low-latency", TTSTarget: "en-low-latency",
+	})
+	s.Require().ErrorIs(err, ErrSessionExists)
 	close(first.allowed)
-	s.Require().ErrorIs(<-lost, ErrSessionExists)
+	held := <-opened
+	s.Require().NotNil(held)
 	s.Equal(before, s.allEnds(), "the create that lost the race was counted")
 
+	lost := make(chan error, 1)
 	late := newJoiningEdge()
 	go func() {
 		_, err := s.manager.Create(s.ctx, Spec{

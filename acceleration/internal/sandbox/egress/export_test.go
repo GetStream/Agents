@@ -9,4 +9,4 @@ func (p *Proxy) ServeTunnel(conn net.Conn, credential, host, label string) {
 
 // KeptBodies is how many bytes of the kept-body budget the proxy has taken now, for tests that wait until a request
 // holds its share.
-func (p *Proxy) KeptBodies() int64 { return p.keptBodies.Load() }
+func (p *Proxy) KeptBodies() int64 { return p.bodies.taken() }

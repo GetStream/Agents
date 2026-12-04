@@ -159,6 +159,24 @@ func (f *Forwarded) keep(ctx context.Context, app int64, token heldToken) (bool,
 	return true, nil
 }
 
+// requestKeyContextKey holds the vouched api_key of the request being served, if any.
+type requestKeyContextKey struct{}
+
+// WithRequestKey attaches the proxy-vouched api_key of the current request to ctx so that
+// on-demand server token minting can pass it to the gateway when no token is stored yet.
+func WithRequestKey(ctx context.Context, apiKey string) context.Context {
+	if apiKey == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, requestKeyContextKey{}, apiKey)
+}
+
+// RequestKeyFrom returns the proxy-vouched api_key attached to ctx, or "" for background work.
+func RequestKeyFrom(ctx context.Context) string {
+	key, _ := ctx.Value(requestKeyContextKey{}).(string)
+	return key
+}
+
 // identity is the customer's own app acted in with the token held for it, refreshed
 // through the gateway when it is about to run out. ErrNoIdentity is an app with no token
 // held and none to be had. Without refresh the gateway is not asked, so a token that has run
@@ -171,11 +189,14 @@ func (f *Forwarded) identity(ctx context.Context, customer string, app int64, re
 	if errors.Is(err, ErrNoIdentity) && refresh && f.mint != nil {
 		// No stored token yet (for example, a new customer app in proxy mode): pull a fresh
 		// server token on demand from POST /internal/v1/apps/{app}/server-token and seal it.
-		minted, mintErr := f.mint.ServerToken(ctx, app, "")
+		// Pass the caller's vouched api_key when available; background work sends "".
+		reqKey := RequestKeyFrom(ctx)
+		minted, mintErr := f.mint.ServerToken(ctx, app, reqKey)
 		if mintErr != nil {
 			return Identity{}, fmt.Errorf("%w: %w", ErrNoIdentity, mintErr)
 		}
-		token = heldToken{customer: customer, apiKey: minted.APIKey, token: minted.Token, expires: minted.ExpiresAt}
+		apiKey := cmp.Or(minted.APIKey, reqKey)
+		token = heldToken{customer: customer, apiKey: apiKey, token: minted.Token, expires: minted.ExpiresAt}
 		if _, keepErr := f.keep(ctx, app, token); keepErr != nil {
 			f.logger.Warn("stream: could not keep a token the gateway minted", "stream_app", app, "error", keepErr)
 		}

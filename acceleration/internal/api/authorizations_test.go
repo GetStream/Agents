@@ -1743,7 +1743,7 @@ capture:
     from: token_response
     path: $.authed_user.id
 identity: [team_id, user_id]
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
 ` + extra
@@ -1831,7 +1831,7 @@ capture:
     path: $.email_verified
     optional: true
 identity: [sub]
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
 ` + extra))
@@ -1880,12 +1880,6 @@ func (s *AuthorizationsSuite) assertNothingStored(id string) {
 	s.Empty(stored.AccountID)
 	s.Empty(stored.Metadata)
 	s.Empty(s.connectorAudit(id))
-}
-
-func (s *AuthorizationsSuite) userEmail(user *testClient) string {
-	email, err := s.store.Users.GetEmail(context.Background(), s.customerID(), user.userID)
-	s.Require().NoError(err)
-	return email
 }
 
 // start is the app's backend starting a consent.

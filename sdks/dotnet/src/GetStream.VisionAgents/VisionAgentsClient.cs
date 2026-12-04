@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using GetStream.VisionAgents.Models;
+using Microsoft.Extensions.Logging;
 
 namespace GetStream.VisionAgents;
 
@@ -26,6 +27,7 @@ public sealed class VisionAgentsClient : IDisposable
 {
     private readonly HttpClient _http;
     private readonly bool _ownsHttp;
+    private ILogger _logger = StandardErrorLogger.Instance;
 
     /// <summary>Points a client at a router, creating its own <see cref="HttpClient"/>.</summary>
     public VisionAgentsClient(VisionAgentsOptions? options = null)
@@ -42,6 +44,7 @@ public sealed class VisionAgentsClient : IDisposable
     private VisionAgentsClient(HttpClient httpClient, VisionAgentsOptions options, bool owns)
         : this(httpClient, new Backend(options), owns)
     {
+        Logger = options.Logger ?? StandardErrorLogger.Instance;
     }
 
     private VisionAgentsClient(HttpClient httpClient, Backend backend, bool owns)
@@ -105,6 +108,23 @@ public sealed class VisionAgentsClient : IDisposable
     public Tools Tools { get; private init; } = new();
 
     /// <summary>
+    /// Where this client's workers log, as <see cref="VisionAgentsOptions.Logger"/> says: standard
+    /// error unless it named another. Read on every line, so setting
+    /// <see cref="Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance"/> here quiets a
+    /// worker already running.
+    /// </summary>
+    /// <example>
+    /// <code>
+    /// client.Logger = NullLogger.Instance;
+    /// </code>
+    /// </example>
+    public ILogger Logger
+    {
+        get => _logger;
+        set => _logger = value ?? throw new ArgumentNullException(nameof(value));
+    }
+
+    /// <summary>
     /// An agent addressed by the config it is stored under. No request is made.
     /// </summary>
     public Agent Agent(string config) => new(new AgentOptions { Config = config, Client = this });
@@ -147,14 +167,14 @@ public sealed class VisionAgentsClient : IDisposable
         {
             throw new ConfigurationException($"there is no token for {userId} to hold");
         }
-        return new VisionAgentsClient(_http, Backend.As(userId, token), owns: false) { Tools = Tools };
+        return new VisionAgentsClient(_http, Backend.As(userId, token), owns: false) { Tools = Tools, Logger = Logger };
     }
 
     /// <summary>
     /// This client's own credential, speaking for an end user: their conversations are
     /// reached, and what is written there is still the server's.
     /// </summary>
-    internal VisionAgentsClient ActingFor(string userId) => new(_http, Backend.Acting(userId), owns: false) { Tools = Tools };
+    internal VisionAgentsClient ActingFor(string userId) => new(_http, Backend.Acting(userId), owns: false) { Tools = Tools, Logger = Logger };
 
     /// <summary>A client acting for a guest, which is what their conversations belong to.</summary>
     public VisionAgentsClient AsGuest(GuestUser guest) => AsUser(guest.Id, guest.Token);

@@ -86,6 +86,20 @@ func (s *SessionSuite) TestACreateRefusedForACallersMistakeIsCountedAsARefusedCr
 	s.endedOnce(before, EndCreateConfigRefused)
 }
 
+func (s *SessionSuite) TestASpeechToSpeechAgentWithItsGuardrailSwitchedOffStarts() {
+	// Catches a guardrail.md that says enabled: false refusing a speech-to-speech agent as if
+	// it screened, which every new agent's would.
+	s.speech = func() (sts.STS, error) { return &openSpeech{emitter: sts.NewEmitter(sts.EmitterBuffer)}, nil }
+	s.manages()
+
+	created, err := s.manager.Create(s.ctx, Spec{
+		CallID: "call-1", CustomerID: "acme", STSTarget: "en-low-latency",
+		Guardrail: "---\nenabled: false\n---\nno refunds",
+	})
+	s.Require().NoError(err)
+	s.Require().NoError(created.Close())
+}
+
 func (s *SessionSuite) TestACreateThatFailedForTheRoutersReasonsIsStillACreateFailed() {
 	// Catches the caller's-mistake rule applied to every failure: a spend check that could not be
 	// made, a model that failed on its own and an error that says nothing are the router's.

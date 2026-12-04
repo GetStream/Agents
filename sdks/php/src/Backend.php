@@ -187,7 +187,7 @@ final readonly class Backend
     }
 
     /**
-     * The same server credential, naming `$userId` in `X-Stream-User-Id`, or nobody when it is
+     * The same server credential, naming `$userId` in the JWT `user_id` claim, or nobody when it is
      * empty, whoever this backend otherwise acts for. What a call with a `userId` parameter is
      * sent with.
      *

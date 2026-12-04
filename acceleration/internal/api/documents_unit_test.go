@@ -36,7 +36,7 @@ func (s *DocumentFailureSuite) TestAFileRefusedForItsNestingIsNotToldItHasTooMan
 	_, err = NewDocumentReader(extract.Options{}).Extract(context.Background(), "a.docx", archive.Bytes())
 	s.Require().Error(err)
 
-	failure := documentFailure(err)
+	failure := documentFailure(context.Background(), err)
 
 	var refused APIError
 	s.Require().ErrorAs(failure, &refused)
@@ -45,13 +45,55 @@ func (s *DocumentFailureSuite) TestAFileRefusedForItsNestingIsNotToldItHasTooMan
 	s.NotContains(refused.Message, "pages")
 }
 
+// A Word file refused for a table padded past the budget of its tables is told so, not that it has
+// too many pages.
+func (s *DocumentFailureSuite) TestAWordFileWithATablePaddedPastItsBudgetIsTooLarge() {
+	var archive bytes.Buffer
+	writer := zip.NewWriter(&archive)
+	part, err := writer.Create("word/document.xml")
+	s.Require().NoError(err)
+	cell := `<w:tc><w:p><w:r><w:t>h</w:t></w:r></w:p></w:tc>`
+	_, err = part.Write([]byte(`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:tbl>` +
+		`<w:tr>` + strings.Repeat(cell, 4096) + `</w:tr>` + strings.Repeat(`<w:tr></w:tr>`, 8000) + `<w:tr>` + cell + `</w:tr>` +
+		`</w:tbl></w:body></w:document>`))
+	s.Require().NoError(err)
+	s.Require().NoError(writer.Close())
+	_, err = NewDocumentReader(extract.Options{}).Extract(context.Background(), "a.docx", archive.Bytes())
+	s.Require().Error(err)
+
+	failure := documentFailure(context.Background(), err)
+
+	var refused APIError
+	s.Require().ErrorAs(failure, &refused)
+	s.Equal(codeDocumentTooLarge, refused.Code)
+	s.Contains(refused.Message, "tables are longer than")
+	s.NotContains(refused.Message, "pages")
+}
+
+// A damaged file gets a fixed message. The error of the reader contains the names of our packages.
+// For a PDF, the error also contains the text from PDFium.
+func (s *DocumentFailureSuite) TestADamagedFileGetsAFixedMessage() {
+	pdf, err := os.ReadFile("../knowledge/extract/testdata/corrupt.pdf")
+	s.Require().NoError(err)
+	_, pdfErr := extract.New(extract.Options{}).Extract(s.T().Context(), "corrupt.pdf", pdf)
+	_, zipErr := extract.Detect([]byte("PK\x03\x04 this is no archive"))
+
+	for _, damaged := range []error{pdfErr, zipErr} {
+		s.Require().Error(damaged)
+		var refused APIError
+		s.Require().ErrorAs(documentFailure(s.T().Context(), damaged), &refused)
+		s.Equal(codeDocumentUnreadable, refused.Code)
+		s.Equal("the file could not be read: it is damaged", refused.Message)
+	}
+}
+
 func (s *DocumentFailureSuite) TestAFileOverThePageLimitIsToldHowManyPagesAreRead() {
 	data, err := os.ReadFile("../knowledge/extract/testdata/manual.pdf")
 	s.Require().NoError(err)
 	_, err = extract.New(extract.Options{MaxPages: 1}).Extract(context.Background(), "manual.pdf", data)
 	s.Require().Error(err)
 
-	failure := documentFailure(err)
+	failure := documentFailure(context.Background(), err)
 
 	var refused APIError
 	s.Require().ErrorAs(failure, &refused)
@@ -76,7 +118,7 @@ func (s *DocumentFailureSuite) TestAWordFileOverThePageLimitIsToldHowManyPagesAr
 	_, err = extract.New(extract.Options{MaxPages: 1}).Extract(context.Background(), "a.docx", archive.Bytes())
 	s.Require().Error(err)
 
-	failure := documentFailure(err)
+	failure := documentFailure(context.Background(), err)
 
 	var refused APIError
 	s.Require().ErrorAs(failure, &refused)

@@ -129,6 +129,11 @@ export interface Declaration {
    * An empty string turns drawing off; left out, the stored one stays.
    */
   image?: string;
+  /**
+   * How long the model keeps the agent's tools and instructions cached between requests,
+   * `5m` or `1h`. Left out, the stored one stays.
+   */
+  promptCacheTtl?: Schemas["PromptCacheTtl"];
   greeting?: Schemas["Greeting"];
   sandbox?: Schemas["Sandbox"];
   /**
@@ -842,6 +847,7 @@ function declaredRequest(declared: Declaration): Partial<Schemas["SyncAgentReque
     ...(declared.harness ? { harness: declared.harness } : {}),
     ...(declared.search ? { search: declared.search } : {}),
     ...(declared.image === undefined ? {} : { image: declared.image }),
+    ...(declared.promptCacheTtl ? { prompt_cache_ttl: declared.promptCacheTtl } : {}),
     ...(declared.greeting ? { greeting: declared.greeting } : {}),
     // An empty list is sent, since that is how a file removes the stored groups.
     ...(declared.tools ? { tools: declared.tools } : {}),

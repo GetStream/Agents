@@ -89,6 +89,7 @@ class Client:
         region: Optional[str] = None,
         team: Optional[str] = None,
         usage_categories: Sequence[str] = (),
+        log: Union[bool, logging.Logger] = True,
     ):
         """Point a client at a router.
 
@@ -110,6 +111,10 @@ class Client:
                 ``finance``: its spend and its spend limits.
             usage_categories: The customer's own groupings this client's work is counted
                 against, such as ``project:onboarding``. At most 10 with the team.
+            log: Whether this client logs what its workers do, such as the tools
+                ``run_dispatch`` runs and how their calls went: on unless ``False``, to the
+                ``vision_agents.plugins.stream.tools`` logger unless given one of the app's
+                own. That logger prints to stderr at INFO when logging is not configured.
 
         Raises:
             ValueError: A team or usage category the router would refuse, naming it, or
@@ -137,6 +142,9 @@ class Client:
         # Registered once for every agent, run by `run_dispatch`, and offered only to an
         # agent whose agent.yaml names them in a tool group.
         self.tools = FunctionRegistry()
+        # As the ``log`` argument says, and read each time a line is written, so setting it
+        # later turns the log off or on at once.
+        self.log: Union[bool, logging.Logger] = log
 
     @property
     def server_side(self) -> bool:
@@ -150,6 +158,10 @@ class Client:
         session was opened. A tool's own ``timeout`` is how long the router waits for one of
         its calls; without one it waits 30 seconds. A worker that also answers calls or
         messages hosts the tools with ``Dispatch.host(client)`` instead.
+
+        It logs the tools it runs as it starts, a tool that raises, and every minute that
+        saw calls, how many it has handled, how long they took and how many failed.
+        ``log=False`` on the client keeps it quiet.
 
         Example:
             ```python

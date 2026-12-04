@@ -46,7 +46,7 @@ public sealed record ConnectionFilter
 /// <remarks>
 /// Every method takes the user, named once per call: a <c>userId</c> parameter, or the
 /// <c>UserId</c> of the options. A user given is sent as the
-/// owner and as <c>X-Stream-User-Id</c> alike, so the two never differ. A user's connection is
+/// owner and as the JWT <c>user_id</c> claim alike, so the two never differ. A user's connection is
 /// reached only by a call naming that user; the app's is reached by every call, one naming a
 /// user included. No user is the app's own connection. A user given replaces the one the client
 /// was made for, with the server credential; a client with an API key holding a user's token (a

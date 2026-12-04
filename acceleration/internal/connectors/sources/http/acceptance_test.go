@@ -206,8 +206,8 @@ func (s *AcceptanceSuite) binding(tools ...core.HTTPTool) core.ResolvedBinding {
 	return core.ResolvedBinding{
 		Binding: core.Binding{Name: "crm"},
 		Manifest: core.ResolvedManifest{ConnectorID: "custom_crm", Scheme: apikey.Name,
-			Endpoints: map[string]string{Kind: s.provider.URL + fakeprovider.PathAPI},
-			Sources:   []core.SourceRule{{Kind: Kind, Endpoint: Kind, HTTPTools: tools}}},
+			Endpoints:   map[string]string{Kind: s.provider.URL + fakeprovider.PathAPI},
+			ToolSources: []core.SourceRule{{Kind: Kind, Endpoint: Kind, HTTPTools: tools}}},
 		HTTP: transports.Client(core.ConnectionRef{CustomerID: "app", ConnectionID: "crm-1"}, apikey.New()),
 	}
 }

@@ -87,6 +87,9 @@ func (s *Server) transcribeRecording(ctx context.Context, request *transcribeRec
 	if err := held.Validate(); err != nil {
 		return nil, invalidRequest(err.Error())
 	}
+	if err := routing.CheckPriorityList(held.Providers); err != nil {
+		return nil, invalidRequest(err.Error())
+	}
 	held, source := recordingOf(held, value(request.Body.Source.Url), value(request.Body.Source.Audio))
 	if err := source.Validate(); err != nil {
 		return nil, invalidRequest(err.Error())

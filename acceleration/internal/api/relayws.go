@@ -131,11 +131,11 @@ func (s *Server) newRelayed(ctx context.Context, bus *relay.Bus) (*relayed, erro
 		proxies: map[string]*proxyWatcher{},
 		pending: map[string]bool{},
 	}
-	events, err := bus.Subscribe(ctx, bus.Events(), state.deliver)
+	events, err := bus.Subscribe(ctx, bus.EventChannel(), state.deliver)
 	if err != nil {
 		return nil, err
 	}
-	commands, err := bus.Subscribe(ctx, bus.Commands(), func(payload []byte) {
+	commands, err := bus.Subscribe(ctx, bus.CommandChannel(), func(payload []byte) {
 		s.serveRelayRequest(ctx, state, payload)
 	})
 	if err != nil {
@@ -178,7 +178,7 @@ func (s *Server) watchRemoteSession(w http.ResponseWriter, r *http.Request, id s
 		}
 	}()
 
-	if err := state.bus.Publish(r.Context(), state.bus.Commands(), relay.Request{
+	if err := state.bus.Publish(r.Context(), state.bus.CommandChannel(), relay.Request{
 		Type:    relay.Attach,
 		Node:    state.bus.Node(),
 		Session: id,
@@ -304,7 +304,7 @@ func (s *Server) writeRelayedEvents(
 				closeBeforeReader(connection, websocket.CloseInternalServerErr, "the relay to the session ended", gone)
 				return socketEnd{cause: relayEnded, code: websocket.CloseInternalServerErr}
 			}
-			if err := state.bus.Publish(ctx, state.bus.Commands(), relay.Request{
+			if err := state.bus.Publish(ctx, state.bus.CommandChannel(), relay.Request{
 				Type: relay.Refresh, Node: state.bus.Node(), Session: id, Watcher: watcher, AnswerRefresh: true,
 			}); err != nil {
 				s.logger.Debug("could not refresh a relayed watcher", "session", id, "error", err)
@@ -347,7 +347,7 @@ func (s *Server) readRelayedCommands(ctx context.Context, connection *websocket.
 			return errUnreadableFrame
 		}
 
-		if err := state.bus.Publish(ctx, state.bus.Commands(), relay.Request{
+		if err := state.bus.Publish(ctx, state.bus.CommandChannel(), relay.Request{
 			Type:    relay.Command,
 			Node:    state.bus.Node(),
 			Session: id,
@@ -383,7 +383,7 @@ func (s *Server) serveRelayRequest(ctx context.Context, state *relayed, payload 
 		if !held || !request.AnswerRefresh {
 			return
 		}
-		if err := state.bus.Publish(ctx, state.bus.Events(), relay.Response{
+		if err := state.bus.Publish(ctx, state.bus.EventChannel(), relay.Response{
 			Type: relay.Refreshed, Node: state.bus.Node(), Owner: key, Watcher: request.Watcher,
 		}); err != nil {
 			s.logger.Debug("could not answer a relayed watcher's refresh", "session", request.Session, "error", err)
@@ -438,7 +438,7 @@ func (s *Server) attachProxy(ctx context.Context, state *relayed, request relay.
 				if _, refused := errors.AsType[APIError](err); !refused {
 					s.logger.Error("could not check a relayed watcher's team", "session", request.Session, "error", err)
 				}
-				if err := state.bus.Publish(ctx, state.bus.Events(), relay.Response{
+				if err := state.bus.Publish(ctx, state.bus.EventChannel(), relay.Response{
 					Type: relay.Unavailable, Node: state.bus.Node(), Watcher: request.Watcher,
 				}); err != nil {
 					s.logger.Error("could not answer an attach", "session", request.Session, "error", err)
@@ -489,7 +489,7 @@ func (s *Server) holdProxyFor(ctx context.Context, state *relayed, request relay
 
 	// Answered before any frame is published, so the asking node holds the key its
 	// filter is keyed on before there is anything to filter.
-	if err := state.bus.Publish(ctx, state.bus.Events(), relay.Response{
+	if err := state.bus.Publish(ctx, state.bus.EventChannel(), relay.Response{
 		Type:           relay.Attached,
 		Node:           state.bus.Node(),
 		Owner:          key,
@@ -533,7 +533,7 @@ func (s *Server) publishSessionEvents(
 			s.logger.Debug("could not render a relayed event", "session", id, "error", err)
 			continue
 		}
-		if err := state.bus.Publish(ctx, state.bus.Events(), relay.Response{
+		if err := state.bus.Publish(ctx, state.bus.EventChannel(), relay.Response{
 			Type:    relay.Frame,
 			Node:    state.bus.Node(),
 			Owner:   key,
@@ -544,7 +544,7 @@ func (s *Server) publishSessionEvents(
 		}
 	}
 
-	if err := state.bus.Publish(ctx, state.bus.Events(), relay.Response{
+	if err := state.bus.Publish(ctx, state.bus.EventChannel(), relay.Response{
 		Type:      relay.Closed,
 		Node:      state.bus.Node(),
 		Owner:     key,
@@ -713,7 +713,7 @@ func (r *relayed) detach(ctx context.Context, watcher, id string) {
 		socket.close()
 	}
 
-	_ = r.bus.Publish(ctx, r.bus.Commands(), relay.Request{
+	_ = r.bus.Publish(ctx, r.bus.CommandChannel(), relay.Request{
 		Type: relay.Detach, Node: r.bus.Node(), Session: id, Watcher: watcher,
 	})
 }

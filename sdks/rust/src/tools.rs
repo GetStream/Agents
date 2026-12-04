@@ -23,6 +23,8 @@ type Run =
 struct Tool {
     declaration: types::SessionTool,
     run: Run,
+    /// Where it stands in the order the functions were first registered.
+    order: usize,
 }
 
 /// The caller's own functions, which the model is offered and this process runs.
@@ -146,11 +148,35 @@ impl Tools {
                 .boxed()
         });
         let name = declaration.name.clone();
-        self.registered
-            .lock()
-            .expect("tools")
-            .insert(name, Tool { declaration, run });
+        let mut registered = self.registered.lock().expect("tools");
+        let order = match registered.get(&name) {
+            Some(replaced) => replaced.order,
+            None => registered
+                .values()
+                .map(|tool| tool.order + 1)
+                .max()
+                .unwrap_or(0),
+        };
+        registered.insert(
+            name,
+            Tool {
+                declaration,
+                run,
+                order,
+            },
+        );
         self
+    }
+
+    /// The functions' names, in the order they were first registered.
+    pub(crate) fn names(&self) -> Vec<String> {
+        let registered = self.registered.lock().expect("tools");
+        let mut tools: Vec<(&String, usize)> = registered
+            .iter()
+            .map(|(name, tool)| (name, tool.order))
+            .collect();
+        tools.sort_by_key(|(_, order)| *order);
+        tools.into_iter().map(|(name, _)| name.clone()).collect()
     }
 
     /// The functions as the model is offered them.

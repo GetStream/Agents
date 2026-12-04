@@ -90,6 +90,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing/pricingtest"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/publish"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/relay"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -283,6 +284,9 @@ type RouterSuite struct {
 	// every example runs: a caller names its customer itself and is a backend unless it
 	// declares otherwise.
 	byCustomer bool
+	// recordsConversations writes the rows of the stub speech-to-speech model, for a suite that
+	// reads them. The other suites leave them unwritten, since their agents talk to it in every call.
+	recordsConversations bool
 	// shipping ships the conversation model's rows to a usage service of the suite's own,
 	// usage, as cmd/router's writer does.
 	shipping bool
@@ -1190,7 +1194,7 @@ func (s *RouterSuite) channelBridgeOptions(logger *slog.Logger) channelbridge.Op
 		DownloadTimeout: 2 * time.Second,
 	}
 	if s.forwarder != nil {
-		options.Unanswered = s.forwarder.ForwardUnanswered
+		options.Unhandled = s.forwarder.Unhandled()
 	}
 	return options
 }
@@ -1593,7 +1597,11 @@ func (s *RouterSuite) routers(limiter *quota.Limiter, gate routing.Gate, logger 
 	s.Require().NoError(err)
 	s.T().Cleanup(reading.Close)
 
-	conversing, err := stsrouterStub(s.routerWriter(nil, nil, nil, logger))
+	conversationStore, conversationLive, conversationGate := s.store, s.live, gate
+	if !s.recordsConversations {
+		conversationStore, conversationLive, conversationGate = nil, nil, nil
+	}
+	conversing, err := stsrouterStub(s.routerWriter(conversationStore, conversationLive, conversationGate, logger))
 	s.Require().NoError(err)
 	s.T().Cleanup(conversing.Close)
 
@@ -1718,6 +1726,7 @@ func (s *RouterSuite) sessionManager(
 		Conversations: conversations,
 		Stream:        s.stream,
 		Store:         s.store,
+		AgentLog:      s.agentLog(s.store, logger),
 		Policies:      policies,
 		Live:          s.live,
 		Directory:     directory,
@@ -2095,6 +2104,7 @@ func (s *RouterSuite) otherNodeHolding(workers *dispatch.Pool, keyring *auth.Sea
 		Conversations: s.conversations,
 		Stream:        s.stream,
 		Store:         s.otherStore,
+		AgentLog:      s.agentLog(s.otherStore, logger),
 		Live:          s.live,
 		Directory:     directory,
 		Logger:        logger,
@@ -2155,8 +2165,9 @@ func (s *RouterSuite) otherNodeServingFrom(served *store.Store, workers *dispatc
 }
 
 // onAShardDown is the app's client on a node of the suite's databases, shard "here", whose
-// other shard, "there", has no node up; and the store that node reads.
-func (s *RouterSuite) onAShardDown() (*testClient, *store.Store) {
+// other shard, "there", has no node up; and the store that node reads. Each of adjust changes
+// the node's options.
+func (s *RouterSuite) onAShardDown(adjust ...func(*Options)) (*testClient, *store.Store) {
 	shared := testDatabase(s.T(), os.Getenv("ROUTER_POSTGRES_DSN"))
 	if s.database != "" {
 		shared = testenv.Database(shared, s.database)
@@ -2168,7 +2179,8 @@ func (s *RouterSuite) onAShardDown() (*testClient, *store.Store) {
 	served, err := store.OpenShards(store.Options{DSN: shared, ShardDSN: own, Shard: "here", Shards: []string{"here", "there"}})
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { s.NoError(served.Close()) })
-	other, _, _ := s.otherNodeServingFrom(served, nil, s.sealer, slog.New(slog.DiscardHandler))
+	other, _, _ := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler),
+		append([]func(*Options){func(o *Options) { o.Store = served }}, adjust...)...)
 	return s.serverClient.on(other), served
 }
 
@@ -2620,11 +2632,14 @@ type testClient struct {
 }
 
 // actingFor is the backend naming user as who it acts for, so what it opens is theirs.
+// On a non-server (device) client it keeps the device's own token and only attaches a
+// spoofed legacy X-Stream-User-Id header, so tests proving devices cannot impersonate
+// another user still authenticate as the device.
 func (c *testClient) actingFor(user *testClient) *testClient {
 	named := *c
 	named.header = c.header.Clone()
 	named.userID = user.userID
-	if c.secret != "" {
+	if c.kind == server && c.secret != "" {
 		token, err := auth.SignTokenHS256("", c.secret, auth.TokenClaims{
 			Kind:      auth.KindServer,
 			UserID:    user.userID,
@@ -2634,6 +2649,8 @@ func (c *testClient) actingFor(user *testClient) *testClient {
 		c.suite.Require().NoError(err)
 		named.token = token
 		named.header.Set("Authorization", "Bearer "+token)
+	} else {
+		named.header.Set("X-Stream-User-Id", user.userID)
 	}
 	return &named
 }
@@ -3206,4 +3223,13 @@ func (s *RouterSuite) documentReader() *extract.Extractor {
 	reader := NewDocumentReader(extract.Options{})
 	s.T().Cleanup(func() { _ = reader.Close() })
 	return reader
+}
+
+// agentLog is the agent log a router keeps, as cmd/router wires it, closed after the sessions
+// that write to it (cleanups run last first).
+func (s *RouterSuite) agentLog(db *store.Store, logger *slog.Logger) func(*session.Session) publish.Publisher[session.Event] {
+	agentLog := session.NewAgentLog(db, logger)
+	agentLog.Start()
+	s.T().Cleanup(agentLog.Close)
+	return agentLog.For
 }

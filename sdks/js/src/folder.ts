@@ -657,6 +657,7 @@ const SCALARS = new Set([
   "search",
   "image",
   "sandbox",
+  "prompt_cache_ttl",
 ]);
 const LISTS = new Set(["keyterms"]);
 
@@ -1492,6 +1493,9 @@ function assign(declared: Declaration, key: string, value: string, where: string
       break;
     case "harness":
       declared.harness = value as Schemas["Harness"];
+      break;
+    case "prompt_cache_ttl":
+      declared.promptCacheTtl = value as Schemas["PromptCacheTtl"];
       break;
     default:
       declared[key as "name"] = value;

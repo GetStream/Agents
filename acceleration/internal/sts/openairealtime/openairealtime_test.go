@@ -343,6 +343,24 @@ func (s *RealtimeSuite) TestAToolCallCarriesItsArguments() {
 	s.JSONEq(`{"city":"Paris"}`, call.Arguments)
 }
 
+func (s *RealtimeSuite) TestTheCallsOfOneResponseAreOneRound() {
+	provider := s.newProvider(OpenAI)
+
+	provider.handleMessage(created("r1"))
+	provider.handleMessage(serverEvent{Type: eventArgumentsDone, ResponseID: "r1", CallID: "call_1", Name: "get_weather"})
+	provider.handleMessage(serverEvent{Type: eventArgumentsDone, ResponseID: "r1", CallID: "call_2", Name: "get_time"})
+	provider.handleMessage(created("r2"))
+	provider.handleMessage(serverEvent{Type: eventArgumentsDone, ResponseID: "r2", CallID: "call_3", Name: "get_weather"})
+
+	var rounds []string
+	for _, event := range s.drain(provider) {
+		if call, ok := event.(sts.ToolCall); ok {
+			rounds = append(rounds, call.Round)
+		}
+	}
+	s.Equal([]string{"r1", "r1", "r2"}, rounds, "a response's calls are one round, and the next response's calls another")
+}
+
 func (s *RealtimeSuite) TestTheFramesXAISendsDecodeDespiteTheirStringDetails() {
 	provider := s.newProvider(XAI)
 
@@ -385,26 +403,25 @@ func (s *RealtimeSuite) settled(provider *STS) sts.Usage {
 	return completes[0].Usage
 }
 
-// TestXAIUsageIsReadFromTheTopOfResponseDone: xAI leaves response.usage empty and reports
-// what the reply cost beside it, at the top of the event.
-func (s *RealtimeSuite) TestXAIUsageIsReadFromTheTopOfResponseDone() {
+// TestAnXAIReplyIsBilledByTheAudioXAICountsAndIsNotEstimated: xAI reports no tokens on
+// response.done, only its running total of billable audio at the top of the event. A reply
+// that streamed speech is billed by that total, with no tokens estimated for it.
+func (s *RealtimeSuite) TestAnXAIReplyIsBilledByTheAudioXAICountsAndIsNotEstimated() {
 	provider := s.newProvider(XAI)
-	s.True(provider.Capabilities().Usage)
 
 	var finished serverEvent
 	s.Require().NoError(json.Unmarshal(xaiResponseDone, &finished))
 	provider.handleMessage(created("resp_1"))
+	provider.handleMessage(audioDelta("resp_1", 24_000)) // a second
 	provider.handleMessage(finished)
 
-	s.Equal(sts.Usage{InputTokens: 7, OutputTokens: 119, InputTextTokens: 7, OutputTextTokens: 7, OutputAudioTokens: 112,
-		BilledAudioMs: 2_000, AudioBilled: true},
-		s.settled(provider))
+	s.Equal(sts.Usage{BilledAudioMs: 10_000, AudioBilled: true}, s.settled(provider))
 }
 
 // xaiDone is a reply xAI settled with its running total of billable audio at seconds.
 func xaiDone(id string, seconds float64) serverEvent {
 	return serverEvent{Type: eventResponseDone, Response: &response{ID: id, Status: "completed", Usage: &usage{}},
-		Usage: &usage{OutputTokens: 10, BillableAudioSeconds: &seconds}}
+		Usage: &usage{BillableAudioSeconds: &seconds}}
 }
 
 // TestXAIBillsTheGrowthOfItsBillableAudio uses the totals of a recorded push-to-talk
@@ -980,3 +997,95 @@ func (s *RealtimeSuite) TestCloseDeliversResponseCompleteWhenSlowReaderCatchesUp
 	s.Equal("resp_1", completes[0].ResponseID)
 	s.True(completes[0].Interrupted)
 }
+
+func (s *RealtimeSuite) TestAsyncCompletedForPriorTurnIsNotDowngradedWhileNextTurnSpeaks() {
+	provider := s.newProvider(OpenAI)
+	provider.participant = sts.Participant{ID: "alice"}
+
+	provider.handleMessage(serverEvent{Type: eventSpeechStarted, ItemID: "item-1"})
+	provider.handleMessage(serverEvent{Type: eventSpeechStopped, ItemID: "item-1"})
+	provider.handleMessage(serverEvent{Type: eventSpeechStarted, ItemID: "item-2"})
+	provider.handleMessage(serverEvent{
+		Type: eventInputCompleted, EventID: "ev-1", ItemID: "item-1", Transcript: "First turn.",
+	})
+	provider.handleMessage(serverEvent{Type: eventSpeechStopped, ItemID: "item-2"})
+	provider.handleMessage(serverEvent{
+		Type: eventInputCompleted, EventID: "ev-2", ItemID: "item-2", Transcript: "Second turn.",
+	})
+
+	var heard []sts.InputTranscript
+	for _, ev := range s.drain(provider) {
+		if typed, ok := ev.(sts.InputTranscript); ok {
+			heard = append(heard, typed)
+		}
+	}
+	s.Require().Len(heard, 2)
+	s.Equal(stt.ModeFinal, heard[0].Mode)
+	s.Equal("item-1", heard[0].SegmentID)
+	s.Equal("First turn.", heard[0].Text)
+	s.Equal(sts.FinalityFinal, heard[0].ProviderFinality)
+	s.Equal(stt.ModeFinal, heard[1].Mode)
+	s.Equal("item-2", heard[1].SegmentID)
+	s.Equal("Second turn.", heard[1].Text)
+}
+
+func (s *RealtimeSuite) TestXAIInProgressStatusStaysReplacementAcrossPause() {
+	provider := s.newProvider(XAI)
+	provider.participant = sts.Participant{ID: "alice"}
+
+	provider.handleMessage(serverEvent{Type: eventSpeechStarted, ItemID: "item-1"})
+	provider.handleMessage(serverEvent{Type: eventSpeechStopped, ItemID: "item-1"})
+	provider.handleMessage(serverEvent{
+		Type: eventInputCompleted, EventID: "ev-1", ItemID: "item-1", Status: "in_progress", Transcript: "Hi, I'd like",
+	})
+	provider.handleMessage(serverEvent{
+		Type: eventInputCompleted, EventID: "ev-2", ItemID: "item-1", Transcript: "Hi, I'd like a table.",
+	})
+
+	var heard []sts.InputTranscript
+	for _, ev := range s.drain(provider) {
+		if typed, ok := ev.(sts.InputTranscript); ok {
+			heard = append(heard, typed)
+		}
+	}
+	s.Require().Len(heard, 2)
+	s.Equal(stt.ModeReplacement, heard[0].Mode)
+	s.Equal(sts.FinalityProvisional, heard[0].ProviderFinality)
+	s.Equal(stt.ModeFinal, heard[1].Mode)
+	s.Equal(sts.FinalityFinal, heard[1].ProviderFinality)
+}
+
+func (s *RealtimeSuite) TestInputTranscriptionFailureEmitsError() {
+	provider := s.newProvider(OpenAI)
+	provider.handleMessage(serverEvent{Type: eventInputFailed, Error: &apiError{Code: "transcribe_failed", Message: "audio unreadable"}})
+
+	var errs []sts.Error
+	for _, ev := range s.drain(provider) {
+		if typed, ok := ev.(sts.Error); ok {
+			errs = append(errs, typed)
+		}
+	}
+	s.Require().Len(errs, 1)
+	s.Equal("input_transcription", errs[0].Context)
+	s.ErrorContains(errs[0].Err, "audio unreadable")
+}
+
+func (s *RealtimeSuite) TestToolCallFlushesPendingRestatement() {
+	provider := s.newProvider(XAI)
+	provider.participant = sts.Participant{ID: "alice"}
+
+	provider.handleMessage(serverEvent{Type: eventSpeechStarted, ItemID: "item-1"})
+	provider.handleMessage(serverEvent{Type: eventInputCompleted, ItemID: "item-1", Status: "in_progress", Transcript: "Check weather"})
+	provider.handleMessage(created("r1"))
+	provider.handleMessage(serverEvent{Type: eventArgumentsDone, ResponseID: "r1", CallID: "c1", Name: "weather", Arguments: `{}`})
+
+	var finals []sts.InputTranscript
+	for _, ev := range s.drain(provider) {
+		if typed, ok := ev.(sts.InputTranscript); ok && typed.Mode == stt.ModeFinal {
+			finals = append(finals, typed)
+		}
+	}
+	s.Require().Len(finals, 1)
+	s.Equal("Check weather", finals[0].Text)
+}
+

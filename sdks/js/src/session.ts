@@ -148,12 +148,13 @@ export interface Participant {
  * One thing the conversation did.
  *
  * `kind` is the backend's own name for it: joined, hearing, heard, decision, responding,
- * response_delta, responded, blocked, speaking, spoke, turn, delegated, task_settled,
- * task_cancelled, tool_started, tool_updated, tool_ran, tool_call.started, tool_call.progress
- * and tool_call.finished (each call's state, also kept in `session.state`), transferred,
- * pressed, looked_up, backchannel, interrupted, overlap_decided, conversation_compacted,
- * conversation_updated, error and left, and tool_call for a call waiting in the state's
- * `approvals`. An event is told after `session.state` holds what its frame changed. The fields
+ * response_delta, reasoning_delta, responded, said, blocked, speaking, spoke, turn, delegated,
+ * task_settled, task_cancelled, tool_started, tool_updated, tool_ran, tool_held,
+ * tool_call.started, tool_call.progress and tool_call.finished (each call's state, also kept in
+ * `session.state`), tool_result_ignored, tool_approval_ignored, transferred, pressed,
+ * looked_up, backchannel, interrupted, overlap_decided, conversation_compacted,
+ * conversation_updated, models_changed, connector_unavailable, connector_scope_required,
+ * command_stopped, error and left, and tool_call for a call waiting in the state's `approvals`. An event is told after `session.state` holds what its frame changed. The fields
  * below are filled from whichever of those carry them, and `frame` is the whole thing for
  * anything they do not cover.
  *
@@ -213,6 +214,13 @@ export interface AttachOptions extends SessionOptions {
    * conversation ran with. Left out, it keeps that, also after it ended. Zero is 30 seconds.
    */
   tool_timeout_ms?: number;
+  /**
+   * Whether to open the session's socket before returning it. True by default. False returns it
+   * as soon as the router has read it, and `session.start()` opens the socket: a page can read
+   * the conversation's channel meanwhile, rather than wait the few seconds the router takes to
+   * carry on one that ended. Ignored with `watch: false`.
+   */
+  start?: boolean;
 }
 
 /** @deprecated `AttachOptions`, which this was called before `sessions.resume` became `sessions.attach`. */
@@ -265,7 +273,8 @@ export class Session {
    * where its socket is, the turns, their tool calls, the calls waiting for the person, what
    * the agent is doing and what it last reported going wrong. One frame off the socket is one
    * new value, so nobody sees part of what a frame changed without the rest. Follow a part of
-   * it with `subscribeWithSelector`, or in React with `useSessionState`.
+   * it with `subscribeWithSelector`, or in React with `useStateStore` of the
+   * `/react` entry.
    */
   readonly state: StateStore<SessionState>;
   /** This conversation's turns, and what each of them was made of. */
@@ -359,10 +368,11 @@ export class Session {
   private chatPeerAt = 0;
   private videoPeerAt = 0;
   /**
-   * Who was signed in on the client when the session opened, or the empty string for a client
-   * that named nobody, such as a backend's. Their signing out lets go of the session.
+   * @internal Who was signed in on the client when the session opened, or the empty string for
+   * a client that named nobody, such as a backend's. Their signing out lets go of the session,
+   * and a call waiting for the person is shown to them.
    */
-  private readonly openedAs: string;
+  readonly openedAs: string;
   /**
    * Whether the session was on a call when it opened: a restart ends only such a call
    * (`restartEndedCall`). One moved onto a call since keeps the rules of one in writing, as on
@@ -428,6 +438,17 @@ export class Session {
   private readonly allowedShown = new Set<string>();
   private readonly finished: Promise<void>;
   /**
+   * For a session attached with `start: false`, until its socket opens: settles `finished` once
+   * nothing will open it, and is what `start()` dials with.
+   */
+  private unstarted: { settle: (watched: Promise<void> | void) => void } | undefined;
+  /** The `start()` under way, which a second call waits for rather than dialling again. */
+  private starting: Promise<void> | undefined;
+  /** What `start()` sends the resume POST with before it dials, for `attach` with tools. */
+  private resume: Schemas["ResumeSessionRequest"] | undefined;
+  /** That resume POST while it is under way, which a `close()` waits for before it stops. */
+  private resuming: Promise<unknown> | undefined;
+  /**
    * How this side let go of the session, which its socket ending then says: `detached`, by
    * `detach`, which ends nothing but this client's socket; `signed_out`, the person it was
    * opened as signed out; `closed`, by a `close` the router took, which ended it for everyone.
@@ -447,14 +468,8 @@ export class Session {
   private constructor(
     client: Client,
     created: Schemas["Session"],
-    watched:
-      | {
-          socket: Socket;
-          path: string;
-          query: Record<string, string>;
-          redialing: Required<ReconnectOptions> | undefined;
-        }
-      | undefined,
+    // Its socket, how it is dialled to be opened later (`start: false`), or neither (`watch: false`).
+    watched: (Dialling & { socket?: Socket }) | undefined,
     options: SessionOptions,
   ) {
     const socket = watched?.socket;
@@ -499,7 +514,21 @@ export class Session {
     // do not inherit it. A backend never calls setUser, so its sessions are never let go of this
     // way. The client holds it weakly.
     this.unfollowUser = client.onUser(this.userFollower);
-    this.finished = socket ? this.watch() : Promise.resolve();
+    if (socket) {
+      this.finished = this.watch();
+    } else if (watched) {
+      this.finished = new Promise<void>((settle) => {
+        this.unstarted = { settle };
+      });
+      // Let go of before it started, nothing will open it: `wait`, `close` and `detach` go on.
+      this.unwatching.signal.addEventListener("abort", () => {
+        if (!this.socket) {
+          this.unstarted?.settle();
+        }
+      });
+    } else {
+      this.finished = Promise.resolve();
+    }
   }
 
   /**
@@ -557,34 +586,113 @@ export class Session {
     }
 
     // Checked before dialling, so a mistake in them leaves no socket open.
-    const redialing = reconnectOptionsOf(options.reconnect);
-    // A frame on a schedule, so a socket whose network went away without a close is noticed:
-    // a browser is never shown the WebSocket pings that would say so. A router older than
-    // healthchecks ignores it.
-    const query: Record<string, string> = { healthcheck: "true" };
-    if (redialing) {
-      // So a socket that drops can be dialled again and be sent what it missed.
-      query["resumable"] = "true";
-    }
-    if (options.interim) {
-      query["interim"] = "true";
-    }
-    if (options.decisions === false) {
-      query["decisions"] = "false";
-    }
+    const how = dialling(created.id, options);
+    const socket = await dial(client, how);
+    return new Session(client, created, { ...how, socket }, options);
+  }
 
-    const path = `/v1/agents/sessions/${encodeURIComponent(created.id)}/events`;
-    // A network that answers nothing would otherwise hold the open for minutes.
-    const { dialTimeoutMs } = redialing ?? RECONNECT_DEFAULTS;
-    const late = timeoutSignal(dialTimeoutMs);
-    const socket = await Socket.dial(client.backend, path, query, late.signal)
-      .catch((cause: unknown) => {
-        throw late.signal.aborted
-          ? new SocketClosedError(`the router did not open the socket within ${dialTimeoutMs} ms`)
-          : cause;
-      })
-      .finally(late.clear);
-    return new Session(client, created, { socket, path, query, redialing }, options);
+  /**
+   * @internal A session the router has, returned before its socket is dialled: `start()` opens
+   * it. For `sessions.attach(id, { start: false })`.
+   */
+  static unstarted(
+    client: Client,
+    created: Schemas["Session"],
+    options: SessionOptions = {},
+    resume?: Schemas["ResumeSessionRequest"],
+  ): Session {
+    if (options.watch === false) {
+      return new Session(client, created, undefined, options);
+    }
+    const session = new Session(client, created, dialling(created.id, options), options);
+    session.resume = resume;
+    return session;
+  }
+
+  /**
+   * Opens the socket of a session attached with `start: false`, and resolves once it is open.
+   * Tools or a `tool_timeout_ms` given to `attach` are sent first, which carries the conversation
+   * on. Meanwhile `chat()` and `responses` work, so a page can show the conversation while the
+   * router carries it on, which for one that ended takes a few seconds.
+   *
+   * If it cannot be opened, the promise rejects, and `state.connection` stays `disconnected`
+   * with the reason `unwatched` and the error as its `cause`; calling `start()` again tries
+   * again. A session already watching resolves at once. One opened with `watch: false` has no
+   * socket to open and throws a `ConfigurationError`, and one that was closed, detached or let
+   * go of on a sign-out rejects with a `SocketClosedError`.
+   */
+  start(): Promise<void> {
+    if (this.socket) {
+      return Promise.resolve();
+    }
+    if (!this.unstarted) {
+      throw new ConfigurationError(
+        "this conversation was opened with watch: false, so it has no socket to start: attach " +
+          "it without watch: false",
+      );
+    }
+    if (!this.starting) {
+      const starting = this.dialFirst();
+      this.starting = starting;
+      starting.catch(() => {
+        if (this.starting === starting) {
+          this.starting = undefined;
+        }
+      });
+    }
+    return this.starting;
+  }
+
+  private async dialFirst(): Promise<void> {
+    const unstarted = this.unstarted;
+    if (!unstarted || this.unwatching.signal.aborted || this.ended) {
+      throw new SocketClosedError("the session was let go of before its socket opened");
+    }
+    this.apply({ type: "connection", connection: { kind: "connecting" } });
+    let socket: Socket;
+    try {
+      const resume = this.resume;
+      if (resume) {
+        const resuming = this.client.post("/v1/agents/sessions/{id}/resume", {
+          path: { id: this.id },
+          body: resume,
+          signal: this.unwatching.signal,
+        });
+        this.resuming = resuming;
+        let resumed: Schemas["Session"];
+        try {
+          resumed = await resuming;
+        } finally {
+          this.resuming = undefined;
+        }
+        // Taken once: a dial that fails after it is tried again without carrying it on twice.
+        this.resume = undefined;
+        if (!this.unwatching.signal.aborted && !this.ended) {
+          this.described(resumed);
+        }
+      }
+      socket = await dial(
+        this.client,
+        { path: this.socketPath, query: this.socketQuery, redialing: this.redialing },
+        this.unwatching.signal,
+      );
+    } catch (cause) {
+      const error = cause instanceof Error ? cause : new Error(String(cause));
+      if (!this.unwatching.signal.aborted && !this.ended) {
+        this.apply({ type: "connection", connection: { kind: "disconnected", reason: "unwatched", cause: error } });
+      }
+      throw this.unwatching.signal.aborted
+        ? new SocketClosedError("the session was let go of before its socket opened")
+        : error;
+    }
+    if (this.unwatching.signal.aborted || this.ended) {
+      socket.close();
+      throw new SocketClosedError("the session was let go of before its socket opened");
+    }
+    this.socket = socket;
+    this.unstarted = undefined;
+    this.apply({ type: "connection", connection: { kind: "connected" } });
+    unstarted.settle(this.watch());
   }
 
   /** The backend's id for the session. */
@@ -777,12 +885,19 @@ export class Session {
   }
 
   /**
-   * Speaks text without going through the model, for when you know what should be said. Sent
-   * over HTTP while the socket is coming back or has gone quiet, and the promise says whether
-   * that went. A session
+   * Speaks text without going through the model, for when you know what should be said.
+   * Server side only: the router refuses words a device puts in the agent's mouth, so a client
+   * without the API secret throws a `ConfigurationError` at once. Sent over HTTP while the
+   * socket is coming back or has gone quiet, and the promise says whether that went. A session
    * that is not watched, or has ended, throws at once, as it always did.
    */
   say(said: string, options: { interrupt?: boolean } = {}): Promise<void> {
+    if (!this.client.backend.serverSide) {
+      throw new ConfigurationError(
+        "say is server side only: the router does not let a device put words in the agent's " +
+          "mouth, so ask with responses.create() from here, or say it from your backend",
+      );
+    }
     const socket = this.held();
     if (this.writable(socket)) {
       if (options.interrupt) {
@@ -997,6 +1112,12 @@ export class Session {
    * between a page and a server, and it is the first thing a caller writing a page hits.
    */
   private held(): Socket {
+    if (!this.socket && this.unstarted && !this.ended) {
+      throw new ConfigurationError(
+        "this conversation's socket has not been started: call start() first, or use " +
+          "responses.create() meanwhile",
+      );
+    }
     if (!this.socket) {
       throw new ConfigurationError(
         "this conversation is not being watched, so there is nothing to send to: open it " +
@@ -1251,6 +1372,9 @@ export class Session {
     // A question being asked again would otherwise reach the router after the stop, and carry
     // on the conversation that was just ended.
     await this.letAskingAgainLand();
+    // A resume under way carries the conversation on once it lands: a stop sent before it would
+    // find nothing running, be taken as closed, and leave it going with nobody watching.
+    await this.resuming?.catch(() => undefined);
     // A socket that went quiet may be gone without a word, and a close written into it would
     // never arrive: the router is told over HTTP instead.
     if (this.socket && this.writable(this.socket)) {
@@ -1264,10 +1388,16 @@ export class Session {
           // told to close stops watching now: one whose socket is away would otherwise keep
           // dialling, and come back, after the app was done with it. Its socket then says this
           // client let go, not that the conversation ended.
-          if (this.socket) {
+          // One attached with `start: false` that has not started is let go of the same way:
+          // `wait()` settles with it detached, rather than while it still reads as live.
+          const unstarted = !this.socket && this.unstarted !== undefined;
+          if (this.socket || unstarted) {
             this.letGo ??= "detached";
           }
           this.unwatching.abort();
+          if (unstarted && !this.ended) {
+            this.end({ kind: "disconnected", reason: "closed" });
+          }
           throw cause;
         }
       }
@@ -2577,4 +2707,46 @@ export function eventOf(frame: Frame): SessionEvent {
  */
 function confirmedGone(gone: "ended" | "refused", cause: Error): Disconnected {
   return gone === "ended" ? { kind: "disconnected", reason: "ended" } : { kind: "disconnected", reason: gone, cause };
+}
+
+/** Where a session's socket is dialled, with what, and how it is dialled again once it drops. */
+interface Dialling {
+  path: string;
+  query: Record<string, string>;
+  redialing: Required<ReconnectOptions> | undefined;
+}
+
+/** How session `id`'s socket is dialled. Throws for reconnect options that make no sense. */
+function dialling(id: string, options: SessionOptions): Dialling {
+  const redialing = reconnectOptionsOf(options.reconnect);
+  // A frame on a schedule, so a socket whose network went away without a close is noticed:
+  // a browser is never shown the WebSocket pings that would say so. A router older than
+  // healthchecks ignores it.
+  const query: Record<string, string> = { healthcheck: "true" };
+  if (redialing) {
+    // So a socket that drops can be dialled again and be sent what it missed.
+    query["resumable"] = "true";
+  }
+  if (options.interim) {
+    query["interim"] = "true";
+  }
+  if (options.decisions === false) {
+    query["decisions"] = "false";
+  }
+  return { path: `/v1/agents/sessions/${encodeURIComponent(id)}/events`, query, redialing };
+}
+
+/** Opens the socket, giving up after the dial timeout, or when `stopping` aborts. */
+async function dial(client: Client, how: Dialling, stopping?: AbortSignal): Promise<Socket> {
+  // A network that answers nothing would otherwise hold the open for minutes.
+  const { dialTimeoutMs } = how.redialing ?? RECONNECT_DEFAULTS;
+  const late = timeoutSignal(dialTimeoutMs);
+  const signal = stopping ? anySignal([late.signal, stopping]) : late.signal;
+  return Socket.dial(client.backend, how.path, how.query, signal)
+    .catch((cause: unknown) => {
+      throw late.signal.aborted
+        ? new SocketClosedError(`the router did not open the socket within ${dialTimeoutMs} ms`)
+        : cause;
+    })
+    .finally(late.clear);
 }

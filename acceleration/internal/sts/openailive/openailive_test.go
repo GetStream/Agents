@@ -461,6 +461,28 @@ func startedReplies(events []sts.Event) []string {
 	return found
 }
 
+func (s *OpenAILiveSuite) TestTheCallsOfOneBackendResponseAreOneRound() {
+	// All the calls of one delegation belong to the reply that handed it over, however many
+	// backend responses the delegation chains, so a round is one backend response.
+	provider := s.newProvider()
+
+	provider.handleMessage(s.frame(backendCall("d1", "call_0")))
+	provider.handleMessage(s.frame(`{"type":"response.event","delegation_id":"d1","event":{"type":"response.created","response":{"id":"b1"}}}`))
+	provider.handleMessage(s.frame(backendCall("d1", "call_1")))
+	provider.handleMessage(s.frame(backendCall("d1", "call_2")))
+	provider.handleMessage(s.frame(`{"type":"response.event","delegation_id":"d1","event":{"type":"response.completed","response":{"id":"b1"}}}`))
+	provider.handleMessage(s.frame(`{"type":"response.event","delegation_id":"d1","event":{"type":"response.created","response":{"id":"b2"}}}`))
+	provider.handleMessage(s.frame(backendCall("d1", "call_3")))
+	provider.handleMessage(s.frame(backendCall("d2", "call_4")))
+
+	var rounds []string
+	for _, call := range toolCalls(s.drain(provider)) {
+		rounds = append(rounds, call.Round)
+	}
+	s.Equal([]string{"", "b1", "b1", "b2", ""}, rounds,
+		"a call is the round of the backend response it came in, and of none when no response was announced")
+}
+
 func toolCalls(events []sts.Event) []sts.ToolCall {
 	var found []sts.ToolCall
 	for _, event := range events {
@@ -857,3 +879,24 @@ func (s *OpenAILiveSuite) TestMuteEndsAfterInterruptEvenWithNoTrailingAudio() {
 	s.Require().Len(completes(next), 1)
 	s.Equal(2, completes(next)[0].Generation)
 }
+
+func (s *OpenAILiveSuite) TestCloseFlushesBufferedInputTranscriptAsIncomplete() {
+	provider := s.newProvider()
+	provider.participant = sts.Participant{ID: "alice"}
+
+	provider.handleMessage(s.frame(heard("unfinished question")))
+	s.Require().NoError(provider.Close())
+
+	var final *sts.InputTranscript
+	for ev := range provider.Events() {
+		if typed, ok := ev.(sts.InputTranscript); ok && typed.Mode == stt.ModeFinal {
+			copy := typed
+			final = &copy
+		}
+	}
+	s.Require().NotNil(final)
+	s.Equal("unfinished question", final.Text)
+	s.Equal(sts.CaptureIncomplete, final.CaptureStatus)
+	s.True(final.GroupClosed)
+}
+

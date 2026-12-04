@@ -119,10 +119,10 @@ def sync_detailed(
     default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is
     not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a
     backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1
-    MiB. Point a provider's own SDK at this URL as its base URL, with a server-side token as its token
-    and X-Api-Key and Stream-Auth-Type as extra headers. An app-owned connection is the app's backend's;
-    a user-owned one is reached only by a backend acting for that user (X-Stream-User-Id). Each call
-    that is sent leaves one proxy_call audit row.
+    MiB. Point a provider's own SDK at this URL as its base URL, with a server-side JWT in
+    Authorization: Bearer <jwt> and your public key ID in ?api_key=<key_id>. An app-owned connection is
+    the app's backend's; a user-owned one is reached only by a backend acting for that user (user_id
+    claim in the JWT). Each call that is sent leaves one proxy_call audit row.
 
     Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 
@@ -169,10 +169,10 @@ def sync(
     default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is
     not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a
     backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1
-    MiB. Point a provider's own SDK at this URL as its base URL, with a server-side token as its token
-    and X-Api-Key and Stream-Auth-Type as extra headers. An app-owned connection is the app's backend's;
-    a user-owned one is reached only by a backend acting for that user (X-Stream-User-Id). Each call
-    that is sent leaves one proxy_call audit row.
+    MiB. Point a provider's own SDK at this URL as its base URL, with a server-side JWT in
+    Authorization: Bearer <jwt> and your public key ID in ?api_key=<key_id>. An app-owned connection is
+    the app's backend's; a user-owned one is reached only by a backend acting for that user (user_id
+    claim in the JWT). Each call that is sent leaves one proxy_call audit row.
 
     Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 
@@ -214,10 +214,10 @@ async def asyncio_detailed(
     default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is
     not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a
     backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1
-    MiB. Point a provider's own SDK at this URL as its base URL, with a server-side token as its token
-    and X-Api-Key and Stream-Auth-Type as extra headers. An app-owned connection is the app's backend's;
-    a user-owned one is reached only by a backend acting for that user (X-Stream-User-Id). Each call
-    that is sent leaves one proxy_call audit row.
+    MiB. Point a provider's own SDK at this URL as its base URL, with a server-side JWT in
+    Authorization: Bearer <jwt> and your public key ID in ?api_key=<key_id>. An app-owned connection is
+    the app's backend's; a user-owned one is reached only by a backend acting for that user (user_id
+    claim in the JWT). Each call that is sent leaves one proxy_call audit row.
 
     Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 
@@ -262,10 +262,10 @@ async def asyncio(
     default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is
     not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a
     backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1
-    MiB. Point a provider's own SDK at this URL as its base URL, with a server-side token as its token
-    and X-Api-Key and Stream-Auth-Type as extra headers. An app-owned connection is the app's backend's;
-    a user-owned one is reached only by a backend acting for that user (X-Stream-User-Id). Each call
-    that is sent leaves one proxy_call audit row.
+    MiB. Point a provider's own SDK at this URL as its base URL, with a server-side JWT in
+    Authorization: Bearer <jwt> and your public key ID in ?api_key=<key_id>. An app-owned connection is
+    the app's backend's; a user-owned one is reached only by a backend acting for that user (user_id
+    claim in the JWT). Each call that is sent leaves one proxy_call audit row.
 
     Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 

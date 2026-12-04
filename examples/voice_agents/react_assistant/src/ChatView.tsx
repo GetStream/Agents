@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { LocalMessage } from "stream-chat";
 import type { AgentChat, AgentChatState } from "@stream-io/stream-agents/chat";
-import { useAgentChatState } from "@stream-io/stream-agents/react";
+import { useStateStore } from "@stream-io/stream-agents/react";
 import {
   AIClientIdentity,
   AIConversation,
@@ -62,7 +62,7 @@ export function ChatView({ screen, incognito = false }: { screen: ChatScreen; in
   const { conversation, chat } = screen;
   const { failure: openFailure } = useStore(screen);
   const { activity, error, isEmpty, status } = useAIConversationState(conversation, conversationSelector);
-  const { failure: readFailure, isLoaded } = useAgentChatState(chat, chatSelector);
+  const { failure: readFailure, isLoaded } = useStateStore(chat.state, chatSelector);
   const [barHeight, setBarHeight] = useState(0);
   const bar = useRef<HTMLDivElement>(null);
   const { ui, unsent } = useGeneratedUI(screen, status);
