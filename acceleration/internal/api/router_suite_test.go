@@ -2157,8 +2157,9 @@ func (s *RouterSuite) otherNodeServingFrom(served *store.Store, workers *dispatc
 }
 
 // onAShardDown is the app's client on a node of the suite's databases, shard "here", whose
-// other shard, "there", has no node up; and the store that node reads.
-func (s *RouterSuite) onAShardDown() (*testClient, *store.Store) {
+// other shard, "there", has no node up; and the store that node reads. Each of adjust changes
+// the node's options.
+func (s *RouterSuite) onAShardDown(adjust ...func(*Options)) (*testClient, *store.Store) {
 	shared := testDatabase(s.T(), os.Getenv("ROUTER_POSTGRES_DSN"))
 	if s.database != "" {
 		shared = testenv.Database(shared, s.database)
@@ -2170,7 +2171,8 @@ func (s *RouterSuite) onAShardDown() (*testClient, *store.Store) {
 	served, err := store.OpenShards(store.Options{DSN: shared, ShardDSN: own, Shard: "here", Shards: []string{"here", "there"}})
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { s.NoError(served.Close()) })
-	other, _, _ := s.otherNodeServingFrom(served, nil, s.sealer, slog.New(slog.DiscardHandler))
+	other, _, _ := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler),
+		append([]func(*Options){func(o *Options) { o.Store = served }}, adjust...)...)
 	return s.serverClient.on(other), served
 }
 

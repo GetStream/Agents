@@ -116,6 +116,18 @@ func (s *CrossShardSessionSuite) TestASessionLivingInAShardNoNodeAnswersIsUnavai
 	s.Equal(codeShardUnavailable, answered.Error.Code)
 }
 
+// Defect: the logs of a session stored in another shard are read here, from rows this shard does
+// not have, when the directory that says which node serves that shard cannot be read.
+func (s *CrossShardSessionSuite) TestASessionsLogsInAnotherShardAreRefusedWhenTheDirectoryCannotBeRead() {
+	id := s.endedThere()
+	client, _ := s.onAShardDown(func(options *Options) { options.Directory = s.unreadableDirectory() })
+
+	status, payload := client.call(http.MethodGet, "/v1/agents/logs?session_id="+id, nil)
+
+	s.Equal(http.StatusServiceUnavailable, status)
+	s.Contains(string(payload), errDirectoryUnread.Message)
+}
+
 // CallShardSuite covers what a vendor or Stream says about a call, delivered to a node in a
 // shard other than the one the call lives in, and what two shards apart share: the lists and
 // stats once shipped, and an organization's calls at once.
