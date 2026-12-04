@@ -1396,6 +1396,35 @@ func (s *FloorSuite) TestShortBargeInStopDeferredUntilExternalSTTWritesWords() {
 	s.Equal(harness.Stop, got.Ruling.Floor)
 }
 
+func (s *FloorSuite) TestDeferredStopWithoutWordsResumesPlayoutWhenUtteranceHitsCap() {
+	// If Chorus rules Stop before external STT writes words and no words ever arrive,
+	// playout must resume when the standing pause hits cap rather than staying muted.
+	resumed := make(chan struct{}, 4)
+	s.agent.mu.Lock()
+	s.agent.speaking = true
+	s.agent.resumedCh = resumed
+	s.agent.mu.Unlock()
+	s.server.mu.Lock()
+	s.server.speakingDecision = `{"answer":"stop","answer_probability":0.99,"options":[],"decide_ms":1,"ruling":{"disposition":"respond","floor":"stop"}}`
+	s.server.mu.Unlock()
+
+	s.say(200, true)
+	s.say(240, false)
+	s.Eventually(func() bool {
+		s.transcriber.mu.Lock()
+		defer s.transcriber.mu.Unlock()
+		return len(s.transcriber.stopping) > 0
+	}, 2*time.Second, 10*time.Millisecond, "stop ruling was not deferred")
+
+	// Advance silence past cap (2500 ms) without writing any words.
+	s.say(2400, false)
+	select {
+	case <-resumed:
+	case <-time.After(2 * time.Second):
+		s.Fail("playout was never resumed when deferred stop hit cap without words")
+	}
+}
+
 func (s *FloorSuite) TestDoubleGiveUpOnSameRunAccumulatesSpentWordsWithoutPhantomTurn() {
 	// Two consecutive cuts that give up waiting for ModeFinal on the same long run must
 	// accumulate spentText ("one two three four five") so a subsequent ModeFinal carrying

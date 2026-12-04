@@ -308,6 +308,13 @@ func (t *Transcriber) checksPause(participant stt.Participant, heard int64) bool
 		hadPre, asker := p.preSpeculated, t.asker
 		p.preSpeculated = false
 		p.state = pauseFailedFallback
+		if t.words != nil && len(t.stopping) > 0 {
+			clear(t.stopping)
+			for _, checked := range t.stoppingChecked {
+				t.droppedStops = append(t.droppedStops, checked)
+			}
+			clear(t.stoppingChecked)
+		}
 		resume := len(t.stopping) == 0
 		cancelPre = func() {
 			if resume {
@@ -315,6 +322,7 @@ func (t *Transcriber) checksPause(participant stt.Participant, heard int64) bool
 					pauser.ResumePlayout()
 				}
 			}
+			t.reportDroppedStops()
 			if hadPre {
 				if pre, ok := asker.(PreSpeculator); ok {
 					pre.CancelPreSpeculate(participant)
@@ -374,11 +382,24 @@ func (t *Transcriber) standsOver(asker Asker, heard int64, cap time.Duration) bo
 		p.state = pauseEndedAwaitingWords
 		p.ended, p.endedAt, p.standing = &ended, heard, nil
 		epoch := p.epoch
+		hadDeferred := false
 		if t.words != nil {
+			if len(t.stopping) > 0 {
+				hadDeferred = true
+				clear(t.stopping)
+				for _, checked := range t.stoppingChecked {
+					t.droppedStops = append(t.droppedStops, checked)
+				}
+				clear(t.stoppingChecked)
+			}
 			t.cutLocked(pauseCheck{epoch: epoch, utterance: p.utterance, participant: p.participant,
 				length: time.Duration(heard-t.start) * frame, asked: time.Now()}, time.Now().Add(-t.quiet))
 		}
 		t.mu.Unlock()
+		if hadDeferred {
+			t.resumePlayout()
+			t.reportDroppedStops()
+		}
 		if t.startRunning() {
 			goroutine.Go(t.call, func() {
 				defer t.running.Done()
@@ -480,8 +501,11 @@ func (t *Transcriber) endedOnCheck() (at, resumedFrom, resumedLast, resumedTalke
 	}
 	at = t.pause.endedAt
 	resumedFrom, resumedLast, resumedTalked = t.pause.resumedFrom, t.pause.resumedLast, t.pause.resumedTalked
-	t.newUtteranceLocked()
+	hadStopping := t.newUtteranceLocked()
 	t.mu.Unlock()
+	if hadStopping {
+		t.resumePlayout()
+	}
 	t.reportDroppedStops()
 	return at, resumedFrom, resumedLast, resumedTalked, true
 }
@@ -502,16 +526,18 @@ func (t *Transcriber) reportDroppedStops() {
 	}
 }
 
-func (t *Transcriber) newUtteranceLocked() {
+func (t *Transcriber) newUtteranceLocked() bool {
 	t.pause = pause{epoch: t.pause.epoch + 1}
 	t.pauses = 0
 	t.over = overChecks{}
 	t.still = stillWords{}
+	hadStopping := len(t.stopping) > 0
 	clear(t.stopping)
 	for _, checked := range t.stoppingChecked {
 		t.droppedStops = append(t.droppedStops, checked)
 	}
 	clear(t.stoppingChecked)
+	return hadStopping
 }
 
 // overAfter is how long the caller is voiced in an utterance before they are first asked

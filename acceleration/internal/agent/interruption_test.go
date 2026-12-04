@@ -462,9 +462,7 @@ func (s *AgentSuite) TestAbandonedTurnSynthesisCompleteDoesNotEmitSpeakingOrSpok
 	// (e.g. TTS finished faster than realtime while audio sat in the edge queue), consumeTTS
 	// must not emit phantom Speaking or Spoke events after Interrupted.
 	s.join(false)
-	s.voice.silent = true
-	s.Require().NoError(s.agent.Say(s.ctx, "This reply is buffered in the edge queue."))
-	said, _ := firstOf[Said](s.reported())
+	said := s.sayQuietly("This reply is buffered in the edge queue.")
 	turn := said.TurnID
 
 	s.agent.Interrupt()

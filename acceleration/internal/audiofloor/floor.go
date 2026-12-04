@@ -135,8 +135,16 @@ func (t *Transcriber) Heard(transcript stt.Transcript) bool {
 	var deferredStop *Ruled
 	var deferredChecked Checked
 	var stopAsker Asker
-	if len(t.stopping) > 0 && !t.pause.isEnded() {
-		if text := strings.TrimSpace(t.words.soFar().Text); text != "" {
+	var dropDeferred bool
+	if len(t.stopping) > 0 {
+		if t.pause.isEnded() {
+			dropDeferred = true
+			clear(t.stopping)
+			for _, checked := range t.stoppingChecked {
+				t.droppedStops = append(t.droppedStops, checked)
+			}
+			clear(t.stoppingChecked)
+		} else if text := strings.TrimSpace(t.words.soFar().Text); text != "" {
 			var bestEpoch int64 = -1
 			for epoch, s := range t.stopping {
 				if epoch > bestEpoch {
@@ -161,6 +169,10 @@ func (t *Transcriber) Heard(transcript stt.Transcript) bool {
 		}
 	}
 	t.mu.Unlock()
+	if dropDeferred {
+		t.resumePlayout()
+		t.reportDroppedStops()
+	}
 	if deferredStop != nil && stopAsker != nil {
 		deferredChecked.Acted = true
 		stopAsker.Hearer().report(deferredChecked)
