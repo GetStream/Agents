@@ -37,6 +37,10 @@ Column {
 - `stream-agents-android-core` now depends on `stream-chat-android-ai-compose` 7.19.0, the first with `AIConversationTransport`, and with it on Jetpack Compose. An app that wrote its own `AgentTransport` and `AgentMessage` keeps building on its own types.
 - `AgentEvent.Kind` names `SpeechStarted` and `SpeechStopped`, which the router sends when a caller starts and stops speaking on a call.
 
+### Kotlin: voice in one call
+
+`VoiceMode(session, context, scope)` moves a conversation onto its call and back. `talk()` puts the agent on the session's call, unless it is on it already, and joins it from this device; `hangUp()` leaves the call and takes the agent off it, asking again with backoff until the router hears it. `isOnCall`, `agentState` (for `AIVoiceGlow` or `AIVoiceWave`), `isMuted` and `failure` are `StateFlow`s, with a missing `RECORD_AUDIO` in `failure` rather than a call joined without the microphone. The agent leaving the call, as when voice stops on another device, or the session ending ends it, and cancelling `scope` hangs up.
+
 ### Server SDKs: the dispatch worker logs what it does
 
 A worker hosting tools says which ones it runs as it starts (`running tool dispatch for tools: [weather_lookup]`), warns of a tool that fails and of a call of a tool it does not run, and every minute that saw calls sums them up: `so far handled 10 tool calls: 42 ms average, 180 ms p99, 90% success rate, 1 error`. It sums up once more as it stops. The average is over every call, the p99 over the latest 1,000, and a call the router cancelled is not counted. It is on by default, writing to standard error, and set on the client in each SDK's own way:
