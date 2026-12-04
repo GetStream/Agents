@@ -933,6 +933,7 @@ TABLE knowledge_documents
     created_at timestamp with time zone NOT NULL DEFAULT now()
     customer_id text NOT NULL
     error text NOT NULL DEFAULT ''::text
+    error_code text
     id text NOT NULL
     namespace text NOT NULL
     object_key text NOT NULL DEFAULT ''::text
@@ -963,6 +964,7 @@ TABLE knowledge_urls
     deleted_at timestamp with time zone
     description text NOT NULL DEFAULT ''::text
     error text NOT NULL DEFAULT ''::text
+    error_code text
     id text NOT NULL
     last_indexed_at timestamp with time zone
     namespace text NOT NULL
@@ -1594,6 +1596,7 @@ TABLE simulation_cases
     call_id text
     ended text NOT NULL DEFAULT ''::text
     error text
+    error_code text
     finished_at timestamp with time zone
     id text NOT NULL
     passed boolean
@@ -1616,6 +1619,7 @@ TABLE simulation_runs
     config_id text NOT NULL DEFAULT ''::text
     customer_id text NOT NULL
     error text
+    error_code text
     failed integer NOT NULL DEFAULT 0
     finished_at timestamp with time zone
     id text NOT NULL
@@ -1804,6 +1808,7 @@ TABLE users
 TABLE voice_bindings
     created_at timestamp with time zone NOT NULL DEFAULT now()
     error text NOT NULL DEFAULT ''::text
+    error_code text
     external_id text NOT NULL DEFAULT ''::text
     id text NOT NULL
     provider text NOT NULL

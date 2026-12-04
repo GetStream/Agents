@@ -343,7 +343,7 @@ func (s *Server) finished(ctx context.Context, job store.Recording, provider, mo
 		s.logger.Error("a recording failed", "recording", job.ID, "modality", job.Modality, "error", failure)
 		reason = recordingReason(failure)
 	}
-	if err := s.store.Recordings.Finish(ctx, job.CustomerID, job.ID, provider, model, result, reason); err != nil {
+	if err := s.store.Recordings.Finish(ctx, job.CustomerID, job.ID, provider, model, result, reason, ""); err != nil {
 		s.logger.Error("could not write down a finished recording", "recording", job.ID, "error", err)
 		return
 	}

@@ -805,7 +805,7 @@ func (s *ExplainSuite) TestReads() {
 			return err
 		}},
 		{name: "Responses.Finish", index: "agent_sessions_pkey", run: func(ctx context.Context, store *Store) error {
-			return store.Responses.Finish(ctx, "customer-7", "explained-response", ResponseCompleted, "", s.base)
+			return store.Responses.Finish(ctx, "customer-7", "explained-response", ResponseCompleted, "", "", s.base)
 		}},
 		{name: "Responses.Replies", index: "agent_sessions_conversation_idx", run: func(ctx context.Context, store *Store) error {
 			_, err := store.Responses.Replies(ctx, "customer-7", "conversation-7", []string{"turn-7"}, nil)

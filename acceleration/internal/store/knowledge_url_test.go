@@ -4,7 +4,27 @@ package store
 
 import (
 	"time"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 )
+
+// Defect: a page whose read failed kept its error without its code, or kept the code once a
+// later read succeeded.
+func (s *StoreSuite) TestAnUpdatedPageKeepsItsErrorCode() {
+	page := s.knowledgeURL("acme-app", "https://acme.example/faq", 24)
+	page.State, page.Error, page.ErrorCode = KnowledgeURLFailed, "urls: the page could not be read", errcode.Unavailable
+	s.Require().NoError(s.store.KnowledgeURLs.Update(s.ctx, &page))
+
+	found, err := s.store.KnowledgeURLs.Get(s.ctx, "acme-app", page.ID)
+	s.Require().NoError(err)
+	s.Equal(errcode.Unavailable, found.ErrorCode)
+
+	page.State, page.Error, page.ErrorCode = KnowledgeURLIndexed, "", ""
+	s.Require().NoError(s.store.KnowledgeURLs.Update(s.ctx, &page))
+	found, err = s.store.KnowledgeURLs.Get(s.ctx, "acme-app", page.ID)
+	s.Require().NoError(err)
+	s.Empty(found.ErrorCode)
+}
 
 // knowledgeURL subscribes a customer's knowledge base to a page.
 func (s *StoreSuite) knowledgeURL(customerID, url string, refreshHours int) KnowledgeURL {

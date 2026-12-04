@@ -259,7 +259,7 @@ func (s *Service) Upload(ctx context.Context, upload Upload) (store.KnowledgeDoc
 	}
 	if err := s.enqueue(ctx, document); err != nil {
 		_, failErr := s.store.KnowledgeDocuments.Fail(context.WithoutCancel(ctx), document.CustomerID, document.ID, key,
-			"The file could not be queued to be read. Upload it again.", true)
+			"The file could not be queued to be read. Upload it again.", "", true)
 		return store.KnowledgeDocument{}, errors.Join(err, failErr, s.bucket.Delete(context.WithoutCancel(ctx), key))
 	}
 	return document, nil
@@ -392,7 +392,7 @@ func (s *Service) ProcessRead(ctx context.Context, payload filestasks.ReadFile) 
 	}
 	s.logger.Warn("could not read a file into a knowledge base",
 		"source", document.Source, "namespace", document.Namespace, "attempt", retried+1, "last", last, "error", err)
-	if _, failErr := s.store.KnowledgeDocuments.Fail(ctx, payload.CustomerID, payload.ID, payload.ObjectKey, reason, last); failErr != nil {
+	if _, failErr := s.store.KnowledgeDocuments.Fail(ctx, payload.CustomerID, payload.ID, payload.ObjectKey, reason, "", last); failErr != nil {
 		return errors.Join(err, failErr)
 	}
 	if !last {

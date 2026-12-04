@@ -363,6 +363,17 @@ func (s *APIErrSuite) codeUses() []codeUse {
 				return true
 			})
 		}
+		// stored is the code of a stored error, an ErrorCode field. A code computed at run time,
+		// such as a vendor's, cannot be read and is not checked, and the empty one clears it.
+		stored := func(pos token.Pos, codeExpr ast.Expr) {
+			if code, declared, resolved := resolve(in, codeExpr); resolved && code != "" {
+				uses = append(uses, codeUse{
+					position: fmt.Sprintf("%s:%d", relative, files.Position(pos).Line),
+					source:   codeSource{file: relative, expr: types.ExprString(codeExpr)},
+					code:     code, resolved: true, declared: declared,
+				})
+			}
+		}
 		ast.Inspect(file, func(node ast.Node) bool {
 			switch node := node.(type) {
 			case *ast.FuncDecl:
@@ -371,7 +382,18 @@ func (s *APIErrSuite) codeUses() []codeUse {
 				}
 			case *ast.FuncLit:
 				assignments(node.Body)
+			case *ast.AssignStmt:
+				if len(node.Lhs) == len(node.Rhs) {
+					for i, target := range node.Lhs {
+						if selector, ok := target.(*ast.SelectorExpr); ok && selector.Sel.Name == "ErrorCode" {
+							stored(target.Pos(), node.Rhs[i])
+						}
+					}
+				}
 			case *ast.CompositeLit:
+				if codeExpr := field(node, "ErrorCode"); codeExpr != nil {
+					stored(node.Pos(), codeExpr)
+				}
 				if !isAPIError(in, node.Type) {
 					return true
 				}

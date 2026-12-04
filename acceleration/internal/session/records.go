@@ -530,7 +530,7 @@ func (r *sessionRecorder) write(write recordWrite) {
 		delete(r.refused, write.finished)
 		delete(r.missing, write.finished)
 		if err := r.attempt(func(ctx context.Context) error {
-			return r.store.Responses.Finish(ctx, write.customerID, write.finished, write.status, write.failure, write.finishedAt)
+			return r.store.Responses.Finish(ctx, write.customerID, write.finished, write.status, write.failure, "", write.finishedAt)
 		}); err != nil {
 			r.logger.Error("could not record the turn ending", "error", err)
 		}
