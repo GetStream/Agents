@@ -7,7 +7,7 @@ export 'agent_builders.dart';
 export 'agent_camera_preview.dart';
 export 'agent_caption_view.dart';
 export 'agent_chat_view.dart';
-export 'agent_error_view.dart';
+export 'agent_error_view.dart' show AgentErrorView, AgentOfflineBanner;
 export 'agent_math_view.dart';
 export 'agent_starter_grid.dart';
 export 'agent_tool_calls_panel.dart';

@@ -5,6 +5,81 @@ import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
 
 import '_stream_theme_scope.dart';
 
+/// Shared compact inline status/error banner used by [AgentChatView] and [AgentVoiceView].
+class AgentStatusBanner extends StatelessWidget {
+  /// Creates an [AgentStatusBanner].
+  const AgentStatusBanner({
+    super.key,
+    required this.icon,
+    required this.message,
+    required this.onAction,
+    this.actionLabel = 'Retry',
+    this.isError = true,
+    this.padding = const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+  });
+
+  /// Leading status icon.
+  final IconData icon;
+
+  /// Single-line or wrapped status message.
+  final String message;
+
+  /// Action button callback (typically retry).
+  final VoidCallback onAction;
+
+  /// Action button label. Defaults to `'Retry'`.
+  final String actionLabel;
+
+  /// When `true`, styles the border, icon, and text using [StreamColorScheme.accentError].
+  final bool isError;
+
+  /// Outer padding around the banner.
+  final EdgeInsetsGeometry padding;
+
+  @override
+  Widget build(BuildContext context) {
+    return EnsureStreamTheme.builder(
+      builder: (context) {
+        final colors = context.streamColorScheme;
+        final textTheme = context.streamTextTheme;
+        final accent = isError ? colors.accentError : colors.textSecondary;
+        final border = isError ? colors.accentError.withValues(alpha: 0.4) : colors.borderSubtle;
+        final textColor = isError ? colors.accentError : colors.textPrimary;
+
+        return Semantics(
+          liveRegion: true,
+          child: Padding(
+            padding: padding,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: colors.backgroundSurfaceSubtle,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: border),
+              ),
+              child: Padding(
+                padding: EdgeInsets.symmetric(horizontal: 12, vertical: isError ? 6 : 8),
+                child: Row(
+                  spacing: 8,
+                  children: [
+                    Icon(icon, size: 18, color: accent),
+                    Expanded(
+                      child: Text(
+                        message,
+                        style: textTheme.captionDefault.copyWith(color: textColor),
+                      ),
+                    ),
+                    TextButton(onPressed: onAction, child: Text(actionLabel)),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
 /// Compact rounded banner communicating an offline or connection-error state with an inline retry
 /// action.
 ///
@@ -30,8 +105,6 @@ class AgentOfflineBanner extends StatelessWidget {
   final String? title;
 
   /// Secondary description shown beneath [title].
-  ///
-  /// Defaults to `"Check your internet connection and try again."`.
   final String? message;
 
   /// Label for the inline retry button. Defaults to `'Retry'`.
@@ -48,75 +121,73 @@ class AgentOfflineBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return EnsureStreamTheme(
-      child: Builder(
-        builder: (context) {
-          final colors = context.streamColorScheme;
-          final textTheme = context.streamTextTheme;
-          final effectiveTitle = title ?? _defaultTitle;
-          final effectiveMessage = message ?? _defaultMessage;
+    return EnsureStreamTheme.builder(
+      builder: (context) {
+        final colors = context.streamColorScheme;
+        final textTheme = context.streamTextTheme;
+        final effectiveTitle = title ?? _defaultTitle;
+        final effectiveMessage = message ?? _defaultMessage;
 
-          return Semantics(
-            liveRegion: true,
-            container: true,
-            label: '$effectiveTitle. $effectiveMessage',
-            child: Padding(
-              padding: padding,
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: colors.backgroundErrorSubtle,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: colors.accentError.withValues(alpha: 0.3)),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                  child: Row(
-                    spacing: 12,
-                    children: [
-                      Container(
-                        width: 36,
-                        height: 36,
-                        decoration: BoxDecoration(
-                          color: colors.accentError.withValues(alpha: 0.14),
-                          shape: BoxShape.circle,
-                        ),
-                        alignment: Alignment.center,
-                        child: Icon(icon, size: 18, color: colors.accentError),
+        return Semantics(
+          liveRegion: true,
+          container: true,
+          label: '$effectiveTitle. $effectiveMessage',
+          child: Padding(
+            padding: padding,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: colors.backgroundErrorSubtle,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: colors.accentError.withValues(alpha: 0.3)),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                child: Row(
+                  spacing: 12,
+                  children: [
+                    Container(
+                      width: 36,
+                      height: 36,
+                      decoration: BoxDecoration(
+                        color: colors.accentError.withValues(alpha: 0.14),
+                        shape: BoxShape.circle,
                       ),
-                      Expanded(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          spacing: 2,
-                          children: [
-                            Text(
-                              effectiveTitle,
-                              style: textTheme.bodyEmphasis.copyWith(color: colors.textPrimary),
-                            ),
-                            Text(
-                              effectiveMessage,
-                              style: textTheme.captionDefault.copyWith(color: colors.textSecondary),
-                            ),
-                          ],
-                        ),
+                      alignment: Alignment.center,
+                      child: Icon(icon, size: 18, color: colors.accentError),
+                    ),
+                    Expanded(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        spacing: 2,
+                        children: [
+                          Text(
+                            effectiveTitle,
+                            style: textTheme.bodyEmphasis.copyWith(color: colors.textPrimary),
+                          ),
+                          Text(
+                            effectiveMessage,
+                            style: textTheme.captionDefault.copyWith(color: colors.textSecondary),
+                          ),
+                        ],
                       ),
-                      FilledButton.tonalIcon(
-                        onPressed: onRetry,
-                        icon: const Icon(Icons.refresh_rounded, size: 16),
-                        label: Text(retryLabel),
-                        style: FilledButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                          visualDensity: VisualDensity.compact,
-                        ),
+                    ),
+                    FilledButton.tonalIcon(
+                      onPressed: onRetry,
+                      icon: const Icon(Icons.refresh_rounded, size: 16),
+                      label: Text(retryLabel),
+                      style: FilledButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        visualDensity: VisualDensity.compact,
                       ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
               ),
             ),
-          );
-        },
-      ),
+          ),
+        );
+      },
     );
   }
 }
@@ -166,84 +237,82 @@ class AgentErrorView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return EnsureStreamTheme(
-      child: Builder(
-        builder: (context) {
-          final colors = context.streamColorScheme;
-          final textTheme = context.streamTextTheme;
-          final offline = isOffline ?? isOfflineError(error);
+    return EnsureStreamTheme.builder(
+      builder: (context) {
+        final colors = context.streamColorScheme;
+        final textTheme = context.streamTextTheme;
+        final offline = isOffline ?? isOfflineError(error);
 
-          final effectiveIcon =
-              icon ?? (offline ? Icons.wifi_off_rounded : Icons.error_outline_rounded);
-          final effectiveTitle = title ?? (offline ? "You're offline" : "Couldn't connect");
-          final effectiveMessage =
-              message ??
-              (offline
-                  ? 'Check your internet connection and try again.'
-                  : userFacingErrorMessage(error, isOffline: false));
+        final effectiveIcon =
+            icon ?? (offline ? Icons.wifi_off_rounded : Icons.error_outline_rounded);
+        final effectiveTitle = title ?? (offline ? "You're offline" : "Couldn't connect");
+        final effectiveMessage =
+            message ??
+            (offline
+                ? 'Check your internet connection and try again.'
+                : userFacingErrorMessage(error, isOffline: false));
 
-          return Semantics(
-            liveRegion: true,
-            container: true,
-            label: '$effectiveTitle. $effectiveMessage',
-            child: Center(
-              child: Padding(
-                padding: padding,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 360),
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: colors.backgroundSurfaceSubtle,
-                      borderRadius: BorderRadius.circular(20),
-                      border: Border.all(color: colors.borderSubtle),
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 28),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Container(
-                            width: 56,
-                            height: 56,
-                            decoration: BoxDecoration(
-                              color: colors.accentError.withValues(alpha: 0.12),
-                              shape: BoxShape.circle,
-                            ),
-                            alignment: Alignment.center,
-                            child: Icon(effectiveIcon, size: 28, color: colors.accentError),
+        return Semantics(
+          liveRegion: true,
+          container: true,
+          label: '$effectiveTitle. $effectiveMessage',
+          child: Center(
+            child: Padding(
+              padding: padding,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 360),
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: colors.backgroundSurfaceSubtle,
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: colors.borderSubtle),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 28),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 56,
+                          height: 56,
+                          decoration: BoxDecoration(
+                            color: colors.accentError.withValues(alpha: 0.12),
+                            shape: BoxShape.circle,
                           ),
-                          const SizedBox(height: 16),
-                          Text(
-                            effectiveTitle,
-                            textAlign: TextAlign.center,
-                            style: textTheme.headingSm.copyWith(color: colors.textPrimary),
+                          alignment: Alignment.center,
+                          child: Icon(effectiveIcon, size: 28, color: colors.accentError),
+                        ),
+                        const SizedBox(height: 16),
+                        Text(
+                          effectiveTitle,
+                          textAlign: TextAlign.center,
+                          style: textTheme.headingSm.copyWith(color: colors.textPrimary),
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          effectiveMessage,
+                          textAlign: TextAlign.center,
+                          style: textTheme.bodyDefault.copyWith(color: colors.textSecondary),
+                        ),
+                        const SizedBox(height: 20),
+                        FilledButton.icon(
+                          onPressed: onRetry,
+                          icon: const Icon(Icons.refresh_rounded, size: 18),
+                          label: Text(retryLabel),
+                          style: FilledButton.styleFrom(
+                            shape: const StadiumBorder(),
+                            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
                           ),
-                          const SizedBox(height: 8),
-                          Text(
-                            effectiveMessage,
-                            textAlign: TextAlign.center,
-                            style: textTheme.bodyDefault.copyWith(color: colors.textSecondary),
-                          ),
-                          const SizedBox(height: 20),
-                          FilledButton.icon(
-                            onPressed: onRetry,
-                            icon: const Icon(Icons.refresh_rounded, size: 18),
-                            label: Text(retryLabel),
-                            style: FilledButton.styleFrom(
-                              shape: const StadiumBorder(),
-                              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-                            ),
-                          ),
-                        ],
-                      ),
+                        ),
+                      ],
                     ),
                   ),
                 ),
               ),
             ),
-          );
-        },
-      ),
+          ),
+        );
+      },
     );
   }
 }

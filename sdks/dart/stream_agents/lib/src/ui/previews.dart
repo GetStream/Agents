@@ -33,46 +33,18 @@ AgentMessage _previewMessage({required String id, required bool isAgent, require
   return AgentMessage.fromTurn(turnMessage);
 }
 
-class _PreviewSessionHost extends StatefulWidget {
-  const _PreviewSessionHost({required this.createController, required this.builder});
+class _PreviewHost<T extends ChangeNotifier> extends StatefulWidget {
+  const _PreviewHost({required this.create, required this.builder});
 
-  final AISessionController Function() createController;
-  final Widget Function(BuildContext context, AISessionController controller) builder;
+  final T Function() create;
+  final Widget Function(BuildContext context, T controller) builder;
 
   @override
-  State<_PreviewSessionHost> createState() => _PreviewSessionHostState();
+  State<_PreviewHost<T>> createState() => _PreviewHostState<T>();
 }
 
-class _PreviewSessionHostState extends State<_PreviewSessionHost> {
-  late final AISessionController _controller = widget.createController();
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return StreamAgentsTheme(
-      data: StreamAgentsThemeData.light(),
-      child: Material(child: widget.builder(context, _controller)),
-    );
-  }
-}
-
-class _PreviewVoiceHost extends StatefulWidget {
-  const _PreviewVoiceHost({required this.createController, required this.builder});
-
-  final AIVoiceController Function() createController;
-  final Widget Function(BuildContext context, AIVoiceController controller) builder;
-
-  @override
-  State<_PreviewVoiceHost> createState() => _PreviewVoiceHostState();
-}
-
-class _PreviewVoiceHostState extends State<_PreviewVoiceHost> {
-  late final AIVoiceController _controller = widget.createController();
+class _PreviewHostState<T extends ChangeNotifier> extends State<_PreviewHost<T>> {
+  late final T _controller = widget.create();
 
   @override
   void dispose() {
@@ -157,8 +129,8 @@ const List<AgentStarter> _previewStarters = <AgentStarter>[
 
 /// Widget preview of a full [AgentChatView] with seeded messages and [StreamAgentsThemeData.light].
 @Preview(group: 'Chat View', name: 'Seeded Conversation', size: Size(390, 680))
-Widget agentChatViewSeededPreview() => _PreviewSessionHost(
-  createController: () => AISessionController.preview(
+Widget agentChatViewSeededPreview() => _PreviewHost<AISessionController>(
+  create: () => AISessionController.preview(
     messages: [
       _previewMessage(id: 'm1', isAgent: false, text: 'Where is my order A-1042?'),
       _previewMessage(
@@ -175,17 +147,16 @@ Widget agentChatViewSeededPreview() => _PreviewSessionHost(
 
 /// Widget preview of an empty [AgentChatView] displaying [AgentStarterGrid] cards.
 @Preview(group: 'Chat View', name: 'Empty with Starter Cards', size: Size(390, 680))
-Widget agentChatViewStarterCardsPreview() => _PreviewSessionHost(
-  createController: () =>
-      AISessionController.preview(onSend: (text) async => 'Preview reply to "$text".'),
+Widget agentChatViewStarterCardsPreview() => _PreviewHost<AISessionController>(
+  create: () => AISessionController.preview(onSend: (text) async => 'Preview reply to "$text".'),
   builder: (context, controller) =>
       AgentChatView(controller: controller, starterCards: _previewStarters, onVoicePressed: () {}),
 );
 
 /// Widget preview of a full [AgentVoiceView] in speaking state with fading captions.
 @Preview(group: 'Voice View', name: 'Speaking with Fading Captions', size: Size(390, 680))
-Widget agentVoiceViewSpeakingPreview() => _PreviewVoiceHost(
-  createController: () => AIVoiceController.preview(
+Widget agentVoiceViewSpeakingPreview() => _PreviewHost<AIVoiceController>(
+  create: () => AIVoiceController.preview(
     isJoined: true,
     presence: const VoicePresence(
       agentState: AIVoiceAgentState.speaking,

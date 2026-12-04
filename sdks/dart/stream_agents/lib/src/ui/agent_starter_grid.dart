@@ -90,50 +90,48 @@ class AgentStarterGrid extends StatelessWidget {
   Widget build(BuildContext context) {
     if (starters.isEmpty) return const SizedBox.shrink();
 
-    return EnsureStreamTheme(
-      child: Builder(
-        builder: (context) {
-          final rows = <Widget>[];
-          for (var i = 0; i < starters.length; i += crossAxisCount) {
-            final rowCells = <Widget>[];
-            for (var col = 0; col < crossAxisCount; col++) {
-              final index = i + col;
-              if (index < starters.length) {
-                final starter = starters[index];
-                void handleTap() => onSelected(starter);
-                rowCells.add(
-                  Expanded(
-                    child:
-                        itemBuilder?.call(context, starter, handleTap) ??
-                        _DefaultStarterCard(starter: starter, onTap: handleTap),
-                  ),
-                );
-              } else {
-                rowCells.add(const Expanded(child: SizedBox.shrink()));
-              }
-            }
-            rows.add(
-              IntrinsicHeight(
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  spacing: spacing,
-                  children: rowCells,
+    return EnsureStreamTheme.builder(
+      builder: (context) {
+        final rows = <Widget>[];
+        for (var i = 0; i < starters.length; i += crossAxisCount) {
+          final rowCells = <Widget>[];
+          for (var col = 0; col < crossAxisCount; col++) {
+            final index = i + col;
+            if (index < starters.length) {
+              final starter = starters[index];
+              void handleTap() => onSelected(starter);
+              rowCells.add(
+                Expanded(
+                  child:
+                      itemBuilder?.call(context, starter, handleTap) ??
+                      _DefaultStarterCard(starter: starter, onTap: handleTap),
                 ),
-              ),
-            );
+              );
+            } else {
+              rowCells.add(const Expanded(child: SizedBox.shrink()));
+            }
           }
-
-          return Padding(
-            padding: padding,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: spacing,
-              children: rows,
+          rows.add(
+            IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: spacing,
+                children: rowCells,
+              ),
             ),
           );
-        },
-      ),
+        }
+
+        return Padding(
+          padding: padding,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: spacing,
+            children: rows,
+          ),
+        );
+      },
     );
   }
 }

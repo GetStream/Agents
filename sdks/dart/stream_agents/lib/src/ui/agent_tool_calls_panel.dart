@@ -111,36 +111,34 @@ class _AgentToolCallsPanelState extends State<AgentToolCallsPanel> {
 
     final now = (widget.clock ?? DateTime.now)();
 
-    return EnsureStreamTheme(
-      child: Builder(
-        builder: (context) {
-          final colors = context.streamColorScheme;
-          final textTheme = context.streamTextTheme;
+    return EnsureStreamTheme.builder(
+      builder: (context) {
+        final colors = context.streamColorScheme;
+        final textTheme = context.streamTextTheme;
 
-          return Padding(
-            padding: widget.padding,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: colors.backgroundSurfaceSubtle,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: colors.borderSubtle),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  spacing: 8,
-                  children: [
-                    for (final call in widget.toolCalls)
-                      _ToolCallRow(call: call, now: now, colors: colors, textTheme: textTheme),
-                  ],
-                ),
+        return Padding(
+          padding: widget.padding,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: colors.backgroundSurfaceSubtle,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: colors.borderSubtle),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: 8,
+                children: [
+                  for (final call in widget.toolCalls)
+                    _ToolCallRow(call: call, now: now, colors: colors, textTheme: textTheme),
+                ],
               ),
             ),
-          );
-        },
-      ),
+          ),
+        );
+      },
     );
   }
 }

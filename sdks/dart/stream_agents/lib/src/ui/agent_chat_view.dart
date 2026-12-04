@@ -318,9 +318,10 @@ class AgentChatView extends StatelessWidget {
                 (snapshot.isOffline || (activeError != null && isOfflineError(activeError)))) {
               errorBanner = AgentOfflineBanner(onRetry: () => _retry(snapshot));
             } else if (activeError != null) {
-              errorBanner = _DefaultErrorBanner(
-                error: activeError,
-                onRetry: () => _retry(snapshot),
+              errorBanner = AgentStatusBanner(
+                icon: Icons.error_outline_rounded,
+                message: activeError.message,
+                onAction: () => _retry(snapshot),
               );
             } else {
               errorBanner = null;
@@ -567,22 +568,15 @@ class _AgentComponentScope extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final existing = context.dependOnInheritedWidgetOfExactType<StreamComponentFactory>()?.builders;
-    final mergedExtensions = <Object, StreamComponentBuilderExtension<Object>>{
-      for (final ext in _defaultMathBuilders) ext.type: ext,
-      ...?existing?.extensions,
-      if (!showToolCalls)
-        for (final ext in _hiddenToolCallBuilders) ext.type: ext,
-      if (componentBuilders case final custom?)
-        for (final ext in custom) ext.type: ext,
-    };
-    final mergedBuilders = existing != null
-        ? existing.copyWith(extensions: mergedExtensions)
-        : StreamComponentBuilders(extensions: mergedExtensions.values);
-
+    final overrides = [if (!showToolCalls) ..._hiddenToolCallBuilders, ...?componentBuilders];
     return AgentShowToolCalls(
       showToolCalls: showToolCalls,
-      child: StreamComponentFactory(builders: mergedBuilders, child: child),
+      child: wrapMergedComponentFactory(
+        context,
+        defaults: _defaultMathBuilders,
+        overrides: overrides,
+        child: child,
+      ),
     );
   }
 }
@@ -613,48 +607,6 @@ class _DefaultReconnectingBanner extends StatelessWidget {
               style: textTheme.captionDefault.copyWith(color: colors.textSecondary),
             ),
           ],
-        ),
-      ),
-    );
-  }
-}
-
-class _DefaultErrorBanner extends StatelessWidget {
-  const _DefaultErrorBanner({required this.error, required this.onRetry});
-
-  final AgentsException error;
-  final VoidCallback onRetry;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.streamColorScheme;
-    final textTheme = context.streamTextTheme;
-    return Semantics(
-      liveRegion: true,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            color: colors.backgroundSurfaceSubtle,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: colors.accentError.withValues(alpha: 0.4)),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-            child: Row(
-              spacing: 8,
-              children: [
-                Icon(Icons.error_outline_rounded, size: 18, color: colors.accentError),
-                Expanded(
-                  child: Text(
-                    error.message,
-                    style: textTheme.captionDefault.copyWith(color: colors.accentError),
-                  ),
-                ),
-                TextButton(onPressed: onRetry, child: const Text('Retry')),
-              ],
-            ),
-          ),
         ),
       ),
     );

@@ -12,6 +12,7 @@ import 'agent_approval_banner.dart';
 import 'agent_builders.dart';
 import 'agent_camera_preview.dart';
 import 'agent_caption_view.dart';
+import 'agent_error_view.dart';
 import 'agent_voice_theme.dart';
 
 /// Visual style for the voice agent visualizer in [AgentVoiceView] and [AgentVoiceIndicator].
@@ -261,10 +262,23 @@ class _AgentVoiceViewState extends State<AgentVoiceView> {
                           onApprove: (req) => unawaited(widget.voice.approve(req)),
                           onDecline: (req) => unawaited(widget.voice.decline(req)),
                         ),
-                  if (_permissionDenied) _DefaultPermissionBanner(onRetry: retry),
+                  if (_permissionDenied)
+                    AgentStatusBanner(
+                      icon: Icons.mic_off_rounded,
+                      message: 'Microphone permission is required to start voice.',
+                      actionLabel: 'Try again',
+                      isError: false,
+                      padding: EdgeInsets.zero,
+                      onAction: retry,
+                    ),
                   if (failure != null)
                     widget.errorBuilder?.call(context, failure, retry) ??
-                        _DefaultVoiceErrorBanner(error: failure, onRetry: retry),
+                        AgentStatusBanner(
+                          icon: Icons.error_outline_rounded,
+                          message: failure.message,
+                          padding: EdgeInsets.zero,
+                          onAction: retry,
+                        ),
                   widget.controlsBuilder?.call(context, snapshot) ??
                       AgentVoiceControls(
                         voice: widget.voice,
@@ -354,69 +368,67 @@ class AgentVoiceIndicator extends StatelessWidget {
     final targetLevel = hasAudioLevel ? rawLevel.clamp(0.0, 1.0).toDouble() : 0.0;
     final label = statusLabel?.trim() ?? '';
 
-    return EnsureStreamTheme(
-      child: Builder(
-        builder: (context) {
-          final voiceTheme = AgentVoiceTheme.of(context);
-          final streamColors = context.streamColorScheme;
-          final streamText = context.streamTextTheme;
-          final reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
-          final resolvedColors =
-              colors ?? (isUserSpeaking ? voiceTheme.userColors : voiceTheme.agentColors);
+    return EnsureStreamTheme.builder(
+      builder: (context) {
+        final voiceTheme = AgentVoiceTheme.of(context);
+        final streamColors = context.streamColorScheme;
+        final streamText = context.streamTextTheme;
+        final reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+        final resolvedColors =
+            colors ?? (isUserSpeaking ? voiceTheme.userColors : voiceTheme.agentColors);
 
-          final indicatorCanvas = TweenAnimationBuilder<double>(
-            tween: Tween<double>(end: targetLevel),
-            duration: reduceMotion ? Duration.zero : const Duration(milliseconds: 140),
-            curve: Curves.easeOut,
-            builder: (context, smoothedLevel, _) {
-              final effectiveLevel = hasAudioLevel ? smoothedLevel : null;
-              return switch (style) {
-                AgentVoiceStyle.orb => AIVoiceGlowView(
-                  state: state,
-                  colors: resolvedColors,
-                  audioLevel: effectiveLevel,
+        final indicatorCanvas = TweenAnimationBuilder<double>(
+          tween: Tween<double>(end: targetLevel),
+          duration: reduceMotion ? Duration.zero : const Duration(milliseconds: 140),
+          curve: Curves.easeOut,
+          builder: (context, smoothedLevel, _) {
+            final effectiveLevel = hasAudioLevel ? smoothedLevel : null;
+            return switch (style) {
+              AgentVoiceStyle.orb => AIVoiceGlowView(
+                state: state,
+                colors: resolvedColors,
+                audioLevel: effectiveLevel,
+              ),
+              AgentVoiceStyle.wave => AIVoiceWaveView(
+                state: state,
+                colors: resolvedColors,
+                audioLevel: effectiveLevel,
+              ),
+            };
+          },
+        );
+
+        final statusWidget = showStatusLabel && label.isNotEmpty
+            ? AnimatedSwitcher(
+                duration: reduceMotion ? Duration.zero : const Duration(milliseconds: 200),
+                child: Text(
+                  label,
+                  key: ValueKey(label),
+                  style: streamText.bodyEmphasis.copyWith(color: streamColors.textSecondary),
                 ),
-                AgentVoiceStyle.wave => AIVoiceWaveView(
-                  state: state,
-                  colors: resolvedColors,
-                  audioLevel: effectiveLevel,
-                ),
-              };
-            },
-          );
+              )
+            : null;
 
-          final statusWidget = showStatusLabel && label.isNotEmpty
-              ? AnimatedSwitcher(
-                  duration: reduceMotion ? Duration.zero : const Duration(milliseconds: 200),
-                  child: Text(
-                    label,
-                    key: ValueKey(label),
-                    style: streamText.bodyEmphasis.copyWith(color: streamColors.textSecondary),
-                  ),
-                )
-              : null;
+        return LayoutBuilder(
+          builder: (context, constraints) {
+            final Widget boundedVisual = constraints.hasBoundedHeight
+                ? Flexible(
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: size, maxHeight: size),
+                      child: AspectRatio(aspectRatio: 1, child: indicatorCanvas),
+                    ),
+                  )
+                : SizedBox.square(dimension: size, child: indicatorCanvas);
 
-          return LayoutBuilder(
-            builder: (context, constraints) {
-              final Widget boundedVisual = constraints.hasBoundedHeight
-                  ? Flexible(
-                      child: ConstrainedBox(
-                        constraints: BoxConstraints(maxWidth: size, maxHeight: size),
-                        child: AspectRatio(aspectRatio: 1, child: indicatorCanvas),
-                      ),
-                    )
-                  : SizedBox.square(dimension: size, child: indicatorCanvas);
-
-              return Column(
-                mainAxisSize: MainAxisSize.min,
-                mainAxisAlignment: MainAxisAlignment.center,
-                spacing: 16,
-                children: [boundedVisual, ?statusWidget],
-              );
-            },
-          );
-        },
-      ),
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              mainAxisAlignment: MainAxisAlignment.center,
+              spacing: 16,
+              children: [boundedVisual, ?statusWidget],
+            );
+          },
+        );
+      },
     );
   }
 }
@@ -599,83 +611,6 @@ class _ControlButton extends StatelessWidget {
           color: foregroundColor,
           icon: Icon(icon),
           onPressed: onPressed,
-        ),
-      ),
-    );
-  }
-}
-
-class _DefaultPermissionBanner extends StatelessWidget {
-  const _DefaultPermissionBanner({required this.onRetry});
-
-  final VoidCallback onRetry;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.streamColorScheme;
-    final textTheme = context.streamTextTheme;
-    return Semantics(
-      liveRegion: true,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: colors.backgroundSurfaceSubtle,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: colors.borderSubtle),
-        ),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          child: Row(
-            spacing: 8,
-            children: [
-              Icon(Icons.mic_off_rounded, size: 18, color: colors.textSecondary),
-              Expanded(
-                child: Text(
-                  'Microphone permission is required to start voice.',
-                  style: textTheme.captionDefault.copyWith(color: colors.textPrimary),
-                ),
-              ),
-              TextButton(onPressed: onRetry, child: const Text('Try again')),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _DefaultVoiceErrorBanner extends StatelessWidget {
-  const _DefaultVoiceErrorBanner({required this.error, required this.onRetry});
-
-  final AgentsException error;
-  final VoidCallback onRetry;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.streamColorScheme;
-    final textTheme = context.streamTextTheme;
-    return Semantics(
-      liveRegion: true,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: colors.backgroundSurfaceSubtle,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: colors.accentError.withValues(alpha: 0.4)),
-        ),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-          child: Row(
-            spacing: 8,
-            children: [
-              Icon(Icons.error_outline_rounded, size: 18, color: colors.accentError),
-              Expanded(
-                child: Text(
-                  error.message,
-                  style: textTheme.captionDefault.copyWith(color: colors.accentError),
-                ),
-              ),
-              TextButton(onPressed: onRetry, child: const Text('Retry')),
-            ],
-          ),
         ),
       ),
     );

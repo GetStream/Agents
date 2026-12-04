@@ -694,31 +694,26 @@ final class AISessionController extends ChangeNotifier {
   void _syncDerivedState({bool forceNotify = false}) {
     if (_disposed) return;
     final mergedError = _computeError();
+    final bool connected;
+    final bool reconnecting;
+    final bool offline;
     if (_isPreview) {
-      final connected = !_closed && _previewConnected;
-      final reconnecting = !_closed && _previewReconnecting;
-      final offline = _previewOffline || isOfflineError(mergedError);
-      _batchUpdate(() {
-        var changed = forceNotify;
-        if (_set(_isConnected, connected)) changed = true;
-        if (_set(_isReconnecting, reconnecting)) changed = true;
-        if (_set(_error, mergedError)) changed = true;
-        if (_set(_isOffline, offline)) changed = true;
-        return changed;
-      });
-      return;
+      connected = !_closed && _previewConnected;
+      reconnecting = !_closed && _previewReconnecting;
+      offline = _previewOffline || isOfflineError(mergedError);
+    } else {
+      final session = _session;
+      connected = !_closed && (session?.isConnected.value ?? false);
+      final ended = session != null && (session.hasStopped || session.state is Ended);
+      reconnecting =
+          !_closed &&
+          session != null &&
+          session.isWatched &&
+          !connected &&
+          _sessionFailure == null &&
+          !ended;
+      offline = isOfflineError(mergedError);
     }
-    final session = _session;
-    final connected = !_closed && (session?.isConnected.value ?? false);
-    final ended = session != null && (session.hasStopped || session.state is Ended);
-    final reconnecting =
-        !_closed &&
-        session != null &&
-        session.isWatched &&
-        !connected &&
-        _sessionFailure == null &&
-        !ended;
-    final offline = isOfflineError(mergedError);
     _batchUpdate(() {
       var changed = forceNotify;
       if (_set(_isConnected, connected)) changed = true;
@@ -735,39 +730,26 @@ final class AISessionController extends ChangeNotifier {
     if (_isPreview) {
       _previewConnected = false;
       _previewReconnecting = false;
-      if (!_disposed && (voice.isJoined.value || voice.isStarting.value)) {
-        await voice.leave().then<void>((_) {}, onError: (Object _) {});
-      }
-      if (!_disposed) {
-        _batchUpdate(() {
-          var changed = false;
-          if (_set(_isOpening, false)) changed = true;
-          if (_set(_isConnected, false)) changed = true;
-          if (_set(_isReconnecting, false)) changed = true;
-          if (_setList(_pendingApprovals, const <ToolApprovalRequest>[])) changed = true;
-          if (_setList(_activeToolCalls, const <AgentToolCallUIState>[])) changed = true;
-          return changed;
-        });
-      }
-      return;
+    } else {
+      _syncDerivedState(forceNotify: true);
     }
-    _syncDerivedState(forceNotify: true);
 
     if (!_disposed &&
         (voice.isJoined.value || voice.isStarting.value || voice.voiceSession != null)) {
       await voice.leave().then<void>((_) {}, onError: (Object _) {});
     }
 
-    if (_opening case final opening?) {
-      await opening.then<void>((_) {}, onError: (Object _) {});
+    AgentSession? session;
+    if (!_isPreview) {
+      if (_opening case final opening?) {
+        await opening.then<void>((_) {}, onError: (Object _) {});
+      }
+      _cancelSessionSubscriptions();
+      _transport?.disconnect();
+      _transport = null;
+      session = _session;
+      _session = null;
     }
-
-    _cancelSessionSubscriptions();
-    _transport?.disconnect();
-    _transport = null;
-
-    final session = _session;
-    _session = null;
 
     if (!_disposed) {
       _batchUpdate(() {

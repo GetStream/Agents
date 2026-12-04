@@ -5,24 +5,62 @@ import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
 /// Ensures a [StreamTheme] extension is registered on the ambient [ThemeData].
 ///
 /// If an ancestor [Theme] already carries a [StreamTheme], [child] is returned directly.
-/// Otherwise, a default [StreamTheme] matching the ambient brightness and font family is attached
-/// alongside any existing theme extensions so drop-in Stream AI widgets work inside a plain
-/// [MaterialApp].
+/// Otherwise, a default [StreamTheme] matching the ambient brightness is attached alongside any
+/// existing theme extensions so drop-in Stream AI widgets work inside a plain [MaterialApp].
 class EnsureStreamTheme extends StatelessWidget {
   /// Creates an [EnsureStreamTheme] wrapper around [child].
-  const EnsureStreamTheme({super.key, required this.child});
+  const EnsureStreamTheme({super.key, required Widget this.child}) : builder = null;
 
-  /// The subtree that reads [StreamTheme].
-  final Widget child;
+  /// Creates an [EnsureStreamTheme] that builds its child with a [BuildContext] guaranteed to have
+  /// [StreamTheme] registered.
+  const EnsureStreamTheme.builder({super.key, required WidgetBuilder this.builder}) : child = null;
+
+  /// The subtree that reads [StreamTheme], when constructed with the default constructor.
+  final Widget? child;
+
+  /// Builder invoked with a [BuildContext] carrying [StreamTheme], when constructed with
+  /// [EnsureStreamTheme.builder].
+  final WidgetBuilder? builder;
 
   @override
   Widget build(BuildContext context) {
+    final content = builder != null ? Builder(builder: builder!) : child!;
     final theme = Theme.of(context);
-    if (theme.extension<StreamTheme>() != null) return child;
+    if (theme.extension<StreamTheme>() != null) return content;
     final streamTheme = StreamTheme(brightness: theme.brightness);
     return Theme(
       data: theme.copyWith(extensions: [...theme.extensions.values, streamTheme]),
-      child: child,
+      child: content,
     );
   }
+}
+
+/// Wraps [child] in a [StreamComponentFactory] merging [defaults], any enclosing
+/// [StreamComponentFactory] extensions, and [overrides] (with later layers taking precedence).
+///
+/// Returns [child] directly when neither [defaults] nor [overrides] supply any extensions.
+Widget wrapMergedComponentFactory(
+  BuildContext context, {
+  Iterable<StreamComponentBuilderExtension<Object>>? defaults,
+  Iterable<StreamComponentBuilderExtension<Object>>? overrides,
+  required Widget child,
+}) {
+  final defaultList = defaults?.toList(growable: false);
+  final overrideList = overrides?.toList(growable: false);
+  final hasDefaults = defaultList != null && defaultList.isNotEmpty;
+  final hasOverrides = overrideList != null && overrideList.isNotEmpty;
+  if (!hasDefaults && !hasOverrides) return child;
+
+  final existing = context.dependOnInheritedWidgetOfExactType<StreamComponentFactory>()?.builders;
+  final mergedExtensions = <Object, StreamComponentBuilderExtension<Object>>{
+    if (hasDefaults)
+      for (final ext in defaultList) ext.type: ext,
+    ...?existing?.extensions,
+    if (hasOverrides)
+      for (final ext in overrideList) ext.type: ext,
+  };
+  final mergedBuilders = existing != null
+      ? existing.copyWith(extensions: mergedExtensions)
+      : StreamComponentBuilders(extensions: mergedExtensions.values);
+  return StreamComponentFactory(builders: mergedBuilders, child: child);
 }

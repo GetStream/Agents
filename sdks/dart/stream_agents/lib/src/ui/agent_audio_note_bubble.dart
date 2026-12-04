@@ -220,78 +220,76 @@ class AgentAudioNoteBubble extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return EnsureStreamTheme(
-      child: Builder(
-        builder: (context) {
-          final isDark = Theme.of(context).brightness == Brightness.dark;
-          final textTheme = context.streamTextTheme;
-          final effectiveBg =
-              backgroundColor ?? (isDark ? _defaultDarkSurface : _defaultLightSurface);
-          final effectiveFg = foregroundColor ?? Colors.white;
-          final effectiveActive = activeBarColor ?? effectiveFg;
-          final effectiveInactive = inactiveBarColor ?? effectiveFg.withValues(alpha: 0.38);
-          final clampedProgress = progress.isFinite ? progress.clamp(0.0, 1.0).toDouble() : 0.0;
-          final bars = note.waveform.isEmpty ? AgentAudioNote.defaultWaveform : note.waveform;
-          final formattedDuration = AgentAudioNote.formatDuration(note.duration);
+    return EnsureStreamTheme.builder(
+      builder: (context) {
+        final isDark = Theme.of(context).brightness == Brightness.dark;
+        final textTheme = context.streamTextTheme;
+        final effectiveBg =
+            backgroundColor ?? (isDark ? _defaultDarkSurface : _defaultLightSurface);
+        final effectiveFg = foregroundColor ?? Colors.white;
+        final effectiveActive = activeBarColor ?? effectiveFg;
+        final effectiveInactive = inactiveBarColor ?? effectiveFg.withValues(alpha: 0.38);
+        final clampedProgress = progress.isFinite ? progress.clamp(0.0, 1.0).toDouble() : 0.0;
+        final bars = note.waveform.isEmpty ? AgentAudioNote.defaultWaveform : note.waveform;
+        final formattedDuration = AgentAudioNote.formatDuration(note.duration);
 
-          final buttonIcon = Icon(
-            isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
-            size: 20,
-            color: effectiveBg,
-          );
+        final buttonIcon = Icon(
+          isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
+          size: 20,
+          color: effectiveBg,
+        );
 
-          final Widget playControl = Semantics(
-            button: onPlayToggle != null,
-            label: isPlaying ? 'Pause audio note' : 'Play audio note',
-            child: Material(
-              color: effectiveFg,
-              shape: const CircleBorder(),
-              clipBehavior: Clip.antiAlias,
-              child: InkWell(
-                onTap: onPlayToggle,
-                child: SizedBox.square(dimension: 34, child: Center(child: buttonIcon)),
-              ),
+        final Widget playControl = Semantics(
+          button: onPlayToggle != null,
+          label: isPlaying ? 'Pause audio note' : 'Play audio note',
+          child: Material(
+            color: effectiveFg,
+            shape: const CircleBorder(),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: onPlayToggle,
+              child: SizedBox.square(dimension: 34, child: Center(child: buttonIcon)),
             ),
-          );
+          ),
+        );
 
-          return DecoratedBox(
-            decoration: BoxDecoration(color: effectiveBg, borderRadius: BorderRadius.circular(999)),
-            child: Padding(
-              padding: padding,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.center,
-                spacing: 12,
-                children: [
-                  playControl,
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(minWidth: 96, maxWidth: 168),
-                    child: SizedBox(
-                      height: 26,
-                      child: CustomPaint(
-                        painter: _AudioWaveformPainter(
-                          bars: bars,
-                          progress: clampedProgress,
-                          activeColor: effectiveActive,
-                          inactiveColor: effectiveInactive,
-                        ),
+        return DecoratedBox(
+          decoration: BoxDecoration(color: effectiveBg, borderRadius: BorderRadius.circular(999)),
+          child: Padding(
+            padding: padding,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.center,
+              spacing: 12,
+              children: [
+                playControl,
+                ConstrainedBox(
+                  constraints: const BoxConstraints(minWidth: 96, maxWidth: 168),
+                  child: SizedBox(
+                    height: 26,
+                    child: CustomPaint(
+                      painter: _AudioWaveformPainter(
+                        bars: bars,
+                        progress: clampedProgress,
+                        activeColor: effectiveActive,
+                        inactiveColor: effectiveInactive,
                       ),
                     ),
                   ),
-                  if (showDuration)
-                    Text(
-                      formattedDuration,
-                      style: textTheme.captionEmphasis.copyWith(
-                        color: effectiveFg,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                      ),
+                ),
+                if (showDuration)
+                  Text(
+                    formattedDuration,
+                    style: textTheme.captionEmphasis.copyWith(
+                      color: effectiveFg,
+                      fontFeatures: const [FontFeature.tabularFigures()],
                     ),
-                ],
-              ),
+                  ),
+              ],
             ),
-          );
-        },
-      ),
+          ),
+        );
+      },
     );
   }
 }
