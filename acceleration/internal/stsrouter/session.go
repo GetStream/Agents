@@ -231,6 +231,26 @@ func (s *Session) Answer(callID string, output string, err error) error {
 	return s.provider.Answer(callID, output, err)
 }
 
+// AnswersWithoutTools reports whether the model's reply to a tool result can be asked to call
+// no tool.
+func (s *Session) AnswersWithoutTools() bool {
+	answerer, ok := s.provider.(sts.ToolFreeAnswerer)
+	return ok && answerer.AnswersWithoutTools()
+}
+
+// AnswerWithoutTools returns what a tool produced and asks for a reply that calls no tool,
+// where the model can be asked that (AnswersWithoutTools).
+func (s *Session) AnswerWithoutTools(callID string, output string, err error) error {
+	answerer, ok := s.provider.(sts.ToolFreeAnswerer)
+	if !ok {
+		return stack.Wrap(sts.ErrNoToolChoice)
+	}
+	if refused := s.unpaid(); refused != nil {
+		return refused
+	}
+	return answerer.AnswerWithoutTools(callID, output, err)
+}
+
 // Prompt asks the model to speak, guided by the text.
 func (s *Session) Prompt(text string) error {
 	if err := s.unpaid(); err != nil {

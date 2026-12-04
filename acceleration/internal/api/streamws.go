@@ -378,6 +378,15 @@ func (s *Server) streamSTT(
 	return unpaid
 }
 
+// maxUtteranceIDLength is the longest id, in bytes, that a speak frame may carry. The session
+// remembers the last 256 ids it settled, so an id of megabytes would stay in memory for as long as
+// the socket is open. It is the length a request_id may have on the HTTP API (maxEchoedID).
+const maxUtteranceIDLength = maxEchoedID
+
+// errUtteranceIDTooLong answers a speak frame whose id is over maxUtteranceIDLength.
+var errUtteranceIDTooLong = invalidRequest(fmt.Sprintf(
+	"the id of a speak frame is longer than %d bytes: send a shorter id", maxUtteranceIDLength))
+
 // streamTTS speaks what the caller sends and returns the audio as binary frames.
 func (s *Server) streamTTS(
 	ctx context.Context,
@@ -448,6 +457,10 @@ func (s *Server) streamTTS(
 
 		switch command.Type {
 		case "speak":
+			if len(command.ID) > maxUtteranceIDLength {
+				out.failed(errUtteranceIDTooLong)
+				continue
+			}
 			final := true
 			if command.Final != nil {
 				final = *command.Final

@@ -137,6 +137,11 @@ func (s *AgentSuite) joinNativeDelegating() *nativePeer { return s.joinNativeWit
 // joinNativeWith joins a native agent over the real OpenAI adapter, with configure changing
 // its options first when given.
 func (s *AgentSuite) joinNativeWith(configure func(*Options)) *nativePeer {
+	return s.joinRealtimeWith(openairealtime.OpenAI, configure)
+}
+
+// joinRealtimeWith is joinNativeWith on vendor's realtime socket.
+func (s *AgentSuite) joinRealtimeWith(vendor openairealtime.Vendor, configure func(*Options)) *nativePeer {
 	handshake := func(conn *websocket.Conn, frames chan map[string]json.RawMessage) bool {
 		if conn.WriteJSON(map[string]any{"type": "session.created", "session": map[string]any{}}) != nil {
 			return false
@@ -150,11 +155,15 @@ func (s *AgentSuite) joinNativeWith(configure func(*Options)) *nativePeer {
 	}
 	adapter := func(url string, spec routing.Spec) (sts.STS, error) {
 		return openairealtime.New(openairealtime.Options{
-			Vendor: openairealtime.OpenAI, URL: url, APIKey: "test",
+			Vendor: vendor, URL: url, APIKey: "test",
 			Model: spec.Model, Tools: spec.Tools, Instructions: spec.STS.Instructions, InputTranscript: true,
 		})
 	}
-	return s.joinNativeOver(handshake, adapter, "openai/gpt-realtime-2", configure)
+	target := "openai/gpt-realtime-2"
+	if vendor.Provider != openairealtime.OpenAI.Provider {
+		target = vendor.Provider + "/" + vendor.Model
+	}
+	return s.joinNativeOver(handshake, adapter, target, configure)
 }
 
 // joinLiveDelegating joins a native agent over the real GPT-Live adapter, whose replies
@@ -216,12 +225,11 @@ func (s *AgentSuite) joinNativeOver(
 	config, err := routing.DefaultConfig()
 	s.Require().NoError(err)
 	speech := stsrouter.NewRegistry()
-	speech.Register("openai", func(spec routing.Spec) (sts.STS, error) {
-		return adapter("ws"+strings.TrimPrefix(server.URL, "http"), spec)
-	})
-	speech.Register("gemini", func(spec routing.Spec) (sts.STS, error) {
-		return adapter("ws"+strings.TrimPrefix(server.URL, "http"), spec)
-	})
+	for _, provider := range []string{"openai", "gemini", "xai"} {
+		speech.Register(provider, func(spec routing.Spec) (sts.STS, error) {
+			return adapter("ws"+strings.TrimPrefix(server.URL, "http"), spec)
+		})
+	}
 	router, err := stsrouter.New(stsrouter.Options{Config: config[routing.STS], Registry: speech})
 	s.Require().NoError(err)
 	s.T().Cleanup(router.Close)
@@ -824,6 +832,20 @@ func (s *AgentSuite) TestANativeCallMadeWhileTheToolsChangeIsRefused() {
 	ran := s.awaitToolRan()
 	s.ErrorContains(ran.Err, "changing")
 	s.Empty(runner.asked(), "a call that may be of either set of tools was run")
+}
+
+func (s *AgentSuite) TestANativeCallOfAnUnofferedToolWhileTheToolsChangeIsToldToCallAgain() {
+	// The tool may be in the set that is coming, so the model is told to call again rather
+	// than that the tool is not one of its own.
+	peer, _ := s.joinNativeWithALookup()
+	s.agent.mu.Lock()
+	s.agent.toolsChanging = true
+	s.agent.mu.Unlock()
+
+	s.nativeSend(peer, `{"type":"response.created","response":{"id":"r1"}}`)
+	s.nativeSend(peer, `{"type":"response.function_call_arguments.done","response_id":"r1","call_id":"call1","name":"refund_order","arguments":"{}"}`)
+
+	s.ErrorContains(s.awaitToolRan().Err, "changing")
 }
 
 func (s *AgentSuite) TestANativeCallOfAReplyOpenedWhileTheToolsChangedIsRefusedAfter() {

@@ -386,13 +386,16 @@ func (s *DialogueSuite) TestAServerErrorIsReported() {
 	s.True(failure.Fatal, "the server named the close code it is about to send")
 }
 
+// The keys are the router's own, read from the variable the provider reads, since only those
+// share one pool across sessions.
 func (s *DialogueSuite) TestAKeyWithNoQuotaLeftIsRestedForTheSessionsAfter() {
 	spent, spare := "elevenlabs-"+rand.Text(), "elevenlabs-"+rand.Text()
+	s.T().Setenv("ELEVENLABS_API_KEY", spent+","+spare)
 	fake := newFakeElevenLabs()
 	defer fake.close()
-	provider, conn := s.connect(fake, Options{APIKey: spent + "," + spare, VoiceID: "v1"})
+	provider, conn := s.connect(fake, Options{APIKey: keypool.Getenv("ELEVENLABS_API_KEY"), VoiceID: "v1"})
 	defer provider.Close()
-	before := callerRefusals(s.T(), "quota_exceeded")
+	before := refusals(s.T(), "quota_exceeded")
 
 	payload, err := json.Marshal(map[string]any{
 		"message": "This request exceeds your API key quota.", "error": "quota_exceeded", "code": 1008,
@@ -407,7 +410,7 @@ func (s *DialogueSuite) TestAKeyWithNoQuotaLeftIsRestedForTheSessionsAfter() {
 	pool := keypool.FromEnv(spent + "," + spare)
 	s.Equal([]string{spare, spare}, []string{pool.Next(), pool.Next()},
 		"the sessions after are opened on the key that has quota")
-	s.Equal(before+1, callerRefusals(s.T(), "quota_exceeded"), "the refusal is counted")
+	s.Equal(before+1, refusals(s.T(), "quota_exceeded"), "the refusal is counted")
 }
 
 // refusedBy is how many invalid keys were counted while the server sent these frames on a

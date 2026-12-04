@@ -343,6 +343,24 @@ func (s *RealtimeSuite) TestAToolCallCarriesItsArguments() {
 	s.JSONEq(`{"city":"Paris"}`, call.Arguments)
 }
 
+func (s *RealtimeSuite) TestTheCallsOfOneResponseAreOneRound() {
+	provider := s.newProvider(OpenAI)
+
+	provider.handleMessage(created("r1"))
+	provider.handleMessage(serverEvent{Type: eventArgumentsDone, ResponseID: "r1", CallID: "call_1", Name: "get_weather"})
+	provider.handleMessage(serverEvent{Type: eventArgumentsDone, ResponseID: "r1", CallID: "call_2", Name: "get_time"})
+	provider.handleMessage(created("r2"))
+	provider.handleMessage(serverEvent{Type: eventArgumentsDone, ResponseID: "r2", CallID: "call_3", Name: "get_weather"})
+
+	var rounds []string
+	for _, event := range s.drain(provider) {
+		if call, ok := event.(sts.ToolCall); ok {
+			rounds = append(rounds, call.Round)
+		}
+	}
+	s.Equal([]string{"r1", "r1", "r2"}, rounds, "a response's calls are one round, and the next response's calls another")
+}
+
 func (s *RealtimeSuite) TestTheFramesXAISendsDecodeDespiteTheirStringDetails() {
 	provider := s.newProvider(XAI)
 
