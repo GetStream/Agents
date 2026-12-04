@@ -19,6 +19,7 @@ public final class io/getstream/agents/android/core/AgentEvent {
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun get (Ljava/lang/String;)Lkotlinx/serialization/json/JsonElement;
 	public final fun getConnectorScopeRequired ()Lio/getstream/agents/android/core/AgentEvent$ConnectorScopeRequired;
+	public final fun getError ()Lio/getstream/agents/android/core/AgentEvent$Error;
 	public final fun getErrorText ()Ljava/lang/String;
 	public final fun getFields ()Lkotlinx/serialization/json/JsonObject;
 	public final fun getKind-U5o-5EQ ()Ljava/lang/String;
@@ -61,6 +62,50 @@ public final class io/getstream/agents/android/core/AgentEvent$ConnectorScopeReq
 	public final fun getScopes ()Ljava/util/List;
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/core/AgentEvent$Error {
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1-znZbBVU ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun copy-ukO4j5w (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Lio/getstream/agents/android/core/AgentEvent$Error;
+	public static synthetic fun copy-ukO4j5w$default (Lio/getstream/agents/android/core/AgentEvent$Error;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Lio/getstream/agents/android/core/AgentEvent$Error;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getCode ()Ljava/lang/String;
+	public final fun getContext-znZbBVU ()Ljava/lang/String;
+	public final fun getMessage ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/core/AgentEvent$ErrorContext {
+	public static final field Companion Lio/getstream/agents/android/core/AgentEvent$ErrorContext$Companion;
+	public static final synthetic fun box-impl (Ljava/lang/String;)Lio/getstream/agents/android/core/AgentEvent$ErrorContext;
+	public static fun constructor-impl (Ljava/lang/String;)Ljava/lang/String;
+	public fun equals (Ljava/lang/Object;)Z
+	public static fun equals-impl (Ljava/lang/String;Ljava/lang/Object;)Z
+	public static final fun equals-impl0 (Ljava/lang/String;Ljava/lang/String;)Z
+	public final fun getWire ()Ljava/lang/String;
+	public fun hashCode ()I
+	public static fun hashCode-impl (Ljava/lang/String;)I
+	public fun toString ()Ljava/lang/String;
+	public static fun toString-impl (Ljava/lang/String;)Ljava/lang/String;
+	public final synthetic fun unbox-impl ()Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/core/AgentEvent$ErrorContext$Companion {
+	public final fun getCommand-znZbBVU ()Ljava/lang/String;
+	public final fun getCompaction-znZbBVU ()Ljava/lang/String;
+	public final fun getDispatch-znZbBVU ()Ljava/lang/String;
+	public final fun getEdge-znZbBVU ()Ljava/lang/String;
+	public final fun getFlow-znZbBVU ()Ljava/lang/String;
+	public final fun getLlm-znZbBVU ()Ljava/lang/String;
+	public final fun getSts-znZbBVU ()Ljava/lang/String;
+	public final fun getStt-znZbBVU ()Ljava/lang/String;
+	public final fun getTool-znZbBVU ()Ljava/lang/String;
+	public final fun getTts-znZbBVU ()Ljava/lang/String;
+	public final fun getUnnamed-znZbBVU ()Ljava/lang/String;
 }
 
 public final class io/getstream/agents/android/core/AgentEvent$Kind {
@@ -381,6 +426,7 @@ public final class io/getstream/agents/android/core/AgentTransport : io/getstrea
 	public static synthetic fun approver$default (Lio/getstream/agents/android/core/AgentTransport;Lkotlin/jvm/functions/Function2;ILjava/lang/Object;)Lio/getstream/chat/android/ai/compose/ui/component/AIToolApprover;
 	public fun connect (Lio/getstream/chat/android/ai/compose/conversation/AIConversationFeed;)V
 	public final fun decide (Lio/getstream/chat/android/ai/compose/parts/AIToolCallPart;ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun follow (Lio/getstream/chat/android/ai/compose/conversation/AIConversationFeed;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun getSession ()Lio/getstream/agents/android/core/AgentSession;
 	public fun loadOlderMessages (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun rate (Lio/getstream/agents/android/core/AgentMessage;Lio/getstream/chat/android/ai/compose/conversation/AIMessageRating;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;

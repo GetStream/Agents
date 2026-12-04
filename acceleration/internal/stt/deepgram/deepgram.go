@@ -419,10 +419,15 @@ func (c *callbacks) FatalError(response *msginterfaces.FatalErrorResponse) error
 }
 
 func (c *callbacks) Close(*msginterfaces.CloseResponse) error {
+	clean := c.stt.isClosing()
+	c.stt.mu.Lock()
+	c.stt.ended = true
+	c.stt.hasTurn = false
+	c.stt.mu.Unlock()
 	c.stt.emitter.Send(stt.Disconnected{
 		Provider: ProviderName,
 		Model:    c.stt.options.Model,
-		Clean:    true,
+		Clean:    clean,
 		At:       time.Now(),
 	})
 	return nil

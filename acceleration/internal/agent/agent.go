@@ -532,6 +532,10 @@ type Agent struct {
 	// words that overlap it can tell a correction from the line echoing back. It is the
 	// spoken text as it streams, or the whole phrase for a greeting or a murmur.
 	saying string
+	// lastInterrupted retains saying across abandonReply until the next reply settles, so
+	// echo from an interrupted streaming reply or greeting is still stripped from the
+	// caller's barge-in transcript.
+	lastInterrupted string
 	// abandoned is every turn an interruption gave up on. Audio belonging to one of them
 	// is dropped rather than published, which is what makes barge-in immediate even while
 	// a provider is still sending. It holds one entry per interruption and lives only as
@@ -669,8 +673,8 @@ type Agent struct {
 	nativeHearingShown map[string]bool
 	nativeReplyLine    map[string]string
 	nativeListening    bool
-	nativeAwaiting  bool
-	nativeCalls     map[string]llm.ToolCall
+	nativeAwaiting     bool
+	nativeCalls        map[string]llm.ToolCall
 	// nativeResponses are the native model's replies open as receiveSTS saw them, each true
 	// unless it opened while the tools were changing, when it may have been offered either
 	// set. toolsChanging is that change, from the turn boundary it waited for (quiesce) to its
@@ -2128,12 +2132,14 @@ func (a *Agent) consumeSTT(participant stt.Participant, session *sttrouter.Sessi
 			finals = sttFinals.WithLabelValues(typed.Provider)
 
 		case stt.Disconnected:
-			// An unclean disconnect is the transcriber going away mid-call, which reads
-			// to everyone else as the caller having gone quiet.
+			// Even a clean disconnect can come from the upstream closing an idle or
+			// rolling-restart socket (RFC 6455 1000/1001) without closing the emitter.
+			// Return so defer dropListener releases the dead session and the next audio
+			// frame opens a fresh one instead of leaving the participant deaf.
 			if typed.Clean {
 				a.logger.Debug("the transcriber closed",
 					"provider", typed.Provider, "model", typed.Model, "reason", typed.Reason)
-				continue
+				return
 			}
 			a.logger.Warn("the transcriber dropped, a new one opens on the next audio",
 				"provider", typed.Provider, "model", typed.Model, "reason", typed.Reason)
@@ -3082,7 +3088,7 @@ func (a *Agent) backchannel(participant stt.Participant, phrase string) {
 	turnID := backchannelPrefix + turnStamp()
 
 	a.mu.Lock()
-	if a.closed || a.switching.Load() || a.tts == nil {
+	if a.closed || a.switching.Load() || a.tts == nil || a.turnPhaseLocked().talking() {
 		a.mu.Unlock()
 		return
 	}
@@ -3157,7 +3163,7 @@ func (a *Agent) sayComposed(participant stt.Participant, line, purpose string, a
 	switch purpose {
 	case updatePurpose:
 		passed = passed || state.Working == ""
-	case idlePurpose:
+	case idlePurpose, answerPurpose:
 		passed = passed || state.Working != ""
 	}
 	if passed {
@@ -3173,7 +3179,11 @@ func (a *Agent) sayComposed(participant stt.Participant, line, purpose string, a
 	}
 	turnID := prefix + turnStamp()
 	a.mu.Lock()
-	if a.closed || a.switching.Load() || a.tts == nil {
+	// Re-check under a.mu so a reply started after a.floor() cannot have its speakingTurn
+	// clobbered (which would drop its deltas and leave a.generating wedged true).
+	if a.closed || a.switching.Load() || a.tts == nil ||
+		a.turnPhaseLocked().talking() || a.toolReply ||
+		a.lastHeardAt.After(asked) || a.lastSpokeAt.After(asked) {
 		a.mu.Unlock()
 		return
 	}
@@ -4093,6 +4103,7 @@ func (a *Agent) finish(response llm.Response) {
 		})
 		if historyContent != "" {
 			a.keptReply = response.ID
+			a.lastInterrupted = ""
 		}
 	}
 	exchange := lastExchange(a.history)
@@ -4299,6 +4310,11 @@ func (a *Agent) consumeTTS(p *pipeline, voice *ttsrouter.Session) {
 			if err != nil {
 				a.fail(err, "edge")
 			}
+			// If the turn was abandoned while PublishAudioMarked blocked in the edge queue,
+			// the audio was dropped and must not extend voiceOut or announce Speaking.
+			if a.abandonedTurn(turnOf(typed.SynthesisID)) {
+				continue
+			}
 			// An edge that cannot say when its track took the audio is taken at its word,
 			// like firstAudio below.
 			if heard.sent(typed.Audio.DurationMs()) && !marks {
@@ -4371,9 +4387,9 @@ func (a *Agent) consumeTTS(p *pipeline, voice *ttsrouter.Session) {
 			} else {
 				a.turns.spoke(turnOf(typed.SynthesisID), typed.TimeToFirstByteMs, typed.AudioDurationMs)
 			}
-			if !typed.Interrupted {
-				// An interrupted utterance was not heard in full, so it must not be
-				// recorded as a finished spoken reply.
+			if !typed.Interrupted && !abandoned {
+				// An interrupted or abandoned utterance was not heard in full, so it must not
+				// be recorded as a finished spoken reply or announce Speaking after Interrupt.
 				// All of it is queued at the edge, behind whatever is still to play.
 				a.heardBefore(done, func() float64 { return queue.ahead(typed.AudioDurationMs) })
 				a.emitter.Send(Spoke{
@@ -4731,7 +4747,14 @@ func (a *Agent) speakSentence(turnID, text string, message MessageSpan) error {
 		id := fmt.Sprintf("%s%s%d", turnID, sentenceSuffix, a.sentences)
 		a.sentences++
 		a.begin()
-		return a.sendSentence(voice, turnID, tts.Request{ID: id, Text: text, Final: true}, message, true)
+		if err := a.sendSentence(voice, turnID, tts.Request{ID: id, Text: text, Final: true}, message, true); err != nil {
+			a.mu.Lock()
+			a.cutLocked(turnID)
+			a.mu.Unlock()
+			a.settleVoice(voice)
+			return err
+		}
+		return nil
 	}
 
 	opens := a.openTurn != turnID
@@ -4739,7 +4762,17 @@ func (a *Agent) speakSentence(turnID, text string, message MessageSpan) error {
 		a.openTurn = turnID
 		a.begin()
 	}
-	return a.sendSentence(voice, turnID, tts.Request{ID: turnID, Text: text}, message, opens)
+	if err := a.sendSentence(voice, turnID, tts.Request{ID: turnID, Text: text}, message, opens); err != nil {
+		a.mu.Lock()
+		a.cutLocked(turnID)
+		a.mu.Unlock()
+		if opens {
+			a.openTurn = ""
+			a.settleVoice(voice)
+		}
+		return err
+	}
+	return nil
 }
 
 // sendSentence sends a request of a reply to the voice, unless it is held for the voice
@@ -4763,6 +4796,9 @@ func (a *Agent) speakWhole(turnID, text string) error {
 	whole := MessageSpan{End: utf8.RuneCountInString(text)}
 	if err := a.synthesize(voice, turnID, tts.Request{ID: turnID, Text: text, Final: true}, whole); err != nil {
 		// Refused, it is never said, so it is not counted as being said either.
+		a.mu.Lock()
+		a.cutLocked(turnID)
+		a.mu.Unlock()
 		a.settle()
 		return err
 	}
@@ -5056,6 +5092,9 @@ func (a *Agent) abandonReply(participant stt.Participant, still func(turnID stri
 	a.speakingTurn = ""
 	a.generating = false
 	why.reply = a.saying
+	if a.saying != "" {
+		a.lastInterrupted = a.saying
+	}
 	a.saying = ""
 	reply, voice, model, current := a.streams[turnID], a.tts, a.sts, a.harness
 	a.mu.Unlock()

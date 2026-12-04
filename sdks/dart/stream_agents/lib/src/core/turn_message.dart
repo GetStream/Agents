@@ -190,12 +190,12 @@ extension TurnMessages on AgentSession {
   /// The conversation as messages, for a session with no channel.
   ///
   /// Read it again when [AgentSession.conversation], [AgentSession.approvals] or
-  /// [AgentSession.connection] changes.
+  /// [AgentSession.isConnected] changes.
   List<TurnMessage> get turnMessages => TurnMessage.messages(
     conversation.value,
     approvals: approvals.value,
     userId: backend.user?.id ?? '',
-    isConnected: isConnected,
+    isConnected: isConnected.value,
   );
 }
 

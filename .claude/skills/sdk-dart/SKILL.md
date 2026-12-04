@@ -18,8 +18,9 @@ are lower.
 One Flutter package, `stream_agents` in `sdks/dart/stream_agents`. Inside it, three areas:
 
 ```
-lib/src/core  pure Dart: generated client, socket, conversation state
-lib/src/chat  pure Dart: the conversation's Stream Chat channel   -> core
+lib/src/core  generated client, socket, conversation state; Flutter only to watch the device
+lib/src/chat  the Stream Chat channel, and the transport of
+              Stream Chat's AI components                         -> core
 lib/src/rtc   joining the call over Stream Video                  -> core
 ```
 
@@ -28,28 +29,33 @@ in from another area is one import. `test/area_boundaries_test.dart` enforces it
 
 1. `core` imports only its own files, `dart:async`, `collection`, `convert`, `math`,
    `typed_data`, `http`, `meta` and `web_socket`: an allowlist, so a dependency added for `rtc`
-   cannot slip in. `chat` adds `stream_chat` and `core`'s barrel to that list.
+   cannot slip in. `device_watch.dart` alone also takes `flutter` and `connectivity_plus`.
 2. `chat` and `rtc` reach `core` only, never each other.
 3. Across areas, only through the area's barrel (`package:stream_agents/src/core/core.dart`);
    inside one, relative imports.
-4. `stream_chat` is `chat`'s alone; `stream_video_flutter` and `image` are `rtc`'s.
+4. `stream_chat` is `chat`'s; `stream_video_flutter` is `rtc`'s; `image` is `rtc`'s and `chat`'s.
+   `stream_chat_flutter_ai` is shared: `chat` and `rtc` (`agentState`) use it.
 5. A test under `test/<area>` imports its own area (barrel or internals), the barrels its area
-   reaches, or, in `rtc` only, `package:stream_agents/stream_agents.dart`. `test/core` and
-   `test/chat` import no Flutter. Every test but the boundary test is under an area.
+   reaches, or, in `rtc` only, `package:stream_agents/stream_agents.dart`. `test/core` imports no
+   Flutter. Every test but the boundary test is under an area.
 
 `lib/stream_agents.dart` is the only public library and exports the three barrels. A new public
 type goes in its area's barrel.
 
-- `core` has no Flutter import and no Stream dependency. `dart:io` stays out of `lib/` too, so
-  it runs on the web: `package:http` and `package:web_socket` pick the platform themselves.
-- `rtc` keeps Stream Video's types out of `core`. `VoiceState.call` is the one Stream type it
+- `core` has no Stream dependency. It uses Flutter only in `device_watch.dart`, to hear the app
+  go to the background and the device lose its network (`AppLifecycleListener`,
+  `connectivity_plus`), and runs without either: with no binding, as in a test of core or a
+  background isolate, nothing is heard. `dart:io` stays out of `lib/`, so it runs on the web:
+  `package:http` and `package:web_socket` pick the platform themselves.
+- `rtc` keeps Stream Video's types out of `core`. `VoiceSession.call` is the one Stream type it
   exposes, because rendering video needs it.
 - **No conversation views.** The views are Stream Chat's AI components,
-  `stream_chat_flutter_ai`, which the app adds itself, as the Swift SDK leaves them to
-  `StreamChatAI`; see [Views](#views). There was a `ui` package with widgets of its own; it went
-  the way Swift's did, so the two SDKs stay one shape.
-- `chat` depends on `stream_chat`, which is pure Dart, so the area stays pure Dart like
-  `core`.
+  `stream_chat_flutter_ai`, which `chat` connects a session to (`AgentTransport`,
+  `aiConversation`), as Swift's core does for `StreamChatAI` and Kotlin's for
+  `stream-chat-android-ai-compose`; see [Views](#views). There was a `ui` package with widgets of
+  its own; it went the way Swift's did, so the SDKs stay one shape.
+- `chat` depends on `stream_chat` and, for the transport, on `stream_chat_flutter_ai` and Flutter,
+  as the package does anyway through `stream_video_flutter`.
 - Stream's packages take a caret range from a tested floor (`stream_video_flutter: ^1.6.0`,
   `stream_chat: ^10.4.0`), as Swift's `from:` and JavaScript's `^` do: a published package
   pinned to one version would refuse every app on another patch. Raising a floor is a
@@ -101,7 +107,7 @@ id.
   `streamCredentials()`. `Backend.checkConnectedAs` refuses a client handed over that is
   connected as somebody other than the user set, or still connected once no user is set, with a
   `ConfigurationException`; `session.chat()` throws it and `VoiceSession.join()` publishes it in
-  `VoiceState.failure`, rather than at hand-over, since the user can change after it. `join()`
+  `VoiceSession.failure`, rather than at hand-over, since the user can change after it. `join()`
   throws no refusal, since an app calls it unawaited.
 - Chat connects `stream.User(id, name, image)` and video `User.regular(userId, name, image)`,
   so both show the user's name and picture.
@@ -139,18 +145,44 @@ happens inside `AgentSession`'s own read loop.
 `package:web_socket`, one read loop per connection.
 
 - A close with 1000 (the router's "the session ended"), one naming no code (1005) or one we
-  asked for finishes the stream; anything else throws `SocketClosedException` with the code.
+  asked for finishes the stream; anything else, a connection lost with no close (1006)
+  included, ends it with `SocketClosedException` with the code. A frame over 16 MiB ends it
+  with `UnreadableException`, which is not opened again for.
 - A frame that cannot be decoded is skipped, not fatal.
-- Closing is idempotent and sends 1000.
+- Closing is idempotent and sends 1000, a socket let go of here too: `package:web_socket` takes
+  no other code below 3000 from a client, as a browser does, and the router reads 1000 and 1001
+  from a client alike.
 - A handshake carries none of the SDK's headers, neither `X-Stream-Client` nor `User-Agent`
   (off the web, dart:io sends its own `Dart/<version>`): `package:web_socket` takes no headers,
   so a socket's credentials, and `X-Stream-Client`, are all in its query.
-- **No automatic reconnection.** `respond` and `tool_result` are not idempotent and the protocol
-  has nothing to resume from. `AgentSession.connection` reports `Disconnected(failure)` and the
-  caller decides.
+- **A dropped socket is opened again.** Every socket asks for `resumable=true` and
+  `healthcheck=true`; `AgentSession` keeps the last frame's `cursor` and reopens with it and the
+  `request_id` of the last question asked through `responses`, so the router replays what was
+  missed. A reconnected `resumed` is handed on; the first socket's is not. Its cursor is taken
+  only when `complete` is false. `complete: false` clears `approvals` and the kept results,
+  finishes a reply still being written unless its receipt says it is running, and asks an
+  `interrupted` question once more under a new id if it was asked in the last 5 minutes.
+- What drops it: any close but 1000/1005, three router healthcheck intervals with nothing read
+  (watched from the first healthcheck of each socket, interval held to 1 s–5 min), the device
+  losing or changing its network, and 10 s in the background. A call's socket closed with
+  1012 stops for good, and a call is looked up (`GET /v1/agents/sessions/{id}`) before each
+  attempt: ended, it stops with no failure.
+- Attempts: the first at once, then 1 s doubling to 25 s, each at a random point in its second
+  half, carried from one drop to the next and started over only after a socket stayed open 10 s.
+  None while offline or in the background unless on a call; either coming back cuts the wait.
+  No time limit. A refused reopen is dialled once more with a fresh token, then the session is
+  looked up, since a refusal has no status to read: a 4xx but 429 stops with it, `ended` stops
+  with none, anything else is tried again.
+- Meanwhile `isConnected` is false and `failure` null; `events()` readers keep reading;
+  `interrupt` and `decide` throw the drop's `SocketClosedException`. Tool results are kept
+  per call until `tool_call.finished`, `tool_ran` or `tool_cancel`, and sent again on the socket
+  that opens. `close()` stops over HTTP, once a reopening under way and a question being asked
+  again are over; `detach()` tells the router nothing.
+- `isConnected` and `failure` are `LiveValue`s, as Swift and Kotlin publish them. A session is
+  over when `conversation.state` is `ended` (a `left` also says so).
 - A socket that never opened is not a stopped one: a refused upgrade, or a router that cannot be
-  reached, leaves the session as it was (`connection` not started, the conversation and
-  `events()` listeners kept) and `start()` tries again. A refused upgrade is dialled once more
+  reached, leaves the session as it was (not connected, the conversation and `events()`
+  listeners kept) and `start()` tries again. A refused upgrade is dialled once more
   first, with the token it sent dropped, unless the session was closed meanwhile: with no
   status to read (see Errors), every refusal is taken for an expired token, as Kotlin takes a
   401. A socket of a customer-id router, which sends no token, is dialled once.
@@ -217,7 +249,7 @@ Which to throw (agreed 2026-12-01):
 - A `StateError` for a call order that is always wrong: a router request before `setUser`, a
   command before `start()` or on an unwatched session. Stream Chat and Video with no key or no
   user are a `ConfigurationException` instead, as in Swift and Kotlin.
-- Every published `failure` (`AgentSession`, `Conversation`, `VoiceState`) is an
+- Every published `failure` (`AgentSession`, `Conversation`, `VoiceSession`) is an
   `AgentsException?`. `AgentsException.reporting(error)` (`@internal`) is the one mapping: an
   `AgentsException` as it is, anything else a `TransportException` holding it.
 
@@ -255,7 +287,7 @@ Names chosen to not collide with what a Flutter app imports: `StreamUser` (not `
 internal, since Stream Chat exports a `Command`.
 
 Guests: `guestUser(options: GuestOptions(...), store:)` reuses what the `GuestStore` holds
-until a minute before it expires, then asks again with its id and the `refresh_secret` stored
+until its token expires, as Swift, Kotlin and JS do, then asks again with its id and the `refresh_secret` stored
 beside it (`readGuest` and `writeGuest` keep it off the public `Guest`). A secret works once, so
 whatever comes back replaces what was stored; one lost or spent gets a new guest, and two
 renewals at once share one request (`Backend.guests`, by secret). The store is the host's
@@ -275,17 +307,21 @@ by `close()` when the SDK made it) and mints guests itself (`Backend.guest`), wh
 ## Views
 
 The SDK ships no widgets, as Swift and Kotlin ship no views: the call's controls and its video
-are the app's, drawn over `voice.state` and `VoiceState.call`. A conversation is shown with
-Stream Chat's AI components, and
-[`flutter_demo`](../../../examples/voice_agents/flutter_demo) is where that composition lives and
-is kept working. What the router writes is what it renders:
+are the app's, drawn over `voice.isMuted`, `voice.isCameraEnabled`, `voice.failure` and
+`voice.call`, with `voice.agentState` for the glow. A conversation is shown with Stream Chat's AI
+components through `chat`: `aiConversation(session)` (Swift's `AIConversation(session:)`, Kotlin's
+`AIConversationState(session, ...)`; Dart can add no constructor to the components' class), over
+`AgentTransport.open(session)` (Swift's async init, Kotlin's factory) and `AgentMessage`. UI
+actions are not on the components' request yet (as in Swift; Kotlin has `uiAction`), so an app
+sends them through the session, as `flutter_assistant` does. What the router writes is what it
+renders:
 
 - A text session's reply is a message marked `ai_generated`, with `generating` true until done.
 - Its steps are `ai_reasoning` and `ai_tool_call` attachments, in order: `AIMessagePart.parseAll`
   over `(type: attachment.rawType, payload: {'id': attachment.id, ...attachment.extraData})`.
 - A reasoning step stores only its opening. The whole of it comes a window at a time on the
-  `message.updated` events; `LiveReasoning` in `chat` puts it back together, and the demo's
-  `AIMessage.reasoningText` reads it.
+  `message.updated` events; `LiveReasoning` in `chat` puts it back together, and
+  `AgentMessage.reasoningText` reads it.
 - A tool that asks first is answered by an `AIToolApprover` whose `decide` asks
   `session.shownToolCall(messages, id)` for the reply showing the call `awaiting_approval` and
   calls `session.decideShown` with it, or `session.decide` for a call only the session holds.
@@ -304,8 +340,8 @@ is kept working. What the router writes is what it renders:
   Kotlin's do: a call's state lives only in its turn (`ToolCallStep.call`, `Turn.toolCalls`), with
   no session-wide map. `session.turnMessages` gives the channel's message shape (`display_title`,
   progress as `summary` only while it runs, `duration_ms` once finished), and a waiting call asks
-  `backend.user?.id`, not `Session.userId` (the agent's name on the call).
-  `flutter_demo`'s `AgentChat.unkept` shows it.
+  `backend.user?.id`, not `Session.userId` (the agent's name on the call). `AgentTransport` shows
+  it.
 - `said` (a line the agent says as written, a call's greeting) is a finished agent turn; an
   `interrupted` for it with no `synthesis_id` before any `speaking` is taken back out.
 - `AIConversationView` lays the channel out in turns, `ChatComposer` asks and stops, and
@@ -319,8 +355,8 @@ CallConnectOptions(microphone:, camera:, cameraFacingMode: FacingMode.environmen
 speakerDefaultOn: true))` (which creates the call too), `setMicrophoneEnabled`,
 `setCameraEnabled(constraints: CameraConstraints(...))`, `call.leave()`, `dispose()`,
 `call.state.value`, `call.getTrack(...).captureScreenshot()`.
-Results are `Result<T>`; a `Failure` becomes a `CallFailedException` in `VoiceState.failure`, and
-what Stream Video throws a `TransportException` there.
+Results are `Result<T>`; a `Failure` becomes a `CallFailedException` in `VoiceSession.failure`,
+and what Stream Video throws a `TransportException` there.
 
 - A token provider, not a token: `tokenLoader` asks the agents' token function again when the
   token expires an hour in.
@@ -365,7 +401,7 @@ what Stream Video throws a `TransportException` there.
 
 ## Tests
 
-`package:test` in core and chat, `flutter_test` in rtc, all run by `flutter test`. Never mock; assert on state and outputs,
+`package:test` in core and the channel's tests, `flutter_test` in rtc and the transport's, all run by `flutter test`. Never mock; assert on state and outputs,
 never on a call happening.
 
 1. **The state machine**, on real frames, with no network.
@@ -419,12 +455,13 @@ admin page, "Mark as discontinued"), so an app on 0.1.0 is pointed at the one pa
 
 Reject it if it:
 
-- imports Flutter, `dart:io` or a Stream package into `lib/src/core`, or crosses areas other
-  than through `core`'s barrel;
+- imports `dart:io` or a Stream package into `lib/src/core`, Flutter anywhere in it but the
+  device watch, or crosses areas other than through `core`'s barrel;
 - exports generated code, or hand-edits it;
 - adds a method for an operation the spec does not mark `x-client-accessible`;
 - sends a default the caller did not choose;
-- reconnects the socket, or replays `respond`/`tool_result`;
+- resends a command on a reopened socket, but a tool result the router has not settled, or asks
+  a question again beyond the one `interrupted` re-ask;
 - treats an unknown frame as fatal;
 - uses the `StreamVideo` singleton factory;
 - adds a widget to the SDK, rather than leaving it to the app or Stream Chat's AI components;

@@ -1360,6 +1360,207 @@ func bareWords(text string) []string {
 	return out
 }
 
+func (s *FloorSuite) TestShortBargeInStopDeferredUntilExternalSTTWritesWords() {
+	// Agent is speaking; caller says a short 200 ms word ("Stop") and pauses 200 ms.
+	// Chorus rules Stop at the pause before external STT emits any words.
+	// Once external STT delivers "Stop" to Heard, Overheard must fire immediately.
+	s.agent.mu.Lock()
+	s.agent.speaking = true
+	s.agent.mu.Unlock()
+	s.server.mu.Lock()
+	s.server.speakingDecision = `{"answer":"stop","answer_probability":0.99,"options":[],"decide_ms":1,"ruling":{"disposition":"respond","floor":"stop"}}`
+	s.server.mu.Unlock()
+
+	s.say(200, true)
+	s.say(240, false)
+
+	s.Eventually(func() bool {
+		s.transcriber.mu.Lock()
+		defer s.transcriber.mu.Unlock()
+		return len(s.transcriber.stopping) > 0
+	}, 2*time.Second, 10*time.Millisecond, "stop ruling was not deferred while external STT had no words")
+	s.agent.mu.Lock()
+	s.Empty(s.agent.overheard, "must not call Overheard with empty words")
+	s.agent.mu.Unlock()
+
+	s.writes(1, stt.ModeReplacement, "Stop")
+	s.Eventually(func() bool {
+		s.agent.mu.Lock()
+		defer s.agent.mu.Unlock()
+		return len(s.agent.overheard) == 1
+	}, 2*time.Second, 10*time.Millisecond, "deferred Stop was never delivered when external STT wrote words")
+	s.agent.mu.Lock()
+	got := s.agent.overheard[0]
+	s.agent.mu.Unlock()
+	s.Equal("Stop", got.Words)
+	s.Equal(harness.Stop, got.Ruling.Floor)
+}
+
+func (s *FloorSuite) TestDeferredStopWithoutWordsResumesPlayoutWhenUtteranceHitsCap() {
+	// If Chorus rules Stop before external STT writes words and no words ever arrive,
+	// playout must resume when the standing pause hits cap rather than staying muted.
+	resumed := make(chan struct{}, 4)
+	s.agent.mu.Lock()
+	s.agent.speaking = true
+	s.agent.resumedCh = resumed
+	s.agent.mu.Unlock()
+	s.server.mu.Lock()
+	s.server.speakingDecision = `{"answer":"stop","answer_probability":0.99,"options":[],"decide_ms":1,"ruling":{"disposition":"respond","floor":"stop"}}`
+	s.server.mu.Unlock()
+
+	s.say(200, true)
+	s.say(240, false)
+	s.Eventually(func() bool {
+		s.transcriber.mu.Lock()
+		defer s.transcriber.mu.Unlock()
+		return len(s.transcriber.stopping) > 0
+	}, 2*time.Second, 10*time.Millisecond, "stop ruling was not deferred")
+
+	// Advance silence past cap (2500 ms) without writing any words.
+	s.say(2400, false)
+	select {
+	case <-resumed:
+	case <-time.After(2 * time.Second):
+		s.Fail("playout was never resumed when deferred stop hit cap without words")
+	}
+}
+
+func (s *FloorSuite) TestDoubleGiveUpOnSameRunAccumulatesSpentWordsWithoutPhantomTurn() {
+	// Two consecutive cuts that give up waiting for ModeFinal on the same long run must
+	// accumulate spentText ("one two three four five") so a subsequent ModeFinal carrying
+	// no new words does not spawn a phantom duplicate turn.
+	s.settles = false
+	s.say(400, true)
+	s.writes(1, stt.ModeReplacement, "one two three")
+	s.say(240, false)
+	s.Equal("one two three", s.final().Text)
+
+	s.say(400, true)
+	s.writes(1, stt.ModeReplacement, "one two three four five")
+	s.say(240, false)
+	s.Equal("four five", s.final().Text)
+
+	s.writes(1, stt.ModeFinal, "one two three four five")
+	_, came := s.quietUntilFinal(runLead + 300*time.Millisecond)
+	s.False(came, "final with no words past the accumulated spent prefix must not emit a phantom turn")
+}
+
+func (s *FloorSuite) TestLateEmptyFinalOfSpentRunDoesNotHijackNextUtteranceCut() {
+	// After run 1 gave up and set w.spent = 1, a late ModeFinal for run 1 with no new words
+	// must not bind utterance 2's cut (c.run == 0) and close utterance 2 with empty words.
+	w := &spoken{utterance: 1, logger: slog.New(slog.DiscardHandler)}
+	w.heard(stt.Transcript{Utterance: 1, Mode: stt.ModeReplacement, Text: "hello world"})
+	c1, _ := w.end(1, time.Now().Add(-time.Second))
+	w.mu.Lock()
+	w.cut.until = time.Now().Add(-time.Millisecond)
+	cut1 := w.cut
+	w.mu.Unlock()
+	w.giveUp(cut1)
+	s.Equal("hello world", (<-c1).Text)
+
+	// Utterance 2 ends before external STT emits run 2; w.cut has c.run == 0.
+	c2, _ := w.end(2, time.Now())
+
+	// Late ModeFinal for spent run 1 arrives with no new words.
+	w.heard(stt.Transcript{Utterance: 1, Mode: stt.ModeFinal, Text: "hello world"})
+
+	// Utterance 2's cut must still be open for run 2.
+	w.heard(stt.Transcript{Utterance: 2, Mode: stt.ModeFinal, Text: "next turn"})
+	select {
+	case got := <-c2:
+		s.Equal("next turn", got.Text)
+	case <-time.After(time.Second):
+		s.Fail("utterance 2 never received run 2's final")
+	}
+}
+
+func (s *FloorSuite) TestOutOfOrderFinalDoesNotDuplicateEarlierRunOrWipeOpenRun() {
+	// Providers like Muse can start run 2 while run 1 is still unfinalized, then emit run 1's
+	// final. That final must replace run 1 in settled without duplicating it or wiping run 2.
+	w := &spoken{utterance: 1, logger: slog.New(slog.DiscardHandler)}
+	w.heard(stt.Transcript{Utterance: 1, Mode: stt.ModeReplacement, Text: "hello"})
+	w.heard(stt.Transcript{Utterance: 2, Mode: stt.ModeReplacement, Text: "goodbye"})
+	w.heard(stt.Transcript{Utterance: 1, Mode: stt.ModeFinal, Text: "Hello."})
+
+	s.Equal("Hello. goodbye", w.soFar().Text)
+}
+
+func (s *FloorSuite) TestEndDoesNotDeliverEmptySettledWhenPreviousFinalJustLanded() {
+	// When an earlier utterance's ModeFinal arrived after utterance 2's voice stopped
+	// (setting w.finalAt > stopped and clearing w.settled), end() for utterance 2 must wait
+	// for utterance 2's words rather than delivering empty words immediately.
+	w := &spoken{utterance: 2, logger: slog.New(slog.DiscardHandler)}
+	stopped := time.Now().Add(-50 * time.Millisecond)
+	w.mu.Lock()
+	w.finalAt = time.Now()
+	w.mu.Unlock()
+
+	c2, _ := w.end(2, stopped)
+	select {
+	case got := <-c2:
+		s.Failf("end delivered early with empty settled runs", "got %q", got.Text)
+	default:
+	}
+
+	w.heard(stt.Transcript{Utterance: 2, Mode: stt.ModeFinal, Text: "Yes"})
+	select {
+	case got := <-c2:
+		s.Equal("Yes", got.Text)
+	case <-time.After(time.Second):
+		s.Fail("utterance 2 never delivered after run 2 arrived")
+	}
+}
+
+func (s *FloorSuite) TestVoicedFramesDuringTurnEndingPauseCheckArePreservedAsNextUtterance() {
+	// Short speech spoken during the HTTP RTT of a turn-ending pause check must not be
+	// dropped when the check returns ended == true.
+	gate := make(chan struct{})
+	s.server.mu.Lock()
+	s.server.decideGate = gate
+	s.server.mu.Unlock()
+
+	s.say(300, true)
+	s.writes(1, stt.ModeFinal, "Book a flight")
+	s.say(220, false)
+	s.Eventually(func() bool {
+		s.server.mu.Lock()
+		defer s.server.mu.Unlock()
+		return s.server.decideHeld >= 1
+	}, time.Second, 10*time.Millisecond)
+
+	// Caller says a short follow-up during the check's HTTP RTT and stops.
+	s.say(120, true)
+	close(gate)
+
+	first := s.final()
+	s.Equal("Book a flight", first.Text)
+
+	// External STT delivers the follow-up's words; silence after the preserved voiced frames
+	// must run utterance 2's pause check rather than dropping the follow-up.
+	s.writes(2, stt.ModeFinal, "to Paris")
+	s.say(300, false)
+	second := s.final()
+	s.Equal("to Paris", second.Text)
+}
+
+func (s *FloorSuite) TestSteppingAsideCancelsPendingCutWithoutDuplicateFinal() {
+	// When the floor steps aside while a cut is active, the pending cut must be cancelled so
+	// giveUp cannot later emit a duplicate final after Heard hands transcripts to the caller.
+	w := s.transcriber.words
+	w.heard(stt.Transcript{Utterance: 1, Mode: stt.ModeReplacement, Text: "pending words"})
+	said, _ := w.end(1, time.Now())
+
+	s.transcriber.checked(fmt.Errorf("server down: %w", ErrUnsupported), pauseDeadline(), stt.Participant{ID: "p"})
+	s.False(s.transcriber.Active(), "floor should have stepped aside")
+
+	select {
+	case got := <-said:
+		s.Empty(got.Text, "stepping aside must cancel the pending cut with empty words")
+	case <-time.After(time.Second):
+		s.Fail("pending cut was not cancelled on step-aside")
+	}
+}
+
 func TestPastWords(t *testing.T) {
 	cases := []struct{ text, said, want string }{
 		{"A table for two.", "a table for two", ""},
@@ -1370,6 +1571,7 @@ func TestPastWords(t *testing.T) {
 		{"What time do you open?", "wh", "What time do you open?"},
 		{"What time do you open?", "what", "time do you open?"},
 		{"by the window", "", "by the window"},
+		{"hello — world", "hello —", "world"},
 	}
 	for _, test := range cases {
 		if got := pastWords(test.text, test.said); got != test.want {

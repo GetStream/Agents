@@ -1593,5 +1593,58 @@ void main() {
 
       expect(call.argumentValues, isEmpty);
     });
+    group('a socket opened again after missing frames', () {
+      final writing = const Conversation()
+          .apply(frame('{"type":"responding","turn_id":"t1","prompt":"hi"}'))
+          .apply(frame('{"type":"response_delta","turn_id":"t1","text":"Nine"}'));
+
+      test('finishes the reply it missed the end of once its question is settled', () {
+        final resumed = writing.apply(
+          frame(
+            '{"type":"resumed","cursor":"c1","complete":false,'
+            '"command":{"request_id":"m1","state":"interrupted"}}',
+          ),
+        );
+
+        expect((resumed.turns.single.isDone, resumed.state), (true, ConversationState.idle));
+      });
+
+      test('finishes the reply it missed the end of when no question is named', () {
+        final resumed = writing.apply(frame('{"type":"resumed","cursor":"c1","complete":false}'));
+
+        expect((resumed.turns.single.isDone, resumed.state), (true, ConversationState.idle));
+      });
+
+      test('leaves a reply whose question is still being answered to carry on', () {
+        final resumed = writing.apply(
+          frame(
+            '{"type":"resumed","cursor":"c1","complete":false,'
+            '"command":{"request_id":"m1","state":"running"}}',
+          ),
+        );
+
+        expect(resumed, writing);
+      });
+
+      test('leaves the reply as it was when nothing was missed', () {
+        final resumed = writing.apply(frame('{"type":"resumed","cursor":"c1","complete":true}'));
+
+        expect(resumed, writing);
+      });
+
+      test('lets go of the skills a restarted router lost', () {
+        final working = const Conversation().apply(
+          frame('{"type":"delegated","task_id":"k1","skill":"research"}'),
+        );
+
+        final resumed = working.apply(frame('{"type":"resumed","cursor":"c1","complete":false}'));
+        final answered = resumed
+            .apply(frame('{"type":"responding","turn_id":"t2"}'))
+            .apply(frame('{"type":"responded","turn_id":"t2","text":"Done."}'));
+
+        // Between replies, a skill still running would show.
+        expect(answered.state, ConversationState.idle);
+      });
+    });
   });
 }

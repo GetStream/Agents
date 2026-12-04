@@ -25,11 +25,12 @@ It has three parts, all behind one import:
 | Part | What it adds |
 | --- | --- |
 | core | The API client, the session socket, and the conversation as state an app can render. |
-| chat | The Stream Chat channel a conversation is kept in, on one shared client. |
+| chat | The Stream Chat channel a conversation is kept in, on one shared client, and the transport that shows it with Stream Chat's AI components in one call. |
 | rtc | Joining the agent's call over Stream Video, so the conversation can be spoken. |
 
-It ships no conversation views. To show a conversation, use Stream Chat's AI components,
-[`stream_chat_flutter_ai`](https://pub.dev/packages/stream_chat_flutter_ai).
+It ships no conversation views. A conversation shows with Stream Chat's AI components,
+[`stream_chat_flutter_ai`](https://pub.dev/packages/stream_chat_flutter_ai), and
+`aiConversation(session)` connects them to a session.
 
 ## Getting Started
 
@@ -115,6 +116,13 @@ StreamBuilder<Conversation>(
 );
 ```
 
+A socket that drops is opened again by itself, carrying on after the last event it read, and so
+is one gone quiet, a phone that lost or changed its network, and one let go after 10 seconds in
+the background. Meanwhile `session.isConnected` is false and `session.failure` null, and the
+transcript, `events()` and the tools carry on once it is back. Both are `LiveValue`s: show
+"reconnecting" while `isConnected` is false with no failure, and why it stopped when `failure`
+is set, which happens only when the router refuses the socket for good.
+
 ### Give the agent a tool that runs on the device
 
 ```dart
@@ -175,6 +183,34 @@ await session.removeTool('reserve_table');
 
 A name the session already has is refused: remove it first, then add the new tool.
 
+## Showing the conversation
+
+`aiConversation(session)` makes the `AIConversation` of a session for Stream Chat's AI
+components: the messages as the router keeps them, each reply with its steps and the whole of
+its thinking, what the agent is doing while it works, and what the person asks sent to the
+session, photos included. It opens the session's channel first, and throws if it can't.
+
+```dart
+final conversation = await aiConversation(session);
+
+Column(
+  children: [
+    Expanded(child: AIConversationView.conversation(conversation: conversation)),
+    ChatComposer.conversation(conversation: conversation),
+  ],
+);
+```
+
+Dispose of the conversation when the screen goes; closing the session stays yours. Replies are
+rated, not written again or edited, since the router can't rewind a conversation. `signIn:` opens
+a connector's sign-in page and says whether the person connected their account; without it, the
+person is not offered to sign in.
+
+An incognito session shows from its socket, gone once it closes. To set the conversation up
+further, make it from `AgentTransport.open(session)` yourself, with `transport.approver()` as its
+approver. `AgentTransport.images(files)` makes the photos a question is asked with, for an app
+that asks the session itself.
+
 ## Keeping the conversation in Stream Chat
 
 A text or voice session is kept in a Stream Chat channel unless it is incognito.
@@ -210,7 +246,7 @@ Asking an incognito session for its channel throws a `ConfigurationException`, s
 none.
 
 Show an incognito session from its socket instead: `session.turnMessages` is the conversation in
-the channel's shape. Read it again whenever `conversation`, `approvals` or `connection` changes:
+the channel's shape. Read it again whenever `conversation`, `approvals` or `isConnected` changes:
 
 ```dart
 final session = await agents.agent('support').chat(const SessionOptions(incognito: true));
@@ -246,11 +282,14 @@ final voice = await VoiceSession.start(agents, agent: 'support');
 await voice.join();
 ```
 
-`voice.state` is a `LiveValue<VoiceState>`: whether the device is muted, whether the camera is
-on, and why joining failed. The app draws the call's controls over it, with `setMuted`,
-`setCameraEnabled` and `end`. `voice.session` is the `AgentSession`, with the same transcript as a
-written conversation. To show the agent while it talks, use `AIVoiceGlowView` or
-`AIVoiceWaveView` from `stream_chat_flutter_ai`.
+`voice.call`, `voice.isMuted`, `voice.isCameraEnabled` and `voice.failure` are `LiveValue`s: the
+call once joined, whether the device is muted, whether the camera is on, and why joining or a
+change failed. The app draws the call's controls over them, with `setMuted`, `setCameraEnabled`
+and `end`.
+`voice.session` is the `AgentSession`, with the same transcript as a written conversation. To show
+the agent while it talks, use `AIVoiceGlowView` or `AIVoiceWaveView` from `stream_chat_flutter_ai`,
+with `voice.agentState`: connecting until this device has joined, then speaking, listening or
+thinking.
 
 A chat moved onto its call with `session.startVoice()` joins it on the chat's own session, so
 its tools and approvals stay on one socket:
@@ -273,7 +312,7 @@ await voice.join(camera: true); // or later: await voice.setCameraEnabled(true);
 
 With the camera on, when the agent's vision skill asks what the camera shows, the session
 answers with pictures of the call's own video, taken then, as JPEGs. Nothing is taken until the
-agent asks. To show the video, render the participants of `voice.state.value.call` with
+agent asks. To show the video, render the participants of `voice.call.value` with
 `stream_video_flutter`.
 
 ### The Stream Video client
@@ -302,7 +341,7 @@ a new token keeps it. The app's own is left alone.
 - `Sessions`, `Responses` - past conversations and their turns
 - `SessionOptions` - tools, memory, time zone, incognito and the other settings for a session
 - `LiveReasoning` - an agent's reasoning, put back together from the channel's live updates
-- `VoiceSession`, `VoiceState` - the call and its state
+- `VoiceSession` - the call, and its state as `LiveValue`s
 - `AgentsException` - what a failed call throws: `RouterException`, `TransportException` and
   the others, and the `FellBehindException` a listener of `events()` gets when it falls behind
 

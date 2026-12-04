@@ -59,17 +59,24 @@ func (a *Agent) withoutEcho(transcript stt.Transcript) (string, int) {
 		return transcript.Text, 0
 	}
 	a.mu.Lock()
-	from, to := a.voiceOut.from, a.voiceOut.to
-	said := a.saying + " " + lastAssistantSaid(a.history)
+	from, to, before := a.voiceOut.from, a.voiceOut.to, a.voiceOut.before
+	last := lastAssistantSaid(a.history)
+	if last == "" {
+		last = a.opened
+	}
+	said := a.saying + " " + a.lastInterrupted + " " + last
 	a.mu.Unlock()
-	if to.IsZero() {
+	if to.IsZero() && before[1].IsZero() {
 		return transcript.Text, 0
 	}
 	// The audio the words are of ended as the transcriber began writing them, and began, the
 	// transcriber's lead ahead of the voice included, as long before as it lasts.
 	ended := time.Now().Add(-time.Duration(transcript.ProcessingTimeMs * float64(time.Millisecond)))
 	began := ended.Add(-time.Duration(transcript.AudioDurationMs * float64(time.Millisecond)))
-	if ended.Before(from) || began.After(to.Add(echoDelay)) {
+	overlaps := func(start, end time.Time) bool {
+		return !end.IsZero() && !ended.Before(start) && !began.After(end.Add(echoDelay))
+	}
+	if !overlaps(from, to) && !overlaps(before[0], before[1]) {
 		return transcript.Text, 0
 	}
 	return echoed(transcript.Text, said)
@@ -89,6 +96,49 @@ func (a *Agent) droppingEcho(transcript stt.Transcript, who string) (string, boo
 	heard := strings.TrimSpace(left) != ""
 	echoes.WithLabelValues(strconv.FormatBool(heard)).Inc()
 	return left, heard
+}
+
+// isShortEchoPrefix reports whether text is a 2-word contiguous substring of what the agent
+// is saying (with no explicit barge-in word from interruptsAlone) inside the active voiceOut
+// echo window. On speakerphone lines, STT builds echo word by word: 1-word partials are
+// blocked by takesFloor and 3+-word partials are stripped by droppingEcho (echoWords = 3),
+// leaving 2-word echo prefixes able to self-interrupt Overheard before the 3rd word arrives.
+func (a *Agent) isShortEchoPrefix(transcript stt.Transcript, text string) bool {
+	heard := echoTokens(text)
+	if len(heard) != echoWords-1 {
+		return false
+	}
+	for _, w := range heard {
+		if interruptsAlone[w] {
+			return false
+		}
+	}
+	a.mu.Lock()
+	from, to, before := a.voiceOut.from, a.voiceOut.to, a.voiceOut.before
+	last := lastAssistantSaid(a.history)
+	if last == "" {
+		last = a.opened
+	}
+	said := a.saying + " " + a.lastInterrupted + " " + last
+	a.mu.Unlock()
+	if to.IsZero() && before[1].IsZero() {
+		return false
+	}
+	ended := time.Now().Add(-time.Duration(transcript.ProcessingTimeMs * float64(time.Millisecond)))
+	began := ended.Add(-time.Duration(transcript.AudioDurationMs * float64(time.Millisecond)))
+	overlaps := func(start, end time.Time) bool {
+		return !end.IsZero() && !ended.Before(start) && !began.After(end.Add(echoDelay))
+	}
+	if !overlaps(from, to) && !overlaps(before[0], before[1]) {
+		return false
+	}
+	spoken := echoTokens(said)
+	for i := 0; i+1 < len(spoken); i++ {
+		if spoken[i] == heard[0] && spoken[i+1] == heard[1] {
+			return true
+		}
+	}
+	return false
 }
 
 // echoed is text without the agent's words heard back in it, and how many of them there
@@ -199,9 +249,11 @@ func moreThanMurmurs(text string) bool {
 // hyphenated one, and one of one or two digits standing alone ("24 degrees" is the voice's
 // "twenty four degrees"). A longer number is left as written: the voice reads a year, a price
 // or a code each its own way.
+var echoSeparators = strings.NewReplacer("-", " ", "—", " ", "–", " ", "/", " ")
+
 func echoTokens(text string) []string {
 	var tokens []string
-	for _, field := range strings.Fields(strings.ReplaceAll(text, "-", " ")) {
+	for _, field := range strings.Fields(echoSeparators.Replace(text)) {
 		if said, ok := numberSaid(strings.TrimFunc(field, notLetterOrDigit)); ok {
 			tokens = append(tokens, said...)
 			continue

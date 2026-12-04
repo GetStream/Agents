@@ -118,6 +118,15 @@ const (
 	APIKeyIDHeader        = "X-Stream-Api-Key-Id"
 	TierHeader            = "X-Stream-Organization-Tier"
 	UsageCategoriesHeader = "X-Stream-Usage-Categories"
+	// KYCHeader carries whether the organization passed identity verification: the proxy
+	// sends "verified" or "not-verified". The router does not read it in APIKey mode.
+	KYCHeader = "X-Stream-Organization-KYC"
+)
+
+// The KYCHeader values: an organization that passed identity verification, and one that has not.
+const (
+	KYCVerified    = "verified"
+	KYCNotVerified = "not-verified"
 )
 
 // NoAuthKey is the key every request in NoAuth mode is recorded under, since none is presented.
@@ -223,6 +232,10 @@ type Principal struct {
 	// OrganizationTier is the organization's tier as the proxy named it. Empty in every other
 	// mode, where the organization's last known tier applies.
 	OrganizationTier string
+	// OrganizationKYC is the value of KYCHeader, "verified" or "not-verified". A proxy that
+	// declares kinds and sends no header gives "not-verified". It is empty in every mode that
+	// does not read the header.
+	OrganizationKYC string
 	// Levels is which sorts of end user the app its key resolved to turns away. Zero in every
 	// other mode, where no app is resolved.
 	Levels Levels
@@ -398,8 +411,9 @@ func (p proxied) Authenticate(_ context.Context, r *http.Request) (Principal, er
 	if named == "" && (!p.declares || kind == KindServer) {
 		named = strings.TrimSpace(r.URL.Query().Get(UserParam))
 	}
-	// The key, the tier and the categories are believed as the app id is: the proxy writes
-	// them for the caller it authenticated and deletes a caller's own.
+	// The key, the tier, the KYC state and the categories are trusted the same way as the app
+	// id: the proxy sets them for the caller it authenticated and removes any copy the caller
+	// sent.
 	categories, err := headerCategories(r)
 	if err != nil {
 		return Principal{OrganizationID: strings.TrimSpace(r.Header.Get(OrganizationHeader)), AppID: app,
@@ -413,10 +427,16 @@ func (p proxied) Authenticate(_ context.Context, r *http.Request) (Principal, er
 		ServerSide:       kind == KindServer,
 		APIKey:           strings.TrimSpace(r.Header.Get(APIKeyIDHeader)),
 		OrganizationTier: strings.TrimSpace(r.Header.Get(TierHeader)),
+		OrganizationKYC:  strings.TrimSpace(r.Header.Get(KYCHeader)),
 		UsageCategories:  categories,
 	}
 	if principal.ServerSide {
 		principal.Email = strings.TrimSpace(r.Header.Get(EmailHeader))
+	}
+	// A gateway that declares kinds but sends no KYC is older than the header, so the
+	// organization is taken as not verified rather than let it buy numbers unchecked.
+	if principal.OrganizationKYC == "" && p.declares {
+		principal.OrganizationKYC = KYCNotVerified
 	}
 	return principal, nil
 }

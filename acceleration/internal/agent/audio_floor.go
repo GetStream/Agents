@@ -543,6 +543,12 @@ func (p pauseAsker) Overheard(participant stt.Participant, ruled audiofloor.Rule
 		a.resumePlayout()
 		return
 	}
+	if a.isShortEchoPrefix(transcriptOf(participant, ruled), left) {
+		a.logger.Debug("a check over the agent ruled on a two-word echo prefix, waiting for more words",
+			"participant", participant.ID, "text", left, "floor", ruled.Ruling.Floor)
+		a.resumePlayout()
+		return
+	}
 	state := a.floor()
 	if state.Quiet && state.Speaking != "" && a.speechPending() {
 		state.Quiet = false
