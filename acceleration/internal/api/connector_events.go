@@ -76,9 +76,8 @@ func ConnectorEventSecrets(getenv func(string) string) EventSecretLookup {
 // ChannelBridge moves messages between external threads and their thread channels
 // (internal/channelbridge, whose AGENTS.md has the rules).
 // Deliver takes the messages a verified inbound request carried, and says whether an agent answers
-// at least one of them.
-// MarkInbound takes the messages the request carried that the manifest does not read, and records
-// that their person wrote.
+// at least one of them. It also takes the messages the request carried that the manifest does not
+// read, and records that their person wrote.
 // Reachable says whether a reply on a thread would go out now, and whether only a template would.
 // It calls bindings only when it needs the agent's bindings to decide.
 // Hold keeps the reply to a command from being sent, so the caller sends it itself.
@@ -86,8 +85,7 @@ func ConnectorEventSecrets(getenv func(string) string) EventSecretLookup {
 // Replies do not pass here: the conversation on a thread channel hands its finished replies to the
 // bridge itself (conversation.Service.OnFinishedReply).
 type ChannelBridge interface {
-	Deliver(ctx context.Context, app store.ConnectorOAuthClient, messages []core.InboundMessage, unanswered *eventforward.Event) (answered bool, err error)
-	MarkInbound(ctx context.Context, app store.ConnectorOAuthClient, messages []core.InboundMessage) error
+	Deliver(ctx context.Context, app store.ConnectorOAuthClient, messages, unread []core.InboundMessage, unanswered *eventforward.Event) (answered bool, err error)
 	Reachable(ctx context.Context, thread store.ChannelThread, bindings func(context.Context) ([]store.ConnectorBinding, error)) (templateOnly bool, err error)
 	Hold(commandID string) (<-chan conversation.FinishedReply, func())
 	Send(reply conversation.FinishedReply) error
@@ -99,16 +97,12 @@ type droppingBridge struct {
 	logger *slog.Logger
 }
 
-func (b droppingBridge) Deliver(_ context.Context, _ store.ConnectorOAuthClient, messages []core.InboundMessage, _ *eventforward.Event) (bool, error) {
+func (b droppingBridge) Deliver(_ context.Context, _ store.ConnectorOAuthClient, messages, _ []core.InboundMessage, _ *eventforward.Event) (bool, error) {
 	if len(messages) > 0 {
 		b.logger.Info("dropped inbound connector messages: no channel bridge",
 			"connector", messages[0].ConnectorID, "messages", len(messages))
 	}
 	return false, nil
-}
-
-func (b droppingBridge) MarkInbound(context.Context, store.ConnectorOAuthClient, []core.InboundMessage) error {
-	return nil
 }
 
 func (b droppingBridge) Reachable(context.Context, store.ChannelThread, func(context.Context) ([]store.ConnectorBinding, error)) (bool, error) {
@@ -311,8 +305,8 @@ func readConnectorEvent(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
 //	a challenge                                     200 text/plain, the challenge
 //	each message the manifest skipped -> a debug line naming the rule
 //	each signal -> the connections of its account -> Resolver.Revoke, with when it ended
-//	the messages -> ChannelBridge.Deliver, with app
-//	the messages the manifest does not read -> ChannelBridge.MarkInbound, with app
+//	the messages, and the ones the manifest does not read -> ChannelBridge.Deliver, with app: it queues
+//	  the messages, then records that their people wrote (the unread ones and the ones it drops)
 //	  none, none skipped and no signal -> an info line
 //	a provider app's delivery -> eventforward.Forwarder.Enqueue, queued for the customer's event
 //	  destinations, handled when a signal or an answered message was in it
@@ -377,24 +371,17 @@ func (s *Server) receiveEvent(w http.ResponseWriter, r *http.Request, body []byt
 		s.logger.Info("a connector event carried no message", "connector", manifest.ID,
 			"provider_app", app.ProviderAppID, "app_id", app.CustomerID)
 	}
-	if len(event.Messages) > 0 {
+	if len(event.Messages) > 0 || len(event.Unread) > 0 {
 		var unanswered *eventforward.Event
 		if forwarding && !handled {
 			unanswered = &forward
 		}
-		answered, err := s.channelBridge.Deliver(r.Context(), app, event.Messages, unanswered)
+		answered, err := s.channelBridge.Deliver(r.Context(), app, event.Messages, event.Unread, unanswered)
 		if err != nil {
 			writeFailure(w, r, err)
 			return
 		}
 		handled = handled || answered
-	}
-	// After Deliver, so a window the store cannot record answers 500 only after the other people's
-	// messages of the same delivery are queued (Meta batches several people into one delivery).
-	// Before the forward's Enqueue, so a 500 queues nothing for the destinations that the retry then queues again.
-	if err := s.channelBridge.MarkInbound(r.Context(), app, event.Unread); err != nil {
-		writeFailure(w, r, err)
-		return
 	}
 	if forwarding {
 		forward.Handled = handled

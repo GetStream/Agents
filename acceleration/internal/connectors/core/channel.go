@@ -449,7 +449,7 @@ type ChannelEvent struct {
 	Skipped []string
 	// Unread are the messages skipped only for their kind, such as a WhatsApp voice note, that
 	// name their author, id, provider unit and thread key. They have no text. A person still wrote
-	// them, and WhatsApp's reply window opens on any message (channelbridge.MarkInbound).
+	// them, and WhatsApp's reply window opens on any message (channelbridge.Bridge.Deliver).
 	Unread []InboundMessage
 }
 
