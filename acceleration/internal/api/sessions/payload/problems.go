@@ -148,20 +148,23 @@ func refuseDeviceIdentity(ctx context.Context, r *CreateSessionRequest) (apierr.
 	return apierr.APIError{}, false
 }
 
-// callProblems is what is wrong with the call a backend's request names. A device may not send call at all, and
-// Huma runs Resolve before the server-side field check, so a device is left to that check's 403 rather than told
-// how to fix a call it could never send.
+// callProblems lists what is wrong with the call in a backend's request. It skips a device's request, because a
+// device may not send call at all and Huma runs Resolve before the server-side field check: the device should get
+// that check's 403, not advice on how to fix the call.
 func callProblems(ctx context.Context, r *CreateSessionRequest, prefix *huma.PathBuffer) []error {
 	if r.Call == nil || !reqctx.ServerSideFrom(ctx) {
 		return nil
 	}
-	if r.Phone != nil {
-		return []error{fielderr.Invalid(prefix, "call", "cannot be sent with phone: leave call out of a phone session", nil)}
+	var problem string
+	switch {
+	case r.Phone != nil:
+		problem = "cannot be sent with phone: leave call out of a phone session"
+	case !schema.Value(r.StartVoice):
+		problem = "needs start_voice set to true"
+	default:
+		return nil
 	}
-	if !schema.Value(r.StartVoice) {
-		return []error{fielderr.Invalid(prefix, "call", "needs start_voice set to true", nil)}
-	}
-	return nil
+	return []error{fielderr.Invalid(prefix, "call", problem, nil)}
 }
 
 // callAgentID is the call id a voice session is keyed under as its agent id, when it names no
