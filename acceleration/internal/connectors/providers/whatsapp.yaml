@@ -6,7 +6,7 @@
 # system-user access token. STOP, START and HELP are kept from the agent by the bridge
 # (channelbridge.keywords): Meta answers none of them itself. Text messages, and the caption of
 # a photo, a video or a document as its text (revision 2), and a photo itself, with or without
-# a caption (revision 3), and a tap on a quick-reply button of a template (revision 4); Meta's
+# a caption (revision 3), and a tap on a quick-reply button of a template (revision 5); Meta's
 # Tech Provider with Embedded Signup is a later ticket.
 # internal/channels/whatsapp.go is where it started.
 # Meta's pages, opened October 8, 2026:
@@ -28,9 +28,11 @@ id: whatsapp
 # caption as their text (also).
 # Revision 3 (AI-2740): a photo's file is read too, by its id (also[0].media, media_lookup), so
 # a photo without a caption is read as well.
-# Revision 4 (AI-4559): an optional waba_id input, and a tap on a quick-reply button is read,
-# with the button's text as its text (AI-4589).
-revision: 4
+# Revision 5 (AI-4559): an optional waba_id input, and a tap on a quick-reply button is read,
+# with the button's text as its text (AI-4589). There is no revision 4 of this file: another
+# branch had already stored a different revision 4 in the shared database, and the seeder refuses
+# a revision that is stored with other content.
+revision: 5
 name: WhatsApp
 category: Communication
 description: Answer people on WhatsApp from the customer's own business number.

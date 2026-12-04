@@ -60,7 +60,7 @@ func (s *WhatsAppSuite) TestTextMessagesAndAPhotoWithoutACaptionAreRead() {
 // Revision 3 (AI-2740) reads a photo with its file, by its id and mime type, with or without
 // a caption, in a batch of every kind Meta's webhook reference shows
 // (core/testdata/recorded/whatsapp.kinds.json); a video and a document with a caption are read
-// by it alone, with no file, as on revision 2. Revision 4 reads a tap on a quick-reply button by
+// by it alone, with no file, as on revision 2. Revision 5 reads a tap on a quick-reply button by
 // its label. A video and a document with no caption, a sticker (an image/webp file of another
 // type), a reaction, audio, location, interactive reply, an unsupported message and the
 // statuses are not read.
@@ -143,9 +143,9 @@ func (s *WhatsAppSuite) tap(button any) []byte {
 // test there (TestAPhotoIsReadByItsCaptionAndNothingElseNew), with no file. The old build is
 // this rule without kind media and without media_lookup.
 func (s *WhatsAppSuite) TestABuildWithoutKindMediaReadsRevision3AsRevision2() {
-	// Revision 4 added the button kind, the last also entry; without it the channel block is
+	// Revision 5 added the button kind, the last also entry; without it the channel block is
 	// revision 3's.
-	s.Require().Equal(4, s.manifest.Revision)
+	s.Require().Equal(5, s.manifest.Revision)
 	older := *s.manifest.Channel
 	last := older.Messages.Also[len(older.Messages.Also)-1]
 	s.Require().Equal(map[string]string{"$.entry[*].changes[*].value.messages[*].type": "button"}, last.Match)
@@ -206,10 +206,10 @@ func (s *WhatsAppSuite) messagesOf(read core.ChannelEvent) [][]string {
 	return got
 }
 
-// A build before also (a rollback) reads a stored revision 2, 3 or 4 as revision 1: encoding/json
+// A build before also (a rollback) reads a stored revision 2, 3 or 5 as revision 1: encoding/json
 // drops the also key it does not know from the stored row, and the rule left reads the two
 // text messages alone, as base did, and no tap. The old build is this rule without Also.
-func (s *WhatsAppSuite) TestABuildWithoutAlsoReadsRevision4AsRevision1() {
+func (s *WhatsAppSuite) TestABuildWithoutAlsoReadsRevision5AsRevision1() {
 	s.Require().NotEmpty(s.manifest.Channel.Messages.Also)
 	older := *s.manifest.Channel
 	older.Messages.Also = nil
@@ -246,11 +246,11 @@ func (s *WhatsAppSuite) TestTheEventsURLAnswersMetasHandshake() {
 	s.Equal(core.SecretProviderApp, s.manifest.Channel.Verifier.Secret)
 }
 
-// Revision 4 takes the WhatsApp Business Account's id beside the number, or no id at all. The
+// Revision 5 takes the WhatsApp Business Account's id beside the number, or no id at all. The
 // account id stays the number either way, so the bridge finds the same connection for an
 // event to that number.
-func (s *WhatsAppSuite) TestRevision4TakesAWABAIDOrNone() {
-	s.Equal(4, s.manifest.Revision)
+func (s *WhatsAppSuite) TestRevision5TakesAWABAIDOrNone() {
+	s.Equal(5, s.manifest.Revision)
 
 	without, err := s.manifest.Resolve("bearer", map[string]string{"phone_number_id": "200000000000001"}, nil)
 	s.Require().NoError(err)
