@@ -206,6 +206,17 @@ func (s *OutcomeSuite) TestAPlacedCallsCallbacksGoToTheRegionsOwnURL() {
 		s.vendor.dialed.AnswerURL)
 }
 
+// With no URL of the region's own, the callbacks go to the public URL, and the slash an operator
+// typed at its end is not doubled in front of the path.
+func (s *OutcomeSuite) TestThePublicURLsTrailingSlashIsNotDoubledInTheStatusURL() {
+	s.build(s.vendor, "https://router.example/")
+
+	s.place()
+
+	s.True(strings.HasPrefix(s.vendor.dialed.StatusURL, "https://router.example/v1/phone/status/"),
+		s.vendor.dialed.StatusURL)
+}
+
 func (s *OutcomeSuite) TestWithoutAPublicURLNoStatusURLIsSent() {
 	s.build(s.vendor, "")
 
