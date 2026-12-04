@@ -59,7 +59,7 @@ The chat runs on the agent's own model, as a call does: which model a session ru
 backend's to choose, and the router refuses a device that names one. Web search needs one of `EXA_API_KEY`, `TAVILY_API_KEY` or `PERPLEXITY_API_KEY`.
 Stream Chat is on `https://stream-io-repo.com` rather than Maven Central, which
 `settings.gradle.kts` adds. The sign-in card and `AIConversation`'s `contentPadding` need 7.17.0
-or newer, generated UI replies 7.18.0, and `AIConversationState` 7.19.0: `stream-chat-android-ai-compose`,
+or newer, generated UI replies 7.18.0, `AIConversationState` 7.19.0, and `follow` 7.23.0: `stream-chat-android-ai-compose`,
 `stream-chat-android-ai-a2ui` and `stream-chat-android-ai-openui` all take `streamChatAi` in
 `gradle/libs.versions.toml`.
 

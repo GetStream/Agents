@@ -21,6 +21,7 @@ import io.getstream.result.call.Call
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -138,12 +139,16 @@ public class AgentTransport internal constructor(
         }
     }
 
-    override fun connect(feed: AIConversationFeed<AgentMessage>) {
+    /**
+     * Tells [feed] the conversation until the state's scope is cancelled: the channel's messages,
+     * or an incognito session's turns, whether there are older ones, and what the agent is doing.
+     */
+    override suspend fun follow(feed: AIConversationFeed<AgentMessage>): Unit = coroutineScope {
         // The channel's messages, oldest first, each reply with the whole of its thinking and,
         // while it is written, the UI the socket streamed for it. A new list each time more
         // thinking or UI arrives, so the conversation redraws it. An incognito session's are its
         // turns.
-        scope.launch {
+        launch {
             val messages = if (channel == null) {
                 session.turnMessages.map { messages -> messages.map(::AgentMessage) }
             } else {
@@ -154,26 +159,26 @@ public class AgentTransport internal constructor(
                     messages.map { AgentMessage(it, reasoning, versions[it.id] ?: 0, live[it.id]) }
                 }
             }
-            messages.collect { if (feed.isConnected) feed.update(messages = it) }
+            messages.collect { feed.update(messages = it) }
         }
         if (channel != null) {
-            scope.launch {
+            launch {
                 session.conversation.collect { conversation ->
                     if (liveUi.observe(conversation)) streamed.update { it + 1 }
                 }
             }
-            scope.launch {
+            launch {
                 channel.flatMapLatest { it?.endOfOlderMessages?.map { end -> !end } ?: flowOf(false) }
-                    .collect { if (feed.isConnected) feed.update(hasOlderMessages = it) }
+                    .collect { feed.update(hasOlderMessages = it) }
             }
         }
         // What the agent is doing, from the session's socket. A reply that fails ends with nothing
         // written to the channel; only the socket says so, as an error of the model's.
-        scope.launch {
+        launch {
             val unanswered = session.events().scan(false) { unanswered, event -> unanswered.after(event) }
             combine(session.conversation, unanswered) { conversation, failed ->
                 if (failed) AIAgentActivity(AIAgentActivity.State.Error) else conversation.state.activity
-            }.distinctUntilChanged().collect { if (feed.isConnected) feed.update(activity = it) }
+            }.distinctUntilChanged().collect { feed.update(activity = it) }
         }
     }
 

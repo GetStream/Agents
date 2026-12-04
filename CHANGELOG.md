@@ -41,6 +41,8 @@ Column {
 
 `AgentEvent.error` reads an `error` event as an `AgentEvent.Error`: the part of the agent that failed as an `AgentEvent.ErrorContext` (`Llm`, `Sts`, `Stt`, `Tts`, `Edge`, `Flow`, `Compaction`, `Tool`, `Command`, `Dispatch`, or `Unnamed` when the router names none), the router's `code` and its `message`. A part the router names after this SDK shipped keeps its name in `ErrorContext.wire`, so a `when` over it needs an `else`. It is null for any other event, and `event.string("context")` still reads the field as it came.
 
+`stream-agents-android-core` now depends on `stream-chat-android-ai-compose` 7.23.0, and `AgentTransport` overrides `follow(feed)` rather than the deprecated `connect(feed)`: a transport that wraps it calls `follow`.
+
 ### Server SDKs: the dispatch worker logs what it does
 
 A worker hosting tools says which ones it runs as it starts (`running tool dispatch for tools: [weather_lookup]`), warns of a tool that fails and of a call of a tool it does not run, and every minute that saw calls sums them up: `so far handled 10 tool calls: 42 ms average, 180 ms p99, 90% success rate, 1 error`. It sums up once more as it stops. The average is over every call, the p99 over the latest 1,000, and a call the router cancelled is not counted. It is on by default, writing to standard error, and set on the client in each SDK's own way:

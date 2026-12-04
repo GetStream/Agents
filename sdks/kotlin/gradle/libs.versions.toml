@@ -8,7 +8,7 @@ okhttp = "5.5.0"
 stream-video = "1.34.0"
 stream-chat = "7.18.0"
 # Stream Chat's AI components, which the conversation's transport is for. They need no Stream Chat client.
-stream-chat-ai = "7.19.0"
+stream-chat-ai = "7.23.0"
 # What Stream Chat 7.18.0 brings at runtime, so this adds no version an app did not have.
 lifecycle = "2.8.7"
 binary-compatibility-validator = "0.18.2"

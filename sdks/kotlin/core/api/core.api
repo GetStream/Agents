@@ -426,6 +426,7 @@ public final class io/getstream/agents/android/core/AgentTransport : io/getstrea
 	public static synthetic fun approver$default (Lio/getstream/agents/android/core/AgentTransport;Lkotlin/jvm/functions/Function2;ILjava/lang/Object;)Lio/getstream/chat/android/ai/compose/ui/component/AIToolApprover;
 	public fun connect (Lio/getstream/chat/android/ai/compose/conversation/AIConversationFeed;)V
 	public final fun decide (Lio/getstream/chat/android/ai/compose/parts/AIToolCallPart;ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun follow (Lio/getstream/chat/android/ai/compose/conversation/AIConversationFeed;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun getSession ()Lio/getstream/agents/android/core/AgentSession;
 	public fun loadOlderMessages (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun rate (Lio/getstream/agents/android/core/AgentMessage;Lio/getstream/chat/android/ai/compose/conversation/AIMessageRating;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;

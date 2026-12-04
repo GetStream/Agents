@@ -19,7 +19,6 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.launch
 
 /**
  * The SDK's [AgentTransport] for a conversation that may have no session yet.
@@ -43,8 +42,8 @@ class ConversationTransport(
     /** Starts the session, or waits for the one starting. Throws when it cannot start. */
     suspend fun open(): AgentSession = transport().session
 
-    override fun connect(feed: AIConversationFeed<AgentMessage>) {
-        scope.launch { opened.filterNotNull().first().connect(feed) }
+    override suspend fun follow(feed: AIConversationFeed<AgentMessage>) {
+        opened.filterNotNull().first().follow(feed)
     }
 
     override suspend fun send(request: AIConversationRequest<AgentMessage>) {
