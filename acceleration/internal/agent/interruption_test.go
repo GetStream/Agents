@@ -12,8 +12,10 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sts"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stsrouter"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 )
 
@@ -391,6 +393,96 @@ func (s *AgentSuite) TestALineTheVoiceRefusedSaysSo() {
 		s.Equal(said.TurnID, logged["turn"])
 		s.Equal(causeVoiceRefused, logged["cause"])
 	})
+}
+
+func (s *AgentSuite) TestSpeakSentenceErrorSettlesUtterancesAndClearsOpenTurn() {
+	// A synchronous TTS Synthesize error in speakSentence (both non-streaming and streaming)
+	// must not leak a.utterances or a.openTurn and wedge the call in turnSpeaking.
+	s.join(false)
+	s.voice.mu.Lock()
+	s.voice.refuses = errors.New("quota exceeded")
+	s.voice.mu.Unlock()
+
+	s.Require().Error(s.agent.speakSentence("turn-1", "Hello there.", MessageSpan{End: 12}))
+	s.agent.mu.Lock()
+	utterances, openTurn := s.agent.utterances, s.agent.openTurn
+	phase := s.agent.turnPhaseLocked()
+	s.agent.mu.Unlock()
+	s.Zero(utterances, "failed speakSentence must settle utterances back to 0")
+	s.Empty(openTurn, "failed speakSentence must clear openTurn")
+	s.Equal(turnIdle, phase, "call must not be wedged in turnSpeaking")
+}
+
+func (s *AgentSuite) TestBackchannelAndSayComposedDoNotClobberActiveGeneratingReply() {
+	// Neither backchannel nor sayComposed may overwrite speakingTurn when a reply is actively
+	// generating (which would cause consumeLLM to drop deltas and leave generating wedged true).
+	s.join(false)
+	s.agent.mu.Lock()
+	s.agent.speakingTurn = "turn-active"
+	s.agent.generating = true
+	s.agent.mu.Unlock()
+
+	s.agent.backchannel(stt.Participant{ID: "alice"}, "mm-hmm")
+	s.agent.sayComposed(stt.Participant{ID: "alice"}, "Still there?", idlePurpose, time.Now().Add(-time.Second))
+
+	s.agent.mu.Lock()
+	speakingTurn := s.agent.speakingTurn
+	generating := s.agent.generating
+	s.agent.mu.Unlock()
+	s.Equal("turn-active", speakingTurn, "active generating turn must not be clobbered")
+	s.True(generating)
+	s.Empty(s.voice.spoken(), "neither murmur nor composed line may speak over active generation")
+}
+
+func (s *AgentSuite) TestSpeculateAndPreSpeculateSkipOpenToolCallsInHistory() {
+	// While a tool call is open in a.history (no ToolResult yet), speculate (including
+	// secondOpinion) and preSpeculate must not send invalid open ToolCalls to the LLM.
+	s.join(true)
+	s.agent.mu.Lock()
+	s.agent.options.SpeculativeReplies = true
+	s.agent.history = append(s.agent.history, llm.Message{
+		Role:      llm.Assistant,
+		ToolCalls: []llm.ToolCall{{ID: "call-1", Name: "lookup_order", Arguments: `{"id":"1"}`}},
+	})
+	current := s.agent.harness
+	s.agent.mu.Unlock()
+
+	ready := candidate{ID: "cand-1", Participant: stt.Participant{ID: "alice"}, Text: "Hello there"}
+	s.False(s.agent.speculate(current, ready, false, false, overAgent), "secondOpinion must not speculate with open ToolCalls")
+	s.agent.preSpeculate(stt.Participant{ID: "alice"}, "Hello there")
+
+	s.agent.mu.Lock()
+	specs := len(s.agent.speculations)
+	s.agent.mu.Unlock()
+	s.Zero(specs, "no speculation should be started while ToolCalls are open in history")
+}
+
+func (s *AgentSuite) TestAbandonedTurnSynthesisCompleteDoesNotEmitSpeakingOrSpokeAfterInterrupted() {
+	// When SynthesisComplete{Interrupted: false} arrives for a turn that was already abandoned
+	// (e.g. TTS finished faster than realtime while audio sat in the edge queue), consumeTTS
+	// must not emit phantom Speaking or Spoke events after Interrupted.
+	s.join(false)
+	said := s.sayQuietly("This reply is buffered in the edge queue.")
+	turn := said.TurnID
+
+	s.agent.Interrupt()
+	s.eventually(func() bool { return countOf[Interrupted](s.reported()) == 1 }, "Interrupted was never emitted")
+
+	// SynthesisComplete arrives with Interrupted: false after the turn was abandoned.
+	s.voice.emitter.Send(tts.SynthesisComplete{
+		SynthesisID:     turn,
+		Characters:      40,
+		AudioDurationMs: 1200,
+		Interrupted:     false,
+	})
+	s.eventually(func() bool {
+		s.agent.mu.Lock()
+		defer s.agent.mu.Unlock()
+		return s.agent.utterances == 0
+	}, "utterance was never settled")
+
+	s.Zero(countOf[Spoke](s.reported()), "abandoned turn must not emit Spoke after Interrupted")
+	s.Zero(countOf[Speaking](s.reported()), "abandoned turn must not emit phantom Speaking after Interrupted")
 }
 
 func TestInterruptionSuite(t *testing.T) { suite.Run(t, new(InterruptionSuite)) }

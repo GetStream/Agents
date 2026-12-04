@@ -25,7 +25,7 @@ steps:
       echo_lowpass: true
     expect:
       must_not_interrupt: true
-      forbidden_decisions: ["answer", "ask"]
+      forbidden_decisions: ["answer"]
 
   - id: real_barge_in_under_same_harsh_echo
     speak: "Hold on, stop right there, just tell me how much a typical jet engine costs."

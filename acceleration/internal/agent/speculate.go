@@ -140,7 +140,7 @@ func (a *Agent) speculate(current *harness.Harness, ready candidate, speaking, a
 	}
 
 	a.mu.Lock()
-	if a.closed || a.harness != current || a.replies == nil || a.generating || a.switching.Load() {
+	if a.closed || a.harness != current || a.replies == nil || a.generating || a.switching.Load() || callsOpen(a.history) {
 		a.mu.Unlock()
 		a.cancelPreSpeculation(ready.Participant.ID)
 		return false
@@ -382,7 +382,7 @@ func (a *Agent) preSpeculate(participant stt.Participant, text string) {
 		return
 	}
 	a.mu.Lock()
-	if a.closed || a.harness == nil || a.replies == nil || a.generating || a.switching.Load() || a.talkingLocked() {
+	if a.closed || a.harness == nil || a.replies == nil || a.generating || a.switching.Load() || a.talkingLocked() || callsOpen(a.history) {
 		a.mu.Unlock()
 		return
 	}

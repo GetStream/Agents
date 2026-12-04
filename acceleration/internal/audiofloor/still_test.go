@@ -265,6 +265,25 @@ func (s *FloorSuite) TestResumingAfterCheckedPauseDoesNotTripCheckHeldMidPhrase(
 	s.Require().False(ended, "resuming speech after a checked pause must not end the turn mid-phrase")
 }
 
+func (s *FloorSuite) TestHeldCheckDoesNotAdvanceStillClockWhileAgentSpeaks() {
+	// Words written by external STT while the agent is speaking must not advance stillWords
+	// in NewFloor; otherwise the turn ends immediately as soon as the agent goes quiet.
+	s.agent.mu.Lock()
+	s.agent.speaking = true
+	s.agent.mu.Unlock()
+	s.ending(0.01)
+	s.writes(1, stt.ModeReplacement, "uh huh")
+	_, _, ended := s.holding(1400, true)
+	s.Require().False(ended, "must not end while agent is speaking")
+
+	// Agent finishes speaking; the still clock must start fresh rather than firing immediately.
+	s.agent.mu.Lock()
+	s.agent.speaking = false
+	s.agent.mu.Unlock()
+	_, _, ended = s.holding(200, true)
+	s.Require().False(ended, "must not end immediately after agent stops speaking on words from while it spoke")
+}
+
 // newUtteranceLocked must invalidate t.still so a stale checkHeld from an ended utterance
 // cannot fire during quiet frames and rewind t.start/t.ended or emit a duplicate ruling.
 func (s *PausesSuite) TestNewUtteranceInvalidatesStaleCheckHeld() {

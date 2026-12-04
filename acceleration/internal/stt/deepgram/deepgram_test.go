@@ -471,6 +471,37 @@ func (s *DeepgramSuite) TestNewTurnIndexStartsNewUtteranceWithoutEndOfTurn() {
 	s.Equal(int64(2), events[1].(stt.Transcript).Utterance)
 }
 
+func (s *DeepgramSuite) TestUnexpectedCloseEmitsUncleanDisconnectAndResetsTurnIndex() {
+	provider := s.newSTT(Options{})
+	cb := &callbacks{stt: provider}
+
+	provider.handleTurnInfo(&msginterfaces.TurnInfoResponse{
+		EventType:  msginterfaces.TurnEventStartOfTurn,
+		TurnIndex:  0,
+		Transcript: "before drop",
+	})
+	_ = s.drain(provider)
+
+	// Remote socket close while the caller did not call Close() must emit Clean: false so
+	// Agent drops the dead listener instead of staying deaf, and reset turn tracking so a
+	// fresh session's turn_index 0 increments Utterance.
+	s.Require().NoError(cb.Close(&msginterfaces.CloseResponse{}))
+	events := s.drain(provider)
+	s.Require().Len(events, 1)
+	disc, ok := events[0].(stt.Disconnected)
+	s.Require().True(ok)
+	s.False(disc.Clean, "unexpected remote close must not be marked Clean")
+
+	provider.handleTurnInfo(&msginterfaces.TurnInfoResponse{
+		EventType:  msginterfaces.TurnEventStartOfTurn,
+		TurnIndex:  0,
+		Transcript: "after reconnect",
+	})
+	after := s.drain(provider)
+	s.Require().Len(after, 1)
+	s.Equal(int64(2), after[0].(stt.Transcript).Utterance, "turn_index 0 after close must start a new utterance")
+}
+
 func (s *DeepgramSuite) TestSatisfiesSTTInterface() {
 	var _ stt.STT = s.newSTT(Options{})
 }

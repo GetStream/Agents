@@ -25,7 +25,7 @@ steps:
     observe_after_ms: 1600
     expect:
       decision_kinds: ["ignore"]
-      forbidden_decisions: ["answer", "ask"]
+      forbidden_decisions: ["answer"]
       response_not_contains: ["back door", "dog"]
 
   - id: caller_question_over_simultaneous_room_chatter

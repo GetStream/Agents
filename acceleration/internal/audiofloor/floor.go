@@ -132,7 +132,53 @@ func (t *Transcriber) Heard(transcript stt.Transcript) bool {
 		return false
 	}
 	interim, show, force := t.words.heard(transcript)
+	var deferredStop *Ruled
+	var deferredChecked Checked
+	var stopAsker Asker
+	var dropDeferred bool
+	if len(t.stopping) > 0 {
+		if t.pause.isEnded() {
+			dropDeferred = true
+			clear(t.stopping)
+			for _, checked := range t.stoppingChecked {
+				t.droppedStops = append(t.droppedStops, checked)
+			}
+			clear(t.stoppingChecked)
+		} else if text := strings.TrimSpace(t.words.soFar().Text); text != "" {
+			var bestEpoch int64 = -1
+			for epoch, s := range t.stopping {
+				if epoch > bestEpoch {
+					bestEpoch = epoch
+					cp := s
+					deferredStop = &cp
+				}
+			}
+			if deferredStop != nil {
+				deferredChecked = t.stoppingChecked[bestEpoch]
+				stopAsker = t.asker
+				deferredStop.Words = text
+				deferredStop.WordsMs = milliseconds(time.Since(deferredChecked.At))
+				for epoch, checked := range t.stoppingChecked {
+					if epoch != bestEpoch {
+						t.droppedStops = append(t.droppedStops, checked)
+					}
+				}
+				clear(t.stopping)
+				clear(t.stoppingChecked)
+			}
+		}
+	}
 	t.mu.Unlock()
+	if dropDeferred {
+		t.resumePlayout()
+		t.reportDroppedStops()
+	}
+	if deferredStop != nil && stopAsker != nil {
+		deferredChecked.Acted = true
+		stopAsker.Hearer().report(deferredChecked)
+		stopAsker.Overheard(transcript.Participant, *deferredStop)
+		t.reportDroppedStops()
+	}
 	if force {
 		t.force()
 	}
@@ -381,7 +427,20 @@ func (t *Transcriber) checked(err error, deadline time.Duration, participant stt
 	t.floorMode = floorSteppedAsideProbing
 	t.asideSince = time.Now()
 	t.writerOpen = t.words.openRun()
+	// Cancel any pending cut so giveUp cannot emit a duplicate final after Heard hands
+	// transcripts directly back to the listener.
+	t.words.cancelCut()
+	hadStopping := len(t.stopping) > 0
+	clear(t.stopping)
+	for _, checked := range t.stoppingChecked {
+		t.droppedStops = append(t.droppedStops, checked)
+	}
+	clear(t.stoppingChecked)
 	t.mu.Unlock()
+	if hadStopping {
+		t.resumePlayout()
+	}
+	t.reportDroppedStops()
 	floorHandovers.WithLabelValues("transcriber").Inc()
 	t.logger.Warn("the chorus-asr server can't rule on this participant's floor, so the transcriber writing the words ends their turns until it answers again",
 		"error", err)
@@ -615,13 +674,19 @@ func (w *spoken) heard(transcript stt.Transcript) (interim stt.Transcript, show,
 				if !transcript.Final() {
 					return stt.Transcript{}, false, false
 				}
-			} else {
-				w.logger.Debug("words of a run the floor ended an utterance in came after it gave up waiting for its final: the ones past those it ended on are the next utterance's",
-					"provider", transcript.Provider, "run", run, "mode", transcript.Mode, "ended_on", w.spentText, "kept", text)
+				if w.run == run {
+					w.open, w.run = "", 0
+				}
+				if c := w.cut; c != nil && c.run == run {
+					w.deliverLocked(c, "final")
+				}
+				return stt.Transcript{}, false, false
 			}
+			w.logger.Debug("words of a run the floor ended an utterance in came after it gave up waiting for its final: the ones past those it ended on are the next utterance's",
+				"provider", transcript.Provider, "run", run, "mode", transcript.Mode, "ended_on", w.spentText, "kept", text)
 		}
 	}
-	if c := w.cut; c != nil && c.run != 0 && run != 0 && run != c.run {
+	if c := w.cut; c != nil && c.run != 0 && run != 0 && run != c.run && !w.hasSettledLocked(run) {
 		// Another run began before the one the cut was in settled: that one is over, its
 		// words as they stand, and these are the next utterance's.
 		w.deliverLocked(c, "run")
@@ -652,9 +717,16 @@ func (w *spoken) heard(transcript stt.Transcript) (interim stt.Transcript, show,
 	switch transcript.Mode {
 	case stt.ModeFinal:
 		if text != "" {
-			w.settled = append(w.settled, settledRun{run: run, text: text})
+			if idx := w.settledIndexLocked(run); idx >= 0 {
+				w.settled[idx].text = text
+			} else {
+				w.settled = append(w.settled, settledRun{run: run, text: text})
+			}
 		}
-		w.open, w.run, w.finalAt = "", 0, time.Now()
+		if w.run == 0 || run == 0 || w.run == run {
+			w.open, w.run = "", 0
+		}
+		w.finalAt = time.Now()
 	case stt.ModeDelta:
 		w.open, w.run = w.open+transcript.Text, run
 	default:
@@ -701,7 +773,7 @@ func (w *spoken) end(utterance int64, stopped time.Time) (<-chan Words, bool) {
 		c.said <- Words{}
 	}
 	c := &cut{utterance: utterance, at: time.Now(), said: make(chan Words, 1)}
-	if strings.TrimSpace(w.open) == "" && w.finalAt.After(stopped) {
+	if strings.TrimSpace(w.open) == "" && len(w.settled) > 0 && w.finalAt.After(stopped) {
 		w.deliverLocked(c, "settled")
 		return c.said, false
 	}
@@ -732,11 +804,43 @@ func (w *spoken) giveUp(c *cut) {
 	settled := "none"
 	switch {
 	case strings.TrimSpace(w.open) != "":
-		w.spent, w.spentText, settled = w.run, strings.TrimSpace(w.open), "partial"
+		open := strings.TrimSpace(w.open)
+		if w.spent != 0 && w.spent == w.run {
+			w.spentText = strings.TrimSpace(w.spentText + " " + open)
+		} else {
+			w.spent, w.spentText = w.run, open
+		}
+		settled = "partial"
 	case len(w.settled) > 0:
 		settled = "settled"
 	}
 	w.deliverLocked(c, settled)
+}
+
+func (w *spoken) settledIndexLocked(run int64) int {
+	if run == 0 {
+		return -1
+	}
+	for i := len(w.settled) - 1; i >= 0; i-- {
+		if w.settled[i].run == run {
+			return i
+		}
+	}
+	return -1
+}
+
+func (w *spoken) hasSettledLocked(run int64) bool {
+	return w.settledIndexLocked(run) >= 0
+}
+
+func (w *spoken) cancelCut() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if c := w.cut; c != nil {
+		c.timer.Stop()
+		w.cut = nil
+		c.said <- Words{}
+	}
 }
 
 // pastWords is the words of text past the first len(said) of them, "" when it has no more
@@ -752,7 +856,7 @@ func pastWords(text, said string) string {
 	from := len(ended)
 	if from > 0 {
 		last, next := bareWord(ended[from-1]), bareWord(fields[from-1])
-		if last != next && strings.HasPrefix(next, last) {
+		if last != "" && last != next && strings.HasPrefix(next, last) {
 			from--
 		}
 	}
