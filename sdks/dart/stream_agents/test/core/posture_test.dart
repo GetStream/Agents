@@ -119,7 +119,9 @@ void main() {
     );
     expect(router.arrived.every((request) => request.header('Stream-Auth-Type') == null), isTrue);
     expect(
-      router.arrived.every((request) => request.header('Authorization')?.startsWith('Bearer ') ?? false),
+      router.arrived.every(
+        (request) => request.header('Authorization')?.startsWith('Bearer ') ?? false,
+      ),
       isTrue,
     );
   });
