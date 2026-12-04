@@ -270,7 +270,7 @@ final class StreamAgentsThemeData {
 
   /// Theme extensions (`StreamTheme`, `AITheme`, and `AgentVoiceTheme`) ready to spread into
   /// `ThemeData(extensions: [...theme.extensions])`.
-  List<ThemeExtension<dynamic>> get extensions => <ThemeExtension<dynamic>>[
+  List<ThemeExtension<dynamic>> get extensions => [
     resolvedStreamTheme,
     resolvedAiTheme,
     resolvedVoiceTheme,
@@ -307,16 +307,16 @@ final class StreamAgentsThemeData {
       onError: _contrastColor(effectiveError),
     );
 
-    final mergedExtensions = <Object, ThemeExtension<dynamic>>{
-      ...effectiveBase.extensions,
-      for (final ext in extensions) ext.type: ext,
-    };
-
+    final overrideTypes = {for (final ext in extensions) ext.type};
     return effectiveBase.copyWith(
       brightness: brightness,
       colorScheme: mergedColorScheme,
       scaffoldBackgroundColor: effectiveBackground,
-      extensions: mergedExtensions.values.toList(growable: false),
+      extensions: [
+        for (final ext in effectiveBase.extensions.values)
+          if (!overrideTypes.contains(ext.type)) ext,
+        ...extensions,
+      ],
     );
   }
 
