@@ -26,10 +26,13 @@ sits beside Stream's own `stream-video-android-*` and `stream-chat-android-*` in
 and says which product it is.
 
 - `core` is a `com.android.library`. It holds the conversation, `session.chat(context)`,
-  `session.channelState(context, scope)` and `VoiceSession`, and depends on
-  `stream-chat-android-client` and `stream-video-android-core`.
-- It ships no views. Apps compose Stream Chat's AI components
-  (`stream-chat-android-ai-compose`), the way Swift apps compose `StreamChatAI`.
+  `session.channelState(context, scope)`, `VoiceSession` and the glue to Stream Chat's AI
+  components, and depends on `stream-chat-android-client`, `stream-video-android-core` and
+  `stream-chat-android-ai-compose` (7.19.0+, the first with `AIConversationTransport`).
+- It ships no views. Apps compose Stream Chat's AI components, the way Swift apps compose
+  `StreamChatAI`, on what core makes for them: `AIConversationState(session, context, scope)`
+  (`AgentTransport` + `AgentMessage` + `transport.approver(signIn)`) for the conversation, and
+  `VoiceSession.agentState` (`AIVoiceAgentState`) for the voice glow.
 - Stream Chat 7.15.0+ comes from `https://stream-io-repo.com`, not Maven Central;
   `settings.gradle.kts` lists it for `io.getstream` only.
 - AGP 9 compiles Kotlin itself: apply `com.android.library`, never
@@ -178,8 +181,7 @@ frames with no network; most new event handling belongs there.
   channel, so `chat()` throws: `AgentSession.turnMessages` (`TurnMessage.messages`) is the
   conversation in the channel's shape, one reply per question, steps as `type to fields` for
   `AIMessagePart.parts`, rounds numbered across the reply, a call in `approvals` as
-  `awaiting_approval` for the user `setUser` named. `android_assistant`'s `AgentTransport` shows
-  one from it.
+  `awaiting_approval` for the user `setUser` named. `AgentTransport` shows one from it.
 
 ## The generated models
 
@@ -306,8 +308,8 @@ which `sdks/kotlin/.gitignore` covers.
 
 Reject it if it:
 
-- exposes a generated type, or a Stream type anywhere but `chat()`, `channelState()` and
-  `VoiceSession`;
+- exposes a generated type, or a Stream type anywhere but `chat()`, `channelState()`,
+  `VoiceSession` and the AI components' glue (`AgentTransport`, `AgentMessage`, `AIConversationState`);
 - sends a schema default the caller did not set;
 - answers tools from a collector, starts a second read loop, or replays `respond`/`tool_result`;
 - treats an unknown frame or enum value as fatal;

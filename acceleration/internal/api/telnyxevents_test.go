@@ -269,7 +269,8 @@ func (s *TelnyxEventsUnconfiguredSuite) TestWithoutAKeyNoEventIsCounted() {
 	status, answer := deliverTelnyxEvent(&s.RouterSuite, telnyxAccountEvent("portout.foc_date_changed", rand.Text(), `{}`),
 		func(*http.Request, string) {})
 
-	s.Equal(http.StatusNotFound, status)
+	s.Equal(http.StatusBadRequest, status)
+	s.Contains(answer, `"code":"not_configured"`)
 	s.Contains(answer, "telnyx events are not configured")
 	s.Zero(accountEvents("telnyx", "portout.foc_date_changed", "page") - before)
 }

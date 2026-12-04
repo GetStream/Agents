@@ -16,5 +16,5 @@ export 'router.dart';
 export 'scheduled_tasks.dart' show ScheduledTasks;
 export 'sessions.dart' show Responses, Sessions;
 export 'stream_agents.dart';
-export 'tools.dart';
+export 'tools.dart' hide runCall, toolFailure;
 export 'turn_message.dart';

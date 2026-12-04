@@ -65,7 +65,7 @@ func (s *Server) getConversationCommand(ctx context.Context, req *getConversatio
 }
 
 // errNoApprovalHeld answers an approval no call of a running session waits for.
-var errNoApprovalHeld = notFound("no call in this conversation waits for this approval: it was answered or " +
+var errNoApprovalHeld = conflict("no call in this conversation waits for this approval: it was answered or " +
 	"stopped already, its tool_call_id or request_id names none, or the channel is not one the caller is in")
 
 // errApprovalAskedOfAnother answers a person answering a call held for another to allow.
@@ -161,22 +161,26 @@ func (s *Server) registerConversations(api huma.API) {
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/conversations/{cid}/tool_approvals",
 		Summary:     "Answer a call waiting for a person's approval",
-		Description: "Allows or declines a connector call whose binding sets `require_approval`, held on its " +
-			"`ai_tool_call` step (`awaiting_approval`) in the conversation's channel, as `tool_approval` on " +
-			"the session's socket does. The step's `target_user_id` is who may answer: the session's user, or " +
-			"in a channel of a type an agent config answers in (`chat_channels`), the person whose message " +
-			"the reply answers, with their own user token while they are a member of the channel. The app's " +
-			"backend may answer any. Allowed, the call is sent; declined, it is not, and the model is told so.\n" +
-			"In such a channel the writer has two minutes when the Router opened the session for the message: " +
-			"it answers one message for at most two minutes and then closes that session, which stops the call.\n" +
-			"A call held for another person to allow is a 403. A call nobody waits on, answered or stopped " +
-			"already, or in a channel the caller is not a member of, is a 404.",
+		Description: "Allows or declines a connector call whose binding sets `require_approval`. The router " +
+			"keeps the call in the `awaiting_approval` state on its `ai_tool_call` step. The step is in the " +
+			"channel of the conversation. The `tool_approval` frame on the session socket does the same.\n\n" +
+			"The `target_user_id` of the step is the person who can answer. Usually this person is the user of " +
+			"the session. A channel can be of a type in `chat_channels`. In such a channel, the person who wrote " +
+			"the message is the target. That person uses their own user token. That person must be a member of " +
+			"the channel. The backend of the app can answer each call.\n\n" +
+			"If the answer allows the call, the router sends the call. If the answer declines the call, the " +
+			"router does not send it. The router tells the model that the call was declined.\n\n" +
+			"In such a channel, the router opens a session for the message. The writer can answer for two " +
+			"minutes. After two minutes the router closes the session and stops the call.\n\n" +
+			"If the call waits for another person, the router answers 403. If no call waits for this approval, " +
+			"the router answers 409 `conflict`. The router gives the same answer for a call that is answered " +
+			"or stopped. It gives the same answer when the caller is not a member of the channel.",
 		DefaultStatus: http.StatusNoContent,
 		Extensions:    map[string]any{clientAccessibleExtension: true},
 		Responses: map[string]*huma.Response{
 			"204": {Description: "The answer reached the call"},
 		},
-		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
+		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusConflict},
 	}, s.answerToolApproval)
 }
 

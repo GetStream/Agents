@@ -220,8 +220,8 @@ void main() {
             throwsA(
               isA<RouterException>()
                   .having((e) => e.status, 'status', 400)
-                  .having((e) => e.type, 'type', RouterErrorType.invalidRequest)
-                  .having((e) => e.message, 'message', startsWith('return_url: ')),
+                  .having((e) => e.type, 'type', 'invalid_request')
+                  .having((e) => e.reason, 'reason', startsWith('return_url: ')),
             ),
           );
         },

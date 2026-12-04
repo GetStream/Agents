@@ -52,7 +52,7 @@ const telnyxCallLimit = 64 << 10
 func (s *Server) receiveTelnyxCall(w http.ResponseWriter, r *http.Request) {
 	if s.telnyxPublicKey == nil {
 		// Without the key anyone could ask this path for a number's trunk credentials.
-		writeError(w, notFound("telnyx calls are not configured"))
+		writeError(w, notConfigured("telnyx calls are not configured"))
 		return
 	}
 

@@ -347,7 +347,7 @@ class AgentChat with AIConversationTransport<AgentMessage> {
   /// Tells the conversation what the agent is doing, which keeps it waiting for a reply that
   /// takes long, such as one that runs a skill.
   void _sessionChanged(AgentSession session) {
-    _sessionFailure.value = session.failure?.toString();
+    _sessionFailure.value = session.failure?.message;
     if (!_unanswered) _tell(activityOf(session.state));
     if (liveUI.observe(session.conversation.value)) {
       _publish();

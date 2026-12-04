@@ -107,7 +107,7 @@ final class Backend {
       _http = httpClient ?? http.Client(),
       _ownsHttp = httpClient == null {
     if (customerId.isEmpty && apiKey.isEmpty) {
-      throw ArgumentError('a backend needs a customerId or an apiKey');
+      throw ArgumentError('pass an apiKey, or a customerId for a local router');
     }
   }
 
@@ -126,7 +126,7 @@ final class Backend {
   /// Throws an [ArgumentError] for a name not shaped like a region.
   static Uri regionUrl(String region) {
     if (!_region.hasMatch(region)) {
-      throw ArgumentError.value(region, 'region', 'is not a region, such as us-east4');
+      throw ArgumentError('"$region" is not a region, such as us-east4');
     }
     return Uri.parse('https://accelerate-$region.gcp.stream-io-api.com');
   }
@@ -343,9 +343,13 @@ final class Backend {
   ///
   /// [refresh] is for a token the caller was told has expired: the one held is dropped and
   /// the provider asked again, unless a fresh one is already on its way, so two clients
-  /// refreshing at once fetch one token.
+  /// refreshing at once fetch one token. With no key or no user set it throws a
+  /// [ConfigurationException].
   Future<StreamCredentials> streamCredentials({bool refresh = false}) async {
-    final who = _requireStreamIdentity();
+    final who = _requireStreamIdentity(
+      "Stream Chat and Video need the app's Stream key and a user: build StreamAgents with "
+      'apiKey and call setUser',
+    );
     if (refresh && _fetchedToken != null) {
       _dropToken();
     }
@@ -379,12 +383,31 @@ final class Backend {
     _given[kind] = client;
   }
 
+  /// Refuses the app's own [client] Stream client, connected as [connected], unless that is the
+  /// user set, since what it opens, [what], would be somebody else's.
+  ///
+  /// With no user set it is refused too: it can only be the last user's, who signed out. Throws
+  /// a [ConfigurationException].
+  @internal
+  void checkConnectedAs(String client, String connected, String what) {
+    final user = this.user;
+    if (connected == user?.id) {
+      return;
+    }
+    throw ConfigurationException(
+      'the $client client is connected as $connected but '
+      '${user == null ? 'no user is set' : 'setUser named ${user.id}'}: connect it as the same '
+      "user, or the $what is somebody else's",
+    );
+  }
+
   /// The Stream client of this [kind]: the one the app gave, or the current user's.
   ///
   /// The current user's is the one for this key, already built or built now by [open].
   /// Sessions asking at once share one opening, and one that fails to open is opened again by
   /// the next to ask. None is opened while the last user's are still being disconnected, and a
-  /// session waiting on one that the user signed out of or changed from is not handed it.
+  /// session waiting on one that the user signed out of or changed from is not handed it, and
+  /// throws a [ConfigurationException] instead.
   ///
   /// For chat and rtc.
   @internal
@@ -396,7 +419,10 @@ final class Backend {
     if (_given[kind] case final T client) {
       return client;
     }
-    final who = _requireStreamIdentity();
+    final who = _requireStreamIdentity(
+      '$kind connects to Stream rather than to the router, so it needs the app\'s Stream key and '
+      'a user: build StreamAgents with apiKey and call setUser',
+    );
     final key = '$kind:$apiKey:${who.user.id}';
     final entry = _built.putIfAbsent(key, () {
       final leaving = _leaving;
@@ -490,7 +516,7 @@ final class Backend {
     }
     final who = _identity;
     if (who == null) {
-      throw StateError('an apiKey needs a user token to go with it: call setUser first');
+      throw StateError('an api key needs a user token to go with it; call setUser first');
     }
     final pending = Future<String>(who.token);
     _pendingToken = pending;
@@ -643,19 +669,22 @@ final class Backend {
   void _requirePath(String path) {
     for (final segment in path.split('/').skip(1)) {
       if (segment.isEmpty || segment == '.' || segment == '..') {
-        throw ArgumentError.value(path, 'path', 'an id cannot be empty, "." or ".."');
+        throw ConfigurationException(
+          '$path has a segment that names nothing: an id or a name cannot be empty, . or ..',
+        );
       }
     }
   }
 
-  _Identity _requireStreamIdentity() {
-    if (apiKey.isEmpty) {
-      throw ArgumentError('Stream Chat and Video need the Stream app\'s key: pass apiKey');
+  /// Who Stream Chat and Video connect as, refused with a [ConfigurationException] saying
+  /// [refusal] when there is no key or no user.
+  _Identity _requireStreamIdentity(String refusal) {
+    if (apiKey.isNotEmpty) {
+      if (_identity case final who?) {
+        return who;
+      }
     }
-    if (_identity case final who?) {
-      return who;
-    }
-    throw StateError('Stream Chat and Video need to know who is connecting: call setUser');
+    throw ConfigurationException(refusal);
   }
 }
 
@@ -690,7 +719,7 @@ bool expireBackendToken(Backend backend, Map<String, String> refused, {required 
     backend._expireToken(refused, sentFor: sentFor);
 
 /// What a session waiting on a client of [kind] that was let go or disconnected is told.
-StateError _letGo(String kind) => StateError(
+ConfigurationException _letGo(String kind) => ConfigurationException(
   'the Stream $kind client was let go before it was handed over, as the user signed out or '
   'changed or the clients were disconnected: set the user and ask again',
 );

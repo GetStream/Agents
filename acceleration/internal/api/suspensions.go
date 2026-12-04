@@ -14,8 +14,7 @@ import (
 
 var (
 	errNoSuspensions = notConfigured("suspensions are not available: this deployment has no database")
-	errNotSuspended  = APIError{Type: ErrorTypeNotFound, Code: codeTelephonyNotSuspended,
-		Message: "this app's telephony is not suspended"}
+	errNotSuspended  = notFound("this app's telephony is not suspended")
 )
 
 // TelephonySuspension is an app Stream staff stopped from using the phone.

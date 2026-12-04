@@ -73,8 +73,16 @@ void main() {
   group('Backend', () {
     test('refuses an id that is empty or a dot segment before any request', () async {
       for (final id in ['', '.', '..']) {
-        await expectLater(agents.sessions.get(id), throwsArgumentError, reason: '"$id"');
-        await expectLater(agents.scheduledTasks.get(id), throwsArgumentError, reason: '"$id"');
+        await expectLater(
+          agents.sessions.get(id),
+          throwsA(isA<ConfigurationException>()),
+          reason: '"$id"',
+        );
+        await expectLater(
+          agents.scheduledTasks.get(id),
+          throwsA(isA<ConfigurationException>()),
+          reason: '"$id"',
+        );
       }
       expect(router.arrived, isEmpty);
     });
@@ -86,7 +94,7 @@ void main() {
           backend: agents.backend,
           sessions: agents.sessions,
         );
-        await expectLater(session.start(), throwsArgumentError, reason: '"$id"');
+        await expectLater(session.start(), throwsA(isA<ConfigurationException>()), reason: '"$id"');
       }
       expect(router.upgrades, isEmpty);
     });
@@ -1104,7 +1112,7 @@ void main() {
     test("reports the router's own words and status, not a status phrase", () async {
       router.answer(
         'GET /v1/agents/sessions/s1',
-        Answer(404, errorJson('not_found', 'session_not_found', 'no such session')),
+        Answer(404, errorJson('not_found', 'not_found', 'no such session')),
       );
 
       await expectLater(
@@ -1112,7 +1120,7 @@ void main() {
         throwsA(
           isA<RouterException>()
               .having((e) => e.status, 'status', 404)
-              .having((e) => e.message, 'message', 'no such session')
+              .having((e) => e.reason, 'reason', 'no such session')
               .having((e) => e.operation, 'operation', 'getSession'),
         ),
       );
@@ -1131,15 +1139,35 @@ void main() {
         throwsA(
           isA<RouterException>()
               .having((e) => e.status, 'status', 500)
-              .having((e) => e.type, 'type', RouterErrorType.internal)
+              .having((e) => e.type, 'type', 'internal')
               .having((e) => e.code, 'code', 'internal_error')
-              .having((e) => e.message, 'message', 'something went wrong')
+              .having((e) => e.reason, 'reason', 'something went wrong')
               .having(
                 (e) => e.docUrl,
                 'docUrl',
-                Uri.parse('https://getstream.io/agents/docs/api/errors/#internal_error'),
+                'https://getstream.io/agents/docs/api/errors/#internal_error',
               )
               .having((e) => e.requestId, 'requestId', 'req-7f3a'),
+        ),
+      );
+    });
+
+    test('a refusal says its status, the router\'s words and the request id to quote', () async {
+      router.answer(
+        'GET /v1/agents/sessions/s1',
+        Answer(404, errorJson('not_found', 'not_found', 'no such session'), {
+          'X-Request-Id': 'req-7f3a',
+        }),
+      );
+
+      await expectLater(
+        agents.sessions.get('s1'),
+        throwsA(
+          isA<RouterException>().having(
+            (e) => e.message,
+            'message',
+            'the router answered 404: no such session (request req-7f3a)',
+          ),
         ),
       );
     });
@@ -1154,9 +1182,9 @@ void main() {
         agents.sessions.get('s1'),
         throwsA(
           isA<RouterException>()
-              .having((e) => e.type, 'type', RouterErrorType.unknown)
+              .having((e) => e.type, 'type', 'teapot')
               .having((e) => e.code, 'code', 'brewing')
-              .having((e) => e.message, 'message', 'short and stout'),
+              .having((e) => e.reason, 'reason', 'short and stout'),
         ),
       );
     });
@@ -1188,7 +1216,7 @@ void main() {
         throwsA(
           isA<RouterException>()
               .having((e) => e.isServerSideOnly, 'isServerSideOnly', true)
-              .having((e) => e.type, 'type', RouterErrorType.permission)
+              .having((e) => e.type, 'type', 'permission')
               .having((e) => e.code, 'code', 'server_side_only'),
         ),
       );
@@ -1208,7 +1236,7 @@ void main() {
         throwsA(
           isA<RouterException>()
               .having((e) => e.status, 'status', 503)
-              .having((e) => e.message, 'message', '<html>try later</html>')
+              .having((e) => e.reason, 'reason', '<html>try later</html>')
               .having((e) => e.type, 'type', isNull)
               .having((e) => e.code, 'code', isNull)
               .having((e) => e.docUrl, 'docUrl', isNull)
@@ -1225,7 +1253,7 @@ void main() {
         agents.sessions.get('s1'),
         throwsA(
           isA<RouterException>()
-              .having((e) => e.message, 'message', '{"error":"no such session"}')
+              .having((e) => e.reason, 'reason', '{"error":"no such session"}')
               .having((e) => e.type, 'type', isNull)
               .having((e) => e.code, 'code', isNull)
               .having((e) => e.requestId, 'requestId', isNull)
@@ -1242,11 +1270,11 @@ void main() {
 
       await expectLater(
         agents.sessions.get('s1'),
-        throwsA(isA<RouterException>().having((e) => e.message, 'message', 'Service Unavailable')),
+        throwsA(isA<RouterException>().having((e) => e.reason, 'reason', 'Service Unavailable')),
       );
       await expectLater(
         agents.sessions.get('s1'),
-        throwsA(isA<RouterException>().having((e) => e.message.length, 'length', 1001)),
+        throwsA(isA<RouterException>().having((e) => e.reason.length, 'length', 1001)),
       );
     });
 
@@ -1455,8 +1483,8 @@ void main() {
       await expectLater(
         read,
         throwsA(
-          isA<ArgumentError>().having(
-            (error) => '${error.message}',
+          isA<ConfigurationException>().having(
+            (error) => error.message,
             'message',
             startsWith('the turn has no id'),
           ),
@@ -1482,8 +1510,8 @@ void main() {
       await expectLater(
         read,
         throwsA(
-          isA<ArgumentError>().having(
-            (error) => '${error.message}',
+          isA<ConfigurationException>().having(
+            (error) => error.message,
             'message',
             startsWith('the turn has no id'),
           ),
@@ -1515,12 +1543,15 @@ void main() {
 
       await expectLater(
         agents.sessions.responses('s1').rewind('r1'),
-        throwsA(isA<RouterException>().having((e) => e.message, 'message', contains('fork'))),
+        throwsA(isA<RouterException>().having((e) => e.reason, 'reason', contains('fork'))),
       );
     });
 
     test('refuses to rewind to a response that was never recorded', () {
-      expect(() => agents.sessions.responses('s1').rewind(''), throwsArgumentError);
+      expect(
+        () => agents.sessions.responses('s1').rewind(''),
+        throwsA(isA<ConfigurationException>()),
+      );
     });
   });
 
@@ -1898,7 +1929,9 @@ void main() {
 
       await expectLater(
         keyed.guestUser(),
-        throwsA(isA<StateError>().having((e) => e.message, 'message', contains('setGuest'))),
+        throwsA(
+          isA<ConfigurationException>().having((e) => e.message, 'message', contains('setGuest')),
+        ),
       );
       keyed.close();
     });

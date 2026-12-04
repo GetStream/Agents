@@ -163,6 +163,7 @@ dependencies {
     api(libs.okhttp)
     api(libs.stream.chat.client)
     api(libs.stream.video.core)
+    api(libs.stream.chat.ai.compose)
     // ProcessLifecycleOwner, which Stream Chat and Video bring only at runtime.
     implementation(libs.lifecycle.process)
     implementation(libs.ktor.client.core)
@@ -174,6 +175,7 @@ dependencies {
     apiValidationRuntime(libs.kotlin.metadata.jvm)
 
     testImplementation(libs.kotlin.test)
+    testImplementation(libs.org.json)
     testImplementation(libs.coroutines.test)
     testImplementation(libs.ktor.server.cio)
     testImplementation(libs.ktor.server.websockets)

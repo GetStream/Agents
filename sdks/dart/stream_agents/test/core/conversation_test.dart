@@ -790,17 +790,52 @@ void main() {
         frame('{"type":"error","context":"tts","error":"the voice is unknown"}'),
       );
 
-      expect(conversation.failure, 'the voice is unknown');
+      expect(
+        conversation.failure,
+        ReportedException(context: 'tts', message: 'the voice is unknown'),
+      );
+    });
+
+    test('a reported failure keeps the code a program branches on', () {
+      final conversation = const Conversation().apply(
+        frame('{"type":"error","context":"llm","code":"invalid_image","error":"unreadable"}'),
+      );
+
+      expect(
+        conversation.failure,
+        isA<ReportedException>().having((failure) => failure.code, 'code', 'invalid_image'),
+      );
+    });
+
+    test('a reported failure with no words says what the report names', () {
+      final conversation = const Conversation().apply(
+        frame('{"type":"error","context":"llm","code":"rate_limited"}'),
+      );
+
+      expect(
+        conversation.failure,
+        isA<ReportedException>().having(
+          (failure) => failure.message,
+          'message',
+          'the agent reported a failure in llm (rate_limited)',
+        ),
+      );
+    });
+
+    test('the same failure reported twice is equal', () {
+      const report = '{"type":"error","context":"tts","code":"x","error":"the voice is unknown"}';
+
+      expect(const Conversation().apply(frame(report)), const Conversation().apply(frame(report)));
     });
 
     test('a new question clears the failure', () {
-      const failed = Conversation(failure: 'the voice is unknown');
+      final failed = Conversation(failure: ReportedException(message: 'the voice is unknown'));
 
       expect(failed.said('try again').failure, isNull);
     });
 
     test('a failure is cleared once the conversation moves on to a new turn', () {
-      const failed = Conversation(failure: 'the voice is unknown');
+      final failed = Conversation(failure: ReportedException(message: 'the voice is unknown'));
 
       expect(failed.apply(frame('{"type":"responding","turn_id":"t2"}')).failure, isNull);
       expect(
@@ -813,7 +848,7 @@ void main() {
       );
       expect(
         failed.apply(frame('{"type":"response_delta","turn_id":"t1","text":"."}')).failure,
-        'the voice is unknown',
+        ReportedException(message: 'the voice is unknown'),
       );
     });
 
@@ -1109,7 +1144,11 @@ void main() {
           expect(turn.text, isEmpty, reason: code);
           expect(turn.ui, isNull, reason: code);
           expect(turn.steps.map((step) => step.id), ['r1', 'c1'], reason: code);
-          expect(refused.failure, 'the input was refused', reason: code);
+          expect(
+            refused.failure,
+            ReportedException(code: code, context: 'llm', message: 'the input was refused'),
+            reason: code,
+          );
         }
       });
 

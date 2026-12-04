@@ -139,7 +139,7 @@ func (s *RefusalSuite) TestARefusedRequestKeepsItsAnswer() {
 				"name it in a tool group under tools in agent.yaml or the agent config"},
 		{session.ErrNoMemory, 400, "invalid_request", "not_configured", "memory is not available: no memory provider configured"},
 		{session.ErrNotConfigured, 400, "invalid_request", "not_configured", "this deployment is not set up for this session"},
-		{conversation.ErrNotYours, 404, "not_found", "session_not_found", "no such session"},
+		{conversation.ErrNotYours, 404, "not_found", "not_found", "no such session"},
 		{conversation.ErrAlreadyOpen, 409, "conflict", "conflict", "outer: conversation is already open"},
 	} {
 		s.answers(RefusedRequest(fmt.Errorf("outer: %w", row.err)), row.status, row.errorType, row.code, row.message, "")
@@ -231,9 +231,9 @@ func (s *RefusalSuite) TestTheFirstOfTwoRefusalsIsAnswered() {
 				"name it in a tool group under tools in agent.yaml or the agent config"},
 		{session.ErrNoMemory, session.ErrNotConfigured, "not_configured", "memory is not available: no memory provider configured"},
 		{session.ErrNotConfigured, conversation.ErrNotYours, "not_configured", "this deployment is not set up for this session"},
-		{conversation.ErrNotYours, conversation.ErrAlreadyOpen, "session_not_found", "no such session"},
+		{conversation.ErrNotYours, conversation.ErrAlreadyOpen, "not_found", "no such session"},
 		{conversation.ErrAlreadyOpen, session.ErrInvalid, "conflict", "session: invalid request\nconversation is already open"},
-		{conversation.ErrNotYours, conversation.RefusedRead("conversation belongs to another"), "session_not_found", "no such session"},
+		{conversation.ErrNotYours, conversation.RefusedRead("conversation belongs to another"), "not_found", "no such session"},
 	} {
 		answer, refused := apierr.Of(RefusedRequest(errors.Join(row.second, row.first)))
 		s.Require().True(refused)

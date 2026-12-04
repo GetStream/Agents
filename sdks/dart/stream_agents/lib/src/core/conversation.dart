@@ -3,6 +3,7 @@ import 'dart:math';
 import 'package:meta/meta.dart';
 
 import 'agent_event.dart';
+import 'errors.dart';
 
 /// Who said a turn.
 sealed class Speaker {
@@ -409,11 +410,12 @@ final class Conversation {
   final List<Turn> turns;
   final ConversationState state;
 
-  /// What the agent reported going wrong, or null.
+  /// What the agent reported going wrong, as a [ReportedException], or null.
   ///
-  /// Reported rather than thrown, because nobody is awaiting the socket. The next question,
-  /// the next line heard or the next reply clears it.
-  final String? failure;
+  /// Reported rather than thrown, because nobody is awaiting the socket. Branch on its
+  /// [ReportedException.code] and [ReportedException.context] rather than its words. The next
+  /// question, the next line heard or the next reply clears it.
+  final AgentsException? failure;
 
   /// What each turn's UI block has written so far, unmerged, until the turn's UI is settled.
   final Map<String, _PendingUI> _uiWritten;
@@ -655,7 +657,13 @@ final class Conversation {
         final refused = code == 'prompt_injection' || code == 'prompt_injection_unchecked'
             ? _refused()
             : this;
-        return refused._with(failure: event.errorText);
+        return refused._with(
+          failure: ReportedException(
+            code: _text(code),
+            context: _text(event['context']),
+            message: event.errorText,
+          ),
+        );
 
       case AgentEventKind.left:
         return _with(state: ConversationState.ended, delegated: const []);
@@ -838,7 +846,7 @@ final class Conversation {
   }) => Conversation._(
     turns ?? this.turns,
     state ?? this.state,
-    identical(failure, _keep) ? this.failure : failure as String?,
+    identical(failure, _keep) ? this.failure : failure as AgentsException?,
     uiWritten ?? _uiWritten,
     resumedAt ?? _resumedAt,
     delegated ?? _delegated,

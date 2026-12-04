@@ -27,8 +27,7 @@ const (
 const defaultCredits = 50
 
 var (
-	errBillingNotEnabled = APIError{Type: ErrorTypeNotFound, Code: codeBillingNotEnabled,
-		Message: "billing is not enabled here: this deployment has no usage service, or the app is in no organization it bills"}
+	errBillingNotEnabled    = notConfigured("billing is not enabled here: this deployment has no usage service, or the app is in no organization it bills")
 	errUsageUnavailable     = unavailable("the usage service did not answer; try again shortly")
 	errPageCursor           = invalidRequest("cursor is not one this list answered")
 	errOtherApp             = invalidRequest("app_id names another app: with scope=app the app is the caller's; read another app of the organization with scope=organization")
@@ -191,33 +190,36 @@ type teamsResponse struct {
 
 func (s *Server) registerAccount(api huma.API) {
 	serverSide := "\n\nServer-side only: a request that is not server-side answers 403 server_side_only."
-	notEnabled := " With no usage service, or for an app in no organization, it answers 404 billing_not_enabled. " +
-		"A suspended organization reads it all the same."
-	errs := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusServiceUnavailable}
+	notEnabled := "\n\nIf the deployment has no usage service, the router answers 400 not_configured. " +
+		"It gives the same answer for an app in no organization. A suspended organization can also use " +
+		"this operation."
+	errs := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusServiceUnavailable}
 	register(api, huma.Operation{
 		OperationID: "getAccount", Method: http.MethodGet, Path: "/v1/account",
 		Summary: "Read the organization's account",
-		Description: "The caller's organization's balance, credit, spend, status, tier, the threshold it is warned " +
-			"at and where that comes from, what Stream allows it, and Stream's spend hard limit on it with this " +
-			"window's spend. The balance is what admission counts, less the work in flight, so it agrees with " +
-			"X-Stream-Balance-Micros." + notEnabled + serverSide,
+		Description: "The balance, credit, spend, status and tier of the organization of the caller. It also gives " +
+			"the warning threshold and the source of that threshold. It gives the limits that Stream sets for the " +
+			"organization. It gives the spend hard limit of Stream on the organization, with the spend of this " +
+			"window. The balance is the value that admission counts, less the work in progress. The balance " +
+			"agrees with X-Stream-Balance-Micros." + notEnabled + serverSide,
 		Errors: errs,
 	}, s.getAccount)
 	register(api, huma.Operation{
 		OperationID: "listCredits", Method: http.MethodGet, Path: "/v1/account/credits",
 		Summary:     "List the organization's credit entries",
-		Description: "Newest first: top-ups, grants, refunds, disputes and adjustments." + notEnabled + serverSide,
+		Description: "The credit entries, newest first: top-ups, grants, refunds, disputes and adjustments." + notEnabled + serverSide,
 		Errors:      errs,
 	}, s.listCredits)
 	register(api, huma.Operation{
 		OperationID: "listUsageEvents", Method: http.MethodGet, Path: "/v1/usage/events",
 		Summary: "List the usage events",
-		Description: "Every unit of work recorded for the calling app, or with scope=organization for every app of " +
-			"its organization (app_id narrows that to one), newest first: by when it happened, then by usage_id. Each " +
-			"names who it was for, what it was, how much of it there was and what the organization is charged. " +
-			"Narrow it by from and to, meter, origin, user_id, and team or category; send the filters again with " +
-			"cursor for the next page. Work reaches the list once the router has shipped it to the usage service, so " +
-			"the newest may take a moment to appear." + notEnabled + serverSide,
+		Description: "Each unit of work that the router recorded for the calling app, newest first. With " +
+			"scope=organization, the list has the work of each app of the organization. Use app_id to narrow " +
+			"the list to one app. The order is by the time of the work, then by usage_id. Each event gives the " +
+			"user, the work, the quantity and the charge to the organization.\n\n" +
+			"Narrow the list by from and to, meter, origin, user_id, and team or category. For the next page, " +
+			"send the filters again with cursor. Work gets to the list after the router sends it to the usage " +
+			"service. The newest work can appear after a short delay." + notEnabled + serverSide,
 		Errors: errs,
 	}, s.listUsageEvents)
 	list := huma.Operation{
@@ -414,8 +416,8 @@ func usageEventOf(event usage.CustomerUsageEvent) UsageEvent {
 	return listed
 }
 
-// usageFailure is the answer to a read of the usage service that did not answer, logged with
-// what was read: 404 billing_not_enabled with no usage service, else 503.
+// usageFailure returns the error for a failed request to the usage service. With no usage
+// service, it returns 400 not_configured. Otherwise it logs the request and returns 503.
 func (s *Server) usageFailure(err error, read, organization string) error {
 	if err == nil {
 		return errBillingNotEnabled
