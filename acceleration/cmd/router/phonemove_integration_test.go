@@ -620,7 +620,10 @@ func (s *PhoneMoveSuite) TestTheCommandRunsTheChecksOnTheRoutersConfig() {
 	err = dispatchCommand("phone", []string{"move-twilio"}, settings, slog.New(slog.DiscardHandler))
 	s.ErrorContains(err, "must be an https address", "the region's own URL is the one checked")
 
-	s.ErrorContains(dispatchCommand("phone", nil, settings, nil), "move-twilio")
+	usage := dispatchCommand("phone", nil, settings, nil)
+	s.ErrorContains(usage, "move-twilio")
+	s.ErrorContains(usage, "The webhook is ROUTER_REGION_PUBLIC_URL", "the usage names the URL a number is moved to")
+	s.ErrorContains(usage, "--apply also needs --app")
 	s.ErrorContains(dispatchCommand("phone", []string{"move"}, settings, nil), `unknown phone command "move"`)
 }
 

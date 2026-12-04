@@ -20,15 +20,19 @@ import (
 const phoneUsage = `usage: router phone <command> [flags]
 
   move-twilio   point the Twilio numbers attached before the router answered their calls itself at
-                its call webhook (ROUTER_PUBLIC_URL + /v1/phone/hooks/twilio), as attaching one does
-                now. Says what it would do, a line a number, unless --apply. A number already there
+                its call webhook, as attaching one does now. The webhook is ROUTER_REGION_PUBLIC_URL
+                + /v1/phone/hooks/twilio, or ROUTER_PUBLIC_URL when that is unset. With the region's
+                URL set, the numbers on the ROUTER_PUBLIC_URL webhook are moved to it too.
+                Says what it would do, a line a number, unless --apply. A number already there
                 is left alone, and so is one whose trunk credentials were not kept, which needs a
                 re-attach. Gives each number's Stream trunk exactly Twilio's signalling addresses
                 from the phone config, keeping its password; a trunk that has them is left alone.
                 The allowlist counts are per number: a trunk several numbers share is written
                 once, and its other numbers then find it already set.
                 Refuses before asking Twilio anything without TWILIO_WEBHOOK_AUTH_TOKEN, an https
-                ROUTER_PUBLIC_URL, the Twilio account or the keyring.
+                webhook URL, the Twilio account or the keyring. With ROUTER_REGION_PUBLIC_URL set,
+                --apply also needs --app, since every app's numbers would move to this region:
+                run it once for each app, in that app's region.
     --apply     point the numbers at the webhook and set their trunks' addresses
     --one       only this number, in E.164: move one first and call it
     --app       only the numbers made in this Stream app
