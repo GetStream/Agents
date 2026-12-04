@@ -419,6 +419,8 @@ type Auth struct {
 	// whether it is a backend or an end user. In proxy mode the router then reads only the
 	// app header and takes a caller that declares nothing for an end user. Off, a caller
 	// that declares nothing is a backend, as a proxy that never declares means.
+	// A proxy that declares kinds must also send X-Stream-Organization-KYC: without it the
+	// organization is taken as not verified and every phone number purchase is refused.
 	ProxyDeclaresKind bool `koanf:"proxy_declares_kind"`
 	// OpsKey is what Stream's own staff tools send as X-Ops-Key to review use cases. Empty
 	// turns those endpoints off. It is never handed to a browser.

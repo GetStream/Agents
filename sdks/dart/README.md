@@ -10,14 +10,13 @@ Inside it, three areas are kept apart:
 | Area | Depends on | What it is |
 | --- | --- | --- |
 | `lib/src/core/` | `http`, `web_socket` | The generated client, the session socket, and the conversation state. Pure Dart |
-| `lib/src/chat/` | `core`, `stream_chat` ^10.4.0 | The Stream Chat channel a conversation is kept in, on one shared client |
+| `lib/src/chat/` | `core`, `stream_chat` ^10.4.0, `stream_chat_flutter_ai` ^0.3.0 | The Stream Chat channel a conversation is kept in, on one shared client, and the transport Stream Chat's AI components show it through |
 | `lib/src/rtc/` | `core`, `stream_video_flutter` ^1.6.0 | Joining the call, so the conversation can be spoken |
 
 Each area has a barrel (`core.dart`, `chat.dart`, `rtc.dart`), and `lib/stream_agents.dart`, the
 only public library, exports the three. chat and rtc reach core only through its barrel and
-never each other, core and chat import only what an allowlist names, so neither picks up Flutter,
-and each test imports only its own area and the barrels it reaches. Core's and chat's tests
-import no Flutter. `test/area_boundaries_test.dart` fails on a file that breaks one of those
+never each other, core imports only what an allowlist names, so it picks up no Flutter, and each
+test imports only its own area and the barrels it reaches. Core's tests import no Flutter. `test/area_boundaries_test.dart` fails on a file that breaks one of those
 rules.
 
 An app depends on it from [pub.dev](https://pub.dev/packages/stream_agents):

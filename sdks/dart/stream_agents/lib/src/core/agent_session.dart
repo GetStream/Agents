@@ -109,6 +109,11 @@ final class AgentSession {
   @internal
   CameraHandler? camera;
 
+  /// Whether this session was opened to be followed, rather than with `watch: false`, which
+  /// opens no socket: only a followed one has events to listen to.
+  @internal
+  bool get isWatched => _watch;
+
   final Backend _backend;
   final Sessions _sessions;
 

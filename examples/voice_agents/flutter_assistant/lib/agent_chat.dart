@@ -11,10 +11,9 @@ import 'package:stream_chat_flutter_ai_openui/stream_chat_flutter_ai_openui.dart
 
 import 'assistant.dart';
 import 'device_tools.dart';
-import 'photos.dart';
 import 'trip_components.dart';
 
-/// Where an [AgentChat] gets its session and its channel, and drops a session it did not use.
+/// Where an [AgentChat] gets its session and its transport, and drops a session it did not use.
 ///
 /// The app's own are the router's, through [Assistant].
 class AgentSessions {
@@ -32,12 +31,11 @@ class AgentSessions {
             .agent(Assistant.agentName)
             .chat(SessionOptions(tools: Assistant.tools, returnUrl: Assistant.returnUrl));
 
-  /// The channel [session] is kept in, watched with its latest [pageSize] messages.
-  Future<stream.Channel> channel(AgentSession session, {required int pageSize}) async {
-    final channel = await session.chat();
-    await channel.watch(messagesPagination: stream.PaginationParams(limit: pageSize));
-    return channel;
-  }
+  /// The transport of [session]'s conversation, its channel watched and followed.
+  Future<AgentTransport> transport(AgentSession session) => AgentTransport.open(session);
+
+  /// The channel [transport] watched for [session].
+  Future<stream.Channel> channel(AgentSession session) => session.chat();
 
   /// Deletes the conversation [sessionId].
   Future<void> delete(String sessionId) => Assistant.sessions.delete(sessionId);
@@ -59,9 +57,6 @@ class AgentChat with AIConversationTransport<AgentMessage> {
   ///
   /// A question that could not be asked goes back to [composer], the conversation's own.
   AgentChat(this.sessionId, {this._sessions = const AgentSessions(), this._composer});
-
-  /// How many messages are loaded at a time.
-  static const _pageSize = 30;
 
   /// The conversation to carry on, or null for a new one.
   final String? sessionId;
@@ -90,8 +85,7 @@ class AgentChat with AIConversationTransport<AgentMessage> {
   /// the conversation is opened again. A socket that only dropped, such as when the phone
   /// changed networks, is opened again by the session, and is not this.
   ///
-  /// A reply the agent could not write is the conversation's error instead, as [failedReply]
-  /// says it.
+  /// A reply the agent could not write is the conversation's error instead.
   ValueListenable<String?> get sessionFailure => _sessionFailure;
   final _sessionFailure = ValueNotifier<String?>(null);
 
@@ -100,14 +94,6 @@ class AgentChat with AIConversationTransport<AgentMessage> {
   /// photo did not read. Null again once something is next asked.
   ValueListenable<String?> get failure => _failure;
   final _failure = ValueNotifier<String?>(null);
-
-  /// Each reply's thinking in full, from its live updates.
-  ///
-  /// A stored step only keeps its opening.
-  final reasoning = LiveReasoning();
-
-  /// Fast-lane 0ms WebSocket UI updates overlaid ahead of Stream Chat's 150ms ephemeral tick.
-  final liveUI = LiveUI();
 
   /// The tables each seat selector shown in this conversation offers, by the reply it is in, in
   /// the order the cards were first shown: the same card shown again is the same offer. A reply
@@ -128,9 +114,6 @@ class AgentChat with AIConversationTransport<AgentMessage> {
   /// The composer option that asks for more reasoning.
   static const thinkHarder = 'think_harder';
 
-  /// What a reply that failed says, in place of the provider's raw error.
-  static const unanswered = "Juno couldn't answer.";
-
   /// Shows the UI the agent writes for some replies, such as an interactive trip plan, with the
   /// phone's own components, and sends what the person does in it back.
   late final ui = AIUIHost(
@@ -143,6 +126,11 @@ class AgentChat with AIConversationTransport<AgentMessage> {
   );
 
   AIConversationFeed<AgentMessage>? _feed;
+
+  /// What shows the conversation, once its session is open.
+  AgentTransport? _transport;
+
+  /// The channel [_transport] follows, which says whether a reply is still being written.
   stream.Channel? _channel;
   final _subscriptions = <StreamSubscription<Object?>>[];
   final _channelSubscriptions = <StreamSubscription<Object?>>[];
@@ -150,12 +138,6 @@ class AgentChat with AIConversationTransport<AgentMessage> {
   /// The session being opened, so asking while it opens waits for it rather than opening a
   /// second one.
   Future<AgentSession>? _opening;
-
-  /// Whether the channel holds messages older than those loaded.
-  var _hasOlderMessages = false;
-
-  /// What the conversation was last told the agent is doing.
-  AIAgentActivity? _activity;
 
   /// Whether the latest reply failed, until the next one starts. The session goes on saying
   /// the agent responds, since nothing ends a reply that failed, which would hide the failure.
@@ -179,51 +161,16 @@ class AgentChat with AIConversationTransport<AgentMessage> {
   /// answer, and stop waiting for the real one.
   bool get takesQuestions => !_closed && (sessionId == null || _session != null);
 
-  /// The messages as Stream's AI components show them, each reply with the UI the socket
-  /// streamed for it while it is written.
-  List<AgentMessage> get listMessages {
-    final messages = _channel?.state?.messages ?? const <stream.Message>[];
-    return listed(messages, reasoning, live: liveUI.overlay(messages), shown: _shown);
-  }
-
-  /// Each message as it was last shown. A changed message, or a reply whose streamed UI
-  /// changed, is a new one, so one that did not change is not parsed again as every streamed
-  /// word arrives.
-  final _shown = Expando<AgentMessage>();
-
-  /// The [messages] as Stream's AI components show them, oldest first, without those deleted
-  /// and without the replies that ended with nothing to show, reusing those in [shown].
-  ///
-  /// A reply in [live] shows that custom data in place of its own: the UI the socket streamed
-  /// for it while it is written.
-  ///
-  /// The router opens a reply, empty, as it takes a question, and ends it as it is when the
-  /// reply fails or is stopped. The conversation would take that for the agent's answer, and
-  /// forget that it failed.
-  static List<AgentMessage> listed(
-    List<stream.Message> messages,
-    LiveReasoning reasoning, {
-    Map<String, Map<String, Object?>> live = const {},
-    Expando<AgentMessage>? shown,
-  }) {
-    final known = shown ?? Expando<AgentMessage>();
-    AgentMessage show(stream.Message message) {
-      final customData = live[message.id];
-      final last = known[message];
-      if (last != null && identical(last.customData, customData)) return last;
-      return known[message] = AgentMessage(message, reasoning, customData: customData);
-    }
-
-    return [
-      for (final message in messages)
-        if (message.deletedAt == null && !message.isUnwrittenReply) show(message),
-    ];
-  }
-
   @override
   void connect(AIConversationFeed<AgentMessage> feed) {
     _feed = feed;
-    _publish();
+    _transport?.connect(feed);
+  }
+
+  @override
+  void disconnect() {
+    _feed = null;
+    _transport?.disconnect();
   }
 
   /// The conversation's session, opened the first time it is asked for: the one it carries on,
@@ -262,24 +209,32 @@ class AgentChat with AIConversationTransport<AgentMessage> {
       final session = await _sessions.start(sessionId);
       // `ignore` keeps a refusal before the channel is read from going uncaught; awaited below.
       final watching = sessionId != null ? (session.start()..ignore()) : null;
+      AgentTransport? opened;
+      final AgentTransport transport;
       final stream.Channel channel;
+      // An open whose socket failed before left its transport following the channel, which this
+      // one reads again: let go of it first.
+      _transport?.disconnect();
+      _transport = null;
       try {
-        channel = await _sessions.channel(session, pageSize: _pageSize);
+        transport = opened = await _sessions.transport(session);
+        channel = await _sessions.channel(session);
       } on Object {
         // A session that opened but whose channel did not is let go of, and a new one deleted,
         // so asking again does not leave another socket open and another conversation listed.
+        // Its transport, if it opened, stops following the channel and lets go of it.
+        opened?.disconnect();
         unawaited(_discard(session));
         rethrow;
       }
+      _transport = transport;
       _channel = channel;
-      _hasOlderMessages = (channel.state?.messages.length ?? 0) >= _pageSize;
+      if (_feed case final feed?) transport.connect(feed);
       _read(channel);
-      _publish();
       _isReading.value = false;
       await watching;
       _follow(session);
       _session = session;
-      _publish();
       // A card shown while the socket opened brings its tool now.
       _updateTool();
       return session;
@@ -311,16 +266,7 @@ class AgentChat with AIConversationTransport<AgentMessage> {
     }
     _channelSubscriptions
       ..clear()
-      ..add(channel.state!.messagesStream.listen((_) => _publish()))
-      // The client's events rather than the channel's list: the list can fold several live
-      // updates into one, and each update carries its own window of the reply's thinking.
-      ..add(
-        channel.client.on(stream.EventType.messageUpdated).listen((event) {
-          // The rest of an update reaches the channel's messages, which publish it.
-          final message = event.message;
-          if (event.cid == channel.cid && message != null && _readReasoning(message)) _publish();
-        }),
-      );
+      ..add(channel.state!.messagesStream.listen((_) => _checkIdle()));
   }
 
   void _follow(AgentSession session) {
@@ -337,87 +283,23 @@ class AgentChat with AIConversationTransport<AgentMessage> {
     _sessionChanged(session);
   }
 
-  /// Reads the window of thinking [message] carries, and says whether it added any.
-  bool _readReasoning(stream.Message message) {
-    if (message.extraData['reasoning'] case {'id': final String step}) {
-      final key = (message: message.id, step: step);
-      final before = reasoning[key];
-      reasoning.read(message);
-      return !identical(reasoning[key], before);
-    }
-    return false;
-  }
-
-  /// Tells the conversation what the channel holds: its messages, each reply with the whole of
-  /// its thinking, and whether there are older ones.
-  void _publish() {
-    final feed = _feed;
-    if (feed == null || _channel == null) return;
-    feed
-      ..updateMessages(listMessages)
-      ..updateHasOlderMessages(_hasOlderMessages);
-    _checkIdle();
-  }
-
-  /// Tells the conversation what the agent is doing, which keeps it waiting for a reply that
-  /// takes long, such as one that runs a skill.
+  /// Says why the session's socket stopped, and lets go of what waits for a reply that ended.
   void _sessionChanged(AgentSession session) {
     _sessionFailure.value = session.failure.value?.message;
-    if (!_unanswered) _tell(activityOf(session.state));
-    if (liveUI.observe(session.conversation.value)) {
-      _publish();
-      return;
-    }
     _checkIdle();
   }
 
-  /// Tells the conversation that the agent could not answer, which stays until its next reply
-  /// starts.
+  /// Whether the latest reply failed, until the next one starts: the model, or the
+  /// speech-to-speech model on a call, could not write it.
   void _report(AgentEvent event, AgentSession session) {
-    if (failedReply(event) case final failed?) {
+    if (event.kind == AgentEventKind.error && const {'llm', 'sts'}.contains(event['context'])) {
       _unanswered = true;
-      // Told even after an earlier failure, which the conversation forgot when it asked again.
-      _activity = failed;
-      _feed?.updateActivity(failed);
       _checkIdle();
     } else if (event.kind == AgentEventKind.responding) {
       _unanswered = false;
       _sessionChanged(session);
     }
   }
-
-  void _tell(AIAgentActivity? activity) {
-    if (activity == _activity) return;
-    _activity = activity;
-    _feed?.updateActivity(activity);
-  }
-
-  /// What the agent is doing in [state]: thinking while it answers, or working on its skills,
-  /// which the conversation keeps waiting for. Null when it is doing nothing.
-  static AIAgentActivity? activityOf(ConversationState state) => switch (state) {
-    Responding() => const AIAgentActivity(state: AIAgentActivityState.thinking),
-    Working(:final skills) when skills.isEmpty => const AIAgentActivity(
-      state: AIAgentActivityState.thinking,
-    ),
-    Working(:final skills) => AIAgentActivity(
-      state: AIAgentActivityState.checkingExternalSources,
-      text: workingOnSkills(skills),
-    ),
-    _ => null,
-  };
-
-  /// What the agent was doing in [event] when it could not answer, or null for any other event.
-  ///
-  /// The router's reason is a provider's raw error, with its billing links and response body,
-  /// so it isn't shown: [unanswered] is.
-  static AIAgentActivity? failedReply(AgentEvent event) {
-    if (event.kind != AgentEventKind.error || event['context'] != 'llm') return null;
-    return const AIAgentActivity(state: AIAgentActivityState.error, text: unanswered);
-  }
-
-  /// What the agent is doing while it works on [skills], such as "Working on web search".
-  static String workingOnSkills(List<String> skills) =>
-      'Working on ${skills.map((skill) => skill.replaceAll('_', ' ')).join(' and ')}';
 
   /// The reasoning effort to ask with for the composer option the person picked, or null.
   static String? reasoningEffortOf(ChatOption? option) => option?.id == thinkHarder ? 'high' : null;
@@ -435,13 +317,22 @@ class AgentChat with AIConversationTransport<AgentMessage> {
     final stops = _stops;
     final session = await open();
     _checkNotStopped(stops, request);
-    final List<AgentImage> images;
-    try {
-      images = await Photos.sources(request.attachments);
-    } on PhotoFailure catch (failure) {
+    // One at a time, so every photo that does not read goes back out of the question.
+    final images = <AgentImage>[];
+    final unread = <XFile>[];
+    for (final file in request.attachments) {
+      try {
+        images.addAll(await AgentTransport.images([file]));
+      } on ConfigurationException {
+        unread.add(file);
+      }
+    }
+    if (unread.isNotEmpty) {
       _checkNotClosed();
-      _restore(request, without: failure.files);
-      _failure.value = '$failure';
+      _restore(request, without: unread);
+      _failure.value =
+          'Could not read ${unread.map((file) => file.name).join(', ')} as a photo. '
+          'Send again without it.';
       throw const AIConversationCancelledException();
     }
     // A card's tool still being added is waited for, so the reply can call it.
@@ -505,7 +396,8 @@ class AgentChat with AIConversationTransport<AgentMessage> {
     final state = _session?.state;
     if (!_unanswered && (state is Responding || state is Working)) return true;
     final messages = _channel?.state?.messages ?? const <stream.Message>[];
-    return messages.lastWhereOrNull((m) => m.isAgentReply)?.isGenerating ?? false;
+    final reply = messages.lastWhereOrNull((m) => m.extraData['ai_generated'] == true);
+    return reply?.extraData['generating'] == true;
   }
 
   /// Completes once no reply is on its way, or this chat is closed.
@@ -546,19 +438,11 @@ class AgentChat with AIConversationTransport<AgentMessage> {
   /// this person is answered: one answered elsewhere is not run here, and a card another member
   /// posted never supplies the arguments.
   ///
-  /// Throws a [StateError] when no loaded reply shows the call waiting and the session holds
+  /// Throws a [ConfigurationException] when no loaded reply shows the call waiting and the session holds
   /// none by its id, so the card can be answered again.
   Future<void> decide(AIToolCallPart call, {required bool allowed}) async {
-    final session = await open();
-    final shown = session.shownToolCall(_channel?.state?.messages ?? const [], call.id);
-    if (shown != null) {
-      session.decideShown(shown, allowed: allowed);
-      return;
-    }
-    if (!session.approvals.value.any((request) => request.id == call.id)) {
-      throw StateError('This question is no longer waiting for an answer.');
-    }
-    session.decide(call.id, allowed: allowed);
+    await open();
+    await _transport!.decide(call, allowed: allowed);
   }
 
   /// Offers [tables] from the seat selector of reply [offer], or its newer version, which the
@@ -585,7 +469,9 @@ class AgentChat with AIConversationTransport<AgentMessage> {
         table.id == tableId && table.zone.trim().toLowerCase() == zone.trim().toLowerCase();
     // Newest reply first: a card is not offered in the order its reply was written, as an
     // opened conversation builds its newest replies first.
-    final written = [for (final message in listMessages) message.id];
+    final written = [
+      for (final message in _channel?.state?.messages ?? const <stream.Message>[]) message.id,
+    ];
     final offered = _offers.keys.toList();
     int newer(String a, String b) {
       final byReply = written.indexOf(b).compareTo(written.indexOf(a));
@@ -650,17 +536,7 @@ class AgentChat with AIConversationTransport<AgentMessage> {
 
   /// Loads the messages before the oldest one loaded.
   @override
-  Future<void> loadOlderMessages() async {
-    final channel = _channel;
-    final first = channel?.state?.messages.firstOrNull;
-    if (channel == null || first == null) return;
-    final state = await channel.query(
-      messagesPagination: stream.PaginationParams(lessThan: first.id, limit: _pageSize),
-    );
-    if (_closed) return;
-    _hasOlderMessages = (state.messages?.length ?? 0) >= _pageSize;
-    _publish();
-  }
+  Future<void> loadOlderMessages() async => _transport?.loadOlderMessages();
 
   /// Stops following the channel and closes the session, which ends it on the router. A new
   /// conversation's that was opened while its first message was written, and never used, is
@@ -682,7 +558,7 @@ class AgentChat with AIConversationTransport<AgentMessage> {
     }
     // Let go of before the session closes, which can take seconds: the client keeps a watched
     // channel until it is disposed, and hands that one to the next chat on this conversation.
-    _channel?.dispose();
+    _transport?.disconnect();
     _channel = null;
     final session = _session;
     if (session == null) return;
@@ -733,82 +609,4 @@ extension on List<stream.Message> {
     }
     return null;
   }
-}
-
-extension AgentReply on stream.Message {
-  /// Whether the agent wrote this message, which Stream's AI components render as a reply.
-  bool get isAgentReply => extraData['ai_generated'] == true;
-
-  /// Whether the agent is still writing it.
-  bool get isGenerating => extraData['generating'] == true;
-
-  /// Whether this is a reply the agent ended without writing anything: no text, no steps, no
-  /// files and no UI.
-  bool get isUnwrittenReply =>
-      isAgentReply &&
-      !isGenerating &&
-      (text ?? '').isEmpty &&
-      attachments.isEmpty &&
-      AIUIDocument.fromCustomData(extraData) == null;
-
-  /// The reply's steps, in the order they happened.
-  List<AIMessagePart> get steps => AIMessagePart.parseAll([
-    for (final attachment in attachments)
-      if (attachment.rawType case final type?)
-        (type: type, payload: {'id': attachment.id, ...attachment.extraData}),
-  ]);
-}
-
-/// A message of the conversation as Stream's AI components show it.
-class AgentMessage with AIMessage {
-  /// One of the channel's messages, with the UI the socket streamed for it while it is written
-  /// in [customData].
-  AgentMessage(this.message, this._reasoning, {this.customData}) : parts = message.steps;
-
-  final stream.Message message;
-  final LiveReasoning _reasoning;
-
-  /// The custom data to show in place of the message's own, or null to show its own.
-  final Map<String, Object?>? customData;
-
-  @override
-  final List<AIMessagePart> parts;
-
-  @override
-  String get id => message.id;
-
-  @override
-  AIMessageRole get role => message.isAgentReply ? AIMessageRole.assistant : AIMessageRole.user;
-
-  @override
-  String get text => message.text ?? '';
-
-  @override
-  bool get isGenerating => message.isGenerating;
-
-  /// The UI the agent wrote for the reply, which shows in place of its text.
-  @override
-  late final AIUIDocument? uiDocument = AIUIDocument.fromCustomData(
-    customData ?? message.extraData,
-  );
-
-  @override
-  late final List<AIMessageAttachment> attachments = [
-    for (final attachment in message.attachments)
-      if (attachment.type == 'image' && attachment.imageUrl != null)
-        AIMessageAttachment.image(Uri.parse(attachment.imageUrl!), name: attachment.title)
-      else if (attachment.type == 'file' && attachment.assetUrl != null)
-        AIMessageAttachment.file(
-          Uri.parse(attachment.assetUrl!),
-          name: attachment.title,
-          size: attachment.fileSize,
-          mimeType: attachment.mimeType,
-        ),
-  ];
-
-  /// The whole of [step]'s thinking, from the live updates while the reply was written.
-  ///
-  /// A stored step keeps only its opening.
-  @override
-  String? reasoningText(AIReasoningPart step) => _reasoning[(message: message.id, step: step.id)];
 }

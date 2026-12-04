@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
 import 'package:stream_agents/stream_agents.dart';
 import 'package:stream_video_flutter/stream_video_flutter.dart' as video;
 
@@ -99,13 +100,15 @@ void main() {
   });
 
   group('VoiceSession', () {
-    test('a voice session on a session held in writing throws, as it has no call', () async {
+    test('a voice session on a session held in writing is a ConfigurationException', () async {
       router.session['call_id'] = '';
       final chat = await agents.sessions.attach('voice-1');
 
       expect(
         () => VoiceSession.of(chat),
-        throwsA(isA<StateError>().having((e) => e.message, 'message', contains('startVoice'))),
+        throwsA(
+          isA<ConfigurationException>().having((e) => e.message, 'message', contains('startVoice')),
+        ),
       );
       await chat.detach();
     });
@@ -262,6 +265,22 @@ void main() {
       await voice.end();
       await adas.dispose();
       keyed.close();
+    });
+
+    test('the agent shows connecting before this device has joined', () async {
+      final voice = await VoiceSession.attach(agents, 'voice-1');
+
+      expect(voice.agentState.value, AIVoiceAgentState.connecting);
+      await voice.end();
+    });
+
+    test('the agent shows idle once this device has left, not connecting', () async {
+      final voice = await VoiceSession.attach(agents, 'voice-1');
+      final shown = voice.agentState;
+
+      await voice.leave();
+
+      expect(shown.value, AIVoiceAgentState.idle);
     });
 
     test('leaves the camera alone before joining', () async {

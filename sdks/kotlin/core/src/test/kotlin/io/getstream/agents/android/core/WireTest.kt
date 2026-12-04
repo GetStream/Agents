@@ -60,6 +60,36 @@ class WireTest {
     }
 
     @Test
+    fun `an error reads as the part that failed, its code and its words`() {
+        val event = assertNotNull(
+            AgentEvent.decode("""{"type":"error","context":"llm","code":"provider_error","error":"upstream returned 500"}"""),
+        )
+
+        assertEquals(AgentEvent.Error(AgentEvent.ErrorContext.Llm, "provider_error", "upstream returned 500"), event.error)
+        assertEquals(AgentEvent.ErrorContext.Sts, AgentEvent.decode("""{"type":"error","context":"sts","error":"x"}""")?.error?.context)
+        assertEquals(AgentEvent.ErrorContext.Tts, AgentEvent.decode("""{"type":"error","context":"tts","error":"x"}""")?.error?.context)
+    }
+
+    @Test
+    fun `an error naming a part the SDK does not know keeps its name`() {
+        val error = assertNotNull(AgentEvent.decode("""{"type":"error","context":"sandbox","error":"x"}""")?.error)
+
+        assertEquals("sandbox", error.context.wire)
+        assertNotEquals(AgentEvent.ErrorContext.Llm, error.context)
+        assertNotEquals(AgentEvent.ErrorContext.Unnamed, error.context)
+        assertEquals("", error.code)
+    }
+
+    @Test
+    fun `an error naming no part reads as unnamed, and other events carry no error`() {
+        val error = assertNotNull(AgentEvent.decode("""{"type":"error","error":"x"}""")?.error)
+        assertEquals(AgentEvent.ErrorContext.Unnamed, error.context)
+        assertEquals("x", error.message)
+
+        assertNull(AgentEvent.decode("""{"type":"responding","context":"llm","error":"x"}""")?.error)
+    }
+
+    @Test
     fun `a tool call carries what its answer has to repeat`() {
         val event = assertNotNull(
             AgentEvent.decode(

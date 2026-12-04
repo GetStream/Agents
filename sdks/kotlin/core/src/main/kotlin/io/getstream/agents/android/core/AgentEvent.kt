@@ -124,6 +124,17 @@ public data class AgentEvent(
             expiresAt = timestamp("expires_at"),
         )
 
+    /**
+     * What an `error` event reports, or null when this event is not one: which part of the agent
+     * failed, the router's code for it, and its words.
+     */
+    public val error: Error?
+        get() = if (kind != Kind.Error) null else Error(
+            context = ErrorContext(string("context")),
+            code = string("code"),
+            message = errorText,
+        )
+
     /** A string field, or the empty string. */
     public fun string(key: String): String = fields.string(key)
 
@@ -370,6 +381,62 @@ public data class AgentEvent(
          * no server and no Referer sees.
          */
         public val authorizationUrl: String get() = "$launchUrl#handoff_token=$handoffToken"
+    }
+
+    /** A failure the router reports on the session's socket, which does not end the session. */
+    public data class Error(
+        /** The part of the agent that failed. */
+        val context: ErrorContext,
+        /**
+         * The router's code for the failure, such as `prompt_injection` for a question the screen
+         * refused, or the empty string when it names none.
+         */
+        val code: String,
+        /** What went wrong, as the router said it. */
+        val message: String,
+    )
+
+    /**
+     * The part of the agent an [Error] is about. One the router added after this SDK shipped
+     * keeps its name in [wire] and is none of the constants here, so a `when` over it needs an
+     * `else`.
+     */
+    @JvmInline
+    public value class ErrorContext(public val wire: String) {
+        public companion object {
+            /** The model writing a reply. */
+            public val Llm: ErrorContext = ErrorContext("llm")
+
+            /** The speech-to-speech model answering on a call. */
+            public val Sts: ErrorContext = ErrorContext("sts")
+
+            /** The transcriber. */
+            public val Stt: ErrorContext = ErrorContext("stt")
+
+            /** The voice. */
+            public val Tts: ErrorContext = ErrorContext("tts")
+
+            /** The call's connection. */
+            public val Edge: ErrorContext = ErrorContext("edge")
+
+            /** The agent's flow. */
+            public val Flow: ErrorContext = ErrorContext("flow")
+
+            /** Compacting the conversation. */
+            public val Compaction: ErrorContext = ErrorContext("compaction")
+
+            /** A tool result or approval the router could not take. */
+            public val Tool: ErrorContext = ErrorContext("tool")
+
+            /** A command the router could not take. */
+            public val Command: ErrorContext = ErrorContext("command")
+
+            /** Handing the conversation to the agent's server. */
+            public val Dispatch: ErrorContext = ErrorContext("dispatch")
+
+            /** The router named no part. */
+            public val Unnamed: ErrorContext = ErrorContext("")
+        }
     }
 
     public companion object {

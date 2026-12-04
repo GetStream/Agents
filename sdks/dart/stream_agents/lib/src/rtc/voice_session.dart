@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
 import 'package:stream_video_flutter/stream_video_flutter.dart' as video;
 import 'package:stream_agents/src/core/core.dart';
 
@@ -7,6 +8,7 @@ import 'call_phase.dart';
 import 'camera_jpeg.dart';
 import 'camera_shots.dart';
 import 'connect_options.dart';
+import 'voice_agent_state.dart';
 
 const _kind = 'video';
 
@@ -63,11 +65,11 @@ final class VoiceSession {
   ///
   /// There is no second socket: the chat's runs its tools and holds its approvals, since the
   /// conversation outlives the call. [leave] leaves the call only, and [session] goes on being
-  /// followed; [end] closes it. Throws a [StateError] for a session held in writing, which has no
-  /// call to join.
+  /// followed; [end] closes it. Throws a [ConfigurationException] for a session held in writing,
+  /// which has no call to join.
   static VoiceSession of(AgentSession session) {
     if (session.session.callId.isEmpty) {
-      throw StateError(
+      throw const ConfigurationException(
         'this conversation is held in writing, so there is no call to join: start voice with '
         'session.startVoice() first',
       );
@@ -118,6 +120,27 @@ final class VoiceSession {
   /// would not join or change is a [CallFailedException], and what Stream Video, the microphone
   /// or the camera threw is a [TransportException] holding it.
   LiveValue<AgentsException?> get failure => _failure;
+
+  /// What the agent is doing on the call, for Stream Chat's `AIVoiceGlowView` or
+  /// `AIVoiceWaveView`.
+  ///
+  /// Connecting until this device has joined, then speaking or listening as the call's active
+  /// speakers say, and between turns thinking while the session works on a reply. Speaking comes
+  /// from the call, since a reply is written before it is spoken. Idle once this device has left
+  /// the call, a join failed, or the session's socket stopped for good.
+  LiveValue<AIVoiceAgentState> get agentState {
+    if (_agentFollowing.isEmpty && _phase.step != CallStep.ended) _followAgent();
+    return _agentState;
+  }
+
+  late final _agentState = LiveValueController(_agentNow());
+
+  /// What [agentState] follows, from its first read until the call is left.
+  final _agentFollowing = <StreamSubscription<Object?>>[];
+
+  /// The joined call's own state, which says who is speaking on it.
+  StreamSubscription<Object?>? _speakers;
+  video.Call? _heard;
 
   /// Joins the call from this device.
   ///
@@ -326,6 +349,52 @@ final class VoiceSession {
     );
   }
 
+  void _followAgent() {
+    _agentFollowing
+      ..add(_call.stream.listen((_) => _agentChanged()))
+      ..add(_failure.stream.listen((_) => _agentChanged()))
+      ..add(session.conversation.stream.listen((_) => _agentChanged()))
+      ..add(session.failure.stream.listen((_) => _agentChanged()));
+  }
+
+  void _agentChanged() {
+    final call = _call.value;
+    if (!identical(call, _heard)) {
+      unawaited(_speakers?.cancel());
+      _heard = call;
+      _speakers = call?.state.valueStream.listen((_) => _agentChanged());
+    }
+    _agentState.value = _agentNow();
+    if (_phase.step == CallStep.ended) {
+      // Left for good: a voice session joins no call again.
+      for (final subscription in [..._agentFollowing, ?_speakers]) {
+        unawaited(subscription.cancel());
+      }
+      _agentFollowing.clear();
+      _speakers = null;
+      _heard = null;
+    }
+  }
+
+  AIVoiceAgentState _agentNow() {
+    final call = _call.value;
+    final step = _phase.step;
+    return voiceAgentState(
+      over:
+          step == CallStep.leaving ||
+          step == CallStep.ended ||
+          session.failure.value != null ||
+          (_failure.value != null && call == null),
+      joined: call != null,
+      speakers: [
+        for (final speaker
+            in call?.state.value.activeSpeakers ?? const <video.CallParticipantState>[])
+          speaker.isLocal,
+      ],
+      state: session.state,
+    );
+  }
+
   ConfigurationException _ended() =>
       const ConfigurationException('this session has ended; start or attach a voice session again');
 
@@ -348,6 +417,7 @@ final class VoiceSession {
     } finally {
       // Even when the call's leave threw: the session is let go of either way.
       _phase = _phase.left();
+      if (_agentFollowing.isNotEmpty) _agentChanged();
       switch (held) {
         case _Holding.owned:
           await session.close();

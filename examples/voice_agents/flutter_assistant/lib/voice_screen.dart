@@ -10,7 +10,6 @@ import 'package:stream_chat_flutter_ai_openui/stream_chat_flutter_ai_openui.dart
 import 'package:stream_core_flutter/core.dart';
 import 'package:stream_video_flutter/stream_video_flutter.dart' as video;
 
-import 'agent_chat.dart';
 import 'brand_theme.dart';
 import 'captions.dart';
 import 'permissions.dart';
@@ -366,10 +365,7 @@ class _VoiceScreenState extends State<VoiceScreen> with WidgetsBindingObserver {
     return switch (voice.session.state) {
       Listening() => (state: AIVoiceAgentState.listening, status: 'Listening'),
       Responding() => (state: AIVoiceAgentState.thinking, status: 'Thinking'),
-      Working(:final skills) => (
-        state: AIVoiceAgentState.thinking,
-        status: AgentChat.workingOnSkills(skills),
-      ),
+      Working(:final skills) => (state: AIVoiceAgentState.thinking, status: _workingOn(skills)),
       _ => (state: AIVoiceAgentState.idle, status: 'Ready'),
     };
   }
@@ -755,3 +751,7 @@ class _VoiceLiveUI extends StatelessWidget {
     return AIUIView(host: host, document: document, messageId: turn.id);
   }
 }
+
+/// What the agent is doing while it works on [skills], such as "Working on web search".
+String _workingOn(List<String> skills) =>
+    'Working on ${skills.map((skill) => skill.replaceAll('_', ' ')).join(' and ')}';

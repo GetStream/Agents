@@ -125,6 +125,8 @@
 
 🔄 Changed
 
+- `stream_agents` depends on `stream_chat_flutter_ai` ^0.3.0, the Stream Chat AI components it
+  connects a session to.
 - A session's socket that drops is opened again by itself, carrying on after the last event it
   read: a connection lost, a close with any code but 1000, three of the router's healthcheck
   intervals with nothing read, the device losing or changing its network, or 10 seconds with the
@@ -182,13 +184,25 @@
 
 ✅ Added
 
+- `aiConversation(session, actions:, signIn:)` - the `AIConversation` of a session for Stream
+  Chat's AI components, in one call.
+- `AgentTransport` - how an `AIConversation` reaches a session: its channel's messages, or an
+  incognito session's turns, each reply's whole thinking and streamed UI, what the agent is doing,
+  and the questions asked through the session.
+- `AgentTransport.open`, `session`, `approver(signIn:)`, `decide` and `images` - opening the
+  transport, answering the tools that ask first and the connectors' sign-ins, and the photos a
+  question is asked with.
+- `AgentMessage` - a message of the conversation as the AI components show it, with `message`,
+  `turn`, `customData` and `turnId`.
+- `VoiceSession.agentState` - what the agent is doing on the call, for `AIVoiceGlowView` and
+  `AIVoiceWaveView`.
 - `TurnUI.openUI` - the format OpenUI Lang is written in, the one whose patches are merged.
 - `Turn.toolCalls` - the tools the agent called in a turn, in order, each as the router last
   reported it: the ones to show under that turn's message.
 - `VoiceSession.of(session)` - joins the call of a chat moved onto it with `startVoice()`, on the
   chat's own session: no second socket, so its tools and approvals stay on one session. `leave`
   leaves the call only and the session goes on being followed; `end` closes it. A session held
-  in writing has no call to join, and `of` throws a `StateError`.
+  in writing has no call to join, and `of` throws a `ConfigurationException`.
 - `AgentEventKind.said`, `speaking`, `modelCall`, `toolApprovalIgnored`, `toolResultIgnored`,
   `connectorUnavailable`, `resumed` and `healthcheck` - name frames the router already sends,
   which `kind` used to read as null.

@@ -1,8 +1,7 @@
 // core, chat and rtc are kept apart inside the package: each area is self-contained under
-// lib/src/<area> and test/<area>, chat stays pure Dart, core uses Flutter only to watch the app
-// and the network, and the only way in from another area is its barrel. These tests keep that
-// true: they read the directives of every file under lib/ and test/ and fail on one that reaches
-// where it should not.
+// lib/src/<area> and test/<area>, core uses Flutter only to watch the app and the network, and
+// the only way in from another area is its barrel. These tests keep that true: they read the
+// directives of every file under lib/ and test/ and fail on one that reaches where it should not.
 import 'dart:io';
 
 import 'package:test/test.dart';
@@ -16,9 +15,9 @@ const _reaches = {
   'rtc': ['core'],
 };
 
-/// The third-party packages each is the one area to use. A package in no list is shared.
+/// The third-party packages only the areas listing them use. A package in no list is shared.
 const _owned = {
-  'chat': ['stream_chat'],
+  'chat': ['stream_chat', 'image'],
   'rtc': ['stream_video_flutter', 'image'],
 };
 
@@ -38,10 +37,7 @@ const _portable = [
 ];
 
 /// What each area kept to a list may import besides its own files.
-const _pureDart = {
-  'core': _portable,
-  'chat': [..._portable, 'package:stream_chat/', 'package:stream_agents/src/core/core.dart'],
-};
+const _pureDart = {'core': _portable};
 
 /// What single files may import besides their area's list: the device watch reads Flutter and
 /// its connectivity plugin, which tell core when the app is in the background or the device
@@ -145,7 +141,8 @@ void main() {
         final wrong = [
           for (final MapEntry(key: path, value: uris) in files.entries)
             for (final uri in uris)
-              if (_ownerOf(uri) case final owner? when owner != area) '$path: $uri',
+              if (_ownersOf(uri) case final owners when owners.isNotEmpty && !owners.contains(area))
+                '$path: $uri',
         ];
         expect(wrong, isEmpty);
       });
@@ -189,7 +186,8 @@ void main() {
         final wrong = [
           for (final MapEntry(key: path, value: uris) in files.entries)
             for (final uri in uris)
-              if (_ownerOf(uri) case final owner? when owner != area) '$path: $uri',
+              if (_ownersOf(uri) case final owners when owners.isNotEmpty && !owners.contains(area))
+                '$path: $uri',
         ];
         expect(wrong, isEmpty);
       });
@@ -208,13 +206,13 @@ void main() {
   }
 }
 
-/// The area that owns the package [uri] is from, or null when none does.
-String? _ownerOf(String uri) {
+/// The areas that own the package [uri] is from, empty when none does.
+Set<String> _ownersOf(String uri) {
   final package = _packageOf(uri);
-  for (final MapEntry(key: area, value: packages) in _owned.entries) {
-    if (packages.contains(package)) return area;
-  }
-  return null;
+  return {
+    for (final MapEntry(key: area, value: packages) in _owned.entries)
+      if (packages.contains(package)) area,
+  };
 }
 
 /// Whether a relative [uri] in the file at [path] climbs out of [area]'s directory.

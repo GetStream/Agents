@@ -13,78 +13,6 @@ import 'support/fake_router.dart';
 import 'support/fake_sessions.dart';
 
 void main() {
-  test('AgentChat.workingOnSkills names a skill in words', () {
-    expect(AgentChat.workingOnSkills(['web_search']), 'Working on web search');
-  });
-
-  test('AgentChat.workingOnSkills names every skill being worked on', () {
-    expect(AgentChat.workingOnSkills(['web_search', 'recall']), 'Working on web search and recall');
-  });
-
-  test('AgentReply.isAgentReply is true for a message the agent wrote', () {
-    expect(_agentReply(text: 'Hello').isAgentReply, isTrue);
-  });
-
-  test("AgentReply.isAgentReply is false for the person's message", () {
-    expect(stream.Message(id: 'q', text: 'Hi').isAgentReply, isFalse);
-  });
-
-  test('AgentReply.isGenerating is true while the agent is still writing', () {
-    final reply = _agentReply(text: 'Hel', extraData: {'generating': true});
-
-    expect(reply.isGenerating, isTrue);
-  });
-
-  group('AgentChat.activityOf', () {
-    test('is thinking while the agent answers', () {
-      expect(
-        AgentChat.activityOf(ConversationState.responding),
-        const AIAgentActivity(state: AIAgentActivityState.thinking),
-      );
-    });
-
-    test('is thinking while the agent works with no skill named', () {
-      expect(
-        AgentChat.activityOf(const Working([])),
-        const AIAgentActivity(state: AIAgentActivityState.thinking),
-      );
-    });
-
-    test('names the skills the agent is working on', () {
-      expect(
-        AgentChat.activityOf(const Working(['web_search'])),
-        const AIAgentActivity(
-          state: AIAgentActivityState.checkingExternalSources,
-          text: 'Working on web search',
-        ),
-      );
-    });
-
-    test('is nothing while the agent is idle or listening', () {
-      expect(AgentChat.activityOf(ConversationState.idle), isNull);
-      expect(AgentChat.activityOf(ConversationState.listening), isNull);
-    });
-  });
-
-  group('AgentChat.failedReply', () {
-    test("is an error saying Juno couldn't answer for a failed reply", () {
-      final activity = AgentChat.failedReply(const AgentEvent('error', {'context': 'llm'}));
-
-      expect(
-        activity,
-        const AIAgentActivity(state: AIAgentActivityState.error, text: AgentChat.unanswered),
-      );
-    });
-
-    test('is nothing for an error of another part of the agent', () {
-      expect(AgentChat.failedReply(const AgentEvent('error', {'context': 'tts'})), isNull);
-    });
-
-    test('is nothing for an event that is not an error', () {
-      expect(AgentChat.failedReply(const AgentEvent('responding', {'context': 'llm'})), isNull);
-    });
-  });
-
   group('AgentChat.reasoningEffortOf', () {
     test('is high for Think harder', () {
       final option = ChatOption(id: AgentChat.thinkHarder, text: 'Think harder');
@@ -98,85 +26,6 @@ void main() {
       expect(AgentChat.reasoningEffortOf(option), isNull);
       expect(AgentChat.reasoningEffortOf(null), isNull);
     });
-  });
-
-  test('AgentChat.listed leaves out the messages that were deleted', () {
-    final messages = [
-      stream.Message(id: 'a', text: 'Hi'),
-      stream.Message(id: 'b', text: 'Gone', deletedAt: DateTime.utc(2026)),
-      _agentReply(text: 'Hello'),
-    ];
-
-    final listed = AgentChat.listed(messages, LiveReasoning());
-
-    expect(listed.map((message) => message.id), ['a', 'r']);
-  });
-
-  test('AgentChat.listed leaves out a reply that ended with nothing written', () {
-    final messages = [
-      stream.Message(id: 'a', text: 'Hi'),
-      _agentReply(id: 'failed', extraData: {'generating': false}),
-      stream.Message(id: 'b', text: 'Again'),
-      _agentReply(id: 'starting', extraData: {'generating': true}),
-    ];
-
-    final listed = AgentChat.listed(messages, LiveReasoning());
-
-    expect(listed.map((message) => message.id), ['a', 'b', 'starting']);
-  });
-
-  test('AgentChat.listed shows a reply with the UI the socket streamed for it', () {
-    final writing = _agentReply(extraData: {'generating': true});
-    const live = {
-      'r': {
-        'ai_generated': true,
-        'generating': true,
-        'ai_ui': {'v': 1, 'format': 'openui', 'status': 'streaming', 'content': 'root = Card([])'},
-      },
-    };
-
-    final listed = AgentChat.listed([writing], LiveReasoning(), live: live);
-
-    expect(listed.single.uiDocument?.text, 'root = Card([])');
-  });
-
-  test('AgentChat.listed reuses a reply whose streamed UI did not change', () {
-    final writing = _agentReply(extraData: {'generating': true});
-    final shown = Expando<AgentMessage>();
-    const live = {
-      'r': {
-        'ai_generated': true,
-        'generating': true,
-        'ai_ui': {'v': 1, 'format': 'openui', 'status': 'streaming', 'content': 'root = Card([])'},
-      },
-    };
-    final first = AgentChat.listed([writing], LiveReasoning(), live: live, shown: shown);
-
-    final again = AgentChat.listed([writing], LiveReasoning(), live: live, shown: shown);
-
-    expect(identical(again.single, first.single), isTrue);
-  });
-
-  test('AgentChat.listed shows the newer UI of a reply Chat has not changed', () {
-    final writing = _agentReply(extraData: {'generating': true});
-    final shown = Expando<AgentMessage>();
-    Map<String, Map<String, Object?>> live(String content) => {
-      'r': {
-        'ai_generated': true,
-        'generating': true,
-        'ai_ui': {'v': 1, 'format': 'openui', 'status': 'streaming', 'content': content},
-      },
-    };
-    AgentChat.listed([writing], LiveReasoning(), live: live('root = Card([])'), shown: shown);
-
-    final listed = AgentChat.listed(
-      [writing],
-      LiveReasoning(),
-      live: live('root = Card([hdr])'),
-      shown: shown,
-    );
-
-    expect(listed.single.uiDocument?.text, 'root = Card([hdr])');
   });
 
   group('AgentChat', () {
@@ -239,10 +88,7 @@ void main() {
 
         socket.add('{"type":"error","context":"llm","error":"402: see https://provider/billing"}');
         await until(() => conversation.error != null);
-        expect(
-          conversation.error,
-          isA<AIAgentError>().having((error) => error.message, 'message', AgentChat.unanswered),
-        );
+        expect(conversation.error, isA<AIAgentError>());
         expect(conversation.status, AIConversationStatus.error);
       },
     );
@@ -256,19 +102,17 @@ void main() {
         await chat.open();
         final socket = await sessions.socket();
 
-        // The router records the question and opens its reply, empty, as it takes the question.
+        // The router records the question; a reply that fails before writing anything leaves
+        // no message of its own in the channel.
         conversation.send('And now?');
         await until(() => sessions.asked == 1);
-        sessions
-          ..receive(_question('q1'))
-          ..receive(_agentReply(id: 'r1', extraData: {'generating': true}));
+        sessions.receive(_question('q1'));
         socket.add('{"type":"responding","turn_id":"t1"}');
         await until(() => conversation.activity != null);
 
         socket.add('{"type":"error","context":"llm","error":"402 from provider"}');
         await until(() => conversation.error != null);
-        // It then ends the reply with nothing written, and the session still says it responds.
-        sessions.update(_agentReply(id: 'r1', extraData: {'generating': false}));
+        // The session still says it responds.
         socket.add('{"type":"error","context":"tts","error":"no voice"}');
         await until(
           () =>
@@ -277,10 +121,7 @@ void main() {
         );
         await pumpEventQueue();
 
-        expect(
-          conversation.error,
-          isA<AIAgentError>().having((error) => error.message, 'message', AgentChat.unanswered),
-        );
+        expect(conversation.error, isA<AIAgentError>());
         expect(conversation.status, AIConversationStatus.error);
         expect(conversation.messages.map((message) => message.id), ['q0', 'r0', 'q1']);
 
@@ -556,6 +397,15 @@ void main() {
       expect(chat.session, isNull);
     });
 
+    test('an open whose channel is not read lets go of the channel its transport opened', () async {
+      sessions.channelReadFailure = StateError('no channel');
+      final chat = closing(AgentChat('s1', sessions: sessions));
+
+      await expectLater(chat.open(), throwsStateError);
+
+      expect(sessions.opened!.state, isNull);
+    });
+
     test('opens again after an open that failed', () async {
       sessions.startFailure = StateError('offline');
       final chat = closing(AgentChat('s1', sessions: sessions));
@@ -588,39 +438,6 @@ void main() {
       expect(sessions.deleted, isEmpty);
       expect(chat.usedSessionId.value, 's1');
       chat.dispose();
-    });
-
-    test('a message that did not change is shown as before when another arrives', () async {
-      sessions.history = [_question('q0'), _agentReply(id: 'r0', text: 'Earlier')];
-      final chat = closing(AgentChat('s1', sessions: sessions));
-      await chat.open();
-      final before = chat.listMessages;
-
-      sessions.receive(_question('q1'));
-      await until(() => chat.listMessages.length == 3);
-
-      expect(chat.listMessages.first, same(before.first));
-      expect(chat.listMessages[1], same(before[1]));
-    });
-
-    test("keeps a reply's thinking from its live updates", () async {
-      final chat = closing(AgentChat('s1', sessions: sessions));
-      await chat.open();
-      sessions.receive(_agentReply(id: 'r1', extraData: {'generating': true}));
-
-      for (final (offset, text) in [(0, 'Weighing '), (9, 'the options.')]) {
-        sessions.update(
-          _agentReply(
-            id: 'r1',
-            extraData: {
-              'generating': true,
-              'reasoning': {'id': 'r1', 'offset': offset, 'text': text},
-            },
-          ),
-        );
-      }
-
-      await until(() => chat.reasoning[(message: 'r1', step: 'r1')] == 'Weighing the options.');
     });
 
     test('close lets go of the channel, before the session has closed', () async {
@@ -712,7 +529,10 @@ void main() {
           final chat = closing(AgentChat('s1', sessions: sessions));
           await chat.open();
 
-          await expectLater(chat.decide(scheduling, allowed: true), throwsStateError);
+          await expectLater(
+            chat.decide(scheduling, allowed: true),
+            throwsA(isA<ConfigurationException>()),
+          );
           expect(sessions.said.where((frame) => frame.contains('"tool_approval"')), isEmpty);
         },
       );
@@ -1045,42 +865,6 @@ void main() {
 
       expect(sessions.started, 1);
     });
-  });
-
-  test("AgentMessage.role is the assistant's for the agent's reply", () {
-    final message = AgentMessage(_agentReply(text: 'Hello'), LiveReasoning());
-
-    expect(message.role, AIMessageRole.assistant);
-  });
-
-  test("AgentMessage.role is the user's for the person's message", () {
-    final message = AgentMessage(stream.Message(id: 'q', text: 'Hi'), LiveReasoning());
-
-    expect(message.role, AIMessageRole.user);
-  });
-
-  test('AgentMessage.attachments shows a photo by its URL', () {
-    final question = stream.Message(
-      id: 'q',
-      attachments: [
-        stream.Attachment(type: 'image', imageUrl: 'https://cdn.example.com/photo.jpg'),
-      ],
-    );
-
-    final attachments = AgentMessage(question, LiveReasoning()).attachments;
-
-    expect(attachments.single.url, Uri.parse('https://cdn.example.com/photo.jpg'));
-  });
-
-  test('AgentMessage.attachments leaves out a photo not uploaded yet', () {
-    final question = stream.Message(
-      id: 'q',
-      attachments: [stream.Attachment(type: 'image')],
-    );
-
-    final attachments = AgentMessage(question, LiveReasoning()).attachments;
-
-    expect(attachments, isEmpty);
   });
 }
 
