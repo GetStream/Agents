@@ -48,12 +48,15 @@ var ErrDeviceAgentID = apierr.Forbidden("agent_id is sent server-side: the agent
 var ErrAnonymousConversation = apierr.Forbidden("conversation_id needs a verified caller: an anonymous caller " +
 	"carries its conversation on by its session id")
 
+// createSessionOperation is the name the reserved user id switch counts and refuses createSession under.
+const createSessionOperation = "CreateSession"
+
 // Problems is what is wrong with the request, as the caller is told it. A device's request
 // that names who the agent is, or whose memories to read, in a way its credential does not
 // allow is refused alone with the 403 that says so, and a caller acting for a user Stream
 // keeps for itself is refused alone too. Otherwise it is every field that is wrong.
 func (r *CreateSessionRequest) Problems(ctx context.Context, prefix *huma.PathBuffer) []error {
-	if failure, refused := reservedid.RefuseActingFor(ctx, "CreateSession"); refused {
+	if failure, refused := reservedid.RefuseActingFor(ctx, createSessionOperation); refused {
 		return []error{failure}
 	}
 	if failure, refused := refuseDeviceIdentity(ctx, r); refused {
@@ -93,7 +96,7 @@ func (r *CreateSessionRequest) Problems(ctx context.Context, prefix *huma.PathBu
 			}
 		}
 	}
-	if problem := reservedid.Problem(prefix, "call.id", callAgentID(*r)); problem != nil && reservedid.Applies(ctx, "CreateSession") {
+	if problem := reservedid.Problem(prefix, "call.id", callAgentID(*r)); problem != nil && reservedid.Applies(ctx, createSessionOperation) {
 		problems = append(problems, problem)
 	}
 	// A zone nobody knows is refused where it is named, rather than at the first task
