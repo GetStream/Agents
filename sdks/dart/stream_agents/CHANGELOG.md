@@ -125,6 +125,17 @@
 
 🔄 Changed
 
+- A reply that ends with tools or work still to come stays open, and `state` stays `Responding`
+  while its calls run or wait for the person, where it went `Idle` at once. It is done once the
+  turn that carries it on begins, or once a call of it was stopped and none is still running or
+  waiting. A call the person declined keeps it open, since the model answers that.
+- The model failing while it writes (an `error` with `context` `llm`) ends every reply still
+  open, and the agent rests, unless somebody is talking. The reply stayed open and `Responding`.
+  An error from another part, such as the transcriber or the voice, still ends nothing.
+- `Conversation.failure` lasts until the person asks again or a reply begins. A line heard, or
+  UI being written, no longer clears it.
+- A `responding` for a turn an early tool call already began no longer adds a second turn with
+  the same id.
 - A session's socket that drops is opened again by itself, carrying on after the last event it
   read: a connection lost, a close with any code but 1000, three of the router's healthcheck
   intervals with nothing read, the device losing or changing its network, or 10 seconds with the
@@ -182,6 +193,13 @@
 
 ✅ Added
 
+- `Conversation.isOnCall` - whether the agent is on the session's call: voice started here or on
+  another device, and not stopped since. It follows each `joined` that says so, and an answer to
+  `startVoice()`, `stopVoice()` or `update()` sent before such a `joined` does not undo it. A
+  socket that comes back having lost some of the frames it missed reads the session again for
+  it.
+- `AgentSession.isOnCall` - the same, read from `conversation`. It starts from whether the
+  session was opened on its call.
 - `TurnUI.openUI` - the format OpenUI Lang is written in, the one whose patches are merged.
 - `Turn.toolCalls` - the tools the agent called in a turn, in order, each as the router last
   reported it: the ones to show under that turn's message.

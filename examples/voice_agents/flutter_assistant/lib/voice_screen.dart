@@ -49,6 +49,12 @@ class _VoiceScreenState extends State<VoiceScreen> with WidgetsBindingObserver {
   video.CallParticipantState? _agent;
   video.CallParticipantState? _person;
 
+  /// Whether the agent was on the call when the conversation last changed.
+  bool _wasOnCall = false;
+
+  /// Whether leaving takes the agent off the call too. False once it left by itself.
+  bool _stoppingVoice = true;
+
   /// The turns the conversation held when the call started.
   ///
   /// The call carries on the chat's conversation, so what was written before it is already there; only what is said on the
@@ -151,7 +157,10 @@ class _VoiceScreenState extends State<VoiceScreen> with WidgetsBindingObserver {
     _heard.dispose();
     _caption.dispose();
     final session = widget.session;
-    final hangingUp = _hangingUp = _starting.whenComplete(() => _hangUp(_voice, session));
+    final stoppingVoice = _stoppingVoice;
+    final hangingUp = _hangingUp = _starting.whenComplete(
+      () => _hangUp(_voice, session, stoppingVoice: stoppingVoice),
+    );
     unawaited(
       hangingUp.whenComplete(() {
         if (identical(_hangingUp, hangingUp)) _hangingUp = null;
@@ -179,6 +188,7 @@ class _VoiceScreenState extends State<VoiceScreen> with WidgetsBindingObserver {
       // than a second socket of its own.
       final voice = _voice = VoiceSession.of(session);
       if (!mounted) return;
+      _wasOnCall = voice.session.isOnCall;
       _subscriptions
         ..add(voice.session.conversation.stream.listen(_conversationChanged))
         ..add(
@@ -201,8 +211,8 @@ class _VoiceScreenState extends State<VoiceScreen> with WidgetsBindingObserver {
     }
   }
 
-  /// Leaves [voice]'s call and takes the agent off [chat]'s session, which carries the
-  /// conversation on in writing.
+  /// Leaves [voice]'s call and, with [stoppingVoice], takes the agent off [chat]'s session,
+  /// which carries the conversation on in writing.
   ///
   /// Leaving the call keeps [chat]'s session, which carries the conversation on: the voice
   /// session was handed it, so it does not close it.
@@ -210,14 +220,19 @@ class _VoiceScreenState extends State<VoiceScreen> with WidgetsBindingObserver {
   /// Both are sent at once, and neither failing stops the other. Stopping voice when the agent
   /// has already left succeeds, so a failure here is a real one: the agent may still be on the
   /// call.
-  static Future<void> _hangUp(VoiceSession? voice, AgentSession chat) async {
+  static Future<void> _hangUp(
+    VoiceSession? voice,
+    AgentSession chat, {
+    required bool stoppingVoice,
+  }) async {
     await Future.wait([
       if (voice != null)
         voice.leave().catchError((Object error) => debugPrint('Leaving the call failed: $error')),
-      chat.stopVoice().then<void>(
-        (_) {},
-        onError: (Object error) => debugPrint('Stopping voice failed: $error'),
-      ),
+      if (stoppingVoice)
+        chat.stopVoice().then<void>(
+          (_) {},
+          onError: (Object error) => debugPrint('Stopping voice failed: $error'),
+        ),
     ]);
   }
 
@@ -283,6 +298,16 @@ class _VoiceScreenState extends State<VoiceScreen> with WidgetsBindingObserver {
   void _conversationChanged(Conversation conversation) {
     // The agent leaving is the call being over, which goes back to the chat.
     if (conversation.state is Ended) {
+      _close();
+      return;
+    }
+    // Voice stopped, here or on another device, carries the conversation on in writing: leave
+    // the call the agent left. Voice is not stopped again, which would end a call started since.
+    // Only the agent leaving counts, not the call's session arriving.
+    final left = _wasOnCall && !conversation.isOnCall;
+    _wasOnCall = conversation.isOnCall;
+    if (left) {
+      _stoppingVoice = false;
       _close();
       return;
     }
