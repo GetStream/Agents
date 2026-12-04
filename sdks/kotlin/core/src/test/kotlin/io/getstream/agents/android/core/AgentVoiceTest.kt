@@ -37,7 +37,7 @@ private const val AGENT_LEFT = """{"type":"joined","at":"2026-10-02T17:00:00Z","
  * the call is held at the token Stream Video connects with, which the gate counts: a token let
  * through would build a `StreamVideo`, and that connects to Stream at once.
  */
-class VoiceModeTest {
+class AgentVoiceTest {
     private val router = TestRouter()
     private val agents = StreamAgents(url = router.url, customerId = "acme", apiKey = "key")
     private val gate = VideoTokenGate()
@@ -63,7 +63,7 @@ class VoiceModeTest {
 
     @Test
     fun `talking puts the agent on the call and joins it`() = runBlocking {
-        val voice = VoiceMode(open(), Phone(), screen)
+        val voice = AgentVoice(open(), Phone(), screen)
 
         voice.talk()
 
@@ -83,7 +83,7 @@ class VoiceModeTest {
     @Test
     fun `talking on a session already on the call joins it without starting voice`() = runBlocking {
         answer(opened = ON_CALL)
-        val voice = VoiceMode(open(), Phone(), screen)
+        val voice = AgentVoice(open(), Phone(), screen)
 
         voice.talk()
 
@@ -93,7 +93,7 @@ class VoiceModeTest {
 
     @Test
     fun `without the microphone nothing starts, and the failure says why`() = runBlocking {
-        val voice = VoiceMode(open(), Phone(granted = false), screen)
+        val voice = AgentVoice(open(), Phone(granted = false), screen)
 
         voice.talk()
 
@@ -107,7 +107,7 @@ class VoiceModeTest {
 
     @Test
     fun `hanging up leaves the call and takes the agent off it`() = runBlocking {
-        val voice = VoiceMode(open(), Phone(), screen)
+        val voice = AgentVoice(open(), Phone(), screen)
         voice.talk()
         assertTrue(eventually { gate.asked.get() == 1 })
 
@@ -121,7 +121,7 @@ class VoiceModeTest {
     @Test
     fun `hanging up is asked again until heard, and given up once talking starts again`() = runBlocking {
         stopped = { Reply(503, envelope("unavailable", "unavailable", "busy")) }
-        val voice = VoiceMode(open(), Phone(), screen)
+        val voice = AgentVoice(open(), Phone(), screen)
         voice.talk()
         assertTrue(eventually { gate.asked.get() == 1 })
 
@@ -139,7 +139,7 @@ class VoiceModeTest {
     @Test
     fun `the agent leaving the call ends it here, with nothing to take it off`() = runBlocking {
         answer(opened = ON_CALL)
-        val voice = VoiceMode(open(), Phone(), screen)
+        val voice = AgentVoice(open(), Phone(), screen)
         voice.talk()
         assertTrue(eventually { gate.asked.get() == 1 })
 
@@ -154,7 +154,7 @@ class VoiceModeTest {
 
     @Test
     fun `the screen going away hangs up`() = runBlocking {
-        val voice = VoiceMode(open(), Phone(), screen)
+        val voice = AgentVoice(open(), Phone(), screen)
         voice.talk()
         assertTrue(eventually { gate.asked.get() == 1 })
 

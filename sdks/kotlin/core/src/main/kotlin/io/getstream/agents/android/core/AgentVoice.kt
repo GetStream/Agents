@@ -40,7 +40,7 @@ import kotlinx.coroutines.sync.withLock
  * so the chat's views show it as the transcript.
  *
  * ```kotlin
- * val voice = VoiceMode(session, context, viewModelScope)
+ * val voice = AgentVoice(session, context, viewModelScope)
  *
  * val onCall by voice.isOnCall.collectAsStateWithLifecycle()
  * if (onCall) {
@@ -65,7 +65,7 @@ import kotlinx.coroutines.sync.withLock
  * @param scope Where the call is followed, until it is cancelled.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
-public class VoiceMode(
+public class AgentVoice(
     /** The session the conversation is with. */
     public val session: AgentSession,
     context: Context,

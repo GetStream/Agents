@@ -441,6 +441,20 @@ public final class io/getstream/agents/android/core/AgentTransportKt {
 	public static final fun AgentTransport (Lio/getstream/agents/android/core/AgentSession;Landroid/content/Context;Lkotlinx/coroutines/CoroutineScope;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
 
+public final class io/getstream/agents/android/core/AgentVoice {
+	public fun <init> (Lio/getstream/agents/android/core/AgentSession;Landroid/content/Context;Lkotlinx/coroutines/CoroutineScope;)V
+	public final fun getAgentState ()Lkotlinx/coroutines/flow/StateFlow;
+	public final fun getFailure ()Lkotlinx/coroutines/flow/StateFlow;
+	public final fun getSession ()Lio/getstream/agents/android/core/AgentSession;
+	public final fun getVoice ()Lkotlinx/coroutines/flow/StateFlow;
+	public final fun hangUp ()V
+	public final fun isMuted ()Lkotlinx/coroutines/flow/StateFlow;
+	public final fun isOnCall ()Lkotlinx/coroutines/flow/StateFlow;
+	public final fun setMuted (Z)V
+	public final fun talk (Z)V
+	public static synthetic fun talk$default (Lio/getstream/agents/android/core/AgentVoice;ZILjava/lang/Object;)V
+}
+
 public abstract class io/getstream/agents/android/core/AgentsException : java/lang/Exception {
 	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/Throwable;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/Throwable;Lkotlin/jvm/internal/DefaultConstructorMarker;)V
@@ -1625,20 +1639,6 @@ public final class io/getstream/agents/android/core/User {
 	public final fun getName ()Ljava/lang/String;
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
-}
-
-public final class io/getstream/agents/android/core/VoiceMode {
-	public fun <init> (Lio/getstream/agents/android/core/AgentSession;Landroid/content/Context;Lkotlinx/coroutines/CoroutineScope;)V
-	public final fun getAgentState ()Lkotlinx/coroutines/flow/StateFlow;
-	public final fun getFailure ()Lkotlinx/coroutines/flow/StateFlow;
-	public final fun getSession ()Lio/getstream/agents/android/core/AgentSession;
-	public final fun getVoice ()Lkotlinx/coroutines/flow/StateFlow;
-	public final fun hangUp ()V
-	public final fun isMuted ()Lkotlinx/coroutines/flow/StateFlow;
-	public final fun isOnCall ()Lkotlinx/coroutines/flow/StateFlow;
-	public final fun setMuted (Z)V
-	public final fun talk (Z)V
-	public static synthetic fun talk$default (Lio/getstream/agents/android/core/VoiceMode;ZILjava/lang/Object;)V
 }
 
 public final class io/getstream/agents/android/core/VoiceSession {
