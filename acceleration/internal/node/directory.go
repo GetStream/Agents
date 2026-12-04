@@ -651,15 +651,26 @@ func (d *Directory) Wait(ctx context.Context, customerID string) func() {
 }
 
 // Waiting is where the other nodes with a dispatch worker connected for a customer can be
-// reached. This node is never among them, nor is a node of another shard.
+// reached. This node is never among them. A node of another shard is, because work for a
+// worker travels on the shared Redis and nobody dials that node.
 func (d *Directory) Waiting(ctx context.Context, customerID string) ([]string, error) {
+	return d.workerNodes(ctx, customerID, false)
+}
+
+// WaitingInThisShard is Waiting without the nodes of another shard, for a caller that dials the
+// node it picks: a node address in another shard cannot be reached.
+func (d *Directory) WaitingInThisShard(ctx context.Context, customerID string) ([]string, error) {
+	return d.workerNodes(ctx, customerID, true)
+}
+
+func (d *Directory) workerNodes(ctx context.Context, customerID string, thisShard bool) ([]string, error) {
 	now := strconv.FormatInt(time.Now().UnixMilli(), 10)
 	addresses, err := d.redis.Do(ctx, d.redis.B().Zrange().Key(d.workers+customerID).
 		Min("("+now).Max("+inf").Byscore().Build()).AsStrSlice()
 	if err != nil {
 		return nil, err
 	}
-	return d.kept(ctx, customerID, slices.DeleteFunc(addresses, func(address string) bool { return address == d.address }), true)
+	return d.kept(ctx, customerID, slices.DeleteFunc(addresses, func(address string) bool { return address == d.address }), thisShard)
 }
 
 // KeepWithin has Waiting and Offers name only the nodes of the shards within says a customer's

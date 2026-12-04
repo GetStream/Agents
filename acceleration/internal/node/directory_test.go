@@ -1232,7 +1232,7 @@ func (s *DirectorySuite) TestALookupThatCannotReadRedisFails() {
 		s.Error(err)
 		_, err = failing.NodesByAgent(s.ctx, "support", everyApp)
 		s.Error(err)
-		_, err = failing.Waiting(s.ctx, "acme")
+		_, err = failing.WaitingInThisShard(s.ctx, "acme")
 		s.Error(err)
 	}
 }
@@ -1293,14 +1293,15 @@ func (s *DirectorySuite) TestWorkersOutsideTheShardsACustomerIsKeptInAreNotNamed
 
 	waiting, err = asking.Waiting(s.ctx, "free")
 	s.Require().NoError(err)
-	s.ElementsMatch([]string{"eu-a:1", "unsaid:1"}, waiting)
+	s.ElementsMatch([]string{"eu-a:1", "us-a:1", "unsaid:1"}, waiting)
 	offers, err = asking.Offers(s.ctx, "free", "support")
 	s.Require().NoError(err)
 	s.Len(offers, 3)
 }
 
-// A node with workers in another shard is not named, whatever shards the customer is kept in,
-// and each node's shard is read once. A node of a deployment of one names them all, reading none.
+// A node with workers in another shard is not named to a caller that dials it, whatever shards
+// the customer is kept in, and each node's shard is read once. A node of a deployment of one
+// names them all, reading none.
 func (s *DirectorySuite) TestWorkersOfAnotherShardAreNotNamed() {
 	for _, node := range []struct{ address, shard string }{{"eu-a:1", "eu"}, {"us-a:1", "us"}, {"unsaid:1", ""}} {
 		directory, err := NewDirectory(DirectoryOptions{Redis: s.client, Address: node.address, Shard: node.shard, Prefix: s.prefix})
@@ -1327,14 +1328,18 @@ func (s *DirectorySuite) TestWorkersOfAnotherShardAreNotNamed() {
 		{s.directoryIn("unsharded:1", ""), "free", []string{"eu-a:1", "us-a:1", "unsaid:1"}, 1},
 	} {
 		before := s.roundTrips.sent.Load()
-		waiting, err := asked.directory.Waiting(s.ctx, asked.customer)
+		waiting, err := asked.directory.WaitingInThisShard(s.ctx, asked.customer)
 		s.Require().NoError(err)
 		s.ElementsMatch(asked.want, waiting, asked.customer)
 		s.Equal(asked.trips, s.roundTrips.sent.Load()-before, asked.customer)
 	}
 	s.Equal(refused+3, testutil.ToFloat64(otherShardLookups.WithLabelValues(lookupWorkers)))
 
-	// The tools they host are still offered: a session reaches them over the shared Redis.
+	// They are still named for work carried on the shared Redis, which dials no node: a message
+	// for a worker, and the tools a worker hosts.
+	waiting, err := s.directoryIn("eu-b:1", "eu").Waiting(s.ctx, "free")
+	s.Require().NoError(err)
+	s.ElementsMatch([]string{"eu-a:1", "us-a:1", "unsaid:1"}, waiting)
 	offers, err := keeping.Offers(s.ctx, "both", "support")
 	s.Require().NoError(err)
 	s.ElementsMatch([]string{"eu-a:1", "us-a:1"}, slices.Collect(maps.Keys(offers)))

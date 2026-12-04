@@ -560,7 +560,7 @@ func (s *Server) forwardedToWorkers(ctx context.Context, handOver func(context.C
 
 	// A read that times out falls through to the workers here, as a read that fails does.
 	addresses, err := inDirectoryTime(ctx, func(ctx context.Context) ([]string, error) {
-		return s.directory.Waiting(ctx, customerID)
+		return s.directory.WaitingInThisShard(ctx, customerID)
 	})
 	if err != nil {
 		s.logger.Warn("could not find out which nodes have a customer's workers",

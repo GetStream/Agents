@@ -559,6 +559,22 @@ func (s *ShardedDispatchSuite) TestASessionOfAClosestAppInAnyShardReachesItsWork
 	}
 }
 
+// A message for a worker travels on the shared Redis, so a session in the EU hands it to the
+// app's worker in the US.
+func (s *ShardedDispatchSuite) TestASessionOfAClosestAppInAnyShardHandsItsWorkerAMessage() {
+	worker := s.serverClient.on(s.home).opens("/v1/dispatch")
+	s.await(worker, "ready")
+
+	workerID, err := s.euReach.AssignMessage(context.Background(), s.customerID(),
+		dispatch.Message{SessionID: "session-1", Text: "where is my order?"})
+	s.Require().NoError(err)
+
+	message := s.await(worker, "message")
+	s.Equal("session-1", message["session_id"])
+	s.Equal("where is my order?", message["text"])
+	s.NotEmpty(workerID)
+}
+
 func (s *ShardedDispatchSuite) TestASessionOfAnEUOnlyAppReachesAWorkerInTheEU() {
 	s.keptIn(shardmap.PolicyEUOnly)
 	agent := "agent-" + s.utils.uuid()
