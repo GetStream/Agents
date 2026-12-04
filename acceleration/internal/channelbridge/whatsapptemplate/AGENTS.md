@@ -54,7 +54,7 @@ cannot clash with a body name.
 - **Only text is filled.** A template whose send body needs a media id, a URL part, a flow token
   or a card is refused, and so is any button or component type this package does not know, so a
   type Meta adds later is never sent without its value.
-- **A `Failure` never repeats Meta's text.** Each code Meta documents has a fixed message that says what to do next. A code that restricts the account, the phone number or the template (368, 131031, 131042, 131048, 132007) tells the model not to send another template, and so does a code this package does not map. 132012 tells it to check each value.
+- **A `Failure` never repeats Meta's text.** Each code Meta documents has a fixed message that says what to do next. A code that restricts the account, the phone number or the template (368, 131031, 131042, 131048, 132007) tells the model not to send another template, and so does a code this package does not map. So does a missing permission (10 and 200-299): reading templates needs the token's `whatsapp_business_management` permission, and the message says the line's token lacks a permission. 132012 tells it to check each value.
   The caller logs only Meta's `code`, `error_subcode` and `fbtrace_id`, never its `message` or `details`.
 - **The model reads a template's text.** `Template.Text` is its text header and body with their
   variables, for the tool's description. Each is cut to Meta's limit (60 and 1024 characters),

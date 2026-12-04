@@ -149,6 +149,24 @@ func (s *WhatsAppChannelSuite) TestTheReadsOfAllTemplatesShareOneTimeout() {
 	s.Less(time.Since(started), 6*time.Second)
 }
 
+// Three templates whose reads each take two thirds of describeTimeout are all read, since the
+// reads run at the same time. Defect caught: reads one after another, so the first uses up the
+// time and the others are offered by name only.
+func (s *WhatsAppChannelSuite) TestSlowReadsOfSeveralTemplatesAreAllRead() {
+	waba := s.digits()
+	plain := store.WhatsAppTemplate{Name: "jaspers_market_plain_text_v1", Language: "en_US"}
+	unit := s.templateLine(waba, confirmationTemplate, hello, plain)
+	s.meta.templates[waba] = [][]map[string]any{s.testWABATemplates()}
+	s.meta.readDelay = 2 * time.Second
+
+	s.templateTurn(unit, "16505551234", 1)
+
+	for _, template := range []store.WhatsAppTemplate{confirmationTemplate, hello, plain} {
+		s.toldTheTool("send_whatsapp_template", "- "+template.Name+" (en_US), ")
+	}
+	s.False(s.warnedOfUnreadTemplates(""))
+}
+
 // A Graph that does not answer keeps the session waiting for describeTimeout only, not for the
 // 20 s a send may take, and the template is offered by name only. Defect caught: the person
 // waiting for Meta's read before the agent starts its reply.

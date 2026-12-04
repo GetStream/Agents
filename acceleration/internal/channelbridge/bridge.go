@@ -182,8 +182,8 @@ type episodeSource struct {
 	// it limits that; zero is no limit. A manifest whose reply has an after_window template
 	// still reaches the person past it (Reachable).
 	window time.Duration
-	// tap is whether a message is a tap on a button, read from its raw event, which opts out on
-	// fewer words than typed text does (tapStopWords). Nil is never.
+	// tap is whether a message is a tap on a button, read from its raw event. The only keyword a tap
+	// can be is an opt-out (keywordsOf). Nil is never.
 	tap func(message core.InboundMessage) bool
 }
 

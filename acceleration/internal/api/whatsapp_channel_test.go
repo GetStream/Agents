@@ -796,13 +796,14 @@ func (s *WhatsAppChannelSuite) TestATapOnAQuickReplyButtonIsAnsweredAsItsLabel()
 	s.Equal(metaMessage{unit: unit, to: "+" + person, kind: "text", text: "Noted."}, s.took(2)[1].withoutAuthorization())
 }
 
-// A tap on a button whose label is an opt-out keyword is that keyword, as the same words typed
-// are: the one confirmation, the number's opt-out, and no agent. Meta names opting out as the
-// common use of these buttons, and its own example label is «Unsubscribe». Defect caught: the
-// person taps Unsubscribe and keeps getting the agent's messages.
+// A tap on a button whose label starts with STOP or UNSUBSCRIBE, or holds OPT OUT, opts the
+// person out: the one confirmation, the number's opt-out, and no agent. Meta names opting out as
+// the common use of these buttons, and labels them «Unsubscribe» or «Unsubscribe from All».
+// Defect caught: the person taps «Stop updates» and keeps getting the agent's messages and
+// templates.
 func (s *WhatsAppChannelSuite) TestATapOnAnUnsubscribeButtonOptsThePersonOut() {
 	unit := s.wabaLine()
-	for _, label := range []string{"Unsubscribe", "STOP", "Opt-out"} {
+	for _, label := range []string{"Unsubscribe", "STOP", "Opt-out", "Stop updates", "Unsubscribe from All", "Stop promotions"} {
 		s.Run(label, func() {
 			person, sent := s.digits(), len(s.meta.sent())
 
@@ -842,6 +843,23 @@ func (s *WhatsAppChannelSuite) TestATapOnACancelButtonReachesTheAgent() {
 
 	s.Equal(metaMessage{unit: unit, to: "+" + person, kind: "text", text: telnyxStopped}, s.took(sent + 1)[sent].withoutAuthorization())
 	s.Equal(1, s.liveOptOuts("+"+person), "typed, the word still opts out")
+}
+
+// A tap on a button labelled «Help» or «Start» is the person's answer to the template, so the agent
+// gets it as it gets any other label, and the bridge sends no keyword answer. Defect caught: the
+// person taps «Help» on a utility template and gets «Reply STOP to unsubscribe.» instead of help.
+func (s *WhatsAppChannelSuite) TestATapOnAHelpOrStartButtonReachesTheAgent() {
+	unit := s.wabaLine()
+	for _, label := range []string{"Help", "Start"} {
+		s.Run(label, func() {
+			person, sent := s.digits(), len(s.meta.sent())
+
+			s.Require().Equal(http.StatusOK, s.deliver(s.delivery(unit, s.tap(person, label, label))))
+
+			s.Equal(label, s.written(s.threadChannel(person), 1)[0]["text"])
+			s.Equal(metaMessage{unit: unit, to: "+" + person, kind: "text", text: "Noted."}, s.took(sent + 1)[sent].withoutAuthorization())
+		})
+	}
 }
 
 // A tap counts as the person writing, so it opens WhatsApp's 24-hour window again: the thread's
@@ -1356,6 +1374,9 @@ type fakeMeta struct {
 	// holdReads, when set, keeps each read of the templates waiting until it is closed or the
 	// reader gives up, as a Graph that does not answer.
 	holdReads chan struct{}
+	// readDelay, when set, is how long each read of the templates waits before it is answered, as a
+	// Graph that is slow but answers.
+	readDelay time.Duration
 	// refuseOnce, when set, refuses the next template send as refusal does, and is then cleared.
 	refuseOnce *metaRefusal
 	// lostAnswers is how many of the next template sends the fake takes but answers 200 with no
@@ -1592,11 +1613,18 @@ func (f *fakeMeta) listTemplates(w http.ResponseWriter, r *http.Request) {
 	authorized := r.Header.Get("Authorization") == f.authorization
 	f.templateReads = append(f.templateReads, r.URL.Query())
 	pages, host, refusal, hold := f.templates[r.PathValue("waba")], cmp.Or(f.pagingHost, "graph.facebook.com"), f.readRefusal, f.holdReads
-	token, dropFrom := f.pagingToken, f.dropFrom
+	token, dropFrom, delay := f.pagingToken, f.dropFrom, f.readDelay
 	f.mu.Unlock()
 	if hold != nil {
 		select {
 		case <-hold:
+		case <-r.Context().Done():
+			return
+		}
+	}
+	if delay > 0 {
+		select {
+		case <-time.After(delay):
 		case <-r.Context().Done():
 			return
 		}

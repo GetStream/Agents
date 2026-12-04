@@ -44,21 +44,34 @@ var (
 	stopWords  = []string{"STOP", "STOPALL", "STOP ALL", "END", "UNSUBSCRIBE", "CANCEL", "QUIT", "REVOKE", "OPT OUT"}
 	startWords = []string{"START", "UNSTOP"}
 	helpWords  = []string{"HELP"}
-	// tapStopWords are the stop words a tap on a template's button opts out with. A template
-	// may well have a button labelled «Cancel», «End» or «Quit» for its own purpose, such as
-	// cancelling an appointment, and a person who taps it wants that, not to leave the line. A
-	// label that is plainly an opt-out still is one: Meta's own example label is «Unsubscribe»
-	// (whatsapp.yaml, [button]).
-	tapStopWords = []string{"STOP", "UNSUBSCRIBE", "OPT OUT"}
+	// tapStopWords are the first words of a button label that opts out, and tapOptOut is a phrase
+	// that opts out anywhere in the label. A template's opt-out button says more than the word:
+	// Meta's examples label quick-reply buttons «Unsubscribe from Promos» and «Unsubscribe from
+	// All» (https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/components,
+	// opened December 4, 2026), and the button webhook's example is «Unsubscribe» (whatsapp.yaml,
+	// [button]). CANCEL, END and QUIT are left out, since a template may well have a button
+	// labelled «Cancel» or «End» for its own purpose, such as cancelling an appointment.
+	tapStopWords = []string{"STOP", "UNSUBSCRIBE"}
+	tapOptOut    = "OPT OUT"
 )
 
-// stopWordsOf is the stop words message opts out with: tapStopWords for a tap on a button,
-// else stopWords.
-func stopWordsOf(message core.InboundMessage) []string {
+// keywordsOf reads a message as the keywords the bridge answers. A tap on a template's button is
+// only ever an opt-out (tapOptsOut), so a button labelled «Help» or «Start» reaches the agent
+// like any other answer to the template. Typed text is a keyword only when it is nothing else.
+func keywordsOf(message core.InboundMessage) (stop, start, help bool) {
+	word := keywordOf(message.Text)
 	if tap := episodeSources[message.ConnectorID].tap; tap != nil && tap(message) {
-		return tapStopWords
+		return tapOptsOut(word), false, false
 	}
-	return stopWords
+	return slices.Contains(stopWords, word), slices.Contains(startWords, word), slices.Contains(helpWords, word)
+}
+
+// tapOptsOut is whether a button's label, read by keywordOf, opts the person out: it starts with
+// the word STOP or UNSUBSCRIBE, or it holds OPT OUT. So «Stop updates» opts out, and «Don't stop»
+// or «Stopwatch» does not.
+func tapOptsOut(label string) bool {
+	first, _, _ := strings.Cut(label, " ")
+	return slices.Contains(tapStopWords, first) || strings.Contains(" "+label+" ", " "+tapOptOut+" ")
 }
 
 // What a keyword is answered with when the line's 10DLC use case says nothing
@@ -93,8 +106,7 @@ func (b *Bridge) keyword(ctx context.Context, thread store.ChannelThread, queued
 	if channel == "" {
 		return false, nil
 	}
-	word := keywordOf(message.Text)
-	stop, start, help := slices.Contains(stopWordsOf(message), word), slices.Contains(startWords, word), slices.Contains(helpWords, word)
+	stop, start, help := keywordsOf(message)
 	if !stop && !start && !help {
 		optedOut, err := b.store.OptOuts.OptedOut(ctx, thread.CustomerID, source.recipientOf(message.AuthorID), channel)
 		if err != nil {
@@ -192,7 +204,8 @@ func (b *Bridge) keyword(ctx context.Context, thread store.ChannelThread, queued
 // opt-out must be honoured (CTIA 5.1.3, FCC 47 CFR 64.1200(a)(10)), so a store that keeps
 // failing delays the record, never drops it.
 func optsOut(message core.InboundMessage) bool {
-	return episodeSources[message.ConnectorID].optOuts != "" && slices.Contains(stopWordsOf(message), keywordOf(message.Text))
+	stop, _, _ := keywordsOf(message)
+	return episodeSources[message.ConnectorID].optOuts != "" && stop
 }
 
 // telnyxAnswered is whether Telnyx answered a keyword itself: «When a user sends an opt-in,

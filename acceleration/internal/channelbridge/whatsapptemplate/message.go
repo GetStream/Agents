@@ -86,6 +86,14 @@ const checkEachValue = "read the template again and check each value"
 // Meta asks callers to handle errors by this code rather than the HTTP status. The codes and what
 // they mean are on https://developers.facebook.com/documentation/business-messaging/whatsapp/support/error-codes.
 func SendFailure(code int) Failure {
+	// «Authorization errors»: 10 and 200-299 are «Permission is either not granted or has been
+	// removed». Reading templates needs whatsapp_business_management, which a token made only to send
+	// messages lacks. Meta also lists 200 alone for a request with no token, and the router always
+	// sends one. Only the business can grant the permission, so any other template fails the same way.
+	if code == 10 || code >= 200 && code <= 299 {
+		return Failure{Message: "the access token of this WhatsApp line does not have a permission that WhatsApp needs " +
+			"for templates: " + sendNoMore}
+	}
 	switch code {
 	case 131047:
 		// More than 24 hours have passed since the recipient last replied.

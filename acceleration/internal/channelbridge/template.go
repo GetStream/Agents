@@ -11,11 +11,13 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge/whatsapptemplate"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -92,7 +94,9 @@ func (b *Bridge) described(ctx context.Context, thread store.ChannelThread, conn
 }
 
 // readText reads each of templates (which hold only a name and a language) from Meta and replaces
-// it with what Meta lists. It returns how many it could not read, and the last error.
+// it with what Meta lists. It returns how many it could not read, and the last error. The reads run
+// at the same time, so one slow read does not use up the time of the others. Their number is the
+// binding's list, which holds at most 32 templates (api.WhatsAppTemplate's maxItems).
 func (b *Bridge) readText(ctx context.Context, thread store.ChannelThread, connection store.ConnectorConnection,
 	templates []whatsapptemplate.Template) (int, error) {
 	scheme, found := b.schemes[connection.AuthScheme]
@@ -102,16 +106,29 @@ func (b *Bridge) readText(ctx context.Context, thread store.ChannelThread, conne
 	ctx, cancel := context.WithTimeout(ctx, describeTimeout)
 	defer cancel()
 	line := b.graphOf(connection, scheme)
-	var unread int
-	var failure error
+	failures := make([]error, len(templates))
+	var reads sync.WaitGroup
 	for i, template := range templates {
 		key := templateKey{connection: line.ref, waba: connection.Inputs[WABAInput], name: template.Name, language: template.Language}
-		read, err := b.template(ctx, line, thread, key)
+		reads.Add(1)
+		// A panic in a bare goroutine would stop the whole router, so goroutine.Go recovers it.
+		goroutine.Go(ctx, func() {
+			defer reads.Done()
+			read, err := b.template(ctx, line, thread, key)
+			if err != nil {
+				failures[i] = err
+				return
+			}
+			templates[i] = read
+		})
+	}
+	reads.Wait()
+	var unread int
+	var failure error
+	for _, err := range failures {
 		if err != nil {
 			unread, failure = unread+1, err
-			continue
 		}
-		templates[i] = read
 	}
 	return unread, failure
 }

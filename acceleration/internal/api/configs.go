@@ -920,8 +920,8 @@ func connectorBindingsComplaint(bindings *[]AgentConnectorBinding) (string, bool
 			return complaint, false
 		}
 		if len(binding.Templates) > 0 && binding.ConnectorId != store.WhatsAppConnector {
-			return fmt.Sprintf("connector binding %q is to connector %q, and only a binding of connector %q can "+
-				"have templates: remove templates from it", alias, binding.ConnectorId, store.WhatsAppConnector), false
+			return fmt.Sprintf("connector binding %q is not a %s binding: remove templates from it",
+				alias, store.WhatsAppConnector), false
 		}
 		// The agent sends a template through the line's own connection, and a session binding
 		// names none until a session opens, so its templates would never be offered.
@@ -983,8 +983,8 @@ func approvalMatches(binding AgentConnectorBinding, entry string) bool {
 // unboundConnectors reports a binding naming what the app cannot bind: a connector it cannot
 // see, built-in or its own, or for a fixed binding anything but a live connection the app
 // itself owns. A user's connection is theirs to use in their own sessions, and a fixed
-// binding would hand it to every session the config runs. An error is the store failing,
-// not the binding.
+// binding would hand it to every session the config runs. An error is the store failing, or
+// noWABA, which callers return as it is.
 func (s *Server) unboundConnectors(ctx context.Context, customerID string, bindings *[]AgentConnectorBinding) (string, bool, error) {
 	if bindings == nil {
 		return "", true, nil
@@ -1026,11 +1026,19 @@ func (s *Server) unboundConnectors(ctx context.Context, customerID string, bindi
 		// The bridge reads a template from the WhatsApp Business Account the connection names, so
 		// with no waba_id the agent could never send one.
 		if len(binding.Templates) > 0 && connection.Inputs[channelbridge.WABAInput] == "" {
-			return fmt.Sprintf("connector binding %q lists templates, and connection %q has no waba_id: bind a "+
-				"WhatsApp connection created with waba_id", binding.Name, id), false, nil
+			return "", false, noWABA(binding.Name, id)
 		}
 	}
 	return "", true, nil
+}
+
+// noWABA refuses templates on a binding whose connection has no waba_id. The binding is an
+// incorrect field of the request, so the code is validation_failed, like the other refusals of
+// templates.
+func noWABA(binding, connection string) APIError {
+	return APIError{Type: ErrorTypeInvalidRequest, Code: codeValidationFailed, Message: fmt.Sprintf(
+		"connection %q of connector binding %q has no waba_id: bind a WhatsApp connection that has one",
+		connection, binding)}
 }
 
 // leftOutGrant reports a tool the binding grants by name that the connector leaves out, as it
