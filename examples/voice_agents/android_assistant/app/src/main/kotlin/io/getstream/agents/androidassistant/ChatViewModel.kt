@@ -15,11 +15,13 @@ import io.getstream.chat.android.ai.compose.parts.AIClientIdentity
 import io.getstream.chat.android.ai.compose.ui.component.AIToolApprover
 import io.getstream.chat.android.ai.compose.ui.component.AIToolAuthorizer
 import io.getstream.chat.android.ai.openui.generativeui.OpenUIRenderer
+import io.getstream.agents.android.core.AgentMessage
 import io.getstream.agents.android.core.AgentSession
 import io.getstream.agents.android.core.AgentsException
 import io.getstream.agents.android.core.Conversation
 import io.getstream.agents.android.core.SessionOptions
 import io.getstream.agents.android.core.VoiceSession
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -27,6 +29,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -109,7 +112,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private val calling = MutableStateFlow<VoiceSession?>(null)
     private val voiceShown = MutableStateFlow(false)
     private val voiceFailed = MutableStateFlow<String?>(null)
-    private var voiceJob: Job? = null
+    /** Starting or holding the call, set on the main thread and read by a hang-up retrying off it. */
+    @Volatile private var voiceJob: Job? = null
 
     /** Whether voice mode is up, over the chat. */
     val isVoiceShown: StateFlow<Boolean> = voiceShown.asStateFlow()
@@ -267,7 +271,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     /**
      * Puts the agent on the chat session's call and joins it, with a second session of its own
      * that runs no tools: the chat's socket stays open and runs them. The microphone is asked for
-     * first. The agent leaving ends voice mode.
+     * first. The agent leaving, or voice stopping here or on another device, ends voice mode.
      */
     fun startVoice() {
         val session = this.session.value ?: return
@@ -282,7 +286,15 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 val voice = VoiceSession.attach(getApplication(), Assistant.agents, session.id)
                 calling.value = voice
                 voice.join()
-                voice.session.conversation.first { it.state == Conversation.State.Ended }
+                // Voice stopped, here or on another device, carries the conversation on in
+                // writing: leave the call Juno left. Voice is not stopped again, which would end a
+                // call started since. Only Juno leaving counts, not the call's session arriving.
+                var wasOnCall = false
+                voice.session.conversation.first { conversation ->
+                    val left = wasOnCall && !conversation.isOnCall
+                    wasOnCall = conversation.isOnCall
+                    conversation.state == Conversation.State.Ended || left
+                }
                 closeVoice()
             } catch (e: AgentsException) {
                 voiceFailed.value = e.message
@@ -299,13 +311,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         closeVoice()
         if (session != null) {
             // Not the screen's scope, which may be going: the agent has to be taken off either way.
-            CoroutineScope(Dispatchers.IO).launch {
-                try {
-                    withContext(NonCancellable) { session.stopVoice() }
-                } catch (_: AgentsException) {
-                    // The agent had left already, which is what stopping voice was for.
-                }
-            }
+            CoroutineScope(Dispatchers.IO).launch { takeOffCall(session) }
         }
     }
 
@@ -340,6 +346,36 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         if (voice != null) CoroutineScope(Dispatchers.IO).launch { withContext(NonCancellable) { voice.leave() } }
     }
 
+    /**
+     * Stops voice until the router has heard it, so the agent does not stay on the call talking to
+     * nobody. Offline, or with the router busy or briefly down, it is asked again, a little later
+     * each time, for as long as the app runs. Stopping voice that is already off answers as a
+     * success; a 404 is a session the router no longer has, which took the agent off with it; any
+     * other refusal would be answered the same again. Once voice is started again on this same
+     * conversation it gives up, as a stop arriving late would end the call just started; voice on
+     * another conversation is another call, and this one is still stopped.
+     */
+    private suspend fun takeOffCall(session: AgentSession) {
+        var wait = 1.seconds
+        while (true) {
+            if (this.session.value?.id == session.id && (voiceJob != null || calling.value != null)) return
+            try {
+                withContext(NonCancellable) { session.stopVoice() }
+                return
+            } catch (e: AgentsException.Http) {
+                if (e.status != 429 && e.status < 500) return
+                e.retryAfterSeconds?.let { wait = maxOf(wait, minOf(it.seconds, 30.seconds)) }
+            } catch (_: AgentsException.Transport) {
+                // Never reached the router: asked again once it may be back.
+            } catch (_: AgentsException) {
+                // Nobody signed in any more, or nothing else that asking again would change.
+                return
+            }
+            delay(wait)
+            wait = minOf(wait * 2, 30.seconds)
+        }
+    }
+
     /** Tells the list about a new conversation once it is used. */
     private fun markUsed(session: AgentSession) {
         // The session is open after all, so why it couldn't open no longer holds.
@@ -363,15 +399,15 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Carries on the conversation's session, or starts one for a new conversation. */
-    private fun newTransport(): AgentTransport {
+    private fun newTransport(): ConversationTransport {
         val sessionId = openedFor
         // Only true is sent: left out, the session is kept, as the router's default is.
         val keepsNothing = incognito.value.takeIf { it }
-        return AgentTransport(
+        return ConversationTransport(
             context = getApplication(),
             scope = screenScope,
             start = {
-                sessionId?.let { Assistant.agents.attach(it, tools) } ?: Assistant.agents.agent(Assistant.AGENT_NAME).sessions.create(
+                sessionId?.let { Assistant.agents.sessions.attach(it, tools) } ?: Assistant.agents.agent(Assistant.AGENT_NAME).sessions.create(
                     SessionOptions(
                         tools = tools,
                         returnUrl = Assistant.RETURN_URL,
@@ -396,7 +432,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
      * the page comes back to this app with `status=connected` when the account is connected, and
      * the call carries on at the router. Not now ends the call there.
      */
-    private fun approver(transport: AgentTransport): AIToolApprover {
+    private fun approver(transport: ConversationTransport): AIToolApprover {
         val authorizer = AIToolAuthorizer(
             connect = { _, url -> signIn?.authenticate(Uri.parse(url))?.getQueryParameter("status") == "connected" },
             decline = { call -> transport.session.value?.declineLogin(call.id) },

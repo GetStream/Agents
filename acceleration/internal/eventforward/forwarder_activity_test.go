@@ -41,14 +41,14 @@ func (s *ForwarderSuite) countingForwarder(client *http.Client) (*Forwarder, *ac
 // forwardedOnce forwards one event of customer, waits until it is done with, and returns the
 // customer's webhooks_out row once the record is written.
 func (s *ForwarderSuite) forwardedOnce(forwarder *Forwarder, record *activity.Recorder, customer string) forwardsCounted {
-	s.Require().NoError(forwarder.Forward(s.ctx, Event{CustomerID: customer, ConnectorID: "slack_bot", Body: []byte(`{"d":4}`)}))
+	s.Require().NoError(forwarder.Enqueue(s.ctx, Event{CustomerID: customer, ConnectorID: "slack_bot", Body: []byte(`{"d":4}`)}))
 	s.Require().Eventually(func() bool { return s.pending(customer) == 0 }, 5*time.Second, 10*time.Millisecond)
 	record.Close()
 
 	var row forwardsCounted
 	s.Require().NoError(s.store.GlobalDB().QueryRowContext(s.ctx, `
 SELECT requests, refused, last_refusal_code, organization_id FROM customer_activity
-WHERE app_id = ? AND area = ? AND client = ?`, customer, activity.AreaWebhooksOut, store.AuditSourceAPI).
+WHERE app_id = ? AND area = ? AND client = ?`, customer, activity.AreaWebhooksOut, "router").
 		Scan(&row.requests, &row.refused, &row.code, &row.organization))
 	return row
 }

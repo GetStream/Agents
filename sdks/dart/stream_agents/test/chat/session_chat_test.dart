@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:stream_chat/stream_chat.dart' as stream;
 import 'package:test/test.dart';
 import 'package:stream_agents/src/chat/chat.dart';
@@ -14,12 +16,8 @@ void main() {
       );
 
   setUp(() {
-    agents = StreamAgents(
-      url: Uri.parse('http://127.0.0.1:9'),
-      apiKey: 'stream-key',
-      userId: 'ada',
-      token: () async => 't',
-    );
+    agents = StreamAgents(url: Uri.parse('http://127.0.0.1:9'), apiKey: 'stream-key')
+      ..setUser(StreamUser(id: 'ada'), token: () async => 't');
   });
 
   tearDown(() => agents.close());
@@ -50,6 +48,43 @@ void main() {
       await client.dispose();
     });
 
+    test('a client connected as somebody else opens no conversation of theirs', () async {
+      final client = stream.StreamChatClient('stream-key');
+      // What connecting as bob leaves, without reaching Stream.
+      // ignore: invalid_use_of_internal_member
+      client.state.currentUser = stream.OwnUser(id: 'bob');
+      agents.useChat(client);
+
+      await expectLater(sessionOf(agents).chat(), throwsStateError);
+      await client.dispose();
+    });
+
+    test('a client still connected once the user signed out opens no conversation', () async {
+      final client = stream.StreamChatClient('stream-key');
+      // What connecting as ada leaves, without reaching Stream.
+      // ignore: invalid_use_of_internal_member
+      client.state.currentUser = stream.OwnUser(id: 'ada');
+      agents.useChat(client);
+      agents.clearUser();
+
+      await expectLater(sessionOf(agents).chat(), throwsStateError);
+      await client.dispose();
+    });
+
+    test('a client handed over before setUser names its user opens their conversation', () async {
+      final client = stream.StreamChatClient('stream-key');
+      // What connecting as bob leaves, without reaching Stream.
+      // ignore: invalid_use_of_internal_member
+      client.state.currentUser = stream.OwnUser(id: 'bob');
+      agents.useChat(client);
+
+      agents.setUser(const StreamUser(id: 'bob'), token: () async => 't');
+      final channel = await sessionOf(agents).chat();
+
+      expect(channel.client, same(client));
+      await client.dispose();
+    });
+
     test('a session that keeps no transcript has no channel', () async {
       expect(sessionOf(agents, conversationId: '').chat(), throwsStateError);
     });
@@ -62,12 +97,128 @@ void main() {
     });
   });
 
+  group('shownToolCall', () {
+    // Agent `a1`, the author of the agent's own replies, talking to `ada`.
+    late AgentSession session;
+
+    setUp(() {
+      session = AgentSession(
+        Session(id: 's1', createdAt: DateTime.utc(2026), agentId: 'a1'),
+        backend: agents.backend,
+        sessions: agents.sessions,
+      );
+    });
+
+    // A reply carrying one tool call step, as the router writes it and Stream Chat reads it.
+    stream.Message reply(
+      String author, {
+      String id = 'm1',
+      String name = '"name":"send_money",',
+      String status = 'awaiting_approval',
+      String target = '"target_user_id":"ada",',
+      String arguments = '"arguments":{"amount":5,"memo":"rent"},',
+    }) => stream.Message.fromJson(
+      jsonDecode(
+            '{"id":"$id","text":"","user":{"id":"$author"},'
+            '"support_runtime":{"command_id":"r1","turn_id":"t1"},'
+            '"attachments":[{"type":"ai_tool_call","id":"c1",'
+            '$name$target$arguments"status":"$status"}]}',
+          )
+          as Map<String, Object?>,
+    );
+
+    test('reads the agent\'s own reply: its tool, arguments, request and turn', () {
+      final shown = session.shownToolCall([reply('a1')], 'c1')!;
+
+      expect(shown.id, 'c1');
+      expect(shown.name, 'send_money');
+      expect(jsonDecode(shown.arguments!), {'amount': 5, 'memo': 'rent'});
+      expect(shown.requestId, 'r1');
+      expect(shown.turnId, 't1');
+    });
+
+    test('says the agent wrote the call and whom it waits for', () {
+      final shown = session.shownToolCall([reply('a1')], 'c1')!;
+
+      expect((shown.writtenBy, shown.targetUserId), ('a1', 'ada'));
+    });
+
+    test('never takes the arguments from a newer card another member posted', () {
+      final messages = [
+        reply('a1'),
+        reply('mallory', id: 'm2', arguments: '"arguments":{"amount":5000},'),
+      ];
+
+      expect(jsonDecode(session.shownToolCall(messages, 'c1')!.arguments!), {
+        'amount': 5,
+        'memo': 'rent',
+      });
+    });
+
+    test('reads the arguments of the agent\'s newest reply that shows the call', () {
+      final messages = [
+        reply('a1', arguments: '"arguments":{"amount":5},'),
+        reply('a1', id: 'm2', arguments: '"arguments":{"amount":7},'),
+      ];
+
+      expect(jsonDecode(session.shownToolCall(messages, 'c1')!.arguments!), {'amount': 7});
+    });
+
+    test('finds nothing when only another member shows the call', () {
+      expect(session.shownToolCall([reply('mallory')], 'c1'), isNull);
+    });
+
+    test('leaves alone a step that asks another user', () {
+      final shown = session.shownToolCall([reply('a1', target: '"target_user_id":"bob",')], 'c1');
+
+      expect(shown, isNull);
+    });
+
+    test('takes a step that asks nobody in particular as this user\'s', () {
+      final shown = session.shownToolCall([reply('a1', target: '"target_user_id":"",')], 'c1');
+
+      expect(shown, isNotNull);
+    });
+
+    test('finds nothing for a step no longer waiting', () {
+      expect(session.shownToolCall([reply('a1', status: 'completed')], 'c1'), isNull);
+    });
+
+    test('finds nothing for a step that names no tool', () {
+      expect(session.shownToolCall([reply('a1', name: '"name":"",')], 'c1'), isNull);
+    });
+
+    test('finds nothing while no user is signed in', () {
+      agents.clearUser();
+
+      expect(session.shownToolCall([reply('a1', target: '')], 'c1'), isNull);
+    });
+
+    test('finds nothing for another call', () {
+      expect(session.shownToolCall([reply('a1')], 'c2'), isNull);
+    });
+
+    test('reads arguments written as a string as null', () {
+      final shown = session.shownToolCall([
+        reply('a1', arguments: r'"arguments":"{\"amount\":5000}",'),
+      ], 'c1')!;
+
+      expect(shown.arguments, isNull);
+    });
+
+    test('reads arguments too long for the step to keep as null', () {
+      final shown = session.shownToolCall([reply('a1', arguments: '')], 'c1')!;
+
+      expect(shown.arguments, isNull);
+    });
+  });
+
   // The windows of thinking the router puts on a reply's live updates, as `reasoningWindow` in
   // `acceleration/internal/conversation/reasoning.go` writes them.
   group('LiveReasoning', () {
     late LiveReasoning reasoning;
 
-    void window(String text, int offset, [String id = 'r1', String message = 'reply']) =>
+    void window(String text, num offset, [String id = 'r1', String message = 'reply']) =>
         reasoning.read(
           stream.Message(
             id: message,
@@ -90,6 +241,22 @@ void main() {
       window('delivered unopened.', 14);
 
       expect(reasoning[(message: 'reply', step: 'r1')], 'The order was delivered unopened.');
+    });
+
+    test('ignores a window at an offset no thinking could reach', () {
+      // Any member of the channel can write their own message's extra data.
+      for (final offset in [double.infinity, -5, 2.5, 0x80000000, 1e12]) {
+        window('nonsense', offset);
+      }
+      window('The order was delivered.', 0);
+
+      expect(reasoning[(message: 'reply', step: 'r1')], 'The order was delivered.');
+    });
+
+    test('reads a window at the furthest offset thinking could reach', () {
+      window('Much later.', 0x7fffffff);
+
+      expect(reasoning[(message: 'reply', step: 'r1')], 'Much later.');
     });
 
     test('a repeat of recent thinking adds only what is new', () {
@@ -299,6 +466,84 @@ void main() {
       final unnamed = reply('r1', {'generating': true});
       expect(identical(liveUI.overlay([named]).single, named), isTrue);
       expect(identical(liveUI.overlay([unnamed]).single, unnamed), isTrue);
+    });
+
+    test('a turn whose UI is taken back shows none of it', () {
+      // A patch previewed onto a card before it, whose base turns out to take no patch.
+      final liveUI = LiveUI();
+      var conversation = const Conversation()
+          .apply(event('{"type":"responding","turn_id":"t1"}'))
+          .apply(
+            event('{"type":"ui_completed","turn_id":"t1","format":"openui","content":"$card"}'),
+          )
+          .apply(event('{"type":"responding","turn_id":"t2"}'))
+          .apply(event('{"type":"responding","turn_id":"t3"}'))
+          .apply(
+            event(
+              r'{"type":"ui_delta","turn_id":"t3","format":"openui","mode":"patch",'
+              r'"delta":"$party = 4\n"}',
+            ),
+          );
+      liveUI.observe(conversation);
+      final inFlight = reply('m3', {'generating': true, 'turn_id': 't3'});
+      expect(liveUI.overlay([inFlight]).single.extraData['ai_ui'], isNotNull);
+
+      conversation = conversation
+          .apply(
+            event(
+              r'{"type":"ui_completed","turn_id":"t2","format":"a2ui",'
+              r'"content":"{\"createSurface\":{}}"}',
+            ),
+          )
+          .apply(
+            event(
+              r'{"type":"ui_completed","turn_id":"t3","format":"openui","mode":"patch",'
+              r'"content":"$party = 4"}',
+            ),
+          );
+
+      expect(liveUI.observe(conversation), isTrue);
+      expect(liveUI['t3'], isNull);
+      expect(identical(liveUI.overlay([inFlight]).single, inFlight), isTrue);
+    });
+
+    test('reports a turn whose UI is taken back as a change when it is not the newest', () {
+      final liveUI = LiveUI();
+      var conversation = const Conversation()
+          .apply(event('{"type":"responding","turn_id":"t1"}'))
+          .apply(
+            event('{"type":"ui_completed","turn_id":"t1","format":"openui","content":"$card"}'),
+          )
+          .apply(event('{"type":"responding","turn_id":"t2"}'))
+          .apply(event('{"type":"responding","turn_id":"t3"}'))
+          .apply(
+            event(
+              r'{"type":"ui_delta","turn_id":"t3","format":"openui","mode":"patch",'
+              r'"delta":"$party = 4\n"}',
+            ),
+          )
+          .apply(event('{"type":"responding","turn_id":"t4"}'));
+      liveUI.observe(conversation);
+      final inFlight = reply('m3', {'generating': true, 'turn_id': 't3'});
+      expect(liveUI.overlay([inFlight]).single.extraData['ai_ui'], isNotNull);
+
+      // The card before the patch turns out to be A2UI; the patch has not settled yet.
+      conversation = conversation.apply(
+        event(
+          r'{"type":"ui_completed","turn_id":"t2","format":"a2ui",'
+          r'"content":"{\"createSurface\":{}}"}',
+        ),
+      );
+      liveUI.observe(conversation);
+      conversation = conversation.apply(
+        event(
+          r'{"type":"ui_completed","turn_id":"t3","format":"openui","mode":"patch",'
+          r'"content":"$party = 4"}',
+        ),
+      );
+
+      expect(liveUI.observe(conversation), isTrue);
+      expect(identical(liveUI.overlay([inFlight]).single, inFlight), isTrue);
     });
 
     test('reports no change for a delta that finishes no statement', () {

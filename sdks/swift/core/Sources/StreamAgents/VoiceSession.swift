@@ -13,6 +13,17 @@ extension StreamAgents {
     public func use(_ video: StreamVideo) {
         backend.give(kind, video)
     }
+
+    /// Puts an agent on a new session's own call, `agent:<session id>`, and follows it, which is
+    /// `VoiceSession.start`. `join()` puts this device on the same call.
+    public func voice(agent: String? = nil, tools: [AgentTool] = []) async throws -> VoiceSession {
+        try await VoiceSession.start(agents: self, agent: agent, tools: tools)
+    }
+
+    /// Puts an agent on a new session's own call, configured in full.
+    public func voice(_ options: SessionOptions) async throws -> VoiceSession {
+        try await VoiceSession.start(agents: self, options)
+    }
 }
 
 /// A spoken conversation: the agent on a call, and this device on the same call.
@@ -26,15 +37,21 @@ extension StreamAgents {
 ///
 /// The transcript comes over the session socket rather than out of the call, so what is said
 /// is readable even before anybody is listening to it. That is `session`, which is the same
-/// `AgentSession` a text conversation uses. A change to `session` is a change to this, so a
-/// view observing the voice session follows its conversation too.
+/// `AgentSession` a text conversation uses, and can be the chat's own: `VoiceSession(_:)` joins
+/// the call of a chat moved onto it with `startVoice()`. A change to `session` is a change to
+/// this, so a view observing the voice session follows its conversation too.
 @MainActor
 public final class VoiceSession: ObservableObject {
     /// The conversation: the transcript, and what the agent is doing.
     public let session: AgentSession
 
     /// The Stream call this device is on, once it has joined.
-    @Published public private(set) var call: Call?
+    @Published public private(set) var call: Call? {
+        didSet { joined.withLock { $0 = call } }
+    }
+
+    /// `call`, held where `deinit`, which is not on the main actor, can read it.
+    private let joined = AllocatedUnfairLock<Call?>(nil)
 
     /// Whether this device's microphone is on.
     @Published public private(set) var isMuted = false
@@ -42,35 +59,53 @@ public final class VoiceSession: ObservableObject {
     /// Whether this device's camera is on.
     @Published public private(set) var isCameraEnabled = false
 
-    /// Why joining failed, or nil. Set rather than thrown because joining happens in a
-    /// `task`, where there is nobody to throw to.
-    @Published public private(set) var failure: (any Error)?
+    /// Why joining, muting or the camera failed, or nil. Set rather than thrown because joining
+    /// happens in a `task`, where there is nobody to throw to. Stream Video's own errors are
+    /// `.transport`, with Stream's error inside.
+    @Published public private(set) var failure: AgentsError?
 
     /// Passes the conversation's changes on as this one's.
     private var following: AnyCancellable?
 
-    private let agents: StreamAgents
-    /// True when this device called `start`, false when it attached to a session something
-    /// else started. Leaving closes only a session this device owns.
-    private let createdLocally: Bool
+    /// How `session` came, which says what leaving does to it.
+    private let holding: Holding
     /// What the camera showed lately, while it is on, for the agent to look at.
     private let frames = CameraFrames()
     /// Whether the call is being joined, is joined or was left, which says what a join, a
     /// leave and a camera change arriving at each other's awaits may do.
     private var phase = CallPhase()
 
+    /// How a voice session holds its `AgentSession`, which says what `leave()` does to it.
+    enum Holding {
+        /// `start` opened it: leaving closes it, ending the session.
+        case owned
+        /// `attach` opened a socket of its own on a session something else holds: leaving
+        /// detaches it, and the session runs on.
+        case watching
+        /// Handed over by whoever holds it, such as a chat moved onto its call: leaving leaves
+        /// the call only, and the session goes on being followed, since the chat goes on.
+        case handed
+    }
+
     /// Starts an agent on the new session's own call, `agent:<session id>`, follows it, and
-    /// prepares to join it.
+    /// prepares to join it. It opens as `sessions.create` does: watched by the time it returns.
     public static func start(
         agents: StreamAgents,
         agent: String? = nil,
         tools: [AgentTool] = []
     ) async throws -> VoiceSession {
-        var options = SessionOptions(agent: agent)
-        options.tools = tools
+        try await start(agents: agents, SessionOptions(agent: agent, tools: tools))
+    }
+
+    /// Starts an agent on a new session's own call, configured in full: its title, where a
+    /// sign-in goes back to, whether it is incognito, what it remembers. `startVoice` and
+    /// `watch` are always on, since the call and its transcript are what this is for.
+    public static func start(agents: StreamAgents, _ options: SessionOptions) async throws -> VoiceSession {
+        var options = options
         options.startVoice = true
+        options.watch = true
         let session = try await agents.sessions.create(options)
-        return VoiceSession(agents: agents, session: session, createdLocally: true)
+        return VoiceSession(session, holding: .owned)
     }
 
     /// Joins a call an agent is already on, without creating a session.
@@ -83,15 +118,36 @@ public final class VoiceSession: ObservableObject {
         sessionID: String,
         tools: [AgentTool] = []
     ) async throws -> VoiceSession {
-        let session = try await agents.attach(sessionID: sessionID, tools: tools)
-        return VoiceSession(agents: agents, session: session, createdLocally: false)
+        let session = try await agents.sessions.attach(sessionID, tools: tools)
+        return VoiceSession(session, holding: .watching)
     }
 
-    init(agents: StreamAgents, session: AgentSession, createdLocally: Bool) {
-        self.agents = agents
+    /// Joins the call of a session that already has voice on, on that session: a chat moved onto
+    /// its call with `startVoice()`. There is no second socket: the chat's runs its tools and holds
+    /// its approvals, and is resumed as a text session's is, since the conversation outlives the
+    /// call. Leaving leaves the call only, and the session goes on being followed; `end()` closes
+    /// it. Throws `configuration` for a session held in writing, which has no call to join.
+    public convenience init(_ session: AgentSession) throws {
+        guard !session.session.callID.isEmpty else {
+            throw AgentsError.configuration(
+                "this conversation is held in writing, so there is no call to join: start voice with "
+                    + "session.startVoice() first")
+        }
+        self.init(session, holding: .handed)
+    }
+
+    init(_ session: AgentSession, holding: Holding) {
         self.session = session
-        self.createdLocally = createdLocally
+        self.holding = holding
         following = session.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+    }
+
+    /// Nobody holds the voice session any more, so nothing else would hang up: the call is
+    /// left, and `session` is left as it is. Released with it, unless whoever handed it over
+    /// still holds it, it closes its socket and leaves the session running, as `leave()` leaves
+    /// one this device attached to.
+    deinit {
+        joined.withLock { $0 }?.leave()
     }
 
     /// Joins the call from this device.
@@ -105,7 +161,9 @@ public final class VoiceSession: ObservableObject {
     /// front-facing frame is ever published.
     ///
     /// It joins on the `StreamVideo` handed over with `use`, or else on one built for the
-    /// agents' key and user, which every voice session then shares.
+    /// agents' key and user, which every voice session then shares. One handed over for somebody
+    /// other than the user set is refused in `failure`, and so is one once no user is set, as
+    /// after signing out: it can only be the last user's.
     ///
     /// A join while one is under way, or after the call is joined, does nothing. One after
     /// `leave` or `end`, which are for good, joins nothing either, and says so in `failure`.
@@ -132,14 +190,10 @@ public final class VoiceSession: ObservableObject {
             }
         }
         do {
-            let backend = agents.backend
+            let backend = session.backend
             let video = try await backend.shared(
                 kind, open: { build(backend, $0) }, disconnect: { await $0.disconnect() })
-            if let user = backend.user, video.user.id != user.id {
-                throw AgentsError.configuration(
-                    "the video client is connected as \(video.user.id) but setUser named "
-                        + "\(user.id): connect it as the same user, or the call is somebody else's")
-            }
+            try backend.check("video", connectedAs: video.user.id, opening: "call")
             guard phase.isCurrent(generation) else { return }
 
             let call = video.call(callType: session.session.callType, callId: session.session.callID)
@@ -168,8 +222,8 @@ public final class VoiceSession: ObservableObject {
             isCameraEnabled = camera
             failure = nil
         } catch {
-            if phase.failed(generation), !(error is CancellationError) {
-                failure = error
+            if phase.failed(generation), let failure = AgentsError(reporting: error) {
+                self.failure = failure
             }
         }
     }
@@ -190,8 +244,8 @@ public final class VoiceSession: ObservableObject {
             }
             isMuted = muted
         } catch {
-            if phase.isCurrent(generation) {
-                failure = error
+            if phase.isCurrent(generation), let failure = AgentsError(reporting: error) {
+                self.failure = failure
             }
         }
     }
@@ -224,23 +278,25 @@ public final class VoiceSession: ObservableObject {
             }
             isCameraEnabled = enabled
         } catch {
-            if phase.isCurrent(generation) {
-                failure = error
+            if phase.isCurrent(generation), let failure = AgentsError(reporting: error) {
+                self.failure = failure
             }
         }
     }
 
-    /// Leaves this device's RTC call. Closes the router session only if this
-    /// device started it; an attached device navigating away stops following it and leaves it
-    /// running. After leaving, `join()` does nothing: another call needs another `VoiceSession`.
+    /// Leaves this device's RTC call, and does to `session` what how it came says: one `start`
+    /// opened is closed, ending the session; one `attach` opened stops being followed and is
+    /// left running; one handed over with `VoiceSession(_:)` is left as it was, still followed,
+    /// since whoever handed it over carries on with it. After leaving, `join()` does nothing:
+    /// another call needs another `VoiceSession`.
     public func leave() async {
-        await leaveCall(closeSession: createdLocally)
+        await leaveCall(holding)
     }
 
-    /// Hangs up: leaves the RTC call and ends the agent session, whoever started it.
+    /// Hangs up: leaves the RTC call and ends the agent session, however it came.
     /// After hanging up, `join()` does nothing: another call needs another `VoiceSession`.
     public func end() async {
-        await leaveCall(closeSession: true)
+        await leaveCall(.owned)
     }
 
     /// Samples the call's camera for the agent, and lets `session` answer with what it showed.
@@ -255,16 +311,20 @@ public final class VoiceSession: ObservableObject {
         session.cameraFrames = nil
     }
 
-    private func leaveCall(closeSession: Bool) async {
+    /// Leaves the call, then does to `session` what leaving one held as `held` does.
+    private func leaveCall(_ held: Holding) async {
         phase.leave()
         stopLooking(call)
         call?.leave()
         call = nil
         isCameraEnabled = false
-        if closeSession {
+        switch held {
+        case .owned:
             await session.close()
-        } else {
+        case .watching:
             await session.detach()
+        case .handed:
+            break
         }
         phase.left()
     }

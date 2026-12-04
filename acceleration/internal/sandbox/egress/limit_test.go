@@ -4,6 +4,7 @@ package egress_test
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"io"
 	"net"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox/egress"
 )
 
@@ -245,19 +248,85 @@ func (s *ProxySuite) TestAGrantsTunnelThatSpeaksPlainHTTPGivesBackOnlyItsPlace()
 	s.Equal(http.StatusTooManyRequests, past, "two tunnels are open, the limit")
 }
 
-// TestASandboxOfTheSameSessionOpensItsTunnelsWhileAnotherHoldsItsLimit: the count is the
-// proxy credential's, one per sandbox, not the session's: two credentials of one session each
-// hold their own limit.
-func (s *ProxySuite) TestASandboxOfTheSameSessionOpensItsTunnelsWhileAnotherHoldsItsLimit() {
+// TestRecordsThatNameNoSandboxEachHoldTheirOwnLimit: a router of an earlier release writes no
+// Sandbox in a record, so during a deploy the proxy counts such a record by its credential, as
+// that release did. Two of them, of one session, each hold their own limit.
+func (s *ProxySuite) TestRecordsThatNameNoSandboxEachHoldTheirOwnLimit() {
 	s.capped(1)
-	other := egress.NewCredential()
-	s.put(other, egress.Record{Session: s.session, Grants: []egress.Grant{s.grant("va_ph_other", "api.github.test")}})
-	held, _, _ := s.open("api.github.test:443", s.credential)
+	first, second := egress.NewCredential(), egress.NewCredential()
+	s.put(first, egress.Record{Session: s.session, Grants: []egress.Grant{s.grant("va_ph_first", "api.github.test")}})
+	s.put(second, egress.Record{Session: s.session, Grants: []egress.Grant{s.grant("va_ph_second", "api.github.test")}})
+	held, _, _ := s.open("api.github.test:443", first)
 	s.Require().Equal(http.StatusOK, held)
-	past, _, _ := s.open("api.github.test:443", s.credential)
+	past, _, _ := s.open("api.github.test:443", first)
 	s.Require().Equal(http.StatusTooManyRequests, past)
 
-	status, _, _ := s.open("api.github.test:443", other)
+	status, _, _ := s.open("api.github.test:443", second)
 
 	s.Equal(http.StatusOK, status)
+}
+
+// TestRunsOfOneSandboxShareItsLimitOfTunnels: each run gets a credential of its own, and the
+// tunnels an earlier run left open, to a granted host or an allowed domain, count against the
+// next run's. Once the earlier run's tunnels close, the next run opens its own.
+func (s *ProxySuite) TestRunsOfOneSandboxShareItsLimitOfTunnels() {
+	s.capped(2)
+	broker, mount := s.sandboxBroker(s.session, "api.github.test")
+	first := s.runIn(broker, mount)
+	granted, _, toGranted := s.open("api.github.test:443", first)
+	blind, _, toAllowed := s.open("outside.test:443", first)
+	s.Require().Equal(http.StatusOK, granted)
+	s.Require().Equal(http.StatusOK, blind)
+	s.Require().NoError(broker.AfterRun(s.ctx))
+
+	next := s.runIn(broker, mount)
+	past, answer, _ := s.open("outside.test:443", next)
+
+	s.Equal(http.StatusTooManyRequests, past)
+	s.Contains(answer, "egress: too many open tunnels: the sandbox holds 2, the most it may")
+	s.Require().NoError(toGranted.Close())
+	s.Require().NoError(toAllowed.Close())
+	for _, target := range []string{"api.github.test:443", "outside.test:443"} {
+		s.Eventually(func() bool {
+			status, _, _ := s.open(target, next)
+			return status == http.StatusOK
+		}, 5*time.Second, 20*time.Millisecond, "the first run's closed tunnels gave their places back")
+	}
+}
+
+// TestTwoSandboxesOfOneSessionEachHoldTheirOwnLimit: the limit is the sandbox's, not the session's.
+func (s *ProxySuite) TestTwoSandboxesOfOneSessionEachHoldTheirOwnLimit() {
+	s.capped(1)
+	one, oneMount := s.sandboxBroker(s.session, "api.github.test")
+	other, otherMount := s.sandboxBroker(s.session, "api.github.test")
+	held, _, _ := s.open("api.github.test:443", s.runIn(one, oneMount))
+	s.Require().Equal(http.StatusOK, held)
+
+	status, _, _ := s.open("api.github.test:443", s.runIn(other, otherMount))
+
+	s.Equal(http.StatusOK, status)
+}
+
+// sandboxBroker is a proxy broker of session over the test's store, whose sandbox has one grant to
+// hosts and the allowed domain outside.test, and the mount its Prepare gave the sandbox.
+func (s *ProxySuite) sandboxBroker(session string, hosts ...string) (*egress.Broker, sandbox.Mount) {
+	broker, err := egress.NewBroker(egress.BrokerOptions{Store: s.store, URL: publicURL, CACert: s.caCert, Session: session,
+		Allowed: []string{"outside.test"}, Tokens: func(context.Context, sandbox.Grant) (sandbox.Token, error) {
+			return sandbox.Token{Value: "gho_token-of-the-sandbox", Revision: 1}, nil
+		}})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = broker.Close(context.WithoutCancel(s.ctx)) })
+	mount, err := broker.Prepare(s.ctx, []sandbox.Grant{{Connection: core.ConnectionRef{CustomerID: "app", ConnectionID: "connection-1"},
+		Binding: "github", Scheme: "bearer", Env: "GITHUB_TOKEN", Hosts: hosts}})
+	s.Require().NoError(err)
+	return broker, mount
+}
+
+// runIn starts a run of code in broker's sandbox and is the run's proxy credential.
+func (s *ProxySuite) runIn(broker *egress.Broker, mount sandbox.Mount) string {
+	env, err := broker.BeforeRun(s.ctx)
+	s.Require().NoError(err)
+	credential := credentialOf(running(mount, env))
+	s.Require().NotEmpty(credential)
+	return credential
 }

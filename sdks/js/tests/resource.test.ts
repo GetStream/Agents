@@ -4,10 +4,10 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import {
   Client,
   ConfigurationError,
-  GUEST_STORAGE_KEY,
   NoCallError,
   RouterError,
   Session,
+  SocketClosedError,
   type CreateSessionOptions,
   type GuestStore,
   type Schemas,
@@ -18,6 +18,7 @@ import {
   Tools,
   UnnamedTurnError,
 } from "../src/index.js";
+import { GUEST_STORAGE_KEY, browserStore, guestStorageKey } from "../src/guests.js";
 import { inPage, offPage } from "./device.js";
 import { TestRouter, type Connection } from "./router.js";
 
@@ -132,7 +133,7 @@ describe("sessions", () => {
     assert.equal(body["start_voice"], undefined, "a session resource is a conversation");
     assert.equal(body["title"], "Is Stream better than Sendbird");
     assert.equal(held.conversationId, "agent:support-7");
-    assert.equal(held.voice.started, false);
+    assert.equal(held.state.getLatestValue().isOnCall, false);
     await held.close();
   });
 
@@ -148,7 +149,7 @@ describe("sessions", () => {
     const body = router.received[0]?.body as Record<string, unknown>;
     assert.equal(body["start_voice"], true);
     assert.equal(body["id"], "chosen-id_1", "a session id is whatever the caller picks");
-    assert.equal(held.voice.started, true);
+    assert.equal(held.state.getLatestValue().isOnCall, true);
     await held.close();
   });
 
@@ -156,7 +157,7 @@ describe("sessions", () => {
     router.serve("GET", "/v1/agents/sessions/session-4", {
       body: session({ id: "session-4", conversation_id: "agent:support-4", state: "ended" }),
     });
-    const resuming = api.agent("docs").sessions.resume("session-4");
+    const resuming = api.agent("docs").sessions.attach("session-4");
     const connection = await router.socket();
     const held = await resuming;
 
@@ -176,12 +177,173 @@ describe("sessions", () => {
     await held.close();
   });
 
+  describe("attached with start: false", () => {
+    beforeEach(() => {
+      router.serve("GET", "/v1/agents/sessions/session-4", {
+        body: session({ id: "session-4", conversation_id: "agent:support-4", state: "ended" }),
+      });
+      router.serve("POST", "/v1/agents/sessions/session-4/stop", { status: 204 });
+    });
+
+    it("returns the session before dialling, and start() opens its socket", async () => {
+      const held = await api.agent("docs").sessions.attach("session-4", { start: false });
+
+      assert.equal(held.conversationId, "agent:support-4", "read before any socket");
+      assert.equal(await router.socketWithin(50), undefined, "nothing dialled before start()");
+      assert.deepEqual(held.state.getLatestValue().connection, { kind: "disconnected", reason: "unwatched" });
+      assert.throws(() => held.interrupt(), /has not been started: call start\(\) first/);
+
+      const starting = held.start();
+      assert.equal(held.state.getLatestValue().connection.kind, "connecting");
+      const connection = await router.socket();
+      await starting;
+
+      assert.equal(connection.path, "/v1/agents/sessions/session-4/events");
+      assert.equal(connection.query.get("healthcheck"), "true");
+      assert.equal(held.state.getLatestValue().connection.kind, "connected");
+      await held.start();
+      assert.equal(await router.socketWithin(50), undefined, "a second start() dials nothing");
+      void held.interrupt();
+      assert.deepEqual(await connection.next(), { type: "interrupt" });
+      await held.close();
+    });
+
+    it("stays unwatched with the cause when the socket is refused, and start() tries again", async () => {
+      let refuse = true;
+      router.refuseSockets(() => refuse);
+      const held = await api.agent("docs").sessions.attach("session-4", { start: false, reconnect: false });
+
+      await assert.rejects(() => held.start());
+      const refused = held.state.getLatestValue().connection;
+      assert.equal(refused.kind, "disconnected");
+      assert.equal(refused.kind === "disconnected" && refused.reason, "unwatched");
+      assert.ok(refused.kind === "disconnected" && refused.cause instanceof Error, "says why");
+
+      refuse = false;
+      const starting = held.start();
+      await router.socket();
+      await starting;
+      assert.equal(held.state.getLatestValue().connection.kind, "connected");
+      await held.close();
+    });
+
+    it("lets go of one never started: wait() returns, and start() refuses", async () => {
+      const held = await api.agent("docs").sessions.attach("session-4", { start: false });
+
+      await held.detach();
+      await held.wait();
+      await assert.rejects(() => held.start(), SocketClosedError);
+      assert.equal(held.state.getLatestValue().connection.kind, "disconnected");
+      assert.equal(await router.socketWithin(50), undefined);
+    });
+
+    it("closes one never started over HTTP", async () => {
+      const held = await api.agent("docs").sessions.attach("session-4", { start: false });
+
+      await held.close();
+      await held.wait();
+      assert.equal(router.requestsTo("POST", "/v1/agents/sessions/session-4/stop").length, 1);
+    });
+
+    it("leaves the resume to start(), so it returns before the conversation is carried on", async () => {
+      router.serve("POST", "/v1/agents/sessions/session-4/resume", {
+        body: session({ id: "session-4", conversation_id: "agent:support-4", state: "live" }),
+      });
+      const tools = new Tools().register({ name: "lookup_order", description: "Finds an order", run: () => "found" });
+      const held = await api.agent("docs").sessions.attach("session-4", { tools, tool_timeout_ms: 180_000, start: false });
+
+      assert.equal(router.requestsTo("POST", "/v1/agents/sessions/session-4/resume").length, 0, "not carried on yet");
+      assert.equal(held.state.getLatestValue().session.state, "ended");
+
+      const starting = held.start();
+      await router.socket();
+      await starting;
+      const resumes = router.requestsTo("POST", "/v1/agents/sessions/session-4/resume");
+      assert.equal(resumes.length, 1);
+      assert.deepEqual(resumes[0]?.body, {
+        tool_timeout_ms: 180_000,
+        tools: [{ name: "lookup_order", description: "Finds an order" }],
+      });
+      assert.equal(held.state.getLatestValue().session.state, "live", "takes what the resume answered");
+      await held.close();
+    });
+
+    it("stops one whose resume is under way only once the resume has answered", async () => {
+      let answer: () => void = () => undefined;
+      const answered = new Promise<void>((resolve) => {
+        answer = resolve;
+      });
+      router.serve("POST", "/v1/agents/sessions/session-4/resume", async () => {
+        await answered;
+        return { body: session({ id: "session-4", conversation_id: "agent:support-4", state: "live" }) };
+      });
+      const tools = new Tools().register({ name: "lookup_order", description: "Finds an order", run: () => "found" });
+      const held = await api.agent("docs").sessions.attach("session-4", { tools, start: false });
+
+      const starting = held.start();
+      starting.catch(() => undefined);
+      while (router.requestsTo("POST", "/v1/agents/sessions/session-4/resume").length === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 1));
+      }
+      const closing = held.close();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      assert.equal(router.requestsTo("POST", "/v1/agents/sessions/session-4/stop").length, 0, "not before the resume lands");
+
+      answer();
+      await closing;
+      assert.equal(router.requestsTo("POST", "/v1/agents/sessions/session-4/stop").length, 1);
+      // The socket may open before the stop is answered, and closes with the session.
+      await starting.catch(() => undefined);
+      await held.wait();
+      assert.equal(held.state.getLatestValue().connection.kind, "disconnected");
+    });
+
+    it("ends one never started as let go of when close fails, rather than leaving wait() on a live one", async () => {
+      router.serve("POST", "/v1/agents/sessions/session-4/stop", {
+        status: 500,
+        body: { error: { message: "lost", type: "internal_error" } },
+      });
+      const held = await api.agent("docs").sessions.attach("session-4", { start: false });
+
+      await assert.rejects(() => held.close());
+      await held.wait();
+      const connection = held.state.getLatestValue().connection;
+      assert.equal(connection.kind, "disconnected");
+      assert.equal(connection.kind === "disconnected" && connection.reason, "detached");
+      await assert.rejects(() => held.start(), SocketClosedError);
+    });
+
+    it("still carries an unwatched one on with its tool timeout, start: false being ignored", async () => {
+      router.serve("POST", "/v1/agents/sessions/session-4/resume", {
+        body: session({ id: "session-4", conversation_id: "agent:support-4", state: "live" }),
+      });
+      const held = await api.agent("docs").sessions.attach("session-4", {
+        watch: false,
+        tool_timeout_ms: 180_000,
+        start: false,
+      });
+
+      assert.deepEqual(router.requestsTo("POST", "/v1/agents/sessions/session-4/resume")[0]?.body, {
+        tool_timeout_ms: 180_000,
+      });
+      assert.equal(held.state.getLatestValue().session.state, "live");
+      await held.close();
+    });
+
+    it("has nothing to start when it is not watched", async () => {
+      const held = await api.agent("docs").sessions.attach("session-4", { start: false, watch: false });
+
+      assert.throws(() => held.start(), ConfigurationError);
+      await held.close();
+    });
+  });
+
   it("resumes with a tool timeout and its tools by asking the router to carry it on", async () => {
     router.serve("POST", "/v1/agents/sessions/session-4/resume", {
       body: session({ id: "session-4", conversation_id: "agent:support-4", state: "live" }),
     });
     const tools = new Tools().register({ name: "lookup_order", description: "Finds an order", run: () => "found" });
-    const resuming = api.agent("docs").sessions.resume("session-4", { tools, tool_timeout_ms: 180_000 });
+    const resuming = api.agent("docs").sessions.attach("session-4", { tools, tool_timeout_ms: 180_000 });
     const connection = await router.socket();
     const held = await resuming;
 
@@ -198,7 +360,7 @@ describe("sessions", () => {
     router.serve("POST", "/v1/agents/sessions/session-4/resume", {
       body: session({ id: "session-4", conversation_id: "agent:support-4", state: "live" }),
     });
-    const resuming = api.agent("docs").sessions.resume("session-4", { tool_timeout_ms: 0 });
+    const resuming = api.agent("docs").sessions.attach("session-4", { tool_timeout_ms: 0 });
     await router.socket();
     const held = await resuming;
 
@@ -213,7 +375,7 @@ describe("sessions", () => {
       body: session({ id: "session-4", conversation_id: "agent:support-4", state: "ended" }),
     });
     const tools = new Tools().register({ name: "lookup_order", description: "Finds an order", run: () => "found" });
-    const held = await api.agent("docs").sessions.resume("session-4", { tools, watch: false });
+    const held = await api.agent("docs").sessions.attach("session-4", { tools, watch: false });
 
     assert.equal(held.id, "session-4");
     assert.equal(router.requestsTo("POST", "/v1/agents/sessions/session-4/resume").length, 0);
@@ -545,7 +707,7 @@ describe("sessions", () => {
     const forked = await forking;
 
     assert.equal(forked.id, "session-2");
-    assert.equal(forked.created.forked_from, "session-1");
+    assert.equal(forked.state.getLatestValue().session.forked_from, "session-1");
     assert.match(connection.path, /session-2\/events$/, "the fork is watched, not the parent");
     const body = router.last.body as Record<string, unknown>;
     assert.equal(body["title"], "asked again");
@@ -682,7 +844,7 @@ describe("sessions", () => {
   });
 
   it("says the router does not know a session whose tokens, timeline or decisions were asked for", async () => {
-    const noSession = { error: { message: "no such session", type: "not_found", code: "session_not_found" } };
+    const noSession = { error: { message: "no such session", type: "not_found", code: "not_found" } };
     router.serve("GET", "/v1/agents/sessions/someone-elses/tokens", { status: 404, body: noSession });
     // The router lists none of another customer's calls, so the session has none to read.
     router.serve("GET", "/v1/agents/calls", { body: [] });
@@ -690,7 +852,7 @@ describe("sessions", () => {
 
     await assert.rejects(
       sessions.tokens("someone-elses"),
-      (error: unknown) => error instanceof RouterError && error.code === "session_not_found",
+      (error: unknown) => error instanceof RouterError && error.status === 404 && error.code === "not_found",
     );
     await assert.rejects(sessions.timeline("someone-elses"), NoCallError);
     await assert.rejects(sessions.decisions("someone-elses"), NoCallError);
@@ -969,6 +1131,53 @@ describe("responses", () => {
       /^[A-Za-z0-9_-]{1,128}$/,
       "a session keeping no conversation is named a request too, since the router ignores it there",
     );
+  });
+
+  /** The request ids two questions went out under, asked while the runtime has only `crypto` and `random`. */
+  async function idsAskedUnder(crypto: Record<string, unknown>, random: () => number = Math.random): Promise<string[]> {
+    router.serve("POST", "/v1/agents/sessions/session-1/responses", {
+      status: 202,
+      body: { id: "response-1", session_id: "session-1", status: "running", created_at: new Date().toISOString() },
+    });
+    const native = Object.getOwnPropertyDescriptor(globalThis, "crypto");
+    assert.ok(native);
+    const nativeRandom = Math.random;
+    Object.defineProperty(globalThis, "crypto", { configurable: true, value: crypto });
+    Math.random = random;
+    try {
+      await held.responses.create("How tall is it?");
+      await held.responses.create("Where is it?");
+    } finally {
+      Object.defineProperty(globalThis, "crypto", native);
+      Math.random = nativeRandom;
+    }
+    const ids = router
+      .requestsTo("POST", "/v1/agents/sessions/session-1/responses")
+      .map(({ body }) => String((body as Record<string, unknown>)["request_id"]));
+    assert.equal(ids.length, 2);
+    for (const id of ids) {
+      assert.match(id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    }
+    return ids;
+  }
+
+  it("asks where the runtime has no crypto.randomUUID, as React Native's Hermes, each question under its own id", async () => {
+    const { subtle } = globalThis.crypto;
+
+    const [first, second] = await idsAskedUnder({ subtle });
+
+    assert.notEqual(first, second, "a second question is not a retry of the first");
+  });
+
+  it("makes the ids from the runtime's random bytes where it has them but no randomUUID, as a page served over http", async () => {
+    const native = globalThis.crypto;
+
+    const [first, second] = await idsAskedUnder(
+      { subtle: native.subtle, getRandomValues: (bytes: Uint8Array) => native.getRandomValues(bytes) },
+      () => 0.5,
+    );
+
+    assert.notEqual(first, second, "not from Math.random, which this runtime gives the same number every time");
   });
 
   describe("a question whose answer was lost", () => {
@@ -1456,8 +1665,13 @@ describe("guest users", () => {
     assert.deepEqual(router.last.body, { guest_id: "guest-1", user_id: "jlahey" });
   });
 
-  it("keeps the guest under one key, so two tabs are one visitor", () => {
-    assert.equal(GUEST_STORAGE_KEY, "stream-vision-agents-guest");
+  it("keeps one guest per app, so two tabs are one visitor and two apps on one site are two", () => {
+    const same = new Client({ url: router.url, customerId: "local" });
+    const other = new Client({ url: router.url, customerId: "another" });
+
+    assert.equal(guestStorageKey(api), guestStorageKey(same));
+    assert.notEqual(guestStorageKey(api), guestStorageKey(other));
+    assert.match(guestStorageKey(api), new RegExp(`^${GUEST_STORAGE_KEY}\\.[0-9a-f]{8}$`));
   });
 
   describe("in a browser", () => {
@@ -1535,25 +1749,87 @@ describe("guest users", () => {
 
       await api.guestUser();
 
-      assert.deepEqual(JSON.parse(items.get(GUEST_STORAGE_KEY) ?? "{}"), minted);
+      assert.deepEqual(JSON.parse(items.get(guestStorageKey(api)) ?? "{}"), minted);
       assert.deepEqual(written, []);
     });
 
-    it("moves a guest an earlier version kept in a cookie into localStorage, and clears the cookie", async () => {
-      const cookie = `${GUEST_STORAGE_KEY}=${encodeURIComponent(JSON.stringify(minted))}`;
+    it("moves a guest kept in a cookie into localStorage, and clears the cookie", async () => {
+      const cookie = `${guestStorageKey(api)}=${encodeURIComponent(JSON.stringify(minted))}`;
       const { items, jar } = page({ https: true, cookie });
 
       const guest = await api.guestUser();
 
       assert.equal(guest.id, "guest-1", "the same guest, with the same history");
       assert.equal(router.received.length, 0);
-      assert.ok(items.get(GUEST_STORAGE_KEY));
+      assert.ok(items.get(guestStorageKey(api)));
       assert.equal(jar(), "");
+    });
+
+    it("never takes the guest an earlier version kept for the whole site, which names no app", async () => {
+      const { items } = page({ https: true });
+      const sitewide = JSON.stringify({ id: "another-apps-guest", token: "theirs" });
+      items.set(GUEST_STORAGE_KEY, sitewide);
+      router.serve("POST", "/v1/agents/guests", { status: 201, body: minted });
+
+      const guest = await api.guestUser();
+
+      assert.equal(guest.id, "guest-1", "a guest of this app's own, not one another app may have minted");
+      assert.equal(router.received.length, 1);
+      assert.deepEqual(router.last.body, {}, "minted afresh, naming no id");
+      assert.equal(items.get(GUEST_STORAGE_KEY), sitewide, "left for a page of the earlier version");
+    });
+
+    it("hands each app the browser store of its own guest", () => {
+      const { items } = page({ https: true });
+      const other = new Client({ url: router.url, customerId: "another" });
+
+      browserStore(api)?.write(JSON.stringify(minted));
+
+      assert.deepEqual(JSON.parse(items.get(guestStorageKey(api)) ?? "{}"), minted);
+      assert.equal(browserStore(other)?.read(), undefined, "another app on the site does not read it");
+      assert.equal(items.get(GUEST_STORAGE_KEY), undefined, "nor does it land under the site-wide key");
+    });
+
+    it("keeps a guest each for two apps served from one site", async () => {
+      const { items } = page({ https: true });
+      const other = new Client({ url: router.url, customerId: "another" });
+      router.serve("POST", "/v1/agents/guests", { status: 201, body: minted });
+      await api.guestUser();
+      router.serve("POST", "/v1/agents/guests", { status: 201, body: { id: "guest-2", token: "t2" } });
+
+      const theirs = await other.guestUser();
+
+      assert.equal(theirs.id, "guest-2", "not the first app's guest, which its router would not know");
+      assert.equal(JSON.parse(items.get(guestStorageKey(api)) ?? "{}").id, "guest-1");
+      other.forgetGuest();
+      assert.ok(items.get(guestStorageKey(api)), "signing out of one app leaves the other's guest");
+    });
+
+    // Web Locks is what tabs share; a runtime without it has no second tab to share with.
+    const locks = Boolean((globalThis as { navigator?: { locks?: unknown } }).navigator?.locks);
+    it("renews a guest once when two tabs find it expired at once, so neither spends a spent secret", { skip: !locks }, async () => {
+      const { items } = page({ https: true });
+      const expired = { ...minted, expires_at: "2000-01-01T00:00:00Z" };
+      items.set(guestStorageKey(api), JSON.stringify(expired));
+      const renewed = { id: "guest-1", token: "fresh-token", refresh_secret: "renew-twice", expires_at: "2999-01-01T00:00:00Z" };
+      router.serve("POST", "/v1/agents/guests", { status: 201, body: renewed });
+      // Two tabs: one storage, but a store object and a page's memory each.
+      const tab = (): GuestStore => ({
+        read: () => items.get(guestStorageKey(api)),
+        write: (value) => void items.set(guestStorageKey(api), value),
+        clear: () => void items.delete(guestStorageKey(api)),
+      });
+
+      const [first, second] = await Promise.all([api.guestUser({}, tab()), api.guestUser({}, tab())]);
+
+      assert.equal(router.received.length, 1, "the second tab took the guest the first renewed");
+      assert.deepEqual(first, renewed);
+      assert.deepEqual(second, renewed);
     });
 
     it("clears another visitor's guest from an old cookie when minting a fresh one", async () => {
       const previous = { id: "guest-0", token: "their-token", refresh_secret: "their-secret" };
-      const { items, jar } = page({ https: true, cookie: `${GUEST_STORAGE_KEY}=${encodeURIComponent(JSON.stringify(previous))}` });
+      const { items, jar } = page({ https: true, cookie: `${guestStorageKey(api)}=${encodeURIComponent(JSON.stringify(previous))}` });
       router.serve("POST", "/v1/agents/guests", { status: 201, body: minted });
 
       const guest = await api.guestUser({ fresh: true });
@@ -1568,14 +1844,14 @@ describe("guest users", () => {
     it("keeps a refreshed guest in a cookie when a full localStorage refuses it", async () => {
       const expired = { ...minted, expires_at: "2000-01-01T00:00:00Z" };
       const { items, jar } = page({ https: true, storage: "full" });
-      items.set(GUEST_STORAGE_KEY, JSON.stringify(expired));
+      items.set(guestStorageKey(api), JSON.stringify(expired));
       const renewed = { id: "guest-1", token: "fresh-token", refresh_secret: "renew-twice" };
       router.serve("POST", "/v1/agents/guests", { status: 201, body: renewed });
 
       const guest = await api.guestUser();
 
       assert.deepEqual(guest, renewed, "handed back although localStorage would not keep it");
-      assert.equal(items.get(GUEST_STORAGE_KEY), undefined, "the spent secret is not read again");
+      assert.equal(items.get(guestStorageKey(api)), undefined, "the spent secret is not read again");
       assert.match(jar(), /fresh-token/);
       assert.deepEqual(await api.guestUser(), renewed, "read back from the cookie, not minted again");
       assert.equal(router.received.length, 1);
@@ -1598,17 +1874,17 @@ describe("guest users", () => {
       await api.guestUser();
 
       assert.equal(written.length, 1, "the guest was remembered in the cookie");
-      assert.match(written[0] ?? "", new RegExp(`^${GUEST_STORAGE_KEY}=[^;]*guest-token`));
+      assert.match(written[0] ?? "", new RegExp(`^${GUEST_STORAGE_KEY}\\.[0-9a-f]{8}=[^;]*guest-token`));
       assert.doesNotMatch(written[0] ?? "", /Secure/);
     });
 
     it("clears a malformed guest cookie on sign-out, and takes it for no guest", async () => {
-      const { jar } = page({ https: true, cookie: `${GUEST_STORAGE_KEY}=%E0%A4%A` });
+      const { jar } = page({ https: true, cookie: `${guestStorageKey(api)}=%E0%A4%A` });
 
       api.forgetGuest();
       assert.equal(jar(), "", "forgetGuest finished, and the cookie is gone");
 
-      page({ https: true, cookie: `${GUEST_STORAGE_KEY}=%` });
+      page({ https: true, cookie: `${guestStorageKey(api)}=%` });
       router.serve("POST", "/v1/agents/guests", { status: 201, body: minted });
       assert.equal((await api.guestUser()).id, "guest-1", "a fresh guest rather than a thrown URIError");
     });

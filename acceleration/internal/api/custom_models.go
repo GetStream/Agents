@@ -10,6 +10,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/providerkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/danielgtaylor/huma/v2"
@@ -23,10 +24,7 @@ var errNoCustomModels = notConfigured("models of your own are not available: no 
 var errNoModelKeys = notConfigured("a model's api key cannot be stored: no key encryption key configured")
 
 // errUnknownCustomModel is what a caller is told about a model that is not theirs, or not there.
-var errUnknownCustomModel = APIError{
-	Type: ErrorTypeNotFound, Code: codeModelNotFound,
-	Message: "there is no such model",
-}
+var errUnknownCustomModel = notFound("there is no such model")
 
 // errModelNameTaken is a create or a rename to a name another of the customer's models has.
 var errModelNameTaken = APIError{
@@ -40,7 +38,7 @@ func (s *Server) listCustomModels(ctx context.Context, request *listCustomModels
 	if !ok {
 		return nil, errMissingCustomer
 	}
-	if s.configs == nil {
+	if s.store == nil {
 		return nil, errNoCustomModels
 	}
 
@@ -72,7 +70,7 @@ func (s *Server) createCustomModel(ctx context.Context, request *createCustomMod
 	if !ok {
 		return nil, errMissingCustomer
 	}
-	if s.configs == nil {
+	if s.store == nil {
 		return nil, errNoCustomModels
 	}
 
@@ -94,7 +92,7 @@ func (s *Server) getCustomModel(ctx context.Context, request *getCustomModelRequ
 	if !ok {
 		return nil, errMissingCustomer
 	}
-	if s.configs == nil {
+	if s.store == nil {
 		return nil, errNoCustomModels
 	}
 
@@ -114,7 +112,7 @@ func (s *Server) updateCustomModel(ctx context.Context, request *updateCustomMod
 	if !ok {
 		return nil, errMissingCustomer
 	}
-	if s.configs == nil {
+	if s.store == nil {
 		return nil, errNoCustomModels
 	}
 
@@ -143,7 +141,7 @@ func (s *Server) deleteCustomModel(ctx context.Context, request *deleteCustomMod
 	if !ok {
 		return nil, errMissingCustomer
 	}
-	if s.configs == nil {
+	if s.store == nil {
 		return nil, errNoCustomModels
 	}
 
@@ -358,6 +356,16 @@ type CustomModelRequest struct {
 	PerMillionOutputTokens *float64  `json:"per_million_output_tokens,omitempty" doc:"What the host bills per million output tokens in USD. Omitted is free." minimum:"0"`
 	TrainsOnData           *string   `json:"trains_on_data,omitempty" doc:"Whether the host trains on what it is sent. Declared with retention, or a session with a data policy is never routed here." enum:"yes,no,unknown"`
 	Retention              *string   `json:"retention,omitempty" doc:"How long the host keeps what it is sent: none, or a duration such as 30d or 24h." example:"none"`
+}
+
+// Resolve refuses a key that no vendor issues, as a provider key is refused. An empty key
+// removes the stored one, so it is not checked. The answer leaves the key out, since it is a
+// secret.
+func (r *CustomModelRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	if r.ApiKey == nil || *r.ApiKey == "" || providerkeys.Valid(*r.ApiKey) {
+		return nil
+	}
+	return problems(invalid(prefix, "api_key", "must be "+providerkeys.KeyShape, nil))
 }
 
 // CustomModel is the CustomModel schema.

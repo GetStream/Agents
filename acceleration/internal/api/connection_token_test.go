@@ -259,7 +259,7 @@ func (s *ConnectionTokenSuite) TestAnUnknownConnectionIsNotFound() {
 	status, body := s.serverClient.call(http.MethodPost, tokenPath("nope"), nil)
 
 	s.Equal(http.StatusNotFound, status)
-	s.Contains(string(body), `"code":"connection_not_found"`)
+	s.Contains(string(body), `"code":"not_found"`)
 }
 
 // connector stores a connector of the suite's app taking scheme, whose consent may use the
@@ -303,7 +303,7 @@ client:
 scopes:
   list: [chat:write]
   separator: ","
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
 `))
@@ -361,7 +361,7 @@ client:
 scopes:
   list: [chat:write]
   separator: ","
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
 `
@@ -439,6 +439,7 @@ func keyValues() map[string]any {
 // pr-w3d-t45/author-1.md).
 type ConnectionTokenOffSuite struct {
 	RouterSuite
+	logged *lockedLog
 }
 
 func TestConnectionTokenOffSuite(t *testing.T) {
@@ -446,6 +447,8 @@ func TestConnectionTokenOffSuite(t *testing.T) {
 }
 
 func (s *ConnectionTokenOffSuite) SetupSuite() {
+	s.logged = &lockedLog{}
+	s.logs = s.logged
 	s.connectorsOff = true
 	s.RouterSuite.SetupSuite()
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), providers.FS))
@@ -453,6 +456,25 @@ func (s *ConnectionTokenOffSuite) SetupSuite() {
 
 func (s *ConnectionTokenOffSuite) SetupTest() {
 	s.useApp(s.data.createApp())
+}
+
+// Defect: a consent refused because connectors are off logged as a bare not_configured, with no
+// connector and no reason.
+func (s *ConnectionTokenOffSuite) TestARefusedConsentLogsItsConnectorAndWhy() {
+	definition, err := s.store.ConnectorDefinitions.Latest(context.Background(), s.customerID(), "linear")
+	s.Require().NoError(err)
+	connection := store.ConnectorConnection{CustomerID: s.customerID(), ConnectorID: "linear",
+		DefinitionRevision: definition.Revision, OwnerType: store.OwnerApp, AuthScheme: oauth2code.Name}
+	s.Require().NoError(s.store.ConnectorConnections.Insert(context.Background(),
+		core.Registry{Schemes: map[string]core.Scheme{oauth2code.Name: namedScheme(oauth2code.Name)}}, &connection))
+	id := s.utils.uuid()
+
+	status, _ := s.serverClient.with(RequestIDHeader, id).call(http.MethodPost, "/v1/agents/connections/"+connection.ID+"/authorizations", nil)
+
+	s.Equal(http.StatusBadRequest, status)
+	line := s.logged.accessLine(s.T(), id)
+	s.Contains(line, " connector=linear ")
+	s.Contains(line, ` error="connectors are not enabled on this deployment" `)
 }
 
 func (s *ConnectionTokenOffSuite) TestAnUnknownConnectionIsNotFoundAsItsReadIs() {
@@ -499,7 +521,7 @@ func (s *ConnectionTokenOffSuite) TestAConnectionOnABrokenRevisionAnswersAsOnBas
 	manifest := func(revision, extra string) fstest.MapFS {
 		return fstest.MapFS{connector + ".yaml": {Data: []byte("id: " + connector + "\nrevision: " + revision +
 			"\nname: Probe\nendpoints:\n  mcp: https://mcp.acme.example/mcp\nschemes: [oauth2_code]\n" +
-			"sources:\n  - kind: mcp\n    endpoint: mcp\n" + extra)}}
+			"tool_sources:\n  - kind: mcp\n    endpoint: mcp\n" + extra)}}
 	}
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), manifest("1", "")))
 	connection := store.ConnectorConnection{CustomerID: s.customerID(), ConnectorID: connector,

@@ -1,6 +1,10 @@
 package api
 
 import (
+	"context"
+	"errors"
+	"net"
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -24,4 +28,24 @@ func TestTheReviewAnalysisIsAboutNoCall(t *testing.T) {
 	id, ok := callInPath("/v1/agents/calls/c-1/transcript")
 	require.True(t, ok)
 	require.Equal(t, "c-1", id)
+}
+
+// A dial to Redis still waiting when the bound passes fails as Go's connect reports it, with the poller's deadline
+// rather than the context's. That is the directory not answering in time all the same.
+func TestADialThatRunsOutOfTimeIsASlowDirectory(t *testing.T) {
+	dial := &net.OpError{Op: "dial", Net: "tcp", Err: os.ErrDeadlineExceeded}
+
+	_, err := inDirectoryTime(t.Context(), func(context.Context) (string, error) { return "", dial })
+
+	require.ErrorIs(t, err, errDirectorySlow)
+}
+
+// A read that fails for another reason is passed on as it is, so a caller can tell it from a slow directory.
+func TestADirectoryReadThatFailsIsNotASlowDirectory(t *testing.T) {
+	refused := &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", errors.New("connection refused"))}
+
+	_, err := inDirectoryTime(t.Context(), func(context.Context) (string, error) { return "", refused })
+
+	require.ErrorIs(t, err, refused)
+	require.NotErrorIs(t, err, errDirectorySlow)
 }

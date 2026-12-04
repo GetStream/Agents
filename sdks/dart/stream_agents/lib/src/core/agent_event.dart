@@ -37,6 +37,7 @@ enum AgentEventKind {
   decision('decision'),
   responding('responding'),
   responseDelta('response_delta'),
+  reasoningDelta('reasoning_delta'),
   uiDelta('ui_delta'),
   uiCompleted('ui_completed'),
   responded('responded'),
@@ -141,6 +142,7 @@ final class AgentEvent {
           arguments: _text(fields['arguments']),
           requestId: _text(fields['request_id']),
           turnId: turnId,
+          run: fields['run'] != false,
           approved: fields['approved'] == true,
         )
       : null;
@@ -159,7 +161,7 @@ final class AgentEvent {
       startedAt: parseRouterDate(_text(fields['started_at'])),
       duration: Duration(
         milliseconds: switch (fields['duration_ms']) {
-          final num ms => ms.toInt(),
+          final num ms when ms.isFinite && ms.abs() <= _longestMilliseconds => ms.toInt(),
           _ => 0,
         },
       ),
@@ -180,8 +182,12 @@ final class AgentEvent {
   /// event is not one. The old grant keeps working until the step-up succeeds, and the same
   /// call works afterwards in the same session.
   ///
-  /// An app cannot finish the step-up yet: `launchUrl` takes `handoffToken` only from a page on
-  /// the dashboard's origin, as for a `connector_authorization` attachment.
+  /// The person grants it as they sign in to a connector: in a session opened with a
+  /// `SessionOptions.returnUrl` in the app's own scheme, open
+  /// [ConnectorScopeRequired.authorizationUrl] in a web authentication sheet whose callback is
+  /// that scheme, and the router carries the consent back to the app. In a session opened
+  /// without one, the launch page waits for a page of the dashboard to hand it the token, so an
+  /// app cannot finish it.
   ConnectorScopeRequired? get connectorScopeRequired =>
       kind == AgentEventKind.connectorScopeRequired
       ? ConnectorScopeRequired(
@@ -226,6 +232,16 @@ final class ConnectorScopeRequired {
   final String launchUrl;
   final String handoffToken;
   final DateTime? expiresAt;
+
+  /// What an app opens to grant it: [launchUrl] with [handoffToken] in its fragment, which no
+  /// server and no Referer sees. Null when [launchUrl] is not an absolute URL.
+  Uri? get authorizationUrl {
+    final launch = Uri.tryParse(launchUrl);
+    if (launch == null || !launch.hasScheme) {
+      return null;
+    }
+    return launch.replace(fragment: 'handoff_token=$handoffToken');
+  }
 }
 
 /// A request from the model to run one of the caller's functions.
@@ -236,11 +252,17 @@ final class ToolCall {
     required this.arguments,
     this.requestId = '',
     this.turnId = '',
+    this.run = true,
     this.approved = false,
   });
 
   final String id;
   final String name;
+
+  /// Whether this device is the one to run it.
+  ///
+  /// Every watcher of the session is sent every call, and only one of them runs it.
+  final bool run;
 
   /// Whether the person already said yes to it, on a voice call, so nobody asks again.
   final bool approved;
@@ -378,3 +400,8 @@ final class ToolCallState {
 }
 
 String _text(Object? value) => value is String ? value : '';
+
+/// About the most milliseconds a [Duration] holds, which counts microseconds in 64 bits.
+///
+/// A double, since a web build has no exact one for the true bound, 9223372036854775.
+const _longestMilliseconds = 9223372036854774.0;

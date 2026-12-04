@@ -25,7 +25,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
 
-// Kind is the name a manifest's sources[].kind gives this source, and its key in
+// Kind is the name a manifest's tool_sources[].kind gives this source, and its key in
 // core.Registry.ToolSources.
 const Kind = core.SourceKindHTTP
 
@@ -197,7 +197,7 @@ func defaultRedirects(via []*http.Request) error {
 
 // httpSource is the manifest's http source and the URL of its endpoint.
 func httpSource(b core.ResolvedBinding) (*core.SourceRule, string, error) {
-	rule := core.HTTPSource(b.Manifest.Sources)
+	rule := core.HTTPSource(b.Manifest.ToolSources)
 	if rule == nil {
 		return nil, "", stack.Wrap(fmt.Errorf("http: connector %q has no http source", b.Manifest.ConnectorID))
 	}

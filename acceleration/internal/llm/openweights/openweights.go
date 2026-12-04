@@ -10,6 +10,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
@@ -136,14 +137,17 @@ func FamilyOf(model string) Family {
 	}
 }
 
-// Efforts are the rungs a family answers to once it is thinking, and is empty for a
-// family that offers no ladder.
+// Efforts are the rungs a family answers to, and are empty for a model with no switch. A
+// family with a switch but no ladder thinks in full or not at all, so it takes only high:
+// a lower rung would be a promise of a cheaper answer it cannot keep.
 func Efforts(model string) []string {
 	switch FamilyOf(model) {
-	case FamilyDeepSeekPro:
+	case FamilyNone:
+		return nil
+	case FamilyDeepSeek, FamilyDeepSeekPro:
 		return []string{"low", "medium", "high"}
 	default:
-		return nil
+		return []string{"high"}
 	}
 }
 
@@ -165,14 +169,15 @@ func Sees(model string) bool {
 //
 // Thinking is off by default everywhere this is used, because reasoning spends the whole
 // token budget and most of the latency before the first word of the answer, which is the
-// wrong trade for a live conversation.
-func RequestFields(model string, thinking bool) func(llm.ResponseParams, string) map[string]any {
+// wrong trade for a live conversation. A request that names an effort turns it on for itself.
+func RequestFields(model string, configured bool) func(llm.ResponseParams, string) map[string]any {
 	family := FamilyOf(model)
 	if family == FamilyNone {
 		return nil
 	}
 
 	return func(_ llm.ResponseParams, effort string) map[string]any {
+		thinking := configured || effort != ""
 		switch family {
 		case FamilyGLM, FamilyMiniMax:
 			return map[string]any{"thinking": map[string]any{"type": switchWord(thinking)}}
@@ -182,6 +187,12 @@ func RequestFields(model string, thinking bool) func(llm.ResponseParams, string)
 				fields["reasoning_effort"] = effort
 			}
 			return fields
+		case FamilyDeepSeek:
+			args := map[string]any{"thinking": thinking}
+			if effort != "" {
+				args["reasoning_effort"] = effort
+			}
+			return map[string]any{"chat_template_kwargs": args}
 		case FamilyQwen, FamilyNemotron:
 			return map[string]any{"chat_template_kwargs": map[string]any{"enable_thinking": thinking}}
 		default:
@@ -194,12 +205,15 @@ func RequestFields(model string, thinking bool) func(llm.ResponseParams, string)
 // unchanged. Chat completions has nowhere to put a stored response, a conversation or a
 // cache key, so openaicompat forces those off whatever this says.
 func Capabilities(model string, thinking bool, effort string) llm.Capabilities {
-	capabilities := llm.Capabilities{StreamsReasoning: thinking}
+	capabilities := llm.Capabilities{
+		StreamsReasoning:    thinking,
+		ReasoningEfforts:    Efforts(model),
+		ThinksOnlyWhenAsked: !thinking && Thinks(model),
+	}
 	if Sees(model) {
 		capabilities.InputModalities = []string{llm.ModalityImage}
 	}
-	if thinking {
-		capabilities.ReasoningEfforts = Efforts(model)
+	if thinking && slices.Contains(capabilities.ReasoningEfforts, effort) {
 		capabilities.DefaultEffort = effort
 	}
 	return capabilities

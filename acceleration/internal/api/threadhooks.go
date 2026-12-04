@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/controller"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
@@ -98,7 +99,7 @@ func (s *Server) answerThread(ctx context.Context, origin hookOrigin, thread sto
 	fresh, err := s.store.ChannelThreadMessages.Claim(ctx, thread.ChannelID, store.ClaimTurn, event.Message.ID)
 	if err != nil || !fresh {
 		if err != nil {
-			s.logger.Error("could not claim a message of a thread channel", "channel", thread.ChannelID, "error", err)
+			s.logger.Error("could not claim a message of a thread channel", "channel", thread.ChannelID, "app_id", thread.CustomerID, "error", err)
 		}
 		return
 	}
@@ -163,7 +164,7 @@ func (s *Server) AnswerQueued(ctx context.Context, thread store.ChannelThread, w
 func (s *Server) answerClaimed(ctx context.Context, origin hookOrigin, thread store.ChannelThread, event messageEvent) {
 	holder := uuid.NewString()
 	if err := s.takeThreadTurn(ctx, thread, holder); err != nil {
-		s.logger.Error("a message in a thread channel waited too long for the thread's turn", "channel", thread.ChannelID, "error", err)
+		s.logger.Error("a message in a thread channel waited too long for the thread's turn", "channel", thread.ChannelID, "app_id", thread.CustomerID, "error", err)
 		return
 	}
 	// A context of its own: the lease is not let go of because the wait used the budget.
@@ -171,7 +172,7 @@ func (s *Server) answerClaimed(ctx context.Context, origin hookOrigin, thread st
 		releasing, done := context.WithTimeout(context.WithoutCancel(ctx), threadTurnPoll*20)
 		defer done()
 		if err := s.store.ChannelTurns.Release(releasing, thread.StreamAppPK, chatlog.ChannelType+":"+thread.ChannelID, holder); err != nil {
-			s.logger.Error("could not let go of a thread's turn; it runs out instead", "channel", thread.ChannelID, "error", err)
+			s.logger.Error("could not let go of a thread's turn; it runs out instead", "channel", thread.ChannelID, "app_id", thread.CustomerID, "error", err)
 		}
 	}()
 	s.answerHosted(ctx, origin, chatlog.ChannelType+":"+thread.ChannelID, thread.CustomerID, event,
@@ -190,7 +191,7 @@ func (s *Server) answerHosted(ctx context.Context, origin hookOrigin, cid, custo
 	// texting line, which no model is told. So each person goes under "Speaker N". The people in
 	// a channel of a type an agent config answers in are the customer's own Stream users, whom a
 	// tool may need to name: each goes under their name and user id (agent.WithWriter).
-	attributed := routing.WithAttribution(context.WithoutCancel(ctx), chatHookAttribution(customer, event))
+	attributed := routing.WithAttribution(context.WithoutCancel(ctx), chatHookAttribution(event))
 	written := agent.WithAuthor(attributed, event.Message.User.ID)
 	if event.ChannelType != chatlog.ChannelType {
 		written = agent.WithWriter(attributed, event.Message.User.ID, conversation.AuthorName(event.Message.User.Name))
@@ -207,10 +208,12 @@ func (s *Server) answerHosted(ctx context.Context, origin hookOrigin, cid, custo
 	if !running || !found.Spec().PersistConversation {
 		if found, err = open(turn); err != nil {
 			if errors.Is(err, errNoConfigBindsLine) {
-				s.logger.Warn("could not open the conversation of a thread channel: no agent config binds its line", "channel", cid, "error", err)
+				s.logger.Warn("could not open the conversation of a thread channel: no agent config binds its line", "channel", cid,
+					"app_id", customer, "error", err)
 				return
 			}
-			s.logger.Error("could not open the conversation of a channel the Router answers in", "channel", cid, "error", err)
+			s.logger.Error("could not open the conversation of a channel the Router answers in", "channel", cid,
+				"app_id", customer, "error", err)
 			return
 		}
 		opened = true
@@ -225,7 +228,8 @@ func (s *Server) answerHosted(ctx context.Context, origin hookOrigin, cid, custo
 			// the reply says it.
 			found.ExpireApprovals()
 			if _, err := s.sessions.Close(found.ID(), session.OwnerOf(found.Spec())); err != nil {
-				s.logger.Error("could not close the session of a channel the Router answers in", "channel", cid, "session", found.ID(), "error", err)
+				s.logger.Error("could not close the session of a channel the Router answers in", "channel", cid,
+					"session", found.ID(), "app_id", customer, "error", err)
 			}
 		}()
 	}
@@ -245,7 +249,8 @@ func (s *Server) answerHosted(ctx context.Context, origin hookOrigin, cid, custo
 		time.Sleep(threadTurnPoll)
 	}
 	if err != nil {
-		s.logger.Error("could not answer a message in a channel the Router answers in", "channel", cid, "session", found.ID(), "error", err)
+		s.logger.Error("could not answer a message in a channel the Router answers in", "channel", cid,
+			"session", found.ID(), "app_id", customer, "error", err)
 		return
 	}
 	for found.Busy() && turn.Err() == nil {
@@ -360,7 +365,7 @@ func (s *Server) threadSession(ctx context.Context, origin hookOrigin, thread st
 		return nil, errors.New("the customer no longer writes in the app the hook came from")
 	}
 	spec := threadSpec(config, thread)
-	spec.Attribution = chatHookAttribution(thread.CustomerID, event)
+	spec.Attribution = chatHookAttribution(event)
 	if person, personal := threadPerson(thread); personal && event.Message.User.ID == person {
 		spec.ThreadPerson, spec.ThreadChannel, spec.ThreadDelivery = person, thread.ChannelID, personalThreads[thread.ConnectorID]
 	}
@@ -533,65 +538,8 @@ func (s *Server) heldOnThread(ctx context.Context, found session.Found) (bool, e
 	return err == nil, err
 }
 
-// threadConversation holds a text session asked for on a thread channel, by its agent id, on
-// that channel: an agent id that names one of the customer's thread channels keeps the
-// session's conversation there, so its replies land in the thread, not in a support channel
-// of its own. It returns ctx carrying the Router's word for that one channel
-// (conversation.RouterOpensThread), the only way a thread channel opens. Anything else is
-// left as it is: a conversation_id the request named opens no thread channel.
-//
-// Only the customer's backend names a thread channel: the people in the thread are not the
-// device's to read or write as. A device naming one is answered as for an agent id no
-// thread channel has: its text session keeps a support channel of its own, and ctx bars its
-// voice transcript from the thread channel (conversation.BarThread), so nothing it is told
-// says the thread exists.
-//
-// The agent id is the one the session is keyed under (Spec.KeyedAgentID): a voice session
-// that names none is keyed under its call id, which Normalize gives it later.
-//
-//	caller    agent id                        session
-//	backend   the customer's thread channel   conversation in the thread channel
-//	device    the customer's thread channel   as for an unknown id; no transcript there
-//	device    unreadable: channel_threads     barred, as if it were one
-//	device    a thread channel in other case  barred, as if it were the channel
-//	anyone    anything else                   as it was
-//
-// The id is compared trimmed and case-folded. Whether Stream Chat treats channel ids that
-// differ in case, or in spaces around them, as one channel is unverified, so a device naming
-// THREAD-<uuid> or " thread-<uuid>" as its agent id is kept out as if it named the thread
-// channel: fail closed. (A call id is trimmed by Normalize itself, through KeyedAgentID.)
-// Thread channel ids are always lower case (channelbridge: thread- and uuid.NewString), so
-// the row is read by the folded id. The bar is on the id exactly as the session is keyed
-// under it, which is where its transcript goes.
+// threadConversation is in package controller, so that a controller can call it. This method calls it with the
+// server's own store and logger, so the callers in this package do not pass those.
 func (s *Server) threadConversation(ctx context.Context, customerID string, spec *session.Spec) context.Context {
-	keyed := spec.KeyedAgentID()
-	folded := strings.ToLower(strings.TrimSpace(keyed))
-	if s.store == nil || spec.ConversationID != "" || !strings.HasPrefix(folded, conversation.ThreadChannelPrefix) {
-		return ctx
-	}
-	cid := chatlog.ChannelType + ":" + keyed
-	thread, err := s.store.ChannelThreads.Get(ctx, folded)
-	if err != nil && !errors.Is(err, store.ErrNoChannelThread) {
-		// Whether it is a thread channel is not known, so a device is kept out of it.
-		s.logger.Error("could not tell whether an agent id names a thread channel", "channel", keyed, "error", err)
-		if !ServerSideFrom(ctx) {
-			return conversation.BarThread(ctx, cid)
-		}
-		return ctx
-	}
-	if err != nil || thread.CustomerID != customerID {
-		return ctx
-	}
-	if !ServerSideFrom(ctx) {
-		return conversation.BarThread(ctx, cid)
-	}
-	// The backend opens the thread channel by its exact id, as at base.
-	if !spec.Text || !spec.PersistConversation || keyed != thread.ChannelID {
-		return ctx
-	}
-	spec.ConversationID = cid
-	spec.Thread = true
-	// A resumed conversation names its own agent (Spec.Normalize).
-	spec.AgentID = ""
-	return conversation.RouterOpensThread(ctx, spec.ConversationID)
+	return controller.ThreadConversation(ctx, s.store, s.logger, customerID, spec)
 }

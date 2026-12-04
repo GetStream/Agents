@@ -144,7 +144,7 @@ func (a *Agent) SetSettings(ctx context.Context, next Settings) error {
 		prep.close()
 		return stack.Wrap(err)
 	}
-	defer a.switching.Store(false)
+	defer a.endSwitching()
 
 	a.mu.Lock()
 	a.options.LLMTarget = next.LLMTarget
@@ -175,7 +175,7 @@ func (a *Agent) SetSettings(ctx context.Context, next Settings) error {
 		failures = a.swapCascade(current, next, prep)
 	}
 	if !restart {
-		a.swapDelegation(current, next, prep)
+		a.swapDelegation(next, prep)
 	}
 	for _, failure := range failures {
 		a.logger.Warn("closing a replaced session failed", "error", failure)
@@ -212,7 +212,7 @@ func (a *Agent) SetTools(ctx context.Context, tools harness.Tools, changed func(
 			a.mu.Lock()
 			a.toolsChanging = false
 			a.mu.Unlock()
-			a.switching.Store(false)
+			a.endSwitching()
 		}()
 	}
 
@@ -313,7 +313,7 @@ func (a *Agent) prepare(current, next Settings, native, restart bool) (*prepared
 		// was chosen once and works does not need proving again on every call.
 		if err := answers(a.ctx, rebuilt.llm); err != nil {
 			rebuilt.close()
-			return nil, stack.Wrap(fmt.Errorf("agent: %s cannot answer: %w", next.LLMTarget, err))
+			return nil, stack.Wrap(&CannotAnswerError{Target: next.LLMTarget, Err: err})
 		}
 		return rebuilt, nil
 	}
@@ -336,7 +336,7 @@ func (a *Agent) prepare(current, next Settings, native, restart bool) (*prepared
 				return fail(fmt.Errorf("agent: start llm: %w", err))
 			}
 			if err = answers(a.ctx, prep.llm); err != nil {
-				return fail(fmt.Errorf("agent: %s cannot answer: %w", next.LLMTarget, err))
+				return fail(&CannotAnswerError{Target: next.LLMTarget, Err: err})
 			}
 		}
 		// A text session has no floor to control, so it never opens a flow controller.
@@ -406,6 +406,38 @@ func (a *Agent) quiesce(ctx context.Context, toolsDone bool) error {
 	}
 }
 
+// parkedTurn is a turn generate was asked for while a swap held the floor.
+type parkedTurn struct {
+	turn   harness.Turn
+	screen string
+}
+
+// endSwitching lets go of the floor quiesce held and starts the turns that arrived meanwhile.
+// Their callers already said they are being answered (Responding), so one left parked would
+// never end. A turn taken back meanwhile was ended by the interruption that took it back.
+func (a *Agent) endSwitching() {
+	a.mu.Lock()
+	// Cleared under the lock generate parks under, so no turn is parked after these are taken.
+	a.switching.Store(false)
+	parked := slices.DeleteFunc(a.parked, func(p parkedTurn) bool {
+		_, abandoned := a.abandoned[p.turn.ID]
+		return abandoned
+	})
+	a.parked = nil
+	for i := range parked {
+		// The swap may have changed the voice, and with it how a reply is to be written.
+		parked[i].turn.Instructions = a.prompted()
+	}
+	a.mu.Unlock()
+	for _, p := range parked {
+		// generate ends a turn it cannot start, as cut off. Reported as an llm failure as well,
+		// the session would fail every turn still open with it.
+		if err := a.generate(p.turn, p.screen); err != nil {
+			a.logger.Warn("a turn that waited for the models to change could not be started", "turn", p.turn.ID, "error", err)
+		}
+	}
+}
+
 // swapCascade moves a running cascade onto the sessions prepared for it, in place.
 func (a *Agent) swapCascade(current, next Settings, prep *prepared) []error {
 	a.mu.Lock()
@@ -455,7 +487,7 @@ func (a *Agent) swapCascade(current, next Settings, prep *prepared) []error {
 
 // swapDelegation moves delegated work onto the prepared subagent and new overwrites.
 // Tasks already running finish on the model they started on.
-func (a *Agent) swapDelegation(current, next Settings, prep *prepared) {
+func (a *Agent) swapDelegation(next Settings, prep *prepared) {
 	a.mu.Lock()
 	conversation := a.harness
 	a.mu.Unlock()
@@ -508,6 +540,8 @@ func (a *Agent) startCascade(prep *prepared) {
 // harness replaces the one the agent had; without one, the agent keeps its own.
 func (a *Agent) startNative(prep *prepared) {
 	p := newPipeline(a.ctx, true)
+	// The cascade's flow controller went with it, if the session was on one.
+	a.converse.Unruled()
 	var drained chan struct{}
 	a.mu.Lock()
 	a.pipe = p
@@ -733,7 +767,7 @@ func (a *Agent) openNative(s Settings) (*prepared, error) {
 // Both transcripts are asked for, and asked for as terms: what the caller said and what
 // the model said back are what the history, the chat log, the review and memory are all
 // built on, so a model that cannot write them down is not a candidate.
-func (a *Agent) openSpeech(ctx context.Context, s Settings, delegating bool) (*stsrouter.Session, error) {
+func (a *Agent) openSpeech(ctx context.Context, s Settings, delegating bool, failed ...string) (*stsrouter.Session, error) {
 	tools, err := a.nativeTools(delegating)
 	if err != nil {
 		return nil, err
@@ -752,6 +786,7 @@ func (a *Agent) openSpeech(ctx context.Context, s Settings, delegating bool) (*s
 		Tags:          a.options.Tags,
 		Target:        s.STSTarget,
 		LanguageHints: a.options.LanguageHints,
+		Failed:        failed,
 		Tools:         tools,
 		Options: options.STS{
 			Instructions:     instructions,
@@ -785,6 +820,20 @@ func (a *Agent) startLLM(target string, fallbacks []string) (*llmrouter.Session,
 		LanguageHints: a.options.LanguageHints,
 	})
 }
+
+// CannotAnswerError is the error when the new LLM of a running session fails the test request.
+// A caller can change the LLM of a running session. Before the agent uses the new LLM, the
+// agent sends one test request to it.
+type CannotAnswerError struct {
+	Target string // The LLM target, for example "openai/gpt-4.1".
+	Err    error  // The error from the model.
+}
+
+func (e *CannotAnswerError) Error() string {
+	return fmt.Sprintf("agent: %s cannot answer: %v", e.Target, e.Err)
+}
+
+func (e *CannotAnswerError) Unwrap() error { return e.Err }
 
 // answers asks the model for one token, so a model that cannot answer is refused while the
 // caller can still be told rather than on the next turn.
@@ -911,6 +960,7 @@ func (a *Agent) loseVoice(p *pipeline, lost *ttsrouter.Session) string {
 		a.dropUnheard(stt.Participant{ID: greeter}, greeted, interruption{cause: causeUnheard})
 	}
 	if cut != "" {
+		a.resumePlayout()
 		a.lostWith(cut, current, outstanding, cutShort)
 	}
 	if !replace {
@@ -1140,6 +1190,7 @@ func (a *Agent) unsay(held *heldReply) {
 	current := a.harness
 	a.mu.Unlock()
 	if owed {
+		a.resumePlayout()
 		a.lostWith(held.turnID, current, true, cutShort{})
 	}
 }

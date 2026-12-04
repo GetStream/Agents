@@ -1,8 +1,8 @@
 import type { Client, Schemas } from "./client.js";
 import { checkTeam } from "./backend.js";
-import { ConfigurationError, NoCallError } from "./errors.js";
+import { ConfigurationError, NoCallError } from "./errors/index.js";
 import { Responses } from "./responses.js";
-import { Session, type ForkOptions, type ResumeOptions, type SessionOptions } from "./session.js";
+import { Session, type ForkOptions, type AttachOptions, type SessionOptions } from "./session.js";
 
 /**
  * What a session can be opened with, beyond which agent is holding it.
@@ -171,7 +171,7 @@ export class Sessions {
    * otherwise.
    */
   async create(options: CreateSessionOptions = {}): Promise<Session> {
-    const { tools, interim, decisions, watch, modelOverwrites, timezone, memory, returnUrl, team, ...rest } =
+    const { tools, interim, decisions, watch, reconnect, modelOverwrites, timezone, memory, returnUrl, team, ...rest } =
       options;
     const zone = timezone ?? deviceTimezone();
     const request: Schemas["CreateSessionRequest"] = {
@@ -183,7 +183,7 @@ export class Sessions {
       ...(returnUrl ? { return_url: returnUrl } : {}),
       ...(team ? { team: checkTeam(team) } : {}),
     };
-    return Session.open(this.client, request, watching({ tools, interim, decisions, watch }));
+    return Session.open(this.client, request, watching({ tools, interim, decisions, watch, reconnect }));
   }
 
   /**
@@ -196,24 +196,34 @@ export class Sessions {
    * given then are not offered to its model. Unwatched (`watch: false`), nothing here runs a
    * tool, so none is declared, and only a `tool_timeout_ms` asks the router to carry it on;
    * otherwise it is read as it is. Needs a router that has `resumeSession`.
+   *
+   * With `start: false` it returns once the session is read, before anything carries it on:
+   * `session.start()` declares the tools and `tool_timeout_ms` given here and opens the socket,
+   * so the conversation's channel can be read while the router carries it on.
    */
-  async resume(id: string, options: ResumeOptions = {}): Promise<Session> {
-    const { tool_timeout_ms, ...rest } = options;
+  async attach(id: string, options: AttachOptions = {}): Promise<Session> {
+    const { tool_timeout_ms, start, ...rest } = options;
     // Unwatched, no tool is run here, so none is declared.
     const declared = rest.watch === false ? [] : (rest.tools?.declared() ?? []);
     // With nothing to say, the conversation is read as it is, which a call that kept no
     // conversation can be too. No declared tools leaves the ones it has: another watcher may
     // run them.
-    const resumed =
+    const resume: Schemas["ResumeSessionRequest"] | undefined =
       tool_timeout_ms === undefined && declared.length === 0
-        ? await this.get(id)
-        : await this.client.post("/v1/agents/sessions/{id}/resume", {
-            path: { id },
-            body: {
-              ...(tool_timeout_ms === undefined ? {} : { tool_timeout_ms }),
-              ...(declared.length > 0 ? { tools: declared } : {}),
-            },
-          });
+        ? undefined
+        : {
+            ...(tool_timeout_ms === undefined ? {} : { tool_timeout_ms }),
+            ...(declared.length > 0 ? { tools: declared } : {}),
+          };
+    // The resume POST carries the conversation on before it answers, which for one that ended
+    // takes seconds: not started, it is sent by `start()`, so this returns at once. Unwatched,
+    // there is nothing to start, so `start` is ignored and it is sent here.
+    if (start === false && rest.watch !== false) {
+      return Session.unstarted(this.client, await this.get(id), watching(rest), resume);
+    }
+    const resumed = resume
+      ? await this.client.post("/v1/agents/sessions/{id}/resume", { path: { id }, body: resume })
+      : await this.get(id);
     return Session.watching(this.client, resumed, watching(rest));
   }
 
@@ -230,7 +240,7 @@ export class Sessions {
    *
    * What comes back are the rows rather than live handles: reading a conversation back is
    * not the same as holding one, and most of these are over. `responses` reads the turns of
-   * one, and `resume` carries one on. A `cursor` is only good with the sort it came from.
+   * one, and `attach` carries one on. A `cursor` is only good with the sort it came from.
    */
   query(query: SessionQuery = {}): Promise<Schemas["SessionPage"]> {
     return this.client.post("/v1/agents/sessions/query", { body: this.queryOf(query) });
@@ -329,12 +339,12 @@ export class Sessions {
    * the fork. `session.fork` does the same for one that is held, and passes its tools on.
    */
   async fork(id: string, options: ForkOptions = {}): Promise<Session> {
-    const { tools, interim, decisions, watch, modelOverwrites, ...rest } = options;
+    const { tools, interim, decisions, watch, reconnect, modelOverwrites, ...rest } = options;
     const forked = await this.client.post("/v1/agents/sessions/{id}/fork", {
       path: { id },
       body: { ...rest, ...(modelOverwrites ? { model_overwrites: modelOverwrites } : {}) },
     });
-    return Session.startWatching(this.client, forked, watching({ tools, interim, decisions, watch }));
+    return Session.startWatching(this.client, forked, watching({ tools, interim, decisions, watch, reconnect }));
   }
 
   /**
@@ -470,12 +480,14 @@ function watching(options: {
   interim?: boolean | undefined;
   decisions?: boolean | undefined;
   watch?: boolean | undefined;
+  reconnect?: SessionOptions["reconnect"] | undefined;
 }): SessionOptions {
-  const { tools, interim, decisions, watch } = options;
+  const { tools, interim, decisions, watch, reconnect } = options;
   return {
     ...(tools ? { tools } : {}),
     ...(interim === undefined ? {} : { interim }),
     ...(decisions === undefined ? {} : { decisions }),
     ...(watch === undefined ? {} : { watch }),
+    ...(reconnect === undefined ? {} : { reconnect }),
   };
 }

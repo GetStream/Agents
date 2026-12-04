@@ -499,10 +499,10 @@ func (s *CallsSuite) TestTokensAreStillReadUnderTheCallsPathTheyMovedFrom() {
 
 	status, body := s.serverClient.call(http.MethodGet, "/v1/agents/sessions/nobody/tokens", nil)
 	s.Equal(http.StatusNotFound, status)
-	s.Contains(string(body), `"code":"`+codeSessionNotFound+`"`)
+	s.Contains(string(body), `"code":"not_found"`)
 	status, body = s.serverClient.call(http.MethodGet, "/v1/agents/calls/nobody/tokens", nil)
 	s.Equal(http.StatusNotFound, status)
-	s.Contains(string(body), `"code":"`+codeCallNotFound+`"`, "the old path answers as it did")
+	s.Contains(string(body), `"code":"not_found"`, "the old path answers a missing call with not_found")
 }
 
 func (s *CallsSuite) TestAConversationRecordsWhatItsPromptsWereMadeOf() {
@@ -974,6 +974,23 @@ VALUES ('there', ?, ?, 'default', ?, 'agent', 'inbound', ?, now())`, elsewhere, 
 
 	s.Equal(http.StatusServiceUnavailable, status)
 	s.Contains(failure, errCallShardDown.Message)
+}
+
+// Defect: a call kept in another shard, read through a node whose directory cannot be read, is
+// answered as not found, or as a failure of the router, rather than as a directory that could not
+// be read.
+func (s *CallsSuite) TestACallReadOfAnotherShardIsRefusedWhenTheDirectoryCannotBeRead() {
+	client, served := s.onAShardDown(func(options *Options) { options.Directory = s.unreadableDirectory() })
+	elsewhere := s.utils.uuid()
+	_, err := served.GlobalDB().ExecContext(context.Background(), `
+INSERT INTO call_index (shard, id, customer_id, call_type, call_id, agent_id, direction, started_at, changed_at)
+VALUES ('there', ?, ?, 'default', ?, 'agent', 'inbound', ?, now())`, elsewhere, s.customerID(), s.utils.uuid(), time.Now().UTC())
+	s.Require().NoError(err)
+
+	status, failure := client.failure(http.MethodGet, "/v1/agents/calls/"+elsewhere, nil)
+
+	s.Equal(http.StatusServiceUnavailable, status)
+	s.Contains(failure, errDirectoryUnread.Message)
 }
 
 // callEventsOnClosedRedis has the decisions and floor checks every read of the suite's store

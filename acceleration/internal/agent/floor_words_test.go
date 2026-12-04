@@ -203,6 +203,50 @@ func (s *AgentSuite) TestActingWithAnotherTranscriberAServerThatCantRuleLeavesTh
 	s.heardOnly("What time do you open?")
 }
 
+// The floor numbers the caller's utterances itself, and numbers on when the transcriber writing
+// their words fails over: a stop ruled before it is still spent on the utterance it was ruled in,
+// whose words the next transcriber writes.
+func (s *AgentSuite) TestAStopIsSpentOnTheFloorsUtteranceAfterItsTranscriberFailsOver() {
+	s.backup = newStubSTT()
+	s.logs = &logLines{}
+	s.floorRules(endsAtOnce)
+	s.join(true)
+	participant := stt.Participant{ID: "alice"}
+	s.model.reply = nil
+	s.asksOverTheFloor(participant, "tell me a long story")
+	s.eventually(func() bool { return countOf[Responding](s.reported()) == 1 && len(s.model.requests()) == 1 }, "the reply never started")
+	s.heardSomeOf(s.model.requests()[0].ID)
+	s.replyWentOut()
+	s.stopsIn(participant, 2)
+
+	s.transcriberRefuses()
+	s.model.reply, s.model.then = []string{"[ignore]"}, []string{"[ignore]"}
+	s.asksOverTheFloor(participant, "Stop.")
+
+	s.eventually(func() bool { return len(s.model.requests()) == 2 }, "the stop's words were never put to the reply model")
+	s.True(s.askedAfterAStop(1), "the stop was forgotten, and its words were taken for a new turn")
+}
+
+// A floor's late final is its own transcriber's too, so it does not silence the first utterance of
+// the floor that took over.
+func (s *AgentSuite) TestALateFinalOfAReplacedFloorDoesNotSilenceTheNextOnesFirstUtterance() {
+	s.floorRules(endsAtOnce)
+	s.join(true)
+	participant := stt.Participant{ID: "alice"}
+	line := &callerLine{s: s, participant: participant}
+	line.say(300, false)
+	line.say(600, true)
+	s.transcriberWrites(participant, 1, stt.ModeReplacement, "My name is")
+	line.say(600, false)
+
+	replaced := s.leavesAndComesBack(participant)
+	s.transcribes(replaced, participant, stt.ModeFinal, 1, "My name is Dana.")
+	s.eventually(func() bool { return countOf[Spoke](s.reported()) == 1 }, "the late final was never answered")
+	s.asksOverTheFloor(participant, "What name did I tell you?")
+
+	s.eventually(func() bool { return countOf[Spoke](s.reported()) == 2 }, "what the new transcriber heard was never answered")
+}
+
 // ignoredByTheFloor has chorus-asr ignore a caller's "So exactly." with the agent quiet, the
 // reply model set to open its reply with reply, and waits for the words to be heard.
 func (s *AgentSuite) ignoredByTheFloor(reply string) {
@@ -310,4 +354,51 @@ func (s *AgentSuite) TestWithoutChorusASRTheTranscribersWordsHoldingStillAreATur
 		s.Nil(s.agent.audioFloor)
 		s.False(s.agent.actsOnChorusASR())
 	})
+}
+
+// Session test-ebb97f0e: when the transcriber writing a participant's words disconnects
+// mid-utterance while chorus-asr rules on the floor (e.g. right after shortening a reply),
+// any open or settled words buffered on the floor must be flushed as a final before the floor
+// closes, rather than silently dropped while the caller waits and gets an idle check-in.
+func (s *AgentSuite) TestActingOnChorusASRFlushesOpenWordsWhenTranscriberDropsMidUtterance() {
+	s.floorRules(endsAtOnce)
+	s.join(true)
+	participant := stt.Participant{ID: "alice"}
+
+	// Turn 1: caller asks a question and agent starts replying.
+	s.asksOverTheFloor(participant, "Can you tell me something in Japanese?")
+	s.eventually(func() bool { return len(s.model.turns()) == 1 }, "the first turn was never answered")
+	s.replyWentOut()
+	s.edge.holdSpeech(true)
+	turnID := s.agent.floor().Speaking
+	s.Require().NotEmpty(turnID)
+
+	// Caller interrupts (shorten) and starts a follow-up that only reaches an interim before
+	// the STT session disconnects.
+	line := &callerLine{s: s, participant: participant}
+	line.say(400, true)
+	s.transcriberWrites(participant, 2, stt.ModeReplacement, "And now in Spanish")
+	s.agent.perform(Action{Kind: ActShorten, Participant: participant, TurnID: turnID,
+		Interruption: interruption{cause: causeShortened, words: "And now in Spanish"}})
+	s.eventually(func() bool { return countOf[Interrupted](s.reported()) == 1 }, "the shortened reply was never cut")
+	s.edge.holdSpeech(false)
+
+	// STT disconnects mid-utterance without emitting a final; the next audio opens a new one.
+	cut := s.ears
+	s.ears = newStubSTT()
+	cut.emitter.Send(stt.Disconnected{Provider: "stub", Model: "stub-model", Reason: "eof", Clean: false})
+
+	// The buffered partial must be flushed and answered rather than lost.
+	s.eventually(func() bool {
+		return slices.Contains(s.heardLines(), "And now in Spanish")
+	}, "the open words were lost when the transcriber dropped")
+	s.eventually(func() bool { return len(s.model.turns()) == 2 }, "the flushed utterance was never answered")
+	second := harness.WithoutNotes(s.model.turns()[1].Input)
+	s.Equal("And now in Spanish", second[len(second)-1].Content)
+
+	// A subsequent turn after STT reopens on the next audio frame works normally.
+	s.asksOverTheFloor(participant, "Thanks, that helps.")
+	s.eventually(func() bool { return len(s.model.turns()) == 3 }, "the turn after STT reopened was never answered")
+	third := harness.WithoutNotes(s.model.turns()[2].Input)
+	s.Equal("Thanks, that helps.", third[len(third)-1].Content)
 }

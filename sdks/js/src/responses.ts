@@ -1,6 +1,6 @@
 import type { RewoundTo } from "./branches.js";
-import { onRetry, type Client, type Schemas } from "./client.js";
-import { ConfigurationError, UnnamedTurnError } from "./errors.js";
+import { onArrival, onRetry, type Client, type Schemas } from "./client.js";
+import { ConfigurationError, UnnamedTurnError } from "./errors/index.js";
 
 /** How many items are read per request while unwinding. */
 const ITEM_PAGE = 200;
@@ -172,18 +172,22 @@ export class Responses {
 
   private readonly client: Client;
   private readonly sessionId: string;
-  private readonly asked: ((text: string) => () => void) | undefined;
+  private readonly asked: ((text: string, options: CreateResponseOptions & { requestId: string }) => () => void) | undefined;
   private readonly branching: Branching | undefined;
 
   /**
-   * `asked` hears each question as it goes, for a transcript that shows it before the router
-   * does, and returns what takes it back when the question could not be asked. `branching`
+   * An app reads a session's turns from `session.responses` rather than making one.
+   *
+   * `asked` hears each question as it goes, with what it goes with and the request id it goes
+   * under, for a transcript that shows it before the router does and a socket that asks after it,
+   * or asks it again, when it comes back. It
+   * returns what takes the question back when it could not be asked. `branching`
    * hears a regenerate, an edit or an activation, and where it rewound the channel to.
    */
   constructor(
     client: Client,
     sessionId: string,
-    asked?: (text: string) => () => void,
+    asked?: (text: string, options: CreateResponseOptions & { requestId: string }) => () => void,
     branching?: Branching,
   ) {
     this.client = client;
@@ -201,16 +205,27 @@ export class Responses {
    * same one. A personal conversation kept in Stream Chat needs one, and with it the images, as
    * data URIs, are uploaded to the channel and shown on the person's message.
    *
-   * A question that could not be asked is taken back out of `session.conversation`. When the
-   * router took the question but its answer was lost, the retry is answered with no id; the turn
-   * is then looked up by what was asked, so the handle still names it.
+   * A question the router never took is taken back out of the turns of `session.state`: one it
+   * refused, or one that never left this device, as when its token could not be had or the
+   * connection never opened. One that may have started a turn stays, since its reply may still
+   * come: a failure of the router's own, or a connection lost before the answer. When the router
+   * took the question but its answer was lost, the retry is answered with no id; the turn is then
+   * looked up by what was asked, so the handle still names it.
    */
   async create(text: string, options: CreateResponseOptions = {}): Promise<AgentResponse> {
-    const takeBack = this.asked?.(text);
+    const asking = { ...options, requestId: options.requestId || randomUUID() };
+    const takeBack = this.asked?.(text, asking);
+    let arrived = false;
     try {
-      return await createResponse(this.client, this.sessionId, text, options);
+      return await createResponse(this.client, this.sessionId, text, asking, {
+        arrived: () => {
+          arrived = true;
+        },
+      });
     } catch (cause) {
-      takeBack?.();
+      if (!arrived) {
+        takeBack?.();
+      }
       throw cause;
     }
   }
@@ -398,15 +413,17 @@ function recorded(ref: ResponseRef, done: string): string {
  * Creates a response under `options.requestId`, or under a fresh one.
  *
  * Not exported from the package: a dispatch worker answering an inbound message calls it with
- * that message's own request id, so the answer lands on it.
+ * that message's own request id, so the answer lands on it. `sending.arrived` hears once the
+ * router may have acted on it (see `onArrival`), and `sending.signal` gives it up.
  */
 export async function createResponse(
   client: Client,
   sessionId: string,
   text: string,
   options: CreateResponseOptions & { replaces?: string } = {},
+  sending: { arrived?: () => void; signal?: AbortSignal } = {},
 ): Promise<AgentResponse> {
-  const id = options.requestId || crypto.randomUUID();
+  const id = options.requestId || randomUUID();
   let resent = false;
   const created = await client.post("/v1/agents/sessions/{id}/responses", {
     path: { id: sessionId },
@@ -415,6 +432,8 @@ export async function createResponse(
     ...onRetry(() => {
       resent = true;
     }),
+    ...(sending.arrived ? onArrival(sending.arrived) : {}),
+    ...(sending.signal ? { signal: sending.signal } : {}),
     body: {
       text,
       ...(options.images?.length ? { images: options.images } : {}),
@@ -464,4 +483,29 @@ async function startedBy(
     return undefined;
   }
   return latest;
+}
+
+/**
+ * A random version 4 UUID, as `crypto.randomUUID`, which React Native's Hermes and a page served
+ * over plain http do not have. Made from `crypto.getRandomValues` where the runtime has that, and
+ * from `Math.random` only where it has neither, since a request id only has to differ from the
+ * others a session sends; an app need not install a polyfill first.
+ */
+export function randomUUID(): string {
+  const crypto: Partial<Crypto> | undefined = globalThis.crypto;
+  if (typeof crypto?.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  const bytes = new Uint8Array(16);
+  if (typeof crypto?.getRandomValues === "function") {
+    crypto.getRandomValues(bytes);
+  } else {
+    bytes.forEach((_, index) => {
+      bytes[index] = Math.floor(Math.random() * 256);
+    });
+  }
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40;
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }

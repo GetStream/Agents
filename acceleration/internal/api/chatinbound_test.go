@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -16,14 +17,14 @@ import (
 
 	"github.com/stretchr/testify/suite"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chat"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound"
-	chatinboundtasks "github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 // deliveryApp is the deployment's own Stream app in ChatInboundRefusalSuite.
@@ -212,13 +213,19 @@ func (s *ChatInboundRefusalSuite) TestAMessageWithNoDatabaseToQueueItInAsksForAR
 
 // A router in deployment mode acts in its own app alone.
 func (s *ChatInboundRefusalSuite) TestAMessageInAnotherAppIsNotServedHere() {
-	s.Equal(http.StatusNotFound, s.send(s.signed(s.message(deliveryApp+1), s.current)))
+	status, body := s.answer(s.signed(s.message(deliveryApp+1), s.current))
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Contains(body, `"code":"not_configured"`)
 }
 
-func (s *ChatInboundRefusalSuite) TestNoKeyAnswers404() {
+func (s *ChatInboundRefusalSuite) TestNoKeyAnswersNotConfigured() {
 	s.router = s.serve(deliveryApp)
 
-	s.Equal(http.StatusNotFound, s.send(s.signed(s.message(deliveryApp), s.current)))
+	status, body := s.answer(s.signed(s.message(deliveryApp), s.current))
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Contains(body, `"code":"not_configured"`)
 }
 
 // Until the deployment learns which app is its own, it cannot tell its own app's message from
@@ -248,7 +255,7 @@ func (s *ChatInboundRefusalSuite) TestARouterWithNoStreamAppServesNone() {
 	s.router = httptest.NewServer(server.Handler())
 	s.T().Cleanup(s.router.Close)
 
-	s.Equal(http.StatusNotFound, s.send(s.signed(s.message(deliveryApp), s.current)))
+	s.Equal(http.StatusBadRequest, s.send(s.signed(s.message(deliveryApp), s.current)))
 }
 
 // namesTheDeliveryApp is a line that names deliveryApp as its app.
@@ -292,7 +299,7 @@ func (s *ChatInboundRefusalSuite) TestTheAccessLineOfAnUnverifiedDeliveryNamesNo
 		status  int
 	}{
 		"another key's signature":           {s.signed(s.message(deliveryApp), stranger), http.StatusUnauthorized},
-		"an app this router does not serve": {s.signed(s.message(deliveryApp+1), s.current), http.StatusNotFound},
+		"an app this router does not serve": {s.signed(s.message(deliveryApp+1), s.current), http.StatusBadRequest},
 	} {
 		status, line := s.logLine(refused.request)
 
@@ -475,11 +482,19 @@ func (s *ChatInboundRefusalSuite) post(body string) *http.Request {
 }
 
 func (s *ChatInboundRefusalSuite) send(request *http.Request) int {
+	status, _ := s.answer(request)
+	return status
+}
+
+// answer sends request and returns the status and the body of the response.
+func (s *ChatInboundRefusalSuite) answer(request *http.Request) (int, string) {
 	request.URL.Host = strings.TrimPrefix(s.router.URL, "http://")
 	response, err := http.DefaultClient.Do(request)
 	s.Require().NoError(err)
-	s.Require().NoError(response.Body.Close())
-	return response.StatusCode
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	s.Require().NoError(err)
+	return response.StatusCode, string(body)
 }
 
 func (s *ChatInboundRefusalSuite) sendTo(path, body string, header http.Header) int {
@@ -518,6 +533,6 @@ func TestChatInboundLeaseSuite(t *testing.T) {
 // then lets go of the turn (answerThread): a lease shorter than that has a second router
 // answer the message again (TestAnAnswerThatOutlastsItsLeaseIsAnsweredAgainAndSaysSo).
 func (s *ChatInboundLeaseSuite) TestTheLeaseOutlastsTheLongestAnswer() {
-	timeout := async.ResolveOptions(chatinboundtasks.DispatchMessage{}).Timeout
+	timeout := tasks.ResolveOptions(chatinboundtasks.DispatchMessage{}).Timeout
 	s.Greater(timeout, 2*askTimeout+20*threadTurnPoll)
 }

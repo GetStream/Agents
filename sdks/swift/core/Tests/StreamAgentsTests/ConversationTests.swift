@@ -50,6 +50,48 @@ private func event(_ json: String) throws -> AgentEvent {
         #expect(conversation.turns.map(\.text) == ["Sure."])
     }
 
+    /// On a call a line the agent says as written, its greeting above all, comes as `said` in
+    /// place of `responded`, and is the agent's turn like any reply.
+    @Test func aLineTheAgentSaysAsWrittenIsItsTurn() throws {
+        var conversation = Conversation()
+
+        conversation.apply(
+            try event(
+                #"{"type":"said","turn_id":"say-1764500000000000001","text":"Hi, this is the travel desk. Where to?","purpose":"greeting"}"#
+            ))
+        conversation.apply(
+            try event(#"{"type":"heard","participant":{"id":"p1","user_id":"u1","name":"Alice"},"text":"Lisbon"}"#))
+        conversation.apply(try event(#"{"type":"said","turn_id":"say-1764500000000000002","text":"One moment."}"#))
+
+        #expect(conversation.turns.map(\.text) == ["Hi, this is the travel desk. Where to?", "Lisbon", "One moment."])
+        #expect(conversation.turns.map(\.speaker.isAgent) == [true, false, true])
+        #expect(conversation.turns.first?.id == "say-1764500000000000001")
+        #expect(conversation.turns.filter(\.speaker.isAgent).map(\.isDone) == [true, true])
+    }
+
+    /// A line the voice would not say is cut off before any of it is heard, and is taken out
+    /// again, as the router takes it out of what the model was told. One cut off once it was
+    /// being heard stays, as a reply cut off does.
+    @Test func aLineNobodyHeardIsTakenBackAndOneCutOffStays() throws {
+        var conversation = Conversation()
+
+        conversation.apply(
+            try event(#"{"type":"said","turn_id":"say-1","text":"Hi, this is the travel desk.","purpose":"greeting"}"#))
+        conversation.apply(try event(#"{"type":"interrupted","turn_id":"say-1","participant":{}}"#))
+        conversation.apply(try event(#"{"type":"said","turn_id":"say-2","text":"Our hours are nine to five."}"#))
+        conversation.apply(
+            try event(
+                #"{"type":"speaking","turn_id":"say-2","synthesis_id":"s1","text":"Our hours are nine to five.","at":"2026-11-30T10:00:00Z","delay_ms":0}"#
+            ))
+        conversation.apply(
+            try event(
+                #"{"type":"interrupted","turn_id":"say-2","participant":{"id":"p1","user_id":"u1","name":"Alice"},"synthesis_id":"s1","heard_ms":800}"#
+            ))
+
+        #expect(conversation.turns.map(\.text) == ["Our hours are nine to five."])
+        #expect(conversation.turns.first?.isDone == true)
+    }
+
     @Test func whatWasHeardOnACallBecomesAParticipantTurn() throws {
         var conversation = Conversation()
 
@@ -75,6 +117,130 @@ private func event(_ json: String) throws -> AgentEvent {
             try event(#"{"type":"heard","participant":{},"text":"what are your hours"}"#))
 
         #expect(conversation.turns.count == 1)
+    }
+
+    /// On a call a person can say the same thing twice, such as "yes" to two questions, and both
+    /// are what was said.
+    @Test func aLineSaidTwiceOnACallIsShownTwice() throws {
+        var conversation = Conversation()
+
+        conversation.apply(try event(#"{"type":"heard","participant":{},"text":"yes"}"#))
+        conversation.apply(try event(#"{"type":"responding","turn_id":"t1"}"#))
+        conversation.apply(try event(#"{"type":"responded","turn_id":"t1","text":""}"#))
+        conversation.apply(try event(#"{"type":"heard","participant":{},"text":"yes"}"#))
+        conversation.apply(try event(#"{"type":"heard","participant":{},"text":"yes"}"#))
+
+        #expect(conversation.turns.filter { !$0.speaker.isAgent }.map(\.text) == ["yes", "yes", "yes"])
+    }
+
+    /// Only the echo of a typed question is the same question: saying it again afterwards is not.
+    @Test func aTypedQuestionIsHeardBackOnceAndSayingItAgainIsShown() throws {
+        var conversation = Conversation()
+
+        conversation.said("what are your hours")
+        conversation.apply(try event(#"{"type":"heard","participant":{},"text":"what are your hours"}"#))
+        conversation.apply(try event(#"{"type":"heard","participant":{},"text":"what are your hours"}"#))
+
+        #expect(conversation.turns.map(\.text) == ["what are your hours", "what are your hours"])
+    }
+
+    /// Typed on a call, each question comes back as `heard` before the reply to it begins. A
+    /// second one can be typed, or the reply to the first begun, before the second comes back:
+    /// each still shows once, in the order typed.
+    @Test(arguments: [true, false])
+    func questionsTypedOnACallBeforeTheyAreHeardBackShowOnceEach(replyBetween: Bool) throws {
+        var conversation = Conversation()
+
+        conversation.said("what are your hours")
+        conversation.said("and on sundays")
+        conversation.apply(try event(Self.heardTyped("what are your hours")))
+        if replyBetween {
+            conversation.apply(try event(Self.respondingTo("what are your hours", turn: "t1")))
+        }
+        conversation.apply(try event(Self.heardTyped("and on sundays")))
+        if !replyBetween {
+            conversation.apply(try event(Self.respondingTo("what are your hours", turn: "t1")))
+        }
+        conversation.apply(try event(Self.respondingTo("and on sundays", turn: "t2")))
+
+        #expect(
+            conversation.turns.filter { !$0.speaker.isAgent }.map(\.text) == ["what are your hours", "and on sundays"])
+    }
+
+    /// The same words typed twice on a call are two questions, each heard back once.
+    @Test func theSameWordsTypedTwiceOnACallShowTwice() throws {
+        var conversation = Conversation()
+
+        conversation.said("yes")
+        conversation.said("yes")
+        conversation.apply(try event(Self.heardTyped("yes")))
+        conversation.apply(try event(Self.respondingTo("yes", turn: "t1")))
+        conversation.apply(try event(Self.heardTyped("yes")))
+        conversation.apply(try event(Self.respondingTo("yes", turn: "t2")))
+
+        #expect(conversation.turns.filter { !$0.speaker.isAgent }.map(\.text) == ["yes", "yes"])
+    }
+
+    /// A text session's question is never heard back: the router answers it as it was typed. Said
+    /// in the same words once the conversation is on a call, it is something said again.
+    @Test func aQuestionAnsweredInWritingIsNotTakenForTheSameWordsSaidOnACallLater() throws {
+        var conversation = Conversation()
+
+        conversation.said("yes")
+        conversation.apply(try event(Self.respondingTo("yes", turn: "t1")))
+        conversation.apply(try event(#"{"type":"responded","turn_id":"t1","text":"Booked."}"#))
+        conversation.said("thanks")
+        conversation.apply(try event(Self.respondingTo("thanks", turn: "t2")))
+        conversation.apply(try event(#"{"type":"responded","turn_id":"t2","text":"Anytime."}"#))
+        conversation.apply(
+            try event(#"{"type":"heard","participant":{"id":"p1","user_id":"u1","name":"Alice"},"text":"yes"}"#))
+
+        #expect(conversation.turns.filter { !$0.speaker.isAgent }.map(\.text) == ["yes", "thanks", "yes"])
+    }
+
+    /// What the person did in a card goes to the router with their words, and it hears back and
+    /// answers both, the note after a blank line. That is still the question typed: heard back
+    /// on a call it shows once, and answered in writing it is not taken for the same words said
+    /// on a call later.
+    @Test(arguments: [true, false])
+    func aQuestionCarryingWhatThePersonDidInACardIsStillTheOneTyped(onACall: Bool) throws {
+        var conversation = Conversation()
+        let told =
+            #"Book Kaneo\n\n(They did this in the openui UI of your earlier reply \"Two tables are free tonight.\": book, with {\"place\":\"kaneo\"})"#
+
+        conversation.said("Book Kaneo")
+        if onACall {
+            conversation.apply(try event(Self.heardTyped(told)))
+        }
+        conversation.apply(try event(Self.respondingTo(told, turn: "t1")))
+        conversation.apply(try event(#"{"type":"responded","turn_id":"t1","text":"Booked."}"#))
+        conversation.apply(
+            try event(#"{"type":"heard","participant":{"id":"p1","user_id":"u1","name":"Alice"},"text":"Book Kaneo"}"#))
+
+        #expect(conversation.turns.filter { !$0.speaker.isAgent }.map(\.text) == ["Book Kaneo", "Book Kaneo"])
+    }
+
+    /// A typed question heard back, as `frameOf` writes it: its participant is the typed caller.
+    private static func heardTyped(_ text: String) -> String {
+        #"{"type":"heard","participant":{"id":"caller","user_id":"","name":""},"text":"\#(text)","language":""}"#
+    }
+
+    /// The reply to `prompt` beginning, as `frameOf` writes it.
+    private static func respondingTo(_ prompt: String, turn: String) -> String {
+        #"{"type":"responding","turn_id":"\#(turn)","participant":{"id":"caller","user_id":"","name":""},"prompt":"\#(prompt)"}"#
+    }
+
+    @Test func aFailureIsClearedByTheNextQuestionOrReply() throws {
+        var conversation = Conversation()
+        let failed = try event(#"{"type":"error","context":"llm","error":"the model failed"}"#)
+
+        conversation.apply(failed)
+        conversation.said("try again")
+        #expect(conversation.failure == nil, "a new question")
+
+        conversation.apply(failed)
+        conversation.apply(try event(#"{"type":"responding","turn_id":"t2"}"#))
+        #expect(conversation.failure == nil, "a reply under way")
     }
 
     @Test func aDelegatedSkillIsNamedWhileItRuns() throws {
@@ -141,13 +307,208 @@ private func event(_ json: String) throws -> AgentEvent {
         #expect(conversation.state == .ended)
     }
 
+    /// A reply whose tools are still to come is not over: the agent is answering until the turn
+    /// that carries it on is done, whatever is said meanwhile, so an indicator does not go off in
+    /// between. That turn beginning is the reply done, or a view showing each turn would show it
+    /// being written for ever.
+    @Test func aReplyWithWorkStillToComeIsAnsweredUntilTheTurnThatCarriesItOnIsDone() throws {
+        var conversation = Conversation()
+
+        conversation.apply(try event(#"{"type":"responding","turn_id":"t1"}"#))
+        conversation.apply(
+            try event(
+                #"{"pending_work":true,"type":"responded","turn_id":"t1","text":"One moment.","time_to_first_token_ms":0}"#
+            ))
+        #expect(conversation.state == .responding)
+        #expect(conversation.turns.last?.isDone == false)
+
+        conversation.apply(try event(#"{"type":"hearing","text":"thanks"}"#))
+        #expect(conversation.state == .listening)
+        conversation.apply(try event(Self.heardTyped("Thanks.")))
+        #expect(conversation.state == .responding, "said while the tools ran")
+
+        conversation.apply(try event(#"{"type":"responding","turn_id":"t2","prompt":""}"#))
+        #expect(conversation.turns.filter(\.speaker.isAgent).map(\.isDone) == [true, false])
+        #expect(conversation.state == .responding)
+
+        conversation.apply(
+            try event(
+                #"{"pending_work":false,"type":"responded","turn_id":"t2","text":"Booked.","time_to_first_token_ms":900}"#
+            ))
+        #expect(conversation.turns.filter(\.speaker.isAgent).map(\.isDone) == [true, true])
+        #expect(conversation.state == .idle)
+    }
+
+    /// A reply whose tools the router stopped, as when the person stopped the reply while they
+    /// ran, is carried on by no turn: it ends once none of its calls is left.
+    @Test func aReplyWhoseCallsWereAllStoppedEnds() throws {
+        var conversation = Conversation()
+
+        conversation.apply(try event(#"{"type":"responding","turn_id":"t1"}"#))
+        conversation.apply(try event(Self.call("c1", "refund", "in_progress")))
+        conversation.apply(try event(Self.call("c2", "search", "in_progress")))
+        conversation.apply(
+            try event(
+                #"{"pending_work":true,"type":"responded","turn_id":"t1","text":"","time_to_first_token_ms":0}"#
+            ))
+        conversation.apply(try event(Self.call("c1", "refund", "cancelled", finished: true)))
+        #expect(conversation.state == .responding, "a call of the reply is still running")
+        #expect(conversation.turns.last?.isDone == false)
+
+        conversation.apply(try event(Self.call("c2", "search", "cancelled", finished: true)))
+        #expect(conversation.state == .idle)
+        #expect(conversation.turns.last?.isDone == true)
+    }
+
+    /// A call the person declined is not stopped but answered, by the model in a turn of its
+    /// own, so its reply stays open when it is the last of its calls to end.
+    @Test func aReplyWhoseLastCallThePersonDeclinedStaysOpen() throws {
+        var conversation = Conversation()
+
+        conversation.apply(try event(#"{"type":"responding","turn_id":"t1"}"#))
+        conversation.apply(try event(Self.call("c1", "refund", "waiting")))
+        conversation.apply(try event(Self.call("c2", "search", "in_progress")))
+        conversation.apply(
+            try event(
+                #"{"pending_work":true,"type":"responded","turn_id":"t1","text":"","time_to_first_token_ms":0}"#
+            ))
+        conversation.apply(try event(Self.call("c2", "search", "success", finished: true)))
+        conversation.apply(
+            try event(
+                Self.call("c1", "refund", "cancelled", finished: true, extra: #","rejected_at":"2026-11-19T10:00:08Z","error":"declined""#)
+            ))
+
+        #expect(conversation.state == .responding)
+        #expect(conversation.turns.last?.isDone == false)
+    }
+
+    /// A `tool_call.*` frame of turn `t1`, as `frameOf` writes one.
+    private static func call(
+        _ id: String, _ tool: String, _ status: String, finished: Bool = false, extra: String = ""
+    ) -> String {
+        #"{"type":"tool_call.\#(finished ? "finished" : "started")","tool_call_id":"\#(id)","tool":"\#(tool)","turn_id":"t1","status":"\#(status)","started_at":"2026-11-19T10:00:03Z","duration_ms":0\#(extra)}"#
+    }
+
+    /// The model failing ends the reply it was writing, since nothing more of it comes, keeping
+    /// what it wrote. Another part failing, such as a call's hearing, ends nothing, and the model
+    /// failing while somebody talks leaves them being listened to.
+    @Test func aModelFailureEndsTheReplyItCutShortAndAnotherFailureDoesNot() throws {
+        var conversation = Conversation()
+
+        conversation.apply(try event(#"{"type":"responding","turn_id":"t1"}"#))
+        conversation.apply(try event(#"{"type":"response_delta","turn_id":"t1","text":"Two meetings"}"#))
+        conversation.apply(try event(#"{"context":"stt","error":"no audio","type":"error"}"#))
+        #expect(conversation.turns.last?.isDone == false)
+        #expect(conversation.state == .responding)
+
+        conversation.apply(try event(#"{"context":"llm","error":"the model timed out","type":"error"}"#))
+        #expect(conversation.turns.last?.isDone == true)
+        #expect(conversation.turns.last?.text == "Two meetings")
+        #expect(conversation.state == .idle)
+
+        conversation.apply(try event(#"{"type":"responding","turn_id":"t2"}"#))
+        conversation.apply(try event(#"{"type":"hearing","text":"wait"}"#))
+        conversation.apply(try event(#"{"context":"llm","error":"the model timed out","type":"error"}"#))
+        #expect(conversation.turns.last?.isDone == true)
+        #expect(conversation.state == .listening)
+    }
+
+    /// `joined` says whether the agent is on the call each time voice starts or stops, wherever
+    /// it was started or stopped; one from a router that does not say changes nothing. Voice
+    /// stopping carries the conversation on in writing, so nothing ends.
+    @Test func joinedSaysWhetherTheAgentIsOnTheCall() throws {
+        var conversation = Conversation()
+
+        conversation.apply(try event(#"{"type":"joined","at":"2026-09-02T17:00:00Z","on_call":true}"#))
+        #expect(conversation.isOnCall)
+
+        conversation.apply(try event(#"{"type":"joined","at":"2026-09-02T17:01:00Z"}"#))
+        #expect(conversation.isOnCall, "a router that does not say")
+
+        conversation.apply(try event(#"{"type":"joined","at":"2026-09-02T17:05:00Z","on_call":false}"#))
+        #expect(!conversation.isOnCall)
+        #expect(conversation.state == .idle)
+    }
+
+    /// The session a request's answer brings back was read when the request arrived, so a
+    /// `joined` read since it was sent says more lately whether the agent is on the call. An
+    /// answer to a request sent after that `joined` says so itself.
+    @Test func aJoinedReadSinceARequestWasSentOutranksItsAnswer() throws {
+        var conversation = Conversation()
+        conversation.isOnCall = true
+        let asked = conversation.onCallReports
+
+        conversation.apply(try event(#"{"type":"joined","at":"2026-09-02T17:05:00Z","on_call":false}"#))
+
+        #expect(conversation.isOnCall(answering: "agent:s1", askedAfter: asked) == false)
+        #expect(conversation.isOnCall(answering: "agent:s1", askedAfter: conversation.onCallReports))
+        #expect(conversation.isOnCall(answering: "", askedAfter: conversation.onCallReports) == false)
+    }
+
+    /// What `responses.create` shows goes through `asked`, and the router echoing it is not
+    /// shown again either.
+    @Test func aQuestionAskedIsNotShownTwiceWhenTheRouterEchoesIt() throws {
+        var conversation = Conversation()
+
+        _ = conversation.asked("what are your hours")
+        conversation.apply(
+            try event(#"{"type":"heard","participant":{},"text":"what are your hours"}"#))
+
+        #expect(conversation.turns.count == 1)
+    }
+
     @Test func aReportedFailureIsKeptRatherThanThrown() throws {
         var conversation = Conversation()
 
         conversation.apply(
             try event(#"{"type":"error","context":"tts","error":"the voice is unknown"}"#))
 
-        #expect(conversation.failure == "the voice is unknown")
+        guard case .reported(let code, let context, let message)? = conversation.failure else {
+            Issue.record("\(String(describing: conversation.failure)) is not what the agent reported")
+            return
+        }
+        #expect(code.isEmpty)
+        #expect(context == "tts", "which part of the agent failed")
+        #expect(message == "the voice is unknown")
+    }
+
+    /// What a reported failure says for a person, which a banner shows: the agent's sentence, or
+    /// what the frame does say when it has none, never nothing.
+    @Test(arguments: [
+        (#"{"type":"error","context":"tts","error":"the voice is unknown"}"#, "the voice is unknown"),
+        (#"{"type":"error","context":"llm","code":"rate_limited"}"#, "the agent reported a failure in llm (rate_limited)"),
+        (#"{"type":"error","code":"prompt_injection"}"#, "the agent reported a failure (prompt_injection)"),
+        (#"{"type":"error"}"#, "the agent reported a failure"),
+    ])
+    func aReportedFailureAlwaysSaysSomething(frame: String, description: String) throws {
+        var conversation = Conversation()
+
+        conversation.apply(try event(frame))
+
+        #expect(conversation.failure?.localizedDescription == description)
+    }
+
+    /// A turn's tool calls are its call steps, in the order the agent made them and as each was
+    /// last reported, without its rounds of thinking; a turn that called nothing has none.
+    @Test func aTurnsToolCallsAreItsCallSteps() throws {
+        var conversation = Conversation()
+
+        for frame in [
+            #"{"type":"responding","turn_id":"t1","prompt":"Lisbon?"}"#,
+            #"{"type":"reasoning_delta","turn_id":"t1","text":"The user wants Lisbon."}"#,
+            #"{"type":"tool_call.started","tool_call_id":"call_1","tool":"search","turn_id":"t1","status":"in_progress","started_at":"2026-11-19T10:00:03Z","duration_ms":0}"#,
+            #"{"type":"tool_call.started","tool_call_id":"call_2","tool":"get_weather","turn_id":"t1","status":"in_progress","started_at":"2026-11-19T10:00:05Z","duration_ms":0}"#,
+            #"{"type":"tool_call.finished","tool_call_id":"call_1","tool":"search","turn_id":"t1","status":"success","started_at":"2026-11-19T10:00:03Z","duration_ms":3000}"#,
+            #"{"type":"responding","turn_id":"t2","prompt":""}"#,
+            #"{"type":"reasoning_delta","turn_id":"t2","text":"Sunny."}"#,
+        ] {
+            conversation.apply(try event(frame))
+        }
+
+        let first = try #require(conversation.turns.first)
+        #expect(first.toolCalls.map(\.id) == ["call_1", "call_2"])
+        #expect(first.toolCalls.map(\.status) == [.success, .inProgress])
+        #expect(conversation.turns.last?.toolCalls.isEmpty == true, "the second turn only thought")
     }
 
     @Test func anEventThisSDKHasNeverHeardOfChangesNothing() throws {
@@ -270,6 +631,77 @@ private func event(_ json: String) throws -> AgentEvent {
         #expect(conversation.turns.map(\.ui) == [nil])
     }
 
+    /// The router merges a patch onto the card it last completed. One still being written is not
+    /// that card, so the patch shows nothing here, and Stream Chat's merged copy shows instead.
+    @Test func aPatchIsNotMergedOntoACardStillBeingWritten() throws {
+        var conversation = Conversation()
+        conversation.apply(try event(#"{"type":"responding","turn_id":"t1"}"#))
+        conversation.apply(
+            try event(#"{"type":"ui_delta","turn_id":"t1","format":"openui","delta":"$party = 2\nroot = Card([hdr])\n"}"#))
+        conversation.apply(try event(#"{"type":"responding","turn_id":"t2"}"#))
+
+        conversation.apply(
+            try event(#"{"type":"ui_completed","turn_id":"t2","format":"openui","mode":"patch","content":"$party = 4"}"#))
+
+        #expect(conversation.turns[1].ui == nil)
+    }
+
+    /// A reply interrupted keeps the card it showed, but the router never merges a patch onto it:
+    /// the next patch has the card before it as its base.
+    @Test func aPatchIsMergedOntoTheCardBeforeAReplyCutOff() throws {
+        var conversation = Conversation()
+        conversation.apply(try event(#"{"type":"responding","turn_id":"t1"}"#))
+        conversation.apply(
+            try event(#"{"type":"ui_completed","turn_id":"t1","format":"openui","content":"$party = 2\nroot = Card([hdr])"}"#))
+        conversation.apply(try event(#"{"type":"responding","turn_id":"t2"}"#))
+        conversation.apply(
+            try event(#"{"type":"ui_completed","turn_id":"t2","format":"openui","content":"$party = 3\nroot = Card([map])"}"#))
+        conversation.apply(try event(#"{"type":"interrupted","turn_id":"t2","participant":null}"#))
+        conversation.apply(try event(#"{"type":"responding","turn_id":"t3"}"#))
+
+        conversation.apply(
+            try event(#"{"type":"ui_completed","turn_id":"t3","format":"openui","mode":"patch","content":"$party = 4"}"#))
+
+        #expect(conversation.turns[1].ui?.content == "$party = 3\nroot = Card([map])", "the cut-off card still shows")
+        #expect(conversation.turns[2].ui?.content == "$party = 4\nroot = Card([hdr])")
+    }
+
+    /// The router's base is the card it last completed whatever its format. One that is not
+    /// OpenUI takes no OpenUI patch, so the turn shows no UI rather than one merged onto an older
+    /// OpenUI card.
+    @Test func aPatchAfterACardInAnotherFormatShowsNoUI() throws {
+        var conversation = Conversation()
+        conversation.apply(
+            try event(#"{"type":"ui_completed","turn_id":"t1","format":"openui","content":"$party = 2\nroot = Card([hdr])"}"#))
+        conversation.apply(
+            try event(#"{"type":"ui_completed","turn_id":"t2","format":"a2ui","version":"1.0","content":"[{\"version\":\"v1.0\"}]"}"#))
+        conversation.apply(try event(#"{"type":"responding","turn_id":"t3"}"#))
+
+        conversation.apply(
+            try event(#"{"type":"ui_delta","turn_id":"t3","format":"openui","mode":"patch","delta":"$party = 4\n"}"#))
+        conversation.apply(
+            try event(#"{"type":"ui_completed","turn_id":"t3","format":"openui","mode":"patch","content":"$party = 4"}"#))
+
+        #expect(conversation.turns[2].ui == nil)
+    }
+
+    /// A patch's base comes before its own turn, even when its UI arrives after a later turn's
+    /// card was completed.
+    @Test func aPatchThatArrivesLateIsMergedOntoTheCardBeforeItsTurn() throws {
+        var conversation = Conversation()
+        conversation.apply(
+            try event(#"{"type":"ui_completed","turn_id":"t1","format":"openui","content":"$party = 2\nroot = Card([hdr])"}"#))
+        conversation.apply(try event(#"{"type":"responding","turn_id":"t2"}"#))
+        conversation.apply(
+            try event(#"{"type":"ui_completed","turn_id":"t3","format":"openui","content":"$party = 9\nroot = Card([map])"}"#))
+
+        conversation.apply(
+            try event(#"{"type":"ui_completed","turn_id":"t2","format":"openui","mode":"patch","content":"$party = 4"}"#))
+
+        #expect(conversation.turns.map(\.id) == ["t1", "t2", "t3"])
+        #expect(conversation.turns[1].ui?.content == "$party = 4\nroot = Card([hdr])")
+    }
+
     @Test func aPatchDeltaThatShowsNothingNewIsStillKept() throws {
         var conversation = Conversation()
         conversation.apply(
@@ -319,9 +751,15 @@ private func event(_ json: String) throws -> AgentEvent {
         conversation.apply(
             try event(#"{"type":"reasoning_delta","turn_id":"t1","text":"The user wants "}"#), at: at(1))
         conversation.apply(try event(#"{"type":"reasoning_delta","turn_id":"t1","text":"Lisbon."}"#), at: at(2))
+        // The router sends each call's tool_started, tool_updated and tool_ran beside its
+        // tool_call.* state, as here; only the state is a step, so nothing shows twice.
         conversation.apply(
             try event(
                 #"{"type":"tool_started","tool_call_id":"call_1","tool":"search","turn_id":"t1","started_at":"2026-11-19T10:00:03Z"}"#
+            ), at: at(3))
+        conversation.apply(
+            try event(
+                #"{"type":"tool_call.started","tool_call_id":"call_1","tool":"search","turn_id":"t1","status":"in_progress","started_at":"2026-11-19T10:00:03Z","duration_ms":0,"display_title":"Searching the web"}"#
             ), at: at(3))
         conversation.apply(
             try event(
@@ -329,7 +767,7 @@ private func event(_ json: String) throws -> AgentEvent {
             ), at: at(4))
         conversation.apply(
             try event(
-                #"{"type":"tool_updated","id":"call_1","turn_id":"t1","tool":"search","text":"One moment.","verbatim":true}"#
+                #"{"type":"tool_call.progress","tool_call_id":"call_1","tool":"search","turn_id":"t1","status":"in_progress","started_at":"2026-11-19T10:00:03Z","duration_ms":1000,"display_title":"Searching the web","progress":"Reading 3 pages"}"#
             ), at: at(4))
         conversation.apply(
             try event(
@@ -337,11 +775,23 @@ private func event(_ json: String) throws -> AgentEvent {
             ), at: at(5))
         conversation.apply(
             try event(
+                #"{"type":"tool_call.started","tool_call_id":"call_2","tool":"get_weather","turn_id":"t1","status":"in_progress","started_at":"2026-11-19T10:00:05Z","duration_ms":0}"#
+            ), at: at(5))
+        conversation.apply(
+            try event(
                 #"{"type":"tool_ran","tool_call_id":"call_1","turn_id":"t1","tool":"search","arguments":"{}","result":"…","files":null,"error":""}"#
             ), at: at(6))
         conversation.apply(
             try event(
+                #"{"type":"tool_call.finished","tool_call_id":"call_1","tool":"search","turn_id":"t1","status":"success","started_at":"2026-11-19T10:00:03Z","duration_ms":3000,"display_title":"Searching the web","progress":"Reading 3 pages"}"#
+            ), at: at(6))
+        conversation.apply(
+            try event(
                 #"{"type":"tool_ran","tool_call_id":"call_2","turn_id":"t1","tool":"get_weather","arguments":"{}","result":"","files":null,"error":"no forecast"}"#
+            ), at: at(7))
+        conversation.apply(
+            try event(
+                #"{"type":"tool_call.finished","tool_call_id":"call_2","tool":"get_weather","turn_id":"t1","status":"failed","started_at":"2026-11-19T10:00:05Z","duration_ms":2000,"error":"no forecast"}"#
             ), at: at(7))
         conversation.apply(
             try event(
@@ -361,12 +811,14 @@ private func event(_ json: String) throws -> AgentEvent {
         #expect(round.id == "r1")
         #expect(round.text == "The user wants Lisbon.")
         #expect(round.isStreaming == false)
-        #expect(search.name == "search")
-        #expect(search.status == .completed)
-        #expect(search.summary == "Reading 3 pages")
-        #expect(search.duration == 3)
+        #expect(search.tool == "search")
+        #expect(search.status == .success)
+        #expect(search.title == "Searching the web", "a finished call shows what it did, not its last progress")
+        #expect(search.progress == "Reading 3 pages")
+        #expect(search.durationMS == 3000)
         #expect(weather.status == .failed)
-        #expect(weather.duration == 2)
+        #expect(weather.error == "no forecast")
+        #expect(weather.durationMS == 2000)
 
         // The tools' results are taken up in a turn of their own.
         conversation.apply(try event(#"{"type":"responding","turn_id":"t2","prompt":""}"#), at: at(8))
@@ -450,7 +902,43 @@ private func event(_ json: String) throws -> AgentEvent {
         #expect(refused.ui == nil)
         #expect(refused.isDone)
         #expect(refused.steps.map(\.id) == ["r1"])
-        #expect(conversation.failure == "policy: the input reads as a prompt injection")
+        guard case .reported(let code, let context, let message)? = conversation.failure else {
+            Issue.record("\(String(describing: conversation.failure)) is not what the agent reported")
+            return
+        }
+        #expect(code == "prompt_injection", "a program branches on the code, not the words")
+        #expect(context == "llm")
+        #expect(message == "policy: the input reads as a prompt injection")
+    }
+
+    /// A policy that fails closed holds a reply the screen could not check in time, and the router
+    /// drops it from the kept conversation as it drops a refused one: what streamed before the
+    /// verdict was never screened, so it goes here too.
+    @Test func aReplyTheScreenCouldNotCheckLosesWhatItWroteAsARefusedOneDoes() throws {
+        var conversation = Conversation()
+
+        conversation.apply(try event(#"{"type":"responding","turn_id":"t1"}"#))
+        conversation.apply(try event(#"{"type":"reasoning_delta","turn_id":"t1","text":"Reading the page."}"#))
+        conversation.apply(try event(#"{"type":"response_delta","turn_id":"t1","text":"The page says to "}"#))
+        conversation.apply(
+            try event(#"{"type":"ui_delta","turn_id":"t1","format":"openui","delta":"root = Card([hdr])\n"}"#))
+        conversation.apply(
+            try event(
+                #"{"code":"prompt_injection_unchecked","context":"llm","error":"what the agent read could not be checked for prompt injection in time, so its answer was held: try the request again","type":"error"}"#
+            ))
+        conversation.apply(try event(#"{"type":"responded","turn_id":"t1","text":""}"#))
+
+        let held = try #require(conversation.turns.first)
+        #expect(conversation.turns.count == 1)
+        #expect(held.text == "")
+        #expect(held.ui == nil)
+        #expect(held.isDone)
+        #expect(held.steps.map(\.id) == ["r1"])
+        guard case .reported(let code, _, _)? = conversation.failure else {
+            Issue.record("\(String(describing: conversation.failure)) is not what the agent reported")
+            return
+        }
+        #expect(code == "prompt_injection_unchecked")
     }
 
     @Test func aReplyKeepsWhatItWroteWhenSomethingElseFails() throws {
@@ -464,21 +952,29 @@ private func event(_ json: String) throws -> AgentEvent {
         #expect(conversation.turns.map(\.text) == ["Two meetings today."])
     }
 
+    /// A call's later frames for a turn this never saw begin, as when it started watching
+    /// partway through, start no empty turn of their own.
+    @Test func aCallsLaterFramesForATurnNeverSeenStartNoTurn() throws {
+        var conversation = Conversation()
+
+        conversation.apply(try event(#"{"type":"tool_call.progress","tool_call_id":"c1","tool":"search","turn_id":"t0","status":"in_progress","started_at":"2026-11-19T10:00:03Z","duration_ms":900,"progress":"Reading 3 pages"}"#))
+        conversation.apply(try event(#"{"type":"tool_call.finished","tool_call_id":"c1","tool":"search","turn_id":"t0","status":"success","started_at":"2026-11-19T10:00:03Z","duration_ms":1200}"#))
+
+        #expect(conversation.turns.isEmpty)
+    }
+
     @Test func aToolCallWhoseIDIsARoundOfThinkingsIsKeptAndEachCallOnce() throws {
         var conversation = Conversation()
 
         conversation.apply(try event(#"{"type":"responding","turn_id":"t1"}"#))
         conversation.apply(try event(#"{"type":"reasoning_delta","turn_id":"t1","text":"The weather tool knows."}"#))
-        for _ in 0..<2 {
-            conversation.apply(
-                try event(
-                    #"{"type":"tool_started","tool_call_id":"r1","tool":"get_weather","turn_id":"t1","started_at":"2026-11-19T10:00:03Z"}"#
-                ))
+        for frame in [
+            #"{"type":"tool_call.started","tool_call_id":"r1","tool":"get_weather","turn_id":"t1","status":"in_progress","started_at":"2026-11-19T10:00:03Z","duration_ms":0}"#,
+            #"{"type":"tool_call.progress","tool_call_id":"r1","tool":"get_weather","turn_id":"t1","status":"in_progress","started_at":"2026-11-19T10:00:03Z","duration_ms":200,"progress":"Checking Lisbon"}"#,
+            #"{"type":"tool_call.finished","tool_call_id":"r1","tool":"get_weather","turn_id":"t1","status":"success","started_at":"2026-11-19T10:00:03Z","duration_ms":400,"progress":"Checking Lisbon"}"#,
+        ] {
+            conversation.apply(try event(frame))
         }
-        conversation.apply(
-            try event(
-                #"{"type":"tool_ran","tool_call_id":"r1","turn_id":"t1","tool":"get_weather","arguments":"{}","result":"Sunny","files":null,"error":""}"#
-            ))
 
         let steps = try #require(conversation.turns.first).steps
         guard steps.count == 2, case .reasoning(let round) = steps[0], case .toolCall(let call) = steps[1] else {
@@ -487,6 +983,37 @@ private func event(_ json: String) throws -> AgentEvent {
         }
         #expect(round.id == "r1")
         #expect(call.id == "r1")
-        #expect(call.status == .completed)
+        #expect(call.status == .success)
+    }
+
+    /// A socket carrying on that missed frames may have missed the end of the reply in flight. The
+    /// receipt of the question waited on says whether that is over: settled, or no receipt at
+    /// all, the reply is done and its thinking and card stop streaming; still being answered, or
+    /// nothing missed, it carries on in the frames that follow.
+    @Test(arguments: [
+        (#"{"type":"resumed","cursor":"b.0","complete":false,"command":{"request_id":"q1","state":"completed","assistant_message_id":"","user_message_id":"","duplicate":false}}"#, true),
+        (#"{"type":"resumed","cursor":"b.0","complete":false,"command":{"request_id":"q1","state":"interrupted","assistant_message_id":"","user_message_id":"","duplicate":false}}"#, true),
+        (#"{"type":"resumed","cursor":"b.0","complete":false}"#, true),
+        (#"{"type":"resumed","cursor":"b.0","complete":false,"command":{"request_id":"q1","state":"running","assistant_message_id":"","user_message_id":"","duplicate":false}}"#, false),
+        (#"{"type":"resumed","cursor":"a.3","complete":true}"#, false),
+    ])
+    func aReplyWhoseEndASocketMissedIsDoneOnceItsQuestionIsSettled(resumed: String, settled: Bool) throws {
+        var conversation = Conversation()
+        conversation.apply(try event(#"{"type":"responding","turn_id":"t1","prompt":"hi"}"#))
+        conversation.apply(
+            try event(#"{"type":"ui_delta","turn_id":"t1","format":"a2ui","delta":"{\"card\":"}"#))
+        conversation.apply(try event(#"{"type":"reasoning_delta","turn_id":"t1","text":"Thinking"}"#))
+
+        conversation.apply(try event(resumed))
+
+        let turn = try #require(conversation.turns.last)
+        #expect(turn.isDone == settled)
+        #expect(turn.ui?.isStreaming == !settled)
+        guard case .reasoning(let round)? = turn.steps.last else {
+            Issue.record("the steps were \(turn.steps)")
+            return
+        }
+        #expect(round.isStreaming == !settled)
+        #expect(conversation.state == (settled ? .idle : .responding))
     }
 }

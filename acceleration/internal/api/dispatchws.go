@@ -54,7 +54,7 @@ func (s *Server) dispatchCalls(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.dispatch == nil {
-		writeError(w, notFound("this deployment does not dispatch calls"))
+		writeError(w, notConfigured("this deployment does not dispatch calls"))
 		return
 	}
 
@@ -328,6 +328,9 @@ func (s *Server) readWorker(ctx context.Context, connection *websocket.Conn, wor
 	connection.SetPongHandler(func(string) error {
 		return connection.SetReadDeadline(time.Now().Add(pongWait))
 	})
+	// Each hold is answered from its own goroutine, which waits for the writer. A worker that sends holds faster
+	// than it reads the answers would otherwise add one goroutine per frame, so the reader waits for a free slot.
+	holding := make(chan struct{}, maxCapacity)
 
 	for {
 		var report struct {
@@ -438,7 +441,13 @@ func (s *Server) readWorker(ctx context.Context, connection *websocket.Conn, wor
 		case "tool_hold":
 			// The conversation may be on another node, so the answer is a round trip that
 			// the worker's other frames are not held up behind.
+			select {
+			case holding <- struct{}{}:
+			case <-writerDone:
+				return nil
+			}
 			go func(id string) {
+				defer func() { <-holding }()
 				reply := frame{"type": "tool_held", "id": id}
 				if sessionID, held := worker.Hold(id); !held {
 					reply = frame{"type": "tool_cancel", "id": id, "session_id": sessionID}
@@ -683,7 +692,7 @@ func (s *Server) hostTools(ctx context.Context, worker *dispatch.Worker, agentID
 // config's name, so a misspelled name would host tools nothing ever calls while the worker
 // looks healthy. A router without configs, or one that cannot read them now, takes the offer.
 func (s *Server) unknownHostedAgent(ctx context.Context, customerID, agentID string) string {
-	if s.configs == nil || agentID == "" {
+	if s.store == nil || agentID == "" {
 		return ""
 	}
 	ctx, cancel := context.WithTimeout(ctx, hostedAgentLookup)

@@ -2,8 +2,9 @@ import type { BackendOptions } from "./backend.js";
 import { Client, type Schemas } from "./client.js";
 import { Dispatch } from "./dispatch.js";
 import { DEFAULT_CALL_TYPE, Edge } from "./edge.js";
-import { ConfigurationError, RouterError, SocketClosedError } from "./errors.js";
-import { Session, type ResumeOptions, type SessionOptions } from "./session.js";
+import { ConfigurationError, EventsOverrunError, RouterError, SocketClosedError } from "./errors/index.js";
+import { Session, type AttachOptions, type SessionOptions } from "./session.js";
+import { isLive } from "./session-state.js";
 import { Tools } from "./tools.js";
 import type { UIDeclaration } from "./ui-catalog.js";
 import type { InboundCall, InboundMessage } from "./inbound.js";
@@ -128,6 +129,11 @@ export interface Declaration {
    * An empty string turns drawing off; left out, the stored one stays.
    */
   image?: string;
+  /**
+   * How long the model keeps the agent's tools and instructions cached between requests,
+   * `5m` or `1h`. Left out, the stored one stays.
+   */
+  promptCacheTtl?: Schemas["PromptCacheTtl"];
   greeting?: Schemas["Greeting"];
   sandbox?: Schemas["Sandbox"];
   /**
@@ -149,6 +155,13 @@ export interface Declaration {
    * which leaves the stored bindings; empty when it lists none, which removes them.
    */
   connectors?: ConnectorDeclaration[];
+  /**
+   * The groups of functions this process registers that the agent may offer, each with how its
+   * tools are offered (`loading`) and how long their arguments and results are kept
+   * (`output_retention`). A function no group names is never offered. Undefined when agent.yaml
+   * says nothing, which leaves the stored groups; empty when it lists none, which removes them.
+   */
+  tools?: Schemas["ToolGroup"][];
   /**
    * The lines the agent answers on besides its Stream Chat channel, each a number the app
    * connected on the router.
@@ -376,7 +389,7 @@ export class Agent {
    * two people in the call instead of taking the first one's place.
    */
   async monitorURL(session: Session): Promise<string> {
-    if (!session.voice.started) {
+    if (!session.state.getLatestValue().isOnCall) {
       throw new ConfigurationError("a conversation held in writing has no call to watch");
     }
     return this.edge.monitorURLFor(
@@ -402,8 +415,8 @@ export class Agent {
    * Carries on a conversation held in writing, by the id of the session it was held in, and
    * starts watching it. One that ended is reopened with what was said in it.
    */
-  resume(id: string, options: ResumeOptions = {}): Promise<Session> {
-    return this.client.agent(this.name).sessions.resume(id, { tools: this.tools, ...options });
+  attach(id: string, options: AttachOptions = {}): Promise<Session> {
+    return this.client.agent(this.name).sessions.attach(id, { tools: this.tools, ...options });
   }
 
   /**
@@ -459,7 +472,9 @@ export class Agent {
       },
     });
     if (!placed.session_id) {
-      throw new RouterError(0, "startCall", "the router placed the call for no session");
+      // Answered, and the call placed: not the status 0 of a request that never arrived, which a
+      // caller would retry, ringing the person a second time.
+      throw new RouterError(200, "startCall", "the router placed the call for no session", { code: "no_session" });
     }
 
     return this.open(
@@ -524,9 +539,24 @@ export class Agent {
     await running;
 
     const session = await this.answer(call, options);
-    for await (const event of session.events()) {
-      if (event.kind === "heard") {
-        return session;
+    // A reader that fell behind may have missed the caller's first words, which the session's
+    // own transcript keeps; while they have not spoken, it reads again from now.
+    const spoke = () => session.state.getLatestValue().turns.some((turn) => turn.speaker === "participant");
+    while (isLive(session.state.getLatestValue())) {
+      try {
+        for await (const event of session.events()) {
+          if (event.kind === "heard") {
+            return session;
+          }
+        }
+        break;
+      } catch (cause) {
+        if (!(cause instanceof EventsOverrunError)) {
+          throw cause;
+        }
+        if (spoke()) {
+          return session;
+        }
       }
     }
     await session.close();
@@ -817,7 +847,10 @@ function declaredRequest(declared: Declaration): Partial<Schemas["SyncAgentReque
     ...(declared.harness ? { harness: declared.harness } : {}),
     ...(declared.search ? { search: declared.search } : {}),
     ...(declared.image === undefined ? {} : { image: declared.image }),
+    ...(declared.promptCacheTtl ? { prompt_cache_ttl: declared.promptCacheTtl } : {}),
     ...(declared.greeting ? { greeting: declared.greeting } : {}),
+    // An empty list is sent, since that is how a file removes the stored groups.
+    ...(declared.tools ? { tools: declared.tools } : {}),
     ...(declared.channels ? { channels: declared.channels } : {}),
     ...(declared.scheduling ? { scheduling: declared.scheduling } : {}),
     ...(declared.floorControl ? { floor_control: declared.floorControl } : {}),

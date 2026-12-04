@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 )
 
 const (
@@ -56,10 +58,11 @@ var statementName = regexp.MustCompile(`^[A-Z_]{1,32}$`)
 
 // onlyOneQuery is r's jobs.query request, when it is one the proxy reads as the host does, or why
 // not. It reads the body and puts back the same bytes, so the host gets them as the sandbox sent
-// them. Each check refuses a request the host could read another way than the proxy: from the
-// URL, another media type or charset, a content coding, a member the proxy does not read, or a
-// key sent twice.
-func onlyOneQuery(r *http.Request) (map[string]json.RawMessage, error) {
+// them. release gives back the body's share of the budget of kept bodies; it runs once the
+// request has gone to the host. Each check refuses a request the host could read another way
+// than the proxy: from the URL, another media type or charset, a content coding, a member the
+// proxy does not read, or a key sent twice.
+func onlyOneQuery(r *http.Request, release func()) (map[string]json.RawMessage, error) {
 	if r.URL.RawQuery != "" && r.URL.RawQuery != prettyPrintOff {
 		return nil, errors.New("a jobs.query POST with a URL query")
 	}
@@ -78,8 +81,7 @@ func onlyOneQuery(r *http.Request) (map[string]json.RawMessage, error) {
 	}
 	// A body cut short is checked as far as it came, and the host gets those bytes.
 	body, _ := io.ReadAll(io.LimitReader(r.Body, maxQueryBody+1))
-	r.Body = io.NopCloser(bytes.NewReader(body))
-	r.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
+	keep(r, body, release)
 	switch {
 	case len(body) > maxQueryBody:
 		return nil, errors.New("a jobs.query POST over the size the proxy reads")
@@ -202,9 +204,5 @@ func said(raw []byte, pairs []string) string {
 	if len(message) <= maxSaid {
 		return message
 	}
-	end := maxSaid
-	for !utf8.RuneStart(message[end]) {
-		end--
-	}
-	return message[:end]
+	return quote.CutAtRune(message, maxSaid)
 }

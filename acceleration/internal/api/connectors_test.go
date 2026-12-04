@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
@@ -19,6 +20,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/none"
 	httpsource "github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sources/http"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"gopkg.in/yaml.v3"
 )
 
 // ConnectorsSuite is about the connector catalog: the built-ins, an app's own custom MCP
@@ -100,15 +102,17 @@ func (s *ConnectorsSuite) TestGitHubShowsWhatASandboxGetsForItsAPI() {
 // fourth, each asserted exactly below.
 func (s *ConnectorsSuite) TestNoOtherConnectorShowsASandbox() {
 	s.create(s.customConnector(s.customID()))
-	status, raw := s.serverClient.call(http.MethodGet, "/v1/agents/connectors?limit=200", nil)
-	s.Require().Equal(http.StatusOK, status)
-	var page struct {
-		Items []map[string]any `json:"items"`
-	}
-	s.Require().NoError(json.Unmarshal(raw, &page))
-	s.Require().Greater(len(page.Items), 20)
+	var items []map[string]any
+	s.walkList(s.serverClient, "", func(raw []byte) {
+		var page struct {
+			Items []map[string]any `json:"items"`
+		}
+		s.Require().NoError(json.Unmarshal(raw, &page))
+		items = append(items, page.Items...)
+	})
+	s.Require().Greater(len(items), 20)
 	seen := map[string]bool{}
-	for _, item := range page.Items {
+	for _, item := range items {
 		id, _ := item["id"].(string)
 		seen[id] = true
 		if item["id"] == "google_drive" {
@@ -166,10 +170,11 @@ func (s *ConnectorsSuite) TestAnAppNotMarkedInternalNeitherListsNorReadsNessy() 
 	everything := connectorIDs(s.list("").Items)
 	s.Require().Contains(everything, "nessy")
 	public := slices.DeleteFunc(slices.Clone(everything), func(id string) bool { return id == "nessy" })
+	s.seedBuiltIn()
 
 	for _, settings := range []store.AppSettings{{}, {InternalConnectors: new(false)}} {
 		s.useApp(s.data.createAppAdmitting(settings))
-		s.Equal(public, connectorIDs(s.list("").Items))
+		s.Equal(public, s.knownTo(everything, s.list("").Items))
 		status, _ := s.serverClient.failure(http.MethodGet, "/v1/agents/connectors/nessy", nil)
 		s.Equal(http.StatusNotFound, status)
 	}
@@ -189,7 +194,8 @@ func (s *ConnectorsSuite) TestWhatTheRouterReadsToConnectIsNeverShown() {
 	} {
 		s.NotContains(shown, withheld)
 	}
-	// The sources are shown by kind alone (TestAConnectorShowsItsSourceKindAndNoAddress).
+	// The sources are shown by kind alone (TestAConnectorShowsItsSourceKindAndNoAddress), under both names.
+	s.Equal([]any{map[string]any{"kind": "mcp"}}, shown["tool_sources"])
 	s.Equal([]any{map[string]any{"kind": "mcp"}}, shown["sources"])
 	// The manifest's channel block stays withheld; AI-1053 shows only whether there is one.
 	s.IsType(false, shown["channel"])
@@ -214,8 +220,8 @@ func (s *ConnectorsSuite) TestACustomConnectorsEndpointIsNeverShown() {
 
 // TestABuiltInReadsAsBeforeOnARouterWithoutAPublicURL is the control for AI-1046 and AI-1047:
 // the keys a built-in is answered with are the ones accelerate at 26051062 answered with,
-// probed there with this suite (pr-w7/author-1.md), plus channel (AI-1053) and sources
-// (AI-3871). Without ROUTER_PUBLIC_URL there is no redirect URI.
+// probed there with this suite (pr-w7/author-1.md), plus channel (AI-1053), sources
+// (AI-3871) and tool_sources (AI-4574). Without ROUTER_PUBLIC_URL there is no redirect URI.
 func (s *ConnectorsSuite) TestABuiltInReadsAsBeforeOnARouterWithoutAPublicURL() {
 	for _, id := range []string{"slack", "linear", "telnyx"} {
 		status, raw := s.serverClient.call(http.MethodGet, "/v1/agents/connectors/"+id, nil)
@@ -223,8 +229,30 @@ func (s *ConnectorsSuite) TestABuiltInReadsAsBeforeOnARouterWithoutAPublicURL() 
 		var shown map[string]any
 		s.Require().NoError(json.Unmarshal(raw, &shown))
 		s.Equal([]string{"category", "channel", "client", "created_at", "custom", "description", "duration", "id", "inputs",
-			"name", "revision", "schemes", "scopes", "sources"}, slices.Sorted(maps.Keys(shown)), id)
+			"name", "revision", "schemes", "scopes", "sources", "tool_sources"}, slices.Sorted(maps.Keys(shown)), id)
 	}
+}
+
+// TestTheSpecDoesNotRequireToolSources is about a client generated from the spec reading an
+// answer from a router built before tool_sources existed: the field must not be required, or
+// that client fails on the answer, while sources, which every build sends, stays required.
+func (s *ConnectorsSuite) TestTheSpecDoesNotRequireToolSources() {
+	rendered, err := Spec()
+	s.Require().NoError(err)
+	var document struct {
+		Components struct {
+			Schemas map[string]struct {
+				Required   []string       `yaml:"required"`
+				Properties map[string]any `yaml:"properties"`
+			} `yaml:"schemas"`
+		} `yaml:"components"`
+	}
+	s.Require().NoError(yaml.Unmarshal(rendered, &document))
+
+	connector := document.Components.Schemas["Connector"]
+	s.Contains(connector.Properties, "tool_sources")
+	s.NotContains(connector.Required, "tool_sources")
+	s.Contains(connector.Required, "sources")
 }
 
 func (s *ConnectorsSuite) TestACustomMCPConnectorIsStoredAndReadBack() {
@@ -245,6 +273,35 @@ func (s *ConnectorsSuite) TestACustomMCPConnectorIsStoredAndReadBack() {
 	s.Equal(ConnectorClientAuthMethod("client_secret_basic"), created.Client.AuthMethod)
 
 	s.Equal(created, s.get(id), "the answer to the create is the stored row")
+}
+
+// A custom connector is stored with its tool sources under sources, the key a router from before the rename reads, so
+// an older pod in a rolling deploy, or a rollback, still finds its tools. A row stored with tool_sources reads the same,
+// and sending the connector again stores no new revision, since it still says the same.
+func (s *ConnectorsSuite) TestACustomConnectorIsStoredUnderTheKeySourcesThatOlderRoutersRead() {
+	id := s.customID()
+	s.create(s.customConnector(id))
+	stored := func() string {
+		var stored string
+		s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),
+			`SELECT manifest::text FROM connector_definitions WHERE customer_id = ? AND id = ?`, s.customerID(), id).Scan(&stored))
+		return stored
+	}
+	s.Require().Contains(stored(), `"sources": [{"kind": "mcp", "endpoint": "mcp"}]`)
+	s.Require().NotContains(stored(), "tool_sources")
+
+	_, err := s.store.GlobalDB().ExecContext(context.Background(), `
+UPDATE connector_definitions SET manifest = manifest - 'sources' || jsonb_build_object('tool_sources', manifest->'sources')
+WHERE customer_id = ? AND id = ?`, s.customerID(), id)
+	s.Require().NoError(err)
+	s.Require().Contains(stored(), `"tool_sources": [{"kind": "mcp", "endpoint": "mcp"}]`)
+	read := s.get(id)
+	s.Equal([]ConnectorSource{{Kind: "mcp"}}, read.ToolSources)
+	s.Equal([]ConnectorSource{{Kind: "mcp"}}, read.Sources)
+
+	again := s.create(s.customConnector(id))
+	s.Equal(1, again.Revision, "the stored revision says the same")
+	s.Equal([]ConnectorSource{{Kind: "mcp"}}, again.ToolSources)
 }
 
 func (s *ConnectorsSuite) TestAnIdThatWouldShadowABuiltInIsRefused() {
@@ -602,8 +659,7 @@ func (s *ConnectorsSuite) TestAnotherAppsCustomConnectorIsNeitherListedNorRead()
 	s.create(s.customConnector(id))
 	stranger := s.data.backendOfAnotherApp()
 
-	var theirs ConnectorPage
-	s.Require().Equal(http.StatusOK, stranger.do(http.MethodGet, "/v1/agents/connectors?limit=200", nil, &theirs))
+	theirs := s.listAs(stranger, "")
 	s.NotContains(connectorIDs(theirs.Items), id)
 	s.Contains(connectorIDs(theirs.Items), "slack", "the built-ins are everybody's")
 	s.assertHiddenFromOtherApps(func(as *testClient) int {
@@ -652,8 +708,6 @@ func (s *ConnectorsSuite) TestTheListIsTheBuiltInsThenTheAppsOwnEachById() {
 	s.create(s.customConnector(first))
 
 	listed := s.list("")
-	s.False(listed.HasMore)
-	s.Nil(listed.NextCursor)
 	custom := slices.IndexFunc(listed.Items, func(d Connector) bool { return d.Custom })
 	s.Require().Positive(custom, "the built-ins come first")
 	builtIns := connectorIDs(listed.Items[:custom])
@@ -663,16 +717,17 @@ func (s *ConnectorsSuite) TestTheListIsTheBuiltInsThenTheAppsOwnEachById() {
 	s.Equal([]string{first, second}, connectorIDs(listed.Items[custom:]))
 }
 
+// Every app lists the same built-ins, and other suites seed new ones while this one runs, so a walk
+// can list an id the whole list did not have. The walk is therefore compared on the ids of the
+// whole list, which it must list once each and in order. The test seeds a built-in itself after the
+// first page, so it does not depend on another suite doing it at the right moment.
 func (s *ConnectorsSuite) TestPagingWalksTheWholeListWithoutRepeatingOrSkipping() {
-	// An app of its own: the fixture's app is shared, and a connector another suite made there
-	// between the whole list and the walk showed up as one the walk did not expect.
-	s.useApp(s.data.createApp())
 	for range 3 {
 		s.create(s.customConnector(s.customID()))
 	}
 	whole := connectorIDs(s.list("").Items)
 
-	var walked []string
+	var walked []Connector
 	cursor := ""
 	for pages := 0; ; pages++ {
 		s.Require().Less(pages, len(whole), "paging does not end")
@@ -680,7 +735,10 @@ func (s *ConnectorsSuite) TestPagingWalksTheWholeListWithoutRepeatingOrSkipping(
 		s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet,
 			"/v1/agents/connectors?limit=2&cursor="+url.QueryEscape(cursor), nil, &listed))
 		s.LessOrEqual(len(listed.Items), 2)
-		walked = append(walked, connectorIDs(listed.Items)...)
+		walked = append(walked, listed.Items...)
+		if pages == 0 {
+			s.seedBuiltIn()
+		}
 		if !listed.HasMore {
 			s.Nil(listed.NextCursor)
 			break
@@ -688,7 +746,7 @@ func (s *ConnectorsSuite) TestPagingWalksTheWholeListWithoutRepeatingOrSkipping(
 		s.Require().NotNil(listed.NextCursor)
 		cursor = *listed.NextCursor
 	}
-	s.Equal(whole, walked)
+	s.Equal(whole, s.knownTo(whole, walked))
 }
 
 func (s *ConnectorsSuite) TestACursorThisListDidNotHandOutIsRefused() {
@@ -961,8 +1019,8 @@ WHERE datname = current_database() AND wait_event_type = 'Lock'
 
 // TestAnMCPConnectorIsAnsweredAsBefore is the control for AI-3676: a custom MCP connector's
 // create, and the refusals of its endpoint, answer as on 5a798ad5d, probed there with this
-// request (AI-3676/base-probe.txt): the same keys and values, and the same messages. The one
-// change is AI-3871's sources.
+// request (AI-3676/base-probe.txt): the same keys and values, and the same messages. The
+// changes are AI-3871's sources and AI-4574's tool_sources, which holds the same.
 func (s *ConnectorsSuite) TestAnMCPConnectorIsAnsweredAsBefore() {
 	id := s.customID()
 	status, raw := s.serverClient.call(http.MethodPost, "/v1/agents/connectors", s.customConnector(id))
@@ -970,14 +1028,14 @@ func (s *ConnectorsSuite) TestAnMCPConnectorIsAnsweredAsBefore() {
 	s.Require().Equal(http.StatusOK, status)
 	var shown map[string]any
 	s.Require().NoError(json.Unmarshal(raw, &shown))
-	s.Equal([]string{"channel", "client", "created_at", "custom", "duration", "id", "inputs", "name", "revision", "schemes", "scopes", "sources"},
-		slices.Sorted(maps.Keys(shown)))
+	s.Equal([]string{"channel", "client", "created_at", "custom", "duration", "id", "inputs", "name", "revision", "schemes", "scopes", "sources",
+		"tool_sources"}, slices.Sorted(maps.Keys(shown)))
 	for _, key := range []string{"created_at", "duration"} {
 		delete(shown, key)
 	}
 	s.Equal(map[string]any{"channel": false, "client": map[string]any{"registration": []any{"dcr"}}, "custom": true, "id": id,
 		"inputs": []any{}, "name": "Our CRM", "revision": float64(1), "schemes": []any{"oauth2_code"}, "scopes": []any{},
-		"sources": []any{map[string]any{"kind": "mcp"}}}, shown)
+		"sources": []any{map[string]any{"kind": "mcp"}}, "tool_sources": []any{map[string]any{"kind": "mcp"}}}, shown)
 
 	for endpoint, message := range map[string]string{
 		"https://10.0.0.7/mcp":    "endpoint must be a public https URL without userinfo, query or fragment",
@@ -1016,8 +1074,8 @@ func (s *ConnectorsSuite) TestACustomHTTPConnectorIsStoredAndItsAPIIsNeverShown(
 			"latitude":  {Type: "number", Description: "Degrees north.", Required: true},
 			"longitude": {Type: "number", Description: "Degrees east.", Required: true},
 			"current":   {Type: "string"},
-		}}}}}, stored.Manifest.Sources)
-	for _, path := range []string{"/v1/agents/connectors/" + id, "/v1/agents/connectors?limit=200"} {
+		}}}}}, stored.Manifest.ToolSources)
+	for _, path := range []string{"/v1/agents/connectors/" + id, "/v1/agents/connectors?limit=200&q=" + id} {
 		status, raw := s.serverClient.call(http.MethodGet, path, nil)
 		s.Require().Equal(http.StatusOK, status)
 		s.Contains(string(raw), id, path)
@@ -1265,7 +1323,8 @@ func (s *ConnectorsSuite) TestAConnectorShowsItsSourceKindAndNoAddress() {
 	sourcesOf := func(raw string) any {
 		var shown map[string]any
 		s.Require().NoError(json.Unmarshal([]byte(raw), &shown), raw)
-		return shown["sources"]
+		s.Equal(shown["tool_sources"], shown["sources"], "the deprecated name holds the same")
+		return shown["tool_sources"]
 	}
 	httpKind, mcpKind := []any{map[string]any{"kind": "http"}}, []any{map[string]any{"kind": "mcp"}}
 
@@ -1280,7 +1339,8 @@ func (s *ConnectorsSuite) TestAConnectorShowsItsSourceKindAndNoAddress() {
 	}
 	listed := map[string][]ConnectorSource{}
 	for _, item := range s.list("").Items {
-		listed[item.ID] = item.Sources
+		s.Equal(item.ToolSources, item.Sources, item.ID)
+		listed[item.ID] = item.ToolSources
 	}
 	s.Equal([]ConnectorSource{{Kind: "http"}}, listed[httpID])
 	s.Equal([]ConnectorSource{{Kind: "mcp"}}, listed[mcpID])
@@ -1317,12 +1377,61 @@ func (s *ConnectorsSuite) get(id string) Connector {
 	return read
 }
 
-// list is one page of everything, which fits while the test's app has a few of its own.
+// list is every connector the app sees that matches q, read page after page. The shared database
+// holds a built-in for each fake another suite seeded, and how many that is depends on what ran
+// before, so no one page is sure to hold the app's own connectors.
 func (s *ConnectorsSuite) list(q string) ConnectorPage {
-	var listed ConnectorPage
-	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet,
-		"/v1/agents/connectors?limit=200&q="+url.QueryEscape(q), nil, &listed))
-	return listed
+	return s.listAs(s.serverClient, q)
+}
+
+// listAs is list for the server of another app.
+func (s *ConnectorsSuite) listAs(client *testClient, q string) ConnectorPage {
+	var all ConnectorPage
+	s.walkList(client, q, func(raw []byte) {
+		var page ConnectorPage
+		s.Require().NoError(json.Unmarshal(raw, &page))
+		all.Items = append(all.Items, page.Items...)
+	})
+	return all
+}
+
+// walkList gives visit the raw answer of every page of the list matching q, the largest the
+// API allows. A list that never ends fails the test after maxWalkPages pages, so a cursor bug
+// does not hang the package until its timeout.
+func (s *ConnectorsSuite) walkList(client *testClient, q string, visit func(raw []byte)) {
+	// maxWalkPages is far above what the list needs: a run has under 1,000 built-ins, 200 to a page.
+	const maxWalkPages = 100
+	cursor := ""
+	for pages := 0; ; pages++ {
+		s.Require().Less(pages, maxWalkPages, "the list does not end")
+		status, raw := client.call(http.MethodGet,
+			"/v1/agents/connectors?limit=200&q="+url.QueryEscape(q)+"&cursor="+url.QueryEscape(cursor), nil)
+		s.Require().Equal(http.StatusOK, status)
+		visit(raw)
+		var page ConnectorPage
+		s.Require().NoError(json.Unmarshal(raw, &page))
+		if !page.HasMore {
+			return
+		}
+		s.Require().NotNil(page.NextCursor)
+		cursor = *page.NextCursor
+	}
+}
+
+// seedBuiltIn adds a built-in connector, as a router start with its file does and as the suites
+// that connect to a fake provider do. Every app lists it from then on.
+func (s *ConnectorsSuite) seedBuiltIn() {
+	id := "fake" + s.suffix()
+	manifest := "id: " + id + "\nrevision: 1\nname: Fake\nendpoints:\n  mcp: https://8.8.8.8/mcp\n" +
+		"schemes: [oauth2_code]\nclient:\n  registration: [dcr]\ntool_sources:\n  - kind: mcp\n    endpoint: mcp\n"
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(),
+		fstest.MapFS{id + ".yaml": {Data: []byte(manifest)}}))
+}
+
+// knownTo is the ids of listed that are in ids, in the order listed. A list read later than ids may
+// hold more built-ins than it, and these are the ones both reads can be compared on.
+func (s *ConnectorsSuite) knownTo(ids []string, listed []Connector) []string {
+	return slices.DeleteFunc(connectorIDs(listed), func(id string) bool { return !slices.Contains(ids, id) })
 }
 
 func connectorIDs(definitions []Connector) []string {

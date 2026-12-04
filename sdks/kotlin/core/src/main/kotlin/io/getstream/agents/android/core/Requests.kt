@@ -6,6 +6,7 @@ import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.OutgoingContent
@@ -39,13 +40,18 @@ private const val MAX_ERROR_BODY = 512
  * Sends one request and reads its answer.
  *
  * A request refused with a 401 is sent once more with a fresh token, because the likeliest
- * reason is that the one held expired. A failure to reach the router is [AgentsException.Transport];
+ * reason is that the one held expired, but only while the user it was sent for is still the one
+ * set: its body was written for them, and sent again after another signed in it would act as
+ * that one. A failure to reach the router is [AgentsException.Transport];
  * an answer is [AgentsException.Http], whatever it says. One sent [anonymously] carries only the
  * app's key, and a 401 to it means the router admits no anonymous callers.
  *
  * One sent [once] is never sent again by OkHttp itself, as a request otherwise is when its
  * connection drops before the answer: the router may have acted on it, and the answer to a copy
  * would be taken for its own. The drop is then [AgentsException.Transport].
+ *
+ * [leaving] hears `true` just before a request goes out, once its token is in hand, and `false`
+ * when the router refused it for its token, which it then acted on no more than on one never sent.
  */
 internal suspend fun <T> Backend.send(
     method: HttpMethod,
@@ -55,13 +61,21 @@ internal suspend fun <T> Backend.send(
     body: String? = null,
     anonymously: Boolean = false,
     once: Boolean = false,
+    leaving: (Boolean) -> Unit = {},
 ): T? {
-    var response = attempt(method, path, query, body, anonymously, once)
+    // Read once, before the token is: both attempts go as this user, so a refusal is tried again
+    // only for whoever it was refused for, and never as somebody set in between.
+    val who = acting
+    var response = attempt(method, path, query, body, anonymously, once, leaving, who)
     if (anonymously && response.status.value == 401) {
         throw AgentsException.Configuration(ANONYMOUS_GUEST_REFUSED)
     }
-    if (response.status.value == 401 && expireToken()) {
-        response = attempt(method, path, query, body, anonymously, once)
+    if (response.status.value == 401 && expireToken(response.call.request.headers[HttpHeaders.Authorization].orEmpty(), who?.user?.id)) {
+        leaving(false)
+        // Checked again as the retry goes out: a user set since the refusal was checked leaves it
+        // the answer, rather than a token asked of the user signed out.
+        val again = againAs(who)
+        if (again != null) response = attempt(method, path, query, body, anonymously, once, leaving, again)
     }
 
     val text = try {
@@ -103,6 +117,8 @@ private suspend fun Backend.attempt(
     body: String?,
     anonymously: Boolean,
     once: Boolean,
+    leaving: (Boolean) -> Unit,
+    who: Backend.Identity?,
 ): HttpResponse {
     val headers = if (anonymously) {
         mapOf(
@@ -111,10 +127,12 @@ private suspend fun Backend.attempt(
             "User-Agent" to Backend.USER_AGENT,
         )
     } else {
-        headers()
+        headers(who)
     }
+    val url = url(*path.toTypedArray(), query = query)
+    leaving(true)
     return try {
-        http.request(url(*path.toTypedArray(), query = query)) {
+        http().request(url) {
             this.method = method
             headers.forEach { (name, value) -> header(name, value) }
             if (once) {

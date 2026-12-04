@@ -595,7 +595,7 @@ func (r *scheduleRunner) ownTask(ctx context.Context, id string) (store.Schedule
 // rescheduled works out the schedule an update asks for, keeping what it left
 // out, and writes it onto the task.
 func (r *scheduleRunner) rescheduled(task *store.ScheduledTask, args updateArgs, now time.Time) (*scheduling.Schedule, []llm.ContentPart) {
-	input := scheduling.Input{Timezone: task.Timezone, Repeat: task.RRule}
+	input := scheduling.Input{Timezone: task.Timezone, Repeat: task.RRule, StoredRepeat: task.RRule}
 	if task.UntilDate != nil {
 		input.Until = task.UntilDate.Format("2006-01-02")
 	}

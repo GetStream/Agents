@@ -11,19 +11,18 @@ import (
 
 	getstream "github.com/GetStream/getstream-go/v5"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
-	chatinboundtasks "github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/node"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 // askTimeout bounds answering one written message. It is generous compared with a spoken
@@ -197,7 +196,7 @@ func (s *Server) receiveMessageEvent(w http.ResponseWriter, r *http.Request) {
 	if !s.hooksConfigured() {
 		// Refusing is the only safe answer: without the secret there is no way to tell
 		// Stream from anyone who found the URL, and this path starts agents.
-		writeError(w, notFound("message events are not configured"))
+		writeError(w, notConfigured("message events are not configured"))
 		return
 	}
 
@@ -238,7 +237,7 @@ func (s *Server) receiveMessageEvent(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if written && s.acting(r.Context(), origin, eventType, payload) {
-			if s.async != nil && event.Message.ID != "" && !node.Forwarded(r.Context()) {
+			if s.tasks != nil && event.Message.ID != "" && !node.Forwarded(r.Context()) {
 				var place placement
 				if origin.customer != "" && s.routesByShard(r.Context()) {
 					var failure APIError
@@ -258,13 +257,17 @@ func (s *Server) receiveMessageEvent(w http.ResponseWriter, r *http.Request) {
 					APIKey:      origin.apiKey,
 					Body:        payload,
 				}
-				if err := s.DispatchToShard(r.Context(), place, "", "message webhook", task,
-					async.WithTaskID(chatInboundTaskID(origin.app, event.Message.ID))); err != nil {
+				_, err := s.tasks.Publish(r.Context(), task,
+					tasks.WithTaskID(chatInboundTaskID(origin.app, event.Message.ID)),
+					tasks.InShards(place.shards, place.strict))
+				if err := queueFailure(err); err != nil {
 					s.unrecord(r.Context(), origin, eventType, payload)
 					var apiErr APIError
 					if errors.As(err, &apiErr) {
 						writeError(w, apiErr)
 					} else {
+						s.logger.ErrorContext(r.Context(), "could not queue a message event", "message", event.Message.ID,
+							"stream_app", origin.app, "error", err)
 						writeError(w, unavailable("could not queue that message event; send it again"))
 					}
 					return
@@ -290,7 +293,7 @@ func (s *Server) receiveMessageEvent(w http.ResponseWriter, r *http.Request) {
 
 // chatHookAttribution owns the work a message starts outside a session a key opened: no key
 // started it, and its sender is a user of the app Stream signed the delivery for.
-func chatHookAttribution(customerID string, event messageEvent) routing.Attribution {
+func chatHookAttribution(event messageEvent) routing.Attribution {
 	attribution := routing.Attribution{APIKey: routing.OriginHookChat, UserID: event.Message.User.ID}
 	if routing.RecordedUser(attribution.UserID) != "" {
 		attribution.CallerKind = routing.CallerUser
@@ -349,6 +352,7 @@ func (s *Server) routeArrivingMessage(ctx context.Context, origin hookOrigin, ev
 		return false
 	}
 	if linked {
+		s.noteMessageCustomer(ctx, origin, thread.CustomerID)
 		// The worker that wrote it hands it to the agent (AnswerQueued): settled here.
 		if event.bridged() {
 			s.logger.Info("leaving a message the channel bridge wrote to its worker", "channel", thread.ChannelID, "message", event.Message.ID)
@@ -395,6 +399,7 @@ func (s *Server) routeArrivingMessage(ctx context.Context, origin hookOrigin, ev
 			running = false
 		}
 		if running {
+			s.noteMessageCustomer(ctx, origin, found.Spec().CustomerID)
 			s.chatEpisode(ctx, origin, event, found.Spec())
 			// The session a worker opened to answer this channel answers in it, as a thread's
 			// does: the message is already there, so only the reply is written.
@@ -471,6 +476,7 @@ func (s *Server) routeArrivingMessage(ctx context.Context, origin hookOrigin, ev
 	if !found {
 		return true
 	}
+	s.noteMessageCustomer(ctx, origin, customerID)
 	if may, err := s.mayStillWrite(ctx, origin, customerID); !may {
 		if err != nil && origin.queued {
 			s.logger.Error("not starting work for a customer whose app could not be read",
@@ -584,7 +590,7 @@ func (s *Server) unopenedSpec(ctx context.Context, customerID, configID string, 
 		}
 	}
 	spec.AgentID = event.ChannelID
-	spec.Attribution = chatHookAttribution(customerID, event)
+	spec.Attribution = chatHookAttribution(event)
 	return spec, nil
 }
 
@@ -671,7 +677,7 @@ func (s *Server) liveSessionOn(ctx context.Context, origin hookOrigin, event mes
 	return found, running, nil
 }
 
-// directoryTimeout bounds asking which nodes write as an agent: the message waits for the answer.
+// directoryTimeout bounds a read of the node directory that a message, a hook or a request waits for.
 const directoryTimeout = time.Second
 
 // writesElsewhere reports whether the directory says a session admits takes, by its customer and
@@ -681,30 +687,14 @@ func (s *Server) writesElsewhere(ctx context.Context, agentID string, admits fun
 	if s.directory == nil {
 		return false
 	}
-	ctx, cancel := context.WithTimeout(ctx, directoryTimeout)
-	defer cancel()
-	type read struct {
-		nodes map[string]string
-		err   error
-	}
-	// rueidis waits past ctx for a connection another caller is dialing: the goroutine ends with
-	// that dial, which rueidis gives 5 s to connect and 5 s to greet Redis.
-	done := make(chan read, 1)
-	goroutine.Go(ctx, func() {
-		nodes, err := s.directory.NodesByAgent(ctx, agentID, admits)
-		done <- read{nodes, err}
+	nodes, err := inDirectoryTime(ctx, func(ctx context.Context) (map[string]string, error) {
+		return s.directory.NodesByAgent(ctx, agentID, admits)
 	})
-	var answer read
-	select {
-	case answer = <-done:
-	case <-ctx.Done():
-		answer.err = ctx.Err()
-	}
-	if answer.err != nil {
-		s.logger.Warn("could not find out which nodes write as an agent", "agent", agentID, "error", answer.err)
+	if err != nil {
+		s.logger.Warn("could not find out which nodes write as an agent", "agent", agentID, "error", err)
 		return false
 	}
-	return len(answer.nodes) > 0
+	return len(nodes) > 0
 }
 
 // storedOwnerOf is the customer the store says a channel in the hook's app is: its last call's,

@@ -16,6 +16,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
@@ -28,6 +29,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/sts"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 )
 
@@ -42,6 +44,12 @@ const pingEvery = 30 * time.Second
 // pongWait is how long a silent peer is given before it is treated as gone. It is longer
 // than the ping interval so one lost ping is not a disconnection.
 const pongWait = 90 * time.Second
+
+// healthcheckEvery is how often a watcher that asked for healthchecks is sent one. A browser
+// answers control pings without telling the page, so a page whose network went away without a
+// close (a sleeping laptop, a change of network) cannot tell the socket is dead until TCP gives
+// up, minutes later. A frame it reads on a schedule lets it notice within a few intervals.
+const healthcheckEvery = 10 * time.Second
 
 // newUpgrader accepts the origins originAllowed accepts, and any request that names none.
 //
@@ -253,18 +261,43 @@ func namesIn(list string) []string {
 //
 // Interim transcripts and decisions arrive several times a second, which is what a person
 // watching a call wants and what an SDK holding a conversation would only have to throw
-// away. Neither is worth sending to somebody who is not reading it.
+// away. Neither is worth sending to somebody who is not reading it. Healthchecks are only for
+// a client that cannot see the control pings, which is a browser.
 type wanted struct {
-	interim   bool
-	decisions bool
+	interim     bool
+	decisions   bool
+	healthcheck bool
 }
 
 func watching(r *http.Request) wanted {
 	asked := r.URL.Query()
 	return wanted{
-		interim:   asked.Get("interim") == "true",
-		decisions: asked.Get("decisions") != "false",
+		interim:     asked.Get("interim") == "true",
+		decisions:   asked.Get("decisions") != "false",
+		healthcheck: asked.Get("healthcheck") == "true",
 	}
+}
+
+// healthchecks ticks every s.healthcheckEvery for a watcher that asked for healthchecks, and never
+// for one that did not: a receive from a nil channel blocks for good.
+func (s *Server) healthchecks(asked wanted) (<-chan time.Time, func()) {
+	if !asked.healthcheck {
+		return nil, func() {}
+	}
+	ticker := time.NewTicker(s.healthcheckEvery)
+	return ticker.C, ticker.Stop
+}
+
+// writeHealthcheck sends one healthcheck. It carries no cursor: it is this socket's, not the
+// session's, so it is not kept for a socket that resumes and takes no place among the frames a
+// session keeps for one. The node that holds the socket writes it, the session's or not, which
+// is the hop a browser cannot see. A relayed socket whose holder gave its watcher back or went
+// quiet is closed with 1011 (writeRelayedEvents), so healthchecks never stand in for a session
+// that can no longer be reached. It names its interval so a client waits for the router's, not
+// one it was built with.
+func (s *Server) writeHealthcheck(connection *websocket.Conn) error {
+	connection.SetWriteDeadline(time.Now().Add(writeWait))
+	return connection.WriteJSON(frame{"type": "healthcheck", "interval_ms": s.healthcheckEvery.Milliseconds()})
 }
 
 func (w wanted) takes(event session.Event) bool {
@@ -299,6 +332,8 @@ func (w wanted) takesFrame(kind string) bool {
 func (s *Server) writeEvents(connection *websocket.Conn, events <-chan session.Event, asked wanted, gone <-chan error, ended ending) socketEnd {
 	ping := time.NewTicker(pingEvery)
 	defer ping.Stop()
+	healthcheck, stopHealthcheck := s.healthchecks(asked)
+	defer stopHealthcheck()
 
 	for {
 		select {
@@ -336,6 +371,11 @@ func (s *Server) writeEvents(connection *websocket.Conn, events <-chan session.E
 		case <-ping.C:
 			connection.SetWriteDeadline(time.Now().Add(writeWait))
 			if err := connection.WriteMessage(websocket.PingMessage, nil); err != nil {
+				return writeEnd(err, gone)
+			}
+
+		case <-healthcheck:
+			if err := s.writeHealthcheck(connection); err != nil {
 				return writeEnd(err, gone)
 			}
 		}
@@ -437,6 +477,12 @@ var errNoApprovalWaits = errors.New("tool_approval reached no call waiting for i
 var errApprovalNeedsTurn = errors.New("tool_approval reached no call: the call of a durable command " +
 	"needs the turn_id of its tool_call with the request_id")
 
+// errDeviceSay answers a say sent by an end user's device.
+var errDeviceSay = APIError{
+	Type: ErrorTypePermission, Code: codeServerSideOnly,
+	Message: "say is server-side only: an end user's device cannot make the agent say words the model did not choose. Send say from your backend instead",
+}
+
 // errToolResultNeedsCall answers a tool_result that names no call.
 var errToolResultNeedsCall = invalidRequest("tool_result needs tool_call_id: the id of the tool_call it answers")
 
@@ -445,18 +491,28 @@ var errNoResultWaits = errors.New("tool_result reached no call waiting for it: t
 	"answered, cancelled or timed out, or its tool_call_id names none, or a call of a durable command " +
 	"was answered without the request_id and turn_id of its tool_call")
 
-// maxEchoedID is the most of an id tool_result_ignored repeats, the length a request_id may
-// have on the HTTP API.
+// maxEchoedID is the most of an id a frame repeats back, the length a request_id may have on
+// the HTTP API.
 const maxEchoedID = 128
 
-// echoedID is id as tool_result_ignored repeats it. Every watcher is sent that frame and it is
+// echoedID is id as a frame repeats it back. Every watcher is sent that frame and it is
 // kept for replay, so a watcher sending ids of a megabyte must not be able to fill the buffer
-// with them; no id the router hands out is longer than this.
+// with them. No request_id or turn_id the router hands out is longer than this; a provider's
+// tool call id may be, so a call is always looked up by the whole id.
 func echoedID(id string) string {
 	if len(id) <= maxEchoedID {
 		return id
 	}
 	return strings.ToValidUTF8(id[:maxEchoedID], "")
+}
+
+// echoedCallID is a call id as a frame repeats it back: whole for a call the session waits on,
+// as its tool_call named it, so the sender can match the frame to the call; else echoedID.
+func echoedCallID(found *session.Session, id string) string {
+	if found.WaitsForResult(id) {
+		return id
+	}
+	return echoedID(id)
 }
 
 // errUnreadableFrame ends a socket on a frame that is not JSON of the shape it reads.
@@ -517,17 +573,21 @@ func (s *Server) applyCommand(ctx context.Context, found *session.Session, seat 
 		// Without a word back, a result naming no call it can settle looks to its sender as
 		// though it was taken, while the model waits out the call's timeout.
 		if !resolveTool(found, command.ToolCallID, command.CommandID, command.TurnID, parts, failure) {
-			found.IgnoreToolResult(echoedID(command.ToolCallID), echoedID(command.CommandID), echoedID(command.TurnID),
+			found.IgnoreToolResult(echoedCallID(found, command.ToolCallID), echoedID(command.CommandID), echoedID(command.TurnID),
 				errNoResultWaits)
 		}
 
 	case "tool_hold":
+		// A watcher that does not answer it names a call the session waits on, so the id logged
+		// here, as for a tool_result or tool_update, is its provider's and not one the sender sized.
 		if !found.Answers(seat, command.ToolCallID) {
 			s.logger.Debug("a hold from a watcher that does not run the call",
 				"session", found.ID(), "call", command.ToolCallID)
 			return true
 		}
-		found.HoldTool(command.ToolCallID)
+		// A call it does not find is cancelled to every watcher under the start of the id sent;
+		// one it finds, under its whole id.
+		found.HoldTool(command.ToolCallID, echoedID(command.ToolCallID))
 
 	case "tool_update":
 		if !found.Answers(seat, command.ToolCallID) {
@@ -535,7 +595,8 @@ func (s *Server) applyCommand(ctx context.Context, found *session.Session, seat 
 				"session", found.ID(), "call", command.ToolCallID)
 			return true
 		}
-		found.ToolUpdate(command.ToolCallID, command.Text, command.Verbatim, command.Custom)
+		// From a device, verbatim is ignored, as its say is refused: exact words are a backend's to send.
+		found.ToolUpdate(command.ToolCallID, command.Text, command.Verbatim && owner.Kind == auth.KindServer, command.Custom)
 
 	case "tool_approval":
 		if command.Allowed == nil {
@@ -559,14 +620,23 @@ func (s *Server) applyCommand(ctx context.Context, found *session.Session, seat 
 		if command.CommandID == "" && found.WaitsForResult(command.ToolCallID) {
 			return true
 		}
-		// The sender cannot tell otherwise that the person's answer reached nothing.
+		// The sender cannot tell otherwise that the person's answer reached nothing. A call the
+		// session waits on is named by its whole id, which a provider's may make longer than an
+		// id repeated back; the request_id and turn_id are only what the sender sent.
 		if command.TurnID == "" && found.WaitsOnCommand(command.ToolCallID) {
-			found.IgnoreApproval(command.ToolCallID, command.CommandID, command.TurnID, errApprovalNeedsTurn)
+			found.IgnoreApproval(command.ToolCallID, echoedID(command.CommandID), echoedID(command.TurnID),
+				errApprovalNeedsTurn)
 			return true
 		}
-		found.IgnoreApproval(command.ToolCallID, command.CommandID, command.TurnID, errNoApprovalWaits)
+		found.IgnoreApproval(echoedCallID(found, command.ToolCallID), echoedID(command.CommandID), echoedID(command.TurnID),
+			errNoApprovalWaits)
 
 	case "say":
+		// say is server-side only: a device cannot have the agent say words the model did not choose.
+		if owner.Kind != auth.KindServer {
+			found.Report(errDeviceSay, "command")
+			return true
+		}
 		if err := found.Say(ctx, command.Text); err != nil {
 			s.logger.Debug("could not say it", "session", found.ID(), "error", err)
 		}
@@ -624,7 +694,7 @@ func (s *Server) applyCommand(ctx context.Context, found *session.Session, seat 
 		return false
 
 	default:
-		found.Report(invalidRequest(fmt.Sprintf("unknown command %q", command.Type)), "command")
+		found.Report(invalidRequest(fmt.Sprintf("unknown command %q", echoedID(command.Type))), "command")
 	}
 	return true
 }
@@ -733,7 +803,7 @@ func frameOf(event session.Event) (frame, bool) {
 		return updated, true
 
 	case agent.Joined:
-		return frame{"type": "joined", "at": typed.At}, true
+		return frame{"type": "joined", "at": typed.At, "on_call": !typed.Text}, true
 
 	case agent.ParticipantJoined:
 		return frame{
@@ -749,21 +819,35 @@ func frameOf(event session.Event) (frame, bool) {
 			"at":          typed.At,
 		}, true
 
-	case agent.Hearing:
+	case agent.SpeechStarted:
 		return withLine(frame{
+			"type":        "speech_started",
+			"participant": participantOf(typed.Participant),
+			"at":          typed.At,
+		}, typed.LineID), true
+
+	case agent.SpeechStopped:
+		return withLine(frame{
+			"type":        "speech_stopped",
+			"participant": participantOf(typed.Participant),
+			"at":          typed.At,
+		}, typed.LineID), true
+
+	case agent.Hearing:
+		return withTranscriptMeta(withLine(frame{
 			"type":        "hearing",
 			"participant": participantOf(typed.Participant),
 			"text":        typed.Text,
 			"language":    typed.Language,
-		}, typed.LineID), true
+		}, typed.LineID), typed.Revision, typed.ProviderFinality, typed.CaptureStatus), true
 
 	case agent.Heard:
-		return withLine(frame{
+		return withTranscriptMeta(withLine(frame{
 			"type":        "heard",
 			"participant": participantOf(typed.Participant),
 			"text":        typed.Text,
 			"language":    typed.Language,
-		}, typed.LineID), true
+		}, typed.LineID), typed.Revision, typed.ProviderFinality, typed.CaptureStatus), true
 
 	case agent.Said:
 		// A frame of its own rather than a responded: a client waiting on the model's answer
@@ -787,15 +871,26 @@ func frameOf(event session.Event) (frame, bool) {
 		}, typed.LineID), true
 
 	case agent.Responding:
-		return frame{
+		out := frame{
 			"type":        "responding",
 			"turn_id":     typed.TurnID,
 			"participant": participantOf(typed.Participant),
 			"prompt":      typed.Prompt,
-		}, true
+		}
+		if typed.InReplyTo != "" {
+			out["in_reply_to"] = typed.InReplyTo
+		}
+		return out, true
 
 	case agent.ResponseDelta:
-		return frame{"type": "response_delta", "turn_id": typed.TurnID, "text": typed.Text}, true
+		out := frame{"type": "response_delta", "turn_id": typed.TurnID, "text": typed.Text}
+		if typed.Replace {
+			out["replace"] = true
+		}
+		if typed.Revision > 0 {
+			out["revision"] = typed.Revision
+		}
+		return out, true
 
 	case agent.ReasoningDelta:
 		// The only way a written session with no conversation, an incognito one, shows its
@@ -1105,6 +1200,19 @@ func withLine(rendered frame, line string) frame {
 }
 
 // toolStateFrame renders one change to a tool call's state, as ToolCallState describes it.
+func withTranscriptMeta(rendered frame, revision int, finality sts.Finality, status sts.CaptureStatus) frame {
+	if revision > 0 {
+		rendered["revision"] = revision
+	}
+	if finality != "" {
+		rendered["provider_finality"] = string(finality)
+	}
+	if status != "" {
+		rendered["capture_status"] = string(status)
+	}
+	return rendered
+}
+
 func toolStateFrame(changed session.ToolCallChanged) frame {
 	state := changed.State
 	rendered := frame{
@@ -1211,8 +1319,8 @@ func refusalText(err error) string {
 	if _, refused := errors.AsType[startRefused](err); refused || errors.Is(err, harness.ErrCorrectable) {
 		return err.Error()
 	}
-	if answer, refused := refusedRequest(err).(interface{ apiError() APIError }); refused {
-		return answer.apiError().Message
+	if answer, refused := apierr.Of(refusedRequest(err)); refused {
+		return answer.Message
 	}
 	if errors.Is(err, policy.ErrScreenImages) {
 		return policy.ErrScreenImages.Error()

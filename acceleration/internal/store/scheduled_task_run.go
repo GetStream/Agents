@@ -108,7 +108,9 @@ func insertScheduledTaskRun(ctx context.Context, db bun.IDB, run *ScheduledTaskR
 	return nil
 }
 
-// FinishManual records the outcome of a run made by hand.
+// FinishManual records the outcome of a run made by hand while it is still running. A run
+// finished already keeps what it records: Prune writes one lost for a day missed, and a delivery
+// that panics after its outcome was written records failed over nothing.
 func (r *ScheduledTaskRuns) FinishManual(ctx context.Context, customerID, runID, state, deliveredTo, sessionID, failure string) error {
 	if customerID == "" || runID == "" {
 		return stack.Wrap(errors.New("store: a customer and a run id are required"))
@@ -120,7 +122,8 @@ func (r *ScheduledTaskRuns) FinishManual(ctx context.Context, customerID, runID,
 		Set("session_id = ?", sessionID).
 		Set("finished_at = ?", now).
 		Where("customer_id = ?", customerID).
-		Where("id = ?", runID)
+		Where("id = ?", runID).
+		Where("state = ?", ScheduledTaskRunRunning)
 	if failure != "" {
 		update = update.Set("error = ?", failure)
 	} else {

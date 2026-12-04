@@ -13,10 +13,12 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channels"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/node"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
@@ -32,6 +34,13 @@ import (
 // calls it, and only through the peer forwarder, which is what
 // node.Forwarded(ctx) attests.
 const scheduledPeerPath = "/internal/scheduled-tasks/deliver"
+
+// Custom fields marking a session a scheduled occurrence opened or carried on,
+// so it can be told from one the user opened.
+const (
+	scheduledTaskIDField = "scheduled_task_id"
+	scheduledRunIDField  = "scheduled_run_id"
+)
 
 // scheduledWindow bounds one delivery: waiting out a call, waiting for a
 // busy conversation to free up, waiting for a peer's directory entry to
@@ -1021,7 +1030,7 @@ func (s *Server) deliverChainReopened(ctx context.Context, delivery scheduledDel
 			return "", "", unpaid(err)
 		}
 		events, detach := created.Watch()
-		go holdUntilAnswered(created, events, detach)
+		goroutine.Go(ctx, func() { holdUntilAnswered(created, events, detach) })
 		return s.deliverChain(ctx, delivery, created)
 	}
 	found, hold, err := s.carryOn(ctx, delivery.SessionID, unpaid, resumed{})
@@ -1052,7 +1061,8 @@ func (s *Server) openTaskSession(ctx context.Context, delivery scheduledDelivery
 	spec.CallerKind = auth.Kind(delivery.CallerKind)
 	spec.Attribution = delivery.attribution()
 	spec.Timezone = delivery.Timezone
-	tagScheduled(&spec.Custom, delivery)
+	spec.SetCustom(scheduledTaskIDField, delivery.TaskID)
+	spec.SetCustom(scheduledRunIDField, delivery.RunID)
 	created, err := s.sessions.Create(ctx, spec)
 	if err != nil {
 		return nil, err
@@ -1181,7 +1191,8 @@ func callSpec(config store.AgentConfig, delivery scheduledDelivery, caller routi
 	spec.Phone = &session.PhoneSpec{
 		Number: from, To: to, VendorCallID: placed.VendorCallID,
 	}
-	tagScheduled(&spec.Custom, delivery)
+	spec.SetCustom(scheduledTaskIDField, delivery.TaskID)
+	spec.SetCustom(scheduledRunIDField, delivery.RunID)
 	return spec
 }
 
@@ -1342,16 +1353,6 @@ func (s *Server) followUpWithin(ctx context.Context, found *session.Session, del
 	}
 }
 
-// tagScheduled marks a spec a scheduled occurrence opened or carried on, so
-// the session it makes can be told from one the user opened.
-func tagScheduled(custom *map[string]any, delivery scheduledDelivery) {
-	if *custom == nil {
-		*custom = map[string]any{}
-	}
-	(*custom)["scheduled_task_id"] = delivery.TaskID
-	(*custom)["scheduled_run_id"] = delivery.RunID
-}
-
 // scheduledOwnerContext is a delivery's context as its task's owner: the
 // customer, the user, and the sort of caller they are, server-side because
 // the router is acting, not the user's device. Reopening reads all of it
@@ -1361,10 +1362,12 @@ func (s *Server) scheduledOwnerContext(ctx context.Context, delivery scheduledDe
 	if err != nil {
 		return nil, err
 	}
-	ctx = context.WithValue(ctx, customerContextKey{}, delivery.CustomerID)
-	ctx = context.WithValue(ctx, serverSideContextKey{}, true)
-	ctx = context.WithValue(ctx, kindContextKey{}, auth.Kind(delivery.CallerKind))
-	ctx = routing.WithCaller(ctx, caller)
+	ctx = reqctx.WithIdentity(ctx, reqctx.Identity{
+		AppID:      delivery.CustomerID,
+		Caller:     caller,
+		Kind:       auth.Kind(delivery.CallerKind),
+		ServerSide: true,
+	})
 	ctx = routing.WithAttribution(ctx, delivery.attribution())
 	return routing.WithScheduledTurn(ctx), nil
 }

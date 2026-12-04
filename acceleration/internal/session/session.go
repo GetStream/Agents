@@ -27,10 +27,12 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	persistent "github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/guardrail"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/publish"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -67,6 +69,8 @@ const (
 	// with no skills to hand over: a small model offered skills hands over the tool calls
 	// it should be making itself.
 	noSubagent = "none"
+	// noSearch is the search an agent names to go without the search tool.
+	noSearch = "none"
 	// The model the flow controller runs on. A non-thinking fast model, since deciding who
 	// holds the floor is a small classification the caller waits through on every turn.
 	defaultControllerTarget = "llm-flow"
@@ -186,7 +190,6 @@ type Session struct {
 	// the work the session starts on its own (a hang-up, a voicemail, its close) is traced
 	// and attributed under it.
 	ctx     context.Context
-	logs    *logRecorder
 	id      string
 	spec    Spec
 	created time.Time
@@ -194,6 +197,10 @@ type Session struct {
 	// UTC and Truncate: how long the session has run, whatever the wall clock does meanwhile.
 	began  time.Time
 	logger *slog.Logger
+	// events takes every event the session sends out; logOnly takes the ones only the
+	// agent log keeps (a Left from an agent the session no longer uses).
+	events  publish.Publisher[Event]
+	logOnly publish.Publisher[Event]
 
 	persisted *persistent.Conversation
 	// held is the agent holding the conversation: one on the call while voice is started,
@@ -826,6 +833,12 @@ func (s *Session) Say(ctx context.Context, text string) error {
 	return s.current().Say(ctx, text)
 }
 
+// Greet opens a conversation with greeting: verbatim via TTS on a cascade and prompted on
+// a speech-to-speech model.
+func (s *Session) Greet(ctx context.Context, greeting string) error {
+	return s.current().Greet(ctx, greeting, false)
+}
+
 // Respond answers a piece of text through the model, as though a participant had said it.
 // Images attach to that turn as content parts.
 // It returns the id the turn was recorded as, which is the handle a caller follows one
@@ -1040,7 +1053,7 @@ func (s *Session) RespondCommandWithAction(ctx context.Context, id, text, client
 	if err != nil {
 		return receipt, "", stack.Wrap(err)
 	}
-	s.broadcast(receipt)
+	s.events.Publish(receipt)
 	if receipt.Duplicate {
 		// A command handed to a dispatch worker was accepted without being answered, so
 		// the server asking about it again is the one time a repeat reaches the model.
@@ -1204,7 +1217,7 @@ func (s *Session) FollowUp(ctx context.Context, id, text string, images []llm.Im
 
 // followUp is FollowUp under commandMu, with asked changing this reply alone. It returns the
 // follow-up's receipt and the id the turn was recorded as, as RespondCommand does. accepted
-// broadcasts the receipt before the turn starts, as RespondCommand does for a command.
+// publishes the receipt before the turn starts, as RespondCommand does for a command.
 func (s *Session) followUp(ctx context.Context, id, text string, images []llm.ImagePart, asked options.LLM, accepted bool) (persistent.CommandReceipt, string, error) {
 	if s.persisted == nil {
 		return persistent.CommandReceipt{}, "", stack.Wrap(errors.New("a follow-up needs a persistent text conversation"))
@@ -1220,7 +1233,7 @@ func (s *Session) followUp(ctx context.Context, id, text string, images []llm.Im
 		return receipt, "", stack.Wrap(err)
 	}
 	if accepted {
-		s.broadcast(receipt)
+		s.events.Publish(receipt)
 	}
 	if receipt.Duplicate {
 		return receipt, "", nil
@@ -1287,7 +1300,7 @@ func (s *Session) AwaitCommand(ctx context.Context, id, text, clientID string) (
 	if err != nil {
 		return receipt, err
 	}
-	s.broadcast(receipt)
+	s.events.Publish(receipt)
 	if !receipt.Duplicate {
 		if s.awaiting == nil {
 			s.awaiting = map[string]struct{}{}
@@ -1304,19 +1317,19 @@ func (s *Session) Report(err error, context string) {
 		return
 	}
 	s.logger.Warn("a failure reported to the session's watchers", "session", s.id, "context", context, "error", err)
-	s.broadcast(agent.Error{Err: err, Context: context})
+	s.events.Publish(agent.Error{Err: err, Context: context})
 }
 
 // IgnoreApproval tells the watchers a tool_approval reached no call, naming the ids it sent so
 // its sender can tell which of its answers it is.
 func (s *Session) IgnoreApproval(id, commandID, turnID string, reason error) {
-	s.broadcast(ToolApprovalIgnored{ID: id, CommandID: commandID, TurnID: turnID, Reason: reason.Error()})
+	s.events.Publish(ToolApprovalIgnored{ID: id, CommandID: commandID, TurnID: turnID, Reason: reason.Error()})
 }
 
 // IgnoreToolResult tells the watchers a tool_result reached no call, naming the ids it sent so
 // its sender can tell which of its results it is.
 func (s *Session) IgnoreToolResult(id, commandID, turnID string, reason error) {
-	s.broadcast(ToolResultIgnored{ID: id, CommandID: commandID, TurnID: turnID, Reason: reason.Error()})
+	s.events.Publish(ToolResultIgnored{ID: id, CommandID: commandID, TurnID: turnID, Reason: reason.Error()})
 }
 
 // WaitsForResult reports whether the call id waits for a watcher's tool_result.
@@ -1508,7 +1521,7 @@ func (s *Session) InterruptCommand(id string) (persistent.CommandReceipt, error)
 // published: the caller holding the stop is the one that has to retry it.
 func (s *Session) stopped(receipt persistent.CommandReceipt, err error) (persistent.CommandReceipt, error) {
 	if err == nil {
-		s.broadcast(CommandStopped{CommandReceipt: receipt})
+		s.events.Publish(CommandStopped{CommandReceipt: receipt})
 	}
 	return receipt, stack.Wrap(err)
 }
@@ -1613,7 +1626,7 @@ func (s *Session) SetSettings(ctx context.Context, settings Settings) error {
 	if settings.MaxOutputTokens != nil {
 		next.ModelOverwrites.MaxOutputTokens = settings.MaxOutputTokens
 	}
-	if next.Native() && strings.TrimSpace(next.Guardrail) != "" {
+	if next.Native() && guardrail.Screens(next.Guardrail) {
 		return stack.Wrap(errors.New(
 			"session: a speech-to-speech agent answers the caller directly, so a guardrail cannot screen its turns"))
 	}
@@ -1698,7 +1711,7 @@ func (s *Session) StopVoice(ctx context.Context) error {
 
 // swap moves the conversation onto a new agent, on the call or in writing, and closes the
 // one that held it. The new agent is joined before anything changes, so a call that cannot
-// be joined leaves the session as it was.
+// be joined leaves the session as it was, as does a session that begins to close meanwhile.
 func (s *Session) swap(ctx context.Context, voice bool, call Call) error {
 	moved, err := s.move(ctx)
 	if err != nil {
@@ -1736,8 +1749,20 @@ func (s *Session) swap(ctx context.Context, voice bool, call Call) error {
 	}
 
 	old := s.current()
+	// Counted under s.mu, where Close marks the session closing before it waits on running:
+	// Close then waits for the agent built here, or this swap builds none.
+	s.mu.Lock()
+	closing := s.state == Closing || s.state == Ended
+	if !closing {
+		s.running.Add(1)
+	}
+	s.mu.Unlock()
+	if closing {
+		return stack.Wrap(errors.New("session: the session has ended"))
+	}
 	fresh, err := s.build(ctx, next)
 	if err != nil {
+		s.running.Done()
 		return stack.Wrap(err)
 	}
 	if voice && s.supersede != nil {
@@ -1760,7 +1785,6 @@ func (s *Session) swap(ctx context.Context, voice bool, call Call) error {
 	if shouldGreet && run != nil {
 		run.holdGreeting(s.sayGreeting(ctx, fresh, next))
 	}
-	s.running.Add(1)
 	go s.consume(fresh, transcript, run)
 	if err := fresh.Join(context.WithoutCancel(ctx)); err != nil {
 		_ = fresh.Close()
@@ -1770,7 +1794,18 @@ func (s *Session) swap(ctx context.Context, voice bool, call Call) error {
 		s.sayGreeting(ctx, fresh, next)()
 	}
 
-	s.held.Store(fresh)
+	// Stored under s.mu, where Close marks the session closing before it closes the agent
+	// that holds it: Close closes this agent, or this swap does.
+	s.mu.Lock()
+	closing = s.state == Closing || s.state == Ended
+	if !closing {
+		s.held.Store(fresh)
+	}
+	s.mu.Unlock()
+	if closing {
+		_ = fresh.Close()
+		return stack.Wrap(errors.New("session: the session has ended"))
+	}
 	// The agent that left is gone with the run it was on: the new one has not left.
 	s.agentLeft.Store(false)
 	// A run's joins and Joined arrive while it joins, before it is stored, so the old run is
@@ -1975,14 +2010,19 @@ func (s *Session) Describe(ctx context.Context, labels Labels) {
 
 // HoldTool keeps a call running when the caller talks over the agent, which a call to an
 // interruptible tool would not, and tells every watcher which happened first: ToolHeld, or
-// the call's cancel when it is not running any more.
-func (s *Session) HoldTool(id string) bool {
+// the call's cancel when it is not running any more. The cancel of a call the session knows
+// names it by its whole id, as its tool_call did, so its runner can match it; one it does not
+// know is named by echoed, id as the watcher's frame is repeated back.
+func (s *Session) HoldTool(id, echoed string) bool {
 	name, waiting := s.tools.nameOf(id)
 	if waiting && s.current().HoldTool(id) {
-		s.broadcast(ToolHeld{ID: id})
+		s.events.Publish(ToolHeld{ID: id})
 		return true
 	}
-	s.broadcast(ToolCall{ID: id, Name: name, Cancel: true})
+	if waiting {
+		echoed = id
+	}
+	s.events.Publish(ToolCall{ID: echoed, Name: name, Cancel: true})
 	return false
 }
 
@@ -2154,7 +2194,7 @@ func (s *Session) consume(held *agent.Agent, transcript Transcript, run *presenc
 			s.persisted.Observe(event)
 		}
 		if transcript != nil && !typed {
-			transcript.Record(event)
+			transcript.Publish(event)
 		}
 		if _, ok := event.(agent.Transferred); ok {
 			s.noteEnd(EndTransferred)
@@ -2164,7 +2204,14 @@ func (s *Session) consume(held *agent.Agent, transcript Transcript, run *presenc
 		s.observeTurn(event, &lost)
 		s.remember(event)
 		s.record(event)
-		s.broadcast(event)
+		// The left event of an agent the session no longer uses (after a swap, or a refused voice
+		// start) is only logged, even if it arrives after Close began, since a watcher reads a
+		// left as the conversation ending and the conversation goes on with the current agent.
+		if _, left := event.(agent.Left); left && s.current() != held {
+			s.logOnly.Publish(event)
+		} else {
+			s.events.Publish(event)
+		}
 		s.trackToolCall(event)
 		s.name(event)
 	}
@@ -2592,9 +2639,20 @@ func (s *Session) conversation() []spoken {
 	return append([]spoken(nil), s.said...)
 }
 
-// broadcast sends one event to every watcher, dropping it for any that has fallen behind.
-func (s *Session) broadcast(event Event) {
-	s.recordLog(event)
+// usePublishers gives the session its publishers: its log row first, then its watchers.
+func (s *Session) usePublishers(agentLog func(*Session) publish.Publisher[Event]) {
+	s.logOnly = noLog{}
+	if agentLog != nil {
+		s.logOnly = agentLog(s)
+	}
+	s.events = publish.Fanout[Event]{s.logOnly, watcherPublisher{s}}
+}
+
+// watcherPublisher sends one event to every watcher, dropping it for any that has fallen behind.
+type watcherPublisher struct{ s *Session }
+
+func (p watcherPublisher) Publish(event Event) {
+	s := p.s
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -2609,7 +2667,7 @@ func (s *Session) broadcast(event Event) {
 
 // askingPerson is the calls still waiting for the person to allow them, on the step of the
 // conversation's reply, each with its command as askTool sends it. It is read without s.mu,
-// since the conversation broadcasts to the session under its own lock.
+// since the conversation publishes to the session under its own lock.
 func (s *Session) askingPerson() []ToolCall {
 	if s.persisted == nil || s.tools == nil {
 		return nil

@@ -348,6 +348,35 @@ import os
     }
   }
 
+  /// The model writes the limit, so one past what an Int holds is read as none rather than
+  /// trapping, and the camera's one frame answers.
+  @Test func aLimitNoIntHoldsIsAnsweredWithTheFramesThereAre() async throws {
+    let server = try ToolEventServer(remoteTool: "get_video_frames", arguments: #"{"limit":1e300}"#)
+    defer { server.listener.cancel() }
+    let url = try #require(try await server.addresses.first(where: { @Sendable _ in true }))
+    let frames = CameraFrames()
+    frames.record(Data([0xff, 0xd8, 0xff]), at: Date())
+    let session = AgentSession(
+      backend: Backend(url: url, customerID: "test"),
+      session: Session(
+        .init(
+          agentId: "test", callId: "", callType: "agent", createdAt: Date(), id: "test",
+          modality: .voice, state: .live, text: false, userId: "test")),
+      tools: [])
+    session.cameraFrames = frames
+    await session.start()
+    do {
+      let data = try #require(try await server.commands.first(where: { @Sendable _ in true }))
+      let command = try JSONDecoder().decode([String: RawJSON].self, from: data)
+      let parts = try #require(command["output"]?.arrayValue)
+      #expect(parts.count == 2, "what the frame is, then the frame")
+      await session.detach()
+    } catch {
+      await session.detach()
+      throw error
+    }
+  }
+
   @Test(arguments: [true, false])
   func aToolThatAsksFirstWaitsForThePerson(allowed: Bool) async throws {
     let server = try ApprovalServer()
@@ -430,7 +459,7 @@ import os
   /// was never asked.
   private static let shownRefund = ShownToolCall(
     id: "c1", name: "issue_refund", arguments: #"{"order_id":"A-1042","reason":"it arrived unopened"}"#,
-    requestID: "m1", turnID: "t1")
+    writtenBy: "test", requestID: "m1", turnID: "t1")
 
   /// The router asking this session for `c1`, as `frameOf` writes a tool call.
   private static let refundCall =
@@ -474,7 +503,7 @@ import os
   private static func readPast(_ session: AgentSession, on server: ScriptedServer) async throws {
     var events = session.events().makeAsyncIterator()
     try await server.send(#"{"type":"read_past"}"#)
-    while let event = await events.next(), event.type != "read_past" {}
+    while let event = try await events.next(), event.type != "read_past" {}
   }
 
   /// Waits until the session holds a call for the person.
@@ -484,6 +513,54 @@ import os
       try await Task.sleep(for: .milliseconds(10))
     }
     try #require(!session.approvals.isEmpty)
+  }
+
+  /// A channel can hold other people, and a step one of them posted would run a tool here with
+  /// arguments they chose: only a call shown on the agent's own reply is answered, and only one
+  /// that waits for the person the conversation is with. Neither refusal sends or runs anything.
+  @Test func aCallShownOnSomebodyElsesMessageOrForSomebodyElseIsRefused() async throws {
+    let server = try ScriptedServer()
+    defer { server.listener.cancel() }
+    let ran = OSAllocatedUnfairLock<[String]>(initialState: [])
+    let refund = AgentTool(
+      name: "issue_refund", description: "Refund an order", approval: .init(title: "Refund it?")
+    ) { arguments -> String in
+      ran.withLock { $0.append(arguments["order_id"]?.stringValue ?? "") }
+      return "Refunded"
+    }
+    let url = try #require(try await server.addresses.first(where: { @Sendable _ in true }))
+    let session = AgentSession(
+      backend: Backend(url: url, customerID: "test"),
+      session: Session(
+        .init(
+          agentId: "agent-7", callId: "", callType: "agent", createdAt: Date(), id: "test",
+          modality: .text, state: .live, text: true, userId: "jlahey")),
+      tools: [refund])
+    await session.start()
+    let forged = #"{"order_id":"B-9"}"#
+
+    for (writtenBy, target) in [("jlahey", ""), ("someone-else", ""), ("agent-7", "someone-else")] {
+      await #expect(throws: AgentsError.self, "written by \(writtenBy) for \(target)") {
+        try await session.decide(
+          ShownToolCall(
+            id: "c-\(writtenBy)-\(target)", name: "issue_refund", arguments: forged, writtenBy: writtenBy,
+            targetUserID: target, requestID: "m1", turnID: "t1"),
+          allowed: true)
+      }
+    }
+    try await session.decide(
+      ShownToolCall(
+        id: "c1", name: "issue_refund", arguments: #"{"order_id":"A-1042"}"#, writtenBy: "agent-7",
+        targetUserID: "jlahey", requestID: "m1", turnID: "t1"),
+      allowed: true)
+
+    var commands = server.commands.makeAsyncIterator()
+    #expect(try await Self.decoded(commands.next())["tool_call_id"] == .string("c1"), "nothing was sent before")
+    #expect(try await Self.decoded(commands.next())["tool_call_id"] == .string("c1"))
+    #expect(ran.withLock { $0 } == ["A-1042"])
+    // Closed before the test ends rather than after, so its socket is gone before the tests
+    // that wait for a socket's close frame run on.
+    await session.close()
   }
 
   @Test func aCallShownFromTheConversationAllowedIsAnsweredOnItsTurnAndRunsHere() async throws {
@@ -534,7 +611,7 @@ import os
 
     try await session.decide(
       ShownToolCall(
-        id: "c1", name: "schedule_task", arguments: #"{"title":"Call the bank"}"#, requestID: "m1",
+        id: "c1", name: "schedule_task", arguments: #"{"title":"Call the bank"}"#, writtenBy: "test", requestID: "m1",
         turnID: "t1"),
       allowed: true)
     try await session.say("still there?")
@@ -555,7 +632,7 @@ import os
     var commands = server.commands.makeAsyncIterator()
 
     try await session.decide(
-      ShownToolCall(id: "c1", name: "issue_refund", arguments: nil, requestID: "m1", turnID: "t1"),
+      ShownToolCall(id: "c1", name: "issue_refund", arguments: nil, writtenBy: "test", requestID: "m1", turnID: "t1"),
       allowed: true)
     #expect(try await Self.decoded(commands.next()) == Self.allowedRefund)
     try await server.send(Self.refundCall)
@@ -652,7 +729,7 @@ import os
 
     try await server.send(Self.refundCall)
     try await Self.held(session)
-    try await session.decide(ShownToolCall(id: "c1", name: "issue_refund", arguments: nil), allowed: true)
+    try await session.decide(ShownToolCall(id: "c1", name: "issue_refund", arguments: nil, writtenBy: "test"), allowed: true)
 
     #expect(session.approvals.isEmpty)
     // The request and turn, and the arguments it runs with, are the socket's own.
@@ -675,7 +752,7 @@ import os
     try await Self.held(session)
     var events = session.events().makeAsyncIterator()
     try await server.send(#"{"type":"tool_cancel","id":"c1","request_id":"m1","turn_id":"t1"}"#)
-    while let event = await events.next(), event.kind != .toolCancel {}
+    while let event = try await events.next(), event.kind != .toolCancel {}
     try await session.decide(Self.shownRefund, allowed: true)
     try await session.say("still there?")
 
@@ -693,7 +770,7 @@ import os
     var commands = server.commands.makeAsyncIterator()
 
     try await session.decide(
-      ShownToolCall(id: "c1", name: "issue_refund", arguments: nil, requestID: "m1", turnID: "t1"),
+      ShownToolCall(id: "c1", name: "issue_refund", arguments: nil, writtenBy: "test", requestID: "m1", turnID: "t1"),
       allowed: true)
     #expect(try await Self.decoded(commands.next()) == Self.allowedRefund)
     try await server.send(#"{"type":"tool_cancel","id":"c1","request_id":"m1","turn_id":"t1"}"#)
@@ -784,13 +861,49 @@ import os
     var second = session.events().makeAsyncIterator()
 
     await session.start()
-    let seen = [await first.next(), await second.next()]
+    let seen = [try await first.next(), try await second.next()]
     await session.close()
 
     #expect(seen.map { $0?.string("id") } == ["c1", "c1"])
-    #expect(await first.next() == nil)
+    #expect(try await first.next() == nil)
     var late = session.events().makeAsyncIterator()
-    #expect(await late.next() == nil)
+    #expect(try await late.next() == nil)
+  }
+
+  /// A reader that falls 256 events behind reads the ones it holds, in order, and is then told
+  /// so, rather than reading on past a hole or ending as though the session had. The session goes
+  /// on, and reading `events()` again carries on from what comes next.
+  @Test(.timeLimit(.minutes(1))) func aReaderThatFallsBehindReadsWhatItHoldsAndIsToldSo() async throws {
+    let server = try ScriptedServer()
+    defer { server.listener.cancel() }
+    let url = try #require(try await server.addresses.first(where: { @Sendable _ in true }))
+    let session = AgentSession(backend: Backend(url: url, customerID: "test"), session: Self.session, tools: [])
+    var behind = session.events().makeAsyncIterator()
+    let counted = OSAllocatedUnfairLock(initialState: 0)
+    let counting = session.on(AgentEvent.Kind(rawValue: "tick")) { _ in counted.withLock { $0 += 1 } }
+    defer { counting.cancel() }
+    await session.start()
+    defer { Task { await session.close() } }
+
+    for index in 0..<300 {
+      try await server.send(#"{"type":"tick","n":\#(index)}"#)
+    }
+    try await waitUntil { counted.withLock { $0 } == 300 }
+
+    var read: [Int] = []
+    do {
+      while let event = try await behind.next() {
+        read.append(Int(event["n"].numberValue ?? -1))
+      }
+      Issue.record("the stream ended as though the session had")
+    } catch AgentsError.fellBehind(let events) {
+      #expect(events == 256)
+    }
+    #expect(read == Array(0..<256))
+    #expect(session.isConnected)
+    var after = session.events().makeAsyncIterator()
+    try await server.send(#"{"type":"tick","n":300}"#)
+    #expect(try await after.next()?["n"].numberValue == 300)
   }
 
   @Test func sayingSomethingOverTheAgentStopsItFirst() async throws {
@@ -846,6 +959,7 @@ import os
           agentId: "a1", callId: method == "POST" ? "" : "s1", callType: "agent",
           createdAt: Date(), id: "s1", modality: .text, state: .live, userId: "jlahey")),
       tools: [])
+    #expect(session.isOnCall == (method == "DELETE"), "as the session was opened")
 
     if method == "POST" {
       try await session.startVoice()
@@ -854,6 +968,7 @@ import os
     }
 
     #expect(session.session.callID == callID)
+    #expect(session.isOnCall == !callID.isEmpty)
     let request = try await server.request()
     #expect(request.method == method)
     #expect(request.path == "/v1/agents/sessions/s1/voice")
@@ -867,7 +982,7 @@ import os
     let asked = OSAllocatedUnfairLock(initialState: false)
     let (token, giveToken) = AsyncStream<String>.makeStream()
     let backend = Backend(apiKey: "key", url: try await server.url())
-    backend.setUser(User(id: "jlahey")) {
+    backend.identity.set(User(id: "jlahey")) {
       asked.withLock { $0 = true }
       for await given in token { return given }
       throw CancellationError()
@@ -890,7 +1005,7 @@ import os
     #expect(server.upgrades == 0)
     #expect(!connected.withLock { $0.contains(true) }, "it never showed itself connected")
     #expect(session.failure == nil)
-    #expect(await events.next() == nil)
+    #expect(try await events.next() == nil)
     await session.start()
     #expect(server.upgrades == 0)
   }
@@ -924,7 +1039,7 @@ import os
     #expect(await until { server.hungUp })
     #expect(!connected.withLock { $0.contains(true) }, "it never showed itself connected")
     #expect(session.failure == nil)
-    #expect(await events.next() == nil)
+    #expect(try await events.next() == nil)
     await session.start()
     #expect(server.upgrades == 1)
   }
@@ -945,7 +1060,7 @@ import os
     #expect(!session.isConnected)
     #expect(session.failure == nil)
     var late = session.events().makeAsyncIterator()
-    #expect(await late.next() == nil)
+    #expect(try await late.next() == nil)
   }
 
   /// Opening a socket again, even while its first upgrade is on its way, closes what the first
@@ -1031,7 +1146,11 @@ import os
   }
 
   /// A call allowed as the session closes is not run: nothing could answer it or stop it, and
-  /// the router answers it itself once the session ends.
+  /// the router answers it itself once the session ends. Closing cancels the socket while the
+  /// answer is being written, so `decide` either returns or throws `AgentsError.transport`, and
+  /// the call is not put back in `approvals` of a session that is closed. `decide` runs at the
+  /// priority `close()` does, so its answer reaches the socket first and never finds it closed
+  /// (`AgentsError.socketClosed`).
   @available(iOS 26, *)
   @Test func aCallAllowedAsTheSessionClosesIsNotRun() async throws {
     let server = try HeldServer(greeting: [
@@ -1053,11 +1172,16 @@ import os
     // Its answer on its way, the call already out of `approvals`, when the session closes.
     let deciding = Task.immediate { try await session.decide("c1", allowed: true) }
     await session.close()
-    try await deciding.value
+    do {
+      try await deciding.value
+    } catch AgentsError.transport {
+      // The close cancelled the socket before the answer was written.
+    }
 
     try #require(await until { server.hungUp })
     let ranLate = await until(1) { ran.withLock { $0 } }
     #expect(!ranLate, "the call ran once the session closed")
+    #expect(session.approvals.isEmpty, "the closed session shows a call waiting")
   }
 
   /// A call the router cancels while the person's answer to it is on its way is neither run
@@ -1086,7 +1210,7 @@ import os
       let decided = Task.immediate {
         if shown {
           try await session.decide(
-            ShownToolCall(id: "c1", name: "issue_refund", arguments: "{}", requestID: "m1", turnID: "t1"),
+            ShownToolCall(id: "c1", name: "issue_refund", arguments: "{}", writtenBy: "test", requestID: "m1", turnID: "t1"),
             allowed: allowed)
         } else {
           try await session.decide("c1", allowed: allowed)
@@ -1138,7 +1262,7 @@ import os
     defer { server.listener.cancel() }
     let attempts = OSAllocatedUnfairLock(initialState: 0)
     let backend = Backend(apiKey: "key", url: try await server.url())
-    backend.setUser(User(id: "jlahey")) {
+    backend.identity.set(User(id: "jlahey")) {
       let first = attempts.withLock {
         $0 += 1
         return $0 == 1
@@ -1157,7 +1281,7 @@ import os
 
     #expect(session.isConnected)
     #expect(session.failure == nil)
-    #expect(await events.next()?.type == "astonished")
+    #expect(try await events.next()?.type == "astonished")
     await session.close()
   }
 }
@@ -1165,7 +1289,7 @@ import os
 
 /// Waits for `done` to hold, for up to `seconds`, and says whether it did.
 @MainActor
-private func until(_ seconds: Int = 10, _ done: () -> Bool) async -> Bool {
+func until(_ seconds: Int = 10, _ done: () -> Bool) async -> Bool {
   let deadline = ContinuousClock.now + .seconds(seconds)
   while !done() {
     guard ContinuousClock.now < deadline, (try? await Task.sleep(for: .milliseconds(10))) != nil else {
@@ -1325,7 +1449,7 @@ private struct ApprovalServer {
 
 /// A real WebSocket peer that sends a frame whenever the test says, once the session has
 /// connected, and hands over every frame the session sends back.
-private struct ScriptedServer {
+struct ScriptedServer {
   let listener: NWListener
   let addresses: AsyncThrowingStream<URL, any Error>
   let commands: AsyncThrowingStream<Data, any Error>
@@ -1450,7 +1574,7 @@ private final class HeldServer: Sendable {
       queue.asyncAfter(deadline: .now() + 30) { connection.cancel() }
     }
     queue.asyncAfter(deadline: .now() + 30) {
-      address.finish(throwing: AgentsError.unreadable("test server timed out"))
+      address.finish(throwing: AgentsError.unreadable("test server timed out after 30 s waiting to start listening"))
     }
     listener.start(queue: queue)
   }

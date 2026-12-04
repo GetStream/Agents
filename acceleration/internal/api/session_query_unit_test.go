@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -31,11 +32,11 @@ func queryAsking(t *testing.T, body string) SessionQuery {
 
 // aBackend and aDevice are the two kinds of caller a query is checked for.
 func aBackend() context.Context {
-	return context.WithValue(context.Background(), kindContextKey{}, auth.KindServer)
+	return reqctx.WithKind(context.Background(), auth.KindServer)
 }
 
 func aDevice() context.Context {
-	return context.WithValue(context.Background(), kindContextKey{}, auth.KindAuthenticated)
+	return reqctx.WithKind(context.Background(), auth.KindAuthenticated)
 }
 
 func TestAFilterIsReadAsTheExpressionTheStoreTakes(t *testing.T) {

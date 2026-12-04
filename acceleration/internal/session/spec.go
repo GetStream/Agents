@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -63,7 +64,7 @@ type Spec struct {
 	ConversationID      string
 	// Thread holds ConversationID on a thread channel (internal/channelbridge), which only
 	// the Router sets once it found the channel's channel_threads row (api.threadSession,
-	// api.threadConversation). No request sets it.
+	// controller.ThreadConversation). No request sets it.
 	Thread bool
 	// MembersShared holds ConversationID on a conversation that is open to every member of its
 	// channel (persistent.Shared). Manager.Create finds this out while it reads the
@@ -280,7 +281,7 @@ type Spec struct {
 	ControllerTarget string
 	// SearchTarget routes what the agent finds out about today. Unlike the three above it
 	// is not needed for a conversation to happen, so a deployment that routes no search
-	// simply leaves the tool unoffered.
+	// simply leaves the tool unoffered, and so does an agent that names noSearch.
 	SearchTarget string
 	// ImageTarget routes the pictures the agent draws. Unlike SearchTarget it has no
 	// default and no per-session override: a picture costs enough that only the agent's
@@ -768,9 +769,49 @@ func (s *Spec) NameProject(project *string, kind auth.Kind) {
 	}
 }
 
+// ownTags are Tags without the project merged into them, which the row keeps as its ProjectTag.
+func (s Spec) ownTags() routing.Tags {
+	if !s.tagged {
+		return s.Tags
+	}
+	tags := maps.Clone(s.Tags)
+	delete(tags, projectTag)
+	return tags
+}
+
+// KeepTags puts the tags a session's row keeps over the ones its config has now. The config's
+// other tags fill only the room routing.TagLimit leaves, in key order, so a config edited since
+// the session opened cannot get its reopen refused. Call it after KeepProject: Normalize merges
+// the project into the tags, so its slot is held back.
+func (s *Spec) KeepTags(row store.AgentSession) {
+	if len(row.Tags) == 0 {
+		return
+	}
+	tags := routing.Tags(maps.Clone(row.Tags))
+	limit := routing.TagLimit
+	if _, named := tags[projectTag]; s.ProjectTag != "" && !named {
+		limit--
+	}
+	for _, key := range slices.Sorted(maps.Keys(s.Tags)) {
+		if _, kept := tags[key]; !kept && len(tags) < limit {
+			tags[key] = s.Tags[key]
+		}
+	}
+	s.Tags = tags
+}
+
 // KeepProject sets the project as a session's row keeps it.
 func (s *Spec) KeepProject(row store.AgentSession) {
 	s.Project, s.ProjectTag = row.Project, row.TaggedProject()
+}
+
+// SetCustom sets one custom field the router itself puts on a session (the scheduled and channel
+// markers), creating the map when it is nil.
+func (s *Spec) SetCustom(key string, value any) {
+	if s.Custom == nil {
+		s.Custom = map[string]any{}
+	}
+	s.Custom[key] = value
 }
 
 // Written is the spec once voice is stopped: on no call, and on one model, as Normalize

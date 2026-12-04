@@ -290,6 +290,40 @@ func (s *ForwardedDispatchSuite) TestACallIsNotCarriedToAnotherCustomersWorker()
 	s.sentNothing(somebodyElse, "a call was carried to somebody else's worker")
 }
 
+// A call is answered in time while Redis hangs. Nothing finds the worker on the other node, so the
+// call is refused where it landed, the same as when the directory cannot be read at all.
+func (s *ForwardedDispatchSuite) TestACallIsRefusedInTimeWhenTheDirectoryHangs() {
+	callID := s.holdsANumber()
+	worker := s.waitsOnTheOtherNode()
+	logged := &lockedLog{}
+	proxy, hung, asOtherNode := s.nodeOverProxiedDirectory(s.other, dispatch.NewPool(),
+		func(options *Options) { options.Logger = slog.New(slog.NewTextHandler(logged, nil)) })
+	defer asOtherNode.Wait(s.T().Context(), s.customerID())()
+	proxy.hung.Store(true)
+
+	started := time.Now()
+	s.Require().Equal(http.StatusOK, s.signedlyOn(hung, "/v1/phone/hooks/stream", arrivingCall("default:"+callID)))
+
+	s.Less(time.Since(started), 1500*time.Millisecond)
+	s.Contains(logged.String(), "refused an arriving call no worker could take")
+	s.sentNothing(worker, "the call reached a worker the directory never named")
+}
+
+// A directory that is slow to answer is waited for: the call still reaches the worker on the other
+// node.
+func (s *ForwardedDispatchSuite) TestACallReachesTheWorkerOnAnotherNodeThoughTheDirectoryIsSlow() {
+	callID := s.holdsANumber()
+	worker := s.waitsOnTheOtherNode()
+	proxy, slow, asOtherNode := s.nodeOverProxiedDirectory(s.other, dispatch.NewPool())
+	defer asOtherNode.Wait(s.T().Context(), s.customerID())()
+	proxy.lag.Store(int64(700 * time.Millisecond))
+
+	s.Require().Equal(http.StatusOK, s.signedlyOn(slow, "/v1/phone/hooks/stream", arrivingCall("default:"+callID)))
+
+	call := s.await(worker, "call")
+	s.Equal(callID, call["call_id"])
+}
+
 func (s *ForwardedDispatchSuite) TestAMessageArrivingWhereNoWorkerWaitsReachesTheWorkerOnAnotherNode() {
 	channel, config := s.textChannel()
 	worker := s.waitsOnTheOtherNode()

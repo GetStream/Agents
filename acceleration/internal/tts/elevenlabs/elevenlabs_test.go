@@ -942,6 +942,69 @@ func (s *ElevenLabsSuite) TestAStaleSocketFinalCannotSettleAReusedID() {
 	s.False(complete.Interrupted)
 }
 
+func (s *ElevenLabsSuite) TestAlignmentEmitsWordTimings() {
+	fake := newFakeElevenLabs()
+	defer fake.close()
+	provider := s.newTTS(Options{BaseURL: fake.baseURL()})
+	defer provider.Close()
+
+	ctx, cancel := context.WithTimeout(s.T().Context(), 5*time.Second)
+	defer cancel()
+	s.Require().NoError(provider.Start(ctx))
+	conn := fake.accept()
+	dialled := <-fake.url
+	s.Contains(dialled, "sync_alignment=true", "must ask ElevenLabs for alignment frames")
+	s.collect(provider, func(event tts.Event) bool { _, ok := event.(tts.Connected); return ok })
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "Hi all there", Final: true}))
+	s.clientMessages(conn, 3)
+
+	// 400 ms of mono PCM at DefaultSampleRate.
+	chunk400ms := audio.PcmData{Samples: make([]int16, DefaultSampleRate*400/1000), SampleRate: DefaultSampleRate, Channels: 1}.Bytes()
+	// Audio-only preamble (200 ms) before any alignment frame: later alignment must shift past it.
+	chunk200ms := audio.PcmData{Samples: make([]int16, DefaultSampleRate*200/1000), SampleRate: DefaultSampleRate, Channels: 1}.Bytes()
+	s.Require().NoError(conn.WriteJSON(map[string]any{
+		"contextId": "u1",
+		"audio":     base64.StdEncoding.EncodeToString(chunk200ms),
+	}))
+	s.Require().NoError(conn.WriteJSON(map[string]any{
+		"contextId": "u1",
+		"audio":     base64.StdEncoding.EncodeToString(chunk400ms),
+		"alignment": map[string]any{
+			"chars":            []string{"H", "i", " ", "a", "l", "l"},
+			"charStartTimesMs": []float64{0, 50, 120, 180, 230, 290},
+			"charsDurationsMs": []float64{50, 70, 60, 50, 60, 80},
+		},
+	}))
+	// Alignment-only frame with chunk-relative timestamps after 600 ms total audio.
+	s.Require().NoError(conn.WriteJSON(map[string]any{
+		"contextId": "u1",
+		"alignment": map[string]any{
+			"chars":            []string{"t", "h", "e", "r", "e"},
+			"charStartTimesMs": []float64{0, 40, 80, 120, 160},
+			"charsDurationsMs": []float64{40, 40, 40, 40, 60},
+		},
+	}))
+	s.Require().NoError(finish(conn, "u1"))
+
+	events := s.collect(provider, func(event tts.Event) bool {
+		done, ok := event.(tts.SynthesisComplete)
+		return ok && done.SynthesisID == "u1"
+	})
+	var got []tts.WordTiming
+	for _, ev := range events {
+		if wt, ok := ev.(tts.WordTimings); ok {
+			s.Equal("u1", wt.SynthesisID)
+			got = append(got, wt.Words...)
+		}
+	}
+	s.Require().Equal([]tts.WordTiming{
+		{Word: "Hi", StartMs: 200, EndMs: 320},
+		{Word: "all", StartMs: 380, EndMs: 570},
+		{Word: "there", StartMs: 600, EndMs: 820},
+	}, got)
+}
+
 func (s *ElevenLabsSuite) TestCloseCancelsAStalledReplacementHandshake() {
 	requestSeen := make(chan struct{}, 2)
 	firstServerConn := make(chan *websocket.Conn, 1)
@@ -1325,10 +1388,11 @@ func (s *ElevenLabsSuite) TestTheQueryIsEncodedValueByValue() {
 	endpoint := s.endpoint(Options{Model: "eleven_multilingual_v2", Language: "ES&voice_id=x#y"})
 
 	s.Equal(url.Values{
-		"model_id":      {"eleven_multilingual_v2"},
-		"output_format": {"pcm_" + strconv.Itoa(DefaultSampleRate)},
-		"auto_mode":     {"true"},
-		"language_code": {"es&voice_id=x#y"},
+		"model_id":       {"eleven_multilingual_v2"},
+		"output_format":  {"pcm_" + strconv.Itoa(DefaultSampleRate)},
+		"auto_mode":      {"true"},
+		"sync_alignment": {"true"},
+		"language_code":  {"es&voice_id=x#y"},
 	}, endpoint.Query())
 	s.Empty(endpoint.Fragment)
 }

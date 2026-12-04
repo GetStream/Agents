@@ -40,7 +40,7 @@ Add this to your `pubspec.yaml`, using the latest version
 
 ```yaml
 dependencies:
-  stream_agents: ^0.7.0
+  stream_agents: ^0.8.0
   stream_chat: ^10.4.0 # for the Channel, Message and client types
   stream_chat_flutter_ai: ^0.3.0 # the conversation's UI
 ```
@@ -66,19 +66,23 @@ what a Stream Video app needs.
 
 ### Create the client
 
-Create one `StreamAgents` per signed-in user and reuse it. The token is a Stream user token
-from your backend, signed with your Stream secret. `token` is asked once, then again after a 401
-or when Stream Chat or Stream Video say the token expired.
+Create one `StreamAgents` for the app and reuse it, then say who is signed in with `setUser`.
+The token is a Stream user token from your backend, signed with your Stream secret. It is asked
+once, then again after a 401 or when Stream Chat or Stream Video say the token expired. The name
+and image are what chat and the call show.
 
 ```dart
 import 'package:stream_agents/stream_agents.dart';
 
-final agents = StreamAgents(
-  apiKey: 'your_api_key',
-  userId: 'jlahey',
+final agents = StreamAgents(apiKey: 'your_api_key');
+agents.setUser(
+  const StreamUser(id: 'jlahey', name: 'Jim Lahey'),
   token: () => yourBackend.agentToken(),
 );
 ```
+
+Call `setUser` again when somebody else signs in, `setGuest(guest)` to act as a guest, and
+`clearUser()` to sign out.
 
 ### Start a conversation
 
@@ -90,7 +94,8 @@ await session.responses.create('What are your opening hours?');
 `sessions.create` opens the session and follows it: it returns once the socket is open, so the
 device's tools are answered from the first turn. `SessionOptions(startVoice: true)` puts the agent
 on the session's call instead of holding it in writing. `chat()` and `voice()` are the same call
-with `startVoice` false and true.
+with `startVoice` false and true, and `voice()` always follows the session, since the call's
+transcript and tools are what it is for.
 
 `SessionOptions(watch: false)` opens it without a socket, for a caller reading and writing turns
 over HTTP alone: no tool is declared, turns go in through `responses.create` and are read back
@@ -123,7 +128,22 @@ final lookup = AgentTool(
 final session = await agents.agent('support').sessions.create(SessionOptions(tools: [lookup]));
 ```
 
-The agent only sees what the tool returns.
+The agent only sees what the tool returns. A tool that throws tells the model it failed, in the
+error's message (a `StateError`'s without "Bad state:"), cut to 1,024 characters.
+
+A call the router stops waiting for, because its timeout passed or the person interrupted it, is
+cancelled, as is every call still running when the session closes, detaches, is deleted or loses
+its socket. What the tool returns after that is not sent. `AgentTool.isCancelled` says so, and
+`AgentTool.cancelled` completes then, for the tool to end what it waits on:
+
+```dart
+run: (arguments) async {
+  final response = await client.send(
+    http.AbortableRequest('GET', uri, abortTrigger: AgentTool.cancelled),
+  );
+  return response.stream.bytesToString();
+},
+```
 
 Dart has no reflection, so to read the arguments into a class of your own, give the tool its
 `fromJson`. The model is still shown `parameters`; arguments that do not read, such as a missing
@@ -170,8 +190,6 @@ await channel.watch();
 
 Import `stream_chat` with a prefix: it exports a `TokenProvider` of its own.
 
-Asking an incognito session for its channel throws a `StateError`, since it keeps none.
-
 The channel opens on the app's own client when it hands one over, connected as the same user:
 
 ```dart
@@ -180,7 +198,29 @@ agents.useChat(yourChatClient);
 
 Otherwise the SDK connects a `StreamChatClient` with the agents' API key, user and token the
 first time a session asks, and reuses it for that user's sessions on the same `StreamAgents`.
-`agents.disconnect()` closes the client the SDK connected and leaves the app's own alone.
+Signing out (`clearUser` or `forgetGuest`), or `setUser` with another user, disconnects the
+client the SDK connected for the last user, and so does `agents.disconnect()`; the same user with
+a new token keeps it. The app's own is left alone.
+
+An approval card tapped in that channel is answered with
+`session.decideShown(shown, allowed: allowed)`, where `shown` is
+`session.shownToolCall(channel.state!.messages, toolCallId)`. `shownToolCall` reads the call
+only from a reply the agent wrote, still waiting and asking this user, since anybody in the
+channel can post a card, and an allowed call runs with the arguments it shows.
+
+Asking an incognito session for its channel throws a `StateError`, since it keeps none.
+
+Show an incognito session from its socket instead: `session.turnMessages` is the conversation in
+the channel's shape. Read it again whenever `conversation`, `approvals` or `connection` changes:
+
+```dart
+final session = await agents.agent('support').chat(const SessionOptions(incognito: true));
+
+for (final message in session.turnMessages) {
+  final parts = AIMessagePart.parseAll(message.steps); // stream_chat_flutter_ai
+  // For each part with a reasoning step, message.reasoning[part.id] is its whole thinking.
+}
+```
 
 ### Following the agent's reasoning
 
@@ -207,15 +247,9 @@ final voice = await VoiceSession.start(agents, agent: 'support');
 await voice.join();
 ```
 
-`VoiceCallView` is the call's controls (mute, camera and hang up), and joins the call when it
-is first built, so an app can show it instead of calling `join` itself:
-
-```dart
-VoiceCallView(voice: voice)
-```
-
 `voice.state` is a `LiveValue<VoiceState>`: whether the device is muted, whether the camera is
-on, and why joining failed. `voice.session` is the `AgentSession`, with the same transcript as a
+on, and why joining failed. The app draws the call's controls over it, with `setMuted`,
+`setCameraEnabled` and `end`. `voice.session` is the `AgentSession`, with the same transcript as a
 written conversation. To show the agent while it talks, use `AIVoiceGlowView` or
 `AIVoiceWaveView` from `stream_chat_flutter_ai`.
 
@@ -230,8 +264,8 @@ await voice.join(camera: true); // or later: await voice.setCameraEnabled(true);
 
 With the camera on, when the agent's vision skill asks what the camera shows, the session
 answers with pictures of the call's own video, taken then, as JPEGs. Nothing is taken until the
-agent asks. `AgentVideoView(voice: voice)` shows the device camera with the agent's video inset
-beside it.
+agent asks. To show the video, render the participants of `voice.state.value.call` with
+`stream_video_flutter`.
 
 ### The Stream Video client
 
@@ -243,23 +277,25 @@ agents.useVideo(yourStreamVideo);
 
 Otherwise the SDK connects a `StreamVideo` with the agents' API key, user and token the first
 time a session joins, and reuses it for that user's calls on the same `StreamAgents`.
-`agents.disconnect()` closes the client the SDK connected and leaves the app's own alone.
+Signing out (`clearUser` or `forgetGuest`), or `setUser` with another user, disconnects the
+client the SDK connected for the last user, and so does `agents.disconnect()`; the same user with
+a new token keeps it. The app's own is left alone.
 
 ## Main types
 
-- `StreamAgents` - the client: `agent(name)`, `sessions`, `guestUser`, `withUser`, `useChat`,
-  `useVideo`, `disconnect`
+- `StreamAgents` - the client: `agent(name)`, `sessions`, `guestUser`, `setUser`, `setGuest`,
+  `clearUser`, `useChat`, `useVideo`, `disconnect`
 - `AgentSession` - one conversation: `responses`, `conversation`, `events()`, `decide`,
-  `addTools`, `removeTool`, `rewind`, `fork`, `update`, `chat`, `close`, `delete`
+  `addTools`, `removeTool`, `fork`, `update`, `chat`, `close`, `delete`
 - `Conversation`, `Turn`, `ConversationState` - the transcript and what the agent is doing
 - `LiveValue<T>` - a current value and a stream of its changes, with no state-management package
 - `AgentTool`, `ToolOutput` - tools the agent can call on the device
 - `Sessions`, `Responses` - past conversations and their turns
 - `SessionOptions` - tools, memory, time zone, incognito and the other settings for a session
 - `LiveReasoning` - an agent's reasoning, put back together from the channel's live updates
-- `VoiceSession`, `VoiceCallView`, `AgentVideoView` - the call, its controls and its video
+- `VoiceSession`, `VoiceState` - the call and its state
 - `AgentsException` - what a failed call throws: `RouterException`, `TransportException` and
-  the others
+  the others, and the `FellBehindException` a listener of `events()` gets when it falls behind
 
 ## License
 

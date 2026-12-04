@@ -46,9 +46,9 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/userteams"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys/appkeystest"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
@@ -66,6 +66,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/detectionrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/eventforward"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/imagerouter"
@@ -90,6 +91,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing/pricingtest"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/publish"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/relay"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -98,11 +100,14 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/shardmap"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/simulation"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/simulation/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stsrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sttrouter"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks/taskstest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv/redisready"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
@@ -229,6 +234,8 @@ type RouterSuite struct {
 	suite.Suite
 
 	store *store.Store
+	// teamClocks is the clock of each node newNode made, until the test that made it ends.
+	teamClocks map[*Server]*teamClock
 	// otherStore is the store of otherNode, on the same databases, named for its shard.
 	otherStore *store.Store
 	// otherShardApart keeps otherStore's shard rows in a database of their own, as a shard in
@@ -274,6 +281,9 @@ type RouterSuite struct {
 	// every example runs: a caller names its customer itself and is a backend unless it
 	// declares otherwise.
 	byCustomer bool
+	// recordsConversations writes the rows of the stub speech-to-speech model, for a suite that
+	// reads them. The other suites leave them unwritten, since their agents talk to it in every call.
+	recordsConversations bool
 	// shipping ships the conversation model's rows to a usage service of the suite's own,
 	// usage, as cmd/router's writer does.
 	shipping bool
@@ -293,6 +303,10 @@ type RouterSuite struct {
 	// privateModels lets the suite's custom models sit on a private address, as a self-hosted
 	// router's models.private_endpoints does; a suite sets it before it starts the harness.
 	privateModels bool
+	// simulationTasks, when a suite sets it before SetupSuite runs, is the queue the suite's
+	// simulation runner puts its runs on, as cmd/router's runner puts them on the async
+	// runtime. Nil has the runner hold them in the process.
+	simulationTasks *taskstest.Runner
 	// owned are the apps the suite made or used, whose rows must all name a key.
 	ownedMu sync.Mutex
 	owned   []string
@@ -469,6 +483,10 @@ type RouterSuite struct {
 	logs io.Writer
 	// failing makes the queries that a test names with failQueries fail.
 	failing *failingQueries
+	// queryHooks are bun hooks a suite sets before it calls SetupSuite, to count queries or run a
+	// step before one. SetupSuite adds them before the router's goroutines start, since bun's
+	// AddQueryHook appends to a slice that every query reads without a lock.
+	queryHooks []bun.QueryHook
 	// telnyxPublicKey, set by a suite about Telnyx's call webhook before it starts the
 	// harness, is the key Telnyx's requests are checked against. Nil leaves it unconfigured.
 	telnyxPublicKey ed25519.PublicKey
@@ -667,6 +685,9 @@ func (s *RouterSuite) SetupSuite() {
 	s.store = pgStore
 	s.failing = &failingQueries{}
 	s.failing.hook(pgStore)
+	for _, hook := range s.queryHooks {
+		pgStore.GlobalDB().AddQueryHook(hook)
+	}
 	s.T().Cleanup(func() { s.Require().NoError(pgStore.Close()) })
 	s.otherStore = pgStore
 	if s.otherShard != s.shard {
@@ -1170,7 +1191,7 @@ func (s *RouterSuite) channelBridgeOptions(logger *slog.Logger) channelbridge.Op
 		DownloadTimeout: 2 * time.Second,
 	}
 	if s.forwarder != nil {
-		options.Unanswered = s.forwarder.ForwardUnanswered
+		options.Unhandled = s.forwarder.Unhandled()
 	}
 	return options
 }
@@ -1440,6 +1461,12 @@ func (s *RouterSuite) routers(limiter *quota.Limiter, gate routing.Gate, logger 
 			ID: store.NewID(), Name: lookupOrder, Arguments: `{"order":"12"}`,
 		}}}, nil
 	})
+	// tooling with a call id longer than a frame repeats back, as a provider's may be.
+	reasoning.Register("long-tooling", func(routing.Spec) (llmrouter.Provider, error) {
+		return &scriptedLLM{reply: "Let me check.", calls: []llm.ToolCall{{
+			ID: store.NewID() + strings.Repeat("x", 128), Name: lookupOrder, Arguments: `{"order":"12"}`,
+		}}}, nil
+	})
 	// A model that says goodbye and hangs up on its first turn.
 	reasoning.Register("hanging-up", func(routing.Spec) (llmrouter.Provider, error) {
 		return &scriptedLLM{reply: "Goodbye.", calls: []llm.ToolCall{{ID: store.NewID(), Name: "end_call", Arguments: "{}"}}}, nil
@@ -1567,7 +1594,11 @@ func (s *RouterSuite) routers(limiter *quota.Limiter, gate routing.Gate, logger 
 	s.Require().NoError(err)
 	s.T().Cleanup(reading.Close)
 
-	conversing, err := stsrouterStub(s.routerWriter(nil, nil, nil, logger))
+	conversationStore, conversationLive, conversationGate := s.store, s.live, gate
+	if !s.recordsConversations {
+		conversationStore, conversationLive, conversationGate = nil, nil, nil
+	}
+	conversing, err := stsrouterStub(s.routerWriter(conversationStore, conversationLive, conversationGate, logger))
 	s.Require().NoError(err)
 	s.T().Cleanup(conversing.Close)
 
@@ -1692,6 +1723,7 @@ func (s *RouterSuite) sessionManager(
 		Conversations: conversations,
 		Stream:        s.stream,
 		Store:         s.store,
+		AgentLog:      s.agentLog(s.store, logger),
 		Policies:      policies,
 		Live:          s.live,
 		Directory:     directory,
@@ -1883,12 +1915,19 @@ func (s *RouterSuite) telephonySealedBy(sealer *auth.Sealer, apps phone.Apps, lo
 }
 
 func (s *RouterSuite) simulations(sessions *session.Manager, streams *Streams, logger *slog.Logger) *simulation.Runner {
-	runner, err := simulation.New(simulation.Options{
+	options := simulation.Options{
 		Store: s.store, Sessions: sessions, LLM: streams.LLM,
 		TTS: streams.TTS, STT: streams.STT, Logger: logger,
-	})
+	}
+	if s.simulationTasks != nil {
+		options.Tasks = tasks.NewManager(s.simulationTasks)
+	}
+	runner, err := simulation.New(options)
 	s.Require().NoError(err)
 	s.T().Cleanup(runner.Close)
+	if s.simulationTasks != nil {
+		simtasks.Register(s.simulationTasks.Registry(), simtasks.Deps{Executor: runner})
+	}
 	return runner
 }
 
@@ -1932,6 +1971,7 @@ func (s *RouterSuite) pages(redisAddr string) *urls.Service {
 		Redis:         asynq.RedisClientOpt{Addr: redisAddr, DB: int(n)%15 + 1},
 		Queue:         fmt.Sprintf("knowledge-%d", n),
 		Reader:        pageReader{},
+		PublicURL:     exampleOrPublic,
 		Knowledge:     metered.NewKnowledge(s.pageKnowledge, s.metering, nil),
 		Limits:        s.knowledgeLimits,
 		CheckInterval: 10 * time.Millisecond,
@@ -1940,6 +1980,16 @@ func (s *RouterSuite) pages(redisAddr string) *urls.Service {
 	s.Require().NoError(service.Start())
 	s.T().Cleanup(func() { s.Require().NoError(service.Close()) })
 	return service
+}
+
+// exampleOrPublic lets the pages the suites subscribe to on example.com through without a
+// DNS lookup, and hands every other url to the router's own check.
+func exampleOrPublic(ctx context.Context, raw string) error {
+	if u, err := url.Parse(raw); err == nil && u.User == nil &&
+		(u.Hostname() == "example.com" || strings.HasSuffix(u.Hostname(), ".example.com")) {
+		return nil
+	}
+	return egress.ValidatePublicPageURL(ctx, raw)
 }
 
 // knowledgeFiles reads the files uploaded to the suite's knowledge bases into the same base
@@ -1956,7 +2006,7 @@ func (s *RouterSuite) knowledgeFiles(redisAddr string, base *metered.Knowledge, 
 	prefix := fmt.Sprintf("knowledge-files-%d", n)
 	// The service uses Queue as a prefix and queues the reads on "<prefix>:knowledge-files", so the
 	// suite has to wait on that queue: a queue named only for the prefix never exists.
-	s.knowledgeQueue = prefix + ":" + string(async.QueueKnowledgeFiles)
+	s.knowledgeQueue = prefix + ":" + string(tasks.QueueKnowledgeFiles)
 	service, err := files.New(files.Options{
 		Store:         s.store,
 		Redis:         s.knowledgeRedis,
@@ -2045,6 +2095,7 @@ func (s *RouterSuite) otherNodeHolding(workers *dispatch.Pool, keyring *auth.Sea
 		Conversations: s.conversations,
 		Stream:        s.stream,
 		Store:         s.otherStore,
+		AgentLog:      s.agentLog(s.otherStore, logger),
 		Live:          s.live,
 		Directory:     directory,
 		Logger:        logger,
@@ -2106,8 +2157,9 @@ func (s *RouterSuite) otherNodeServingFrom(served *store.Store, workers *dispatc
 }
 
 // onAShardDown is the app's client on a node of the suite's databases, shard "here", whose
-// other shard, "there", has no node up; and the store that node reads.
-func (s *RouterSuite) onAShardDown() (*testClient, *store.Store) {
+// other shard, "there", has no node up; and the store that node reads. Each of adjust changes
+// the node's options.
+func (s *RouterSuite) onAShardDown(adjust ...func(*Options)) (*testClient, *store.Store) {
 	shared := testDatabase(s.T(), os.Getenv("ROUTER_POSTGRES_DSN"))
 	if s.database != "" {
 		shared = testenv.Database(shared, s.database)
@@ -2119,7 +2171,8 @@ func (s *RouterSuite) onAShardDown() (*testClient, *store.Store) {
 	served, err := store.OpenShards(store.Options{DSN: shared, ShardDSN: own, Shard: "here", Shards: []string{"here", "there"}})
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { s.NoError(served.Close()) })
-	other, _, _ := s.otherNodeServingFrom(served, nil, s.sealer, slog.New(slog.DiscardHandler))
+	other, _, _ := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler),
+		append([]func(*Options){func(o *Options) { o.Store = served }}, adjust...)...)
 	return s.serverClient.on(other), served
 }
 
@@ -2184,7 +2237,8 @@ func (s *RouterSuite) unstartedNode() *httptest.Server {
 	return listener
 }
 
-// newNode is NewServer for one of the suite's nodes, on shard's relay.
+// newNode is NewServer for one of the suite's nodes, on shard's relay. A node whose options carry
+// no UserTeams gets a resolver on a clock the suite moves (teamClocks).
 //
 // The node subscribes to its relay as it is made, each subscription on a Redis connection of
 // its own that rueidis gives 5 s to open, which a loaded machine can overrun. The node is then
@@ -2193,6 +2247,11 @@ func (s *RouterSuite) unstartedNode() *httptest.Server {
 // as cmd/router closes it, which ends its subscriptions: they would otherwise hold the node,
 // and everything it was made with, to the end of the package.
 func (s *RouterSuite) newNode(shard string, logger *slog.Logger, options Options) *Server {
+	var clock *teamClock
+	if options.UserTeams == nil {
+		clock = &teamClock{}
+		options.UserTeams = userteams.NewResolver(options.Store, options.Stream, logger, userteams.WithClock(clock.now))
+	}
 	server, err := redisready.Retry(s.shardRedisAddr, func() (*Server, error) {
 		redis, err := redisready.NewClient(rueidis.ClientOption{InitAddress: []string{s.shardRedisAddr}, DisableCache: true})
 		if err != nil {
@@ -2216,8 +2275,32 @@ func (s *RouterSuite) newNode(shard string, logger *slog.Logger, options Options
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		s.NoError(server.Close(ctx), "the node's background work did not end")
+		delete(s.teamClocks, server)
 	})
+	if clock != nil {
+		if s.teamClocks == nil {
+			s.teamClocks = map[*Server]*teamClock{}
+		}
+		s.teamClocks[server] = clock
+	}
 	return server
+}
+
+// teamClock is the clock a node tells its held teams' age by: the wall clock, or the time it was
+// frozen at, moved on by offset.
+type teamClock struct {
+	mu     sync.Mutex
+	frozen *time.Time
+	offset time.Duration
+}
+
+func (c *teamClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.frozen != nil {
+		return c.frozen.Add(c.offset)
+	}
+	return time.Now().Add(c.offset)
 }
 
 // workBus is one node's end of the bus its workers take work on, which every shard shares.
@@ -3034,4 +3117,13 @@ func (s *RouterSuite) documentReader() *extract.Extractor {
 	reader := NewDocumentReader(extract.Options{})
 	s.T().Cleanup(func() { _ = reader.Close() })
 	return reader
+}
+
+// agentLog is the agent log a router keeps, as cmd/router wires it, closed after the sessions
+// that write to it (cleanups run last first).
+func (s *RouterSuite) agentLog(db *store.Store, logger *slog.Logger) func(*session.Session) publish.Publisher[session.Event] {
+	agentLog := session.NewAgentLog(db, logger)
+	agentLog.Start()
+	s.T().Cleanup(agentLog.Close)
+	return agentLog.For
 }

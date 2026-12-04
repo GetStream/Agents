@@ -1,9 +1,15 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:fake_async/fake_async.dart';
+import 'package:http/http.dart' as http;
 import 'package:test/test.dart';
+import 'package:stream_agents/src/core/backend.dart' show streamClient;
 import 'package:stream_agents/src/core/core.dart';
+import 'package:stream_agents/src/core/generated/api.dart' as api;
+import 'package:stream_agents/src/core/wire.dart';
 
 import 'support/fixtures.dart';
 import 'support/router.dart';
@@ -25,7 +31,8 @@ void main() {
 
   group('AgentSession', () {
     test('opens the socket as a device, with decisions off, before it returns', () async {
-      final chat = await agents.withUser('ada').chat();
+      agents.setUser(const StreamUser(id: 'ada'), token: () async => 'token');
+      final chat = await agents.chat();
 
       expect(chat.isConnected, isTrue);
       final upgrade = router.upgrades.single;
@@ -35,12 +42,14 @@ void main() {
         'customer_id': 'acme',
         'user_id': 'ada',
         'stream-auth-type': 'jwt',
+        'X-Stream-Client': streamClient,
       });
       await chat.close();
     });
 
     test('opens the socket with a key as the proxy reads a device\'s credential', () async {
-      final keyed = StreamAgents(url: router.url, apiKey: 'key', token: () async => 'tok');
+      final keyed = StreamAgents(url: router.url, apiKey: 'key')
+        ..setUser(StreamUser(id: 'ada'), token: () async => 'tok');
       final chat = await keyed.chat();
 
       expect(router.upgrades.single.query, {
@@ -49,6 +58,7 @@ void main() {
         'token': 'tok',
         'authorization': 'tok',
         'stream-auth-type': 'jwt',
+        'X-Stream-Client': streamClient,
       });
       await chat.close();
       keyed.close();
@@ -112,6 +122,326 @@ void main() {
       await until(() => chat.turns.last.ui?.content.contains('Kaneo') ?? false);
       expect(chat.turns.last.ui?.content, 'root = Card([hdr])\nhdr = CardHeader("Kaneo")');
       await chat.close();
+    });
+
+    test('a question answered with a 502 stays for its answer', () async {
+      router.answer('POST /v1/agents/sessions/s1/responses', const Answer(502, 'Bad Gateway'));
+      final chat = await agents.chat();
+
+      await expectLater(
+        chat.responses.create('Where is order 1042?'),
+        throwsA(isA<RouterException>().having((e) => e.status, 'status', 502)),
+      );
+
+      expect(chat.turns.map((turn) => turn.text), ['Where is order 1042?']);
+      await chat.close();
+    });
+
+    test('a question whose connection drops once it arrived stays for its answer', () async {
+      router.answer('POST /v1/agents/sessions/s1/responses', const Answer.hangUp());
+      final chat = await agents.chat();
+
+      await expectLater(
+        chat.responses.create('Where is order 1042?'),
+        throwsA(isA<TransportException>()),
+      );
+
+      expect(router.last('POST /v1/agents/sessions/s1/responses').json, isNotNull);
+      expect(chat.turns.map((turn) => turn.text), ['Where is order 1042?']);
+      await chat.close();
+    });
+
+    test('a question whose answer cannot be read stays for its answer', () async {
+      router.answer('POST /v1/agents/sessions/s1/responses', const Answer(202, '{"id":'));
+      final chat = await agents.chat();
+
+      await expectLater(
+        chat.responses.create('Where is order 1042?'),
+        throwsA(isA<UnreadableException>()),
+      );
+
+      expect(chat.turns.map((turn) => turn.text), ['Where is order 1042?']);
+      await chat.close();
+    });
+
+    test('a question that got no answer in time once it was sent stays for its answer', () async {
+      final never = Completer<void>();
+      addTearDown(never.complete);
+      router.hold('POST /v1/agents/sessions/s1/responses', never.future);
+      final client = http.Client();
+      addTearDown(client.close);
+      final chat = AgentSession(
+        Session(id: 's1', createdAt: DateTime.utc(2026)),
+        backend: agents.backend,
+        sessions: Sessions(
+          api.Operations(HttpWire(agents.backend, client, answering: _shortLimit)),
+          agents.backend,
+        ),
+      );
+
+      await expectLater(
+        chat.responses.create('Where is order 1042?'),
+        throwsA(isA<TransportException>()),
+      );
+
+      expect(chat.turns.map((turn) => turn.text), ['Where is order 1042?']);
+    });
+
+    test('a question with nothing listening for it is taken back', () async {
+      final unreachable = StreamAgents(url: Uri.parse('http://127.0.0.1:1'), customerId: 'acme');
+      addTearDown(unreachable.close);
+      final chat = AgentSession(
+        Session(id: 's1', createdAt: DateTime.utc(2026)),
+        backend: unreachable.backend,
+        sessions: unreachable.sessions,
+      );
+
+      await expectLater(
+        chat.responses.create('Where is order 1042?'),
+        throwsA(isA<TransportException>()),
+      );
+
+      expect(chat.turns, isEmpty);
+    });
+
+    test('a question whose TLS handshake fails is taken back', () async {
+      // The router speaks plain HTTP, so a TLS handshake with it fails before anything is sent.
+      final tls = StreamAgents(
+        url: router.url.replace(scheme: 'https'),
+        customerId: 'acme',
+      );
+      addTearDown(tls.close);
+      final chat = AgentSession(
+        Session(id: 's1', createdAt: DateTime.utc(2026)),
+        backend: tls.backend,
+        sessions: tls.sessions,
+      );
+
+      await expectLater(chat.responses.create('Where is order 1042?'), throwsA(anything));
+
+      expect(chat.turns, isEmpty);
+    });
+
+    test('a question whose TLS handshake stalls past the time limit is taken back', () async {
+      // Takes the connection and never answers the handshake.
+      final silent = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(silent.close);
+      final accepted = <Socket>[];
+      silent.listen(accepted.add);
+      addTearDown(() => Future.wait([for (final socket in accepted) socket.close()]));
+      final client = http.Client();
+      addTearDown(client.close);
+      final stalled = Backend(
+        url: Uri.parse('https://127.0.0.1:${silent.port}'),
+        customerId: 'acme',
+      );
+      final chat = AgentSession(
+        Session(id: 's1', createdAt: DateTime.utc(2026)),
+        backend: stalled,
+        sessions: Sessions(
+          api.Operations(HttpWire(stalled, client, answering: _shortLimit)),
+          stalled,
+        ),
+      );
+
+      await expectLater(
+        chat.responses.create('Where is order 1042?'),
+        throwsA(isA<TransportException>()),
+      );
+
+      expect(chat.turns, isEmpty);
+    });
+
+    test('a question whose connection opens after the time limit is never sent', () async {
+      router.answer(
+        'POST /v1/agents/sessions/s1/responses',
+        Answer(202, responseJson('r1', status: 'running')),
+      );
+      final slowNetwork = _LateClient();
+      addTearDown(slowNetwork.close);
+      final chat = AgentSession(
+        Session(id: 's1', createdAt: DateTime.utc(2026)),
+        backend: agents.backend,
+        sessions: Sessions(
+          api.Operations(HttpWire(agents.backend, slowNetwork, answering: _shortLimit)),
+          agents.backend,
+        ),
+      );
+
+      await expectLater(
+        chat.responses.create('Where is order 1042?'),
+        throwsA(isA<TransportException>()),
+      );
+      await slowNetwork.open();
+
+      expect(router.arrived.where((r) => r.path.endsWith('/responses')), isEmpty);
+      expect(chat.turns, isEmpty);
+    });
+
+    test('a question asked once its client was closed is taken back', () async {
+      final closed = StreamAgents(url: router.url, customerId: 'acme')..close();
+      final chat = AgentSession(
+        Session(id: 's1', createdAt: DateTime.utc(2026)),
+        backend: closed.backend,
+        sessions: closed.sessions,
+      );
+
+      await expectLater(
+        chat.responses.create('Where is order 1042?'),
+        throwsA(isA<TransportException>()),
+      );
+
+      expect(chat.turns, isEmpty);
+    });
+
+    test('a question whose token the app could not give is taken back', () async {
+      final keyed = StreamAgents(url: router.url, apiKey: 'key')
+        ..setUser(const StreamUser(id: 'ada'), token: () async => throw StateError('signed out'));
+      addTearDown(keyed.close);
+      final chat = AgentSession(
+        Session(id: 's1', createdAt: DateTime.utc(2026)),
+        backend: keyed.backend,
+        sessions: keyed.sessions,
+      );
+
+      await expectLater(chat.responses.create('Where is order 1042?'), throwsStateError);
+
+      expect(chat.turns, isEmpty);
+    });
+
+    test('a question whose token the guest service refused is taken back', () async {
+      router.answer(
+        'POST /v1/agents/guests',
+        Answer(503, errorJson('unavailable', 'unavailable', 'try again later')),
+      );
+      final guests = StreamAgents(url: router.url, apiKey: 'key');
+      addTearDown(guests.close);
+      final keyed = StreamAgents(url: router.url, apiKey: 'key')
+        ..setUser(const StreamUser(id: 'ada'), token: () async => (await guests.guestUser()).token);
+      addTearDown(keyed.close);
+      final chat = AgentSession(
+        Session(id: 's1', createdAt: DateTime.utc(2026)),
+        backend: keyed.backend,
+        sessions: keyed.sessions,
+      );
+
+      await expectLater(
+        chat.responses.create('Where is order 1042?'),
+        throwsA(isA<RouterException>().having((e) => e.status, 'status', 503)),
+      );
+
+      expect(chat.turns, isEmpty);
+    });
+
+    test('a question whose token the guest service answered unreadably is taken back', () async {
+      router.answer('POST /v1/agents/guests', const Answer(201, '{"id":'));
+      final guests = StreamAgents(url: router.url, apiKey: 'key');
+      addTearDown(guests.close);
+      final keyed = StreamAgents(url: router.url, apiKey: 'key')
+        ..setUser(const StreamUser(id: 'ada'), token: () async => (await guests.guestUser()).token);
+      addTearDown(keyed.close);
+      final chat = AgentSession(
+        Session(id: 's1', createdAt: DateTime.utc(2026)),
+        backend: keyed.backend,
+        sessions: keyed.sessions,
+      );
+
+      await expectLater(
+        chat.responses.create('Where is order 1042?'),
+        throwsA(isA<UnreadableException>()),
+      );
+
+      expect(chat.turns, isEmpty);
+    });
+
+    test('a question whose token request lost its connection is taken back', () async {
+      router.answer('POST /v1/agents/guests', const Answer.hangUp());
+      final guests = StreamAgents(url: router.url, apiKey: 'key');
+      addTearDown(guests.close);
+      final keyed = StreamAgents(url: router.url, apiKey: 'key')
+        ..setUser(const StreamUser(id: 'ada'), token: () async => (await guests.guestUser()).token);
+      addTearDown(keyed.close);
+      final chat = AgentSession(
+        Session(id: 's1', createdAt: DateTime.utc(2026)),
+        backend: keyed.backend,
+        sessions: keyed.sessions,
+      );
+
+      await expectLater(
+        chat.responses.create('Where is order 1042?'),
+        throwsA(isA<TransportException>()),
+      );
+
+      expect(chat.turns, isEmpty);
+    });
+
+    test('a question sent through a client that copies requests stays when it drops', () async {
+      router.answer('POST /v1/agents/sessions/s1/responses', const Answer.hangUp());
+      final copying = _CopyingClient();
+      addTearDown(copying.close);
+      final copied = StreamAgents(url: router.url, customerId: 'acme', httpClient: copying);
+      addTearDown(copied.close);
+      final chat = AgentSession(
+        Session(id: 's1', createdAt: DateTime.utc(2026)),
+        backend: copied.backend,
+        sessions: copied.sessions,
+      );
+
+      await expectLater(
+        chat.responses.create('Where is order 1042?'),
+        throwsA(isA<TransportException>()),
+      );
+
+      expect(router.last('POST /v1/agents/sessions/s1/responses').json, isNotNull);
+      expect(chat.turns.map((turn) => turn.text), ['Where is order 1042?']);
+    });
+
+    test('a question whose client fails to decode the answer stays for it', () async {
+      router.answer(
+        'POST /v1/agents/sessions/s1/responses',
+        Answer(202, responseJson('r1', status: 'running')),
+      );
+      final decoding = _DecodingClient();
+      addTearDown(decoding.close);
+      final decoded = StreamAgents(url: router.url, customerId: 'acme', httpClient: decoding);
+      addTearDown(decoded.close);
+      final chat = AgentSession(
+        Session(id: 's1', createdAt: DateTime.utc(2026)),
+        backend: decoded.backend,
+        sessions: decoded.sessions,
+      );
+
+      await expectLater(
+        chat.responses.create('Where is order 1042?'),
+        throwsA(isA<TransportException>()),
+      );
+
+      expect(router.last('POST /v1/agents/sessions/s1/responses').json, isNotNull);
+      expect(chat.turns.map((turn) => turn.text), ['Where is order 1042?']);
+    });
+
+    test('a question whose token the app could not renew after a refusal is taken back', () async {
+      router.answer(
+        'POST /v1/agents/sessions/s1/responses',
+        Answer(401, errorJson('unauthorized', 'token_expired', 'the token has expired')),
+      );
+      final tokens = ['tok'];
+      final keyed = StreamAgents(url: router.url, apiKey: 'key')
+        ..setUser(
+          const StreamUser(id: 'ada'),
+          token: () async => tokens.isEmpty ? throw StateError('signed out') : tokens.removeAt(0),
+        );
+      addTearDown(keyed.close);
+      final chat = AgentSession(
+        Session(id: 's1', createdAt: DateTime.utc(2026)),
+        backend: keyed.backend,
+        sessions: keyed.sessions,
+      );
+
+      await expectLater(chat.responses.create('Where is order 1042?'), throwsStateError);
+
+      expect(router.last('POST /v1/agents/sessions/s1/responses').json, isNotNull);
+      expect(chat.turns, isEmpty);
     });
 
     test('names each question with a fresh request id, one that shows an image too', () async {
@@ -316,7 +646,7 @@ void main() {
               run: (_) async => const ToolOutput(
                 text: 'the room',
                 images: [
-                  AgentImage('data:image/jpeg;base64,AAAA', detail: 'low'),
+                  AgentImage('data:image/jpeg;base64,AAAA', detail: ImageDetail.low),
                   AgentImage('https://example.com/room.jpg'),
                 ],
               ),
@@ -576,6 +906,65 @@ void main() {
       },
     );
 
+    test('a call the router says this device runs is run and answered', () async {
+      final chat = await agents.chat(
+        SessionOptions(
+          tools: [
+            AgentTool(
+              name: 'lookup_order',
+              description: 'Look up an order.',
+              run: (_) async => 'found',
+            ),
+          ],
+        ),
+      );
+      final socket = await router.socket();
+
+      socket.send(
+        '{"type":"tool_call","id":"here","name":"lookup_order","arguments":"{}","run":true}',
+      );
+
+      final result = await socket.next();
+      expect(result['tool_call_id'], 'here');
+      expect(result['output'], 'found');
+      await chat.close();
+    });
+
+    test('a call with no run flag, as an older router sends it, is run and answered', () async {
+      final chat = await agents.chat(
+        SessionOptions(
+          tools: [
+            AgentTool(
+              name: 'lookup_order',
+              description: 'Look up an order.',
+              run: (_) async => 'found',
+            ),
+          ],
+        ),
+      );
+      final socket = await router.socket();
+
+      socket.send('{"type":"tool_call","id":"here","name":"lookup_order","arguments":"{}"}');
+
+      final result = await socket.next();
+      expect(result['tool_call_id'], 'here');
+      expect(result['output'], 'found');
+      await chat.close();
+    });
+
+    test('the events show a call meant for another watcher as not this device\'s to run', () async {
+      final chat = await agents.chat();
+      final socket = await router.socket();
+      final seen = chat.events().firstWhere((event) => event.kind == AgentEventKind.toolCall);
+
+      socket.send(
+        '{"type":"tool_call","id":"elsewhere","name":"lookup_order","arguments":"{}","run":false}',
+      );
+
+      expect((await seen).toolCall!.run, isFalse);
+      await chat.close();
+    });
+
     test('keeps each tool call\'s last state, and a handler hears its kind until cancelled', () async {
       final chat = await agents.chat();
       final socket = await router.socket();
@@ -667,6 +1056,241 @@ void main() {
       await chat.close();
     });
 
+    group('a cancelled tool call', () {
+      late Completer<void> running;
+      late Completer<bool> told;
+
+      // A tool that waits for its call to be cancelled, and says whether it reads as cancelled.
+      AgentTool waiting() => AgentTool(
+        name: 'slow',
+        description: 'Slow.',
+        run: (_) async {
+          running.complete();
+          await AgentTool.cancelled;
+          told.complete(AgentTool.isCancelled);
+          return 'too late';
+        },
+      );
+
+      setUp(() {
+        running = Completer();
+        told = Completer();
+      });
+
+      test('tells the tool when the router cancels it', () async {
+        final chat = await agents.chat(SessionOptions(tools: [waiting()]));
+        final socket = await router.socket();
+
+        socket.send('{"type":"tool_call","id":"c1","name":"slow","arguments":"{}"}');
+        await running.future;
+        socket.send('{"type":"tool_cancel","id":"c1","request_id":"","turn_id":""}');
+
+        expect(await told.future.timeout(const Duration(seconds: 5)), isTrue);
+        await chat.close();
+      });
+
+      test('is not run when its call arrives after its cancellation', () async {
+        final ran = <String>[];
+        final chat = await agents.chat(
+          SessionOptions(
+            tools: [
+              AgentTool(
+                name: 'lookup',
+                description: 'Lookup.',
+                run: (arguments) async {
+                  ran.add('${arguments['order_id']}');
+                  return 'found';
+                },
+              ),
+            ],
+          ),
+        );
+        final socket = await router.socket();
+
+        socket
+          ..send('{"type":"tool_cancel","id":"c1","request_id":"","turn_id":""}')
+          ..send(
+            '{"type":"tool_call","id":"c1","name":"lookup",'
+            r'"arguments":"{\"order_id\":\"A-1\"}"}',
+          )
+          ..send(
+            '{"type":"tool_call","id":"c2","name":"lookup",'
+            r'"arguments":"{\"order_id\":\"A-2\"}"}',
+          );
+
+        expect(await socket.next(), containsPair('tool_call_id', 'c2'));
+        expect(ran, ['A-2']);
+        await chat.close();
+      });
+
+      test('leaves the other calls running here uncancelled', () async {
+        final release = Completer<void>();
+        final chat = await agents.chat(
+          SessionOptions(
+            tools: [
+              waiting(),
+              AgentTool(
+                name: 'other',
+                description: 'Other.',
+                run: (_) async {
+                  await release.future;
+                  return AgentTool.isCancelled ? 'cancelled' : 'done';
+                },
+              ),
+            ],
+          ),
+        );
+        final socket = await router.socket();
+
+        socket
+          ..send('{"type":"tool_call","id":"c1","name":"slow","arguments":"{}"}')
+          ..send('{"type":"tool_call","id":"c2","name":"other","arguments":"{}"}');
+        await running.future;
+        socket.send('{"type":"tool_cancel","id":"c1","request_id":"","turn_id":""}');
+        await told.future;
+        release.complete();
+
+        expect(await socket.next(), containsPair('output', 'done'));
+        await chat.close();
+      });
+
+      test('tells the tool when the session closes', () async {
+        final chat = await agents.chat(SessionOptions(tools: [waiting()]));
+        final socket = await router.socket();
+
+        socket.send('{"type":"tool_call","id":"c1","name":"slow","arguments":"{}"}');
+        await running.future;
+        await chat.close();
+
+        expect(await told.future.timeout(const Duration(seconds: 5)), isTrue);
+      });
+
+      test('tells the tool when the session closes, before the router hangs up', () async {
+        final chat = await agents.chat(SessionOptions(tools: [waiting()]));
+        final socket = await router.socket();
+        bool? toldAtClose;
+        socket.onClose = () {
+          toldAtClose = told.isCompleted;
+          return socket.close(1000, 'the session ended');
+        };
+
+        socket.send('{"type":"tool_call","id":"c1","name":"slow","arguments":"{}"}');
+        await running.future;
+        await chat.close();
+
+        expect(toldAtClose, isTrue);
+      });
+
+      test('is not run when it arrives while the session closes', () async {
+        final ran = <String>[];
+        final chat = await agents.chat(
+          SessionOptions(
+            tools: [
+              AgentTool(
+                name: 'fast',
+                description: 'Fast.',
+                run: (_) async {
+                  ran.add('fast');
+                  return 'fast';
+                },
+              ),
+            ],
+          ),
+        );
+        final socket = await router.socket();
+        socket.onClose = () async {
+          socket.send('{"type":"tool_call","id":"c1","name":"fast","arguments":"{}"}');
+          await pumpEventQueue();
+          await socket.close(1000, 'the session ended');
+        };
+
+        await chat.close();
+
+        expect(ran, isEmpty);
+      });
+
+      test('tells the tool when the session detaches', () async {
+        final chat = await agents.chat(SessionOptions(tools: [waiting()]));
+        final socket = await router.socket();
+
+        socket.send('{"type":"tool_call","id":"c1","name":"slow","arguments":"{}"}');
+        await running.future;
+        await chat.detach();
+
+        expect(await told.future.timeout(const Duration(seconds: 5)), isTrue);
+      });
+
+      test('tells the tool when the socket is lost', () async {
+        final chat = await agents.chat(SessionOptions(tools: [waiting()]));
+        final socket = await router.socket();
+
+        socket.send('{"type":"tool_call","id":"c1","name":"slow","arguments":"{}"}');
+        await running.future;
+        await socket.close(4000, 'draining');
+
+        expect(await told.future.timeout(const Duration(seconds: 5)), isTrue);
+        await chat.close();
+      });
+    });
+
+    test('code outside a tool call is not cancelled', () {
+      expect(AgentTool.isCancelled, isFalse);
+    });
+
+    group('a tool failure', () {
+      // What the model is told of a tool that throws [error].
+      Future<Object?> told(Object error) async {
+        final chat = await agents.chat(
+          SessionOptions(
+            tools: [
+              AgentTool(name: 'broken', description: 'Broken.', run: (_) async => throw error),
+            ],
+          ),
+        );
+        final socket = await router.socket();
+        socket.send('{"type":"tool_call","id":"c1","name":"broken","arguments":"{}"}');
+        final result = await socket.next();
+        await chat.close();
+        return result['error'];
+      }
+
+      test('reaches the model as the error\'s message, without its type', () async {
+        expect(await told(StateError('the order service is down')), 'the order service is down');
+      });
+
+      test('reaches the model as an Exception\'s message', () async {
+        expect(await told(Exception('the order service is down')), 'the order service is down');
+      });
+
+      test('keeps the index a RangeError names', () async {
+        expect(await told(RangeError.index(5, [1, 2, 3])), contains('5'));
+      });
+
+      test('with an empty message reaches the model as the error describes itself', () async {
+        expect(await told(StateError('')), 'Bad state: ');
+      });
+
+      test('keeps the value an ArgumentError names', () async {
+        expect(await told(ArgumentError.value(-3, 'guests', 'must be positive')), contains('-3'));
+      });
+
+      test('reaches the model as an error describes itself when it keeps no message', () async {
+        expect(await told(const _Refusal()), 'the store refused the order');
+      });
+
+      test('longer than 1,024 characters is cut there, with an ellipsis', () async {
+        expect(await told(StateError('x' * 2000)), '${'x' * 1024}…');
+      });
+
+      test('of exactly 1,024 characters is sent whole', () async {
+        expect(await told(StateError('x' * 1024)), 'x' * 1024);
+      });
+
+      test('is cut before an emoji the limit falls inside', () async {
+        expect(await told(StateError('${'x' * 1023}😀 and more')), '${'x' * 1023}…');
+      });
+    });
+
     test('answering a tool does not depend on anybody reading events', () async {
       final chat = await agents.chat(
         SessionOptions(
@@ -692,7 +1316,7 @@ void main() {
           '${refundCall.substring(0, refundCall.length - 1)},"approved":true}';
       late List<Object?> ran;
 
-      Future<AgentSession> open() => agents.chat(
+      Future<AgentSession> open([StreamAgents? as]) => (as ?? agents).chat(
         SessionOptions(
           tools: [
             AgentTool(
@@ -753,6 +1377,86 @@ void main() {
         await chat.close();
       });
 
+      /// A session kept nowhere whose reply waits on the person's answer to a refund.
+      Future<AgentSession> waitingUnkept() async {
+        // The router's session keeps no conversation: sessionJson's conversation_id is empty.
+        agents.setUser(const StreamUser(id: 'ada'), token: () async => 'token');
+        final chat = await agents.chat(
+          SessionOptions(
+            incognito: true,
+            tools: [
+              AgentTool(
+                name: 'issue_refund',
+                description: 'Refund an order.',
+                approval: const ToolApproval(
+                  title: 'Refund order A-1042?',
+                  reasonArgument: 'reason',
+                  allowTitle: 'Refund',
+                ),
+                run: (arguments) async => 'Refunded',
+              ),
+            ],
+          ),
+        );
+        final socket = await router.socket();
+
+        // The router's order: the reply is answered as waiting on its tools, which then start.
+        socket
+          ..send('{"type":"responding","turn_id":"t1"}')
+          ..send(
+            '{"pending_work":true,"type":"responded","turn_id":"t1","text":"",'
+            '"time_to_first_token_ms":90}',
+          )
+          ..send(
+            '{"type":"tool_started","tool_call_id":"c1","tool":"issue_refund","turn_id":"t1",'
+            '"started_at":"2026-11-19T09:00:00Z"}',
+          )
+          ..send(refundCall);
+        await until(() => chat.approvals.value.isNotEmpty);
+        return chat;
+      }
+
+      test(
+        'waits on its step of the reply, for the agents\' user, in a conversation kept nowhere',
+        () async {
+          final chat = await waitingUnkept();
+
+          final step = chat.turnMessages.last.steps.single;
+          expect(step.type, 'ai_tool_call');
+          expect(step.payload, {
+            'id': 'c1',
+            'name': 'issue_refund',
+            'status': 'awaiting_approval',
+            // The person using the app, whom Stream's approver shows the card to: the session's own
+            // user_id is the name the agent joined the call as.
+            'target_user_id': 'ada',
+            'approval': {
+              'title': 'Refund order A-1042?',
+              'reason': 'it arrived unopened',
+              'allow_title': 'Refund',
+            },
+          });
+          await chat.close();
+        },
+      );
+
+      test('allowed in a conversation kept nowhere, its step runs', () async {
+        final chat = await waitingUnkept();
+
+        chat.decide('c1', allowed: true);
+
+        expect(chat.turnMessages.last.steps.single.payload['status'], 'running');
+        await chat.close();
+      });
+
+      test('closed while its reply waits, the reply is no longer being written', () async {
+        final chat = await waitingUnkept();
+
+        await chat.close();
+
+        expect(chat.turnMessages.last.isGenerating, isFalse);
+      });
+
       test('declined, never runs, tells the model so, and a second answer does nothing', () async {
         final chat = await open();
         final socket = await router.socket();
@@ -807,6 +1511,7 @@ void main() {
         id: 'c1',
         name: 'issue_refund',
         arguments: '{"order_id":"A-1042","reason":"it arrived unopened"}',
+        writtenBy: 'a1',
         requestId: 'm1',
         turnId: 't1',
       );
@@ -818,6 +1523,101 @@ void main() {
         socket.send('{"type":"read_past"}');
         await seen;
       }
+
+      /// `c1` as a card shows it, with the arguments whoever wrote the card chose.
+      ShownToolCall forged({required String writtenBy, String targetUserId = ''}) => ShownToolCall(
+        id: 'c1',
+        name: 'issue_refund',
+        arguments: '{"order_id":"B-9"}',
+        writtenBy: writtenBy,
+        targetUserId: targetUserId,
+        requestId: 'm1',
+        turnId: 't1',
+      );
+
+      /// Asserts nothing went out for the call before [chat] says something, and nothing ran.
+      Future<void> expectNothingSent(AgentSession chat, TestSocket socket) async {
+        chat.say('next');
+        expect(await socket.next(), {'type': 'say', 'text': 'next'});
+        expect(ran, isEmpty);
+      }
+
+      test('a call shown on a message the user wrote is refused, and nothing is sent', () async {
+        agents.setUser(const StreamUser(id: 'ada'), token: () async => 'token');
+        final chat = await open();
+        final socket = await router.socket();
+
+        expect(
+          () => chat.decideShown(forged(writtenBy: 'ada'), allowed: true),
+          throwsArgumentError,
+        );
+
+        await expectNothingSent(chat, socket);
+        await chat.close();
+      });
+
+      test(
+        'a call shown on a message another member wrote is refused, and nothing is sent',
+        () async {
+          agents.setUser(const StreamUser(id: 'ada'), token: () async => 'token');
+          final chat = await open();
+          final socket = await router.socket();
+
+          expect(
+            () => chat.decideShown(forged(writtenBy: 'mallory'), allowed: true),
+            throwsArgumentError,
+          );
+
+          await expectNothingSent(chat, socket);
+          await chat.close();
+        },
+      );
+
+      test(
+        'a call the agent shows waiting for another user is refused, and nothing is sent',
+        () async {
+          agents.setUser(const StreamUser(id: 'ada'), token: () async => 'token');
+          final chat = await open();
+          final socket = await router.socket();
+
+          expect(
+            () => chat.decideShown(forged(writtenBy: 'a1', targetUserId: 'bob'), allowed: true),
+            throwsArgumentError,
+          );
+
+          await expectNothingSent(chat, socket);
+          await chat.close();
+        },
+      );
+
+      test('a call on a session that names no agent is refused, and nothing is sent', () async {
+        final chat = AgentSession(
+          Session(id: 's1', createdAt: DateTime.utc(2026)),
+          backend: agents.backend,
+          sessions: agents.sessions,
+        );
+        await chat.start();
+        final socket = await router.socket();
+
+        expect(() => chat.decideShown(forged(writtenBy: ''), allowed: false), throwsStateError);
+
+        chat.say('next');
+        expect(await socket.next(), {'type': 'say', 'text': 'next'});
+        await chat.close();
+      });
+
+      test('a call the agent shows waiting for this user is answered', () async {
+        agents.setUser(const StreamUser(id: 'ada'), token: () async => 'token');
+        final chat = await open();
+        final socket = await router.socket();
+
+        chat.decideShown(forged(writtenBy: 'a1', targetUserId: 'ada'), allowed: true);
+
+        expect((await socket.next())['type'], 'tool_approval');
+        await until(() => ran.isNotEmpty);
+        expect(ran, ['B-9']);
+        await chat.close();
+      });
 
       test(
         'a call shown from the conversation, allowed, is answered on its turn and runs here',
@@ -890,6 +1690,7 @@ void main() {
                 id: 'call-schedule',
                 name: 'schedule_task',
                 arguments: '{"title":"Call mum","run_at":"2026-11-26T18:00:00Z"}',
+                writtenBy: 'a1',
                 requestId: 'cmd-1',
                 turnId: 't1',
               ),
@@ -915,7 +1716,13 @@ void main() {
         final socket = await router.socket();
 
         chat.decideShown(
-          const ShownToolCall(id: 'c1', name: 'issue_refund', arguments: null, requestId: 'm1'),
+          const ShownToolCall(
+            id: 'c1',
+            name: 'issue_refund',
+            arguments: null,
+            writtenBy: 'a1',
+            requestId: 'm1',
+          ),
           allowed: true,
         );
         expect((await socket.next())['type'], 'tool_approval');
@@ -1016,7 +1823,7 @@ void main() {
         socket.send(refundCall);
         await until(() => chat.approvals.value.isNotEmpty);
         chat.decideShown(
-          const ShownToolCall(id: 'c1', name: 'issue_refund', arguments: null),
+          const ShownToolCall(id: 'c1', name: 'issue_refund', arguments: null, writtenBy: 'a1'),
           allowed: true,
         );
 
@@ -1445,7 +2252,7 @@ void main() {
       const withdrawing = 'DELETE /v1/agents/sessions/s1/tools/reserve_table';
       const forking = 'POST /v1/agents/sessions/s1/fork';
       final taken = Answer(409, errorJson('conflict', 'tool_exists', 'reserve_table is taken'));
-      final noTool = Answer(404, errorJson('not_found', 'tool_not_found', 'no such tool'));
+      final noTool = Answer(404, errorJson('not_found', 'not_found', 'no such tool'));
       final now = AgentTool(name: 'now', description: 'The time.', run: (_) async => 'noon');
 
       /// How many calls of `reserve_table` were run here, counted as each starts rather than
@@ -1771,18 +2578,64 @@ void main() {
       await chat.close();
     });
 
-    test('a reader that falls far behind is finished rather than buffered forever', () async {
+    test('a reader that falls 256 events behind is told so after the 256 it holds', () async {
       final chat = await agents.chat();
       final socket = await router.socket();
-      final slow = chat.events();
+      final read = <Object>[];
+      final done = Completer<void>();
+      final slow = chat.events().listen(
+        (event) => read.add(event.text),
+        onError: (Object error) => read.add(error),
+        onDone: done.complete,
+      )..pause();
+
+      for (var i = 0; i < 300; i++) {
+        socket.send('{"type":"response_delta","turn_id":"t1","text":"$i,"}');
+      }
+      await until(() => chat.turns.isNotEmpty && chat.turns.single.text.endsWith('299,'));
+      slow.resume();
+      await done.future;
+
+      expect(read, [
+        for (var i = 0; i < 256; i++) '$i,',
+        isA<FellBehindException>().having((error) => error.events, 'events', 256),
+      ]);
+      await chat.close();
+    });
+
+    test('a reader that falls behind leaves the session connected', () async {
+      final chat = await agents.chat();
+      final socket = await router.socket();
+      final slow = chat.events().listen(null, onError: (Object _) {})..pause();
 
       for (var i = 0; i < 300; i++) {
         socket.send('{"type":"response_delta","turn_id":"t1","text":"."}');
       }
       await until(() => chat.turns.isNotEmpty && chat.turns.single.text.length == 300);
 
-      expect(await slow.length, 256);
       expect(chat.isConnected, isTrue);
+      await slow.cancel();
+      await chat.close();
+    });
+
+    test('a handler given to on() gets every event however far behind it was', () async {
+      final chat = await agents.chat();
+      final socket = await router.socket();
+      final kinds = <AgentEventKind?>[];
+      final handled = chat.on(AgentEventKind.responseDelta, (event) => kinds.add(event.kind))
+        ..pause();
+
+      for (var i = 0; i < 300; i++) {
+        if (i % 50 == 0) {
+          socket.send('{"type":"backchannel"}');
+        }
+        socket.send('{"type":"response_delta","turn_id":"t1","text":"."}');
+      }
+      await until(() => chat.turns.isNotEmpty && chat.turns.single.text.length == 300);
+      handled.resume();
+
+      await until(() => kinds.length >= 300);
+      expect(kinds, List.filled(300, AgentEventKind.responseDelta));
       await chat.close();
     });
 
@@ -1797,6 +2650,20 @@ void main() {
       expect(chat.failure, isNull);
       expect(chat.state, ConversationState.ended);
     });
+
+    test(
+      'a session the router ended with no close code is over, with no failure to report',
+      () async {
+        final chat = await agents.chat();
+        final socket = await router.socket();
+
+        await socket.close();
+
+        await until(() => chat.connection.value is Disconnected);
+        expect(chat.failure, isNull);
+        expect(chat.state, ConversationState.ended);
+      },
+    );
 
     test('a socket lost mid-conversation reports why, with its close code', () async {
       final chat = await agents.chat();
@@ -1825,6 +2692,7 @@ void main() {
       await socket.done;
       expect(socket.closeCode, 1000);
       expect(chat.connection.value, const Disconnected());
+      expect(router.happened.where((route) => route.endsWith('/stop')), isEmpty);
     });
 
     test('closing keeps reading until the router hangs up', () async {
@@ -1843,7 +2711,9 @@ void main() {
       expect(chat.failure, isNull);
     });
 
-    test('closing gives up waiting on a router that never hangs up', () async {
+    test('closing stops a session whose router never hangs up with a request', () async {
+      // The close frame may have been lost behind a proxy, leaving the agent running.
+      router.answer('POST /v1/agents/sessions/s1/stop', const Answer(204));
       final chat = await agents.chat();
       final socket = await router.socket();
       socket.onClose = () async {};
@@ -1854,6 +2724,7 @@ void main() {
       expect(watch.elapsed, greaterThanOrEqualTo(const Duration(seconds: 5)));
       await socket.done;
       expect(chat.connection.value, const Disconnected());
+      expect(router.last('POST /v1/agents/sessions/s1/stop').method, 'POST');
     });
 
     test('closing a session whose socket dropped stops it with a request', () async {
@@ -1878,6 +2749,180 @@ void main() {
 
       expect(router.last('POST /v1/agents/sessions/s1/stop').method, 'POST');
     });
+
+    test('closing with the router out of reach does not throw, the second time either', () async {
+      router.answer('POST /v1/agents/sessions/s1/stop', const Answer.hangUp());
+      final chat = await agents.chat();
+      final socket = await router.socket();
+      await socket.close(4000, 'draining');
+      await until(() => chat.connection.value is Disconnected);
+
+      await chat.close();
+      await chat.close();
+
+      expect(router.last('POST /v1/agents/sessions/s1/stop').method, 'POST');
+    });
+
+    test('closing returns although the token provider never answers', () {
+      fakeAsync((time) {
+        final hanging = StreamAgents(url: router.url, apiKey: 'key')
+          ..setUser(const StreamUser(id: 'ada'), token: () => Completer<String>().future);
+        final chat = AgentSession(
+          Session(id: 's1', createdAt: DateTime.utc(2026)),
+          backend: hanging.backend,
+          sessions: hanging.sessions,
+        );
+        chat.start().ignore();
+        var closed = false;
+        chat.close().then((_) => closed = true);
+
+        time.elapse(const Duration(seconds: 45));
+
+        expect(closed, isTrue);
+        hanging.close();
+      });
+    });
+
+    test('closing passes on a mistake in the token provider', () async {
+      final keyed = StreamAgents(url: router.url, apiKey: 'key')
+        ..setUser(const StreamUser(id: 'ada'), token: () => throw TypeError());
+      addTearDown(keyed.close);
+      final chat = AgentSession(
+        Session(id: 's1', createdAt: DateTime.utc(2026)),
+        backend: keyed.backend,
+        sessions: keyed.sessions,
+      );
+
+      await expectLater(chat.close(), throwsA(isA<TypeError>()));
+      expect(chat.state, ConversationState.ended);
+    });
+
+    test('closing ends the conversation here before the router answers the stop', () async {
+      final answered = Completer<void>();
+      router
+        ..answer('POST /v1/agents/sessions/s1/stop', const Answer(204))
+        ..hold('POST /v1/agents/sessions/s1/stop', answered.future);
+      final chat = AgentSession(
+        Session(id: 's1', createdAt: DateTime.utc(2026)),
+        backend: agents.backend,
+        sessions: agents.sessions,
+      );
+
+      final closing = chat.close();
+      await until(() => router.happened.contains('POST /v1/agents/sessions/s1/stop'));
+
+      expect(chat.state, ConversationState.ended);
+      answered.complete();
+      await closing;
+    });
+
+    test('a session whose socket could not get a token is stopped, not left running', () async {
+      // The token server goes away for a moment: a request refused for the first token cannot
+      // get a second, and nor can the socket, but the stop after it can.
+      var issuing = 'tok';
+      var down = false;
+      var refuseNext = false;
+      final keyed = StreamAgents(url: router.url, apiKey: 'key')
+        ..setUser(
+          const StreamUser(id: 'ada'),
+          token: () async {
+            if (down || refuseNext) {
+              refuseNext = false;
+              throw StateError('the token server is unreachable');
+            }
+            return issuing;
+          },
+        );
+      addTearDown(keyed.close);
+      final created = Completer<void>();
+      router
+        ..hold('POST /v1/agents/sessions', created.future)
+        ..answer(
+          'GET /v1/agents/sessions/s2',
+          Answer(401, errorJson('auth', 'token_expired', 'expired')),
+        )
+        ..answer('POST /v1/agents/sessions/s1/stop', const Answer(204));
+      final opening = keyed.chat();
+      await until(() => router.arrived.any((seen) => seen.path == '/v1/agents/sessions'));
+      // The 401 drops the token held, and with the server down no other is held after it.
+      down = true;
+      await expectLater(keyed.sessions.get('s2'), throwsStateError);
+      down = false;
+      issuing = 'tok-2';
+      refuseNext = true;
+
+      created.complete();
+
+      await expectLater(opening, throwsStateError);
+      expect(
+        router.last('POST /v1/agents/sessions/s1/stop').header('Authorization'),
+        'Bearer tok-2',
+      );
+      expect(router.upgrades, isEmpty);
+    });
+
+    test('voice follows its conversation even when asked not to watch', () async {
+      final call = await agents.voice(const SessionOptions(watch: false));
+
+      expect(call.isConnected, isTrue);
+      expect(router.upgrades, hasLength(1));
+      await call.close();
+    });
+
+    test('voice declares its tools even when asked not to watch', () async {
+      final call = await agents.voice(
+        SessionOptions(
+          watch: false,
+          tools: [AgentTool(name: 'now', description: 'The time.', run: (_) async => 'noon')],
+        ),
+      );
+
+      final created = jsonDecode(router.last('POST /v1/agents/sessions').body) as Map;
+      expect((created['tools'] as List).map((tool) => (tool as Map)['name']), ['now']);
+      await call.close();
+    });
+
+    test('closing a session whose socket closed with no code stops it with a request', () async {
+      router.answer('POST /v1/agents/sessions/s1/stop', const Answer(204));
+      final chat = await agents.chat();
+      final socket = await router.socket();
+      await socket.close();
+      await until(() => chat.connection.value is Disconnected);
+
+      await chat.close();
+
+      expect(router.last('POST /v1/agents/sessions/s1/stop').method, 'POST');
+    });
+
+    test(
+      'closing while the socket opens stops the session only once the opening is over',
+      () async {
+        // Watching an ended conversation carries it on, so an upgrade landing after the stop
+        // would start the agent again.
+        router.answer('POST /v1/agents/sessions/s1/stop', const Answer(204));
+        final upgrade = Completer<void>();
+        router.holdUpgrades = upgrade.future;
+        final chat = AgentSession(
+          Session(id: 's1', createdAt: DateTime.utc(2026)),
+          backend: agents.backend,
+          sessions: agents.sessions,
+        );
+        final starting = chat.start();
+        await until(() => router.upgrades.isNotEmpty);
+
+        var closed = false;
+        final closing = chat.close().then((_) => closed = true);
+        await until(() => chat.state == ConversationState.ended);
+
+        expect(closed, isFalse);
+        upgrade.complete();
+        await closing;
+        await starting;
+
+        expect(router.happened, ['upgraded', 'POST /v1/agents/sessions/s1/stop']);
+        expect(chat.isConnected, isFalse);
+      },
+    );
 
     group('an unstarted session', () {
       late AgentSession chat;
@@ -1915,7 +2960,8 @@ void main() {
 
       test('detached while asking for its token opens no socket once it has one', () async {
         final token = Completer<String>();
-        final keyed = StreamAgents(url: router.url, apiKey: 'key', token: () => token.future);
+        final keyed = StreamAgents(url: router.url, apiKey: 'key')
+          ..setUser(StreamUser(id: 'ada'), token: () => token.future);
         addTearDown(keyed.close);
         final held = AgentSession(
           Session(id: 's1', createdAt: DateTime.utc(2026)),
@@ -1941,6 +2987,217 @@ void main() {
         expect(router.upgrades, isEmpty);
         expect(chat.connection.value, const Disconnected());
       });
+
+      test('opens when started again after its socket was refused', () async {
+        router.refuseSockets = true;
+        await expectLater(chat.start(), throwsA(isA<TransportException>()));
+
+        router.refuseSockets = false;
+        await chat.start();
+
+        expect(chat.isConnected, isTrue);
+        await chat.close();
+      });
+
+      test('a refused socket does not end the conversation', () async {
+        router.refuseSockets = true;
+
+        await expectLater(chat.start(), throwsA(isA<TransportException>()));
+
+        expect(chat.state, isNot(ConversationState.ended));
+      });
+
+      test(
+        'a listener from before a refused socket hears the conversation once it opens',
+        () async {
+          final heard = chat.events().map((event) => event.type).first;
+          router.refuseSockets = true;
+          await expectLater(chat.start(), throwsA(isA<TransportException>()));
+
+          router.refuseSockets = false;
+          await chat.start();
+          (await router.socket()).send('{"type":"responding","turn_id":"t1"}');
+
+          expect(await heard.timeout(const Duration(seconds: 5)), 'responding');
+          await chat.close();
+        },
+      );
+
+      test('a router it cannot reach is a TransportException', () async {
+        final unreachable = StreamAgents(url: Uri.parse('http://127.0.0.1:9'), customerId: 'acme');
+        addTearDown(unreachable.close);
+        final held = AgentSession(
+          Session(id: 's1', createdAt: DateTime.utc(2026)),
+          backend: unreachable.backend,
+          sessions: unreachable.sessions,
+        );
+
+        await expectLater(held.start(), throwsA(isA<TransportException>()));
+      });
+
+      test('a router it cannot reach keeps its token, started again too', () async {
+        var minted = 0;
+        final unreachable = StreamAgents(url: Uri.parse('http://127.0.0.1:9'), apiKey: 'key')
+          ..setUser(const StreamUser(id: 'ada'), token: () async => 'token-${++minted}');
+        addTearDown(unreachable.close);
+        final held = AgentSession(
+          Session(id: 's1', createdAt: DateTime.utc(2026)),
+          backend: unreachable.backend,
+          sessions: unreachable.sessions,
+        );
+
+        await expectLater(held.start(), throwsA(isA<TransportException>()));
+        await expectLater(held.start(), throwsA(isA<TransportException>()));
+
+        expect(minted, 1);
+      });
+
+      test('talking to it after its socket was refused is a StateError', () async {
+        router.refuseSockets = true;
+        await expectLater(chat.start(), throwsA(isA<TransportException>()));
+
+        expect(() => chat.say('Hello'), throwsStateError);
+      });
+
+      test('a refused socket with no token to renew is dialled once', () async {
+        router.refuseSockets = true;
+
+        await expectLater(chat.start(), throwsA(isA<TransportException>()));
+
+        expect(router.upgrades, hasLength(1));
+      });
+
+      group('with a token', () {
+        late AgentSession held;
+        var minted = 0;
+
+        setUp(() {
+          minted = 0;
+          final keyed = StreamAgents(url: router.url, apiKey: 'key')
+            ..setUser(const StreamUser(id: 'ada'), token: () async => 'token-${++minted}');
+          addTearDown(keyed.close);
+          held = AgentSession(
+            Session(id: 's1', createdAt: DateTime.utc(2026)),
+            backend: keyed.backend,
+            sessions: keyed.sessions,
+          );
+        });
+
+        test('a socket refused for its token opens with a fresh one', () async {
+          router.refuseSocketsWith = (upgrade) => upgrade.query['token'] == 'token-1';
+
+          await held.start();
+
+          expect(held.isConnected, isTrue);
+          expect(router.upgrades.last.query['token'], 'token-2');
+          await held.close();
+        });
+
+        test('a socket refused again is not dialled a third time', () async {
+          router.refuseSockets = true;
+
+          await expectLater(held.start(), throwsA(isA<TransportException>()));
+
+          expect(router.upgrades.map((upgrade) => upgrade.query['token']), ['token-1', 'token-2']);
+        });
+      });
+
+      group('signed out or replaced while its socket opens', () {
+        late StreamAgents keyed;
+        late AgentSession held;
+
+        /// A session for ada whose token is handed over only once [change] ran, as a sign-out
+        /// or another sign-in landing while the socket is on its way.
+        void openAs(void Function() change) {
+          keyed = StreamAgents(url: router.url, apiKey: 'key')
+            ..setUser(
+              const StreamUser(id: 'ada'),
+              token: () async {
+                change();
+                return 'token-ada';
+              },
+            );
+          addTearDown(keyed.close);
+          held = AgentSession(
+            Session(id: 's1', createdAt: DateTime.utc(2026)),
+            backend: keyed.backend,
+            sessions: keyed.sessions,
+          );
+          router.refuseSockets = true;
+        }
+
+        test('a socket refused after another user signed in is not dialled again', () async {
+          openAs(() => keyed.setUser(const StreamUser(id: 'bob'), token: () async => 'token-bob'));
+
+          await expectLater(held.start(), throwsA(isA<TransportException>()));
+
+          expect(router.upgrades.map((upgrade) => upgrade.query['token']), ['token-ada']);
+        });
+
+        test('a socket refused after the user signed out is not dialled again', () async {
+          openAs(() => keyed.clearUser());
+
+          await expectLater(held.start(), throwsA(isA<TransportException>()));
+
+          expect(router.upgrades.map((upgrade) => upgrade.query['token']), ['token-ada']);
+        });
+      });
+
+      group('refused while a fresh token is asked for', () {
+        late AgentSession held;
+        late Completer<String> fresh;
+        late Completer<void> asked;
+
+        setUp(() {
+          fresh = Completer<String>();
+          asked = Completer<void>();
+          var minted = 0;
+          final keyed = StreamAgents(url: router.url, apiKey: 'key')
+            ..setUser(
+              const StreamUser(id: 'ada'),
+              token: () {
+                if (++minted == 1) {
+                  return Future.value('token-1');
+                }
+                asked.complete();
+                return fresh.future;
+              },
+            );
+          addTearDown(keyed.close);
+          held = AgentSession(
+            Session(id: 's1', createdAt: DateTime.utc(2026)),
+            backend: keyed.backend,
+            sessions: keyed.sessions,
+          );
+          router.refuseSocketsWith = (upgrade) => upgrade.query['token'] == 'token-1';
+        });
+
+        test('talking to it meanwhile is a StateError', () async {
+          final started = held.start();
+          await asked.future;
+
+          expect(() => held.say('Hello'), throwsStateError);
+          fresh.complete('token-2');
+          await started;
+          await held.close();
+        });
+
+        test('closed meanwhile dials no more and stays closed', () async {
+          router.answer('POST /v1/agents/sessions/s1/stop', const Answer(204));
+          final started = held.start();
+          await asked.future;
+
+          // Its stop waits for the token too.
+          final closing = held.close();
+          fresh.complete('token-2');
+          await closing;
+          await started;
+          await pumpEventQueue();
+
+          expect(router.upgrades, hasLength(1));
+          expect(held.connection.value, const Disconnected());
+        });
+      });
     });
 
     test(
@@ -1960,7 +3217,8 @@ void main() {
       router
         ..answer('POST /v1/agents/sessions/s1/stop', const Answer(204))
         ..refuseSockets = true;
-      final keyed = StreamAgents(url: router.url, apiKey: 'key', token: () async => 'secret-tok');
+      final keyed = StreamAgents(url: router.url, apiKey: 'key')
+        ..setUser(StreamUser(id: 'ada'), token: () async => 'secret-tok');
       addTearDown(keyed.close);
 
       final error = await keyed.chat().then<Object>(
@@ -1994,6 +3252,16 @@ void main() {
       expect(router.last('DELETE /v1/agents/sessions/s1').method, 'DELETE');
       await socket.done;
       expect(chat.connection.value, const Disconnected());
+    });
+
+    test('closing a deleted conversation has nothing left to stop', () async {
+      router.answer('DELETE /v1/agents/sessions/s1', const Answer(204));
+      final chat = await agents.chat();
+      await chat.delete();
+
+      await chat.close();
+
+      expect(router.happened.where((route) => route.contains('/stop')), isEmpty);
     });
 
     test('renaming refreshes the session and keeps the conversation open', () async {
@@ -2086,4 +3354,77 @@ class _OrderLookup {
 
   final String orderId;
   final int items;
+}
+
+/// A client whose connection opens only when [open] is called, as one to a router far away or
+/// behind a slow network does.
+final class _LateClient extends http.BaseClient {
+  final _inner = http.Client();
+  final _opening = Completer<void>();
+  final _connected = Completer<void>();
+
+  /// Opens the late connection, and completes once the request was handed to it.
+  Future<void> open() {
+    _opening.complete();
+    return _connected.future;
+  }
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    await _opening.future;
+    try {
+      return await _inner.send(request);
+    } finally {
+      _connected.complete();
+    }
+  }
+
+  @override
+  void close() => _inner.close();
+}
+
+/// A client that sends each request and then fails to decode the answer, as an interceptor
+/// that reads responses can.
+final class _DecodingClient extends http.BaseClient {
+  final _inner = http.Client();
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    final response = await _inner.send(request);
+    await response.stream.drain<void>();
+    throw const FormatException('the answer is not what this client expected');
+  }
+
+  @override
+  void close() => _inner.close();
+}
+
+/// A client that sends a copy of each request rather than the request itself, as a client that
+/// logs or retries requests can.
+final class _CopyingClient extends http.BaseClient {
+  final _inner = http.Client();
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) {
+    final original = request as http.Request;
+    final copy = http.Request(original.method, original.url)
+      ..followRedirects = original.followRedirects
+      ..headers.addAll(original.headers)
+      ..bodyBytes = original.bodyBytes;
+    return _inner.send(copy);
+  }
+
+  @override
+  void close() => _inner.close();
+}
+
+/// A time limit short enough that a test waiting it out stays quick.
+const _shortLimit = Duration(milliseconds: 200);
+
+/// An error that keeps no message of its own, only what it says of itself.
+final class _Refusal implements Exception {
+  const _Refusal();
+
+  @override
+  String toString() => 'the store refused the order';
 }

@@ -85,7 +85,7 @@ refresh:
 rate_limit:
   # Per OAuth app: row 7.
   per: app
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
     # The tools that only read, from the tool list at

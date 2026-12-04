@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -23,16 +22,15 @@ class AgentSessions {
   const AgentSessions();
 
   /// Carries on the conversation [sessionId], or starts a session for a new one.
+  ///
+  /// One carried on comes back before its socket opens, which [AgentSession.start] does: the
+  /// router carries an ended conversation on first, which takes seconds, and its channel is
+  /// read meanwhile.
   Future<AgentSession> start(String? sessionId) => sessionId != null
-      ? Assistant.agents.attach(sessionId, tools: Assistant.tools)
+      ? Assistant.agents.attach(sessionId, tools: Assistant.tools, start: false)
       : Assistant.agents
             .agent(Assistant.agentName)
-            .chat(
-              SessionOptions(
-                tools: Assistant.tools,
-                returnUrl: Assistant.returnUrl,
-              ),
-            );
+            .chat(SessionOptions(tools: Assistant.tools, returnUrl: Assistant.returnUrl));
 
   /// The channel [session] is kept in, watched with its latest [pageSize] messages.
   Future<stream.Channel> channel(AgentSession session, {required int pageSize}) async {
@@ -74,6 +72,13 @@ class AgentChat with AIConversationTransport<AgentMessage> {
   /// The session, once the conversation has one.
   AgentSession? get session => _session;
   AgentSession? _session;
+
+  /// Whether a carried-on conversation's messages are still being read.
+  ///
+  /// The screen waits on it rather than greeting a new conversation. It turns false once the
+  /// messages are shown, or once they could not be read.
+  ValueListenable<bool> get isReading => _isReading;
+  late final _isReading = ValueNotifier(sessionId != null);
 
   /// The session once something was asked in it or said on its call, which a new conversation
   /// joins the list with. Null until then.
@@ -139,6 +144,7 @@ class AgentChat with AIConversationTransport<AgentMessage> {
   AIConversationFeed<AgentMessage>? _feed;
   stream.Channel? _channel;
   final _subscriptions = <StreamSubscription<Object?>>[];
+  final _channelSubscriptions = <StreamSubscription<Object?>>[];
 
   /// The session being opened, so asking while it opens waits for it rather than opening a
   /// second one.
@@ -232,22 +238,39 @@ class AgentChat with AIConversationTransport<AgentMessage> {
 
   /// Carries on the conversation's session, or starts one for a new conversation, and opens
   /// its channel.
+  ///
+  /// A carried-on conversation shows from its channel while its socket opens. If the socket
+  /// cannot open, the messages stay shown, the session is left running, and opening again
+  /// attaches again.
   Future<AgentSession> _start() async {
-    AgentSession? session;
     try {
-      session = await _sessions.start(sessionId);
-      final channel = await _sessions.channel(session, pageSize: _pageSize);
+      final session = await _sessions.start(sessionId);
+      // `ignore` keeps a refusal before the channel is read from going uncaught; awaited below.
+      final watching = sessionId != null ? (session.start()..ignore()) : null;
+      final stream.Channel channel;
+      try {
+        channel = await _sessions.channel(session, pageSize: _pageSize);
+      } on Object {
+        // A session that opened but whose channel did not is let go of, and a new one deleted,
+        // so asking again does not leave another socket open and another conversation listed.
+        unawaited(_discard(session));
+        rethrow;
+      }
       _channel = channel;
       _hasOlderMessages = (channel.state?.messages.length ?? 0) >= _pageSize;
-      _follow(session, channel);
+      _read(channel);
+      _publish();
+      _isReading.value = false;
+      await watching;
+      _follow(session);
       _session = session;
       _publish();
+      // A card shown while the socket opened brings its tool now.
+      _updateTool();
       return session;
-    } on Object {
-      // A session that opened but whose channel did not is let go of, and a new one deleted,
-      // so asking again does not leave another socket open and another conversation listed.
-      if (session != null) unawaited(_discard(session));
-      rethrow;
+    } finally {
+      // Also when it could not be opened, so the screen says why rather than waiting.
+      _isReading.value = false;
     }
   }
 
@@ -265,8 +288,14 @@ class AgentChat with AIConversationTransport<AgentMessage> {
     }
   }
 
-  void _follow(AgentSession session, stream.Channel channel) {
-    _subscriptions
+  /// Follows what arrives in [channel], from the moment it is read: also while the socket
+  /// opens, and after it could not. Reading it again, as opening again does, follows it once.
+  void _read(stream.Channel channel) {
+    for (final subscription in _channelSubscriptions) {
+      unawaited(subscription.cancel());
+    }
+    _channelSubscriptions
+      ..clear()
       ..add(channel.state!.messagesStream.listen((_) => _publish()))
       // The client's events rather than the channel's list: the list can fold several live
       // updates into one, and each update carries its own window of the reply's thinking.
@@ -276,11 +305,20 @@ class AgentChat with AIConversationTransport<AgentMessage> {
           final message = event.message;
           if (event.cid == channel.cid && message != null && _readReasoning(message)) _publish();
         }),
-      )
+      );
+  }
+
+  void _follow(AgentSession session) {
+    _subscriptions
       ..add(session.conversation.stream.listen((_) => _sessionChanged(session)))
       ..add(session.connection.stream.listen((_) => _sessionChanged(session)))
       // A reply that fails ends with nothing written in the channel: only the socket says so.
-      ..add(session.events().listen((event) => _report(event, session)));
+      ..add(
+        session.events().listen(
+          (event) => _report(event, session),
+          onError: (Object error) => debugPrint('Reading the session failed: $error'),
+        ),
+      );
     _sessionChanged(session);
   }
 
@@ -489,14 +527,15 @@ class AgentChat with AIConversationTransport<AgentMessage> {
   /// one of Juno's scheduling tools, never reaches the session's socket, and nor does one a card
   /// restored from the channel shows after the conversation was carried on or the app
   /// restarted. So the answer carries what the reply shows of the call, and the request and
-  /// turn the reply was written for. Only a call whose step still waits for the person is
-  /// answered: one answered elsewhere is not run here.
+  /// turn the reply was written for. Only a call the agent's own reply shows still waiting for
+  /// this person is answered: one answered elsewhere is not run here, and a card another member
+  /// posted never supplies the arguments.
   ///
   /// Throws a [StateError] when no loaded reply shows the call waiting and the session holds
   /// none by its id, so the card can be answered again.
   Future<void> decide(AIToolCallPart call, {required bool allowed}) async {
     final session = await open();
-    final shown = shownCall(_channel?.state?.messages ?? const [], call.id);
+    final shown = session.shownToolCall(_channel?.state?.messages ?? const [], call.id);
     if (shown != null) {
       session.decideShown(shown, allowed: allowed);
       return;
@@ -505,43 +544,6 @@ class AgentChat with AIConversationTransport<AgentMessage> {
       throw StateError('This question is no longer waiting for an answer.');
     }
     session.decide(call.id, allowed: allowed);
-  }
-
-  /// The call [id] as the latest of [messages] that shows it waiting for the person has it: its
-  /// `ai_tool_call` step, and the request and turn the router wrote the reply for
-  /// (`support_runtime`). Null when no message shows it waiting, such as once it was answered.
-  static ShownToolCall? shownCall(List<stream.Message> messages, String id) {
-    for (final message in messages.reversed) {
-      for (final attachment in message.attachments) {
-        // The step's own id, as [AgentReply.steps] reads it.
-        final step = {'id': attachment.id, ...attachment.extraData};
-        if (attachment.rawType != 'ai_tool_call' ||
-            step['id'] != id ||
-            step['status'] != 'awaiting_approval') {
-          continue;
-        }
-        final runtime = message.extraData['support_runtime'];
-        return ShownToolCall(
-          id: id,
-          name: step['name'] is String ? step['name'] as String : '',
-          // Kept as JSON on the step, and left off one too long to show.
-          arguments: switch (step['arguments']) {
-            null => null,
-            final String json => json,
-            final Object value => jsonEncode(value),
-          },
-          requestId: switch (runtime) {
-            {'command_id': final String id} => id,
-            _ => '',
-          },
-          turnId: switch (runtime) {
-            {'turn_id': final String id} => id,
-            _ => '',
-          },
-        );
-      }
-    }
-    return null;
   }
 
   /// Offers [tables] from the seat selector of reply [offer], or its newer version, which the
@@ -660,7 +662,7 @@ class AgentChat with AIConversationTransport<AgentMessage> {
         // Let go of already.
       }
     }
-    for (final subscription in _subscriptions) {
+    for (final subscription in [..._subscriptions, ..._channelSubscriptions]) {
       unawaited(subscription.cancel());
     }
     // Let go of before the session closes, which can take seconds: the client keeps a watched
@@ -688,6 +690,7 @@ class AgentChat with AIConversationTransport<AgentMessage> {
     ui.dispose();
     _reservations.dispose();
     _usedSessionId.dispose();
+    _isReading.dispose();
     _sessionFailure.dispose();
     _failure.dispose();
   }

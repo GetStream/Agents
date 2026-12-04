@@ -4,6 +4,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -66,6 +67,22 @@ func (s *SessionVerbsSuite) TestAModelOfTheCustomersOwnThatCannotBeReadIsAnInter
 		s.Contains(string(body), `"code":"internal_error"`, path)
 		s.NotContains(string(body), "store:", path)
 		s.NotContains(string(body), "deadline", path)
+	}
+}
+
+func (s *SessionVerbsSuite) TestAModelThatFailsTheTestRequestGetsAFixedMessage() {
+	opened := s.serverClient.createSession(textSession(nil))
+	for _, path := range []string{"/settings", ""} {
+		status, body := s.serverClient.call(http.MethodPatch, "/v1/agents/sessions/"+opened.Id+path,
+			SessionSettingsRequest{Llm: pointerTo("failing/failing-model")})
+
+		s.Equal(http.StatusBadRequest, status, path)
+		var answered ErrorResponse
+		s.Require().NoError(json.Unmarshal(body, &answered), path)
+		s.Equal("invalid_request", answered.Error.Code, path)
+		s.Equal(`the model "failing/failing-model" cannot answer`, answered.Error.Message, path)
+		s.NotContains(string(body), "the provider is down", path)
+		s.NotContains(string(body), "agent:", path)
 	}
 }
 

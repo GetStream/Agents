@@ -20,10 +20,7 @@ var errNoRouterConfigs = notConfigured("router configs are not available: no dat
 
 // errUnknownRouterConfig is what a caller is told about a config that is not theirs, which is
 // the same thing they are told about one that never existed.
-var errUnknownRouterConfig = APIError{
-	Type: ErrorTypeNotFound, Code: codeRouterConfigNotFound,
-	Message: "no such router config",
-}
+var errUnknownRouterConfig = notFound("no such router config")
 
 // errRouterNameTaken is a create or a rename to a name another of the customer's router
 // configs has.
@@ -190,6 +187,21 @@ func (s *Server) routerConfigComplaint(request RouterConfigRequest) (string, boo
 	}
 	if request.Stt != nil && request.Stt.Keyterms != nil && len(*request.Stt.Keyterms) > stt.MaxKeyterms {
 		return fmt.Sprintf("a config may name at most %d keyterms", stt.MaxKeyterms), false
+	}
+	// Routing refuses a priority list that is too long, so a config holding one would fail every request.
+	for _, block := range []struct {
+		name      string
+		providers []string
+	}{
+		{"stt", sttOptionsOf(request.Stt).Providers},
+		{"tts", ttsOptionsOf(request.Tts).Providers},
+		{"sts", stsOptionsOf(request.Sts).Providers},
+		{"llm", llmOptionsOf(request.Llm).Providers},
+		{"search", searchOptionsOf(request.Search).Providers},
+	} {
+		if err := routing.CheckPriorityList(block.providers); err != nil {
+			return block.name + "." + err.Error(), false
+		}
 	}
 
 	held := sttOptionsOf(request.Stt)

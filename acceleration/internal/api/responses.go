@@ -179,6 +179,10 @@ func (s *Server) createResponse(ctx context.Context, request *createResponseRequ
 		if _, local := errors.AsType[*fs.PathError](err); local {
 			return nil, err
 		}
+		if errors.Is(err, video.ErrDecode) {
+			recordFailure(ctx, err, "")
+			return nil, invalidRequest(fmt.Sprintf("video %d could not be read", index+1))
+		}
 		if err != nil {
 			return nil, invalidRequest(err.Error())
 		}
@@ -299,7 +303,7 @@ func refusedResponse(err error) error {
 		return notConfigured(agent.ErrCannotSeeImages.Error())
 	case errors.Is(err, agent.ErrNoRoomForDocument):
 		return documentTooLarge("the conversation has no room left for the file: another was sent at the same time")
-	case callerMistake(err):
+	case session.CallerMistake(err):
 		return invalidRequest(err.Error())
 	default:
 		return err

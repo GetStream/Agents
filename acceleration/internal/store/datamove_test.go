@@ -820,6 +820,71 @@ func (s *DataMoveSuite) TestAnImportCannotOverwriteAnotherCustomersRow() {
 	s.Equal("resident", owner)
 }
 
+// A refused import reads the row it would replace only among the importer's own rows: another
+// customer's row of that id is not forgotten under the importer's cached names.
+func (s *DataMoveSuite) TestAnImportOverAnotherCustomersIdKeepsTheImportersCachedConfig() {
+	destination := s.cachedDestination()
+	app := "moved-" + newID()
+	s.seedAgentConfig(s.source, "acme", "greeter")
+	s.moveTo(destination, "acme", app)
+	_, err := destination.AgentConfigs.GetByName(s.ctx, app, "greeter")
+	s.Require().NoError(err)
+	theirs := newID()
+	_, err = destination.GlobalDB().ExecContext(s.ctx,
+		"INSERT INTO agent_configs (id, customer_id, name, instructions) VALUES (?, ?, 'greeter', 'be brief')",
+		theirs, "resident-"+newID())
+	s.Require().NoError(err)
+	imported := s.export("acme").of("agent_configs")[0]
+	imported["id"], imported["name"] = theirs, "other"
+	row, err := json.Marshal(imported)
+	s.Require().NoError(err)
+
+	err = destination.ImportRow(s.ctx, app, "agent_configs", row)
+
+	s.Require().ErrorIs(err, ErrAnotherCustomersRow)
+	// Only the cache can still serve it once its row is gone.
+	_, err = destination.GlobalDB().ExecContext(s.ctx, "DELETE FROM agent_configs WHERE customer_id = ?", app)
+	s.Require().NoError(err)
+	_, err = destination.AgentConfigs.GetByName(s.ctx, app, "greeter")
+	s.NoError(err, "the importer's own config is still served from the cache")
+}
+
+// cachedRow must carry every column cachedKeys reads, so a write that reads
+// back only cachedRow forgets the same keys as one that reads the whole row.
+func (s *DataMoveSuite) TestTheCachedPartOfARowNamesTheSameKeysAsTheWholeRow() {
+	customer := "part-" + newID()
+	config := s.seedAgentConfig(s.source, customer, "greeter")
+	s.seedVoice(s.source, customer, "narrator")
+	_, err := s.source.GlobalDB().ExecContext(s.ctx,
+		"INSERT INTO router_configs (id, customer_id, name) VALUES (?, ?, 'fast')", newID(), customer)
+	s.Require().NoError(err)
+	_, err = s.source.GlobalDB().ExecContext(s.ctx,
+		"INSERT INTO skills (id, customer_id, config_id, name, description, instructions) VALUES (?, ?, ?, 'greet', 'greets', 'wave')",
+		newID(), customer, config)
+	s.Require().NoError(err)
+	for _, table := range []string{"agent_configs", "router_configs", "skills", "voices"} {
+		var part, whole []byte
+		s.Require().NoError(s.source.GlobalDB().QueryRowContext(s.ctx, fmt.Sprintf(
+			"SELECT %s, to_jsonb(t) FROM %s AS t WHERE t.customer_id = ?", cachedRow(table, "t"), table), customer).Scan(&part, &whole))
+		s.Equal(cachedKeys(customer, table, whole), cachedKeys(customer, table, part), table)
+	}
+}
+
+// A voice with a binding names the binding's key in the cached part of its row, so a
+// write that forgets the cached keys of a voice forgets its binding too.
+func (s *DataMoveSuite) TestTheCachedPartOfAVoiceNamesItsBindings() {
+	customer := "part-" + newID()
+	voice := s.seedVoice(s.source, customer, "narrator")
+	_, err := s.source.GlobalDB().ExecContext(s.ctx,
+		"INSERT INTO voice_bindings (id, voice_id, provider, external_id, state) VALUES (?, ?, 'elevenlabs', 'x', 'ready')",
+		newID(), voice)
+	s.Require().NoError(err)
+	var part []byte
+	s.Require().NoError(s.source.GlobalDB().QueryRowContext(s.ctx, fmt.Sprintf(
+		"SELECT %s FROM voices AS t WHERE t.id = ?", cachedRow("voices", "t")), voice).Scan(&part))
+	s.Contains(cachedKeys(customer, "voices", part), voiceBindingKey(customer, voice, "elevenlabs"))
+}
+
 func (s *DataMoveSuite) TestARefusedRowIsNamedByEveryColumnOfItsKey() {
 	session := AgentSession{ID: "session-1", CustomerID: "acme", State: SessionClosed}
 	s.Require().NoError(session.Validate())
@@ -6428,6 +6493,39 @@ func (s *DataMoveSuite) TestAnImportSkipsTheRowsOfARetiredTable() {
 	s.False(present)
 	s.ErrorContains(s.destination.ImportRow(s.ctx, "moved", "no_such_table", connection), "is not a table an export carries",
 		"only the retired tables are skipped")
+}
+
+// An export carries no tag rollup rows: the tables are to be dropped, and a router whose
+// move list names a dropped table fails to start.
+func (s *DataMoveSuite) TestAnExportCarriesNoTagRollupRows() {
+	s.execute(s.source.ShardDB(), "TRUNCATE stats_tags_hourly, stats_tags_daily")
+	_, err := s.source.ShardDB().ExecContext(s.ctx, `INSERT INTO stats_tags_hourly
+		(modality, customer_id, tag_key, tag_value, bucket, audio_ms_total, characters_total, input_tokens_total,
+		 cached_input_tokens_total, output_tokens_total, cost_micros_total, request_count, error_count)
+		VALUES ('llm', 'acme', 'project', 'support', '2026-01-01 00:00:00+00', 0, 0, 0, 0, 0, 0, 3, 0)`)
+	s.Require().NoError(err)
+
+	s.Empty(s.export("acme").of("stats_tags_hourly"))
+}
+
+// Catches an import of an older export that fails or writes a table nothing reads.
+func (s *DataMoveSuite) TestAnImportSkipsTheTagRollupsAnOlderExportCarries() {
+	s.execute(s.destination.ShardDB(), "TRUNCATE stats_tags_hourly, stats_tags_daily")
+	key := json.RawMessage(`{"modality": "llm", "customer_id": "acme", "tag_key": "project", "tag_value": "support", "bucket": "2026-01-01T00:00:00Z"}`)
+	row := json.RawMessage(`{"modality": "llm", "customer_id": "acme", "tag_key": "project", "tag_value": "support", "bucket": "2026-01-01T00:00:00Z",
+		"audio_ms_total": 0, "characters_total": 0, "input_tokens_total": 0, "cached_input_tokens_total": 0, "output_tokens_total": 0,
+		"images_total": 0, "cost_micros_total": 0, "request_count": 3, "error_count": 0}`)
+	s.Require().NoError(s.destination.ImportRow(s.ctx, "moved", "stats_tags_hourly", row))
+	s.Require().NoError(s.destination.ApplyChanges(s.ctx, "moved", []DataChange{
+		{Seq: 1, Table: "stats_tags_daily", Op: ChangeInsert, At: time.Now(), Key: key, Payload: row},
+		{Seq: 2, Table: "stats_tags_daily", Op: ChangeDelete, At: time.Now(), Key: key},
+	}))
+
+	for _, table := range []string{"stats_tags_hourly", "stats_tags_daily"} {
+		count, err := s.destination.ShardDB().NewSelect().Table(table).Where("customer_id = ?", "moved").Count(s.ctx)
+		s.Require().NoError(err)
+		s.Zero(count, table)
+	}
 }
 
 // importAsOlder copies everything a customer has to the other deployment as an export from an

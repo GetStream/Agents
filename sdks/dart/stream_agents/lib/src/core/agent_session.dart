@@ -17,9 +17,9 @@ import 'tools.dart';
 
 /// How many events are held for one caller of [AgentSession.events] who is not reading them.
 ///
-/// Past this that caller's stream is finished rather than the socket stalled or events
-/// dropped without a word. Nothing is lost by it: the transcript and tool calls are handled
-/// by the session, not by whoever is reading events.
+/// Past this that caller's stream ends with a [FellBehindException] rather than the socket
+/// stalled or events dropped without a word. Nothing is lost by it: the transcript and tool
+/// calls are handled by the session, not by whoever is reading events.
 const _bufferedEvents = 256;
 
 /// A picture for the agent: a JPEG, and when the camera took it.
@@ -67,12 +67,12 @@ final class Disconnected extends Connection {
 /// Tool calls are answered in that loop too, so answering one never depends on anybody
 /// listening to anything.
 final class AgentSession {
+  @internal
   AgentSession(
     Session session, {
     required this._backend,
     required this._sessions,
     List<AgentTool> tools = const [],
-    this.interim = false,
     this._watch = true,
   }) : _session = session,
        _tools = {for (final tool in tools.reversed) tool.name: tool};
@@ -87,11 +87,9 @@ final class AgentSession {
   /// Asking the agent something, this conversation's turns as the router wrote them down,
   /// and rewinding to one.
   ///
-  /// What is asked here shows in [conversation] at once, before the router has answered.
+  /// What is asked here shows in [conversation] at once, before the router has answered. A
+  /// question the router refused, or one that never left the device, is taken back out.
   late final Responses responses = heldResponses(_sessions, session.id, asking: _asked);
-
-  /// Also report what somebody is part way through saying, as `hearing` events.
-  final bool interim;
 
   /// Takes pictures with this device's camera when the agent asks to see, or null to leave
   /// the asking to somebody else.
@@ -126,7 +124,10 @@ final class AgentSession {
   final _approvals = LiveValueController<List<ToolApprovalRequest>>(const []);
   final _toolCalls = LiveValueController<Map<String, ToolCallState>>(const {});
   final Set<_Subscriber> _subscribers = {};
-  final Set<String> _running = {};
+
+  /// The calls running here, by id, each with its cancellation, which the router cancelling
+  /// the call, or the session stopping, completes.
+  final Map<String, Completer<void>> _running = {};
 
   /// The calls the router cancelled, which nothing here answers or runs.
   final Set<String> _cancelled = {};
@@ -143,10 +144,9 @@ final class AgentSession {
   StreamSubscription<AgentEvent>? _pump;
   Future<void>? _starting;
   Future<void>? _closing;
-  bool _detached = false;
 
-  /// Where the conversation is in its life. It starts once, unless it never got as far as the
-  /// socket, and once closed or detached it stays so.
+  /// Where the conversation is in its life. It starts once, unless its socket never opened,
+  /// and once closed or detached it stays so.
   _Phase _phase = _Phase.idle;
 
   /// What the router holds this session by, which addresses it and its socket.
@@ -186,8 +186,12 @@ final class AgentSession {
   /// Opens the socket and starts following the conversation. Calling it again, even while it
   /// is opening, opens nothing more, and after [close] it opens nothing at all.
   ///
-  /// Throws, and reports it on [connection], when the socket cannot be opened, and throws a
-  /// [StateError] for a session opened with `watch: false`.
+  /// Throws a [TransportException] when the socket cannot be opened, and a [StateError] for a
+  /// session opened with `watch: false`. A socket that never opened, such as one the router
+  /// refused, leaves the conversation as it was, so calling this again tries again. A refused
+  /// socket is dialled once more with a fresh token before this throws, since an expired token
+  /// is the likeliest reason for it. One that stopped once open is not opened again: nothing
+  /// resumes where it left off, so attach to the session again instead.
   Future<void> start() {
     _watched();
     return _starting ??= _start();
@@ -199,36 +203,23 @@ final class AgentSession {
       return;
     }
     _phase = _Phase.connecting;
-    final Uri uri;
+    final Stream<AgentEvent>? events;
     try {
-      uri = await _backend.socketUri('/v1/agents/sessions/${Uri.encodeComponent(id)}/events', {
-        // Decisions arrive several times a second and are for somebody watching a call, not
-        // for an app holding one.
-        'decisions': 'false',
-        if (interim) 'interim': 'true',
-      });
+      events = await _open();
     } on Object {
       // Nothing was opened, so starting again may work.
       _starting = null;
       if (_phase == _Phase.connecting) {
         _phase = _Phase.idle;
+        _socket = null;
       }
       rethrow;
     }
-    if (_phase != _Phase.connecting) {
+    if (events == null) {
       return;
     }
-    final socket = _socket = SessionSocket(uri);
-
-    final Stream<AgentEvent> events;
-    try {
-      events = await socket.open();
-    } on AgentsException catch (error) {
-      _stopped(error);
-      rethrow;
-    }
     if (_phase != _Phase.connecting) {
-      await socket.close();
+      await _socket?.close();
       return;
     }
     _phase = _Phase.connected;
@@ -241,13 +232,53 @@ final class AgentSession {
     );
   }
 
+  /// Opens the socket, or returns null when the session was closed or detached while its
+  /// token was fetched.
+  ///
+  /// A refused upgrade is dialled once more, unless the session was closed meanwhile, with the
+  /// token it sent dropped so a fresh one is asked for. A second refusal is not the token's age.
+  Future<Stream<AgentEvent>?> _open({bool redialled = false}) async {
+    // Read before the token is: a refusal is dialled again only while they are still the one
+    // set.
+    final sentFor = _backend.user?.id;
+    final uri = await _backend.socketUri('/v1/agents/sessions/${Uri.encodeComponent(id)}/events', {
+      // Decisions arrive several times a second and are for somebody watching a call, not
+      // for an app holding one.
+      'decisions': 'false',
+    });
+    if (_phase != _Phase.connecting) {
+      return null;
+    }
+    final socket = _socket = SessionSocket(uri);
+    try {
+      return await socket.open();
+    } on TransportException catch (error) {
+      final sent = {'Authorization': 'Bearer ${uri.queryParameters['token']}'};
+      if (redialled ||
+          error.cause is! RefusedUpgrade ||
+          _phase != _Phase.connecting ||
+          !expireBackendToken(_backend, sent, sentFor: sentFor)) {
+        rethrow;
+      }
+      // Commands sent while the fresh token is asked for are refused as before a start.
+      _socket = null;
+      return _open(redialled: true);
+    }
+  }
+
   /// Everything the conversation did from now on, until it ends.
   ///
-  /// Each call is a stream of its own, so two listeners each see every event. A listener
-  /// more than 256 events behind is finished rather than buffered without bound.
-  Stream<AgentEvent> events() {
+  /// Each call is a stream of its own, so two listeners each see every event. A listener that
+  /// falls 256 events behind reads the ones it holds, in order, and then gets a
+  /// [FellBehindException] and is done, rather than being buffered without bound or ended as
+  /// though the conversation had. The session goes on, and [events] again reads what comes
+  /// next.
+  Stream<AgentEvent> events() => _events();
+
+  /// A stream of its own for one caller, held to [_bufferedEvents] unless it is for [kind].
+  Stream<AgentEvent> _events({AgentEventKind? kind}) {
     _watched();
-    final subscriber = _Subscriber();
+    final subscriber = _Subscriber(kind: kind);
     if (_connection.value is Disconnected) {
       subscriber.controller.close();
       return subscriber.controller.stream;
@@ -262,8 +293,11 @@ final class AgentSession {
 
   /// Calls [handler] with every event of [kind], such as [AgentEventKind.toolCallFinished],
   /// until the subscription is cancelled or the conversation ends.
+  ///
+  /// The handler is called as each event arrives, so it never falls behind as a listener of
+  /// [events] can; a paused subscription holds what arrives until it resumes.
   StreamSubscription<AgentEvent> on(AgentEventKind kind, void Function(AgentEvent event) handler) =>
-      events().where((event) => event.kind == kind).listen(handler);
+      _events(kind: kind).listen(handler);
 
   /// Speaks this without going through the model.
   ///
@@ -339,7 +373,33 @@ final class AgentSession {
   /// neither asked about nor run again when the router sends it. Answer only a call whose step
   /// is `awaiting_approval`: the router ignores an answer to one that is not, but an allowed
   /// one would still run here. If the answer cannot be sent, it can be answered again.
+  ///
+  /// Read [call] from the channel with `session.shownToolCall(messages, toolCallId)`, which
+  /// takes it only from a reply the agent wrote, still waiting and asking this user: anybody in
+  /// the channel can post a card, and an allowed call runs with the arguments it shows. A call
+  /// written by anybody but the agent, [Session.agentId], or waiting for another user than
+  /// [Backend.user] is refused with an [ArgumentError], and nothing is sent or run. On a
+  /// session that names no agent no reply is the agent's, so every call is refused there, with
+  /// a [StateError].
   void decideShown(ShownToolCall call, {required bool allowed, String summary = ''}) {
+    if (session.agentId.isEmpty) {
+      throw StateError(
+        'this session names no agent, so no tool call shown in the conversation is known to be '
+        'the agent\'s',
+      );
+    }
+    if (call.writtenBy != session.agentId) {
+      throw ArgumentError(
+        'tool call ${call.id} is shown on a message ${call.writtenBy} wrote, not on the agent\'s '
+        'reply: only the agent asks for a tool',
+      );
+    }
+    if (call.targetUserId.isNotEmpty && call.targetUserId != _backend.user?.id) {
+      throw ArgumentError(
+        'tool call ${call.id} waits for ${call.targetUserId}, whose it is to answer, not '
+        '${_backend.user?.id}',
+      );
+    }
     final socket = _held();
     if (_cancelled.contains(call.id) || _answered.contains(call.id)) {
       return;
@@ -459,12 +519,6 @@ final class AgentSession {
   /// Takes the agent off this session's call; the conversation goes on in writing.
   Future<Session> stopVoice() async => _session = await _sessions.stopVoice(id);
 
-  /// Goes back to a response and carries on from there.
-  ///
-  /// The transcript shown here still has the later turns; read it back from [responses]
-  /// after this if it should not.
-  Future<void> rewind(String responseId) => responses.rewind(responseId);
-
   /// Renames, relabels, pins or unpins this conversation, and returns [session] as it now is.
   ///
   /// A field left null is left as it is. [custom] replaces the labels whole, and an empty map
@@ -506,7 +560,6 @@ final class AgentSession {
       backend: _backend,
       sessions: _sessions,
       tools: _tools.values.toList(),
-      interim: interim,
       watch: _watch,
     ).._unsettled.addAll(_unsettled),
   );
@@ -516,35 +569,52 @@ final class AgentSession {
   ///
   /// Over an open socket, the router is asked to stop and given up to 5 seconds to hang up
   /// before this side closes: a socket closed straight after the frame can lose it behind a
-  /// proxy, leaving the agent running with nobody on it. A session never connected, or whose
-  /// socket dropped, is stopped with a request instead.
+  /// proxy, leaving the agent running with nobody on it. Any other session, one never
+  /// connected, whose socket closed or whose router did not hang up in time, is stopped with a
+  /// request instead, once an opening still under way is over. The opening is waited for up to
+  /// 15 seconds and the request up to 30, the app's token provider included, so a provider that
+  /// never answers cannot keep this from returning.
+  ///
+  /// Telling the router is a best effort: offline or refused, this still lets go of everything
+  /// here and returns, and the router ends the session on its own timeout.
   ///
   /// What the conversation recorded and remembered is kept; [delete] takes it away.
   Future<void> close() => _closing ??= _close();
 
   Future<void> _close() async {
     _phase = _Phase.closing;
+    _cancelRunning();
     final socket = _socket;
+    var told = false;
     if (isConnected && socket != null) {
       try {
         socket.send(const CloseCommand());
-        await _connection.stream
-            .firstWhere((connection) => connection is Disconnected)
-            .timeout(_routerHangsUp, onTimeout: () => Connection.connected);
+        // Only a router that hung up is known to have read the frame.
+        told = await _connection.stream
+            .any((connection) => connection is Disconnected)
+            .timeout(_routerHangsUp, onTimeout: () => false);
       } on SocketClosedException {
-        await _stop();
+        // Gone before the frame left, so only a request reaches the router.
       }
-    } else if (_detached || _connection.value is NotStarted || failure != null) {
-      await _stop();
     }
+    // Everything here is let go of before the router is told, so a router out of reach
+    // cannot keep it.
     await _hangUp();
+    if (told) {
+      return;
+    }
+    // An opening still under way is over before the stop, so it cannot start the conversation
+    // again after it. An opening still waiting for its token when closed opens nothing, and
+    // one past it gives up on the socket within these 15 seconds.
+    await _starting?.then((_) {}, onError: (_) {}).timeout(_opening, onTimeout: () {});
+    await _stopQuietly().timeout(_stopping, onTimeout: () {});
   }
 
-  /// Closes this device's socket and leaves the session running on the router, for a
-  /// conversation followed here that somebody else started. [close] still stops it.
-  @internal
+  /// Closes this device's socket and leaves the session running on the router.
+  ///
+  /// For a conversation followed here that something else holds, such as a call's screen
+  /// following a conversation a chat holds. [close] still stops it.
   Future<void> detach() {
-    _detached = true;
     _phase = _Phase.closing;
     return _hangUp();
   }
@@ -553,13 +623,27 @@ final class AgentSession {
   /// memory go with it.
   Future<void> delete() async {
     await _sessions.delete(id);
+    // Deleting it stopped it, so closing it afterwards has nothing to tell the router.
+    _closing ??= Future<void>.value();
     await _hangUp();
   }
 
   Future<void> _hangUp() async {
+    _cancelRunning();
     await _socket?.close();
     await _pump?.cancel();
     _stopped(null);
+  }
+
+  /// [_stop] for a session nothing here follows any more: a failure is dropped, since there is
+  /// nobody left to tell, and the router ends the session on its own timeout.
+  Future<void> _stopQuietly() async {
+    try {
+      await _stop();
+    } on Exception {
+      // Offline, refused or with no token to send; see above. An error is a mistake in code,
+      // so it is not dropped.
+    }
   }
 
   /// Stops the session on the router, which may have stopped it already.
@@ -628,7 +712,10 @@ final class AgentSession {
     _watched();
     final socket = _socket;
     if (socket == null) {
-      throw StateError('start() the session before talking to it');
+      throw StateError(
+        'start() the session before talking to it: it has not started, or its last start() '
+        'failed',
+      );
     }
     return socket;
   }
@@ -640,11 +727,12 @@ final class AgentSession {
     }
     switch (event.kind) {
       case AgentEventKind.toolCall:
-        _answer(event.toolCall!, run: event['run'] != false);
+        _answer(event.toolCall!);
       case AgentEventKind.toolCancel:
         final id = event['id'];
         if (id is String) {
           _cancelled.add(id);
+          _running.remove(id)?.complete();
         }
         _approvals.value = [
           for (final request in _approvals.value)
@@ -654,9 +742,14 @@ final class AgentSession {
         break;
     }
     for (final subscriber in [..._subscribers]) {
-      if (subscriber.pending >= _bufferedEvents) {
+      if (subscriber.kind case final kind? when kind != event.kind) {
+        continue;
+      }
+      if (subscriber.kind == null && subscriber.pending >= _bufferedEvents) {
         _subscribers.remove(subscriber);
-        subscriber.controller.close();
+        subscriber.controller
+          ..addError(const FellBehindException(_bufferedEvents))
+          ..close();
         continue;
       }
       subscriber.pending++;
@@ -667,17 +760,17 @@ final class AgentSession {
   /// Runs a tool the model asked for, or holds the call for the person when the tool asks
   /// first.
   ///
-  /// [run] is false when the router says another watcher runs this call.
-  void _answer(ToolCall call, {required bool run}) {
+  /// [ToolCall.run] is false when the router says another watcher runs this call.
+  void _answer(ToolCall call) {
     // The request for frames is this device's only while its camera is on; otherwise a video
     // worker in the backend may own it.
     if (camera case final camera? when call.name == _cameraTool) {
-      if (run) {
+      if (call.run) {
         _show(camera, call);
       }
       return;
     }
-    if (!run) {
+    if (!call.run) {
       return;
     }
     // Session events go to observers as well as to whoever owns the tool. A worker elsewhere
@@ -694,7 +787,7 @@ final class AgentSession {
     // question back in front of the person, and running it again would do what it does twice.
     if (!allowed &&
         (_answered.contains(call.id) ||
-            _running.contains(call.id) ||
+            _running.containsKey(call.id) ||
             _approvals.value.any((request) => request.id == call.id))) {
       return;
     }
@@ -759,12 +852,17 @@ final class AgentSession {
 
   /// Runs a tool and sends back what it returned.
   ///
-  /// A tool that throws is answered with the error: the model is waiting, and can only say
-  /// something useful about a tool that did not work if it is told so.
+  /// A tool that throws is answered with its error's message: the model is waiting, and can
+  /// only say something useful about a tool that did not work if it is told so.
   void _run(ToolCall call, AgentTool tool) {
     // Answered by this session from here on, also once it has finished and left `_running`:
     // the same call sent again afterwards is not run again.
     _answered.add(call.id);
+    // Cancelled while the person's answer to it was on its way, or asked for as the session
+    // closes: nothing could send what it returns.
+    if (_cancelled.contains(call.id) || _phase == _Phase.closing || _phase == _Phase.closed) {
+      return;
+    }
     _reply(call, () async {
       try {
         final output = await tool.run(call.argumentValues);
@@ -778,7 +876,7 @@ final class AgentSession {
       } catch (error) {
         return ToolResultCommand(
           call.id,
-          error: '$error',
+          error: toolFailure(error),
           requestId: call.requestId,
           turnId: call.turnId,
         );
@@ -786,17 +884,21 @@ final class AgentSession {
     });
   }
 
-  /// Sends back the result [answer] comes to for [call], unless the router cancelled the call
-  /// or the conversation ended meanwhile.
+  /// Sends back the result [answer] comes to for [call], unless the call was cancelled or the
+  /// conversation ended meanwhile.
   ///
   /// On its own, not awaited, so a slow answer holds up neither the transcript nor the
-  /// `tool_cancel` that might be on its way for it. [answer] does not throw.
+  /// `tool_cancel` that might be on its way for it. [answer] runs as the call, so
+  /// `AgentTool.cancelled` tells it when the call is cancelled. [answer] does not throw.
   void _reply(ToolCall call, Future<ToolResultCommand> Function() answer) {
-    _running.add(call.id);
+    final cancellation = Completer<void>();
+    _running[call.id] = cancellation;
     unawaited(() async {
-      final result = await answer();
-      _running.remove(call.id);
-      if (_cancelled.contains(call.id) || !isConnected) {
+      final result = await runCall(cancellation, answer);
+      if (_running[call.id] == cancellation) {
+        _running.remove(call.id);
+      }
+      if (cancellation.isCompleted || _cancelled.contains(call.id) || !isConnected) {
         return;
       }
       try {
@@ -807,12 +909,21 @@ final class AgentSession {
     }());
   }
 
+  /// Cancels every call running here: nothing could send what they return.
+  void _cancelRunning() {
+    for (final cancellation in _running.values) {
+      cancellation.complete();
+    }
+    _running.clear();
+  }
+
   void _stopped(AgentsException? failure) {
     _phase = _Phase.closed;
     if (_connection.value is Disconnected) {
       return;
     }
     _connection.value = Disconnected(failure);
+    _cancelRunning();
     _conversation.value = _conversation.value.withState(ConversationState.ended);
     for (final subscriber in _subscribers) {
       subscriber.controller.close();
@@ -835,6 +946,14 @@ const _cameraTool = 'get_video_frames';
 /// How long [AgentSession.close] waits for the router to hang up after asking it to stop.
 const _routerHangsUp = Duration(seconds: 5);
 
+/// How long [AgentSession.close] waits for an opening under way: as long as a socket has to
+/// open.
+const _opening = Duration(seconds: 15);
+
+/// How long [AgentSession.close] waits for a stop request, its token included: as long as a
+/// request has to be answered.
+const _stopping = Duration(seconds: 30);
+
 /// The most pictures one request for frames is answered with.
 const _mostPictures = 8;
 
@@ -852,6 +971,8 @@ final class ShownToolCall {
     required this.id,
     required this.name,
     required this.arguments,
+    required this.writtenBy,
+    this.targetUserId = '',
     this.requestId = '',
     this.turnId = '',
   });
@@ -862,8 +983,17 @@ final class ShownToolCall {
   /// The tool's name, the step's `name`.
   final String name;
 
-  /// The arguments as JSON, or null when they were too long for the step to keep.
+  /// The arguments as JSON, or null when the step keeps none, such as when they were too long.
   final String? arguments;
+
+  /// Who wrote the message that shows the call, its author's user id. Anybody in the channel can
+  /// post a step, and one they posted would run a tool here with arguments they chose, so
+  /// [AgentSession.decideShown] answers only a call the agent wrote, [Session.agentId].
+  final String writtenBy;
+
+  /// Whom the call waits for, the step's `target_user_id`. Empty when the step names nobody,
+  /// which is the user the conversation is with.
+  final String targetUserId;
 
   /// The request the call is part of, `support_runtime.command_id`. Empty when the reply has
   /// none.
@@ -897,6 +1027,11 @@ final class ToolApprovalRequest {
 }
 
 final class _Subscriber {
+  _Subscriber({this.kind});
+
+  /// The only kind of event a handler given to `on` is sent, or null for a listener of
+  /// `events`, which falling [_bufferedEvents] behind ends.
+  final AgentEventKind? kind;
   final controller = StreamController<AgentEvent>();
   int pending = 0;
 }

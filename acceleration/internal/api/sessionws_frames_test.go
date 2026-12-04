@@ -24,6 +24,22 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
+func TestAnAgentOnACallJoinsOnTheCall(t *testing.T) {
+	sent, ok := frameOf(agent.Joined{At: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)})
+
+	require.True(t, ok)
+	require.Equal(t, true, sent["on_call"], "a client would take the call for over")
+}
+
+func TestAnAgentHoldingTheConversationInWritingJoinsOnNoCall(t *testing.T) {
+	// Voice stopping sends this and no left, so a client reading it as on the call holds every
+	// written reply waiting for a voice.
+	sent, ok := frameOf(agent.Joined{At: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC), Text: true})
+
+	require.True(t, ok)
+	require.Equal(t, false, sent["on_call"])
+}
+
 func TestASettledTaskListsTheFilesItsCodeHandedBack(t *testing.T) {
 	render := sandbox.Attachment{Name: "teapot.png", MIME: "image/png", URL: "https://cdn.example/teapot.png", Size: 3}
 
@@ -164,6 +180,8 @@ func TestTheWordsOfALineNameItFromTheFirstOfThemToItsRuling(t *testing.T) {
 	// The stored transcript keeps a participant's line under this id, so a watcher can tell
 	// the words it is shown live and the line read back later apart from a second line.
 	for _, event := range []agent.Event{
+		agent.SpeechStarted{LineID: "line-1", At: time.Unix(100, 0).UTC()},
+		agent.SpeechStopped{LineID: "line-1", At: time.Unix(102, 0).UTC()},
 		agent.Hearing{Text: "where is", LineID: "line-1"},
 		agent.Heard{Text: "Where is my order?", LineID: "line-1"},
 		agent.Decided{Kind: string(agent.ActIgnore), LineID: "line-1"},
@@ -179,6 +197,9 @@ func TestAFrameAboutNoLineLeavesTheLineOut(t *testing.T) {
 
 	require.True(t, ok)
 	require.NotContains(t, sent, "line_id")
+	require.NotContains(t, sent, "revision")
+	require.NotContains(t, sent, "provider_finality")
+	require.NotContains(t, sent, "capture_status")
 }
 
 func TestAScriptedLineIsShownAsSaid(t *testing.T) {
@@ -746,3 +767,24 @@ func TestAGuardrailCheckLeavesOutWhatItDidNotProduce(t *testing.T) {
 	require.NoError(t, err)
 	require.NotContains(t, string(raw), "guardrail")
 }
+
+func TestOptionalTranscriptAnchoringAndReplaceFieldsAreOmittedWhenUnset(t *testing.T) {
+	plainReply, ok := frameOf(agent.Responding{TurnID: "r1"})
+	require.True(t, ok)
+	require.NotContains(t, plainReply, "in_reply_to")
+
+	anchoredReply, ok := frameOf(agent.Responding{TurnID: "r1", InReplyTo: "line-1"})
+	require.True(t, ok)
+	require.Equal(t, "line-1", anchoredReply["in_reply_to"])
+
+	appendDelta, ok := frameOf(agent.ResponseDelta{TurnID: "r1", Text: "hi"})
+	require.True(t, ok)
+	require.NotContains(t, appendDelta, "replace")
+	require.NotContains(t, appendDelta, "revision")
+
+	replaceDelta, ok := frameOf(agent.ResponseDelta{TurnID: "r1", Text: "hi", Replace: true, Revision: 3})
+	require.True(t, ok)
+	require.Equal(t, true, replaceDelta["replace"])
+	require.Equal(t, 3, replaceDelta["revision"])
+}
+

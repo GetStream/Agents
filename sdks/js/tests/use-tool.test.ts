@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
+import { createElement } from "react";
+
 import { Client, Session, Tools, type Tool } from "../src/index.js";
-import { offerTool } from "../src/react.js";
+import { offerTool, useTool } from "../src/react.js";
+import { mounted } from "./mounted.js";
 import { TestRouter, type Connection, type Received } from "./router.js";
 import { until } from "./stream-chat.js";
 
@@ -10,8 +13,8 @@ const TOOLS = "/v1/agents/sessions/sess_1/tools";
 
 /**
  * What `useTool` does, driven the way React drives its effect: `mount` runs it, the function it
- * answers is the unmount, and a re-render only points `latest` at the new tool. The hook itself
- * is not rendered, since running an effect needs a DOM this suite has none of.
+ * answers is the unmount, and a re-render only points `latest` at the new tool. The tests of
+ * what the hook answers render it in a happy-dom document, with `mounted`.
  */
 describe("useTool", () => {
   let router: TestRouter;
@@ -19,7 +22,11 @@ describe("useTool", () => {
   let connection: Connection;
   /** The names the router offers the model, kept the way it keeps them. */
   let offered: Set<string>;
+  /** The names the caller added, which it may withdraw. */
+  let callers: Set<string>;
   let failures: Error[];
+  /** What the hook answers: the last outcome reported, as its state would hold it. */
+  let failure: Error | undefined;
   let queue: { current: Promise<void> };
 
   beforeEach(async () => {
@@ -37,17 +44,26 @@ describe("useTool", () => {
       },
     });
     offered = new Set();
+    callers = new Set();
     failures = [];
+    failure = undefined;
     queue = { current: Promise.resolve() };
     router.serve("POST", TOOLS, ({ body }) => {
       const names = (body as { tools: { name: string }[] }).tools.map(({ name }) => name);
       if (names.some((name) => offered.has(name))) {
         return taken;
       }
-      names.forEach((name) => offered.add(name));
+      names.forEach((name) => {
+        offered.add(name);
+        callers.add(name);
+      });
       return { status: 204 };
     });
-    router.serve("DELETE", `${TOOLS}/read_cart`, () => (offered.delete("read_cart") ? { status: 204 } : missing));
+    // As the router has it: only the caller's own tools can be withdrawn. One `offered` names
+    // without the caller adding it is another source's, such as a connector's.
+    router.serve("DELETE", `${TOOLS}/read_cart`, () =>
+      callers.delete("read_cart") && offered.delete("read_cart") ? { status: 204 } : missing,
+    );
   });
 
   afterEach(async () => {
@@ -62,7 +78,12 @@ describe("useTool", () => {
   }
 
   function mount(latest: { current: Tool<Record<string, never>> }): () => void {
-    return offerTool(session, latest, queue, (cause) => failures.push(cause));
+    return offerTool(session, latest, queue, (reported) => {
+      failure = reported;
+      if (reported) {
+        failures.push(reported);
+      }
+    });
   }
 
   async function call(id: string): Promise<unknown> {
@@ -107,6 +128,7 @@ describe("useTool", () => {
     let answer: (reply: { status: number }) => void = () => undefined;
     router.serve("POST", TOOLS, () => {
       offered.add("read_cart");
+      callers.add("read_cart");
       return new Promise((resolve) => (answer = resolve));
     });
     const unmount = mount({ current: cart(["socks"]) });
@@ -151,6 +173,74 @@ describe("useTool", () => {
     assert.equal(router.requestsTo("DELETE", `${TOOLS}/read_cart`).length, 0);
     assert.equal(await call("call-1"), "the session's own");
   });
+
+  it("stops showing a refused add once it is given no session, whose failure it was", async () => {
+    await open(new Tools().register(cart(["the session's own"])));
+    offered.add("read_cart");
+    const tool = cart(["the component's"]);
+    function Offer({ to }: { to: Session | undefined }) {
+      return createElement("p", null, useTool(to, tool)?.message ?? "offered");
+    }
+    const shown = mounted(createElement(Offer, { to: session }));
+    try {
+      await shown.settle(() => /taken/.test(shown.html()));
+
+      shown.render(createElement(Offer, { to: undefined }));
+
+      assert.equal(shown.html(), "<p>offered</p>");
+    } finally {
+      await shown.unmount();
+    }
+  });
+
+  it("shows nothing of a removal that fails after it is given no session", async () => {
+    await open();
+    const tool = cart(["socks"]);
+    function Offer({ to }: { to: Session | undefined }) {
+      return createElement("p", null, useTool(to, tool)?.message ?? "offered");
+    }
+    const shown = mounted(createElement(Offer, { to: session }));
+    try {
+      await until(() => offered.has("read_cart"));
+      // As for a session that ended: the router no longer has the tool to withdraw.
+      callers.clear();
+      const remove = session.removeTool.bind(session);
+      let removed: Promise<unknown> | undefined;
+      session.removeTool = (name) => {
+        const removing = remove(name);
+        removed = removing.catch(() => undefined);
+        return removing;
+      };
+
+      shown.render(createElement(Offer, { to: undefined }));
+      await until(() => removed !== undefined);
+      await removed;
+      // What the refusal set off has run, and React has shown what it changed, if anything.
+      await new Promise((resolve) => setImmediate(resolve));
+      await new Promise((resolve) => setImmediate(resolve));
+
+      assert.equal(shown.html(), "<p>offered</p>");
+    } finally {
+      await shown.unmount();
+    }
+  });
+
+  it("stops reporting a refused add once a later one works, so a failure put right is not still shown", async () => {
+    await open();
+    offered.add("read_cart");
+    const unmount = mount({ current: cart(["socks"]) });
+    await queue.current;
+    assert.match(failure?.message ?? "", /taken/);
+
+    unmount();
+    await queue.current;
+    offered.delete("read_cart");
+    mount({ current: cart(["shoes"]) });
+    await queue.current;
+
+    assert.equal(failure, undefined);
+    assert.equal(await call("call-1"), "shoes");
+  });
 });
 
 const taken = {
@@ -160,5 +250,5 @@ const taken = {
 
 const missing = {
   status: 404,
-  body: { error: { message: "no tool read_cart", type: "not_found", code: "tool_not_found", doc_url: "" } },
+  body: { error: { message: "no tool read_cart", type: "not_found", code: "not_found", doc_url: "" } },
 };

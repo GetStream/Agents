@@ -1,8 +1,11 @@
-/// What went wrong talking to the router.
+import 'package:meta/meta.dart';
+
+/// What went wrong talking to the router, or reading what it sent.
 ///
-/// Sealed so a caller can switch over every case. Four kinds, kept apart on purpose: a request
-/// that never got an answer, an answer that said no, an answer this SDK cannot read, and a
-/// socket that ended. Never classify one by parsing its message.
+/// Sealed so a caller can switch over every case. Six kinds, kept apart on purpose: a request
+/// that never got an answer, an answer that said no, an answer this SDK cannot read, a socket
+/// that ended, a guest whose token could not be renewed for them, and a reader of a session's
+/// events that fell behind. Never classify one by parsing its message.
 sealed class AgentsException implements Exception {
   const AgentsException();
 }
@@ -79,9 +82,9 @@ final class RouterException extends AgentsException {
   /// The kind of failure. Null when the body was not the router's.
   final RouterErrorType? type;
 
-  /// What went wrong, for a program to branch on: `not_configured`, `validation_failed`,
-  /// `session_not_found` and more as the router adds them, so expect one this SDK does not
-  /// know. Null when the body was not the router's.
+  /// What went wrong. A program branches on it: `not_configured`, `validation_failed`,
+  /// `not_found` and others. The router adds more codes, so expect a code that this SDK does
+  /// not know. Null when the body was not the router's.
   final String? code;
 
   /// Where [code] is explained.
@@ -96,9 +99,11 @@ final class RouterException extends AgentsException {
   /// day, and on a 503 that will pass. Null when the response named no wait.
   final int? retryAfterSeconds;
 
-  /// A 403, which is what a device gets for a path only a backend may take, and for
-  /// everything when the app turned its kind of user away.
-  bool get isServerSideOnly => status == 403;
+  /// Whether this is a 403 with code `server_side_only`: a path or a field only a backend may use.
+  ///
+  /// Other 403s, such as a suspended account or an app that admits no guests, would turn a
+  /// backend away too.
+  bool get isServerSideOnly => status == 403 && code == 'server_side_only';
 
   @override
   String toString() =>
@@ -110,9 +115,21 @@ final class RouterException extends AgentsException {
 
 /// The request never got an answer.
 final class TransportException extends AgentsException {
-  const TransportException(this.cause);
+  const TransportException(this.cause) : sent = true;
+
+  /// A failure for a request that [sent] says did or did not start going out.
+  @internal
+  const TransportException.internal(this.cause, {required this.sent});
 
   final Object cause;
+
+  /// Whether the HTTP wire's request may have reached the router.
+  ///
+  /// Only the HTTP wire sets it false, for one that never left: no connection, a failed TLS
+  /// handshake, a request the HTTP client never read, or a token whose own request failed.
+  /// Every other [TransportException], a socket's included, says true.
+  @internal
+  final bool sent;
 
   @override
   String toString() =>
@@ -131,9 +148,18 @@ final _credentialInQuery = RegExp(
 
 /// The router answered with something this SDK cannot read.
 final class UnreadableException extends AgentsException {
-  const UnreadableException(this.what);
+  const UnreadableException(this.what) : sent = true;
+
+  /// An answer this SDK could not read, for a request that [sent] says did or did not go out.
+  @internal
+  const UnreadableException.internal(this.what, {required this.sent});
 
   final String what;
+
+  /// Whether the request had gone out. False only when the answer that could not be read was
+  /// for its token, so it never left.
+  @internal
+  final bool sent;
 
   @override
   String toString() => "UnreadableException: could not read the router's answer: $what";
@@ -154,4 +180,34 @@ final class SocketClosedException extends AgentsException {
   String toString() =>
       'SocketClosedException: the session socket closed (${code ?? 'no code'})'
       '${reason.isEmpty ? '' : ': $reason'}';
+}
+
+/// A guest's token was not renewed for them: they were signed out, or replaced by a fresh guest,
+/// while it was, or the router answered with somebody new.
+///
+/// Not a mistake in the app, but the request it was for fails. Act as whoever the store now
+/// holds, or sign in again.
+final class GuestRenewalException extends AgentsException {
+  const GuestRenewalException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => 'GuestRenewalException: $message';
+}
+
+/// A listener of `AgentSession.events()` fell [events] events behind.
+///
+/// It read the ones it held, in order, and its stream ended here rather than go on with a hole
+/// in it. The session goes on, its tool calls answered: `events()` again reads what comes next.
+final class FellBehindException extends AgentsException {
+  const FellBehindException(this.events);
+
+  /// How many events it held, unread, when its stream ended.
+  final int events;
+
+  @override
+  String toString() =>
+      'FellBehindException: a reader of the session\'s events fell $events behind, so its '
+      'stream ended; the session goes on';
 }

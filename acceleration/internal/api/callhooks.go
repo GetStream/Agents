@@ -14,6 +14,7 @@ import (
 	getstream "github.com/GetStream/getstream-go/v5"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/node"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/omnichannel"
@@ -87,7 +88,7 @@ func (s *Server) receiveCallEvent(w http.ResponseWriter, r *http.Request) {
 	if !s.hooksConfigured() {
 		// Refusing is the only safe answer: without the secret there is no way to tell
 		// Stream from anyone who found the URL, and this path starts agents.
-		writeError(w, notFound("call events are not configured"))
+		writeError(w, notConfigured("call events are not configured"))
 		return
 	}
 
@@ -234,8 +235,14 @@ func (s *Server) dispatchArrivingCall(w http.ResponseWriter, r *http.Request, or
 		if errors.Is(err, store.ErrNoNumber) {
 			level = slog.LevelDebug
 		}
-		s.logger.Log(r.Context(), level, "no number reaches an arriving call",
-			"call", event.CallCid, "stream_app", origin.app, "error", err)
+		attributes := []any{"call", event.CallCid, "stream_app", origin.app, "error", err}
+		// Only a hook from the deployment's app finds a customer who may no longer write there
+		// (mayWrite), so the line names that customer, whose caller is stuck, rather than the
+		// deployment's app.
+		if errors.Is(err, streamapp.ErrReadOnly) {
+			attributes = append(attributes, "app_id", number.CustomerID)
+		}
+		s.logger.Log(r.Context(), level, "no number reaches an arriving call", attributes...)
 		return true
 	}
 	// In deployment mode the number is what says whose call it is.
@@ -296,10 +303,10 @@ func (s *Server) dispatchArrivingCall(w http.ResponseWriter, r *http.Request, or
 	// The vendor bills the minutes of a call an agent answers, and the agent is billed work,
 	// so an organization that may not pay has nobody answer.
 	if err := s.gate.Admit(r.Context(), number.CustomerID); err != nil {
-		answer, _ := moneyError(err)
-		noteRefusal(w, answer.Code)
+		code := refusedCallCode(err)
+		noteRefusal(w, code)
 		s.refuseArrivingCall(r.Context(), number, callType, callID, event.SessionID, "refused an arriving call to an organization that may not pay for it",
-			"call", event.CallCid, "app_id", number.CustomerID, "code", answer.Code)
+			"call", event.CallCid, "app_id", number.CustomerID, "code", code)
 		return true
 	}
 	// Only a call that rings a number is worth recording as delivered: every video call in
@@ -374,6 +381,7 @@ func (s *Server) dispatchArrivingCall(w http.ResponseWriter, r *http.Request, or
 func (s *Server) answerWithAgent(ctx context.Context, sessions *session.Manager, origin hookOrigin, event callEvent, number store.PhoneNumber, callType, callID string) {
 	config, err := s.store.AgentConfigs.Get(ctx, number.CustomerID, number.ConfigID)
 	if err != nil {
+		s.countLateRefusal(number.CustomerID, refusedCallCode(unknownOr(err, store.ErrNoAgentConfig, errUnknownConfig)))
 		s.refuseArrivingCall(ctx, number, callType, callID, event.SessionID, "refused an arriving call to a number whose agent is gone",
 			"call", event.CallCid, "app_id", number.CustomerID, "number", number.E164,
 			"config", number.ConfigID, "error", err)
@@ -413,6 +421,7 @@ func (s *Server) answerWithAgent(ctx context.Context, sessions *session.Manager,
 		s.logger.Error("nobody could answer an arriving call",
 			"call", event.CallCid, "app_id", number.CustomerID,
 			"number", number.E164, "config", number.ConfigID, "error", err)
+		s.countLateRefusal(number.CustomerID, refusedCallCode(err))
 		s.refuseArrivingCall(ctx, number, callType, callID, event.SessionID, "refused an arriving call its agent could not answer",
 			"call", event.CallCid, "app_id", number.CustomerID, "number", number.E164, "config", number.ConfigID)
 		return
@@ -420,6 +429,26 @@ func (s *Server) answerWithAgent(ctx context.Context, sessions *session.Manager,
 	s.logger.Info("an agent answered an arriving call",
 		"call", event.CallCid, "app_id", number.CustomerID,
 		"number", number.E164, "config", number.ConfigID, "session", created.ID())
+}
+
+// countLateRefusal counts a refusal of an arriving call made after Stream was answered 200, on
+// the hook already counted for the number's app: the agent joins only after the answer, so the
+// refusal cannot be noted on the response, and the call stays one request. Stream names no
+// client, so the refusal goes in the API's row, as the hook did (recordActivity).
+func (s *Server) countLateRefusal(appID, code string) {
+	s.activity.RecordRefusal(activity.Request{
+		AppID: appID, Area: activity.AreaHooksIn, Client: store.AuditSourceAPI, At: time.Now(), Refused: true, Code: code,
+	})
+}
+
+// refusedCallCode is the code an arriving call refused for err is counted under. It is the code
+// a session request refused for the same error is answered with, so a failure of our own, such
+// as a database that did not answer, counts as an internal error rather than with no code.
+func refusedCallCode(err error) string {
+	if failure, ok := apierr.Of(refusedRequest(err)); ok {
+		return failure.Code
+	}
+	return internalError().Code
 }
 
 // releaseEndedCall tears down the per-call SIP trunks a placed call or transfer created,

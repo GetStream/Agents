@@ -7,6 +7,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/sts"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 )
 
@@ -18,12 +19,15 @@ type Event interface {
 	isAgentEvent()
 }
 
-// Joined means the agent is in the call and listening. Everyone already in the call when it
-// joined has been reported before it (ParticipantJoined). SFU is zero when the edge cannot
-// say which one it is on.
+// Joined means the agent is in the call and listening, or, with Text, that it joined no call
+// and holds the conversation in writing. A session joins a new agent each time voice starts
+// or stops, so Text is what tells a watcher which way it went. Everyone already in the call
+// when it joined has been reported before it (ParticipantJoined). SFU is zero when the edge
+// cannot say which one it is on.
 type Joined struct {
-	At  time.Time
-	SFU SFU
+	At   time.Time
+	SFU  SFU
+	Text bool
 }
 
 func (Joined) isAgentEvent() {}
@@ -49,6 +53,26 @@ type ParticipantLeft struct {
 
 func (ParticipantLeft) isAgentEvent() {}
 
+// SpeechStarted means a participant began speaking on the call. LineID names the
+// utterance before its first transcript arrives so a watcher can place the speaker's
+// turn ahead of any overlapping reply.
+type SpeechStarted struct {
+	Participant stt.Participant
+	LineID      string
+	At          time.Time
+}
+
+func (SpeechStarted) isAgentEvent() {}
+
+// SpeechStopped means a participant finished speaking on the call.
+type SpeechStopped struct {
+	Participant stt.Participant
+	LineID      string
+	At          time.Time
+}
+
+func (SpeechStopped) isAgentEvent() {}
+
 // Hearing is a transcript revision as it arrives, before anything has been decided about
 // it. It is what the agent is hearing rather than what it has heard: the words are still
 // changing, and most revisions are replaced by the next one.
@@ -63,7 +87,10 @@ type Hearing struct {
 	// LineID names the line these words are, from the first of them until they are heard
 	// or let go. It is what the transcript stores the line under, so a watcher can tell
 	// the words still arriving and the stored line apart from a second one.
-	LineID string
+	LineID           string
+	Revision         int
+	ProviderFinality sts.Finality
+	CaptureStatus    sts.CaptureStatus
 }
 
 func (Hearing) isAgentEvent() {}
@@ -80,7 +107,10 @@ type Heard struct {
 	Language string
 	// LineID is the line the words were heard as while they arrived, which the transcript
 	// stores them under.
-	LineID string
+	LineID           string
+	Revision         int
+	ProviderFinality sts.Finality
+	CaptureStatus    sts.CaptureStatus
 }
 
 func (Heard) isAgentEvent() {}
@@ -149,6 +179,9 @@ type Responding struct {
 	Participant stt.Participant
 	// Prompt is what the agent is replying to.
 	Prompt string
+	// InReplyTo names the caller's LineID that this reply answers, when known, so a client
+	// can order an async user transcript ahead of the reply that already started.
+	InReplyTo string
 	// Continues is the turn whose tools or delegated work this reply delivers, empty on a
 	// reply to something somebody said.
 	Continues string
@@ -156,10 +189,13 @@ type Responding struct {
 
 func (Responding) isAgentEvent() {}
 
-// ResponseDelta is a piece of the reply as it streams back.
+// ResponseDelta is a piece of the reply as it streams back. When Replace is true, Text
+// supersedes the reply accumulated so far rather than appending to it.
 type ResponseDelta struct {
-	TurnID string
-	Text   string
+	TurnID   string
+	Text     string
+	Replace  bool
+	Revision int
 }
 
 func (ResponseDelta) isAgentEvent() {}

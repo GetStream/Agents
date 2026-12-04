@@ -11,23 +11,15 @@
  */
 
 export {
-  API_KEY_ENV,
-  API_SECRET_ENV,
-  AUTHENTICATE_ENV,
   Backend,
-  CUSTOMER_ENV,
   DEFAULT_URL,
-  REGION_ENV,
-  URL_ENV,
-  USAGE_CATEGORIES_HEADER,
   VERSION,
-  regionUrl,
-  signToken,
   type BackendOptions,
   type StreamCredentials,
   type StreamUser,
   type TokenSource,
   type UserTokenOptions,
+  type VerifiedToken,
   type HeaderWebSocketConstructor,
   type WebSocketConstructor,
   type WebSocketInit,
@@ -36,6 +28,8 @@ export {
 
 export {
   Client,
+  type ClientOptions,
+  type Logger,
   type Method,
   type PathsWith,
   type RequestOptions,
@@ -93,6 +87,7 @@ export {
   Items,
   Responses,
   type BranchResponseOptions,
+  type Branching,
   type CreateResponseOptions,
   type ImageSource,
   type ResponseRef,
@@ -108,7 +103,6 @@ export {
 } from "./branches.js";
 
 export {
-  GUEST_STORAGE_KEY,
   browserStore,
   claimGuestUser,
   forgetGuest,
@@ -119,34 +113,35 @@ export {
 } from "./guests.js";
 
 export {
+  CallFailedError,
+  CallNotHeldError,
   ConfigurationError,
+  EventsOverrunError,
   HostingRefusedError,
   NoCallError,
+  NoFrames,
   RouterError,
   SocketClosedError,
+  SocketSilentError,
+  StreamAgentsError,
+  ToolCallNotYoursError,
   UnnamedTurnError,
   type RouterErrorType,
-} from "./errors.js";
-
-export type { components, operations, paths } from "./generated/api.js";
+} from "./errors/index.js";
 
 export {
   Socket,
   flag,
-  nested,
-  number,
   text,
   type Frame,
   type Message,
 } from "./socket.js";
 
 export {
-  CallNotHeldError,
   ToolCallContext,
   ToolOutput,
   type ToolOutputPart,
   Tools,
-  render,
   type ParameterSchema,
   type StandardIssue,
   type StandardToolSchema,
@@ -161,7 +156,6 @@ export {
 } from "./tools.js";
 
 export { LiveReasoning } from "./reasoning.js";
-export { LiveUI } from "./live-ui.js";
 export {
   compileUIPrompt,
   uiPascalName,
@@ -171,20 +165,34 @@ export {
   type UIPortableComponent,
 } from "./ui-catalog.js";
 
-export { ConversationState, type AgentState, type ConversationSnapshot } from "./state.js";
-export { ToolCalls, toolCallTitle, type ToolCallState, type ToolCallStatus } from "./tool-calls.js";
 export {
-  Conversation,
+  RECONNECT_DEFAULTS,
+  type ConnectionState,
+  type ReconnectOptions,
+  type Resumption,
+} from "./reconnect.js";
+export { toolCallTitle, turnToolCalls, type ToolCallStatus } from "./tool-calls.js";
+export {
   mergeOpenUIStatements,
-  type ConversationRecord,
   type ReasoningStep,
-  type ToolStep,
+  type ToolCallStep,
+  type TranscriptCaptureStatus,
+  type TranscriptFinality,
   type Turn,
   type TurnStep,
   type TurnUI,
 } from "./conversation.js";
+export { isLive } from "./session-state.js";
+export type {
+  AgentFailure,
+  ClientState,
+  DispatchState,
+  SessionActivity,
+  SessionState,
+  ToolCall,
+} from "./state-types.js";
 
-export { CameraFrames, NoFrames, type CameraFrame } from "./frames.js";
+export { CameraFrames, type CameraFrame } from "./frames.js";
 
 export type { ChatClient, StreamClients, VideoClient } from "./stream.js";
 
@@ -192,10 +200,10 @@ export {
   Session,
   Voice,
   connectorScopeRequiredOf,
-  eventOf,
   type ConnectorScopeRequired,
   type ForkOptions,
   type Participant,
+  type AttachOptions,
   type ResumeOptions,
   type SessionChat,
   type SessionEvent,
@@ -206,8 +214,6 @@ export {
 } from "./session.js";
 
 export {
-  DEFAULT_CHARS_PER_MS,
-  SPEECH_GRACE_MS,
   Speech,
   type HeardSpeech,
   type SpeechOptions,
@@ -216,7 +222,6 @@ export {
 
 export {
   Agent,
-  USER_KEY,
   daytona,
   userIdOf,
   type AgentOptions,
@@ -241,7 +246,7 @@ export {
   type User,
 } from "./edge.js";
 
-export { callOf, messageOf, type InboundCall, type InboundImage, type InboundMessage } from "./inbound.js";
+export type { InboundCall, InboundImage, InboundMessage } from "./inbound.js";
 
 export {
   Dispatch,
