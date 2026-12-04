@@ -172,24 +172,34 @@ final class LiveReasoning {
   }
 }
 
-/// Overlays 0ms WebSocket `ui_delta` and `ui_completed` updates from [Conversation] onto
-/// Stream Chat assistant messages while they stream, handing off cleanly once Stream Chat's
-/// durable `extraData['ai_ui']` settles (`status == 'complete'`).
+/// A reply's interactive UI, shown as the session's socket streams it rather than as its message
+/// in Stream Chat catches up.
+///
+/// The router sends a turn's UI on the session's socket the moment the model writes it
+/// (`ui_delta`, then `ui_completed`), and writes it on the reply's message, as `ai_ui`, on a
+/// slower tick of its own. Fold the session's conversation in with [observe] as it changes, and
+/// read each reply's custom data through [overlay]: a reply Chat is still writing, whose own
+/// `ai_ui` is not complete yet, shows the socket's, until the message settles and takes over.
 final class LiveUI {
   final _byTurn = <String, TurnUI>{};
   TurnUI? _latest;
-  final _cache = Expando<({TurnUI ui, stream.Message overlaid})>();
+  final _cache = Expando<({TurnUI ui, Map<String, Object?> custom})>();
 
-  /// The live UI recorded for [turnId], or null.
+  /// The UI the socket streamed for agent turn [turnId], or null.
   TurnUI? operator [](String turnId) => _byTurn[turnId];
 
-  /// The UI of the turn the agent is on, for an in-flight reply before its `turn_id` lands in
-  /// Stream Chat: the newest turn's, when that turn is the agent's. Null once the person asks
-  /// again, and while the agent's new turn has no UI yet, so a new reply never shows the card
-  /// of the one before it.
+  /// The UI of the turn the agent is on: the conversation's newest turn's, when it is the
+  /// agent's.
+  ///
+  /// Null once the person asks again, and while the agent's new turn has no UI yet, so a new
+  /// reply never shows the card of the one before it.
   TurnUI? get latest => _latest;
 
   /// Folds [conversation]'s turns in and reports whether what it overlays changed.
+  ///
+  /// The person's question and the agent's new turn clear [latest], so a new reply never shows
+  /// the card of the one before it. A turn whose UI went, as a refused reply's does or a patch's
+  /// with no card to merge onto, shows none any more.
   bool observe(Conversation conversation) {
     var changed = false;
     for (final turn in conversation.turns) {
@@ -213,37 +223,41 @@ final class LiveUI {
     return changed;
   }
 
-  /// Returns [messages] with live socket UI overlaid onto any assistant reply Stream Chat is
-  /// still writing whose durable `ai_ui` has not yet reached `status == 'complete'`. A reply
-  /// shows its own turn's UI, or, before its `turn_id` lands in Chat, the UI of the turn the
-  /// agent is on ([latest]). Once Chat says it is written, what Chat stored shows, such as no
-  /// UI for a refused reply.
-  List<stream.Message> overlay(List<stream.Message> messages) {
-    if (_byTurn.isEmpty || messages.isEmpty) return messages;
+  /// The custom data of each agent reply in [messages] that shows the socket's UI, by message id:
+  /// its own `extraData`, with `ai_ui` replaced.
+  ///
+  /// A message missing from it shows its own custom data. A reply Chat is still writing
+  /// (`generating`), whose own `ai_ui` is not complete, shows its turn's UI, matched by the
+  /// `turn_id` the router writes on it. Before its turn id is in Chat, the newest reply being
+  /// written shows [latest]. Once Chat says a reply is written, what Chat stored shows. A UI with
+  /// no statement finished yet, or with no content at all, leaves the reply its text.
+  ///
+  /// While neither a message nor its turn's UI changes, its custom data is the same unmodifiable
+  /// map as the last time, so a caller can keep what it built from it.
+  Map<String, Map<String, Object?>> overlay(List<stream.Message> messages) {
+    if (_byTurn.isEmpty) return {};
     final latestGenerating = _findLatestGenerating(messages);
-    List<stream.Message>? mutated;
-
+    final overlaid = <String, Map<String, Object?>>{};
     for (var i = 0; i < messages.length; i++) {
       final message = messages[i];
       if (!_isAssistant(message) || !_showsLiveUI(message)) continue;
       final turnId = _turnIdOf(message);
       final ui = turnId != null ? _byTurn[turnId] : (i == latestGenerating ? latest : null);
-      if (ui == null) continue;
-      final next = _withUI(message, ui);
-      if (!identical(next, message)) {
-        mutated ??= [...messages];
-        mutated[i] = next;
-      }
+      if (ui == null || ui.content.isEmpty) continue;
+      overlaid[message.id] = _customWith(message, ui);
     }
-    return mutated ?? messages;
+    return overlaid;
   }
 
-  stream.Message _withUI(stream.Message message, TurnUI ui) {
+  Map<String, Object?> _customWith(stream.Message message, TurnUI ui) {
     final cached = _cache[message];
-    if (cached != null && cached.ui == ui) return cached.overlaid;
-    final overlaid = message.copyWith(extraData: {...message.extraData, 'ai_ui': ui.customData});
-    _cache[message] = (ui: ui, overlaid: overlaid);
-    return overlaid;
+    if (cached != null && cached.ui == ui) return cached.custom;
+    final custom = Map<String, Object?>.unmodifiable({
+      ...message.extraData,
+      'ai_ui': ui.customData,
+    });
+    _cache[message] = (ui: ui, custom: custom);
+    return custom;
   }
 
   static int _findLatestGenerating(List<stream.Message> messages) {

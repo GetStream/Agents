@@ -368,7 +368,8 @@ final class Conversation {
       _delegated = const [],
       _cut = const {},
       _unheard = const {},
-      _unspoken = const {};
+      _unspoken = const {},
+      _echoed = const [];
 
   const Conversation._(
     this.turns,
@@ -380,6 +381,7 @@ final class Conversation {
     this._cut,
     this._unheard,
     this._unspoken,
+    this._echoed,
   );
 
   /// Oldest first. The agent's turn in flight is the last entry and grows as deltas arrive.
@@ -409,11 +411,18 @@ final class Conversation {
   /// The questions typed here that the router has not said it heard yet, by turn id.
   ///
   /// A `heard` with the same words is that question coming back, not somebody saying it again.
+  /// One the router answers without hearing it back, as a text session does, is heard by then.
   final Set<String> _unheard;
 
   /// The lines the agent said as written (`said`), by turn id, until one of their sounds is
   /// heard: an `interrupted` before then means the caller heard none of it.
   final Set<String> _unspoken;
+
+  /// The words of the typed questions heard back whose `responding` has not come yet.
+  ///
+  /// On a call the router hears a typed question back before it answers it, so that
+  /// `responding` is not another question of the same words being answered unheard.
+  final List<String> _echoed;
 
   /// Whatever the caller typed, shown before the router has confirmed hearing it.
   ///
@@ -460,7 +469,12 @@ final class Conversation {
         // words said twice are two lines.
         final typed = _typedAndUnheard(event.text);
         if (typed != null) {
-          return _with(state: _resting, failure: null, unheard: {..._unheard}..remove(typed));
+          return _with(
+            state: _resting,
+            failure: null,
+            unheard: {..._unheard}..remove(typed),
+            echoed: [..._echoed, event.text.trim()],
+          );
         }
         return _with(
           turns: [
@@ -480,15 +494,17 @@ final class Conversation {
         return withState(ConversationState.listening);
 
       case AgentEventKind.responding:
-        return _with(
-          turns: [
-            ...turns,
-            Turn(id: event.turnId, speaker: Speaker.agent, text: '', at: now),
-          ],
-          state: ConversationState.responding,
-          failure: null,
-          uiWritten: _uiWritten.containsKey(event.turnId) ? _without(event.turnId) : null,
-        )._resumed(event.turnId, now);
+        return _answering(_text(event['prompt']))
+            ._with(
+              turns: [
+                ...turns,
+                Turn(id: event.turnId, speaker: Speaker.agent, text: '', at: now),
+              ],
+              state: ConversationState.responding,
+              failure: null,
+              uiWritten: _uiWritten.containsKey(event.turnId) ? _without(event.turnId) : null,
+            )
+            ._resumed(event.turnId, now);
 
       case AgentEventKind.responseDelta:
         // Writing ends the round of thinking under way, and the next one is timed from here.
@@ -706,22 +722,46 @@ final class Conversation {
 
   static List<String> _skills(List<_Delegation> delegated) => [for (final d in delegated) d.skill];
 
-  /// The oldest question typed here since the agent last spoke, not heard back yet, of these
-  /// words, so the same words typed twice are each heard back once.
+  /// The oldest question typed here, not heard back yet, that [text] is.
   ///
-  /// What was typed is shown trimmed, so the echo is compared trimmed too.
+  /// Not only the last turn: a second question can be typed, or a reply begun, before the first
+  /// is heard back. The router hears back and answers a question as typed, but for a note it adds
+  /// after a blank line, such as what the person did in a card. What was typed is shown trimmed
+  /// but sent as typed, so [text] is compared trimmed, and space typed before the note is skipped.
   String? _typedAndUnheard(String text) {
     final words = text.trim();
-    String? oldest;
-    for (final turn in turns.reversed) {
-      if (turn.speaker.isAgent) {
-        break;
-      }
-      if (_unheard.contains(turn.id) && turn.text == words) {
-        oldest = turn.id;
+    for (final turn in turns) {
+      if (!turn.speaker.isAgent &&
+          _unheard.contains(turn.id) &&
+          (words == turn.text ||
+              words.startsWith(turn.text) &&
+                  _noteAfter.hasMatch(words.substring(turn.text.length)))) {
+        return turn.id;
       }
     }
-    return oldest;
+    return null;
+  }
+
+  /// The blank line the router puts between a typed question and a note it adds, after any space
+  /// typed at the end of the question.
+  static final _noteAfter = RegExp(r'^\s*\n\n');
+
+  /// This conversation with the question [prompt] being answered.
+  ///
+  /// An echo of it heard back is used up, or else the oldest typed question of those words is
+  /// answered without one, so a line said later in the same words is not taken for its echo. A
+  /// reply carrying on after its tools names no question.
+  Conversation _answering(String prompt) {
+    final words = prompt.trim();
+    if (words.isEmpty) {
+      return this;
+    }
+    final echo = _echoed.indexOf(words);
+    if (echo != -1) {
+      return _with(echoed: [..._echoed]..removeAt(echo));
+    }
+    final typed = _typedAndUnheard(words);
+    return typed == null ? this : _with(unheard: {..._unheard}..remove(typed));
   }
 
   /// Changes the agent turn this event belongs to, starting one if the router sent a delta
@@ -862,6 +902,7 @@ final class Conversation {
     Set<String>? cut,
     Set<String>? unheard,
     Set<String>? unspoken,
+    List<String>? echoed,
   }) => Conversation._(
     turns ?? this.turns,
     state ?? this.state,
@@ -872,12 +913,13 @@ final class Conversation {
     cut ?? _cut,
     unheard ?? _unheard,
     unspoken ?? _unspoken,
+    echoed ?? _echoed,
   );
 
-  /// The UI written so far, [_resumedAt], the turns cut off, the questions not heard back yet
-  /// and the lines said as written that nobody has heard yet count, or a frame that changes only
-  /// them would be lost to a holder that skips equal values, and the next one would land on stale
-  /// state.
+  /// The UI written so far, [_resumedAt], the turns cut off, the questions not heard back yet,
+  /// the lines said as written that nobody has heard yet and the echoes not answered yet count,
+  /// or a frame that changes only them would be lost to a holder that skips equal values, and the
+  /// next one would land on stale state.
   @override
   bool operator ==(Object other) =>
       other is Conversation &&
@@ -889,7 +931,8 @@ final class Conversation {
       _same(other._delegated, _delegated) &&
       _sameSet(other._cut, _cut) &&
       _sameSet(other._unheard, _unheard) &&
-      _sameSet(other._unspoken, _unspoken);
+      _sameSet(other._unspoken, _unspoken) &&
+      _same(other._echoed, _echoed);
 
   @override
   int get hashCode => Object.hash(
@@ -902,6 +945,7 @@ final class Conversation {
     Object.hashAllUnordered(_cut),
     Object.hashAllUnordered(_unheard),
     Object.hashAllUnordered(_unspoken),
+    Object.hashAll(_echoed),
   );
 }
 

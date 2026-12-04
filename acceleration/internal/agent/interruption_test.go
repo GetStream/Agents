@@ -323,6 +323,61 @@ func (s *AgentSuite) TestALineALostVoiceWasSayingSaysTheVoiceWasLost() {
 	})
 }
 
+func (s *AgentSuite) TestSynthesisCompleteDuringInterruptStillRecordsInterruptedTurn() {
+	// Real TTS providers (e.g. ElevenLabs) emit SynthesisComplete{Interrupted: true}
+	// before Interrupt() finishes tearing down the socket. The turn must stay open
+	// until abandonReply closes it with Interrupted=true and played_ms > 0.
+	s.logs = &logLines{}
+	s.join(true)
+	s.flow.then = []string{`{"disposition":"respond","floor":"stop"}`}
+	turn := s.replyGoingOut("Here is the full menu for tonight.")
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	s.voice.mu.Lock()
+	s.voice.interruptStarted = started
+	s.voice.interruptRelease = release
+	s.voice.mu.Unlock()
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
+
+	s.says(nash, "stop right there")
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		s.FailNow("voice.Interrupt did not start")
+	}
+	// Finish the model stream while voice.Interrupt() is still blocked after emitting
+	// SynthesisComplete{Interrupted: true}; without spokeCut this settles the turn as
+	// Interrupted=false before abandonReply reaches a.interrupted.
+	s.model.finishes(turn)
+	s.eventually(func() bool {
+		return len(s.logs.records("finished speaking")) > 0
+	}, "SynthesisComplete was not processed during Interrupt")
+	close(release)
+
+	logged := s.interruptedOnce()
+	s.Equal(turn, logged["turn"])
+	s.Greater(logged["played_ms"], 0.0, "played_ms must reflect audio played before barge-in, not 0")
+
+	var got *Turn
+	s.eventually(func() bool {
+		for _, ev := range s.reported() {
+			if t, ok := ev.(Turn); ok && t.TurnID == turn {
+				got = &t
+				return true
+			}
+		}
+		return false
+	}, "Turn event was never emitted")
+	s.True(got.Interrupted, "abandoned turn must be recorded with Interrupted=true")
+}
+
 func (s *AgentSuite) TestALineTheVoiceRefusedSaysSo() {
 	s.onFakeClock(func() {
 		s.logs = &logLines{}

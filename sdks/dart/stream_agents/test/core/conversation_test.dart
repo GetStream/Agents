@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:test/test.dart';
 import 'package:stream_agents/src/core/core.dart';
 
@@ -10,6 +12,36 @@ Duration durationOf(String ms) => frame(
   '{"type":"tool_call.finished","tool_call_id":"c1","tool":"search","status":"success",'
   '"duration_ms":$ms}',
 ).toolCallState!.duration;
+
+/// A question typed on a call heard back, as the router writes it: its participant is the typed
+/// caller.
+AgentEvent heardTyped(String text) => frame(
+  '{"type":"heard","participant":{"id":"caller","user_id":"","name":""},'
+  '"text":${jsonEncode(text)},"language":""}',
+);
+
+/// [text] said on a call by [name].
+AgentEvent heardBy(String name, String text) => frame(
+  '{"type":"heard","participant":{"id":"p1","user_id":"u1","name":"$name"},'
+  '"text":${jsonEncode(text)}}',
+);
+
+/// The reply to [prompt] beginning, as the router writes it.
+AgentEvent respondingTo(String prompt, {required String turn}) => frame(
+  '{"type":"responding","turn_id":"$turn",'
+  '"participant":{"id":"caller","user_id":"","name":""},"prompt":${jsonEncode(prompt)}}',
+);
+
+/// [typed] with the note the router adds after a blank line for what was done in a card.
+String cardNote(String typed) =>
+    '$typed\n\n(They did this in the openui UI of your earlier reply "Two tables are free '
+    'tonight.": book, with {"place":"kaneo"})';
+
+/// What the people in [conversation] typed or said, in order.
+List<String> typedOrHeard(Conversation conversation) => [
+  for (final turn in conversation.turns)
+    if (!turn.speaker.isAgent) turn.text,
+];
 
 void main() {
   group('Conversation', () {
@@ -84,7 +116,7 @@ void main() {
     test('typing something is not shown twice when the router echoes it', () {
       final conversation = const Conversation()
           .said('what are your hours')
-          .apply(frame('{"type":"heard","participant":{},"text":"what are your hours"}'));
+          .apply(heardTyped('what are your hours'));
 
       expect(conversation.turns, hasLength(1));
     });
@@ -100,8 +132,8 @@ void main() {
     test('a typed question said again after its echo is shown again', () {
       final conversation = const Conversation()
           .said('what are your hours')
-          .apply(frame('{"type":"heard","participant":{},"text":"what are your hours"}'))
-          .apply(frame('{"type":"heard","participant":{},"text":"what are your hours"}'));
+          .apply(heardTyped('what are your hours'))
+          .apply(heardBy('Alice', 'what are your hours'));
 
       expect(conversation.turns.map((turn) => turn.text), [
         'what are your hours',
@@ -113,8 +145,8 @@ void main() {
       final conversation = const Conversation()
           .said('what are your hours')
           .said('what are your hours')
-          .apply(frame('{"type":"heard","participant":{},"text":"what are your hours"}'))
-          .apply(frame('{"type":"heard","participant":{},"text":"what are your hours"}'));
+          .apply(heardTyped('what are your hours'))
+          .apply(heardTyped('what are your hours'));
 
       expect(conversation.turns.map((turn) => turn.text), [
         'what are your hours',
@@ -125,10 +157,96 @@ void main() {
     test('a question typed before the agent answered is not what is heard after it', () {
       final conversation = const Conversation()
           .said('yes')
-          .apply(frame('{"type":"responding","turn_id":"t1"}'))
+          .apply(respondingTo('yes', turn: 't1'))
           .apply(frame('{"type":"heard","participant":{},"text":"yes"}'));
 
       expect(conversation.turns.map((turn) => turn.text), ['yes', '', 'yes']);
+    });
+
+    test('a question typed on a call shows once when the reply begins before its echo', () {
+      final conversation = const Conversation()
+          .said('what are your hours')
+          .said('and on sundays')
+          .apply(heardTyped('what are your hours'))
+          .apply(respondingTo('what are your hours', turn: 't1'))
+          .apply(heardTyped('and on sundays'))
+          .apply(respondingTo('and on sundays', turn: 't2'));
+
+      expect(typedOrHeard(conversation), ['what are your hours', 'and on sundays']);
+    });
+
+    test('a question typed on a call shows once when a second is echoed first', () {
+      final conversation = const Conversation()
+          .said('is the pool open')
+          .said('until when')
+          .apply(heardTyped('is the pool open'))
+          .apply(heardTyped('until when'))
+          .apply(respondingTo('is the pool open', turn: 't1'))
+          .apply(respondingTo('until when', turn: 't2'));
+
+      expect(typedOrHeard(conversation), ['is the pool open', 'until when']);
+    });
+
+    test('the same words typed twice on a call show twice', () {
+      final conversation = const Conversation()
+          .said('yes')
+          .said('yes')
+          .apply(heardTyped('yes'))
+          .apply(respondingTo('yes', turn: 't1'))
+          .apply(heardTyped('yes'))
+          .apply(respondingTo('yes', turn: 't2'));
+
+      expect(typedOrHeard(conversation), ['yes', 'yes']);
+    });
+
+    test(
+      'a question typed on a call shows once when a reply carrying on comes before its echo',
+      () {
+        final conversation = const Conversation()
+            .said('book it')
+            .apply(frame('{"type":"responding","turn_id":"t1","prompt":""}'))
+            .apply(heardTyped('book it'));
+
+        expect(typedOrHeard(conversation), ['book it']);
+      },
+    );
+
+    test('a question carrying what was done in a card is echoed once on a call', () {
+      final conversation = const Conversation()
+          .said('Book Kaneo')
+          .apply(heardTyped(cardNote('Book Kaneo')))
+          .apply(respondingTo(cardNote('Book Kaneo'), turn: 't1'))
+          .apply(frame('{"type":"responded","turn_id":"t1","text":"Booked."}'))
+          .apply(heardBy('Alice', 'Book Kaneo'));
+
+      expect(typedOrHeard(conversation), ['Book Kaneo', 'Book Kaneo']);
+    });
+
+    test('a question carrying what was done in a card is answered in writing', () {
+      final conversation = const Conversation()
+          .said('pick the blue one')
+          .apply(respondingTo(cardNote('pick the blue one'), turn: 't1'))
+          .apply(frame('{"type":"responded","turn_id":"t1","text":"Done."}'))
+          .apply(heardBy('Alice', 'pick the blue one'));
+
+      expect(typedOrHeard(conversation), ['pick the blue one', 'pick the blue one']);
+    });
+
+    test('a question typed with a space after it is still the one a card note follows', () {
+      final conversation = const Conversation()
+          .said('table by the window')
+          .apply(heardTyped(cardNote('table by the window ')))
+          .apply(respondingTo(cardNote('table by the window '), turn: 't1'));
+
+      expect(typedOrHeard(conversation), ['table by the window']);
+    });
+
+    test('words that only begin like a typed question are a line of their own', () {
+      final conversation = const Conversation()
+          .said('book')
+          .apply(heardBy('Alice', 'book a table for two'));
+
+      expect(typedOrHeard(conversation), ['book', 'book a table for two']);
     });
 
     test('a question taken back leaves the conversation as it was', () {
@@ -279,7 +397,7 @@ void main() {
       final conversation = const Conversation()
           .apply(frame('{"type":"delegated","task_id":"k1","skill":"think"}'))
           .said('any news?')
-          .apply(frame('{"type":"heard","participant":{},"text":"any news?"}'));
+          .apply(heardTyped('any news?'));
 
       expect(conversation.turns, hasLength(1));
       expect(conversation.state, const Working(['think']));
@@ -772,7 +890,7 @@ void main() {
     test('typing with spaces around it is not shown twice when the router echoes it', () {
       final conversation = const Conversation()
           .said('what are your hours')
-          .apply(frame('{"type":"heard","participant":{},"text":"what are your hours\\n"}'));
+          .apply(heardTyped('what are your hours\n'));
 
       expect(conversation.turns, hasLength(1));
     });

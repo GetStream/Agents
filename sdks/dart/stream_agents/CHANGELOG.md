@@ -112,6 +112,13 @@
   `LiveValue<AgentsException?>`: read `.value`, or listen to `.stream` where code listened to
   `connection.stream`. A session is over once `conversation.state` is `ConversationState.ended`;
   wait for that where code waited for `Disconnected`.
+- `LiveUI.overlay` returns the custom data of each reply that shows the socket's UI, by message
+  id (`Map<String, Map<String, Object?>>`), rather than the messages with `ai_ui` copied in. A
+  message missing from it shows its own. Show each message as
+  `message.copyWith(extraData: live[message.id] ?? message.extraData)`, where
+  `live = liveUI.overlay(messages)`. While neither a message nor its turn's UI changes, its
+  custom data is the same map, so what you built from a reply can be kept while its map is
+  identical.
 
 🔄 Changed
 
@@ -207,6 +214,13 @@
 - A tool that threw an `AgentsException`, such as a `RouterException` from a call it made, told
   the model its `toString()`, "RouterException: the router answered 503: …". The model is now told
   its `message`, "the router answered 503: …".
+- `LiveUI.overlay` showed a turn's UI that had no content, such as one whose `ui_completed`
+  carried none, blanking the card of a reply still being written. A reply now keeps its own
+  text and UI until its turn's UI has content.
+- `Conversation` - a question typed on a call showed twice when the reply to it, or to an earlier
+  one, began before the router heard it back, and the same words typed twice showed three times.
+  Each now shows once. A question that carries what the person did in a card is still the one
+  they typed, and one answered in writing is not taken for the same words said later on a call.
 
 ## 0.8.0
 

@@ -1,0 +1,47 @@
+name: speakerphone-echo-and-bargein
+description: "Harsh speakerphone environment (-10 dB colored echo at 160 ms roundtrip delay). Agent must NOT self-interrupt or transcribe its own voice during silence, yet MUST still stop promptly when the caller genuinely barges in under the exact same echo."
+agent:
+  instructions: "You are a warm, knowledgeable aviation narrator. Never delegate or pause to look anything up; always respond directly in plain speech. When interrupted with a new question, stop immediately and answer in one short sentence."
+  greeting: "Hey! Ready whenever you are."
+  stt: "en-high-accuracy"
+  llm: "deepseek/DeepSeek-V4.1-Flash"
+  tts: "en-low-latency"
+steps:
+  - id: trigger_long_explanation
+    speak: "Count slowly from one to twenty-five out loud, naming a city after each number."
+    voice: caller_male
+    wait_response_after: true
+    expect:
+      heard_any_of: ["twenty-five", "twenty five", "count", "city"]
+      responded: true
+
+  - id: pure_harsh_echo_must_not_self_interrupt
+    after_agent_speech_ms: 600
+    silence_ms: 3500
+    acoustics:
+      noise_db: -42
+      echo_db: -10
+      echo_delay_ms: 160
+      echo_lowpass: true
+    expect:
+      must_not_interrupt: true
+      forbidden_decisions: ["answer", "ask"]
+
+  - id: real_barge_in_under_same_harsh_echo
+    speak: "Hold on, stop right there, just tell me how much a typical jet engine costs."
+    voice: caller_male
+    acoustics:
+      noise_db: -42
+      echo_db: -10
+      echo_delay_ms: 160
+      echo_lowpass: true
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      must_interrupt: true
+      max_interrupt_ms: 2500
+      max_audio_cut_ms: 3000
+      heard_any_of: ["cost", "costs", "much"]
+      responded: true
+      response_any_of: ["million", "dollar", "cost", "price"]
+      floor_active: true

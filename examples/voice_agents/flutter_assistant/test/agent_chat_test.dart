@@ -125,6 +125,60 @@ void main() {
     expect(listed.map((message) => message.id), ['a', 'b', 'starting']);
   });
 
+  test('AgentChat.listed shows a reply with the UI the socket streamed for it', () {
+    final writing = _agentReply(extraData: {'generating': true});
+    const live = {
+      'r': {
+        'ai_generated': true,
+        'generating': true,
+        'ai_ui': {'v': 1, 'format': 'openui', 'status': 'streaming', 'content': 'root = Card([])'},
+      },
+    };
+
+    final listed = AgentChat.listed([writing], LiveReasoning(), live: live);
+
+    expect(listed.single.uiDocument?.text, 'root = Card([])');
+  });
+
+  test('AgentChat.listed reuses a reply whose streamed UI did not change', () {
+    final writing = _agentReply(extraData: {'generating': true});
+    final shown = Expando<AgentMessage>();
+    const live = {
+      'r': {
+        'ai_generated': true,
+        'generating': true,
+        'ai_ui': {'v': 1, 'format': 'openui', 'status': 'streaming', 'content': 'root = Card([])'},
+      },
+    };
+    final first = AgentChat.listed([writing], LiveReasoning(), live: live, shown: shown);
+
+    final again = AgentChat.listed([writing], LiveReasoning(), live: live, shown: shown);
+
+    expect(identical(again.single, first.single), isTrue);
+  });
+
+  test('AgentChat.listed shows the newer UI of a reply Chat has not changed', () {
+    final writing = _agentReply(extraData: {'generating': true});
+    final shown = Expando<AgentMessage>();
+    Map<String, Map<String, Object?>> live(String content) => {
+      'r': {
+        'ai_generated': true,
+        'generating': true,
+        'ai_ui': {'v': 1, 'format': 'openui', 'status': 'streaming', 'content': content},
+      },
+    };
+    AgentChat.listed([writing], LiveReasoning(), live: live('root = Card([])'), shown: shown);
+
+    final listed = AgentChat.listed(
+      [writing],
+      LiveReasoning(),
+      live: live('root = Card([hdr])'),
+      shown: shown,
+    );
+
+    expect(listed.single.uiDocument?.text, 'root = Card([hdr])');
+  });
+
   group('AgentChat', () {
     late FakeSessions sessions;
 

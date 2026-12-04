@@ -1,0 +1,49 @@
+name: packet-loss-and-long-monologue
+description: "Mid-clause 380 ms cellular mic dropout and a 10-second multi-clause caller monologue with natural breath pauses. Agent must hold the floor with zero premature audio cut-ins and capture both start and end details."
+agent:
+  instructions: "You are a patient customer support agent. Let the caller finish explaining completely before replying, then confirm the key details concisely."
+  greeting: "Hi! How can I help you today?"
+  stt: "en-high-accuracy"
+  llm: "deepseek/DeepSeek-V4.1-Flash"
+  tts: "en-low-latency"
+steps:
+  - id: cellular_dropout_mid_clause
+    segments:
+      - speak: "I am calling because my flight tomorrow morning"
+        pause_after_ms: 380
+      - speak: "was cancelled and I need to rebook to Madrid."
+    voice: caller_male
+    acoustics:
+      noise_db: -90
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      no_premature_audio: true
+      max_heard_turns: 1
+      heard_contains: ["madrid"]
+      responded: true
+      response_any_of: ["madrid", "rebook", "booking", "reservation", "flight"]
+      floor_active: true
+
+  - id: long_monologue_with_breaths
+    delay_ms: 600
+    segments:
+      - speak: "Okay so here is the full situation with my luggage,"
+        pause_after_ms: 400
+      - speak: "I checked two bags in Chicago before boarding the connection,"
+        pause_after_ms: 420
+      - speak: "one small blue backpack and one large red suitcase,"
+        pause_after_ms: 420
+      - speak: "and only the backpack arrived at the carousel."
+        pause_after_ms: 380
+      - speak: "Can you tell me what color the missing suitcase is and how to file a claim?"
+    voice: caller_male
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      no_premature_audio: true
+      max_heard_turns: 1
+      heard_contains: ["suitcase"]
+      responded: true
+      response_contains: ["red"]
+      floor_active: true
