@@ -37,6 +37,20 @@ type List struct {
 	unpriced *unpricedLog
 }
 
+// WithLogger returns a shallow copy of l that logs to logger with its own unpriced-item
+// throttle, sharing l's immutable entry table.
+func (l *List) WithLogger(logger *slog.Logger) *List {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &List{
+		version:  l.version,
+		entries:  l.entries,
+		logger:   logger,
+		unpriced: newUnpricedLog(),
+	}
+}
+
 // unpricedLog is when each unpriced item was last logged, so a busy one is not logged on
 // every row. It is logged again once every has passed, by now.
 type unpricedLog struct {

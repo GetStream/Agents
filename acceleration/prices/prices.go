@@ -16,6 +16,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 )
@@ -42,14 +43,25 @@ type File struct {
 	Entries []pricing.Entry `json:"entries"`
 }
 
+var (
+	vendorOnce sync.Once
+	vendorFile File
+)
+
 // Vendor is the vendor list embedded in the binary. Its tests parse it, so a build whose
 // file does not parse never ships.
 func Vendor() File {
-	file, err := Parse(VendorFile, vendorJSON)
-	if err != nil {
-		panic(err)
+	vendorOnce.Do(func() {
+		file, err := Parse(VendorFile, vendorJSON)
+		if err != nil {
+			panic(err)
+		}
+		vendorFile = file
+	})
+	return File{
+		MarkupBps: vendorFile.MarkupBps,
+		Entries:   slices.Clone(vendorFile.Entries),
 	}
-	return file
 }
 
 // LoadDeployment reads and checks a deployment's own price file, ROUTER_PRICES_FILE: an entry that names
