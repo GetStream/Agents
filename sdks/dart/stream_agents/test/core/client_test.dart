@@ -566,7 +566,7 @@ void main() {
               ],
             ),
           );
-      expect(session.isConnected, isTrue);
+      expect(session.isConnected.value, isTrue);
       expect(router.upgrades.single.path, '/v1/agents/sessions/s1/events');
       final socket = await router.socket();
       socket.send(
@@ -605,7 +605,7 @@ void main() {
 
       expect(response.id, 'r1');
       expect(router.upgrades, isEmpty);
-      expect(session.connection.value, Connection.notStarted);
+      expect(session.isConnected.value, isFalse);
       expect(router.last('POST /v1/agents/sessions').json, {'agent': 'support'});
       final unwatched = throwsA(
         isA<StateError>().having(
@@ -694,7 +694,7 @@ void main() {
       expect(session.session.callId, 's1');
       expect(session.session.callType, 'agent');
       expect(session.session.isText, isFalse);
-      expect(session.isConnected, isTrue);
+      expect(session.isConnected.value, isTrue);
       await session.close();
     });
 
@@ -1643,12 +1643,12 @@ void main() {
       final session = await agents.sessions.attach('s1', start: false);
 
       expect(session.id, 's1');
-      expect(session.connection.value, Connection.notStarted);
+      expect(session.isConnected.value, isFalse);
       expect(router.upgrades, isEmpty);
 
       await session.start();
 
-      expect(session.isConnected, isTrue);
+      expect(session.isConnected.value, isTrue);
       expect(router.upgrades.single.path, '/v1/agents/sessions/s1/events');
       await session.close();
     });
@@ -1702,6 +1702,19 @@ void main() {
       await agents.guestUser(store: store);
 
       expect((jsonDecode((await store.read())!) as Map)['refresh_secret'], 's1');
+    });
+
+    test('hands back a remembered guest whose token has seconds left', () async {
+      final store = MemoryGuestStore();
+      final expires = DateTime.now().add(const Duration(seconds: 30)).toUtc().toIso8601String();
+      await store.write(
+        '{"id":"guest-1","token":"t1","refresh_secret":"s1","expires_at":"$expires"}',
+      );
+
+      final guest = await agents.guestUser(store: store);
+
+      expect(guest.token, 't1');
+      expect(router.arrived, isEmpty);
     });
 
     test('a guest whose token expired comes back with their refresh secret', () async {

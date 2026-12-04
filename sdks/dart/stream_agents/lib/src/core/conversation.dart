@@ -679,10 +679,34 @@ final class Conversation {
       case AgentEventKind.left:
         return _with(state: ConversationState.ended, delegated: const []);
 
+      case AgentEventKind.resumed:
+        // A socket opened again after missing frames the router no longer has: a reply still
+        // being written is finished, unless the question it answers is still being answered,
+        // since nothing more of it will come. A router that restarted settles none of the work
+        // it had handed off either.
+        final asked = switch (event['command']) {
+          final Map<Object?, Object?> receipt => receipt['state'],
+          _ => null,
+        };
+        if (event['complete'] != false || asked != null && !_settledCommands.contains(asked)) {
+          return this;
+        }
+        var ended = _with(delegated: const []);
+        for (final turn in turns) {
+          if (turn.speaker.isAgent && !turn.isDone) {
+            ended = ended._ended(turn.id, now);
+          }
+        }
+        return ended.withState(ConversationState.idle);
+
       default:
         return this;
     }
   }
+
+  /// The states of a question's receipt that say the router is done with it: nothing more of
+  /// its reply will come.
+  static const _settledCommands = {'completed', 'failed', 'cancelled', 'interrupted'};
 
   /// What the agent is doing between replies: working on what it handed to skills, or waiting
   /// to be spoken to.

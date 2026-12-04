@@ -132,7 +132,7 @@ void main() {
       // a detach time to arrive.
       await Future<void>.delayed(const Duration(milliseconds: 50));
 
-      expect(chat.connection.value, isA<Connected>());
+      expect(chat.isConnected.value, isTrue);
       expect(router.commands, isEmpty);
     });
 
@@ -154,7 +154,7 @@ void main() {
       expect(created['start_voice'], isTrue);
       expect(created.containsKey('call_id'), isFalse);
       expect(created.containsKey('text'), isFalse);
-      expect(voice.session.isConnected, isTrue);
+      expect(voice.session.isConnected.value, isTrue);
       expect(voice.call.value, isNull);
       await voice.end();
     });
@@ -318,7 +318,7 @@ void main() {
       await voice.leave();
 
       await _until(() => router.sockets.single.closeCode != null);
-      expect(voice.session.connection.value, const Disconnected());
+      expect((voice.session.hasStopped, voice.session.failure.value), (true, null));
     });
 
     test('hanging up after leaving a session something else started still ends it', () async {
@@ -524,15 +524,16 @@ void main() {
       keyed.close();
     });
 
-    test('a join once its session socket dropped still tries to join', () async {
+    test('a join once its session socket stopped for good still tries to join', () async {
       final keyed = StreamAgents(url: router.url, customerId: 'acme', apiKey: 'stream-key')
         ..setUser(
           StreamUser(id: 'ada'),
           token: () async => throw const HttpException('backend unavailable'),
         );
       final voice = await VoiceSession.attach(keyed, 'voice-1');
-      await router.sockets.single.close(1011, 'internal error');
-      await _until(() => voice.session.failure != null);
+      // A frame larger than any the router sends, which is not read and not opened again for.
+      router.sockets.single.add('x' * (17 * 1024 * 1024));
+      await _until(() => voice.session.failure.value != null);
 
       await voice.join();
 

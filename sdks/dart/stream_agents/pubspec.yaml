@@ -15,6 +15,9 @@ dependencies:
   flutter:
     sdk: flutter
   # core
+  # Whether the device has a network, so a dropped socket is opened again once it does. Stream
+  # Video 1.6 already brings it.
+  connectivity_plus: ^7.0.0
   http: ^1.6.0
   # Marks `AgentSession.camera` as rtc's, not an app's.
   meta: ^1.16.0

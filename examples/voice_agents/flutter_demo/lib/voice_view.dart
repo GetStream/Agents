@@ -213,9 +213,9 @@ class _VoiceViewState extends State<VoiceView> {
     // The agent leaving is the call being over, so let go of it and offer to start another
     // rather than leaving dead controls on screen.
     if (conversation.state is Ended) {
-      // A dropped socket ends the conversation too, and is said rather than looking like the
-      // agent hanging up.
-      if (_voice?.session.failure case final failure?) {
+      // A socket that stopped for good, such as one the router refused back, ends the
+      // conversation too, and is said rather than looking like the agent hanging up.
+      if (_voice?.session.failure.value case final failure?) {
         setState(() => _failure = failure.message);
       }
       unawaited(_leave());

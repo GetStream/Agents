@@ -69,12 +69,14 @@ class _ExampleState extends State<Example> {
     }
     setState(() => _voice = voice);
     unawaited(
-      voice.session.connection.stream.firstWhere((c) => c is Disconnected).then((_) {
-        unawaited(voice.leave());
-        if (mounted && identical(_voice, voice)) {
-          setState(() => _voice = null);
-        }
-      }),
+      voice.session.conversation.stream
+          .firstWhere((conversation) => conversation.state == ConversationState.ended)
+          .then((_) {
+            unawaited(voice.leave());
+            if (mounted && identical(_voice, voice)) {
+              setState(() => _voice = null);
+            }
+          }),
     );
     await voice.join();
   });

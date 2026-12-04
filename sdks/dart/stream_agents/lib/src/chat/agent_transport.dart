@@ -294,7 +294,7 @@ final class AgentTransport with AIConversationTransport<AgentMessage> {
     } else {
       _subscriptions
         ..add(session.approvals.stream.listen((_) => _publish()))
-        ..add(session.connection.stream.listen((_) => _publish()));
+        ..add(session.isConnected.stream.listen((_) => _publish()));
     }
     _subscriptions.add(session.conversation.stream.listen(_changed));
   }

@@ -138,18 +138,18 @@ class _AgentConversationState extends State<_AgentConversation> {
 
   AgentSession get _session => widget.session;
 
-  // Why the session's socket stopped, or null: tools and approvals stop until a new
+  // Why the session's socket stopped for good, or null: tools and approvals stop until a new
   // conversation is opened.
   final _sessionFailure = ValueNotifier<String?>(null);
-  StreamSubscription<Connection>? _connection;
+  StreamSubscription<AgentsException?>? _connection;
 
   late final _shown = Listenable.merge([_conversation, _sessionFailure]);
 
   @override
   void initState() {
     super.initState();
-    _connection = _session.connection.stream.listen(
-      (_) => _sessionFailure.value = _session.failure?.message,
+    _connection = _session.failure.stream.listen(
+      (failure) => _sessionFailure.value = failure?.message,
     );
   }
 

@@ -92,7 +92,7 @@ final class VoiceSession {
   CallPhase _phase = const CallPhase();
 
   /// Follows [session] while the call is joined, to hang up when it ends.
-  StreamSubscription<Connection>? _following;
+  StreamSubscription<AgentsException?>? _following;
 
   /// Why the call was left when [session] ended under it, which a later join says again.
   ConfigurationException? _hungUp;
@@ -113,9 +113,10 @@ final class VoiceSession {
   /// A join that works clears it; a mute or camera change that works leaves it as it is. Kept
   /// rather than thrown, so a join that nobody awaits still reports why it failed. A session
   /// that ended normally while the call was joined leaves the call, and this is a
-  /// [ConfigurationException] saying so. One whose socket dropped keeps the call, since the
-  /// agent may still be on it, and this is the session's [AgentSession.failure]. A socket that
-  /// dropped before a join is shown again just after the join clears it. A call Stream Video
+  /// [ConfigurationException] saying so. One whose socket stopped for good keeps the call, since
+  /// the agent may still be on it, and this is the session's [AgentSession.failure]. A socket
+  /// that stopped for good before a join is shown again just after the join clears it. A socket
+  /// that dropped and is being opened again is neither. A call Stream Video
   /// would not join or change is a [CallFailedException], and what Stream Video, the microphone
   /// or the camera threw is a [TransportException] holding it.
   LiveValue<AgentsException?> get failure => _failure;
@@ -126,7 +127,7 @@ final class VoiceSession {
   /// Connecting until this device has joined, then speaking or listening as the call's active
   /// speakers say, and between turns thinking while the session works on a reply. Speaking comes
   /// from the call, since a reply is written before it is spoken. Idle once this device has left
-  /// the call, a join failed, or the session's socket dropped.
+  /// the call, a join failed, or the session's socket stopped for good.
   LiveValue<AIVoiceAgentState> get agentState {
     if (_agentFollowing.isEmpty && _phase.step != CallStep.ended) _followAgent();
     return _agentState;
@@ -217,7 +218,7 @@ final class VoiceSession {
       _isCameraEnabled.value = camera;
       _failure.value = null;
       _call.value = joined;
-      _following = session.connection.stream.listen(_hangUpWhenEnded);
+      _following = session.stopped.asStream().listen(_hangUpWhenEnded);
       published = joined;
       if (camera) {
         _look(joined);
@@ -260,7 +261,7 @@ final class VoiceSession {
   }
 
   /// Whether [session] ended normally, so there is no conversation left to join.
-  bool get _sessionEnded => session.connection.value is Disconnected && session.failure == null;
+  bool get _sessionEnded => session.hasStopped && session.failure.value == null;
 
   /// Turns this device's microphone on or off. The agent stays on the call either way.
   ///
@@ -325,28 +326,27 @@ final class VoiceSession {
   /// Hangs up when [session] stops following the conversation under the joined call.
   ///
   /// Ended normally, such as closed from another screen or ended by the router, the
-  /// conversation is over and so is the call: it is left, and [failure] says why. A
-  /// socket that dropped is not proof of that, since the router may still hold the call with
-  /// the agent on it, so the call is kept and only the failure is shown. The agent moving
-  /// between the call and writing sends a `left` that ends the conversation's state but not
-  /// the socket, and is not this.
-  void _hangUpWhenEnded(Connection connection) {
-    if (connection case Disconnected(:final failure)) {
-      if (failure != null) {
-        _failure.value = failure;
-        return;
-      }
-      final ended = _hungUp = _ended();
-      // Nobody awaits this leave, so a call whose leave threw says so here.
-      unawaited(
-        _leave(
-          _holding == _Holding.handed ? _Holding.handed : _Holding.watching,
-          because: ended,
-        ).catchError((Object error) {
-          _failure.value = AgentsException.reporting(error);
-        }),
-      );
+  /// conversation is over and so is the call: it is left, and [failure] says why. A socket that
+  /// stopped for good, such as one the router refused back, is not proof of that, since the
+  /// router may still hold the call with the agent on it, so the call is kept and only the
+  /// failure is shown. A socket that dropped is opened again, and is not this either, nor is the
+  /// agent moving between the call and writing, which sends a `left` that ends the
+  /// conversation's state but not the socket.
+  void _hangUpWhenEnded(AgentsException? failure) {
+    if (failure != null) {
+      _failure.value = failure;
+      return;
     }
+    final ended = _hungUp = _ended();
+    // Nobody awaits this leave, so a call whose leave threw says so here.
+    unawaited(
+      _leave(
+        _holding == _Holding.handed ? _Holding.handed : _Holding.watching,
+        because: ended,
+      ).catchError((Object error) {
+        _failure.value = AgentsException.reporting(error);
+      }),
+    );
   }
 
   void _followAgent() {
@@ -354,7 +354,7 @@ final class VoiceSession {
       ..add(_call.stream.listen((_) => _agentChanged()))
       ..add(_failure.stream.listen((_) => _agentChanged()))
       ..add(session.conversation.stream.listen((_) => _agentChanged()))
-      ..add(session.connection.stream.listen((_) => _agentChanged()));
+      ..add(session.failure.stream.listen((_) => _agentChanged()));
   }
 
   void _agentChanged() {
@@ -383,7 +383,7 @@ final class VoiceSession {
       over:
           step == CallStep.leaving ||
           step == CallStep.ended ||
-          session.failure != null ||
+          session.failure.value != null ||
           (_failure.value != null && call == null),
       joined: call != null,
       speakers: [

@@ -7,7 +7,10 @@ import 'package:fake_async/fake_async.dart';
 import 'package:http/http.dart' as http;
 import 'package:test/test.dart';
 import 'package:stream_agents/src/core/backend.dart' show streamClient;
+import 'package:stream_agents/src/core/agent_session.dart' show Reconnection;
 import 'package:stream_agents/src/core/core.dart';
+import 'package:stream_agents/src/core/device_watch.dart';
+import 'package:stream_agents/src/core/recovery.dart';
 import 'package:stream_agents/src/core/generated/api.dart' as api;
 import 'package:stream_agents/src/core/wire.dart';
 
@@ -34,11 +37,13 @@ void main() {
       agents.setUser(const StreamUser(id: 'ada'), token: () async => 'token');
       final chat = await agents.chat();
 
-      expect(chat.isConnected, isTrue);
+      expect(chat.isConnected.value, isTrue);
       final upgrade = router.upgrades.single;
       expect(upgrade.path, '/v1/agents/sessions/s1/events');
       expect(upgrade.query, {
         'decisions': 'false',
+        'resumable': 'true',
+        'healthcheck': 'true',
         'customer_id': 'acme',
         'user_id': 'ada',
         'stream-auth-type': 'jwt',
@@ -54,6 +59,8 @@ void main() {
 
       expect(router.upgrades.single.query, {
         'decisions': 'false',
+        'resumable': 'true',
+        'healthcheck': 'true',
         'api_key': 'key',
         'token': 'tok',
         'authorization': 'tok',
@@ -562,7 +569,7 @@ void main() {
 
       await until(() => chat.turns.isNotEmpty);
       expect(chat.turns.single.text, 'still here');
-      expect(chat.isConnected, isTrue);
+      expect(chat.isConnected.value, isTrue);
       await chat.close();
     });
 
@@ -1267,13 +1274,19 @@ void main() {
         expect(await told.future.timeout(const Duration(seconds: 5)), isTrue);
       });
 
-      test('tells the tool when the socket is lost', () async {
+      test('tells the tool when the socket stops for good', () async {
+        router.answer(
+          'GET /v1/agents/sessions/s1',
+          Answer(404, errorJson('not_found', 'session_not_found', 'no such session')),
+        );
         final chat = await agents.chat(SessionOptions(tools: [waiting()]));
         final socket = await router.socket();
 
         socket.send('{"type":"tool_call","id":"c1","name":"slow","arguments":"{}"}');
         await running.future;
-        await socket.close(4000, 'draining');
+        // Refused back, and looked up as gone: not a drop the socket is opened again after.
+        router.refuseSockets = true;
+        socket.drop();
 
         expect(await told.future.timeout(const Duration(seconds: 5)), isTrue);
         await chat.close();
@@ -2613,7 +2626,7 @@ void main() {
       }
       await until(() => chat.turns.isNotEmpty && chat.turns.single.text.length == 300);
 
-      expect(chat.isConnected, isTrue);
+      expect(chat.isConnected.value, isTrue);
       await slow.cancel();
       await chat.close();
     });
@@ -2659,8 +2672,8 @@ void main() {
       socket.send('{"type":"left","at":"2026-09-24T15:54:56Z"}');
       await socket.close(1000, 'the session ended');
 
-      await until(() => chat.connection.value is Disconnected);
-      expect(chat.failure, isNull);
+      await until(() => chat.hasStopped);
+      expect(chat.failure.value, isNull);
       expect(chat.state, ConversationState.ended);
     });
 
@@ -2672,26 +2685,1098 @@ void main() {
 
         await socket.close();
 
-        await until(() => chat.connection.value is Disconnected);
-        expect(chat.failure, isNull);
+        await until(() => chat.hasStopped);
+        expect(chat.failure.value, isNull);
         expect(chat.state, ConversationState.ended);
       },
     );
 
-    test('a socket lost mid-conversation reports why, with its close code', () async {
-      final chat = await agents.chat();
-      final socket = await router.socket();
-
-      await socket.close(4000, 'draining');
-
-      await until(() => chat.connection.value is Disconnected);
-      expect(
-        chat.failure,
-        isA<SocketClosedException>()
-            .having((e) => e.code, 'code', 4000)
-            .having((e) => e.reason, 'reason', 'draining'),
+    group('a socket that drops', () {
+      /// Waits that keep a test short: the first attempt is at once either way.
+      const quick = Reconnection(
+        firstRetry: Duration(milliseconds: 20),
+        lastRetry: Duration(milliseconds: 100),
       );
-      expect(() => chat.interrupt(), throwsA(isA<SocketClosedException>()));
+
+      /// A frame the router sends with its cursor.
+      String delta(String text, String cursor) =>
+          '{"type":"response_delta","turn_id":"t1","text":"$text","cursor":"$cursor"}';
+
+      test('one lost without a close frame is opened again after the last frame read', () async {
+        final chat = await agents.chat();
+        final first = await router.socket();
+        first.send(delta('Nine', 'c1'));
+        await until(() => chat.turns.isNotEmpty);
+
+        first.drop();
+
+        await router.socket(1);
+        expect(router.upgrades.last.query, containsPair('cursor', 'c1'));
+        expect(router.upgrades.last.query, containsPair('resumable', 'true'));
+        await chat.close();
+      });
+
+      test('one the relay to the session closed is opened again', () async {
+        final chat = await agents.chat();
+        final first = await router.socket();
+
+        await first.close(1011, 'the relay to the session ended');
+
+        await router.socket(1);
+        await until(() => chat.isConnected.value);
+        expect(chat.failure.value, isNull);
+        await chat.close();
+      });
+
+      test('a text session\'s socket the router closed on its way down is opened again', () async {
+        final chat = await agents.chat();
+        final first = await router.socket();
+
+        await first.closeWith(1012, 'router restarting');
+
+        await router.socket(1);
+        await until(() => chat.isConnected.value);
+        expect(chat.failure.value, isNull);
+        await chat.close();
+      });
+
+      test('a call\'s socket the router closed on its way down stops with why', () async {
+        router.answer('POST /v1/agents/sessions', Answer(201, sessionJson(callId: 's1')));
+        final call = await agents.chat();
+        final first = await router.socket();
+
+        await first.closeWith(1012, 'router restarting');
+
+        await until(() => call.hasStopped);
+        expect(
+          call.failure.value,
+          isA<SocketClosedException>().having((e) => e.code, 'code', 1012),
+        );
+        expect(router.upgrades, hasLength(1));
+      });
+
+      test('a session the router ended is not opened again', () async {
+        final chat = await agents.chat();
+        final first = await router.socket();
+
+        await first.close(1000, 'the session ended');
+        await until(() => chat.hasStopped);
+        // Long enough for an attempt, which is made at once after a drop.
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+
+        expect(router.upgrades, hasLength(1));
+      });
+
+      test('is not connected while it is opened again, with no failure', () async {
+        final chat = await agents.chat();
+        final first = await router.socket();
+        final release = Completer<void>();
+        router.holdUpgrades = release.future;
+
+        first.drop();
+        await until(() => !chat.isConnected.value);
+
+        expect((chat.failure.value, chat.state), (null, ConversationState.idle));
+        release.complete();
+        await until(() => chat.isConnected.value);
+        await chat.close();
+      });
+
+      test('readers of events read on across it, what the socket missed included', () async {
+        final chat = await agents.chat();
+        final first = await router.socket();
+        final seen = chat.events().map((event) => event.type).take(3).toList();
+        first.send(delta('Nine', 'c1'));
+
+        first.drop();
+        final second = await router.socket(1);
+        second
+          ..send('{"type":"resumed","cursor":"c1","complete":true}')
+          ..send(delta(' to five', 'c2'));
+
+        expect(await seen, ['response_delta', 'resumed', 'response_delta']);
+        expect(chat.turns.single.text, 'Nine to five');
+        await chat.close();
+      });
+
+      test('the resumed a first socket starts with is not handed on', () async {
+        final chat = await agents.chat();
+        final first = await router.socket();
+        final seen = chat.events().map((event) => event.type).first;
+
+        first
+          ..send('{"type":"resumed","cursor":"c0","complete":true}')
+          ..send(delta('Nine', 'c1'));
+
+        expect(await seen, 'response_delta');
+        await chat.close();
+      });
+
+      test(
+        'carries on after the cursor asked with when the router says nothing was missed',
+        () async {
+          final chat = await agents.chat();
+          final first = await router.socket();
+          first.send(delta('Nine', 'c1'));
+          await until(() => chat.turns.isNotEmpty);
+          first.drop();
+          final second = await router.socket(1);
+
+          final resumed = chat.events().first;
+
+          // Names the newest frame, which the ones missed come before.
+          second.send('{"type":"resumed","cursor":"c9","complete":true}');
+          await resumed;
+          second.drop();
+
+          await router.socket(2);
+          expect(router.upgrades.last.query, containsPair('cursor', 'c1'));
+          await chat.close();
+        },
+      );
+
+      test('carries on after the resumed cursor when the router lost what was missed', () async {
+        final chat = await agents.chat();
+        final first = await router.socket();
+        first.send(delta('Nine', 'c1'));
+        await until(() => chat.turns.isNotEmpty);
+        first.drop();
+        final second = await router.socket(1);
+        final resumed = chat.events().first;
+
+        second.send('{"type":"resumed","cursor":"r5","complete":false}');
+        await resumed;
+        second.drop();
+
+        await router.socket(2);
+        expect(router.upgrades.last.query, containsPair('cursor', 'r5'));
+        await chat.close();
+      });
+
+      test('a healthcheck never reaches events', () async {
+        final chat = await agents.chat();
+        final first = await router.socket();
+        final seen = chat.events().map((event) => event.type).first;
+
+        first
+          ..send('{"type":"healthcheck","interval_ms":10000}')
+          ..send(delta('Nine', 'c1'));
+
+        expect(await seen, 'response_delta');
+        await chat.close();
+      });
+
+      test('names the question waited on when it is opened again', () async {
+        router.answer('POST /v1/agents/sessions/s1/responses', Answer(202, responseJson('r1')));
+        final chat = await agents.chat();
+        final first = await router.socket();
+        await chat.responses.create('Where is order 1042?');
+        final asked = router.last('POST /v1/agents/sessions/s1/responses').json as Map;
+
+        first.drop();
+
+        await router.socket(1);
+        expect(router.upgrades.last.query, containsPair('request_id', asked['request_id']));
+        await chat.close();
+      });
+
+      group('a question the router stopped answering on its way down', () {
+        /// The `resumed` a socket opened again is sent for the question [requestId] when the
+        /// router restarted while it answered it.
+        String interrupted(String requestId) =>
+            '{"type":"resumed","cursor":"r1","complete":false,'
+            '"command":{"request_id":"$requestId","state":"interrupted"}}';
+
+        setUp(() {
+          router.answer('POST /v1/agents/sessions/s1/responses', Answer(202, responseJson('r1')));
+        });
+
+        test('is asked once more, under a request id of its own', () async {
+          final chat = await agents.chat();
+          final first = await router.socket();
+          await chat.responses.create('Where is order 1042?');
+          final asked = router.last('POST /v1/agents/sessions/s1/responses').json as Map;
+          first.drop();
+
+          (await router.socket(1)).send(interrupted(asked['request_id'] as String));
+
+          await until(() => router.arrived.where((r) => r.path.endsWith('/responses')).length == 2);
+          final again = router.last('POST /v1/agents/sessions/s1/responses').json as Map;
+          expect(again['text'], 'Where is order 1042?');
+          expect(again['request_id'], isNot(asked['request_id']));
+          expect(chat.turns.where((turn) => !turn.speaker.isAgent), hasLength(1));
+          await chat.close();
+        });
+
+        test('is not asked again once it was asked too long ago', () async {
+          final chat = await agents.chat();
+          chat.reconnection = const Reconnection(askAgainWithin: Duration.zero);
+          final first = await router.socket();
+          await chat.responses.create('Where is order 1042?');
+          final asked = router.last('POST /v1/agents/sessions/s1/responses').json as Map;
+          first.drop();
+
+          (await router.socket(1)).send(interrupted(asked['request_id'] as String));
+          // Long enough for the question to be asked again, which it would be at once.
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+
+          expect(router.arrived.where((r) => r.path.endsWith('/responses')), hasLength(1));
+          await chat.close();
+        });
+
+        test('is not asked a third time', () async {
+          final chat = await agents.chat();
+          final first = await router.socket();
+          await chat.responses.create('Where is order 1042?');
+          final asked = router.last('POST /v1/agents/sessions/s1/responses').json as Map;
+          first.drop();
+          final second = await router.socket(1);
+          second.send(interrupted(asked['request_id'] as String));
+          await until(() => router.arrived.where((r) => r.path.endsWith('/responses')).length == 2);
+          final again = router.last('POST /v1/agents/sessions/s1/responses').json as Map;
+          second.drop();
+
+          (await router.socket(2)).send(interrupted(again['request_id'] as String));
+          // Long enough for the question to be asked again, which it would be at once.
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+
+          expect(router.arrived.where((r) => r.path.endsWith('/responses')), hasLength(2));
+          await chat.close();
+        });
+
+        test('is asked before closing tells the router', () async {
+          final chat = await agents.chat();
+          final first = await router.socket();
+          await chat.responses.create('Where is order 1042?');
+          final asked = router.last('POST /v1/agents/sessions/s1/responses').json as Map;
+          final answered = Completer<void>();
+          router.hold('POST /v1/agents/sessions/s1/responses', answered.future);
+          first.drop();
+          final second = await router.socket(1);
+          second.send(interrupted(asked['request_id'] as String));
+          await until(() => router.happened.where((r) => r.endsWith('/responses')).length == 2);
+
+          var told = false;
+          unawaited(second.next().then((_) => told = true));
+
+          final closing = chat.close();
+          // Long enough for the close frame, which would go at once without the question.
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+          final toldBefore = told;
+          answered.complete();
+          await closing;
+
+          expect((toldBefore, told), (false, true));
+        });
+      });
+
+      group('a tool\'s result', () {
+        late Completer<String> answer;
+
+        Future<AgentSession> open() => agents.chat(
+          SessionOptions(
+            tools: [
+              AgentTool(
+                name: 'lookup',
+                description: 'Looks an order up.',
+                run: (_) => answer.future,
+              ),
+            ],
+          ),
+        );
+
+        setUp(() => answer = Completer());
+
+        const call =
+            '{"type":"tool_call","id":"c1","name":"lookup","arguments":"{}",'
+            '"request_id":"m1","turn_id":"t1"}';
+
+        test('finished while the socket is away goes on the one that carries on', () async {
+          final release = Completer<void>();
+          final chat = await open();
+          final first = await router.socket();
+          final called = chat.events().first;
+          first.send(call);
+          await called;
+          router.holdUpgrades = release.future;
+          first.drop();
+          await until(() => !chat.isConnected.value);
+
+          answer.complete('shipped');
+          release.complete();
+
+          final second = await router.socket(1);
+          expect(await second.next(), containsPair('output', 'shipped'));
+          await chat.close();
+        });
+
+        test('sent on a socket that dropped before the router had it goes again', () async {
+          final chat = await open();
+          final first = await router.socket();
+          first.send(call);
+          answer.complete('shipped');
+          expect(await first.next(), containsPair('output', 'shipped'));
+
+          first.drop();
+
+          expect(await (await router.socket(1)).next(), containsPair('output', 'shipped'));
+          await chat.close();
+        });
+
+        test('the router ran is not sent again', () async {
+          final chat = await open();
+          final first = await router.socket();
+          first.send(call);
+          answer.complete('shipped');
+          await first.next();
+          first
+            ..send('{"type":"tool_ran","tool_call_id":"c1"}')
+            ..send(delta('Done', 'c2'));
+          await until(() => chat.turns.isNotEmpty);
+
+          first.drop();
+          final second = await router.socket(1);
+          chat.interrupt();
+
+          expect(await second.next(), containsPair('type', 'interrupt'));
+          await chat.close();
+        });
+
+        test('the router cancelled is not sent again', () async {
+          final chat = await open();
+          final first = await router.socket();
+          first.send(call);
+          answer.complete('shipped');
+          await first.next();
+          first
+            ..send('{"type":"tool_cancel","id":"c1"}')
+            ..send(delta('Done', 'c2'));
+          await until(() => chat.turns.isNotEmpty);
+
+          first.drop();
+          final second = await router.socket(1);
+          chat.interrupt();
+
+          expect(await second.next(), containsPair('type', 'interrupt'));
+          await chat.close();
+        });
+
+        test('the router finished is not sent again', () async {
+          final chat = await open();
+          final first = await router.socket();
+          first.send(call);
+          answer.complete('shipped');
+          await first.next();
+          first
+            ..send(
+              '{"type":"tool_call.finished","tool_call_id":"c1","tool":"lookup",'
+              '"status":"success","turn_id":"t1"}',
+            )
+            ..send(delta('Done', 'c2'));
+          await until(() => chat.turns.isNotEmpty);
+
+          first.drop();
+          final second = await router.socket(1);
+          chat.interrupt();
+
+          expect(await second.next(), containsPair('type', 'interrupt'));
+          await chat.close();
+        });
+      });
+
+      group('a call waiting for the person', () {
+        Future<AgentSession> open() => agents.chat(
+          SessionOptions(
+            tools: [
+              AgentTool(
+                name: 'issue_refund',
+                description: 'Refund an order.',
+                approval: const ToolApproval(title: 'Refund?'),
+                run: (_) async => 'Refunded',
+              ),
+            ],
+          ),
+        );
+
+        const refund =
+            '{"type":"tool_call","id":"c1","name":"issue_refund","arguments":"{}",'
+            '"request_id":"m1","turn_id":"t1"}';
+
+        test('keeps waiting when the router missed nothing', () async {
+          final chat = await open();
+          final first = await router.socket();
+          first.send(refund);
+          await until(() => chat.approvals.value.isNotEmpty);
+          first.drop();
+
+          (await router.socket(1)).send('{"type":"resumed","cursor":"c1","complete":true}');
+          await chat.events().first;
+
+          expect(chat.approvals.value.single.id, 'c1');
+          await chat.close();
+        });
+
+        test('is let go when the router lost what was missed', () async {
+          final chat = await open();
+          final first = await router.socket();
+          first.send(refund);
+          await until(() => chat.approvals.value.isNotEmpty);
+          first.drop();
+
+          (await router.socket(1)).send('{"type":"resumed","cursor":"c1","complete":false}');
+          await chat.events().first;
+
+          expect(chat.approvals.value, isEmpty);
+          await chat.close();
+        });
+
+        test('answered while the socket is away throws, and goes on waiting', () async {
+          final chat = await open();
+          final first = await router.socket();
+          first.send(refund);
+          await until(() => chat.approvals.value.isNotEmpty);
+          final release = Completer<void>();
+          router.holdUpgrades = release.future;
+          first.drop();
+          await until(() => !chat.isConnected.value);
+
+          expect(() => chat.decide('c1', allowed: true), throwsA(isA<SocketClosedException>()));
+          expect(chat.approvals.value.single.id, 'c1');
+          release.complete();
+          await chat.close();
+        });
+      });
+
+      test('what is sent while it is away fails with why it went', () async {
+        final chat = await agents.chat();
+        final first = await router.socket();
+        final release = Completer<void>();
+        router.holdUpgrades = release.future;
+
+        await first.close(1011, 'the relay to the session ended');
+        await until(() => !chat.isConnected.value);
+
+        expect(
+          () => chat.interrupt(),
+          throwsA(
+            isA<SocketClosedException>()
+                .having((e) => e.code, 'code', 1011)
+                .having((e) => e.reason, 'reason', 'the relay to the session ended'),
+          ),
+        );
+        release.complete();
+        await chat.close();
+      });
+
+      test('one whose healthchecks stop is let go and opened again', () async {
+        final chat = await agents.chat();
+        final first = await router.socket();
+
+        first.send('{"type":"healthcheck","interval_ms":1000}');
+
+        await router.socket(1).timeout(const Duration(seconds: 6));
+        expect(first.closeCode, 1000);
+        expect(router.upgrades.last.query, containsPair('healthcheck', 'true'));
+        await chat.close();
+      });
+
+      test('one that has had no healthcheck is not taken for dead', () async {
+        final chat = await agents.chat();
+        await router.socket();
+
+        // Three of the shortest intervals, and then some: a watch started at the open would
+        // have let it go by now.
+        await Future<void>.delayed(const Duration(milliseconds: 3500));
+
+        expect((router.upgrades.length, chat.isConnected.value), (1, true));
+        await chat.close();
+      });
+
+      test('a healthcheck interval too short to keep up with is held to a second', () async {
+        final chat = await agents.chat();
+        final first = await router.socket();
+
+        first.send('{"type":"healthcheck","interval_ms":1}');
+        // Many times three of what the router asked for, and less than three seconds.
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+
+        expect((router.upgrades.length, chat.isConnected.value), (1, true));
+        await chat.close();
+      });
+
+      group('refused when opened again', () {
+        test('stops with the refusal the router answers its look-up with', () async {
+          router.answer(
+            'GET /v1/agents/sessions/s1',
+            Answer(404, errorJson('not_found', 'session_not_found', 'no such session')),
+          );
+          final chat = await agents.chat();
+          final first = await router.socket();
+          router.refuseSockets = true;
+
+          first.drop();
+
+          await until(() => chat.hasStopped);
+          expect(chat.failure.value, isA<RouterException>().having((e) => e.status, 'status', 404));
+          expect(chat.state, ConversationState.ended);
+        });
+
+        test('stops with no failure when the look-up says the session ended', () async {
+          router.answer('GET /v1/agents/sessions/s1', Answer(200, sessionJson(state: 'ended')));
+          final chat = await agents.chat();
+          final first = await router.socket();
+          router.refuseSockets = true;
+
+          first.drop();
+
+          await until(() => chat.hasStopped);
+          expect(chat.failure.value, isNull);
+        });
+
+        test('is tried again when the look-up gets no answer it can act on', () async {
+          router.answer('GET /v1/agents/sessions/s1', Answer(503, errorJson('api', 'x', 'busy')));
+          final chat = await agents.chat();
+          chat.reconnection = quick;
+          final first = await router.socket();
+          router.refuseSockets = true;
+          first.drop();
+          await until(() => router.arrived.any((r) => r.path == '/v1/agents/sessions/s1'));
+
+          router.refuseSockets = false;
+
+          await router.socket(1);
+          await until(() => chat.isConnected.value);
+          await chat.close();
+        });
+
+        test('a token provider that fails with an error stops it, with no attempt after', () async {
+          var minted = false;
+          final keyed = StreamAgents(url: router.url, apiKey: 'key')
+            ..setUser(
+              const StreamUser(id: 'ada'),
+              token: () async {
+                if (minted) throw StateError('the app lost its token store');
+                minted = true;
+                return 'tok-1';
+              },
+            );
+          addTearDown(keyed.close);
+          final chat = await keyed.chat();
+          final first = await router.socket();
+          // Refused for its token, so a fresh one is asked for.
+          router.refuseSockets = true;
+
+          first.drop();
+
+          await until(() => chat.hasStopped);
+          expect(
+            chat.failure.value,
+            isA<TransportException>().having((e) => e.cause, 'cause', isA<StateError>()),
+          );
+          final attempts = router.upgrades.length;
+          // Long enough for another attempt, which would follow at once.
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+          expect(router.upgrades, hasLength(attempts));
+        });
+
+        test(
+          'a call whose look-up meets a token provider error stops, with no attempt after',
+          () async {
+            var minted = false;
+            final keyed = StreamAgents(url: router.url, apiKey: 'key')
+              ..setUser(
+                const StreamUser(id: 'ada'),
+                token: () async {
+                  if (minted) throw StateError('the app lost its token store');
+                  minted = true;
+                  return 'tok-1';
+                },
+              );
+            addTearDown(keyed.close);
+            router
+              ..answer('POST /v1/agents/sessions', Answer(201, sessionJson(callId: 's1')))
+              // Refused for its token, so a fresh one is asked for.
+              ..answer(
+                'GET /v1/agents/sessions/s1',
+                Answer(401, errorJson('authentication', 'invalid_token', 'token expired')),
+              );
+            final call = await keyed.chat();
+            final first = await router.socket();
+
+            first.drop();
+
+            await until(() => call.hasStopped);
+            expect(
+              call.failure.value,
+              isA<TransportException>().having((e) => e.cause, 'cause', isA<StateError>()),
+            );
+            // Long enough for another attempt, which would follow at once.
+            await Future<void>.delayed(const Duration(milliseconds: 200));
+            expect(router.upgrades, hasLength(1));
+          },
+        );
+
+        test('is dialled once more with a fresh token before it is looked up', () async {
+          var tokens = 0;
+          final keyed = StreamAgents(url: router.url, apiKey: 'key')
+            ..setUser(const StreamUser(id: 'ada'), token: () async => 'tok-${++tokens}');
+          final chat = await keyed.chat();
+          final first = await router.socket();
+          router.refuseSocketsWith = (upgrade) => upgrade.query['token'] == 'tok-1';
+
+          first.drop();
+
+          await router.socket(1);
+          expect(
+            [for (final upgrade in router.upgrades) upgrade.query['token']],
+            ['tok-1', 'tok-1', 'tok-2'],
+          );
+          expect(router.arrived.where((r) => r.path == '/v1/agents/sessions/s1'), isEmpty);
+          await chat.close();
+          keyed.close();
+        });
+      });
+
+      test('keeps trying past the longest wait until the router takes it', () async {
+        router.answer('GET /v1/agents/sessions/s1', Answer(503, errorJson('api', 'x', 'busy')));
+        final chat = await agents.chat();
+        chat.reconnection = quick;
+        final first = await router.socket();
+        router.refuseSockets = true;
+        first.drop();
+        // Many of the longest waits, with no time limit to give up at.
+        await Future<void>.delayed(const Duration(milliseconds: 800));
+        expect(chat.hasStopped, isFalse);
+
+        router.refuseSockets = false;
+
+        await router.socket(1);
+        await until(() => chat.isConnected.value);
+        await chat.close();
+      });
+
+      group('signing out', () {
+        late StreamAgents keyed;
+
+        setUp(() {
+          keyed = StreamAgents(url: router.url, apiKey: 'key')
+            ..setUser(const StreamUser(id: 'ada'), token: () async => 'tok-ada');
+        });
+
+        tearDown(() => keyed.close());
+
+        test('detaches the sessions opened as them', () async {
+          final chat = await keyed.chat();
+          final socket = await router.socket();
+
+          keyed.clearUser();
+
+          await socket.done;
+          await until(() => chat.hasStopped);
+          expect(chat.failure.value, isNull);
+          expect(router.happened.where((route) => route.endsWith('/stop')), isEmpty);
+        });
+
+        test('while the socket is opened again stops trying, with no failure', () async {
+          final chat = await keyed.chat();
+          final first = await router.socket();
+          final release = Completer<void>();
+          router.holdUpgrades = release.future;
+          first.drop();
+          await until(() => router.upgrades.length == 2);
+
+          keyed.clearUser();
+          release.complete();
+
+          await until(() => chat.hasStopped);
+          expect(chat.failure.value, isNull);
+          expect(router.upgrades, hasLength(2));
+        });
+
+        test('another user detaches the last user\'s sessions', () async {
+          final chat = await keyed.chat();
+          final socket = await router.socket();
+
+          keyed.setUser(const StreamUser(id: 'bob'), token: () async => 'tok-bob');
+
+          await socket.done;
+          expect((chat.hasStopped, chat.failure.value), (true, null));
+        });
+
+        test('the same user with a new token keeps their sessions', () async {
+          final chat = await keyed.chat();
+          await router.socket();
+
+          keyed.setUser(const StreamUser(id: 'ada'), token: () async => 'tok-ada-2');
+          // Long enough for a detach, which would close the socket at once.
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+
+          expect((chat.hasStopped, chat.isConnected.value), (false, true));
+          await chat.close();
+        });
+
+        test('a session opened before any user is detached by the first', () async {
+          final chat = await agents.chat();
+          final socket = await router.socket();
+
+          agents.setUser(const StreamUser(id: 'ada'), token: () async => '');
+
+          await socket.done;
+          expect(chat.hasStopped, isTrue);
+        });
+      });
+
+      test('waits longer each time a socket closes as soon as it opens', () async {
+        final chat = await agents.chat();
+        chat.reconnection = const Reconnection(
+          firstRetry: Duration(milliseconds: 100),
+          lastRetry: Duration(seconds: 1),
+        );
+        // Each socket the router takes it drops at once, for a second and a half.
+        final watch = Stopwatch()..start();
+        var dropped = 0;
+        while (watch.elapsed < const Duration(milliseconds: 1500)) {
+          if (dropped < router.upgrades.length) {
+            (await router.socket(dropped)).drop();
+            dropped++;
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+
+        // At once, then waits of 50-100, 100-200, 200-400 and 400-800 ms: at most seven
+        // openings fit. With no wait, or one that never grew, dozens would.
+        expect(router.upgrades.length, inInclusiveRange(4, 7));
+        await chat.close();
+      });
+
+      test('a socket that stayed open a while is opened again at once', () async {
+        final chat = await agents.chat();
+        chat.reconnection = const Reconnection(
+          firstRetry: Duration(seconds: 5),
+          steadyAfter: Duration(milliseconds: 100),
+        );
+        final first = await router.socket();
+        first.drop();
+        final second = await router.socket(1);
+        await until(() => chat.isConnected.value);
+        // Stays open past steadyAfter, so the next drop starts the waits over.
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        final watch = Stopwatch()..start();
+
+        second.drop();
+
+        await router.socket(2);
+        expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
+        await chat.close();
+      });
+
+      test('closing while it is opened again stops the session over HTTP', () async {
+        router.answer('POST /v1/agents/sessions/s1/stop', const Answer(204));
+        final chat = await agents.chat();
+        final first = await router.socket();
+        final release = Completer<void>();
+        router.holdUpgrades = release.future;
+        first.drop();
+        await until(() => router.upgrades.length == 2);
+
+        final closing = chat.close();
+        release.complete();
+        await closing;
+
+        expect((chat.hasStopped, chat.failure.value), (true, null));
+        expect(router.last('POST /v1/agents/sessions/s1/stop').method, 'POST');
+      });
+
+      test('closing while a socket is being opened again stops the session once it is', () async {
+        router.answer('POST /v1/agents/sessions/s1/stop', const Answer(204));
+        final chat = await agents.chat();
+        final first = await router.socket();
+        final release = Completer<void>();
+        router.holdUpgrades = release.future;
+        first.drop();
+        await until(() => router.upgrades.length == 2);
+
+        final closing = chat.close();
+        // Long enough for the stop, which would go at once without waiting for the opening.
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        release.complete();
+        await closing;
+
+        // The router reopens an ended session for a socket that opens on it.
+        final stop = router.happened.indexOf('POST /v1/agents/sessions/s1/stop');
+        expect(stop, greaterThan(router.happened.lastIndexOf('upgraded')));
+      });
+
+      test('closing while it waits to be opened again opens nothing more', () async {
+        router.answer('POST /v1/agents/sessions/s1/stop', const Answer(204));
+        router.answer('GET /v1/agents/sessions/s1', Answer(503, errorJson('api', 'x', 'busy')));
+        final chat = await agents.chat();
+        chat.reconnection = const Reconnection(firstRetry: Duration(milliseconds: 300));
+        final first = await router.socket();
+        router.refuseSockets = true;
+        first.drop();
+        await until(() => router.arrived.any((r) => r.path == '/v1/agents/sessions/s1'));
+        final attempts = router.upgrades.length;
+
+        await chat.close();
+        // Past the wait the next attempt would have been made after.
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+
+        expect(router.upgrades, hasLength(attempts));
+      });
+
+      test(
+        'closing a socket that drops before the router hangs up stops it with a request',
+        () async {
+          router.answer('POST /v1/agents/sessions/s1/stop', const Answer(204));
+          final chat = await agents.chat();
+          final socket = await router.socket();
+          socket.onClose = () async => socket.drop();
+
+          await chat.close();
+
+          expect((chat.hasStopped, chat.failure.value), (true, null));
+          expect(router.last('POST /v1/agents/sessions/s1/stop').method, 'POST');
+        },
+      );
+
+      test('closing waits for a question asked again only so long', () async {
+        router.answer('POST /v1/agents/sessions/s1/responses', Answer(202, responseJson('r1')));
+        final chat = await agents.chat();
+        chat.reconnection = const Reconnection(askingAgainLimit: Duration(milliseconds: 200));
+        final first = await router.socket();
+        await chat.responses.create('Where is order 1042?');
+        final asked = router.last('POST /v1/agents/sessions/s1/responses').json as Map;
+        router.hold('POST /v1/agents/sessions/s1/responses', Completer<void>().future);
+        first.drop();
+        (await router.socket(1)).send(
+          '{"type":"resumed","cursor":"r1","complete":false,'
+          '"command":{"request_id":"${asked['request_id']}","state":"interrupted"}}',
+        );
+        await until(() => router.happened.where((r) => r.endsWith('/responses')).length == 2);
+
+        await chat.close().timeout(const Duration(seconds: 3));
+
+        expect(chat.hasStopped, isTrue);
+      });
+
+      test('detaching while it is opened again tells the router nothing', () async {
+        final chat = await agents.chat();
+        final first = await router.socket();
+        router.holdUpgrades = Completer<void>().future;
+        first.drop();
+        await until(() => !chat.isConnected.value);
+
+        await chat.detach();
+
+        expect(router.happened.where((route) => route.endsWith('/stop')), isEmpty);
+        expect(chat.hasStopped, isTrue);
+      });
+
+      test('a call\'s socket that drops is opened again once the call is looked up', () async {
+        router
+          ..answer('POST /v1/agents/sessions', Answer(201, sessionJson(callId: 's1')))
+          ..answer('GET /v1/agents/sessions/s1', Answer(200, sessionJson(callId: 's1')));
+        final call = await agents.chat();
+        final first = await router.socket();
+
+        first.drop();
+
+        await router.socket(1);
+        expect(router.happened.sublist(router.happened.indexOf('GET /v1/agents/sessions/s1')), [
+          'GET /v1/agents/sessions/s1',
+          'upgraded',
+        ]);
+        await until(() => call.isConnected.value);
+        await call.close();
+      });
+
+      test('a call that ended while its socket was away is followed no further', () async {
+        router
+          ..answer('POST /v1/agents/sessions', Answer(201, sessionJson(callId: 's1')))
+          ..answer('GET /v1/agents/sessions/s1', Answer(200, sessionJson(state: 'ended')));
+        final call = await agents.chat();
+        final first = await router.socket();
+
+        first.drop();
+
+        await until(() => call.hasStopped);
+        expect((call.failure.value, router.upgrades.length), (null, 1));
+      });
+
+      group('the device', () {
+        late _Device device;
+
+        setUp(() {
+          device = _Device();
+          deviceSignals = () => device;
+        });
+
+        tearDown(() => deviceSignals = AppAndNetwork.new);
+
+        test('losing its network holds every attempt to open the socket again', () async {
+          final chat = await agents.chat();
+          final first = await router.socket();
+          device.signal(const NetworkAvailable('wifi'));
+
+          device.signal(const NetworkLost('wifi'));
+          await first.done;
+          // Long enough for an attempt, which is made at once after a drop.
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+
+          expect((router.upgrades.length, chat.isConnected.value), (1, false));
+          await chat.close();
+        });
+
+        test('getting its network back opens the socket again at once', () async {
+          final chat = await agents.chat();
+          await router.socket();
+          device
+            ..signal(const NetworkAvailable('wifi'))
+            ..signal(const NetworkLost('wifi'));
+
+          device.signal(const NetworkAvailable('wifi'));
+
+          await router.socket(1);
+          await until(() => chat.isConnected.value);
+          await chat.close();
+        });
+
+        test('a start tried again hears the app afresh', () async {
+          final held = AgentSession(
+            Session(id: 's1', createdAt: DateTime.utc(2026), modality: SessionModality.text),
+            backend: agents.backend,
+            sessions: agents.sessions,
+          );
+          router.refuseSockets = true;
+          final starting = held.start();
+          // Heard while the first start was opening, and missed once the app came back.
+          device
+            ..signal(const Background())
+            ..signal(const GraceOver());
+          await expectLater(starting, throwsA(isA<TransportException>()));
+          router.refuseSockets = false;
+
+          await held.start();
+          // Long enough for a socket let go to be, which would happen as it opens.
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+
+          expect(held.isConnected.value, isTrue);
+          await held.close();
+        });
+
+        test('a brief time in the background keeps the socket', () async {
+          final chat = await agents.chat();
+          await router.socket();
+
+          device
+            ..signal(const Background())
+            ..signal(const Foreground());
+          // Long enough for a socket let go to be opened again, which it would be at once.
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+
+          expect((router.upgrades.length, chat.isConnected.value), (1, true));
+          await chat.close();
+        });
+
+        test(
+          'past its grace in the background the socket is let go and not opened again',
+          () async {
+            final chat = await agents.chat();
+            final first = await router.socket();
+
+            device
+              ..signal(const Background())
+              ..signal(const GraceOver());
+            await first.done;
+            // Long enough for an attempt, which is made at once after a drop.
+            await Future<void>.delayed(const Duration(milliseconds: 200));
+
+            expect((router.upgrades.length, chat.isConnected.value), (1, false));
+            await chat.close();
+          },
+        );
+
+        test('back in the foreground the socket is opened again at once', () async {
+          final chat = await agents.chat();
+          await router.socket();
+          device
+            ..signal(const Background())
+            ..signal(const GraceOver());
+
+          device.signal(const Foreground());
+
+          await router.socket(1);
+          await until(() => chat.isConnected.value);
+          await chat.close();
+        });
+
+        test(
+          'a socket dropped while the app is away is opened again only once it is back',
+          () async {
+            final chat = await agents.chat();
+            final first = await router.socket();
+            device.signal(const Background());
+
+            await first.close(1011, 'the relay to the session ended');
+            // Long enough for an attempt, which is made at once after a drop.
+            await Future<void>.delayed(const Duration(milliseconds: 200));
+            final whileAway = router.upgrades.length;
+            device.signal(const Foreground());
+
+            await router.socket(1);
+            expect(whileAway, 1);
+            await chat.close();
+          },
+        );
+
+        test('a session on a call keeps its socket in the background', () async {
+          router.answer('POST /v1/agents/sessions', Answer(201, sessionJson(callId: 's1')));
+          final call = await agents.chat();
+          await router.socket();
+
+          device
+            ..signal(const Background())
+            ..signal(const GraceOver());
+          // Long enough for the socket to be let go, which would happen at once.
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+
+          expect((router.upgrades.length, call.isConnected.value), (1, true));
+          await call.close();
+        });
+
+        test('cellular back after an outage waits for the network to settle', () async {
+          final chat = await agents.chat();
+          await router.socket();
+          device
+            ..signal(const NetworkAvailable('wifi'))
+            ..signal(const NetworkLost('wifi'));
+          // Past the moment a handover from one network to the next takes.
+          await Future<void>.delayed(const Duration(milliseconds: 1100));
+
+          device.signal(const NetworkAvailable('mobile', cellular: true));
+          // Long enough for an attempt, which would be made at once without the wait.
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+          final settling = router.upgrades.length;
+          device.signal(const Settled());
+
+          await router.socket(1);
+          expect(settling, 1);
+          await chat.close();
+        });
+
+        test('moving to another network opens the socket again on it', () async {
+          final chat = await agents.chat();
+          final first = await router.socket();
+          device.signal(const NetworkAvailable('wifi'));
+
+          device.signal(const NetworkAvailable('mobile', cellular: true));
+
+          await first.done;
+          await router.socket(1);
+          await chat.close();
+        });
+      });
     });
 
     test('closing says so over the socket and is safe to repeat', () async {
@@ -2704,7 +3789,7 @@ void main() {
       expect(await socket.next(), {'type': 'close'});
       await socket.done;
       expect(socket.closeCode, 1000);
-      expect(chat.connection.value, const Disconnected());
+      expect((chat.hasStopped, chat.failure.value), (true, null));
       expect(router.happened.where((route) => route.endsWith('/stop')), isEmpty);
     });
 
@@ -2721,7 +3806,7 @@ void main() {
       await chat.close();
 
       expect(await seen, ['left']);
-      expect(chat.failure, isNull);
+      expect(chat.failure.value, isNull);
     });
 
     test('closing stops a session whose router never hangs up with a request', () async {
@@ -2736,16 +3821,21 @@ void main() {
 
       expect(watch.elapsed, greaterThanOrEqualTo(const Duration(seconds: 5)));
       await socket.done;
-      expect(chat.connection.value, const Disconnected());
+      expect((chat.hasStopped, chat.failure.value), (true, null));
       expect(router.last('POST /v1/agents/sessions/s1/stop').method, 'POST');
     });
 
     test('closing a session whose socket dropped stops it with a request', () async {
       router.answer('POST /v1/agents/sessions/s1/stop', const Answer(204));
+      router.answer(
+        'GET /v1/agents/sessions/s1',
+        Answer(404, errorJson('not_found', 'session_not_found', 'no such session')),
+      );
       final chat = await agents.chat();
       final socket = await router.socket();
-      await socket.close(4000, 'draining');
-      await until(() => chat.connection.value is Disconnected);
+      router.refuseSockets = true;
+      socket.drop();
+      await until(() => chat.hasStopped);
 
       await chat.close();
 
@@ -2753,10 +3843,15 @@ void main() {
     });
 
     test('closing a session the router no longer has is not a failure', () async {
+      router.answer(
+        'GET /v1/agents/sessions/s1',
+        Answer(404, errorJson('not_found', 'session_not_found', 'no such session')),
+      );
       final chat = await agents.chat();
       final socket = await router.socket();
-      await socket.close(4000, 'draining');
-      await until(() => chat.connection.value is Disconnected);
+      router.refuseSockets = true;
+      socket.drop();
+      await until(() => chat.hasStopped);
 
       await chat.close();
 
@@ -2765,10 +3860,15 @@ void main() {
 
     test('closing with the router out of reach does not throw, the second time either', () async {
       router.answer('POST /v1/agents/sessions/s1/stop', const Answer.hangUp());
+      router.answer(
+        'GET /v1/agents/sessions/s1',
+        Answer(404, errorJson('not_found', 'session_not_found', 'no such session')),
+      );
       final chat = await agents.chat();
       final socket = await router.socket();
-      await socket.close(4000, 'draining');
-      await until(() => chat.connection.value is Disconnected);
+      router.refuseSockets = true;
+      socket.drop();
+      await until(() => chat.hasStopped);
 
       await chat.close();
       await chat.close();
@@ -2877,7 +3977,7 @@ void main() {
     test('voice follows its conversation even when asked not to watch', () async {
       final call = await agents.voice(const SessionOptions(watch: false));
 
-      expect(call.isConnected, isTrue);
+      expect(call.isConnected.value, isTrue);
       expect(router.upgrades, hasLength(1));
       await call.close();
     });
@@ -2900,7 +4000,7 @@ void main() {
       final chat = await agents.chat();
       final socket = await router.socket();
       await socket.close();
-      await until(() => chat.connection.value is Disconnected);
+      await until(() => chat.hasStopped);
 
       await chat.close();
 
@@ -2933,7 +4033,7 @@ void main() {
         await starting;
 
         expect(router.happened, ['upgraded', 'POST /v1/agents/sessions/s1/stop']);
-        expect(chat.isConnected, isFalse);
+        expect(chat.isConnected.value, isFalse);
       },
     );
 
@@ -2954,7 +4054,7 @@ void main() {
         await pumpEventQueue();
 
         expect(router.upgrades, hasLength(1));
-        expect(chat.isConnected, isTrue);
+        expect(chat.isConnected.value, isTrue);
         await chat.close();
       });
 
@@ -2967,7 +4067,7 @@ void main() {
         await pumpEventQueue();
 
         expect(router.upgrades, isEmpty);
-        expect(chat.connection.value, const Disconnected());
+        expect((chat.hasStopped, chat.failure.value), (true, null));
         expect(router.last('POST /v1/agents/sessions/s1/stop').method, 'POST');
       });
 
@@ -2989,7 +4089,7 @@ void main() {
         await pumpEventQueue();
 
         expect(router.upgrades, isEmpty);
-        expect(held.connection.value, const Disconnected());
+        expect((held.hasStopped, held.failure.value), (true, null));
       });
 
       test('detached before it started opens no socket when started', () async {
@@ -2998,7 +4098,7 @@ void main() {
         await pumpEventQueue();
 
         expect(router.upgrades, isEmpty);
-        expect(chat.connection.value, const Disconnected());
+        expect((chat.hasStopped, chat.failure.value), (true, null));
       });
 
       test('opens when started again after its socket was refused', () async {
@@ -3008,7 +4108,7 @@ void main() {
         router.refuseSockets = false;
         await chat.start();
 
-        expect(chat.isConnected, isTrue);
+        expect(chat.isConnected.value, isTrue);
         await chat.close();
       });
 
@@ -3101,7 +4201,7 @@ void main() {
 
           await held.start();
 
-          expect(held.isConnected, isTrue);
+          expect(held.isConnected.value, isTrue);
           expect(router.upgrades.last.query['token'], 'token-2');
           await held.close();
         });
@@ -3139,20 +4239,22 @@ void main() {
           router.refuseSockets = true;
         }
 
-        test('a socket refused after another user signed in is not dialled again', () async {
+        test('another user signing in lets the session go before its socket is dialled', () async {
           openAs(() => keyed.setUser(const StreamUser(id: 'bob'), token: () async => 'token-bob'));
 
-          await expectLater(held.start(), throwsA(isA<TransportException>()));
+          await held.start();
 
-          expect(router.upgrades.map((upgrade) => upgrade.query['token']), ['token-ada']);
+          await until(() => held.hasStopped);
+          expect(router.upgrades, isEmpty);
         });
 
-        test('a socket refused after the user signed out is not dialled again', () async {
+        test('the user signing out lets the session go before its socket is dialled', () async {
           openAs(() => keyed.clearUser());
 
-          await expectLater(held.start(), throwsA(isA<TransportException>()));
+          await held.start();
 
-          expect(router.upgrades.map((upgrade) => upgrade.query['token']), ['token-ada']);
+          await until(() => held.hasStopped);
+          expect(router.upgrades, isEmpty);
         });
       });
 
@@ -3208,7 +4310,7 @@ void main() {
           await pumpEventQueue();
 
           expect(router.upgrades, hasLength(1));
-          expect(held.connection.value, const Disconnected());
+          expect((held.hasStopped, held.failure.value), (true, null));
         });
       });
     });
@@ -3250,8 +4352,8 @@ void main() {
 
       socket.send('{"type":"response_delta","turn_id":"t1","text":"${'a' * (17 * 1024 * 1024)}"}');
 
-      await until(() => chat.connection.value is Disconnected);
-      expect(chat.failure, isA<SocketClosedException>());
+      await until(() => chat.hasStopped);
+      expect(chat.failure.value, isA<UnreadableException>());
       expect(chat.turns, isEmpty);
     });
 
@@ -3264,7 +4366,7 @@ void main() {
 
       expect(router.last('DELETE /v1/agents/sessions/s1').method, 'DELETE');
       await socket.done;
-      expect(chat.connection.value, const Disconnected());
+      expect((chat.hasStopped, chat.failure.value), (true, null));
     });
 
     test('closing a deleted conversation has nothing left to stop', () async {
@@ -3293,7 +4395,7 @@ void main() {
       expect(renamed.title, 'Billing');
       expect(chat.session.title, 'Billing');
       expect(chat.session.description, 'Refund');
-      expect(chat.isConnected, isTrue);
+      expect(chat.isConnected.value, isTrue);
       await chat.close();
     });
 
@@ -3315,7 +4417,7 @@ void main() {
       expect(router.last('PATCH /v1/agents/sessions/s1').json, {'pinned': false});
       expect(unpinned.pinnedAt, isNull);
       expect(chat.session.pinnedAt, isNull);
-      expect(chat.isConnected, isTrue);
+      expect(chat.isConnected.value, isTrue);
       await chat.close();
     });
 
@@ -3335,7 +4437,7 @@ void main() {
       await chat.stopVoice();
       expect(chat.session.callId, isEmpty);
       expect(chat.session.isText, isTrue);
-      expect(chat.isConnected, isTrue);
+      expect(chat.isConnected.value, isTrue);
       await chat.close();
     });
 
@@ -3433,4 +4535,19 @@ final class _Refusal implements Exception {
 
   @override
   String toString() => 'the store refused the order';
+}
+
+/// A device whose network and app say what the test tells them to.
+final class _Device implements DeviceSignals {
+  void Function(DeviceSignal signal)? _signal;
+
+  /// Says [signal], as the device would.
+  void signal(DeviceSignal signal) => _signal?.call(signal);
+
+  @override
+  void listen(void Function(DeviceSignal signal) signal, {required bool Function() onCall}) =>
+      _signal = signal;
+
+  @override
+  void cancel() => _signal = null;
 }

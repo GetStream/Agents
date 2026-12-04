@@ -18,7 +18,7 @@ are lower.
 One Flutter package, `stream_agents` in `sdks/dart/stream_agents`. Inside it, three areas:
 
 ```
-lib/src/core  pure Dart: generated client, socket, conversation state
+lib/src/core  generated client, socket, conversation state; Flutter only to watch the device
 lib/src/chat  the Stream Chat channel, and the transport of
               Stream Chat's AI components                         -> core
 lib/src/rtc   joining the call over Stream Video                  -> core
@@ -29,7 +29,7 @@ in from another area is one import. `test/area_boundaries_test.dart` enforces it
 
 1. `core` imports only its own files, `dart:async`, `collection`, `convert`, `math`,
    `typed_data`, `http`, `meta` and `web_socket`: an allowlist, so a dependency added for `rtc`
-   cannot slip in.
+   cannot slip in. `device_watch.dart` alone also takes `flutter` and `connectivity_plus`.
 2. `chat` and `rtc` reach `core` only, never each other.
 3. Across areas, only through the area's barrel (`package:stream_agents/src/core/core.dart`);
    inside one, relative imports.
@@ -42,8 +42,11 @@ in from another area is one import. `test/area_boundaries_test.dart` enforces it
 `lib/stream_agents.dart` is the only public library and exports the three barrels. A new public
 type goes in its area's barrel.
 
-- `core` has no Flutter import and no Stream dependency. `dart:io` stays out of `lib/` too, so
-  it runs on the web: `package:http` and `package:web_socket` pick the platform themselves.
+- `core` has no Stream dependency. It uses Flutter only in `device_watch.dart`, to hear the app
+  go to the background and the device lose its network (`AppLifecycleListener`,
+  `connectivity_plus`), and runs without either: with no binding, as in a test of core or a
+  background isolate, nothing is heard. `dart:io` stays out of `lib/`, so it runs on the web:
+  `package:http` and `package:web_socket` pick the platform themselves.
 - `rtc` keeps Stream Video's types out of `core`. `VoiceSession.call` is the one Stream type it
   exposes, because rendering video needs it.
 - **No conversation views.** The views are Stream Chat's AI components,
@@ -142,18 +145,44 @@ happens inside `AgentSession`'s own read loop.
 `package:web_socket`, one read loop per connection.
 
 - A close with 1000 (the router's "the session ended"), one naming no code (1005) or one we
-  asked for finishes the stream; anything else throws `SocketClosedException` with the code.
+  asked for finishes the stream; anything else, a connection lost with no close (1006)
+  included, ends it with `SocketClosedException` with the code. A frame over 16 MiB ends it
+  with `UnreadableException`, which is not opened again for.
 - A frame that cannot be decoded is skipped, not fatal.
-- Closing is idempotent and sends 1000.
+- Closing is idempotent and sends 1000, a socket let go of here too: `package:web_socket` takes
+  no other code below 3000 from a client, as a browser does, and the router reads 1000 and 1001
+  from a client alike.
 - A handshake carries none of the SDK's headers, neither `X-Stream-Client` nor `User-Agent`
   (off the web, dart:io sends its own `Dart/<version>`): `package:web_socket` takes no headers,
   so a socket's credentials, and `X-Stream-Client`, are all in its query.
-- **No automatic reconnection.** `respond` and `tool_result` are not idempotent and the protocol
-  has nothing to resume from. `AgentSession.connection` reports `Disconnected(failure)` and the
-  caller decides.
+- **A dropped socket is opened again.** Every socket asks for `resumable=true` and
+  `healthcheck=true`; `AgentSession` keeps the last frame's `cursor` and reopens with it and the
+  `request_id` of the last question asked through `responses`, so the router replays what was
+  missed. A reconnected `resumed` is handed on; the first socket's is not. Its cursor is taken
+  only when `complete` is false. `complete: false` clears `approvals` and the kept results,
+  finishes a reply still being written unless its receipt says it is running, and asks an
+  `interrupted` question once more under a new id if it was asked in the last 5 minutes.
+- What drops it: any close but 1000/1005, three router healthcheck intervals with nothing read
+  (watched from the first healthcheck of each socket, interval held to 1 s–5 min), the device
+  losing or changing its network, and 10 s in the background. A call's socket closed with
+  1012 stops for good, and a call is looked up (`GET /v1/agents/sessions/{id}`) before each
+  attempt: ended, it stops with no failure.
+- Attempts: the first at once, then 1 s doubling to 25 s, each at a random point in its second
+  half, carried from one drop to the next and started over only after a socket stayed open 10 s.
+  None while offline or in the background unless on a call; either coming back cuts the wait.
+  No time limit. A refused reopen is dialled once more with a fresh token, then the session is
+  looked up, since a refusal has no status to read: a 4xx but 429 stops with it, `ended` stops
+  with none, anything else is tried again.
+- Meanwhile `isConnected` is false and `failure` null; `events()` readers keep reading;
+  `interrupt` and `decide` throw the drop's `SocketClosedException`. Tool results are kept
+  per call until `tool_call.finished`, `tool_ran` or `tool_cancel`, and sent again on the socket
+  that opens. `close()` stops over HTTP, once a reopening under way and a question being asked
+  again are over; `detach()` tells the router nothing.
+- `isConnected` and `failure` are `LiveValue`s, as Swift and Kotlin publish them. A session is
+  over when `conversation.state` is `ended` (a `left` also says so).
 - A socket that never opened is not a stopped one: a refused upgrade, or a router that cannot be
-  reached, leaves the session as it was (`connection` not started, the conversation and
-  `events()` listeners kept) and `start()` tries again. A refused upgrade is dialled once more
+  reached, leaves the session as it was (not connected, the conversation and `events()`
+  listeners kept) and `start()` tries again. A refused upgrade is dialled once more
   first, with the token it sent dropped, unless the session was closed meanwhile: with no
   status to read (see Errors), every refusal is taken for an expired token, as Kotlin takes a
   401. A socket of a customer-id router, which sends no token, is dialled once.
@@ -258,7 +287,7 @@ Names chosen to not collide with what a Flutter app imports: `StreamUser` (not `
 internal, since Stream Chat exports a `Command`.
 
 Guests: `guestUser(options: GuestOptions(...), store:)` reuses what the `GuestStore` holds
-until a minute before it expires, then asks again with its id and the `refresh_secret` stored
+until its token expires, as Swift, Kotlin and JS do, then asks again with its id and the `refresh_secret` stored
 beside it (`readGuest` and `writeGuest` keep it off the public `Guest`). A secret works once, so
 whatever comes back replaces what was stored; one lost or spent gets a new guest, and two
 renewals at once share one request (`Backend.guests`, by secret). The store is the host's
@@ -426,12 +455,13 @@ admin page, "Mark as discontinued"), so an app on 0.1.0 is pointed at the one pa
 
 Reject it if it:
 
-- imports Flutter, `dart:io` or a Stream package into `lib/src/core`, or crosses areas other
-  than through `core`'s barrel;
+- imports `dart:io` or a Stream package into `lib/src/core`, Flutter anywhere in it but the
+  device watch, or crosses areas other than through `core`'s barrel;
 - exports generated code, or hand-edits it;
 - adds a method for an operation the spec does not mark `x-client-accessible`;
 - sends a default the caller did not choose;
-- reconnects the socket, or replays `respond`/`tool_result`;
+- resends a command on a reopened socket, but a tool result the router has not settled, or asks
+  a question again beyond the one `interrupted` re-ask;
 - treats an unknown frame as fatal;
 - uses the `StreamVideo` singleton factory;
 - adds a widget to the SDK, rather than leaving it to the app or Stream Chat's AI components;

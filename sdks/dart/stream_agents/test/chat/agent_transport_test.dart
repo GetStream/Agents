@@ -298,7 +298,7 @@ void main() {
       addTearDown(transport.disconnect);
 
       await (await router.socket).close();
-      await until(() => !session.isConnected);
+      await until(() => !session.isConnected.value);
 
       await transport.stop();
     });
