@@ -10,6 +10,8 @@ import 'package:stream_agents_core/stream_agents_core.dart';
 import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
 
 import 'ai_voice_controller.dart';
+import 'offline_error.dart';
+import 'tool_call_state.dart';
 
 /// Unified Flutter state holder for a Stream Agents conversation (chat + voice handoff).
 ///
@@ -28,7 +30,7 @@ import 'ai_voice_controller.dart';
 final class AISessionController extends ChangeNotifier {
   /// Creates a session controller backed by [agents].
   AISessionController({
-    required this._agents,
+    required StreamAgents this._agents,
     this._agent,
     this._sessionId,
     this._options = const SessionOptions(),
@@ -42,6 +44,8 @@ final class AISessionController extends ChangeNotifier {
     this._uiHost,
     this._onSessionStarted,
   }) : _ownsComposer = composer == null,
+       _ownsVoice = true,
+       _isPreview = false,
        _composer = composer ?? ChatComposerController() {
     final shouldAutoOpen = autoOpen ?? (!_lazy || _sessionId != null);
     _activeSessionId = ValueNotifier<String?>(_sessionId);
@@ -49,8 +53,9 @@ final class AISessionController extends ChangeNotifier {
 
     _approver = _createApprover();
     _deferredTransport = _DeferredAgentTransport(this);
+    _previewTransport = null;
     _conversation = AIConversation<AgentMessage>(
-      transport: _deferredTransport,
+      transport: _deferredTransport!,
       composer: _composer,
       approver: _approver,
       actions: actions,
@@ -68,7 +73,73 @@ final class AISessionController extends ChangeNotifier {
     }
   }
 
-  final StreamAgents _agents;
+  /// Creates a zero-network session controller pre-populated with preview state for widget
+  /// previews, demos, and tests.
+  ///
+  /// Seeds [messages] synchronously into [conversation] and uses [onSend] (when supplied) to
+  /// answer user messages locally without touching any backend, router, or WebSocket.
+  AISessionController.preview({
+    List<AgentMessage> messages = const [],
+    Future<String> Function(String text)? onSend,
+    bool isOpening = false,
+    bool isConnected = true,
+    bool isReconnecting = false,
+    bool isOffline = false,
+    AgentsException? error,
+    List<AgentToolCallUIState> activeToolCalls = const [],
+    List<ToolApprovalRequest> pendingApprovals = const [],
+    AIVoiceController? voice,
+    ChatComposerController? composer,
+    this._uiHost,
+    AIConversationActions actions = AIConversationActions.rate,
+  }) : _agents = null,
+       _agent = null,
+       _sessionId = null,
+       _options = const SessionOptions(),
+       _lazy = false,
+       _onSignIn = null,
+       _requestBuilder = null,
+       _onRate = null,
+       _onSessionStarted = null,
+       _ownsComposer = composer == null,
+       _ownsVoice = voice == null,
+       _isPreview = true,
+       _composer = composer ?? ChatComposerController() {
+    _previewConnected = isConnected;
+    _previewReconnecting = isReconnecting;
+    _previewOffline = isOffline;
+    _openError = error;
+
+    _activeSessionId = ValueNotifier<String?>(null);
+    _isOpening = ValueNotifier<bool>(isOpening);
+    _isConnected.value = isConnected;
+    _isReconnecting.value = isReconnecting;
+    _error.value = error;
+    _isOffline.value = isOffline || isOfflineError(error);
+    _pendingApprovals.value = List<ToolApprovalRequest>.unmodifiable(pendingApprovals);
+    _activeToolCalls.value = List<AgentToolCallUIState>.unmodifiable(activeToolCalls);
+    for (final call in activeToolCalls) {
+      if (call.startedAt case final startedAt?) {
+        _startTimesByCallId[call.id] = startedAt;
+      }
+    }
+    _toolCallStartTimes.value = Map<String, DateTime>.unmodifiable(_startTimesByCallId);
+
+    _approver = null;
+    _deferredTransport = null;
+    _previewTransport = _PreviewAgentTransport(this, messages: messages, onSend: onSend);
+    _conversation = AIConversation<AgentMessage>(
+      transport: _previewTransport!,
+      composer: _composer,
+      actions: actions,
+      replyTimeout: null,
+    );
+    _conversation.addListener(_onConversationChanged);
+
+    this.voice = voice ?? AIVoiceController.preview();
+  }
+
+  final StreamAgents? _agents;
   final String? _agent;
   final String? _sessionId;
   final SessionOptions _options;
@@ -79,10 +150,13 @@ final class AISessionController extends ChangeNotifier {
   final AIUIHost? _uiHost;
   final ValueChanged<String>? _onSessionStarted;
   final bool _ownsComposer;
+  final bool _ownsVoice;
+  final bool _isPreview;
   final ChatComposerController _composer;
 
   late final AIToolApprover? _approver;
-  late final _DeferredAgentTransport _deferredTransport;
+  late final _DeferredAgentTransport? _deferredTransport;
+  late final _PreviewAgentTransport? _previewTransport;
   late final AIConversation<AgentMessage> _conversation;
 
   /// First-class voice controller attached to this session for seamless chat-to-voice handoff.
@@ -92,10 +166,18 @@ final class AISessionController extends ChangeNotifier {
   late final ValueNotifier<bool> _isOpening;
   final _isConnected = ValueNotifier<bool>(false);
   final _isReconnecting = ValueNotifier<bool>(false);
+  final _isOffline = ValueNotifier<bool>(false);
   final _error = ValueNotifier<AgentsException?>(null);
   final _pendingApprovals = ValueNotifier<List<ToolApprovalRequest>>(const []);
+  final _activeToolCalls = ValueNotifier<List<AgentToolCallUIState>>(const []);
+  final _toolCallStartTimes = ValueNotifier<Map<String, DateTime>>(const {});
 
   final _sessionSubscriptions = <StreamSubscription<Object?>>[];
+  final _startTimesByCallId = <String, DateTime>{};
+
+  bool _previewConnected = false;
+  bool _previewReconnecting = false;
+  bool _previewOffline = false;
 
   AgentSession? _session;
   AgentTransport? _transport;
@@ -142,22 +224,36 @@ final class AISessionController extends ChangeNotifier {
   /// Whether the session socket dropped and is reconnecting.
   ValueListenable<bool> get isReconnecting => _isReconnecting;
 
+  /// Whether the active error indicates an offline or unreachable network (or explicitly flagged
+  /// in preview mode).
+  ValueListenable<bool> get isOffline => _isOffline;
+
   /// Unified error covering open, send, photo validation, UI action, and session failures.
   ValueListenable<AgentsException?> get error => _error;
 
   /// Pending client tool approval requests waiting on the session.
   ValueListenable<List<ToolApprovalRequest>> get pendingApprovals => _pendingApprovals;
 
+  /// Live UI states for tool calls in the latest agent turn.
+  ValueListenable<List<AgentToolCallUIState>> get activeToolCalls => _activeToolCalls;
+
+  /// First-seen start timestamps for tool calls observed in this session, keyed by tool call id.
+  ValueListenable<Map<String, DateTime>> get toolCallStartTimes => _toolCallStartTimes;
+
   /// Whether the user can send a message right now.
   ///
   /// False once closed or while an existing session is still loading initial messages.
-  bool get canSend => !_closed && (_sessionId == null || _session != null);
+  bool get canSend => !_closed && (_isPreview || _sessionId == null || _session != null);
 
   /// Opens the session and transport idempotently (single-flight).
   ///
-  /// Throws [AIConversationCancelledException] if the controller has already been closed.
+  /// Throws [AIConversationCancelledException] if the controller has already been closed or was
+  /// created in preview mode via [AISessionController.preview].
   Future<AgentSession> open() {
     _checkNotClosed();
+    if (_isPreview) {
+      return Future<AgentSession>.error(const AIConversationCancelledException());
+    }
     if (_session case final existing?) return Future<AgentSession>.value(existing);
     if (_opening case final inFlight?) return inFlight;
 
@@ -175,6 +271,17 @@ final class AISessionController extends ChangeNotifier {
   Future<void> retryOpen() async {
     if (_closed || _disposed) return;
     _openError = null;
+    if (_isPreview) {
+      _sendError = null;
+      _actionError = null;
+      _sessionFailure = null;
+      _previewOffline = false;
+      _previewConnected = true;
+      _previewReconnecting = false;
+      _batchUpdate(() => _set(_isOpening, false));
+      _syncDerivedState(forceNotify: true);
+      return;
+    }
     _syncDerivedState();
     try {
       await open();
@@ -213,6 +320,12 @@ final class AISessionController extends ChangeNotifier {
     if (_closed || _disposed) return;
     _actionError = null;
     _syncDerivedState();
+    if (_isPreview) {
+      if (action.label.trim().isNotEmpty) {
+        await send(action.label);
+      }
+      return;
+    }
     try {
       final session = await open();
       if (_closed || _disposed) return;
@@ -235,7 +348,11 @@ final class AISessionController extends ChangeNotifier {
       _conversation.stop();
       return;
     }
-    await _deferredTransport.stop();
+    if (_isPreview) {
+      await _previewTransport!.stop();
+      return;
+    }
+    await _deferredTransport!.stop();
   }
 
   /// Closes the transport and underlying session, deleting an unused lazy session if one was
@@ -259,14 +376,15 @@ final class AISessionController extends ChangeNotifier {
     });
 
     AgentSession? created;
+    final agents = _agents!;
     try {
       final AgentSession session;
       if (_sessionId case final id?) {
-        session = await _agents.sessions.attach(id, tools: _options.tools, start: false);
+        session = await agents.sessions.attach(id, tools: _options.tools, start: false);
       } else if (_agent case final agent?) {
-        session = await _agents.agent(agent).chat(_options);
+        session = await agents.agent(agent).chat(_options);
       } else {
-        session = await _agents.chat(_options);
+        session = await agents.chat(_options);
       }
       created = session;
 
@@ -301,7 +419,7 @@ final class AISessionController extends ChangeNotifier {
       }
 
       _transport = transport;
-      _deferredTransport.attach(transport);
+      _deferredTransport!.attach(transport);
       // Channel messages are now available for progressive attach.
       _batchUpdate(() => _set(_isOpening, false));
 
@@ -351,7 +469,7 @@ final class AISessionController extends ChangeNotifier {
       return;
     }
     await session.close().then<void>((_) {}, onError: (Object _) {});
-    await _agents.sessions.delete(session.id).then<void>((_) {}, onError: (Object _) {});
+    await _agents!.sessions.delete(session.id).then<void>((_) {}, onError: (Object _) {});
   }
 
   void _followSession(AgentSession session) {
@@ -364,19 +482,92 @@ final class AISessionController extends ChangeNotifier {
           _syncDerivedState();
         }),
       )
-      ..add(session.conversation.stream.listen((_) => _syncDerivedState()))
+      ..add(
+        session.conversation.stream.listen((conversation) {
+          _syncToolCalls(conversation);
+          _syncDerivedState();
+        }),
+      )
       ..add(
         session.approvals.stream.listen((approvals) {
           _batchUpdate(
-            () => _set(_pendingApprovals, List<ToolApprovalRequest>.unmodifiable(approvals)),
+            () => _setList(_pendingApprovals, List<ToolApprovalRequest>.unmodifiable(approvals)),
           );
+          _syncToolCalls(session.conversation.value, approvals: approvals);
         }),
       );
     _sessionFailure = session.failure.value;
     _batchUpdate(
-      () =>
-          _set(_pendingApprovals, List<ToolApprovalRequest>.unmodifiable(session.approvals.value)),
+      () => _setList(
+        _pendingApprovals,
+        List<ToolApprovalRequest>.unmodifiable(session.approvals.value),
+      ),
     );
+    _syncToolCalls(session.conversation.value, approvals: session.approvals.value);
+  }
+
+  void _syncToolCalls(Conversation conversation, {List<ToolApprovalRequest>? approvals}) {
+    if (_disposed || _isPreview) return;
+    final turns = conversation.turns;
+    for (final turn in turns) {
+      for (final step in turn.steps) {
+        if (step is ToolCallStep) {
+          _startTimesByCallId.putIfAbsent(step.id, () => step.call.startedAt ?? step.at);
+        }
+      }
+    }
+
+    var startIndex = turns.length;
+    while (startIndex > 0 && turns[startIndex - 1].speaker.isAgent) {
+      startIndex -= 1;
+    }
+
+    final activeApprovals = approvals ?? _session?.approvals.value ?? _pendingApprovals.value;
+    final pendingApprovalIds = {for (final request in activeApprovals) request.id};
+    final nextCalls = <AgentToolCallUIState>[];
+    for (var i = startIndex; i < turns.length; i++) {
+      for (final step in turns[i].steps) {
+        if (step is! ToolCallStep) continue;
+        final call = step.call;
+        final status = _mapToolCallStatus(call, pendingApprovalIds: pendingApprovalIds);
+        final detail = !call.status.isFinished && call.progress.isNotEmpty
+            ? call.progress
+            : (call.status == ToolCallStatus.failed || call.status == ToolCallStatus.cancelled) &&
+                  call.error.isNotEmpty
+            ? call.error
+            : call.progress.isNotEmpty
+            ? call.progress
+            : null;
+        final duration = call.duration > Duration.zero
+            ? call.duration
+            : call.status.isFinished
+            ? Duration.zero
+            : null;
+        nextCalls.add(
+          AgentToolCallUIState(
+            id: call.id,
+            name: call.tool,
+            title: call.displayTitle.isNotEmpty ? call.displayTitle : null,
+            status: status,
+            detail: detail,
+            startedAt: _startTimesByCallId[call.id],
+            duration: duration,
+          ),
+        );
+      }
+    }
+
+    final nextStartTimes = Map<String, DateTime>.unmodifiable(_startTimesByCallId);
+    _batchUpdate(() {
+      var changed = false;
+      if (_setList(_activeToolCalls, List<AgentToolCallUIState>.unmodifiable(nextCalls))) {
+        changed = true;
+      }
+      if (_setMap(_toolCallStartTimes, nextStartTimes)) {
+        changed = true;
+      }
+      return changed;
+    });
   }
 
   void _cancelSessionSubscriptions() {
@@ -480,7 +671,7 @@ final class AISessionController extends ChangeNotifier {
   }
 
   AIToolApprover? _createApprover() {
-    final userId = _agents.backend.user?.id;
+    final userId = _agents?.backend.user?.id;
     if (userId == null || userId.isEmpty) return null;
     final signIn = _onSignIn;
     return AIToolApprover(
@@ -502,6 +693,21 @@ final class AISessionController extends ChangeNotifier {
 
   void _syncDerivedState({bool forceNotify = false}) {
     if (_disposed) return;
+    final mergedError = _computeError();
+    if (_isPreview) {
+      final connected = !_closed && _previewConnected;
+      final reconnecting = !_closed && _previewReconnecting;
+      final offline = _previewOffline || isOfflineError(mergedError);
+      _batchUpdate(() {
+        var changed = forceNotify;
+        if (_set(_isConnected, connected)) changed = true;
+        if (_set(_isReconnecting, reconnecting)) changed = true;
+        if (_set(_error, mergedError)) changed = true;
+        if (_set(_isOffline, offline)) changed = true;
+        return changed;
+      });
+      return;
+    }
     final session = _session;
     final connected = !_closed && (session?.isConnected.value ?? false);
     final ended = session != null && (session.hasStopped || session.state is Ended);
@@ -512,12 +718,13 @@ final class AISessionController extends ChangeNotifier {
         !connected &&
         _sessionFailure == null &&
         !ended;
-    final mergedError = _computeError();
+    final offline = isOfflineError(mergedError);
     _batchUpdate(() {
       var changed = forceNotify;
       if (_set(_isConnected, connected)) changed = true;
       if (_set(_isReconnecting, reconnecting)) changed = true;
       if (_set(_error, mergedError)) changed = true;
+      if (_set(_isOffline, offline)) changed = true;
       return changed;
     });
   }
@@ -525,6 +732,25 @@ final class AISessionController extends ChangeNotifier {
   Future<void> _doClose() async {
     _closed = true;
     _completePendingSendWaiter();
+    if (_isPreview) {
+      _previewConnected = false;
+      _previewReconnecting = false;
+      if (!_disposed && (voice.isJoined.value || voice.isStarting.value)) {
+        await voice.leave().then<void>((_) {}, onError: (Object _) {});
+      }
+      if (!_disposed) {
+        _batchUpdate(() {
+          var changed = false;
+          if (_set(_isOpening, false)) changed = true;
+          if (_set(_isConnected, false)) changed = true;
+          if (_set(_isReconnecting, false)) changed = true;
+          if (_setList(_pendingApprovals, const <ToolApprovalRequest>[])) changed = true;
+          if (_setList(_activeToolCalls, const <AgentToolCallUIState>[])) changed = true;
+          return changed;
+        });
+      }
+      return;
+    }
     _syncDerivedState(forceNotify: true);
 
     if (!_disposed &&
@@ -549,7 +775,8 @@ final class AISessionController extends ChangeNotifier {
         if (_set(_isOpening, false)) changed = true;
         if (_set(_isConnected, false)) changed = true;
         if (_set(_isReconnecting, false)) changed = true;
-        if (_set(_pendingApprovals, const <ToolApprovalRequest>[])) changed = true;
+        if (_setList(_pendingApprovals, const <ToolApprovalRequest>[])) changed = true;
+        if (_setList(_activeToolCalls, const <AgentToolCallUIState>[])) changed = true;
         return changed;
       });
     }
@@ -557,12 +784,24 @@ final class AISessionController extends ChangeNotifier {
     if (session == null) return;
     await session.close().then<void>((_) {}, onError: (Object _) {});
     if (_sessionId == null && _lazy && !_used) {
-      await _agents.sessions.delete(session.id).then<void>((_) {}, onError: (Object _) {});
+      await _agents!.sessions.delete(session.id).then<void>((_) {}, onError: (Object _) {});
     }
   }
 
   bool _set<T>(ValueNotifier<T> notifier, T next) {
     if (_disposed || notifier.value == next) return false;
+    notifier.value = next;
+    return true;
+  }
+
+  bool _setList<T>(ValueNotifier<List<T>> notifier, List<T> next) {
+    if (_disposed || listEquals(notifier.value, next)) return false;
+    notifier.value = next;
+    return true;
+  }
+
+  bool _setMap<K, V>(ValueNotifier<Map<K, V>> notifier, Map<K, V> next) {
+    if (_disposed || mapEquals(notifier.value, next)) return false;
     notifier.value = next;
     return true;
   }
@@ -588,13 +827,18 @@ final class AISessionController extends ChangeNotifier {
       _composer.dispose();
     }
     _approver?.dispose();
-    voice.dispose();
+    if (_ownsVoice) {
+      voice.dispose();
+    }
     _activeSessionId.dispose();
     _isOpening.dispose();
     _isConnected.dispose();
     _isReconnecting.dispose();
+    _isOffline.dispose();
     _error.dispose();
     _pendingApprovals.dispose();
+    _activeToolCalls.dispose();
+    _toolCallStartTimes.dispose();
     if (!_closed) {
       unawaited(close());
     }
@@ -719,4 +963,139 @@ final class _DeferredAgentTransport with AIConversationTransport<AgentMessage> {
     }
     await _controller._onRate?.call(reply, rating);
   }
+}
+
+final class _PreviewAgentTransport with AIConversationTransport<AgentMessage> {
+  _PreviewAgentTransport(
+    this._controller, {
+    required List<AgentMessage> messages,
+    required this._onSend,
+  }) : _messages = List<AgentMessage>.of(messages);
+
+  final AISessionController _controller;
+  final List<AgentMessage> _messages;
+  final Future<String> Function(String text)? _onSend;
+  AIConversationFeed<AgentMessage>? _feed;
+  int _nextId = 0;
+
+  @override
+  void connect(AIConversationFeed<AgentMessage> feed) {
+    _feed = feed;
+    feed
+      ..updateMessages(List<AgentMessage>.unmodifiable(_messages))
+      ..updateHasOlderMessages(false);
+  }
+
+  @override
+  void disconnect() {
+    _feed = null;
+  }
+
+  @override
+  Future<void> send(AIConversationRequest<AgentMessage> request) {
+    final waiter = _controller._pendingSendWaiter;
+    _controller._pendingSendWaiter = null;
+    return _performSend(request).whenComplete(() {
+      if (waiter != null && !waiter.isCompleted) waiter.complete();
+    });
+  }
+
+  Future<void> _performSend(AIConversationRequest<AgentMessage> request) async {
+    _controller._checkNotClosed();
+    _controller
+      .._actionError = null
+      .._sendError = null
+      .._syncDerivedState();
+    final stops = _controller._stops;
+    final userId = request.messageId.isNotEmpty ? request.messageId : _allocateId('preview-user');
+    if (!_messages.any((message) => message.id == userId)) {
+      _messages.add(_buildPreviewMessage(id: userId, isAgent: false, text: request.text));
+    }
+    _feed?.updateMessages(List<AgentMessage>.unmodifiable(_messages));
+
+    final respond = _onSend;
+    if (respond == null) {
+      _feed?.updateActivity(null);
+      throw const AIConversationCancelledException();
+    }
+
+    _feed?.updateActivity(const AIAgentActivity(state: AIAgentActivityState.thinking));
+    try {
+      final replyText = await respond(request.text);
+      if (_controller._closed || _controller._disposed || stops != _controller._stops) {
+        _feed?.updateActivity(null);
+        throw const AIConversationCancelledException();
+      }
+      _messages.add(
+        _buildPreviewMessage(id: _allocateId('preview-assistant'), isAgent: true, text: replyText),
+      );
+      _feed
+        ?..updateActivity(null)
+        ..updateMessages(List<AgentMessage>.unmodifiable(_messages));
+    } on AIConversationCancelledException {
+      rethrow;
+    } on Object catch (error) {
+      _feed?.updateActivity(null);
+      if (!_controller._closed && !_controller._disposed) {
+        _controller
+          .._sendError = AgentsException.reporting(error)
+          .._syncDerivedState();
+      }
+      rethrow;
+    }
+  }
+
+  @override
+  Future<void> stop() async {
+    _controller._stops += 1;
+    _feed?.updateActivity(null);
+  }
+
+  String _allocateId(String prefix) {
+    late String candidate;
+    do {
+      candidate = '$prefix-${++_nextId}';
+    } while (_messages.any((message) => message.id == candidate));
+    return candidate;
+  }
+}
+
+AgentMessage _buildPreviewMessage({
+  required String id,
+  required bool isAgent,
+  required String text,
+}) {
+  final turn = Turn(
+    id: id,
+    speaker: isAgent ? Speaker.agent : const ParticipantSpeaker(),
+    text: text,
+    at: DateTime.now(),
+    isDone: true,
+  );
+  final turnMessage = TurnMessage.messages(
+    Conversation(turns: [turn]),
+    userId: '',
+    isConnected: false,
+  ).single;
+  return AgentMessage.fromTurn(turnMessage);
+}
+
+AgentToolCallUIStatus _mapToolCallStatus(
+  ToolCallState call, {
+  required Set<String> pendingApprovalIds,
+}) {
+  if (!call.status.isFinished && pendingApprovalIds.contains(call.id)) {
+    return AgentToolCallUIStatus.awaitingApproval;
+  }
+  return switch (call.status) {
+    ToolCallStatus.inProgress => AgentToolCallUIStatus.running,
+    ToolCallStatus.waiting => AgentToolCallUIStatus.awaitingApproval,
+    ToolCallStatus.success => AgentToolCallUIStatus.completed,
+    ToolCallStatus.failed => AgentToolCallUIStatus.failed,
+    ToolCallStatus.cancelled => AgentToolCallUIStatus.cancelled,
+    final raw when raw == 'awaiting_approval' => AgentToolCallUIStatus.awaitingApproval,
+    final raw when raw == 'awaiting_authorization' || raw == 'awaiting_auth' =>
+      AgentToolCallUIStatus.awaitingAuthorization,
+    _ => AgentToolCallUIStatus.running,
+  };
 }
