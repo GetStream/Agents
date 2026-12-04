@@ -20,7 +20,7 @@
  */
 
 import { useStateStore } from "@stream-io/state-store/react-bindings";
-import { useCallback, useEffect, useInsertionEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { AgentChat, type AgentChatMessage } from "./agent-chat.js";
 import { agentChatTransport, type AgentTransport } from "./agent-chat-transport.js";
@@ -137,10 +137,7 @@ export function useAgentConversation<M extends AgentChatMessage, Message, Conver
   options: AgentConversationOptions<M, Message, Conversation>,
 ): { readonly chat: AgentChat<M>; readonly conversation: Conversation } | undefined {
   const latest = useRef({ agent, options });
-  // Written once the render is committed, so a render React throws away is never what is read.
-  useInsertionEffect(() => {
-    latest.current = { agent, options };
-  });
+  latest.current = { agent, options };
   const { name } = agent;
   const { sessionId } = options;
   const held = useRef<Made<M, Conversation>>(undefined);
