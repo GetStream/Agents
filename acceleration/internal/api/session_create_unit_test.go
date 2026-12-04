@@ -141,6 +141,17 @@ func TestABackendNamingACallWithAPhoneAndNoVoiceIsToldOfThePhoneFirst(t *testing
 		answered.Error.Message)
 }
 
+// The call problem comes before the return_url problem, since call is checked first.
+func TestABackendNamingAWrongCallAndAWrongReturnURLIsToldOfTheCallFirst(t *testing.T) {
+	backend := reqctx.WithServerSide(t.Context(), true)
+
+	status, answered := sessionCreatedAs(t, backend, `{"call":{"type":"default","id":"c1"},"return_url":"x"}`)
+
+	require.Equal(t, http.StatusBadRequest, status)
+	require.Equal(t, "validation failed: needs start_voice set to true (body.call); not an absolute URL with a host (body.return_url)",
+		answered.Error.Message)
+}
+
 // A call on a session held in writing would be dropped without a word, since such a session is on no call.
 func TestABackendNamingACallWithoutStartingVoiceIsToldTheCallIsWrong(t *testing.T) {
 	backend := reqctx.WithServerSide(t.Context(), true)

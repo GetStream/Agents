@@ -157,11 +157,11 @@ func refuseDeviceIdentity(ctx context.Context, r *CreateSessionRequest) (apierr.
 	return apierr.APIError{}, false
 }
 
-// callProblems lists what is wrong with the call in a backend's request, which only POST
-// /v1/agents/sessions checks: the session socket takes no call, so it answers a call as it did
-// before these rules. It skips a device's request, because a
-// device may not send call at all and Huma runs Resolve before the server-side field check: the device should get
-// that check's 403, not advice on how to fix the call.
+// callProblems lists what is wrong with the call in a backend's request. Only POST
+// /v1/agents/sessions runs it: the session socket takes no call and answers one with
+// errSocketCall. It skips a device's request, because a device may not send call at all and
+// Huma runs Resolve before the server-side field check, so the device should get that
+// check's 403, not advice on how to fix the call.
 func callProblems(ctx context.Context, r *CreateSessionRequest, prefix *huma.PathBuffer) []error {
 	if r.Call == nil || !reqctx.ServerSideFrom(ctx) {
 		return nil
