@@ -406,9 +406,9 @@ Each rule names the test that fails when it breaks. Suites: `SchedulerSuite`
     - An opted-out person: `channel_unreachable`, final.
     - The sandbox gate: `channel_unreachable`.
     - A tier limit: `tier_limit_reached`.
-    - WhatsApp, when the person last wrote more than 24 h ago and the line has no template (any
-      message counts, a voice note or a sticker too, as Meta counts it):
-      `outside_window`, final. The window counts as closed only when the manifest has no
+    - WhatsApp, when the person last wrote more than 24 h ago and the line has no template:
+      `outside_window`, final. Any message the person sends counts as writing, a voice note or a
+      sticker too, as Meta counts it. The window counts as closed only when the manifest has no
       `after_window` template. The line has no template when the config's `whatsapp` binding for
       the thread's connection lists no `templates`, or that connection has no `waba_id`. A task
       whose config is gone has no binding, so it has none either. Only this case reads the config
