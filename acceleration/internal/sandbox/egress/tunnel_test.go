@@ -92,10 +92,7 @@ func (s *TunnelSuite) SetupTest() {
 	s.Require().NoError(err)
 	s.mount = running(s.mount, env)
 
-	free, err := net.Listen("tcp", "127.0.0.1:0")
-	s.Require().NoError(err)
-	_, s.port, _ = net.SplitHostPort(free.Addr().String())
-	s.Require().NoError(free.Close())
+	s.pickFreePort()
 	s.root, s.path = s.T().TempDir(), os.Getenv("PATH")
 	if _, err := exec.LookPath("setsid"); err != nil {
 		// macOS has no setsid; Linux images and CI have util-linux's. The probe ran the real one.
@@ -138,10 +135,33 @@ func (s *TunnelSuite) shAt(root, command string) (string, error) {
 	return string(out), err
 }
 
-// setUp runs the sandbox's setup, as Daytona does before any code.
+func (s *TunnelSuite) pickFreePort() {
+	free, err := net.Listen("tcp", "127.0.0.1:0")
+	s.Require().NoError(err)
+	_, s.port, _ = net.SplitHostPort(free.Addr().String())
+	s.Require().NoError(free.Close())
+}
+
+// setUp runs the sandbox's setup, as Daytona does before any code. Because s.port is an
+// ephemeral port released before python3 binds it, another concurrent test process can claim
+// it in the gap; retry with a fresh port on address-already-in-use.
 func (s *TunnelSuite) setUp() {
-	for _, command := range s.mount.Setup {
-		out, err := s.sh(command)
+	for attempt := range 5 {
+		var out string
+		var err error
+		for _, command := range s.mount.Setup {
+			out, err = s.sh(command)
+			if err != nil {
+				break
+			}
+		}
+		if err == nil {
+			return
+		}
+		if attempt < 4 && strings.Contains(strings.ToLower(out), "address already in use") {
+			s.pickFreePort()
+			continue
+		}
 		s.Require().NoError(err, out)
 	}
 }
@@ -298,8 +318,9 @@ func (s *TunnelSuite) TestAPidFileOfAnotherProcessStartsTheForwarder() {
 // check stops trying once the forwarder it started has exited, rather than after its 50 tries:
 // the shell's trace counts them, as each python3 start takes a time that the machine's load sets.
 func (s *TunnelSuite) TestAnotherProcessOnTheTunnelsPortFailsTheRun() {
-	listener, err := net.Listen("tcp", "127.0.0.1:"+s.port)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	s.Require().NoError(err)
+	_, s.port, _ = net.SplitHostPort(listener.Addr().String())
 	s.T().Cleanup(func() { _ = listener.Close() })
 
 	out, err := s.sh("set -x; " + s.mount.EachRun[0])
@@ -473,8 +494,9 @@ func (s *TunnelSuite) TestAClientThatIsResetFreesTheProxysConnectionAtOnce() {
 // itself after a delay, tried across the check's whole span (the loop sleeps in 0.1 s steps).
 // The span is measured, as each python3 start takes a time that the machine's load sets.
 func (s *TunnelSuite) TestACheckWhoseForwarderLostThePortFindsTheWinnerUp() {
-	listener, err := net.Listen("tcp", "127.0.0.1:"+s.port)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	s.Require().NoError(err)
+	_, s.port, _ = net.SplitHostPort(listener.Addr().String())
 	s.T().Cleanup(func() { _ = listener.Close() })
 	go func() {
 		for {
