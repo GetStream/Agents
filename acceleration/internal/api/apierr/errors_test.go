@@ -3,7 +3,7 @@ package apierr
 // Each expected value is written out, so a message, code or type that changes here shows as a failed test.
 func (s *APIErrSuite) TestEverySharedFailureKeepsItsTypeCodeAndMessage() {
 	for _, row := range []struct{ failure, want APIError }{
-		{ErrMissingCustomer, APIError{Type: "authentication", Code: "missing_customer", Message: "authentication is required"}},
+		{ErrMissingCustomer, APIError{Type: "authentication", Code: "missing_customer", Message: "This request is not authenticated. Send a JWT in the Authorization header: Authorization: Bearer <jwt>."}},
 		{ErrNoConfigs, APIError{Type: "invalid_request", Code: "not_configured", Message: "agent configs are not available: no database configured"}},
 		{ErrUnknownConfig, APIError{Type: "not_found", Code: "agent_config_not_found", Message: "no such agent config"}},
 		{ErrNoSessions, APIError{Type: "invalid_request", Code: "not_configured", Message: "this deployment does not run sessions"}},

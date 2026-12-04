@@ -51,8 +51,12 @@ func (s *StoredSuite) gateway() *gateway {
 		}
 		expires := g.clock.Now().Add(lasts)
 		claims["exp"] = expires.Unix()
+		apiKey, _ := body["api_key"].(string)
+		if apiKey == "" {
+			apiKey = forwardedKey
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"api_key": body["api_key"], "token": signed(claims), "expires_at": expires,
+			"api_key": apiKey, "token": signed(claims), "expires_at": expires,
 		})
 	}))
 	s.T().Cleanup(g.Close)
@@ -372,4 +376,24 @@ func (s *StoredSuite) TestAKeptTokenIsUsedForACustomerThatHadNoneAMomentAgo() {
 
 	_, err = clients.For(s.ctx, s.customer)
 	s.NoError(err)
+}
+
+func (s *StoredSuite) TestAnAppWithNoStoredTokenPullsAServerTokenFromTheMintEndpoint() {
+	mint := s.gateway()
+	forwarded := s.forwarded(mint)
+
+	identity, err := s.forwardedSource(forwarded).For(s.ctx, s.customer)
+
+	s.Require().NoError(err)
+	s.Equal(s.app, identity.StreamApp)
+	s.Equal(forwardedKey, identity.APIKey)
+	s.NotEmpty(identity.Token.Reveal())
+	s.Require().Len(mint.requests(), 1)
+	s.Equal("/internal/v1/apps/"+s.customer+"/server-token", mint.requests()[0]["path"])
+
+	// Subsequent calls reuse the sealed token from Postgres without hitting mint again.
+	again, err := s.forwardedSource(forwarded).For(s.ctx, s.customer)
+	s.Require().NoError(err)
+	s.Equal(identity.Token.Reveal(), again.Token.Reveal())
+	s.Len(mint.requests(), 1)
 }

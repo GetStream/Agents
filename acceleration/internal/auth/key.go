@@ -84,6 +84,10 @@ func ValidKey(key string) bool {
 	return sum == fmt.Sprintf("%08x", crc32.ChecksumIEEE([]byte(id)))
 }
 
+// MinSigningKeyBytes is the shortest HMAC secret accepted in ROUTER_AUTH_SIGNING_KEYS and
+// ROUTER_AUTH_MANAGE_KEYS (256 bits).
+const MinSigningKeyBytes = 32
+
 // KeyEntry is one named HMAC signing key from a KeySet.
 type KeyEntry struct {
 	ID     string
@@ -97,7 +101,7 @@ type KeySet struct {
 }
 
 // ParseKeySet parses a comma-separated list of "kid:secret" entries. An empty string yields
-// an empty KeySet with no error.
+// an empty KeySet with no error. Each secret must be at least MinSigningKeyBytes bytes.
 func ParseKeySet(raw string) (KeySet, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -116,6 +120,9 @@ func ParseKeySet(raw string) (KeySet, error) {
 		secret = strings.TrimSpace(secret)
 		if !ok || kid == "" || secret == "" {
 			return KeySet{}, fmt.Errorf("auth: invalid key set entry %q, want kid:secret", entry)
+		}
+		if len(secret) < MinSigningKeyBytes {
+			return KeySet{}, fmt.Errorf("auth: key %q must be at least %d bytes", kid, MinSigningKeyBytes)
 		}
 		if _, dup := byID[kid]; dup {
 			return KeySet{}, fmt.Errorf("auth: duplicate key id %q in key set", kid)
@@ -148,6 +155,7 @@ type TokenClaims struct {
 	UserID          string
 	OrganizationID  string
 	AppID           string
+	APIKey          string
 	UsageCategories []string
 	Team            string
 	IssuedAt        time.Time
@@ -167,6 +175,9 @@ func (c TokenClaims) toMap() jwt.MapClaims {
 	}
 	if c.AppID != "" {
 		m["app_id"] = c.AppID
+	}
+	if c.APIKey != "" {
+		m["api_key"] = c.APIKey
 	}
 	if len(c.UsageCategories) > 0 {
 		m["usage_categories"] = c.UsageCategories

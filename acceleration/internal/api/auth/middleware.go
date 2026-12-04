@@ -4,7 +4,6 @@ package auth
 
 import (
 	"context"
-	"errors"
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -15,12 +14,19 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 )
 
+type humaNextKey struct{}
+
+type humaContinuation struct {
+	op   *huma.Operation
+	next func(huma.Context)
+}
+
 // AppAuth configures Router API authentication and authorization middleware for Huma groups
 // and hand-written HTTP/WebSocket routes.
 type AppAuth struct {
-	// WrapHTTP runs app authentication, tenant/guest checks, forwarding, cost headers,
-	// request logging, and quota enforcement around next. When allowAnonymous is true, requests
-	// carrying no credentials may proceed through AuthenticateAnonymous.
+	// WrapHTTP authenticates the request and checks its tenant and guest level before calling
+	// next. A request with no credentials may still pass through AuthenticateAnonymous when
+	// allowAnonymous is true.
 	WrapHTTP func(allowAnonymous bool, next http.Handler) http.Handler
 	// OnOperation records the matched Huma operation name inside the request log context.
 	OnOperation func(ctx context.Context, op *huma.Operation)
@@ -35,35 +41,47 @@ type AppAuth struct {
 // RequireApp returns Huma middleware that authenticates Router API requests and enforces
 // server-side-only access on operations without x-client-accessible: true.
 func RequireApp(a *AppAuth) func(huma.Context, func(huma.Context)) {
+	wrapped := a.WrapHTTP(false, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cont := r.Context().Value(humaNextKey{}).(humaContinuation)
+		if a.OnOperation != nil {
+			a.OnOperation(r.Context(), cont.op)
+		}
+		if _, ok := reqctx.CustomerFrom(r.Context()); !ok {
+			a.RefuseUnauthenticated(w, r)
+			return
+		}
+		if !isClientAccessible(cont.op) && a.RefuseClientSide(w, r) {
+			return
+		}
+		cont.next(humachi.NewContext(cont.op, r, w))
+	}))
 	return func(ctx huma.Context, next func(huma.Context)) {
 		r, w := humachi.Unwrap(ctx)
-		a.WrapHTTP(false, http.HandlerFunc(func(w2 http.ResponseWriter, r2 *http.Request) {
-			if a.OnOperation != nil {
-				a.OnOperation(r2.Context(), ctx.Operation())
-			}
-			if _, ok := reqctx.CustomerFrom(r2.Context()); !ok {
-				a.RefuseUnauthenticated(w2, r2)
-				return
-			}
-			if !isClientAccessible(ctx.Operation()) && a.RefuseClientSide(w2, r2) {
-				return
-			}
-			next(humachi.NewContext(ctx.Operation(), r2, w2))
-		})).ServeHTTP(w, r)
+		r = r.WithContext(context.WithValue(r.Context(), humaNextKey{}, humaContinuation{
+			op:   ctx.Operation(),
+			next: next,
+		}))
+		wrapped.ServeHTTP(w, r)
 	}
 }
 
 // AllowAnonymous returns Huma middleware that authenticates credentials when present, and
 // otherwise lets an unauthenticated caller proceed (for POST /v1/agents/guests).
 func AllowAnonymous(a *AppAuth) func(huma.Context, func(huma.Context)) {
+	wrapped := a.WrapHTTP(true, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cont := r.Context().Value(humaNextKey{}).(humaContinuation)
+		if a.OnOperation != nil {
+			a.OnOperation(r.Context(), cont.op)
+		}
+		cont.next(humachi.NewContext(cont.op, r, w))
+	}))
 	return func(ctx huma.Context, next func(huma.Context)) {
 		r, w := humachi.Unwrap(ctx)
-		a.WrapHTTP(true, http.HandlerFunc(func(w2 http.ResponseWriter, r2 *http.Request) {
-			if a.OnOperation != nil {
-				a.OnOperation(r2.Context(), ctx.Operation())
-			}
-			next(humachi.NewContext(ctx.Operation(), r2, w2))
-		})).ServeHTTP(w, r)
+		r = r.WithContext(context.WithValue(r.Context(), humaNextKey{}, humaContinuation{
+			op:   ctx.Operation(),
+			next: next,
+		}))
+		wrapped.ServeHTTP(w, r)
 	}
 }
 
@@ -119,42 +137,44 @@ type ManageAuth struct {
 // RequireManage returns Huma middleware that verifies a Management API HS256 JWT and checks
 // that its scope is in allowedScopes.
 func RequireManage(m *ManageAuth, allowedScopes ...string) func(huma.Context, func(huma.Context)) {
-	return func(ctx huma.Context, next func(huma.Context)) {
-		r, w := humachi.Unwrap(ctx)
-		run := http.HandlerFunc(func(w2 http.ResponseWriter, r2 *http.Request) {
-			if m != nil && m.OnOperation != nil {
-				m.OnOperation(r2.Context(), ctx.Operation())
-			}
-			if m == nil || m.Authenticator == nil {
-				m.WriteError(w2, r2, auth.ErrManageDisabled)
-				return
-			}
-			principal, err := m.Authenticator.AuthenticateManage(r2.Context(), r2, allowedScopes...)
-			if err != nil {
-				m.WriteError(w2, r2, err)
-				return
-			}
-			enriched := r2.Context()
-			if m.OnAuthenticated != nil {
-				enriched, err = m.OnAuthenticated(enriched, principal)
-				if err != nil {
-					m.WriteError(w2, r2, err)
-					return
-				}
-			}
-			next(humachi.NewContext(ctx.Operation(), r2.WithContext(enriched), w2))
-		})
-		if m != nil && m.WrapHTTP != nil {
-			m.WrapHTTP(run).ServeHTTP(w, r)
+	dispatch := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cont := r.Context().Value(humaNextKey{}).(humaContinuation)
+		if m == nil {
+			http.Error(w, "management API is not configured", http.StatusNotFound)
 			return
 		}
-		run.ServeHTTP(w, r)
+		if m.OnOperation != nil {
+			m.OnOperation(r.Context(), cont.op)
+		}
+		if m.Authenticator == nil {
+			m.WriteError(w, r, auth.ErrManageDisabled)
+			return
+		}
+		principal, err := m.Authenticator.AuthenticateManage(r.Context(), r, allowedScopes...)
+		if err != nil {
+			m.WriteError(w, r, err)
+			return
+		}
+		enriched := r.Context()
+		if m.OnAuthenticated != nil {
+			enriched, err = m.OnAuthenticated(enriched, principal)
+			if err != nil {
+				m.WriteError(w, r, err)
+				return
+			}
+		}
+		cont.next(humachi.NewContext(cont.op, r.WithContext(enriched), w))
+	})
+	var wrapped http.Handler = dispatch
+	if m != nil && m.WrapHTTP != nil {
+		wrapped = m.WrapHTTP(dispatch)
 	}
-}
-
-// IsAuthError reports whether err is a known management auth error.
-func IsAuthError(err error) bool {
-	return errors.Is(err, auth.ErrManageDisabled) ||
-		errors.Is(err, auth.ErrUnauthenticated) ||
-		errors.Is(err, auth.ErrForbidden)
+	return func(ctx huma.Context, next func(huma.Context)) {
+		r, w := humachi.Unwrap(ctx)
+		r = r.WithContext(context.WithValue(r.Context(), humaNextKey{}, humaContinuation{
+			op:   ctx.Operation(),
+			next: next,
+		}))
+		wrapped.ServeHTTP(w, r)
+	}
 }

@@ -97,7 +97,7 @@ type deleteProviderAppRequest struct {
 }
 
 type operatorProviderAppRequest struct {
-	AppID string `path:"app_id" doc:"The app Stream's provider app serves."`
+	AppID string `path:"app_id" doc:"The customer app that will use Stream's registered provider app for this connector."`
 	ID    string `path:"id" doc:"The built-in connector, such as slack."`
 }
 

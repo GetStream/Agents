@@ -1,8 +1,10 @@
 import Foundation
 import StreamCore
 
-final class AgentResponseStatus: RawRepresentable, Codable, Hashable, Sendable {
+final class AgentResponseStatus: RawRepresentable, Codable, CustomStringConvertible, Hashable, Sendable {
     let rawValue: String
+
+    var description: String { rawValue }
 
     init(rawValue: String) {
         self.rawValue = rawValue

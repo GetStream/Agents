@@ -34,7 +34,7 @@ type managePrincipalContextKey struct{}
 var (
 	// errNoManagement is what a management path says on a deployment with no manage keys.
 	errNoManagement = APIError{Type: ErrorTypeNotFound, Code: codeNotConfigured,
-		Message: "the management API is not available: no manage keys configured"}
+		Message: "The management API is turned off because no manage keys are set. Set ROUTER_AUTH_MANAGE_KEYS on the router to turn it on."}
 	errActorID = invalidRequest("actor_id must be 1 to 256 characters of valid UTF-8 with no control characters")
 )
 
@@ -78,7 +78,7 @@ func (s *Server) manageAuthMiddleware() *apiauth.ManageAuth {
 			case errors.Is(err, auth.ErrManageDisabled):
 				failure = errNoManagement
 			case errors.Is(err, auth.ErrForbidden):
-				failure = forbidden("this management token does not have the required scope")
+				failure = forbidden("The scope claim of this management JWT does not allow this operation. Use scope manage, or activity:read for the activity endpoints.")
 			case errors.Is(err, auth.ErrUnauthenticated):
 				failure = unauthenticated("this operation requires a valid management JWT")
 			case errors.As(err, &failure):
@@ -177,6 +177,17 @@ func (s *Server) upsertOrganization(ctx context.Context, request *upsertOrganiza
 	if id == "" || name == "" {
 		return nil, invalidRequest("organization_id and name are required")
 	}
+	var before *ManagedOrganization
+	if existing, err := s.store.Organizations.Get(ctx, id); err == nil {
+		before = &ManagedOrganization{
+			ID:        existing.ID,
+			Name:      existing.Name,
+			Tier:      existing.Tier,
+			CreatedAt: existing.CreatedAt,
+		}
+	} else if !errors.Is(err, store.ErrNoOrganization) {
+		return nil, err
+	}
 	org := store.Organization{
 		ID:   id,
 		Name: name,
@@ -188,12 +199,24 @@ func (s *Server) upsertOrganization(ctx context.Context, request *upsertOrganiza
 	if s.policies != nil {
 		s.policies.DropOrganization(org.ID, "")
 	}
-	return &managedOrganizationResponse{Body: ManagedOrganization{
+	after := ManagedOrganization{
 		ID:        org.ID,
 		Name:      org.Name,
 		Tier:      org.Tier,
 		CreatedAt: org.CreatedAt,
-	}}, nil
+	}
+	action := store.AuditCreated
+	if before != nil {
+		action = store.AuditUpdated
+	}
+	s.auditAs(ctx, org.ID, auditRecord{
+		ResourceType: store.AuditOrganization,
+		ResourceID:   org.ID,
+		ResourceName: org.Name,
+		Action:       action,
+		Changes:      auditDiff(before, after),
+	})
+	return &managedOrganizationResponse{Body: after}, nil
 }
 
 // UpsertAppRequest creates or updates an app under an organization in the router's store.
@@ -234,6 +257,17 @@ func (s *Server) upsertApp(ctx context.Context, request *upsertAppRequest) (*man
 	} else if err != nil {
 		return nil, err
 	}
+	var before *ManagedApp
+	if existing, err := s.store.Apps.Get(ctx, id); err == nil {
+		before = &ManagedApp{
+			ID:             existing.ID,
+			OrganizationID: existing.OrganizationID,
+			Name:           existing.Name,
+			CreatedAt:      existing.CreatedAt,
+		}
+	} else if !errors.Is(err, store.ErrNoApp) {
+		return nil, err
+	}
 	app := store.App{
 		ID:             id,
 		OrganizationID: orgID,
@@ -245,12 +279,24 @@ func (s *Server) upsertApp(ctx context.Context, request *upsertAppRequest) (*man
 	if s.policies != nil {
 		s.policies.DropOrganization(app.OrganizationID, app.ID)
 	}
-	return &managedAppResponse{Body: ManagedApp{
+	after := ManagedApp{
 		ID:             app.ID,
 		OrganizationID: app.OrganizationID,
 		Name:           app.Name,
 		CreatedAt:      app.CreatedAt,
-	}}, nil
+	}
+	action := store.AuditCreated
+	if before != nil {
+		action = store.AuditUpdated
+	}
+	s.auditAs(ctx, app.ID, auditRecord{
+		ResourceType: store.AuditApp,
+		ResourceID:   app.ID,
+		ResourceName: app.Name,
+		Action:       action,
+		Changes:      auditDiff(before, after),
+	})
+	return &managedAppResponse{Body: after}, nil
 }
 
 // registerManage declares the management API's own operations, which take a management JWT.

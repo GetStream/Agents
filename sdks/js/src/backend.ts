@@ -582,15 +582,6 @@ export class Backend {
     return this.team !== undefined || this.usageCategories.length > 0;
   }
 
-  /** The team and categories as a router with no proxy in front of it reads them. */
-  private categoryHeader(): Record<string, string> {
-    if (this.authenticate || !this.carriesCategories) {
-      return {};
-    }
-    const named = [...this.usageCategories, ...(this.team ? [TEAM_PREFIX + this.team] : [])];
-    return { [USAGE_CATEGORIES_HEADER]: named.sort().join(",") };
-  }
-
   /**
    * A token for one end user's device to hold, naming their team and usage categories.
    *
@@ -853,21 +844,32 @@ export class Backend {
         "there is no WebSocket here; pass one as the webSocket option or run on Node 22 or newer",
       );
     }
+    const isGlobal = this.webSocketImpl === globalWebSocket();
     if (headers) {
+      const mergedHeaders = { ...clientHeaders(), ...headers };
+      if (!isGlobal && protocols && this.webSocketImpl.length >= 3) {
+        // Third-party Node WebSocket libraries such as `ws` take (url, protocols, options)
+        // and ignore a `protocols` field inside the options object.
+        return new (this.webSocketImpl as unknown as new (
+          url: string,
+          protocols: string[],
+          init: { headers: Record<string, string> },
+        ) => WebSocketLike)(url, protocols, { headers: mergedHeaders });
+      }
       const init: WebSocketInit = {
-        headers: { ...clientHeaders(), ...headers },
+        headers: mergedHeaders,
         ...(protocols ? { protocols } : {}),
       };
       return new (this.webSocketImpl as HeaderWebSocketConstructor)(url, init);
     }
-    if (this.webSocketImpl === globalWebSocket() && runsOnNode()) {
+    if (isGlobal && runsOnNode()) {
       const init: WebSocketInit = {
         headers: clientHeaders(),
         ...(protocols ? { protocols } : {}),
       };
       return new (this.webSocketImpl as HeaderWebSocketConstructor)(url, init);
     }
-    if (this.webSocketImpl === globalWebSocket()) {
+    if (isGlobal) {
       const named = new URL(url);
       named.searchParams.set("X-Stream-Client", clientName());
       return protocols

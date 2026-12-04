@@ -106,10 +106,10 @@ def sync_detailed(
     backend, to the guest's own still-valid token, or to the refresh_secret the guest was last handed;
     any other caller naming an id is minted a new guest.
     Callers may invoke this endpoint authenticated (with a server or guest JWT) or unauthenticated with
-    `?api_key=` (in api_key mode) or `app_id` in the request body (when called unauthenticated behind a
-    proxy). An app that has turned guests off refuses it, and so does a suspended organization. One
-    address may mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's
-    backend is not counted.
+    `?api_key=` (in api_key mode) or a proxy-signed `anonymous` JWT carrying `app_id` (behind a proxy).
+    An app that has turned guests off refuses it, and so does a suspended organization. One address may
+    mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's backend is not
+    counted.
 
     Args:
         body (GuestUserRequest | Unset):
@@ -148,10 +148,10 @@ def sync(
     backend, to the guest's own still-valid token, or to the refresh_secret the guest was last handed;
     any other caller naming an id is minted a new guest.
     Callers may invoke this endpoint authenticated (with a server or guest JWT) or unauthenticated with
-    `?api_key=` (in api_key mode) or `app_id` in the request body (when called unauthenticated behind a
-    proxy). An app that has turned guests off refuses it, and so does a suspended organization. One
-    address may mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's
-    backend is not counted.
+    `?api_key=` (in api_key mode) or a proxy-signed `anonymous` JWT carrying `app_id` (behind a proxy).
+    An app that has turned guests off refuses it, and so does a suspended organization. One address may
+    mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's backend is not
+    counted.
 
     Args:
         body (GuestUserRequest | Unset):
@@ -185,10 +185,10 @@ async def asyncio_detailed(
     backend, to the guest's own still-valid token, or to the refresh_secret the guest was last handed;
     any other caller naming an id is minted a new guest.
     Callers may invoke this endpoint authenticated (with a server or guest JWT) or unauthenticated with
-    `?api_key=` (in api_key mode) or `app_id` in the request body (when called unauthenticated behind a
-    proxy). An app that has turned guests off refuses it, and so does a suspended organization. One
-    address may mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's
-    backend is not counted.
+    `?api_key=` (in api_key mode) or a proxy-signed `anonymous` JWT carrying `app_id` (behind a proxy).
+    An app that has turned guests off refuses it, and so does a suspended organization. One address may
+    mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's backend is not
+    counted.
 
     Args:
         body (GuestUserRequest | Unset):
@@ -225,10 +225,10 @@ async def asyncio(
     backend, to the guest's own still-valid token, or to the refresh_secret the guest was last handed;
     any other caller naming an id is minted a new guest.
     Callers may invoke this endpoint authenticated (with a server or guest JWT) or unauthenticated with
-    `?api_key=` (in api_key mode) or `app_id` in the request body (when called unauthenticated behind a
-    proxy). An app that has turned guests off refuses it, and so does a suspended organization. One
-    address may mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's
-    backend is not counted.
+    `?api_key=` (in api_key mode) or a proxy-signed `anonymous` JWT carrying `app_id` (behind a proxy).
+    An app that has turned guests off refuses it, and so does a suspended organization. One address may
+    mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's backend is not
+    counted.
 
     Args:
         body (GuestUserRequest | Unset):

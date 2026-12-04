@@ -840,13 +840,27 @@ func (s *Server) Handler() http.Handler {
 		s.handOpNames[pattern] = name
 		handle(r, pattern, name, handler)
 	}
+	notFoundHandler := s.withRequestLog(mux, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeError(w, notFound("no such route"))
+	}))
+	methodNotAllowedHandler := s.withRequestLog(mux, http.HandlerFunc(methodNotAllowed))
+	forwardNotFound := s.wrapAppHTTP(false, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeError(w, notFound("no such route"))
+	}))
+	forwardMethodNotAllowed := s.wrapAppHTTP(false, http.HandlerFunc(methodNotAllowed))
 	mux.NotFound(func(w http.ResponseWriter, r *http.Request) {
-		s.withRequestLog(mux, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			writeError(w, notFound("no such route"))
-		})).ServeHTTP(w, r)
+		if _, ok := sessionInPath(r.URL.Path); ok && s.directory != nil {
+			forwardNotFound.ServeHTTP(w, r)
+			return
+		}
+		notFoundHandler.ServeHTTP(w, r)
 	})
 	mux.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
-		s.withRequestLog(mux, http.HandlerFunc(methodNotAllowed)).ServeHTTP(w, r)
+		if _, ok := sessionInPath(r.URL.Path); ok && s.directory != nil {
+			forwardMethodNotAllowed.ServeHTTP(w, r)
+			return
+		}
+		methodNotAllowedHandler.ServeHTTP(w, r)
 	})
 
 	wrapLog := func(next http.Handler) http.Handler {
@@ -1391,8 +1405,8 @@ var errServerSideOnly = APIError{
 // as, nginx's 499: no caller reads it.
 const statusClientClosed = 499
 
-// wrapAppHTTP authenticates Router API requests, applies tenant/guest checks, and wraps
-// forwarding, cost headers, request logging, and quota enforcement around next.
+// wrapAppHTTP authenticates a Router API request and checks its tenant and guest level before
+// calling next.
 func (s *Server) wrapAppHTTP(allowAnonymous bool, next http.Handler) http.Handler {
 	if s.authenticator == nil {
 		return next
@@ -1401,7 +1415,7 @@ func (s *Server) wrapAppHTTP(allowAnonymous bool, next http.Handler) http.Handle
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx, span := tracer.Start(r.Context(), "auth.authenticate")
 		principal, err := s.authenticator.Authenticate(ctx, r)
-		if allowAnonymous && errors.Is(err, auth.ErrUnauthenticated) && auth.ExtractBearerToken(r) == "" {
+		if allowAnonymous && errors.Is(err, auth.ErrUnauthenticated) && !auth.HasCredentials(r) {
 			if anon, ok := s.authenticator.(auth.AnonymousAuthenticator); ok {
 				principal, err = anon.AuthenticateAnonymous(ctx, r)
 			}
@@ -1467,12 +1481,6 @@ func (s *Server) wrapAppHTTP(allowAnonymous bool, next http.Handler) http.Handle
 				s.recordUser(ctx, principal)
 			}
 			s.recordShard(ctx, principal)
-		} else if allowAnonymous {
-			ctx := reqctx.WithIdentity(r.Context(), reqctx.Identity{
-				Caller: routing.Caller{IP: s.callerIP(r, "")},
-				Kind:   auth.KindAnonymous,
-			})
-			r = r.WithContext(ctx)
 		}
 		inner.ServeHTTP(w, r)
 	})

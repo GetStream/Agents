@@ -38,13 +38,19 @@ func NewMint(url, bearer string) (*Mint, error) {
 
 // Minted is a token the gateway minted, and when it stops being accepted.
 type Minted struct {
+	APIKey    string
 	Token     Secret
 	ExpiresAt time.Time
 }
 
-// ServerToken is a server token for an app, by one of the app's keys.
+// ServerToken is a server token for an app, by one of the app's keys (or whichever key the
+// gateway chooses for the app when apiKey is empty).
 func (m *Mint) ServerToken(ctx context.Context, app int64, apiKey string) (Minted, error) {
-	return m.mint(ctx, app, "server-token", map[string]any{"api_key": apiKey})
+	body := map[string]any{}
+	if apiKey != "" {
+		body["api_key"] = apiKey
+	}
+	return m.mint(ctx, app, "server-token", body)
 }
 
 // UserToken is a token for a user of an app, lasting ttl.
@@ -112,6 +118,7 @@ func (m *Mint) mint(ctx context.Context, app int64, kind string, body map[string
 			kind, app, response.Status, strings.TrimSpace(string(detail)))
 	}
 	var minted struct {
+		APIKey    string    `json:"api_key"`
 		Token     string    `json:"token"`
 		ExpiresAt time.Time `json:"expires_at"`
 	}
@@ -121,5 +128,5 @@ func (m *Mint) mint(ctx context.Context, app int64, kind string, body map[string
 	if minted.Token == "" {
 		return Minted{}, fmt.Errorf("streamapp: the gateway minted an empty %s for app %d", kind, app)
 	}
-	return Minted{Token: NewSecret(minted.Token), ExpiresAt: minted.ExpiresAt}, nil
+	return Minted{APIKey: minted.APIKey, Token: NewSecret(minted.Token), ExpiresAt: minted.ExpiresAt}, nil
 }

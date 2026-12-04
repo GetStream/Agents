@@ -22,24 +22,37 @@ func mustCredential(t *testing.T) (keyID, secret string) {
 	return keyID, secret
 }
 
+const (
+	testKeyOne   = "test-signing-key-one-at-least-32-bytes"
+	testKeyTwo   = "test-signing-key-two-at-least-32-bytes"
+	testManage1  = "test-manage-key-one-at-least-32-bytes!"
+	testManage2  = "test-manage-key-two-at-least-32-bytes!"
+)
+
 func TestParseKeySet(t *testing.T) {
 	ks, err := ParseKeySet("")
 	require.NoError(t, err)
 	require.True(t, ks.Empty())
 
-	ks, err = ParseKeySet("k1:secret-one, k2:secret-two")
+	ks, err = ParseKeySet("k1:" + testKeyOne + ", k2:" + testKeyTwo)
 	require.NoError(t, err)
 	require.Equal(t, 2, ks.Len())
 	s1, ok := ks.Lookup("k1")
 	require.True(t, ok)
-	require.Equal(t, []byte("secret-one"), s1)
+	require.Equal(t, []byte(testKeyOne), s1)
 	s2, ok := ks.Lookup("k2")
 	require.True(t, ok)
-	require.Equal(t, []byte("secret-two"), s2)
+	require.Equal(t, []byte(testKeyTwo), s2)
 	_, ok = ks.Lookup("k3")
 	require.False(t, ok)
 
-	for _, bad := range []string{"no-colon", ":empty-kid", "empty-secret:", "k1:a,k1:b"} {
+	for _, bad := range []string{
+		"no-colon",
+		":empty-kid-with-a-32-byte-secret-here",
+		"empty-secret:",
+		"k1:too-short",
+		"k1:" + testKeyOne + ",k1:" + testKeyTwo,
+	} {
 		_, err := ParseKeySet(bad)
 		require.Error(t, err, bad)
 	}
@@ -89,6 +102,18 @@ func TestNoAuthRequiresDevelopment(t *testing.T) {
 	reqNone.Header.Set("Authorization", "Bearer "+rawNone)
 	_, err = a.Authenticate(context.Background(), reqNone)
 	require.ErrorIs(t, err, ErrUnauthenticated)
+
+	// Unsigned header with a non-empty signature part (h.p.sig) must be refused in noauth.
+	reqWithSig := httptest.NewRequest(http.MethodGet, "/v1/agents/configs", nil)
+	reqWithSig.Header.Set("Authorization", "Bearer "+tok+"trailing-sig")
+	_, err = a.Authenticate(context.Background(), reqWithSig)
+	require.ErrorIs(t, err, ErrUnauthenticated)
+
+	// Missing Bearer prefix is refused.
+	require.Empty(t, ExtractBearerToken(httptest.NewRequest(http.MethodGet, "/", nil)))
+	badPrefixReq := httptest.NewRequest(http.MethodGet, "/v1/agents/configs", nil)
+	badPrefixReq.Header.Set("Authorization", "Token "+tok)
+	require.Empty(t, ExtractBearerToken(badPrefixReq))
 
 	// Missing app_id is unauthenticated.
 	noApp, err := UnsignedToken(TokenClaims{Kind: KindServer})
@@ -229,17 +254,62 @@ func TestAPIKeyModeHS256(t *testing.T) {
 	badAuthReq.Header.Set("Authorization", "Bearer "+badAuthTok)
 	_, err = a.Authenticate(context.Background(), badAuthReq)
 	require.ErrorIs(t, err, ErrUnauthenticated)
+
+	anonWithUser, err := SignTokenHS256("", secret, TokenClaims{
+		Kind:      KindAnonymous,
+		UserID:    "should-not-be-here",
+		ExpiresAt: time.Now().Add(time.Hour),
+	})
+	require.NoError(t, err)
+	anonWithUserReq := httptest.NewRequest(http.MethodGet, "/v1/agents/sessions?api_key="+keyID, nil)
+	anonWithUserReq.Header.Set("Authorization", "Bearer "+anonWithUser)
+	_, err = openAuth.Authenticate(context.Background(), anonWithUserReq)
+	require.ErrorIs(t, err, ErrUnauthenticated)
+
+	// HS384 algorithm is rejected in api_key mode (strict HS256).
+	hs384Tok, err := jwt.NewWithClaims(jwt.SigningMethodHS384, jwt.MapClaims{
+		"kind": "server",
+		"exp":  time.Now().Add(time.Hour).Unix(),
+	}).SignedString([]byte(secret))
+	require.NoError(t, err)
+	hs384Req := httptest.NewRequest(http.MethodGet, "/v1/agents/configs?api_key="+keyID, nil)
+	hs384Req.Header.Set("Authorization", "Bearer "+hs384Tok)
+	_, err = a.Authenticate(context.Background(), hs384Req)
+	require.ErrorIs(t, err, ErrUnauthenticated)
+
+	// Claimed app_id and organization_id in JWT are ignored in api_key mode (DB lookup wins).
+	spoofTok, err := SignTokenHS256("", secret, TokenClaims{
+		Kind:           KindServer,
+		AppID:          "victim-app",
+		OrganizationID: "victim-org",
+		ExpiresAt:      time.Now().Add(time.Hour),
+	})
+	require.NoError(t, err)
+	spoofReq := httptest.NewRequest(http.MethodGet, "/v1/agents/configs?api_key="+keyID, nil)
+	spoofReq.Header.Set("Authorization", "Bearer "+spoofTok)
+	p, err = a.Authenticate(context.Background(), spoofReq)
+	require.NoError(t, err)
+	require.Equal(t, "app-42", p.AppID)
+	require.Equal(t, "org-7", p.OrganizationID)
+
+	// WebSocket upgrade in api_key mode rejects Authorization-only (requires Sec-WebSocket-Protocol).
+	wsAuthOnly := httptest.NewRequest(http.MethodGet, "/v1/agents/socket?api_key="+keyID, nil)
+	wsAuthOnly.Header.Set("Upgrade", "websocket")
+	wsAuthOnly.Header.Set("Connection", "Upgrade")
+	wsAuthOnly.Header.Set("Authorization", "Bearer "+userTok)
+	_, err = a.Authenticate(context.Background(), wsAuthOnly)
+	require.ErrorIs(t, err, ErrUnauthenticated)
 }
 
 func TestProxyModeHS256(t *testing.T) {
-	keys, err := ParseKeySet("v1:secret-one,v2:secret-two")
+	keys, err := ParseKeySet("v1:" + testKeyOne + ",v2:" + testKeyTwo)
 	require.NoError(t, err)
 
 	a, err := New(Options{Mode: Proxy, SigningKeys: keys})
 	require.NoError(t, err)
 
 	// Signed with v2 kid over HTTP.
-	tok, err := SignTokenHS256("v2", "secret-two", TokenClaims{
+	tok, err := SignTokenHS256("v2", testKeyTwo, TokenClaims{
 		Kind:            KindAuthenticated,
 		OrganizationID:  "org-9",
 		AppID:           "app-9",
@@ -261,6 +331,20 @@ func TestProxyModeHS256(t *testing.T) {
 	require.Equal(t, "public-key-1", p.APIKey)
 	require.Equal(t, []string{"feature:voice", "team:alpha"}, p.UsageCategories)
 
+	// Signed api_key claim takes precedence over ?api_key= query param.
+	claimedKeyTok, err := SignTokenHS256("v2", testKeyTwo, TokenClaims{
+		Kind:      KindServer,
+		AppID:     "app-9",
+		APIKey:    "signed-key-1",
+		ExpiresAt: time.Now().Add(time.Hour),
+	})
+	require.NoError(t, err)
+	claimedKeyReq := httptest.NewRequest(http.MethodGet, "/v1/agents/sessions?api_key=spoofed-query-key", nil)
+	claimedKeyReq.Header.Set("Authorization", "Bearer "+claimedKeyTok)
+	p, err = a.Authenticate(context.Background(), claimedKeyReq)
+	require.NoError(t, err)
+	require.Equal(t, "signed-key-1", p.APIKey)
+
 	// WebSocket upgrade in proxy mode ALSO uses Authorization: Bearer (gateway injects header).
 	wsReq := httptest.NewRequest(http.MethodGet, "/v1/agents/socket?api_key=public-key-1", nil)
 	wsReq.Header.Set("Upgrade", "websocket")
@@ -271,7 +355,7 @@ func TestProxyModeHS256(t *testing.T) {
 	require.Equal(t, "app-9", p.AppID)
 
 	// Token without kid tries all keys in KeySet.
-	noKidTok, err := SignTokenHS256("", "secret-one", TokenClaims{
+	noKidTok, err := SignTokenHS256("", testKeyOne, TokenClaims{
 		Kind:      KindServer,
 		AppID:     "app-9",
 		ExpiresAt: time.Now().Add(time.Hour),
@@ -283,8 +367,49 @@ func TestProxyModeHS256(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, p.ServerSide)
 
+	// Unknown kid is refused even if signed with an empty key or another key.
+	unknownKidJWT := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		"kind":   "server",
+		"app_id": "app-9",
+		"exp":    time.Now().Add(time.Hour).Unix(),
+	})
+	unknownKidJWT.Header["kid"] = "unknown-kid"
+	unknownKidTok, err := unknownKidJWT.SignedString([]byte(""))
+	require.NoError(t, err)
+	unknownKidReq := httptest.NewRequest(http.MethodGet, "/v1/agents/configs", nil)
+	unknownKidReq.Header.Set("Authorization", "Bearer "+unknownKidTok)
+	_, err = a.Authenticate(context.Background(), unknownKidReq)
+	require.ErrorIs(t, err, ErrUnauthenticated)
+
+	// HS384 is refused in proxy mode.
+	hs384Proxy := jwt.NewWithClaims(jwt.SigningMethodHS384, jwt.MapClaims{
+		"kind":   "server",
+		"app_id": "app-9",
+		"exp":    time.Now().Add(time.Hour).Unix(),
+	})
+	hs384Proxy.Header["kid"] = "v1"
+	rawHS384Proxy, err := hs384Proxy.SignedString([]byte(testKeyOne))
+	require.NoError(t, err)
+	hs384ProxyReq := httptest.NewRequest(http.MethodGet, "/v1/agents/configs", nil)
+	hs384ProxyReq.Header.Set("Authorization", "Bearer "+rawHS384Proxy)
+	_, err = a.Authenticate(context.Background(), hs384ProxyReq)
+	require.ErrorIs(t, err, ErrUnauthenticated)
+
+	// Missing exp is refused in proxy mode.
+	noExpProxy := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		"kind":   "server",
+		"app_id": "app-9",
+	})
+	noExpProxy.Header["kid"] = "v1"
+	rawNoExpProxy, err := noExpProxy.SignedString([]byte(testKeyOne))
+	require.NoError(t, err)
+	noExpProxyReq := httptest.NewRequest(http.MethodGet, "/v1/agents/configs", nil)
+	noExpProxyReq.Header.Set("Authorization", "Bearer "+rawNoExpProxy)
+	_, err = a.Authenticate(context.Background(), noExpProxyReq)
+	require.ErrorIs(t, err, ErrUnauthenticated)
+
 	// Unknown secret is refused.
-	badTok, err := SignTokenHS256("v1", "wrong-secret", TokenClaims{
+	badTok, err := SignTokenHS256("v1", "wrong-secret-of-sufficient-length-here", TokenClaims{
 		Kind:      KindServer,
 		AppID:     "app-9",
 		ExpiresAt: time.Now().Add(time.Hour),
@@ -296,7 +421,7 @@ func TestProxyModeHS256(t *testing.T) {
 	require.ErrorIs(t, err, ErrUnauthenticated)
 
 	// Invalid usage category returns ErrInvalidUsageCategories with tenant populated.
-	badCatTok, err := SignTokenHS256("v1", "secret-one", TokenClaims{
+	badCatTok, err := SignTokenHS256("v1", testKeyOne, TokenClaims{
 		Kind:            KindServer,
 		OrganizationID:  "org-9",
 		AppID:           "app-9",
@@ -318,12 +443,12 @@ func TestManageAuth(t *testing.T) {
 	_, err := disabled.AuthenticateManage(context.Background(), req, ScopeManage)
 	require.ErrorIs(t, err, ErrManageDisabled)
 
-	keys, err := ParseKeySet("m1:manage-secret-1,m2:manage-secret-2")
+	keys, err := ParseKeySet("m1:" + testManage1 + ",m2:" + testManage2)
 	require.NoError(t, err)
 	m := NewManage(keys)
 
 	now := time.Now()
-	tok, err := SignManageToken("m2", "manage-secret-2", ManageClaims{
+	tok, err := SignManageToken("m2", testManage2, ManageClaims{
 		Scope:     ScopeManage,
 		ActorID:   "staff:alice",
 		ActorName: "Alice",
@@ -342,8 +467,9 @@ func TestManageAuth(t *testing.T) {
 	require.Equal(t, "Alice", p.ActorName)
 
 	// activity:read token works on activity endpoint, forbidden on admin endpoint.
-	actTok, err := SignManageToken("m1", "manage-secret-1", ManageClaims{
+	actTok, err := SignManageToken("m1", testManage1, ManageClaims{
 		Scope:     ScopeActivityRead,
+		ActorID:   "cron:activity",
 		IssuedAt:  now,
 		ExpiresAt: now.Add(5 * time.Minute),
 	})
@@ -358,12 +484,80 @@ func TestManageAuth(t *testing.T) {
 	_, err = m.AuthenticateManage(context.Background(), actReq, ScopeManage)
 	require.ErrorIs(t, err, ErrForbidden)
 
+	// Missing actor_id is rejected.
+	noActor, err := SignManageToken("m1", testManage1, ManageClaims{
+		Scope:     ScopeManage,
+		IssuedAt:  now,
+		ExpiresAt: now.Add(5 * time.Minute),
+	})
+	require.NoError(t, err)
+	noActorReq := httptest.NewRequest(http.MethodGet, "/v1/manage/status", nil)
+	noActorReq.Header.Set("Authorization", "Bearer "+noActor)
+	_, err = m.AuthenticateManage(context.Background(), noActorReq, ScopeManage)
+	require.ErrorIs(t, err, ErrUnauthenticated)
+
+	// Excessive TTL (> MaxManageTokenTTL + skew) is rejected.
+	longLived, err := SignManageToken("m1", testManage1, ManageClaims{
+		Scope:     ScopeManage,
+		ActorID:   "staff:alice",
+		IssuedAt:  now,
+		ExpiresAt: now.Add(MaxManageTokenTTL + 2*time.Minute),
+	})
+	require.NoError(t, err)
+	longReq := httptest.NewRequest(http.MethodGet, "/v1/manage/status", nil)
+	longReq.Header.Set("Authorization", "Bearer "+longLived)
+	_, err = m.AuthenticateManage(context.Background(), longReq, ScopeManage)
+	require.ErrorIs(t, err, ErrUnauthenticated)
+
+	// Unknown scope is rejected.
+	badScope, err := SignManageToken("m1", testManage1, ManageClaims{
+		Scope:     "superadmin",
+		ActorID:   "staff:alice",
+		IssuedAt:  now,
+		ExpiresAt: now.Add(5 * time.Minute),
+	})
+	require.NoError(t, err)
+	badScopeReq := httptest.NewRequest(http.MethodGet, "/v1/manage/status", nil)
+	badScopeReq.Header.Set("Authorization", "Bearer "+badScope)
+	_, err = m.AuthenticateManage(context.Background(), badScopeReq, ScopeManage)
+	require.ErrorIs(t, err, ErrUnauthenticated)
+
+	// HS384 is rejected on ManageAuth.
+	hs384Manage := jwt.NewWithClaims(jwt.SigningMethodHS384, jwt.MapClaims{
+		"scope":    ScopeManage,
+		"actor_id": "staff:alice",
+		"iat":      now.Unix(),
+		"exp":      now.Add(time.Minute).Unix(),
+	})
+	hs384Manage.Header["kid"] = "m1"
+	rawHS384Manage, err := hs384Manage.SignedString([]byte(testManage1))
+	require.NoError(t, err)
+	hs384ManageReq := httptest.NewRequest(http.MethodGet, "/v1/manage/status", nil)
+	hs384ManageReq.Header.Set("Authorization", "Bearer "+rawHS384Manage)
+	_, err = m.AuthenticateManage(context.Background(), hs384ManageReq, ScopeManage)
+	require.ErrorIs(t, err, ErrUnauthenticated)
+
+	// Missing exp is rejected on ManageAuth.
+	noExpManage := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		"scope":    ScopeManage,
+		"actor_id": "staff:alice",
+		"iat":      now.Unix(),
+	})
+	noExpManage.Header["kid"] = "m1"
+	rawNoExpManage, err := noExpManage.SignedString([]byte(testManage1))
+	require.NoError(t, err)
+	noExpManageReq := httptest.NewRequest(http.MethodGet, "/v1/manage/status", nil)
+	noExpManageReq.Header.Set("Authorization", "Bearer "+rawNoExpManage)
+	_, err = m.AuthenticateManage(context.Background(), noExpManageReq, ScopeManage)
+	require.ErrorIs(t, err, ErrUnauthenticated)
+
 	// Missing kid is rejected.
 	noKid, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
-		"scope": ScopeManage,
-		"iat":   now.Unix(),
-		"exp":   now.Add(time.Minute).Unix(),
-	}).SignedString([]byte("manage-secret-1"))
+		"scope":    ScopeManage,
+		"actor_id": "staff:alice",
+		"iat":      now.Unix(),
+		"exp":      now.Add(time.Minute).Unix(),
+	}).SignedString([]byte(testManage1))
 	require.NoError(t, err)
 	noKidReq := httptest.NewRequest(http.MethodGet, "/v1/manage/status", nil)
 	noKidReq.Header.Set("Authorization", "Bearer "+noKid)
@@ -372,11 +566,12 @@ func TestManageAuth(t *testing.T) {
 
 	// Missing iat is rejected.
 	noIat := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
-		"scope": ScopeManage,
-		"exp":   now.Add(time.Minute).Unix(),
+		"scope":    ScopeManage,
+		"actor_id": "staff:alice",
+		"exp":      now.Add(time.Minute).Unix(),
 	})
 	noIat.Header["kid"] = "m1"
-	rawNoIat, err := noIat.SignedString([]byte("manage-secret-1"))
+	rawNoIat, err := noIat.SignedString([]byte(testManage1))
 	require.NoError(t, err)
 	noIatReq := httptest.NewRequest(http.MethodGet, "/v1/manage/status", nil)
 	noIatReq.Header.Set("Authorization", "Bearer "+rawNoIat)

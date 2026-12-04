@@ -30,4 +30,6 @@ enum AuditResourceType: string
     case EndUser = 'end_user';
     case Limit = 'limit';
     case ProviderKey = 'provider_key';
+    case Organization = 'organization';
+    case App = 'app';
 }

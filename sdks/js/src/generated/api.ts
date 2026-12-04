@@ -1444,7 +1444,7 @@ export type paths = {
         /**
          * Mint a guest so somebody can talk to an agent before signing up
          * @description Returns a user id and a Stream token with role guest, which is what the chat and video SDKs connect with, and a refresh_secret to come back with once it has expired. From the router's point of view a guest is an ordinary end user whose name is worth less: their sessions are their own and nobody else's, but a guest id is not evidence of who anybody is, so a guest cannot be handed another guest's conversations by naming their id. A token for an existing guest goes only to the app's backend, to the guest's own still-valid token, or to the refresh_secret the guest was last handed; any other caller naming an id is minted a new guest.
-         *     Callers may invoke this endpoint authenticated (with a server or guest JWT) or unauthenticated with `?api_key=` (in api_key mode) or `app_id` in the request body (when called unauthenticated behind a proxy). An app that has turned guests off refuses it, and so does a suspended organization. One address may mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's backend is not counted.
+         *     Callers may invoke this endpoint authenticated (with a server or guest JWT) or unauthenticated with `?api_key=` (in api_key mode) or a proxy-signed `anonymous` JWT carrying `app_id` (behind a proxy). An app that has turned guests off refuses it, and so does a suspended organization. One address may mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's backend is not counted.
          */
         readonly post: operations["createGuestUser"];
         readonly delete?: never;
@@ -5559,7 +5559,7 @@ export type components = {
          * @description What the change was made to. All of them are configuration: what an agent does while it runs is traffic, and is read from the sessions and the logs instead. price_list is the deployment's own, changed through the management API, and is never listed for an app. end_user is one of the app's end users whose id was forgotten in the usage records, named by the id that replaced it. limit is one of the organization's spend limits, named by its id, a reset of one, named reset:<id>, or a grant, named grant:<id>; a change staff made through the management API is kept under the organization's id. provider_key is a key the app keeps for its own account at a vendor, named <provider>/<region>; its changes show the key's last four characters at most, never the key.
          * @enum {string}
          */
-        readonly AuditResourceType: "agent_config" | "skill" | "knowledge" | "knowledge_url" | "router_config" | "plugin" | "policy" | "price_list" | "end_user" | "limit" | "provider_key";
+        readonly AuditResourceType: "agent_config" | "skill" | "knowledge" | "knowledge_url" | "router_config" | "plugin" | "policy" | "price_list" | "end_user" | "limit" | "provider_key" | "organization" | "app";
         /**
          * @description Which client made it, from the X-Stream-Client header. api is a caller that named no client: it reached the API directly, which is all that can be said about it. manage is the management API, called with the manage key, which no header can claim.
          * @enum {string}
@@ -5586,7 +5586,7 @@ export type components = {
          */
         readonly AuthorizationKind: "consent" | "reconnect";
         readonly AuthorizationRequest: {
-            /** @description The email address the end user signs in with, checked against the provider account on a connector that sets owner_email. */
+            /** @description The end user's email address. When the connector sets owner_email, the account the user signs in with must have this email. */
             readonly email?: string;
             /** @description The app's own page the browser goes back to when the consent ends, with connection_id and status added to its query and its own query kept: the query comes back re-encoded with its keys sorted (?a=1&a=2&b becomes ?a=1&a=2&b=&connection_id=...&status=...), and a connection_id or status already in it is replaced by the router's. The launch page then takes the handoff only from a page of this URL's origin, which opens launch_url. Absent or empty, the consent goes back to the dashboard. An absolute URL of at most 2048 bytes, whose host is ASCII (an internationalized one in punycode, xn--) and not an IPv4-mapped IPv6 address, since a browser's origin would not match it: https, or http on a loopback host (localhost, 127.0.0.0/8 or [::1]) for local development (RFC 8252 sections 7.3 and 8.3), with no user name or password, no fragment (RFC 6749 section 3.1.2) and a query of key=value pairs. A native app may instead name its own private-use scheme, in reverse domain form (RFC 8252 section 7.1), such as com.example.app:/connected, which needs no host: its launch page then takes handoff_token from its own fragment, and the callback hands the browser back to the app. */
             readonly return_url?: string;
@@ -7842,8 +7842,6 @@ export type components = {
             readonly token: string;
         };
         readonly GuestUserRequest: {
-            /** @description The app to mint the guest in when called unauthenticated behind a proxy. Ignored when authenticated. */
-            readonly app_id?: string;
             readonly custom?: {
                 readonly [key: string]: unknown;
             };
@@ -7851,8 +7849,6 @@ export type components = {
             readonly id?: string;
             /** @description What to call a new guest, for a transcript a person reads later. A guest coming back keeps their name unless the app's backend renames them. */
             readonly name?: string;
-            /** @description The organization owning the app when called unauthenticated behind a proxy. Ignored when authenticated. */
-            readonly organization_id?: string;
             /** @description The refresh_secret this guest was last handed, sent with their id once their token has expired. Spent by being used. One that is wrong, already spent or handed out more than 30 days ago mints a new guest instead. */
             readonly refresh_secret?: string;
         };
@@ -16931,10 +16927,7 @@ export interface operations {
     readonly createScheduledTask: {
         readonly parameters: {
             readonly query?: never;
-            readonly header?: {
-                /** @description The user the task is for, named by the backend acting for them. Required: without a named user the create is refused. */
-                readonly "X-Stream-User-Id"?: string;
-            };
+            readonly header?: never;
             readonly path?: never;
             readonly cookie?: never;
         };

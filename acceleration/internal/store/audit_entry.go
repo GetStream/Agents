@@ -36,6 +36,10 @@ const (
 	// AuditProviderKey is a key the customer keeps for their own account at a vendor, named
 	// <provider>/<region>.
 	AuditProviderKey = "provider_key"
+	// AuditOrganization is an organization record managed through /v1/manage/organizations/{id}.
+	AuditOrganization = "organization"
+	// AuditApp is an app record managed through /v1/manage/apps/{id}.
+	AuditApp = "app"
 )
 
 // auditResourceTypes is every resource a change may be recorded against, which is the
@@ -43,7 +47,7 @@ const (
 var auditResourceTypes = []string{
 	AuditAgentConfig, AuditSkill, AuditKnowledge, AuditKnowledgeURL,
 	AuditRouterConfig, AuditPlugin, AuditPolicy, AuditResourcePriceList, AuditEndUser, AuditSpendLimit,
-	AuditProviderKey,
+	AuditProviderKey, AuditOrganization, AuditApp,
 }
 
 // deploymentResources are the resources that belong to the deployment rather than to one

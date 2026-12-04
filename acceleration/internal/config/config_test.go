@@ -703,15 +703,27 @@ func (s *ConfigSuite) TestNoAuthRequiresDevelopment() {
 }
 
 func (s *ConfigSuite) TestSigningKeysAndManageKeysAreValidated() {
-	s.T().Setenv("ROUTER_AUTH_SIGNING_KEYS", "k1:secret1,k2:secret2")
-	s.T().Setenv("ROUTER_AUTH_MANAGE_KEYS", "m1:manage1")
+	sign1 := "signing-key-one-at-least-32-bytes-long"
+	sign2 := "signing-key-two-at-least-32-bytes-long"
+	manage1 := "manage-key-one-at-least-32-bytes-long!"
+	s.T().Setenv("ROUTER_AUTH_SIGNING_KEYS", "k1:"+sign1+",k2:"+sign2)
+	s.T().Setenv("ROUTER_AUTH_MANAGE_KEYS", "m1:"+manage1)
 
 	config, _, err := Load("")
 	s.Require().NoError(err)
-	s.Equal("k1:secret1,k2:secret2", config.Auth.SigningKeys)
-	s.Equal("m1:manage1", config.Auth.ManageKeys)
+	s.Equal("k1:"+sign1+",k2:"+sign2, config.Auth.SigningKeys)
+	s.Equal("m1:"+manage1, config.Auth.ManageKeys)
 
 	s.T().Setenv("ROUTER_AUTH_MANAGE_KEYS", "broken-no-colon")
+	_, _, err = Load("")
+	s.ErrorContains(err, "auth.manage_keys")
+
+	s.T().Setenv("ROUTER_AUTH_MANAGE_KEYS", "m1:too-short")
+	_, _, err = Load("")
+	s.ErrorContains(err, "auth.manage_keys")
+
+	// Sharing a secret between signing_keys and manage_keys is refused.
+	s.T().Setenv("ROUTER_AUTH_MANAGE_KEYS", "m1:"+sign1)
 	_, _, err = Load("")
 	s.ErrorContains(err, "auth.manage_keys")
 }
@@ -1084,7 +1096,7 @@ func (s *ConfigSuite) behindTheGateway() {
 	s.T().Setenv("ROUTER_STREAM_TENANCY", TenancyApp)
 	s.T().Setenv("ROUTER_POSTGRES_DSN", "postgres://localhost/router")
 	s.T().Setenv("ROUTER_AUTH_MODE", "proxy")
-	s.T().Setenv("ROUTER_AUTH_SIGNING_KEYS", "v1:test-signing-key")
+	s.T().Setenv("ROUTER_AUTH_SIGNING_KEYS", "v1:test-signing-key-at-least-32-bytes")
 	s.T().Setenv("ROUTER_STREAM_MINT_URL", "http://gateway-internal:8082")
 	s.T().Setenv("ROUTER_STREAM_MINT_TOKEN", "the-routers-bearer")
 }

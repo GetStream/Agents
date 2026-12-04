@@ -65,8 +65,8 @@ var securitySchemes = map[string]*huma.SecurityScheme{
 		Scheme:       "bearer",
 		BearerFormat: "JWT",
 		Description: "An HS256-signed Management API JWT signed with one of `ROUTER_AUTH_MANAGE_KEYS`, " +
-			"carrying `kid` in its header and `scope` (`manage` or `activity:read`), `iat`, `exp`, " +
-			"and optional `actor_id` / `actor_name` in its payload. A deployment with no manage keys " +
+			"carrying `kid` in its header and `scope` (`manage` or `activity:read`), `actor_id`, `iat`, `exp` " +
+			"(lifetime at most 15 minutes), and optional `actor_name` in its payload. A deployment with no manage keys " +
 			"configured answers 404 `not_configured` on every management operation.",
 	},
 }

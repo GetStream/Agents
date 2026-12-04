@@ -279,7 +279,11 @@ func (p proxied) Authenticate(_ context.Context, r *http.Request) (Principal, er
 	if err != nil {
 		return Principal{}, ErrUnauthenticated
 	}
-	apiKey := strings.TrimSpace(r.URL.Query().Get(APIKeyParam))
+	// Prefer a gateway-signed api_key claim when present; fall back to ?api_key=.
+	apiKey := stringClaim(claims, "api_key")
+	if apiKey == "" {
+		apiKey = strings.TrimSpace(r.URL.Query().Get(APIKeyParam))
+	}
 	return principalFromClaims(claims, "", "", apiKey, Levels{}, true)
 }
 

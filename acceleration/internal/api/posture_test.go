@@ -95,8 +95,10 @@ func (s *PostureSuite) TestEveryOperationTellsACallerWithoutBothCredentialsToAut
 	tokenOnly := *s.serverClient
 	tokenOnly.apiKey = ""
 	keyOnly := s.serverClient.without("Authorization")
+	badTokenWithKey := s.serverClient.with("Authorization", "Bearer invalid-token")
 	callers := map[string]*testClient{
-		"nobody": s.unauthenticatedClient, "a token alone": &tokenOnly, "a key alone": keyOnly,
+		"nobody": s.unauthenticatedClient, "a token alone": &tokenOnly,
+		"a key alone": keyOnly, "a bad token with a key": badTokenWithKey,
 	}
 	asked := 0
 	for _, operation := range s.operations() {
@@ -106,7 +108,8 @@ func (s *PostureSuite) TestEveryOperationTellsACallerWithoutBothCredentialsToAut
 		asked++
 
 		for name, status := range s.answersOf(operation, callers) {
-			// POST /v1/agents/guests allows unauthenticated creation when an app api_key is provided.
+			// POST /v1/agents/guests allows anonymous creation when an app api_key is provided
+			// with no Authorization header; a bad token must still be 401.
 			if operation.method == http.MethodPost && operation.path == "/v1/agents/guests" && name == "a key alone" {
 				s.NotEqual(http.StatusUnauthorized, status, "%s %s by %s", operation.method, operation.path, name)
 				continue

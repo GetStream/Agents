@@ -110,7 +110,7 @@ func (s *RequestKeyMintSuite) TestAGuestIsMintedForTheKeyAPageCameWith() {
 	s.holding("key-b")
 
 	for _, caller := range []*testClient{
-		s.gatewayCall(auth.KindAnonymous, s.utils.uuid(), "key-a", true),
+		s.gatewayCall(auth.KindAnonymous, "", "key-a", true),
 		s.gatewayCall(auth.KindAuthenticated, s.utils.uuid(), "key-a", true),
 	} {
 		token := s.guestToken(caller)
@@ -125,7 +125,7 @@ func (s *RequestKeyMintSuite) TestARequestWithNoServerTokenIsMintedForTheKeyTheG
 	s.holding("key-b")
 
 	backend := s.gatewayCall(auth.KindServer, "", "key-a", false)
-	page := s.gatewayCall(auth.KindAnonymous, s.utils.uuid(), "key-a", false)
+	page := s.gatewayCall(auth.KindAnonymous, "", "key-a", false)
 
 	s.True(signedFor(s.guestToken(page), "key-a"))
 	s.True(signedFor(s.guestToken(backend), "key-a"))

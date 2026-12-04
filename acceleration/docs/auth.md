@@ -1,6 +1,6 @@
 # Agents Router Authentication
 
-This document describes every authentication type the Agents router supports, how each deployment style works, how clients connect, the wire format, and how to build your own authenticating proxy.
+Use this page to choose how callers prove who they are to the Agents router, and to set that mode up. It covers the four modes, the JWT every client sends, and how to put your own authenticating proxy in front of the router.
 
 ---
 
@@ -43,7 +43,7 @@ Routes without the `x-client-accessible: true` OpenAPI extension are **server-si
 
 ### 1. Direct API Key (`ROUTER_AUTH_MODE=api_key`)
 
-Clients sign HS256 JWTs with the app's API secret (`vas_...`) and pass the public key ID (`vak_...`) in `?api_key=`. Secrets are shown once at creation and stored encrypted at rest in `api_keys.secret_sealed` (wrapped by the router's KEK / KMS key).
+Clients sign HS256 JWTs with the app's API secret (`vas_...`) and pass the public key ID (`vak_...`) in `?api_key=`. Secrets are shown once at creation and stored encrypted at rest in `api_keys.secret_sealed`, using the router's key-encryption key (KEK).
 
 ```mermaid
 sequenceDiagram
@@ -250,19 +250,17 @@ curl -sS "http://localhost:8080/v1/agents/configs" \
 
 ## Wire Format
 
-*This section follows ASD-STE100 principles for precision and clarity.*
-
 ### 1. HTTP Transport
 
 1. For `api_key` mode, the client sends the public key ID in the `api_key` query parameter (`?api_key=<key_id>`).
-2. For `proxy` mode, the `api_key` query parameter is optional. When present, the router uses it for usage tracking and logs.
+2. For `proxy` mode, the `api_key` query parameter is optional. When present (or signed into the JWT `api_key` claim), the router uses it for usage tracking and logs.
 3. For `noauth` mode, the `api_key` query parameter is optional. When absent, the router records `noauth`.
 4. The client sends the JWT in the `Authorization` header with the `Bearer` scheme:
    ```http
    Authorization: Bearer <jwt>
    ```
 5. The client may send `X-Stream-Client: <client-id>` (for example, `stream-agents-go-v0.5.1`, `cli`, or `dashboard`) to identify the SDK or tool in audit logs.
-6. Do not send legacy headers (`Stream-Auth-Type`, `X-Stream-User-Id`, `X-Customer-Id`, `X-Stream-Server-Token`, or `X-Stream-User-Email`). The router ignores or rejects them. For OAuth authorization start (`POST /v1/agents/connectors/{id}/authorizations`), send `email` in the JSON request body.
+6. Do not send legacy headers (`Stream-Auth-Type`, `X-Stream-User-Id`, `X-Customer-Id`, `X-Stream-Server-Token`, `X-Stream-Server-Token-Key`, `X-Api-Key`, or `X-Stream-User-Email`). The router ignores them (and strips them before forwarding calls to third-party providers). For OAuth authorization start (`POST /v1/agents/connections/{id}/authorizations`), send `email` in the JSON request body.
 
 ### 2. WebSocket Transport
 
@@ -295,6 +293,7 @@ Every Router API JWT is a compact JWS (`<base64url-header>.<base64url-payload>.<
 | `user_id` | string | Conditional | Required for `"authenticated"` and `"guest"`. Must be empty for `"anonymous"`. Optional for `"server"` (set when a backend acts on behalf of a user). |
 | `app_id` | string | Conditional | Required in `proxy` and `noauth` modes. Ignored in `api_key` mode (the DB lookup for `?api_key=` is authoritative). |
 | `organization_id` | string | Conditional | Read from claims in `proxy` and `noauth` modes (recommended on every proxied request). Ignored in `api_key` mode (the DB lookup is authoritative). |
+| `api_key` | string | No | Optional in `proxy` mode. When present, the router prefers this signed claim over `?api_key=` for usage attribution and token minting. |
 | `exp` | number (Unix seconds) | Conditional | Required in `api_key` and `proxy` modes. Optional in `noauth` mode. |
 | `iat` | number (Unix seconds) | No | Recommended on all tokens. |
 | `team` | string | No | 1 to 59 characters matching `[A-Za-z0-9_.-]` (no `:`). The router normalizes it to `team:<name>` inside usage categories. |
@@ -308,10 +307,9 @@ Every Router API JWT is a compact JWS (`<base64url-header>.<base64url-payload>.<
 
 ### 5. Anonymous Requests (`POST /v1/agents/guests`)
 
-1. `POST /v1/agents/guests` accepts requests with no `Authorization` header.
-2. If the caller sends an `Authorization` header with an invalid token, the router returns `401`. It does not fall back to anonymous.
-3. In `api_key` mode, an anonymous guest request must include `?api_key=<key_id>`. The router checks that the app admits anonymous and guest callers.
-4. In `proxy` mode, an unauthenticated guest request may provide `app_id` (and optional `organization_id`) in the JSON request body.
+1. `POST /v1/agents/guests` accepts requests with no `Authorization` header in `api_key` mode when `?api_key=<key_id>` is present. The router checks that the app admits anonymous and guest callers.
+2. If the caller sends an `Authorization` header or WebSocket auth token that fails verification, the router returns `401`. It does not fall back to anonymous.
+3. In `proxy` mode, the router never takes `app_id` or `organization_id` from the request body. To forward an unauthenticated guest mint, the proxy signs a short-lived HS256 JWT with `kind: "anonymous"` and the resolved `app_id` and `organization_id`.
 
 ### 6. Management API JWT Structure (`/v1/manage/*`)
 
@@ -319,10 +317,10 @@ Every Router API JWT is a compact JWS (`<base64url-header>.<base64url-payload>.<
 2. Set header `alg` to `"HS256"` and `kid` to a non-empty key ID listed in `ROUTER_AUTH_MANAGE_KEYS`.
 3. Include these payload claims:
    - `scope` (required): `"manage"` (all `/v1/manage/*` routes) or `"activity:read"` (only `GET /v1/manage/activity` and `GET /v1/manage/orgs/{org_id}/activity`).
-   - `iat` (required): Unix timestamp in seconds.
-   - `exp` (required): Unix timestamp in seconds.
-   - `actor_id` (optional): Operator or service identifier for audit logs (valid UTF-8, no control characters).
+   - `actor_id` (required): Operator or service identifier for audit logs (1 to 256 characters of valid UTF-8, no control characters).
    - `actor_name` (optional): Display name for audit logs.
+   - `iat` (required): Unix timestamp in seconds.
+   - `exp` (required): Unix timestamp in seconds. The lifetime (`exp - iat`) must not exceed 15 minutes (plus 1 minute of clock skew).
 4. When `ROUTER_AUTH_MANAGE_KEYS` is empty, the router returns `404 not_configured` for every `/v1/manage/*` request.
 
 ### 7. Authentication Error Responses
@@ -330,7 +328,7 @@ Every Router API JWT is a compact JWS (`<base64url-header>.<base64url-payload>.<
 | HTTP Status | Error `code` | Meaning |
 |---|---|---|
 | `400` | `invalid_usage_categories` | `team` or `usage_categories` claim breaks length, character, count, or `team:` rules. |
-| `401` | `unauthenticated` | Missing, malformed, expired, or invalid JWT, unknown/revoked `?api_key=`, or missing/unknown `kid` on Management API. |
+| `401` | `unauthenticated` | Missing, malformed, expired, or invalid JWT, unknown/revoked `?api_key=`, or missing/unknown `kid`, missing `actor_id`, or excessive lifetime on Management API. |
 | `403` | `forbidden` | Valid caller, but the app refuses that caller `kind` (anonymous/guest) or the Management JWT lacks the required `scope`. |
 | `403` | `server_side_only` | Valid non-`server` caller requested a server-side-only route. |
 | `404` | `not_configured` | Management API called while `ROUTER_AUTH_MANAGE_KEYS` is empty. |
@@ -339,7 +337,7 @@ Every Router API JWT is a compact JWS (`<base64url-header>.<base64url-payload>.<
 
 ## Blueprint: Build Your Own Auth Proxy
 
-*This section follows ASD-STE100 principles. Follow these steps to place your own authenticating proxy in front of the Agents router.*
+Follow these steps to put your own authenticating proxy in front of the Agents router.
 
 ### 1. Isolate the Router and Configure Keys
 
@@ -351,8 +349,8 @@ Every Router API JWT is a compact JWS (`<base64url-header>.<base64url-payload>.<
    # Optional: enable /v1/manage/* for org/app sync and operator tools
    ROUTER_AUTH_MANAGE_KEYS="m2026-01:<32-byte-random-secret>"
    ```
-3. Format each key set as a comma-separated list of `kid:secret` pairs (`kid1:secret1,kid2:secret2`). Keep each secret at least 32 random bytes.
-4. Use separate secrets for `ROUTER_AUTH_SIGNING_KEYS` and `ROUTER_AUTH_MANAGE_KEYS`.
+3. Format each key set as a comma-separated list of `kid:secret` pairs (`kid1:secret1,kid2:secret2`). Each secret must be at least 32 bytes; the router refuses shorter keys at startup.
+4. Use separate secrets for `ROUTER_AUTH_SIGNING_KEYS` and `ROUTER_AUTH_MANAGE_KEYS`. The router refuses to start if any secret appears in both key sets.
 5. To rotate a signing key with zero downtime:
    1. Add the new entry (`k2026-02:<new-secret>`) to `ROUTER_AUTH_SIGNING_KEYS` on the router alongside the old entry.
    2. Restart or roll the router.
@@ -364,7 +362,7 @@ Every Router API JWT is a compact JWS (`<base64url-header>.<base64url-payload>.<
 | Path | Proxy Responsibility |
 |---|---|
 | `/v1/agents/*`, `/v1/{modality}/*`, `/v1/settings/*`, `/v1/policies/*`, `/v1/spend/*`, etc. (HTTP and WS) | Authenticate the caller, strip untrusted headers, mint a short-lived proxy JWT, and forward to `ROUTER_ADDR`. |
-| `POST /v1/agents/guests` | Either authenticate the caller and forward a proxy JWT, or forward unauthenticated with `app_id` and `organization_id` injected into the JSON body (only if the app allows anonymous guests). |
+| `POST /v1/agents/guests` | Authenticate the caller and forward a proxy JWT (`server`, `authenticated`, `guest`, or `anonymous` carrying the resolved `app_id` and `organization_id`). |
 | `/v1/chat/hooks`, `/v1/video/hooks` | Bound body size (e.g., 1 MiB) and timeout. Verify the Stream webhook signature with the app's secret. Set `X-Stream-Hook-App: <app_id>` and strip `Authorization`. |
 | Telephony / channel / MCP webhooks (`/v1/phone/*`, `/v1/agents/channels/hooks/*`, `/v1/connectors/mcp-events/*`) | Bound body size and timeout. Strip `Authorization` and `X-Stream-Hook-App`. Forward to the router, which verifies each vendor signature or path token. |
 | `/v1/manage/*` | **Block on the public edge.** Expose only on an internal admin network, or mint a Management API JWT only after verifying internal staff identity. |
@@ -400,7 +398,7 @@ Execute these steps in order for every Router API request:
 
 The router stores organization tiers (`organizations.tier`) and app records (`apps`) in Postgres for billing, limits, and tenancy. Whenever an organization or app is created, its tier changes, or an agent sync runs, call the Management API from your control plane or proxy:
 
-1. Mint a short-lived Management API HS256 JWT signed with `ROUTER_AUTH_MANAGE_KEYS` (`kid` required, `scope: "manage"`, `iat`, `exp`).
+1. Mint a short-lived Management API HS256 JWT signed with `ROUTER_AUTH_MANAGE_KEYS` (`kid`, `scope: "manage"`, `actor_id`, `iat`, and `exp` with lifetime at most 15 minutes).
 2. Upsert the organization:
    ```http
    PUT /v1/manage/organizations/{organization_id}

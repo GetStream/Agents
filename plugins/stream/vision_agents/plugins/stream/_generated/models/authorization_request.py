@@ -27,8 +27,8 @@ class AuthorizationRequest:
             section 3.1.2) and a query of key=value pairs. A native app may instead name its own private-use scheme, in
             reverse domain form (RFC 8252 section 7.1), such as com.example.app:/connected, which needs no host: its launch
             page then takes handoff_token from its own fragment, and the callback hands the browser back to the app.
-        email (str | Unset): The email address the end user signs in with, checked against the provider account on a
-            connector that sets owner_email.
+        email (str | Unset): The end user's email address. When the connector sets owner_email, the account the user
+            signs in with must have this email.
     """
 
     return_url: str | Unset = UNSET

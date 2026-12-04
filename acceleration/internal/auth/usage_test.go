@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const proxyUsageSecret = "proxy-usage-secret"
+const proxyUsageSecret = "proxy-usage-secret-at-least-32-bytes"
 
 func keyedForUsage(t *testing.T) (Authenticator, string, string) {
 	t.Helper()
