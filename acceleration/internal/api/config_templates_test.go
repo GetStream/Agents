@@ -133,7 +133,7 @@ func (s *ConfigsSuite) TestEveryOtherRefusalOfABindingKeepsItsCode() {
 			`connector binding "whatsapp" names connector "no_such_connector", and there is no such connector`},
 		"a grant the connector leaves out": {sessionMetabase("search", "execute_sql"),
 			`which connector "metabase" leaves out`},
-		"a connection of a user": {slack, fmt.Sprintf(`%q is a user's: bind it with connection.type session instead`, user)},
+		"a connection of a user":            {slack, fmt.Sprintf(`%q is a user's: bind it with connection.type session instead`, user)},
 		"a connection to another connector": {otherConnector, `names connector "telnyx", but connection`},
 	} {
 		status, answered := s.refusalOf(http.MethodPost, "/v1/agents/configs", map[string]any{"name": "refused-" + s.utils.uuid(),
