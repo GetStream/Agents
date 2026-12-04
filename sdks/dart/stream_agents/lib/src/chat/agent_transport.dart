@@ -301,7 +301,7 @@ final class AgentTransport with AIConversationTransport<AgentMessage> {
     final channel = _channel;
     if (channel == null) {
       feed
-        ..updateMessages([for (final turn in session.turnMessages) AgentMessage.unkept(turn)])
+        ..updateMessages([for (final turn in session.turnMessages) AgentMessage.fromTurn(turn)])
         ..updateHasOlderMessages(false);
       return;
     }
@@ -323,7 +323,7 @@ final class AgentTransport with AIConversationTransport<AgentMessage> {
   AgentMessage _shown(stream.Message message, Map<String, Object?>? live) {
     final shown = _kept[message];
     if (shown != null && identical(shown.live, live)) return shown.message;
-    final fresh = AgentMessage.kept(message, _reasoning, live: live);
+    final fresh = AgentMessage.fromMessage(message, _reasoning, live: live);
     _kept[message] = (message: fresh, live: live);
     return fresh;
   }

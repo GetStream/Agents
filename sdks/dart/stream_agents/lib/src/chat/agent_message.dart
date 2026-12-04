@@ -17,7 +17,7 @@ final class AgentMessage with AIMessage {
   ///
   /// `live` is its custom data with the UI the session's socket streamed for it, while it is written.
   @internal
-  AgentMessage.kept(stream.Message this.message, LiveReasoning this._reasoning, {this._live})
+  AgentMessage.fromMessage(stream.Message this.message, LiveReasoning this._reasoning, {this._live})
     : turn = null,
       parts = AIMessagePart.parseAll([
         for (final attachment in message.attachments)
@@ -28,7 +28,7 @@ final class AgentMessage with AIMessage {
 
   /// One of an incognito session's messages, whose steps and thinking are the session's own.
   @internal
-  AgentMessage.unkept(TurnMessage this.turn)
+  AgentMessage.fromTurn(TurnMessage this.turn)
     : message = null,
       _reasoning = null,
       _live = null,

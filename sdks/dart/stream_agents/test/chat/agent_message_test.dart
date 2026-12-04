@@ -6,7 +6,7 @@ import 'package:stream_agents/src/chat/chat.dart';
 void main() {
   group('AgentMessage', () {
     test("a reply's steps show in order, by their ids", () {
-      final reply = AgentMessage.kept(
+      final reply = AgentMessage.fromMessage(
         _reply(
           'm1',
           attachments: [
@@ -32,13 +32,13 @@ void main() {
     });
 
     test("the agent's reply is the assistant's", () {
-      expect(AgentMessage.kept(_reply('m1'), LiveReasoning()).role, AIMessageRole.assistant);
+      expect(AgentMessage.fromMessage(_reply('m1'), LiveReasoning()).role, AIMessageRole.assistant);
     });
 
     test("the person's message is theirs", () {
       final question = stream.Message(id: 'q1', text: 'Where is order A-1042?');
 
-      expect(AgentMessage.kept(question, LiveReasoning()).role, AIMessageRole.user);
+      expect(AgentMessage.fromMessage(question, LiveReasoning()).role, AIMessageRole.user);
     });
 
     test("a round of thinking shows whole from the reply's live updates", () {
@@ -53,7 +53,7 @@ void main() {
           ),
         );
       }
-      final reply = AgentMessage.kept(
+      final reply = AgentMessage.fromMessage(
         _reply(
           'm1',
           attachments: [
@@ -71,7 +71,7 @@ void main() {
     });
 
     test('a reply shows the UI it is given over its own', () {
-      final reply = AgentMessage.kept(
+      final reply = AgentMessage.fromMessage(
         _reply('m1', extraData: {'ai_ui': _ui('stored')}),
         LiveReasoning(),
         live: {'ai_ui': _ui('streamed')},
@@ -81,7 +81,7 @@ void main() {
     });
 
     test('a reply keeps its own custom data under the UI it is given', () {
-      final reply = AgentMessage.kept(
+      final reply = AgentMessage.fromMessage(
         _reply('m1', extraData: {'interrupted': true}),
         LiveReasoning(),
         live: {'interrupted': true, 'ai_ui': _ui('streamed')},
@@ -92,7 +92,7 @@ void main() {
     });
 
     test('a reply names the turn the router wrote it for', () {
-      final reply = AgentMessage.kept(
+      final reply = AgentMessage.fromMessage(
         _reply(
           'm1',
           extraData: {
@@ -110,8 +110,8 @@ void main() {
       final message = _reply('m1', extraData: {'generating': true});
 
       expect(
-        AgentMessage.kept(message, reasoning, live: {'ai_ui': _ui('Card()')}),
-        isNot(AgentMessage.kept(message, reasoning, live: {'ai_ui': _ui('Card(); Map()')})),
+        AgentMessage.fromMessage(message, reasoning, live: {'ai_ui': _ui('Card()')}),
+        isNot(AgentMessage.fromMessage(message, reasoning, live: {'ai_ui': _ui('Card(); Map()')})),
       );
     });
 
@@ -119,7 +119,10 @@ void main() {
       final reasoning = LiveReasoning();
       final message = _reply('m1');
 
-      expect(AgentMessage.kept(message, reasoning), AgentMessage.kept(message, reasoning));
+      expect(
+        AgentMessage.fromMessage(message, reasoning),
+        AgentMessage.fromMessage(message, reasoning),
+      );
     });
 
     test('a photo on the message shows as one', () {
@@ -130,7 +133,7 @@ void main() {
         ],
       );
 
-      final [photo] = AgentMessage.kept(message, LiveReasoning()).attachments;
+      final [photo] = AgentMessage.fromMessage(message, LiveReasoning()).attachments;
 
       expect(photo.url, Uri.parse('https://example.com/a.jpg'));
     });
