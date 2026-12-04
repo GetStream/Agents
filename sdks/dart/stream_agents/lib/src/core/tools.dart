@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:meta/meta.dart';
 
+import 'errors.dart';
 import 'models.dart';
 
 /// Runs a tool. What it returns is given to the model as the result; throwing tells the model
@@ -181,13 +182,15 @@ const _mostFailureUnits = 1024;
 /// characters.
 ///
 /// The message is what the error was made with, without the type that `toString()` puts in
-/// front of it ("Bad state: "), since the model reads it and may say it to the person. An
+/// front of it ("Bad state: "), since the model reads it and may say it to the person: an
+/// [AgentsException] is told as its [AgentsException.message]. An
 /// error with no message, or an empty one, or whose `toString()` adds more than its type, such
 /// as a [RangeError]'s index or an [ArgumentError]'s value, is told as `toString()` says it:
 /// an empty error would tell the model the tool worked.
 @internal
 String toolFailure(Object error) {
   final message = switch (error) {
+    AgentsException(:final message) => message,
     StateError(:final message) => message,
     UnsupportedError(:final message) => message,
     FormatException(source: null, offset: null, :final message) => message,

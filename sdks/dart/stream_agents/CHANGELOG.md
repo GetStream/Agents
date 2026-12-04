@@ -29,9 +29,9 @@
   one waiting for another user or a session with no agent; an empty, `.` or `..` id; and
   `responses.items(responseId: '')`, `unwind(responseId: '')` and `rewind('')`. Catch
   `ConfigurationException` (or `AgentsException`) there instead.
-- `VoiceSession.join` no longer throws its refusals: no user set, no Stream key and no client handed over, a
-  video client connected as somebody else or one let go while it opens, and a join after `leave`
-  or `end` or once the session ended each set `VoiceState.failure` to a
+- `VoiceSession.join` no longer throws its refusals: no user set, no Stream key and no client
+  handed over, a video client connected as somebody else or one let go while it opens, and a
+  join after `leave` or `end` or once the session ended each set `VoiceState.failure` to a
   `ConfigurationException`. `join` threw a `StateError` or an `ArgumentError` for the first
   ones, and published a `StateError` for the last.
 
@@ -72,6 +72,9 @@
 - A tool that threw told the model the error's `toString()`, so a `StateError('the order service
   is down')` reached it as "Bad state: the order service is down". The model is now told the
   error's message alone, cut to 1,024 characters with an ellipsis.
+- A tool that threw an `AgentsException`, such as a `RouterException` from a call it made, told
+  the model its `toString()`, "RouterException: the router answered 503: …". The model is now told
+  its `message`, "the router answered 503: …".
 
 ## 0.8.0
 

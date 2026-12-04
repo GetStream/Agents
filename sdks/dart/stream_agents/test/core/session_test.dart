@@ -1311,6 +1311,13 @@ void main() {
         expect(await told(StateError('the order service is down')), 'the order service is down');
       });
 
+      test('reaches the model as an AgentsException\'s message, without its type', () async {
+        expect(
+          await told(const RouterException(503, 'the order service is down')),
+          'the router answered 503: the order service is down',
+        );
+      });
+
       test('reaches the model as an Exception\'s message', () async {
         expect(await told(Exception('the order service is down')), 'the order service is down');
       });
