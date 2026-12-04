@@ -2387,6 +2387,21 @@ void main() {
         await chat.close();
       });
 
+      test('starting voice after a joined said it stopped puts the agent back on', () async {
+        router
+          ..answer('POST /v1/agents/sessions', Answer(201, onCall))
+          ..answer(starting, Answer(200, onCall));
+        final chat = await agents.chat();
+        final socket = await router.socket();
+        socket.send('{"type":"joined","at":"2026-12-04T10:00:00Z","on_call":false}');
+        await until(() => !chat.isOnCall);
+
+        await chat.startVoice();
+
+        expect(chat.isOnCall, isTrue);
+        await chat.close();
+      });
+
       test('a joined read while starting voice was asked outranks its answer', () async {
         final answered = Completer<void>();
         router

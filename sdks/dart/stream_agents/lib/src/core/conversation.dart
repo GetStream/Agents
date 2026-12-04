@@ -114,7 +114,11 @@ final class Turn {
   /// Empty on a participant's turn.
   final List<TurnStep> steps;
 
-  /// Whether the agent answered with nothing left to come, or was cut off.
+  /// Whether the agent is done with the turn.
+  ///
+  /// It answered with no tools or work left to come, the turn that carries it on after them
+  /// began, every call of it was stopped, it was interrupted, or the model failed writing it. A
+  /// turn whose tools are still running is not.
   final bool isDone;
 
   /// The tools the agent called in this turn, in the order it called them.
@@ -328,7 +332,8 @@ final class Listening extends ConversationState {
   const Listening._();
 }
 
-/// The model is answering.
+/// The model is answering, which a reply waiting on its tools or work is still doing until the
+/// turn that carries it on begins.
 final class Responding extends ConversationState {
   const Responding._();
 }
@@ -559,7 +564,8 @@ final class Conversation {
                   : null,
               state: ConversationState.responding,
               failure: null,
-              uiWritten: carried._uiWritten.containsKey(event.turnId)
+              // A turn begun already keeps the UI it is writing.
+              uiWritten: begun == null && carried._uiWritten.containsKey(event.turnId)
                   ? carried._without(event.turnId)
                   : null,
             )
@@ -671,7 +677,7 @@ final class Conversation {
         } else {
           owing = settledTurn;
         }
-        return owing._rested;
+        return owing.withState(owing._resting);
 
       case AgentEventKind.delegated:
         final delegated = [
@@ -690,24 +696,26 @@ final class Conversation {
           return this;
         }
         final left = [..._delegated]..removeAt(index);
+        var settled = _with(delegated: left);
+        // The last one settled with nothing to tell: no turn carries on the replies that waited
+        // on it, but for one whose calls are still out.
+        if (left.isEmpty && !_owesReply(event)) {
+          for (final turnId in _owed) {
+            if (!_isCalling(turnId)) settled = settled._ended(turnId, now);
+          }
+        }
         // Somebody talking, a reply being written and a conversation that ended carry on.
         if (state is! Working) {
-          return _with(delegated: left);
+          return settled;
         }
         if (left.isNotEmpty) {
-          return _with(state: Working(_skills(left)), delegated: left);
+          return settled._with(state: Working(_skills(left)));
         }
         // The last one settled with something to tell: the agent answers with it.
         if (_owesReply(event)) {
-          return _with(state: ConversationState.responding, delegated: left);
+          return settled._with(state: ConversationState.responding);
         }
-        // With nothing to tell, no turn carries on the replies that waited on it, but for one
-        // whose calls are still out.
-        var rested = _with(delegated: left);
-        for (final turnId in _owed) {
-          if (!_isCalling(turnId)) rested = rested._ended(turnId, now);
-        }
-        return rested._rested;
+        return settled.withState(settled._resting);
 
       case AgentEventKind.said:
         // A line the agent says as written, such as a call's greeting, which a voice reports in
@@ -739,7 +747,8 @@ final class Conversation {
           );
         }
         final ended = _ended(event.turnId, now)._cutOff(event.turnId);
-        return (unspoken == null ? ended : ended._with(unspoken: unspoken))._rested;
+        final cut = unspoken == null ? ended : ended._with(unspoken: unspoken);
+        return cut.withState(cut._resting);
 
       case AgentEventKind.error:
         // Flagged by the prompt injection screen, or held because the screen could not check it

@@ -1143,6 +1143,35 @@ void main() {
         expect(settled.state, ConversationState.idle);
       });
 
+      test('is still being answered when another of its calls ran on past one stopped first', () {
+        final running = play([
+          '{"type":"responding","turn_id":"t1"}',
+          '{"type":"tool_call.started","tool_call_id":"c1","tool":"weather","turn_id":"t1",'
+              '"status":"in_progress"}',
+          '{"type":"tool_call.started","tool_call_id":"c2","tool":"calendar","turn_id":"t1",'
+              '"status":"in_progress"}',
+          '{"type":"tool_call.finished","tool_call_id":"c1","tool":"weather","turn_id":"t1",'
+              '"status":"cancelled"}',
+          '{"pending_work":true,"type":"responded","turn_id":"t1","text":""}',
+        ]);
+
+        expect(running.state, ConversationState.responding);
+      });
+
+      test('rests once the skill it waited on settles with nothing to tell while somebody '
+          'talks', () {
+        final settled = play([
+          '{"type":"responding","turn_id":"t1"}',
+          '{"type":"delegated","task_id":"k1","skill":"think","turn_id":"t1"}',
+          '{"pending_work":true,"type":"responded","turn_id":"t1","text":"On it."}',
+          '{"type":"hearing"}',
+          '{"type":"task_cancelled","task_id":"k1","skill":"think","reason":"superseded"}',
+          '{"type":"heard","participant":{},"text":"Never mind."}',
+        ]);
+
+        expect(settled.state, ConversationState.idle);
+      });
+
       test('is done when a model failure ends it', () {
         final failed = play([
           ...owed,
@@ -1151,6 +1180,52 @@ void main() {
 
         expect(failed.turns.single.isDone, isTrue);
       });
+    });
+
+    test('a responding for a turn an early tool call began keeps the UI it is writing', () {
+      final conversation = const Conversation()
+          .apply(
+            frame(
+              '{"type":"tool_call.started","tool_call_id":"c1","tool":"weather","turn_id":"t1",'
+              '"status":"in_progress"}',
+            ),
+          )
+          .apply(
+            frame(
+              '{"type":"ui_delta","turn_id":"t1","format":"openui",'
+              r'"delta":"root = Card([hdr])\nhdr = CardHea"}',
+            ),
+          )
+          .apply(frame('{"type":"responding","turn_id":"t1"}'))
+          .apply(
+            frame(
+              r'{"type":"ui_delta","turn_id":"t1","format":"openui","delta":"der(\"Kaneo\")\n"}',
+            ),
+          );
+
+      expect(
+        conversation.turns.single.ui?.content,
+        'root = Card([hdr])\nhdr = CardHeader("Kaneo")',
+      );
+    });
+
+    test('a reply answered while somebody talks leaves the agent waiting to be spoken to', () {
+      final answered = const Conversation()
+          .apply(frame('{"type":"responding","turn_id":"t1"}'))
+          .apply(frame('{"type":"hearing"}'))
+          .apply(frame('{"pending_work":false,"type":"responded","turn_id":"t1","text":"Hi."}'));
+
+      expect(answered.state, ConversationState.idle);
+    });
+
+    test('a reply cut off while somebody talks leaves the agent waiting to be spoken to', () {
+      final cut = const Conversation()
+          .apply(frame('{"type":"responding","turn_id":"t1"}'))
+          .apply(frame('{"type":"response_delta","turn_id":"t1","text":"Hel"}'))
+          .apply(frame('{"type":"hearing"}'))
+          .apply(frame('{"type":"interrupted","turn_id":"t1"}'));
+
+      expect(cut.state, ConversationState.idle);
     });
 
     test('a responding for a turn an early tool call began adds no second turn', () {
