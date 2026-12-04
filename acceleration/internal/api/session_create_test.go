@@ -942,6 +942,50 @@ func (s *SessionCreateSuite) TestAnAnonymousCallerMayNotOpenMemoriesEvenUnderIts
 	s.Equal(sessionpayload.ErrAnonymousMemory.Message, failure)
 }
 
+// A device's memory is its own: the router takes the user from its token, whether the device names itself or nobody.
+func (s *SessionCreateSuite) TestADeviceRemembersUnderTheUserOfItsToken() {
+	alice, guest := s.data.createUser(), s.data.createGuest()
+	for _, row := range []struct {
+		device *testClient
+		memory SessionMemory
+	}{
+		{alice, SessionMemory{}},
+		{alice, SessionMemory{UserId: pointerTo(alice.userID)}},
+		{guest, SessionMemory{}},
+	} {
+		request := textSession(nil)
+		request.Memory = &row.memory
+
+		s.Equal(row.device.userID, s.memoryUserOf(row.device.createSession(request).Id), "%s", row.device.kind)
+	}
+}
+
+// An anonymous caller's name is a claim nobody checked, so its session opens and remembers nothing.
+func (s *SessionCreateSuite) TestAnAnonymousCallerSendingMemoryGetsASessionThatRemembersNothing() {
+	request := textSession(nil)
+	request.Memory = &SessionMemory{}
+
+	s.Empty(s.memoryUserOf(s.anonymousClient.createSession(request).Id))
+}
+
+// A backend names whose memories a session reads, and naming nobody leaves memory off.
+func (s *SessionCreateSuite) TestABackendRemembersUnderTheUserItNames() {
+	alice := s.data.createUser()
+	named, unnamed := textSession(nil), textSession(nil)
+	named.Memory = &SessionMemory{UserId: pointerTo(alice.userID)}
+	unnamed.Memory = &SessionMemory{}
+
+	s.Equal(alice.userID, s.memoryUserOf(s.serverClient.createSession(named).Id))
+	s.Empty(s.memoryUserOf(s.serverClient.createSession(unnamed).Id))
+}
+
+// memoryUserOf is the user whose memories the running session id reads and writes.
+func (s *SessionCreateSuite) memoryUserOf(id string) string {
+	held, ok := s.manager.Get(id, session.Owner{CustomerID: s.customerID(), Kind: auth.KindServer})
+	s.Require().True(ok, "session %s is held", id)
+	return held.Spec().Memory.UserID
+}
+
 // TestAForkPastARefusedTurnCarriesItWithheld: a fork past a turn the prompt injection screen
 // refused carries it as withheld, the way the parent's own agent did, and never hands the
 // fork's model what it asked.

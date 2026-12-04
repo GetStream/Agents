@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
-	sessionpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
@@ -190,20 +189,18 @@ func (s *SessionOwnershipSuite) TestGuestsOfAConfigsAgentReachNothingOfEachOther
 func (s *SessionOwnershipSuite) TestADeviceNamingTheAgentsIdentityIsRefusedWhenTheConfigSetsOne() {
 	name, _ := s.identifiedConfig()
 	guest := s.data.createGuest()
-	for asked, refusal := range map[string]APIError{
-		"agent_id": sessionpayload.ErrDeviceAgentID, "user_id": sessionpayload.ErrDeviceAgentUser, "user_name": sessionpayload.ErrDeviceAgentUserName,
-	} {
+	for _, asked := range []string{"agent_id", "user_id", "user_name"} {
 		status, code, message := s.refusedWith(guest, http.MethodPost, "/v1/agents/sessions",
 			map[string]any{"agent": name, asked: "someone-" + s.utils.uuid()})
 
 		s.Equal(http.StatusForbidden, status, asked)
-		s.Equal(refusal.Code, code, asked)
-		s.Equal(refusal.Message, message, asked)
+		s.Equal(deviceRefusal(asked).Code, code, asked)
+		s.Equal(deviceRefusal(asked).Message, message, asked)
 	}
 }
 
-// The config decides only what the request leaves to it: a backend's own identity wins, and so
-// does a signed-in device's own user id. The defaults a generated client sends name nobody.
+// The config decides only what the request leaves to it: a backend's own identity wins. The
+// defaults name nobody, so a backend that sends them gets the config's identity.
 func (s *SessionOwnershipSuite) TestWhatASessionRequestNamesWinsOverTheConfigsIdentity() {
 	name, identity := s.identifiedConfig()
 
@@ -213,10 +210,7 @@ func (s *SessionOwnershipSuite) TestWhatASessionRequestNamesWinsOverTheConfigsId
 	s.Equal("own-bot", own.UserId)
 	s.Equal("Own", s.agentNameOf(own))
 
-	alice := s.data.createUser()
-	s.Equal(alice.userID, alice.createSession(CreateSessionRequest{Agent: &name, UserId: &alice.userID}).UserId)
-
-	defaulted := s.data.createGuest().createSession(CreateSessionRequest{Agent: &name,
+	defaulted := s.serverClient.createSession(CreateSessionRequest{Agent: &name,
 		UserId: pointerTo(session.DefaultUserID), UserName: pointerTo(session.DefaultUserName), AgentId: pointerTo("")})
 	s.Equal(identity.AgentId, defaulted.AgentId)
 	s.Equal(identity.UserId, defaulted.UserId)

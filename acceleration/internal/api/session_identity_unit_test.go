@@ -2,11 +2,14 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reservedid"
 	sessionpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -19,57 +22,80 @@ func deviceAsking(kind auth.Kind, userID string) context.Context {
 	return routing.WithCaller(ctx, routing.Caller{UserID: userID})
 }
 
-func TestADeviceMayNotNameAnotherUserForTheAgentToJoinAndWriteAs(t *testing.T) {
+// refusedAlike asks for a session with body as ctx's caller over HTTP and on the socket's first frame, requires
+// both to answer the same, and returns that answer. A request both let through is answered ErrNoSessions over
+// HTTP, since the router has no sessions, and is returned as the zero APIError.
+func refusedAlike(t *testing.T, ctx context.Context, body string) APIError {
+	t.Helper()
+	status, answered := sessionCreatedAs(t, ctx, body)
+	var request CreateSessionRequest
+	require.NoError(t, json.Unmarshal([]byte(body), &request))
+	failure, refused := refuseSessionRequest(ctx, request)
+	if !refused {
+		require.Equal(t, apierr.ErrNoSessions.Code, answered.Error.Code, "only the socket let %s through", body)
+		return APIError{}
+	}
+	require.Equal(t, failure.Status(), status, body)
+	require.Equal(t, failure.Code, answered.Error.Code, body)
+	require.Equal(t, failure.Message, answered.Error.Message, body)
+	return failure
+}
+
+func TestADeviceMayNotNameWhoTheAgentIs(t *testing.T) {
 	for _, kind := range []auth.Kind{auth.KindAuthenticated, auth.KindGuest, auth.KindAnonymous} {
-		failure, refused := refuseSessionRequest(deviceAsking(kind, "alice"), CreateSessionRequest{UserId: new("bob")})
-
-		require.True(t, refused, string(kind))
-		require.Equal(t, sessionpayload.ErrDeviceAgentUser, failure, string(kind))
+		for field, body := range map[string]string{
+			"user_id":   `{"user_id":"alice"}`,
+			"user_name": `{"user_name":"Your Bank"}`,
+			"agent_id":  `{"agent_id":"support"}`,
+		} {
+			require.Equal(t, deviceRefusal(field), refusedAlike(t, deviceAsking(kind, "alice"), body), "%s %s", kind, field)
+		}
 	}
 }
 
-func TestAnAnonymousCallerMayNotNameItsOwnClaimedIdForTheAgent(t *testing.T) {
-	failure, refused := refuseSessionRequest(deviceAsking(auth.KindAnonymous, "bob"), CreateSessionRequest{UserId: new("bob")})
+// A device that sends the defaults is refused as well, and the answer names every field it sent.
+func TestADeviceSendingTheDefaultAgentIdentityIsToldOfEachField(t *testing.T) {
+	failure := refusedAlike(t, deviceAsking(auth.KindAuthenticated, "alice"),
+		`{"user_id":"`+session.DefaultUserID+`","user_name":"`+session.DefaultUserName+`","agent_id":""}`)
 
-	require.True(t, refused, "an anonymous caller's name is a claim nobody checked")
-	require.Equal(t, sessionpayload.ErrDeviceAgentUser, failure)
+	require.Equal(t, codeServerSideOnly, failure.Code)
+	require.Equal(t, deviceRefusal("agent_id").Message+"; "+deviceRefusal("user_id").Message+"; "+
+		deviceRefusal("user_name").Message, failure.Message)
 }
 
-func TestASignedInDeviceMayNameItsOwnUserIdForTheAgent(t *testing.T) {
-	for _, kind := range []auth.Kind{auth.KindAuthenticated, auth.KindGuest} {
-		_, refused := refuseSessionRequest(deviceAsking(kind, "alice"), CreateSessionRequest{UserId: new("alice")})
+func TestABackendNamesAnyAgentIdentity(t *testing.T) {
+	require.Zero(t, refusedAlike(t, backendAsking(), `{"user_id":"support-bot","user_name":"Support","agent_id":"support"}`))
+}
 
-		require.False(t, refused, string(kind))
+// An anonymous caller goes by a name nobody checked, so a conversation it names could be anybody's.
+func TestAnAnonymousCallerMayNotNameAConversation(t *testing.T) {
+	require.Equal(t, sessionpayload.ErrAnonymousConversation,
+		refusedAlike(t, deviceAsking(auth.KindAnonymous, "bob"), `{"conversation_id":"agent:held"}`))
+}
+
+func TestAVerifiedCallerMayNameAConversation(t *testing.T) {
+	for name, ctx := range map[string]context.Context{
+		"authenticated": deviceAsking(auth.KindAuthenticated, "alice"),
+		"guest":         deviceAsking(auth.KindGuest, "alice"),
+		"backend":       reqctx.WithKind(backendAsking(), auth.KindServer),
+	} {
+		require.Zero(t, refusedAlike(t, ctx, `{"conversation_id":"agent:held"}`), name)
 	}
 }
 
-func TestADeviceMayNotNameTheAgentsId(t *testing.T) {
-	for _, kind := range []auth.Kind{auth.KindAuthenticated, auth.KindGuest, auth.KindAnonymous} {
-		failure, refused := refuseSessionRequest(deviceAsking(kind, "alice"), CreateSessionRequest{AgentId: new("alice")})
-
-		require.True(t, refused, string(kind))
-		require.Equal(t, sessionpayload.ErrDeviceAgentID, failure, string(kind))
-	}
+// Who the caller is decides first, so a caller who fixes the field is not then told it may not ask at all.
+func TestAnAnonymousConversationIsRefusedBeforeAWrongField(t *testing.T) {
+	require.Equal(t, sessionpayload.ErrAnonymousConversation, refusedAlike(t, deviceAsking(auth.KindAnonymous, "bob"),
+		`{"conversation_id":"agent:held","return_url":"ftp://example.com"}`))
 }
 
-func TestADeviceMayNotRenameTheAgentsChatUser(t *testing.T) {
-	failure, refused := refuseSessionRequest(deviceAsking(auth.KindAuthenticated, "alice"),
-		CreateSessionRequest{UserName: new("Your Bank")})
+func TestABackendActingForAReservedUserIdIsRefusedBeforeAWrongField(t *testing.T) {
+	t.Setenv(reservedid.Switch.Env, "true")
 
-	require.True(t, refused)
-	require.Equal(t, sessionpayload.ErrDeviceAgentUserName, failure)
-}
+	failure := refusedAlike(t, actingFor("!anon"), `{"return_url":"ftp://example.com"}`)
 
-// Generated clients fill in the schema defaults, so a device that sends them is let through.
-func TestADeviceSendingTheDefaultAgentIdentityIsLetThrough(t *testing.T) {
-	sent := CreateSessionRequest{
-		UserId: new(session.DefaultUserID), UserName: new(session.DefaultUserName), AgentId: new(""),
-	}
-	for _, kind := range []auth.Kind{auth.KindAuthenticated, auth.KindGuest, auth.KindAnonymous} {
-		_, refused := refuseSessionRequest(deviceAsking(kind, "alice"), sent)
-
-		require.False(t, refused, string(kind))
-	}
+	require.Equal(t, "the user acted for (X-Stream-User-Id or ?user_id=) may not start with !: Stream keeps those user ids for itself",
+		failure.Message)
 }
 
 // A memory that names no user id reads nobody's memories, so any device may send its app id and filter.
@@ -80,13 +106,6 @@ func TestADeviceSendingMemoryWithoutAUserIdIsLetThrough(t *testing.T) {
 
 		require.False(t, refused, string(kind))
 	}
-}
-
-func TestABackendNamesAnyAgentIdentity(t *testing.T) {
-	_, refused := refuseSessionRequest(backendAsking(),
-		CreateSessionRequest{UserId: new("support-bot"), UserName: new("Support"), AgentId: new("support")})
-
-	require.False(t, refused)
 }
 
 // A device's voice session is keyed under its call id, which is the session id it chose, so it
