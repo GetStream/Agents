@@ -627,6 +627,11 @@ router gives up on it. `runDispatch` rejects with `HostingRefusedError` if the r
 them. A worker that also answers calls or messages hosts them with `dispatch.host(client)`
 before `run`.
 
+The worker logs the tools it runs as it starts, a tool that throws, and every minute that saw
+calls, how many it has handled, their average and p99 time, and how many failed.
+`new Client({ logging: false })` keeps it quiet, and `logging` also takes a `Logger` (anything
+with `info` and `warn`, such as `console`) to send the lines elsewhere.
+
 Tool names must be unique across the clients hosted by one worker. `stop` also cancels a
 socket upgrade still in progress; work already running is drained. A hosted call still running
 keeps the connection open until it has answered, or for `stop({ graceMs })` (10 seconds), since

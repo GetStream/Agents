@@ -1,7 +1,8 @@
 import asyncio
 import json
 import logging
-from typing import Any, AsyncIterator, Optional
+import re
+from typing import Any, AsyncIterator, Iterator, Optional
 
 import pytest
 from aiohttp import WSCloseCode, WSMsgType, web
@@ -1415,3 +1416,270 @@ class TestDispatch:
 
         with pytest.raises(stream.RouterError, match="not hosting"):
             await asyncio.wait_for(running, SETTLE)
+
+
+class Lines(logging.Handler):
+    """A log of the app's own, keeping what it was given."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.lines: list[tuple[int, str]] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.lines.append((record.levelno, record.getMessage()))
+
+
+class TestDispatchLog:
+    @pytest.fixture
+    async def router(self) -> AsyncIterator[Router]:
+        fake = Router()
+        server = TestServer(fake.app())
+        await server.start_server()
+        fake.url = str(server.make_url("")).rstrip("/")
+        yield fake
+        await server.close()
+
+    @pytest.fixture
+    def lines(self) -> Lines:
+        return Lines()
+
+    @pytest.fixture
+    def app_logger(self, lines: Lines) -> logging.Logger:
+        log = logging.getLogger("test_dispatch.app")
+        log.handlers = [lines]
+        log.setLevel(logging.INFO)
+        log.propagate = False
+        return log
+
+    async def test_it_logs_the_tools_it_runs_a_tool_that_fails_and_how_its_calls_went(
+        self, router: Router, app_logger: logging.Logger, lines: Lines
+    ):
+        client = stream.Client(url=router.url, customer_id="acme", log=app_logger)
+
+        @client.tools.register(description="Look up")
+        async def lookup() -> str:
+            return "found"
+
+        @client.tools.register(description="Fail")
+        async def broken() -> str:
+            raise RuntimeError("no such order")
+
+        worker = stream.Dispatch(url=router.url, customer_id="acme", log_every=0.05)
+        worker.host(client)
+        running = asyncio.create_task(worker.run())
+        try:
+            await router.told_of_type("host_tools")
+            assert lines.lines == [
+                (logging.INFO, "running tool dispatch for tools: [lookup, broken]")
+            ]
+
+            await router.hand_over({"type": "tool_call", "id": "1", "name": "lookup"})
+            await router.told_of_type("tool_result")
+            await router.hand_over({"type": "tool_call", "id": "2", "name": "broken"})
+            await router.told_of_type("tool_result")
+            assert lines.lines[1] == (
+                logging.WARNING,
+                "tool broken failed: no such order",
+            )
+
+            await asyncio.sleep(0.2)
+        finally:
+            running.cancel()
+            await asyncio.gather(running, return_exceptions=True)
+
+        summaries = [line for _, line in lines.lines if line.startswith("so far")]
+        assert len(summaries) == 1, "a quiet worker does not repeat its summary"
+        assert re.fullmatch(
+            r"so far handled 2 tool calls: [\d.]+ m?s average, [\d.]+ m?s p99, "
+            r"50% success rate, 1 error",
+            summaries[0],
+        )
+
+    async def test_a_tool_the_worker_does_not_run_is_logged_and_not_counted(
+        self, router: Router, app_logger: logging.Logger, lines: Lines
+    ):
+        client = stream.Client(url=router.url, customer_id="acme", log=app_logger)
+
+        @client.tools.register(description="Look up")
+        async def lookup() -> str:
+            return "found"
+
+        worker = stream.Dispatch(url=router.url, customer_id="acme")
+        worker.host(client)
+        running = asyncio.create_task(worker.run())
+        try:
+            await router.hand_over({"type": "tool_call", "id": "1", "name": "deploy"})
+            await router.told_of_type("tool_result")
+        finally:
+            running.cancel()
+            await asyncio.gather(running, return_exceptions=True)
+
+        assert lines.lines[1:] == [
+            (
+                logging.WARNING,
+                "the router sent a call of deploy, which this worker does not run",
+            )
+        ]
+
+    async def test_the_summary_is_written_once_more_as_the_worker_stops(
+        self, router: Router, app_logger: logging.Logger, lines: Lines
+    ):
+        client = stream.Client(url=router.url, customer_id="acme", log=app_logger)
+
+        @client.tools.register(description="Look up")
+        async def lookup() -> str:
+            return "found"
+
+        running = asyncio.create_task(client.run_dispatch())
+        try:
+            await router.hand_over({"type": "tool_call", "id": "1", "name": "lookup"})
+            await router.told_of_type("tool_result")
+        finally:
+            running.cancel()
+            await asyncio.gather(running, return_exceptions=True)
+
+        assert re.fullmatch(
+            r"so far handled 1 tool call: [\d.]+ m?s average, [\d.]+ m?s p99, "
+            r"100% success rate, 0 errors",
+            lines.lines[-1][1],
+        )
+
+    async def test_it_logs_nothing_once_the_clients_log_is_off(
+        self, router: Router, app_logger: logging.Logger, lines: Lines
+    ):
+        client = stream.Client(url=router.url, customer_id="acme", log=app_logger)
+        client.log = False
+
+        @client.tools.register(description="Fail")
+        async def broken() -> str:
+            raise RuntimeError("no such order")
+
+        running = asyncio.create_task(client.run_dispatch())
+        try:
+            await router.hand_over({"type": "tool_call", "id": "1", "name": "broken"})
+            await router.hand_over({"type": "tool_call", "id": "2", "name": "deploy"})
+            await router.told_of_type("tool_result")
+            await router.told_of_type("tool_result")
+        finally:
+            running.cancel()
+            await asyncio.gather(running, return_exceptions=True)
+
+        assert lines.lines == []
+
+    async def test_by_default_it_logs_to_the_tools_logger(
+        self, router: Router, caplog: pytest.LogCaptureFixture
+    ):
+        client = stream.Client(url=router.url, customer_id="acme")
+
+        @client.tools.register(description="Look up the weather")
+        async def weather_lookup(location: str) -> str:
+            return location
+
+        running = asyncio.create_task(client.run_dispatch())
+        try:
+            with caplog.at_level(logging.INFO, logger=stream.dispatch.TOOLS_LOGGER):
+                await router.told_of_type("host_tools")
+        finally:
+            running.cancel()
+            await asyncio.gather(running, return_exceptions=True)
+
+        assert (
+            stream.dispatch.TOOLS_LOGGER,
+            logging.INFO,
+            "running tool dispatch for tools: [weather_lookup]",
+        ) in caplog.record_tuples
+
+    @pytest.fixture
+    def tools_logger(self) -> Iterator[logging.Logger]:
+        """The tools logger as nothing has set it up, put back afterwards."""
+        log = logging.getLogger(stream.dispatch.TOOLS_LOGGER)
+        handlers, propagate, level = log.handlers, log.propagate, log.level
+        log.handlers = []
+        log.setLevel(logging.NOTSET)
+        yield log
+        log.handlers, log.propagate = handlers, propagate
+        log.setLevel(level)
+
+    def test_with_logging_not_configured_the_tools_logger_prints_to_stderr(
+        self, tools_logger: logging.Logger
+    ):
+        # A script that never configured logging would otherwise see nothing below WARNING.
+        # Not propagating stands in for a root logger with no handlers.
+        tools_logger.propagate = False
+
+        stream.dispatch._tools_logger()
+        stream.dispatch._tools_logger()
+
+        assert len(tools_logger.handlers) == 1
+        assert isinstance(tools_logger.handlers[0], logging.StreamHandler)
+        assert tools_logger.level == logging.INFO
+
+    def test_with_logging_configured_the_tools_logger_is_left_alone(
+        self, tools_logger: logging.Logger, caplog: pytest.LogCaptureFixture
+    ):
+        stream.dispatch._tools_logger()
+
+        assert tools_logger.handlers == []
+        assert tools_logger.level == logging.NOTSET
+
+    @pytest.mark.parametrize(
+        "durations, failures, read",
+        [
+            (
+                [42.0] * 9 + [180.0],
+                1,
+                "so far handled 10 tool calls: 56 ms average, 180 ms p99, "
+                "90% success rate, 1 error",
+            ),
+            (
+                [3.44],
+                0,
+                "so far handled 1 tool call: 3.4 ms average, 3.4 ms p99, "
+                "100% success rate, 0 errors",
+            ),
+            (
+                [1200.0, 1260.0],
+                2,
+                "so far handled 2 tool calls: 1.2 s average, 1.3 s p99, "
+                "0% success rate, 2 errors",
+            ),
+            (
+                [1250.0, 12.5],
+                0,
+                "so far handled 2 tool calls: 631 ms average, 1.3 s p99, "
+                "100% success rate, 0 errors",
+            ),
+            (
+                [10.0] * 999 + [20.5],
+                1,
+                "so far handled 1000 tool calls: 10 ms average, 10 ms p99, "
+                "99.9% success rate, 1 error",
+            ),
+        ],
+        ids=[
+            "mixed",
+            "one fast call",
+            "slow failures",
+            "halves round up",
+            "one failure in a thousand",
+        ],
+    )
+    def test_the_summary_reads(self, durations: list[float], failures: int, read: str):
+        stats = stream.dispatch._ToolCallStats()
+        for index, ms in enumerate(durations):
+            stats.add(ms, index < failures)
+
+        assert stats.summary() == read
+        assert stats.summary() is None, "nothing new since the last summary"
+
+    def test_the_p99_is_over_the_latest_thousand_calls(self):
+        stats = stream.dispatch._ToolCallStats()
+        for _ in range(20):
+            stats.add(5000.0, False)
+        for _ in range(1000):
+            stats.add(20.0, False)
+
+        summary = stats.summary()
+
+        assert summary is not None
+        assert ", 20 ms p99," in summary

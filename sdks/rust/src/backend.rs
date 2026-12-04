@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use sha2::Sha256;
 
 use crate::error::{Error, Result};
+use crate::logging::Logging;
 
 pub const URL_ENV: &str = "STREAM_ACCELERATION_URL";
 /// Holds this SDK to the hosted router in one region, such as `us-east4`.
@@ -187,6 +188,9 @@ pub struct ClientOptions {
     pub usage_categories: Vec<String>,
     /// The HTTP client to send with, for a caller that wants its own proxy or timeouts.
     pub http: Option<reqwest::Client>,
+    /// Where the client logs what its workers do: standard error unless set otherwise, and
+    /// nothing with [`Logging::Off`].
+    pub logging: Logging,
 }
 
 #[derive(Debug, Clone)]
