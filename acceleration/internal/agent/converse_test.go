@@ -1595,8 +1595,9 @@ func (s *ConverseSuite) hearings() []Hearing {
 	return kept
 }
 
-// lastHearing is the newest Hearing reported, or an empty one while none has been. The emitter hands
-// events to the watcher asynchronously, so a check that polls for one must not assume it is there.
+// lastHearing is the newest Hearing the watcher has recorded, or an empty one while there is none. The
+// emitter queues each Hearing, and the suite's goroutine copies it into s.events a moment later, so a
+// check that polls can run before the first one arrives.
 func (s *ConverseSuite) lastHearing() Hearing {
 	hearings := s.hearings()
 	if len(hearings) == 0 {
