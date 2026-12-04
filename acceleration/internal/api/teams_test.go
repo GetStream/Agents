@@ -882,7 +882,7 @@ func (s *AgentTeamsSuite) TestARefusedRelayedAttachLeavesNothingPending() {
 	s.teamsLapse(s.router)
 	asked, watcher, bus := s.teamReads(), s.utils.uuid(), s.router.relayed.bus
 
-	s.Require().NoError(bus.Publish(s.T().Context(), bus.Commands(), relay.Request{
+	s.Require().NoError(bus.Publish(s.T().Context(), bus.CommandChannel(), relay.Request{
 		Type: relay.Attach, Node: "gone-" + s.utils.uuid(), Session: opened.Id, Watcher: watcher,
 		Owner: relay.Owner{CustomerID: s.customerID(), UserID: anya.userID, Kind: string(auth.KindAuthenticated)},
 	}))
@@ -1084,7 +1084,7 @@ func (s *AgentTeamsSuite) detachOf(id string) <-chan struct{} {
 	detached := make(chan struct{})
 	var once sync.Once
 	bus := s.router.relayed.bus
-	_, err := bus.Subscribe(s.T().Context(), bus.Commands(), func(payload []byte) {
+	_, err := bus.Subscribe(s.T().Context(), bus.CommandChannel(), func(payload []byte) {
 		var request relay.Request
 		if json.Unmarshal(payload, &request) == nil && request.Type == relay.Detach && request.Session == id {
 			once.Do(func() { close(detached) })

@@ -1,0 +1,120 @@
+package floorcheck
+
+import (
+	"math"
+
+	"github.com/GetStream/Vision-Agents/performance_benchmark/internal/rtc/audio"
+)
+
+const (
+	// FrameSamples is 20 ms at 16 kHz mono.
+	FrameSamples = audio.Rate / 50
+	// DefaultNoiseDB is a realistic quiet microphone floor (-68 dBFS), avoiding exact digital zeros.
+	DefaultNoiseDB = -68.0
+	// DefaultEchoDelayMs is a typical speakerphone acoustic roundtrip delay.
+	DefaultEchoDelayMs = 60
+)
+
+// AcousticMixer applies deterministic gain, background noise floor, and speakerphone
+// acoustic echo to outgoing caller PCM frames.
+type AcousticMixer struct {
+	noiseState uint32
+	acoustics  Acoustics
+	echoBuf    [][]int16
+}
+
+// NewAcousticMixer creates a deterministic mixer initialized with a fixed seed.
+func NewAcousticMixer() *AcousticMixer {
+	return &AcousticMixer{noiseState: 1}
+}
+
+// SetAcoustics updates the active acoustic environment for subsequent frames.
+func (m *AcousticMixer) SetAcoustics(a Acoustics) {
+	m.acoustics = a
+	if a.EchoDB == 0 {
+		m.echoBuf = nil
+	}
+}
+
+// Mix produces one 20 ms outgoing caller PCM frame by combining dry caller samples
+// (may be nil for silence) with gain, background noise, and delayed agent echo.
+func (m *AcousticMixer) Mix(caller []int16) []int16 {
+	noiseDB := m.acoustics.NoiseDB
+	if noiseDB == 0 {
+		noiseDB = DefaultNoiseDB
+	}
+	noiseAmp := dbToLinear(noiseDB) * 32767.0
+	callerGain := dbToLinear(m.acoustics.GainDB)
+
+	out := make([]int16, FrameSamples)
+	for i := range FrameSamples {
+		m.noiseState = m.noiseState*1664525 + 1013904223
+		u := (float64(m.noiseState>>16)/65535.0)*2.0 - 1.0
+		v := u * noiseAmp
+		if i < len(caller) {
+			v += float64(caller[i]) * callerGain
+		}
+		out[i] = clamp16(v)
+	}
+
+	if m.acoustics.EchoDB < 0 {
+		delayFrames := max(m.acoustics.EchoDelayMs, DefaultEchoDelayMs) / 20
+		if delayFrames < 1 {
+			delayFrames = 1
+		}
+		if len(m.echoBuf) >= delayFrames {
+			delayed := m.echoBuf[0]
+			echoGain := dbToLinear(m.acoustics.EchoDB)
+			for i := range FrameSamples {
+				if i < len(delayed) {
+					out[i] = clamp16(float64(out[i]) + float64(delayed[i])*echoGain)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// FeedAgent records the latest 20 ms inbound agent frame for speakerphone echo feedback.
+func (m *AcousticMixer) FeedAgent(agentFrame []int16) {
+	if m.acoustics.EchoDB >= 0 {
+		return
+	}
+	delayFrames := max(m.acoustics.EchoDelayMs, DefaultEchoDelayMs) / 20
+	if delayFrames < 1 {
+		delayFrames = 1
+	}
+	cp := make([]int16, FrameSamples)
+	copy(cp, agentFrame)
+	m.echoBuf = append(m.echoBuf, cp)
+	if len(m.echoBuf) > delayFrames {
+		m.echoBuf = m.echoBuf[len(m.echoBuf)-delayFrames:]
+	}
+}
+
+func dbToLinear(db float64) float64 {
+	return math.Pow(10, db/20.0)
+}
+
+func clamp16(v float64) int16 {
+	if v > 32767 {
+		return 32767
+	}
+	if v < -32768 {
+		return -32768
+	}
+	return int16(v)
+}
+
+// FrameRMS returns the normalized root-mean-square amplitude in [0, 1].
+func FrameRMS(samples []int16) float64 {
+	if len(samples) == 0 {
+		return 0
+	}
+	var sum float64
+	for _, s := range samples {
+		f := float64(s) / 32768.0
+		sum += f * f
+	}
+	return math.Sqrt(sum / float64(len(samples)))
+}

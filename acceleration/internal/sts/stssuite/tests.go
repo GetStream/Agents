@@ -76,12 +76,13 @@ func (s *Suite) TestTheModelHearsTheCallerAndAnswersInItsOwnVoice() {
 
 // TestTheWorkIsBilled: a reply says what it cost in tokens, in and out, where the model is
 // billed by the token, and a model billed by the session's seconds says how long it was open
-// once it closes. A model priced on the caller's audio alone is billed on the router's count.
+// once it closes. A model billed by the audio the vendor counts says how much on each reply.
+// A model priced on the caller's audio alone is billed on the router's count.
 func (s *Suite) TestTheWorkIsBilled() {
 	provider := s.Started(Ask{Instructions: briefly})
 	defer s.Hangup(provider)
 	capabilities := provider.Capabilities()
-	if !capabilities.Usage && !capabilities.SessionBilled {
+	if !capabilities.Usage && !capabilities.SessionBilled && !capabilities.BilledAudio {
 		s.T().Skip("priced on the caller's audio, which the router counts")
 	}
 

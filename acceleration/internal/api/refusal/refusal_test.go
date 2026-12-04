@@ -170,7 +170,6 @@ func (s *RefusalSuite) TestACallersMistakeIsAnsweredInItsOwnWords() {
 		{session.ErrMemoryRegion, "session: memory is kept in region us only, so a session in another region cannot remember"},
 		{streamapp.ErrStreamAppMoved, "streamapp: this was written in another Stream app"},
 		{streamapp.ErrReadOnly, "streamapp: this is kept in the shared app and can only be read"},
-		{agent.ErrNoVideo, "agent: the call's Stream app has no video"},
 		{conversation.ErrResponseRunning, "a response is already running"},
 		{conversation.ErrCommandNotFound, "command not found"},
 		{sts.ErrNoText, "sts: this model does not take typed turns"},
@@ -185,6 +184,18 @@ func (s *RefusalSuite) TestACallersMistakeIsAnsweredInItsOwnWords() {
 		s.True(session.CallerMistake(row.err), row.message)
 		s.answers(RefusedRequest(fmt.Errorf("outer: %w", row.err)), 400, "invalid_request", "invalid_request", "outer: "+row.message, "")
 	}
+}
+
+func (s *RefusalSuite) TestAJoinWhenStreamVideoIsNotEnabledGetsAFixedMessage() {
+	joined := fmt.Errorf(`agent: join edge: streamedge: join default:call-1: join call default:call-1: `+
+		`code: , message: JoinCall failed with error: "video is not enabled on this server": %w`, agent.ErrNoVideo)
+
+	var refused apierr.APIError
+	s.Require().ErrorAs(RefusedRequest(joined), &refused)
+	s.Equal(http.StatusBadRequest, refused.GetStatus())
+	s.Equal("invalid_request", refused.Code)
+	s.Equal("Stream Video is not enabled for the Stream app of the call", refused.Message)
+	s.True(session.CallerMistake(joined), "it is still a mistake of the caller")
 }
 
 // The text of any other error can name the database, so it goes on unchanged to be answered as a 500.

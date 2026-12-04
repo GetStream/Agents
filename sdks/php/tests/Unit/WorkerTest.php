@@ -19,12 +19,15 @@ use GetStream\VisionAgents\Inbound\InboundImage;
 use GetStream\VisionAgents\Inbound\InboundMessage;
 use GetStream\VisionAgents\Json;
 use GetStream\VisionAgents\Session;
+use GetStream\VisionAgents\StderrLogger;
+use GetStream\VisionAgents\Tests\Support\Lines;
 use GetStream\VisionAgents\Tests\Support\LocalRouter;
 use GetStream\VisionAgents\Tests\Support\LocalSocketServer;
 use GetStream\VisionAgents\Tests\Support\Rows;
 use GetStream\VisionAgents\Worker\Dispatch;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Psr\Log\NullLogger;
 use RuntimeException;
 
 use function Amp\delay;
@@ -392,6 +395,97 @@ final class WorkerTest extends TestCase
         self::assertTrue($declared['every_agent']);
         self::assertSame(['weather_lookup'], array_map(static fn (array $tool): mixed => $tool['name'], Json::objects($declared, 'tools')));
         self::assertSame([['type' => 'tool_result', 'tool_call_id' => 't1', 'id' => 't1', 'output' => 'sunny']], $server->sent('tool_result'));
+    }
+
+    public function testDispatchLogsTheToolsItRunsAToolThatFailsAndHowItsCallsWent(): void
+    {
+        $server = $this->serve(static function (WebsocketClient $socket, LocalSocketServer $server): void {
+            LocalSocketServer::send($socket, ['type' => 'ready', 'worker_id' => 'w-1']);
+            $server->next($socket);
+            LocalSocketServer::send($socket, ['type' => 'tool_call', 'id' => 't1', 'session_id' => 'ses_1', 'name' => 'lookup', 'arguments' => '{}']);
+            LocalSocketServer::send($socket, ['type' => 'tool_call', 'id' => 't2', 'session_id' => 'ses_1', 'name' => 'broken', 'arguments' => '{}']);
+            LocalSocketServer::send($socket, ['type' => 'tool_call', 'id' => 't3', 'session_id' => 'ses_1', 'name' => 'read_source', 'arguments' => '{}']);
+            while (count($server->sent('tool_result')) < 3 && $server->next($socket) !== null) {
+            }
+            // Long enough for several summaries, of which a quiet worker writes only the first.
+            delay(0.3);
+            $socket->close();
+        });
+        $logger = new Lines();
+        $client = $server->client($logger);
+        $client->tools
+            ->register('lookup', 'Look up', [], static fn (array $args): string => 'found')
+            ->register('broken', 'Fail', [], static fn (array $args): string => throw new RuntimeException('no such order'));
+
+        (new Dispatch(client: $client, logEvery: 0.05))->host($client)->run();
+
+        self::assertCount(4, $logger->lines);
+        self::assertSame('info: running tool dispatch for tools: [lookup, broken]', $logger->lines[0]);
+        // A hosted call runs in its own fiber, so its failure may be logged after the call behind it.
+        self::assertEqualsCanonicalizing([
+            'warning: tool broken failed: no such order',
+            'warning: the router sent a call of read_source, which this worker does not run',
+        ], array_slice($logger->lines, 1, 2));
+        self::assertMatchesRegularExpression(
+            '/^info: so far handled 2 tool calls: \d+(\.\d)? m?s average, \d+(\.\d)? m?s p99, 50% success rate, 1 error$/',
+            $logger->lines[3],
+        );
+    }
+
+    public function testDispatchSumsUpItsCallsOnTheWayOut(): void
+    {
+        $server = $this->serve(static function (WebsocketClient $socket, LocalSocketServer $server): void {
+            LocalSocketServer::send($socket, ['type' => 'tool_call', 'id' => 't1', 'session_id' => 'ses_1', 'name' => 'lookup', 'arguments' => '{}']);
+            while ($server->sent('tool_result') === [] && $server->next($socket) !== null) {
+            }
+            $socket->close();
+        });
+        $logger = new Lines();
+        $client = $server->client($logger);
+        $client->tools->register('lookup', 'Look up', [], static fn (array $args): string => 'found');
+
+        $client->runDispatch();
+
+        self::assertSame('info: running tool dispatch for tools: [lookup]', $logger->lines[0]);
+        self::assertMatchesRegularExpression('/^info: so far handled 1 tool call: [\d.]+ ms average, [\d.]+ ms p99, 100% success rate, 0 errors$/', $logger->lines[1]);
+        self::assertCount(2, $logger->lines);
+    }
+
+    public function testAClientLogsToStandardErrorUntilToldOtherwiseAndKeepsItsLoggerWhenDerived(): void
+    {
+        self::assertInstanceOf(StderrLogger::class, (new Client(new Backend(url: 'http://127.0.0.1:1', customerId: 'examples')))->logger);
+
+        $quiet = new NullLogger();
+        $client = new Client(new Backend(url: 'http://127.0.0.1:1', apiKey: 'key', apiSecret: 'secret'), logger: $quiet);
+        self::assertSame($quiet, $client->asUser('ana', 'token')->logger);
+
+        $stream = fopen('php://memory', 'w+');
+        self::assertNotFalse($stream);
+        (new StderrLogger($stream))->info('running tool dispatch for tools: [{first}, other]', ['first' => 'weather_lookup']);
+        rewind($stream);
+        self::assertSame("[stream-agents] running tool dispatch for tools: [weather_lookup, other]\n", stream_get_contents($stream));
+    }
+
+    public function testDispatchLogsNothingWhenTheClientsLoggingIsOff(): void
+    {
+        $server = $this->serve(static function (WebsocketClient $socket, LocalSocketServer $server): void {
+            LocalSocketServer::send($socket, ['type' => 'tool_call', 'id' => 't1', 'session_id' => 'ses_1', 'name' => 'broken', 'arguments' => '{}']);
+            LocalSocketServer::send($socket, ['type' => 'tool_call', 'id' => 't2', 'session_id' => 'ses_1', 'name' => 'read_source', 'arguments' => '{}']);
+            while (count($server->sent('tool_result')) < 2 && $server->next($socket) !== null) {
+            }
+            delay(0.1);
+            $socket->close();
+        });
+        $logger = new Lines();
+        $client = $server->client($logger);
+        $client->tools->register('broken', 'Fail', [], static fn (array $args): string => throw new RuntimeException('no such order'));
+        // What a worker logs is its own client's to decide, whoever's tools it hosts.
+        $quiet = new Client($client->backend, logger: new NullLogger());
+
+        (new Dispatch(client: $quiet, logEvery: 0.02))->host($client)->run();
+
+        self::assertCount(2, $server->sent('tool_result'));
+        self::assertSame([], $logger->lines);
     }
 
     public function testDispatchNeedsAHandlerOrHostedTools(): void

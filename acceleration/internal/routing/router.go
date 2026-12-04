@@ -1065,6 +1065,9 @@ func (r *Router[P]) resolveFor(ctx context.Context, customerID, target string, l
 // model has a shortcut for that; a priority list means the order is the point, and the
 // most an unavailable provider earns is a place at the back.
 func (r *Router[P]) resolveChain(ctx context.Context, request Request) ([]Candidate, error) {
+	if err := CheckPriorityList(request.Providers); err != nil {
+		return nil, err
+	}
 	var chain []Candidate
 	var refusals []error
 
@@ -1102,6 +1105,20 @@ func (r *Router[P]) resolveChain(ctx context.Context, request Request) ([]Candid
 
 	demote(chain)
 	return chain, nil
+}
+
+// MaxPriorityList is the most entries a priority list may have. Every entry is looked up before
+// anything is routed, so the list needs a limit. An agent config allows 5 fallbacks, and 16 leaves
+// room for any list a caller really writes.
+const MaxPriorityList = 16
+
+// CheckPriorityList refuses a priority list with more than MaxPriorityList entries. The error is
+// Refused because the caller can fix it, so the API answers it with a 400.
+func CheckPriorityList(providers []string) error {
+	if len(providers) <= MaxPriorityList {
+		return nil
+	}
+	return stack.Wrap(Refused(fmt.Errorf("providers has %d entries: send at most %d", len(providers), MaxPriorityList)))
 }
 
 // resolveEntry is Resolve, plus the bare vendor name only a priority list may hold.

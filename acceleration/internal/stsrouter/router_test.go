@@ -9,11 +9,15 @@ import (
 
 	"github.com/stretchr/testify/suite"
 
+	"github.com/gorilla/websocket"
+
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sts"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 )
 
 // stubSTS stands in for a real provider so a session can be driven without credentials.
@@ -67,6 +71,15 @@ func (s *stubSTS) Provider() string               { return "stub" }
 func (s *stubSTS) Model() string                  { return "stub-model" }
 func (s *stubSTS) SampleRate() int                { return 24_000 }
 func (s *stubSTS) Capabilities() sts.Capabilities { return s.capabilities }
+
+// toolFreeSTS is a stubSTS that can be asked for a reply that calls no tool.
+type toolFreeSTS struct{ *stubSTS }
+
+func (s toolFreeSTS) AnswersWithoutTools() bool { return true }
+func (s toolFreeSTS) AnswerWithoutTools(callID, output string, _ error) error {
+	s.answers = append(s.answers, callID+"="+output+" (no tools)")
+	return nil
+}
 
 type STSRouterSuite struct {
 	suite.Suite
@@ -637,6 +650,23 @@ func (s *STSRouterSuite) TestTheSessionForwardsWhatItIsAskedTo() {
 	s.True(session.Capabilities().Tools)
 }
 
+func (s *STSRouterSuite) TestTheSessionAsksForAReplyWithoutToolsOnlyOfAModelThatTakesIt() {
+	plain, provider := s.newSession()
+	recorder := routing.NewRecorder(routing.STS, nil, nil, nil, slog.Default())
+	s.T().Cleanup(recorder.Close)
+	toolFree := toolFreeSTS{newStubSTS()}
+	session := newSession(context.Background(), toolFree, routing.ProviderConfig{Provider: "stub", Model: "stub-model"},
+		routing.Owner{CustomerID: "acme"}, recorder, recorder.For(routing.LLM), nil)
+	s.T().Cleanup(func() { _ = session.Close() })
+
+	s.False(plain.AnswersWithoutTools())
+	s.ErrorIs(plain.AnswerWithoutTools("call_1", "done", nil), sts.ErrNoToolChoice)
+	s.Empty(provider.answers)
+	s.True(session.AnswersWithoutTools())
+	s.Require().NoError(session.AnswerWithoutTools("call_1", "done", nil))
+	s.Equal([]string{"call_1=done (no tools)"}, toolFree.answers)
+}
+
 func (s *STSRouterSuite) TestDuplicateCompletionsLeaveTheNextTurnsAudioUnbilled() {
 	session, _ := s.newSession()
 	complete := sts.ResponseComplete{ResponseID: "r1", Generation: 1}
@@ -694,3 +724,101 @@ func (s *STSRouterSuite) TestABackendModelOverwriteReachesOpenAIsLiveModelPastTh
 	s.Equal("gpt-live-1", session.Model())
 	s.Equal([]string{"openai/gpt-realtime-2.1", "openai/gpt-realtime-2", "openai/gpt-live-1"}, built)
 }
+
+func (s *STSRouterSuite) TestSessionDropsStaleOutputTranscriptsAndSynthesizesClosingOutput() {
+	session, provider := s.newSession()
+
+	// Generation 1 gets interrupted; late output transcripts from generation 1 must drop.
+	provider.emitter.Send(sts.ResponseStarted{ResponseID: "r1", Generation: 1, At: time.Now()})
+	provider.emitter.Send(sts.OutputTranscript{ResponseID: "r1", Generation: 1, Mode: stt.ModeDelta, Text: "Cut "})
+	s.Eventually(func() bool { return len(session.Events()) == 2 }, time.Second, 10*time.Millisecond)
+	s.Require().NoError(session.Interrupt(0))
+	provider.emitter.Send(sts.OutputTranscript{ResponseID: "r1", Generation: 1, Mode: stt.ModeDelta, Text: "off tail"})
+	provider.emitter.Send(sts.ResponseComplete{ResponseID: "r1", Generation: 1, Interrupted: true})
+
+	// Generation 2 streams deltas only (like Gemini / GPT-Live); session must synthesize closing ModeFinal and ResponseComplete.Text.
+	provider.emitter.Send(sts.ResponseStarted{ResponseID: "r2", Generation: 2, At: time.Now()})
+	provider.emitter.Send(sts.OutputTranscript{ResponseID: "r2", Generation: 2, Mode: stt.ModeDelta, Text: "Fresh "})
+	provider.emitter.Send(sts.OutputTranscript{ResponseID: "r2", Generation: 2, Mode: stt.ModeDelta, Text: "answer."})
+	provider.emitter.Send(sts.ResponseComplete{ResponseID: "r2", Generation: 2})
+	s.Require().NoError(session.Close())
+
+	var r1Out []sts.OutputTranscript
+	var r2Out []sts.OutputTranscript
+	var r2Complete sts.ResponseComplete
+	for _, ev := range s.drain(session) {
+		switch typed := ev.(type) {
+		case sts.OutputTranscript:
+			if typed.ResponseID == "r1" {
+				r1Out = append(r1Out, typed)
+			} else if typed.ResponseID == "r2" {
+				r2Out = append(r2Out, typed)
+			}
+		case sts.ResponseComplete:
+			if typed.ResponseID == "r2" {
+				r2Complete = typed
+			}
+		}
+	}
+	for _, out := range r1Out {
+		s.NotEqual("off tail", out.Text, "stale output transcript after Interrupt must be dropped")
+	}
+	s.Require().Len(r2Out, 3)
+	s.Equal(stt.ModeFinal, r2Out[2].Mode)
+	s.Equal("Fresh answer.", r2Out[2].Snapshot)
+	s.True(r2Out[2].GroupClosed)
+	s.Equal("Fresh answer.", r2Complete.Text)
+}
+
+func (s *STSRouterSuite) TestSessionBilledLeaseDoesNotDoubleReserveAudioMs() {
+	sessionBilled := leaseFor(sts.Capabilities{SessionBilled: true})
+	s.EqualValues(60, sessionBilled[pricing.SessionSeconds])
+	s.Zero(sessionBilled[pricing.AudioMs], "session-billed models must not reserve AudioMs alongside SessionSeconds")
+}
+
+func (s *STSRouterSuite) TestSTSVendorRatesCoverQwenAudioAndOpenAITranscribers() {
+	cfg, err := routing.DefaultConfig()
+	s.Require().NoError(err)
+	listed, err := routing.Prices(cfg, slog.New(slog.DiscardHandler))
+	s.Require().NoError(err)
+	vendor, err := pricing.NewList("vendor", pricing.AllAtCost(listed.Entries()), slog.New(slog.DiscardHandler))
+	s.Require().NoError(err)
+
+	qwenQuote := vendor.Quote(pricing.Item{Modality: string(routing.STS), Provider: "qwen", Model: "qwen-audio-3.1-realtime-plus", Region: pricing.RegionUS}, pricing.Quantities{pricing.AudioMs: 60_000})
+	s.True(qwenQuote.Rated, "qwen-audio-3.1-realtime-plus must rate AudioMs so turns do not bill $0")
+	s.Positive(qwenQuote.CostMicros)
+
+	miniAudio := vendor.Quote(pricing.Item{Modality: string(routing.STS), Provider: "openai", Model: "gpt-4o-mini-transcribe", Region: pricing.RegionUS}, pricing.Quantities{pricing.InputAudioTokens: 1_000_000})
+	s.EqualValues(3_000_000, miniAudio.CostMicros, "gpt-4o-mini-transcribe audio tokens must bill at $3/M, not the $1.25/M text rate")
+}
+
+func (s *STSRouterSuite) TestSessionSuppressesTranscriptsWhenExplicitlyDisabled() {
+	provider := newStubSTS()
+	config := routing.ProviderConfig{Provider: "stub", Model: "stub-sts"}
+	recorder := routing.NewRecorder(routing.STS, nil, nil, nil, nil)
+	session := newSessionWithSuppression(s.ctx, provider, config, routing.Owner{CustomerID: "acme"}, recorder, recorder.For(routing.LLM), nil, true, true)
+
+	provider.emitter.Send(sts.InputTranscript{Participant: sts.Participant{ID: "caller"}, Mode: stt.ModeFinal, Text: "hidden"})
+	provider.emitter.Send(sts.ResponseStarted{ResponseID: "r1", Generation: 1, At: time.Now()})
+	provider.emitter.Send(sts.OutputTranscript{ResponseID: "r1", Generation: 1, Mode: stt.ModeDelta, Text: "hidden reply"})
+	provider.emitter.Send(sts.ResponseComplete{ResponseID: "r1", Generation: 1})
+	s.Require().NoError(session.Close())
+
+	for _, ev := range s.drain(session) {
+		_, isIn := ev.(sts.InputTranscript)
+		_, isOut := ev.(sts.OutputTranscript)
+		s.False(isIn, "input transcripts must be suppressed when explicitly disabled")
+		s.False(isOut, "output transcripts must be suppressed when explicitly disabled")
+	}
+}
+
+func (s *STSRouterSuite) TestTransportDropIsNotRecordedAsFatalWhileVendorRefusalIs() {
+	s.True(transportDrop(sts.Error{Context: "read", Err: &websocket.CloseError{Code: websocket.CloseAbnormalClosure}, Fatal: true}))
+	s.True(transportDrop(sts.Error{Context: "read", Err: &websocket.CloseError{Code: websocket.CloseInternalServerErr}, Fatal: true}))
+	s.False(transportDrop(sts.Error{Context: "read", Err: &websocket.CloseError{Code: websocket.ClosePolicyViolation}, Fatal: true}))
+	s.False(transportDrop(sts.Error{Context: "read", Err: &websocket.CloseError{Code: 4503}, Fatal: true}))
+	s.False(transportDrop(sts.Error{Context: "resume", Err: &websocket.CloseError{Code: websocket.CloseAbnormalClosure}, Fatal: true}))
+}
+
+
+

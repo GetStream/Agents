@@ -20,6 +20,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
 
@@ -60,7 +61,7 @@ type Toolset struct {
 	client *http.Client
 	// endpoint is the source's base URL, which each tool's path is appended to.
 	endpoint string
-	// headers are the manifest's sources[].headers, set on every request.
+	// headers are the manifest's tool_sources[].headers, set on every request.
 	headers map[string]string
 	// timeout bounds one call; zero leaves it to the caller's context.
 	timeout time.Duration
@@ -143,7 +144,7 @@ func (t *Toolset) Call(ctx context.Context, call llm.ToolCall) (core.Result, err
 	}
 	// A body past the cap is cut at it, back to the start of the rune the cut falls in, so text
 	// cut inside a rune is still text.
-	body := core.CutAtRune(string(read), maxResponseBytes)
+	body := quote.CutAtRune(string(read), maxResponseBytes)
 	text := nonText
 	if utf8.ValidString(body) {
 		text = body

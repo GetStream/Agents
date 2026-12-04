@@ -1,0 +1,138 @@
+package floorcheck
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/GetStream/Vision-Agents/performance_benchmark/internal/rtc/audio"
+)
+
+// DefaultVoices maps logical voice aliases used in scenario YAML to ElevenLabs voice IDs.
+var DefaultVoices = map[string]string{
+	"caller_male":   "JBFqnCBsd6RMkjVDRZzb", // George
+	"caller_female": "EXAVITQu4vr4xnSDxMaL", // Sarah
+	"bg_female":     "EXAVITQu4vr4xnSDxMaL", // Sarah (second person in room)
+	"bg_male":       "TX3LPaxmHKxFdv7VOQHJ", // Liam (second person in room)
+}
+
+// ClipCache resolves spoken text or WAV file references into deterministic 16 kHz mono PCM.
+// Synthesized clips are content-addressed by sha256(model + voice + text) on disk so every
+// subsequent run replays bit-identical audio without hitting TTS APIs again.
+type ClipCache struct {
+	Dir        string
+	APIKey     string
+	ModelID    string
+	HTTPClient *http.Client
+}
+
+// NewClipCache returns a ClipCache backed by dir.
+func NewClipCache(dir, elevenLabsAPIKey string) *ClipCache {
+	return &ClipCache{
+		Dir:        dir,
+		APIKey:     elevenLabsAPIKey,
+		ModelID:    "eleven_v3",
+		HTTPClient: &http.Client{Timeout: 30 * time.Second},
+	}
+}
+
+// CacheKey returns the deterministic filename key for a voice + text pair.
+func (c *ClipCache) CacheKey(voice, text string) string {
+	voiceID := resolveVoiceID(voice)
+	model := c.ModelID
+	if model == "" {
+		model = "eleven_v3"
+	}
+	sum := sha256.Sum256([]byte(model + "\x00" + voiceID + "\x00" + text))
+	return hex.EncodeToString(sum[:12]) + ".wav"
+}
+
+// Load returns 16 kHz mono PCM samples for either a pre-recorded clipFile or synthesized text.
+func (c *ClipCache) Load(ctx context.Context, clipFile, voice, text string) ([]int16, error) {
+	if clipFile != "" {
+		pcm, err := audio.ReadWAV(clipFile)
+		if err != nil {
+			return nil, fmt.Errorf("read clip %s: %w", clipFile, err)
+		}
+		if pcm.Rate != audio.Rate {
+			pcm = audio.Resample(pcm, audio.Rate)
+		}
+		return pcm.Samples, nil
+	}
+	if err := os.MkdirAll(c.Dir, 0o755); err != nil {
+		return nil, err
+	}
+	cachedPath := filepath.Join(c.Dir, c.CacheKey(voice, text))
+	if pcm, err := audio.ReadWAV(cachedPath); err == nil {
+		if pcm.Rate != audio.Rate {
+			pcm = audio.Resample(pcm, audio.Rate)
+		}
+		return pcm.Samples, nil
+	}
+	if c.APIKey == "" {
+		return nil, fmt.Errorf("clip not in cache (%s) and ELEVENLABS_API_KEY is not set for %q", cachedPath, text)
+	}
+	samples, err := c.synthesizeElevenLabs(ctx, resolveVoiceID(voice), text)
+	if err != nil {
+		return nil, err
+	}
+	if err := audio.WriteWAV(cachedPath, audio.PCM{Rate: audio.Rate, Samples: samples}); err != nil {
+		return nil, fmt.Errorf("write cached clip %s: %w", cachedPath, err)
+	}
+	return samples, nil
+}
+
+func (c *ClipCache) synthesizeElevenLabs(ctx context.Context, voiceID, text string) ([]int16, error) {
+	model := c.ModelID
+	if model == "" {
+		model = "eleven_v3"
+	}
+	body, err := json.Marshal(map[string]string{
+		"text":     text,
+		"model_id": model,
+	})
+	if err != nil {
+		return nil, err
+	}
+	url := fmt.Sprintf("https://api.elevenlabs.io/v1/text-to-speech/%s?output_format=pcm_16000", voiceID)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("xi-api-key", c.APIKey)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.HTTPClient.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("elevenlabs synthesize %q: %w", text, ctx.Err())
+		}
+		return nil, fmt.Errorf("elevenlabs synthesize %q: http request failed", text)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("elevenlabs synthesize %q: HTTP status %d", text, resp.StatusCode)
+	}
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("elevenlabs synthesize %q: failed to read audio response", text)
+	}
+	return audio.FromPCM16LE(raw, audio.Rate).Samples, nil
+}
+
+func resolveVoiceID(voice string) string {
+	if voice == "" {
+		return DefaultVoices["caller_male"]
+	}
+	if id, ok := DefaultVoices[voice]; ok {
+		return id
+	}
+	return voice
+}

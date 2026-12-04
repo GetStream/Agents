@@ -22,6 +22,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/simulations"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/apispec"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 )
 
 const specDescription = `Routes speech-to-text and text-to-speech traffic across providers and reports what it cost. Every path is scoped by modality, so the same provider serving two modalities is reported on separately. Who the caller is depends on ROUTER_AUTH_MODE: ` + "`api_key`" + `, the default, wants an API key and a token signed with its secret; ` + "`proxy`" + ` believes the X-Stream- headers something in front of the router set; ` + "`noauth`" + ` reads a trusted X-Customer-Id header and takes every caller for that customer's own backend.
@@ -240,15 +241,10 @@ func withoutRefusedValues(errs []error) []error {
 	return kept
 }
 
-// refusedValueLimit is the longest refused value an error repeats. A body that is not JSON
-// at all is refused as one string, and an upload's is megabytes of a customer's document
-// that would go back in the answer and into the request log.
-const refusedValueLimit = 200
-
 // long reports whether a refused value is text too long to repeat.
 func long(value any) bool {
 	text, ok := value.(string)
-	return ok && len(text) > refusedValueLimit
+	return ok && len(text) > quote.Limit
 }
 
 // scalar reports whether a value is one thing rather than an object or a list of them.
@@ -332,8 +328,8 @@ func (s *Server) newAPI(router chi.Router) huma.API {
 	api := humabind.New(humachi.New(router, config), validators...)
 	// First, so a request its next middleware refuses still names its operation.
 	api.UseMiddleware(nameHumaOperation)
-	api.UseMiddleware(s.requireStaffKey(api))
-	api.UseMiddleware(requireCustomer(api))
+	api.UseMiddleware(s.requireStaffKey())
+	api.UseMiddleware(requireCustomer())
 	s.registerHealth(api)
 	s.registerPolicies(api)
 	s.registerUserPolicies(api)
@@ -423,7 +419,7 @@ func (s *Server) simulationDeps() simulations.Deps {
 // requireCustomer answers a request nobody authenticated with a 401 before its input is
 // read, so a caller with no credential is told that rather than what is wrong with its body.
 // An operation declaring no security at all is reached before there is a caller to ask for.
-func requireCustomer(api huma.API) func(huma.Context, func(huma.Context)) {
+func requireCustomer() func(huma.Context, func(huma.Context)) {
 	return func(ctx huma.Context, next func(huma.Context)) {
 		// A staff operation is answered for no customer: requireStaffKey let it through.
 		public := ctx.Operation().Security != nil && len(ctx.Operation().Security) == 0 || staffOperation(ctx.Operation())
@@ -590,14 +586,4 @@ func tidy(value any) any {
 		return float
 	}
 	return value
-}
-
-// object returns the mapping under key, adding an empty one when there is none.
-func object(parent map[string]any, key string) map[string]any {
-	if child, ok := parent[key].(map[string]any); ok {
-		return child
-	}
-	child := map[string]any{}
-	parent[key] = child
-	return child
 }

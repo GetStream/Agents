@@ -768,7 +768,7 @@ func connectorCollision(connectors, others, own []harness.Tool) error {
 // sourceKinds are the kinds of tool source a manifest lists, each once, in its order.
 func sourceKinds(m core.ResolvedManifest) []string {
 	var kinds []string
-	for _, rule := range m.Sources {
+	for _, rule := range m.ToolSources {
 		if !slices.Contains(kinds, rule.Kind) {
 			kinds = append(kinds, rule.Kind)
 		}

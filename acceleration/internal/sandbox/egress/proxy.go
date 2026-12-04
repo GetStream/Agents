@@ -66,6 +66,15 @@ const (
 	// (https://nginx.org/en/docs/http/ngx_http_core_module.html#client_body_timeout). A body whose bytes keep coming
 	// keeps going, however long it takes.
 	bodyTimeout = 60 * time.Second
+	// bodyRate and bodyGrace cut off a request body in a grant's tunnel that arrives slower than 240 bytes a second
+	// once its first 5 s have passed, even when each of its bytes comes within bodyTimeout. These are the defaults of
+	// Kestrel's MinRequestBodyDataRate
+	// (https://learn.microsoft.com/en-us/dotnet/api/microsoft.aspnetcore.server.kestrel.core.kestrelserverlimits.minrequestbodydatarate).
+	// Kestrel gives the grace so that a body can start slowly under TCP slow start, and it also answers 408. A body
+	// that sends faster than the rate saves the extra time for a later pause, up to bodyTimeout, so a short pause in a
+	// steady upload is not cut, and a body that once ran fast cannot trickle for long after it.
+	bodyRate  = 240
+	bodyGrace = 5 * time.Second
 	// sendTimeout closes a grant's tunnel when a write of the answer waits this long with the sandbox taking none of its
 	// bytes: nginx's send_timeout default, which closes the connection when the client takes nothing for that long, not
 	// when the whole answer takes longer (https://nginx.org/en/docs/http/ngx_http_core_module.html#send_timeout). A
@@ -105,14 +114,17 @@ type Options struct {
 	// public addresses only.
 	Dial   func(ctx context.Context, network, address string) (net.Conn, error)
 	Logger *slog.Logger
-	// HandshakeTimeout, KeepAliveTimeout, HeaderTimeout, DryRunTimeout, BodyTimeout and SendTimeout replace
-	// handshakeTimeout, keepAliveTimeout, headerTimeout, dryRunTimeout, bodyTimeout and sendTimeout when set, for tests.
-	HandshakeTimeout, KeepAliveTimeout, HeaderTimeout, DryRunTimeout, BodyTimeout, SendTimeout time.Duration
+	// HandshakeTimeout, KeepAliveTimeout, HeaderTimeout, DryRunTimeout, BodyTimeout, BodyGrace and SendTimeout replace
+	// handshakeTimeout, keepAliveTimeout, headerTimeout, dryRunTimeout, bodyTimeout, bodyGrace and sendTimeout when
+	// set, for tests.
+	HandshakeTimeout, KeepAliveTimeout, HeaderTimeout, DryRunTimeout, BodyTimeout, BodyGrace, SendTimeout time.Duration
+	// BodyRate replaces bodyRate, in bytes a second, when set, for tests.
+	BodyRate int
 	// Now replaces time.Now when set, for tests: it dates a certificate and tells when a kept
 	// one is renewed.
 	Now func() time.Time
-	// KeptBodies replaces maxKeptBodies when set, for tests.
-	KeptBodies int64
+	// KeptBodies and SandboxKeptBodies replace maxKeptBodies and maxSandboxKeptBodies when set, for tests.
+	KeptBodies, SandboxKeptBodies int64
 	// MaxTunnels replaces maxTunnels when set, for tests.
 	MaxTunnels int
 	// MaxLeaves replaces maxLeaves when set, for tests.
@@ -130,12 +142,14 @@ type Proxy struct {
 	dial      func(ctx context.Context, network, address string) (net.Conn, error)
 	logger    *slog.Logger
 
-	handshakeTimeout, keepAliveTimeout, dryRunTimeout, bodyTimeout, sendTimeout time.Duration
+	handshakeTimeout, keepAliveTimeout, dryRunTimeout, bodyTimeout, bodyGrace, sendTimeout time.Duration
+	// bodyRate is the bytes a second a request body in a grant's tunnel must keep up once bodyGrace has passed.
+	bodyRate int
 
 	now func() time.Time
-	// keptBodies is the bytes reserved for bodies kept to send again, of keptBudget at most (resendable).
-	keptBodies atomic.Int64
-	keptBudget int64
+	// bodies is the budget of request bodies held in memory: those kept to send again (resendable) and those a GraphQL,
+	// SQL or LFS check reads.
+	bodies *keptBudget
 	// leaves holds each host's certificate until it is half of leafValidity old, so a handshake
 	// costs no CA signature (P-256 about 66 us, RSA-4096 about 4.5 ms) once a host has one.
 	leaves leaves
@@ -195,9 +209,12 @@ func New(options Options) (*Proxy, error) {
 		transport: outbound{next: transport, headerTimeout: cmp.Or(options.HeaderTimeout, headerTimeout)}, dial: dial, logger: options.Logger,
 		handshakeTimeout: cmp.Or(options.HandshakeTimeout, handshakeTimeout),
 		keepAliveTimeout: cmp.Or(options.KeepAliveTimeout, keepAliveTimeout),
-		dryRunTimeout:    cmp.Or(options.DryRunTimeout, dryRunTimeout), now: now, keptBudget: cmp.Or(options.KeptBodies, maxKeptBodies), leaves: leaves{max: cmp.Or(options.MaxLeaves, maxLeaves), byHost: map[string]keptLeaf{}, owned: map[string]int{}},
+		dryRunTimeout:    cmp.Or(options.DryRunTimeout, dryRunTimeout), now: now,
+		bodies:      newKeptBudget(cmp.Or(options.KeptBodies, maxKeptBodies), cmp.Or(options.SandboxKeptBodies, maxSandboxKeptBodies)),
+		leaves:      leaves{max: cmp.Or(options.MaxLeaves, maxLeaves), byHost: map[string]keptLeaf{}, owned: map[string]int{}},
 		tunnels:     sandboxTunnels{max: cmp.Or(options.MaxTunnels, maxTunnels), open: map[string]int{}},
-		bodyTimeout: cmp.Or(options.BodyTimeout, bodyTimeout), sendTimeout: cmp.Or(options.SendTimeout, sendTimeout)}, nil
+		bodyTimeout: cmp.Or(options.BodyTimeout, bodyTimeout), sendTimeout: cmp.Or(options.SendTimeout, sendTimeout),
+		bodyGrace: cmp.Or(options.BodyGrace, bodyGrace), bodyRate: cmp.Or(options.BodyRate, bodyRate)}, nil
 }
 
 // ServeHTTP opens a tunnel to port 443 of a host the sandbox's grants or allowed domains cover,
@@ -429,7 +446,8 @@ func (p *Proxy) tunnel(conn net.Conn, t tunnel) {
 // after Delete no request goes out on a tunnel the credential opened.
 func (p *Proxy) inner(t tunnel) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		// Every read of the body, by a check, resendable or the forward, waits bodyTimeout at most for a byte.
+		// Every read of the body, by a check, resendable or the forward, waits bodyTimeout at most for a byte, and less
+		// once the body has fallen behind bodyRate.
 		body := p.timeBody(w, r)
 		defer body.stop()
 		host := strings.ToLower(r.Host)
@@ -466,21 +484,33 @@ func (p *Proxy) inner(t tunnel) http.HandlerFunc {
 		if name := overrider(r.Header); name != "" {
 			reads, logger = false, logger.With("why", "a method override header: "+name)
 		}
+		// A check holds the body in memory while it reads it, so the body takes its share of the budget first. The
+		// check hands the share on with the body, and it goes back once the request has gone to the host or is
+		// answered.
+		checked := func() {}
+		if graphQL || lfs || (sql && reads) {
+			var full room
+			if checked, full = p.bodies.take(t.owner, checkShare(r)); full != roomLeft {
+				p.refuseBody(w, r, t, logger, full)
+				return
+			}
+		}
+		defer checked()
 		if graphQL {
 			// Its error names the check alone, never the body's bytes.
-			if err := onlyQueries(r); err != nil {
+			if err := onlyQueries(r, checked); err != nil {
 				reads, logger = false, logger.With("why", err.Error())
 			}
 		}
 		if lfs {
-			if err := onlyDownloads(r); err != nil {
+			if err := onlyDownloads(r, checked); err != nil {
 				reads, logger = false, logger.With("why", err.Error())
 			}
 		}
 		var query map[string]json.RawMessage
 		var why error
 		if sql && reads {
-			if query, why = onlyOneQuery(r); why != nil {
+			if query, why = onlyOneQuery(r, checked); why != nil {
 				reads, logger = false, logger.With("why", why.Error())
 			}
 		}
@@ -503,7 +533,7 @@ func (p *Proxy) inner(t tunnel) http.HandlerFunc {
 			return
 		}
 		// A host's GOAWAY can leave the request unprocessed; a body kept in memory lets Go send it again.
-		release := p.resendable(r)
+		release := p.resendable(r, t.owner)
 		defer release()
 		if p.cutOff(w, r, t, logger, body, false) {
 			return
@@ -605,6 +635,22 @@ func (p *Proxy) inner(t tunnel) http.HandlerFunc {
 		// ReverseProxy sends a 1xx's headers on before ModifyResponse sees any.
 		forward.ServeHTTP(finalOnly{sent}, r)
 	}
+}
+
+// refuseBody answers a request whose body a check would read when the budget of kept bodies has no room for it:
+// 429 when its sandbox's bodies hold their whole share, 503 when every sandbox's bodies together hold the whole budget.
+func (p *Proxy) refuseBody(w http.ResponseWriter, r *http.Request, t tunnel, logger *slog.Logger, full room) {
+	if full == noSandboxRoom {
+		logger.Warn("the sandbox egress proxy refused a request body past the sandbox's share of the kept-body budget",
+			"limit", p.bodies.perSandbox)
+		refuseRequest(w, r, t.label, decisionDeniedRequest, http.StatusTooManyRequests, fmt.Sprintf(
+			"egress: too many request bodies in flight: the sandbox's requests hold %d bytes of body, the most it may; "+
+				"wait for one to finish and try again", p.bodies.perSandbox))
+		return
+	}
+	logger.Warn("the sandbox egress proxy refused a request body past the kept-body budget", "limit", p.bodies.max)
+	refuseRequest(w, r, t.label, decisionError, http.StatusServiceUnavailable,
+		"egress: the proxy holds as many request bodies as it can just now; try again in a moment")
 }
 
 // sqlHint is how code in the sandbox reads a host with a SQL read, which a refusal there tells the

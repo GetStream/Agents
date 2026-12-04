@@ -1,0 +1,41 @@
+name: noisy-cafe-and-quiet-stop
+description: "Caller speaks in a noisy -28 dB cafe room and issues a quiet -9 dB barge-in stop; EOT and barge-in must still work cleanly."
+agent:
+  instructions: "You are a helpful, natural voice assistant."
+  greeting: "Hey, I'm listening."
+  stt: "en-high-accuracy"
+  llm: "deepseek/DeepSeek-V4.1-Flash"
+  tts: "en-low-latency"
+steps:
+  - id: cafe_question
+    speak: "What is the tallest mountain in South America?"
+    voice: caller_male
+    acoustics:
+      noise_db: -28
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      heard_contains: ["mountain", "south america"]
+      responded: true
+      response_contains: ["aconcagua"]
+      floor_active: true
+
+  - id: ask_long_oslo
+    delay_ms: 600
+    speak: "Tell me about Oslo public transit in detail."
+    voice: caller_male
+    wait_response_after: true
+    expect:
+      responded: true
+
+  - id: quiet_barge_in_stop
+    after_agent_speech_ms: 1400
+    speak: "Wait, hold on, stop for a second."
+    voice: caller_male
+    acoustics:
+      gain_db: -9
+    observe_after_ms: 3000
+    expect:
+      must_interrupt: true
+      max_interrupt_ms: 2500
+      heard_contains: ["stop"]

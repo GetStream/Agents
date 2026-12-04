@@ -3,7 +3,9 @@
 package api
 
 import (
+	"bytes"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -239,6 +241,24 @@ func (s *ResponsesAskedSuite) TestAVideoThatCannotBeFetchedIsRefusedInTheSameWor
 		s.Equal("invalid_request", failure.Error.Code, source)
 		s.Equal("video 1 could not be fetched", failure.Error.Message, source)
 	}
+}
+
+func (s *ResponsesAskedSuite) TestAVideoFrameThatFfmpegCannotDecodeGetsAFixedMessage() {
+	clip := s.clip()
+	boxType := bytes.Index(clip, []byte("mdat"))
+	s.Require().Greater(boxType, 3, "the clip has no mdat box")
+	boxEnd := boxType - 4 + int(binary.BigEndian.Uint32(clip[boxType-4:boxType]))
+	clear(clip[boxType+4 : boxEnd])
+	opened := s.serverClient.createSession(CreateSessionRequest{Llm: pointerTo("vision/vision-model")})
+	status, body := s.serverClient.call(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/responses",
+		CreateResponseRequest{Text: "What is this?", Videos: &[]VideoSource{{Url: "data:video/mp4;base64," + base64.StdEncoding.EncodeToString(clip)}}})
+
+	s.Equal(http.StatusBadRequest, status)
+	var failure struct{ Error APIError }
+	s.Require().NoError(json.Unmarshal(body, &failure))
+	s.Equal("invalid_request", failure.Error.Code)
+	s.Equal("video 1 could not be read", failure.Error.Message)
+	s.NotContains(string(body), "frame at")
 }
 
 // The retry of a video question already taken is answered from its command: its videos are not

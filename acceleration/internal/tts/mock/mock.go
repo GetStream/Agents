@@ -170,13 +170,21 @@ func (t *TTS) Synthesize(request tts.Request) error {
 	return nil
 }
 
-// Interrupt drops the audio of the utterance in flight, which is barge-in.
+// Interrupt drops the audio of the utterance in flight, which is barge-in. An utterance still
+// waiting for its final piece is completed as interrupted, as the real voices do: the agent
+// counts its speech in flight by completions, and one never completed leaves it talking.
 func (t *TTS) Interrupt() error {
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	if t.interrupted != nil {
 		t.interrupted()
 		t.interrupted = nil
+	}
+	unfinished := t.pending
+	t.pending = map[string]string{}
+	t.mu.Unlock()
+	now := time.Now()
+	for id, said := range unfinished {
+		t.settle(id, said, now, 0, true)
 	}
 	return nil
 }
