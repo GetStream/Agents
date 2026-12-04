@@ -460,6 +460,32 @@ func (s *ForwardedSessionSuite) TestARefusalOnAHungDirectoryIsLoggedWithTheShard
 	s.Contains(logged.String(), "shard=there")
 }
 
+// A request about a session another node runs is refused when the directory cannot be read. If this node answered
+// it instead, the caller would be told the session does not exist.
+func (s *ForwardedSessionSuite) TestASessionRequestIsRefusedWhenTheDirectoryCannotBeRead() {
+	opened := s.onTheOtherNode(CreateSessionRequest{})
+	unread, _, _ := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler),
+		func(options *Options) { options.Directory = s.unreadableDirectory() })
+
+	status, answered := s.sent(s.serverClient.on(unread), http.MethodGet, "/v1/agents/sessions/"+opened.Id, nil)
+
+	s.Equal(http.StatusServiceUnavailable, status)
+	s.Contains(answered, errDirectoryUnread.Message)
+}
+
+// The same for an answer to a call held for approval, which names a conversation.
+func (s *ForwardedSessionSuite) TestAnApprovalIsRefusedWhenTheDirectoryCannotBeRead() {
+	unread, _, _ := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler),
+		func(options *Options) { options.Directory = s.unreadableDirectory() })
+	body, err := json.Marshal(anApproval)
+	s.Require().NoError(err)
+
+	status, answered := s.sent(s.serverClient.on(unread), http.MethodPost, approvalsIn("messaging:"+s.utils.uuid()), bytes.NewReader(body))
+
+	s.Equal(http.StatusServiceUnavailable, status)
+	s.Contains(answered, errDirectoryUnread.Message)
+}
+
 // Many requests at once on a hung directory each get the refusal in time, and no read of the directory
 // stays behind once its bound has passed. The test catches a read that no cancellation reaches, such as
 // one given a context cut loose from the request's cancellation.
