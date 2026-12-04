@@ -17,10 +17,7 @@ var errNoKnowledgeURLs = notConfigured("knowledge urls are not available: no dat
 
 // errUnknownKnowledgeURL is what a caller is told about a page that is not theirs, which is
 // the same thing they are told about one that never existed.
-var errUnknownKnowledgeURL = APIError{
-	Type: ErrorTypeNotFound, Code: codeKnowledgeURLNotFound,
-	Message: "no such knowledge url",
-}
+var errUnknownKnowledgeURL = notFound("no such knowledge url")
 
 // listKnowledgeUrls returns the pages the calling customer's knowledge bases are filled
 // from, newest first.

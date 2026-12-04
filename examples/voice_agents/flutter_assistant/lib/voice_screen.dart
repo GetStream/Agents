@@ -11,7 +11,6 @@ import 'package:stream_core_flutter/core.dart';
 import 'package:stream_video_flutter/stream_video_flutter.dart' as video;
 
 import 'agent_chat.dart';
-import 'assistant.dart';
 import 'brand_theme.dart';
 import 'captions.dart';
 import 'permissions.dart';
@@ -176,7 +175,9 @@ class _VoiceScreenState extends State<VoiceScreen> with WidgetsBindingObserver {
       }
       await session.startVoice();
       if (!mounted) return;
-      final voice = _voice = await VoiceSession.attach(Assistant.agents, session.id);
+      // On the chat's own session, so the call has the chat's socket, tools and approvals rather
+      // than a second socket of its own.
+      final voice = _voice = VoiceSession.of(session);
       if (!mounted) return;
       _subscriptions
         ..add(voice.session.conversation.stream.listen(_conversationChanged))
@@ -189,7 +190,7 @@ class _VoiceScreenState extends State<VoiceScreen> with WidgetsBindingObserver {
         // The card over the call shows the chat session's first question.
         ..add(session.approvals.stream.listen((_) => setState(() {})))
         ..add(voice.state.stream.listen(_voiceChanged));
-      // The call's session is attached: the controls and the status read it.
+      // The voice session is ready: the controls and the status read it.
       setState(() {});
       await voice.join();
     } on Object catch (error) {
@@ -200,8 +201,8 @@ class _VoiceScreenState extends State<VoiceScreen> with WidgetsBindingObserver {
   /// Leaves [voice]'s call and takes the agent off [chat]'s session, which carries the
   /// conversation on in writing.
   ///
-  /// Leaving an attached call keeps the session, and so does not closing the call's own
-  /// session: closing one ends the session, the chat's included.
+  /// Leaving the call keeps [chat]'s session, which carries the conversation on: the voice
+  /// session was handed it, so it does not close it.
   ///
   /// Both are sent at once, and neither failing stops the other. Stopping voice when the agent
   /// has already left succeeds, so a failure here is a real one: the agent may still be on the
@@ -734,7 +735,7 @@ class _VoiceLiveUI extends StatelessWidget {
   Widget build(BuildContext context) {
     final ui = turn.ui;
     if (ui == null) return const SizedBox.shrink();
-    final document = AIUIDocument.fromCustomData({'ai_ui': ui.toWireJson()});
+    final document = AIUIDocument.fromCustomData({'ai_ui': ui.customData});
     if (document == null) return const SizedBox.shrink();
     host.receive([_VoiceAIMessage(turn, document)]);
     return AIUIView(host: host, document: document, messageId: turn.id);

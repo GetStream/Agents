@@ -113,7 +113,8 @@ const clientAccessibleExtension = humabind.ClientAccessibleExtension
 // Options configures a Server. The store and live client are optional; endpoints that
 // need them report the dependency as unavailable rather than panicking.
 type Options struct {
-	// Routers is the router serving each modality. A modality that is absent is a 404.
+	// Routers is the router for each modality. A request for a modality without a router gets a
+	// 400 not_configured.
 	Routers map[routing.Modality]routing.Inspector
 	// Pricer is what the providers' rates are read from. Nil is Prices when it is set, else
 	// routing.Prices of the routers' configs.
@@ -189,8 +190,8 @@ type Options struct {
 	Gate *dlc.Gate
 	// OpsKey is what Stream staff's review paths are reached with. Empty turns them off.
 	OpsKey string
-	// ManageKey is what Stream staff's billing paths, under /v1/manage, are reached with.
-	// Empty turns them off: they answer 404 not_configured.
+	// ManageKey is the key for the billing paths of Stream staff, under /v1/manage. If it is
+	// empty, these paths answer 400 not_configured.
 	ManageKey string
 	// ActivityKeys are what a job reads the two activity paths with, and nothing else: the
 	// current key and the one being rotated out. An empty one is no key.
@@ -232,8 +233,8 @@ type Options struct {
 	// Without it the Telnyx call webhook answers nothing, since anyone could ask it for a
 	// number's trunk credentials.
 	TelnyxPublicKey ed25519.PublicKey
-	// ChatInboundKeys check that a message delivered to the Stream Chat delivery endpoint
-	// came from Stream (ROUTER_CHAT_INBOUND_KEYS). Without one that endpoint answers 404.
+	// ChatInboundKeys check that a message at the Stream Chat delivery endpoint came from Stream
+	// (ROUTER_CHAT_INBOUND_KEYS). Without a key, that endpoint answers 400 not_configured.
 	ChatInboundKeys []ed25519.PublicKey
 	// TwilioAuthToken checks that a webhook came from Twilio (TWILIO_WEBHOOK_AUTH_TOKEN).
 	// Without it no Twilio webhook is believed.
@@ -2627,10 +2628,7 @@ func perMillion(rate pricing.Rate) float64 {
 var errMissingCustomer = apierr.ErrMissingCustomer
 
 func unknownModality(modality Modality) APIError {
-	return APIError{
-		Type: ErrorTypeNotFound, Code: codeModalityNotRouted,
-		Message: "this deployment does not route " + string(modality),
-	}
+	return notConfigured("this deployment does not route " + string(modality))
 }
 
 // registerServer declares the operations served in server.go.
@@ -2643,7 +2641,7 @@ func (s *Server) registerServer(api huma.API) {
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The configured providers"},
 		},
-		Errors: []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
+		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listProviders)
 	register(api, huma.Operation{
 		OperationID: "listRoutes",
@@ -2656,7 +2654,7 @@ func (s *Server) registerServer(api huma.API) {
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The offered shortcuts, default first"},
 		},
-		Errors: []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
+		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listRoutes)
 	register(api, huma.Operation{
 		OperationID: "resolveTarget",
@@ -2666,7 +2664,7 @@ func (s *Server) registerServer(api huma.API) {
 		Responses: map[string]*huma.Response{
 			"200": {Description: "Candidates in preference order, best first"},
 		},
-		Errors: []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
+		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.resolveTarget)
 	register(api, huma.Operation{
 		OperationID: "getStats",

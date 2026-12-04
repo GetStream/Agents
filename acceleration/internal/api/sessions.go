@@ -532,7 +532,7 @@ var errUnknownSession = apierr.ErrUnknownSession
 
 // errUnknownCommand is what a caller is told about a command this conversation never
 // accepted, which is the same thing they are told about one they may not touch.
-var errUnknownCommand = APIError{Type: ErrorTypeNotFound, Code: codeCommandNotFound, Message: "no such command"}
+var errUnknownCommand = notFound("no such command")
 
 // session finds a session belonging to the calling customer.
 func (s *Server) session(ctx context.Context, id string) (*session.Session, error) {

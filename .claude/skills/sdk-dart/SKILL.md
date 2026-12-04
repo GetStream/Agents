@@ -27,9 +27,9 @@ Each area is self-contained: `lib/src/<area>` and `test/<area>` hold all of it, 
 in from another area is one import. `test/area_boundaries_test.dart` enforces it:
 
 1. `core` imports only its own files, `dart:async`, `collection`, `convert`, `math`,
-   `typed_data`, `http`, `meta`, `web_socket`, `flutter` and `connectivity_plus`: an allowlist,
-   so a dependency added for `rtc` cannot slip in. `chat` takes the same list without Flutter
-   and its plugin, and adds `stream_chat` and `core`'s barrel.
+   `typed_data`, `http`, `meta` and `web_socket`: an allowlist, so a dependency added for `rtc`
+   cannot slip in. `device_watch.dart` alone also takes `flutter` and `connectivity_plus`.
+   `chat` adds `stream_chat` and `core`'s barrel to that list.
 2. `chat` and `rtc` reach `core` only, never each other.
 3. Across areas, only through the area's barrel (`package:stream_agents/src/core/core.dart`);
    inside one, relative imports.
@@ -52,7 +52,7 @@ type goes in its area's barrel.
   `stream_chat_flutter_ai`, which the app adds itself, as the Swift SDK leaves them to
   `StreamChatAI`; see [Views](#views). There was a `ui` package with widgets of its own; it went
   the way Swift's did, so the two SDKs stay one shape.
-- `chat` depends on `stream_chat`, which is pure Dart, so the area stays pure Dart. Import it with a prefix (`as stream`): it exports a `TokenProvider` of its own.
+- `chat` depends on `stream_chat`, which is pure Dart, so the area stays pure Dart.
 - Stream's packages take a caret range from a tested floor (`stream_video_flutter: ^1.6.0`,
   `stream_chat: ^10.4.0`), as Swift's `from:` and JavaScript's `^` do: a published package
   pinned to one version would refuse every app on another patch. Raising a floor is a
@@ -100,11 +100,12 @@ id.
 - `rtc`: `agents.useVideo(client)` and `VoiceSession.join()`, which joins the
   session's `callType:callId`. Leaving disposes nothing.
 - Dart has no overloading, hence `useChat` and `useVideo` rather than Kotlin's `use`. A
-  missing key is an `ArgumentError` and no user set a `StateError` from `session.chat()`. A
-  client connected as somebody other than the user set is a `ConfigurationException`, refused by
-  `session.chat()` (thrown) and `VoiceSession.join()` rather than at hand-over, since the user
-  can change after it. `join()` throws no refusal: a missing key or user is a
-  `ConfigurationException` in `VoiceState.failure` too, since an app calls `join()` unawaited.
+  missing key or no user set is a `ConfigurationException` from `Backend.shared` and
+  `streamCredentials()`. `Backend.checkConnectedAs` refuses a client handed over that is
+  connected as somebody other than the user set, or still connected once no user is set, with a
+  `ConfigurationException`; `session.chat()` throws it and `VoiceSession.join()` publishes it in
+  `VoiceState.failure`, rather than at hand-over, since the user can change after it. `join()`
+  throws no refusal, since an app calls it unawaited.
 - Chat connects `stream.User(id, name, image)` and video `User.regular(userId, name, image)`,
   so both show the user's name and picture.
 
@@ -112,13 +113,16 @@ id.
 and `guests` are `@internal`, as are the constructors of `AgentSession`, `Sessions`,
 `ScheduledTasks` and `SearchRouter`: an app reaches them through `StreamAgents`, `useChat` and
 `useVideo`. The token provider is private (in `_identity`): it is passed to `setUser` as `token:`
-and never read back. `socketUri` stays public beside the exported `SessionSocket`, for a caller
-following a session itself.
+and never read back. `setUser` takes `Future<String> Function()` rather than a named type:
+`stream_video` exports a `TokenProvider` class, and `stream_chat` keeps its typedef unexported.
+`socketUri` is `@internal`, and `socket.dart` and `command.dart` are not exported: following a
+session is `AgentSession`'s, and `stream_chat` exports a `Command` of its own.
 
 ## State
 
 `LiveValue<T>`: a `value` and a `stream` that emits the current value first, then each change.
-`LiveValueController` skips equal values and conflates while a listener is paused. No
+`LiveValueController`, which writes one, is not exported: only the SDK sets state. It skips
+equal values and conflates while a listener is paused. No
 dependency on provider, riverpod, bloc or rxdart — a host adapts it in a line, such as a
 `StreamBuilder` over `stream` with `initialData: value`, without which its first frame has no data.
 
@@ -167,7 +171,7 @@ happens inside `AgentSession`'s own read loop.
   looked up, since a refusal has no status to read: a 4xx but 429 stops with it, `ended` stops
   with none, anything else is tried again.
 - Meanwhile `isConnected` is false and `failure` null; `events()` readers keep reading;
-  `say`, `interrupt` and `decide` throw the drop's `SocketClosedException`. Tool results are kept
+  `interrupt` and `decide` throw the drop's `SocketClosedException`. Tool results are kept
   per call until `tool_call.finished`, `tool_ran` or `tool_cancel`, and sent again on the socket
   that opens. `close()` stops over HTTP, once a reopening under way and a question being asked
   again are over; `detach()` tells the router nothing.
@@ -181,7 +185,7 @@ happens inside `AgentSession`'s own read loop.
   401. A socket of a customer-id router, which sends no token, is dialled once.
 - A tool result echoes `request_id` and `turn_id` only when the call carried a `request_id`; a
   bare `turn_id` routes to a path that fails for a persisted session.
-- `StreamAgents.attach` returns once the socket is open, and throws if it cannot;
+- `Sessions.attach` returns once the socket is open, and throws if it cannot;
   `attach(id, start: false)` returns before, since watching an ended conversation waits seconds
   while the router carries it on, and a screen shows the conversation's channel meanwhile
   (`flutter_assistant`'s `AgentChat`). `start()` then opens it, and throws why it could not.
@@ -204,8 +208,7 @@ it is wrapped and the SDK's semver is not the schema's.
   event kind) is an `extension type const X(String _) implements String`, as in Stream Chat's
   Flutter SDKs, with a `static const` per value the spec documents: one the router adds later keeps
   its name and equals none of them, so a `switch` over it needs a `default`. What the app sends
-  (`ToolExecutor`, `ImageDetail`) or the SDK works out itself (`ToolCallStepStatus`) stays a Dart
-  enum.
+  (`ToolExecutor`, `ImageDetail`) stays a Dart enum.
 - Dates go through `parseRouterDate`: Go writes up to nine fractional digits, Dart reads six.
 - Generated `toJson` omits nulls. **Null means omit** and let the config or the router decide,
   never a copy of the server's default.
@@ -221,7 +224,7 @@ Never classify one by parsing its message.
 | `RouterException` | the router answered and refused: status, `reason` (the router's words), operation; `isServerSideOnly` on a 403 `server_side_only` |
 | `TransportException` | could not get through: no answer at all, and on a voice session what Stream Video, the microphone or the camera threw, as `cause` |
 | `UnreadableException` | an answer that is not what the spec says |
-| `SocketClosedException` | the session socket ended before the session did: `code` (0 when it ended without one, as in Swift and Kotlin) and `reason` |
+| `SocketClosedException` | the session socket ended before the session did: `code` (1006 for a connection that ended with no close frame, 0 when the SDK raised it itself: no open socket to send on, or a frame over the size limit) and `reason` |
 | `GuestRenewalException` | a guest's token not renewed for them: signed out or replaced meanwhile, or answered as somebody new |
 | `FellBehindException` | a listener of `events()` fell 256 behind; its stream ended, the session goes on |
 | `ReportedException` | the agent's `error` frame: `code` to branch on, `context` (`stt`, `llm`, `tts`, `edge`), `message` never empty; compared by value, since `Conversation` is |
@@ -240,9 +243,9 @@ Which to throw (agreed 2026-12-01):
   data, another client's state, timing.
 - An `ArgumentError` for a value the caller wrote that is never valid (a constructor with no key,
   a region name, a filter only a backend may send), thrown before any I/O.
-- A `StateError` for a call order that is always wrong: a request or chat before `setUser`, a
-  command before `start()` or on an unwatched session. `VoiceSession.join()` is the exception:
-  it publishes even those as a `ConfigurationException` rather than throwing.
+- A `StateError` for a call order that is always wrong: a router request before `setUser`, a
+  command before `start()` or on an unwatched session. Stream Chat and Video with no key or no
+  user are a `ConfigurationException` instead, as in Swift and Kotlin.
 - Every published `failure` (`AgentSession`, `Conversation`, `VoiceState`) is an
   `AgentsException?`. `AgentsException.reporting(error)` (`@internal`) is the one mapping: an
   `AgentsException` as it is, anything else a `TransportException` holding it.
@@ -277,8 +280,8 @@ user changes on it, never by building a copy. Advanced forms take an options val
 `ForkOptions`, `ScheduledTaskQuery`), not thirty named parameters.
 
 Names chosen to not collide with what a Flutter app imports: `StreamUser` (not `User`), `SearchRouter` (not `Router`),
-`AgentImage` (not `ImageSource`), commands suffixed `Command`. Stream Chat also exports a
-`Command`; a host importing both hides one.
+`AgentImage` (not `ImageSource`), `SessionFilter` (not `Filter`). The socket's commands are
+internal, since Stream Chat exports a `Command`.
 
 Guests: `guestUser(options: GuestOptions(...), store:)` reuses what the `GuestStore` holds
 until a minute before it expires, then asks again with its id and the `refresh_secret` stored
@@ -325,10 +328,15 @@ is kept working. What the router writes is what it renders:
   router holds itself (a connector's under `require_approval`, the agent's scheduling tools for a repeating task, #2533) never
   reaches `approvals`, so only `decideShown` answers it.
 - An incognito session has no channel, and `chat()` throws. `Conversation` folds
-  `reasoning_delta`, `tool_started`, `tool_updated` and `tool_ran` into `Turn.steps` and
-  `Turn.isDone`, as Kotlin's does; `session.turnMessages` gives the channel's message shape, and
-  a waiting call asks `backend.user?.id`, not `Session.userId` (the agent's name on the call).
+  `reasoning_delta` and each call's `tool_call.*` state (never `tool_started`, `tool_updated` or
+  `tool_ran`, which the router sends beside it) into `Turn.steps` and `Turn.isDone`, as Swift's and
+  Kotlin's do: a call's state lives only in its turn (`ToolCallStep.call`, `Turn.toolCalls`), with
+  no session-wide map. `session.turnMessages` gives the channel's message shape (`display_title`,
+  progress as `summary` only while it runs, `duration_ms` once finished), and a waiting call asks
+  `backend.user?.id`, not `Session.userId` (the agent's name on the call).
   `flutter_demo`'s `AgentChat.unkept` shows it.
+- `said` (a line the agent says as written, a call's greeting) is a finished agent turn; an
+  `interrupted` for it with no `synthesis_id` before any `speaking` is taken back out.
 - `AIConversationView` lays the channel out in turns, `ChatComposer` asks and stops, and
   `AIVoiceGlowView` / `AIVoiceWaveView` show the agent on a call.
 
@@ -355,6 +363,11 @@ what Stream Video throws a `TransportException` there.
   does; a `tool_cancel` drops the answer, as for the app's tools. Core reads `at_ms` and `limit`
   (1 to 8), sends the pictures oldest first as `camera-n`, and answers an empty list or a throw
   with the nothing-recent words.
+- `VoiceSession` holds its session one of three ways: `start` owns it (`leave` closes it),
+  `attach` watches it (`leave` detaches), and `of(session)` is handed a chat moved onto its call
+  with `startVoice()` (`leave` leaves the call only, and the session stays followed). `end`
+  closes it in every case. A router before #2845 sends the `left` of the agent voice moves off,
+  which ends `conversation.state` but not the socket, so `VoiceSession` keeps the call.
 - `VoiceSession` sets `camera` while its camera is on, and `stop`s and clears it on camera off
   (before Stream Video turns it off, so a look under way cannot finish on the pictures it took),
   `leave` and `end`. Stream Video 1.6 has no Dart hook on outgoing frames, so `CameraShots` takes

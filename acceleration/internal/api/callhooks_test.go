@@ -98,6 +98,15 @@ func (s *CallHooksSuite) TestAnArrivingCallReachesTheWorkerOfWhoeverHoldsTheNumb
 	}
 }
 
+func (s *CallHooksSuite) TestACallEventOnARouterWithNoHookSecretIsNotConfigured() {
+	node, _, _ := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler), func(o *Options) { o.HookSecret = "" })
+
+	status, body := s.unauthenticatedClient.on(node).call(http.MethodPost, "/v1/phone/hooks/stream", s.arriving("default:"+s.callID))
+
+	s.Equal(http.StatusBadRequest, status, string(body))
+	s.Contains(string(body), `"code":"not_configured"`)
+}
+
 func (s *CallHooksSuite) TestACallerWrittenWith00ReachesTheWorkerInE164() {
 	s.Equal("+442079460018", s.callerReaching("sip-00442079460018"))
 }

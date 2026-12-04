@@ -25,11 +25,7 @@ const String? userAgent = bool.fromEnvironment('dart.library.js_interop')
     : 'stream-agents-dart/$sdkVersion';
 
 /// Hands over a token for the user, and a fresh one when asked again.
-///
-/// A function rather than a string, because a token expires and a long conversation should
-/// not end when it does. It is asked once, then again after a 401 or when Stream says the
-/// one held has expired.
-typedef TokenProvider = Future<String> Function();
+typedef _TokenProvider = Future<String> Function();
 
 /// Somebody a device is acting for, as Stream knows them.
 ///
@@ -209,8 +205,14 @@ final class Backend {
   /// set does the same to a session opened before any was, which would otherwise go on as
   /// nobody. The same user with a new token keeps all of it.
   ///
+  /// [token] hands over a token for the user, and a fresh one when asked again. It is a
+  /// function rather than a string, because a token expires and a long conversation should not
+  /// end when it does. It is asked once, then again after a 401 or when Stream says the one
+  /// held has expired.
+  ///
   /// Throws an [ArgumentError] for a user with an empty id.
-  void setUser(StreamUser user, {required TokenProvider token}) => _set(_Identity(user, token));
+  void setUser(StreamUser user, {required Future<String> Function() token}) =>
+      _set(_Identity(user, token));
 
   /// Acts as [guest] from here on, under the guest's name, or none when it has none.
   ///
@@ -266,6 +268,7 @@ final class Backend {
   /// throws a [GuestRenewalException]. A guest from [store] set again afterwards keeps the token
   /// they came with, and a user set while the store is cleared stays set. A store that fails to
   /// clear leaves the user, and a renewal of their token, as they were.
+  @internal
   Future<void> forgetGuest(GuestStore store) async {
     final who = _identity;
     final before = guests.generationOf(store);
@@ -341,6 +344,7 @@ final class Backend {
   /// `token`. The router itself reads `token` and ignores both.
   ///
   /// `X-Stream-Client` names this SDK in the query, since the handshake cannot carry the header.
+  @internal
   Future<Uri> socketUri(String path, [Map<String, String> query = const {}]) async {
     _requirePath(path);
     final Map<String, String> credentials;
@@ -370,7 +374,8 @@ final class Backend {
   ///
   /// [refresh] is for a token the caller was told has expired: the one held is dropped and
   /// the provider asked again, unless a fresh one is already on its way, so two clients
-  /// refreshing at once fetch one token.
+  /// refreshing at once fetch one token. With no key or no user set it throws a
+  /// [ConfigurationException].
   Future<StreamCredentials> streamCredentials({bool refresh = false}) async {
     final who = _requireStreamIdentity(
       "Stream Chat and Video need the app's Stream key and a user: build StreamAgents with "
@@ -409,9 +414,23 @@ final class Backend {
     _given[kind] = client;
   }
 
-  /// Whether the app handed over its own Stream client of this [kind] with [give].
+  /// Refuses the app's own [client] Stream client, connected as [connected], unless that is the
+  /// user set, since what it opens, [what], would be somebody else's.
+  ///
+  /// With no user set it is refused too: it can only be the last user's, who signed out. Throws
+  /// a [ConfigurationException].
   @internal
-  bool gave(String kind) => _given.containsKey(kind);
+  void checkConnectedAs(String client, String connected, String what) {
+    final user = this.user;
+    if (connected == user?.id) {
+      return;
+    }
+    throw ConfigurationException(
+      'the $client client is connected as $connected but '
+      '${user == null ? 'no user is set' : 'setUser named ${user.id}'}: connect it as the same '
+      "user, or the $what is somebody else's",
+    );
+  }
 
   /// The Stream client of this [kind]: the one the app gave, or the current user's.
   ///
@@ -641,7 +660,7 @@ final class Backend {
 
   /// What [setGuest] acts with: the token the guest came with, and once the router refused it,
   /// the one the store they came from is renewed to.
-  TokenProvider _tokenFor(Guest guest) {
+  _TokenProvider _tokenFor(Guest guest) {
     final store = guests.storeOf(guest.id);
     // A renewal is for the guest the store held when they were set, however late it starts.
     final generation = store == null ? 0 : guests.generationOf(store);
@@ -690,16 +709,15 @@ final class Backend {
     }
   }
 
-  /// Who Stream Chat and Video connect as, refused with [refusal]: an [ArgumentError] with no
-  /// key, a [StateError] with no user.
+  /// Who Stream Chat and Video connect as, refused with a [ConfigurationException] saying
+  /// [refusal] when there is no key or no user.
   _Identity _requireStreamIdentity(String refusal) {
-    if (apiKey.isEmpty) {
-      throw ArgumentError(refusal);
+    if (apiKey.isNotEmpty) {
+      if (_identity case final who?) {
+        return who;
+      }
     }
-    if (_identity case final who?) {
-      return who;
-    }
-    throw StateError(refusal);
+    throw ConfigurationException(refusal);
   }
 }
 
@@ -708,7 +726,7 @@ final class _Identity {
   _Identity(this.user, this.token);
 
   final StreamUser user;
-  final TokenProvider token;
+  final _TokenProvider token;
 }
 
 final class _Built {

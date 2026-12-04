@@ -105,7 +105,7 @@ func (s *Server) searchPhoneNumbers(ctx context.Context, request *searchPhoneNum
 
 	offers, err := s.searchOffers(ctx, request.Vendor.ptr(), search)
 	if errors.Is(err, phone.ErrNotImplemented) {
-		return nil, notFound(err.Error())
+		return nil, notConfigured(err.Error())
 	}
 	if err != nil {
 		return nil, phoneFailure(s.logger, err)
@@ -213,7 +213,7 @@ func (s *Server) buyPhoneNumber(ctx context.Context, request *buyPhoneNumberRequ
 
 	bought, err := s.phone.Buy(ctx, purchase)
 	if errors.Is(err, phone.ErrNotImplemented) {
-		return nil, notFound(err.Error())
+		return nil, notConfigured(err.Error())
 	}
 	if err != nil {
 		return nil, phoneFailure(s.logger, err)
@@ -451,7 +451,7 @@ func tierLimitReached(err error) (APIError, bool) {
 	if limit == "" {
 		return APIError{}, false
 	}
-	return APIError{Type: ErrorTypePermission, Code: codeTierLimitReached, Message: err.Error(), Limit: limit}, true
+	return APIError{Type: ErrorTypeInvalidRequest, Code: codeTierLimitReached, Message: err.Error(), Limit: limit}, true
 }
 
 // answerPhoneCall serves the call plan a vendor fetches when the person it called picks up.
@@ -463,7 +463,7 @@ func tierLimitReached(err error) (APIError, bool) {
 func (s *Server) answerPhoneCall(w http.ResponseWriter, r *http.Request) {
 	token := r.PathValue("token")
 	if s.phone == nil {
-		writeError(w, notFound("telephony is not configured"))
+		writeError(w, errTelephonyNotConfigured)
 		return
 	}
 
@@ -474,7 +474,7 @@ func (s *Server) answerPhoneCall(w http.ResponseWriter, r *http.Request) {
 		// The vendor is about to bridge a live call to nowhere, so this is worth a log
 		// line even though there is nobody to return the detail to.
 		logger.Error("could not answer a placed call", "error", err)
-		writeError(w, notFound("that call is not waiting to be answered"))
+		writeError(w, conflict("that call is not waiting to be answered"))
 		return
 	}
 
@@ -487,9 +487,11 @@ func (s *Server) answerPhoneCall(w http.ResponseWriter, r *http.Request) {
 // callStatusLimit caps a vendor's status post, which is a form of a few hundred bytes.
 const callStatusLimit = 64 << 10
 
-// errNoCallStatus answers a status post for a token no placed call is waiting on, and every
-// status post to a deployment without telephony.
-var errNoCallStatus = notFound("that call is not waiting for its status")
+// errNoCallStatus is the error for a status request with a token that no placed call uses.
+var errNoCallStatus = conflict("that call is not waiting for its status")
+
+// errTelephonyNotConfigured is the error for a vendor request to a deployment without telephony.
+var errTelephonyNotConfigured = notConfigured("telephony is not configured")
 
 // receiveCallStatus takes how a placed call ended from the vendor that placed it.
 //
@@ -514,7 +516,7 @@ func (s *Server) receiveCallMachine(w http.ResponseWriter, r *http.Request) {
 func (s *Server) receiveVendorPost(w http.ResponseWriter, r *http.Request, what string,
 	take func(ctx context.Context, token, contentType string, body []byte) error) {
 	if s.phone == nil {
-		writeError(w, errNoCallStatus)
+		writeError(w, errTelephonyNotConfigured)
 		return
 	}
 	body, read := readVendorPost(w, r, what)
@@ -624,7 +626,7 @@ func (s *Server) pressPhoneDigits(ctx context.Context, request *pressPhoneDigits
 		return nil, notFound("No call with this vendor_call_id was placed from here.")
 	}
 	if errors.Is(err, phone.ErrNotImplemented) {
-		return nil, notFound(err.Error())
+		return nil, notConfigured(err.Error())
 	}
 	if err != nil {
 		return nil, phoneFailure(s.logger, err)
@@ -1071,7 +1073,7 @@ func (s *Server) registerPhone(api huma.API) {
 		Responses: map[string]*huma.Response{
 			"200": {Description: "What the vendors are offering, and which could not answer"},
 		},
-		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
+		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.searchPhoneNumbers)
 	register(api, huma.Operation{
 		OperationID: "listPhoneNumbers",
@@ -1098,7 +1100,7 @@ func (s *Server) registerPhone(api huma.API) {
 		Responses: map[string]*huma.Response{
 			"201": {Description: "The number is bought and recorded"},
 		},
-		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
+		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.buyPhoneNumber)
 	register(api, huma.Operation{
 		OperationID: "releasePhoneNumber",

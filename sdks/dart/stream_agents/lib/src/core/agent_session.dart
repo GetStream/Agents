@@ -131,9 +131,11 @@ final class AgentSession {
   final _isConnected = LiveValueController(false);
   final _failure = LiveValueController<AgentsException?>(null);
   final _approvals = LiveValueController<List<ToolApprovalRequest>>(const []);
-  final _toolCalls = LiveValueController<Map<String, ToolCallState>>(const {});
   final Set<_Subscriber> _subscribers = {};
-  final Set<String> _running = {};
+
+  /// The calls running here, by id, each with its cancellation, which the router cancelling
+  /// the call, or the session stopping, completes.
+  final Map<String, Completer<void>> _running = {};
 
   /// The calls the router cancelled, which nothing here answers or runs.
   final Set<String> _cancelled = {};
@@ -218,17 +220,6 @@ final class AgentSession {
   /// Calls of tools that ask first, waiting for the person to answer with [decide], oldest
   /// first.
   LiveValue<List<ToolApprovalRequest>> get approvals => _approvals;
-
-  /// Every tool call of the session by its id, as it was last reported: running, waiting for a
-  /// person's approval, or how it ended, whichever process runs it. Finished calls stay.
-  LiveValue<Map<String, ToolCallState>> get toolCalls => _toolCalls;
-
-  /// The calls one agent turn made, in the order they started: the ones to show under that
-  /// turn's message. Build it from [toolCalls]' stream to redraw as they change.
-  List<ToolCallState> toolCallsForTurn(String turnId) => [
-    for (final call in _toolCalls.value.values)
-      if (call.turnId == turnId) call,
-  ];
 
   List<Turn> get turns => _conversation.value.turns;
   ConversationState get state => _conversation.value.state;
@@ -633,19 +624,6 @@ final class AgentSession {
   StreamSubscription<AgentEvent> on(AgentEventKind kind, void Function(AgentEvent event) handler) =>
       _events(kind: kind).listen(handler);
 
-  /// Speaks this without going through the model.
-  ///
-  /// [interrupt] stops what the agent is saying first, rather than waiting for it to finish.
-  /// While a socket that dropped is opened again, this throws the [SocketClosedException] it
-  /// dropped with, and nothing is said.
-  void say(String text, {bool interrupt = false}) {
-    final socket = _held();
-    if (interrupt) {
-      socket.send(const InterruptCommand());
-    }
-    socket.send(SayCommand(text));
-  }
-
   /// Abandons the reply in flight.
   ///
   /// With [requestId], the `request_id` a reply answers (as `command_accepted` and its tool
@@ -880,27 +858,12 @@ final class AgentSession {
   /// Unpins this conversation, and returns [session] as it now is.
   Future<Session> unpin() => update(pinned: false);
 
-  /// Continues this conversation as a new session, leaving this one as it was.
+  /// Continues this conversation as a new session held in writing, leaving this one as it was.
   ///
-  /// The fork keeps this session's tools as they are now, those added since it opened and not
-  /// those removed, as the router gives it them: they are here in this process, and a
-  /// conversation continued without them would offer the model tools it cannot run. One whose
-  /// adding or removing got no answer that settles it is unsettled in the fork too, so the
-  /// fork's own next change of it settles it. It is returned unstarted.
-  ///
-  /// It waits for a change of tools under way, so the router and the fork are given the same
-  /// ones, and that change waits for the reply in progress and every call it made. So do not
-  /// wait for this from inside one of this session's tools while its tools are changing: it
-  /// waits for that call.
-  Future<AgentSession> fork([ForkOptions options = const ForkOptions()]) => _oneAtATime(
-    () async => AgentSession(
-      await _sessions.fork(id, options),
-      backend: _backend,
-      sessions: _sessions,
-      tools: _tools.values.toList(),
-      watch: _watch,
-    ).._unsettled.addAll(_unsettled),
-  );
+  /// The router offers the fork the tools this session has now, but nothing here answers their
+  /// calls until the fork is followed with [Sessions.attach], passing those tools. Forking an
+  /// incognito session is refused, since nothing was recorded to fork from.
+  Future<Session> fork([ForkOptions options = const ForkOptions()]) => _sessions.fork(id, options);
 
   /// Stops the session and closes the socket. Safe to call more than once, and while
   /// [start] is still opening it.
@@ -925,6 +888,7 @@ final class AgentSession {
   Future<void> _close() async {
     final was = _phase;
     _phase = _Phase.closing;
+    _cancelRunning();
     await _askingAgain?.timeout(reconnection.askingAgainLimit, onTimeout: () {});
     // Reading waits for a question being asked again; closing reads on, to hear the router hang up.
     if (_pump case final pump? when pump.isPaused) pump.resume();
@@ -978,6 +942,7 @@ final class AgentSession {
   }
 
   Future<void> _hangUp() async {
+    _cancelRunning();
     _release();
     await _socket?.close();
     await _pump?.cancel();
@@ -1006,7 +971,7 @@ final class AgentSession {
   /// Stops the session on the router, which may have stopped it already.
   Future<void> _stop() async {
     try {
-      await _sessions.stop(id);
+      await _sessions.close(id);
     } on RouterException catch (error) {
       if (error.status != 404) {
         rethrow;
@@ -1037,9 +1002,8 @@ final class AgentSession {
     _unsettled.remove(name);
   }
 
-  /// Runs one change of tools at a time, in the order they were asked for, and a fork between
-  /// them, so the fork is given the tools the router gives it. A handler is put in place
-  /// before the router is asked and taken back when it refuses, so two changes interleaved
+  /// Runs one change of tools at a time, in the order they were asked for. A handler is put in
+  /// place before the router is asked and taken back when it refuses, so two changes interleaved
   /// across their requests could take back what the other put in place.
   Future<T> _oneAtATime<T>(Future<T> Function() change) {
     final changed = _changingTools.then((_) => change());
@@ -1093,9 +1057,6 @@ final class AgentSession {
       _kept.clear();
     }
     _conversation.value = _conversation.value.apply(event);
-    if (event.toolCallState case final call?) {
-      _toolCalls.value = {..._toolCalls.value, call.id: call};
-    }
     switch (event.kind) {
       case AgentEventKind.toolCall:
         _answer(event.toolCall!);
@@ -1107,6 +1068,7 @@ final class AgentSession {
         final id = event['id'];
         if (id is String) {
           _cancelled.add(id);
+          _running.remove(id)?.complete();
           _kept.remove(id);
         }
         _approvals.value = [
@@ -1162,7 +1124,7 @@ final class AgentSession {
     // question back in front of the person, and running it again would do what it does twice.
     if (!allowed &&
         (_answered.contains(call.id) ||
-            _running.contains(call.id) ||
+            _running.containsKey(call.id) ||
             _approvals.value.any((request) => request.id == call.id))) {
       return;
     }
@@ -1227,12 +1189,17 @@ final class AgentSession {
 
   /// Runs a tool and sends back what it returned.
   ///
-  /// A tool that throws is answered with the error: the model is waiting, and can only say
-  /// something useful about a tool that did not work if it is told so.
+  /// A tool that throws is answered with its error's message: the model is waiting, and can
+  /// only say something useful about a tool that did not work if it is told so.
   void _run(ToolCall call, AgentTool tool) {
     // Answered by this session from here on, also once it has finished and left `_running`:
     // the same call sent again afterwards is not run again.
     _answered.add(call.id);
+    // Cancelled while the person's answer to it was on its way, or asked for as the session
+    // closes: nothing could send what it returns.
+    if (_cancelled.contains(call.id) || _phase == _Phase.closing || _phase == _Phase.closed) {
+      return;
+    }
     _reply(call, () async {
       try {
         final output = await tool.run(call.argumentValues);
@@ -1246,7 +1213,7 @@ final class AgentSession {
       } catch (error) {
         return ToolResultCommand(
           call.id,
-          error: '$error',
+          error: toolFailure(error),
           requestId: call.requestId,
           turnId: call.turnId,
         );
@@ -1254,21 +1221,33 @@ final class AgentSession {
     });
   }
 
-  /// Sends back the result [answer] comes to for [call], unless the router cancelled the call
-  /// or the conversation ended meanwhile.
+  /// Sends back the result [answer] comes to for [call], unless the call was cancelled or the
+  /// conversation ended meanwhile.
   ///
   /// On its own, not awaited, so a slow answer holds up neither the transcript nor the
-  /// `tool_cancel` that might be on its way for it. [answer] does not throw.
+  /// `tool_cancel` that might be on its way for it. [answer] runs as the call, so
+  /// `AgentTool.cancelled` tells it when the call is cancelled. [answer] does not throw.
   void _reply(ToolCall call, Future<ToolResultCommand> Function() answer) {
-    _running.add(call.id);
+    final cancellation = Completer<void>();
+    _running[call.id] = cancellation;
     unawaited(() async {
-      final result = await answer();
-      _running.remove(call.id);
-      if (_cancelled.contains(call.id)) {
+      final result = await runCall(cancellation, answer);
+      if (_running[call.id] == cancellation) {
+        _running.remove(call.id);
+      }
+      if (cancellation.isCompleted || _cancelled.contains(call.id)) {
         return;
       }
       _deliver(result);
     }());
+  }
+
+  /// Cancels every call running here: nothing could send what they return.
+  void _cancelRunning() {
+    for (final cancellation in _running.values) {
+      cancellation.complete();
+    }
+    _running.clear();
   }
 
   /// Sends a call's result, and keeps it until the router says the call settled: sent while the
@@ -1313,6 +1292,7 @@ final class AgentSession {
       return;
     }
     _stopped.complete(failure);
+    _cancelRunning();
     _kept.clear();
     _failure.value = failure;
     _isConnected.value = false;
@@ -1326,7 +1306,6 @@ final class AgentSession {
     _isConnected.close();
     _failure.close();
     _approvals.close();
-    _toolCalls.close();
   }
 }
 

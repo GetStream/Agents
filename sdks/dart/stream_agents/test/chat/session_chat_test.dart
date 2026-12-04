@@ -72,7 +72,7 @@ void main() {
       agents.useChat(client);
       agents.clearUser();
 
-      await expectLater(sessionOf(agents).chat(), throwsStateError);
+      await expectLater(sessionOf(agents).chat(), throwsA(isA<ConfigurationException>()));
       await client.dispose();
     });
 
@@ -97,7 +97,7 @@ void main() {
     test('needs the Stream app\'s key, which a customer id alone is not', () async {
       final byCustomer = StreamAgents(url: Uri.parse('http://127.0.0.1:9'), customerId: 'acme');
 
-      expect(sessionOf(byCustomer).chat(), throwsArgumentError);
+      expect(sessionOf(byCustomer).chat(), throwsA(isA<ConfigurationException>()));
       byCustomer.close();
     });
   });

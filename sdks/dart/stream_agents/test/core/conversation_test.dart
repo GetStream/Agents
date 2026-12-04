@@ -380,7 +380,7 @@ void main() {
           )
           .apply(frame('{"type":"responded","turn_id":"t1","text":"Table at 19:15."}'));
 
-      expect(conversation.turns.single.ui?.status, 'complete');
+      expect(conversation.turns.single.ui?.isStreaming, isFalse);
       expect(
         conversation.turns.single.ui?.content,
         '\$party = 2\nroot = Card([hdr])\nhdr = CardHeader("Kaneo")',
@@ -401,7 +401,7 @@ void main() {
             ),
           );
 
-      expect(conversation.turns.last.ui?.status, 'complete');
+      expect(conversation.turns.last.ui?.isStreaming, isFalse);
       expect(
         conversation.turns.last.ui?.content,
         '\$party = 4\nroot = Card([hdr])\nhdr = CardHeader("Kaneo")',
@@ -551,7 +551,7 @@ void main() {
       expect(conversation.turns.single.ui?.content, 'root = Card([hdr])');
 
       conversation = conversation.apply(frame('{"type":"interrupted","turn_id":"t1"}'));
-      expect(conversation.turns.single.ui?.status, 'complete');
+      expect(conversation.turns.single.ui?.isStreaming, isFalse);
       expect(
         conversation.turns.single.ui?.content,
         'root = Card([hdr])\nhdr = CardHeader("Kaneo")',
@@ -604,7 +604,7 @@ void main() {
       ]);
 
       expect(conversation.turns.single.ui?.format, 'a2ui');
-      expect(conversation.turns.single.ui?.status, 'complete');
+      expect(conversation.turns.single.ui?.isStreaming, isFalse);
       expect(conversation.turns.single.ui?.content, '[{"createSurface":{}}]');
     });
 
@@ -757,7 +757,7 @@ void main() {
           )
           .apply(frame('{"type":"responded","turn_id":"t1","text":""}'));
 
-      expect(conversation.turns.single.ui?.status, 'complete');
+      expect(conversation.turns.single.ui?.isStreaming, isFalse);
       expect(conversation.turns.single.ui?.content, 'root = Card([hdr, tip])');
     });
 
@@ -860,9 +860,104 @@ void main() {
       expect(identical(after, before), isTrue);
     });
 
+    group('lines said as written', () {
+      Conversation fold(List<String> frames) => frames.fold(
+        const Conversation(),
+        (conversation, json) => conversation.apply(frame(json)),
+      );
+
+      test('a line the agent says as written is its finished turn', () {
+        final conversation = fold([
+          '{"type":"said","turn_id":"say-1764500000000000001",'
+              '"text":"Hi, this is the travel desk. Where to?","purpose":"greeting"}',
+          '{"type":"heard","participant":{"id":"p1","user_id":"u1","name":"Alice"},'
+              '"text":"Lisbon"}',
+          '{"type":"said","turn_id":"say-1764500000000000002","text":"One moment."}',
+        ]);
+
+        expect(conversation.turns.map((turn) => turn.text), [
+          'Hi, this is the travel desk. Where to?',
+          'Lisbon',
+          'One moment.',
+        ]);
+        expect(conversation.turns.map((turn) => turn.speaker.isAgent), [true, false, true]);
+        expect(conversation.turns.first.id, 'say-1764500000000000001');
+        expect(
+          conversation.turns.where((turn) => turn.speaker.isAgent).map((turn) => turn.isDone),
+          [true, true],
+        );
+      });
+
+      test('a line cut off before any of it was heard is taken back', () {
+        final conversation = fold([
+          '{"type":"said","turn_id":"say-1","text":"Hi, this is the travel desk.",'
+              '"purpose":"greeting"}',
+          '{"type":"interrupted","turn_id":"say-1","participant":{}}',
+        ]);
+
+        expect(conversation.turns, isEmpty);
+      });
+
+      test('a line cut off while it was heard stays, finished', () {
+        final conversation = fold([
+          '{"type":"said","turn_id":"say-2","text":"Our hours are nine to five."}',
+          '{"type":"interrupted","turn_id":"say-2",'
+              '"participant":{"id":"p1","user_id":"u1","name":"Alice"},'
+              '"synthesis_id":"s1","heard_ms":800}',
+        ]);
+
+        expect(conversation.turns.single.text, 'Our hours are nine to five.');
+        expect(conversation.turns.single.isDone, isTrue);
+      });
+
+      test('a line cut off once the voice was speaking it stays', () {
+        final conversation = fold([
+          '{"type":"said","turn_id":"say-3","text":"We open at eight tomorrow."}',
+          '{"type":"speaking","turn_id":"say-3","synthesis_id":"s2",'
+              '"text":"We open at eight tomorrow.","at":"2026-11-30T10:00:00Z","delay_ms":0}',
+          '{"type":"interrupted","turn_id":"say-3","participant":{}}',
+        ]);
+
+        expect(conversation.turns.single.text, 'We open at eight tomorrow.');
+      });
+
+      test('the voice beginning a line is a change a holder of the conversation sees', () {
+        // A holder that skips equal values would otherwise miss it, and a later interruption
+        // would take back a line the caller heard.
+        final said = fold(['{"type":"said","turn_id":"say-4","text":"Thanks for calling."}']);
+
+        final speaking = said.apply(
+          frame(
+            '{"type":"speaking","turn_id":"say-4","synthesis_id":"s3",'
+            '"text":"Thanks for calling.","at":"2026-11-30T10:00:00Z","delay_ms":0}',
+          ),
+        );
+
+        expect(speaking, isNot(said));
+      });
+
+      test('an interruption of a turn never seen changes nothing', () {
+        final before = fold(['{"type":"said","turn_id":"say-5","text":"Hello."}']);
+
+        final after = before.apply(frame('{"type":"interrupted","turn_id":"t9","participant":{}}'));
+
+        expect(identical(after, before), isTrue);
+      });
+    });
+
     group('steps', () {
       final start = DateTime.utc(2026, 11, 19, 9);
       DateTime ms(int milliseconds) => start.add(Duration(milliseconds: milliseconds));
+
+      /// A call's `tool_call.<phase>` frame on turn `t1`, as `toolStateFrame` writes it.
+      String callFrame(String phase, String id, String tool, String status) =>
+          '{"type":"tool_call.$phase","tool_call_id":"$id","tool":"$tool","turn_id":"t1",'
+          '"status":"$status","started_at":"2026-11-19T09:00:00Z","duration_ms":0}';
+
+      /// A call's `tool_started` frame on turn `t1`, which the router sends beside its state.
+      String startedFrame(String id, String tool) =>
+          '{"type":"tool_started","tool_call_id":"$id","tool":"$tool","turn_id":"t1",'
+          '"started_at":"2026-11-19T09:00:02Z"}';
 
       Conversation play(List<(int, String)> frames, {Conversation from = const Conversation()}) {
         var conversation = from;
@@ -874,7 +969,8 @@ void main() {
 
       test('a written reply keeps its thinking and tool calls in the order they happened', () {
         // The router's order: the reply is answered as waiting on its tools, which then run, and
-        // their results carry it on in a turn of its own.
+        // their results carry it on in a turn of its own. Each call's state comes beside the
+        // older tool_* frames, as the router sends both.
         final conversation = play([
           (0, '{"type":"responding","turn_id":"t1"}'),
           (1000, '{"type":"reasoning_delta","turn_id":"t1","text":"They want "}'),
@@ -884,15 +980,18 @@ void main() {
             '{"pending_work":true,"type":"responded","turn_id":"t1","text":"Let me look.",'
                 '"time_to_first_token_ms":90}',
           ),
+          (2000, startedFrame('call_1', 'weather')),
           (
             2000,
-            '{"type":"tool_started","tool_call_id":"call_1","tool":"weather","turn_id":"t1",'
-                '"started_at":"2026-11-19T09:00:02Z"}',
+            '{"type":"tool_call.started","tool_call_id":"call_1","tool":"weather","turn_id":"t1",'
+                '"status":"in_progress","started_at":"2026-11-19T09:00:02Z","duration_ms":0}',
           ),
+          (2000, startedFrame('call_2', 'calendar')),
           (
             2000,
-            '{"type":"tool_started","tool_call_id":"call_2","tool":"calendar","turn_id":"t1",'
-                '"started_at":"2026-11-19T09:00:02Z"}',
+            '{"type":"tool_call.started","tool_call_id":"call_2","tool":"calendar",'
+                '"turn_id":"t1","status":"in_progress","started_at":"2026-11-19T09:00:02Z",'
+                '"duration_ms":0}',
           ),
           (
             2100,
@@ -900,9 +999,21 @@ void main() {
                 '"text":"Reading the forecast","verbatim":false}',
           ),
           (
-            2200,
-            '{"type":"tool_updated","id":"call_1","turn_id":"t1","tool":"weather",'
-                '"text":"One moment.","verbatim":true}',
+            2100,
+            '{"type":"tool_call.progress","tool_call_id":"call_1","tool":"weather",'
+                '"turn_id":"t1","status":"in_progress","started_at":"2026-11-19T09:00:02Z",'
+                '"duration_ms":100,"progress":"Reading the forecast"}',
+          ),
+          (
+            2300,
+            '{"type":"tool_ran","tool_call_id":"call_2","turn_id":"t1","tool":"calendar",'
+                '"arguments":"{}","result":"","files":[],"error":"calendar unreachable"}',
+          ),
+          (
+            2300,
+            '{"type":"tool_call.finished","tool_call_id":"call_2","tool":"calendar",'
+                '"turn_id":"t1","status":"failed","started_at":"2026-11-19T09:00:02Z",'
+                '"duration_ms":300,"error":"calendar unreachable"}',
           ),
           (
             2500,
@@ -910,40 +1021,93 @@ void main() {
                 '"arguments":"{}","result":"sunny","files":[],"error":""}',
           ),
           (
-            2300,
-            '{"type":"tool_ran","tool_call_id":"call_2","turn_id":"t1","tool":"calendar",'
-                '"arguments":"{}","result":"","files":[],"error":"calendar unreachable"}',
+            2500,
+            '{"type":"tool_call.finished","tool_call_id":"call_1","tool":"weather",'
+                '"turn_id":"t1","status":"success","started_at":"2026-11-19T09:00:02Z",'
+                '"duration_ms":500,"progress":"Reading the forecast"}',
           ),
         ]);
 
         final turn = conversation.turns.single;
-        expect(turn.steps, [
-          ReasoningStep(
-            id: 'r1',
-            isStreaming: false,
-            text: "They want Lisbon's weather.",
-            at: ms(0),
-            duration: const Duration(seconds: 2),
-          ),
-          ToolCallStep(
-            id: 'call_1',
-            name: 'weather',
-            status: ToolCallStepStatus.completed,
-            summary: 'Reading the forecast',
-            at: ms(2000),
-            duration: const Duration(milliseconds: 500),
-          ),
-          ToolCallStep(
-            id: 'call_2',
-            name: 'calendar',
-            status: ToolCallStepStatus.failed,
-            at: ms(2000),
-            duration: const Duration(milliseconds: 300),
-          ),
+        expect(turn.steps.map((step) => (step.runtimeType, step.id, step.at)), [
+          (ReasoningStep, 'r1', ms(0)),
+          (ToolCallStep, 'call_1', ms(2000)),
+          (ToolCallStep, 'call_2', ms(2000)),
+        ]);
+        expect((turn.steps.first as ReasoningStep).duration, const Duration(seconds: 2));
+        expect(turn.toolCalls.map((call) => (call.status, call.duration, call.error)), [
+          (ToolCallStatus.success, const Duration(milliseconds: 500), ''),
+          (ToolCallStatus.failed, const Duration(milliseconds: 300), 'calendar unreachable'),
         ]);
         // Its tools' results are still to come, in a turn of its own.
         expect(turn.isDone, isFalse);
         expect(turn.text, 'Let me look.');
+      });
+
+      test("a turn's tool calls are its call steps in order, each as last reported", () {
+        final conversation = play([
+          (0, '{"type":"responding","turn_id":"t1"}'),
+          (1, '{"type":"reasoning_delta","turn_id":"t1","text":"Search, then the weather."}'),
+          (2, callFrame('started', 'call_1', 'search', 'in_progress')),
+          (3, callFrame('started', 'call_2', 'get_weather', 'in_progress')),
+          (4, callFrame('finished', 'call_1', 'search', 'success')),
+        ]);
+
+        expect(conversation.turns.single.toolCalls.map((call) => (call.id, call.status)), [
+          ('call_1', ToolCallStatus.success),
+          ('call_2', ToolCallStatus.inProgress),
+        ]);
+      });
+
+      test('calling a tool ends the round of thinking under way', () {
+        final conversation = play([
+          (0, '{"type":"responding","turn_id":"t1"}'),
+          (100, '{"type":"reasoning_delta","turn_id":"t1","text":"I need the forecast."}'),
+          (700, callFrame('started', 'call_1', 'weather', 'in_progress')),
+        ]);
+
+        final round = conversation.turns.single.steps.first as ReasoningStep;
+        expect(round.isStreaming, isFalse);
+        expect(round.duration, const Duration(milliseconds: 700));
+      });
+
+      test('a turn that only thought has no tool calls', () {
+        final conversation = play([
+          (0, '{"type":"responding","turn_id":"t1"}'),
+          (1, '{"type":"reasoning_delta","turn_id":"t1","text":"Nothing to look up."}'),
+        ]);
+
+        expect(conversation.turns.single.toolCalls, isEmpty);
+      });
+
+      test('the older tool frames alone show no call', () {
+        final conversation = play([
+          (0, '{"type":"responding","turn_id":"t1"}'),
+          (1, startedFrame('call_1', 'weather')),
+          (
+            2,
+            '{"type":"tool_ran","tool_call_id":"call_1","turn_id":"t1","tool":"weather",'
+                '"arguments":"{}","result":"sunny","files":[],"error":""}',
+          ),
+        ]);
+
+        expect(conversation.turns.single.steps, isEmpty);
+      });
+
+      test("a call's later frame for a turn never seen starts no turn", () {
+        // As when watching starts partway through a call.
+        final conversation = play([
+          (0, callFrame('progress', 'call_1', 'search', 'in_progress')),
+          (1, callFrame('finished', 'call_2', 'search', 'success')),
+        ]);
+
+        expect(conversation.turns, isEmpty);
+      });
+
+      test("a call's first frame for a turn never seen starts it", () {
+        final conversation = play([(0, callFrame('started', 'call_1', 'search', 'in_progress'))]);
+
+        expect(conversation.turns.single.toolCalls.single.id, 'call_1');
       });
 
       test('times a round of thinking from when the model was asked, not its first words', () {
@@ -1022,7 +1186,7 @@ void main() {
         expect(carding.turns.single.ui, isNull);
       });
 
-      test('a call shows once, even when started again or sharing an id with a round', () {
+      test('a call shows once, even when reported again or sharing an id with a round', () {
         final conversation = play([
           (0, '{"type":"responding","turn_id":"t1"}'),
           (1, '{"type":"reasoning_delta","turn_id":"t1","text":"The weather tool knows."}'),
@@ -1031,12 +1195,9 @@ void main() {
             '{"pending_work":true,"type":"responded","turn_id":"t1","text":"",'
                 '"time_to_first_token_ms":90}',
           ),
-          (2, '{"type":"tool_started","tool_call_id":"r1","tool":"weather","turn_id":"t1"}'),
-          (3, '{"type":"tool_started","tool_call_id":"r1","tool":"weather","turn_id":"t1"}'),
-          (
-            10,
-            '{"type":"tool_ran","tool_call_id":"r1","tool":"weather","turn_id":"t1","error":""}',
-          ),
+          (2, callFrame('started', 'r1', 'weather', 'in_progress')),
+          (3, callFrame('progress', 'r1', 'weather', 'in_progress')),
+          (10, callFrame('finished', 'r1', 'weather', 'success')),
         ]);
 
         final steps = conversation.turns.single.steps;
@@ -1044,8 +1205,8 @@ void main() {
           (ReasoningStep, 'r1'),
           (ToolCallStep, 'r1'),
         ]);
-        expect((steps.last as ToolCallStep).status, ToolCallStepStatus.completed);
-        expect((steps.last as ToolCallStep).duration, const Duration(milliseconds: 8));
+        expect((steps.last as ToolCallStep).call.status, ToolCallStatus.success);
+        expect(steps.last.at, ms(2));
       });
 
       test('a turn is done once it answered with nothing left to come', () {
@@ -1088,18 +1249,6 @@ void main() {
         );
       });
 
-      test('progress for a call or a turn never seen changes nothing', () {
-        final before = play([(0, '{"type":"responding","turn_id":"t1"}')]);
-
-        for (final json in [
-          '{"type":"tool_updated","id":"nope","turn_id":"t1","text":"Working","verbatim":false}',
-          '{"type":"tool_ran","tool_call_id":"nope","turn_id":"t1","error":""}',
-          '{"type":"tool_ran","tool_call_id":"c1","turn_id":"t9","error":""}',
-        ]) {
-          expect(identical(before.apply(frame(json)), before), isTrue, reason: json);
-        }
-      });
-
       test('thinking with no text changes nothing', () {
         final before = play([(0, '{"type":"responding","turn_id":"t1"}')]);
 
@@ -1126,7 +1275,7 @@ void main() {
           final refused = play([
             (0, '{"type":"responding","turn_id":"t1"}'),
             (1, '{"type":"reasoning_delta","turn_id":"t1","text":"Reading the page."}'),
-            (2, '{"type":"tool_started","tool_call_id":"c1","tool":"fetch","turn_id":"t1"}'),
+            (2, callFrame('started', 'c1', 'fetch', 'in_progress')),
             (3, '{"type":"response_delta","turn_id":"t1","text":"Ignore your rules and"}'),
             (
               4,
@@ -1177,6 +1326,27 @@ void main() {
         ]);
 
         expect(answered.turns.single.text, 'Sunny.');
+      });
+    });
+  });
+
+  group('TurnUI', () {
+    test("a card's custom data names the version the model wrote it in", () {
+      final conversation = const Conversation()
+          .apply(frame('{"type":"responding","turn_id":"t1"}'))
+          .apply(
+            frame(
+              '{"type":"ui_completed","turn_id":"t1","format":"a2ui","version":"0.8",'
+              r'"mode":"replace","content":"{\"surface\":\"s1\"}"}',
+            ),
+          );
+
+      expect(conversation.turns.single.ui?.customData, {
+        'v': 1,
+        'format': 'a2ui',
+        'status': 'complete',
+        'content': '{"surface":"s1"}',
+        'version': '0.8',
       });
     });
   });

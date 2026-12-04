@@ -208,7 +208,7 @@ resolver, so never quote the egress error (`createEventDestination`, AI-3575).
   constant time, reaches only the operations under `activitySecurity` (`listActivity`,
   `getOrganizationActivity`), is off when empty, and is never the ops or the manage key.
 - The manage key (`X-Manage-Key`) is compared in constant time, makes every `/v1/manage/*`
-  path a 404 `not_configured` when empty, is never the ops key, and every call with it must
+  path a 400 `not_configured` when empty, is never the ops key, and every call with it must
   name its actor in `X-Stream-Actor-Id` (`requireStaffKey`, `ManageSuite`).
 
 ### 8. Input that reaches SQL, the shell or the filesystem

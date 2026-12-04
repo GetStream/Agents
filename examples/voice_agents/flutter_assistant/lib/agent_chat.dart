@@ -27,7 +27,7 @@ class AgentSessions {
   /// router carries an ended conversation on first, which takes seconds, and its channel is
   /// read meanwhile.
   Future<AgentSession> start(String? sessionId) => sessionId != null
-      ? Assistant.agents.attach(sessionId, tools: Assistant.tools, start: false)
+      ? Assistant.agents.sessions.attach(sessionId, tools: Assistant.tools, start: false)
       : Assistant.agents
             .agent(Assistant.agentName)
             .chat(SessionOptions(tools: Assistant.tools, returnUrl: Assistant.returnUrl));

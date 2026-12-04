@@ -26,7 +26,7 @@ import {
   wait,
   Watchdog,
 } from "./reconnect.js";
-import { Responses, createResponse, type CreateResponseOptions } from "./responses.js";
+import { Responses, createResponse, randomUUID, type CreateResponseOptions } from "./responses.js";
 import { Socket, type Frame, flag, nested, number, text } from "./socket.js";
 import { SessionFold, isLive, type SessionInput } from "./session-state.js";
 import { Speech } from "./speech.js";
@@ -494,7 +494,7 @@ export class Session {
       (asked, options) => {
         this.awaiting = options.requestId;
         this.question = { text: asked, options, at: Date.now() };
-        const id = crypto.randomUUID();
+        const id = randomUUID();
         this.apply({ type: "said", id, text: asked });
         return () => this.apply({ type: "unsaid", id });
       },
@@ -1383,7 +1383,10 @@ export class Session {
       try {
         await this.client.post("/v1/agents/sessions/{id}/stop", { path: { id: this.id } });
       } catch (cause) {
-        if (!(cause instanceof RouterError) || cause.status !== 404 || cause.code !== "session_not_found") {
+        // A router that is not updated sends session_not_found for a session that does not exist.
+        const gone = cause instanceof RouterError && cause.status === 404 &&
+          (cause.code === "not_found" || cause.code === "session_not_found");
+        if (!gone) {
           // The conversation may still be going, and closing again asks again. But a session
           // told to close stops watching now: one whose socket is away would otherwise keep
           // dialling, and come back, after the app was done with it. Its socket then says this
@@ -1669,7 +1672,7 @@ export class Session {
       return;
     }
     this.question = undefined;
-    const options = { ...question.options, requestId: crypto.randomUUID() };
+    const options = { ...question.options, requestId: randomUUID() };
     this.awaiting = options.requestId;
     const stop = new AbortController();
     // Nobody waits on this request to be told it failed: the reply stays interrupted, as the

@@ -1,6 +1,7 @@
 package io.getstream.agents.android.core
 
 import android.content.ContextWrapper
+import io.getstream.chat.android.ai.compose.ui.component.AIVoiceAgentState
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.AfterTest
@@ -19,6 +20,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
@@ -82,6 +84,22 @@ class VoiceSessionTest {
         assertNull(voice.call.value)
         assertNull(voice.failure.value)
         assertFalse(voice.isCameraEnabled.value)
+        voice.session.close()
+    }
+
+    /** A call left is over: the glow rests rather than showing the call connecting again. */
+    @Test
+    fun `the glow is idle once the call is left, not connecting`() = runBlocking {
+        val voice = attach()
+        assertEquals(AIVoiceAgentState.Connecting, withTimeoutOrNull(5.seconds) { voice.agentState.first() })
+
+        voice.leave()
+
+        assertNull(voice.failure.value)
+        assertEquals(
+            AIVoiceAgentState.Idle,
+            withTimeoutOrNull(5.seconds) { voice.agentState.first { it != AIVoiceAgentState.Connecting } },
+        )
         voice.session.close()
     }
 

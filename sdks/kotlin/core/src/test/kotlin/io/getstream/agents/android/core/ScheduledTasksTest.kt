@@ -203,11 +203,11 @@ class ScheduledTasksTest {
 
     @Test
     fun `somebody else's task is not found`() = runTest {
-        router.answer = { Reply(404, envelope("not_found", "scheduled_task_not_found", "no such task")) }
+        router.answer = { Reply(404, envelope("not_found", "not_found", "no such task")) }
 
         val refused = assertFailsWith<AgentsException.Http> { agents.scheduledTasks.get("t9") }
 
         assertEquals(404, refused.status)
-        assertEquals("scheduled_task_not_found", refused.code)
+        assertEquals("not_found", refused.code)
     }
 }
