@@ -13,7 +13,7 @@ The channel bridge (T57, AI-878). It moves messages between an external thread, 
 Slack -> POST /v1/connectors/events/{connector}/{app}   api.receiveProviderAppEvent
   api.ProviderApp: the app's record and signing secret   unknown app: 404
   Verifier.Verify with that secret                       another app's secret: 401
-  Bridge.Deliver(app, messages)              on the request, Postgres only
+  Bridge.Deliver(app, messages, unread)     on the request, Postgres only
     connection   store.AppConnectionByAccount(customer, connector, provider unit)
     agent        store.AgentConfigsBindingConnection: exactly one, else dropped
     addressed    a reply not to the bot on a thread nobody linked waits
@@ -24,9 +24,10 @@ Slack -> POST /v1/connectors/events/{connector}/{app}   api.receiveProviderAppEv
                  delivery's forward; the message that starts its thread takes the
                  replies that waited and queues them after it, with no forward
                  wake the worker
-  Bridge.MarkInbound(app, unread)            the messages the manifest does not read, such as a
-                                             WhatsApp voice note: last_inbound_at of their thread,
-                                             when it exists (window connectors only)
+    mark         the unread messages (the manifest does not read them, such as a WhatsApp
+                 voice note) and the ones take dropped for their kind: last_inbound_at of
+                 their thread, when it exists (window connectors only), in one statement
+                 after every message above is taken
   200
 inbound worker (every router)                 off the request
   wakes: at start, on wake (a message queued), on a finished write, at the first
@@ -165,7 +166,7 @@ send_whatsapp_template (session, a WhatsApp thread whose binding lists templates
   - **Check.** `go test -tags integration -run 'TestWhatsAppChannelSuite/(Test.*Template|TestTheTool|TestALineWith|TestArguments|TestMetasRefusal|TestARefusedRead|TestARead(Meta|Refused)|TestATokenInAPagingLink|TestAPageOnAnotherHost|TestAPersonWhoOptedOut|TestAPersonTheSandbox|TestACallMissing|TestASendMeta|TestEachLineOffers)' ./internal/api` and `go test -run 'TestTemplateAnswersSuite|TestTemplateCacheSuite' ./internal/channelbridge`.
 - **Past WhatsApp's 24-hour window only a template goes out** (AI-4558).
   - **Free text is not sent.** Meta refuses free text to a person who last wrote over 24 hours ago, with error 131047. So `reply` sends none, and `Send` returns `ErrOutsideWindow`. `reply` logs the drop at info with the thread and connection (`dropped a reply past the reply window of its thread`), and `Reply` logs no failure, as it does for a person who opted out. A reply inside the window is sent as before.
-  - **Every message the person sends opens the window.** Meta opens the 24-hour window on any message the person sends, not only one the router reads. So `last_inbound_at` also moves for a voice note, a sticker, a location, a video or document without a caption, and a tap that `take` drops (a tap on a revision 3 connection, or on a line without `waba_id`). The events route passes the messages its manifest does not read (`core.VerifiedEvent.Unread`) to `MarkInbound`, after it has delivered the messages it does read. `take` passes the ones it drops. `MarkInbound` moves only a thread that already exists, links none, and works only for a connector with a window (WhatsApp). A delivery report (`value.statuses`) is no message and moves nothing. If the store fails, the route answers 500 so Meta delivers again, and the other messages of that delivery are already queued. Example: the person sends a voice note 25 hours after their last text, and the backend's follow-up goes out.
+  - **Every message the person sends opens the window.** Meta opens the 24-hour window on any message the person sends, not only one the router reads. So `last_inbound_at` also moves for a voice note, a sticker, a location, a video or document without a caption, and a tap that `take` drops (a tap on a revision 3 connection, or on a line without `waba_id`). The events route hands `Deliver` the messages its manifest does not read (`core.VerifiedEvent.Unread`), and `take` reports the ones it drops. `Deliver` records them all with one UPDATE (`markInbound`), after it has taken every message of the delivery and before the route forwards it. `markInbound` moves only a thread that already exists, links none, and works only for a connector with a window (WhatsApp). A delivery report (`value.statuses`) is no message and moves nothing. If the store fails, `Deliver` returns the error and the route answers 500, so Meta delivers again. The other messages of that delivery are already queued by then, including those after a dropped tap. Example: the person sends a voice note 25 hours after their last text, and the backend's follow-up goes out.
   - **Before a scheduled turn.** `Reachable` takes a function that reads the bindings of the agent that would write the turn's reply. Past the window, it returns `ErrOutsideWindow` when the bindings let the agent send no template (`Templates`), so no turn is paid for. When they let it send one, `templateOnly` is true. It reads the bindings only past the window and only on a connection with a `waba_id`, so a line without one ends `outside_window` for good with no config read, as before templates. A task whose config is gone has no bindings, so it ends `outside_window` here, before any turn (`threadTemplateOnly`).
   - **In the turn.** The delivery tells the turn that only `send_whatsapp_template` reaches the person. A session the backend keeps open on the thread does not have that tool, so the delivery refuses the task there before the turn (`outside_window`). A tool with the same name that the session's caller declared does not count, because the router cannot see whether it reached the person (`Session.SendsTemplates`). Inside the window none of this applies: a task whose config is gone is still carried out in a session the backend keeps on the thread.
   - **After the turn.** The run is delivered when the turn sent a template (`Session.FollowUpSentTemplate`).
@@ -175,7 +176,7 @@ send_whatsapp_template (session, a WhatsApp thread whose binding lists templates
     - If the line refuses the text of a turn that sent a template, the run is still delivered, and the refusal is logged at warn.
   - **Example.** A task about order 1234 comes due two days after the person last wrote. The agent sends `jaspers_market_order_confirmation_v1`, its «Done.» stays in the thread channel, and the run is `delivered_to` `whatsapp`.
   - **Check.**
-    - `go test -tags integration -run 'TestWhatsAppChannelSuite/(TestATask|TestARetriedTask|TestAReplyPastTheWindow|TestAWhatsAppThreadTaskPastTheWindow|TestATemplateThatWentOut|TestATemplateStillBeingSent|TestARefusedTemplate|TestAnOptedOutPerson(PastTheWindow|WhoseTaskConfig)|Test.*PastTheWindowLetsTheNextReplyOut|TestAVoiceNoteBeside|TestAWindowThatCannotBeRecorded|TestAMessageWhoseWindowCannotBeRecorded|TestADeliveryReportPastTheWindow|TestALineWithoutTemplatesReadsNoStore)' ./internal/api`
+    - `go test -tags integration -run 'TestWhatsAppChannelSuite/(TestATask|TestARetriedTask|TestAReplyPastTheWindow|TestAWhatsAppThreadTaskPastTheWindow|TestATemplateThatWentOut|TestATemplateStillBeingSent|TestARefusedTemplate|TestAnOptedOutPerson(PastTheWindow|WhoseTaskConfig)|Test.*PastTheWindowLetsTheNextReplyOut|TestAVoiceNoteBeside|TestAWindowThatCannotBeRecorded|TestAMessageWhoseWindowCannotBeRecorded|TestADroppedTap|TestARevision3TapWhose|TestADeliveryReportPastTheWindow|TestALineWithoutTemplatesReadsNoStore)' ./internal/api`
     - `go test -tags integration -run 'TestInboundSuite/TestMarkInbound' ./internal/channelbridge`
     - `go test -run TestTemplateSentSuite ./internal/conversation`
 - **A reply's files go as links** (T62a): `conversation.FinishedReply.Files` are appended to the text, one URL a line after a blank line (`withFiles`), on every provider; a reply that is only files is handed over too. Native media per provider is a later ticket.

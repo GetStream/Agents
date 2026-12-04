@@ -25,7 +25,7 @@ func (s *InboundSuite) TestMarkInboundMovesOnlyTheWhatsAppThreadTheMessageIsOn()
 	slack := s.linkAt(s.customer, "slack_bot", "unit-1", key)
 	unlinked := uuid.NewString()
 
-	s.Require().NoError(s.newBridge(nil).MarkInbound(s.ctx, store.ConnectorOAuthClient{CustomerID: s.customer}, []core.InboundMessage{
+	s.Require().NoError(s.newBridge(nil).markInbound(s.ctx, store.ConnectorOAuthClient{CustomerID: s.customer}, []core.InboundMessage{
 		{ConnectorID: store.WhatsAppConnector, ProviderUnitID: "unit-1", ThreadKey: key},
 		{ConnectorID: "slack_bot", ProviderUnitID: "unit-1", ThreadKey: key},
 		{ConnectorID: store.WhatsAppConnector, ProviderUnitID: "unit-1", ThreadKey: unlinked},
@@ -52,7 +52,7 @@ func (s *InboundSuite) TestMarkInboundForAZeroProviderAppMovesNothing() {
 		Set("customer_id = ''").Where("channel_id = ?", line).Exec(s.ctx)
 	s.Require().NoError(err)
 
-	s.Require().NoError(s.newBridge(nil).MarkInbound(s.ctx, store.ConnectorOAuthClient{}, []core.InboundMessage{
+	s.Require().NoError(s.newBridge(nil).markInbound(s.ctx, store.ConnectorOAuthClient{}, []core.InboundMessage{
 		{ConnectorID: store.WhatsAppConnector, ProviderUnitID: "unit-1", ThreadKey: key},
 	}))
 

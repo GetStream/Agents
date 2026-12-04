@@ -5,6 +5,7 @@ package api
 import (
 	"context"
 	"errors"
+	"math"
 	"net/http"
 	"sync"
 	"time"
@@ -592,6 +593,61 @@ func (s *WhatsAppChannelSuite) TestAWindowThatCannotBeRecordedKeepsTheTextBeside
 
 	s.Equal(http.StatusInternalServerError, s.deliver(s.delivery(s.unit, s.text(other, "Hi"), voice)))
 	s.threadChannel(other)
+}
+
+// A tap that take drops does not hold back the text after it, when the store cannot record the
+// window. The answer is 500, which asks Meta to deliver again for the tap's window, and the other
+// person's thread is linked and its text answered by then. Defect caught: the window written inside
+// Deliver's loop, so the failure returned at the tap and left the text for Meta's retry.
+func (s *WhatsAppChannelSuite) TestADroppedTapWhoseWindowCannotBeRecordedKeepsTheTextAfterIt() {
+	s.tapBeforeAText()
+}
+
+// The same on a line still on revision 3, whose tap take drops for its revision, not for its inputs.
+func (s *WhatsAppChannelSuite) TestARevision3TapWhoseWindowCannotBeRecordedKeepsTheTextAfterIt() {
+	s.pinTo(3)
+	s.tapBeforeAText()
+}
+
+// tapBeforeAText delivers a tap and then another person's text while no window can be recorded, and
+// checks the text is taken.
+func (s *WhatsAppChannelSuite) tapBeforeAText() {
+	person := s.digits()
+	s.awayOn(s.unit, person)
+	answered := len(s.meta.sent())
+	other := s.digits()
+	s.failQueries(`UPDATE "channel_threads"`)
+
+	s.Equal(http.StatusInternalServerError, s.deliver(s.delivery(s.unit, s.tap(person, "APPT_CONFIRM_77", "Confirm"), s.text(other, "Hi"))))
+
+	s.threadChannel(other)
+	s.took(answered + 1)
+}
+
+// A delivery whose store accepts one write to channel_threads records a dropped tap and a voice
+// note in that one statement, since each message of the delivery used to be a statement of its own.
+// Defects caught: the tap marked on its own before the voice note's mark, which the second write
+// then fails, and either person left with a closed window.
+func (s *WhatsAppChannelSuite) TestADroppedTapAndAVoiceNoteAreRecordedInOneStatement() {
+	tapper, speaker := s.digits(), s.digits()
+	tapped := s.awayOn(s.unit, tapper)
+	spoke := s.awayOn(s.unit, speaker)
+	voice := s.message(speaker, "audio")
+	voice["audio"] = map[string]any{"mime_type": "audio/ogg", "id": s.digits(), "voice": true}
+	s.failQueriesAfter(`UPDATE "channel_threads"`, 1, math.MaxInt64)
+
+	s.Require().Equal(http.StatusOK, s.deliver(s.delivery(s.unit, s.tap(tapper, "APPT_CONFIRM_77", "Confirm"), voice)))
+
+	s.True(s.wroteRecently(tapped), "the tap is dropped and its person wrote")
+	s.True(s.wroteRecently(spoke), "the voice note is unread and its person wrote")
+}
+
+// wroteRecently is whether the person of channel last wrote within the hour, as stored.
+func (s *WhatsAppChannelSuite) wroteRecently(channel string) bool {
+	var recent bool
+	s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),
+		"SELECT last_inbound_at > now() - interval '1 hour' FROM channel_threads WHERE channel_id = ?", channel).Scan(&recent))
+	return recent
 }
 
 // A voice note in the same delivery as another person's text still opens its person's window.
