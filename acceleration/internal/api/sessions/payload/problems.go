@@ -48,8 +48,11 @@ var ErrDeviceAgentID = apierr.Forbidden("agent_id is sent server-side: the agent
 var ErrAnonymousConversation = apierr.Forbidden("conversation_id needs a verified caller: an anonymous caller " +
 	"carries its conversation on by its session id")
 
-// createSessionOperation is the name the reserved user id switch counts and refuses createSession under.
+// createSessionOperation is the endpoint name the reserved user id switch logs for createSession.
 const createSessionOperation = "CreateSession"
+
+// teamField is where a refusal of the request's team points.
+const teamField = "team"
 
 // Problems is what is wrong with the request, as the caller is told it. A device's request
 // that names who the agent is, or whose memories to read, in a way its credential does not
@@ -75,10 +78,10 @@ func (r *CreateSessionRequest) Problems(ctx context.Context, prefix *huma.PathBu
 	}
 	if team := r.Team; team != nil {
 		if err := usage.CheckTeam(*team); err != nil {
-			problems = append(problems, fielderr.Invalid(prefix, "team",
+			problems = append(problems, fielderr.Invalid(prefix, teamField,
 				fmt.Sprintf("is not 1 to %d letters, digits, _ . and -", usage.MaxTeamLength), *team))
 		} else if signed := routing.AttributionFrom(ctx).Team(); signed != "" && signed != *team {
-			problems = append(problems, fielderr.Invalid(prefix, "team",
+			problems = append(problems, fielderr.Invalid(prefix, teamField,
 				fmt.Sprintf("is not the team %q the token was signed for, which the session is counted under", signed), *team))
 		}
 	}
