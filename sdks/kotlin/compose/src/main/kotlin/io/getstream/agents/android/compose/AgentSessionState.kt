@@ -42,7 +42,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Lifecycle phase of an [AISessionState] connection. */
+/** Lifecycle phase of an [AgentSessionState] connection. */
 @Immutable
 public sealed interface SessionConnectionState {
     public data object Connecting : SessionConnectionState
@@ -58,18 +58,18 @@ public sealed interface SessionConnectionState {
 
 /**
  * `@Stable` Compose state holder connecting an [AgentSession] to Stream's AI UI components
- * (`AIConversation`, `ChatComposer`, `AISuggestions`, and `AIVoiceScreen`).
+ * (`AIConversation`, `ChatComposer`, `AISuggestions`, and `VoiceScreen`).
  *
  * Exposes [voice] for upgrading the same session onto a live voice call (`VoiceSession.of`),
  * [hasMessages] for adapting top bars and empty states, and [sendAudioNote] for voice-note turns.
  *
- * Designed to live inside **your own** `ViewModel` via [AISessionState.connect] (using
+ * Designed to live inside **your own** `ViewModel` via [AgentSessionState.connect] (using
  * `viewModelScope`, with no Android `Context` required when `StreamAgents` was created with
  * `context = applicationContext`), or retained automatically in standalone screens via
- * [rememberAISessionState].
+ * [rememberAgentSessionState].
  */
 @Stable
-public class AISessionState internal constructor(
+public class AgentSessionState internal constructor(
     public val connection: StateFlow<SessionConnectionState>,
     public val conversationState: StateFlow<AIConversationState<out AIMessage>?>,
     public val session: StateFlow<AgentSession?>,
@@ -81,12 +81,12 @@ public class AISessionState internal constructor(
      * Tool calls for the turn currently thinking/running, including start timestamps and final
      * durations so UIs can render live running timers during the thinking state.
      */
-    public val activeToolCalls: StateFlow<List<AIToolCallUIState>>,
+    public val activeToolCalls: StateFlow<List<ToolCallUIState>>,
     internal val toolCallStartTimes: StateFlow<Map<String, Long>>,
     /** Voice state bound to this session's call so text and voice share one conversation. */
-    public val voice: AIVoiceState,
+    public val voice: VoiceState,
     private val sendAction: (String) -> Unit,
-    private val sendAudioNoteAction: (AIAudioNote, String) -> Unit,
+    private val sendAudioNoteAction: (AudioNote, String) -> Unit,
     private val stopAction: () -> Unit,
     private val retryAction: () -> Unit,
     private val closeAction: () -> Unit,
@@ -99,7 +99,7 @@ public class AISessionState internal constructor(
     }
 
     /** Sends a recorded [note] (voice note) to the agent, optionally accompanied by [text]. */
-    public fun sendAudioNote(note: AIAudioNote, text: String = "") {
+    public fun sendAudioNote(note: AudioNote, text: String = "") {
         sendAudioNoteAction(note, text.trim())
     }
 
@@ -115,7 +115,7 @@ public class AISessionState internal constructor(
     public companion object {
         /**
          * Opens a session using [createSession] and binds Stream's [AIConversationState],
-         * [AgentTransport], and [voice] (`AIVoiceState`) to [scope].
+         * [AgentTransport], and [voice] (`VoiceState`) to [scope].
          *
          * When [scope] cancels (for example, when the owning `ViewModel` clears), the session and
          * any active voice call are automatically closed (or detached when [closeOnDispose] is `false`).
@@ -126,7 +126,7 @@ public class AISessionState internal constructor(
             closeOnDispose: Boolean = true,
             signIn: (suspend (url: String) -> Boolean)? = null,
             createSession: suspend () -> AgentSession,
-        ): AISessionState {
+        ): AgentSessionState {
             val controller = LiveSessionController(
                 explicitContext = context?.applicationContext ?: context,
                 scope = scope,
@@ -138,14 +138,14 @@ public class AISessionState internal constructor(
             return controller.toPublicState()
         }
 
-        /** Wraps an already-opened [AgentSession] in an [AISessionState] bound to [scope]. */
+        /** Wraps an already-opened [AgentSession] in an [AgentSessionState] bound to [scope]. */
         public fun fromSession(
             session: AgentSession,
             scope: CoroutineScope,
             context: Context? = null,
             closeOnDispose: Boolean = false,
             signIn: (suspend (url: String) -> Boolean)? = null,
-        ): AISessionState = connect(
+        ): AgentSessionState = connect(
             scope = scope,
             context = context,
             closeOnDispose = closeOnDispose,
@@ -154,8 +154,8 @@ public class AISessionState internal constructor(
         )
 
         /**
-         * Creates an offline [AISessionState] backed by a real in-memory [AIConversationState]
-         * and [AIVoiceState] for Android Studio `@Preview`, demos, and Compose UI tests.
+         * Creates an offline [AgentSessionState] backed by a real in-memory [AIConversationState]
+         * and [VoiceState] for Android Studio `@Preview`, demos, and Compose UI tests.
          *
          * When [reply] is non-null, sending a message or audio note simulates a realistic thinking
          * indicator and streams the assistant's reply word by word (interruptible with [stop]).
@@ -163,16 +163,16 @@ public class AISessionState internal constructor(
         public fun preview(
             messages: List<AIMessage> = defaultPreviewMessages(),
             activity: AIAgentActivity? = null,
-            activeToolCalls: List<AIToolCallUIState> = emptyList(),
+            activeToolCalls: List<ToolCallUIState> = emptyList(),
             connection: SessionConnectionState = SessionConnectionState.Ready,
             isOffline: Boolean = (connection as? SessionConnectionState.Failed)?.isOffline == true,
-            voice: AIVoiceState = AIVoiceState.preview(),
+            voice: VoiceState = VoiceState.preview(),
             reply: (suspend (String) -> String)? = ::defaultPreviewReply,
             onCreateResponse: (String) -> Unit = {},
-            onSendAudioNote: (AIAudioNote) -> Unit = {},
+            onSendAudioNote: (AudioNote) -> Unit = {},
             onStop: () -> Unit = {},
             onRetry: () -> Unit = {},
-        ): AISessionState {
+        ): AgentSessionState {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
             val transport = PreviewTransport(
                 scope = scope,
@@ -190,7 +190,7 @@ public class AISessionState internal constructor(
             val startTimes = activeToolCalls.mapNotNull { call ->
                 call.startedAtMillis?.let { call.id to it }
             }.toMap()
-            return AISessionState(
+            return AgentSessionState(
                 connection = MutableStateFlow(connection).asStateFlow(),
                 conversationState = MutableStateFlow<AIConversationState<out AIMessage>?>(
                     if (connection is SessionConnectionState.Ready) conversation else null,
@@ -214,9 +214,9 @@ public class AISessionState internal constructor(
     }
 }
 
-/** Simple immutable [AIMessage] implementation for [AISessionState.preview]. */
+/** Simple immutable [AIMessage] implementation for [AgentSessionState.preview]. */
 @Immutable
-public data class PreviewAIMessage(
+public data class PreviewMessage(
     override val id: String,
     override val role: AIMessageRole,
     override val text: String,
@@ -226,20 +226,20 @@ public data class PreviewAIMessage(
 ) : AIMessage
 
 private fun defaultPreviewMessages(): List<AIMessage> = listOf(
-    PreviewAIMessage(
+    PreviewMessage(
         id = "u-1",
         role = AIMessageRole.User,
         text = "How do I connect Stream Agents to Jetpack Compose?",
     ),
-    PreviewAIMessage(
+    PreviewMessage(
         id = "a-1",
         role = AIMessageRole.Assistant,
         text = """
-            Use `rememberAISessionState` with `AISessionScreen`:
+            Use `rememberAgentSessionState` with `SessionScreen`:
 
             ```kotlin
-            val state = rememberAISessionState { startSession() }
-            AISessionScreen(state)
+            val state = rememberAgentSessionState { startSession() }
+            SessionScreen(state)
             ```
         """.trimIndent(),
     ),
@@ -254,7 +254,7 @@ private class PreviewTransport(
     private val initialActivity: AIAgentActivity?,
     private val reply: (suspend (String) -> String)?,
     private val onSend: (String) -> Unit,
-    private val onSendAudioNote: (AIAudioNote) -> Unit,
+    private val onSendAudioNote: (AudioNote) -> Unit,
     private val onStop: () -> Unit,
 ) : AIConversationTransport<AIMessage> {
     private val items = initialMessages.toMutableList()
@@ -268,7 +268,7 @@ private class PreviewTransport(
     }
 
     override suspend fun send(request: AIConversationRequest<AIMessage>) {
-        items += PreviewAIMessage(
+        items += PreviewMessage(
             id = "preview-${items.size + 1}",
             role = AIMessageRole.User,
             text = request.text,
@@ -278,8 +278,8 @@ private class PreviewTransport(
         streamPreviewReply(request.text)
     }
 
-    fun appendAudioNote(note: AIAudioNote, text: String) {
-        items += PreviewAIMessage(
+    fun appendAudioNote(note: AudioNote, text: String) {
+        items += PreviewMessage(
             id = "preview-audio-${items.size + 1}",
             role = AIMessageRole.User,
             text = text,
@@ -301,7 +301,7 @@ private class PreviewTransport(
             val index = items.size
             val words = fullReply.split(" ")
             val builder = StringBuilder()
-            items += PreviewAIMessage(
+            items += PreviewMessage(
                 id = assistantId,
                 role = AIMessageRole.Assistant,
                 text = "",
@@ -311,7 +311,7 @@ private class PreviewTransport(
             for ((i, word) in words.withIndex()) {
                 if (i > 0) builder.append(' ')
                 builder.append(word)
-                items[index] = PreviewAIMessage(
+                items[index] = PreviewMessage(
                     id = assistantId,
                     role = AIMessageRole.Assistant,
                     text = builder.toString(),
@@ -328,7 +328,7 @@ private class PreviewTransport(
         replyJob = null
         feed?.update(activity = null)
         val lastIndex = items.lastIndex
-        val last = items.getOrNull(lastIndex) as? PreviewAIMessage
+        val last = items.getOrNull(lastIndex) as? PreviewMessage
         if (last != null && last.isGenerating) {
             items[lastIndex] = last.copy(isGenerating = false)
             feed?.update(messages = items.toList())
@@ -350,11 +350,11 @@ private class LiveSessionController(
     private val sessionFlow = MutableStateFlow<AgentSession?>(null)
     private val hasMessagesFlow = MutableStateFlow(false)
     private val isOfflineFlow = MutableStateFlow(false)
-    private val activeToolCallsFlow = MutableStateFlow<List<AIToolCallUIState>>(emptyList())
+    private val activeToolCallsFlow = MutableStateFlow<List<ToolCallUIState>>(emptyList())
     private val toolCallStartTimesFlow = MutableStateFlow<Map<String, Long>>(emptyMap())
     private val observedToolStarts = HashMap<String, Long>()
 
-    private val voice: AIVoiceState = AIVoiceState.createInternal(
+    private val voice: VoiceState = VoiceState.createInternal(
         scope = scope,
         onLeave = {
             val activeSession = sessionFlow.value ?: return@createInternal
@@ -486,14 +486,14 @@ private class LiveSessionController(
         explicitContext ?: session.backend.appContext
             ?: throw IllegalStateException(
                 "StreamAgents needs an Android Context: pass context = applicationContext " +
-                    "when creating StreamAgents, or pass context to AISessionState.connect().",
+                    "when creating StreamAgents, or pass context to AgentSessionState.connect().",
             )
 
     fun send(text: String) {
         conversationState.value?.send(text)
     }
 
-    fun sendAudioNote(note: AIAudioNote, text: String) {
+    fun sendAudioNote(note: AudioNote, text: String) {
         val activeSession = sessionFlow.value ?: return
         val uri = note.uri ?: return
         val context = resolveContext(activeSession)
@@ -538,7 +538,7 @@ private class LiveSessionController(
         }
     }
 
-    fun toPublicState(): AISessionState = AISessionState(
+    fun toPublicState(): AgentSessionState = AgentSessionState(
         connection = connection.asStateFlow(),
         conversationState = conversationState.asStateFlow(),
         session = sessionFlow.asStateFlow(),

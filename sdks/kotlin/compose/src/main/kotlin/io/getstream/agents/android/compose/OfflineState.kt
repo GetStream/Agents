@@ -199,7 +199,7 @@ internal fun rememberIsDeviceOffline(): State<Boolean> {
  * send, pairing a clear explanation with an inline **Retry** button.
  */
 @Composable
-public fun AIOfflineBanner(
+public fun OfflineBanner(
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
     title: String = "You're offline",
@@ -271,11 +271,11 @@ public fun AIOfflineBanner(
 }
 
 /**
- * Full-screen connection failure card used by [AISessionScreen] when opening the agent session
+ * Full-screen connection failure card used by [SessionScreen] when opening the agent session
  * fails, with dedicated offline copy and a prominent **Retry** button.
  */
 @Composable
-public fun AISessionErrorState(
+public fun SessionErrorState(
     failed: SessionConnectionState.Failed,
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,

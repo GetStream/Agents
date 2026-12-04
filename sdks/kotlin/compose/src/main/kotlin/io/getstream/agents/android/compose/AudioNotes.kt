@@ -69,15 +69,15 @@ public val AUDIO_NOTE_ATTACHMENT_KIND: AIMessageAttachment.Kind = AIMessageAttac
  * A recorded or received voice note with normalized waveform amplitudes (`0f..1f`).
  */
 @Immutable
-public data class AIAudioNote(
+public data class AudioNote(
     public val uri: Uri? = null,
     public val durationMs: Long = 0L,
     public val waveform: List<Float> = DefaultAudioNoteWaveform,
     public val mimeType: String = "audio/mp4",
 )
 
-/** Converts an [AIAudioNote] into an [AIMessageAttachment] for messages and previews. */
-public fun AIAudioNote.toAttachment(name: String? = null): AIMessageAttachment =
+/** Converts an [AudioNote] into an [AIMessageAttachment] for messages and previews. */
+public fun AudioNote.toAttachment(name: String? = null): AIMessageAttachment =
     AIMessageAttachment(
         kind = AUDIO_NOTE_ATTACHMENT_KIND,
         uri = uri,
@@ -89,8 +89,8 @@ public fun AIAudioNote.toAttachment(name: String? = null): AIMessageAttachment =
         },
     )
 
-/** Extracts an [AIAudioNote] when this attachment represents an audio clip / voice note. */
-public fun AIMessageAttachment.toAudioNote(): AIAudioNote? {
+/** Extracts an [AudioNote] when this attachment represents an audio clip / voice note. */
+public fun AIMessageAttachment.toAudioNote(): AudioNote? {
     val isAudio = kind == AUDIO_NOTE_ATTACHMENT_KIND || mimeType?.startsWith("audio/") == true
     if (!isAudio) return null
     val duration = when (val raw = extraData["duration"]) {
@@ -98,7 +98,7 @@ public fun AIMessageAttachment.toAudioNote(): AIAudioNote? {
         else -> 0L
     }
     val waveform = parseWaveform(extraData["waveform"]) ?: DefaultAudioNoteWaveform
-    return AIAudioNote(
+    return AudioNote(
         uri = uri,
         durationMs = duration,
         waveform = waveform,
@@ -107,7 +107,7 @@ public fun AIMessageAttachment.toAudioNote(): AIAudioNote? {
 }
 
 /** Returns all audio notes attached to this [AIMessage]. */
-public fun AIMessage.audioNotes(): List<AIAudioNote> =
+public fun AIMessage.audioNotes(): List<AudioNote> =
     attachments.mapNotNull { it.toAudioNote() }
 
 /**
@@ -119,8 +119,8 @@ public fun AIMessage.audioNotes(): List<AIAudioNote> =
 private val AudioNoteBubbleShape = RoundedCornerShape(24.dp)
 
 @Composable
-public fun AIAudioNoteBubble(
-    note: AIAudioNote,
+public fun AudioNoteBubble(
+    note: AudioNote,
     modifier: Modifier = Modifier,
     containerColor: Color = MaterialTheme.colorScheme.primary,
     contentColor: Color = MaterialTheme.colorScheme.onPrimary,
@@ -264,12 +264,12 @@ public fun AIAudioNoteBubble(
 }
 
 /**
- * Records AAC/M4A voice notes with live waveform metering for [AISessionState.sendAudioNote].
+ * Records AAC/M4A voice notes with live waveform metering for [AgentSessionState.sendAudioNote].
  *
  * Caller must hold `Manifest.permission.RECORD_AUDIO` before calling [start].
  */
 @Stable
-public class AIAudioNoteRecorder internal constructor(
+public class AudioNoteRecorder internal constructor(
     private val context: Context,
     private val scope: CoroutineScope,
 ) {
@@ -334,15 +334,15 @@ public class AIAudioNoteRecorder internal constructor(
         return true
     }
 
-    /** Stops recording and returns the finished [AIAudioNote], or `null` if nothing was recorded. */
-    public fun stop(): AIAudioNote? {
+    /** Stops recording and returns the finished [AudioNote], or `null` if nothing was recorded. */
+    public fun stop(): AudioNote? {
         if (!_isRecording.value) return null
         val duration = (SystemClock.elapsedRealtime() - startedAtMs).coerceAtLeast(250L)
         val samples = _amplitudes.value.ifEmpty { DefaultAudioNoteWaveform }
         val file = outputFile
         releaseRecorder(deleteFile = false)
         if (file == null || !file.exists() || file.length() == 0L) return null
-        return AIAudioNote(
+        return AudioNote(
             uri = Uri.fromFile(file),
             durationMs = duration,
             waveform = resampleWaveform(samples, count = 24),
@@ -371,12 +371,12 @@ public class AIAudioNoteRecorder internal constructor(
     }
 }
 
-/** Remembers an [AIAudioNoteRecorder] and releases it cleanly when the composable leaves composition. */
+/** Remembers an [AudioNoteRecorder] and releases it cleanly when the composable leaves composition. */
 @Composable
-public fun rememberAIAudioNoteRecorder(): AIAudioNoteRecorder {
+public fun rememberAudioNoteRecorder(): AudioNoteRecorder {
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
-    val recorder = remember(context) { AIAudioNoteRecorder(context, scope) }
+    val recorder = remember(context) { AudioNoteRecorder(context, scope) }
     DisposableEffect(recorder) {
         onDispose { recorder.cancel() }
     }

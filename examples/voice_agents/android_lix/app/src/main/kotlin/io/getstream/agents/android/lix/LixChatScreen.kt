@@ -57,10 +57,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import io.getstream.agents.android.compose.AIAudioNoteBubble
-import io.getstream.agents.android.compose.AIMarkdownMessage
-import io.getstream.agents.android.compose.AISessionScreen
-import io.getstream.agents.android.compose.AISessionState
+import io.getstream.agents.android.compose.AudioNoteBubble
+import io.getstream.agents.android.compose.MarkdownMessage
+import io.getstream.agents.android.compose.SessionScreen
+import io.getstream.agents.android.compose.AgentSessionState
 import io.getstream.agents.android.compose.LocalShowToolCalls
 import io.getstream.agents.android.compose.toAudioNote
 import io.getstream.chat.android.ai.compose.conversation.AIConversationState
@@ -113,14 +113,14 @@ private val LixStarters = listOf(
 /**
  * Implements BOTH Screen 1 (Welcome + 2x2 starter cards + Pro composer card) and Screen 3
  * (Speaking to LIX chat bubbles + playable audio note + fanned visuals + pill composer) using
- * a single [AISessionScreen]:
+ * a single [SessionScreen]:
  * - `topBar = { hasMessages -> ... }` adapts automatically with zero manual flow unwrapping
- * - `LixComponentFactory` renders [AIAudioNoteBubble] for typed audio-note attachments and
+ * - `LixComponentFactory` renders [AudioNoteBubble] for typed audio-note attachments and
  *   replaces Stream's default reply actions via `AIConversationReplyActions`
  */
 @Composable
 fun LixChatScreen(
-    state: AISessionState,
+    state: AgentSessionState,
     userName: String = "Hendricks",
     initialShowToolCalls: Boolean = true,
     onOpenVoice: () -> Unit,
@@ -131,7 +131,7 @@ fun LixChatScreen(
     var showToolCalls by rememberSaveable { mutableStateOf(initialShowToolCalls) }
 
     LixGradientBackground(modifier = modifier) {
-        AISessionScreen(
+        SessionScreen(
             state = state,
             containerColor = Color.Transparent,
             showToolCalls = showToolCalls,
@@ -487,7 +487,7 @@ private fun LixSendOrStopButton(
  * Customizes Stream's [AIConversation] bubbles and reply actions to match Screen 3 of LIX:
  * - Assistant messages: small purple-pink orb avatar + white rounded card + fanned visual deck
  * - Reply actions: cleanly replaces Stream's default bar with LIX's `Regenerate | 👍 | 👎` row
- * - User messages: renders SDK [AIAudioNoteBubble] for audio-note attachments, or black text pill
+ * - User messages: renders SDK [AudioNoteBubble] for audio-note attachments, or black text pill
  */
 private object LixComponentFactory : ChatAiComponentFactory {
     @Composable
@@ -522,7 +522,7 @@ private object LixComponentFactory : ChatAiComponentFactory {
                     border = LixBubbleBorder,
                     shadowElevation = 1.dp,
                 ) {
-                    AIMarkdownMessage(
+                    MarkdownMessage(
                         params = params,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                         showToolCalls = showToolCalls,
@@ -587,7 +587,7 @@ private object LixComponentFactory : ChatAiComponentFactory {
             horizontalArrangement = Arrangement.End,
         ) {
             if (audioNote != null) {
-                AIAudioNoteBubble(
+                AudioNoteBubble(
                     note = audioNote,
                     containerColor = LixColors.Ink,
                     contentColor = LixColors.White,

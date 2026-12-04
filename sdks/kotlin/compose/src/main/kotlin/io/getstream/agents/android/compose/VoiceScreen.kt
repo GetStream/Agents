@@ -63,17 +63,17 @@ import io.getstream.chat.android.ai.compose.ui.component.AIVoiceWave
  * `RECORD_AUDIO` permission handling, and circular [VoiceControls].
  */
 @Composable
-public fun AIVoiceScreen(
-    state: AIVoiceState,
+public fun VoiceScreen(
+    state: VoiceState,
     modifier: Modifier = Modifier,
-    visual: AIVoiceVisual = AIVoiceVisual.Glow,
+    visual: VoiceVisual = VoiceVisual.Glow,
     autoStart: Boolean = false,
     contentWindowInsets: WindowInsets = WindowInsets.safeDrawing,
     containerColor: Color = MaterialTheme.colorScheme.background,
     indicatorColors: List<Color> = AIVoiceVisualizationDefaults.colors(),
     listeningColors: List<Color> = UserSpeakingColors,
     topBar: @Composable () -> Unit = {},
-    indicator: @Composable (AIVoicePhase, () -> Float?) -> Unit = { phase, level ->
+    indicator: @Composable (VoicePhase, () -> Float?) -> Unit = { phase, level ->
         VoiceIndicator(
             phase = phase,
             audioLevel = level,
@@ -85,7 +85,7 @@ public fun AIVoiceScreen(
     captions: @Composable (VoiceCaption?) -> Unit = { caption ->
         VoiceCaptions(caption = caption)
     },
-    controls: @Composable (AIVoiceUIState, onStart: () -> Unit) -> Unit = { ui, onStart ->
+    controls: @Composable (VoiceUIState, onStart: () -> Unit) -> Unit = { ui, onStart ->
         VoiceControls(
             ui = ui,
             onStart = onStart,
@@ -199,16 +199,16 @@ public fun AIVoiceScreen(
  */
 @Composable
 public fun VoiceIndicator(
-    phase: AIVoicePhase,
+    phase: VoicePhase,
     audioLevel: () -> Float?,
     modifier: Modifier = Modifier,
-    visual: AIVoiceVisual = AIVoiceVisual.Glow,
+    visual: VoiceVisual = VoiceVisual.Glow,
     colors: List<Color> = AIVoiceVisualizationDefaults.colors(),
     listeningColors: List<Color> = UserSpeakingColors,
     showStatusLabel: Boolean = true,
 ) {
     val agentState = phase.toAgentState()
-    val activeColors = if (phase == AIVoicePhase.Listening) listeningColors else colors
+    val activeColors = if (phase == VoicePhase.Listening) listeningColors else colors
     val visualModifier = Modifier
         .widthIn(max = 300.dp)
         .fillMaxWidth()
@@ -219,13 +219,13 @@ public fun VoiceIndicator(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         when (visual) {
-            AIVoiceVisual.Glow -> AIVoiceGlow(
+            VoiceVisual.Glow -> AIVoiceGlow(
                 state = agentState,
                 colors = activeColors,
                 audioLevel = audioLevel,
                 modifier = visualModifier,
             )
-            AIVoiceVisual.Wave -> AIVoiceWave(
+            VoiceVisual.Wave -> AIVoiceWave(
                 state = agentState,
                 colors = activeColors,
                 audioLevel = audioLevel,
@@ -252,7 +252,7 @@ public fun VoiceIndicator(
 /** Circular Material 3 call controls for starting, muting, and hanging up a voice call. */
 @Composable
 public fun VoiceControls(
-    ui: AIVoiceUIState,
+    ui: VoiceUIState,
     onStart: () -> Unit,
     onToggleMute: () -> Unit,
     onHangUp: () -> Unit,

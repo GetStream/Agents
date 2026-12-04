@@ -10,7 +10,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Instant
 
-class AIVoiceStateTest {
+class VoiceStateTest {
 
     @Test
     fun resolvesTargetPhaseAndMapsToStreamVoiceAgentState() {
@@ -21,7 +21,7 @@ class AIVoiceStateTest {
             latestTurnIsUser = false,
             awaitingVoiceForReply = false,
         )
-        assertEquals(AIVoicePhase.Speaking, speaking)
+        assertEquals(VoicePhase.Speaking, speaking)
         assertEquals(AIVoiceAgentState.Speaking, speaking.toAgentState())
 
         val working = resolveVoiceTargetPhase(
@@ -31,7 +31,7 @@ class AIVoiceStateTest {
             latestTurnIsUser = false,
             awaitingVoiceForReply = false,
         )
-        assertEquals(AIVoicePhase.Working(listOf("web_search", "calendar")), working)
+        assertEquals(VoicePhase.Working(listOf("web_search", "calendar")), working)
         assertEquals("Working on web search and calendar", working.statusLabel())
         assertEquals(AIVoiceAgentState.Thinking, working.toAgentState())
 
@@ -42,7 +42,7 @@ class AIVoiceStateTest {
             latestTurnIsUser = false,
             awaitingVoiceForReply = false,
         )
-        assertEquals(AIVoicePhase.Listening, listening)
+        assertEquals(VoicePhase.Listening, listening)
         assertEquals(AIVoiceAgentState.Listening, listening.toAgentState())
     }
 
@@ -55,19 +55,19 @@ class AIVoiceStateTest {
 
     @Test
     fun previewStartsMutesAndHangsUp() {
-        val state = AIVoiceState.preview(initialState = AIVoiceUIState(phase = AIVoicePhase.Idle))
+        val state = VoiceState.preview(initialState = VoiceUIState(phase = VoicePhase.Idle))
         assertFalse(state.uiState.value.isActive)
 
         state.start()
         assertTrue(state.uiState.value.isActive)
-        assertEquals(AIVoicePhase.Listening, state.uiState.value.phase)
+        assertEquals(VoicePhase.Listening, state.uiState.value.phase)
 
         state.toggleMute()
         assertTrue(state.uiState.value.isMuted)
 
         state.hangUp()
         assertFalse(state.uiState.value.isActive)
-        assertEquals(AIVoicePhase.Idle, state.uiState.value.phase)
+        assertEquals(VoicePhase.Idle, state.uiState.value.phase)
     }
 
     @Test

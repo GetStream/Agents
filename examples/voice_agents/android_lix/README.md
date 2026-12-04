@@ -8,7 +8,7 @@ A Dribbble-inspired AI assistant Android app (`LIX`) built on `io.getstream:stre
 
 ## Running
 
-Works immediately offline using `AISessionState.preview(...)` and `AIVoiceState.preview(...)` (tap the Menu or Mic/Notes icons to switch between all 3 screens).
+Works immediately offline using `AgentSessionState.preview(...)` and `VoiceState.preview(...)` (tap the Menu or Mic/Notes icons to switch between all 3 screens).
 
 To connect to a live Stream Agent, add credentials to `local.properties`:
 

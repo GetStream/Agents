@@ -44,7 +44,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.getstream.chat.android.ai.compose.ui.component.AIAssistantMessage
 import io.getstream.chat.android.ai.compose.ui.component.AIConversationAssistantMessageParams
 
-/** Precomputed chat markdown typography shared by [AISessionScreen] / [MessageList] across bubbles. */
+/** Precomputed chat markdown typography shared by [SessionScreen] / [MessageList] across bubbles. */
 internal val LocalChatMarkdownTypography = staticCompositionLocalOf<Typography?> { null }
 
 private val LatexBlockShape = RoundedCornerShape(14.dp)
@@ -59,7 +59,7 @@ private val LatexBlockShape = RoundedCornerShape(14.dp)
  *   code fences, inline code spans, and currency amounts (`$5`, `$19.99`) untouched
  */
 @Composable
-public fun AIMarkdownMessage(
+public fun MarkdownMessage(
     params: AIConversationAssistantMessageParams,
     modifier: Modifier = Modifier,
     showToolCalls: Boolean = LocalShowToolCalls.current,
@@ -140,7 +140,7 @@ public fun AIMarkdownMessage(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (renderToolCalls) {
-                AIToolCallsPanel(
+                ToolCallsPanel(
                     toolCalls = toolCallItems,
                     showToolCalls = true,
                 )
@@ -176,7 +176,7 @@ public fun AIMarkdownMessage(
                                 )
                                 renderedParts = true
                             }
-                            AILatexBlock(expression = segment.expression)
+                            LatexBlock(expression = segment.expression)
                         }
                     }
                 }
@@ -208,7 +208,7 @@ internal fun chatMarkdownTypography(base: Typography): Typography = base.copy(
  * matrices, and Greek/mathematical symbols.
  */
 @Composable
-public fun AILatexBlock(
+public fun LatexBlock(
     expression: String,
     modifier: Modifier = Modifier,
     containerColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f),

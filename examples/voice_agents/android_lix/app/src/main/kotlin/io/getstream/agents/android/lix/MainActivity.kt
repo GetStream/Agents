@@ -14,14 +14,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
-import io.getstream.agents.android.compose.AIAudioNote
-import io.getstream.agents.android.compose.AISessionState
-import io.getstream.agents.android.compose.AIVoicePhase
-import io.getstream.agents.android.compose.AIVoiceState
-import io.getstream.agents.android.compose.AIVoiceUIState
-import io.getstream.agents.android.compose.PreviewAIMessage
+import io.getstream.agents.android.compose.AudioNote
+import io.getstream.agents.android.compose.AgentSessionState
+import io.getstream.agents.android.compose.VoicePhase
+import io.getstream.agents.android.compose.VoiceState
+import io.getstream.agents.android.compose.VoiceUIState
+import io.getstream.agents.android.compose.PreviewMessage
 import io.getstream.agents.android.compose.VoiceCaption
-import io.getstream.agents.android.compose.rememberAISessionState
+import io.getstream.agents.android.compose.rememberAgentSessionState
 import io.getstream.agents.android.compose.toAttachment
 import io.getstream.agents.android.core.AgentTool
 import io.getstream.agents.android.core.SessionOptions
@@ -61,9 +61,9 @@ private fun LixApp(
     var mode by rememberSaveable { mutableStateOf(LixMode.Welcome) }
 
     val previewVoice = remember {
-        AIVoiceState.preview(
-            initialState = AIVoiceUIState(
-                phase = AIVoicePhase.Speaking,
+        VoiceState.preview(
+            initialState = VoiceUIState(
+                phase = VoicePhase.Speaking,
                 isCallJoined = true,
                 caption = VoiceCaption(
                     text = "Hey, I'm trying to write something powerful for my portfolio — not too formal, but still confident. Can you help with that?",
@@ -74,16 +74,16 @@ private fun LixApp(
         )
     }
 
-    // One unified AISessionState owns BOTH the text conversation AND `.voice`!
+    // One unified AgentSessionState owns BOTH the text conversation AND `.voice`!
     val sessionState = if (liveMode) {
-        rememberAISessionState(key = "lix-live") {
+        rememberAgentSessionState(key = "lix-live") {
             agents.agent(BuildConfig.STREAM_AGENT_ID).sessions.create(
                 SessionOptions(tools = lixDemoTools()),
             )
         }
     } else {
         remember {
-            AISessionState.preview(
+            AgentSessionState.preview(
                 messages = emptyList(),
                 voice = previewVoice,
                 reply = ::lixDemoReply,
@@ -92,7 +92,7 @@ private fun LixApp(
     }
 
     val seededChatState = remember {
-        AISessionState.preview(
+        AgentSessionState.preview(
             messages = lixDemoMessages(),
             voice = previewVoice,
             reply = ::lixDemoReply,
@@ -182,14 +182,14 @@ private fun lixDemoReply(prompt: String): String {
 }
 
 private fun lixDemoMessages() = listOf(
-    PreviewAIMessage("a-1", AIMessageRole.Assistant, "How can I help you?"),
-    PreviewAIMessage(
+    PreviewMessage("a-1", AIMessageRole.Assistant, "How can I help you?"),
+    PreviewMessage(
         id = "u-1",
         role = AIMessageRole.User,
         text = "",
-        attachments = listOf(AIAudioNote(durationMs = 5_400L).toAttachment()),
+        attachments = listOf(AudioNote(durationMs = 5_400L).toAttachment()),
     ),
-    PreviewAIMessage(
+    PreviewMessage(
         id = "a-2",
         role = AIMessageRole.Assistant,
         text = "I'm preparing a short write-up for these visuals, and I want it to sound confident without feeling overly formal.",
@@ -201,7 +201,7 @@ private fun lixDemoMessages() = listOf(
 private fun LixWelcomePreview() {
     LixTheme {
         LixChatScreen(
-            state = remember { AISessionState.preview(messages = emptyList()) },
+            state = remember { AgentSessionState.preview(messages = emptyList()) },
             onOpenVoice = {},
         )
     }
@@ -211,7 +211,7 @@ private fun LixWelcomePreview() {
 @Composable
 private fun LixVoicePreview() {
     LixTheme {
-        val state = remember { AISessionState.preview() }
+        val state = remember { AgentSessionState.preview() }
         LixVoiceScreen(
             voiceState = state.voice,
             onSwitchToChat = {},
@@ -224,7 +224,7 @@ private fun LixVoicePreview() {
 private fun LixActiveChatPreview() {
     LixTheme {
         LixChatScreen(
-            state = remember { AISessionState.preview(messages = lixDemoMessages()) },
+            state = remember { AgentSessionState.preview(messages = lixDemoMessages()) },
             onOpenVoice = {},
         )
     }

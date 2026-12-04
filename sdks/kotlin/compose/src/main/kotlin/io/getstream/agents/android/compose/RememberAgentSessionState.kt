@@ -9,32 +9,32 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import io.getstream.agents.android.core.AgentSession
 
 /**
- * Remembers an [AISessionState] across configuration changes (rotation, dark mode, split screen)
+ * Remembers an [AgentSessionState] across configuration changes (rotation, dark mode, split screen)
  * and automatically closes (or detaches) the session when the screen leaves the back stack.
  *
  * Connects directly to your session creation code:
  *
  * ```kotlin
- * val state = rememberAISessionState {
+ * val state = rememberAgentSessionState {
  *     agents.agent("my-agent").sessions.create()
  * }
- * AISessionScreen(state)
+ * SessionScreen(state)
  * ```
  *
  * Internally uses a private `ViewModel` purely as a retention bucket so standalone screens need
  * zero `ViewModel` boilerplate, while production screens with app-level business logic can own
- * [AISessionState.connect] directly inside their own `ViewModel`.
+ * [AgentSessionState.connect] directly inside their own `ViewModel`.
  */
 @Composable
-public fun rememberAISessionState(
+public fun rememberAgentSessionState(
     key: String = "stream-ai-session",
     closeOnDispose: Boolean = true,
     signIn: (suspend (url: String) -> Boolean)? = null,
     createSession: suspend () -> AgentSession,
-): AISessionState {
+): AgentSessionState {
     val appContext = LocalContext.current.applicationContext
-    val holder = viewModel<RetainedAISessionHolder>(key = key) {
-        RetainedAISessionHolder(
+    val holder = viewModel<RetainedAgentSessionHolder>(key = key) {
+        RetainedAgentSessionHolder(
             appContext = appContext,
             closeOnDispose = closeOnDispose,
             signIn = signIn,
@@ -44,13 +44,13 @@ public fun rememberAISessionState(
     return holder.state
 }
 
-internal class RetainedAISessionHolder(
+internal class RetainedAgentSessionHolder(
     appContext: Context,
     closeOnDispose: Boolean,
     signIn: (suspend (url: String) -> Boolean)?,
     createSession: suspend () -> AgentSession,
 ) : ViewModel() {
-    val state: AISessionState = AISessionState.connect(
+    val state: AgentSessionState = AgentSessionState.connect(
         scope = viewModelScope,
         context = appContext,
         closeOnDispose = closeOnDispose,

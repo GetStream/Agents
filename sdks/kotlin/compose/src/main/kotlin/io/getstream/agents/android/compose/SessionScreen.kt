@@ -46,7 +46,7 @@ import kotlinx.coroutines.flow.map
 
 /**
  * Drop-in, edge-to-edge AI chat screen backed by Stream's [AIConversation], [AISuggestions],
- * [AIAudioNoteBubble], and [ChatComposer] components.
+ * [AudioNoteBubble], and [ChatComposer] components.
  *
  * Handles connection loading/retry states, `WindowInsets.safeDrawing`, `imePadding()`, and
  * `navigationBarsPadding()` out of the box, passes `hasMessages` to [topBar], and exposes slot
@@ -54,8 +54,8 @@ import kotlinx.coroutines.flow.map
  * composer slot.
  */
 @Composable
-public fun AISessionScreen(
-    state: AISessionState,
+public fun SessionScreen(
+    state: AgentSessionState,
     modifier: Modifier = Modifier,
     contentWindowInsets: WindowInsets = WindowInsets.safeDrawing,
     containerColor: Color = MaterialTheme.colorScheme.background,
@@ -160,7 +160,7 @@ public fun AISessionScreen(
                             if (active != null) {
                                 Column(modifier = Modifier.fillMaxSize()) {
                                     if (isOffline) {
-                                        AIOfflineBanner(onRetry = onRetry)
+                                        OfflineBanner(onRetry = onRetry)
                                     }
                                     messageList(active, Modifier.weight(1f).fillMaxWidth())
                                 }
@@ -247,7 +247,7 @@ private fun WithAudioNoteComponentFactory(
 }
 
 /**
- * Default factory enabling [AIAudioNoteBubble] and Markdown + LaTeX ([AIMarkdownMessage]),
+ * Default factory enabling [AudioNoteBubble] and Markdown + LaTeX ([MarkdownMessage]),
  * while hiding the default reply-action bar (copy/share/thumbs) unless a custom
  * [ChatAiComponentFactory] is provided.
  */
@@ -257,14 +257,14 @@ private class AudioNoteDefaultFactory(
 ) : ChatAiComponentFactory by delegate {
     @Composable
     override fun AIConversationAssistantMessage(params: AIConversationAssistantMessageParams) {
-        AIMarkdownMessage(params = params, modifier = params.modifier)
+        MarkdownMessage(params = params, modifier = params.modifier)
     }
 
     @Composable
     override fun AIConversationAttachment(params: AIConversationAttachmentParams) {
         val note = remember(params.attachment) { params.attachment.toAudioNote() }
         if (note != null) {
-            AIAudioNoteBubble(note = note, modifier = params.modifier)
+            AudioNoteBubble(note = note, modifier = params.modifier)
         } else {
             delegate.AIConversationAttachment(params)
         }
@@ -279,7 +279,7 @@ private class AudioNoteDefaultFactory(
 @Composable
 private fun DefaultConversationFooter(
     conversation: AIConversationState<out AIMessage>,
-    activeToolCallsFlow: StateFlow<List<AIToolCallUIState>>?,
+    activeToolCallsFlow: StateFlow<List<ToolCallUIState>>?,
     showToolCalls: Boolean,
     modifier: Modifier = Modifier,
 ) {
@@ -302,7 +302,7 @@ private fun DefaultConversationFooter(
 @Composable
 private fun PendingThinkingToolCalls(
     conversation: AIConversationState<out AIMessage>,
-    activeToolCallsFlow: StateFlow<List<AIToolCallUIState>>,
+    activeToolCallsFlow: StateFlow<List<ToolCallUIState>>,
 ) {
     val activeToolCalls by activeToolCallsFlow.collectAsStateWithLifecycle()
     if (activeToolCalls.isEmpty()) return
@@ -334,7 +334,7 @@ private fun PendingThinkingToolCalls(
     }
 
     if (pendingThinkingToolCalls.isNotEmpty()) {
-        AIThinkingToolCalls(
+        ThinkingToolCalls(
             toolCalls = pendingThinkingToolCalls,
             showToolCalls = true,
         )
@@ -352,7 +352,7 @@ private fun ConversationErrorBanner(
     val onRetry = remember(conversation) { conversation::retry }
 
     if (isOfflineError(activeError)) {
-        AIOfflineBanner(
+        OfflineBanner(
             onRetry = onRetry,
             title = "You're offline",
             message = "Couldn't send your message. Check your internet connection and try again.",
@@ -404,7 +404,7 @@ private fun DefaultSessionFailedState(
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    AISessionErrorState(
+    SessionErrorState(
         failed = failed,
         onRetry = onRetry,
         modifier = modifier,

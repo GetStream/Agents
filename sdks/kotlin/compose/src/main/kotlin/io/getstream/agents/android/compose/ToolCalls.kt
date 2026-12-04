@@ -53,7 +53,7 @@ import kotlinx.coroutines.flow.StateFlow
  * Controls whether tool call status and running durations are shown in thinking states and
  * assistant messages.
  *
- * Defaults to `true`. Set via `AISessionScreen(showToolCalls = false)`,
+ * Defaults to `true`. Set via `SessionScreen(showToolCalls = false)`,
  * `MessageList(showToolCalls = false)`, or `CompositionLocalProvider(LocalShowToolCalls provides false)`.
  */
 public val LocalShowToolCalls: ProvidableCompositionLocal<Boolean> = staticCompositionLocalOf { true }
@@ -62,14 +62,14 @@ private val EmptyToolCallStartTimesFlow: StateFlow<Map<String, Long>> = MutableS
 
 /**
  * Shares the stable [StateFlow] of observed tool-call start timestamps (epoch millis) from
- * [AISessionState] into [AIMarkdownMessage] so providing it never invalidates the screen tree,
+ * [AgentSessionState] into [MarkdownMessage] so providing it never invalidates the screen tree,
  * and only messages containing tool calls collect updates.
  */
 internal val LocalToolCallStartTimesFlow: ProvidableCompositionLocal<StateFlow<Map<String, Long>>> =
     staticCompositionLocalOf { EmptyToolCallStartTimesFlow }
 
-/** Lifecycle status of an [AIToolCallUIState] row. */
-public enum class AIToolCallUIStatus {
+/** Lifecycle status of an [ToolCallUIState] row. */
+public enum class ToolCallUIStatus {
     Running,
     AwaitingApproval,
     AwaitingAuthorization,
@@ -83,20 +83,20 @@ public enum class AIToolCallUIStatus {
  * start timestamp and/or final duration so the UI can display live running time.
  */
 @Immutable
-public data class AIToolCallUIState(
+public data class ToolCallUIState(
     public val id: String,
     public val name: String,
     public val title: String = humanizeToolName(name),
-    public val status: AIToolCallUIStatus = AIToolCallUIStatus.Running,
+    public val status: ToolCallUIStatus = ToolCallUIStatus.Running,
     public val detail: String? = null,
     public val startedAtMillis: Long? = null,
     public val durationMs: Long? = null,
 ) {
     /** Whether the tool call is still in flight and its timer should continue ticking. */
     public val isRunning: Boolean
-        get() = status == AIToolCallUIStatus.Running ||
-            status == AIToolCallUIStatus.AwaitingApproval ||
-            status == AIToolCallUIStatus.AwaitingAuthorization
+        get() = status == ToolCallUIStatus.Running ||
+            status == ToolCallUIStatus.AwaitingApproval ||
+            status == ToolCallUIStatus.AwaitingAuthorization
 
     /** Computes the elapsed duration in milliseconds at [nowMillis]. */
     public fun elapsedMs(nowMillis: Long): Long = when {
@@ -138,8 +138,8 @@ private val ToolCallSuccessTint = Color(0xFF15803D)
  * Returns immediately with no UI when [showToolCalls] is `false` or [toolCalls] is empty.
  */
 @Composable
-public fun AIToolCallsPanel(
-    toolCalls: List<AIToolCallUIState>,
+public fun ToolCallsPanel(
+    toolCalls: List<ToolCallUIState>,
     modifier: Modifier = Modifier,
     showToolCalls: Boolean = LocalShowToolCalls.current,
     containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -170,13 +170,13 @@ public fun AIToolCallsPanel(
  * Controlled by [showToolCalls] (defaults to [LocalShowToolCalls]).
  */
 @Composable
-public fun AIThinkingToolCalls(
-    toolCalls: List<AIToolCallUIState>,
+public fun ThinkingToolCalls(
+    toolCalls: List<ToolCallUIState>,
     modifier: Modifier = Modifier,
     showToolCalls: Boolean = LocalShowToolCalls.current,
 ) {
     if (!showToolCalls || toolCalls.isEmpty()) return
-    AIToolCallsPanel(
+    ToolCallsPanel(
         toolCalls = toolCalls,
         modifier = modifier.padding(horizontal = 16.dp, vertical = 4.dp),
         showToolCalls = true,
@@ -185,7 +185,7 @@ public fun AIThinkingToolCalls(
 
 @Composable
 private fun AIToolCallRow(
-    call: AIToolCallUIState,
+    call: ToolCallUIState,
     containerColor: Color,
     borderColor: Color,
 ) {
@@ -252,10 +252,10 @@ private fun AIToolCallRow(
 
 /**
  * Isolated leaf composable so the 100ms running timer recomposes only this single duration label,
- * never its parent [AIToolCallRow], sibling rows, or [AIToolCallsPanel].
+ * never its parent [AIToolCallRow], sibling rows, or [ToolCallsPanel].
  */
 @Composable
-private fun ToolCallDurationText(call: AIToolCallUIState) {
+private fun ToolCallDurationText(call: ToolCallUIState) {
     var nowMillis by remember(call.id) { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(call.id, call.isRunning) {
         if (!call.isRunning) return@LaunchedEffect
@@ -288,17 +288,17 @@ private fun ToolCallDurationText(call: AIToolCallUIState) {
 }
 
 @Composable
-private fun ToolCallStatusIndicator(status: AIToolCallUIStatus) {
+private fun ToolCallStatusIndicator(status: ToolCallUIStatus) {
     when (status) {
-        AIToolCallUIStatus.Running -> {
+        ToolCallUIStatus.Running -> {
             CircularProgressIndicator(
                 modifier = Modifier.size(14.dp),
                 strokeWidth = 1.8.dp,
                 color = MaterialTheme.colorScheme.primary,
             )
         }
-        AIToolCallUIStatus.AwaitingApproval,
-        AIToolCallUIStatus.AwaitingAuthorization,
+        ToolCallUIStatus.AwaitingApproval,
+        ToolCallUIStatus.AwaitingAuthorization,
         -> {
             Box(
                 modifier = Modifier
@@ -307,7 +307,7 @@ private fun ToolCallStatusIndicator(status: AIToolCallUIStatus) {
                     .background(ToolCallRunningAmber),
             )
         }
-        AIToolCallUIStatus.Completed -> {
+        ToolCallUIStatus.Completed -> {
             Box(
                 modifier = Modifier
                     .size(16.dp)
@@ -323,8 +323,8 @@ private fun ToolCallStatusIndicator(status: AIToolCallUIStatus) {
                 )
             }
         }
-        AIToolCallUIStatus.Failed,
-        AIToolCallUIStatus.Cancelled,
+        ToolCallUIStatus.Failed,
+        ToolCallUIStatus.Cancelled,
         -> {
             Box(
                 modifier = Modifier
@@ -335,7 +335,7 @@ private fun ToolCallStatusIndicator(status: AIToolCallUIStatus) {
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
-                    contentDescription = if (status == AIToolCallUIStatus.Failed) "Failed" else "Cancelled",
+                    contentDescription = if (status == ToolCallUIStatus.Failed) "Failed" else "Cancelled",
                     tint = MaterialTheme.colorScheme.error,
                     modifier = Modifier.size(11.dp),
                 )
@@ -344,14 +344,14 @@ private fun ToolCallStatusIndicator(status: AIToolCallUIStatus) {
     }
 }
 
-internal fun AgentEvent.ToolCallState.toUIState(observedStartMillis: Long): AIToolCallUIState {
+internal fun AgentEvent.ToolCallState.toUIState(observedStartMillis: Long): ToolCallUIState {
     val uiStatus = when (status) {
-        AgentEvent.ToolCallState.Status.InProgress -> AIToolCallUIStatus.Running
-        AgentEvent.ToolCallState.Status.Waiting -> AIToolCallUIStatus.AwaitingApproval
-        AgentEvent.ToolCallState.Status.Success -> AIToolCallUIStatus.Completed
-        AgentEvent.ToolCallState.Status.Failed -> AIToolCallUIStatus.Failed
-        AgentEvent.ToolCallState.Status.Cancelled -> AIToolCallUIStatus.Cancelled
-        else -> AIToolCallUIStatus.Running
+        AgentEvent.ToolCallState.Status.InProgress -> ToolCallUIStatus.Running
+        AgentEvent.ToolCallState.Status.Waiting -> ToolCallUIStatus.AwaitingApproval
+        AgentEvent.ToolCallState.Status.Success -> ToolCallUIStatus.Completed
+        AgentEvent.ToolCallState.Status.Failed -> ToolCallUIStatus.Failed
+        AgentEvent.ToolCallState.Status.Cancelled -> ToolCallUIStatus.Cancelled
+        else -> ToolCallUIStatus.Running
     }
     val baseTitle = displayTitle.ifBlank { humanizeToolName(tool) }
     val activeTitle = if (!status.isFinished && progress.isNotBlank()) progress else baseTitle
@@ -362,7 +362,7 @@ internal fun AgentEvent.ToolCallState.toUIState(observedStartMillis: Long): AITo
         else -> null
     }
     val finalDuration = durationMs.takeIf { it > 0L || status.isFinished }
-    return AIToolCallUIState(
+    return ToolCallUIState(
         id = id,
         name = tool,
         title = activeTitle,
@@ -382,7 +382,7 @@ internal fun extractActiveExchangeToolCalls(
     isActive: Boolean,
     observedStarts: MutableMap<String, Long>,
     nowMillis: Long,
-): List<AIToolCallUIState> {
+): List<ToolCallUIState> {
     var firstAgentIdx = turns.size
     while (firstAgentIdx > 0 && turns[firstAgentIdx - 1].isAgent) {
         firstAgentIdx--
@@ -402,7 +402,7 @@ internal fun extractActiveExchangeToolCalls(
     }
     if (!isActive || toolCount == 0) return emptyList()
 
-    val result = ArrayList<AIToolCallUIState>(toolCount)
+    val result = ArrayList<ToolCallUIState>(toolCount)
     for (i in firstAgentIdx until turns.size) {
         for (step in turns[i].steps) {
             if (step is TurnStep.ToolCall) {
@@ -414,21 +414,21 @@ internal fun extractActiveExchangeToolCalls(
     return result
 }
 
-internal fun AIToolCallPart.toUIState(startedAtMillis: Long?): AIToolCallUIState {
+internal fun AIToolCallPart.toUIState(startedAtMillis: Long?): ToolCallUIState {
     val uiStatus = when (status) {
         AIToolCallPart.Status.Running,
         AIToolCallPart.Status.AwaitingClient,
-        -> AIToolCallUIStatus.Running
-        AIToolCallPart.Status.AwaitingApproval -> AIToolCallUIStatus.AwaitingApproval
-        AIToolCallPart.Status.AwaitingAuthorization -> AIToolCallUIStatus.AwaitingAuthorization
-        AIToolCallPart.Status.Completed -> AIToolCallUIStatus.Completed
-        AIToolCallPart.Status.Failed -> AIToolCallUIStatus.Failed
-        AIToolCallPart.Status.Cancelled -> AIToolCallUIStatus.Cancelled
-        else -> if (status.isFinished) AIToolCallUIStatus.Completed else AIToolCallUIStatus.Running
+        -> ToolCallUIStatus.Running
+        AIToolCallPart.Status.AwaitingApproval -> ToolCallUIStatus.AwaitingApproval
+        AIToolCallPart.Status.AwaitingAuthorization -> ToolCallUIStatus.AwaitingAuthorization
+        AIToolCallPart.Status.Completed -> ToolCallUIStatus.Completed
+        AIToolCallPart.Status.Failed -> ToolCallUIStatus.Failed
+        AIToolCallPart.Status.Cancelled -> ToolCallUIStatus.Cancelled
+        else -> if (status.isFinished) ToolCallUIStatus.Completed else ToolCallUIStatus.Running
     }
     val title = displayTitle?.takeIf { it.isNotBlank() } ?: humanizeToolName(name)
     val detail = summary?.takeIf { it.isNotBlank() && it != title }
-    return AIToolCallUIState(
+    return ToolCallUIState(
         id = id,
         name = name,
         title = title,

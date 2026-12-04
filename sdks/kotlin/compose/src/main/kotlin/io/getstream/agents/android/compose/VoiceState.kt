@@ -33,7 +33,7 @@ import org.webrtc.AudioTrack
 
 /** Visualization style rendered by [VoiceIndicator]. */
 @Immutable
-public enum class AIVoiceVisual {
+public enum class VoiceVisual {
     /** Stream's layered audio-reactive shader orb (`AIVoiceGlow`). */
     Glow,
 
@@ -43,15 +43,15 @@ public enum class AIVoiceVisual {
 
 /** High-level voice session phase with debounced transitions. */
 @Immutable
-public sealed interface AIVoicePhase {
-    public data object Idle : AIVoicePhase
-    public data object Connecting : AIVoicePhase
-    public data object Ready : AIVoicePhase
-    public data object Listening : AIVoicePhase
-    public data object Thinking : AIVoicePhase
-    public data class Working(public val skills: List<String>) : AIVoicePhase
-    public data object Speaking : AIVoicePhase
-    public data object Failed : AIVoicePhase
+public sealed interface VoicePhase {
+    public data object Idle : VoicePhase
+    public data object Connecting : VoicePhase
+    public data object Ready : VoicePhase
+    public data object Listening : VoicePhase
+    public data object Thinking : VoicePhase
+    public data class Working(public val skills: List<String>) : VoicePhase
+    public data object Speaking : VoicePhase
+    public data object Failed : VoicePhase
 
     public fun toAgentState(): AIVoiceAgentState = when (this) {
         Idle, Ready, Failed -> AIVoiceAgentState.Idle
@@ -77,13 +77,13 @@ public sealed interface AIVoicePhase {
 }
 
 /**
- * Immutable UI snapshot of an [AIVoiceState].
+ * Immutable UI snapshot of an [VoiceState].
  *
  * Collect via `collectAsStateWithLifecycle()` at the screen root.
  */
 @Immutable
-public data class AIVoiceUIState(
-    public val phase: AIVoicePhase = AIVoicePhase.Idle,
+public data class VoiceUIState(
+    public val phase: VoicePhase = VoicePhase.Idle,
     public val isMuted: Boolean = false,
     public val isCallJoined: Boolean = false,
     public val caption: VoiceCaption? = null,
@@ -93,20 +93,20 @@ public data class AIVoiceUIState(
     public val error: String? = null,
 ) {
     public val isActive: Boolean
-        get() = phase != AIVoicePhase.Idle && phase != AIVoicePhase.Failed
+        get() = phase != VoicePhase.Idle && phase != VoicePhase.Failed
 }
 
 /**
  * `@Stable` state holder owning a [VoiceSession], 10ms PCM WebRTC audio metering, debounced
  * voice phase transitions, synchronized captions, and voice tool approvals.
  *
- * Designed to live inside **your own** `ViewModel` via [AIVoiceState.create] (using
+ * Designed to live inside **your own** `ViewModel` via [VoiceState.create] (using
  * `viewModelScope`) or retained automatically across configuration changes via
- * [rememberAIVoiceState].
+ * [rememberVoiceState].
  */
 @Stable
-public class AIVoiceState internal constructor(
-    public val uiState: StateFlow<AIVoiceUIState>,
+public class VoiceState internal constructor(
+    public val uiState: StateFlow<VoiceUIState>,
     public val audioLevel: StateFlow<Float?>,
     private val startAction: () -> Unit,
     private val setMutedAction: (Boolean) -> Unit,
@@ -139,13 +139,13 @@ public class AIVoiceState internal constructor(
 
     public companion object {
         /**
-         * Creates an [AIVoiceState] bound to [scope] that calls [createVoiceSession] when [start]
+         * Creates an [VoiceState] bound to [scope] that calls [createVoiceSession] when [start]
          * is invoked (for example, once `RECORD_AUDIO` permission is granted).
          */
         public fun create(
             scope: CoroutineScope,
             createVoiceSession: suspend () -> VoiceSession,
-        ): AIVoiceState = createInternal(
+        ): VoiceState = createInternal(
             scope = scope,
             onLeave = null,
             createVoiceSession = createVoiceSession,
@@ -155,7 +155,7 @@ public class AIVoiceState internal constructor(
             scope: CoroutineScope,
             onLeave: (suspend () -> Unit)? = null,
             createVoiceSession: suspend () -> VoiceSession,
-        ): AIVoiceState {
+        ): VoiceState {
             val controller = LiveVoiceController(
                 scope = scope,
                 onLeave = onLeave,
@@ -164,10 +164,10 @@ public class AIVoiceState internal constructor(
             return controller.toPublicState()
         }
 
-        /** Creates a pure in-memory [AIVoiceState] for `@Preview` and Compose UI tests. */
+        /** Creates a pure in-memory [VoiceState] for `@Preview` and Compose UI tests. */
         public fun preview(
-            initialState: AIVoiceUIState = AIVoiceUIState(
-                phase = AIVoicePhase.Speaking,
+            initialState: VoiceUIState = VoiceUIState(
+                phase = VoicePhase.Speaking,
                 isCallJoined = true,
                 caption = VoiceCaption("I checked your order and it arrives tomorrow.", isUser = false),
             ),
@@ -175,24 +175,24 @@ public class AIVoiceState internal constructor(
             onStart: () -> Unit = {},
             onHangUp: () -> Unit = {},
             onDecideTool: (toolCallId: String, allowed: Boolean) -> Unit = { _, _ -> },
-        ): AIVoiceState {
+        ): VoiceState {
             val ui = MutableStateFlow(initialState)
             val level = MutableStateFlow(initialAudioLevel)
-            return AIVoiceState(
+            return VoiceState(
                 uiState = ui.asStateFlow(),
                 audioLevel = level.asStateFlow(),
                 startAction = {
-                    ui.update { it.copy(phase = AIVoicePhase.Listening, isCallJoined = true, error = null) }
+                    ui.update { it.copy(phase = VoicePhase.Listening, isCallJoined = true, error = null) }
                     onStart()
                 },
                 setMutedAction = { muted -> ui.update { it.copy(isMuted = muted) } },
                 hangUpAction = {
-                    ui.update { it.copy(phase = AIVoicePhase.Idle, isCallJoined = false, caption = null) }
+                    ui.update { it.copy(phase = VoicePhase.Idle, isCallJoined = false, caption = null) }
                     level.value = null
                     onHangUp()
                 },
                 endAction = {
-                    ui.update { it.copy(phase = AIVoicePhase.Idle, isCallJoined = false, caption = null) }
+                    ui.update { it.copy(phase = VoicePhase.Idle, isCallJoined = false, caption = null) }
                     level.value = null
                     onHangUp()
                 },
@@ -209,14 +209,14 @@ internal fun resolveVoiceTargetPhase(
     conversationState: Conversation.State,
     latestTurnIsUser: Boolean,
     awaitingVoiceForReply: Boolean,
-): AIVoicePhase = when {
-    agentIsAudible -> AIVoicePhase.Speaking
-    personSpeaking || conversationState is Conversation.State.Listening -> AIVoicePhase.Listening
-    conversationState is Conversation.State.Working -> AIVoicePhase.Working(conversationState.skills)
-    conversationState is Conversation.State.Responding -> AIVoicePhase.Thinking
-    latestTurnIsUser -> AIVoicePhase.Thinking
-    awaitingVoiceForReply -> AIVoicePhase.Thinking
-    else -> AIVoicePhase.Ready
+): VoicePhase = when {
+    agentIsAudible -> VoicePhase.Speaking
+    personSpeaking || conversationState is Conversation.State.Listening -> VoicePhase.Listening
+    conversationState is Conversation.State.Working -> VoicePhase.Working(conversationState.skills)
+    conversationState is Conversation.State.Responding -> VoicePhase.Thinking
+    latestTurnIsUser -> VoicePhase.Thinking
+    awaitingVoiceForReply -> VoicePhase.Thinking
+    else -> VoicePhase.Ready
 }
 
 internal fun filterLiveVoiceTurn(
@@ -237,7 +237,7 @@ private class LiveVoiceController(
     private val onLeave: (suspend () -> Unit)?,
     private val createVoiceSession: suspend () -> VoiceSession,
 ) {
-    private val ui = MutableStateFlow(AIVoiceUIState())
+    private val ui = MutableStateFlow(VoiceUIState())
     private val audioLevel = MutableStateFlow<Float?>(null)
 
     @Volatile private var activeVoice: VoiceSession? = null
@@ -252,7 +252,7 @@ private class LiveVoiceController(
     fun start() {
         if (ui.value.isActive) return
         voiceJob?.cancel()
-        ui.update { it.copy(phase = AIVoicePhase.Connecting, error = null, caption = null) }
+        ui.update { it.copy(phase = VoicePhase.Connecting, error = null, caption = null) }
 
         voiceJob = scope.launch {
             val voice = try {
@@ -267,7 +267,7 @@ private class LiveVoiceController(
                 }
                 ui.update {
                     it.copy(
-                        phase = AIVoicePhase.Failed,
+                        phase = VoicePhase.Failed,
                         isCallJoined = false,
                         error = message,
                     )
@@ -290,9 +290,9 @@ private class LiveVoiceController(
                             isSubmittingApproval = if (approval?.id != current.pendingApproval?.id) false else current.isSubmittingApproval,
                             approvalFailed = if (approval?.id != current.pendingApproval?.id) false else current.approvalFailed,
                             error = failure?.message ?: current.error.takeIf {
-                                current.phase == AIVoicePhase.Failed || current.error != null
+                                current.phase == VoicePhase.Failed || current.error != null
                             },
-                            phase = if (failure != null) AIVoicePhase.Failed else current.phase,
+                            phase = if (failure != null) VoicePhase.Failed else current.phase,
                         )
                     }
                 }
@@ -310,7 +310,7 @@ private class LiveVoiceController(
                         AgentEvent.Kind.Responding,
                         AgentEvent.Kind.Spoke -> {
                             ui.update { current ->
-                                if (current.phase == AIVoicePhase.Failed) {
+                                if (current.phase == VoicePhase.Failed) {
                                     current
                                 } else {
                                     current.copy(error = null)
@@ -347,9 +347,9 @@ private class LiveVoiceController(
 
         val meterJob = scope.launch { meterAudio(call, agentMeter, personMeter) }
         try {
-            var phase: AIVoicePhase = AIVoicePhase.Ready
+            var phase: VoicePhase = VoicePhase.Ready
             var since = SystemClock.elapsedRealtime()
-            var wanted: AIVoicePhase = phase
+            var wanted: VoicePhase = phase
             var wantedSince = since
             var spokenTurn: String? = null
             var writtenTurn: String? = null
@@ -381,15 +381,15 @@ private class LiveVoiceController(
                     wanted = target
                     wantedSince = now
                 }
-                val settle = if (wanted == AIVoicePhase.Ready) READY_SETTLE_MILLIS else SETTLE_MILLIS
+                val settle = if (wanted == VoicePhase.Ready) READY_SETTLE_MILLIS else SETTLE_MILLIS
                 if (wanted != phase && now - since >= MIN_PHASE_MILLIS && now - wantedSince >= settle) {
                     phase = wanted
                     since = now
                 }
 
                 audioLevel.value = when (phase) {
-                    AIVoicePhase.Speaking -> agent ?: 0f
-                    AIVoicePhase.Listening -> person ?: 0f
+                    VoicePhase.Speaking -> agent ?: 0f
+                    VoicePhase.Listening -> person ?: 0f
                     else -> null
                 }
 
@@ -403,7 +403,7 @@ private class LiveVoiceController(
                 )
 
                 ui.update { current ->
-                    if (current.phase == AIVoicePhase.Failed) {
+                    if (current.phase == VoicePhase.Failed) {
                         current
                     } else {
                         current.copy(phase = phase, caption = caption)
@@ -481,7 +481,7 @@ private class LiveVoiceController(
         audioLevel.value = null
         ui.update {
             it.copy(
-                phase = AIVoicePhase.Idle,
+                phase = VoicePhase.Idle,
                 isMuted = false,
                 isCallJoined = false,
                 caption = null,
@@ -498,7 +498,7 @@ private class LiveVoiceController(
         }
     }
 
-    fun toPublicState(): AIVoiceState = AIVoiceState(
+    fun toPublicState(): VoiceState = VoiceState(
         uiState = ui.asStateFlow(),
         audioLevel = audioLevel.asStateFlow(),
         startAction = ::start,

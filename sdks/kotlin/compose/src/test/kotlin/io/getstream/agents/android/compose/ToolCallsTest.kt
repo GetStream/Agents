@@ -25,17 +25,17 @@ class ToolCallsTest {
 
     @Test
     fun computesLiveElapsedTimeWhileRunningAndFreezesWhenFinished() {
-        val running = AIToolCallUIState(
+        val running = ToolCallUIState(
             id = "tc-1",
             name = "get_weather",
-            status = AIToolCallUIStatus.Running,
+            status = ToolCallUIStatus.Running,
             startedAtMillis = 10_000L,
         )
         assertTrue(running.isRunning)
         assertEquals(2_350L, running.elapsedMs(nowMillis = 12_350L))
 
         val completed = running.copy(
-            status = AIToolCallUIStatus.Completed,
+            status = ToolCallUIStatus.Completed,
             durationMs = 2_840L,
         )
         assertFalse(completed.isRunning)
@@ -64,7 +64,7 @@ class ToolCallsTest {
         val ui = coreState.toUIState(observedStartMillis = 49_400L)
         assertEquals("Fetching Amsterdam forecast", ui.title)
         assertEquals("Checking live weather", ui.detail)
-        assertEquals(AIToolCallUIStatus.Running, ui.status)
+        assertEquals(ToolCallUIStatus.Running, ui.status)
         assertEquals(49_400L, ui.startedAtMillis)
     }
 
@@ -112,7 +112,7 @@ class ToolCallsTest {
         val active = extractActiveExchangeToolCalls(turns, isActive = true, observedStarts = starts, nowMillis = 20_000L)
         assertEquals(1, active.size)
         assertEquals("Checking live weather", active[0].title)
-        assertEquals(AIToolCallUIStatus.Completed, active[0].status)
+        assertEquals(ToolCallUIStatus.Completed, active[0].status)
         assertEquals(3_200L, active[0].durationMs)
 
         // Clears once the exchange completes

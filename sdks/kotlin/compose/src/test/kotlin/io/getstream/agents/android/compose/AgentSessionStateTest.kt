@@ -11,12 +11,12 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
-class AISessionStateTest {
+class AgentSessionStateTest {
 
     @Test
     fun connectCapturesFailureAndRetriesCleanly() = runTest {
         var attempts = 0
-        val state = AISessionState.connect(scope = this) {
+        val state = AgentSessionState.connect(scope = this) {
             attempts += 1
             throw IllegalStateException("Network unavailable #$attempts")
         }
@@ -38,7 +38,7 @@ class AISessionStateTest {
     @Test
     fun blankCreateResponseIsIgnored() = runTest {
         var sentCount = 0
-        val state = AISessionState(
+        val state = AgentSessionState(
             connection = MutableStateFlow<SessionConnectionState>(SessionConnectionState.Ready),
             conversationState = MutableStateFlow(null),
             session = MutableStateFlow(null),
@@ -46,7 +46,7 @@ class AISessionStateTest {
             isOffline = MutableStateFlow(false),
             activeToolCalls = MutableStateFlow(emptyList()),
             toolCallStartTimes = MutableStateFlow(emptyMap()),
-            voice = AIVoiceState.preview(initialState = AIVoiceUIState(phase = AIVoicePhase.Idle)),
+            voice = VoiceState.preview(initialState = VoiceUIState(phase = VoicePhase.Idle)),
             sendAction = { sentCount += 1 },
             sendAudioNoteAction = { _, _ -> },
             stopAction = {},
@@ -63,7 +63,7 @@ class AISessionStateTest {
 
     @Test
     fun audioNoteAttachmentRoundTripsMetadata() {
-        val original = AIAudioNote(
+        val original = AudioNote(
             durationMs = 5_200L,
             waveform = listOf(0.2f, 0.8f, 0.5f),
             mimeType = "audio/mp4",
@@ -79,8 +79,8 @@ class AISessionStateTest {
 
     @Test
     fun voiceStateOnSessionStartsAndHangsUp() {
-        val voice = AIVoiceState.preview(initialState = AIVoiceUIState(phase = AIVoicePhase.Idle))
-        val state = AISessionState(
+        val voice = VoiceState.preview(initialState = VoiceUIState(phase = VoicePhase.Idle))
+        val state = AgentSessionState(
             connection = MutableStateFlow<SessionConnectionState>(SessionConnectionState.Ready),
             conversationState = MutableStateFlow(null),
             session = MutableStateFlow(null),
