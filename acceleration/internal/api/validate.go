@@ -21,16 +21,14 @@ import (
 //     validates all of it before a handler runs and answers a 400 validation_failed.
 //   - A field only a backend may send carries a serverside tag (package serverside).
 //     validateServerSideFields refuses a request an end user's device sent it in, with
-//     a 403 server_side_only, before controller authorization or input rules run.
-//   - A controller with caller-dependent field permissions implements endpoint.Authorizer
-//     (Authorize(context.Context, Input) error), bound at humabind.AuthorizeHook.
+//     a 403 server_side_only, before input rules run.
 //   - A rule a tag cannot say, such as two fields that exclude each other or a value that
 //     has to parse, is Validate(context.Context) error on the request type (inputValidator),
 //     returning fielderr.Errors (answered as 400 validation_failed) or an apierr.APIError
 //     when the refusal needs its own status or code.
 //
 // Legacy operations still in package api may implement huma.ResolverWithPath directly;
-// new controllers implement endpoint.Authorizer and Validate with no Huma dependency.
+// new controllers implement Validate with no Huma dependency.
 //
 // A handler is left with what only stored state can decide.
 
@@ -42,7 +40,6 @@ type inputValidator interface {
 // and the controllers humabind registers.
 var validators = []humabind.ValidateFunc{
 	validateServerSideFields,
-	humabind.AuthorizeHook,
 	validateInput,
 }
 

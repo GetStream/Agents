@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"reflect"
 	"slices"
 	"strconv"
 
@@ -89,30 +88,7 @@ func RegisterOperation[Input, Output any](api huma.API, operation huma.Operation
 
 // register binds a controller onto api at method and path.
 func register[Input, Output any](api *API, method, path string, c endpoint.Controller[*Input, *Output], opts ...Option) {
-	validators := api.validators
-	if authz, ok := any(c).(endpoint.Authorizer[*Input]); ok {
-		validators = bindAuthorizer(validators, func(ctx context.Context, input any) error {
-			return authz.Authorize(ctx, input.(*Input))
-		})
-	}
-	RegisterOperation(api, operation(method, path, c.Spec(), opts...), validators, c.Handle)
-}
-
-// AuthorizeHook marks where a controller's Authorize method runs in a Validators slice.
-// Controllers that do not implement endpoint.Authorizer treat it as a no-op.
-func AuthorizeHook(context.Context, any) error { return nil }
-
-var authorizeHookPtr = reflect.ValueOf(AuthorizeHook).Pointer()
-
-func bindAuthorizer(validators Validators, authz ValidateFunc) Validators {
-	out := slices.Clone(validators)
-	for i, v := range out {
-		if v != nil && reflect.ValueOf(v).Pointer() == authorizeHookPtr {
-			out[i] = authz
-			return out
-		}
-	}
-	return append(Validators{authz}, out...)
+	RegisterOperation(api, operation(method, path, c.Spec(), opts...), api.validators, c.Handle)
 }
 
 // Get registers a GET controller.

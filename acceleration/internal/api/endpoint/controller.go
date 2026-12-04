@@ -35,10 +35,3 @@ type Controller[Input, Output any] interface {
 	Spec() Spec
 	Handle(ctx context.Context, in Input) (Output, error)
 }
-
-// Authorizer is optionally implemented by a Controller whose request carries
-// caller-dependent authorization rules. It runs after server-side field checks
-// and before input validation and Handle.
-type Authorizer[Input any] interface {
-	Authorize(ctx context.Context, in Input) error
-}

@@ -10,6 +10,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/controller"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/socketedge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -186,6 +187,10 @@ func (s *Server) openSocketSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	spec := specOf(sessionReq, customerID, config)
+	if failure, refused := controller.KeyDeviceMemory(ctx, sessionReq, &spec); refused {
+		refuseWith(refusedByRouter, failure)
+		return
+	}
 	// A socket session carries audio, so voice is started on it whatever the frame says.
 	spec.Text = false
 	keyDeviceAgent(ctx, &spec)

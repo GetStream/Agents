@@ -87,18 +87,12 @@ func decodeSocketSession(ctx context.Context, raw json.RawMessage) (req CreateSe
 }
 
 // refuseSessionRequest refuses the session socket's first frame as POST /v1/agents/sessions
-// refuses its body, in the same order: fields only a backend may send, then caller authorization
-// (AuthorizeCreateSession), then the fields (Check). The socket takes no call, so it passes no
-// rules for one, and openSocketSession refuses any call itself with errSocketCall.
+// refuses its body, in the same order: fields only a backend may send, then who the caller is and
+// the fields (Check). The socket takes no call, so it passes no rules for one, and
+// openSocketSession refuses any call itself with errSocketCall.
 func refuseSessionRequest(ctx context.Context, request CreateSessionRequest) (APIError, bool) {
 	if failure, refused := serverside.Refuse(ctx, &request); refused {
 		return failure, true
-	}
-	if err := controller.AuthorizeCreateSession(ctx, &request); err != nil {
-		if failure, ok := errors.AsType[APIError](err); ok {
-			return failure, true
-		}
-		return invalidRequest(err.Error()), true
 	}
 	if err := validationError(fielderr.Prefix("body", request.Check(ctx))); err != nil {
 		if failure, ok := errors.AsType[APIError](err); ok {

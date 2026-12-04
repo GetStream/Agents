@@ -179,16 +179,14 @@ Validate input in a fixed order before `Handle`, with no check repeated in a lat
    the decoded body against the OpenAPI schema (`400 validation_failed`).
 2. **`validateServerSideFields`** (`serverside:"true"`): refuses fields only a backend may send
    when a device sends them (`403 server_side_only`).
-3. **Controller authorization** (`endpoint.Authorizer[Input]`): bound at `humabind.AuthorizeHook`
-   for controllers with caller-dependent field permissions (see `sessions/controller/authorize.go`).
-4. **`validateInput`**: runs `Validate(ctx context.Context) error` on request types for rules
+3. **`validateInput`**: runs `Validate(ctx context.Context) error` on request types for rules
    a tag cannot express, returning `fielderr.Errors` (`400 validation_failed`) or an
    `apierr.APIError` when the refusal needs its own status or code (such as `400 invalid_timezone`).
-5. **Route validators** (`api.With(humabind.Require(...))`): deployment-layer availability checks.
+4. **Route validators** (`api.With(humabind.Require(...))`): deployment-layer availability checks.
 
-New controllers implement `endpoint.Authorizer` (when needed) and `Validate` on their payload
-with no `huma/v2` dependency (see `sessions/controller/authorize.go`, `sessions/payload/session.go`,
-and `simulations/payload/simulation.go`).
+A field only a backend may send is tagged `serverside:"true"`; never write a per-caller check for
+it. New controllers implement `Validate` on their payload with no `huma/v2` dependency (see
+`sessions/payload/session.go` and `simulations/payload/simulation.go`).
 
 `TestRequestStructsFollowTheValidationRules` walks every subpackage, payloads included, and
 `TestRequestsFollowTheValidationRules` checks every operation `newAPI` mounts. Neither needs

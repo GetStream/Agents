@@ -1,10 +1,13 @@
 package controller
 
 import (
+	"context"
 	"strings"
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/agentconfig"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
@@ -144,11 +147,35 @@ func SpecOf(request payload.CreateSessionRequest, appID string, config *store.Ag
 	return spec
 }
 
+// KeyDeviceMemory keeps the memories of an end user's device's session under the user its token
+// names. A device that sends memory gets its own memory whether or not it names its own user id,
+// and is refused for any other id. An anonymous caller's name is a claim nobody checked, so its
+// session remembers nothing, and it is refused when it names a memory user id. A backend's
+// session keeps the user id the backend sent.
+func KeyDeviceMemory(ctx context.Context, request payload.CreateSessionRequest, spec *session.Spec) (apierr.APIError, bool) {
+	if request.Memory == nil || reqctx.ServerSideFrom(ctx) {
+		return apierr.APIError{}, false
+	}
+	named := schema.Value(request.Memory.UserId)
+	if !reqctx.KindFrom(ctx).Verified() {
+		if named != "" {
+			return payload.ErrAnonymousMemory, true
+		}
+		return apierr.APIError{}, false
+	}
+	caller := reqctx.CallerFrom(ctx).UserID
+	if named != "" && named != caller {
+		return payload.ErrDeviceMemoryUser, true
+	}
+	spec.Memory.UserID = caller
+	return apierr.APIError{}, false
+}
+
 // KeyDeviceAgent gives an end user's device's voice session an agent id nobody chose.
 //
 // Why: a voice session that names no agent id is keyed under its call id, which is its session
 // id, and a device picks that. The agent id is the Chat user the conversation is created by
-// and written as, which a device may not choose (payload.ErrDeviceAgentID). A text session is given a
+// and written as, so only a backend may send agent_id. A text session is given a
 // fresh one already. One that carries on a conversation is left as it is: opening that
 // conversation refuses an agent id other than the one it was kept under.
 func KeyDeviceAgent(serverSide bool, spec *session.Spec) {
@@ -160,8 +187,8 @@ func KeyDeviceAgent(serverSide bool, spec *session.Spec) {
 
 // identifyAs gives a new session the identity its config sets wherever the request named none.
 //
-// Why: a device may not name who the agent is (refuseDeviceAgentIdentity), so the app's backend
-// names it once on the config. A user_id or user_name at its default counts as naming none:
+// Why: only a backend may name who the agent is (user_id, user_name and agent_id are server-side
+// only), so the app's backend names it once on the config for its devices' sessions. A user_id or user_name at its default counts as naming none:
 // clients generated before the schema dropped its defaults (CHA-7262) still send them. A session carrying on a conversation is given no agent id: opening the conversation
 // refuses any but the one it was kept under, which the conversation supplies. Nor is an
 // incognito session, which keeps no conversation: a message hook hands a message in
