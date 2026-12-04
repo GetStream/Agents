@@ -989,6 +989,18 @@ func (s *ConfigSuite) TestARegionsOwnURLThatNoPathCanFollowIsRefused() {
 	s.NoError(err, "a local router's address is taken")
 }
 
+// A region URL with a password in it is refused without the password, since the error goes to
+// the router's log.
+func (s *ConfigSuite) TestARefusedRegionURLLeavesItsPasswordOutOfTheError() {
+	s.T().Setenv("ROUTER_PUBLIC_URL", "https://router.example.com")
+	s.T().Setenv("ROUTER_REGION_PUBLIC_URL", "https://ops:region-password@region-1.router.example.com")
+
+	_, _, err := Load("")
+
+	s.Require().ErrorContains(err, "region_public_url (ROUTER_REGION_PUBLIC_URL) must be an http or https address")
+	s.NotContains(err.Error(), "region-password")
+}
+
 // The app's Stream call hook only goes to the public URL, so a region URL without one would
 // leave every inbound call unanswered: the router does not start.
 func (s *ConfigSuite) TestARegionsOwnURLWithoutAPublicURLIsRefused() {

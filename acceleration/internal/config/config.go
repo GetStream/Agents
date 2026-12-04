@@ -1113,12 +1113,13 @@ func (c Config) validate() error {
 	}
 	if c.RegionPublicURL != "" {
 		// Vendors are given this address with a path after it, so a query, fragment or user in
-		// it would end up in the middle of every callback URL.
+		// it would end up in the middle of every callback URL. The message leaves the value out,
+		// since its user part can hold a password.
 		region, err := url.Parse(c.RegionPublicURL)
 		if err != nil || (region.Scheme != "http" && region.Scheme != "https") || region.Host == "" ||
 			region.User != nil || region.RawQuery != "" || region.Fragment != "" {
-			return fmt.Errorf("config: region_public_url (ROUTER_REGION_PUBLIC_URL) must be an http or https address "+
-				"with no user, query or fragment, such as https://region-1.router.example.com, got %q", c.RegionPublicURL)
+			return errors.New("config: region_public_url (ROUTER_REGION_PUBLIC_URL) must be an http or https address " +
+				"with no user, query or fragment, such as https://region-1.router.example.com")
 		}
 		// The app's Stream call hook is only ever put on public_url, so with a region URL alone
 		// a number would ring and no agent would be told of the call.
