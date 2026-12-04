@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Microsoft.Extensions.Logging;
 
 namespace GetStream.VisionAgents;
 
@@ -83,6 +84,18 @@ public sealed record VisionAgentsOptions
     /// A-Z, a-z, 0-9, <c>_ . : -</c>, and none starting <c>team:</c>. Kept sorted, each once.
     /// </summary>
     public IReadOnlyList<string>? UsageCategories { get; init; }
+
+    /// <summary>
+    /// Where the client's workers log the tools they run, a tool that throws, and every minute
+    /// that saw calls how they went. Null writes them to standard error as
+    /// <c>[stream-agents] ...</c>; <see cref="Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance"/>
+    /// keeps them quiet.
+    /// </summary>
+    /// <remarks>
+    /// An app with logging of its own passes one of its loggers, such as
+    /// <c>loggerFactory.CreateLogger&lt;VisionAgentsClient&gt;()</c>.
+    /// </remarks>
+    public ILogger? Logger { get; init; }
 }
 
 /// <summary>The rules the router and the proxy hold a team and usage categories to.</summary>

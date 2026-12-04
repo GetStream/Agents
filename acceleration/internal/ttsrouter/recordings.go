@@ -164,6 +164,11 @@ func (r *Recordings) Records(provider string) bool { return r.Builds(provider) }
 // models that can. One candidate that records is enough, since Record passes over the rest.
 func (r *Recordings) Check(ctx context.Context, recording Recording) error {
 	request := recording.request()
+	// Candidates refuses a long list too, but the retry below would take that refusal for
+	// one about live models and let the recording through.
+	if err := routing.CheckPriorityList(request.Providers); err != nil {
+		return err
+	}
 	candidates, err := r.Candidates(ctx, request)
 	if err != nil {
 		// A priority list that resolves once live models are let back in held only those.

@@ -300,7 +300,12 @@ func (s *ProxySuite) keptBodies() int64 {
 // stalled opens a tunnel and sends a POST to path whose body stops short: declared keptBody and one byte missing, or
 // chunked with its first chunk of keptBody bytes sent and no end.
 func (s *ProxySuite) stalled(path string, chunked bool) *tls.Conn {
-	conn := s.tunnel(&tls.Config{})
+	return s.stalledFor(s.credential, path, chunked)
+}
+
+// stalledFor is stalled in a tunnel of credential's.
+func (s *ProxySuite) stalledFor(credential, path string, chunked bool) *tls.Conn {
+	conn := s.tunnelFor(credential, "api.github.test", &tls.Config{})
 	head := fmt.Sprintf("POST %s HTTP/1.1\r\nHost: api.github.test\r\nAuthorization: Bearer %s\r\n", path, s.placeholder)
 	var err error
 	if chunked {
@@ -381,10 +386,11 @@ func (s *ProxySuite) TestTheBudgetOfKeptBodiesIsGivenBack() {
 	}
 }
 
-// TestABodyACheckKeptIsSentAgainWithNoBudget: the GraphQL and LFS checks hold their body in memory already, so the
-// request has a GetBody from them, and a budget of one byte, which keeps no other body, does not stop the host's
-// GOAWAY from being answered with the request sent again. Without the checks' GetBody the sandbox gets the 502.
-func (s *ProxySuite) TestABodyACheckKeptIsSentAgainWithNoBudget() {
+// TestABodyACheckKeptIsSentAgainOnItsOwnShare: the GraphQL and LFS checks hold their body in memory already, so the
+// request has a GetBody from them, and a budget that has room for that body alone, which no second share of it would
+// fit, does not stop the host's GOAWAY from being answered with the request sent again. Without the checks' GetBody
+// the sandbox gets the 502.
+func (s *ProxySuite) TestABodyACheckKeptIsSentAgainOnItsOwnShare() {
 	cases := map[string]struct {
 		target, contentType, body string
 		grant                     func()
@@ -394,10 +400,10 @@ func (s *ProxySuite) TestABodyACheckKeptIsSentAgainWithNoBudget() {
 	}
 	for name, c := range cases {
 		c.grant()
-		s.overHTTP2(func(options *egress.Options) { options.KeptBodies = 1 })
-		origin := s.goAwayOrigin()
 		// Trailing spaces, JSON's own, carry the body past one DATA frame: the origin's GOAWAY comes with the first.
 		body := c.body + strings.Repeat(" ", 32<<10)
+		s.overHTTP2(func(options *egress.Options) { options.KeptBodies = int64(len(body)) })
+		origin := s.goAwayOrigin()
 		request, err := http.NewRequestWithContext(s.ctx, http.MethodPost, c.target, strings.NewReader(body))
 		s.Require().NoError(err, name)
 		request.Header.Set("Content-Type", c.contentType)
@@ -409,5 +415,6 @@ func (s *ProxySuite) TestABodyACheckKeptIsSentAgainWithNoBudget() {
 		s.Equal(http.StatusOK, response.StatusCode, name)
 		s.Equal("processed", answer, name)
 		s.Equal([]string{digest([]byte(body))}, origin.processed(), name)
+		s.Zero(s.keptBodies(), "%s: the body's share is given back", name)
 	}
 }

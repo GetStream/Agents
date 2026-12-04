@@ -179,6 +179,10 @@ func (s *Server) createResponse(ctx context.Context, request *createResponseRequ
 		if _, local := errors.AsType[*fs.PathError](err); local {
 			return nil, err
 		}
+		if errors.Is(err, video.ErrDecode) {
+			recordFailure(ctx, err, "")
+			return nil, invalidRequest(fmt.Sprintf("video %d could not be read", index+1))
+		}
 		if err != nil {
 			return nil, invalidRequest(err.Error())
 		}

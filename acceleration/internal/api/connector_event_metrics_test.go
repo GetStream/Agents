@@ -151,9 +151,9 @@ func (s *EventForwardingSuite) TestAnEventTheForwarderFailsOnIsCountedFailed() {
 	s.Require().NoError(closed.Close())
 	broken, err := eventforward.New(eventforward.Options{Store: closed, Secrets: s.sealer, HTTP: s.forwardHTTP, Logger: s.router.logger})
 	s.Require().NoError(err)
-	working := s.router.eventForwarder
-	s.router.eventForwarder = broken
-	s.T().Cleanup(func() { s.router.eventForwarder = working })
+	working, workingEvents := s.router.eventForwarder, s.router.connectorEvents
+	s.router.eventForwarder, s.router.connectorEvents = broken, broken
+	s.T().Cleanup(func() { s.router.eventForwarder, s.router.connectorEvents = working, workingEvents })
 	failed, unhandled := eventsOf("slack_bot", eventFailed), eventsOf("slack_bot", eventUnhandled)
 
 	status, _ := s.deliver(s.reaction(), 0)

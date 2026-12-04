@@ -1191,6 +1191,149 @@ func (s *FloorSuite) TestNoWordTheOtherTranscriberWritesIsLost() {
 	}
 }
 
+// When the transcriber writing a participant's words closes mid-utterance, Flush delivers both
+// settled runs and any unfinalized partial as one final before Close tears down the floor.
+func (s *FloorSuite) TestFlushEmitsSettledAndOpenWordsBeforeClose() {
+	participant := stt.Participant{ID: "p"}
+	s.say(600, true)
+	s.True(s.writes(1, stt.ModeFinal, "And"))
+	s.True(s.writes(2, stt.ModeReplacement, "now in Spanish"))
+	s.True(s.transcriber.Flush(participant))
+	s.Require().NoError(s.transcriber.Close())
+
+	final := s.final()
+	s.Equal("And now in Spanish", final.Text)
+	s.Equal(int64(1), final.Utterance)
+	s.False(s.transcriber.Flush(participant), "a closed floor flushes nothing")
+}
+
+// If the floor already cut an utterance and is waiting for the other transcriber's final when
+// that transcriber closes, Flush resolves the pending cut synchronously so the words are not
+// lost to Close cancelling the cut waiter.
+func (s *FloorSuite) TestFlushResolvesPendingCutBeforeClose() {
+	participant := stt.Participant{ID: "p"}
+	s.say(1000, true)
+	s.True(s.writes(1, stt.ModeReplacement, "Tell me in Japanese"))
+	s.say(220, false)
+	s.Eventually(func() bool { return s.askedForFinals() == 1 }, time.Second, 10*time.Millisecond, "the floor never cut the utterance")
+
+	s.True(s.transcriber.Flush(participant))
+	s.Require().NoError(s.transcriber.Close())
+
+	final := s.final()
+	s.Equal("Tell me in Japanese", final.Text)
+	s.Equal(int64(1), final.Utterance)
+}
+
+// If an over-agent check already populated over.words on a pending cut, Flush must emit the
+// final exactly once rather than letting finish(epoch) resurrect over.words as a duplicate.
+func (s *FloorSuite) TestFlushDoesNotDuplicateOverAgentWordsOnPendingCut() {
+	participant := stt.Participant{ID: "p"}
+	s.say(1000, true)
+	s.True(s.writes(1, stt.ModeReplacement, "Tell me in Japanese"))
+	s.say(220, false)
+	s.Eventually(func() bool { return s.askedForFinals() == 1 }, 5*time.Second, 10*time.Millisecond, "the floor never cut the utterance")
+
+	// Simulate an over-agent check having recorded words for utterance 1.
+	s.transcriber.mu.Lock()
+	s.transcriber.over.utterance = 1
+	s.transcriber.over.words = "Tell me"
+	s.transcriber.mu.Unlock()
+
+	s.True(s.transcriber.Flush(participant))
+	s.Require().NoError(s.transcriber.Close())
+
+	var finals []stt.Transcript
+	for event := range s.transcriber.Events() {
+		if said, ok := event.(stt.Transcript); ok && said.Mode == stt.ModeFinal {
+			finals = append(finals, said)
+		}
+	}
+	s.Require().Len(finals, 1, "expected exactly one flushed final, got %+v", finals)
+	s.Equal("Tell me in Japanese", finals[0].Text)
+}
+
+// Flush is a no-op when the floor has no buffered words.
+func (s *FloorSuite) TestFlushReturnsFalseWhenEmpty() {
+	s.False(s.transcriber.Flush(stt.Participant{ID: "p"}))
+	s.noFinal()
+}
+
+// When giveUp ended a run on partial words (spentText), a later interim may add a word to
+// w.open and then ModeFinal may revise back to spentText (pastWords == ""). That ModeFinal
+// must still clear w.open so the retracted word does not leak into the next utterance.
+func (s *FloorSuite) TestPastWordsEmptyFinalClearsOpenPartial() {
+	participant := stt.Participant{ID: "p"}
+	s.transcriber.words.mu.Lock()
+	s.transcriber.words.spent = 1
+	s.transcriber.words.spentText = "I want to book"
+	s.transcriber.words.mu.Unlock()
+
+	s.True(s.transcriber.Heard(stt.Transcript{
+		Participant: participant, Mode: stt.ModeReplacement, Utterance: 1, Text: "I want to book a",
+	}))
+	s.True(s.transcriber.Heard(stt.Transcript{
+		Participant: participant, Mode: stt.ModeFinal, Utterance: 1, Text: "I want to book",
+	}))
+
+	s.transcriber.words.mu.Lock()
+	open, run := s.transcriber.words.open, s.transcriber.words.run
+	s.transcriber.words.mu.Unlock()
+	s.Empty(open, "retracted partial must be cleared when its run finalizes with no new words")
+	s.Zero(run)
+}
+
+// An empty final for the same run number as the last settled run must not erase the
+// already-settled words.
+func (s *FloorSuite) TestEmptyFinalForSameRunPreservesSettledWords() {
+	s.True(s.writes(5, stt.ModeFinal, "hello there"))
+	s.True(s.writes(5, stt.ModeFinal, ""))
+	s.transcriber.words.mu.Lock()
+	got := s.transcriber.words.textLocked()
+	s.transcriber.words.mu.Unlock()
+	s.Equal("hello there", got, "empty final for an already-settled run must not pop settled words")
+}
+
+// When an earlier utterance's cut was already delivered (w.cut == nil) while finish(epoch)
+// is still awaiting settle, Flush of the next utterance must not mark the earlier pause done
+// and swallow the already-cut utterance's final.
+func (s *FloorSuite) TestFlushOfNextUtteranceDoesNotSwallowAlreadyCutPause() {
+	participant := stt.Participant{ID: "p"}
+	s.transcriber.mu.Lock()
+	s.transcriber.pause.state = pauseEndedAwaitingWords
+	s.transcriber.pause.ended = &Ruled{Utterance: 1}
+	s.transcriber.mu.Unlock()
+
+	s.transcriber.words.mu.Lock()
+	s.transcriber.words.utterance = 2
+	s.transcriber.words.settled = []settledRun{{run: 2, text: "next turn words"}}
+	s.transcriber.words.mu.Unlock()
+
+	s.True(s.transcriber.Flush(participant))
+	s.Equal("next turn words", s.final().Text)
+
+	s.transcriber.mu.Lock()
+	state := s.transcriber.pause.state
+	s.transcriber.mu.Unlock()
+	s.Equal(pauseEndedAwaitingWords, state, "flushing utterance 2 must not mark utterance 1's pause done")
+}
+
+// Close running concurrently with ProcessAudio must not race WaitGroup.Add against
+// WaitGroup.Wait or panic.
+func (s *FloorSuite) TestCloseDuringConcurrentProcessAudioDoesNotRaceWaitGroup() {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 10 {
+			s.say(200, true)
+			s.say(240, false)
+		}
+	}()
+	time.Sleep(5 * time.Millisecond)
+	s.Require().NoError(s.transcriber.Close())
+	<-done
+}
+
 // bareWords is text as its words, lower case and without punctuation.
 func bareWords(text string) []string {
 	var out []string

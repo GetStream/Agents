@@ -21,6 +21,12 @@ public sealed record DispatchOptions
 
     /// <summary>How often to tell the router how this process is doing.</summary>
     public TimeSpan ReportEvery { get; init; } = TimeSpan.FromSeconds(15);
+
+    /// <summary>
+    /// How often the client's <see cref="VisionAgentsClient.Logger"/> sums up the hosted tool
+    /// calls handled so far, when any arrived since it last did. Defaults to a minute.
+    /// </summary>
+    public TimeSpan LogEvery { get; init; } = TimeSpan.FromMinutes(1);
 }
 
 /// <summary>
@@ -57,6 +63,8 @@ public sealed class Dispatch
     private static readonly TimeSpan SteadyAfter = TimeSpan.FromMinutes(1);
 
     private readonly TimeSpan _reportEvery;
+    private readonly TimeSpan _logEvery;
+    private readonly ToolCallStats _toolCalls = new();
     private readonly List<(Tools Tools, TimeSpan Timeout)> _hosted = [];
     private readonly ConcurrentDictionary<long, Task> _running = new();
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _hostedCalls = new();
@@ -87,6 +95,7 @@ public sealed class Dispatch
         }
         Capacity = options.Capacity;
         _reportEvery = options.ReportEvery;
+        _logEvery = options.LogEvery;
         Client = options.Client ?? new VisionAgentsClient();
     }
 
@@ -247,6 +256,11 @@ public sealed class Dispatch
         {
             throw new InvalidOperationException("register a handler with WaitForCall or WaitForMessage, or Host tools, before running");
         }
+        var hostedNames = _hosted.SelectMany(offer => offer.Tools.Names()).ToList();
+        if (hostedNames.Count > 0)
+        {
+            DispatchLog.Started(Client.Logger, string.Join(", ", hostedNames), null);
+        }
 
         Socket socket;
         try
@@ -260,6 +274,7 @@ public sealed class Dispatch
 
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var reporting = ReportAsync(stop.Token);
+        var summing = hostedNames.Count > 0 ? SumUpAsync(stop.Token) : Task.CompletedTask;
         try
         {
             var retry = FirstRetry;
@@ -302,7 +317,9 @@ public sealed class Dispatch
         {
             await stop.CancelAsync().ConfigureAwait(false);
             await reporting.ConfigureAwait(false);
+            await summing.ConfigureAwait(false);
             await Task.WhenAll(_running.Values).ConfigureAwait(false);
+            _toolCalls.Log(Client.Logger);
             await CloseAgentsAsync().ConfigureAwait(false);
             _socket = null;
             await socket.DisposeAsync().ConfigureAwait(false);
@@ -446,6 +463,7 @@ public sealed class Dispatch
         var name = frame.Text("name");
         if (_hosted.Select(offer => offer.Tools).FirstOrDefault(tools => tools.Runs(name)) is not { } tools)
         {
+            DispatchLog.UnknownTool(Client.Logger, name, null);
             await TellAsync(Frames.Of("tool_result", ("tool_call_id", id), ("id", id), ("error", $"this worker does not run {name}"))).ConfigureAwait(false);
             return;
         }
@@ -457,6 +475,8 @@ public sealed class Dispatch
         Track(async () =>
         {
             JsonObject result;
+            Exception? failed = null;
+            var started = Stopwatch.GetTimestamp();
             try
             {
                 result = Frames.Of("tool_result", ("tool_call_id", id), ("id", id),
@@ -465,14 +485,21 @@ public sealed class Dispatch
             catch (Exception failure)
             {
                 // Whatever a tool throws is the model's to hear about, not this loop's.
+                failed = failure;
                 result = Frames.Of("tool_result", ("tool_call_id", id), ("id", id), ("error", failure.Message));
             }
+            var took = Stopwatch.GetElapsedTime(started);
             _holds.Forget(key);
             // Gone from the table means cancelled: the model has moved on without it, and
             // whoever took it out is the one cancelling it.
             if (_hostedCalls.TryRemove(key, out _))
             {
                 cancel.Dispose();
+                if (failed is not null)
+                {
+                    DispatchLog.ToolFailed(Client.Logger, name, failed.Message, failed);
+                }
+                _toolCalls.Add(took, failed is not null);
                 await TellAsync(result).ConfigureAwait(false);
             }
         });
@@ -546,6 +573,23 @@ public sealed class Dispatch
         catch (OperationCanceledException)
         {
             // Stopped with the worker.
+        }
+    }
+
+    /// <summary>Sums up the hosted calls handled so far in the log, on a timer, unless none arrived since the last time.</summary>
+    private async Task SumUpAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            while (true)
+            {
+                await Task.Delay(_logEvery, cancellationToken).ConfigureAwait(false);
+                _toolCalls.Log(Client.Logger);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Stopped with the worker, which sums up once more as it ends.
         }
     }
 

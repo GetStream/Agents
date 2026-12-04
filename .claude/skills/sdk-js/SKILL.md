@@ -40,7 +40,9 @@ store `stream-chat` and Stream's AI components already keep their state in, so a
 package's state with the `useStateStore` it already has, and an app that has Stream Chat already
 has the package. It is never bundled and never re-exported: `StateStore` has protected members,
 which TypeScript tells apart by where the class was declared, so a second copy would not be the
-one the other packages take.
+one the other packages take. The one thing handed on is `useStateStore`, from the `/react`
+entry, so an app need not depend on the package itself: the build keeps the import external, so
+it is the package's own function and no copy.
 
 For everything else, `fetch`, `WebSocket`, `crypto.subtle`, `btoa`, `TextEncoder`, `URL` and
 `AbortController` are all in both runtimes. This is why:
@@ -375,7 +377,7 @@ checked.
 
 Reject it if it:
 
-- adds a runtime dependency beside `@stream-io/state-store`, re-exports that one, or reaches
+- adds a runtime dependency beside `@stream-io/state-store`, re-exports that one (but for `useStateStore` from `/react`), or reaches
   for `node:` anything outside `folder.ts`;
 - shows `client.get/post/put/patch/delete("/v1/...")` in an example, the README or the docs
   instead of a resource method, or re-declares a generated schema;

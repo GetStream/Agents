@@ -3,9 +3,11 @@ package policy
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"strconv"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/publish"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -19,9 +21,9 @@ const (
 	EventBalanceExhausted = "account.balance_exhausted"
 )
 
-// notice is a warning a pass found due for one organization, taken under m.mu and written
-// after it.
-type notice struct {
+// BalanceWarning is a warning that an organization's credit is running out (balance_low or
+// balance_exhausted), which the money pass found due and NewBalanceNotices publishes.
+type BalanceWarning struct {
 	organization string
 	tier         string
 	kind         string
@@ -40,9 +42,9 @@ type notice struct {
 // since the standing carries only the sum. Only an organization the usage service bills, with
 // a standing read, is warned, and only one that was ever granted credit: one that never had any
 // has not run out of it.
-func (m *money) noticeDue(key string, acct *account) (notice, bool) {
+func (m *money) noticeDue(key string, acct *account) (BalanceWarning, bool) {
 	if !billed(key) || m.settings.Usage == nil || acct.read.IsZero() || acct.standing.GrantedMicros <= 0 {
-		return notice{}, false
+		return BalanceWarning{}, false
 	}
 	threshold := acct.standing.Limits.LowBalanceMicros
 	if acct.warning != nil {
@@ -56,13 +58,13 @@ func (m *money) noticeDue(key string, acct *account) (notice, bool) {
 	case BalanceExhausted:
 		kind = store.NoticeBalanceExhausted
 	default:
-		return notice{}, false
+		return BalanceWarning{}, false
 	}
 	granted := acct.standing.GrantedMicros
 	if written, ok := acct.noticed[kind]; ok && written == granted {
-		return notice{}, false
+		return BalanceWarning{}, false
 	}
-	return notice{
+	return BalanceWarning{
 		organization: key, tier: acct.standing.OrganizationTier, kind: kind,
 		granted: granted, balance: available, threshold: threshold,
 	}, true
@@ -70,7 +72,7 @@ func (m *money) noticeDue(key string, acct *account) (notice, bool) {
 
 // queueNotices hands the warnings a pass found due to the notices loop, in place of any it has
 // not started on: each pass finds every one still due. It never waits.
-func (m *money) queueNotices(due []notice) {
+func (m *money) queueNotices(due []BalanceWarning) {
 	m.mu.Lock()
 	m.due = due
 	m.mu.Unlock()
@@ -93,22 +95,14 @@ func (m *money) noticesPass(ctx context.Context) {
 // off m.mu, all within noticesTimeout. The router that writes a warning first is the one that
 // sends it; the others find it written and send nothing. One that could not be written is due
 // again after the next pass.
-func (m *money) notify(ctx context.Context, due []notice) {
-	db := m.enforcer.config
-	if len(due) == 0 || db == nil {
+func (m *money) notify(ctx context.Context, due []BalanceWarning) {
+	if len(due) == 0 || m.notices == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, noticesTimeout)
 	defer cancel()
 	for _, warning := range due {
-		row, err := warning.row().Notice()
-		if err != nil {
-			m.failedRead("could not write that an organization's credit is running out", err,
-				"organization", warning.organization, "kind", warning.kind, "due", len(due))
-			continue
-		}
-		sent, queued, err := db.Notices.InsertQueued(ctx, &row, warning.delivery(), warning.body)
-		if err != nil {
+		if err := m.notices.Enqueue(ctx, warning); err != nil {
 			m.failedRead("could not write that an organization's credit is running out", err,
 				"organization", warning.organization, "kind", warning.kind, "due", len(due))
 			if ctx.Err() != nil {
@@ -124,19 +118,46 @@ func (m *money) notify(ctx context.Context, due []notice) {
 			acct.noticed[warning.kind] = warning.granted
 		}
 		m.mu.Unlock()
-		if !sent {
-			continue
-		}
-		m.enforcer.logger.Info("warned an organization that its credit is running out",
-			"organization", warning.organization, "kind", warning.kind, "balance_micros", warning.balance,
-			"granted_micros", warning.granted, "destinations", queued)
-		if queued > 0 && m.settings.Notified != nil {
-			m.settings.Notified()
-		}
 	}
 }
 
-func (n notice) row() store.BalanceNotice {
+// NewBalanceNotices is the publisher of the warnings that an organization's credit is running
+// out: it stores each one once and queues it for the organization's stream destinations, then
+// calls notified (nil: the forwarder finds them at its next look).
+func NewBalanceNotices(db *store.Store, notified func(), logger *slog.Logger) publish.Enqueuer[BalanceWarning] {
+	return balanceNotices{db: db, notified: notified, logger: logger}
+}
+
+// balanceNotices stores a warning and queues it for the organization's stream
+// destinations.
+type balanceNotices struct {
+	db       *store.Store
+	notified func() // from NewBalanceNotices; nil leaves the forwarder to its next look
+	logger   *slog.Logger
+}
+
+func (b balanceNotices) Enqueue(ctx context.Context, warning BalanceWarning) error {
+	row, err := warning.row().Notice()
+	if err != nil {
+		return err
+	}
+	sent, queued, err := b.db.Notices.InsertQueued(ctx, &row, warning.delivery(), warning.body)
+	if err != nil {
+		return err
+	}
+	if !sent {
+		return nil
+	}
+	b.logger.Info("warned an organization that its credit is running out",
+		"organization", warning.organization, "kind", warning.kind, "balance_micros", warning.balance,
+		"granted_micros", warning.granted, "destinations", queued)
+	if queued > 0 && b.notified != nil {
+		b.notified()
+	}
+	return nil
+}
+
+func (n BalanceWarning) row() store.BalanceNotice {
 	threshold := int64(0)
 	if n.threshold != nil {
 		threshold = *n.threshold
@@ -150,7 +171,7 @@ func (n notice) row() store.BalanceNotice {
 // delivery is what each destination is sent beside the body: the webhook-id names the
 // organization, the kind and what it had been granted, so a receiver that gets it twice can
 // tell.
-func (n notice) delivery() store.EventDelivery {
+func (n BalanceWarning) delivery() store.EventDelivery {
 	return store.EventDelivery{
 		ID:            "balance:" + n.organization + ":" + n.kind + ":" + strconv.FormatInt(n.granted, 10),
 		Headers:       map[string]string{"Content-Type": "application/json"},
@@ -174,7 +195,7 @@ type balanceEventData struct {
 }
 
 // body is the event as the app's destinations are sent it.
-func (n notice) body(appID string) ([]byte, error) {
+func (n BalanceWarning) body(appID string) ([]byte, error) {
 	kind := EventBalanceLow
 	if n.kind == store.NoticeBalanceExhausted {
 		kind = EventBalanceExhausted

@@ -196,24 +196,34 @@ export class Sessions {
    * given then are not offered to its model. Unwatched (`watch: false`), nothing here runs a
    * tool, so none is declared, and only a `tool_timeout_ms` asks the router to carry it on;
    * otherwise it is read as it is. Needs a router that has `resumeSession`.
+   *
+   * With `start: false` it returns once the session is read, before anything carries it on:
+   * `session.start()` declares the tools and `tool_timeout_ms` given here and opens the socket,
+   * so the conversation's channel can be read while the router carries it on.
    */
   async attach(id: string, options: AttachOptions = {}): Promise<Session> {
-    const { tool_timeout_ms, ...rest } = options;
+    const { tool_timeout_ms, start, ...rest } = options;
     // Unwatched, no tool is run here, so none is declared.
     const declared = rest.watch === false ? [] : (rest.tools?.declared() ?? []);
     // With nothing to say, the conversation is read as it is, which a call that kept no
     // conversation can be too. No declared tools leaves the ones it has: another watcher may
     // run them.
-    const resumed =
+    const resume: Schemas["ResumeSessionRequest"] | undefined =
       tool_timeout_ms === undefined && declared.length === 0
-        ? await this.get(id)
-        : await this.client.post("/v1/agents/sessions/{id}/resume", {
-            path: { id },
-            body: {
-              ...(tool_timeout_ms === undefined ? {} : { tool_timeout_ms }),
-              ...(declared.length > 0 ? { tools: declared } : {}),
-            },
-          });
+        ? undefined
+        : {
+            ...(tool_timeout_ms === undefined ? {} : { tool_timeout_ms }),
+            ...(declared.length > 0 ? { tools: declared } : {}),
+          };
+    // The resume POST carries the conversation on before it answers, which for one that ended
+    // takes seconds: not started, it is sent by `start()`, so this returns at once. Unwatched,
+    // there is nothing to start, so `start` is ignored and it is sent here.
+    if (start === false && rest.watch !== false) {
+      return Session.unstarted(this.client, await this.get(id), watching(rest), resume);
+    }
+    const resumed = resume
+      ? await this.client.post("/v1/agents/sessions/{id}/resume", { path: { id }, body: resume })
+      : await this.get(id);
     return Session.watching(this.client, resumed, watching(rest));
   }
 
