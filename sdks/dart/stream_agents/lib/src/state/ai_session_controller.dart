@@ -919,6 +919,7 @@ final class _DeferredAgentTransport with AIConversationTransport<AgentMessage> {
       await session.responses.create(
         request.text,
         images: encoded.images,
+        audio: reqOptions?.audio,
         maxOutputTokens: reqOptions?.maxOutputTokens,
         reasoningEffort: reqOptions?.reasoningEffort,
         uiAction: reqOptions?.uiAction,
