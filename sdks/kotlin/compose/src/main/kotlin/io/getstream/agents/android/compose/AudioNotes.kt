@@ -8,6 +8,7 @@ import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -38,6 +39,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -46,7 +50,9 @@ import io.getstream.chat.android.ai.compose.conversation.AIMessageAttachment
 import java.io.File
 import java.util.UUID
 import kotlin.math.min
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -54,6 +60,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** Attachment kind used for voice notes in [AIMessageAttachment]. */
 public val AUDIO_NOTE_ATTACHMENT_KIND: AIMessageAttachment.Kind = AIMessageAttachment.Kind("audio")
@@ -109,6 +116,8 @@ public fun AIMessage.audioNotes(): List<AIAudioNote> =
  * Uses Android's [MediaPlayer] when [note.uri] is present, and supports interactive play/pause
  * progress in offline `@Preview`s when [note.uri] is `null`.
  */
+private val AudioNoteBubbleShape = RoundedCornerShape(24.dp)
+
 @Composable
 public fun AIAudioNoteBubble(
     note: AIAudioNote,
@@ -118,9 +127,9 @@ public fun AIAudioNoteBubble(
     buttonColor: Color = contentColor,
     buttonIconColor: Color = containerColor,
 ) {
-    val context = LocalContext.current
+    val context = LocalContext.current.applicationContext
     var isPlaying by remember(note.uri) { mutableStateOf(false) }
-    var progress by remember(note.uri) { mutableFloatStateOf(0f) }
+    val progressState = remember(note.uri) { mutableFloatStateOf(0f) }
     var player by remember(note.uri) { mutableStateOf<MediaPlayer?>(null) }
 
     DisposableEffect(note.uri) {
@@ -134,16 +143,28 @@ public fun AIAudioNoteBubble(
         if (!isPlaying) return@LaunchedEffect
         val uri = note.uri
         if (uri != null) {
-            val active = player ?: runCatching {
-                MediaPlayer().apply {
-                    setDataSource(context, uri)
-                    prepare()
+            val active = player ?: try {
+                withContext(Dispatchers.IO) {
+                    val prepared = MediaPlayer()
+                    try {
+                        prepared.setDataSource(context, uri)
+                        prepared.prepare()
+                        prepared
+                    } catch (e: Throwable) {
+                        runCatching { prepared.release() }
+                        throw e
+                    }
+                }.apply {
                     setOnCompletionListener {
                         isPlaying = false
-                        progress = 0f
+                        progressState.floatValue = 0f
                     }
                 }
-            }.getOrNull()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
             if (active == null) {
                 isPlaying = false
                 return@LaunchedEffect
@@ -152,7 +173,7 @@ public fun AIAudioNoteBubble(
             active.start()
             while (isActive && isPlaying) {
                 val duration = active.duration.coerceAtLeast(1)
-                progress = (active.currentPosition.toFloat() / duration).coerceIn(0f, 1f)
+                progressState.floatValue = (active.currentPosition.toFloat() / duration).coerceIn(0f, 1f)
                 delay(50L)
             }
             if (!isPlaying && runCatching { active.isPlaying }.getOrDefault(false)) {
@@ -163,23 +184,26 @@ public fun AIAudioNoteBubble(
             val stepMs = 50L
             while (isActive && isPlaying) {
                 delay(stepMs)
-                val next = progress + stepMs.toFloat() / totalMs.toFloat()
+                val next = progressState.floatValue + stepMs.toFloat() / totalMs.toFloat()
                 if (next >= 1f) {
-                    progress = 0f
+                    progressState.floatValue = 0f
                     isPlaying = false
                 } else {
-                    progress = next
+                    progressState.floatValue = next
                 }
             }
         }
     }
 
     val bars = remember(note.waveform) { resampleWaveform(note.waveform, count = 23) }
+    val playedColor = contentColor
+    val unplayedColor = remember(contentColor) { contentColor.copy(alpha = 0.42f) }
+    val idleColor = remember(contentColor) { contentColor.copy(alpha = 0.9f) }
 
     Surface(
         onClick = { isPlaying = !isPlaying },
         modifier = modifier,
-        shape = RoundedCornerShape(24.dp),
+        shape = AudioNoteBubbleShape,
         color = containerColor,
     ) {
         Row(
@@ -201,25 +225,37 @@ public fun AIAudioNoteBubble(
                     modifier = Modifier.size(17.dp),
                 )
             }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
+            // Drawn on a single Canvas so 20Hz playback progress triggers draw-only updates
+            // with zero Compose recompositions or layout passes.
+            val waveformWidth = (bars.size * 2 + (bars.size - 1).coerceAtLeast(0) * 3).dp
+            Canvas(
+                modifier = Modifier
+                    .width(waveformWidth)
+                    .height(26.dp),
             ) {
-                bars.forEachIndexed { index, amp ->
-                    val fraction = (index + 1).toFloat() / bars.size.toFloat()
-                    val played = isPlaying && fraction <= progress
-                    val alpha = when {
-                        played -> 1f
-                        isPlaying -> 0.42f
-                        else -> 0.9f
+                val progress = progressState.floatValue
+                val barWidthPx = 2.dp.toPx()
+                val gapPx = 3.dp.toPx()
+                val minHeightPx = 4.dp.toPx()
+                val extraHeightPx = 22.dp.toPx()
+                val corner = CornerRadius(barWidthPx / 2f, barWidthPx / 2f)
+                val count = bars.size
+                for (index in 0 until count) {
+                    val amp = bars[index].coerceIn(0f, 1f)
+                    val barHeight = minHeightPx + amp * extraHeightPx
+                    val x = index * (barWidthPx + gapPx)
+                    val y = (size.height - barHeight) / 2f
+                    val fraction = (index + 1).toFloat() / count.toFloat()
+                    val color = when {
+                        isPlaying && fraction <= progress -> playedColor
+                        isPlaying -> unplayedColor
+                        else -> idleColor
                     }
-                    val heightDp = (4f + amp.coerceIn(0f, 1f) * 22f).dp
-                    Box(
-                        modifier = Modifier
-                            .width(2.dp)
-                            .height(heightDp)
-                            .clip(CircleShape)
-                            .background(contentColor.copy(alpha = alpha)),
+                    drawRoundRect(
+                        color = color,
+                        topLeft = Offset(x, y),
+                        size = Size(barWidthPx, barHeight),
+                        cornerRadius = corner,
                     )
                 }
             }

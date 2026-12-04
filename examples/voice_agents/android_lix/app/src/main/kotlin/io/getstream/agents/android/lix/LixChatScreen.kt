@@ -38,8 +38,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -69,12 +71,17 @@ import io.getstream.chat.android.ai.compose.ui.component.AIConversationReplyActi
 import io.getstream.chat.android.ai.compose.ui.component.AIConversationUserMessageParams
 import io.getstream.chat.android.ai.compose.ui.component.ChatAiComponentFactory
 
+@Immutable
 private data class StarterCard(
     val icon: ImageVector,
     val title: String,
     val subtitle: String,
     val prompt: String,
 )
+
+private val LixBubbleShape = RoundedCornerShape(18.dp)
+private val LixBubbleBorder = BorderStroke(1.dp, LixColors.SubtleBorder)
+private val LixActionRequiredToolStatuses = setOf("awaiting_approval", "awaiting_authorization")
 
 private val LixStarters = listOf(
     StarterCard(
@@ -486,13 +493,17 @@ private object LixComponentFactory : ChatAiComponentFactory {
     @Composable
     override fun AIConversationAssistantMessage(params: AIConversationAssistantMessageParams) {
         val showToolCalls = LocalShowToolCalls.current
-        val hasVisibleParts = params.parts.any { part ->
-            val call = part.toolCall
-            call == null || showToolCalls || call.status.rawValue in setOf("awaiting_approval", "awaiting_authorization")
+        val hasVisibleParts = remember(params.parts, showToolCalls) {
+            params.parts.any { part ->
+                val call = part.toolCall
+                call == null || showToolCalls || call.status.rawValue in LixActionRequiredToolStatuses
+            }
         }
         if (params.text.isBlank() && params.attachments.isEmpty() && !hasVisibleParts) return
 
-        val showVisualDeck = params.text.contains("write-up for these visuals", ignoreCase = true)
+        val showVisualDeck = remember(params.text) {
+            params.text.contains("write-up for these visuals", ignoreCase = true)
+        }
         Row(
             modifier = params.modifier
                 .fillMaxWidth()
@@ -506,9 +517,9 @@ private object LixComponentFactory : ChatAiComponentFactory {
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Surface(
-                    shape = RoundedCornerShape(18.dp),
+                    shape = LixBubbleShape,
                     color = LixColors.White,
-                    border = BorderStroke(1.dp, LixColors.SubtleBorder),
+                    border = LixBubbleBorder,
                     shadowElevation = 1.dp,
                 ) {
                     AIMarkdownMessage(
@@ -566,7 +577,9 @@ private object LixComponentFactory : ChatAiComponentFactory {
 
     @Composable
     override fun AIConversationUserMessage(params: AIConversationUserMessageParams) {
-        val audioNote = params.attachments.firstNotNullOfOrNull { it.toAudioNote() }
+        val audioNote = remember(params.attachments) {
+            params.attachments.firstNotNullOfOrNull { it.toAudioNote() }
+        }
         Row(
             modifier = params.modifier
                 .fillMaxWidth()
@@ -581,7 +594,7 @@ private object LixComponentFactory : ChatAiComponentFactory {
                 )
             } else {
                 Surface(
-                    shape = RoundedCornerShape(18.dp),
+                    shape = LixBubbleShape,
                     color = LixColors.Ink,
                 ) {
                     Text(

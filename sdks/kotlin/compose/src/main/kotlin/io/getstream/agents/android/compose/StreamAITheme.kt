@@ -56,7 +56,7 @@ public object StreamAIThemeDefaults {
     private val BlueGrey40 = Color(0xFF6B7280)
     private val BlueGrey80 = Color(0xFF9CA3AF)
 
-    public fun lightColorScheme(): ColorScheme = lightColorScheme(
+    private val DefaultLightColorScheme: ColorScheme = lightColorScheme(
         primary = Blue600,
         onPrimary = White,
         secondary = BlueGrey40,
@@ -77,7 +77,7 @@ public object StreamAIThemeDefaults {
         onError = White,
     )
 
-    public fun darkColorScheme(): ColorScheme = darkColorScheme(
+    private val DefaultDarkColorScheme: ColorScheme = darkColorScheme(
         primary = Blue400,
         onPrimary = White,
         secondary = BlueGrey80,
@@ -97,4 +97,8 @@ public object StreamAIThemeDefaults {
         error = Red500,
         onError = White,
     )
+
+    public fun lightColorScheme(): ColorScheme = DefaultLightColorScheme
+
+    public fun darkColorScheme(): ColorScheme = DefaultDarkColorScheme
 }

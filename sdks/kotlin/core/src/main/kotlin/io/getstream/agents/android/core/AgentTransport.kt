@@ -154,9 +154,35 @@ public class AgentTransport internal constructor(
             } else {
                 val kept = channel.flatMapLatest { it?.messages ?: flowOf(emptyList()) }
                     .map { messages -> messages.filter { it.deletedAt == null } }
+                val cache = HashMap<String, CachedAgentMessage>()
                 combine(kept, thinking, streamed) { messages, versions, _ ->
                     val live = liveUi.overlay(messages)
-                    messages.map { AgentMessage(it, reasoning, versions[it.id] ?: 0, live[it.id]) }
+                    val built = ArrayList<AgentMessage>(messages.size)
+                    for (msg in messages) {
+                        val id = msg.id
+                        val version = versions[id] ?: 0
+                        val liveData = live[id]
+                        val existing = cache[id]
+                        val item = if (
+                            existing != null &&
+                            existing.source == msg &&
+                            existing.version == version &&
+                            existing.live == liveData
+                        ) {
+                            existing.built
+                        } else {
+                            AgentMessage(msg, reasoning, version, liveData).also {
+                                cache[id] = CachedAgentMessage(msg, version, liveData, it)
+                            }
+                        }
+                        built += item
+                    }
+                    if (cache.size > messages.size) {
+                        val activeIds = HashSet<String>(messages.size)
+                        for (msg in messages) activeIds += msg.id
+                        cache.keys.retainAll(activeIds)
+                    }
+                    built
                 }
             }
             messages.collect { feed.update(messages = it) }
@@ -247,6 +273,13 @@ public class AgentTransport internal constructor(
         thinking.update { it + (id to (it[id] ?: 0) + 1) }
     }
 }
+
+private class CachedAgentMessage(
+    val source: io.getstream.chat.android.models.Message,
+    val version: Int,
+    val live: Map<String, Any?>?,
+    val built: AgentMessage,
+)
 
 /** How many of the channel's messages load at a time. */
 private const val PAGE_SIZE = 30

@@ -18,6 +18,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -38,6 +39,9 @@ import io.getstream.chat.android.ai.compose.ui.component.AISuggestions
 import io.getstream.chat.android.ai.compose.ui.component.ChatAiComponentFactory
 import io.getstream.chat.android.ai.compose.ui.component.ChatComposer
 import io.getstream.chat.android.ai.compose.ui.component.LocalChatAiComponentFactory
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 /**
  * Drop-in, edge-to-edge AI chat screen backed by Stream's [AIConversation], [AISuggestions],
@@ -64,7 +68,6 @@ public fun AISessionScreen(
         { failed, onRetry -> DefaultSessionFailedState(failed, onRetry) },
     footer: (@Composable (AIConversationState<out AIMessage>) -> Unit)? = null,
     messageList: @Composable (AIConversationState<out AIMessage>, Modifier) -> Unit = { conversation, listModifier ->
-        val activeToolCalls by state.activeToolCalls.collectAsStateWithLifecycle()
         MessageList(
             conversation = conversation,
             modifier = listModifier,
@@ -76,7 +79,7 @@ public fun AISessionScreen(
                 } else {
                     DefaultConversationFooter(
                         conversation = conversation,
-                        activeToolCalls = activeToolCalls,
+                        activeToolCallsFlow = state.activeToolCalls,
                         showToolCalls = showToolCalls,
                     )
                 }
@@ -93,11 +96,11 @@ public fun AISessionScreen(
     val sessionOffline by state.isOffline.collectAsStateWithLifecycle()
     val deviceOffline by rememberIsDeviceOffline()
     val isOffline = sessionOffline || deviceOffline
-    val toolCallStartTimes by state.toolCallStartTimes.collectAsStateWithLifecycle()
+    val onRetry = remember(state) { state::retry }
 
     CompositionLocalProvider(
         LocalShowToolCalls provides showToolCalls,
-        LocalToolCallStartTimes provides toolCallStartTimes,
+        LocalToolCallStartTimesFlow provides state.toolCallStartTimes,
     ) {
         WithAudioNoteComponentFactory(componentFactory) {
             Scaffold(
@@ -115,9 +118,12 @@ public fun AISessionScreen(
                                 .imePadding(),
                         ) {
                             if (suggestions.isNotEmpty() && !hasMessages) {
+                                val onSuggestionClick = remember(active) {
+                                    { text: String -> active.send(text) }
+                                }
                                 AISuggestions(
                                     suggestions = suggestions,
-                                    onSuggestionClick = { active.send(it) },
+                                    onSuggestionClick = onSuggestionClick,
                                 )
                             }
                             messageInput(active)
@@ -142,10 +148,10 @@ public fun AISessionScreen(
                             modifier = Modifier.fillMaxSize(),
                             contentAlignment = Alignment.Center,
                         ) {
-                            connectionFailedContent(
-                                phase.copy(isOffline = phase.isOffline || isOffline),
-                                state::retry,
-                            )
+                            val effectiveFailed = remember(phase, isOffline) {
+                                if (phase.isOffline || !isOffline) phase else phase.copy(isOffline = true)
+                            }
+                            connectionFailedContent(effectiveFailed, onRetry)
                         }
 
                         SessionConnectionState.Ready -> {
@@ -153,7 +159,7 @@ public fun AISessionScreen(
                             if (active != null) {
                                 Column(modifier = Modifier.fillMaxSize()) {
                                     if (isOffline) {
-                                        AIOfflineBanner(onRetry = state::retry)
+                                        AIOfflineBanner(onRetry = onRetry)
                                     }
                                     messageList(active, Modifier.weight(1f).fillMaxWidth())
                                 }
@@ -179,7 +185,7 @@ public fun MessageList(
     showToolCalls: Boolean = LocalShowToolCalls.current,
     componentFactory: ChatAiComponentFactory? = null,
     emptyContent: @Composable () -> Unit = { DefaultSessionEmptyState() },
-    footer: @Composable () -> Unit = { DefaultConversationFooter(conversation, emptyList(), showToolCalls) },
+    footer: @Composable () -> Unit = { DefaultConversationFooter(conversation, null, showToolCalls) },
 ) {
     CompositionLocalProvider(LocalShowToolCalls provides showToolCalls) {
         WithAudioNoteComponentFactory(componentFactory) {
@@ -229,14 +235,18 @@ private fun WithAudioNoteComponentFactory(
     val resolved = remember(factory, current) {
         factory ?: AudioNoteDefaultFactory(current)
     }
+    val baseTypography = MaterialTheme.typography
+    val chatTypography = remember(baseTypography) { chatMarkdownTypography(baseTypography) }
     CompositionLocalProvider(
         LocalChatAiComponentFactory provides resolved,
         LocalSessionFactoryProvided provides true,
+        LocalChatMarkdownTypography provides chatTypography,
         content = content,
     )
 }
 
 /** Default factory enabling [AIAudioNoteBubble] and Markdown + LaTeX ([AIMarkdownMessage]). */
+@Stable
 private class AudioNoteDefaultFactory(
     private val delegate: ChatAiComponentFactory,
 ) : ChatAiComponentFactory by delegate {
@@ -247,7 +257,7 @@ private class AudioNoteDefaultFactory(
 
     @Composable
     override fun AIConversationAttachment(params: AIConversationAttachmentParams) {
-        val note = params.attachment.toAudioNote()
+        val note = remember(params.attachment) { params.attachment.toAudioNote() }
         if (note != null) {
             AIAudioNoteBubble(note = note, modifier = params.modifier)
         } else {
@@ -259,63 +269,104 @@ private class AudioNoteDefaultFactory(
 @Composable
 private fun DefaultConversationFooter(
     conversation: AIConversationState<out AIMessage>,
-    activeToolCalls: List<AIToolCallUIState>,
+    activeToolCallsFlow: StateFlow<List<AIToolCallUIState>>?,
     showToolCalls: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val status by conversation.status.collectAsStateWithLifecycle()
-    val error by conversation.error.collectAsStateWithLifecycle()
-    val messages by conversation.messages.collectAsStateWithLifecycle()
-
-    // Deduplicate against tool calls already rendered inside the latest assistant message.
-    val latestRenderedToolIds = remember(messages) {
-        messages.lastOrNull()?.parts
-            ?.mapNotNull { it.toolCall?.id }
-            ?.toSet()
-            .orEmpty()
-    }
-    val pendingThinkingToolCalls = remember(activeToolCalls, latestRenderedToolIds) {
-        activeToolCalls.filter { it.id !in latestRenderedToolIds }
-    }
-
     Column(modifier = modifier.fillMaxWidth()) {
-        if (showToolCalls && pendingThinkingToolCalls.isNotEmpty()) {
-            AIThinkingToolCalls(
-                toolCalls = pendingThinkingToolCalls,
-                showToolCalls = true,
+        if (showToolCalls && activeToolCallsFlow != null) {
+            PendingThinkingToolCalls(
+                conversation = conversation,
+                activeToolCallsFlow = activeToolCallsFlow,
             )
         }
+        ConversationErrorBanner(conversation = conversation)
+    }
+}
 
-        val activeError = error?.takeIf { status == AIConversationStatus.Error }
-        if (activeError != null) {
-            if (isOfflineError(activeError)) {
-                AIOfflineBanner(
-                    onRetry = conversation::retry,
-                    title = "You're offline",
-                    message = "Couldn't send your message. Check your internet connection and try again.",
-                )
-            } else {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = if (activeError is AIAgentError) {
-                            "The agent couldn't answer."
-                        } else {
-                            activeError.message ?: "Something went wrong."
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    TextButton(onClick = conversation::retry) {
-                        Text(if (activeError is AIAgentError) "Dismiss" else "Retry")
+/**
+ * Isolated footer section for in-flight tool calls. Only subscribes to the latest message's
+ * tool-call IDs (distinct-until-changed) while tool calls are actually active, so plain text
+ * streaming triggers zero footer recompositions.
+ */
+@Composable
+private fun PendingThinkingToolCalls(
+    conversation: AIConversationState<out AIMessage>,
+    activeToolCallsFlow: StateFlow<List<AIToolCallUIState>>,
+) {
+    val activeToolCalls by activeToolCallsFlow.collectAsStateWithLifecycle()
+    if (activeToolCalls.isEmpty()) return
+
+    val latestRenderedToolIdsFlow = remember(conversation) {
+        conversation.messages
+            .map { messages ->
+                val parts = messages.lastOrNull()?.parts
+                if (parts.isNullOrEmpty()) {
+                    emptySet()
+                } else {
+                    val ids = HashSet<String>(parts.size)
+                    for (part in parts) {
+                        part.toolCall?.id?.let { ids += it }
                     }
+                    ids
                 }
+            }
+            .distinctUntilChanged()
+    }
+    val latestRenderedToolIds by latestRenderedToolIdsFlow.collectAsStateWithLifecycle(initialValue = emptySet())
+
+    val pendingThinkingToolCalls = remember(activeToolCalls, latestRenderedToolIds) {
+        if (latestRenderedToolIds.isEmpty()) {
+            activeToolCalls
+        } else {
+            activeToolCalls.filter { it.id !in latestRenderedToolIds }
+        }
+    }
+
+    if (pendingThinkingToolCalls.isNotEmpty()) {
+        AIThinkingToolCalls(
+            toolCalls = pendingThinkingToolCalls,
+            showToolCalls = true,
+        )
+    }
+}
+
+@Composable
+private fun ConversationErrorBanner(
+    conversation: AIConversationState<out AIMessage>,
+) {
+    val status by conversation.status.collectAsStateWithLifecycle()
+    if (status != AIConversationStatus.Error) return
+    val error by conversation.error.collectAsStateWithLifecycle()
+    val activeError = error ?: return
+    val onRetry = remember(conversation) { conversation::retry }
+
+    if (isOfflineError(activeError)) {
+        AIOfflineBanner(
+            onRetry = onRetry,
+            title = "You're offline",
+            message = "Couldn't send your message. Check your internet connection and try again.",
+        )
+    } else {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = if (activeError is AIAgentError) {
+                    "The agent couldn't answer."
+                } else {
+                    activeError.message ?: "Something went wrong."
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            TextButton(onClick = onRetry) {
+                Text(if (activeError is AIAgentError) "Dismiss" else "Retry")
             }
         }
     }

@@ -22,10 +22,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.Typography
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -37,8 +40,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.getstream.chat.android.ai.compose.ui.component.AIAssistantMessage
 import io.getstream.chat.android.ai.compose.ui.component.AIConversationAssistantMessageParams
+
+/** Precomputed chat markdown typography shared by [AISessionScreen] / [MessageList] across bubbles. */
+internal val LocalChatMarkdownTypography = staticCompositionLocalOf<Typography?> { null }
+
+private val LatexBlockShape = RoundedCornerShape(14.dp)
 
 /**
  * Renders an AI assistant message with full Stream Chat Markdown support (headings, bold/italic,
@@ -55,35 +64,60 @@ public fun AIMarkdownMessage(
     modifier: Modifier = Modifier,
     showToolCalls: Boolean = LocalShowToolCalls.current,
 ) {
-    val segments = remember(params.text) { parseMarkdownWithLatex(params.text) }
-    val hasBlockMath = remember(segments) { segments.any { it is MarkdownSegment.LatexBlock } }
-    val baseTypography = MaterialTheme.typography
-    val chatTypography = remember(baseTypography) { chatMarkdownTypography(baseTypography) }
+    val hasMathSyntax = remember(params.text) {
+        params.text.indexOf('$') >= 0 || params.text.indexOf('\\') >= 0
+    }
+    val segments = remember(params.text, hasMathSyntax) {
+        if (hasMathSyntax) parseMarkdownWithLatex(params.text) else null
+    }
+    val hasBlockMath = remember(segments) {
+        segments != null && segments.any { it is MarkdownSegment.LatexBlock }
+    }
 
-    val sharedStartTimes = LocalToolCallStartTimes.current
-    val localStartTimes = remember { mutableMapOf<String, Long>() }
+    val providedTypography = LocalChatMarkdownTypography.current
+    val baseTypography = if (providedTypography == null) MaterialTheme.typography else null
+    val chatTypography = providedTypography ?: remember(baseTypography) {
+        chatMarkdownTypography(baseTypography!!)
+    }
+
     val (statusToolParts, passthroughParts) = remember(params.parts) {
-        params.parts.partition { part ->
-            val call = part.toolCall
-            call != null && !call.requiresUserAction()
+        if (params.parts.isEmpty()) {
+            emptyList<io.getstream.chat.android.ai.compose.parts.AIMessagePart>() to emptyList()
+        } else {
+            params.parts.partition { part ->
+                val call = part.toolCall
+                call != null && !call.requiresUserAction()
+            }
         }
     }
-    val toolCallItems = remember(statusToolParts, sharedStartTimes) {
-        val now = System.currentTimeMillis()
-        statusToolParts.mapNotNull { part ->
-            val call = part.toolCall ?: return@mapNotNull null
-            val startMs = sharedStartTimes[call.id]
-                ?: localStartTimes[call.id]
-                ?: if (!call.status.isFinished) now.also { localStartTimes[call.id] = it } else null
-            call.toUIState(startedAtMillis = startMs)
+
+    val renderToolCalls = showToolCalls && statusToolParts.isNotEmpty()
+    // Only subscribe to tool-call start timestamps for messages that actually display tool calls.
+    val toolCallItems = if (renderToolCalls) {
+        val sharedStartTimes by LocalToolCallStartTimesFlow.current.collectAsStateWithLifecycle()
+        val localStartTimes = remember { mutableMapOf<String, Long>() }
+        remember(statusToolParts, sharedStartTimes) {
+            val now = System.currentTimeMillis()
+            statusToolParts.mapNotNull { part ->
+                val call = part.toolCall ?: return@mapNotNull null
+                val startMs = sharedStartTimes[call.id]
+                    ?: localStartTimes[call.id]
+                    ?: if (!call.status.isFinished) now.also { localStartTimes[call.id] = it } else null
+                call.toUIState(startedAtMillis = startMs)
+            }
         }
+    } else {
+        emptyList()
     }
-    val renderToolCalls = showToolCalls && toolCallItems.isNotEmpty()
 
     MaterialTheme(typography = chatTypography) {
         if (!hasBlockMath && !renderToolCalls) {
-            val formatted = remember(segments) {
-                (segments.firstOrNull() as? MarkdownSegment.Markdown)?.text ?: params.text
+            val formatted = if (segments == null) {
+                params.text
+            } else {
+                remember(segments, params.text) {
+                    (segments.firstOrNull() as? MarkdownSegment.Markdown)?.text ?: params.text
+                }
             }
             AIAssistantMessage(
                 text = formatted,
@@ -97,6 +131,9 @@ public fun AIMarkdownMessage(
             return@MaterialTheme
         }
 
+        val resolvedSegments = segments ?: remember(params.text) {
+            listOf(MarkdownSegment.Markdown(params.text))
+        }
         var renderedParts = false
         Column(
             modifier = modifier,
@@ -108,37 +145,39 @@ public fun AIMarkdownMessage(
                     showToolCalls = true,
                 )
             }
-            segments.forEachIndexed { index, segment ->
-                val isLast = index == segments.lastIndex
-                when (segment) {
-                    is MarkdownSegment.Markdown -> {
-                        val trimmed = segment.text.trim()
-                        val attachMeta = !renderedParts
-                        if (trimmed.isNotEmpty() || (attachMeta && (passthroughParts.isNotEmpty() || params.attachments.isNotEmpty()))) {
-                            AIAssistantMessage(
-                                text = trimmed,
-                                isGenerating = params.isGenerating && isLast,
-                                parts = if (attachMeta) passthroughParts else emptyList(),
-                                attachments = if (attachMeta) params.attachments else emptyList(),
-                                approver = if (attachMeta) params.approver else null,
-                                reasoningText = if (attachMeta) params.reasoningText else { _ -> null },
-                            )
-                            renderedParts = true
+            resolvedSegments.forEachIndexed { index, segment ->
+                val isLast = index == resolvedSegments.lastIndex
+                key(index) {
+                    when (segment) {
+                        is MarkdownSegment.Markdown -> {
+                            val trimmed = segment.text.trim()
+                            val attachMeta = !renderedParts
+                            if (trimmed.isNotEmpty() || (attachMeta && (passthroughParts.isNotEmpty() || params.attachments.isNotEmpty()))) {
+                                AIAssistantMessage(
+                                    text = trimmed,
+                                    isGenerating = params.isGenerating && isLast,
+                                    parts = if (attachMeta) passthroughParts else emptyList(),
+                                    attachments = if (attachMeta) params.attachments else emptyList(),
+                                    approver = if (attachMeta) params.approver else null,
+                                    reasoningText = if (attachMeta) params.reasoningText else EmptyReasoningText,
+                                )
+                                renderedParts = true
+                            }
                         }
-                    }
-                    is MarkdownSegment.LatexBlock -> {
-                        if (!renderedParts && (passthroughParts.isNotEmpty() || params.attachments.isNotEmpty())) {
-                            AIAssistantMessage(
-                                text = "",
-                                isGenerating = false,
-                                parts = passthroughParts,
-                                attachments = params.attachments,
-                                approver = params.approver,
-                                reasoningText = params.reasoningText,
-                            )
-                            renderedParts = true
+                        is MarkdownSegment.LatexBlock -> {
+                            if (!renderedParts && (passthroughParts.isNotEmpty() || params.attachments.isNotEmpty())) {
+                                AIAssistantMessage(
+                                    text = "",
+                                    isGenerating = false,
+                                    parts = passthroughParts,
+                                    attachments = params.attachments,
+                                    approver = params.approver,
+                                    reasoningText = params.reasoningText,
+                                )
+                                renderedParts = true
+                            }
+                            AILatexBlock(expression = segment.expression)
                         }
-                        AILatexBlock(expression = segment.expression)
                     }
                 }
             }
@@ -146,11 +185,13 @@ public fun AIMarkdownMessage(
     }
 }
 
+private val EmptyReasoningText: (io.getstream.chat.android.ai.compose.parts.AIReasoningPart) -> String? = { null }
+
 /**
  * Scales Material 3 display/headline slots to chat-appropriate heading proportions for
  * `multiplatform-markdown-renderer-m3` (`h1`..`h6` map to `displayLarge`..`titleLarge`).
  */
-private fun chatMarkdownTypography(base: Typography): Typography = base.copy(
+internal fun chatMarkdownTypography(base: Typography): Typography = base.copy(
     displayLarge = base.titleLarge.copy(fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold),
     displayMedium = base.titleMedium.copy(fontSize = 17.5.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold),
     displaySmall = base.titleMedium.copy(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold),
@@ -175,12 +216,13 @@ public fun AILatexBlock(
     textColor: Color = MaterialTheme.colorScheme.onSurface,
 ) {
     val nodes = remember(expression) { parseLatexAst(expression) }
+    val border = remember(borderColor) { BorderStroke(1.dp, borderColor) }
 
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
+        shape = LatexBlockShape,
         color = containerColor,
-        border = BorderStroke(1.dp, borderColor),
+        border = border,
     ) {
         Box(
             modifier = Modifier
@@ -205,6 +247,10 @@ internal sealed interface MarkdownSegment {
 
 internal fun parseMarkdownWithLatex(input: String): List<MarkdownSegment> {
     if (input.isEmpty()) return listOf(MarkdownSegment.Markdown(""))
+    // Fast path for non-LaTeX messages: avoids scanning and copying every streaming token.
+    if (input.indexOf('$') < 0 && input.indexOf('\\') < 0) {
+        return listOf(MarkdownSegment.Markdown(input))
+    }
 
     val out = mutableListOf<MarkdownSegment>()
     val md = StringBuilder()
@@ -353,22 +399,23 @@ internal fun formatInlineLatex(raw: String): String {
 // Visual LaTeX AST & Compose renderer
 // ---------------------------------------------------------------------------
 
+@Immutable
 internal sealed interface MathNode {
-    data class TextRun(val text: String, val italic: Boolean = false, val bold: Boolean = false) : MathNode
-    data class Group(val children: List<MathNode>) : MathNode
-    data class Fraction(val numerator: List<MathNode>, val denominator: List<MathNode>) : MathNode
-    data class Sqrt(val radicand: List<MathNode>, val index: List<MathNode>? = null) : MathNode
-    data class Script(
+    @Immutable data class TextRun(val text: String, val italic: Boolean = false, val bold: Boolean = false) : MathNode
+    @Immutable data class Group(val children: List<MathNode>) : MathNode
+    @Immutable data class Fraction(val numerator: List<MathNode>, val denominator: List<MathNode>) : MathNode
+    @Immutable data class Sqrt(val radicand: List<MathNode>, val index: List<MathNode>? = null) : MathNode
+    @Immutable data class Script(
         val base: MathNode,
         val sup: List<MathNode>? = null,
         val sub: List<MathNode>? = null,
     ) : MathNode
-    data class BigOp(
+    @Immutable data class BigOp(
         val symbol: String,
         val lower: List<MathNode>? = null,
         val upper: List<MathNode>? = null,
     ) : MathNode
-    data class Matrix(val rows: List<List<List<MathNode>>>, val leftDelim: String, val rightDelim: String) : MathNode
+    @Immutable data class Matrix(val rows: List<List<List<MathNode>>>, val leftDelim: String, val rightDelim: String) : MathNode
 }
 
 @Composable
@@ -438,9 +485,10 @@ private fun MathNodeView(
                     }
                 }
                 val radicalWidth = (fontSize.value * 0.72f).dp
+                val radicalColor = color.copy(alpha = 0.9f)
                 Box(
                     modifier = Modifier
-                        .drawBehind {
+                        .drawWithCache {
                             val strokePx = 1.3.dp.toPx()
                             val radW = radicalWidth.toPx()
                             val topY = strokePx
@@ -453,15 +501,18 @@ private fun MathNodeView(
                                 lineTo(radW * 0.94f, topY)
                                 lineTo(size.width, topY)
                             }
-                            drawPath(
-                                path = path,
-                                color = color.copy(alpha = 0.9f),
-                                style = Stroke(
-                                    width = strokePx,
-                                    cap = StrokeCap.Round,
-                                    join = StrokeJoin.Miter,
-                                ),
+                            val stroke = Stroke(
+                                width = strokePx,
+                                cap = StrokeCap.Round,
+                                join = StrokeJoin.Miter,
                             )
+                            onDrawBehind {
+                                drawPath(
+                                    path = path,
+                                    color = radicalColor,
+                                    style = stroke,
+                                )
+                            }
                         }
                         .padding(start = radicalWidth + 3.dp, top = 3.dp, end = 4.dp, bottom = 1.dp),
                 ) {

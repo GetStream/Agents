@@ -26,6 +26,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ProvidableCompositionLocal
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -45,6 +46,8 @@ import io.getstream.agents.android.core.TurnStep
 import io.getstream.chat.android.ai.compose.parts.AIToolCallPart
 import java.util.Locale
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 
 /**
  * Controls whether tool call status and running durations are shown in thinking states and
@@ -55,13 +58,15 @@ import kotlinx.coroutines.delay
  */
 public val LocalShowToolCalls: ProvidableCompositionLocal<Boolean> = staticCompositionLocalOf { true }
 
+private val EmptyToolCallStartTimesFlow: StateFlow<Map<String, Long>> = MutableStateFlow(emptyMap())
+
 /**
- * Shares observed tool-call start timestamps (epoch millis) from [AISessionState] into
- * [AIMarkdownMessage] and [AIThinkingToolCalls] so running durations continue seamlessly when a
- * tool call moves from the thinking state into a persisted assistant message.
+ * Shares the stable [StateFlow] of observed tool-call start timestamps (epoch millis) from
+ * [AISessionState] into [AIMarkdownMessage] so providing it never invalidates the screen tree,
+ * and only messages containing tool calls collect updates.
  */
-internal val LocalToolCallStartTimes: ProvidableCompositionLocal<Map<String, Long>> =
-    staticCompositionLocalOf { emptyMap() }
+internal val LocalToolCallStartTimesFlow: ProvidableCompositionLocal<StateFlow<Map<String, Long>>> =
+    staticCompositionLocalOf { EmptyToolCallStartTimesFlow }
 
 /** Lifecycle status of an [AIToolCallUIState] row. */
 public enum class AIToolCallUIStatus {
@@ -113,13 +118,18 @@ public fun formatToolCallDuration(durationMs: Long, isRunning: Boolean = false):
     }
     if (clamped < 60_000L) {
         val tenths = clamped / 100L
-        return String.format(Locale.US, "%.1fs", tenths / 10.0)
+        return "${tenths / 10}.${tenths % 10}s"
     }
     val totalSeconds = clamped / 1_000L
     val minutes = totalSeconds / 60L
     val seconds = totalSeconds % 60L
-    return String.format(Locale.US, "%dm %02ds", minutes, seconds)
+    return if (seconds < 10L) "${minutes}m 0${seconds}s" else "${minutes}m ${seconds}s"
 }
+
+private val ToolCallCardShape = RoundedCornerShape(12.dp)
+private val ToolCallRunningAmber = Color(0xFFF59E0B)
+private val ToolCallSuccessBg = Color(0xFF16A34A).copy(alpha = 0.14f)
+private val ToolCallSuccessTint = Color(0xFF15803D)
 
 /**
  * Renders a compact list of tool calls with live-ticking running durations while in flight and
@@ -137,28 +147,18 @@ public fun AIToolCallsPanel(
 ) {
     if (!showToolCalls || toolCalls.isEmpty()) return
 
-    val hasRunning = remember(toolCalls) { toolCalls.any { it.isRunning } }
-    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
-
-    LaunchedEffect(hasRunning) {
-        if (!hasRunning) return@LaunchedEffect
-        while (true) {
-            nowMillis = System.currentTimeMillis()
-            delay(100L)
-        }
-    }
-
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         toolCalls.forEach { call ->
-            AIToolCallRow(
-                call = call,
-                nowMillis = nowMillis,
-                containerColor = containerColor,
-                borderColor = borderColor,
-            )
+            key(call.id) {
+                AIToolCallRow(
+                    call = call,
+                    containerColor = containerColor,
+                    borderColor = borderColor,
+                )
+            }
         }
     }
 }
@@ -186,22 +186,30 @@ public fun AIThinkingToolCalls(
 @Composable
 private fun AIToolCallRow(
     call: AIToolCallUIState,
-    nowMillis: Long,
     containerColor: Color,
     borderColor: Color,
 ) {
-    val elapsed = call.elapsedMs(nowMillis)
-    val durationLabel = if (call.isRunning || call.durationMs != null || call.startedAtMillis != null) {
-        formatToolCallDuration(elapsed, isRunning = call.isRunning)
-    } else {
-        null
+    val border = remember(borderColor) { BorderStroke(1.dp, borderColor) }
+    val typography = MaterialTheme.typography
+    val titleStyle = remember(typography) {
+        typography.labelLarge.copy(
+            fontWeight = FontWeight.Medium,
+            fontSize = 13.sp,
+            lineHeight = 18.sp,
+        )
+    }
+    val detailStyle = remember(typography) {
+        typography.bodySmall.copy(
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
+        )
     }
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
+        shape = ToolCallCardShape,
         color = containerColor,
-        border = BorderStroke(1.dp, borderColor),
+        border = border,
     ) {
         Row(
             modifier = Modifier
@@ -218,11 +226,7 @@ private fun AIToolCallRow(
             ) {
                 Text(
                     text = call.title,
-                    style = MaterialTheme.typography.labelLarge.copy(
-                        fontWeight = FontWeight.Medium,
-                        fontSize = 13.sp,
-                        lineHeight = 18.sp,
-                    ),
+                    style = titleStyle,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -231,10 +235,7 @@ private fun AIToolCallRow(
                 if (detail != null) {
                     Text(
                         text = detail,
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontSize = 12.sp,
-                            lineHeight = 16.sp,
-                        ),
+                        style = detailStyle,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
@@ -242,23 +243,48 @@ private fun AIToolCallRow(
                 }
             }
 
-            if (durationLabel != null) {
-                Text(
-                    text = durationLabel,
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.5.sp,
-                        fontWeight = if (call.isRunning) FontWeight.SemiBold else FontWeight.Normal,
-                    ),
-                    color = if (call.isRunning) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                )
+            if (call.isRunning || call.durationMs != null || call.startedAtMillis != null) {
+                ToolCallDurationText(call = call)
             }
         }
     }
+}
+
+/**
+ * Isolated leaf composable so the 100ms running timer recomposes only this single duration label,
+ * never its parent [AIToolCallRow], sibling rows, or [AIToolCallsPanel].
+ */
+@Composable
+private fun ToolCallDurationText(call: AIToolCallUIState) {
+    var nowMillis by remember(call.id) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(call.id, call.isRunning) {
+        if (!call.isRunning) return@LaunchedEffect
+        while (true) {
+            nowMillis = System.currentTimeMillis()
+            delay(100L)
+        }
+    }
+
+    val typography = MaterialTheme.typography
+    val isRunning = call.isRunning
+    val durationStyle = remember(typography, isRunning) {
+        typography.labelMedium.copy(
+            fontFamily = FontFamily.Monospace,
+            fontSize = 11.5.sp,
+            fontWeight = if (isRunning) FontWeight.SemiBold else FontWeight.Normal,
+        )
+    }
+    val label = formatToolCallDuration(call.elapsedMs(nowMillis), isRunning = isRunning)
+
+    Text(
+        text = label,
+        style = durationStyle,
+        color = if (isRunning) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+    )
 }
 
 @Composable
@@ -278,7 +304,7 @@ private fun ToolCallStatusIndicator(status: AIToolCallUIStatus) {
                 modifier = Modifier
                     .size(10.dp)
                     .clip(CircleShape)
-                    .background(Color(0xFFF59E0B)),
+                    .background(ToolCallRunningAmber),
             )
         }
         AIToolCallUIStatus.Completed -> {
@@ -286,13 +312,13 @@ private fun ToolCallStatusIndicator(status: AIToolCallUIStatus) {
                 modifier = Modifier
                     .size(16.dp)
                     .clip(CircleShape)
-                    .background(Color(0xFF16A34A).copy(alpha = 0.14f)),
+                    .background(ToolCallSuccessBg),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Check,
                     contentDescription = "Completed",
-                    tint = Color(0xFF15803D),
+                    tint = ToolCallSuccessTint,
                     modifier = Modifier.size(11.dp),
                 )
             }
@@ -357,19 +383,35 @@ internal fun extractActiveExchangeToolCalls(
     observedStarts: MutableMap<String, Long>,
     nowMillis: Long,
 ): List<AIToolCallUIState> {
-    val exchangeAgentTurns = turns.takeLastWhile { it.isAgent }
-    val steps = exchangeAgentTurns.flatMap { it.steps }.filterIsInstance<TurnStep.ToolCall>()
-    steps.forEach { step ->
-        observedStarts.putIfAbsent(
-            step.call.id,
-            nowMillis - step.call.durationMs.coerceAtLeast(0L),
-        )
+    var firstAgentIdx = turns.size
+    while (firstAgentIdx > 0 && turns[firstAgentIdx - 1].isAgent) {
+        firstAgentIdx--
     }
-    if (!isActive) return emptyList()
-    return steps.map { step ->
-        val startMs = observedStarts[step.call.id] ?: nowMillis
-        step.call.toUIState(observedStartMillis = startMs)
+    if (firstAgentIdx == turns.size) return emptyList()
+
+    var toolCount = 0
+    for (i in firstAgentIdx until turns.size) {
+        for (step in turns[i].steps) {
+            if (step is TurnStep.ToolCall) {
+                toolCount++
+                if (step.call.id !in observedStarts) {
+                    observedStarts[step.call.id] = nowMillis - step.call.durationMs.coerceAtLeast(0L)
+                }
+            }
+        }
     }
+    if (!isActive || toolCount == 0) return emptyList()
+
+    val result = ArrayList<AIToolCallUIState>(toolCount)
+    for (i in firstAgentIdx until turns.size) {
+        for (step in turns[i].steps) {
+            if (step is TurnStep.ToolCall) {
+                val startMs = observedStarts[step.call.id] ?: nowMillis
+                result += step.call.toUIState(observedStartMillis = startMs)
+            }
+        }
+    }
+    return result
 }
 
 internal fun AIToolCallPart.toUIState(startedAtMillis: Long?): AIToolCallUIState {
@@ -401,14 +443,17 @@ internal fun AIToolCallPart.requiresUserAction(): Boolean =
     status == AIToolCallPart.Status.AwaitingApproval ||
         status == AIToolCallPart.Status.AwaitingAuthorization
 
+private val CAMEL_CASE_REGEX = Regex("([a-z0-9])([A-Z])")
+private val WHITESPACE_REGEX = Regex("\\s+")
+
 /** Turns raw tool identifiers like `get_live_weather` or `searchDocs` into readable titles. */
 internal fun humanizeToolName(name: String): String {
     if (name.isBlank()) return "Running tool"
     val spaced = name
-        .replace(Regex("([a-z0-9])([A-Z])"), "$1 $2")
+        .replace(CAMEL_CASE_REGEX, "$1 $2")
         .replace('_', ' ')
         .replace('-', ' ')
-        .replace(Regex("\\s+"), " ")
+        .replace(WHITESPACE_REGEX, " ")
         .trim()
         .lowercase(Locale.US)
     return spaced.replaceFirstChar { it.titlecase(Locale.US) }

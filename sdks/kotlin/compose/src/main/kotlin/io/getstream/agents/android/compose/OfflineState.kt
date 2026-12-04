@@ -52,10 +52,15 @@ import java.net.NoRouteToHostException
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.shareIn
 
 /**
  * Returns `true` when [error] (or any exception in its cause chain) indicates the device is
@@ -101,9 +106,27 @@ internal fun isDeviceCurrentlyOffline(context: Context): Boolean = runCatching {
     !cm.hasActiveInternet()
 }.getOrDefault(false)
 
-/** Observes Android's default network connectivity as a cold [Flow] of `isOffline` booleans. */
-internal fun observeNetworkOffline(context: Context): Flow<Boolean> = callbackFlow {
+private val NetworkMonitorLock = Any()
+private var SharedNetworkMonitorScope: CoroutineScope? = null
+private var SharedNetworkOfflineFlow: Flow<Boolean>? = null
+
+/**
+ * Observes Android's default network connectivity as a shared [Flow] of `isOffline` booleans,
+ * reusing a single `ConnectivityManager.NetworkCallback` while any screen or controller subscribes.
+ */
+internal fun observeNetworkOffline(context: Context): Flow<Boolean> {
     val appContext = context.applicationContext ?: context
+    synchronized(NetworkMonitorLock) {
+        SharedNetworkOfflineFlow?.let { return it }
+        val scope = SharedNetworkMonitorScope ?: CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            .also { SharedNetworkMonitorScope = it }
+        return createNetworkOfflineFlow(appContext)
+            .shareIn(scope, SharingStarted.WhileSubscribed(stopTimeoutMillis = 0L), replay = 1)
+            .also { SharedNetworkOfflineFlow = it }
+    }
+}
+
+private fun createNetworkOfflineFlow(appContext: Context): Flow<Boolean> = callbackFlow {
     if (!hasNetworkStatePermission(appContext)) {
         trySend(false)
         close()

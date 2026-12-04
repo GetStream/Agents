@@ -352,6 +352,7 @@ private class LiveSessionController(
     private val isOfflineFlow = MutableStateFlow(false)
     private val activeToolCallsFlow = MutableStateFlow<List<AIToolCallUIState>>(emptyList())
     private val toolCallStartTimesFlow = MutableStateFlow<Map<String, Long>>(emptyMap())
+    private val observedToolStarts = HashMap<String, Long>()
 
     private val voice: AIVoiceState = AIVoiceState.createInternal(
         scope = scope,
@@ -452,22 +453,33 @@ private class LiveSessionController(
     }
 
     private fun updateToolCalls(conv: Conversation) {
-        val updatedStarts = toolCallStartTimesFlow.value.toMutableMap()
-        val exchangeTurns = conv.turns.takeLastWhile { it.isAgent }
-        val isActive = conv.state is Conversation.State.Responding ||
-            conv.state is Conversation.State.Working ||
-            exchangeTurns.any { !it.isDone }
+        val turns = conv.turns
+        var isActive = conv.state is Conversation.State.Responding ||
+            conv.state is Conversation.State.Working
+        if (!isActive) {
+            var i = turns.lastIndex
+            while (i >= 0 && turns[i].isAgent) {
+                if (!turns[i].isDone) {
+                    isActive = true
+                    break
+                }
+                i--
+            }
+        }
 
+        val previousStartCount = observedToolStarts.size
         val activeCalls = extractActiveExchangeToolCalls(
-            turns = conv.turns,
+            turns = turns,
             isActive = isActive,
-            observedStarts = updatedStarts,
+            observedStarts = observedToolStarts,
             nowMillis = System.currentTimeMillis(),
         )
-        if (updatedStarts != toolCallStartTimesFlow.value) {
-            toolCallStartTimesFlow.value = updatedStarts.toMap()
+        if (observedToolStarts.size != previousStartCount) {
+            toolCallStartTimesFlow.value = observedToolStarts.toMap()
         }
-        activeToolCallsFlow.value = activeCalls
+        if (activeCalls != activeToolCallsFlow.value) {
+            activeToolCallsFlow.value = activeCalls
+        }
     }
 
     private fun resolveContext(session: AgentSession): Context =
