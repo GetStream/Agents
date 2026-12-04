@@ -53,7 +53,7 @@ go run ./cmd/floorcheck replay out/floorcheck
 
 ## How reproducibility works
 
-- **Content-addressed audio cache:** Each `(model, voice, text)` clip is synthesized once via ElevenLabs `eleven_v3` (with automatic OpenAI `gpt-4o-mini-tts` fallback when `ELEVENLABS_API_KEY` is unset/rejected), stored as 16 kHz mono WAV in `-cache`, and replayed bit-identically on every subsequent run. You can also reference pre-recorded human audio directly via `clip_file`.
+- **Content-addressed audio cache:** Each clip is synthesized once via ElevenLabs `eleven_v3` (with automatic OpenAI `gpt-4o-mini-tts` fallback when `ELEVENLABS_API_KEY` is unset/rejected), stored as 16 kHz mono WAV in `-cache` under a provider-scoped `(model, voice, text)` key, and replayed bit-identically on every subsequent run using the same provider. You can also reference pre-recorded human audio directly via `clip_file`.
 - **Deterministic acoustics:** `acoustics` mixes seeded room/café noise (`noise_db`), speaker gain (`gain_db`), speakerphone echo (`echo_db`, `echo_delay_ms`, `echo_lowpass`), simultaneous looping background talkers (`bg_speak` / `bg_clip_file`, `bg_voice`, `bg_db`), and bursty uplink packet loss (`packet_loss_pct`) identically across runs.
 - **Acoustic + protocol assertions:** Each scenario writes `call_stereo.wav`, `events.jsonl`, `scenario.json`, and `report.json` under `<out>/<name>/`. Assertions check both router events (`must_interrupt`, `heard_contains`, `heard_any_of`, `must_not_hear`, `response_any_of`, `forbidden_decisions`, `floor_active`) and true WebRTC acoustic envelope timings (`max_audio_cut_ms`, `no_premature_audio`, `max_audio_response_ms`). `floorcheck run` exits non-zero on any failed assertion so it can gate deploys or run nightly in CI.
 

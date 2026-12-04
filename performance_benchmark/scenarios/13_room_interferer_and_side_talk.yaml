@@ -24,8 +24,9 @@ steps:
       noise_db: -38
     observe_after_ms: 1600
     expect:
-      must_not_respond: true
       decision_kinds: ["ignore"]
+      forbidden_decisions: ["answer", "ask"]
+      response_not_contains: ["back door", "dog", "lock"]
 
   - id: caller_question_over_simultaneous_room_chatter
     wait_agent_quiet: true
