@@ -183,7 +183,8 @@ type episodeSource struct {
 	// still reaches the person past it (Reachable).
 	window time.Duration
 	// tap is whether a message is a tap on a button, read from its raw event. The only keyword a tap
-	// can be is an opt-out (keywordsOf). Nil is never.
+	// can be is an opt-out (keywordsOf). A connector with no tap func has no taps, so none of its
+	// messages is read as one.
 	tap func(message core.InboundMessage) bool
 }
 

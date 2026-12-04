@@ -980,11 +980,11 @@ func approvalMatches(binding AgentConnectorBinding, entry string) bool {
 	})
 }
 
-// unboundConnectors reports a binding naming what the app cannot bind: a connector it cannot
-// see, built-in or its own, or for a fixed binding anything but a live connection the app
-// itself owns. A user's connection is theirs to use in their own sessions, and a fixed
-// binding would hand it to every session the config runs. An error is the store failing, or
-// noWABA, which callers return as it is.
+// unboundConnectors reports the first binding the app cannot use, with the reason. A binding
+// fails when its connector is not one the app can see (built-in, or the app's own), or when it
+// is fixed to anything but a live connection the app owns. A user's connection is theirs to use
+// in their own sessions, and a fixed binding would hand it to every session the config runs.
+// The error is a store failure, or noWABA, which callers return as it is.
 func (s *Server) unboundConnectors(ctx context.Context, customerID string, bindings *[]AgentConnectorBinding) (string, bool, error) {
 	if bindings == nil {
 		return "", true, nil
