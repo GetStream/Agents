@@ -93,10 +93,10 @@ func (b *Bridge) described(ctx context.Context, thread store.ChannelThread, conn
 	return templates
 }
 
-// readText reads each of templates (which hold only a name and a language) from Meta and replaces
-// it with what Meta lists. It returns how many it could not read, and the last error. The reads run
-// at the same time, so one slow read does not use up the time of the others. Their number is the
-// binding's list, which holds at most 32 templates (api.WhatsAppTemplate's maxItems).
+// readText reads each of templates, which hold only a name and a language, from Meta and replaces
+// it with what Meta lists. It returns how many it could not read, and the last error. The reads
+// run at the same time, so one slow read does not use up the time of the others. A binding lists
+// at most 32 templates (api.WhatsAppTemplate's maxItems), so at most 32 reads run for one session.
 func (b *Bridge) readText(ctx context.Context, thread store.ChannelThread, connection store.ConnectorConnection,
 	templates []whatsapptemplate.Template) (int, error) {
 	scheme, found := b.schemes[connection.AuthScheme]
@@ -106,7 +106,11 @@ func (b *Bridge) readText(ctx context.Context, thread store.ChannelThread, conne
 	ctx, cancel := context.WithTimeout(ctx, describeTimeout)
 	defer cancel()
 	line := b.graphOf(connection, scheme)
+	// A read that panics never sets its place in failures, so each starts as unread.
 	failures := make([]error, len(templates))
+	for i := range failures {
+		failures[i] = errUnread
+	}
 	var reads sync.WaitGroup
 	for i, template := range templates {
 		key := templateKey{connection: line.ref, waba: connection.Inputs[WABAInput], name: template.Name, language: template.Language}
@@ -115,11 +119,10 @@ func (b *Bridge) readText(ctx context.Context, thread store.ChannelThread, conne
 		goroutine.Go(ctx, func() {
 			defer reads.Done()
 			read, err := b.template(ctx, line, thread, key)
-			if err != nil {
-				failures[i] = err
-				return
+			failures[i] = err
+			if err == nil {
+				templates[i] = read
 			}
-			templates[i] = read
 		})
 	}
 	reads.Wait()
@@ -133,17 +136,15 @@ func (b *Bridge) readText(ctx context.Context, thread store.ChannelThread, conne
 	return unread, failure
 }
 
+// errUnread is the failure of a read that ended without an answer, because it panicked.
+var errUnread = errors.New("channelbridge: a template read ended without an answer")
+
 // template returns the template under key from the cache, or reads it from Meta and keeps it.
+// Sessions that ask for the same template at the same time share one read (templateCache.read).
 func (b *Bridge) template(ctx context.Context, line graph, thread store.ChannelThread, key templateKey) (whatsapptemplate.Template, error) {
-	if template, found := b.templateCache.get(key); found {
-		return template, nil
-	}
-	template, err := b.readTemplate(ctx, line, thread, key.waba, key.name, key.language)
-	if err != nil {
-		return whatsapptemplate.Template{}, err
-	}
-	b.templateCache.put(key, template)
-	return template, nil
+	return b.templateCache.read(ctx, key, func() (whatsapptemplate.Template, error) {
+		return b.readTemplate(ctx, line, thread, key.waba, key.name, key.language)
+	})
 }
 
 // sendsTemplates is whether a connection can send templates: Meta reads them from the WhatsApp

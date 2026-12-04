@@ -1,7 +1,11 @@
 package channelbridge
 
 import (
+	"context"
+	"errors"
 	"strconv"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -10,6 +14,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge/whatsapptemplate"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
 // TemplateCacheSuite is how long and how many templates the bridge keeps. Reading through it
@@ -129,4 +134,141 @@ func (s *TemplateCacheSuite) TestAFullCacheDropsExpiredTemplatesFirst() {
 			s.Require().True(found, "fresh-%d", i)
 		}
 	})
+}
+
+// Sessions of one line that need the same template at the same time share one read from Meta.
+// Defect caught: each session asks Meta for the template, so many sessions opening together multiply
+// the reads of a line, which Meta limits per hour.
+func (s *TemplateCacheSuite) TestSessionsThatNeedTheSameTemplateShareOneRead() {
+	cache := newTemplateCache()
+	var asked atomic.Int32
+	release := make(chan struct{})
+	fetch := func() (whatsapptemplate.Template, error) {
+		asked.Add(1)
+		<-release
+		return approvedTemplate, nil
+	}
+	const sessions = 8
+	var group sync.WaitGroup
+	answers := make([]whatsapptemplate.Template, sessions)
+	for i := range sessions {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			answers[i], _ = cache.read(context.Background(), cacheKey("c1"), fetch)
+		}()
+	}
+	s.Eventually(func() bool {
+		cache.mu.Lock()
+		defer cache.mu.Unlock()
+		return len(cache.reads) == 1
+	}, 5*time.Second, time.Millisecond, "the first session started its read")
+	close(release)
+	group.Wait()
+
+	s.EqualValues(1, asked.Load())
+	for _, answer := range answers {
+		s.Equal(approvedTemplate, answer)
+	}
+	s.Empty(cache.reads, "a finished read is forgotten")
+}
+
+// Reads of other templates do not wait for each other, and a failed read is not kept.
+// Defect caught: one lock for all reads, so a slow template holds up the others, or a failure that
+// stays for every later session.
+func (s *TemplateCacheSuite) TestAFailedReadIsNotKeptAndOtherTemplatesAreNotHeldUp() {
+	cache := newTemplateCache()
+	failed := errors.New("meta is down")
+	_, err := cache.read(context.Background(), cacheKey("c1"), func() (whatsapptemplate.Template, error) {
+		return whatsapptemplate.Template{}, failed
+	})
+	s.ErrorIs(err, failed)
+
+	template, err := cache.read(context.Background(), cacheKey("c1"), func() (whatsapptemplate.Template, error) {
+		return approvedTemplate, nil
+	})
+	s.NoError(err)
+	s.Equal(approvedTemplate, template)
+
+	blocked := make(chan struct{})
+	started := make(chan struct{})
+	go func() {
+		_, _ = cache.read(context.Background(), cacheKey("slow"), func() (whatsapptemplate.Template, error) {
+			close(started)
+			<-blocked
+			return approvedTemplate, nil
+		})
+	}()
+	<-started
+	other, err := cache.read(context.Background(), cacheKey("other"), func() (whatsapptemplate.Template, error) {
+		return approvedTemplate, nil
+	})
+	close(blocked)
+	s.NoError(err)
+	s.Equal(approvedTemplate, other)
+}
+
+// A session that waits for a read ends with its own context, and one whose read panics does not
+// leave the others waiting.
+// Defect caught: a waiter stuck for good behind a read that never answers.
+func (s *TemplateCacheSuite) TestASessionThatWaitsEndsWithItsContextOrWhenTheReadPanics() {
+	synctest.Test(s.T(), func(t *testing.T) {
+		cache := newTemplateCache()
+		release := make(chan struct{})
+		first := make(chan struct{})
+		go func() {
+			defer func() {
+				_ = recover()
+				close(first)
+			}()
+			_, _ = cache.read(context.Background(), cacheKey("c1"), func() (whatsapptemplate.Template, error) {
+				<-release
+				panic("a bug in the read")
+			})
+		}()
+		synctest.Wait()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, err := cache.read(ctx, cacheKey("c1"), func() (whatsapptemplate.Template, error) { return approvedTemplate, nil })
+		s.ErrorIs(err, context.Canceled)
+
+		waiting := make(chan error, 1)
+		go func() {
+			_, err := cache.read(context.Background(), cacheKey("c1"), func() (whatsapptemplate.Template, error) {
+				return approvedTemplate, nil
+			})
+			waiting <- err
+		}()
+		synctest.Wait()
+		close(release)
+		synctest.Wait()
+
+		s.ErrorIs(<-waiting, errReadStopped)
+		<-first
+		s.Empty(cache.reads)
+	})
+}
+
+// stubResolver and stubScheme stand in for what a bridge needs to build a client and never use.
+type stubResolver struct{ core.Resolver }
+
+type stubScheme struct{ core.Scheme }
+
+// A template whose read panics counts as unread. The panic here is a bridge with no cache, which
+// stops each read at its first use of it; goroutine.Go recovers it and logs it.
+// Defect caught: the read that panicked left no failure, so the warning said every template was read.
+func (s *TemplateCacheSuite) TestATemplateWhoseReadPanicsCountsAsUnread() {
+	transports, err := core.NewTransports(core.TransportsConfig{Resolver: stubResolver{}})
+	s.Require().NoError(err)
+	bridge := &Bridge{schemes: map[string]core.Scheme{"api_key": stubScheme{}}, transports: transports}
+	listed := []whatsapptemplate.Template{{Name: "a", Language: "en_US"}, {Name: "b", Language: "en_US"}}
+
+	unread, failure := bridge.readText(context.Background(), store.ChannelThread{},
+		store.ConnectorConnection{AuthScheme: "api_key"}, listed)
+
+	s.Equal(2, unread)
+	s.ErrorIs(failure, errUnread)
+	s.Equal([]whatsapptemplate.Template{{Name: "a", Language: "en_US"}, {Name: "b", Language: "en_US"}}, listed,
+		"a template that was not read keeps its name and language")
 }
