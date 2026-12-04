@@ -85,14 +85,23 @@ func (r *ChannelThreads) Link(ctx context.Context, thread *ChannelThread) (creat
 	return thread.ChannelID == proposed, nil
 }
 
-// MarkInbound records a message on the external thread a customer's provider unit has under
-// threadKey as the thread's last inbound one, as Link does. It links nothing: a thread with no
-// channel stays without one.
-func (r *ChannelThreads) MarkInbound(ctx context.Context, customerID, connectorID, providerUnitID, threadKey string) error {
+// ChannelThreadKey names an external thread of a customer: the connector, the provider unit
+// and the thread key.
+type ChannelThreadKey struct {
+	ConnectorID, ProviderUnitID, ThreadKey string
+}
+
+// MarkInbound records a message on each of a customer's external threads as the thread's last
+// inbound one, as Link does, in one statement. It links nothing: a thread with no channel stays
+// without one.
+func (r *ChannelThreads) MarkInbound(ctx context.Context, customerID string, threads []ChannelThreadKey) error {
+	tuples := make([][]string, len(threads))
+	for i, thread := range threads {
+		tuples[i] = []string{thread.ConnectorID, thread.ProviderUnitID, thread.ThreadKey}
+	}
 	_, err := r.store.global.NewUpdate().Model((*ChannelThread)(nil)).
 		Set("last_inbound_at = ?", time.Now().UTC().Truncate(time.Microsecond)).
-		Where("customer_id = ? AND connector_id = ? AND provider_unit_id = ? AND thread_key = ?",
-			customerID, connectorID, providerUnitID, threadKey).
+		Where("customer_id = ? AND (connector_id, provider_unit_id, thread_key) IN (?)", customerID, bun.In(tuples)).
 		Exec(ctx)
 	if err != nil {
 		return stack.Wrap(fmt.Errorf("store: mark channel thread inbound: %w", err))

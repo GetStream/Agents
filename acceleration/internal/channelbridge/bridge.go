@@ -465,15 +465,21 @@ func (b *Bridge) Deliver(ctx context.Context, app store.ConnectorOAuthClient, me
 // so after a voice note the agent's next reply is inside the window. Only a connector with a
 // window keeps the time, and only on a thread that already exists.
 func (b *Bridge) MarkInbound(ctx context.Context, app store.ConnectorOAuthClient, messages []core.InboundMessage) error {
+	// A zero provider app, a connector's own route, names no customer whose threads to move, as take drops it.
+	if app.CustomerID == "" {
+		return nil
+	}
+	var threads []store.ChannelThreadKey
 	for _, message := range messages {
-		if episodeSources[message.ConnectorID].window == 0 {
-			continue
-		}
-		if err := b.store.ChannelThreads.MarkInbound(ctx, app.CustomerID, message.ConnectorID, message.ProviderUnitID, message.ThreadKey); err != nil {
-			return err
+		if episodeSources[message.ConnectorID].window != 0 {
+			threads = append(threads, store.ChannelThreadKey{ConnectorID: message.ConnectorID, ProviderUnitID: message.ProviderUnitID, ThreadKey: message.ThreadKey})
 		}
 	}
-	return nil
+	// Meta batches up to 1000 updates in one delivery, so the threads go in one statement.
+	if len(threads) == 0 {
+		return nil
+	}
+	return b.store.ChannelThreads.MarkInbound(ctx, app.CustomerID, threads)
 }
 
 // inboundRow is the queue row of a message in thread, due now.
