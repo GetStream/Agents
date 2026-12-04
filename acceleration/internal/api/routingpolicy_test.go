@@ -20,6 +20,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/node"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/shardmap"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -292,6 +293,8 @@ func (s *RoutingPolicySuite) TestACallToAClosestAppIsAnsweredWhereItLands() {
 // in a geography outside this shard is done nowhere, and other work is done where it landed.
 type RoutingPolicyShardDownSuite struct {
 	routingPolicyHarness
+
+	logged *lockedLog
 }
 
 func TestRoutingPolicyShardDownSuite(t *testing.T) {
@@ -299,7 +302,27 @@ func TestRoutingPolicyShardDownSuite(t *testing.T) {
 }
 
 func (s *RoutingPolicyShardDownSuite) SetupSuite() {
+	s.logged = &lockedLog{}
+	s.logs = s.logged
 	s.setUp()
+}
+
+// Refused work is logged as a warning at most once a minute, not as an error per request: the
+// caller is told, and the app's region is where it should have gone.
+func (s *RoutingPolicyShardDownSuite) TestWorkRefusedOutsideItsGeographyIsLoggedOnceAMinute() {
+	s.appPolicy(shardmap.PolicyEUOnly)
+	s.router.shardLogs = quota.Throttle{}
+	from := len(s.logged.String())
+
+	for range 2 {
+		s.Equal(codeShardUnavailable, s.refusedWith(http.MethodPost, "/v1/agents/sessions", policySession(nil)))
+		s.Require().Equal(http.StatusServiceUnavailable, s.signedly("/v1/chat/hooks/stream",
+			arrivingMessage("chat-"+s.utils.uuid(), s.agent(shardmap.PolicyEUOnly))))
+	}
+
+	written := s.logged.String()[from:]
+	s.onceAsAWarning(written, "no shard of the geography new work is kept in could take it; refusing it")
+	s.onceAsAWarning(written, "no shard of the geography work is kept in could take it; not doing it here")
 }
 
 func (s *RoutingPolicyShardDownSuite) TestASessionKeptInTheEUIsRefusedRatherThanOpenedHere() {

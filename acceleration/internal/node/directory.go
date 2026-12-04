@@ -49,15 +49,16 @@ const (
 	lookupWorkers      = "workers"
 )
 
-// otherShardLookups counts the nodes of another shard that a lookup found and did not name. It
-// stays at zero while every request reaches its app's region, so any count is a request that
-// landed in the wrong one. The label is the lookup alone, since the shard a vendor's token names
-// is chosen by whoever sends it.
+// otherShardLookups counts each time a lookup found a node of another shard and the router did not
+// use it. A request that landed outside its app's region counts here. So does work placed in
+// another shard, for example by its number's country or its user's last shard: no router reaches
+// that shard's nodes, so the work is done here or refused. The label is the lookup alone, since
+// the shard a vendor's token names is chosen by whoever sends it.
 var otherShardLookups = promauto.NewCounterVec(prometheus.CounterOpts{
 	Namespace: "router",
 	Name:      "node_other_shard_lookups_total",
-	Help: "Nodes of another shard that a directory lookup found and did not name, since this router sends no work " +
-		"to another shard, by lookup: shard, session, agent, agents, conversation, workers",
+	Help: "Times a directory lookup found a node of another shard and the router did not use it, since this router " +
+		"sends no work to another shard, by lookup: shard, session, agent, agents, conversation, workers",
 }, []string{"lookup"})
 
 // holdFor is how long a node's claim on a session lasts unrenewed. A node that crashes

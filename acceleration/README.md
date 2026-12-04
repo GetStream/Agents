@@ -1984,8 +1984,10 @@ before its app moved. The router answers it at once:
 | A vendor's callback about a call another shard placed | 503 `shard_unavailable`, so the vendor sends it again |
 | A message or a call for a dispatch worker connected in another shard | Given to a worker in this shard, or to none |
 
-`router_node_other_shard_lookups_total` counts each node of another shard the register found and
-did not name, by lookup. It stays at zero while every request reaches its app's region.
+`router_node_other_shard_lookups_total` counts each time a lookup found a node of another shard and
+the router did not use it. Its `lookup` label says which lookup it was. A request that landed
+outside its app's region counts there. So does work placed in another shard, for example by its
+number's country or its user's last shard (`lookup="shard"`), which is then done here or refused.
 
 ## Agents that are configured rather than spelled out
 

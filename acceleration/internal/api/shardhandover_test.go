@@ -17,6 +17,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/node"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/shardmap"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -36,6 +37,7 @@ type ShardHandoverSuite struct {
 	here, there *dispatch.Worker
 	// releaseHere and releaseThere let go of here and there.
 	releaseHere, releaseThere func()
+	logged                    *lockedLog
 }
 
 func TestShardHandoverSuite(t *testing.T) {
@@ -44,6 +46,8 @@ func TestShardHandoverSuite(t *testing.T) {
 
 func (s *ShardHandoverSuite) SetupSuite() {
 	s.shard, s.otherShard = "here", "there"
+	s.logged = &lockedLog{}
+	s.logs = s.logged
 	s.shardRouting = shardmap.Map{
 		Countries: map[string]string{"DE": "there", "US": "here", "JP": nowhere},
 		Regions:   map[string]string{"eu": "there"},
@@ -190,6 +194,35 @@ func (s *ShardHandoverSuite) TestAMessageFromAUserLastServedByAnotherShardIsAnsw
 
 	s.Equal(channel, s.messaged(s.here, "where it landed").ChannelID)
 	s.idle(s.there, "the message was handed to another shard")
+}
+
+// Placed in another shard, every message from such a user is done here: that is logged as a
+// warning at most once a minute, not as an error per message.
+func (s *ShardHandoverSuite) TestMessagesDoneHereForAnotherShardAreLoggedOnceAMinute() {
+	s.samServedBy("there")
+	s.router.shardLogs = quota.Throttle{}
+	from := len(s.logged.String())
+
+	for range 2 {
+		channel, hook := s.channelTo("us")
+		s.Require().Equal(http.StatusOK, s.signedly("/v1/chat/hooks/stream", hook))
+		s.Equal(channel, s.messaged(s.here, "where it landed").ChannelID)
+	}
+
+	s.onceAsAWarning(s.logged.String()[from:], "no node of the shard work is meant for could take it; doing it here")
+}
+
+// onceAsAWarning checks that written holds the line message once, as a warning.
+func (s *RouterSuite) onceAsAWarning(written, message string) {
+	var lines []string
+	for line := range strings.Lines(written) {
+		if strings.Contains(line, `msg="`+message+`"`) {
+			lines = append(lines, line)
+		}
+	}
+	if s.Len(lines, 1, "not logged once: %v", lines) {
+		s.Contains(lines[0], "level=WARN")
+	}
 }
 
 func (s *ShardHandoverSuite) TestAMessageFromAUserNoShardServedYetIsAnsweredHere() {
