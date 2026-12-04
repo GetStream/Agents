@@ -920,6 +920,7 @@ type Speech struct {
 	CompletedAt     *time.Time      `json:"completed_at,omitempty"`
 	CreatedAt       time.Time       `json:"created_at"`
 	Error           *string         `json:"error,omitempty"`
+	ErrorCode       *string         `json:"error_code,omitempty" doc:"The code of error, for a program to branch on: a code of the error envelope, such as invalid_request (the request is the caller's to correct), model_failed or insufficient_credits. Absent when error is absent, and for a job recorded before the router kept the code."`
 	Format          *string         `json:"format,omitempty" doc:"What the audio is encoded as, which is what was asked for." example:"mp3_44100_128"`
 	Id              string          `json:"id"`
 	Model           *string         `json:"model,omitempty"`

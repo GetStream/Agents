@@ -426,6 +426,7 @@ func (s *Server) describeVoice(ctx context.Context, voice store.Voice) (Voice, e
 			ExternalId: optional(binding.ExternalID),
 			State:      VoiceBindingState(binding.State),
 			Error:      optional(binding.Error),
+			ErrorCode:  optional(binding.ErrorCode),
 			UpdatedAt:  &binding.UpdatedAt,
 			SyncedAt:   binding.SyncedAt,
 		})
@@ -738,6 +739,7 @@ type PrepareVoiceRequest struct {
 // VoiceBinding is the VoiceBinding schema.
 type VoiceBinding struct {
 	Error      *string           `json:"error,omitempty" doc:"Why the provider would not take the recordings, when it would not."`
+	ErrorCode  *string           `json:"error_code,omitempty" doc:"The code of error, for a program to branch on: a code of the error envelope, such as model_failed. Absent when error is absent, and for a binding written before the router kept the code."`
 	ExternalId *string           `json:"external_id,omitempty" doc:"What this provider calls the voice."`
 	Provider   string            `json:"provider"`
 	State      VoiceBindingState `json:"state" enum:"pending,ready,failed"`

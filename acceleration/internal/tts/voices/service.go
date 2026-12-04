@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/blob"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -408,7 +409,7 @@ func (s *Service) prepareOne(
 	externalID := made.ExternalID
 	if err != nil {
 		binding.State = store.VoiceFailed
-		binding.Error = prepareFailed
+		binding.Error, binding.ErrorCode = prepareFailed, errcode.ModelFailed
 		s.logger.Warn("a provider would not take this voice",
 			"voice", voice.ID, "provider", provider, "error", err)
 	} else {

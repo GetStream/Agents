@@ -10504,6 +10504,9 @@ components:
           type: string
         error:
           type: string
+        error_code:
+          description: 'The code of error, for a program to branch on: a code of the error envelope, such as invalid_request (the request is the caller''s to correct), model_failed or insufficient_credits. Absent when error is absent, and for a job recorded before the router kept the code.'
+          type: string
         format:
           description: What the audio is encoded as, which is what was asked for.
           example: mp3_44100_128
@@ -11861,6 +11864,9 @@ components:
         error:
           description: Why the job failed, if it did.
           type: string
+        error_code:
+          description: 'The code of error, for a program to branch on: a code of the error envelope, such as invalid_request (the request is the caller''s to correct), model_failed or insufficient_credits. Absent when error is absent, and for a job recorded before the router kept the code.'
+          type: string
         id:
           type: string
         language:
@@ -12834,6 +12840,9 @@ components:
       properties:
         error:
           description: Why the provider would not take the recordings, when it would not.
+          type: string
+        error_code:
+          description: 'The code of error, for a program to branch on: a code of the error envelope, such as model_failed. Absent when error is absent, and for a binding written before the router kept the code.'
           type: string
         external_id:
           description: What this provider calls the voice.
