@@ -6,5 +6,6 @@
 library;
 
 export 'src/chat/chat.dart';
-export 'src/core/core.dart';
+// Only the SDK writes the state it shows.
+export 'src/core/core.dart' hide LiveValueController;
 export 'src/rtc/rtc.dart';

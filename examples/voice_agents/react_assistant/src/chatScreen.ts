@@ -1,6 +1,8 @@
-import type { Session, SessionState, Tools, Turn } from "@stream-io/stream-agents";
-import { AgentChat, agentChatTransport } from "@stream-io/stream-agents/chat";
+import type { AgentHandle, Session, SessionState, Tools, Turn } from "@stream-io/stream-agents";
+import type { AgentChat } from "@stream-io/stream-agents/chat";
+import { useAgentConversation, type AgentConversation } from "@stream-io/stream-agents/react";
 import type { VoiceSession } from "@stream-io/stream-agents/video";
+import { useEffect, useRef, useState } from "react";
 import type { LocalMessage } from "stream-chat";
 import {
   AIConversationController,
@@ -65,12 +67,68 @@ export interface ChatScreenSnapshot {
   readonly reservations: readonly Reservation[];
 }
 
+/** What a screen is opened for, and what it tells the app. */
+export interface ChatScreenOpening {
+  /** The agent the conversation is with. */
+  agent: AgentHandle;
+  /** The conversation to carry on, or undefined for a new one. */
+  sessionId: string | undefined;
+  deps: ChatScreenDeps;
+  /** Says which session a new conversation became, once it is first used. */
+  onStarted: (sessionId: string) => void;
+  /**
+   * The carried-on conversation's channel, as `type:id`, when the list already said it, which
+   * saves looking it up before reading its messages.
+   */
+  conversationId?: string | undefined;
+}
+
+/**
+ * The conversation `sessionId` names, or a new one, once the component has mounted: the SDK's
+ * `useAgentConversation` makes its chat and controller, and lets go of them when the component
+ * unmounts or is given another conversation. Undefined until then. Passing back the id a new
+ * conversation was given keeps it. What else the opening says is read when the screen is made.
+ */
+export function useChatScreen(opening: ChatScreenOpening): ChatScreen | undefined {
+  const { agent, sessionId, deps } = opening;
+  const made = useAgentConversation(agent, {
+    sessionId,
+    open: deps.open,
+    pageSize: PAGE_SIZE,
+    transport: {
+      images: (attachments) => photoSources(attachments as File[]),
+      reasoningEffort: (option) => (option?.id === THINK_HARDER_ID ? "high" : undefined),
+      workingText: workingLabel,
+    },
+    adapt: fromStreamMessage<LocalMessage>,
+    controller: ({ transport }, chat) =>
+      new AIConversationController({
+        transport,
+        approver: deps.approver(chat),
+        // The transport branches: a regenerate or an edit asks again beside the earlier version,
+        // which the router keeps. An incognito session keeps nothing to branch from.
+        ...(deps.incognito ? { actions: { edit: false, regenerate: false } } : {}),
+      }),
+  });
+  const latest = useRef(opening);
+  latest.current = opening;
+  const [screen, setScreen] = useState<ChatScreen>();
+  useEffect(() => {
+    if (!made) return;
+    const { sessionId, deps, onStarted, conversationId } = latest.current;
+    const next = new ChatScreen(made, sessionId, deps, onStarted, conversationId);
+    setScreen(next);
+    return () => next.leave();
+  }, [made]);
+  return screen && screen.chat === made?.chat ? screen : undefined;
+}
+
 /**
  * One conversation on screen: its `AgentChat` (the SDK's, which reads the router's channel and
  * session) and the `AIConversationController` the AI components show, with the chat as its
- * transport. The controller keeps the question on its way, whether the agent answers, errors and
- * retrying; this keeps what is the app's own: voice mode, and telling the list about a new
- * conversation once it is used.
+ * transport, as `useChatScreen` made them. The controller keeps the question on its way, whether
+ * the agent answers, errors and retrying; this keeps what is the app's own: voice mode, and
+ * telling the list about a new conversation once it is used.
  *
  * A new conversation has no session until it is asked something or talked to, and the chat opens
  * it while the first question is written, since that takes seconds. One that was only looked at is
@@ -92,12 +150,14 @@ export class ChatScreen extends Store<ChatScreenSnapshot> {
   private failedToOpen = false;
 
   /**
+   * @param made The chat and its controller, which `useChatScreen` makes and lets go of.
    * @param sessionId The conversation to carry on, or undefined for a new one.
    * @param onStarted Says which session a new conversation became, once it is first used.
    * @param conversationId The carried-on conversation's channel, as `type:id`, when the list
    * already said it, which saves looking it up before reading its messages.
    */
   constructor(
+    made: AgentConversation<LocalMessage, AIConversationController>,
     private readonly sessionId: string | undefined,
     private readonly deps: ChatScreenDeps,
     onStarted: (sessionId: string) => void,
@@ -113,19 +173,8 @@ export class ChatScreen extends Store<ChatScreenSnapshot> {
       session: undefined,
       reservations: [],
     });
-    this.chat = new AgentChat<LocalMessage>({ sessionId, open: deps.open, pageSize: PAGE_SIZE });
-    this.conversation = new AIConversationController({
-      transport: agentChatTransport(this.chat, {
-        adapt: (message, reasoningText) => fromStreamMessage(message, { reasoningText }),
-        images: (attachments) => photoSources(attachments as File[]),
-        reasoningEffort: (option) => (option?.id === THINK_HARDER_ID ? "high" : undefined),
-        workingText: workingLabel,
-      }),
-      approver: deps.approver(this.chat),
-      // The transport branches: a regenerate or an edit asks again beside the earlier version,
-      // which the router keeps. An incognito session keeps nothing to branch from.
-      ...(deps.incognito ? { actions: { edit: false, regenerate: false } } : {}),
-    });
+    this.chat = made.chat;
+    this.conversation = made.conversation;
     let announced = sessionId !== undefined;
     this.stops.push(
       this.chat.state.subscribe(({ session, isUsed }) => {
@@ -326,14 +375,14 @@ export class ChatScreen extends Store<ChatScreenSnapshot> {
 
   /**
    * Closes the conversation on screen. The chat deletes a new one's session if it was never used.
-   * Run when another conversation is picked or the page goes.
+   * Run when another conversation is picked or the page goes. The controller is disposed of by
+   * `useAgentConversation`, which closes a chat that is still open too.
    */
   leave(): void {
     if (this.left) return;
     this.hangUp();
     this.left = true;
     for (const stop of this.stops.splice(0)) stop();
-    this.conversation.dispose();
     void this.chat.close();
   }
 

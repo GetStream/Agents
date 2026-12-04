@@ -599,7 +599,7 @@ func (s *Server) deleteSkill(ctx context.Context, request *deleteSkillRequest) (
 // theirs, which is the same thing they are told about one that never existed.
 var (
 	errUnknownConfig = apierr.ErrUnknownConfig
-	errUnknownSkill  = APIError{Type: ErrorTypeNotFound, Code: codeSkillNotFound, Message: "no such skill"}
+	errUnknownSkill  = notFound("no such skill")
 )
 
 // errAgentNameTaken and errSkillNameTaken are a create or a rename to a name that another

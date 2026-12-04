@@ -34,10 +34,6 @@ def _parse_response(
         response_401 = cast(Any, None)
         return response_401
 
-    if response.status_code == 404:
-        response_404 = cast(Any, None)
-        return response_404
-
     if response.status_code == 413:
         response_413 = cast(Any, None)
         return response_413
@@ -70,10 +66,13 @@ def sync_detailed(
 ) -> Response[Any | ErrorResponse]:
     """Receive a Telnyx account event
 
-     Where the Telnyx account's notification channel sends account events, such as a port-out or a number
-    order. Unauthenticated because Telnyx is not a customer: each event is checked against the account's
-    Ed25519 signature, then logged and counted in vendor_account_events_total by its type and level. A
-    deployment with no Telnyx key answers 404, so nobody else can raise the count.
+     The notification channel of the Telnyx account sends account events to this path, for example a
+    port-out or a number order. The operation has no authentication because Telnyx is not a customer.
+    The router checks the Ed25519 signature of the account on each event.
+
+    The router logs the event. It counts the event in vendor_account_events_total by its type and level.
+    On a deployment without a Telnyx key, the router answers 400. A request without a valid signature
+    cannot increase the count.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -98,10 +97,13 @@ def sync(
 ) -> Any | ErrorResponse | None:
     """Receive a Telnyx account event
 
-     Where the Telnyx account's notification channel sends account events, such as a port-out or a number
-    order. Unauthenticated because Telnyx is not a customer: each event is checked against the account's
-    Ed25519 signature, then logged and counted in vendor_account_events_total by its type and level. A
-    deployment with no Telnyx key answers 404, so nobody else can raise the count.
+     The notification channel of the Telnyx account sends account events to this path, for example a
+    port-out or a number order. The operation has no authentication because Telnyx is not a customer.
+    The router checks the Ed25519 signature of the account on each event.
+
+    The router logs the event. It counts the event in vendor_account_events_total by its type and level.
+    On a deployment without a Telnyx key, the router answers 400. A request without a valid signature
+    cannot increase the count.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -122,10 +124,13 @@ async def asyncio_detailed(
 ) -> Response[Any | ErrorResponse]:
     """Receive a Telnyx account event
 
-     Where the Telnyx account's notification channel sends account events, such as a port-out or a number
-    order. Unauthenticated because Telnyx is not a customer: each event is checked against the account's
-    Ed25519 signature, then logged and counted in vendor_account_events_total by its type and level. A
-    deployment with no Telnyx key answers 404, so nobody else can raise the count.
+     The notification channel of the Telnyx account sends account events to this path, for example a
+    port-out or a number order. The operation has no authentication because Telnyx is not a customer.
+    The router checks the Ed25519 signature of the account on each event.
+
+    The router logs the event. It counts the event in vendor_account_events_total by its type and level.
+    On a deployment without a Telnyx key, the router answers 400. A request without a valid signature
+    cannot increase the count.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -148,10 +153,13 @@ async def asyncio(
 ) -> Any | ErrorResponse | None:
     """Receive a Telnyx account event
 
-     Where the Telnyx account's notification channel sends account events, such as a port-out or a number
-    order. Unauthenticated because Telnyx is not a customer: each event is checked against the account's
-    Ed25519 signature, then logged and counted in vendor_account_events_total by its type and level. A
-    deployment with no Telnyx key answers 404, so nobody else can raise the count.
+     The notification channel of the Telnyx account sends account events to this path, for example a
+    port-out or a number order. The operation has no authentication because Telnyx is not a customer.
+    The router checks the Ed25519 signature of the account on each event.
+
+    The router logs the event. It counts the event in vendor_account_events_total by its type and level.
+    On a deployment without a Telnyx key, the router answers 400. A request without a valid signature
+    cannot increase the count.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

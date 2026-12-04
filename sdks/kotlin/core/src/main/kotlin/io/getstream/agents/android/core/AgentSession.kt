@@ -344,7 +344,7 @@ public class AgentSession internal constructor(
         }
         // Whether it is on a call is decided now: a text session moved onto one later keeps the
         // rules of one in writing, as its conversation outlives the call.
-        val call = onCall
+        val call = session.callId.isNotEmpty()
         // Watched from before the socket opens, so nothing the device says meanwhile is missed.
         watching()
         val events = try {
@@ -380,7 +380,8 @@ public class AgentSession internal constructor(
      * the model is told the person declined, and the call's step shows [summary]. A call that
      * is not waiting is left alone, so answering twice does nothing; one the conversation shows
      * waiting that this session was never asked is answered with a [ShownToolCall]. If the answer
-     * cannot be sent, the call waits again, unless the router cancelled it meanwhile.
+     * cannot be sent, the call waits again, unless the router cancelled it meanwhile or the
+     * session was closed, let go of or ended.
      */
     public suspend fun decide(toolCallId: String, allowed: Boolean, summary: String = "") {
         // A conversation nothing is watching has nowhere to send the answer.
@@ -392,7 +393,7 @@ public class AgentSession internal constructor(
     /**
      * Answers the call claimed in [answered] if it is waiting in [approvals], and says whether it
      * was. If the answer cannot be sent, its claim is let go and the call waits again, unless the
-     * router cancelled it meanwhile.
+     * router cancelled it meanwhile or the session no longer runs.
      */
     private suspend fun decideHeld(toolCallId: String, allowed: Boolean, summary: String): Boolean {
         val socket = held()
@@ -413,7 +414,15 @@ public class AgentSession internal constructor(
             // is remembered before it is taken out of the calls waiting, so it is either seen
             // here or takes the call out after it is put back.
             if (e !is AgentsException && e !is CancellationException) throw e
-            held.update { it.toMutableList().apply { add(minOf(index, size), decided) } }
+            // Only while the session still runs: closing it, letting go of it or its ending
+            // emptied the calls waiting, and one put back after would wait where nothing can
+            // answer it. Decided holding [lifecycle], which the session leaves running under
+            // before it empties them.
+            synchronized(lifecycle) {
+                if (phase == Phase.Connected || phase == Phase.Reconnecting) {
+                    held.update { it.toMutableList().apply { add(minOf(index, size), decided) } }
+                }
+            }
             if (call.id in cancelled) held.update { waiting -> waiting.filterNot { it.id == call.id } }
             answered -= call.id
             throw e
@@ -443,10 +452,28 @@ public class AgentSession internal constructor(
      * Read [call] with [shownToolCall], which takes it only from a reply the agent wrote and only
      * from a step still `awaiting_approval` that asks this person: anybody in the channel can post
      * a message carrying a step, and an allowed call runs here with the arguments it shows. A call
-     * built any other way is answered as given, so it must have been checked the same way.
+     * built any other way must have been checked the same way.
+     *
+     * Only the agent's own reply asks for a tool: a call whose [ShownToolCall.writtenBy] is not the
+     * session's agent, [Session.agentId], is refused with [AgentsException.Configuration], and so
+     * is one whose [ShownToolCall.targetUserId] names another person than the user
+     * [StreamAgents.setUser] set.
      */
     public suspend fun decide(call: ShownToolCall, allowed: Boolean, summary: String = "") {
         val socket = held()
+        val agentId = session.agentId
+        if (agentId.isEmpty() || call.writtenBy != agentId) {
+            throw AgentsException.Configuration(
+                "tool call ${call.id} is shown on a message ${call.writtenBy.ifEmpty { "nobody" }} wrote, not on the " +
+                    "agent's reply: only the agent asks for a tool",
+            )
+        }
+        val userId = backend.user?.id.orEmpty()
+        if (call.targetUserId.isNotEmpty() && call.targetUserId != userId) {
+            throw AgentsException.Configuration(
+                "tool call ${call.id} waits for ${call.targetUserId}, whose it is to answer, not ${userId.ifEmpty { "a user not set" }}",
+            )
+        }
         if (call.id in cancelled || !answered.add(call.id)) return
         if (decideHeld(call.id, allowed, summary) || call.id in cancelled) return
         try {
@@ -919,8 +946,13 @@ public class AgentSession internal constructor(
         }
     }
 
-    /** Whether the session has moved onto a call, which keeps the app running in the background. */
-    private val onCall: Boolean get() = session.callId.isNotEmpty()
+    /**
+     * Whether the session is on a call now, which keeps its socket in the background and lets it
+     * be opened again there: it has moved onto one, and no `joined` has said since that the
+     * agent left it, as when voice stopped here or on another device ([isOnCall]). Unlike what
+     * [start] decides once, this follows the call as it goes.
+     */
+    internal val onCall: Boolean get() = session.callId.isNotEmpty() && state.value.isOnCall
 
     /**
      * Lets go of a socket that just opened when the app went to the background while it was
@@ -1251,6 +1283,17 @@ public data class ShownToolCall(
     val name: String,
     /** The arguments as JSON, or null when they were too long for the step to keep. */
     val arguments: String?,
+    /**
+     * Who wrote the message that shows the call: its author's user id. A channel can hold other
+     * people, and a step one of them posted would run a tool here with arguments they chose, so
+     * only a call on the agent's own reply, [Session.agentId], is answered.
+     */
+    val writtenBy: String,
+    /**
+     * Whom the call waits for, the step's `target_user_id`. Empty when the step names nobody,
+     * which is the person the conversation is with.
+     */
+    val targetUserId: String = "",
     /** The request the call is part of, `support_runtime.command_id`. Empty when the reply has none. */
     val requestId: String = "",
     /** The turn the call is part of, `support_runtime.turn_id`. Empty when the reply has none. */

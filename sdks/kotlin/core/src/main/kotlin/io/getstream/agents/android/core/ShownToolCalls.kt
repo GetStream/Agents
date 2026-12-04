@@ -41,6 +41,8 @@ public fun AgentSession.shownToolCall(messages: List<Message>, toolCallId: Strin
                 is Map<*, *>, is List<*> -> arguments.asJson().toString()
                 else -> null
             },
+            writtenBy = message.user.id,
+            targetUserId = step.extraData["target_user_id"] as? String ?: "",
             requestId = runtime?.get("command_id") as? String ?: "",
             turnId = runtime?.get("turn_id") as? String ?: "",
         )

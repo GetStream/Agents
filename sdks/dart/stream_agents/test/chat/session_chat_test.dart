@@ -10,7 +10,12 @@ void main() {
 
   AgentSession sessionOf(StreamAgents agents, {String conversationId = 'messaging:s1'}) =>
       AgentSession(
-        Session(id: 's1', createdAt: DateTime.utc(2026), conversationId: conversationId),
+        Session(
+          id: 's1',
+          createdAt: DateTime.utc(2026),
+          modality: SessionModality.text,
+          conversationId: conversationId,
+        ),
         backend: agents.backend,
         sessions: agents.sessions,
       );
@@ -55,7 +60,7 @@ void main() {
       client.state.currentUser = stream.OwnUser(id: 'bob');
       agents.useChat(client);
 
-      await expectLater(sessionOf(agents).chat(), throwsStateError);
+      await expectLater(sessionOf(agents).chat(), throwsA(isA<ConfigurationException>()));
       await client.dispose();
     });
 
@@ -67,7 +72,7 @@ void main() {
       agents.useChat(client);
       agents.clearUser();
 
-      await expectLater(sessionOf(agents).chat(), throwsStateError);
+      await expectLater(sessionOf(agents).chat(), throwsA(isA<ConfigurationException>()));
       await client.dispose();
     });
 
@@ -86,13 +91,13 @@ void main() {
     });
 
     test('a session that keeps no transcript has no channel', () async {
-      expect(sessionOf(agents, conversationId: '').chat(), throwsStateError);
+      expect(sessionOf(agents, conversationId: '').chat(), throwsA(isA<ConfigurationException>()));
     });
 
     test('needs the Stream app\'s key, which a customer id alone is not', () async {
       final byCustomer = StreamAgents(url: Uri.parse('http://127.0.0.1:9'), customerId: 'acme');
 
-      expect(sessionOf(byCustomer).chat(), throwsArgumentError);
+      expect(sessionOf(byCustomer).chat(), throwsA(isA<ConfigurationException>()));
       byCustomer.close();
     });
   });
@@ -103,7 +108,12 @@ void main() {
 
     setUp(() {
       session = AgentSession(
-        Session(id: 's1', createdAt: DateTime.utc(2026), agentId: 'a1'),
+        Session(
+          id: 's1',
+          createdAt: DateTime.utc(2026),
+          modality: SessionModality.text,
+          agentId: 'a1',
+        ),
         backend: agents.backend,
         sessions: agents.sessions,
       );

@@ -36,9 +36,8 @@ const confirmationFactor = 2
 
 var (
 	errNoPriceList         = notConfigured("this deployment keeps no price list: it has no database")
-	errPriceChangeNotFound = APIError{Type: ErrorTypeNotFound, Code: codePriceChangeNotFound,
-		Message: "there is no price change of that name"}
-	errPriceListNotSeeded = APIError{Type: ErrorTypeUnavailable, Code: codePriceListNotSeeded,
+	errPriceChangeNotFound = notFound("there is no price change of that name")
+	errPriceListNotSeeded  = APIError{Type: ErrorTypeUnavailable, Code: codePriceListNotSeeded,
 		Message: "the price list is not seeded yet: the router loads its price files into it when it starts, " +
 			"and keeps trying until it has; try again shortly"}
 	errPriceChangeInForce = APIError{Type: ErrorTypeConflict, Code: codePriceChangeInForce,
@@ -1058,7 +1057,7 @@ func (s *Server) registerPriceLists(api huma.API) {
 		Method:      http.MethodGet,
 		Path:        "/v1/manage/price-lists/changes/{name}",
 		Summary:     "Read a price change",
-		Description: "The change with the entries it wrote. A name nobody made is a 404 `price_change_not_found`." + priceListNote,
+		Description: "The change and its entries. A name that no change has is a 404 `not_found`." + priceListNote,
 		Tags:        []string{staffTag},
 		Security:    manageSecurity,
 		Responses:   map[string]*huma.Response{"200": {Description: "The price change"}},

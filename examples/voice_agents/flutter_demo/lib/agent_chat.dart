@@ -167,7 +167,7 @@ class AgentChat with AIConversationTransport<AgentMessage> {
   }
 
   void _sessionChanged() {
-    _sessionFailure.value = session.failure?.toString();
+    _sessionFailure.value = session.failure?.message;
     if (!_unanswered) _tell(activityOf(session.state));
     // With no channel, the socket is where the conversation is.
     if (!_kept) _publish();

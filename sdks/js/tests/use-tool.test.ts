@@ -250,5 +250,5 @@ const taken = {
 
 const missing = {
   status: 404,
-  body: { error: { message: "no tool read_cart", type: "not_found", code: "tool_not_found", doc_url: "" } },
+  body: { error: { message: "no tool read_cart", type: "not_found", code: "not_found", doc_url: "" } },
 };

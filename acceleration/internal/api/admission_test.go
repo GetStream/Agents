@@ -685,16 +685,18 @@ func (s *AdmissionSuite) TestACallOrATransferToACountryTheTierDoesNotAllowIsRefu
 	var failure string
 	s.Require().Eventually(func() bool {
 		status, failure = transfer("+442079460000")
-		return status == http.StatusForbidden
+		return strings.Contains(failure, "not allowed to reach")
 	}, 10*time.Second, 50*time.Millisecond, "the organization's limits are read")
 
+	s.Equal(http.StatusBadRequest, status)
 	s.Contains(failure, "the default tier is not allowed to reach GB by voice")
 	s.NotContains(failure, "+44", "the refusal does not name the number")
 	status, failure = s.serverClient.failure(http.MethodPost, "/v1/phone/calls", PlaceCallRequest{From: "+15125551234", To: "+442079460000"})
-	s.Equal(http.StatusForbidden, status)
+	s.Equal(http.StatusBadRequest, status)
 	s.Contains(failure, "not allowed to reach GB")
 	status, failure = transfer("+15125550111")
 	s.NotEqual(http.StatusForbidden, status, "a number of a country the tier allows passes the gate: %s", failure)
+	s.NotContains(failure, "not allowed to reach", "a number of a country the tier allows passes the gate")
 	s.NotEqual(http.StatusPaymentRequired, status, failure)
 }
 
@@ -1150,7 +1152,7 @@ func (s *AdmissionSuite) refusedTelephony(limits usage.ChannelLimits) map[string
 		s.Require().Eventually(func() bool {
 			status, failure := ask()
 			answers[name] = failure
-			return status == http.StatusForbidden
+			return failure.Code == codeTierLimitReached || status == http.StatusForbidden
 		}, 10*time.Second, 50*time.Millisecond, "%s: the organization's limits are read", name)
 	}
 	return answers
@@ -1160,7 +1162,7 @@ func (s *AdmissionSuite) refusedTelephony(limits usage.ChannelLimits) map[string
 func (s *AdmissionSuite) tierLimitReached(answers map[string]ErrorDetail, limit, message string) {
 	s.Require().Len(answers, 2)
 	for name, failure := range answers {
-		s.Equal(ErrorTypePermission, failure.Type, name)
+		s.Equal(ErrorTypeInvalidRequest, failure.Type, name)
 		s.Equal("tier_limit_reached", failure.Code, name)
 		s.Equal(limit, failure.Limit, name)
 		s.Contains(failure.Message, message, name)

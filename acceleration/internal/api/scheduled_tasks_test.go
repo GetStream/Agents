@@ -2290,7 +2290,7 @@ func (s *ScheduledTasksSuite) TestTheOwnerReachesATaskItsBackendMadeAndAnotherUs
 	other := s.data.createUser()
 	status, answered := s.taskFailure(other, http.MethodGet, "/v1/agents/scheduled-tasks/"+created.Id, nil)
 	s.Equal(http.StatusNotFound, status)
-	s.Equal(codeScheduledTaskNotFound, answered.Error.Code)
+	s.Equal("not_found", answered.Error.Code)
 
 	var theirs ScheduledTaskPage
 	s.Require().Equal(http.StatusOK, other.do(http.MethodGet, "/v1/agents/scheduled-tasks", nil, &theirs))
@@ -3850,7 +3850,7 @@ func (s *ScheduledTasksSuite) TestDeletingATaskDeletesItsRuns() {
 
 	status, answered := s.taskFailure(user, http.MethodGet, path, nil)
 	s.Equal(http.StatusNotFound, status)
-	s.Equal(codeScheduledTaskNotFound, answered.Error.Code)
+	s.Equal("not_found", answered.Error.Code)
 	status, _ = s.taskFailure(user, http.MethodGet, path+"/runs", nil)
 	s.Equal(http.StatusNotFound, status)
 	s.Empty(s.tasksOf(user))

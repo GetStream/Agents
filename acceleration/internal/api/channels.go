@@ -24,10 +24,7 @@ import (
 // WhatsApp token, so the line is refused rather than stored in the clear.
 var errNoChannels = notConfigured("channels are not available: no key encryption key configured")
 
-var errUnknownAccount = APIError{
-	Type: ErrorTypeNotFound, Code: codeChannelAccountNotFound,
-	Message: "no such channel account",
-}
+var errUnknownAccount = notFound("no such channel account")
 
 // connectChannel stores an app's credentials for a line and says where its provider should
 // deliver.

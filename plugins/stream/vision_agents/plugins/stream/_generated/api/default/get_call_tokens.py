@@ -92,9 +92,8 @@ def sync_detailed(
 ) -> Response[CallTokens | ErrorResponse]:
     """What a call's models read and wrote, and what their prompts were made of
 
-     Deprecated: read getSessionTokens, GET /v1/agents/sessions/{id}/tokens, which answers the same for a
-    session held in writing or on a call. An unknown id is answered here as call_not_found rather than
-    session_not_found.
+     Deprecated: use getSessionTokens (GET /v1/agents/sessions/{id}/tokens). It returns the same data for
+    a text session or a call. An ID that does not exist gets 404 `not_found`.
 
     Args:
         id (str): The resource, as returned when it was created.
@@ -125,9 +124,8 @@ def sync(
 ) -> CallTokens | ErrorResponse | None:
     """What a call's models read and wrote, and what their prompts were made of
 
-     Deprecated: read getSessionTokens, GET /v1/agents/sessions/{id}/tokens, which answers the same for a
-    session held in writing or on a call. An unknown id is answered here as call_not_found rather than
-    session_not_found.
+     Deprecated: use getSessionTokens (GET /v1/agents/sessions/{id}/tokens). It returns the same data for
+    a text session or a call. An ID that does not exist gets 404 `not_found`.
 
     Args:
         id (str): The resource, as returned when it was created.
@@ -153,9 +151,8 @@ async def asyncio_detailed(
 ) -> Response[CallTokens | ErrorResponse]:
     """What a call's models read and wrote, and what their prompts were made of
 
-     Deprecated: read getSessionTokens, GET /v1/agents/sessions/{id}/tokens, which answers the same for a
-    session held in writing or on a call. An unknown id is answered here as call_not_found rather than
-    session_not_found.
+     Deprecated: use getSessionTokens (GET /v1/agents/sessions/{id}/tokens). It returns the same data for
+    a text session or a call. An ID that does not exist gets 404 `not_found`.
 
     Args:
         id (str): The resource, as returned when it was created.
@@ -184,9 +181,8 @@ async def asyncio(
 ) -> CallTokens | ErrorResponse | None:
     """What a call's models read and wrote, and what their prompts were made of
 
-     Deprecated: read getSessionTokens, GET /v1/agents/sessions/{id}/tokens, which answers the same for a
-    session held in writing or on a call. An unknown id is answered here as call_not_found rather than
-    session_not_found.
+     Deprecated: use getSessionTokens (GET /v1/agents/sessions/{id}/tokens). It returns the same data for
+    a text session or a call. An ID that does not exist gets 404 `not_found`.
 
     Args:
         id (str): The resource, as returned when it was created.

@@ -27,7 +27,7 @@ import (
 var (
 	errNoCalls       = notConfigured("calls are not available: no database configured")
 	errNoTranscripts = notConfigured("transcripts are not available: no chat credentials configured")
-	errUnknownCall   = APIError{Type: ErrorTypeNotFound, Code: codeCallNotFound, Message: "no such call"}
+	errUnknownCall   = notFound("no such call")
 	errNoStreamKeys  = notConfigured("joining is not available: no stream credentials configured")
 )
 
@@ -1166,9 +1166,9 @@ func (s *Server) registerCalls(api huma.API) {
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/calls/{id}/tokens",
 		Summary:     "What a call's models read and wrote, and what their prompts were made of",
-		Description: "Deprecated: read getSessionTokens, GET /v1/agents/sessions/{id}/tokens, which answers " +
-			"the same for a session held in writing or on a call. An unknown id is answered here as " +
-			"call_not_found rather than session_not_found.",
+		Description: "Deprecated: use getSessionTokens (GET /v1/agents/sessions/{id}/tokens). " +
+			"It returns the same data for a text session or a call. " +
+			"An ID that does not exist gets 404 `not_found`.",
 		Deprecated: true,
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The call's tokens"},

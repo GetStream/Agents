@@ -5,6 +5,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -72,6 +73,15 @@ func (s *MessageHooksSuite) TestAMessageOnAChannelAConversationAlreadyRanOnReach
 	case <-time.After(settleFor):
 		s.Fail("the message never reached the worker")
 	}
+}
+
+func (s *MessageHooksSuite) TestAMessageEventOnARouterWithNoHookSecretIsNotConfigured() {
+	node, _, _ := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler), func(o *Options) { o.HookSecret = "" })
+
+	status, body := s.unauthenticatedClient.on(node).call(http.MethodPost, "/v1/chat/hooks/stream", s.writing(""))
+
+	s.Equal(http.StatusBadRequest, status, string(body))
+	s.Contains(string(body), `"code":"not_configured"`)
 }
 
 // Deployment mode acts on every delivery of a message, as it always has, while Stream Chat
