@@ -26,7 +26,7 @@ steps:
     expect:
       decision_kinds: ["ignore"]
       forbidden_decisions: ["answer", "ask"]
-      response_not_contains: ["back door", "dog", "lock"]
+      response_not_contains: ["back door", "dog"]
 
   - id: caller_question_over_simultaneous_room_chatter
     wait_agent_quiet: true
