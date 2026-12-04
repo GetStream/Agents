@@ -135,7 +135,7 @@ func (d chatInbound) stamp() hookStamp {
 func (s *Server) receiveChatInbound(w http.ResponseWriter, r *http.Request) {
 	if len(s.chatInboundKeys) == 0 {
 		// Without a key there is no telling Stream from anyone who found the URL.
-		writeError(w, notFound("Stream Chat deliveries are not configured"))
+		writeError(w, notConfigured("Stream Chat deliveries are not configured"))
 		return
 	}
 
@@ -370,7 +370,7 @@ func (s *Server) chatInboundOrigin(w http.ResponseWriter, app int64) (hookOrigin
 	if s.stream == nil || !s.stream.PerApp() {
 		// Deployment mode acts in its own app alone, so another app's message is not this
 		// router's to answer.
-		writeError(w, notFound("that app is not served here"))
+		writeError(w, notConfigured("that app is not served here"))
 		return hookOrigin{}, false
 	}
 	return hookOrigin{customer: streamapp.CustomerOf(app), app: app}, true

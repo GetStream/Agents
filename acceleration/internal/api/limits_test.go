@@ -486,11 +486,11 @@ func (s *LimitsSuite) TestACustomerResetLetsItSpendAgain() {
 	s.Contains(entries[0].ResourceID, "reset:")
 }
 
-func (s *LimitsSuite) TestAResetOfASubjectWithNoLimitIsNotFound() {
+func (s *LimitsSuite) TestAResetOfASubjectWithNoLimitIsAConflict() {
 	status, failure := s.refusal(s.serverClient, http.MethodPost, "/v1/spend/limits/usage/reset",
 		map[string]any{"subject": "user", "app_id": s.customerID(), "user_id": "u1", "reason": "x"})
 
-	s.Equal(http.StatusNotFound, status)
+	s.Equal(http.StatusConflict, status)
 	s.Equal(codeNoLimit, failure.Code)
 }
 

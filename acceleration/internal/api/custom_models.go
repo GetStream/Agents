@@ -24,10 +24,7 @@ var errNoCustomModels = notConfigured("models of your own are not available: no 
 var errNoModelKeys = notConfigured("a model's api key cannot be stored: no key encryption key configured")
 
 // errUnknownCustomModel is what a caller is told about a model that is not theirs, or not there.
-var errUnknownCustomModel = APIError{
-	Type: ErrorTypeNotFound, Code: codeModelNotFound,
-	Message: "there is no such model",
-}
+var errUnknownCustomModel = notFound("there is no such model")
 
 // errModelNameTaken is a create or a rename to a name another of the customer's models has.
 var errModelNameTaken = APIError{

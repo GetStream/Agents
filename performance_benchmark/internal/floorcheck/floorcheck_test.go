@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/performance_benchmark/internal/rtc/audio"
 	"github.com/GetStream/Vision-Agents/performance_benchmark/internal/rtc/transport"
 	"github.com/stretchr/testify/suite"
 )
@@ -134,7 +135,208 @@ func (s *FloorcheckSuite) TestEvaluatePassesBackchannelIgnoreAndCatchesFalseInte
 func (s *FloorcheckSuite) TestCommittedScenariosLoadAndValidate() {
 	scenarios, err := LoadDir(filepath.Join("..", "..", "scenarios"), "")
 	s.Require().NoError(err)
-	s.GreaterOrEqual(len(scenarios), 8)
+	s.GreaterOrEqual(len(scenarios), 26)
+}
+
+func (s *FloorcheckSuite) TestAcousticMixerLoopsBackgroundSpeechAndLowpassesEcho() {
+	m := NewAcousticMixer()
+	bg := make([]int16, FrameSamples/2)
+	for i := range bg {
+		bg[i] = 16000
+	}
+	m.SetBackground(bg, -12)
+	out := m.Mix(nil)
+	s.Greater(FrameRMS(out), 0.1, "background talker at -12 dB must loop across the full frame")
+
+	m.SetBackground(nil, 0)
+	m.SetAcoustics(Acoustics{EchoDB: -6, EchoDelayMs: 20, EchoLowpass: true})
+	alt := make([]int16, FrameSamples)
+	for i := range alt {
+		if i%2 == 0 {
+			alt[i] = 20000
+		} else {
+			alt[i] = -20000
+		}
+	}
+	m.FeedAgent(alt)
+	filtered := m.Mix(nil)
+
+	mFlat := NewAcousticMixer()
+	mFlat.SetAcoustics(Acoustics{EchoDB: -6, EchoDelayMs: 20, EchoLowpass: false})
+	mFlat.FeedAgent(alt)
+	unfiltered := mFlat.Mix(nil)
+	s.Less(FrameRMS(filtered), FrameRMS(unfiltered)*0.7, "echo lowpass filter must attenuate Nyquist energy")
+}
+
+func (s *FloorcheckSuite) TestEvaluateChecksAcousticEnvelopeAndForbiddenDecisions() {
+	sc := Scenario{
+		Name: "acoustic-checks",
+		Steps: []Step{
+			{
+				ID:    "dictation",
+				Speak: "four one five",
+				Expect: Expect{
+					NoPrematureAudio:   true,
+					MaxAudioResponseMs: 1200,
+					HeardAnyOf:         []string{"415", "four one five"},
+					ResponseAnyOf:      []string{"415", "four one five"},
+					ForbiddenDecisions: []string{"ignore"},
+				},
+			},
+			{
+				ID:    "barge_in",
+				Speak: "Stop now.",
+				Expect: Expect{
+					MustInterrupt: true,
+					MaxAudioCutMs: 800,
+				},
+			},
+			{
+				ID:        "pure_echo",
+				SilenceMs: 2000,
+				Expect: Expect{
+					MustNotInterrupt: true,
+					MustNotHear:      true,
+				},
+			},
+		},
+	}
+
+	good := []TraceEvent{
+		{AtMs: 1000, Kind: "step_start", Step: "dictation"},
+		{AtMs: 1050, Kind: "caller_start", Step: "dictation"},
+		{AtMs: 3000, Kind: "caller_end", Step: "dictation"},
+		{AtMs: 3200, Kind: "heard", Text: "415"},
+		{AtMs: 3400, Kind: "decision", Frame: map[string]any{"kind": "answer"}},
+		{AtMs: 3900, Kind: "agent_audio_start"},
+		{AtMs: 4100, Kind: "responded", Text: "Got it, 415."},
+		{AtMs: 4500, Kind: "step_end", Step: "dictation"},
+
+		{AtMs: 5000, Kind: "step_start", Step: "barge_in"},
+		{AtMs: 5100, Kind: "caller_start", Step: "barge_in"},
+		{AtMs: 5500, Kind: "interrupted"},
+		{AtMs: 5700, Kind: "agent_audio_stop"},
+		{AtMs: 5900, Kind: "caller_end", Step: "barge_in"},
+		{AtMs: 6500, Kind: "step_end", Step: "barge_in"},
+
+		{AtMs: 7000, Kind: "step_start", Step: "pure_echo"},
+		{AtMs: 9000, Kind: "step_end", Step: "pure_echo"},
+	}
+	rep := Evaluate(sc, "c1", good)
+	s.True(rep.Passed, "good acoustic trace must pass: %+v", rep)
+	s.Equal(int64(900), rep.Steps[0].AudioResponseMs)
+	s.Equal(int64(600), rep.Steps[1].AudioCutMs)
+
+	// Premature agent audio mid-dictation + forbidden ignore + echo self-transcription must all fail.
+	bad := append([]TraceEvent(nil), good...)
+	bad = append(bad,
+		TraceEvent{AtMs: 2000, Kind: "agent_audio_start"},
+		TraceEvent{AtMs: 3450, Kind: "decision", Frame: map[string]any{"kind": "ignore"}},
+		TraceEvent{AtMs: 7500, Kind: "heard", Text: "jet engines"},
+	)
+	badRep := Evaluate(sc, "c2", bad)
+	s.False(badRep.Passed)
+	s.True(badRep.Steps[0].PrematureAudio)
+	s.False(badRep.Steps[0].Passed)
+	s.False(badRep.Steps[2].Passed, "echo self-transcription must fail must_not_hear")
+}
+
+func (s *FloorcheckSuite) TestClipCacheOpenAIFallbackDoesNotPoisonElevenLabsCache() {
+	dir := s.T().TempDir()
+	cache := NewClipCache(dir, "")
+	elKey := cache.CacheKey("caller_male", "hello world")
+	oaKey := cache.providerCacheKey("openai", "gpt-4o-mini-tts", resolveOpenAIVoice("caller_male"), "hello world")
+	s.NotEqual(elKey, oaKey, "OpenAI fallback must use a distinct cache key from ElevenLabs")
+
+	// Seed an OpenAI-cached clip; a run with an ElevenLabs key set must NOT read the OpenAI entry as ElevenLabs.
+	oaSamples := make([]int16, 8*FrameSamples)
+	for i := range oaSamples {
+		oaSamples[i] = 4000
+	}
+	s.Require().NoError(audio.WriteWAV(filepath.Join(dir, oaKey), audio.PCM{Rate: audio.Rate, Samples: oaSamples}))
+
+	// OpenAI-only config reads the OpenAI cache cleanly without network.
+	oaOnly := NewClipCache(dir, "")
+	oaOnly.OpenAIKey = "sk-test"
+	got, err := oaOnly.Load(context.Background(), "", "caller_male", "hello world")
+	s.Require().NoError(err)
+	s.NotEmpty(got)
+
+	// Offline run with neither key must not mistake the OpenAI entry for an ElevenLabs cache hit.
+	offline := NewClipCache(dir, "")
+	_, err = offline.Load(context.Background(), "", "caller_male", "hello world")
+	s.NoError(err, "offline run with no ElevenLabs file can still read cached OpenAI fallback")
+
+	// Verify ElevenLabs file itself was never created/poisoned by the OpenAI clip.
+	_, statErr := os.Stat(filepath.Join(dir, elKey))
+	s.True(os.IsNotExist(statErr), "ElevenLabs cache path must remain untouched by OpenAI fallback")
+}
+
+func (s *FloorcheckSuite) TestTrimSilenceStripsDeadVendorPadding() {
+	// 500ms lead silence + 200ms loud speech + 800ms dead trailing silence.
+	samples := make([]int16, 75*FrameSamples)
+	for i := 25 * FrameSamples; i < 35*FrameSamples; i++ {
+		if i%2 == 0 {
+			samples[i] = 6000
+		} else {
+			samples[i] = -6000
+		}
+	}
+	trimmed := trimSilence(samples)
+	// Expected: 40ms lead margin + 200ms loud + 40ms tail margin = 280ms (14 frames).
+	s.Equal(14*FrameSamples, len(trimmed))
+}
+
+func (s *FloorcheckSuite) TestAcousticMixerPacketLossDeterministicAndBounded() {
+	m1 := NewAcousticMixer()
+	m2 := NewAcousticMixer()
+	m1.SetAcoustics(Acoustics{PacketLossPct: 10})
+	m2.SetAcoustics(Acoustics{PacketLossPct: 10})
+	loud := make([]int16, FrameSamples)
+	for i := range loud {
+		loud[i] = 8000
+	}
+	dropped1, dropped2 := 0, 0
+	for range 500 {
+		f1 := m1.Mix(loud)
+		f2 := m2.Mix(loud)
+		s.Equal(f1, f2, "packet loss must be deterministic across runs")
+		if FrameRMS(f1) == 0 {
+			dropped1++
+		}
+		if FrameRMS(f2) == 0 {
+			dropped2++
+		}
+	}
+	s.Greater(dropped1, 15, "10%% packet loss should drop frames")
+	s.Less(dropped1, 120, "10%% packet loss should not drop most frames")
+	s.Equal(dropped1, dropped2)
+
+	bad := Scenario{Name: "bad-loss", Steps: []Step{{ID: "s1", Speak: "hi", Acoustics: Acoustics{PacketLossPct: 60}}}}
+	s.Error(bad.Validate())
+}
+
+func (s *FloorcheckSuite) TestEvaluateMaxInterrupts() {
+	sc := Scenario{
+		Name: "max-int",
+		Steps: []Step{{
+			ID:     "cut",
+			Speak:  "stop",
+			Expect: Expect{MustInterrupt: true, MaxInterrupts: 1},
+		}},
+	}
+	okTrace := []TraceEvent{
+		{AtMs: 100, Kind: "step_start", Step: "cut"},
+		{AtMs: 200, Kind: "caller_start", Step: "cut"},
+		{AtMs: 500, Kind: "interrupted"},
+		{AtMs: 900, Kind: "step_end", Step: "cut"},
+	}
+	s.True(Evaluate(sc, "c1", okTrace).Passed)
+	badTrace := append(append([]TraceEvent(nil), okTrace[:3]...),
+		TraceEvent{AtMs: 650, Kind: "interrupted"},
+		okTrace[3],
+	)
+	s.False(Evaluate(sc, "c2", badTrace).Passed)
 }
 
 func (s *FloorcheckSuite) TestEvaluateFailsWhenStepStartMarkerIsMissing() {
@@ -209,11 +411,11 @@ type fakeMedia struct {
 	sendErr error
 }
 
-func (f *fakeMedia) Send([]int16) error               { return f.sendErr }
-func (f *fakeMedia) Recv() <-chan transport.Frame     { return f.recv }
+func (f *fakeMedia) Send([]int16) error                 { return f.sendErr }
+func (f *fakeMedia) Recv() <-chan transport.Frame       { return f.recv }
 func (f *fakeMedia) WaitForAgent(context.Context) error { return nil }
-func (f *fakeMedia) Dropped() int                     { return 0 }
-func (f *fakeMedia) Close() error                     { return nil }
+func (f *fakeMedia) Dropped() int                       { return 0 }
+func (f *fakeMedia) Close() error                       { return nil }
 
 func (s *FloorcheckSuite) TestPlayerPreservesBurstInboundFramesAndPropagatesErrors() {
 	fm := &fakeMedia{recv: make(chan transport.Frame, 8)}

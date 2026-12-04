@@ -79,24 +79,25 @@ func shardedTemplates(ctx context.Context, baseDSN string, dirtyTracked bool) (g
 	return globalTpl, shardTpl, err
 }
 
-// MigratedDatabase returns a database named after name, cloned from a pre-migrated template if
-// it does not yet exist.
+// MigratedDatabase returns a database named after name, freshly cloned from the current
+// pre-migrated template (dropping any prior database of that name so schema changes always
+// apply on persistent local Postgres instances).
 func MigratedDatabase(ctx context.Context, baseDSN, name string) (string, error) {
 	tpl, err := allTemplate(ctx, baseDSN, false)
 	if err != nil {
 		return "", err
 	}
-	return testenv.CloneDatabase(ctx, baseDSN, name, tpl, false)
+	return testenv.CloneDatabase(ctx, baseDSN, name, tpl, true)
 }
 
-// MigratedShardDatabase returns a shard-only database named after name, cloned from a
-// pre-migrated shard template if it does not yet exist.
+// MigratedShardDatabase returns a shard-only database named after name, freshly cloned from
+// the current pre-migrated shard template.
 func MigratedShardDatabase(ctx context.Context, baseDSN, name string) (string, error) {
 	tpl, err := shardTemplate(ctx, baseDSN, false)
 	if err != nil {
 		return "", err
 	}
-	return testenv.CloneDatabase(ctx, baseDSN, name, tpl, false)
+	return testenv.CloneDatabase(ctx, baseDSN, name, tpl, true)
 }
 
 // FreshDatabase returns a freshly cloned, pre-migrated database named after name (dropping any

@@ -27,10 +27,7 @@ var errNoScheduledTasks = notConfigured("scheduled tasks are not available: no d
 
 // errUnknownScheduledTask is what a caller is told about a task that is not theirs, or not
 // there: the same answer for both, so a guessed id reveals nothing.
-var errUnknownScheduledTask = APIError{
-	Type: ErrorTypeNotFound, Code: codeScheduledTaskNotFound,
-	Message: "there is no such scheduled task",
-}
+var errUnknownScheduledTask = notFound("there is no such scheduled task")
 
 // errTooManyScheduledTasks is a user at their active-task limit on the task's agent.
 var errTooManyScheduledTasks = APIError{Type: ErrorTypeConflict, Code: codeTooManyTasks,

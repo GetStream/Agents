@@ -1,0 +1,35 @@
+name: greeting-barge-in
+description: "Caller interrupts the agent's opening greeting mid-sentence with a concrete request. Tests skip_greeting_wait, greeting cut latency (both router event and WebRTC audio), and preserving the caller's first intent without losing words."
+skip_greeting_wait: true
+agent:
+  instructions: "You are a helpful travel assistant. Keep replies clear and concise."
+  greeting: "Hi there, thanks for calling Horizon Travel support! I can help you check flights, change bookings, or answer questions about your upcoming trip. How can I help you today?"
+  stt: "en-high-accuracy"
+  llm: "deepseek/DeepSeek-V4.1-Flash"
+  tts: "en-low-latency"
+steps:
+  - id: barge_in_on_greeting
+    after_agent_speech_ms: 650
+    speak: "Hey sorry to cut you off, I need to check my flight to Tokyo tomorrow."
+    voice: caller_male
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      must_interrupt: true
+      max_interrupt_ms: 2200
+      max_audio_cut_ms: 2800
+      heard_contains: ["tokyo"]
+      responded: true
+      response_any_of: ["tokyo", "flight", "booking", "reference", "confirmation"]
+      floor_active: true
+
+  - id: follow_up_confirmation
+    delay_ms: 500
+    speak: "Yes, the confirmation number is Delta Nine Four Two."
+    voice: caller_male
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      heard_any_of: ["942", "nine four two", "delta"]
+      responded: true
+      floor_active: true

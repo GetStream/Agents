@@ -107,6 +107,12 @@ func (t *Transcriber) isSteppedAside() bool {
 	return aside
 }
 
+// Active reports whether this floor is currently ruling on pauses and taking the other
+// transcriber's words (i.e. opened with NewFloor and not stepped aside).
+func (t *Transcriber) Active() bool {
+	return t.words != nil && !t.isSteppedAside()
+}
+
 // Heard takes a transcript of the participant's audio from the transcriber that writes their
 // words, for a floor that rules alone (NewFloor), and says whether it took it: once the floor
 // has stepped aside it takes none. What the floor makes of the words goes out on Events.

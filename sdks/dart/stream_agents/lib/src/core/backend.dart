@@ -25,11 +25,7 @@ const String? userAgent = bool.fromEnvironment('dart.library.js_interop')
     : 'stream-agents-dart/$sdkVersion';
 
 /// Hands over a token for the user, and a fresh one when asked again.
-///
-/// A function rather than a string, because a token expires and a long conversation should
-/// not end when it does. It is asked once, then again after a 401 or when Stream says the
-/// one held has expired.
-typedef TokenProvider = Future<String> Function();
+typedef _TokenProvider = Future<String> Function();
 
 /// Somebody a device is acting for, as Stream knows them.
 ///
@@ -111,7 +107,7 @@ final class Backend {
       _http = httpClient ?? http.Client(),
       _ownsHttp = httpClient == null {
     if (customerId.isEmpty && apiKey.isEmpty) {
-      throw ArgumentError('a backend needs a customerId or an apiKey');
+      throw ArgumentError('pass an apiKey, or a customerId for a local router');
     }
   }
 
@@ -130,7 +126,7 @@ final class Backend {
   /// Throws an [ArgumentError] for a name not shaped like a region.
   static Uri regionUrl(String region) {
     if (!_region.hasMatch(region)) {
-      throw ArgumentError.value(region, 'region', 'is not a region, such as us-east4');
+      throw ArgumentError('"$region" is not a region, such as us-east4');
     }
     return Uri.parse('https://accelerate-$region.gcp.stream-io-api.com');
   }
@@ -167,6 +163,11 @@ final class Backend {
   /// built next waits for, so two of a kind are never connected at once.
   Future<void>? _leaving;
 
+  /// How to detach each session following a conversation for the user set now, which a change
+  /// of user lets go of. A session joins as it starts and leaves once it stops following, so
+  /// none is held here past that.
+  final _live = <Object, Future<void> Function()>{};
+
   Future<String>? _pendingToken;
 
   /// What [_pendingToken] was fetched as, once it has finished: what a 401 is checked against,
@@ -198,11 +199,20 @@ final class Backend {
   /// names the end user; behind a verifying deployment the token is the whole of it. The token
   /// held for whoever was set before is dropped, and one still being fetched for them is never
   /// kept. Another user than the one set disconnects the Stream Chat and Video clients built
-  /// for the last one, which would go on receiving what was theirs; the same user with a new
-  /// token keeps them.
+  /// for the last one, which would go on receiving what was theirs, and detaches every session
+  /// still following a conversation for them, as `AgentSession.detach` does: its socket closes
+  /// and its tools stop answering, while the conversation stays on the router. The first user
+  /// set does the same to a session opened before any was, which would otherwise go on as
+  /// nobody. The same user with a new token keeps all of it.
+  ///
+  /// [token] hands over a token for the user, and a fresh one when asked again. It is a
+  /// function rather than a string, because a token expires and a long conversation should not
+  /// end when it does. It is asked once, then again after a 401 or when Stream says the one
+  /// held has expired.
   ///
   /// Throws an [ArgumentError] for a user with an empty id.
-  void setUser(StreamUser user, {required TokenProvider token}) => _set(_Identity(user, token));
+  void setUser(StreamUser user, {required Future<String> Function() token}) =>
+      _set(_Identity(user, token));
 
   /// Acts as [guest] from here on, under the guest's name, or none when it has none.
   ///
@@ -217,7 +227,10 @@ final class Backend {
   /// Forgets the user, which is what signing out is, and disconnects the Stream Chat and Video
   /// clients built for them.
   ///
-  /// The ones the app gave with `useChat` and `useVideo` stay connected. One that throws while
+  /// Every session still following a conversation for them is detached, as
+  /// `AgentSession.detach` does: its socket closes and its tools stop answering, while the
+  /// conversation stays on the router. The clients the app gave with `useChat` and `useVideo`
+  /// stay connected. One that throws while
   /// it disconnects is reported as uncaught in the zone this was called in, as on [setUser] with
   /// another user and on `StreamAgents.disconnect`.
   void clearUser() {
@@ -225,6 +238,26 @@ final class Backend {
     _dropToken();
     _leaving = _disconnecting([..._built.values], after: _leaving);
     _built.clear();
+    _detachAll();
+  }
+
+  /// Counts [session] as following a conversation for the user set now, until it [left];
+  /// [detach] lets go of it when that user signs out or is replaced.
+  @internal
+  void following(Object session, Future<void> Function() detach) => _live[session] = detach;
+
+  /// [session] stopped following its conversation.
+  @internal
+  void left(Object session) => _live.remove(session);
+
+  /// Detaches every session following a conversation for the user who was set, so nothing more
+  /// of theirs is shown or answered here.
+  void _detachAll() {
+    final detaching = [..._live.values];
+    _live.clear();
+    for (final detach in detaching) {
+      unawaited(detach());
+    }
   }
 
   /// Forgets the guest [store] holds without minting another, and the user, which is what
@@ -235,6 +268,7 @@ final class Backend {
   /// throws a [GuestRenewalException]. A guest from [store] set again afterwards keeps the token
   /// they came with, and a user set while the store is cleared stays set. A store that fails to
   /// clear leaves the user, and a renewal of their token, as they were.
+  @internal
   Future<void> forgetGuest(GuestStore store) async {
     final who = _identity;
     final before = guests.generationOf(store);
@@ -310,6 +344,7 @@ final class Backend {
   /// `token`. The router itself reads `token` and ignores both.
   ///
   /// `X-Stream-Client` names this SDK in the query, since the handshake cannot carry the header.
+  @internal
   Future<Uri> socketUri(String path, [Map<String, String> query = const {}]) async {
     _requirePath(path);
     final Map<String, String> credentials;
@@ -339,9 +374,13 @@ final class Backend {
   ///
   /// [refresh] is for a token the caller was told has expired: the one held is dropped and
   /// the provider asked again, unless a fresh one is already on its way, so two clients
-  /// refreshing at once fetch one token.
+  /// refreshing at once fetch one token. With no key or no user set it throws a
+  /// [ConfigurationException].
   Future<StreamCredentials> streamCredentials({bool refresh = false}) async {
-    final who = _requireStreamIdentity();
+    final who = _requireStreamIdentity(
+      "Stream Chat and Video need the app's Stream key and a user: build StreamAgents with "
+      'apiKey and call setUser',
+    );
     if (refresh && _fetchedToken != null) {
       _dropToken();
     }
@@ -375,12 +414,31 @@ final class Backend {
     _given[kind] = client;
   }
 
+  /// Refuses the app's own [client] Stream client, connected as [connected], unless that is the
+  /// user set, since what it opens, [what], would be somebody else's.
+  ///
+  /// With no user set it is refused too: it can only be the last user's, who signed out. Throws
+  /// a [ConfigurationException].
+  @internal
+  void checkConnectedAs(String client, String connected, String what) {
+    final user = this.user;
+    if (connected == user?.id) {
+      return;
+    }
+    throw ConfigurationException(
+      'the $client client is connected as $connected but '
+      '${user == null ? 'no user is set' : 'setUser named ${user.id}'}: connect it as the same '
+      "user, or the $what is somebody else's",
+    );
+  }
+
   /// The Stream client of this [kind]: the one the app gave, or the current user's.
   ///
   /// The current user's is the one for this key, already built or built now by [open].
   /// Sessions asking at once share one opening, and one that fails to open is opened again by
   /// the next to ask. None is opened while the last user's are still being disconnected, and a
-  /// session waiting on one that the user signed out of or changed from is not handed it.
+  /// session waiting on one that the user signed out of or changed from is not handed it, and
+  /// throws a [ConfigurationException] instead.
   ///
   /// For chat and rtc.
   @internal
@@ -392,7 +450,10 @@ final class Backend {
     if (_given[kind] case final T client) {
       return client;
     }
-    final who = _requireStreamIdentity();
+    final who = _requireStreamIdentity(
+      '$kind connects to Stream rather than to the router, so it needs the app\'s Stream key and '
+      'a user: build StreamAgents with apiKey and call setUser',
+    );
     final key = '$kind:$apiKey:${who.user.id}';
     final entry = _built.putIfAbsent(key, () {
       final leaving = _leaving;
@@ -486,7 +547,7 @@ final class Backend {
     }
     final who = _identity;
     if (who == null) {
-      throw StateError('an apiKey needs a user token to go with it: call setUser first');
+      throw StateError('an api key needs a user token to go with it; call setUser first');
     }
     final pending = Future<String>(who.token);
     _pendingToken = pending;
@@ -531,8 +592,10 @@ final class Backend {
     ];
     _built.removeWhere((_, entry) => entry.user != identity.user.id);
     _leaving = _disconnecting(left, after: _leaving);
+    final changed = _identity?.user.id != identity.user.id;
     _identity = identity;
     _dropToken();
+    if (changed) _detachAll();
   }
 
   /// The guest [store] holds, or a new one: what `StreamAgents.guestUser` answers.
@@ -597,7 +660,7 @@ final class Backend {
 
   /// What [setGuest] acts with: the token the guest came with, and once the router refused it,
   /// the one the store they came from is renewed to.
-  TokenProvider _tokenFor(Guest guest) {
+  _TokenProvider _tokenFor(Guest guest) {
     final store = guests.storeOf(guest.id);
     // A renewal is for the guest the store held when they were set, however late it starts.
     final generation = store == null ? 0 : guests.generationOf(store);
@@ -639,19 +702,22 @@ final class Backend {
   void _requirePath(String path) {
     for (final segment in path.split('/').skip(1)) {
       if (segment.isEmpty || segment == '.' || segment == '..') {
-        throw ArgumentError.value(path, 'path', 'an id cannot be empty, "." or ".."');
+        throw ConfigurationException(
+          '$path has a segment that names nothing: an id or a name cannot be empty, . or ..',
+        );
       }
     }
   }
 
-  _Identity _requireStreamIdentity() {
-    if (apiKey.isEmpty) {
-      throw ArgumentError('Stream Chat and Video need the Stream app\'s key: pass apiKey');
+  /// Who Stream Chat and Video connect as, refused with a [ConfigurationException] saying
+  /// [refusal] when there is no key or no user.
+  _Identity _requireStreamIdentity(String refusal) {
+    if (apiKey.isNotEmpty) {
+      if (_identity case final who?) {
+        return who;
+      }
     }
-    if (_identity case final who?) {
-      return who;
-    }
-    throw StateError('Stream Chat and Video need to know who is connecting: call setUser');
+    throw ConfigurationException(refusal);
   }
 }
 
@@ -660,7 +726,7 @@ final class _Identity {
   _Identity(this.user, this.token);
 
   final StreamUser user;
-  final TokenProvider token;
+  final _TokenProvider token;
 }
 
 final class _Built {
@@ -686,7 +752,7 @@ bool expireBackendToken(Backend backend, Map<String, String> refused, {required 
     backend._expireToken(refused, sentFor: sentFor);
 
 /// What a session waiting on a client of [kind] that was let go or disconnected is told.
-StateError _letGo(String kind) => StateError(
+ConfigurationException _letGo(String kind) => ConfigurationException(
   'the Stream $kind client was let go before it was handed over, as the user signed out or '
   'changed or the clients were disconnected: set the user and ask again',
 );

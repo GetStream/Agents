@@ -9,7 +9,7 @@ import Testing
     /// A status `getSession` documents, the 500 every operation declares, and one it does not
     /// name read the same way.
     @Test(arguments: [
-        (404, "not_found", "session_not_found", "no session s1"),
+        (404, "not_found", "not_found", "no session s1"),
         (500, "internal", "internal_error", "something went wrong"),
         (429, "rate_limited", "rate_limited", "slow down"),
     ])
