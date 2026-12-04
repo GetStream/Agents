@@ -920,8 +920,8 @@ authentication session instead.
 `AgentChat`, in the `/chat` entry point, is a conversation held in writing as Stream's AI
 components want it: the messages of the channel the router keeps it in, each reply's whole
 thinking, what the agent is doing, and asking. `agentChatTransport` hands it to an
-`AIConversationController` from `stream-chat-react-native` (and, once it has one,
-`stream-chat-react`), which keeps the rest: the question on its way, status, errors and retry.
+`AIConversationController` from `stream-chat-react` or `stream-chat-react-native`, which keeps
+the rest: the question on its way, status, errors and retry.
 
 ```ts
 import { AgentChat, agentChatTransport } from "@stream-io/stream-agents/chat";
@@ -1018,6 +1018,37 @@ useEffect(() => {
   };
 }, [sessionId]);
 ```
+
+`useAgentConversation`, from the `/react` entry, is that effect. It takes the kit's
+`fromStreamMessage` and a function that makes its controller, so this package still depends on
+neither kit, and answers the chat and the controller once they are made. Name the message type,
+`fromStreamMessage<LocalMessage>`: TypeScript reads none off a generic function, and it is the
+type of the chat's messages. stream-chat-react 14's `fromStreamMessage` is not generic: passed as
+it is, the messages are its `StreamMessage`, and
+`(message: LocalMessage, options) => fromStreamMessage(message, options)` makes them
+`LocalMessage`. Only the agent's name and `sessionId` make another conversation, so
+the options need not be memoised, and a new conversation keeps going when the app passes back the
+id its session was given. With `approver`, the controller is handed one that answers through
+`chat.decide`. The `/chat` entry still has to be imported once, since it is what reads the
+channel:
+
+```tsx
+import "@stream-io/stream-agents/chat";
+import { useAgentConversation } from "@stream-io/stream-agents/react";
+import type { LocalMessage } from "stream-chat";
+import { AIClientIdentity, AIConversationController, fromStreamMessage } from "stream-chat-react/ai-components";
+
+const agent = useAgentConversation(api.agent("my-agent"), {
+  sessionId, // undefined for a new conversation
+  tools,
+  adapt: fromStreamMessage<LocalMessage>,
+  controller: (options) => new AIConversationController(options),
+  approver: { userId: "jlahey", clientId: AIClientIdentity.installId() },
+});
+```
+
+A session opened any other way, such as incognito, takes an `AgentChat` and an
+`agentChatTransport` of the app's own, as above.
 
 ## A reply as it is heard
 
