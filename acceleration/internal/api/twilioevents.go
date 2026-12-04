@@ -134,10 +134,11 @@ func (s *Server) twilioURL() string {
 	return cmp.Or(s.callbackURL, strings.TrimRight(s.publicURL, "/"))
 }
 
-// twilioSigned checks the X-Twilio-Signature of a form Twilio posted to path. The router is
-// behind a proxy, so the URL Twilio called and signed is the one it was given: this region's
-// own for a number attached here, and the public one for a number attached before the region
-// had its own URL, or for the account's alerts.
+// twilioSigned checks the X-Twilio-Signature of a form Twilio posted to path. Twilio signs the
+// URL it was given, and the router is behind a proxy, so the check uses the URLs the router
+// hands out rather than the request's. A number attached in this region was given the region's
+// own URL. A number attached before the region had one, or the account's alerts, can still be
+// on the public URL, so a signature over that is taken too.
 func (s *Server) twilioSigned(r *http.Request, path string, form url.Values) error {
 	if r.URL.RawQuery != "" {
 		path += "?" + r.URL.RawQuery

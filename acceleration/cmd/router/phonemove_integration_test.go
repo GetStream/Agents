@@ -616,8 +616,10 @@ func (s *PhoneMoveSuite) TestTheCommandRunsTheChecksOnTheRoutersConfig() {
 	s.ErrorContains(dispatchCommand("phone", []string{"move"}, settings, nil), `unknown phone command "move"`)
 }
 
-// With a region's own URL, a number on the public URL's webhook is moved to the region's, so
-// Twilio asks the region the number belongs to. A second run moves nothing.
+// With a region's own URL, a number on the public URL's webhook is moved to the webhook on the
+// region's URL. The run moves every number it reads to the region it runs in, whatever app the
+// number is in, so a deployment with several regions runs it with --app in each app's region.
+// A second run moves nothing.
 func (s *PhoneMoveSuite) TestARegionsOwnURLMovesANumberOnThePublicWebhookThere() {
 	number := s.attachedEarlier()
 	s.twilio.point(number, moveTestHookURL, http.MethodPost)

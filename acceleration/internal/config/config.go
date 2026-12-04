@@ -57,8 +57,8 @@ var files embed.FS
 // Config is everything the router reads before it serves anything.
 type Config struct {
 	// Addr is where to listen, which behind a load balancer is not where anyone reaches
-	// the router. PublicURL is that, and the telephony vendors that fetch a call plan on
-	// answer need it.
+	// the router. PublicURL is that. Telephony vendors call the router back on
+	// RegionPublicURL when it is set, and on PublicURL when it is not.
 	Addr string `koanf:"addr"`
 	// ListenFD is a listening socket this process inherited, served in place of Addr. A
 	// supervisor that keeps the socket open across processes passes it, so a new router
@@ -66,9 +66,10 @@ type Config struct {
 	// them. Zero means listen on Addr.
 	ListenFD  int    `koanf:"listen_fd"`
 	PublicURL string `koanf:"public_url"`
-	// RegionPublicURL is where the internet reaches the routers of this region alone. Telephony
-	// vendors get it for a call's callbacks and a number's webhook, so they come back to the
-	// region that placed the call. Empty means PublicURL.
+	// RegionPublicURL is the public address of this region's routers only, such as
+	// https://region-1.router.example.com. Telephony vendors get it for a call's callbacks and a
+	// Twilio number's webhook, so they call back the region that placed the call. Empty means
+	// vendors get PublicURL.
 	RegionPublicURL string `koanf:"region_public_url"`
 	LogLevel        string `koanf:"log_level"`
 	// DashboardURL is where a finished connector consent sends the browser when no return_url

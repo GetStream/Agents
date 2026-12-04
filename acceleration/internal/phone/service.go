@@ -103,14 +103,15 @@ type ServiceOptions struct {
 	// Gate refuses a call to somebody who opted out, or past what the sandbox allows, and,
 	// when it is charging, a call or a number the organization may not pay for.
 	Gate *dlc.Gate
-	// PublicURL is where this service is reachable from the internet, which the three
-	// vendors that fetch a call plan on answer need in order to fetch it. Without it those
-	// vendors say so rather than placing a call nothing will answer.
+	// PublicURL is where this service is reachable from the internet. The app's Stream call
+	// hook is put on it, and vendors call back on it when CallbackURL is empty.
 	PublicURL string
-	// CallbackURL is where vendors reach the routers of this region alone. A placed call's
-	// status, machine and answer URLs and a Twilio number's voice URL are built on it, so the
-	// vendor comes back to the region that placed the call. Empty means PublicURL. The app's
-	// Stream call hook stays on PublicURL, since an app has one call hook for every region.
+	// CallbackURL is the public address of this region's routers only, with no trailing slash.
+	// A placed call's status, machine and answer URLs and a Twilio number's voice URL start with
+	// it, so the vendor calls back the region that placed the call. The three vendors that fetch
+	// a call plan on answer fetch it there, and without it or PublicURL they say so rather than
+	// place a call nothing will answer. Empty means PublicURL. The app's Stream call hook stays on
+	// PublicURL, since an app has one call hook for every region.
 	CallbackURL string
 	// Now is the clock call legs are timed by. Nil is the wall clock.
 	Now func() time.Time
