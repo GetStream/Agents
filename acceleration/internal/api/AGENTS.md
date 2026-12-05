@@ -23,7 +23,7 @@ New HTTP operations are controllers grouped by resource. They replace `register`
 - `callapp/`: which Stream app a call is in, and whether a session acting in an app may name that call.
 - `userteams/`: reads an end user's teams from Stream, and says which agent configs those teams let them open.
 - `agentconfig/`: finds the agent config a request names, and reads config fields from a request.
-- `fielderr/`: the transport-free field refusals a request type's `Validate` method returns.
+- `validation/field/`: the transport-free field refusals a request type's `Validate` method returns.
 - `reservedid/`: refuses the user ids Stream keeps for itself (`!anon`) where a request names one.
 - `returnurl/`: checks the `return_url` a consent or a session goes back to.
 - `serverside/`: refuses the fields only a backend may send (`serverside:"true"`) when a device sends them.
@@ -180,7 +180,7 @@ Validate input in a fixed order before `Handle`, with no check repeated in a lat
 2. **`validateServerSideFields`** (`serverside:"true"`): refuses fields only a backend may send
    when a device sends them (`403 server_side_only`).
 3. **`validateInput`**: runs `Validate(ctx context.Context) error` on request types for rules
-   a tag cannot express, returning `fielderr.Errors` (`400 validation_failed`) or an
+   a tag cannot express, returning `field.Errors` (`400 validation_failed`) or an
    `apierr.APIError` when the refusal needs its own status or code (such as `400 invalid_timezone`).
 4. **Route validators** (`api.With(humabind.Require(...))`): deployment-layer availability checks.
 

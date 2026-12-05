@@ -7,8 +7,8 @@ import (
 	"strings"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/fielderr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/validation/field"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/transitional"
 )
@@ -16,14 +16,14 @@ import (
 // Prefix starts the user ids Stream keeps for itself, such as anonymous users'.
 const Prefix = "!"
 
-// Refuse refuses a user id, named in field, that Stream keeps for itself.
+// Refuse refuses a user id that Stream keeps for itself. name is the field the id came in, and the error names it.
 //
 // Why: the router acts as the ids it is handed with the app's own credentials. Chat refuses
 // storing a reserved id on its own writes, but not the token the router signs locally or the
 // call it joins, so the router checks them where they come in.
-func Refuse(field, userID string) (apierr.APIError, bool) {
+func Refuse(name, userID string) (apierr.APIError, bool) {
 	if Reserved(userID) {
-		return apierr.InvalidRequest(field + " " + message), true
+		return apierr.InvalidRequest(name + " " + message), true
 	}
 	return apierr.APIError{}, false
 }
@@ -37,11 +37,11 @@ func Reserved(userID string) bool {
 
 // Check is Refuse for a request's Validate: returns the field error when userID
 // starts with Prefix, or nil.
-func Check(field, userID string) *fielderr.Error {
+func Check(name, userID string) *field.Error {
 	if !Reserved(userID) {
 		return nil
 	}
-	return fielderr.Invalid(field, message, userID)
+	return field.Invalid(name, message, userID)
 }
 
 // RefuseActingFor refuses a backend's session, run, task or connection made for a user
@@ -69,8 +69,8 @@ var Switch = transitional.Switch{
 
 // refuseNewly is Refuse for the places Switch covers: a
 // reserved id is counted, and refused only while the switch is on.
-func refuseNewly(ctx context.Context, endpoint, field, userID string) (apierr.APIError, bool) {
-	failure, refused := Refuse(field, userID)
+func refuseNewly(ctx context.Context, endpoint, name, userID string) (apierr.APIError, bool) {
+	failure, refused := Refuse(name, userID)
 	if !refused || !Applies(ctx, endpoint) {
 		return apierr.APIError{}, false
 	}

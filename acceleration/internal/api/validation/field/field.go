@@ -1,6 +1,6 @@
-// Package fielderr builds the field-level refusals a request's Validate method returns, with no
+// Package field builds the field-level refusals a request's Validate method returns, with no
 // dependency on the HTTP transport.
-package fielderr
+package field
 
 import (
 	"errors"
@@ -43,7 +43,7 @@ func (e Errors) Error() string {
 	return "validation failed: " + strings.Join(parts, "; ")
 }
 
-// Err returns nil when e is empty, so callers can write: return fielderr.List(...).Err().
+// Err returns nil when e is empty, so callers can write: return field.List(...).Err().
 func (e Errors) Err() error {
 	if len(e) == 0 {
 		return nil
@@ -64,7 +64,7 @@ func (e Errors) Prefix(prefix string) Errors {
 	return out
 }
 
-// Prefix prepends prefix to every field location when err is fielderr.Errors, leaving nil and
+// Prefix prepends prefix to every field location when err is field.Errors, leaving nil and
 // any other error (such as apierr.APIError) unchanged.
 func Prefix(prefix string, err error) error {
 	if err == nil {

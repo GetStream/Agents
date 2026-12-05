@@ -7,7 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/fielderr"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/validation/field"
 )
 
 func TestSimulationRequestValidateChecksBoundsAndRequiredFields(t *testing.T) {
@@ -48,7 +48,7 @@ func TestSimulationRequestValidateChecksBoundsAndRequiredFields(t *testing.T) {
 		req := base()
 		tc.mutate(&req)
 		err := req.Validate(context.Background())
-		errs, ok := errors.AsType[fielderr.Errors](err)
+		errs, ok := errors.AsType[field.Errors](err)
 		require.True(t, ok, name)
 		require.Len(t, errs, 1, name)
 		require.Equal(t, tc.field, errs[0].Field, name)

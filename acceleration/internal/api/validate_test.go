@@ -19,9 +19,9 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/require"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/fielderr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/serverside"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/validation/field"
 )
 
 type probeBody struct {
@@ -38,12 +38,12 @@ type probeInner struct {
 
 // Validate is the transport-free rule a tag cannot say.
 func (r *probeRequest) Validate(_ context.Context) error {
-	var errs fielderr.Errors
+	var errs field.Errors
 	if r.Cursor == "bad" {
-		errs = append(errs, *fielderr.Invalid("query.cursor", "is not a valid cursor", r.Cursor))
+		errs = append(errs, *field.Invalid("query.cursor", "is not a valid cursor", r.Cursor))
 	}
 	if r.Body.Other != nil && *r.Body.Other == "same" && r.Body.Name == "same" {
-		errs = append(errs, *fielderr.Invalid("body.other", "cannot repeat name", nil))
+		errs = append(errs, *field.Invalid("body.other", "cannot repeat name", nil))
 	}
 	return errs.Err()
 }
@@ -192,12 +192,12 @@ func TestRequestsFollowTheValidationRules(t *testing.T) {
 					continue
 				}
 				checked++
-				for _, field := range serverside.FieldsOf(body) {
-					switch field.Kind {
+				for _, entry := range serverside.FieldsOf(body) {
+					switch entry.Kind {
 					case reflect.Pointer, reflect.Slice, reflect.Map, reflect.Interface:
 					default:
 						t.Errorf("%s: %s is marked %s but is not a pointer, slice, map or interface, so a zero value cannot be told from not sent",
-							name, field.Location, serverside.Tag)
+							name, entry.Location, serverside.Tag)
 					}
 				}
 				for _, tagged := range taggedServerSide(body, map[reflect.Type]bool{}) {
@@ -223,16 +223,16 @@ func TestRequestStructsFollowTheValidationRules(t *testing.T) {
 			return err
 		}
 		ast.Inspect(file, func(node ast.Node) bool {
-			field, ok := node.(*ast.Field)
-			if !ok || field.Tag == nil {
+			astField, ok := node.(*ast.Field)
+			if !ok || astField.Tag == nil {
 				return true
 			}
-			raw, err := strconv.Unquote(field.Tag.Value)
+			raw, err := strconv.Unquote(astField.Tag.Value)
 			require.NoError(t, err)
-			tag, at := reflect.StructTag(raw), files.Position(field.Pos())
+			tag, at := reflect.StructTag(raw), files.Position(astField.Pos())
 
-			_, pointer := field.Type.(*ast.StarExpr)
-			if pointer && len(field.Names) == 1 && field.Names[0].Name == "Body" && tag.Get("required") == "true" {
+			_, pointer := astField.Type.(*ast.StarExpr)
+			if pointer && len(astField.Names) == 1 && astField.Names[0].Name == "Body" && tag.Get("required") == "true" {
 				t.Errorf("%s: a required body is a value, not a pointer tagged required", at)
 			}
 			value, ok := tag.Lookup(serverside.Tag)
@@ -247,7 +247,7 @@ func TestRequestStructsFollowTheValidationRules(t *testing.T) {
 				if _, ok := tag.Lookup(parameter); !ok {
 					continue
 				}
-				switch field.Type.(type) {
+				switch astField.Type.(type) {
 				case *ast.ArrayType, *ast.MapType, *ast.InterfaceType:
 				default:
 					t.Errorf("%s: a %s parameter marked %s is not a slice, map or interface, so a zero value cannot be told from not sent", at, parameter, serverside.Tag)
@@ -271,12 +271,12 @@ func taggedServerSide(t reflect.Type, seen map[reflect.Type]bool) []reflect.Stru
 	}
 	seen[t] = true
 	var found []reflect.StructField
-	for field := range t.Fields() {
-		if _, marked := field.Tag.Lookup(serverside.Tag); marked {
-			found = append(found, field)
+	for member := range t.Fields() {
+		if _, marked := member.Tag.Lookup(serverside.Tag); marked {
+			found = append(found, member)
 		}
-		if field.IsExported() {
-			found = append(found, taggedServerSide(field.Type, seen)...)
+		if member.IsExported() {
+			found = append(found, taggedServerSide(member.Type, seen)...)
 		}
 	}
 	return found

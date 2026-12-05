@@ -7,8 +7,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/fielderr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/validation/field"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -81,7 +81,7 @@ func TestATeamRefusalPointsAtTheTeamField(t *testing.T) {
 		}
 		err := (&CreateSessionRequest{Team: &team}).Check(ctx)
 
-		errs, ok := errors.AsType[fielderr.Errors](err)
+		errs, ok := errors.AsType[field.Errors](err)
 		require.True(t, ok, name)
 		require.Len(t, errs, 1, name)
 		require.Equal(t, "team", errs[0].Field, name)

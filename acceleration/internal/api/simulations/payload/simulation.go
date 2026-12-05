@@ -9,8 +9,8 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/fielderr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/validation/field"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 )
 
@@ -33,7 +33,7 @@ type CreateSimulationInput struct {
 
 // Validate forwards body validation to SimulationRequest, scoping field paths under "body".
 func (in *CreateSimulationInput) Validate(ctx context.Context) error {
-	return fielderr.Prefix("body", in.Body.Validate(ctx))
+	return field.Prefix("body", in.Body.Validate(ctx))
 }
 
 type CreateSimulationOutput struct {
@@ -55,7 +55,7 @@ type UpdateSimulationInput struct {
 
 // Validate forwards body validation to SimulationRequest, scoping field paths under "body".
 func (in *UpdateSimulationInput) Validate(ctx context.Context) error {
-	return fielderr.Prefix("body", in.Body.Validate(ctx))
+	return field.Prefix("body", in.Body.Validate(ctx))
 }
 
 type UpdateSimulationOutput struct {
@@ -155,25 +155,25 @@ func (*SimulationRequest) TransformSchema(_ huma.Registry, schema *huma.Schema) 
 // spaces counts as blank, because Stored trims it. Whether config_id names an agent config
 // is left to the handler, since only the store can say.
 func (r *SimulationRequest) Validate(_ context.Context) error {
-	var tags, variations, maxTurns *fielderr.Error
+	var tags, variations, maxTurns *field.Error
 	if r.Tags != nil {
 		if err := routing.Tags(*r.Tags).Validate(); err != nil {
-			tags = fielderr.Invalid("tags", err.Error(), nil)
+			tags = field.Invalid("tags", err.Error(), nil)
 		}
 	}
 	if r.Variations != nil && (*r.Variations < 0 || *r.Variations > maxSimulationVariations) {
-		variations = fielderr.Invalid("variations",
+		variations = field.Invalid("variations",
 			fmt.Sprintf("variations is not between 1 and %d", maxSimulationVariations), *r.Variations)
 	}
 	if r.MaxTurns != nil && (*r.MaxTurns < 0 || *r.MaxTurns > maxSimulationTurns) {
-		maxTurns = fielderr.Invalid("max_turns",
+		maxTurns = field.Invalid("max_turns",
 			fmt.Sprintf("max_turns is not between 1 and %d", maxSimulationTurns), *r.MaxTurns)
 	}
-	return fielderr.List(
-		fielderr.Blank("name", r.Name, "a simulation needs a name"),
-		fielderr.Blank("config_id", r.ConfigId, "a simulation needs an agent to run against"),
-		fielderr.Blank("scenario", r.Scenario, "a simulation needs something to ask"),
-		fielderr.Blank("assertion", r.Assertion, "a simulation needs something to check"),
+	return field.List(
+		field.Blank("name", r.Name, "a simulation needs a name"),
+		field.Blank("config_id", r.ConfigId, "a simulation needs an agent to run against"),
+		field.Blank("scenario", r.Scenario, "a simulation needs something to ask"),
+		field.Blank("assertion", r.Assertion, "a simulation needs something to check"),
 		variations,
 		maxTurns,
 		tags,

@@ -6,7 +6,7 @@ Every command below runs from `acceleration/`.
 
 ## Rules
 
-- **Inside the repo, this package imports only `internal/api/apierr`, `internal/api/fielderr`, `internal/api/reqctx`, `internal/auth` and `internal/transitional`.** Check it with `go list -f '{{join .Imports "\n"}}' ./internal/api/reservedid | grep Vision-Agents`, which must print those five and nothing else.
+- **Inside the repo, this package imports only `internal/api/apierr`, `internal/api/reqctx`, `internal/api/validation/field`, `internal/auth` and `internal/transitional`.** Check it with `go list -f '{{join .Imports "\n"}}' ./internal/api/reservedid | grep Vision-Agents`, which must print those five and nothing else.
 - **Never import `huma/v2`.** Check it with `go list -f '{{join .Imports "\n"}}' ./internal/api/reservedid | grep huma`, which must print nothing.
 - **Reads and deletes are not refused.** What is already kept under a reserved id must stay readable and erasable, so only the operations that write call `RefuseActingFor`.
 
