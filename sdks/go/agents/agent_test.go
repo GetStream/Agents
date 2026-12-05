@@ -1559,6 +1559,25 @@ func TestAMemoryFilterSaysWhoTheMemoriesAreAboutAndWhatNarrowsThem(t *testing.T)
 	}
 }
 
+func TestAMemoryFilterWithAnEmptyUserLeavesMemoryOff(t *testing.T) {
+	for name, filter := range map[string]map[string]string{
+		"no user":                   {"plan": "pro"},
+		"an empty user":             {"user_id": ""},
+		"an empty user and a label": {"user_id": "", "plan": "pro"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			memory := memoryOf(filter)
+
+			if memory.Enabled {
+				t.Error("memory is on with no user to remember for")
+			}
+			if memory.UserId != nil {
+				t.Errorf("the memories are about %q", *memory.UserId)
+			}
+		})
+	}
+}
+
 func TestAgentYAMLNamesTheHarnessAndSandboxTheConfigIsStoredWith(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "jean")
 	write(t, root, "agent.yaml", "name: jean\nharness: default\nsandbox: daytona\n")

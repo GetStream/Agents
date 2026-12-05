@@ -407,6 +407,7 @@ final class Agent
             }
             $narrowing[$key] = (string) $value;
         }
+        $userId = $userId === '' ? null : $userId;
         return new SessionMemory(enabled: $userId !== null, filter: $narrowing === [] ? null : $narrowing, userId: $userId);
     }
 

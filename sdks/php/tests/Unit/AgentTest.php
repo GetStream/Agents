@@ -74,6 +74,34 @@ final class AgentTest extends TestCase
         self::assertArrayNotHasKey('stt', $sent, 'what was not set is left to the config');
     }
 
+    /**
+     * @param array<string, string> $memoryFilter
+     * @param array<string, string>|null $narrowing
+     */
+    #[DataProvider('memoryFiltersNamingNoUser')]
+    public function testAMemoryFilterNamingNoUserLeavesMemoryOff(array $memoryFilter, ?array $narrowing): void
+    {
+        $this->router->answer('GET', '/v1/agents/configs', 200, [Rows::config('cfg_9', 'support')]);
+        $agent = new Agent(config: 'support', memoryFilter: $memoryFilter, client: $this->router->client());
+
+        $agent->chat();
+
+        $memory = $this->router->to('POST', '/v1/agents/sessions')[0]->json()['memory'];
+        self::assertFalse($memory['enabled']);
+        self::assertArrayNotHasKey('user_id', $memory);
+        self::assertSame($narrowing, $memory['filter'] ?? null);
+    }
+
+    /** @return array<string, array{array<string, string>, array<string, string>|null}> */
+    public static function memoryFiltersNamingNoUser(): array
+    {
+        return [
+            'no user' => [['plan' => 'pro'], ['plan' => 'pro']],
+            'an empty user' => [['user_id' => ''], null],
+            'an empty user and a label' => [['user_id' => '', 'plan' => 'pro'], ['plan' => 'pro']],
+        ];
+    }
+
     public function testSyncWritesTheHarnessOntoTheConfig(): void
     {
         $this->router->answer('POST', '/v1/agents/sync', 200, ['unchanged' => false, 'config' => Rows::config('cfg_1', 'jean')]);

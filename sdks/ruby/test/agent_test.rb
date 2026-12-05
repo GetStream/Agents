@@ -339,6 +339,24 @@ class TestAgent < LocalRouterTest
     assert_empty @router.seen(:delete, "/v1/agents/sessions/sess_9")
   end
 
+  def test_a_memory_filter_that_names_no_user_leaves_memory_off
+    serve_session
+
+    [[{ plan: "pro" }, { "plan" => "pro" }], [{ user_id: "" }, nil], [{ user_id: "", plan: "pro" }, { "plan" => "pro" }]]
+      .each do |filter, narrowing|
+      agent(memory_filter: filter).chat { nil }
+
+      memory = session_request["memory"]
+      assert_equal false, memory["enabled"], filter.inspect
+      refute memory.key?("user_id"), filter.inspect
+      if narrowing.nil?
+        refute memory.key?("filter"), filter.inspect
+      else
+        assert_equal narrowing, memory["filter"], filter.inspect
+      end
+    end
+  end
+
   def test_chat_holds_the_conversation_in_writing
     serve_session
 

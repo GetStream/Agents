@@ -326,7 +326,8 @@ module GetStream
         return nil if @memory_filter.nil? || @memory_filter.empty?
 
         narrowing = @memory_filter.except(USER_KEY)
-        { enabled: @memory_filter.key?(USER_KEY), user_id: @memory_filter[USER_KEY],
+        user = @memory_filter[USER_KEY].to_s
+        { enabled: !user.empty?, user_id: (user unless user.empty?),
           filter: (narrowing unless narrowing.empty?) }.compact
       end
 
