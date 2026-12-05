@@ -199,6 +199,19 @@ func (s *SessionOwnershipSuite) TestADeviceNamingTheAgentsIdentityIsRefusedWhenT
 	}
 }
 
+// The Swift SDK v0.7.1 sends the default user_id and user_name on every new session. A device that sends exactly
+// those gets the config's identity, as if it had sent neither.
+func (s *SessionOwnershipSuite) TestADeviceSendingTheDefaultAgentIdentityGetsTheConfigs() {
+	name, identity := s.identifiedConfig()
+	for _, device := range []*testClient{s.data.createUser(), s.data.createGuest(), s.data.createAnonymous()} {
+		opened := device.createSession(CreateSessionRequest{Agent: &name,
+			UserId: pointerTo(session.DefaultUserID), UserName: pointerTo(session.DefaultUserName)})
+
+		s.Equal(identity.UserId, opened.UserId, string(device.kind))
+		s.Equal(identity.UserName, s.agentNameOf(opened), string(device.kind))
+	}
+}
+
 // The config decides only what the request leaves to it: a backend's own identity wins. The
 // defaults name nobody, so a backend that sends them gets the config's identity.
 func (s *SessionOwnershipSuite) TestWhatASessionRequestNamesWinsOverTheConfigsIdentity() {

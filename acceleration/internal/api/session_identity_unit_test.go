@@ -28,9 +28,8 @@ func deviceAsking(kind auth.Kind, userID string) context.Context {
 func refusedAlike(t *testing.T, ctx context.Context, body string) APIError {
 	t.Helper()
 	status, answered := sessionCreatedAs(t, ctx, body)
-	var request CreateSessionRequest
-	require.NoError(t, json.Unmarshal([]byte(body), &request))
-	failure, refused := refuseSessionRequest(ctx, request)
+	_, failure, refused, malformed := decodeSocketSession(ctx, json.RawMessage(body))
+	require.False(t, malformed, body)
 	if !refused {
 		require.Equal(t, apierr.ErrNoSessions.Code, answered.Error.Code, "only the socket let %s through", body)
 		return APIError{}
@@ -53,14 +52,29 @@ func TestADeviceMayNotNameWhoTheAgentIs(t *testing.T) {
 	}
 }
 
-// A device that sends the defaults is refused as well, and the answer names every field it sent.
-func TestADeviceSendingTheDefaultAgentIdentityIsToldOfEachField(t *testing.T) {
+// A device that names who the agent is in several fields is told of each of them.
+func TestADeviceNamingTheAgentInSeveralFieldsIsToldOfEachField(t *testing.T) {
 	failure := refusedAlike(t, deviceAsking(auth.KindAuthenticated, "alice"),
-		`{"user_id":"`+session.DefaultUserID+`","user_name":"`+session.DefaultUserName+`","agent_id":""}`)
+		`{"user_id":"alice","user_name":"Your Bank","agent_id":"support"}`)
 
 	require.Equal(t, codeServerSideOnly, failure.Code)
 	require.Equal(t, deviceRefusal("agent_id").Message+"; "+deviceRefusal("user_id").Message+"; "+
 		deviceRefusal("user_name").Message, failure.Message)
+}
+
+// The Swift SDK v0.7.1 sends the default user_id and user_name on every new session, so a device that sends
+// exactly those is let through. Any other value, and agent_id even when empty, is still refused.
+func TestADeviceSendingTheDefaultAgentIdentityIsLetThrough(t *testing.T) {
+	for _, kind := range []auth.Kind{auth.KindAuthenticated, auth.KindGuest, auth.KindAnonymous} {
+		ctx := deviceAsking(kind, "alice")
+		require.Zero(t, refusedAlike(t, ctx, `{"user_id":"`+session.DefaultUserID+`","user_name":"`+session.DefaultUserName+`"}`), kind)
+		require.Equal(t, deviceRefusal("user_name"),
+			refusedAlike(t, ctx, `{"user_id":"`+session.DefaultUserID+`","user_name":"Other"}`), kind)
+		require.Equal(t, deviceRefusal("user_id"),
+			refusedAlike(t, ctx, `{"user_id":"other","user_name":"`+session.DefaultUserName+`"}`), kind)
+		require.Equal(t, deviceRefusal("agent_id"),
+			refusedAlike(t, ctx, `{"user_id":"`+session.DefaultUserID+`","agent_id":""}`), kind)
+	}
 }
 
 func TestABackendNamesAnyAgentIdentity(t *testing.T) {

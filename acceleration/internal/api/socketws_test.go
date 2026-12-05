@@ -16,6 +16,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	sessionpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 )
 
 // SocketSessionSuite covers the socket a voice conversation is held over when there is no
@@ -293,6 +294,17 @@ func (s *SocketSessionSuite) TestADeviceMayNotHandTheSocketAnAgentIdentity() {
 		s.Run("user_name/"+string(device.kind), func() {
 			s.assertSocketRefuses(device, map[string]any{"user_name": "Your Bank"}, deviceRefusal("user_name"))
 		})
+	}
+}
+
+// The Swift SDK v0.7.1 sends the default user_id and user_name on every new session, so the socket lets a device
+// send exactly those, as createSession does. Any other value is still refused.
+func (s *SocketSessionSuite) TestADeviceSendingTheDefaultAgentIdentityOpensASocketSession() {
+	for _, device := range []*testClient{s.client, s.guestClient, s.anonymousClient} {
+		answered := s.socketStartedWith(device, map[string]any{"user_id": session.DefaultUserID, "user_name": session.DefaultUserName})
+		s.Equal(session.DefaultUserID, answered["user_id"], string(device.kind))
+
+		s.assertSocketRefuses(device, map[string]any{"user_id": session.DefaultUserID, "user_name": "Other"}, deviceRefusal("user_name"))
 	}
 }
 
