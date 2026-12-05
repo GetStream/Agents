@@ -54,6 +54,14 @@ func (s *ReservedActingForSuite) TestNoTaskIsScheduledForAReservedUserID() {
 	s.Contains(failure, "may not start with !")
 }
 
+func (s *ReservedActingForSuite) TestNoRunIsStartedForAReservedUserID() {
+	status, failure := s.reserved().failure(http.MethodPost, "/v1/agents/runs",
+		CreateRunRequest{ConfigId: s.utils.uuid(), Input: "hi"})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Contains(failure, "may not start with !")
+}
+
 func (s *ReservedActingForSuite) TestNoConnectionIsCreatedForAReservedUserID() {
 	status, failure := s.reserved().failure(http.MethodPost, "/v1/agents/connections", appOwned("linear"))
 
