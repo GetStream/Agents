@@ -14,12 +14,14 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
 
-// maxClassifiedBody caps what of a 401's or a 403's body is read for Scheme.Classify, which
-// looks for an error member in it (RFC 6749 section 5.2, RFC 6750 section 3). It is the cap
+// MaxAnswerBytes caps what of a provider's answer the router reads to look at it: a 401's or a
+// 403's body for Scheme.Classify, which looks for an error member in it (RFC 6749 section 5.2,
+// RFC 6750 section 3), and the answer to a reply or a Graph request. It is the cap
 // oauth2code reads any token response with (maxResponseBytes in schemes/oauth2code/discovery.go), the
 // prototype's limit (internal/mcp/oauth.go:124 on codex/connector-support at cf62af0d). The
-// cap is a choice, not a measurement. The rest of the body stays readable for the caller.
-const maxClassifiedBody = 1 << 20
+// cap is a choice, not a measurement. Classify puts back what it read, so the caller still reads
+// the whole body.
+const MaxAnswerBytes = 1 << 20
 
 // maxDrainedBody is how much of a refused answer is read away before the request goes again,
 // so its connection can be reused. It is net/http's own limit for the body it drains before
@@ -318,10 +320,10 @@ func (c *credentialed) invalidate(request *http.Request, response *http.Response
 	return response, nil
 }
 
-// classify is the scheme's outcome for a 401 or a 403. It reads at most maxClassifiedBody of the
+// classify is the scheme's outcome for a 401 or a 403. It reads at most MaxAnswerBytes of the
 // body and puts what it read back in front of the rest, so the caller reads the whole body.
 func (c *credentialed) classify(response *http.Response) Outcome {
-	read, err := io.ReadAll(io.LimitReader(response.Body, maxClassifiedBody))
+	read, err := io.ReadAll(io.LimitReader(response.Body, MaxAnswerBytes))
 	response.Body = struct {
 		io.Reader
 		io.Closer

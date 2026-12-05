@@ -110,11 +110,6 @@ const sendTimeout = 20 * time.Second
 // message queued or unclaimed.
 const defaultQueueTimeout = 10 * time.Second
 
-// maxAnswerBytes caps what of a provider's answer to a reply is read, to check it was sent.
-// chat.postMessage answers the posted message (https://docs.slack.dev/reference/methods/chat.postMessage),
-// so 1 MiB is far over its size; the cap a 401's body is read with in core.Transports.
-const maxAnswerBytes = 1 << 20
-
 // episodeSources is the episode card source of each connector whose threads get a card in the
 // person's omni-channel (T41), and how the contact map keys the author of a message in the
 // provider unit. The manifest's channel block does not say what its threads are to the
@@ -1206,7 +1201,7 @@ func (b *Bridge) send(ctx context.Context, thread store.ChannelThread, out outle
 		return retryable{stack.Wrap(err)}
 	}
 	defer response.Body.Close() //nolint:errcheck // the answer has been read
-	answer, err := io.ReadAll(io.LimitReader(response.Body, maxAnswerBytes))
+	answer, err := io.ReadAll(io.LimitReader(response.Body, core.MaxAnswerBytes))
 	if err != nil {
 		return retryable{stack.Wrap(err)}
 	}

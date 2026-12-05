@@ -39,7 +39,8 @@ ReadRefusal(body)                           code, error_subcode, fbtrace_id; nev
   quotes an unparsable redirect `Location` in its text, and a token refresh inside the transport can
   return its own `*url.Error` with its URL. Check: `go test -run 'TestClientSuite/TestARequest' ./internal/metagraph`.
 - **One read is at most 10 pages, and one answer at most 1 MiB.** Every page is another request
-  with the token. 10 is our choice; 1 MiB is the cap `core.Transports` reads a refused answer with.
+  with the token. 10 is our choice. The 1 MiB is `core.MaxAnswerBytes`, the one cap that `core.Transports` and the
+  channel bridge read an answer with too.
 - **Meta's message stays out.** `ReadRefusal` keeps `code`, `error_subcode` and `fbtrace_id`. Meta's
   `message` and `error_data.details` can hold a person's text or a URL with a token, so no caller
   logs them or tells them to the model. An answer with no code (a gateway's page) is no refusal.

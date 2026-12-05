@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
 
@@ -34,10 +35,6 @@ const tokenParameter = "access_token"
 // maxPages bounds how many pages one read follows, since every page is another request with the
 // token. The bound of 10 is our choice.
 const maxPages = 10
-
-// maxAnswerBytes caps how much of one answer is read. 1 MiB is the cap core.Transports reads a
-// refused answer with, and far over the size of a page of templates.
-const maxAnswerBytes = 1 << 20
 
 // errMorePages is the error of a read that reached maxPages while Meta still named a next page.
 var errMorePages = fmt.Errorf("metagraph: Meta has more than %d pages for this read", maxPages)
@@ -58,7 +55,7 @@ func New(client *http.Client, timeout time.Duration) Client {
 	return Client{http: client, timeout: timeout}
 }
 
-// Answer is Meta's answer to one request. Body holds at most maxAnswerBytes of it, and the body of
+// Answer is Meta's answer to one request. Body holds at most core.MaxAnswerBytes of it, and the body of
 // Response is closed.
 type Answer struct {
 	Response *http.Response
@@ -167,7 +164,7 @@ func nextPage(answer []byte) (string, error) {
 	return link.String(), nil
 }
 
-// do sends one request to Meta and reads its answer, up to maxAnswerBytes. A failed request's
+// do sends one request to Meta and reads its answer, up to core.MaxAnswerBytes. A failed request's
 // error names the host alone: from the second page on, the URL is the paging.next Meta wrote, and
 // a token can be in it.
 func (c Client) do(ctx context.Context, method, target string, body []byte) (Answer, error) {
@@ -185,7 +182,7 @@ func (c Client) do(ctx context.Context, method, target string, body []byte) (Ans
 		return Answer{}, stack.Wrap(fmt.Errorf("metagraph: %s on %s: %w", method, request.URL.Host, requestFailure(err)))
 	}
 	defer response.Body.Close() //nolint:errcheck // the answer has been read
-	answer, err := io.ReadAll(io.LimitReader(response.Body, maxAnswerBytes))
+	answer, err := io.ReadAll(io.LimitReader(response.Body, core.MaxAnswerBytes))
 	if err != nil {
 		return Answer{}, stack.Wrap(err)
 	}
