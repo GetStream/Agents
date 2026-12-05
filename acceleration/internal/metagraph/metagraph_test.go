@@ -88,6 +88,23 @@ func (s *ClientSuite) TestARequestThatFailsNamesOnlyTheHost() {
 	s.Contains(err.Error(), strings.TrimPrefix(badLocation.URL, "http://"))
 }
 
+// A request that fails names no path or query. From the second page on the URL is the paging.next
+// Meta wrote, and its query can hold a token. Defect caught: the error names request.URL, not
+// request.URL.Host, so a page-2 URL with its query reaches the error, the log and the tool result.
+func (s *ClientSuite) TestAFailedRequestNamesNoPathOrQuery() {
+	badLocation := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "https://other.example/%zz")
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer badLocation.Close()
+
+	_, err := New(http.DefaultClient, time.Minute).do(s.T().Context(), http.MethodGet, badLocation.URL+"/synthetic-path?after=synthetic-cursor", nil)
+
+	s.Require().Error(err)
+	s.NotContains(err.Error(), "synthetic-path")
+	s.NotContains(err.Error(), "synthetic-cursor")
+}
+
 // A request whose transport fails with a *url.Error of a request of its own, such as a token
 // refresh, does not name that request's URL. Defect caught: the inner *url.Error kept as a
 // net.Error, with a URL that can hold a token.
