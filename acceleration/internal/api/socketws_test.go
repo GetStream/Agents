@@ -452,8 +452,8 @@ func (s *SocketSessionSuite) TestTheSocketTakesNoCall() {
 	s.Equal(errSocketCall.Message, refused["error"])
 }
 
-// A backend's start frame that names a call is told first that the socket takes no call, whatever else is wrong
-// with it: a caller who fixed the other faults would only then learn that the call cannot be sent at all.
+// A backend's start frame that names a call is told that the socket takes no call before any rule of Validate
+// runs: a caller who fixed the other faults would only then learn that the call cannot be sent at all.
 func (s *SocketSessionSuite) TestACallIsRefusedBeforeTheOtherFaultsOfAStartFrame() {
 	call := map[string]any{"type": "default", "id": s.utils.uuid()}
 	for name, session := range map[string]map[string]any{
@@ -467,6 +467,21 @@ func (s *SocketSessionSuite) TestACallIsRefusedBeforeTheOtherFaultsOfAStartFrame
 			s.assertSocketCallRefused(s.serverClient, session)
 		})
 	}
+}
+
+// The schema check runs before the call is looked at, so a call whose id is empty is answered as a schema failure,
+// not with errSocketCall.
+func (s *SocketSessionSuite) TestTheSchemaIsCheckedBeforeACallIsRefused() {
+	connection := s.serverClient.opens("/v1/agents/socket")
+	s.Require().NoError(connection.WriteJSON(map[string]any{
+		"type": "start", "session": map[string]any{"call": map[string]any{"type": "default", "id": ""}},
+	}))
+
+	refused := s.readFrame(connection)
+
+	s.Equal("error", refused["type"])
+	s.NotEqual(errSocketCall.Code, refused["code"], "the socket answered %v", refused)
+	s.Equal("validation_failed", refused["code"])
 }
 
 // A backend acting for a user id Stream keeps for itself is refused before any field rule runs, but a call in its

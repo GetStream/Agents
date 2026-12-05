@@ -89,8 +89,8 @@ func decodeSocketSession(ctx context.Context, raw json.RawMessage) (req CreateSe
 
 // refuseSessionRequest refuses the socket's first frame the way POST /v1/agents/sessions refuses
 // its body: fields only a backend may send first, then Validate. The socket carries its own audio
-// and joins no Stream call, so a call is refused with errSocketCall before Validate, whatever else
-// is wrong with the frame.
+// and joins no Stream call, so a call is refused with errSocketCall after the schema check and
+// before every rule of Validate.
 func refuseSessionRequest(ctx context.Context, request CreateSessionRequest) (APIError, bool) {
 	if failure, refused := serverside.Refuse(ctx, &request); refused {
 		return failure, true
