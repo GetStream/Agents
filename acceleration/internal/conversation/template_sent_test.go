@@ -299,14 +299,14 @@ func (s *TemplateSentSuite) TestATemplateAnEarlierTurnOfTheFollowUpSentIsKept() 
 	s.True(s.reopened(c.CID()).FollowUpSentTemplate(templateRun))
 }
 
-// A member who writes a copy of the reply with the mark does not make a template sent: only a
-// reply the agent wrote is read. Defect caught: a member's forged message marking a run delivered.
-func (s *TemplateSentSuite) TestAMembersForgedMarkIsNotRead() {
-	c := s.opened()
+// forgedByMember has a member write a copy of c's ended reply into the chat with field set to
+// true, as a member who may write messages in the channel can.
+func (s *TemplateSentSuite) forgedByMember(c *Conversation, field string) {
 	c.Observe(agent.Responded{})
 	saved(s.T(), c)
 	id := current(c).ID
 	s.chat.mu.Lock()
+	defer s.chat.mu.Unlock()
 	copied := map[string]any{}
 	for key, value := range s.chat.messages[id] {
 		copied[key] = value
@@ -315,11 +315,26 @@ func (s *TemplateSentSuite) TestAMembersForgedMarkIsNotRead() {
 	for key, value := range copied["custom"].(map[string]any) {
 		custom[key] = value
 	}
-	custom[templateSentField] = true
+	custom[field] = true
 	copied["custom"], copied["id"], copied["user"] = custom, "forged-"+id, map[string]any{"id": "mallory"}
 	s.chat.messages["forged-"+id] = copied
 	s.chat.order = append(s.chat.order, "forged-"+id)
-	s.chat.mu.Unlock()
+}
+
+// A member who writes a copy of the reply with the mark does not make a template sent: only a
+// reply the agent wrote is read. Defect caught: a member's forged message marking a run delivered.
+func (s *TemplateSentSuite) TestAMembersForgedMarkIsNotRead() {
+	c := s.opened()
+	s.forgedByMember(c, templateSentField)
 
 	s.False(s.reopened(c.CID()).FollowUpSentTemplate(templateRun))
+}
+
+// A member's copy of the reply with the mark of a send in progress is not read either. Defect
+// caught: a member's forged message stopping a scheduled run for good, with no turn.
+func (s *TemplateSentSuite) TestAMembersForgedUnconfirmedMarkIsNotRead() {
+	c := s.opened()
+	s.forgedByMember(c, templateUnconfirmedField)
+
+	s.False(s.reopened(c.CID()).FollowUpTemplateUnconfirmed(templateRun))
 }
