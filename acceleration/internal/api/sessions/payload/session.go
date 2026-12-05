@@ -12,11 +12,11 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/fielderr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reservedid"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/returnurl"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/validation/field"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/memory"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/scheduling"
@@ -39,7 +39,7 @@ type CreateSessionInput struct {
 
 // Validate forwards body validation to CreateSessionRequest, scoping field paths under "body".
 func (in *CreateSessionInput) Validate(ctx context.Context) error {
-	return fielderr.Prefix("body", in.Body.Validate(ctx))
+	return field.Prefix("body", in.Body.Validate(ctx))
 }
 
 // CreateSessionOutput is the createSession response.
@@ -118,11 +118,11 @@ func (r *CreateSessionRequest) Validate(ctx context.Context) error {
 // lists them first: Validate passes the call's, and the session socket passes none because it
 // takes no call. serverside.Refuse runs before Check, so a device that sends a server-side field
 // gets a 403 before any field rule runs.
-func (r *CreateSessionRequest) Check(ctx context.Context, extra ...*fielderr.Error) error {
+func (r *CreateSessionRequest) Check(ctx context.Context, extra ...*field.Error) error {
 	if err := r.refuseCaller(ctx); err != nil {
 		return err
 	}
-	found := append(fielderr.List(extra...), r.validateFields(ctx)...)
+	found := append(field.List(extra...), r.validateFields(ctx)...)
 	if len(found) > 0 {
 		return found
 	}
@@ -176,24 +176,24 @@ func (r *CreateSessionRequest) DropSwiftV071Defaults() {
 }
 
 // validateFields lists every field of the request that is wrong.
-func (r *CreateSessionRequest) validateFields(ctx context.Context) fielderr.Errors {
-	var errs fielderr.Errors
+func (r *CreateSessionRequest) validateFields(ctx context.Context) field.Errors {
+	var errs field.Errors
 	// The same rules as createAuthorization's, since it is the same attempt that seals it.
 	if returnURL := schema.Value(r.ReturnUrl); returnURL != "" {
 		if err := returnurl.Check(returnURL); err != nil {
-			errs = append(errs, *fielderr.Invalid("return_url", err.Error(), nil))
+			errs = append(errs, *field.Invalid("return_url", err.Error(), nil))
 		}
 	}
 	if plan := r.Phone; plan != nil && plan.Voicemail != nil &&
 		plan.Voicemail.Action == VoicemailActionLeaveMessage && strings.TrimSpace(schema.Value(plan.Voicemail.Message)) == "" {
-		errs = append(errs, *fielderr.Invalid("phone.voicemail.message", "is required to leave a message", nil))
+		errs = append(errs, *field.Invalid("phone.voicemail.message", "is required to leave a message", nil))
 	}
 	if team := r.Team; team != nil {
 		if err := usage.CheckTeam(*team); err != nil {
-			errs = append(errs, *fielderr.Invalid(teamField,
+			errs = append(errs, *field.Invalid(teamField,
 				fmt.Sprintf("is not 1 to %d letters, digits, _ . and -", usage.MaxTeamLength), *team))
 		} else if signed := routing.AttributionFrom(ctx).Team(); signed != "" && signed != *team {
-			errs = append(errs, *fielderr.Invalid(teamField,
+			errs = append(errs, *field.Invalid(teamField,
 				fmt.Sprintf("is not the team %q the token was signed for, which the session is counted under", signed), *team))
 		}
 	}
@@ -209,7 +209,7 @@ func (r *CreateSessionRequest) validateFields(ctx context.Context) fielderr.Erro
 	if r.Memory != nil && r.Memory.Filter != nil {
 		for _, label := range slices.Sorted(maps.Keys(*r.Memory.Filter)) {
 			if memory.Reserved(label) {
-				errs = append(errs, *fielderr.Invalid("memory.filter", "may not name "+label+", which the router writes", nil))
+				errs = append(errs, *field.Invalid("memory.filter", "may not name "+label+", which the router writes", nil))
 			}
 		}
 	}
@@ -222,7 +222,7 @@ func (r *CreateSessionRequest) validateFields(ctx context.Context) fielderr.Erro
 // validateCall reports what is wrong with the call in a backend's request. Only POST
 // /v1/agents/sessions runs it: the session socket takes no call and answers one with
 // errSocketCall.
-func (r *CreateSessionRequest) validateCall() *fielderr.Error {
+func (r *CreateSessionRequest) validateCall() *field.Error {
 	if r.Call == nil {
 		return nil
 	}
@@ -235,7 +235,7 @@ func (r *CreateSessionRequest) validateCall() *fielderr.Error {
 	default:
 		return nil
 	}
-	return fielderr.Invalid("call", msg, nil)
+	return field.Invalid("call", msg, nil)
 }
 
 // callAgentID is the call id a voice session is keyed under as its agent id, when it names no

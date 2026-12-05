@@ -9,10 +9,10 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/fielderr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/humabind"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/serverside"
 	sessionpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/validation/field"
 )
 
 // How the router validates what a request sends, in the order a request meets it:
@@ -25,7 +25,7 @@ import (
 //     a 403 server_side_only, before input rules run.
 //   - A rule a tag cannot say, such as two fields that exclude each other or a value that
 //     has to parse, is Validate(context.Context) error on the request type (inputValidator),
-//     returning fielderr.Errors (answered as 400 validation_failed) or an apierr.APIError
+//     returning field.Errors (answered as 400 validation_failed) or an apierr.APIError
 //     when the refusal needs its own status or code.
 //
 // Legacy operations still in package api may implement huma.ResolverWithPath directly;
@@ -62,7 +62,7 @@ func validateServerSideFields(ctx context.Context, input any) error {
 	return nil
 }
 
-// validateInput runs a request's transport-free Validate method and turns fielderr.Errors into
+// validateInput runs a request's transport-free Validate method and turns field.Errors into
 // a 400 validation_failed envelope. Any other error (such as an apierr.APIError with its own
 // status or code) is returned as is.
 func validateInput(ctx context.Context, input any) error {
@@ -74,12 +74,12 @@ func validateInput(ctx context.Context, input any) error {
 }
 
 // validationError turns an error returned by Validate or Check into an APIError when it is
-// fielderr.Errors, leaving an APIError (or nil) unchanged.
+// field.Errors, leaving an APIError (or nil) unchanged.
 func validationError(err error) error {
 	if err == nil {
 		return nil
 	}
-	if errs, ok := errors.AsType[fielderr.Errors](err); ok {
+	if errs, ok := errors.AsType[field.Errors](err); ok {
 		return apierr.ValidationFailed(errs.Error())
 	}
 	return err
@@ -99,10 +99,10 @@ func validationRefusal(problems []error) APIError {
 }
 
 // invalid is a Huma-shaped field refusal for legacy Resolve methods still in package api.
-func invalid(prefix *huma.PathBuffer, field, message string, value any) *huma.ErrorDetail {
+func invalid(prefix *huma.PathBuffer, name, message string, value any) *huma.ErrorDetail {
 	location := prefix.String()
-	if field != "" {
-		location = prefix.With(field)
+	if name != "" {
+		location = prefix.With(name)
 	}
 	return &huma.ErrorDetail{Message: message, Location: location, Value: value}
 }
@@ -119,11 +119,11 @@ func problems(details ...*huma.ErrorDetail) []error {
 }
 
 // blankProblem refuses a required text that is empty or only spaces, for legacy Resolve methods.
-func blankProblem(prefix *huma.PathBuffer, field, text, message string) *huma.ErrorDetail {
+func blankProblem(prefix *huma.PathBuffer, name, text, message string) *huma.ErrorDetail {
 	if strings.TrimSpace(text) != "" {
 		return nil
 	}
-	return invalid(prefix, field, message, nil)
+	return invalid(prefix, name, message, nil)
 }
 
 // topLevelModelProblem refuses a model named beside the options rather than in them. The
@@ -146,9 +146,9 @@ func tagsProblem(prefix *huma.PathBuffer, sent *map[string]string) *huma.ErrorDe
 
 // problemOf is a refusal a domain package's validation made of the request as a whole, or of
 // the field when it names one, and nil when err is nil.
-func problemOf(prefix *huma.PathBuffer, field string, err error) *huma.ErrorDetail {
+func problemOf(prefix *huma.PathBuffer, name string, err error) *huma.ErrorDetail {
 	if err == nil {
 		return nil
 	}
-	return invalid(prefix, field, err.Error(), nil)
+	return invalid(prefix, name, err.Error(), nil)
 }

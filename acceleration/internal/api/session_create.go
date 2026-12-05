@@ -11,9 +11,9 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/callapp"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/fielderr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/serverside"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/controller"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/validation/field"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 )
 
@@ -94,7 +94,7 @@ func refuseSessionRequest(ctx context.Context, request CreateSessionRequest) (AP
 	if failure, refused := serverside.Refuse(ctx, &request); refused {
 		return failure, true
 	}
-	if err := validationError(fielderr.Prefix("body", request.Check(ctx))); err != nil {
+	if err := validationError(field.Prefix("body", request.Check(ctx))); err != nil {
 		if failure, ok := errors.AsType[APIError](err); ok {
 			return failure, true
 		}
