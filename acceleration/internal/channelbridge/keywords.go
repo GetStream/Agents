@@ -68,10 +68,16 @@ var (
 // like any other answer to the template. Typed text is a keyword only when it is nothing else.
 func keywordsOf(message core.InboundMessage) (stop, start, help bool) {
 	word := keywordOf(message.Text)
-	if tap := episodeSources[message.ConnectorID].tap; tap != nil && tap(message) {
+	if isTap(message) {
 		return tapOptsOut(word), false, false
 	}
 	return slices.Contains(stopWords, word), slices.Contains(startWords, word), slices.Contains(helpWords, word)
+}
+
+// isTap is whether a message is a tap on a template's button, on a connector that has taps.
+func isTap(message core.InboundMessage) bool {
+	tap := episodeSources[message.ConnectorID].tap
+	return tap != nil && tap(message)
 }
 
 // tapOptsOut is whether a button's label, read by keywordOf, opts the person out: it starts with
@@ -205,8 +211,8 @@ func (b *Bridge) keyword(ctx context.Context, thread store.ChannelThread, queued
 	return true, nil
 }
 
-// optOutDropped records the opt-out of each message take dropped that opts out, as keyword records it for a queued one.
-// A tap on «Stop promotions» on a line without a waba_id is one: the line takes no taps, but the person still asked to
+// optOutDropped records the opt-out of each tap take dropped that opts out, as keyword records it for a queued one,
+// such as a tap on «Stop promotions» on a line without a waba_id: the line takes no taps, but the person still asked to
 // stop, and Meta's policy asks a business to respect that. Without the record, the dropped tap would open the 24-hour
 // window (markInbound), and the backend's next follow-up would reach the person as free text. The bridge sends no
 // confirmation here, because the tap answers a template the customer's own backend sent, and the customer's
@@ -219,7 +225,9 @@ func (b *Bridge) keyword(ctx context.Context, thread store.ChannelThread, queued
 // again. The claim is kept under droppedLine, a key no line of internal/channels has.
 func (b *Bridge) optOutDropped(ctx context.Context, app store.ConnectorOAuthClient, dropped []core.InboundMessage) error {
 	for _, message := range dropped {
-		if !optsOut(message) {
+		// Only a tap: a message dropped for another reason, such as a photo captioned «STOP» on a revision that reads no
+		// captions, records nothing.
+		if !isTap(message) || !optsOut(message) {
 			continue
 		}
 		optOut := episodeSources[message.ConnectorID].optOut(app.CustomerID, message.AuthorID)

@@ -1002,6 +1002,28 @@ func (s *WhatsAppChannelSuite) TestAStopTapWhoseOptOutCannotBeRecordedIsDelivere
 	s.ErrorIs(s.followUp(channel), channelbridge.ErrOptedOut)
 }
 
+// The control: a message dropped for another reason than being a tap records no opt-out, even when it is a stop
+// word, and the follow-up after it goes out, as before this change. A revision 1 connection drops a captioned photo
+// or video, since it reads no captions. Defect caught: a photo captioned «STOP» or a video captioned «Cancel» on such
+// a line opts the person out, which neither the line nor the ticket asked for.
+func (s *WhatsAppChannelSuite) TestADroppedMessageThatIsNoTapRecordsNoOptOut() {
+	s.pinToRevision1()
+	for _, kind := range []string{"image", "video"} {
+		for _, caption := range []string{"STOP", "Cancel"} {
+			s.Run(kind+" "+caption, func() {
+				person, channel := s.wroteADayAgo(s.unit)
+				sent := len(s.meta.sent())
+
+				s.Require().Equal(http.StatusOK, s.deliver(s.delivery(s.unit, s.captioned(person, kind, caption))))
+
+				s.Require().NoError(s.followUp(channel))
+				s.Equal("Your appointment is confirmed", s.took(sent + 1)[sent].text)
+				s.Zero(s.liveOptOuts("+" + person))
+			})
+		}
+	}
+}
+
 // A dropped Stop tap is recorded once, by its message id. Meta delivers it again after a 500, and anyone the customer
 // forwards the signed body to can send it again. Defect caught: a person who tapped stop and then typed START is opted
 // out again by the second delivery of the same tap, and stops getting the replies they asked for.

@@ -413,7 +413,7 @@ func (b *Bridge) Close() {
 //
 // unread holds the messages of the event that the manifest does not read (core.VerifiedEvent.Unread). The person still
 // wrote each of them. take also drops some messages for their kind, such as a tap on a line that reads no taps. Deliver
-// records the opt-out of each dropped message that opts out (optOutDropped), then the window of all these messages in
+// records the opt-out of each dropped tap that opts out (optOutDropped), then the window of all these messages in
 // one statement (markInbound), after every message is taken. It waits because Meta batches several people into one
 // delivery, and a store failure on one person's record must not stop another person's message from being queued. The
 // error then reaches the endpoint, so the provider delivers the event again.
