@@ -47,6 +47,17 @@ func (s *SessionCreateSuite) TestASessionIsHeldByTheIdTheDeviceChose() {
 	s.Equal(id, s.client.getSession(id).Id)
 }
 
+func (s *SessionCreateSuite) TestACallsErrorIsListedBeforeTheOtherFieldErrors() {
+	request := textSession(nil)
+	request.Call = &SessionCall{Type: "default", Id: "probe-call"}
+	request.ReturnUrl = pointerTo("http://example.com/done")
+	status, payload := s.serverClient.call(http.MethodPost, "/v1/agents/sessions", request)
+	s.Equal(http.StatusBadRequest, status)
+	s.Require().Contains(string(payload), "body.call")
+	s.Require().Contains(string(payload), "body.return_url")
+	s.Less(strings.Index(string(payload), "body.call"), strings.Index(string(payload), "body.return_url"), string(payload))
+}
+
 // A router that only routes models would answer with its own failure, since it has no session manager to ask.
 func (s *SessionCreateSuite) TestARouterThatRunsNoSessionsSaysSo() {
 	modelsOnly, _, _ := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler), func(o *Options) { o.Sessions = nil })
