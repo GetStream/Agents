@@ -76,7 +76,7 @@ func (s *Server) deliverOnThread(ctx context.Context, delivery scheduledDelivery
 	if thread.CustomerID != delivery.CustomerID || person != delivery.UserID {
 		return "", "", undeliveredFinally(scheduling.ReasonThreadGone, errors.New("the task's thread is not its user's thread"))
 	}
-	templateOnly, config, err := s.threadTemplateOnly(ctx, delivery, thread)
+	templateOnly, err := s.threadTemplateOnly(ctx, delivery, thread)
 	if err != nil {
 		return "", "", threadUnreachable(err)
 	}
@@ -97,7 +97,7 @@ func (s *Server) deliverOnThread(ctx context.Context, delivery scheduledDelivery
 	// A thread's turn has a turn's budget, which its lease outlasts (threadTurnLease).
 	turn, cancelTurn := context.WithTimeout(ctx, askTimeout)
 	defer cancelTurn()
-	found, opened, err := s.taskThreadSession(turn, delivery, thread, config)
+	found, opened, err := s.taskThreadSession(turn, delivery, thread)
 	if err != nil {
 		return "", "", unpaid(err)
 	}
@@ -206,31 +206,23 @@ func templateWentOut(found *session.Session, id string) (wentOut bool, err error
 // returns the reason nothing does. Reachable reads the config only past the window, and only on a
 // line that can send templates, to get the templates its binding lists. A final reason is
 // returned before that read, so it holds even if the task's config was deleted. A deleted config
-// lists no templates. The config read is returned, nil when there was none, so the session opened
-// for the turn does not read it again.
-func (s *Server) threadTemplateOnly(ctx context.Context, delivery scheduledDelivery, thread store.ChannelThread) (bool, *store.AgentConfig, error) {
-	var read *store.AgentConfig
-	templateOnly, err := s.channelBridge.Reachable(ctx, thread, func(ctx context.Context) ([]store.ConnectorBinding, error) {
+// lists no templates.
+func (s *Server) threadTemplateOnly(ctx context.Context, delivery scheduledDelivery, thread store.ChannelThread) (bool, error) {
+	return s.channelBridge.Reachable(ctx, thread, func(ctx context.Context) ([]store.ConnectorBinding, error) {
 		config, err := s.store.AgentConfigs.Get(ctx, delivery.CustomerID, delivery.ConfigID)
 		if errors.Is(err, store.ErrNoAgentConfig) {
 			return nil, nil
 		}
-		if err != nil {
-			return nil, err
-		}
-		read = &config
-		return config.Connectors, nil
+		return config.Connectors, err
 	})
-	return templateOnly, read, err
 }
 
 // taskThreadSession is the session a task's occurrence is carried out in on its thread: one a
 // caller opened on the channel and keeps, or one opened for the turn on the task's config,
 // answering the task's user as the thread's person, so the turn reaches their tasks (it sets
-// no run going: session.armedByTask). config is the task's config when the delivery read it
-// already, and nil otherwise.
+// no run going: session.armedByTask).
 // opened says the delivery opened it, and so closes it.
-func (s *Server) taskThreadSession(ctx context.Context, delivery scheduledDelivery, thread store.ChannelThread, config *store.AgentConfig) (*session.Session, bool, error) {
+func (s *Server) taskThreadSession(ctx context.Context, delivery scheduledDelivery, thread store.ChannelThread) (*session.Session, bool, error) {
 	cid := chatlog.ChannelType + ":" + thread.ChannelID
 	// Only the thread's customer opens a session on its channel today (threadConversation);
 	// the filter keeps another customer's session off the task should that ever change.
@@ -240,14 +232,11 @@ func (s *Server) taskThreadSession(ctx context.Context, delivery scheduledDelive
 	if running {
 		return found, false, nil
 	}
-	if config == nil {
-		read, err := s.store.AgentConfigs.Get(ctx, delivery.CustomerID, delivery.ConfigID)
-		if err != nil {
-			return nil, false, err
-		}
-		config = &read
+	config, err := s.store.AgentConfigs.Get(ctx, delivery.CustomerID, delivery.ConfigID)
+	if err != nil {
+		return nil, false, err
 	}
-	spec := threadSpec(*config, thread)
+	spec := threadSpec(config, thread)
 	spec.ThreadPerson, spec.ThreadChannel, spec.ThreadDelivery = delivery.UserID, thread.ChannelID, personalThreads[thread.ConnectorID]
 	spec.Attribution = delivery.attribution()
 	created, err := s.sessions.Create(conversation.RouterOpensThread(ctx, cid), spec)

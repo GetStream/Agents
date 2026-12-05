@@ -247,3 +247,36 @@ func (s *WhatsAppChannelSuite) TestATaskPastTheWindowWhoseSessionHasAWorkersTool
 	s.Equal(before, s.scheduledTurns(), "no turn ran")
 	s.Empty(s.templatesSent())
 }
+
+// The backend removes the line's templates from the config's binding while a task waits for the
+// thread's turn. The session opened after the wait reads the config as it is then, so the task
+// sends no template and runs no turn. Defect caught: the config read before the wait opening the
+// session, so a template the binding no longer lists is sent.
+func (s *WhatsAppChannelSuite) TestATemplateRemovedWhileTheTaskWaitsForTheThreadIsNotSent() {
+	task, channel := s.templateTask(s.digits(), "16505551234", confirmationTemplate)
+	s.pastTheWindow(channel)
+	s.planTool("send_whatsapp_template", orderCall(orderVariables))
+	taken, err := s.takeThreadTurn(channel, "another-router")
+	s.Require().NoError(err)
+	s.Require().True(taken)
+	run := s.manualRun(task)
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.deliverRun(task, run)
+		done <- err
+	}()
+	s.Never(func() bool { return s.scheduledTurns() > 0 }, dropped, 20*time.Millisecond, "the task ran in another router's turn")
+
+	s.config.Connectors[0].Templates = nil
+	s.Require().NoError(s.store.AgentConfigs.Update(context.Background(), &s.config))
+	s.releaseThreadTurn(channel, "another-router")
+
+	select {
+	case err = <-done:
+		s.Require().Error(err)
+	case <-time.After(deliveryWait):
+		s.FailNow("the delivery never ended")
+	}
+	s.Empty(s.templatesSent(), "a template the config no longer lists was sent")
+	s.Zero(s.scheduledTurns(), "a turn ran that could reach nobody")
+}
