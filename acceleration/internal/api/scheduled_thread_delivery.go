@@ -204,7 +204,7 @@ func templateWentOut(found *session.Session, id string, templateOnly bool) (went
 			reason = scheduling.ReasonOutsideWindow
 		}
 		return false, undeliveredFinally(reason,
-			errors.New("the turn was cut off after a template send whose outcome is not known, so it does not run again"))
+			errors.New("the turn was cut off after a template send with an unknown outcome, so the run is not retried"))
 	}
 	return false, nil
 }

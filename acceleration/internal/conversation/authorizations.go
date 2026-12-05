@@ -156,7 +156,7 @@ func (c *Conversation) MarkTemplateUnconfirmed(reply TemplateReply) error {
 	m := c.data.Current
 	if c.stopping || m == nil || m.ID != reply.message {
 		c.mu.Unlock()
-		return stack.Wrap(errors.New("conversation: the reply that was to send a template is no longer being written"))
+		return stack.Wrap(errors.New("conversation: the template send was not marked, because the reply it belongs to has ended or the conversation is stopping"))
 	}
 	m.templateTried, m.templateUnconfirmed = true, true
 	if record, ok := c.data.Commands[reply.command]; ok {
@@ -167,7 +167,7 @@ func (c *Conversation) MarkTemplateUnconfirmed(reply TemplateReply) error {
 	c.mu.Unlock()
 	if !c.flush() {
 		c.MarkTemplateNotSent(reply)
-		return stack.Wrap(errors.New("conversation: Stream did not take the mark of a template about to be sent"))
+		return stack.Wrap(errors.New("conversation: Stream did not save the mark, so the template was not sent"))
 	}
 	return nil
 }
