@@ -394,12 +394,12 @@ func (b *Bridge) metaRequest(ctx context.Context, client *http.Client, method, t
 // writes that header.
 func requestFailure(err error) error {
 	var failed *url.Error
-	if !errors.As(err, &failed) {
-		return err
+	if errors.As(err, &failed) {
+		err = failed.Err
 	}
 	var network net.Error
-	if errors.Is(failed.Err, context.Canceled) || errors.As(failed.Err, &network) {
-		return failed.Err
+	if errors.Is(err, context.Canceled) || errors.As(err, &network) {
+		return err
 	}
 	return errUnshownFailure
 }

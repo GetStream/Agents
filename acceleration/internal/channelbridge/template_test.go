@@ -2,9 +2,11 @@ package channelbridge
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -88,6 +90,58 @@ func (s *TemplateAnswersSuite) TestARequestThatFailsNamesOnlyTheHost() {
 	s.NotContains(err.Error(), "synthetic-marker")
 	s.NotContains(err.Error(), "other.example")
 	s.Contains(err.Error(), strings.TrimPrefix(badLocation.URL, "http://"))
+}
+
+// A media download whose redirect names a Location net/http cannot parse fails with the host
+// alone, as a template read does. Defect caught: the Location, which the provider writes and which
+// can hold a token, in the error that is logged.
+func (s *TemplateAnswersSuite) TestAMediaDownloadThatFailsNamesOnlyTheHost() {
+	badLocation := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "https://other.example/%zz?marker=synthetic-marker")
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer badLocation.Close()
+
+	_, err := get(s.T().Context(), http.DefaultClient, badLocation.URL+"/media?hash=b", 1024)
+
+	s.Require().Error(err)
+	s.NotContains(err.Error(), "synthetic-marker")
+	s.NotContains(err.Error(), "other.example")
+	s.Contains(err.Error(), strings.TrimPrefix(badLocation.URL, "http://"))
+}
+
+// A request that fails to connect, or whose context was cancelled, keeps that error, since it
+// names no URL. Defect caught: every failure replaced by one fixed text, so the log no longer says
+// whether Meta refused the connection or the session ended.
+func (s *TemplateAnswersSuite) TestARequestKeepsAConnectionOrContextError() {
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closed.Close()
+	_, _, err := (&Bridge{}).metaRequest(s.T().Context(), http.DefaultClient, http.MethodGet, closed.URL+"/page?after=b", nil)
+	var network net.Error
+	s.Require().ErrorAs(err, &network)
+	s.NotErrorIs(err, errUnshownFailure)
+
+	ctx, cancel := context.WithCancel(s.T().Context())
+	cancel()
+	_, _, err = (&Bridge{}).metaRequest(ctx, http.DefaultClient, http.MethodGet, closed.URL+"/page?after=b", nil)
+	s.ErrorIs(err, context.Canceled)
+}
+
+// Meta's refusals of one connection are logged once a minute for each step, and the model is told
+// each one. Defect caught: a warn on every session of a line whose token lacks a permission.
+func (s *TemplateAnswersSuite) TestMetasRefusalsOfOneConnectionAreLoggedOnceAMinute() {
+	var logged bytes.Buffer
+	bridge := &Bridge{logger: slog.New(slog.NewTextHandler(&logged, nil)), templateCache: newTemplateCache()}
+	thread := store.ChannelThread{ConnectionID: "c1"}
+	refused := []byte(`{"error": {"message": "synthetic", "code": 200}}`)
+
+	for _, step := range []string{"read", "read", "send"} {
+		err := bridge.metaRefusal(thread, step, &http.Response{StatusCode: http.StatusForbidden}, refused)
+		s.ErrorIs(err, harness.ErrCorrectable)
+	}
+
+	s.Equal(1, strings.Count(logged.String(), "step=read"))
+	s.Equal(1, strings.Count(logged.String(), "step=send"))
 }
 
 // The line's token goes with the next page, so a next page anywhere but Graph over HTTPS is

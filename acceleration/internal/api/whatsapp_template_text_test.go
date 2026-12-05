@@ -408,3 +408,18 @@ func (s *WhatsAppChannelSuite) TestTheTemplatesOfASecondBindingOfTheLineAreOffer
 
 	s.toldTheTool("send_whatsapp_template", `- jaspers_market_order_confirmation_v1 (en_US), header "Order confirmed"`)
 }
+
+// A Graph that does not answer is waited for once: the next session of the line gets the kept
+// failure at once and does not read again. Defect caught: while Meta is slow, every turn of the
+// line waits the whole describeTimeout (3 s) before its reply.
+func (s *WhatsAppChannelSuite) TestAGraphThatDoesNotAnswerIsWaitedForOnce() {
+	waba, person := s.digits(), "16505551234"
+	unit := s.templateLine(waba, confirmationTemplate)
+	s.meta.holdReads = make(chan struct{})
+	defer close(s.meta.holdReads)
+	s.templateTurn(unit, person, 1)
+
+	s.nextTurn(unit, person, 2)
+
+	s.Len(s.meta.reads(), 1, "the second session did not read again")
+}
