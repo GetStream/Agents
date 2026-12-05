@@ -1,9 +1,12 @@
 package channelbridge
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -412,20 +415,44 @@ func (s *TemplateCacheSuite) TestAWaitingSessionStopsWhenItIsCancelled() {
 	})
 }
 
-// A warn line about a connection's templates is logged at most once a minute, for each kind of
-// line and connection. Defect caught: a warn on every session of a line whose reads fail, or one
-// connection's warn hiding another's.
-func (s *TemplateCacheSuite) TestAWarnIsDueOnceAMinutePerConnection() {
+// A warn line about an app's templates is logged at most once a minute, for each kind of line
+// and app. Defect caught: a warn on every session of a line whose reads fail, or one app's warn
+// hiding another's.
+func (s *TemplateCacheSuite) TestAWarnIsDueOnceAMinutePerApp() {
 	synctest.Test(s.T(), func(t *testing.T) {
 		cache := newTemplateCache()
-		s.True(cache.warnDue("read", "c1"))
-		s.False(cache.warnDue("read", "c1"))
-		s.True(cache.warnDue("read", "c2"), "another connection")
-		s.True(cache.warnDue("send", "c1"), "another kind of line")
+		s.True(cache.warnDue("describe", "app-a"))
+		s.False(cache.warnDue("describe", "app-a"))
+		s.True(cache.warnDue("describe", "app-b"), "another app")
+		s.True(cache.warnDue("refusal", "app-a"), "another kind of line")
 
 		time.Sleep(time.Minute)
-		s.True(cache.warnDue("read", "c1"))
+		s.True(cache.warnDue("describe", "app-a"))
 	})
+}
+
+// The warn line of a description that fails is throttled by app, not by connection: a second
+// line of the same app within the minute logs nothing, and another app's line logs. Defect caught:
+// a throttle keyed by connection, whose map gains a key for every connection whose reads ever
+// failed and keeps it for the life of the router.
+func (s *TemplateCacheSuite) TestADescriptionsWarnIsThrottledByApp() {
+	var logged bytes.Buffer
+	bridge := &Bridge{logger: slog.New(slog.NewTextHandler(&logged, nil)), templateCache: newTemplateCache()}
+	listed := []store.WhatsAppTemplate{{Name: "a", Language: "en_US"}}
+	describe := func(app, connection string) {
+		bridge.described(s.T().Context(), store.ChannelThread{CustomerID: app, ConnectionID: connection},
+			store.ConnectorConnection{ID: connection, CustomerID: app, AuthScheme: "unregistered"}, listed)
+	}
+
+	describe("app-a", "c1")
+	describe("app-a", "c2")
+	describe("app-b", "c3")
+
+	warned := strings.Count(logged.String(), "could not read the text of WhatsApp templates")
+	s.Equal(2, warned)
+	s.Contains(logged.String(), "connection=c1")
+	s.NotContains(logged.String(), "connection=c2")
+	s.Contains(logged.String(), "connection=c3")
 }
 
 // A session that waits for a read ends with its own context, and one whose read panics does not

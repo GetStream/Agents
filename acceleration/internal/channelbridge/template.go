@@ -90,7 +90,7 @@ func (b *Bridge) described(ctx context.Context, thread store.ChannelThread, conn
 	for i, template := range listed {
 		templates[i] = whatsapptemplate.Template{Name: template.Name, Language: template.Language}
 	}
-	if unread, err := b.readText(ctx, thread, connection, templates); err != nil && b.templateCache.warnDue("describe", connection.ID) {
+	if unread, err := b.readText(ctx, thread, connection, templates); err != nil && b.templateCache.warnDue("describe", thread.CustomerID) {
 		b.logger.Warn("could not read the text of WhatsApp templates", "app_id", thread.CustomerID,
 			"connection", connection.ID, "channel", thread.ChannelID, "unread", unread, "error", err)
 	}
@@ -430,7 +430,7 @@ func (b *Bridge) metaRefusal(thread store.ChannelThread, step string, described 
 	if json.Unmarshal(answer, &refused) != nil || refused.Error.Code == 0 {
 		return stack.Wrap(fmt.Errorf("channelbridge: whatsapp answered a template %s with %d and no error code", step, response.StatusCode))
 	}
-	if !described || b.templateCache.warnDue("refusal", thread.ConnectionID) {
+	if !described || b.templateCache.warnDue("refusal", thread.CustomerID) {
 		b.logger.Warn("WhatsApp refused a template", "step", step, "app_id", thread.CustomerID, "connection", thread.ConnectionID,
 			"channel", thread.ChannelID, "status", response.StatusCode, "code", refused.Error.Code,
 			"error_subcode", refused.Error.Subcode, "fbtrace_id", refused.Error.FbtraceID)

@@ -127,28 +127,32 @@ func (s *TemplateAnswersSuite) TestARequestKeepsAConnectionOrContextError() {
 	s.ErrorIs(err, context.Canceled)
 }
 
-// Meta's refusals of the reads for the tool's description are logged once a minute for a
-// connection, and every refusal of a send, or of the read a send makes, is logged. The model is
-// told each one. Defect caught: a warn on every session of a line whose token lacks a permission;
-// or a refused send left out of the log, with its fbtrace_id, because another was logged.
+// Meta's refusals of the reads for the tool's description are logged once a minute for an app,
+// and every refusal of a send, or of the read a send makes, is logged. The model is told each one.
+// Defect caught: a warn on every session of a line whose token lacks a permission; a refused send
+// left out of the log, with its fbtrace_id, because another was logged; or a throttle keyed by
+// connection, whose map gains a key for every connection that was ever refused.
 func (s *TemplateAnswersSuite) TestOnlyTheDescriptionsRefusalsAreLoggedOnceAMinute() {
 	var logged bytes.Buffer
 	bridge := &Bridge{logger: slog.New(slog.NewTextHandler(&logged, nil)), templateCache: newTemplateCache()}
-	thread := store.ChannelThread{ConnectionID: "c1"}
 	refused := []byte(`{"error": {"message": "synthetic", "code": 200}}`)
-	refuse := func(step string, described bool) {
+	refuse := func(app, connection, step string, described bool) {
+		thread := store.ChannelThread{CustomerID: app, ConnectionID: connection}
 		err := bridge.metaRefusal(thread, step, described, &http.Response{StatusCode: http.StatusForbidden}, refused)
 		s.ErrorIs(err, harness.ErrCorrectable)
 	}
 
-	refuse("read", true)
-	refuse("read", true)
-	s.Equal(1, strings.Count(logged.String(), "step=read"), "two description reads")
+	refuse("app-a", "c1", "read", true)
+	refuse("app-a", "c1", "read", true)
+	refuse("app-a", "c2", "read", true)
+	s.Equal(1, strings.Count(logged.String(), "step=read"), "three description reads of one app")
+	refuse("app-b", "c3", "read", true)
+	s.Equal(2, strings.Count(logged.String(), "step=read"), "a description read of another app")
 
-	refuse("read", false)
-	refuse("send", false)
-	refuse("send", false)
-	s.Equal(2, strings.Count(logged.String(), "step=read"), "a send's read after a description read")
+	refuse("app-a", "c1", "read", false)
+	refuse("app-a", "c1", "send", false)
+	refuse("app-a", "c1", "send", false)
+	s.Equal(3, strings.Count(logged.String(), "step=read"), "a send's read after a description read")
 	s.Equal(2, strings.Count(logged.String(), "step=send"), "two sends")
 }
 

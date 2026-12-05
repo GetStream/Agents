@@ -185,10 +185,11 @@ func (c *templateCache) put(key templateKey, template whatsapptemplate.Template,
 	c.entries[key] = cachedTemplate{template: template, err: err, expires: now.Add(ttl)}
 }
 
-// warnDue is whether a warn line about the templates of connection may be logged now, at most
-// once a minute for each kind of line and connection (quota.Throttle, as logging.md asks).
-func (c *templateCache) warnDue(kind, connection string) bool {
-	return c.warnings.Due(kind+"/"+connection, time.Minute)
+// warnDue is whether a warn line about the templates of app may be logged now, at most once a
+// minute for each kind of line and app. The throttle's map never shrinks, so it is keyed by app, as
+// logging.md asks: a key by connection would add one for every connection whose reads ever failed.
+func (c *templateCache) warnDue(kind, app string) bool {
+	return c.warnings.Due(kind+"/"+app, time.Minute)
 }
 
 // makeRoom drops the entries past their time, or one entry when none is. Go's map order is
