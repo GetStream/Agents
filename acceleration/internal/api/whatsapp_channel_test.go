@@ -936,6 +936,205 @@ func (s *WhatsAppChannelSuite) TestATapOnALineWithoutAWABAIDGoesToTheUnhandledDe
 	s.Len(unhandled.requests(), 1, "the text is answered, so it is not forwarded")
 }
 
+// A tap that opts out on a line without a waba_id records the person's opt-out, though the line does not take the tap.
+// The tap still opens the 24-hour window, so without the record the backend's next follow-up would reach the person as
+// free text. The bridge sends no confirmation, since the customer's backend sent the template and gets the tap.
+// Defect caught: a person who tapped «Stop promotions» on a template a day after they last wrote gets the follow-ups.
+func (s *WhatsAppChannelSuite) TestAStopTapOnALineWithoutAWABAIDOptsThePersonOut() {
+	s.Require().NotContains(s.connection.Inputs, "waba_id")
+	for _, label := range []string{"Stop promotions", "Unsubscribe from All", "Opt-out"} {
+		s.Run(label, func() {
+			person, channel := s.wroteADayAgo(s.unit)
+			sent := len(s.meta.sent())
+
+			s.Require().Equal(http.StatusOK, s.deliver(s.delivery(s.unit, s.tap(person, "PROMO_OPT_OUT", label))))
+
+			s.Equal(1, s.liveOptOuts("+"+person))
+			s.ErrorIs(s.followUp(channel), channelbridge.ErrOptedOut)
+			s.settled()
+			s.Never(func() bool { return len(s.meta.sent()) > sent }, dropped, 20*time.Millisecond,
+				"neither a confirmation nor the follow-up goes out")
+		})
+	}
+}
+
+// The same on a line still on revision 3, which drops every tap for its revision, not for its inputs.
+func (s *WhatsAppChannelSuite) TestAStopTapOnARevision3LineOptsThePersonOut() {
+	s.pinTo(3)
+	person, channel := s.wroteADayAgo(s.unit)
+
+	s.Require().Equal(http.StatusOK, s.deliver(s.delivery(s.unit, s.tap(person, "PROMO_OPT_OUT", "Stop promotions"))))
+
+	s.Equal(1, s.liveOptOuts("+"+person))
+	s.ErrorIs(s.followUp(channel), channelbridge.ErrOptedOut)
+}
+
+// The control: a dropped tap whose label does not opt out records no opt-out, and the follow-up after it goes out, as
+// before this change. Typed, «Cancel» would opt the person out, but as a label it is the template's own answer.
+// Defects caught: every dropped tap opting the person out, and a dropped tap read by the typed keywords.
+func (s *WhatsAppChannelSuite) TestADroppedTapThatDoesNotOptOutLetsTheFollowUpOut() {
+	for _, label := range []string{"Confirm", "Cancel"} {
+		s.Run(label, func() {
+			person, channel := s.wroteADayAgo(s.unit)
+			sent := len(s.meta.sent())
+
+			s.Require().Equal(http.StatusOK, s.deliver(s.delivery(s.unit, s.tap(person, "APPT_ANSWER", label))))
+
+			s.Require().NoError(s.followUp(channel))
+			s.Equal("Your appointment is confirmed", s.took(sent + 1)[sent].text)
+			s.Zero(s.liveOptOuts("+" + person))
+		})
+	}
+}
+
+// An opt-out the store cannot record is answered 500, so Meta delivers the tap again, and the retry records it.
+// Defect caught: the failure ignored, so the person who tapped stop is reached as if they had not.
+func (s *WhatsAppChannelSuite) TestAStopTapWhoseOptOutCannotBeRecordedIsDeliveredAgain() {
+	person, channel := s.wroteADayAgo(s.unit)
+	body := s.delivery(s.unit, s.tap(person, "PROMO_OPT_OUT", "Stop promotions"))
+	s.failFirstQueries(`INSERT INTO "opt_outs"`, 1)
+
+	s.Equal(http.StatusInternalServerError, s.deliver(body))
+	s.Zero(s.liveOptOuts("+" + person))
+
+	s.Require().Equal(http.StatusOK, s.deliver(body))
+	s.Equal(1, s.liveOptOuts("+"+person))
+	s.ErrorIs(s.followUp(channel), channelbridge.ErrOptedOut)
+}
+
+// Deliver records the opt-out before the window. So while the opt-out cannot be recorded, the tap does not open the
+// window either, and the backend's follow-up is still refused until Meta's retry records both. Defect caught: the
+// window recorded first, so the follow-up reaches the person who tapped stop as free text before the retry.
+func (s *WhatsAppChannelSuite) TestAStopTapWhoseOptOutCannotBeRecordedLeavesTheWindowClosed() {
+	person, channel := s.wroteADayAgo(s.unit)
+	s.failFirstQueries(`INSERT INTO "opt_outs"`, 1)
+
+	s.Require().Equal(http.StatusInternalServerError, s.deliver(s.delivery(s.unit, s.tap(person, "PROMO_OPT_OUT", "Stop promotions"))))
+
+	s.ErrorIs(s.followUp(channel), channelbridge.ErrOutsideWindow)
+}
+
+// Deliver records the opt-outs after every message of the delivery is taken. So an opt-out that cannot be recorded does
+// not keep another person's message after it, in the same delivery, from being answered. Defect caught: the opt-out
+// recorded as the tap is taken, so the store's failure ends the delivery and the other person waits for Meta's retry.
+func (s *WhatsAppChannelSuite) TestAStopTapWhoseOptOutCannotBeRecordedDoesNotHoldBackTheTextAfterIt() {
+	person, other := s.digits(), s.digits()
+	s.awayOn(s.unit, person)
+	answered := len(s.meta.sent())
+	s.failFirstQueries(`INSERT INTO "opt_outs"`, 1)
+
+	s.Require().Equal(http.StatusInternalServerError, s.deliver(s.delivery(s.unit, s.tap(person, "PROMO_OPT_OUT", "Stop promotions"), s.text(other, "Hi"))))
+
+	s.threadChannel(other)
+	s.Equal(metaMessage{unit: s.unit, to: "+" + other, kind: "text", text: "Noted."}, s.took(answered + 1)[answered].withoutAuthorization())
+}
+
+// The control: a message dropped for another reason than being a tap records no opt-out, even when it is a stop
+// word, and the follow-up after it goes out, as before this change. A revision 1 connection drops a captioned photo
+// or video, since it reads no captions. Defect caught: a photo captioned «STOP» or a video captioned «Cancel» on such
+// a line opts the person out, which neither the line nor the ticket asked for.
+func (s *WhatsAppChannelSuite) TestADroppedMessageThatIsNoTapRecordsNoOptOut() {
+	s.pinToRevision1()
+	for _, kind := range []string{"image", "video"} {
+		for _, caption := range []string{"STOP", "Cancel"} {
+			s.Run(kind+" "+caption, func() {
+				person, channel := s.wroteADayAgo(s.unit)
+				sent := len(s.meta.sent())
+
+				s.Require().Equal(http.StatusOK, s.deliver(s.delivery(s.unit, s.captioned(person, kind, caption))))
+
+				s.Require().NoError(s.followUp(channel))
+				s.Equal("Your appointment is confirmed", s.took(sent + 1)[sent].text)
+				s.Zero(s.liveOptOuts("+" + person))
+			})
+		}
+	}
+}
+
+// A dropped Stop tap is recorded once, by its message id. Meta delivers it again after a 500, and anyone the customer
+// forwards the signed body to can send it again. Defect caught: a person who tapped stop and then typed START is opted
+// out again by the second delivery of the same tap, and stops getting the replies they asked for.
+func (s *WhatsAppChannelSuite) TestAStopTapDeliveredAgainAfterStartRecordsNothing() {
+	person, _ := s.wroteADayAgo(s.unit)
+	body := s.delivery(s.unit, s.tap(person, "PROMO_OPT_OUT", "Stop promotions"))
+	s.Require().Equal(http.StatusOK, s.deliver(body))
+	s.Require().Equal(1, s.liveOptOuts("+"+person))
+	s.startAgain(person)
+
+	s.Require().Equal(http.StatusOK, s.deliver(body))
+
+	s.Zero(s.liveOptOuts("+" + person))
+}
+
+// The same after a 500 that comes once the opt-out is recorded: the window of the tap cannot be recorded, so Meta
+// delivers the tap again, maybe after the person typed START. Defect caught: that retry opts the person out again.
+func (s *WhatsAppChannelSuite) TestAStopTapRetriedAfterStartRecordsNothing() {
+	person, _ := s.wroteADayAgo(s.unit)
+	body := s.delivery(s.unit, s.tap(person, "PROMO_OPT_OUT", "Stop promotions"))
+	s.failFirstQueries("SET last_inbound_at = '", 1)
+	s.Require().Equal(http.StatusInternalServerError, s.deliver(body))
+	s.Require().Equal(1, s.liveOptOuts("+"+person))
+	s.startAgain(person)
+
+	s.Require().Equal(http.StatusOK, s.deliver(body))
+
+	s.Zero(s.liveOptOuts("+" + person))
+}
+
+// The claim is of the tap's message id, not of the person: a person who tapped stop, typed START and tapped stop again
+// (a new tap, so a new message id) asked to stop again. Defect caught: a claim keyed by the sender, or by anything but
+// the message, swallows the second tap and leaves the person getting messages after they asked to stop.
+func (s *WhatsAppChannelSuite) TestASecondStopTapAfterStartOptsThePersonOutAgain() {
+	person, _ := s.wroteADayAgo(s.unit)
+	s.Require().Equal(http.StatusOK, s.deliver(s.delivery(s.unit, s.tap(person, "PROMO_OPT_OUT", "Stop promotions"))))
+	s.Require().Equal(1, s.liveOptOuts("+"+person))
+	s.startAgain(person)
+
+	s.Require().Equal(http.StatusOK, s.deliver(s.delivery(s.unit, s.tap(person, "PROMO_OPT_OUT", "Stop promotions"))))
+
+	s.Equal(1, s.liveOptOuts("+"+person))
+}
+
+// Two customers can each connect the same number, and Meta delivers the same tap (the same message id) to each of
+// their apps. Defect caught: a claim kept without the customer swallows the second customer's tap, and that
+// customer's person keeps getting the agent's messages after they asked to stop.
+func (s *WhatsAppChannelSuite) TestTwoCustomersOnTheSameNumberEachRecordTheSameStopTap() {
+	person, _ := s.wroteADayAgo(s.unit)
+	firstUnit := s.unit
+	body := s.delivery(firstUnit, s.tap(person, "PROMO_OPT_OUT", "Stop promotions"))
+	s.Require().Equal(http.StatusOK, s.deliver(body))
+	s.Require().Equal(1, s.liveOptOuts("+"+person))
+
+	s.SetupTest()
+	var second Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned("whatsapp", "phone_number_id", firstUnit), &second))
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+second.ID+"/credentials",
+		map[string]any{"expected_revision": second.Revision, "values": map[string]string{bearer.SuppliedToken: s.token}}, &second))
+	s.config.Connectors[0].Connection.ConnectionID = second.ID
+	s.Require().NoError(s.store.AgentConfigs.Update(context.Background(), &s.config))
+
+	s.Require().Equal(http.StatusOK, s.deliver(body))
+
+	s.Equal(1, s.liveOptOuts("+"+person))
+}
+
+// startAgain has person type START on the test's line and waits until their opt-outs are lifted.
+func (s *WhatsAppChannelSuite) startAgain(person string) {
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "START")))
+	s.Require().Eventually(func() bool { return s.liveOptOuts("+"+person) == 0 }, settleFor, 10*time.Millisecond)
+}
+
+// wroteADayAgo has a new person write on unit and waits for the agent's answer, then moves their last message 25 hours
+// back, past WhatsApp's 24-hour window. It returns the person and their thread channel.
+func (s *WhatsAppChannelSuite) wroteADayAgo(unit string) (person, channel string) {
+	person, sent := s.digits(), len(s.meta.sent())
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(unit, person, "Hi")))
+	channel = s.threadChannel(person)
+	s.took(sent + 1)
+	s.pastTheWindow(channel)
+	return person, channel
+}
+
 // Nothing else is read (payload, the webhook reference pages beside image): an image with no
 // file and no caption, a reaction, a sticker, a voice note, a location, a tap with no label,
 // an interactive reply, a video or a document with no caption, an unsupported message, and a

@@ -184,6 +184,18 @@ func (s *BridgeSuite) TestTypedTextIsAKeywordOnlyWhenItIsNothingElse() {
 	}
 }
 
+// The claim of a dropped tap is kept per customer and per line. Defect caught: the same message id delivered to a
+// second customer, or on a second line, is taken as already claimed, and that person's opt-out is never recorded.
+func (s *BridgeSuite) TestADroppedTapIsClaimedPerCustomerAndLine() {
+	_, tap := whatsAppMessages()
+	message := tap("Stop promotions")
+	message.ProviderUnitID = "1000000000000001"
+	onAnotherLine := message
+	onAnotherLine.ProviderUnitID = "1000000000000002"
+	s.NotEqual(droppedLine("app-one", message), droppedLine("app-two", message))
+	s.NotEqual(droppedLine("app-one", message), droppedLine("app-one", onAnotherLine))
+}
+
 // Only a connector whose episode source names an opt-out channel has keywords and passes the
 // sandbox gate: SMS, WhatsApp (AI-879) and, since T62a (AI-921), iMessage, so a STOP in Slack
 // reaches the agent as before.
