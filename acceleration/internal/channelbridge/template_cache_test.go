@@ -213,6 +213,61 @@ func (s *TemplateCacheSuite) TestAnAppsExpiredEntriesLeaveItsShare() {
 	})
 }
 
+// An app past its share drops its own entry even when another app's entry expires earlier.
+// Defect caught: the drop looks at every app's entries, so an app that reads many templates pushes
+// out a template another app read a second before.
+func (s *TemplateCacheSuite) TestAnAppPastItsShareKeepsAnotherAppsEarlierEntry() {
+	synctest.Test(s.T(), func(t *testing.T) {
+		cache := newTemplateCache()
+		other := appCacheKey("app-a", "other")
+		cache.put(other, approvedTemplate, nil)
+		time.Sleep(time.Second)
+		for i := range maxCachedTemplatesPerApp {
+			cache.put(appCacheKey("app-b", strconv.Itoa(i)), approvedTemplate, nil)
+		}
+
+		cache.put(appCacheKey("app-b", "newest"), approvedTemplate, nil)
+
+		_, found := cache.get(other)
+		s.True(found)
+	})
+}
+
+// In a full cache, an app at its share drops its own entry and no other app's. Defect caught: the
+// cache's bound is checked before the app's share, so an app at its share drops a random entry of
+// any app.
+func (s *TemplateCacheSuite) TestAnAppAtItsShareInAFullCacheDropsItsOwnEntry() {
+	cache := newTemplateCache()
+	for i := range maxCachedTemplates {
+		cache.put(sharedCacheKey(i), approvedTemplate, nil)
+	}
+	s.Require().Len(cache.entries, maxCachedTemplates)
+	before := map[string]int{}
+	for app, n := range cache.perApp {
+		before[app] = n
+	}
+
+	cache.put(appCacheKey("app-0", "new"), approvedTemplate, nil)
+
+	s.Equal(before, cache.perApp)
+	s.Len(cache.entries, maxCachedTemplates)
+}
+
+// An app whose last entry expired has no count left. Defect caught: a count that stays at zero
+// for every app that ever read, so the map grows with the apps and never shrinks.
+func (s *TemplateCacheSuite) TestAnAppWithNoEntryLeftHasNoCount() {
+	synctest.Test(s.T(), func(t *testing.T) {
+		cache := newTemplateCache()
+		cache.put(appCacheKey("app-a", "c1"), approvedTemplate, nil)
+		time.Sleep(templateTTL)
+
+		_, found := cache.get(appCacheKey("app-a", "c1"))
+
+		s.False(found)
+		s.Empty(cache.perApp)
+	})
+}
+
 // A full cache drops the templates past their time before any other. Defect caught: a template
 // read a second ago dropped while expired ones stay.
 func (s *TemplateCacheSuite) TestAFullCacheDropsExpiredTemplatesFirst() {
