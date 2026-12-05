@@ -234,7 +234,8 @@ func (s *Server) userPolicyCaller(ctx context.Context) (string, error) {
 	return customerID, nil
 }
 
-// refuseReservedUserID refuses a user id, named in name, that Stream keeps for itself (validation.UserID).
+// refuseReservedUserID refuses a user id that Stream keeps for itself (validation.UserID). name is the field the id
+// came in, and the error names it.
 func refuseReservedUserID(name, userID string) (APIError, bool) {
 	if refused := validation.UserID(name, userID); refused != nil {
 		return invalidRequest(name + " " + refused.Message), true

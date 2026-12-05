@@ -16,7 +16,8 @@ func ReservedUserID(id string) bool {
 	return strings.HasPrefix(strings.TrimSpace(id), reservedUserIDPrefix)
 }
 
-// UserID refuses a user id, named in the field name, that Stream keeps for itself, and returns nil for any other.
+// UserID refuses a user id that Stream keeps for itself, and returns nil for any other. name is the field the id came
+// in, and the error names it.
 //
 // Why: the router acts as the ids it is handed with the app's own credentials. Chat refuses storing a reserved id
 // on its own writes, but not the token the router signs locally or the call it joins, so the router checks them
