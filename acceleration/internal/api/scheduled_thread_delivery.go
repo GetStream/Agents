@@ -35,8 +35,8 @@ import (
 //	the session on the channel, else threadSpec on the task's config
 //	  an earlier turn of the run was cut off after a template   delivered_to whatsapp, no turn
 //	    went out (Session.FollowUpSentTemplate)
-//	  ... after a send Meta did not answer                      outside_window, final, no turn
-//	    (Session.FollowUpTemplateUnconfirmed)
+//	  ... after a send Meta did not answer                      outside_window past the window,
+//	    (Session.FollowUpTemplateUnconfirmed)                   reply_failed inside it; final, no turn
 //	  past the window, the session does not send templates      outside_window, final, no turn
 //	    (Session.SendsTemplates)
 //	    its template lookup failed (Session.TemplatesUnread)     delivery_failed
@@ -112,7 +112,7 @@ func (s *Server) deliverOnThread(ctx context.Context, delivery scheduledDelivery
 			}
 		}()
 	}
-	wentOut, err := templateWentOut(found, delivery.CommandID)
+	wentOut, err := templateWentOut(found, delivery.CommandID, templateOnly)
 	if err != nil {
 		return "", "", err
 	}
@@ -185,12 +185,13 @@ func (s *Server) deliverOnThread(ctx context.Context, delivery scheduledDelivery
 const windowClosedNote = "\n\nThe person last wrote on WhatsApp more than 24 hours ago, so WhatsApp will not deliver " +
 	"the text you write now. Only a template you send with " + session.SendTemplateTool + " reaches them."
 
-// templateWentOut settles a run whose earlier turn under id was cut off after it sent a template,
-// or after a send that Meta did not answer. Meta bills every template and the person has it, or
-// may have it, so such a turn is not run again (replyCommand). wentOut says the person got the
-// template and the run is delivered; the error says they may have, and the run ends outside_window
-// for good. A turn that completed is read back as it was.
-func templateWentOut(found *session.Session, id string) (wentOut bool, err error) {
+// templateWentOut stops a retry from running a turn again when the earlier turn under id was cut
+// off (cancelled, interrupted or failed) after it started a template send. Meta bills every
+// template, so a second turn could cost a second one. It returns true when the person got the
+// template, and the run counts as delivered. It returns an error when the outcome of the send is
+// not known, since the person may have the template, and the run ends for good: outside_window
+// past the window (templateOnly), reply_failed inside it, as the turn's reply never finished.
+func templateWentOut(found *session.Session, id string, templateOnly bool) (wentOut bool, err error) {
 	if state, _, _ := found.FollowUpReply(id); state != "cancelled" && state != "interrupted" && state != "failed" {
 		return false, nil
 	}
@@ -198,7 +199,11 @@ func templateWentOut(found *session.Session, id string) (wentOut bool, err error
 		return true, nil
 	}
 	if found.FollowUpTemplateUnconfirmed(id) {
-		return false, undeliveredFinally(scheduling.ReasonOutsideWindow,
+		reason := scheduling.ReasonReplyFailed
+		if templateOnly {
+			reason = scheduling.ReasonOutsideWindow
+		}
+		return false, undeliveredFinally(reason,
 			errors.New("the turn was cut off after a template send whose outcome is not known, so it does not run again"))
 	}
 	return false, nil

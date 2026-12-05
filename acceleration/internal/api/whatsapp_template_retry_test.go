@@ -308,3 +308,48 @@ func (s *WhatsAppChannelSuite) TestATaskPastTheWindowInARunningSessionWhoseTempl
 	s.Equal(before, s.scheduledTurns(), "no turn ran")
 	s.Empty(s.templatesSent())
 }
+
+// Inside the window, a turn whose router died after Meta took its template is not run again
+// either: the retry counts the run delivered, with no second turn and no second template. Defect
+// caught: the marks read only past the window, so the rerun sends the template a second time.
+func (s *WhatsAppChannelSuite) TestATaskInsideTheWindowWhoseRouterDiedAfterItsTemplateWentOutIsDeliveredWithoutASecond() {
+	task, _ := s.templateTask(s.digits(), "16505551234", confirmationTemplate)
+	s.planTool("send_whatsapp_template", orderCall(orderVariables))
+	s.planTool("send_whatsapp_template", orderCall(orderVariables))
+	run := s.manualRun(task)
+	s.dyingAttempt(task, run, true)
+	turns := s.scheduledTurns()
+	retrying, _ := s.templateNode()
+
+	deliveredTo, _, err := retrying.DeliverScheduledTask(context.Background(), store.ClaimedScheduledTask{Task: task, Run: run})
+
+	s.Require().NoError(err)
+	s.Equal("whatsapp", deliveredTo)
+	s.Equal(turns, s.scheduledTurns(), "no turn ran again")
+	s.Len(s.templatesSent(), 1)
+}
+
+// Inside the window, a retry after a send whose answer Meta lost runs no second turn, and the run
+// fails for good as reply_failed: the reply never finished, and the window is open. Defect caught:
+// the run recorded as outside_window while the window is open, or the turn run again, which sends a
+// second template.
+func (s *WhatsAppChannelSuite) TestATaskInsideTheWindowWhoseDeliveryStoppedWaitingAfterALostAnswerFailsAsReplyFailed() {
+	task, _ := s.templateTask(s.digits(), "16505551234", confirmationTemplate)
+	s.planTool("send_whatsapp_template", orderCall(orderVariables))
+	s.planTool("send_whatsapp_template", orderCall(orderVariables))
+	window := s.router.replyWindow
+	s.router.replyWindow = time.Second
+	s.T().Cleanup(func() { s.router.replyWindow = window })
+	s.loseTheNextAnswer()
+	releaseRounds := s.schedulingScript.holdTexted()
+	run, _, err := s.deliverTask(task)
+	releaseRounds()
+	s.failedAs(err, scheduling.ReasonNoReply, false)
+	turns := s.scheduledTurns()
+
+	_, err = s.deliverRun(task, run)
+
+	s.failedAs(err, scheduling.ReasonReplyFailed, true)
+	s.Equal(turns, s.scheduledTurns(), "no turn ran again")
+	s.Len(s.templatesSent(), 1)
+}
