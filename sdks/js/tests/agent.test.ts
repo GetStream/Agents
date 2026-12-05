@@ -143,6 +143,12 @@ describe("Agent", () => {
     assert.deepEqual(requested().memory, { enabled: false, filter: { region: "eu" } });
   });
 
+  it("leaves memory off for a filter whose user is empty", async () => {
+    await chatting(new Agent({ name: "John", client: api, memoryFilter: { user_id: "" } }));
+
+    assert.deepEqual(requested().memory, { enabled: false });
+  });
+
   it("carries the cost labels onto the session", async () => {
     await chatting(new Agent({ name: "John", client: api, costTracking: { team: "support" } }));
 
