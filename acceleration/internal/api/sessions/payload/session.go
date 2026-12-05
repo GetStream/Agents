@@ -108,7 +108,7 @@ func (*CreateSessionRequest) TransformSchema(_ huma.Registry, s *huma.Schema) *h
 }
 
 // Validate checks a new session's request in four steps and stops at the first that fails. First the caller: a
-// device that names a conversation or memory it may not gets a 403, and a backend acting for a user id that Stream
+// device that names a conversation it may not gets a 403, and a backend acting for a user id that Stream
 // keeps for itself gets a 400 invalid_request. Then the fields, with the call's errors listed before the others
 // (400 validation_failed), then the timezone (400 invalid_timezone), then end_of_turn and floor_control
 // (400 invalid_request). serverside.Refuse runs before Validate, so a device that sends a server-side field gets a
@@ -135,9 +135,9 @@ func (r *CreateSessionRequest) Validate(ctx context.Context) error {
 	return nil
 }
 
-// refuseCaller refuses a new session for who asks for it. A backend may not act for a user id that
-// Stream keeps for itself. An anonymous caller may not name a conversation, because nobody checked
-// the name it goes by, so the conversation could be somebody else's.
+// refuseCaller refuses requests that this caller may not make. A backend may not act for a user id that Stream
+// keeps for itself. An anonymous caller may not name a conversation, because nobody checked its user id, so the
+// conversation could belong to someone else.
 func (r *CreateSessionRequest) refuseCaller(ctx context.Context) error {
 	if failure, refused := actingfor.Refuse(ctx, createSessionOperation); refused {
 		return failure
