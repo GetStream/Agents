@@ -443,6 +443,14 @@ func (s *TemplateSuite) TestAFooterWithAVariableIsRefused() {
 		s.refused(t, map[string]string{"1": "Kanat"}))
 }
 
+// A named footer variable is refused as a positional one is. Defect caught: a check that looks
+// only for {{1}}, so a footer with {{order_id}} is sent without its value.
+func (s *TemplateSuite) TestAFooterWithANamedVariableIsRefused() {
+	t := s.oneComponent(`{"type":"BODY","text":"Hi {{first_name}}."},{"type":"FOOTER","text":"Ref {{order_id}}"}`)
+	s.Equal(`the template "made_up" has a variable in its footer, which this tool cannot fill: use another template`,
+		s.refused(t, map[string]string{"first_name": "Kanat"}))
+}
+
 // A footer of fixed text takes no value. Defect caught: every footer refused.
 func (s *TemplateSuite) TestAFooterOfFixedTextIsSentWithNoValue() {
 	t := s.oneComponent(`{"type":"BODY","text":"Hi {{1}}."},{"type":"FOOTER","text":"Reply STOP to opt out"}`)
