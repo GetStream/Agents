@@ -20,7 +20,7 @@ Pages(ctx, "<waba_id>/message_templates", query)
     after an error and when the caller stops
   nextPage(answer): paging.next, https on graph.facebook.com only, access_token dropped,
     a query that cannot be read refused; none: the last page
-  past 10 pages with a next page still named: errMorePages
+  past 10 pages with a next page still named: ErrMorePages
 Post(ctx, target, body)                     target: the manifest's reply URL; Content-Type JSON
 ReadRefusal(body)                           code, error_subcode, fbtrace_id; never Meta's message
 ```

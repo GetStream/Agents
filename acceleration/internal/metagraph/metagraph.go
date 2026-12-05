@@ -32,12 +32,12 @@ const version = "v25.0"
 // https://graph.facebook.com/me?access_token=ACCESS-TOKEN» (https://developers.facebook.com/docs/graph-api/overview).
 const tokenParameter = "access_token"
 
-// maxPages bounds how many pages one read follows, since every page is another request with the
+// MaxPages bounds how many pages one read follows, since every page is another request with the
 // token. The bound of 10 is our choice.
-const maxPages = 10
+const MaxPages = 10
 
-// errMorePages is the error of a read that reached maxPages while Meta still named a next page.
-var errMorePages = fmt.Errorf("metagraph: Meta has more than %d pages for this read", maxPages)
+// ErrMorePages is the error of a read that reached MaxPages while Meta still named a next page.
+var ErrMorePages = fmt.Errorf("metagraph: Meta has more than %d pages for this read", MaxPages)
 
 // errUnshownFailure stands for an error of client.Do whose text can hold a URL.
 var errUnshownFailure = errors.New("the request failed, and its error text is left out because it can contain a URL")
@@ -70,12 +70,12 @@ func (a Answer) OK() bool {
 // Pages reads path (such as "<waba_id>/message_templates") with query, then each page after it
 // (paging.next, https://developers.facebook.com/docs/graph-api/results). It stops after the last
 // page, after an answer that is not OK, and after an error. When Meta still names a next page
-// after maxPages pages, the last value is errMorePages. path is put in the URL as it is, so the
+// after MaxPages pages, the last value is ErrMorePages. path is put in the URL as it is, so the
 // caller escapes each id in it.
 func (c Client) Pages(ctx context.Context, path string, query url.Values) iter.Seq2[Answer, error] {
 	return func(yield func(Answer, error) bool) {
 		target := "https://" + host + "/" + version + "/" + path + "?" + query.Encode()
-		for range maxPages {
+		for range MaxPages {
 			answer, err := c.do(ctx, http.MethodGet, target, nil)
 			if !yield(answer, err) || err != nil || !answer.OK() {
 				return
@@ -89,7 +89,7 @@ func (c Client) Pages(ctx context.Context, path string, query url.Values) iter.S
 				return
 			}
 		}
-		yield(Answer{}, stack.Wrap(errMorePages))
+		yield(Answer{}, stack.Wrap(ErrMorePages))
 	}
 }
 

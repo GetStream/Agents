@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -164,6 +165,21 @@ func (s *TemplateAnswersSuite) TestAReadAndASendAskMetaWhatTheyAskedBefore() {
 		`GET https://graph.facebook.com/v25.0/100000000000001/message_templates?after=QVFI&language=en_US&name=order_update content-type="" content-length=0 body=`,
 		`POST https://graph.facebook.com/v25.0/200000000000001/messages content-type="application/json" content-length=10 body={"to":"x"}`,
 	}, meta.asked)
+}
+
+// A read that reaches the page bound says which template it was looking for. Defect caught: the log
+// line of a read that hit the bound lost the template's name and language, which tell an operator
+// what the model asked for, so only "Meta has more than 10 pages" was left.
+func (s *TemplateAnswersSuite) TestAReadThatHitsThePageBoundNamesTheTemplate() {
+	page := `{"data": [{"name": "order_update_x", "language": "en_US"}], "paging": {"next": "https://graph.facebook.com/v25.0/100000000000001/message_templates?after=QVFI"}}`
+	meta := &graphAnswers{answers: slices.Repeat([]string{page}, metagraph.MaxPages)}
+	line := graph{meta: metagraph.New(&http.Client{Transport: meta}, time.Minute)}
+
+	_, err := (&Bridge{}).readTemplate(s.T().Context(), line, store.ChannelThread{}, "100000000000001", "order_update", "en_US", false)
+
+	s.ErrorContains(err, `template "order_update" in "en_US" is not in the first 10 pages of the account's templates`)
+	s.ErrorIs(err, metagraph.ErrMorePages)
+	s.Len(meta.asked, metagraph.MaxPages)
 }
 
 // A send Meta answers with an empty message id is not confirmed. Defect caught: an id of "" taken

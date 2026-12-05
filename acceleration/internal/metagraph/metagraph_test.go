@@ -220,7 +220,7 @@ func (s *ClientSuite) TestPagesStopsAtTenPages() {
 
 	s.Len(fake.asked, 10)
 	s.Len(answers, 11)
-	s.ErrorIs(errs[10], errMorePages)
+	s.ErrorIs(errs[10], ErrMorePages)
 	s.Equal(make([]error, 10), errs[:10])
 }
 

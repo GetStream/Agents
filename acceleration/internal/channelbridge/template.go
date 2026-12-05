@@ -286,6 +286,10 @@ func (b *Bridge) readTemplate(ctx context.Context, line graph, thread store.Chan
 	query := url.Values{"name": {name}, "language": {language}, "fields": {templateFields}}
 	var missing *whatsapptemplate.Refusal
 	for page, err := range line.meta.Pages(ctx, url.PathEscape(waba)+"/message_templates", query) {
+		if errors.Is(err, metagraph.ErrMorePages) {
+			return whatsapptemplate.Template{}, stack.Wrap(fmt.Errorf("channelbridge: template %q in %q is not in the first %d pages of the account's templates: %w",
+				name, language, metagraph.MaxPages, err))
+		}
 		if err != nil {
 			return whatsapptemplate.Template{}, err
 		}
