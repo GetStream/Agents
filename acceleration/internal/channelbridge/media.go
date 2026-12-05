@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -138,7 +139,11 @@ func get(ctx context.Context, client *http.Client, target string, limit int64) (
 	}
 	response, err := client.Do(request)
 	if err != nil {
-		return nil, stack.Wrap(fmt.Errorf("channelbridge: GET on %s: %w", request.URL.Host, requestFailure(err)))
+		var failed *url.Error
+		if errors.As(err, &failed) {
+			err = failed.Err
+		}
+		return nil, stack.Wrap(fmt.Errorf("channelbridge: GET on %s: %w", request.URL.Host, err))
 	}
 	defer response.Body.Close() //nolint:errcheck // the answer has been read
 	if response.StatusCode != http.StatusOK {

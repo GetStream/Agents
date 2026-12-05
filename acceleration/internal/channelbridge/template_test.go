@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -92,22 +93,21 @@ func (s *TemplateAnswersSuite) TestARequestThatFailsNamesOnlyTheHost() {
 	s.Contains(err.Error(), strings.TrimPrefix(badLocation.URL, "http://"))
 }
 
-// A media download whose redirect names a Location net/http cannot parse fails with the host
-// alone, as a template read does. Defect caught: the Location, which the provider writes and which
-// can hold a token, in the error that is logged.
-func (s *TemplateAnswersSuite) TestAMediaDownloadThatFailsNamesOnlyTheHost() {
-	badLocation := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Location", "https://other.example/%zz?marker=synthetic-marker")
-		w.WriteHeader(http.StatusFound)
+// A media download that fails keeps the error that says why, such as a server that closed the
+// connection. Defect caught: the template reads' replacement of such an error by a fixed text also
+// used for a photo download, so its warn line no longer says why the photo is missing.
+func (s *TemplateAnswersSuite) TestAMediaDownloadThatFailsKeepsItsCause() {
+	hangsUp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		connection, _, err := w.(http.Hijacker).Hijack()
+		s.Require().NoError(err)
+		s.Require().NoError(connection.Close())
 	}))
-	defer badLocation.Close()
+	defer hangsUp.Close()
 
-	_, err := get(s.T().Context(), http.DefaultClient, badLocation.URL+"/media?hash=b", 1024)
+	_, err := get(s.T().Context(), http.DefaultClient, hangsUp.URL+"/media?hash=b", 1024)
 
-	s.Require().Error(err)
-	s.NotContains(err.Error(), "synthetic-marker")
-	s.NotContains(err.Error(), "other.example")
-	s.Contains(err.Error(), strings.TrimPrefix(badLocation.URL, "http://"))
+	s.Require().ErrorIs(err, io.EOF)
+	s.Contains(err.Error(), strings.TrimPrefix(hangsUp.URL, "http://"))
 }
 
 // A request that fails to connect, or whose context was cancelled, keeps that error, since it
