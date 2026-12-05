@@ -44,7 +44,7 @@ ReadRefusal(body)                           code, error_subcode, fbtrace_id; nev
 - **Meta's message stays out.** `ReadRefusal` keeps `code`, `error_subcode` and `fbtrace_id`. Meta's
   `message` and `error_data.details` can hold a person's text or a URL with a token, so no caller
   logs them or tells them to the model. An answer with no code (a gateway's page) is no refusal.
-- **What a request means is the caller's.** The template's name filter, `b.refused` on a refusal,
+- **The caller decides what a request means.** The template's name filter, `b.refused` on a refusal,
   the texts for the model and the log throttle live in `channelbridge`.
 
 ## Open

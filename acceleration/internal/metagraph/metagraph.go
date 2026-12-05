@@ -1,6 +1,6 @@
 // Package metagraph sends requests to Meta's Graph API (https://developers.facebook.com/docs/graph-api/overview)
 // with an HTTP client its caller gives it. It knows Graph's host and version, follows Graph's paging and
-// reads Meta's error answer. What a request means, such as a WhatsApp template, is the caller's.
+// reads Meta's error answer. It does not decide what a request means, such as a WhatsApp template: the caller does.
 package metagraph
 
 import (
