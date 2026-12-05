@@ -39,12 +39,12 @@ func cacheKey(connection string) templateKey {
 func (s *TemplateCacheSuite) TestATemplateIsKeptForTheTTL() {
 	synctest.Test(s.T(), func(t *testing.T) {
 		cache := newTemplateCache()
-		cache.put(cacheKey("c1"), approvedTemplate)
+		cache.put(cacheKey("c1"), approvedTemplate, nil)
 
 		time.Sleep(templateTTL - time.Second)
 		kept, found := cache.get(cacheKey("c1"))
 		s.True(found)
-		s.Equal(approvedTemplate, kept)
+		s.Equal(approvedTemplate, kept.template)
 
 		time.Sleep(time.Second)
 		_, found = cache.get(cacheKey("c1"))
@@ -58,7 +58,7 @@ func (s *TemplateCacheSuite) TestATemplateIsKeptForTheTTL() {
 // another's template without Meta checking its token.
 func (s *TemplateCacheSuite) TestATemplateIsKeptForItsConnectionOnly() {
 	cache := newTemplateCache()
-	cache.put(cacheKey("c1"), approvedTemplate)
+	cache.put(cacheKey("c1"), approvedTemplate, nil)
 
 	otherCustomer := cacheKey("c1")
 	otherCustomer.connection.CustomerID = "customer-b"
@@ -70,31 +70,47 @@ func (s *TemplateCacheSuite) TestATemplateIsKeptForItsConnectionOnly() {
 	}
 }
 
-// A template Meta does not send now is not kept, so the next call reads its status again.
-// Defect caught: a paused template kept for the TTL after Meta approved it again.
-func (s *TemplateCacheSuite) TestATemplateThatIsNotApprovedIsNotKept() {
-	cache := newTemplateCache()
-	paused := approvedTemplate
-	paused.Status = "PAUSED"
+// A template Meta does not send yet, such as one still PENDING review, is kept for the TTL like an
+// approved one. Defect caught: a pending template read from Meta again by every session of its line,
+// against the hourly limit its sends need too.
+func (s *TemplateCacheSuite) TestATemplateIsKeptWhateverItsStatus() {
+	synctest.Test(s.T(), func(t *testing.T) {
+		cache := newTemplateCache()
+		pending := approvedTemplate
+		pending.Status = "PENDING"
+		var asked atomic.Int32
+		fetch := func() (whatsapptemplate.Template, error) {
+			asked.Add(1)
+			return pending, nil
+		}
 
-	cache.put(cacheKey("c1"), paused)
+		for range 5 {
+			template, err := cache.read(t.Context(), cacheKey("c1"), fetch)
+			s.Require().NoError(err)
+			s.Equal(pending, template)
+		}
+		s.EqualValues(1, asked.Load(), "five sessions read the pending template once")
 
-	_, found := cache.get(cacheKey("c1"))
-	s.False(found)
+		time.Sleep(templateTTL)
+		_, err := cache.read(t.Context(), cacheKey("c1"), fetch)
+		s.Require().NoError(err)
+		s.EqualValues(2, asked.Load(), "at templateTTL the pending template is read again")
+	})
 }
 
-// A send that reads a template Meta paused since the cache kept it drops the kept one. Defect
+// A send that reads a template Meta paused since the cache kept it replaces the kept one. Defect
 // caught: the next tool description still lists the template as it was before the pause.
-func (s *TemplateCacheSuite) TestATemplatePausedSinceItWasKeptIsDropped() {
+func (s *TemplateCacheSuite) TestATemplatePausedSinceItWasKeptReplacesIt() {
 	cache := newTemplateCache()
-	cache.put(cacheKey("c1"), approvedTemplate)
+	cache.put(cacheKey("c1"), approvedTemplate, nil)
 	paused := approvedTemplate
 	paused.Status = "PAUSED"
 
-	cache.put(cacheKey("c1"), paused)
+	cache.put(cacheKey("c1"), paused, nil)
 
-	_, found := cache.get(cacheKey("c1"))
-	s.False(found)
+	kept, found := cache.get(cacheKey("c1"))
+	s.Require().True(found)
+	s.Equal(paused, kept.template)
 }
 
 // A full cache holds maxCachedTemplates and still keeps the newest template. Defect caught: a
@@ -102,11 +118,11 @@ func (s *TemplateCacheSuite) TestATemplatePausedSinceItWasKeptIsDropped() {
 func (s *TemplateCacheSuite) TestAFullCacheStaysAtItsBound() {
 	cache := newTemplateCache()
 	for i := range maxCachedTemplates {
-		cache.put(cacheKey(strconv.Itoa(i)), approvedTemplate)
+		cache.put(cacheKey(strconv.Itoa(i)), approvedTemplate, nil)
 	}
 
-	cache.put(cacheKey("newest"), approvedTemplate)
-	cache.put(cacheKey("1"), approvedTemplate)
+	cache.put(cacheKey("newest"), approvedTemplate, nil)
+	cache.put(cacheKey("1"), approvedTemplate, nil)
 
 	s.Len(cache.entries, maxCachedTemplates)
 	_, found := cache.get(cacheKey("newest"))
@@ -119,14 +135,14 @@ func (s *TemplateCacheSuite) TestAFullCacheDropsExpiredTemplatesFirst() {
 	synctest.Test(s.T(), func(t *testing.T) {
 		cache := newTemplateCache()
 		for i := range maxCachedTemplates / 2 {
-			cache.put(cacheKey("old-"+strconv.Itoa(i)), approvedTemplate)
+			cache.put(cacheKey("old-"+strconv.Itoa(i)), approvedTemplate, nil)
 		}
 		time.Sleep(templateTTL)
 		for i := range maxCachedTemplates / 2 {
-			cache.put(cacheKey("fresh-"+strconv.Itoa(i)), approvedTemplate)
+			cache.put(cacheKey("fresh-"+strconv.Itoa(i)), approvedTemplate, nil)
 		}
 
-		cache.put(cacheKey("newest"), approvedTemplate)
+		cache.put(cacheKey("newest"), approvedTemplate, nil)
 
 		s.Len(cache.entries, maxCachedTemplates/2+1)
 		for i := range maxCachedTemplates / 2 {
@@ -155,7 +171,7 @@ func (s *TemplateCacheSuite) TestSessionsThatNeedTheSameTemplateShareOneRead() {
 		group.Add(1)
 		go func() {
 			defer group.Done()
-			answers[i], _ = cache.read(context.Background(), cacheKey("c1"), fetch)
+			answers[i], _ = cache.read(s.T().Context(), cacheKey("c1"), fetch)
 		}()
 	}
 	s.Eventually(func() bool {
@@ -173,39 +189,160 @@ func (s *TemplateCacheSuite) TestSessionsThatNeedTheSameTemplateShareOneRead() {
 	s.Empty(cache.reads, "a finished read is forgotten")
 }
 
-// Reads of other templates do not wait for each other, and a failed read is not kept.
-// Defect caught: one lock for all reads, so a slow template holds up the others, or a failure that
-// stays for every later session.
-func (s *TemplateCacheSuite) TestAFailedReadIsNotKeptAndOtherTemplatesAreNotHeldUp() {
+// A failed read is kept for failedReadTTL: the sessions after it get the same failure without
+// asking Meta, and the first session past that minute reads again. Defect caught: a failure that
+// is not kept, so while Meta refuses or is down every session of the line reads it again; or one
+// kept for the whole TTL, so a template created since stays unread for five minutes.
+func (s *TemplateCacheSuite) TestAFailedReadIsKeptForAMinute() {
+	synctest.Test(s.T(), func(t *testing.T) {
+		cache := newTemplateCache()
+		failed := errors.New("meta is down")
+		var asked atomic.Int32
+		fetch := func() (whatsapptemplate.Template, error) {
+			if asked.Add(1) == 1 {
+				return whatsapptemplate.Template{}, failed
+			}
+			return approvedTemplate, nil
+		}
+
+		for range 5 {
+			_, err := cache.read(t.Context(), cacheKey("c1"), fetch)
+			s.Require().ErrorIs(err, failed)
+		}
+		s.EqualValues(1, asked.Load(), "five sessions asked Meta once")
+
+		time.Sleep(failedReadTTL - time.Second)
+		_, err := cache.read(t.Context(), cacheKey("c1"), fetch)
+		s.Require().ErrorIs(err, failed, "the failure is kept for its whole minute")
+
+		time.Sleep(time.Second)
+		template, err := cache.read(t.Context(), cacheKey("c1"), fetch)
+		s.Require().NoError(err)
+		s.Equal(approvedTemplate, template)
+		s.EqualValues(2, asked.Load())
+	})
+}
+
+// Reads of other templates do not wait for each other. Defect caught: one lock for all reads, so a
+// slow template holds up the others.
+func (s *TemplateCacheSuite) TestOtherTemplatesAreNotHeldUpByASlowRead() {
 	cache := newTemplateCache()
-	failed := errors.New("meta is down")
-	_, err := cache.read(context.Background(), cacheKey("c1"), func() (whatsapptemplate.Template, error) {
-		return whatsapptemplate.Template{}, failed
-	})
-	s.ErrorIs(err, failed)
-
-	template, err := cache.read(context.Background(), cacheKey("c1"), func() (whatsapptemplate.Template, error) {
-		return approvedTemplate, nil
-	})
-	s.NoError(err)
-	s.Equal(approvedTemplate, template)
-
 	blocked := make(chan struct{})
 	started := make(chan struct{})
 	go func() {
-		_, _ = cache.read(context.Background(), cacheKey("slow"), func() (whatsapptemplate.Template, error) {
+		_, _ = cache.read(s.T().Context(), cacheKey("slow"), func() (whatsapptemplate.Template, error) {
 			close(started)
 			<-blocked
 			return approvedTemplate, nil
 		})
 	}()
 	<-started
-	other, err := cache.read(context.Background(), cacheKey("other"), func() (whatsapptemplate.Template, error) {
+	other, err := cache.read(s.T().Context(), cacheKey("other"), func() (whatsapptemplate.Template, error) {
 		return approvedTemplate, nil
 	})
 	close(blocked)
 	s.NoError(err)
 	s.Equal(approvedTemplate, other)
+}
+
+// A read cut short by its own session is not kept, so the next session reads again. Defect caught:
+// a person who hung up leaves every session of the line without the template's text for a minute.
+func (s *TemplateCacheSuite) TestAReadItsSessionCancelledIsNotKept() {
+	cache := newTemplateCache()
+	ctx, cancel := context.WithCancel(s.T().Context())
+	_, err := cache.read(ctx, cacheKey("c1"), func() (whatsapptemplate.Template, error) {
+		cancel()
+		return whatsapptemplate.Template{}, ctx.Err()
+	})
+	s.Require().ErrorIs(err, context.Canceled)
+
+	_, found := cache.get(cacheKey("c1"))
+	s.False(found)
+}
+
+// A read that took the whole describeTimeout is kept as Meta's failure, and a session that waited
+// for it gets that failure without reading again. Defect caught: while Meta is slow, every session
+// of the line waits the full three seconds before its reply.
+func (s *TemplateCacheSuite) TestAReadThatRanOutOfTheDescriptionsTimeIsKept() {
+	synctest.Test(s.T(), func(t *testing.T) {
+		cache := newTemplateCache()
+		first, cancelFirst := context.WithTimeoutCause(t.Context(), describeTimeout, errMetaTooSlow)
+		defer cancelFirst()
+		go func() {
+			_, _ = cache.read(first, cacheKey("c1"), waitForContext(first))
+		}()
+		synctest.Wait()
+		var asked atomic.Int32
+		answer := make(chan error, 1)
+		go func() {
+			_, err := cache.read(t.Context(), cacheKey("c1"), func() (whatsapptemplate.Template, error) {
+				asked.Add(1)
+				return approvedTemplate, nil
+			})
+			answer <- err
+		}()
+
+		time.Sleep(describeTimeout)
+
+		s.ErrorIs(<-answer, context.DeadlineExceeded)
+		s.Zero(asked.Load(), "the waiting session did not read again")
+		kept, found := cache.get(cacheKey("c1"))
+		s.Require().True(found)
+		s.ErrorIs(kept.err, context.DeadlineExceeded)
+	})
+}
+
+// A session whose own context is cancelled while it waits for another session's read stops at
+// once, before that read ends. Defect caught: a waiter that ignores its own cancellation and holds
+// its session until the other session's read is done.
+func (s *TemplateCacheSuite) TestAWaitingSessionStopsWhenItIsCancelled() {
+	synctest.Test(s.T(), func(t *testing.T) {
+		cache := newTemplateCache()
+		release := make(chan struct{})
+		defer close(release)
+		go func() {
+			_, _ = cache.read(t.Context(), cacheKey("c1"), func() (whatsapptemplate.Template, error) {
+				<-release
+				return approvedTemplate, nil
+			})
+		}()
+		synctest.Wait()
+		ctx, cancel := context.WithCancel(t.Context())
+		answer := make(chan error, 1)
+		go func() {
+			_, err := cache.read(ctx, cacheKey("c1"), func() (whatsapptemplate.Template, error) {
+				return approvedTemplate, nil
+			})
+			answer <- err
+		}()
+		synctest.Wait()
+
+		cancel()
+		synctest.Wait()
+
+		select {
+		case err := <-answer:
+			s.ErrorIs(err, context.Canceled)
+		default:
+			s.Fail("the cancelled session still waits for the other session's read")
+		}
+	})
+}
+
+// A warn line about a connection's templates is logged at most once a minute, for each kind of
+// line and connection. Defect caught: a warn on every session of a line whose reads fail, or one
+// connection's warn hiding another's.
+func (s *TemplateCacheSuite) TestAWarnIsDueOnceAMinutePerConnection() {
+	synctest.Test(s.T(), func(t *testing.T) {
+		cache := newTemplateCache()
+		s.True(cache.warnDue("read", "c1"))
+		s.False(cache.warnDue("read", "c1"))
+		s.True(cache.warnDue("read", "c2"), "another connection")
+		s.True(cache.warnDue("send", "c1"), "another kind of line")
+
+		time.Sleep(time.Minute)
+		s.True(cache.warnDue("read", "c1"))
+	})
 }
 
 // A session that waits for a read ends with its own context, and one whose read panics does not
@@ -221,21 +358,21 @@ func (s *TemplateCacheSuite) TestASessionThatWaitsEndsWithItsContextOrWhenTheRea
 				_ = recover()
 				close(first)
 			}()
-			_, _ = cache.read(context.Background(), cacheKey("c1"), func() (whatsapptemplate.Template, error) {
+			_, _ = cache.read(t.Context(), cacheKey("c1"), func() (whatsapptemplate.Template, error) {
 				<-release
 				panic("a bug in the read")
 			})
 		}()
 		synctest.Wait()
 
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 		_, err := cache.read(ctx, cacheKey("c1"), func() (whatsapptemplate.Template, error) { return approvedTemplate, nil })
 		s.ErrorIs(err, context.Canceled)
 
 		waiting := make(chan error, 1)
 		go func() {
-			_, err := cache.read(context.Background(), cacheKey("c1"), func() (whatsapptemplate.Template, error) {
+			_, err := cache.read(t.Context(), cacheKey("c1"), func() (whatsapptemplate.Template, error) {
 				return approvedTemplate, nil
 			})
 			waiting <- err
@@ -418,7 +555,7 @@ func (s *TemplateCacheSuite) TestATemplateWhoseReadPanicsCountsAsUnread() {
 	bridge := &Bridge{schemes: map[string]core.Scheme{"api_key": stubScheme{}}, transports: transports}
 	listed := []whatsapptemplate.Template{{Name: "a", Language: "en_US"}, {Name: "b", Language: "en_US"}}
 
-	unread, failure := bridge.readText(context.Background(), store.ChannelThread{},
+	unread, failure := bridge.readText(s.T().Context(), store.ChannelThread{},
 		store.ConnectorConnection{AuthScheme: "api_key"}, listed)
 
 	s.Equal(2, unread)

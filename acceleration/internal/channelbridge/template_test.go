@@ -2,7 +2,6 @@ package channelbridge
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -83,7 +82,7 @@ func (s *TemplateAnswersSuite) TestARequestThatFailsNamesOnlyTheHost() {
 	}))
 	defer badLocation.Close()
 
-	_, _, err := (&Bridge{}).metaRequest(context.Background(), http.DefaultClient, http.MethodGet, badLocation.URL+"/page?after=b", nil)
+	_, _, err := (&Bridge{}).metaRequest(s.T().Context(), http.DefaultClient, http.MethodGet, badLocation.URL+"/page?after=b", nil)
 
 	s.Require().Error(err)
 	s.NotContains(err.Error(), "synthetic-marker")
@@ -122,7 +121,7 @@ func (s *TemplateAnswersSuite) TestAnAnswerItCannotReadIsAnError() {
 // person's text or a URL with a token.
 func (s *TemplateAnswersSuite) TestMetasErrorIsToldByItsCode() {
 	var logged bytes.Buffer
-	bridge := &Bridge{logger: slog.New(slog.NewTextHandler(&logged, nil))}
+	bridge := &Bridge{logger: slog.New(slog.NewTextHandler(&logged, nil)), templateCache: newTemplateCache()}
 
 	err := bridge.metaRefusal(store.ChannelThread{}, "send", &http.Response{StatusCode: http.StatusBadRequest},
 		[]byte(`{"error": {"message": "synthetic meta text https://graph.example/cb?access_token=synthetic-secret", "code": 132001, "error_subcode": 2494073, "fbtrace_id": "synthetic-trace", "error_data": {"details": "synthetic details"}}}`))
