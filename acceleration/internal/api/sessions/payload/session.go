@@ -112,14 +112,12 @@ func (r *CreateSessionRequest) Validate(ctx context.Context) error {
 	return r.Check(ctx, r.validateCall())
 }
 
-// Check checks what is wrong with a new session's request: first who sent it (refuseCaller, 403),
-// then every field that is wrong, all in one fielderr.Errors answer (400 validation_failed), else a
-// timezone nobody knows (400 invalid_timezone), else an invalid floor_control or retired
-// end_of_turn (400 invalid_request). extra are field errors found before, listed first: Validate
-// passes the rules for call, and the session socket passes none, as it takes no call.
-//
-// Which fields a device may send is checked before Check runs (serverside.Refuse), so a device is
-// refused with 403 before field rules run on fields it may not send.
+// Check validates a new session's request in this order: the caller (refuseCaller, 403), then all
+// field errors together (400 validation_failed), then the timezone (400 invalid_timezone), then
+// end_of_turn and floor_control (400 invalid_request). extra holds field errors found earlier and
+// lists them first: Validate passes the call's, and the session socket passes none because it
+// takes no call. serverside.Refuse runs before Check, so a device that sends a server-side field
+// gets a 403 before any field rule runs.
 func (r *CreateSessionRequest) Check(ctx context.Context, extra ...*fielderr.Error) error {
 	if err := r.refuseCaller(ctx); err != nil {
 		return err
