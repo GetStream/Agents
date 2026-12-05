@@ -54,6 +54,7 @@ func (s *ExtractSuite) SequentialTests() map[string]bool {
 		"TestAStringOfMoreRunsThanACellShowsIsRefusedBeforeItIsDecoded":                 true,
 		"TestATableLongerThanTheTextBudgetIsRefused":                                    true,
 		"TestATagOfMoreAttributesThanTheLimitIsRefusedBeforeItIsRead":                   true,
+		"TestAWideTableOfTwoColumnsReadsWithinItsDeadline":                              true,
 		"TestAWordOrOpenDocumentPartNestedPastTheLimitIsRefusedBeforeItIsDecoded":       true,
 		"TestAWordOrOpenDocumentTagOfMoreAttributesThanTheLimitIsRefusedBeforeItIsRead": true,
 		"TestAWordTablePaddedPastTheBudgetIsRefusedBeforeItIsWritten":                   true,
