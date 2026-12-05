@@ -1,88 +1,82 @@
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
 import 'package:flutter_demo/voice_view.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
 import 'package:stream_agents/stream_agents.dart';
+import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
 
 void main() {
-  test('voicePresence is idle with no word before a call is started', () {
-    expect(
-      voicePresence(
-        isStarting: false,
-        session: null,
-        isJoined: false,
-        heard: null,
-      ),
-      (state: AIVoiceAgentState.idle, status: ' '),
-    );
+  testWidgets('VoiceView renders orb visualizer and idle Talk button', (tester) async {
+    final agents = StreamAgents(url: Uri.parse('http://127.0.0.1:1'), customerId: 'examples');
+    final voice = AIVoiceController.standalone(agents: agents, agent: 'swift_demo');
+
+    await tester.pumpWidget(_testApp(VoiceView(style: AgentVoiceStyle.orb, voice: voice)));
+    await tester.pump();
+
+    expect(find.byType(AgentVoiceView), findsOneWidget);
+    expect(find.byType(AIVoiceGlowView), findsOneWidget);
+    expect(find.byType(AIVoiceWaveView), findsNothing);
+    expect(find.text('Talk to the agent'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    voice.dispose();
+    agents.close();
   });
 
-  test('voicePresence is connecting while a call starts and joins', () {
-    const connecting = (
-      state: AIVoiceAgentState.connecting,
-      status: 'Connecting',
-    );
-    expect(
-      voicePresence(
-        isStarting: true,
-        session: null,
-        isJoined: false,
-        heard: null,
-      ),
-      connecting,
-    );
-    expect(
-      voicePresence(
-        isStarting: false,
-        session: ConversationState.idle,
-        isJoined: false,
-        heard: null,
-      ),
-      connecting,
-    );
+  testWidgets('VoiceView switches to wave visualizer for AgentVoiceStyle.wave', (tester) async {
+    final agents = StreamAgents(url: Uri.parse('http://127.0.0.1:1'), customerId: 'examples');
+    final voice = AIVoiceController.standalone(agents: agents, agent: 'swift_demo');
+
+    await tester.pumpWidget(_testApp(VoiceView(style: AgentVoiceStyle.wave, voice: voice)));
+    await tester.pump();
+
+    expect(find.byType(AIVoiceWaveView), findsOneWidget);
+    expect(find.byType(AIVoiceGlowView), findsNothing);
+    expect(find.text('Talk to the agent'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    voice.dispose();
+    agents.close();
   });
 
-  test(
-    'voicePresence follows whoever is heard before what the agent is doing',
-    () {
-      expect(
-        voicePresence(
-          isStarting: false,
-          session: ConversationState.responding,
-          isJoined: true,
-          heard: (isPerson: true, level: 0.4),
+  testWidgets('VoiceStyleSheet displays Orb and Wave options and reports selection', (
+    tester,
+  ) async {
+    AgentVoiceStyle? selected;
+
+    await tester.pumpWidget(
+      _testApp(
+        Align(
+          alignment: Alignment.bottomCenter,
+          child: SizedBox(
+            width: 400,
+            child: VoiceStyleSheet(
+              style: AgentVoiceStyle.orb,
+              onChanged: (style) => selected = style,
+            ),
+          ),
         ),
-        (state: AIVoiceAgentState.listening, status: 'Listening'),
-      );
-      expect(
-        voicePresence(
-          isStarting: false,
-          session: ConversationState.idle,
-          isJoined: true,
-          heard: (isPerson: false, level: 0.4),
-        ),
-        (state: AIVoiceAgentState.speaking, status: 'Speaking'),
-      );
-    },
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('Voice style'), findsOneWidget);
+    expect(find.text('Orb'), findsOneWidget);
+    expect(find.text('Wave'), findsOneWidget);
+
+    await tester.tap(find.text('Wave'));
+    await tester.pump();
+
+    expect(selected, AgentVoiceStyle.wave);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+}
+
+Widget _testApp(Widget body) {
+  final light = StreamTheme.light();
+  return MaterialApp(
+    theme: ThemeData(brightness: Brightness.light, extensions: [light, const AgentVoiceTheme()]),
+    home: Scaffold(body: body),
   );
-
-  test('voicePresence says what the agent is doing while nobody is heard', () {
-    expect(
-      voicePresence(
-        isStarting: false,
-        session: ConversationState.responding,
-        isJoined: true,
-        heard: null,
-      ),
-      (state: AIVoiceAgentState.thinking, status: 'Thinking'),
-    );
-    expect(
-      voicePresence(
-        isStarting: false,
-        session: ConversationState.idle,
-        isJoined: true,
-        heard: null,
-      ),
-      (state: AIVoiceAgentState.idle, status: 'Ready'),
-    );
-  });
 }

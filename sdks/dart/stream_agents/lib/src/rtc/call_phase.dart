@@ -1,5 +1,20 @@
 /// The steps of a voice session's call, in [CallPhase.step].
-enum CallStep { idle, joining, joined, leaving, ended }
+enum CallStep {
+  /// Before any join has started, or after a failed join can be retried.
+  idle,
+
+  /// A join attempt is in flight.
+  joining,
+
+  /// This device is currently connected to the call.
+  joined,
+
+  /// A leave or end is in flight.
+  leaving,
+
+  /// The call has been left or ended and cannot be rejoined.
+  ended,
+}
 
 /// Where a voice session is with its call: joining it, on it, leaving it, or done with it.
 ///
@@ -8,9 +23,13 @@ enum CallStep { idle, joining, joined, leaving, ended }
 /// every leave: a join that finds it moved on since it started lost to a leave, and leaves what
 /// it joined rather than publishing it.
 final class CallPhase {
+  /// Creates a [CallPhase] at [step] and [generation].
   const CallPhase({this.step = CallStep.idle, this.generation = 0});
 
+  /// The current lifecycle step of the call.
   final CallStep step;
+
+  /// Monotonic counter incremented on every leave so stale join completions are discarded.
   final int generation;
 
   /// A join starting, or null while another is under way, once the call is joined, and after a

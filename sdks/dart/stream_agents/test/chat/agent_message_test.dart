@@ -1,11 +1,11 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:stream_agents/src/chat/chat.dart';
 import 'package:stream_chat/stream_chat.dart' as stream;
 import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
-import 'package:stream_agents/src/chat/chat.dart';
 
 void main() {
   group('AgentMessage', () {
-    test("a reply's steps show in order, by their ids", () {
+    test('maps roles, ordered steps, turnId, and valid image attachments', () {
       final reply = AgentMessage.fromMessage(
         _reply(
           'm1',
@@ -21,27 +21,35 @@ void main() {
               extraData: const {'status': 'completed', 'name': 'lookup_order'},
             ),
           ],
+          extraData: {
+            'support_runtime': {'turn_id': 't1'},
+          },
         ),
         LiveReasoning(),
       );
 
+      expect(reply.role, AIMessageRole.assistant);
       expect(
         [for (final part in reply.parts) part.reasoning?.id ?? part.toolCall?.id],
         ['r1', 'c1'],
       );
+      expect(reply.turnId, 't1');
+
+      final question = stream.Message(
+        id: 'q1',
+        text: 'Where is order A-1042?',
+        attachments: [
+          stream.Attachment(type: 'image', imageUrl: 'http://[::1'),
+          stream.Attachment(type: 'image', imageUrl: 'https://example.com/a.jpg', title: 'a.jpg'),
+        ],
+      );
+      final mapped = AgentMessage.fromMessage(question, LiveReasoning());
+      expect(mapped.role, AIMessageRole.user);
+      expect(mapped.attachments, hasLength(1));
+      expect(mapped.attachments.single.url, Uri.parse('https://example.com/a.jpg'));
     });
 
-    test("the agent's reply is the assistant's", () {
-      expect(AgentMessage.fromMessage(_reply('m1'), LiveReasoning()).role, AIMessageRole.assistant);
-    });
-
-    test("the person's message is theirs", () {
-      final question = stream.Message(id: 'q1', text: 'Where is order A-1042?');
-
-      expect(AgentMessage.fromMessage(question, LiveReasoning()).role, AIMessageRole.user);
-    });
-
-    test("a round of thinking shows whole from the reply's live updates", () {
+    test('exposes live reasoning text and overlays live UI while preserving customData', () {
       final reasoning = LiveReasoning();
       for (final (offset, text) in [(0, 'Checking '), (9, 'the refund policy.')]) {
         reasoning.read(
@@ -53,7 +61,7 @@ void main() {
           ),
         );
       }
-      final reply = AgentMessage.fromMessage(
+      final withReasoning = AgentMessage.fromMessage(
         _reply(
           'm1',
           attachments: [
@@ -66,85 +74,49 @@ void main() {
         ),
         reasoning,
       );
+      expect(
+        withReasoning.reasoningText(withReasoning.parts.single.reasoning!),
+        'Checking the refund policy.',
+      );
 
-      expect(reply.reasoningText(reply.parts.single.reasoning!), 'Checking the refund policy.');
-    });
-
-    test('a reply shows the UI it is given over its own', () {
-      final reply = AgentMessage.fromMessage(
+      final overlaid = AgentMessage.fromMessage(
         _reply('m1', extraData: {'ai_ui': _ui('stored')}),
         LiveReasoning(),
         live: {'ai_ui': _ui('streamed')},
       );
+      expect(overlaid.uiDocument?.content, 'streamed');
 
-      expect(reply.uiDocument?.content, 'streamed');
-    });
-
-    test('a reply keeps its own custom data under the UI it is given', () {
-      final reply = AgentMessage.fromMessage(
+      final custom = AgentMessage.fromMessage(
         _reply('m1', extraData: {'interrupted': true}),
         LiveReasoning(),
         live: {'interrupted': true, 'ai_ui': _ui('streamed')},
       );
-
-      expect(reply.customData, containsPair('interrupted', true));
-      expect(reply.customData, isNot(contains('ai_ui')));
+      expect(custom.customData, containsPair('interrupted', true));
+      expect(custom.customData, isNot(contains('ai_ui')));
     });
 
-    test('a reply names the turn the router wrote it for', () {
-      final reply = AgentMessage.fromMessage(
-        _reply(
-          'm1',
-          extraData: {
-            'support_runtime': {'turn_id': 't1'},
-          },
+    test('equality and hashCode reflect message identity, streamed UI, and reasoningRevision', () {
+      final reasoning = LiveReasoning();
+      final unchanged = _reply('m1');
+      expect(
+        AgentMessage.fromMessage(unchanged, reasoning),
+        AgentMessage.fromMessage(unchanged, reasoning),
+      );
+
+      final generating = _reply('m1', extraData: {'generating': true});
+      expect(
+        AgentMessage.fromMessage(generating, reasoning, live: {'ai_ui': _ui('Card()')}),
+        isNot(
+          AgentMessage.fromMessage(generating, reasoning, live: {'ai_ui': _ui('Card(); Map()')}),
         ),
-        LiveReasoning(),
       );
 
-      expect(reply.turnId, 't1');
-    });
-
-    test('a reply whose streamed UI changed is a different message', () {
-      final reasoning = LiveReasoning();
-      final message = _reply('m1', extraData: {'generating': true});
-
-      expect(
-        AgentMessage.fromMessage(message, reasoning, live: {'ai_ui': _ui('Card()')}),
-        isNot(AgentMessage.fromMessage(message, reasoning, live: {'ai_ui': _ui('Card(); Map()')})),
-      );
-    });
-
-    test('a reply shown again unchanged is the same message', () {
-      final reasoning = LiveReasoning();
-      final message = _reply('m1');
-
-      expect(
-        AgentMessage.fromMessage(message, reasoning),
-        AgentMessage.fromMessage(message, reasoning),
-      );
-    });
-
-    test('a photo whose URL does not read is left out', () {
-      final message = stream.Message(
-        id: 'q1',
-        attachments: [stream.Attachment(type: 'image', imageUrl: 'http://[::1')],
-      );
-
-      expect(AgentMessage.fromMessage(message, LiveReasoning()).attachments, isEmpty);
-    });
-
-    test('a photo on the message shows as one', () {
-      final message = stream.Message(
-        id: 'q1',
-        attachments: [
-          stream.Attachment(type: 'image', imageUrl: 'https://example.com/a.jpg', title: 'a.jpg'),
-        ],
-      );
-
-      final [photo] = AgentMessage.fromMessage(message, LiveReasoning()).attachments;
-
-      expect(photo.url, Uri.parse('https://example.com/a.jpg'));
+      final before = AgentMessage.fromMessage(generating, reasoning, reasoningRevision: 1);
+      final sameRev = AgentMessage.fromMessage(generating, reasoning, reasoningRevision: 1);
+      final after = AgentMessage.fromMessage(generating, reasoning, reasoningRevision: 2);
+      expect(before, sameRev);
+      expect(before.hashCode, sameRev.hashCode);
+      expect(before, isNot(after));
     });
   });
 }

@@ -1,6 +1,7 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:stream_agents/stream_agents.dart';
 import 'package:stream_chat_flutter_ai_a2ui/stream_chat_flutter_ai_a2ui.dart';
 import 'package:stream_chat_flutter_ai_openui/stream_chat_flutter_ai_openui.dart';
 
@@ -51,6 +52,9 @@ enum BrandProfile {
     mediumCornerRadius: cornerRadius * 0.75,
     smallCornerRadius: cornerRadius / 2,
   );
+
+  AgentVoiceTheme get voiceTheme =>
+      AgentVoiceTheme(agentColors: [accent], userColors: AgentVoiceTheme.defaultUserColors);
 
   /// The brand chosen in Settings, kept between launches once [load] has run.
   static final ValueNotifier<BrandProfile> active = ValueNotifier(BrandProfile.stream);

@@ -28,6 +28,10 @@ dependencies:
   stream_agents:
     path: ../../../sdks/dart/stream_agents
 
+dependency_overrides:
+  stream_agents_core:
+    path: ../../../sdks/dart/stream_agents_core
+
 dev_dependencies:
   flutter_test:
     sdk: flutter

@@ -1,3 +1,4 @@
+import 'dart:isolate';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
@@ -7,7 +8,10 @@ import 'package:image/image.dart' as image;
 ///
 /// Stream Video hands a picture over at the camera's full size, as a JPEG on Android and a PNG
 /// on iOS, too large to send eight of over the socket.
-Future<Uint8List> cameraJpeg(Uint8List picture) => compute(_jpegOf, picture);
+Future<Uint8List> cameraJpeg(Uint8List picture) async {
+  final encoded = await compute(_jpegOf, TransferableTypedData.fromList([picture]));
+  return encoded.materialize().asUint8List();
+}
 
 /// The longest side a picture is sent at, in pixels.
 const _longestSide = 1024;
@@ -15,9 +19,10 @@ const _longestSide = 1024;
 /// The JPEG quality a picture is sent at, out of 100.
 const _quality = 70;
 
-/// [picture] as a JPEG at most [_longestSide] on its longest side, at [_quality]. Throws a
+/// [data] as a JPEG at most [_longestSide] on its longest side, at [_quality]. Throws a
 /// [FormatException] for something that is not a picture.
-Uint8List _jpegOf(Uint8List picture) {
+TransferableTypedData _jpegOf(TransferableTypedData data) {
+  final picture = data.materialize().asUint8List();
   // Only the two formats Stream Video gives, so an app does not compile in every decoder
   // `package:image` has. Checked first: decoding a PNG as a JPEG throws.
   final isJpeg = picture.length > 1 && picture[0] == 0xFF && picture[1] == 0xD8;
@@ -34,5 +39,5 @@ Uint8List _jpegOf(Uint8List picture) {
           height: (decoded.height * scale).round(),
           interpolation: image.Interpolation.average,
         );
-  return image.encodeJpg(scaled, quality: _quality);
+  return TransferableTypedData.fromList([image.encodeJpg(scaled, quality: _quality)]);
 }

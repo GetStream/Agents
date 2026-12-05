@@ -3,45 +3,30 @@ import 'package:stream_agents/src/rtc/call_phase.dart';
 
 void main() {
   group('CallPhase', () {
-    for (final step in CallStep.values.where((step) => step != CallStep.idle)) {
-      test('no join starts while ${step.name}', () {
-        expect(CallPhase(step: step).join(), isNull);
-      });
-    }
+    test('enforces lifecycle transitions and generation staleness across all steps', () {
+      for (final step in CallStep.values.where((step) => step != CallStep.idle)) {
+        expect(CallPhase(step: step).join(), isNull, reason: 'no join starts while ${step.name}');
+      }
 
-    test('a join that lost to a leave did not join', () {
       final joining = const CallPhase().join()!;
+      expect(joining.step, CallStep.joining);
+      expect(joining.isCurrent(joining.generation), isTrue);
 
-      expect(joining.leave().joined(joining.generation), isNull);
-    });
+      final joined = joining.joined(joining.generation)!;
+      expect(joined.step, CallStep.joined);
 
-    test('a join that lost to a leave did not fail either', () {
-      final joining = const CallPhase().join()!;
+      final retried = joining.failed(joining.generation)!;
+      expect(retried.step, CallStep.idle);
+      expect(retried.join(), isNotNull);
 
-      expect(joining.leave().failed(joining.generation), isNull);
-    });
+      final leaving = joining.leave();
+      expect(leaving.step, CallStep.leaving);
+      expect(leaving.isCurrent(joining.generation), isFalse);
+      expect(leaving.joined(joining.generation), isNull);
+      expect(leaving.failed(joining.generation), isNull);
 
-    test('a leave makes a join under way stale', () {
-      final joining = const CallPhase().join()!;
-
-      expect(joining.leave().isCurrent(joining.generation), isFalse);
-    });
-
-    test('a join that failed can be tried again', () {
-      final joining = const CallPhase().join()!;
-
-      expect(joining.failed(joining.generation)!.join(), isNotNull);
-    });
-
-    test('a join that joined is on the call', () {
-      final joining = const CallPhase().join()!;
-
-      expect(joining.joined(joining.generation)!.step, CallStep.joined);
-    });
-
-    test('leaving once ended stays ended', () {
-      const ended = CallPhase(step: CallStep.ended);
-
+      final ended = leaving.left();
+      expect(ended.step, CallStep.ended);
       expect(ended.leave().step, CallStep.ended);
     });
   });

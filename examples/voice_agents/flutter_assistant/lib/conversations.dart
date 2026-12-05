@@ -2,74 +2,12 @@ import 'dart:async';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
-import 'package:stream_core_flutter/core.dart';
 import 'package:intl/intl.dart';
 import 'package:stream_agents/stream_agents.dart';
+import 'package:stream_core_flutter/core.dart';
 
-import 'assistant.dart';
-
-/// This person's conversations with the assistant, most recently active first.
-///
-/// The router keeps them: a session belongs to whoever opened it, so this lists this phone's
-/// user's and nobody else's. It titles each one itself once there is something to go on, and
-/// a conversation that ended carries on when it is next asked something, so there is nothing
-/// to keep here but the list.
-class Conversations extends ChangeNotifier {
-  /// The conversations found, newest first.
-  List<Session> items = const [];
-
-  /// What the list is narrowed to, or empty for all of them.
-  String searchText = '';
-
-  /// Why the list could not be read, or null.
-  String? failure;
-
-  /// How many reads there have been, so only the latest one's answer is shown: a slow search
-  /// for what was typed earlier must not replace the one for what is typed now.
-  var _reads = 0;
-
-  /// Reads the list again, narrowed to [searchText] when there is one.
-  Future<void> reload() async {
-    _reads += 1;
-    final read = _reads;
-    try {
-      final page = searchText.isEmpty
-          ? await Assistant.sessions.query(limit: 50)
-          : await Assistant.sessions.search(searchText, limit: 50);
-      if (read != _reads) return;
-      // Only the ones kept in Stream Chat can be opened again as a chat: a session with no
-      // conversation id has no channel to read back.
-      items = [
-        for (final session in page.items)
-          if (session.conversationId.isNotEmpty) session,
-      ];
-      failure = null;
-    } on Object catch (error) {
-      if (read != _reads) return;
-      failure = '$error';
-    }
-    notifyListeners();
-  }
-
-  /// Deletes a conversation: its turns, and what it remembered, go with it.
-  Future<void> delete(Session session) async {
-    // A read already on its way began before the delete and would bring the row back.
-    _reads += 1;
-    items = [
-      for (final item in items)
-        if (item.id != session.id) item,
-    ];
-    notifyListeners();
-    try {
-      await Assistant.sessions.delete(session.id);
-    } on Object catch (error) {
-      // The list read back puts the row where it was, and then says why it is still there.
-      await reload();
-      failure = 'Could not delete "${session.displayTitle}": $error';
-      notifyListeners();
-    }
-  }
-
+/// Day-sectioning helpers for grouping conversations returned by [AIConversationListController].
+abstract final class Conversations {
   /// The conversations under Today, Yesterday, This week and then their month, in the
   /// router's order.
   ///
@@ -125,7 +63,7 @@ class ConversationList extends StatefulWidget {
     required this.onDelete,
   });
 
-  final Conversations conversations;
+  final AIConversationListController conversations;
 
   /// The conversation open beside this, or null for a new one.
   final String? selected;
@@ -139,24 +77,98 @@ class ConversationList extends StatefulWidget {
 }
 
 class _ConversationListState extends State<ConversationList> {
-  late final _search = TextEditingController(text: widget.conversations.searchText);
-  Timer? _searching;
+  late final _search = TextEditingController(text: widget.conversations.query);
 
   @override
   void dispose() {
-    _searching?.cancel();
     _search.dispose();
     super.dispose();
   }
 
-  /// Waits for typing to pause before searching.
-  void _searchChanged(String text) {
-    widget.conversations.searchText = text;
-    _searching?.cancel();
-    _searching = Timer(
-      text.isEmpty ? Duration.zero : const Duration(milliseconds: 300),
-      widget.conversations.reload,
+  Future<void> _showActions(Session session) async {
+    final conversations = widget.conversations;
+    final pinned = session.pinnedAt != null;
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            StreamListTile(
+              leading: Icon(pinned ? Icons.push_pin_outlined : Icons.push_pin),
+              title: Text(pinned ? 'Unpin' : 'Pin'),
+              onTap: () {
+                Navigator.of(sheetContext).pop();
+                unawaited(
+                  (pinned ? conversations.unpin(session) : conversations.pin(session)).then<void>(
+                    (_) {},
+                    onError: (Object _) {},
+                  ),
+                );
+              },
+            ),
+            StreamListTile(
+              leading: Icon(context.streamIcons.edit),
+              title: const Text('Rename'),
+              onTap: () {
+                Navigator.of(sheetContext).pop();
+                unawaited(_rename(session));
+              },
+            ),
+            StreamListTile(
+              leading: Icon(Icons.delete_outline, color: context.streamColorScheme.accentError),
+              title: Text(
+                'Delete',
+                style: context.streamTextTheme.bodyDefault.copyWith(
+                  color: context.streamColorScheme.accentError,
+                ),
+              ),
+              onTap: () {
+                Navigator.of(sheetContext).pop();
+                widget.onDelete(session);
+              },
+            ),
+          ],
+        ),
+      ),
     );
+  }
+
+  Future<void> _rename(Session session) async {
+    final input = TextEditingController(text: session.title);
+    try {
+      final renamed = await showDialog<String>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Rename conversation'),
+          content: TextField(
+            controller: input,
+            autofocus: true,
+            textInputAction: TextInputAction.done,
+            decoration: const InputDecoration(hintText: 'Conversation title'),
+            onSubmitted: (value) => Navigator.of(dialogContext).pop(value),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('Cancel'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(input.text),
+              child: const Text('Save'),
+            ),
+          ],
+        ),
+      );
+      final title = renamed?.trim();
+      if (title == null || title.isEmpty || title == session.title) return;
+      unawaited(
+        widget.conversations.rename(session, title).then<void>((_) {}, onError: (Object _) {}),
+      );
+    } finally {
+      input.dispose();
+    }
   }
 
   @override
@@ -199,7 +211,7 @@ class _ConversationListState extends State<ConversationList> {
                 padding: EdgeInsets.symmetric(horizontal: spacing.md),
                 child: StreamTextInput(
                   controller: _search,
-                  onChanged: _searchChanged,
+                  onChanged: conversations.setQuery,
                   textInputAction: TextInputAction.search,
                   leading: Icon(context.streamIcons.search),
                   hintText: 'Search conversations',
@@ -208,38 +220,59 @@ class _ConversationListState extends State<ConversationList> {
               Expanded(
                 child: RefreshIndicator(
                   onRefresh: conversations.reload,
-                  child: ListView(
-                    children: [
-                      for (final section in sections) ...[
-                        Padding(
-                          padding: EdgeInsets.fromLTRB(
-                            spacing.md,
-                            spacing.md,
-                            spacing.md,
-                            spacing.xxs,
+                  child: NotificationListener<ScrollNotification>(
+                    onNotification: (notification) {
+                      if (conversations.hasMore &&
+                          !conversations.isLoadingMore &&
+                          notification.metrics.extentAfter < 200) {
+                        unawaited(conversations.loadMore());
+                      }
+                      return false;
+                    },
+                    child: ListView(
+                      children: [
+                        if (conversations.isLoading && conversations.items.isEmpty)
+                          const Padding(
+                            padding: EdgeInsets.all(24),
+                            child: Center(child: CircularProgressIndicator.adaptive()),
                           ),
-                          child: Text(
-                            section.title,
-                            style: text.captionEmphasis.copyWith(color: colors.textSecondary),
+                        for (final section in sections) ...[
+                          Padding(
+                            padding: EdgeInsets.fromLTRB(
+                              spacing.md,
+                              spacing.md,
+                              spacing.md,
+                              spacing.xxs,
+                            ),
+                            child: Text(
+                              section.title,
+                              style: text.captionEmphasis.copyWith(color: colors.textSecondary),
+                            ),
                           ),
-                        ),
-                        for (final session in section.items)
-                          _ConversationRow(
-                            session: session,
-                            isSelected: session.id == widget.selected,
-                            onOpen: () => widget.onOpen(session),
-                            onDelete: () => widget.onDelete(session),
+                          for (final session in section.items)
+                            _ConversationRow(
+                              session: session,
+                              isSelected: session.id == widget.selected,
+                              onOpen: () => widget.onOpen(session),
+                              onDelete: () => widget.onDelete(session),
+                              onLongPress: () => unawaited(_showActions(session)),
+                            ),
+                        ],
+                        if (conversations.isLoadingMore)
+                          const Padding(
+                            padding: EdgeInsets.all(16),
+                            child: Center(child: CircularProgressIndicator.adaptive()),
+                          ),
+                        if (conversations.error case final error?)
+                          Padding(
+                            padding: EdgeInsets.all(spacing.md),
+                            child: Text(
+                              error.message,
+                              style: text.captionDefault.copyWith(color: colors.accentError),
+                            ),
                           ),
                       ],
-                      if (conversations.failure case final failure?)
-                        Padding(
-                          padding: EdgeInsets.all(spacing.md),
-                          child: Text(
-                            failure,
-                            style: text.captionDefault.copyWith(color: colors.accentError),
-                          ),
-                        ),
-                    ],
+                    ),
                   ),
                 ),
               ),
@@ -251,19 +284,21 @@ class _ConversationListState extends State<ConversationList> {
   }
 }
 
-/// A conversation in the list, which a swipe deletes.
+/// A conversation in the list, which a swipe deletes and a long press pins or renames.
 class _ConversationRow extends StatelessWidget {
   const _ConversationRow({
     required this.session,
     required this.isSelected,
     required this.onOpen,
     required this.onDelete,
+    required this.onLongPress,
   });
 
   final Session session;
   final bool isSelected;
   final VoidCallback onOpen;
   final VoidCallback onDelete;
+  final VoidCallback onLongPress;
 
   @override
   Widget build(BuildContext context) {
@@ -284,8 +319,12 @@ class _ConversationRow extends StatelessWidget {
         titleTextStyle: (isSelected ? text.bodyEmphasis : text.bodyDefault).copyWith(
           color: colors.textPrimary,
         ),
+        trailing: session.pinnedAt != null
+            ? Icon(Icons.push_pin, size: 16, color: colors.textSecondary)
+            : null,
         selected: isSelected,
         onTap: onOpen,
+        onLongPress: onLongPress,
       ),
     );
   }

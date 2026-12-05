@@ -1,50 +1,85 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
-import 'package:stream_agents/src/core/core.dart';
 import 'package:stream_agents/src/rtc/voice_agent_state.dart';
+import 'package:stream_agents_core/stream_agents_core.dart';
+import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
 
 void main() {
   group('voiceAgentState', () {
-    AIVoiceAgentState stateOf({
-      bool over = false,
-      bool joined = true,
-      List<bool> speakers = const [],
-      ConversationState state = ConversationState.idle,
-    }) => voiceAgentState(over: over, joined: joined, speakers: speakers, state: state);
+    test('maps call lifecycle, active speakers, and conversation state to indicator states', () {
+      final cases = [
+        (
+          name: 'connecting before join',
+          over: false,
+          joined: false,
+          speakers: const <bool>[],
+          state: ConversationState.idle,
+          expected: AIVoiceAgentState.connecting,
+        ),
+        (
+          name: 'idle once call is over even if not joined',
+          over: true,
+          joined: false,
+          speakers: const <bool>[],
+          state: ConversationState.idle,
+          expected: AIVoiceAgentState.idle,
+        ),
+        (
+          name: 'speaking when remote speaker is active alongside local',
+          over: false,
+          joined: true,
+          speakers: const [true, false],
+          state: ConversationState.idle,
+          expected: AIVoiceAgentState.speaking,
+        ),
+        (
+          name: 'listening when only local device speaks even while responding',
+          over: false,
+          joined: true,
+          speakers: const [true],
+          state: ConversationState.responding,
+          expected: AIVoiceAgentState.listening,
+        ),
+        (
+          name: 'thinking while session responds between speakers',
+          over: false,
+          joined: true,
+          speakers: const <bool>[],
+          state: ConversationState.responding,
+          expected: AIVoiceAgentState.thinking,
+        ),
+        (
+          name: 'thinking while session works on skills',
+          over: false,
+          joined: true,
+          speakers: const <bool>[],
+          state: const Working(['refund_decision']),
+          expected: AIVoiceAgentState.thinking,
+        ),
+        (
+          name: 'listening while session listens between speakers',
+          over: false,
+          joined: true,
+          speakers: const <bool>[],
+          state: ConversationState.listening,
+          expected: AIVoiceAgentState.listening,
+        ),
+        (
+          name: 'idle while session rests',
+          over: false,
+          joined: true,
+          speakers: const <bool>[],
+          state: ConversationState.idle,
+          expected: AIVoiceAgentState.idle,
+        ),
+      ];
 
-    test('is connecting before this device has joined', () {
-      expect(stateOf(joined: false), AIVoiceAgentState.connecting);
-    });
-
-    test('is idle once the call is over, not connecting', () {
-      expect(stateOf(over: true, joined: false), AIVoiceAgentState.idle);
-    });
-
-    test('is speaking while somebody other than this device speaks', () {
-      expect(stateOf(speakers: [true, false]), AIVoiceAgentState.speaking);
-    });
-
-    test('is listening while only this device speaks', () {
-      expect(
-        stateOf(speakers: [true], state: ConversationState.responding),
-        AIVoiceAgentState.listening,
-      );
-    });
-
-    test('is thinking between turns while the session responds', () {
-      expect(stateOf(state: ConversationState.responding), AIVoiceAgentState.thinking);
-    });
-
-    test('is thinking between turns while the session works on skills', () {
-      expect(stateOf(state: const Working(['refund_decision'])), AIVoiceAgentState.thinking);
-    });
-
-    test('is listening between turns while the session listens', () {
-      expect(stateOf(state: ConversationState.listening), AIVoiceAgentState.listening);
-    });
-
-    test('is idle between turns while the session rests', () {
-      expect(stateOf(), AIVoiceAgentState.idle);
+      for (final c in cases) {
+        expect(
+          voiceAgentState(over: c.over, joined: c.joined, speakers: c.speakers, state: c.state),
+          c.expected,
+          reason: c.name,
+        );
+      }
     });
   });
 }

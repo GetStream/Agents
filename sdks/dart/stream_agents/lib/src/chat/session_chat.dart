@@ -1,8 +1,11 @@
+// Sibling Flutter package bridging internal hooks in stream_agents_core.
+// ignore_for_file: invalid_use_of_internal_member
+
 import 'dart:convert';
 import 'dart:math';
 
 import 'package:stream_chat/stream_chat.dart' as stream;
-import 'package:stream_agents/src/core/core.dart';
+import 'package:stream_agents_core/stream_agents_core.dart';
 
 const _kind = 'chat';
 
@@ -45,7 +48,6 @@ extension SessionChat on AgentSession {
       disconnect: (client) => client.dispose(),
     );
     if (client.state.currentUser?.id case final connected?) {
-      // ignore: invalid_use_of_internal_member
       backend.checkConnectedAs('chat', connected, 'conversation');
     }
     return client.channel(cid.substring(0, colon), id: cid.substring(colon + 1));
@@ -129,11 +131,19 @@ extension SessionChat on AgentSession {
 /// id, as `reasoning[(message: message.id, step: step.id)]`: every reply numbers its steps
 /// from `r1`.
 final class LiveReasoning {
-  final _steps = <({String message, String step}), ({String text, int end})>{};
+  final _steps = <({String message, String step}), ({StringBuffer buffer, int end})>{};
+  final _revisions = <String, int>{};
 
   /// The thinking of reasoning step `step` of reply `message` so far, or null before any of it
   /// arrived.
-  String? operator [](({String message, String step}) key) => _steps[key]?.text;
+  String? operator [](({String message, String step}) key) => _steps[key]?.buffer.toString();
+
+  /// How many times new thinking has been appended to any step of [messageId].
+  ///
+  /// Starts at 0 and increases whenever [read] appends fresh text to [messageId], so caches and
+  /// equality checks can tell when a reply's live reasoning grew even if its channel message did
+  /// not change.
+  int revisionOf(String messageId) => _revisions[messageId] ?? 0;
 
   /// Reads the window a live update carries, if it carries one.
   ///
@@ -154,21 +164,41 @@ final class LiveReasoning {
   /// joined midway, overlaps what is held; one that starts past it means updates were missed,
   /// and is kept after a paragraph break rather than run on.
   void _add(String text, int offset, ({String message, String step}) key) {
-    final held = _steps[key] ?? (text: '', end: 0);
-    final heldRunes = max(0, held.end - offset);
+    final held = _steps[key];
+    final heldEnd = held?.end ?? 0;
+    final length = text.length;
+    // Every rune is at least one UTF-16 code unit, so an empty window or one that cannot reach
+    // past [heldEnd] carries nothing new.
+    if (length == 0 || offset + length <= heldEnd) {
+      return;
+    }
+    final heldRunes = max(0, heldEnd - offset);
     var runes = 0;
-    var fresh = text.length;
-    for (final iterator = text.runes.iterator; iterator.moveNext(); runes++) {
+    var fresh = length;
+    for (var i = 0; i < length; runes++) {
       if (runes == heldRunes) {
-        fresh = iterator.rawIndex;
+        fresh = i;
+      }
+      final cu = text.codeUnitAt(i);
+      if ((cu & 0xFC00) == 0xD800 &&
+          i + 1 < length &&
+          (text.codeUnitAt(i + 1) & 0xFC00) == 0xDC00) {
+        i += 2;
+      } else {
+        i += 1;
       }
     }
     final end = offset + runes;
-    if (end <= held.end) {
+    if (fresh >= length || end <= heldEnd) {
       return;
     }
-    final gap = offset > held.end && held.text.isNotEmpty ? '\n\n' : '';
-    _steps[key] = (text: '${held.text}$gap${text.substring(fresh)}', end: end);
+    final buffer = held?.buffer ?? StringBuffer();
+    if (offset > heldEnd && buffer.isNotEmpty) {
+      buffer.write('\n\n');
+    }
+    buffer.write(fresh == 0 ? text : text.substring(fresh));
+    _steps[key] = (buffer: buffer, end: end);
+    _revisions[key.message] = (_revisions[key.message] ?? 0) + 1;
   }
 }
 

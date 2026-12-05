@@ -18,36 +18,27 @@ image.Image _picture(int width, int height) {
 
 void main() {
   group('cameraJpeg', () {
-    test("makes iOS's full-size PNG a JPEG 1024 wide, the same shape", () async {
-      final jpeg = await cameraJpeg(image.encodePng(_picture(1920, 1080)));
+    test(
+      'resizes large PNG/JPEG frames to 1024px max side and recompresses small frames',
+      () async {
+        // iOS landscape PNG -> 1024 wide, same aspect ratio.
+        final landscape = await cameraJpeg(image.encodePng(_picture(1920, 1080)));
+        final decodedLandscape = image.JpegDecoder().decode(landscape)!;
+        expect((decodedLandscape.width, decodedLandscape.height), (1024, 576));
 
-      final decoded = image.JpegDecoder().decode(jpeg)!;
-      expect((decoded.width, decoded.height), (1024, 576));
-    });
+        // Android portrait JPEG -> 1024 tall, same aspect ratio.
+        final portrait = await cameraJpeg(image.encodeJpg(_picture(720, 1280), quality: 100));
+        final decodedPortrait = image.JpegDecoder().decode(portrait)!;
+        expect((decodedPortrait.width, decodedPortrait.height), (576, 1024));
 
-    test("makes Android's full-size portrait JPEG one 1024 tall", () async {
-      final jpeg = await cameraJpeg(image.encodeJpg(_picture(720, 1280), quality: 100));
-
-      final decoded = image.JpegDecoder().decode(jpeg)!;
-      expect((decoded.width, decoded.height), (576, 1024));
-    });
-
-    test('keeps a picture already small enough at its size', () async {
-      final picture = image.encodeJpg(_picture(640, 480), quality: 100);
-
-      final jpeg = await cameraJpeg(picture);
-
-      final decoded = image.JpegDecoder().decode(jpeg)!;
-      expect((decoded.width, decoded.height), (640, 480));
-    });
-
-    test('makes a picture already small enough a smaller JPEG', () async {
-      final picture = image.encodeJpg(_picture(640, 480), quality: 100);
-
-      final jpeg = await cameraJpeg(picture);
-
-      expect(jpeg.length, lessThan(picture.length));
-    });
+        // Small JPEG keeps its dimensions while re-encoding at lower size.
+        final smallInput = image.encodeJpg(_picture(640, 480), quality: 100);
+        final small = await cameraJpeg(smallInput);
+        final decodedSmall = image.JpegDecoder().decode(small)!;
+        expect((decodedSmall.width, decodedSmall.height), (640, 480));
+        expect(small.length, lessThan(smallInput.length));
+      },
+    );
 
     test('refuses something that is not a picture', () async {
       await expectLater(cameraJpeg(Uint8List.fromList([1, 2, 3])), throwsFormatException);

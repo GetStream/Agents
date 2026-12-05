@@ -3,11 +3,85 @@ import 'dart:async';
 import 'package:meta/meta.dart';
 import 'package:stream_chat/stream_chat.dart' as stream;
 import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
-import 'package:stream_agents/src/core/core.dart';
+import 'package:stream_agents_core/stream_agents_core.dart';
 
 import 'agent_message.dart';
 import 'photos.dart';
 import 'session_chat.dart';
+
+/// Per-request options forwarded to [Responses.create] when [AgentTransport.send] asks the agent.
+@immutable
+final class AgentRequestOptions {
+  /// Creates options for a single request sent through [AgentTransport].
+  const AgentRequestOptions({
+    this.maxOutputTokens,
+    this.reasoningEffort,
+    this.uiAction,
+    this.audio,
+  });
+
+  /// Caps the answer, reasoning included. Left null, the session's own applies.
+  final int? maxOutputTokens;
+
+  /// How long the model may think first, one of the efforts the session's model accepts.
+  final String? reasoningEffort;
+
+  /// What the person did in an earlier reply's generated UI, such as `AIUIAction.toJson()`.
+  final Map<String, Object?>? uiAction;
+
+  /// A voice note to answer alongside or instead of text, such as one encoded with
+  /// [AudioNotes.fromBytes].
+  final AgentAudio? audio;
+
+  /// Returns a copy of these options with the given fields replaced.
+  AgentRequestOptions copyWith({
+    int? maxOutputTokens,
+    String? reasoningEffort,
+    Map<String, Object?>? uiAction,
+    AgentAudio? audio,
+  }) => AgentRequestOptions(
+    maxOutputTokens: maxOutputTokens ?? this.maxOutputTokens,
+    reasoningEffort: reasoningEffort ?? this.reasoningEffort,
+    uiAction: uiAction ?? this.uiAction,
+    audio: audio ?? this.audio,
+  );
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is AgentRequestOptions &&
+          other.maxOutputTokens == maxOutputTokens &&
+          other.reasoningEffort == reasoningEffort &&
+          _sameJsonValue(other.uiAction, uiAction) &&
+          other.audio == audio;
+
+  @override
+  int get hashCode => Object.hash(maxOutputTokens, reasoningEffort, _deepJsonHash(uiAction), audio);
+
+  @override
+  String toString() =>
+      'AgentRequestOptions(maxOutputTokens: $maxOutputTokens, '
+      'reasoningEffort: $reasoningEffort, uiAction: $uiAction, audio: $audio)';
+}
+
+/// Opens an [AIConversation] directly from an [AgentSession].
+extension SessionConversation on AgentSession {
+  /// Opens this session's conversation for Stream Chat's AI components, as [aiConversation] does.
+  Future<AIConversation<AgentMessage>> toAIConversation({
+    AIConversationActions actions = AIConversationActions.rate,
+    ChatComposerController? composer,
+    Future<bool> Function(String url)? signIn,
+    AgentRequestOptions Function(AIConversationRequest<AgentMessage>)? requestBuilder,
+    Future<void> Function(AgentMessage reply, AIMessageRating? rating)? onRate,
+  }) => aiConversation(
+    this,
+    actions: actions,
+    composer: composer,
+    signIn: signIn,
+    requestBuilder: requestBuilder,
+    onRate: onRate,
+  );
+}
 
 /// The conversation of [session], for Stream Chat's AI components.
 ///
@@ -28,18 +102,28 @@ import 'session_chat.dart';
 ///
 /// [session] is the session the conversation is with; closing it stays yours. [actions] is what
 /// the conversation's views offer: rating replies by default, since the router can't write a
-/// reply again, or answer an edited message in place of the replies after it. [signIn] opens a
-/// sign-in page for one of the agent's connectors that waits for the person's account, such as in
-/// a browser tab, and says whether they connected it; without it, the person is not offered to
-/// sign in. Declining it, "Not now", ends the call at the router.
+/// reply again, or answer an edited message in place of the replies after it. [composer] holds
+/// what the person writes; without one, `AIConversation` creates and disposes its own. [signIn]
+/// opens a sign-in page for one of the agent's connectors that waits for the person's account,
+/// such as in a browser tab, and says whether they connected it; without it, the person is not
+/// offered to sign in. Declining it, "Not now", ends the call at the router. [requestBuilder]
+/// supplies per-request [AgentRequestOptions] forwarded to [Responses.create]. [onRate] handles
+/// ratings given to replies.
 ///
 /// Dispose of the conversation when you are done with it, which lets go of the transport.
 Future<AIConversation<AgentMessage>> aiConversation(
   AgentSession session, {
   AIConversationActions actions = AIConversationActions.rate,
+  ChatComposerController? composer,
   Future<bool> Function(String url)? signIn,
+  AgentRequestOptions Function(AIConversationRequest<AgentMessage> request)? requestBuilder,
+  Future<void> Function(AgentMessage reply, AIMessageRating? rating)? onRate,
 }) async {
-  final transport = await AgentTransport.open(session);
+  final transport = await AgentTransport.open(
+    session,
+    requestBuilder: requestBuilder,
+    onRate: onRate,
+  );
   final AIToolApprover approver;
   try {
     approver = transport.approver(signIn: signIn);
@@ -47,7 +131,12 @@ Future<AIConversation<AgentMessage>> aiConversation(
     transport.disconnect();
     rethrow;
   }
-  return AIConversation(transport: transport, approver: approver, actions: actions);
+  return AIConversation(
+    transport: transport,
+    composer: composer,
+    approver: approver,
+    actions: actions,
+  );
 }
 
 /// How Stream Chat's `AIConversation` reaches an agent.
@@ -90,6 +179,8 @@ final class AgentTransport with AIConversationTransport<AgentMessage> {
     this._ownsChannel = false,
     this._hasOlderMessages = false,
     this._clientId,
+    this._requestBuilder,
+    this._onRate,
   }) {
     _follow();
   }
@@ -99,10 +190,20 @@ final class AgentTransport with AIConversationTransport<AgentMessage> {
   ///
   /// Throws what Stream Chat throws when the channel can't be opened. The session stays open:
   /// closing it is yours.
-  static Future<AgentTransport> open(AgentSession session) async {
+  static Future<AgentTransport> open(
+    AgentSession session, {
+    AgentRequestOptions Function(AIConversationRequest<AgentMessage> request)? requestBuilder,
+    Future<void> Function(AgentMessage reply, AIMessageRating? rating)? onRate,
+  }) async {
     final clientId = await _installId();
     if (session.session.conversationId.isEmpty) {
-      return AgentTransport(session, null, clientId: clientId);
+      return AgentTransport(
+        session,
+        null,
+        clientId: clientId,
+        requestBuilder: requestBuilder,
+        onRate: onRate,
+      );
     }
     final channel = await session.chat();
     // The client hands back the channel it holds for this conversation: one already watched is
@@ -118,6 +219,8 @@ final class AgentTransport with AIConversationTransport<AgentMessage> {
         ownsChannel: owns,
         hasOlderMessages: (watched.messages?.length ?? 0) >= _pageSize,
         clientId: clientId,
+        requestBuilder: requestBuilder,
+        onRate: onRate,
       );
     } on Object {
       if (owns) channel.dispose();
@@ -140,6 +243,12 @@ final class AgentTransport with AIConversationTransport<AgentMessage> {
   /// This install's id, which an approver answers as, or null when it could not be read.
   final String? _clientId;
 
+  /// Optional per-request options builder forwarded to [Responses.create].
+  final AgentRequestOptions Function(AIConversationRequest<AgentMessage> request)? _requestBuilder;
+
+  /// Optional callback invoked when a reply is rated.
+  final Future<void> Function(AgentMessage reply, AIMessageRating? rating)? _onRate;
+
   /// Each reply's thinking in full, from its live updates. A stored step keeps only its opening.
   final _reasoning = LiveReasoning();
 
@@ -147,13 +256,21 @@ final class AgentTransport with AIConversationTransport<AgentMessage> {
   /// up.
   final _liveUI = LiveUI();
 
-  /// Each message as it was last shown, with the streamed UI it was shown with.
-  final _kept = Expando<({AgentMessage message, Map<String, Object?>? live})>();
+  /// Each message as it was last shown, with the streamed UI and reasoning revision it was shown
+  /// with.
+  final _kept =
+      Expando<({AgentMessage message, Map<String, Object?>? live, int reasoningRevision})>();
+
+  /// Memoized incognito turns from the previous publish, keyed by [TurnMessage] value equality.
+  var _keptTurns = <TurnMessage, AgentMessage>{};
 
   final _subscriptions = <StreamSubscription<Object?>>[];
   final _approvers = <AIToolApprover>[];
   AIConversationFeed<AgentMessage>? _feed;
   var _hasOlderMessages = false;
+  var _publishScheduled = false;
+  var _disconnected = false;
+  Completer<void>? _idle;
 
   /// What the conversation was last told the agent is doing.
   AIAgentActivity? _activity;
@@ -201,7 +318,15 @@ final class AgentTransport with AIConversationTransport<AgentMessage> {
   /// disposes of the approvers [approver] made.
   @override
   void disconnect() {
+    _disconnected = true;
+    _publishScheduled = false;
     _feed = null;
+    _keptTurns.clear();
+    final idle = _idle;
+    if (idle != null && !idle.isCompleted) {
+      _idle = null;
+      idle.complete();
+    }
     if (_ownsChannel) _channel?.dispose();
     for (final subscription in _subscriptions) {
       unawaited(subscription.cancel());
@@ -213,11 +338,36 @@ final class AgentTransport with AIConversationTransport<AgentMessage> {
     _approvers.clear();
   }
 
-  /// Asks, with the photos the person picked.
+  /// Asks, with the photos the person picked and any options from `requestBuilder`.
   @override
   Future<void> send(AIConversationRequest<AgentMessage> request) async {
     final images = await AgentTransport.images(request.attachments);
-    await session.responses.create(request.text, images: images);
+    final options = _requestBuilder?.call(request);
+    await session.responses.create(
+      request.text,
+      images: images,
+      audio: options?.audio,
+      maxOutputTokens: options?.maxOutputTokens,
+      reasoningEffort: options?.reasoningEffort,
+      uiAction: options?.uiAction,
+    );
+  }
+
+  /// Tells the app how the person rated [reply], or that they took their rating back with a
+  /// `null` [rating], when an `onRate` callback was provided.
+  @override
+  Future<void> rate(AgentMessage reply, AIMessageRating? rating) async {
+    await _onRate?.call(reply, rating);
+  }
+
+  /// Sends an interaction from a reply's generated UI as the person's next message.
+  ///
+  /// Waits until no reply is currently generating before asking the session. Returns without
+  /// sending if [disconnect] is called while waiting.
+  Future<void> sendUIAction(AIUIAction action) async {
+    await _whenIdle();
+    if (_disconnected) return;
+    await session.responses.create(action.label, uiAction: action.toJson());
   }
 
   /// Stops the reply in flight. What was written so far stays.
@@ -277,6 +427,7 @@ final class AgentTransport with AIConversationTransport<AgentMessage> {
     // A reply that fails ends with nothing written to the channel; only the socket says so, as an
     // error of the model's. Each handler runs as its event arrives, so none falls behind. A
     // session opened with `watch: false` has no socket, and so no events.
+    // ignore: invalid_use_of_internal_member
     if (session.isWatched) {
       _subscriptions
         ..add(session.on(AgentEventKind.error, _read))
@@ -285,28 +436,85 @@ final class AgentTransport with AIConversationTransport<AgentMessage> {
     final channel = _channel;
     if (channel != null) {
       _subscriptions
-        ..add(channel.state!.messagesStream.listen((_) => _publish()))
+        ..add(
+          channel.state!.messagesStream.listen((_) {
+            _checkIdle();
+            _schedulePublish();
+          }),
+        )
         // The client's events rather than the channel's list for the thinking: each live update
         // carries its own window of it, and the list can fold several into one.
         ..add(channel.client.on(stream.EventType.messageUpdated).listen(_receive));
     } else {
       _subscriptions
-        ..add(session.approvals.stream.listen((_) => _publish()))
-        ..add(session.isConnected.stream.listen((_) => _publish()));
+        ..add(session.approvals.stream.listen((_) => _schedulePublish()))
+        ..add(
+          session.isConnected.stream.listen((_) {
+            _checkIdle();
+            _schedulePublish();
+          }),
+        );
     }
     _subscriptions.add(session.conversation.stream.listen(_changed));
+  }
+
+  /// Whether any non-deleted reply is currently being generated.
+  bool get _isGenerating {
+    final channel = _channel;
+    if (channel != null) {
+      final messages = channel.state?.messages ?? const <stream.Message>[];
+      for (var i = messages.length - 1; i >= 0; i--) {
+        final message = messages[i];
+        if (message.deletedAt != null) continue;
+        if (_isAssistantReply(message) && message.extraData['generating'] == true) return true;
+      }
+      return false;
+    }
+    return session.turnMessages.any((turn) => turn.isGenerating);
+  }
+
+  /// Completes once no reply is currently generating, or once [disconnect] is called.
+  Future<void> _whenIdle() {
+    if (_disconnected || !_isGenerating) return Future<void>.value();
+    return (_idle ??= Completer<void>()).future;
+  }
+
+  void _checkIdle() {
+    final idle = _idle;
+    if (idle != null && !idle.isCompleted && (_disconnected || !_isGenerating)) {
+      _idle = null;
+      idle.complete();
+    }
+  }
+
+  /// Coalesces back-to-back stream updates in the same turn into a single [_publish].
+  void _schedulePublish() {
+    if (_publishScheduled || _feed == null) return;
+    _publishScheduled = true;
+    scheduleMicrotask(() {
+      if (!_publishScheduled) return;
+      _publishScheduled = false;
+      _publish();
+    });
   }
 
   /// Tells the conversation what it holds: the channel's messages, oldest first, each reply with
   /// the whole of its thinking and, while it is written, the UI the socket streamed for it, and
   /// whether there are older ones. An incognito session's messages are its turns.
   void _publish() {
+    _publishScheduled = false;
     final feed = _feed;
     if (feed == null) return;
     final channel = _channel;
     if (channel == null) {
+      final nextKept = <TurnMessage, AgentMessage>{};
+      final messages = [
+        for (final turn in session.turnMessages)
+          nextKept[turn] = _keptTurns[turn] ?? AgentMessage.fromTurn(turn),
+      ];
+      _keptTurns = nextKept;
       feed
-        ..updateMessages([for (final turn in session.turnMessages) AgentMessage.fromTurn(turn)])
+        ..updateMessages(messages)
         ..updateHasOlderMessages(false);
       return;
     }
@@ -320,13 +528,21 @@ final class AgentTransport with AIConversationTransport<AgentMessage> {
       ..updateHasOlderMessages(_hasOlderMessages);
   }
 
-  /// [message] as it was last shown with [live], or anew, so a message that did not change is not
-  /// read again as every streamed word arrives.
+  /// [message] as it was last shown with [live] and its current reasoning revision, or anew, so
+  /// a message that did not change is not read again as every streamed word arrives.
   AgentMessage _shown(stream.Message message, Map<String, Object?>? live) {
+    final revision = _reasoning.revisionOf(message.id);
     final shown = _kept[message];
-    if (shown != null && identical(shown.live, live)) return shown.message;
-    final fresh = AgentMessage.fromMessage(message, _reasoning, live: live);
-    _kept[message] = (message: fresh, live: live);
+    if (shown != null && identical(shown.live, live) && shown.reasoningRevision == revision) {
+      return shown.message;
+    }
+    final fresh = AgentMessage.fromMessage(
+      message,
+      _reasoning,
+      live: live,
+      reasoningRevision: revision,
+    );
+    _kept[message] = (message: fresh, live: live, reasoningRevision: revision);
     return fresh;
   }
 
@@ -336,12 +552,14 @@ final class AgentTransport with AIConversationTransport<AgentMessage> {
     final message = event.message;
     if (message == null || event.cid != _channel?.cid) return;
     _reasoning.read(message);
-    _publish();
+    _checkIdle();
+    _schedulePublish();
   }
 
   /// Takes in the UI the socket streamed, and tells the conversation what the agent is doing.
   void _changed(Conversation conversation) {
-    if (_channel == null || _liveUI.observe(conversation)) _publish();
+    if (_channel == null) _checkIdle();
+    if (_channel == null || _liveUI.observe(conversation)) _schedulePublish();
     _tell();
   }
 
@@ -386,6 +604,14 @@ final class AgentTransport with AIConversationTransport<AgentMessage> {
   };
 }
 
+/// Whether the agent wrote [message], matching `AgentMessage`'s role rule.
+bool _isAssistantReply(stream.Message message) =>
+    message.extraData['ai_generated'] == true ||
+    switch (message.extraData['support_runtime']) {
+      {'role': 'assistant'} => true,
+      _ => false,
+    };
+
 /// This install's id, or null when it can't be read, such as where the platform keeps no files.
 Future<String?> _installId() async {
   try {
@@ -394,4 +620,36 @@ Future<String?> _installId() async {
   } on Object {
     return null;
   }
+}
+
+bool _sameJsonValue(Object? a, Object? b) {
+  if (identical(a, b)) return true;
+  if (a is Map<Object?, Object?> && b is Map<Object?, Object?>) {
+    if (a.length != b.length) return false;
+    for (final MapEntry(:key, :value) in a.entries) {
+      if (!b.containsKey(key) || !_sameJsonValue(value, b[key])) return false;
+    }
+    return true;
+  }
+  if (a is List<Object?> && b is List<Object?>) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (!_sameJsonValue(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  return a == b;
+}
+
+int _deepJsonHash(Object? value) {
+  if (value is Map<Object?, Object?>) {
+    return Object.hashAllUnordered([
+      for (final MapEntry(:key, :value) in value.entries)
+        Object.hash(_deepJsonHash(key), _deepJsonHash(value)),
+    ]);
+  }
+  if (value is List<Object?>) {
+    return Object.hashAll([for (final item in value) _deepJsonHash(item)]);
+  }
+  return value.hashCode;
 }

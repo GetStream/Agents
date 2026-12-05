@@ -1,7 +1,7 @@
 import 'package:meta/meta.dart';
 import 'package:stream_chat/stream_chat.dart' as stream;
 import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
-import 'package:stream_agents/src/core/core.dart';
+import 'package:stream_agents_core/stream_agents_core.dart';
 
 import 'session_chat.dart';
 
@@ -17,14 +17,18 @@ final class AgentMessage with AIMessage {
   ///
   /// `live` is its custom data with the UI the session's socket streamed for it, while it is written.
   @internal
-  AgentMessage.fromMessage(stream.Message this.message, LiveReasoning this._reasoning, {this._live})
-    : turn = null,
-      parts = AIMessagePart.parseAll([
-        for (final attachment in message.attachments)
-          if (attachment.rawType case final type?)
-            // Stream Chat lifts a step's `id` out of the attachment's custom data.
-            (type: type, payload: {'id': attachment.id, ...attachment.extraData}),
-      ]);
+  AgentMessage.fromMessage(
+    stream.Message this.message,
+    LiveReasoning this._reasoning, {
+    this._live,
+    this._reasoningRevision = 0,
+  }) : turn = null,
+       parts = AIMessagePart.parseAll([
+         for (final attachment in message.attachments)
+           if (attachment.rawType case final type?)
+             // Stream Chat lifts a step's `id` out of the attachment's custom data.
+             (type: type, payload: {'id': attachment.id, ...attachment.extraData}),
+       ]);
 
   /// One of an incognito session's messages, whose steps and thinking are the session's own.
   @internal
@@ -32,6 +36,7 @@ final class AgentMessage with AIMessage {
     : message = null,
       _reasoning = null,
       _live = null,
+      _reasoningRevision = 0,
       parts = AIMessagePart.parseAll(turn.steps);
 
   /// The channel's message this is, or null for an incognito session's turn.
@@ -45,6 +50,9 @@ final class AgentMessage with AIMessage {
 
   /// The message's custom data with the UI the socket streamed for it, while it is written.
   final Map<String, Object?>? _live;
+
+  /// The revision of [_reasoning] for this message when this snapshot was built.
+  final int _reasoningRevision;
 
   @override
   String get id => message?.id ?? turn!.id;
@@ -113,17 +121,18 @@ final class AgentMessage with AIMessage {
       turn?.reasoning[step.id] ?? _reasoning?[(message: id, step: step.id)];
 
   /// Equal when it shows the same: the same message or turn, read with the same thinking and
-  /// with the same streamed UI, so a reply whose streamed UI changed is drawn again.
+  /// with the same streamed UI, so a reply whose streamed UI or thinking changed is drawn again.
   @override
   bool operator ==(Object other) =>
       other is AgentMessage &&
       other.message == message &&
       other.turn == turn &&
       identical(other._reasoning, _reasoning) &&
+      other._reasoningRevision == _reasoningRevision &&
       _sameLive(other._live, _live);
 
   @override
-  int get hashCode => Object.hash(message, turn);
+  int get hashCode => Object.hash(message, turn, _reasoningRevision);
 }
 
 /// [attachment] as a photo or a file the conversation shows, or null for any other kind, and for

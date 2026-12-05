@@ -4,29 +4,29 @@ import 'package:stream_video_flutter/stream_video_flutter.dart' as video;
 
 void main() {
   group('connectOptions', () {
-    test('a muted join never turns the microphone on', () {
-      final options = connectOptions(muted: true, camera: false);
+    test('configures microphone, disabled camera default, and loudspeaker', () {
+      final muted = connectOptions(muted: true, camera: false);
+      expect(muted.microphone, isA<video.TrackDisabled>());
+      expect(muted.camera, isA<video.TrackDisabled>());
+      expect(muted.speakerDefaultOn, isTrue);
 
-      expect(options.microphone, isA<video.TrackDisabled>());
+      final unmuted = connectOptions(muted: false, camera: false);
+      expect(unmuted.microphone, isA<video.TrackEnabled>());
+      expect(unmuted.camera, isA<video.TrackDisabled>());
     });
 
-    test('an unmuted join turns the microphone on', () {
-      final options = connectOptions(muted: false, camera: false);
+    test('enables camera with back lens default and maps CameraFacing values', () {
+      final defaultLens = connectOptions(muted: false, camera: true);
+      expect(defaultLens.camera, isA<video.TrackEnabled>());
+      expect(defaultLens.cameraFacingMode, video.FacingMode.environment);
 
-      expect(options.microphone, isA<video.TrackEnabled>());
-    });
+      final front = connectOptions(muted: false, camera: true, facing: CameraFacing.front);
+      expect(front.camera, isA<video.TrackEnabled>());
+      expect(front.cameraFacingMode, video.FacingMode.user);
 
-    test('the camera is off unless asked for', () {
-      final options = connectOptions(muted: false, camera: false);
-
-      expect(options.camera, isA<video.TrackDisabled>());
-    });
-
-    test('a camera asked for starts on the back lens', () {
-      final options = connectOptions(muted: false, camera: true);
-
-      expect(options.camera, isA<video.TrackEnabled>());
-      expect(options.cameraFacingMode, video.FacingMode.environment);
+      final back = connectOptions(muted: false, camera: true, facing: CameraFacing.back);
+      expect(back.camera, isA<video.TrackEnabled>());
+      expect(back.cameraFacingMode, video.FacingMode.environment);
     });
   });
 }

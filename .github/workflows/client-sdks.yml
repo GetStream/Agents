@@ -131,8 +131,8 @@ jobs:
           changed=$(git status --porcelain -- core/src/main/kotlin/io/getstream/agents/android/core/generated)
           if [ -n "$changed" ]; then echo "$changed"; git diff; exit 1; fi
 
-  # stream_agents is a Flutter package (rtc depends on stream_video_flutter), so the whole of it,
-  # core's plain package:test tests included, is checked with the Flutter SDK.
+  # sdks/dart is a Dart pub workspace with two packages: pure-Dart stream_agents_core and Flutter
+  # stream_agents (which depends on stream_agents_core and re-exports it).
   dart:
     needs: changes
     if: github.event_name == 'push' || needs.changes.outputs.dart == 'true'
@@ -151,16 +151,29 @@ jobs:
         with:
           channel: stable
 
+      - name: Resolve Dart workspace
+        working-directory: sdks/dart
+        run: flutter pub get
+
+      # stream_agents_core is strictly pure Dart (no Flutter dependency), so it is checked and
+      # tested with the Dart CLI alone. pure_dart_test.dart enforces portable imports only.
+      - name: Check and test stream_agents_core
+        working-directory: sdks/dart/stream_agents_core
+        run: |
+          dart format --set-exit-if-changed .
+          dart analyze
+          dart run tool/generate.dart --check
+          dart test
+          dart pub publish --dry-run
+
       # The dry run fails on a warning (exit 65), so a missing LICENSE or an exact pin on a
       # dependency fails here rather than at release. area_boundaries_test.dart, run with the
-      # rest, keeps core, chat and rtc apart inside the package.
+      # rest, keeps chat, flutter, rtc, state and ui apart inside the package.
       - name: Check and test stream_agents
         working-directory: sdks/dart/stream_agents
         run: |
-          flutter pub get
           dart format --set-exit-if-changed .
           flutter analyze
-          dart run tool/generate.dart --check
           flutter test
           flutter pub publish --dry-run
 

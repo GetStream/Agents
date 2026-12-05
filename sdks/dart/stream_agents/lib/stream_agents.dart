@@ -5,7 +5,9 @@
 /// joins the agent's call over Stream Video so the conversation can be spoken.
 library;
 
+export 'package:stream_agents_core/stream_agents_core.dart';
 export 'src/chat/chat.dart';
-// Only the SDK writes the state it shows.
-export 'src/core/core.dart' hide LiveValueController;
+export 'src/flutter/flutter.dart';
 export 'src/rtc/rtc.dart';
+export 'src/state/state.dart';
+export 'src/ui/ui.dart';

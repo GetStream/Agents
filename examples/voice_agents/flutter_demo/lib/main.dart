@@ -1,5 +1,6 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:stream_agents/stream_agents.dart';
 import 'package:stream_core_flutter/core.dart';
 
 import 'chat_view.dart';
@@ -7,10 +8,20 @@ import 'demo.dart';
 import 'notice.dart';
 import 'voice_view.dart';
 
-void main() => runApp(const FlutterDemoApp());
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  StreamAgentsFlutter.ensureInitialized();
+  runApp(const FlutterDemoApp());
+}
 
 class FlutterDemoApp extends StatelessWidget {
   const FlutterDemoApp({super.key});
+
+  // Stream's blue while the agent is talking or idle, and red while the person is talking.
+  static const _voiceTheme = AgentVoiceTheme(
+    agentColors: [Color(0xFF005FFF)],
+    userColors: [Color(0xFFFF2626)],
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -23,12 +34,12 @@ class FlutterDemoApp extends StatelessWidget {
       theme: ThemeData(
         brightness: Brightness.light,
         scaffoldBackgroundColor: light.colorScheme.backgroundApp,
-        extensions: [light],
+        extensions: [light, _voiceTheme],
       ),
       darkTheme: ThemeData(
         brightness: Brightness.dark,
         scaffoldBackgroundColor: dark.colorScheme.backgroundApp,
-        extensions: [dark],
+        extensions: [dark, _voiceTheme],
       ),
       home: const HomePage(),
     );
@@ -49,7 +60,7 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   var _tab = 0;
-  var _voiceStyle = VoiceStyle.orb;
+  var _voiceStyle = AgentVoiceStyle.orb;
 
   // Whether the Chat tab holds an incognito conversation. Switching starts a new one.
   var _incognito = false;
@@ -75,8 +86,7 @@ class _HomePageState extends State<HomePage> {
           child: Notice(
             icon: context.streamIcons.lock,
             title: 'No Stream key yet',
-            message:
-                "Run with --dart-define=STREAM_API_KEY=<the router's STREAM_API_KEY>.",
+            message: "Run with --dart-define=STREAM_API_KEY=<the router's STREAM_API_KEY>.",
           ),
         ),
       );
@@ -97,11 +107,7 @@ class _HomePageState extends State<HomePage> {
                 type: _incognito ? .solid : .ghost,
                 tooltip: _incognito ? 'Leave incognito' : 'New incognito chat',
                 onPressed: () => setState(() => _incognito = !_incognito),
-                icon: Icon(
-                  _incognito
-                      ? context.streamIcons.lock
-                      : context.streamIcons.unlock,
-                ),
+                icon: Icon(_incognito ? context.streamIcons.lock : context.streamIcons.unlock),
               ),
       ),
       // Both tabs stay alive, so a call carries on while the Chat tab is shown.

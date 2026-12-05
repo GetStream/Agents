@@ -44,12 +44,12 @@ void main() {
 
     /// Opens the conversation the cards are shown in.
     Future<void> open(WidgetTester tester) async {
-      chat = AgentChat('s1', sessions: sessions);
+      chat = AgentChat('s1', agents: sessions.agents, autoOpen: false);
       addTearDown(chat.dispose);
       addTearDown(() => tester.runAsync(chat.close));
       await tester.runAsync(() async {
         await TripComponents.load();
-        await chat.open();
+        await chat.controller.open();
       });
     }
 
@@ -298,7 +298,7 @@ void main() {
         _card('m1', [('T1', 'Cliff Terrace', 2, true), ('T4', 'Harbor Window', 4, true)]),
       ]);
       await settle(tester, brought, 'The card never brought its tool.');
-      await settle(tester, () => chat.failure.value != null, 'Adding the tool never failed.');
+      await settle(tester, () => chat.toolFailure.value != null, 'Adding the tool never failed.');
       sessions.answer(_tools, 204);
 
       await tester.tap(find.textContaining('T4 · Harbor Window'));

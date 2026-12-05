@@ -1,5 +1,5 @@
 import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
-import 'package:stream_agents/src/core/core.dart';
+import 'package:stream_agents_core/stream_agents_core.dart';
 
 /// What the agent is doing on a call, as Stream Chat's voice views show it.
 ///

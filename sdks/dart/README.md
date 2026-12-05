@@ -1,344 +1,157 @@
-# Dart SDK
+# Stream Agents Dart & Flutter SDK
 
-One Flutter package, [`stream_agents`](stream_agents), for talking to an agent from a Flutter
-app. The views are Stream Chat's AI components (`stream_chat_flutter_ai`), which an app adds
-itself; [`flutter_demo`](../../examples/voice_agents/flutter_demo) is where that composition
-lives.
+A two-package Dart pub workspace for connecting Dart and Flutter applications to
+[Stream Agents](https://github.com/GetStream/Agents).
 
-Inside it, three areas are kept apart:
+## Packages
 
-| Area | Depends on | What it is |
-| --- | --- | --- |
-| `lib/src/core/` | `http`, `web_socket` | The generated client, the session socket, and the conversation state. Pure Dart |
-| `lib/src/chat/` | `core`, `stream_chat` ^10.4.0, `stream_chat_flutter_ai` ^0.3.0 | The Stream Chat channel a conversation is kept in, on one shared client, and the transport Stream Chat's AI components show it through |
-| `lib/src/rtc/` | `core`, `stream_video_flutter` ^1.6.0 | Joining the call, so the conversation can be spoken |
+| Package | Runtime | Dependencies | Purpose |
+| --- | --- | --- | --- |
+| [`stream_agents_core`](stream_agents_core) | Pure Dart (CLI, server, web, isolates, tests) | `http`, `web_socket`, `meta` | Generated client wrapper, resumable session WebSocket, `Conversation` / `LiveValue` state, client tools, guests, sessions, and search router. Zero Flutter or connectivity imports (enforced by `test/pure_dart_test.dart`). |
+| [`stream_agents`](stream_agents) | Flutter (iOS, Android, web, desktop) | `stream_agents_core`, `stream_chat`, `stream_chat_flutter_ai`, `stream_video_flutter`, `connectivity_plus`, `image` | Re-exports `stream_agents_core` and adds Flutter lifecycle/connectivity signals, Stream Chat sync, Stream Video voice calls, `ChangeNotifier`/`ValueListenable` state controllers, and drop-in/headless UI widgets. |
 
-Each area has a barrel (`core.dart`, `chat.dart`, `rtc.dart`), and `lib/stream_agents.dart`, the
-only public library, exports the three. chat and rtc reach core only through its barrel and
-never each other, core imports only what an allowlist names, so it picks up no Flutter, and each
-test imports only its own area and the barrels it reaches. Core's tests import no Flutter. `test/area_boundaries_test.dart` fails on a file that breaks one of those
-rules.
+Inside `stream_agents`, five internal areas are strictly separated under `lib/src/<area>/` and
+checked by [`test/area_boundaries_test.dart`](stream_agents/test/area_boundaries_test.dart):
 
-An app depends on it from [pub.dev](https://pub.dev/packages/stream_agents):
+| Area | Role |
+| --- | --- |
+| `chat` | Stream Chat channel sync (`session.chat()`), `AgentTransport`, `AgentMessage`, `LiveReasoning`, `LiveUI`, and `aiConversation` |
+| `flutter` | Flutter app-lifecycle + connectivity reconnection (`StreamAgentsFlutter.ensureInitialized()`) and `FileGuestStore` |
+| `rtc` | Stream Video call lifecycle (`VoiceSession`), camera capture, smoothed speaker detection, `VoicePresence`, and paced `VoiceCaptionTracker` |
+| `state` | Unified Flutter state holders (`AISessionController`, `AIVoiceController`, `AIConversationListController`) and `LiveValueBuilder` / `.toValueListenable()` |
+| `ui` | Drop-in screens (`AgentChatView`, `AgentVoiceView`), headless builders (`AgentSessionBuilder`, `AgentVoiceBuilder`), building blocks (`AgentCameraPreview`, `AgentCaptionView`, `AgentApprovalBanner`), and `AgentVoiceTheme` |
+
+## Getting Started
+
+- **Flutter apps (chat + voice UI in ~15 lines):** see [`stream_agents/README.md`](stream_agents/README.md).
+- **Pure-Dart apps (CLI, server, headless):** see [`stream_agents_core/README.md`](stream_agents_core/README.md).
 
 ```yaml
+# Flutter apps
 dependencies:
   stream_agents: ^0.8.0
+
+# Pure-Dart apps (no Flutter)
+dependencies:
+  stream_agents_core: ^0.8.0
 ```
 
-## Using it
+### Flutter UI-first Quickstart
 
 ```dart
-final agents = StreamAgents(apiKey: 'your_api_key');
-// Who is signed in. Call it again for somebody else, and clearUser() to sign out.
-agents.setUser(const StreamUser(id: 'jlahey', name: 'Jim Lahey'), token: yourBackend.agentToken);
+import 'package:flutter/material.dart';
+import 'package:stream_agents/stream_agents.dart';
 
-// In writing. No call is joined, nothing is transcribed or spoken.
-final session = await agents.agent('support').sessions.create();
-await session.responses.create('What are your opening hours?');
-// session.conversation.value is the transcript and what the agent is doing, and
-// session.conversation.stream says each time it changes. The question shows there at once.
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  StreamAgentsFlutter.ensureInitialized();
 
-// The Stream Chat channel the conversation is kept in.
-final channel = await session.chat();
+  final agents = StreamAgents(
+    apiKey: 'your_api_key',
+    user: const StreamUser(id: 'jlahey', name: 'Jim Lahey'),
+    token: () => yourBackend.agentToken(),
+  );
+  final session = AISessionController(agents: agents, agent: 'support');
 
-// Out loud. The agent joins a call and so does this device.
-final voice = await VoiceSession.start(agents, agent: 'support');
-await voice.join();
-
-// Signing out: closes the Stream Chat and Video clients the SDK built.
-await agents.disconnect();
+  runApp(
+    MaterialApp(
+      home: Builder(
+        builder: (context) => Scaffold(
+          appBar: AppBar(title: const Text('Support')),
+          body: AgentChatView(
+            controller: session,
+            starters: const ['Where is order A-1042?', 'I need a refund'],
+            onVoicePressed: () {
+              session.voice.start();
+              Navigator.of(context)
+                  .push<void>(
+                    MaterialPageRoute(
+                      builder: (route) => Scaffold(
+                        body: AgentVoiceView(
+                          voice: session.voice,
+                          style: AgentVoiceStyle.orb,
+                          onClose: () => Navigator.pop(route),
+                        ),
+                      ),
+                    ),
+                  )
+                  .whenComplete(session.voice.leave);
+            },
+          ),
+        ),
+      ),
+    ),
+  );
+}
 ```
 
-`StreamAgents(apiKey: ...)` reaches Stream's hosted router in the nearest healthy region; pass `url:` for another router. To pin one
-region, pass `url: Backend.regionUrl('europe-west4')`. A router
-running locally with nothing in front of it is reached by customer id instead:
-`StreamAgents(url: Uri.parse('http://localhost:8080'), customerId: 'acme')`. Pass `apiKey` beside it
-and `setUser` as usual, and the key is Stream's alone, so chat and video connect on a
-local router too.
+## Key Capabilities
 
-Stream is set up once. The key, the user and the token are what the router, Stream Chat and
-Stream Video all connect with. Nothing connects up front: the token is asked for once and shared
-across requests and sockets, the first session to ask for `chat()` or `join()` builds the client,
-and every session after it shares that one, so the user is one connection and one presence to
-Stream however many conversations are open. The token function is asked again after a 401 or when
-Stream's token expires, an hour in. Leaving a call or closing a session disconnects nothing;
-`agents.disconnect()` does.
+- **Single identity across router, Chat, and Video:** pass `apiKey`, `user`, and `token` once on
+  `StreamAgents` (or call `setUser` / `setGuest` / `clearUser` later). SDK-managed Stream Chat and
+  Stream Video clients connect lazily and share one connection per user, or pass your own via
+  `agents.useChat(...)` and `agents.useVideo(...)`. Call `await agents.dispose()` on teardown.
+- **Rewind & fork:** `session.responses.rewind(responseId)` takes back every turn after
+  `responseId` (and hides later turns in the Stream Chat channel as a restorable branch).
+  `session.fork(ForkOptions(responseId: ...))` branches a new session while leaving the original
+  untouched.
+- **Client-only security posture:** only OpenAPI operations marked `x-client-accessible` are
+  generated and exposed. Server-only operations (writing agent configs, minting user tokens,
+  claiming guests, changing session models) stay on your backend. Every HTTP request sends
+  `Stream-Auth-Type: jwt` (and WebSockets send `stream-auth-type=jwt`).
 
-An app that already has a `StreamChatClient` or a `StreamVideo` hands it over, connected as the
-same user, and it is used instead of a second one and never disconnected here:
+## Reference Apps
 
-```dart
-agents.useChat(yourChatClient);
-agents.useVideo(yourVideoClient);
+- [`examples/voice_agents/flutter_demo`](../../examples/voice_agents/flutter_demo) — focused chat +
+  voice demo app showcasing Stream Agents widgets and client tools.
+- [`examples/voice_agents/flutter_assistant`](../../examples/voice_agents/flutter_assistant) —
+  full-featured multi-conversation assistant app with history drawer, search, generative UI,
+  camera vision, and seamless chat↔voice handoff.
+
+## Local Development
+
+Run commands from `sdks/dart`:
+
+```shell
+# Resolve dependencies across the pub workspace
+flutter pub get
+
+# Pure-Dart core: static analysis, OpenAPI codegen freshness check, and unit tests
+(cd stream_agents_core && dart analyze && dart run tool/generate.dart --check && dart test)
+
+# Flutter package: static analysis and full widget/unit/boundary tests
+(cd stream_agents && flutter analyze && flutter test)
 ```
 
-State is a `LiveValue`: the current value, and a stream that starts with it. Nothing here
-depends on a state-management package; a `StreamBuilder(stream: value.stream, initialData:
-value.value)` is all a widget needs. Give it the current value as `initialData`: a `StreamBuilder`
-draws its first frame before the stream's first event, with no data.
+### Regenerating the OpenAPI Client
 
-A conversation kept in Stream Chat is shown with Stream Chat's AI components:
-`AIConversationView` over the channel's messages, `AIMessagePart.parseAll` for each reply's steps,
-`LiveReasoning` for the whole of its thinking and an `AIToolApprover` that answers with
-`session.decide`. A call is shown with `AIVoiceGlowView` or `AIVoiceWaveView`, and its video with
-`stream_video_flutter`.
+The OpenAPI spec at [`acceleration/api/openapi.yaml`](../../acceleration/api/openapi.yaml) is the
+source of truth. Generated wire types live in `stream_agents_core/lib/src/generated/api.dart` and
+are never exported directly — every public type is hand-written.
 
-### A tool that runs on the device
-
-The agent runs in the backend; a tool you give it runs here. It can read what only the device
-knows, and the agent only ever sees the answer.
-
-```dart
-final lookup = AgentTool(
-  name: 'lookup_order',
-  description: "Look up one of the caller's orders by its order number.",
-  parameters: AgentTool.strings({'order_id': 'the order number'}, required: ['order_id']),
-  displayTitle: 'Looking up your order',
-  executor: ToolExecutor.client,
-  run: (arguments) async => Orders.local.find('${arguments['order_id']}'),
-);
-
-final session = await agents.agent('support').sessions.create(SessionOptions(tools: [lookup]));
+```shell
+cd stream_agents_core
+dart run tool/generate.dart          # regenerate
+dart run tool/generate.dart --check  # verify generated output is up to date
 ```
 
-`displayTitle` is what the people in a conversation kept in Stream Chat see while it runs, and
-`ToolExecutor.client` shows the call as waiting on this person's device. Leave either out and
-the router decides.
+### Live & Posture Integration Tests
 
-A tool can show the model pictures as well as words, such as a photo the person picked.
-`AgentTool.withPictures` returns a `ToolOutput`; each picture is a data URI or an https URL,
-and one socket message holds at most 5 MB, so shrink a photo before returning it.
+Unit tests run offline against real loopback HTTP and WebSocket servers (no mocks). Optional live
+tests in `stream_agents_core` exercise a running router and are skipped when their environment
+variables are unset:
 
-```dart
-final photograph = AgentTool.withPictures(
-  name: 'photograph_room',
-  description: 'Take a photo of the room.',
-  run: (_) async => ToolOutput(text: 'the room', images: [AgentImage(await camera.jpegDataUri())]),
-);
-```
+```shell
+# Live session & tool-call tests against a local router
+cd stream_agents_core
+VISION_AGENTS_URL=http://localhost:8080 \
+VISION_AGENTS_CUSTOMER_ID=examples \
+VISION_AGENTS_AGENT=simple_voice_ai \
+  dart test -t live
 
-A call the router cancels, because its timeout passed or the caller interrupted it, is not
-answered: the tool's future runs to its end and what it returns is dropped.
-
-### Showing the agent the camera
-
-On a call, turn the camera on and the agent can look through it:
-
-```dart
-await voice.join(camera: true); // or later: await voice.setCameraEnabled(true);
-```
-
-The camera is the back lens. When the agent's `vision` skill needs to see, the router asks the
-session what the camera shows (`get_video_frames`), and `voice.session` answers with pictures of
-the call's own video, taken then, as JPEGs. Nothing is taken until the agent asks, and nothing is
-declared as a tool, so the model is never offered it. With the camera off the session
-does not answer, so a video worker in your backend can. The agent needs the `vision` skill, and
-the call a subagent to run it on.
-
-Stream Video has no Dart hook on the frames a call sends, so each picture is a screenshot of the
-local camera track at the camera's full size, scaled and re-encoded before it is sent. The Swift,
-Kotlin and JS SDKs keep the last few seconds of frames, so theirs can come from just before the
-question; here they come from just after it.
-
-### A connector's sign-in
-
-A connector call that needs the person to sign in waits on its step, `awaiting_authorization`.
-`returnUrl` names where the sign-in comes back to: the app's own scheme in reverse domain form,
-since the dashboard, where it goes otherwise, cannot be opened on a phone. "Not now" is
-`declineLogin`, which the router answers itself: the call runs nothing and the agent is told the
-person did not connect.
-
-```dart
-final session = await agents.sessions.create(SessionOptions(returnUrl: 'com.example.app:/connected'));
-session.declineLogin(toolCallId);
-```
-
-### Remembering the user
-
-`memory` has the agent recall what it learned about the user in earlier sessions and keep what
-it learns in this one. It is always the user `setUser` named: a device recalls nobody else's,
-and a client with no user set remembers nothing. `filter` narrows what is recalled, and
-`appId` narrows it to one of your apps sharing a memory account. Both only narrow: a device may
-set them or leave them out, so neither keeps the user's other memories out of reach. Memories a
-user must not reach across groups, such as workspaces, need a user id per group, which your
-backend names. `timezone` is the IANA zone the agent reads dates in; Dart's `DateTime.timeZoneName`
-is an abbreviation, so read the zone with a plugin such as `flutter_timezone`.
-
-```dart
-final session = await agents.agent('support').sessions.create(
-  const SessionOptions(
-    memory: SessionMemory(filter: {'topic': 'billing'}),
-    timezone: 'Europe/Amsterdam',
-  ),
-);
-```
-
-### Going back, and branching off
-
-`responses.rewind` takes back every turn after the one kept, so the next message carries on
-from there. `fork` branches a new session off one instead, leaving the original as it was. A
-turn's id is the `id` of an `AgentResponse`, not the `turnId` a socket event carries:
-
-```dart
-final turns = (await session.responses.list()).items;
-await session.responses.rewind(turns.first.id);
-final fork = await session.fork(ForkOptions(responseId: turns.first.id));
-final branch = await agents.sessions.attach(fork.id, tools: [lookup]);
-```
-
-`fork` returns the new `Session` without following it: `sessions.attach` does. The branch is
-offered the tools the original has, so attach it with them to answer their calls.
-
-A text or voice session is kept in Stream Chat unless it is `incognito`, and a conversation
-kept there cannot be rewound, since its transcript would bring the turns back; fork it at the
-response instead.
-
-### Renaming a conversation
-
-`update` changes the title, description and custom labels, and leaves out what is left null.
-Those are all a device may change; instructions and models are its backend's. An ended session
-is renamed through `sessions`:
-
-```dart
-await session.update(title: 'Refund for order A-1042');
-await agents.sessions.update(endedId, title: 'Refund', custom: {'topic': 'billing'});
-```
-
-### Ending a conversation, and deleting one
-
-`close` stops the session: the agent leaves, and the turns and what it remembered are kept, so
-it is still listed and can be forked. `delete` takes it away, turns and memories included.
-
-```dart
-await session.close();
-await agents.sessions.delete(session.id);
-```
-
-### Guests, finding conversations, looking something up
-
-```dart
-final guest = await agents.guestUser(
-  options: const GuestOptions(name: 'Ada'),
-  store: yourGuestStore,
-);
-agents.setGuest(guest);
-
-final found = await agents.sessions.search('refund');
-final support = agents.agent('support').sessions;
-
-const billingOrReturns = SessionFilter.or([
-  SessionFilter.projectId('billing'),
-  SessionFilter.projectId('returns'),
-]);
-final pinnedFirst = await support.query(
-  filter: billingOrReturns,
-  sort: const [SessionSort.pinned, SessionSort.lastMessageAt()],
-  limit: 20,
-);
-final more = await support.query(
-  filter: billingOrReturns,
-  sort: const [SessionSort.pinned, SessionSort.lastMessageAt()],
-  limit: 20,
-  cursor: pinnedFirst.nextCursor,
-);
-final refunds = await support.search('refund', filter: const SessionFilter.projectId('billing'));
-
-final pinned = await agents.sessions.pin(found.items.first.id); // pinned.pinnedAt is set
-await agents.sessions.unpin(pinned.id);
-await session.pin(); // a session being held pins itself, as does session.update(pinned: true)
-
-// The router comes from the client; what it routes to lives in the "healthcare" config.
-final answer = await agents.router(config: 'healthcare').search('perioperative antibiotic guidance');
-```
-
-`StreamAgents(apiKey: ...)` with no user set asks for a guest anonymously and may do nothing else
-until `setGuest` or `setUser`. A router that admits no anonymous callers, Stream's hosted one
-for now, throws a `ConfigurationException`, and your backend mints the guest instead.
-
-A guest is kept in the `GuestStore` you hand it (shared preferences, secure storage) and reused
-until it expires, then comes back as the same guest with the refresh secret kept beside it. It
-works once, so the store keeps what each answer hands back; one lost or already spent gets a new
-guest. A guest passed to `setGuest` is renewed through that store when the router refuses their
-token, which it does a day after minting, so a long-running app keeps working. Lists come a page
-at a time: ask again with the page's `nextCursor`, which is null on the last one.
-
-A query is ordered by when the agent last answered, newest first, unless `sort` says otherwise:
-`SessionSort.lastMessageAt(ascending: true)` for oldest first, or `SessionSort.pinned` to list
-the pinned conversations first (alone, or followed by `lastMessageAt`). A cursor only continues
-the filter and sort it came from. A `SessionFilter` is `projectId`, `projectIdIn` or `agent`,
-put together with `and` and `or`; words are searched for with `search`.
-
-## What is deliberately not here
-
-The router is server-side only by default: operations marked `x-client-accessible` in the spec
-are open to a device and everything else answers 403. `tool/generate.dart` fails if its
-allowlist names anything the spec does not open, which stops this SDK growing a method that only
-ever fails.
-
-| Not here | Ask your backend for |
-| --- | --- |
-| Writing a config, syncing a folder, dispatching agents | The agent name, which is all the app needs |
-| Minting the user's token | The token the router, Stream Chat and Stream Video all connect with |
-| Claiming a guest's history for a signed-in user | `claimGuestUser`, which is server-side only |
-| Changing a session's models | `updateSession` with them, which only a backend may send |
-
-Every request sends `Stream-Auth-Type: jwt`, and every socket sends it as the
-`stream-auth-type=jwt` query parameter, since a browser socket cannot set a header. It declares
-this caller a device, even against a local router with no proxy in front. A socket opened with a
-key also sends its token as `authorization`, which is how Stream's proxy reads it.
-
-## Regenerating the client
-
-The spec at [`acceleration/api/openapi.yaml`](../../acceleration/api/openapi.yaml) is the source
-of truth. The generated models and operations in `stream_agents/lib/src/core/generated/api.dart` are
-committed and never exported: every public type is hand-written, so a field added to the spec is
-invisible until it is wrapped.
-
-```bash
-docker run --rm -v "$PWD":/repo -v va-dart-pub:/pub-cache -e PUB_CACHE=/pub-cache \
-  -w /repo/sdks/dart/stream_agents ghcr.io/cirruslabs/flutter:3.44.0 \
-  sh -c 'flutter pub get && dart run tool/generate.dart --check'
-```
-
-Drop `--check` to regenerate.
-
-## Tests
-
-Everything builds and runs in Docker, in Cirrus Labs' Flutter image at the package's Flutter
-floor, with pub's cache in a named volume. Offline:
-
-```bash
-docker run --rm -v "$PWD":/repo -v va-dart-pub:/pub-cache -e PUB_CACHE=/pub-cache \
-  -w /repo/sdks/dart/stream_agents ghcr.io/cirruslabs/flutter:3.44.0 \
-  sh -c 'flutter pub get && flutter analyze && flutter test'
-```
-
-core's and chat's tests are plain `package:test` and rtc's are `flutter_test`; `flutter test`
-runs them all, with `area_boundaries_test.dart`.
-
-Nothing is mocked: the unit tests run the client against a real HTTP and WebSocket server on
-loopback. Against a running router, core's `live` tests create real sessions, ask the model
-something and wait for a tool call to come back:
-
-```bash
-docker run --rm -v "$PWD":/repo -v va-dart-pub:/pub-cache -e PUB_CACHE=/pub-cache \
-  -e VISION_AGENTS_URL=http://host.docker.internal:8080 -e VISION_AGENTS_CUSTOMER_ID=examples \
-  -e VISION_AGENTS_AGENT=simple_voice_ai \
-  -w /repo/sdks/dart/stream_agents ghcr.io/cirruslabs/flutter:3.44.0 flutter test -t live
-```
-
-Without `VISION_AGENTS_URL` they are skipped.
-
-`posture_test.dart` checks offline that every request the SDK makes is one the spec marks
-`x-client-accessible`. `keyed_router_posture_test.dart` checks a real router in `api_key` mode
-refuses a device the server-side operations, and is skipped without `INTEGRATION_ROUTER_KEY`;
-set the router up as in the [JavaScript README](../js/README.md):
-
-```bash
-docker run --rm -v "$PWD":/repo -v va-dart-pub:/pub-cache -e PUB_CACHE=/pub-cache \
-  -e INTEGRATION_ROUTER_URL=http://host.docker.internal:8099 \
-  -e INTEGRATION_ROUTER_KEY=vak_... -e INTEGRATION_ROUTER_SECRET=vas_... \
-  -w /repo/sdks/dart/stream_agents ghcr.io/cirruslabs/flutter:3.44.0 \
-  flutter test -t live test/core/keyed_router_posture_test.dart
+# Keyed-router client posture verification (see sdks/js/README.md for router setup)
+INTEGRATION_ROUTER_URL=http://localhost:8099 \
+INTEGRATION_ROUTER_KEY=vak_... \
+INTEGRATION_ROUTER_SECRET=vas_... \
+  dart test -t live test/keyed_router_posture_test.dart
 ```
