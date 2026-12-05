@@ -1059,6 +1059,20 @@ func (s *WhatsAppChannelSuite) TestAStopTapMetaHangsUpOnWhileItsOptOutIsRecorded
 	s.Equal(1, s.liveOptOuts("+"+person))
 }
 
+// Meta hangs up while the delivery's window is being recorded, before the confirmation starts. The confirmation does not
+// depend on the request, because the retry finds the tap claimed and would send nothing. Defect caught: the confirmation
+// runs on the request's context, so the hang-up cuts it and the person is opted out without being told.
+func (s *WhatsAppChannelSuite) TestAStopTapMetaHangsUpOnBeforeTheConfirmationStartsIsConfirmed() {
+	person, _ := s.wroteADayAgo(s.unit)
+	sent := len(s.meta.sent())
+	s.trigger("slow_window", "channel_threads", "UPDATE",
+		"NEW.customer_id = '"+s.customerID()+"' AND NEW.last_inbound_at > now() - interval '1 minute'", "PERFORM pg_sleep(1);")
+
+	s.hangUp(s.delivery(s.unit, s.tap(person, "PROMO_OPT_OUT", "Stop promotions")), 300*time.Millisecond)
+
+	s.Equal(metaMessage{unit: s.unit, to: "+" + person, kind: "text", text: telnyxStopped}, s.took(sent + 1)[sent].withoutAuthorization())
+}
+
 // A confirmation Meta did not take is not sent again: the bridge cannot tell whether Meta delivered it, as with a router
 // that stops during the send, so the tap stays claimed and the delivery is answered 200. Defects caught: the failed send
 // answered 500, or the claim given back, so Meta's retry may send the person a second confirmation.
