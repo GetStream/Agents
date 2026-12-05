@@ -28,7 +28,7 @@ ReadRefusal(body)                           code, error_subcode, fbtrace_id; nev
 ## Rules
 
 - **The token goes to Graph alone.** The client's transport puts the token on every request, so a
-  `paging.next` is followed only over HTTPS on `graph.facebook.com`. Meta's paging links repeat the
+  `paging.next` is followed only over HTTPS on `graph.facebook.com`, with no user info before the host. Meta's paging links repeat the
   request's query (https://developers.facebook.com/docs/graph-api/results), and Graph's own examples
   put the token there as `access_token`. The client sends the token in the Authorization header, and
   Meta's `paging.next` then holds none (a probe of v25.0 on December 3, 2026). An `access_token` in a

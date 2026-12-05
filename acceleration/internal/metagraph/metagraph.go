@@ -129,7 +129,7 @@ func ReadRefusal(body []byte) (Refusal, bool) {
 
 // nextPage is the URL of the page after answer, or "" on the last page.
 // Meta writes it as a whole URL and the client sends its token to it, so only Graph's own host
-// over HTTPS is followed.
+// over HTTPS is followed, and a link with user info before the host is refused.
 // Graph's paging links repeat the request's query (https://developers.facebook.com/docs/graph-api/results),
 // and Graph's own examples put the token in it as access_token. The client sends the token in the
 // Authorization header, so Meta's links should hold none.
@@ -148,7 +148,7 @@ func nextPage(answer []byte) (string, error) {
 		return "", nil
 	}
 	link, err := url.Parse(page.Paging.Next)
-	if err != nil || link.Scheme != "https" || link.Host != host {
+	if err != nil || link.Scheme != "https" || link.Host != host || link.User != nil {
 		return "", stack.Wrap(errors.New("metagraph: paging.next is not a Graph API URL"))
 	}
 	// Query() silently drops a pair it cannot read, such as one split by a semicolon, and that

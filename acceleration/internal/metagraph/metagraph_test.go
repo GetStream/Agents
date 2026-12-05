@@ -56,6 +56,19 @@ func (s *ClientSuite) TestATokenInANextPageIsDropped() {
 	s.Equal("https://graph.facebook.com/v25.0/1/message_templates?after=MjQZD", next)
 }
 
+// A next page with user info before Graph's host is refused, like a page on another host. Defect
+// caught: a link with user info before Graph's host is followed, so a credential Meta (or a proxy
+// in front of it) put in the link travels with the request and into the URL. The link is built in
+// code, so no credential-shaped literal sits in the file.
+func (s *ClientSuite) TestANextPageWithUserInfoIsRefused() {
+	link := url.URL{Scheme: "https", Host: host, Path: "/v25.0/1/message_templates", RawQuery: "after=b", User: url.UserPassword("synthetic-user", "synthetic-pass")}
+	next, err := nextPage([]byte(`{"paging": {"next": "` + link.String() + `"}}`))
+
+	s.Require().Error(err)
+	s.NotContains(err.Error(), "synthetic-pass")
+	s.Empty(next)
+}
+
 // A next page whose query cannot be read is refused, since the pair the reader would drop could
 // be the token, and the URL would then reach Meta, the error and the log with it. Defect caught:
 // the query is read with Query(), which drops an unreadable pair, so «access_token=...;x=1» keeps
