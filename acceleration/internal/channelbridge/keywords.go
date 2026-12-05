@@ -212,16 +212,30 @@ func (b *Bridge) keyword(ctx context.Context, thread store.ChannelThread, queued
 // confirmation here, because the tap answers a template the customer's own backend sent, and the customer's
 // destinations of unhandled events get the delivery. take drops a message for its kind only after it found the
 // provider app's connection, so app always names the customer.
+//
+// The opt-out is recorded with a claim of the message's id, in one transaction (ChannelDeliveries.ClaimStop), so it is
+// recorded once. Without the claim, the same tap delivered again would opt the person out again after they typed
+// START: Meta retries a delivery we answered with 500, and anyone the customer forwards the signed body to can send it
+// again. The claim is kept under droppedLine, a key no line of internal/channels has.
 func (b *Bridge) optOutDropped(ctx context.Context, app store.ConnectorOAuthClient, dropped []core.InboundMessage) error {
 	for _, message := range dropped {
 		if !optsOut(message) {
 			continue
 		}
-		if err := b.store.OptOuts.Insert(ctx, episodeSources[message.ConnectorID].optOut(app.CustomerID, message.AuthorID)); err != nil {
+		optOut := episodeSources[message.ConnectorID].optOut(app.CustomerID, message.AuthorID)
+		if _, err := b.store.ChannelDeliveries.ClaimStop(ctx, droppedLine(app.CustomerID, message), message.ProviderMessageID, message.AuthorID, optOut); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// droppedLine is the account a dropped message's claim is kept under in channel_deliveries: the customer, the connector
+// and the provider unit. The customer is part of it because two customers may each connect the same number and both
+// get its deliveries. The "bridge/" prefix keeps it apart from internal/channels' account ids, which are ids of
+// channel_accounts.
+func droppedLine(customerID string, message core.InboundMessage) string {
+	return "bridge/" + customerID + "/" + message.ConnectorID + "/" + message.ProviderUnitID
 }
 
 // optOut is the opt-out a STOP from author records in the customer's opt-outs.

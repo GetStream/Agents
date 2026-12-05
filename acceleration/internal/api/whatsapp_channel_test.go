@@ -1002,6 +1002,42 @@ func (s *WhatsAppChannelSuite) TestAStopTapWhoseOptOutCannotBeRecordedIsDelivere
 	s.ErrorIs(s.followUp(channel), channelbridge.ErrOptedOut)
 }
 
+// A dropped Stop tap is recorded once, by its message id. Meta delivers it again after a 500, and anyone the customer
+// forwards the signed body to can send it again. Defect caught: a person who tapped stop and then typed START is opted
+// out again by the second delivery of the same tap, and stops getting the replies they asked for.
+func (s *WhatsAppChannelSuite) TestAStopTapDeliveredAgainAfterStartRecordsNothing() {
+	person, _ := s.wroteADayAgo(s.unit)
+	body := s.delivery(s.unit, s.tap(person, "PROMO_OPT_OUT", "Stop promotions"))
+	s.Require().Equal(http.StatusOK, s.deliver(body))
+	s.Require().Equal(1, s.liveOptOuts("+"+person))
+	s.startAgain(person)
+
+	s.Require().Equal(http.StatusOK, s.deliver(body))
+
+	s.Zero(s.liveOptOuts("+" + person))
+}
+
+// The same after a 500 that comes once the opt-out is recorded: the window of the tap cannot be recorded, so Meta
+// delivers the tap again, maybe after the person typed START. Defect caught: that retry opts the person out again.
+func (s *WhatsAppChannelSuite) TestAStopTapRetriedAfterStartRecordsNothing() {
+	person, _ := s.wroteADayAgo(s.unit)
+	body := s.delivery(s.unit, s.tap(person, "PROMO_OPT_OUT", "Stop promotions"))
+	s.failFirstQueries("SET last_inbound_at = '", 1)
+	s.Require().Equal(http.StatusInternalServerError, s.deliver(body))
+	s.Require().Equal(1, s.liveOptOuts("+"+person))
+	s.startAgain(person)
+
+	s.Require().Equal(http.StatusOK, s.deliver(body))
+
+	s.Zero(s.liveOptOuts("+" + person))
+}
+
+// startAgain has person type START on the test's line and waits until their opt-outs are lifted.
+func (s *WhatsAppChannelSuite) startAgain(person string) {
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "START")))
+	s.Require().Eventually(func() bool { return s.liveOptOuts("+"+person) == 0 }, settleFor, 10*time.Millisecond)
+}
+
 // wroteADayAgo has a new person write on unit and waits for the agent's answer, then moves their last message 25 hours
 // back, past WhatsApp's 24-hour window. It returns the person and their thread channel.
 func (s *WhatsAppChannelSuite) wroteADayAgo(unit string) (person, channel string) {
