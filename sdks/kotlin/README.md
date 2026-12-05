@@ -51,10 +51,10 @@ val state: StateFlow<ChannelState?> = chat.channelState(context, viewModelScope)
 val voice = VoiceSession.start(context, agents, options = SessionOptions(agent = "docs"))
 voice.join()
 
-// Or the chat moves onto its call, on its own session: leaving the call leaves the chat going.
-chat.startVoice()
-val onCall = VoiceSession.of(context, chat)
-onCall.join()
+// Or the chat moves onto its call and back: talk() puts the agent on it and joins it, hangUp()
+// takes it off, and the chat goes on in writing.
+val agentVoice = AgentVoice(chat, context, viewModelScope)
+agentVoice.talk()
 
 // Signing out: forgets the user, so nothing more is done for them, detaches their live
 // sessions (each socket closes and its tools stop answering; the conversations stay on the
