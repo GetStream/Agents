@@ -1551,6 +1551,9 @@ func TestAMemoryFilterSaysWhoTheMemoriesAreAboutAndWhatNarrowsThem(t *testing.T)
 	if _, leaked := (*memory.Filter)["user_id"]; leaked {
 		t.Error("who the memories are about is not also a label")
 	}
+	if memoryOf(map[string]string{"tenant": "acme"}).Enabled {
+		t.Error("a filter naming no user turns memory on")
+	}
 	if memoryOf(nil) != nil {
 		t.Error("without a filter nothing is recalled and nothing is sent")
 	}

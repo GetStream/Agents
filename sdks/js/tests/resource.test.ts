@@ -943,6 +943,16 @@ describe("sessions", () => {
     await held.close();
   });
 
+  it("asks a backend for no user when memory is off", async () => {
+    router.serve("POST", "/v1/agents/sessions", { status: 201, body: session() });
+
+    const held = await api.agent("docs").sessions.create({ watch: false, memory: { enabled: false } });
+
+    const body = router.requestsTo("POST", "/v1/agents/sessions")[0]?.body as Record<string, unknown>;
+    assert.deepEqual(body["memory"], { enabled: false });
+    await held.close();
+  });
+
   it("refuses memory for nobody before asking the router", async () => {
     await assert.rejects(api.agent("docs").sessions.create({ memory: { enabled: true } }), ConfigurationError);
     assert.equal(router.requestsTo("POST", "/v1/agents/sessions").length, 0);
