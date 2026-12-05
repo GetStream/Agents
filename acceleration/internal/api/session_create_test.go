@@ -991,7 +991,7 @@ func (s *SessionCreateSuite) TestADeviceNamingAnotherUsersMemoriesIsRefusedBefor
 }
 
 // memoryUserOf is the user whose memories the running session id reads and writes.
-func (s *SessionCreateSuite) memoryUserOf(id string) string {
+func (s *RouterSuite) memoryUserOf(id string) string {
 	held, ok := s.manager.Get(id, session.Owner{CustomerID: s.customerID(), Kind: auth.KindServer})
 	s.Require().True(ok, "session %s is held", id)
 	return held.Spec().Memory.UserID

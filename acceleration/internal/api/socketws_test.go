@@ -312,6 +312,18 @@ func (s *SocketSessionSuite) TestADeviceMayNotHandTheSocketAnotherUsersMemories(
 	})
 }
 
+// A device's socket session remembers under the user of its token, as createSession's does, and an
+// anonymous caller's remembers nothing.
+func (s *SocketSessionSuite) TestADevicesSocketSessionRemembersUnderTheUserOfItsToken() {
+	for _, device := range []*testClient{s.client, s.guestClient} {
+		answered := s.socketStartedWith(device, map[string]any{"memory": map[string]any{}})
+
+		s.Equal(device.userID, s.memoryUserOf(answered["id"].(string)), string(device.kind))
+	}
+	answered := s.socketStartedWith(s.anonymousClient, map[string]any{"memory": map[string]any{}})
+	s.Empty(s.memoryUserOf(answered["id"].(string)))
+}
+
 // The socket refuses another user's memories before it reads the rest of the start frame, as createSession does.
 func (s *SocketSessionSuite) TestADeviceNamingAnotherUsersMemoriesIsRefusedBeforeABadSampleRate() {
 	connection := s.client.opens("/v1/agents/socket")
