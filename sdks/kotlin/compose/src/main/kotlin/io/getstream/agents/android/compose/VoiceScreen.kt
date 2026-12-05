@@ -39,6 +39,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -50,16 +51,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import io.getstream.chat.android.ai.compose.parts.AIToolApproval
-import io.getstream.chat.android.ai.compose.ui.component.AIToolApprovalCard
-import io.getstream.chat.android.ai.compose.ui.component.AIToolApprovalState
-import io.getstream.chat.android.ai.compose.ui.component.AIVoiceGlow
-import io.getstream.chat.android.ai.compose.ui.component.AIVoiceVisualizationDefaults
-import io.getstream.chat.android.ai.compose.ui.component.AIVoiceWave
 
 /**
- * Drop-in, edge-to-edge voice session screen backed by Stream's audio-reactive [AIVoiceGlow] /
- * [AIVoiceWave], synchronized two-line [VoiceCaptions], inline [AIToolApprovalCard], automatic
+ * Drop-in, edge-to-edge voice session screen backed by Stream's audio-reactive [VoiceGlow] /
+ * [VoiceWave], synchronized two-line [VoiceCaptions], inline [ToolApprovalCard], automatic
  * `RECORD_AUDIO` permission handling, and circular [VoiceControls].
  */
 @Composable
@@ -70,7 +65,7 @@ public fun VoiceScreen(
     autoStart: Boolean = false,
     contentWindowInsets: WindowInsets = WindowInsets.safeDrawing,
     containerColor: Color = MaterialTheme.colorScheme.background,
-    indicatorColors: List<Color> = AIVoiceVisualizationDefaults.colors(),
+    indicatorColors: List<Color> = VoiceVisualizationDefaults.colors(),
     listeningColors: List<Color> = UserSpeakingColors,
     topBar: @Composable () -> Unit = {},
     indicator: @Composable (VoicePhase, () -> Float?) -> Unit = { phase, level ->
@@ -95,7 +90,7 @@ public fun VoiceScreen(
     },
 ) {
     val ui by state.uiState.collectAsStateWithLifecycle()
-    val audioLevel by state.audioLevel.collectAsStateWithLifecycle()
+    val readAudioLevel: () -> Float? = remember(state) { { state.audioLevel.value } }
     val context = LocalContext.current
     var permissionDenied by rememberSaveable { mutableStateOf(false) }
     var autoStarted by rememberSaveable { mutableStateOf(false) }
@@ -146,7 +141,7 @@ public fun VoiceScreen(
         ) {
             Spacer(Modifier.weight(1f))
 
-            indicator(ui.phase) { audioLevel }
+            indicator(ui.phase, readAudioLevel)
 
             if (permissionDenied) {
                 Spacer(Modifier.height(12.dp))
@@ -168,21 +163,11 @@ public fun VoiceScreen(
                 )
             }
 
-            ui.pendingApproval?.let { request ->
+            ui.pendingApproval?.let { approval ->
                 Spacer(Modifier.height(16.dp))
-                AIToolApprovalCard(
-                    approval = AIToolApproval(
-                        title = request.approval.title,
-                        message = request.approval.message,
-                        reason = request.reason.ifEmpty { null },
-                        allowTitle = request.approval.allowTitle,
-                        declineTitle = request.approval.declineTitle,
-                    ),
-                    state = AIToolApprovalState(
-                        isSending = ui.isSubmittingApproval,
-                        failed = ui.approvalFailed,
-                    ),
-                    decide = { allowed -> state.decideTool(request.id, allowed) },
+                ToolApprovalCard(
+                    approval = approval,
+                    onDecide = { allowed -> state.decideTool(approval.id, allowed) },
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -194,7 +179,7 @@ public fun VoiceScreen(
 }
 
 /**
- * Audio-reactive voice visualization backed by Stream's [AIVoiceGlow] and [AIVoiceWave],
+ * Audio-reactive voice visualization backed by Stream's [VoiceGlow] and [VoiceWave],
  * paired with a smooth animated status label.
  */
 @Composable
@@ -203,11 +188,10 @@ public fun VoiceIndicator(
     audioLevel: () -> Float?,
     modifier: Modifier = Modifier,
     visual: VoiceVisual = VoiceVisual.Glow,
-    colors: List<Color> = AIVoiceVisualizationDefaults.colors(),
+    colors: List<Color> = VoiceVisualizationDefaults.colors(),
     listeningColors: List<Color> = UserSpeakingColors,
     showStatusLabel: Boolean = true,
 ) {
-    val agentState = phase.toAgentState()
     val activeColors = if (phase == VoicePhase.Listening) listeningColors else colors
     val visualModifier = Modifier
         .widthIn(max = 300.dp)
@@ -219,17 +203,17 @@ public fun VoiceIndicator(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         when (visual) {
-            VoiceVisual.Glow -> AIVoiceGlow(
-                state = agentState,
-                colors = activeColors,
+            VoiceVisual.Glow -> VoiceGlow(
+                phase = phase,
                 audioLevel = audioLevel,
                 modifier = visualModifier,
+                colors = activeColors,
             )
-            VoiceVisual.Wave -> AIVoiceWave(
-                state = agentState,
-                colors = activeColors,
+            VoiceVisual.Wave -> VoiceWave(
+                phase = phase,
                 audioLevel = audioLevel,
                 modifier = visualModifier,
+                colors = activeColors,
             )
         }
 

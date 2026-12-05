@@ -14,10 +14,10 @@ import androidx.compose.ui.graphics.Color
 /**
  * Curated Light and Dark Material 3 color schemes for Stream AI components.
  *
- * Stream's AI UI components (`AIConversation`, `ChatComposer`, `AISuggestions`, `AIVoiceGlow`,
- * `AIVoiceWave`, `AIToolApprovalCard`) read colors from `MaterialTheme.colorScheme`, so wrapping
- * a screen in [StreamAITheme] gives every component Stream's neutral AI palette automatically
- * instead of default Material baseline purple.
+ * Stream's AI UI components ([SessionScreen], [MessageList], [MessageInput], [Suggestions],
+ * [VoiceGlow], [VoiceWave], [ToolApprovalCard]) read colors from `MaterialTheme.colorScheme`, so
+ * wrapping a screen in [StreamAITheme] gives every component Stream's neutral AI palette
+ * automatically instead of default Material baseline purple.
  *
  * Wrapping in [StreamAITheme] is optional: if omitted, every component falls back cleanly to your
  * app's surrounding [MaterialTheme].

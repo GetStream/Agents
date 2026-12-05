@@ -1,10 +1,11 @@
 package io.getstream.agents.android.compose
 
 import io.getstream.agents.android.core.AgentEvent
-import io.getstream.chat.android.ai.compose.parts.AIToolCallPart
+import io.getstream.agents.android.core.Conversation
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlin.time.Instant
 
@@ -25,17 +26,17 @@ class ToolCallsTest {
 
     @Test
     fun computesLiveElapsedTimeWhileRunningAndFreezesWhenFinished() {
-        val running = ToolCallUIState(
+        val running = ToolCall(
             id = "tc-1",
             name = "get_weather",
-            status = ToolCallUIStatus.Running,
+            status = ToolCallStatus.Running,
             startedAtMillis = 10_000L,
         )
         assertTrue(running.isRunning)
         assertEquals(2_350L, running.elapsedMs(nowMillis = 12_350L))
 
         val completed = running.copy(
-            status = ToolCallUIStatus.Completed,
+            status = ToolCallStatus.Completed,
             durationMs = 2_840L,
         )
         assertFalse(completed.isRunning)
@@ -61,10 +62,10 @@ class ToolCallsTest {
             error = "",
             displayTitle = "Checking live weather",
         )
-        val ui = coreState.toUIState(observedStartMillis = 49_400L)
+        val ui = coreState.toToolCall(observedStartMillis = 49_400L)
         assertEquals("Fetching Amsterdam forecast", ui.title)
         assertEquals("Checking live weather", ui.detail)
-        assertEquals(ToolCallUIStatus.Running, ui.status)
+        assertEquals(ToolCallStatus.Running, ui.status)
         assertEquals(49_400L, ui.startedAtMillis)
     }
 
@@ -99,7 +100,6 @@ class ToolCallsTest {
                 steps = listOf(io.getstream.agents.android.core.TurnStep.ToolCall(finishedCall, t0)),
                 isDone = true,
             ),
-            // Follow-up agent turn still thinking before writing final text
             io.getstream.agents.android.core.Turn(
                 id = "a-2",
                 speaker = io.getstream.agents.android.core.Turn.Speaker.Agent,
@@ -112,33 +112,77 @@ class ToolCallsTest {
         val active = extractActiveExchangeToolCalls(turns, isActive = true, observedStarts = starts, nowMillis = 20_000L)
         assertEquals(1, active.size)
         assertEquals("Checking live weather", active[0].title)
-        assertEquals(ToolCallUIStatus.Completed, active[0].status)
+        assertEquals(ToolCallStatus.Completed, active[0].status)
         assertEquals(3_200L, active[0].durationMs)
 
-        // Clears once the exchange completes
         val done = extractActiveExchangeToolCalls(turns, isActive = false, observedStarts = starts, nowMillis = 25_000L)
         assertTrue(done.isEmpty())
     }
 
     @Test
     fun requiresUserActionDistinguishesApprovalAndAuthorizationFromPassiveCalls() {
-        val running = AIToolCallPart(
-            id = "1",
-            name = "search",
-            status = AIToolCallPart.Status.Running,
+        assertFalse(ToolCallStatus.Running.requiresUserAction)
+        assertFalse(ToolCallStatus.Completed.requiresUserAction)
+        assertTrue(ToolCallStatus.AwaitingApproval.requiresUserAction)
+        assertTrue(ToolCallStatus.AwaitingAuthorization.requiresUserAction)
+    }
+
+    @Test
+    fun computesUnifiedChatStatusTransitions() {
+        val streamingMsg = ConversationMessage(
+            id = "a-1",
+            role = MessageRole.Assistant,
+            text = "Hello",
+            isGenerating = true,
         )
-        val approval = AIToolCallPart(
-            id = "2",
-            name = "send_email",
-            status = AIToolCallPart.Status.AwaitingApproval,
+        assertEquals(
+            ChatStatus.Streaming,
+            computeChatStatus(
+                messages = listOf(streamingMsg),
+                inFlight = false,
+                conversationState = Conversation.State.Responding,
+                sendError = null,
+                agentFailed = false,
+                stoppedMessageId = null,
+            ),
         )
-        val auth = AIToolCallPart(
-            id = "3",
-            name = "calendar",
-            status = AIToolCallPart.Status.AwaitingAuthorization,
+
+        val working = assertIs<ChatStatus.Thinking>(
+            computeChatStatus(
+                messages = emptyList(),
+                inFlight = true,
+                conversationState = Conversation.State.Working(listOf("web_search")),
+                sendError = null,
+                agentFailed = false,
+                stoppedMessageId = null,
+            ),
         )
-        assertFalse(running.requiresUserAction())
-        assertTrue(approval.requiresUserAction())
-        assertTrue(auth.requiresUserAction())
+        assertEquals("Working on web search", working.label)
+        assertTrue(working.isBusy)
+
+        val sendErr = assertIs<ChatStatus.Error>(
+            computeChatStatus(
+                messages = emptyList(),
+                inFlight = false,
+                conversationState = Conversation.State.Idle,
+                sendError = IllegalStateException("Timeout"),
+                agentFailed = false,
+                stoppedMessageId = null,
+            ),
+        )
+        assertTrue(sendErr.canRetry)
+        assertEquals("Timeout", sendErr.message)
+
+        val agentErr = assertIs<ChatStatus.Error>(
+            computeChatStatus(
+                messages = emptyList(),
+                inFlight = false,
+                conversationState = Conversation.State.Idle,
+                sendError = null,
+                agentFailed = true,
+                stoppedMessageId = null,
+            ),
+        )
+        assertFalse(agentErr.canRetry)
     }
 }

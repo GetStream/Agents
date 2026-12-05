@@ -9,7 +9,6 @@ import io.getstream.agents.android.core.Conversation
 import io.getstream.agents.android.core.ToolApprovalRequest
 import io.getstream.agents.android.core.Turn
 import io.getstream.agents.android.core.VoiceSession
-import io.getstream.chat.android.ai.compose.ui.component.AIVoiceAgentState
 import io.getstream.video.android.core.Call
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -34,10 +33,10 @@ import org.webrtc.AudioTrack
 /** Visualization style rendered by [VoiceIndicator]. */
 @Immutable
 public enum class VoiceVisual {
-    /** Stream's layered audio-reactive shader orb (`AIVoiceGlow`). */
+    /** Stream's layered audio-reactive shader orb ([VoiceGlow]). */
     Glow,
 
-    /** Stream's audio-reactive waveform (`AIVoiceWave`). */
+    /** Stream's audio-reactive waveform ([VoiceWave]). */
     Wave,
 }
 
@@ -52,14 +51,6 @@ public sealed interface VoicePhase {
     public data class Working(public val skills: List<String>) : VoicePhase
     public data object Speaking : VoicePhase
     public data object Failed : VoicePhase
-
-    public fun toAgentState(): AIVoiceAgentState = when (this) {
-        Idle, Ready, Failed -> AIVoiceAgentState.Idle
-        Connecting -> AIVoiceAgentState.Connecting
-        Listening -> AIVoiceAgentState.Listening
-        Thinking, is Working -> AIVoiceAgentState.Thinking
-        Speaking -> AIVoiceAgentState.Speaking
-    }
 
     public fun statusLabel(): String = when (this) {
         Idle, Failed -> ""
@@ -77,7 +68,7 @@ public sealed interface VoicePhase {
 }
 
 /**
- * Immutable UI snapshot of an [VoiceState].
+ * Immutable UI snapshot of a [VoiceState].
  *
  * Collect via `collectAsStateWithLifecycle()` at the screen root.
  */
@@ -87,9 +78,7 @@ public data class VoiceUIState(
     public val isMuted: Boolean = false,
     public val isCallJoined: Boolean = false,
     public val caption: VoiceCaption? = null,
-    public val pendingApproval: ToolApprovalRequest? = null,
-    public val isSubmittingApproval: Boolean = false,
-    public val approvalFailed: Boolean = false,
+    public val pendingApproval: ToolApproval? = null,
     public val error: String? = null,
 ) {
     public val isActive: Boolean
@@ -281,14 +270,15 @@ private class LiveVoiceController(
             launch {
                 combine(voice.call, voice.isMuted, voice.failure, voice.session.approvals) { call, muted, failure, approvals ->
                     Quad(call, muted, failure, approvals.firstOrNull())
-                }.collect { (call, muted, failure, approval) ->
+                }.collect { (call, muted, failure, approvalRequest) ->
                     ui.update { current ->
+                        val mappedApproval = approvalRequest?.toToolApproval(
+                            existing = current.pendingApproval?.takeIf { it.id == approvalRequest.id },
+                        )
                         current.copy(
                             isCallJoined = call != null,
                             isMuted = muted,
-                            pendingApproval = approval,
-                            isSubmittingApproval = if (approval?.id != current.pendingApproval?.id) false else current.isSubmittingApproval,
-                            approvalFailed = if (approval?.id != current.pendingApproval?.id) false else current.approvalFailed,
+                            pendingApproval = mappedApproval,
                             error = failure?.message ?: current.error.takeIf {
                                 current.phase == VoicePhase.Failed || current.error != null
                             },
@@ -457,14 +447,20 @@ private class LiveVoiceController(
 
     fun decideTool(toolCallId: String, allowed: Boolean) {
         val session = activeVoice?.session ?: return
-        ui.update { it.copy(isSubmittingApproval = true, approvalFailed = false) }
+        ui.update { current ->
+            val pending = current.pendingApproval?.takeIf { it.id == toolCallId } ?: return@update current
+            current.copy(pendingApproval = pending.copy(isSending = true, failed = false))
+        }
         scope.launch {
             try {
                 session.decide(toolCallId, allowed)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: AgentsException) {
-                ui.update { it.copy(isSubmittingApproval = false, approvalFailed = true) }
+                ui.update { current ->
+                    val pending = current.pendingApproval?.takeIf { it.id == toolCallId } ?: return@update current
+                    current.copy(pendingApproval = pending.copy(isSending = false, failed = true))
+                }
             }
         }
     }
@@ -518,3 +514,14 @@ private class LiveVoiceController(
         const val AWAIT_VOICE_MILLIS = 10_000L
     }
 }
+
+private fun ToolApprovalRequest.toToolApproval(existing: ToolApproval?): ToolApproval = ToolApproval(
+    id = id,
+    title = approval.title,
+    message = approval.message.orEmpty(),
+    reason = reason.ifEmpty { null },
+    allowTitle = approval.allowTitle?.takeIf { it.isNotBlank() } ?: "Allow",
+    declineTitle = approval.declineTitle?.takeIf { it.isNotBlank() } ?: "Decline",
+    isSending = existing?.isSending == true,
+    failed = existing?.failed == true,
+)

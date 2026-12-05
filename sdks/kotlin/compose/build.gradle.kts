@@ -88,7 +88,6 @@ kotlin {
 
 dependencies {
     api(project(":core"))
-    api(libs.stream.chat.ai.compose)
     api(platform(libs.compose.bom))
     api(libs.compose.foundation)
     api(libs.compose.material3)
@@ -99,6 +98,11 @@ dependencies {
     implementation(libs.activity.compose)
     implementation(libs.compose.material.icons)
     implementation(libs.lifecycle.viewmodel.compose)
+    implementation(libs.exifinterface)
+    implementation(libs.markdown)
+    implementation(libs.markdown.renderer)
+    implementation(libs.markdown.renderer.m3)
+    implementation(libs.markdown.renderer.code)
     debugImplementation(libs.compose.ui.tooling)
 
     testImplementation(libs.kotlin.test)

@@ -2,8 +2,15 @@
 
 package io.getstream.agents.android.compose
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,9 +20,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -24,10 +37,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -40,18 +57,24 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import io.getstream.chat.android.ai.compose.ui.component.AIAssistantMessage
-import io.getstream.chat.android.ai.compose.ui.component.AIConversationAssistantMessageParams
+import com.mikepenz.markdown.compose.components.markdownComponents
+import com.mikepenz.markdown.compose.elements.highlightedCodeBlock
+import com.mikepenz.markdown.compose.elements.highlightedCodeFence
+import com.mikepenz.markdown.m3.Markdown
+import com.mikepenz.markdown.m3.markdownColor
+import com.mikepenz.markdown.m3.markdownTypography
+import com.mikepenz.markdown.model.rememberMarkdownState
 
 /** Precomputed chat markdown typography shared by [SessionScreen] / [MessageList] across bubbles. */
 internal val LocalChatMarkdownTypography = staticCompositionLocalOf<Typography?> { null }
 
 private val LatexBlockShape = RoundedCornerShape(14.dp)
+private val ReasoningCardShape = RoundedCornerShape(12.dp)
 
 /**
- * Renders an AI assistant message with full Stream Chat Markdown support (headings, bold/italic,
- * lists, tables, syntax-highlighted code blocks, reasoning panels, tool approvals) **plus**
+ * Renders an AI assistant message with native Material 3 Markdown support (headings, bold/italic,
+ * lists, tables, syntax-highlighted code blocks), collapsible reasoning panels, tool call status
+ * cards with live running timers, inline tool approval/authorization cards, attachments, **and**
  * LaTeX math extensions:
  * - Display/block math: `$$ ... $$` and `\[ ... \]` rendered as structured visual math blocks
  *   (stacked fractions, square roots, superscripts/subscripts, operators with limits, matrices)
@@ -60,15 +83,17 @@ private val LatexBlockShape = RoundedCornerShape(14.dp)
  */
 @Composable
 public fun MarkdownMessage(
-    params: AIConversationAssistantMessageParams,
+    params: AssistantMessageParams,
     modifier: Modifier = Modifier,
     showToolCalls: Boolean = LocalShowToolCalls.current,
 ) {
-    val hasMathSyntax = remember(params.text) {
-        params.text.indexOf('$') >= 0 || params.text.indexOf('\\') >= 0
+    val message = params.message
+    val text = message.text
+    val hasMathSyntax = remember(text) {
+        text.indexOf('$') >= 0 || text.indexOf('\\') >= 0
     }
-    val segments = remember(params.text, hasMathSyntax) {
-        if (hasMathSyntax) parseMarkdownWithLatex(params.text) else null
+    val segments = remember(text, hasMathSyntax) {
+        if (hasMathSyntax) parseMarkdownWithLatex(text) else null
     }
     val hasBlockMath = remember(segments) {
         segments != null && segments.any { it is MarkdownSegment.LatexBlock }
@@ -80,104 +105,115 @@ public fun MarkdownMessage(
         chatMarkdownTypography(baseTypography!!)
     }
 
-    val (statusToolParts, passthroughParts) = remember(params.parts) {
-        if (params.parts.isEmpty()) {
-            emptyList<io.getstream.chat.android.ai.compose.parts.AIMessagePart>() to emptyList()
+    val partitioned = remember(message.parts) {
+        if (message.parts.isEmpty()) {
+            PartitionedParts.Empty
         } else {
-            params.parts.partition { part ->
-                val call = part.toolCall
-                call != null && !call.requiresUserAction()
-            }
-        }
-    }
-
-    val renderToolCalls = showToolCalls && statusToolParts.isNotEmpty()
-    // Only subscribe to tool-call start timestamps for messages that actually display tool calls.
-    val toolCallItems = if (renderToolCalls) {
-        val sharedStartTimes by LocalToolCallStartTimesFlow.current.collectAsStateWithLifecycle()
-        val localStartTimes = remember { mutableMapOf<String, Long>() }
-        remember(statusToolParts, sharedStartTimes) {
-            val now = System.currentTimeMillis()
-            statusToolParts.mapNotNull { part ->
-                val call = part.toolCall ?: return@mapNotNull null
-                val startMs = sharedStartTimes[call.id]
-                    ?: localStartTimes[call.id]
-                    ?: if (!call.status.isFinished) now.also { localStartTimes[call.id] = it } else null
-                call.toUIState(startedAtMillis = startMs)
-            }
-        }
-    } else {
-        emptyList()
-    }
-
-    MaterialTheme(typography = chatTypography) {
-        if (!hasBlockMath && !renderToolCalls) {
-            val formatted = if (segments == null) {
-                params.text
-            } else {
-                remember(segments, params.text) {
-                    (segments.firstOrNull() as? MarkdownSegment.Markdown)?.text ?: params.text
+            val reasoning = ArrayList<MessagePart.Reasoning>()
+            val passiveTools = ArrayList<ToolCall>()
+            val actionTools = ArrayList<ToolCall>()
+            for (part in message.parts) {
+                when (part) {
+                    is MessagePart.Reasoning -> reasoning += part
+                    is MessagePart.Tool -> {
+                        if (part.call.status.requiresUserAction) {
+                            actionTools += part.call
+                        } else {
+                            passiveTools += part.call
+                        }
+                    }
                 }
             }
-            AIAssistantMessage(
-                text = formatted,
-                modifier = modifier,
-                isGenerating = params.isGenerating,
-                parts = passthroughParts,
-                attachments = params.attachments,
-                approver = params.approver,
-                reasoningText = params.reasoningText,
-            )
+            PartitionedParts(reasoning, passiveTools, actionTools)
+        }
+    }
+
+    val renderToolCalls = showToolCalls && partitioned.passiveTools.isNotEmpty()
+    val factory = LocalSessionComponentFactory.current
+
+    MaterialTheme(typography = chatTypography) {
+        val hasExtras = partitioned.reasoning.isNotEmpty() ||
+            renderToolCalls ||
+            partitioned.actionTools.isNotEmpty() ||
+            message.attachments.isNotEmpty()
+
+        // Fast path for plain non-LaTeX text messages with no reasoning/tools/attachments.
+        if (!hasBlockMath && !hasExtras) {
+            val formatted = if (segments == null) {
+                text
+            } else {
+                remember(segments, text) {
+                    (segments.firstOrNull() as? MarkdownSegment.Markdown)?.text ?: text
+                }
+            }
+            if (formatted.isNotBlank()) {
+                MarkdownBody(text = formatted, modifier = modifier)
+            }
             return@MaterialTheme
         }
 
-        val resolvedSegments = segments ?: remember(params.text) {
-            listOf(MarkdownSegment.Markdown(params.text))
-        }
-        var renderedParts = false
         Column(
-            modifier = modifier,
+            modifier = modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            partitioned.reasoning.forEach { step ->
+                key(step.id) {
+                    ReasoningPanel(part = step)
+                }
+            }
+
             if (renderToolCalls) {
                 ToolCallsPanel(
-                    toolCalls = toolCallItems,
+                    toolCalls = partitioned.passiveTools,
                     showToolCalls = true,
                 )
             }
-            resolvedSegments.forEachIndexed { index, segment ->
-                val isLast = index == resolvedSegments.lastIndex
-                key(index) {
-                    when (segment) {
-                        is MarkdownSegment.Markdown -> {
-                            val trimmed = segment.text.trim()
-                            val attachMeta = !renderedParts
-                            if (trimmed.isNotEmpty() || (attachMeta && (passthroughParts.isNotEmpty() || params.attachments.isNotEmpty()))) {
-                                AIAssistantMessage(
-                                    text = trimmed,
-                                    isGenerating = params.isGenerating && isLast,
-                                    parts = if (attachMeta) passthroughParts else emptyList(),
-                                    attachments = if (attachMeta) params.attachments else emptyList(),
-                                    approver = if (attachMeta) params.approver else null,
-                                    reasoningText = if (attachMeta) params.reasoningText else EmptyReasoningText,
-                                )
-                                renderedParts = true
+
+            if (!hasBlockMath) {
+                val formatted = if (segments == null) {
+                    text
+                } else {
+                    remember(segments, text) {
+                        (segments.firstOrNull() as? MarkdownSegment.Markdown)?.text ?: text
+                    }
+                }
+                if (formatted.isNotBlank()) {
+                    MarkdownBody(text = formatted)
+                }
+            } else {
+                val resolvedSegments = segments ?: remember(text) {
+                    listOf(MarkdownSegment.Markdown(text))
+                }
+                resolvedSegments.forEachIndexed { index, segment ->
+                    key(index) {
+                        when (segment) {
+                            is MarkdownSegment.Markdown -> {
+                                val trimmed = segment.text.trim()
+                                if (trimmed.isNotEmpty()) {
+                                    MarkdownBody(text = trimmed)
+                                }
+                            }
+                            is MarkdownSegment.LatexBlock -> {
+                                LatexBlock(expression = segment.expression)
                             }
                         }
-                        is MarkdownSegment.LatexBlock -> {
-                            if (!renderedParts && (passthroughParts.isNotEmpty() || params.attachments.isNotEmpty())) {
-                                AIAssistantMessage(
-                                    text = "",
-                                    isGenerating = false,
-                                    parts = passthroughParts,
-                                    attachments = params.attachments,
-                                    approver = params.approver,
-                                    reasoningText = params.reasoningText,
-                                )
-                                renderedParts = true
-                            }
-                            LatexBlock(expression = segment.expression)
-                        }
+                    }
+                }
+            }
+
+            if (partitioned.actionTools.isNotEmpty()) {
+                ActionRequiredToolCalls(
+                    calls = partitioned.actionTools,
+                    onDecideTool = params.onDecideTool,
+                    onConnectTool = params.onConnectTool,
+                    onDeclineAuthorization = params.onDeclineAuthorization,
+                )
+            }
+
+            if (message.attachments.isNotEmpty()) {
+                message.attachments.forEachIndexed { index, attachment ->
+                    key(index, attachment.uri?.toString() ?: attachment.name) {
+                        factory.Attachment(AttachmentParams(attachment = attachment))
                     }
                 }
             }
@@ -185,7 +221,212 @@ public fun MarkdownMessage(
     }
 }
 
-private val EmptyReasoningText: (io.getstream.chat.android.ai.compose.parts.AIReasoningPart) -> String? = { null }
+@Immutable
+private data class PartitionedParts(
+    val reasoning: List<MessagePart.Reasoning>,
+    val passiveTools: List<ToolCall>,
+    val actionTools: List<ToolCall>,
+) {
+    companion object {
+        val Empty: PartitionedParts = PartitionedParts(emptyList(), emptyList(), emptyList())
+    }
+}
+
+@Composable
+private fun MarkdownBody(
+    text: String,
+    modifier: Modifier = Modifier,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val colors = markdownColor(
+        text = colorScheme.onSurface,
+        codeBackground = colorScheme.surfaceContainerHigh,
+        inlineCodeBackground = colorScheme.surfaceContainerHigh,
+        dividerColor = colorScheme.outlineVariant,
+        tableBackground = colorScheme.surfaceContainerLow,
+    )
+    val typography = markdownTypography()
+    val components = remember {
+        markdownComponents(
+            codeBlock = highlightedCodeBlock,
+            codeFence = highlightedCodeFence,
+        )
+    }
+    val markdownState = rememberMarkdownState(
+        content = text,
+        retainState = true,
+    )
+    Markdown(
+        markdownState = markdownState,
+        colors = colors,
+        typography = typography,
+        components = components,
+        modifier = modifier.fillMaxWidth(),
+    )
+}
+
+@Composable
+private fun ReasoningPanel(
+    part: MessagePart.Reasoning,
+    modifier: Modifier = Modifier,
+) {
+    val prose = part.text.takeIf { it.isNotBlank() }
+    val hasProse = prose != null
+    var expanded by rememberSaveable(part.id) { mutableStateOf(false) }
+
+    val outlineColor = MaterialTheme.colorScheme.outlineVariant
+    val border = remember(outlineColor) { BorderStroke(1.dp, outlineColor) }
+
+    val shimmerAlpha = if (part.isStreaming) {
+        val transition = rememberInfiniteTransition(label = "reasoning-shimmer")
+        val animated by transition.animateFloat(
+            initialValue = 0.45f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 850),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "reasoning-alpha",
+        )
+        animated
+    } else {
+        1f
+    }
+
+    val headerLabel = remember(part.isStreaming, part.durationMs) {
+        when {
+            part.isStreaming -> "Thinking…"
+            part.durationMs != null && part.durationMs > 0L ->
+                "Thought for ${formatToolCallDuration(part.durationMs, isRunning = false)}"
+            else -> "Thought"
+        }
+    }
+
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = ReasoningCardShape,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = border,
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (hasProse) {
+                            Modifier.clickable { expanded = !expanded }
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoAwesome,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .size(16.dp)
+                        .alpha(shimmerAlpha),
+                )
+                Text(
+                    text = headerLabel,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 13.sp,
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .weight(1f)
+                        .alpha(shimmerAlpha),
+                )
+                if (hasProse) {
+                    Icon(
+                        imageVector = if (expanded) {
+                            Icons.Rounded.KeyboardArrowUp
+                        } else {
+                            Icons.Rounded.KeyboardArrowDown
+                        },
+                        contentDescription = if (expanded) "Collapse reasoning" else "Expand reasoning",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+
+            AnimatedVisibility(visible = expanded && hasProse) {
+                Text(
+                    text = prose.orEmpty().trim(),
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        lineHeight = 19.sp,
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Renders inline approval and OAuth authorization cards for tool calls requiring user action.
+ */
+@Composable
+private fun ActionRequiredToolCalls(
+    calls: List<ToolCall>,
+    onDecideTool: (toolCallId: String, allowed: Boolean) -> Unit,
+    onConnectTool: (toolCallId: String, url: String) -> Unit,
+    onDeclineAuthorization: (toolCallId: String) -> Unit,
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        calls.forEach { call ->
+            key(call.id) {
+                when (call.status) {
+                    ToolCallStatus.AwaitingApproval -> {
+                        val approval = call.approval ?: ToolApproval(
+                            id = call.id,
+                            title = call.title,
+                            message = call.detail.orEmpty(),
+                        )
+                        val onDecide = remember(onDecideTool, call.id) {
+                            { allowed: Boolean -> onDecideTool(call.id, allowed) }
+                        }
+                        ToolApprovalCard(
+                            approval = approval,
+                            onDecide = onDecide,
+                        )
+                    }
+                    ToolCallStatus.AwaitingAuthorization -> {
+                        val authorization = call.authorization ?: ToolAuthorization(
+                            id = call.id,
+                            title = call.title,
+                            message = call.detail.orEmpty(),
+                        )
+                        val onConnect = remember(onConnectTool, call.id, authorization.url) {
+                            { onConnectTool(call.id, authorization.url) }
+                        }
+                        val onDecline = remember(onDeclineAuthorization, call.id) {
+                            { onDeclineAuthorization(call.id) }
+                        }
+                        ToolAuthorizationCard(
+                            authorization = authorization,
+                            onConnect = onConnect,
+                            onDecline = onDecline,
+                        )
+                    }
+                    else -> Unit
+                }
+            }
+        }
+    }
+}
 
 /**
  * Scales Material 3 display/headline slots to chat-appropriate heading proportions for
