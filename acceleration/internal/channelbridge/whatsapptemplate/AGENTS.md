@@ -22,7 +22,8 @@ caller: GET /{waba_id}/message_templates (Meta's answer, {"data": [...]})
                                      the values: Refusal naming the longest value
   -> Message                         marshal it as the body of POST /{phone_number_id}/messages
 caller: Meta answers {"error": {"code": ...}}
-  SendFailure(code) -> Failure       Message for the model
+  SendFailure(code, subcode)         a refused send: Failure, Message for the model
+  ReadFailure(code)                  a refused read: Failure, never a value to check
 caller: no answer says what Meta did  ErrUnconfirmed: no other template in its place
 ```
 
