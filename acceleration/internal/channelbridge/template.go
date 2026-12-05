@@ -412,7 +412,7 @@ func requestFailure(err error) error {
 }
 
 // errUnshownFailure stands for an error of client.Do whose text can hold a URL.
-var errUnshownFailure = errors.New("the request failed with an error that is not shown, since its text can hold a URL")
+var errUnshownFailure = errors.New("the request failed, and its error text is left out because it can contain a URL")
 
 // metaRefusal is what the model is told of an answer in which Meta refused to read or send a
 // template. The step picks the text: whatsapptemplate.ReadFailure for a refused read, and

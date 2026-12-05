@@ -121,6 +121,7 @@ func (s *TemplateAnswersSuite) TestARequestThatFailsInsideItsTransportNamesNoURL
 	_, _, err := (&Bridge{}).metaRequest(s.T().Context(), client, http.MethodGet, "https://graph.example/page", nil)
 
 	s.Require().ErrorIs(err, errUnshownFailure)
+	s.Contains(err.Error(), "the request failed, and its error text is left out because it can contain a URL")
 	s.NotContains(err.Error(), "synthetic-secret")
 	s.NotContains(err.Error(), "token.example")
 	s.Contains(err.Error(), "graph.example")
