@@ -98,6 +98,30 @@ func TestABackendActingForAReservedUserIdIsRefusedBeforeAWrongField(t *testing.T
 		failure.Message)
 }
 
+// A session reads and writes the memories of the user it names, so a device may name only its own. It is told so
+// before a wrong field, as it was when a separate step checked the caller.
+func TestADeviceMayNotNameAnotherUsersMemories(t *testing.T) {
+	for _, kind := range []auth.Kind{auth.KindAuthenticated, auth.KindGuest} {
+		for _, body := range []string{
+			`{"memory":{"user_id":"bob"}}`,
+			`{"memory":{"user_id":"bob"},"return_url":"ftp://example.com"}`,
+		} {
+			require.Equal(t, sessionpayload.ErrDeviceMemoryUser, refusedAlike(t, deviceAsking(kind, "alice"), body), "%s %s", kind, body)
+		}
+		require.Zero(t, refusedAlike(t, deviceAsking(kind, "alice"), `{"memory":{"user_id":"alice"}}`), kind)
+	}
+}
+
+// An anonymous caller's name is a claim nobody checked, so it may name no memories, its own included.
+func TestAnAnonymousCallerMayNotNameMemories(t *testing.T) {
+	for _, body := range []string{
+		`{"memory":{"user_id":"bob"}}`,
+		`{"memory":{"user_id":"bob"},"return_url":"ftp://example.com"}`,
+	} {
+		require.Equal(t, sessionpayload.ErrAnonymousMemory, refusedAlike(t, deviceAsking(auth.KindAnonymous, "bob"), body), body)
+	}
+}
+
 // A memory that names no user id reads nobody's memories, so any device may send its app id and filter.
 func TestADeviceSendingMemoryWithoutAUserIdIsLetThrough(t *testing.T) {
 	sent := CreateSessionRequest{Memory: &SessionMemory{AppId: new("web"), Filter: &map[string]string{"company": "acme"}}}

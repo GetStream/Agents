@@ -979,6 +979,17 @@ func (s *SessionCreateSuite) TestABackendRemembersUnderTheUserItNames() {
 	s.Empty(s.memoryUserOf(s.serverClient.createSession(unnamed).Id))
 }
 
+// A device that names another user's memories is told so before the router looks up the agent config it named.
+func (s *SessionCreateSuite) TestADeviceNamingAnotherUsersMemoriesIsRefusedBeforeItsConfigIsRead() {
+	request := textSession(nil)
+	request.Memory = &SessionMemory{UserId: pointerTo(s.data.createUser().userID)}
+	request.Agent = pointerTo("no-such-agent-" + s.utils.uuid())
+
+	status, failure := s.client.failure(http.MethodPost, "/v1/agents/sessions", request)
+	s.Equal(http.StatusForbidden, status)
+	s.Equal(sessionpayload.ErrDeviceMemoryUser.Message, failure)
+}
+
 // memoryUserOf is the user whose memories the running session id reads and writes.
 func (s *SessionCreateSuite) memoryUserOf(id string) string {
 	held, ok := s.manager.Get(id, session.Owner{CustomerID: s.customerID(), Kind: auth.KindServer})

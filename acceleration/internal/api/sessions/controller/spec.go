@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/agentconfig"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
@@ -148,27 +147,14 @@ func SpecOf(request payload.CreateSessionRequest, appID string, config *store.Ag
 }
 
 // KeyDeviceMemory keeps the memories of an end user's device's session under the user its token
-// names. A device that sends memory gets its own memory whether or not it names its own user id,
-// and is refused for any other id. An anonymous caller's name is a claim nobody checked, so its
-// session remembers nothing, and it is refused when it names a memory user id. A backend's
-// session keeps the user id the backend sent.
-func KeyDeviceMemory(ctx context.Context, request payload.CreateSessionRequest, spec *session.Spec) (apierr.APIError, bool) {
-	if request.Memory == nil || reqctx.ServerSideFrom(ctx) {
-		return apierr.APIError{}, false
+// names, whether or not the device named its own user id. An anonymous caller's name is a claim
+// nobody checked, so its session remembers nothing. A backend's session keeps the user id the
+// backend sent. Check has already refused a device that names another user's memories.
+func KeyDeviceMemory(ctx context.Context, request payload.CreateSessionRequest, spec *session.Spec) {
+	if request.Memory == nil || reqctx.ServerSideFrom(ctx) || !reqctx.KindFrom(ctx).Verified() {
+		return
 	}
-	named := schema.Value(request.Memory.UserId)
-	if !reqctx.KindFrom(ctx).Verified() {
-		if named != "" {
-			return payload.ErrAnonymousMemory, true
-		}
-		return apierr.APIError{}, false
-	}
-	caller := reqctx.CallerFrom(ctx).UserID
-	if named != "" && named != caller {
-		return payload.ErrDeviceMemoryUser, true
-	}
-	spec.Memory.UserID = caller
-	return apierr.APIError{}, false
+	spec.Memory.UserID = reqctx.CallerFrom(ctx).UserID
 }
 
 // KeyDeviceAgent gives an end user's device's voice session an agent id nobody chose.

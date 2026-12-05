@@ -312,6 +312,17 @@ func (s *SocketSessionSuite) TestADeviceMayNotHandTheSocketAnotherUsersMemories(
 	})
 }
 
+// The socket refuses another user's memories before it reads the rest of the start frame, as createSession does.
+func (s *SocketSessionSuite) TestADeviceNamingAnotherUsersMemoriesIsRefusedBeforeABadSampleRate() {
+	connection := s.client.opens("/v1/agents/socket")
+	s.Require().NoError(connection.WriteJSON(map[string]any{"type": "start", "sample_rate": 1,
+		"session": map[string]any{"memory": map[string]any{"user_id": s.data.createUser().userID}}}))
+
+	refused := s.readFrame(connection)
+	s.Equal(sessionpayload.ErrDeviceMemoryUser.Message, refused["error"], "%v", refused)
+	s.Equal(sessionpayload.ErrDeviceMemoryUser.Code, refused["code"], "%v", refused)
+}
+
 // An anonymous caller goes by a name nobody checked, so neither createSession nor the socket lets
 // it carry on a conversation by its id.
 func (s *SocketSessionSuite) TestAnAnonymousCallerMayNotHandTheSocketAConversation() {

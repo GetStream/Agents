@@ -187,10 +187,7 @@ func (s *Server) openSocketSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	spec := specOf(sessionReq, customerID, config)
-	if failure, refused := controller.KeyDeviceMemory(ctx, sessionReq, &spec); refused {
-		refuseWith(refusedByRouter, failure)
-		return
-	}
+	controller.KeyDeviceMemory(ctx, sessionReq, &spec)
 	// A socket session carries audio, so voice is started on it whatever the frame says.
 	spec.Text = false
 	keyDeviceAgent(ctx, &spec)

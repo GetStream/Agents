@@ -71,9 +71,7 @@ func (c CreateSession) Handle(ctx context.Context, in *payload.CreateSessionInpu
 	}
 
 	spec := SpecOf(in.Body, identity.AppID, config)
-	if failure, refused := KeyDeviceMemory(ctx, in.Body, &spec); refused {
-		return nil, failure
-	}
+	KeyDeviceMemory(ctx, in.Body, &spec)
 	KeyDeviceAgent(identity.ServerSide, &spec)
 	ctx = ThreadConversation(ctx, c.Deps.Store(), c.Deps.Logger(), identity.AppID, &spec)
 	// Who asked comes from the credential rather than from SpecOf, which merges the request

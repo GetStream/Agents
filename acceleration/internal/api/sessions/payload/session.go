@@ -143,13 +143,22 @@ func (r *CreateSessionRequest) Check(ctx context.Context, extra ...*fielderr.Err
 
 // refuseCaller refuses a new session for who asks for it. A backend may not act for a user id that
 // Stream keeps for itself. An anonymous caller may not name a conversation, because nobody checked
-// the name it goes by, so the conversation could be somebody else's.
+// the name it goes by, so the conversation could be somebody else's. A device may name only its
+// own memories, and an anonymous caller none.
 func (r *CreateSessionRequest) refuseCaller(ctx context.Context) error {
 	if failure, refused := reservedid.RefuseActingFor(ctx, createSessionOperation); refused {
 		return failure
 	}
 	if schema.Value(r.LegacyConversationId) != "" && !reqctx.KindFrom(ctx).Verified() {
 		return ErrAnonymousConversation
+	}
+	if named := memoryUserID(r.Memory); named != "" && !reqctx.ServerSideFrom(ctx) {
+		if !reqctx.KindFrom(ctx).Verified() {
+			return ErrAnonymousMemory
+		}
+		if named != reqctx.CallerFrom(ctx).UserID {
+			return ErrDeviceMemoryUser
+		}
 	}
 	return nil
 }

@@ -7,7 +7,6 @@ import (
 
 	"github.com/stretchr/testify/suite"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
@@ -232,12 +231,12 @@ func device(kind auth.Kind, userID string) context.Context {
 	return routing.WithCaller(reqctx.WithKind(context.Background(), kind), routing.Caller{UserID: userID})
 }
 
-// memoryOf is the memory a session asked for with memory gets for the caller in ctx, or the refusal.
-func (s *SpecSuite) memoryOf(ctx context.Context, memory *payload.SessionMemory) (session.MemorySpec, apierr.APIError, bool) {
+// memoryOf is the memory a session asked for with memory gets for the caller in ctx.
+func (s *SpecSuite) memoryOf(ctx context.Context, memory *payload.SessionMemory) session.MemorySpec {
 	request := payload.CreateSessionRequest{Memory: memory}
 	spec := SpecOf(request, "app", nil)
-	failure, refused := KeyDeviceMemory(ctx, request, &spec)
-	return spec.Memory, failure, refused
+	KeyDeviceMemory(ctx, request, &spec)
+	return spec.Memory
 }
 
 // A device's memory is its own whether it names itself or nobody, and what else it sends about memory is kept.
@@ -246,9 +245,8 @@ func (s *SpecSuite) TestADeviceRemembersUnderTheUserOfItsToken() {
 		for _, sent := range []*payload.SessionMemory{
 			{}, {UserId: new("alice")}, {UserId: new("")}, {AppId: new("web"), Filter: &map[string]string{"team": "a"}},
 		} {
-			memory, _, refused := s.memoryOf(device(kind, "alice"), sent)
+			memory := s.memoryOf(device(kind, "alice"), sent)
 
-			s.False(refused, kind)
 			s.Equal(session.MemorySpec{UserID: "alice", AppID: schema.Value(sent.AppId), Filter: schema.Value(sent.Filter)},
 				memory, kind)
 		}
@@ -257,34 +255,12 @@ func (s *SpecSuite) TestADeviceRemembersUnderTheUserOfItsToken() {
 
 // A device that asks for no memory gets none, since a session that remembers bills the memory store.
 func (s *SpecSuite) TestADeviceThatSendsNoMemoryRemembersNothing() {
-	memory, _, refused := s.memoryOf(device(auth.KindAuthenticated, "alice"), nil)
-
-	s.False(refused)
-	s.Zero(memory)
-}
-
-func (s *SpecSuite) TestADeviceMayNotNameAnotherUsersMemories() {
-	for _, kind := range []auth.Kind{auth.KindAuthenticated, auth.KindGuest} {
-		_, failure, refused := s.memoryOf(device(kind, "alice"), &payload.SessionMemory{UserId: new("bob")})
-
-		s.True(refused, kind)
-		s.Equal(payload.ErrDeviceMemoryUser, failure, kind)
-	}
+	s.Zero(s.memoryOf(device(auth.KindAuthenticated, "alice"), nil))
 }
 
 // An anonymous caller's name is a claim nobody checked, so memories kept under it could be anybody's.
 func (s *SpecSuite) TestAnAnonymousCallerRemembersNothing() {
-	memory, _, refused := s.memoryOf(device(auth.KindAnonymous, "bob"), &payload.SessionMemory{})
-
-	s.False(refused)
-	s.Empty(memory.UserID)
-}
-
-func (s *SpecSuite) TestAnAnonymousCallerNamingAMemoryUserIsRefused() {
-	_, failure, refused := s.memoryOf(device(auth.KindAnonymous, "bob"), &payload.SessionMemory{UserId: new("bob")})
-
-	s.True(refused)
-	s.Equal(payload.ErrAnonymousMemory, failure)
+	s.Empty(s.memoryOf(device(auth.KindAnonymous, "bob"), &payload.SessionMemory{}).UserID)
 }
 
 // A backend names whose memories a session reads, and acting for a user does not change that.
@@ -293,12 +269,7 @@ func (s *SpecSuite) TestABackendRemembersUnderTheUserItNames() {
 	actingForAlice := routing.WithCaller(backend, routing.Caller{UserID: "alice", ServerSide: true})
 
 	for name, ctx := range map[string]context.Context{"for itself": backend, "for alice": actingForAlice} {
-		named, _, refused := s.memoryOf(ctx, &payload.SessionMemory{UserId: new("bob")})
-		s.False(refused, name)
-		s.Equal("bob", named.UserID, name)
-
-		unnamed, _, refused := s.memoryOf(ctx, &payload.SessionMemory{})
-		s.False(refused, name)
-		s.Empty(unnamed.UserID, name)
+		s.Equal("bob", s.memoryOf(ctx, &payload.SessionMemory{UserId: new("bob")}).UserID, name)
+		s.Empty(s.memoryOf(ctx, &payload.SessionMemory{}).UserID, name)
 	}
 }
