@@ -70,9 +70,10 @@ free text past the window. The run is `delivered_to` `whatsapp` when the turn se
 A turn that sent none fails with `outside_window`. The reply's message is marked in Stream before
 each template send (`support_template_unconfirmed`) and again once Meta took it
 (`support_template_sent`). So a turn cut off by a router that stopped, or by a delivery that gave
-up, is never run again once it started a send: a retried attempt reads the marks back and is
-delivered when Meta took the template, and fails with `outside_window`, final, when the send's
-outcome is not known, since Meta may have sent and billed it. A line that cannot
+up, is never run again once it started a send, inside the window too. A retried attempt reads the
+marks back, and the run is delivered when Meta took the template. When the outcome of the send is
+not known, the run fails for good, since Meta may have sent and billed the template: with
+`outside_window` past the window, and with `reply_failed` inside it. A line that cannot
 send a template is refused with `outside_window` before the turn, so nothing is paid for. So is a
 task whose turn would run in a session your backend keeps open on the thread, since that session
 is not offered `send_whatsapp_template`. A tool your backend declares under that name does not
@@ -219,7 +220,7 @@ Run `error` codes (`internal/scheduling/scheduler.go:105`):
 | `connection_removed` | A thread task's line (its connection) was removed | no |
 | `not_in_team` | In an app that keeps each team's agent configs to its own users (`agent_teams`), the end user the task is for is no longer in its config's team: one they made (`caller_kind` not `server`), or one the agent made talking with them (`created_by` `agent`, outside a thread), whoever opened that chat. The agent is not run and no session is opened. A task the backend made through the API, or the agent made on an SMS, WhatsApp or iMessage thread, is not checked; teams Stream could not read fail the attempt as `delivery_failed`, retried | no |
 | `no_reply` | The agent said nothing and made no file to carry | yes |
-| `reply_failed` | The reply failed, or was cancelled or interrupted and, when run once more under `st_<run>_r1`, was cut off again (a text channel's or a thread task's first cut-off also gives it, and the retry runs it again) | yes |
+| `reply_failed` | The reply failed, or was cancelled or interrupted and, when run once more under `st_<run>_r1`, was cut off again (a text channel's or a thread task's first cut-off also gives it, and the retry runs it again). Inside WhatsApp's window, a thread task whose cut-off turn may have sent a template also gives it, final | yes, except that WhatsApp case |
 | `no_phone_number` | The user never texted this agent by SMS; a number used only on WhatsApp is not rung | yes |
 | `no_agent_number` | The config has no SMS line to ring from | yes |
 | `not_answered` | Nobody picked up within the 90 s ring | no |

@@ -259,8 +259,10 @@ Each rule names the test that fails when it breaks. Suites: `SchedulerSuite`
   (AI-1558).** `replyCommand` reads the follow-up's state in the conversation (rebuilt from
   Stream after a restart), not the run's `attempts`, which also count attempts that never
   reached the turn. `st_<run>` cancelled or interrupted: the turn runs under `st_<run>_r1`, on
-  the retry or on the next channel; `_r1` cut off as well is read back as `reply_failed`. A
-  failed reply is run again only after a refusal for money (AI-3183): the scheduler hands each
+  the retry or on the next channel; `_r1` cut off as well is read back as `reply_failed`. On a
+  WhatsApp thread, a reply cut off after it started a template send is the exception: it is
+  never run again (`templateWentOut`, under «A task made in a thread is delivered back to that
+  thread» below). A failed reply is run again only after a refusal for money (AI-3183): the scheduler hands each
   retry the reason the attempt before it failed under (`deliverWithRetries` sets
   `claim.Run.Error`, `occurrenceDelivery` reads it as `scheduledDelivery.Earlier`), and a
   hand-off to the router holding the session carries it too (`scheduledHandOff.Earlier`, taken
@@ -423,19 +425,23 @@ Each rule names the test that fails when it breaks. Suites: `SchedulerSuite`
       session's caller declared does not count (`Session.SendsTemplates`).
     - A session the delivery opens without that tool is tried again only when the lookup of the
       line's templates failed (`Session.TemplatesUnread`), since the store or Meta may answer the
-      next attempt. Any other cause, such as a tool of the same name that the config's worker
-      hosts, ends the run `outside_window`, final, before the turn.
+      next attempt. In any other case the run ends `outside_window`, final, before the turn. One
+      example is a tool of the same name that the config's worker hosts. Another is a session the
+      delivery finds running on the thread, even one whose own lookup failed, since the next
+      attempt would find it again.
     - The run is `delivered_to` `whatsapp` when the turn sent a template
       (`Session.FollowUpSentTemplate`). The delivery waits for a template that is still being
       sent. A template Meta took after an error ended the reply counts too.
-    - The tool marks the reply's message in Stream before each send
-      (`Conversation.MarkTemplateUnconfirmed`) and again once Meta took the template
-      (`MarkTemplateSent`), and sends nothing when Stream refuses the first mark. A reply that was
-      cut off (cancelled, interrupted or failed) after it started a send is never run again under
-      `_r1` (`templateWentOut`), since Meta bills every template: the run is delivered when Meta
-      took it, and `outside_window`, final, when the send's outcome is not known. This holds for a
-      router that died mid-turn too, since a reopen reads both marks back (`commandsIn`).
+    - Before each send the tool marks the reply's message in Stream
+      (`Conversation.MarkTemplateUnconfirmed`), and it sends nothing when Stream refuses that
+      mark. Once Meta took the template it marks the message again (`MarkTemplateSent`).
     - The run is `outside_window`, final, when the turn sent no template.
+  - A reply cut off (cancelled, interrupted or failed) after it started a template send is never
+    run again under `_r1` (`templateWentOut`), since Meta bills every template. This holds inside
+    the window too. The run is delivered when Meta took the template. When the outcome of the send
+    is not known, the run ends final: `outside_window` past the window, and `reply_failed` inside
+    it, since the reply never finished. This holds after a router died mid-turn, since a reopened
+    conversation reads both marks back (`commandsIn`).
   - Tests:
     `TestTelnyxChannelSuite/TestATaskMadeInAnSMSThreadIsTextedBackOnTheThread`,
     `TestTelnyxChannelSuite/TestATaskReplyIsTextedAsSoonAsItsTurnEnds`,
@@ -460,10 +466,15 @@ Each rule names the test that fails when it breaks. Suites: `SchedulerSuite`
     `TestTelnyxSandboxSuite/TestATaskPastTheSandboxsDailyLimitIsHeldBack`,
     `TestWhatsAppChannelSuite/TestAWhatsAppThreadTaskWithinTheWindowIsSentOnTheThread`,
     `TestWhatsAppChannelSuite/TestAWhatsAppThreadTaskPastTheWindowIsNotSent`,
-    `TestWhatsAppChannelSuite/TestATaskPastTheWindow*` (12 tests),
+    `TestWhatsAppChannelSuite/TestATaskPastTheWindow*` (13 tests),
     `TestWhatsAppChannelSuite/TestATaskWhoseRouterDiedAfterItsTemplateWentOutIsDeliveredWithoutASecond`,
     `TestWhatsAppChannelSuite/TestATaskWhoseRouterDiedWhileItsTemplateWasSentIsNotRunAgain`,
     `TestWhatsAppChannelSuite/TestATaskWhoseDeliveryStoppedWaitingAfterALostAnswerIsNotRunAgain`,
+    `TestWhatsAppChannelSuite/TestATaskWhoseReplyFailedAfterALostAnswerIsNotRunAgain`,
+    `TestWhatsAppChannelSuite/TestATaskInsideTheWindowWhoseRouterDiedAfterItsTemplateWentOutIsDeliveredWithoutASecond`,
+    `TestWhatsAppChannelSuite/TestATaskInsideTheWindowWhoseDeliveryStoppedWaitingAfterALostAnswerFailsAsReplyFailed`,
+    `TestWhatsAppChannelSuite/TestATemplateWhoseMarkStreamRefusesIsNotSent`,
+    `TestWhatsAppChannelSuite/TestATemplateRemovedWhileTheTaskWaitsForTheThreadIsNotSent`,
     `TestWhatsAppChannelSuite/TestAWorkersToolOfTheSameNameIsTheOneCalled`,
     `TestWhatsAppChannelSuite/TestATaskWhoseConfigIsGoneIsCarriedInTheSessionTheBackendKeeps`,
     `TestWhatsAppChannelSuite/TestATaskWhoseConfigIsGoneWithNoSessionIsTriedAgain`,
