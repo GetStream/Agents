@@ -146,11 +146,11 @@ func (c *Conversation) MarkTemplateSent(reply TemplateReply) {
 }
 
 // MarkTemplateUnconfirmed records that reply is about to send its person a WhatsApp template, and
-// returns once the reply's message in Stream holds the mark. Meta bills a template it took even when
-// its answer never reaches the router, so the mark must outlive a router that stops mid-send: a
-// scheduled delivery tried again reads it back (FollowUpTemplateUnconfirmed) and runs no second turn.
-// When Stream does not take the write, the mark is taken back and an error returned, and the caller
-// must not send the template. The reply sends no other template while the mark stands.
+// returns once the reply's message in Stream holds the mark. Meta bills a template even when its
+// answer never reaches the router, so the mark has to survive a router that stops mid-send. A
+// scheduled delivery that is tried again reads it back (FollowUpTemplateUnconfirmed) and runs no
+// second turn. If Stream does not take the write, the mark is removed and an error returned, and
+// the caller must not send the template. While the mark stands the reply sends no other template.
 func (c *Conversation) MarkTemplateUnconfirmed(reply TemplateReply) error {
 	c.mu.Lock()
 	m := c.data.Current
@@ -202,9 +202,9 @@ func (c *Conversation) MaySendTemplate() (TemplateReply, bool) {
 }
 
 // FollowUpSentTemplate is whether the turn of the follow-up under id sent its person a WhatsApp
-// template (MarkTemplateSent). A conversation opened again reads it back from the reply's message,
-// which holds the mark once MarkTemplateSent wrote it. A write that failed, or a mark made after the
-// next reply began, can be lost on a reopen; the mark of MarkTemplateUnconfirmed is kept then.
+// template (MarkTemplateSent). A conversation opened again reads it back from the reply's message.
+// The mark can be missing after a reopen when its write to Stream failed, or when it was made after
+// the next reply began. FollowUpTemplateUnconfirmed still reports the send then.
 func (c *Conversation) FollowUpSentTemplate(id string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()

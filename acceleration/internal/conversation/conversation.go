@@ -107,8 +107,8 @@ type Message struct {
 	refusal error
 	// templateSent is a reply whose turn sent its person a WhatsApp template (templateSentField).
 	templateSent bool
-	// templateUnconfirmed is a reply whose turn may have sent its person a WhatsApp template: a send
-	// started and no answer says Meta refused it (templateUnconfirmedField).
+	// templateUnconfirmed is true once a template send has started and Meta has not refused it, so
+	// the reply's turn may have sent the template (templateUnconfirmedField).
 	templateUnconfirmed bool
 	// templateTried is a reply whose turn started a template send. Every later write of it carries
 	// templateUnconfirmedField, so a write after Meta refused the template clears the mark in Stream.
