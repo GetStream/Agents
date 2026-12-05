@@ -133,7 +133,7 @@ is never edited by hand.
   - A field only a backend may send carries `serverside:"true"`
     and is a pointer, slice, map or interface, so nil is "not sent". `register` refuses a
     client-side request that sends it with a 403 `server_side_only`, naming each field. The
-    session socket calls `refuseServerSideFields` to do the same. Never write that check by hand.
+    session socket calls `serverside.Refuse` to do the same. Never write that check by hand.
   - A rule a tag cannot say (two fields that exclude each other, a value that must parse) is a
     `Resolve(ctx huma.Context, prefix *huma.PathBuffer) []error` method on the request type
     (`huma.ResolverWithPath`). Build its errors with `invalid(prefix, "field", "message", value)`,

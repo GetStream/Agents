@@ -82,23 +82,25 @@ func (s *SessionVoiceSuite) TestStartingVoiceOnANamedCallJoinsIt() {
 
 func (s *SessionVoiceSuite) TestACallNamedForASessionHeldInWritingIsRefused() {
 	call := s.namedCall()
+	for _, request := range []CreateSessionRequest{{Call: &call}, {Call: &call, StartVoice: pointerTo(false)}} {
+		status, code, message := s.refusedWith(s.serverClient, http.MethodPost, "/v1/agents/sessions", request)
 
-	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/sessions",
-		CreateSessionRequest{Call: &call})
-
-	s.Equal(http.StatusBadRequest, status)
-	s.Equal(apierr.ErrCallWithoutVoice.Message, failure)
+		s.Equal(http.StatusBadRequest, status)
+		s.Equal(codeValidationFailed, code)
+		s.Equal("validation failed: needs start_voice set to true (body.call)", message)
+	}
 }
 
 func (s *SessionVoiceSuite) TestACallNamedForAPhoneSessionIsRefused() {
 	call := s.namedCall()
 
-	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/sessions", CreateSessionRequest{
+	status, code, message := s.refusedWith(s.serverClient, http.MethodPost, "/v1/agents/sessions", CreateSessionRequest{
 		StartVoice: pointerTo(true), Call: &call, Phone: &SessionPhone{Number: "+15551234567"},
 	})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal(errCallWithPhone.Message, failure)
+	s.Equal(codeValidationFailed, code)
+	s.Equal("validation failed: cannot be sent with phone: leave call out of a phone session (body.call)", message)
 }
 
 func (s *SessionVoiceSuite) TestVoiceOnAPhoneSessionTakesNoCall() {
@@ -114,7 +116,7 @@ func (s *SessionVoiceSuite) TestVoiceOnAPhoneSessionTakesNoCall() {
 		StartSessionVoiceRequest{Call: &call})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal(errCallWithPhone.Message, failure)
+	s.Equal(apierr.ErrCallWithPhone.Message, failure)
 }
 
 func (s *SessionVoiceSuite) TestADeviceMayNotNameACall() {

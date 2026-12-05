@@ -7274,9 +7274,9 @@ export type components = {
             readonly tts?: string;
             /** @description Whether the model is told its config's ui_instructions in this session. Left out or true, it is told them after the instructions; false leaves them out, for a client that shows no UI. It is no filter: instructions that teach UI themselves still do, and a UI block the model writes is still split off the reply. Reopening or forking the session keeps it. A device may send it, since it only chooses whether to use what the agent's owner wrote. */
             readonly ui?: boolean;
-            /** @description The name the agent joins the call as. It is not the owner of the session. The owner is the caller, from its auth. A backend opens a session for one of its end users with the query parameter user_id. Left out, it is the user the agent config names, or vision-agent. Server-side only: a device may send only vision-agent or its own user id, and is refused with a 403 for any other. */
+            /** @description The user ID the agent joins the call as. It does not own the session: the caller does, from its auth. A backend opens a session for one of its end users with the query parameter user_id. Server-side only: a device that sends it gets a 403. If you leave it out, the agent config's user ID is used, or vision-agent when the config has none. */
             readonly user_id?: string;
-            /** @description The name the agent joins the call and writes Chat messages under. Left out, it is the name the agent config gives, or Vision Agent. Server-side only: a device may send only Vision Agent, and is refused with a 403 for any other. */
+            /** @description The name the agent joins the call with and writes Chat messages under. Server-side only: a device that sends it gets a 403. If you leave it out, the agent config's user name is used, or Vision Agent when the config has none. */
             readonly user_name?: string;
             readonly video?: components["schemas"]["SessionVideo"];
             /** @description The voice to speak in: a provider's own voice id, or one of your voices by id or by the name you gave it. Prefix it with custom: to mean only the latter: without the prefix a name that is not one of yours is passed through to the provider's library, and with it a name that is not one of yours is refused. A native session (sts) takes the vendor's own voice name instead, such as marin at OpenAI. Server-side only: a device sending it is refused with a 403. */
@@ -10234,7 +10234,7 @@ export type components = {
             readonly filter?: {
                 readonly [key: string]: string;
             };
-            /** @description Who the memories belong to. Empty means the customer. An end user's device may only name its own user id, and an anonymous caller none; a backend may name any of its users. */
+            /** @description The user the memories belong to. A backend may name any of its users, and if it sends none the session remembers nothing. A device may send only its own user id: its session always uses the user of its token, and an anonymous caller gets no memory. */
             readonly user_id?: string;
         };
         /**

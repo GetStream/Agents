@@ -17,6 +17,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/agentconfig"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reservedid"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
@@ -798,7 +799,7 @@ func identityComplaint(identity *AgentIdentity) (string, bool) {
 		return "", true
 	}
 	for _, named := range [][2]string{{"identity.agent_id", identity.AgentId}, {"identity.user_id", identity.UserId}} {
-		if failure, refused := refuseReservedUserID(named[0], named[1]); refused {
+		if failure, refused := reservedid.Refuse(named[0], named[1]); refused {
 			return failure.Message, false
 		}
 	}

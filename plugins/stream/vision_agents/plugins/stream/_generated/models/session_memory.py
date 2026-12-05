@@ -28,8 +28,9 @@ class SessionMemory:
                 recall, because it is applied together with the user id. A device may set it or leave it out, so it does not
                 keep a user's memories apart. To keep memories apart by group, such as workspaces, name a different user id for
                 each group from your backend.
-            user_id (str | Unset): Who the memories belong to. Empty means the customer. An end user's device may only name
-                its own user id, and an anonymous caller none; a backend may name any of its users.
+            user_id (str | Unset): The user the memories belong to. A backend may name any of its users, and if it sends
+                none the session remembers nothing. A device may send only its own user id: its session always uses the user of
+                its token, and an anonymous caller gets no memory.
     """
 
     app_id: str | Unset = UNSET
