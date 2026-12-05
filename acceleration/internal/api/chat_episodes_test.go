@@ -764,9 +764,9 @@ func (s *ChatEpisodesSuite) TestAnotherUsersMessageLetsThePersonsSessionFinishIt
 	first, second := "when is my cleaning? "+s.utils.uuid(), "and the price? "+s.utils.uuid()
 	s.Require().Equal(http.StatusOK, s.inChat(config.ID, first))
 	s.True(carded(s.askedWith(first)), "her first question is answered by her session")
-	// A 200 only means the message is queued, and the queue routes messages side by side, so Bob's
-	// could be routed before her second and hand it to the worker. We wait until her session owes
-	// the reply to her second, after it no longer owes the one to her first.
+	// A 200 only means the message is queued, and queued messages are handled in parallel, so Bob's
+	// could be processed before her second one and send that one to the worker. So we wait until her
+	// session has finished her first reply, then until it has taken her second, before Bob writes.
 	hers := session.Key{CustomerID: s.customerID(), ID: anyas.Id}
 	owes := func() bool { return s.router.owing.owes(hers) }
 	s.Require().Eventually(func() bool { return !owes() }, settleFor, 10*time.Millisecond, "her first question never began")
