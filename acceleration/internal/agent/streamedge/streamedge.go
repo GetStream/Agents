@@ -169,6 +169,12 @@ var publisherPeer = pc.PeerConfig{Config: webrtc.Configuration{ICEServers: []web
 func (e *Edge) Join(ctx context.Context) error {
 	started := time.Now()
 	e.ctx = ctx
+	// The voice track is built before the join, so the SDK's fast join publishes it in
+	// the same round trip that joins (FastJoin carries the publisher offer).
+	info, voice, err := e.voice()
+	if err != nil {
+		return err
+	}
 	client, err := e.connect()
 	if err != nil {
 		return err
@@ -179,7 +185,7 @@ func (e *Edge) Join(ctx context.Context) error {
 	// in the SDK, which has no signaling client yet to report its stats through.
 	call := client.Call(e.options.CallType, e.options.CallID)
 	signalingStarted := time.Now()
-	joined, err := e.joinCall(ctx, call)
+	joined, err := e.joinCall(ctx, call, info, voice)
 	if err != nil {
 		return err
 	}
@@ -204,14 +210,15 @@ func (e *Edge) Join(ctx context.Context) error {
 	e.watchAttendance()
 	e.reportPresent(joined.GetCallState())
 
-	publishStarted := time.Now()
-	if err := e.publish(); err != nil {
-		return err
-	}
+	flow := call.JoinFlow()
 	e.logger.Info("call connection timing", "signaling_ms", signalingMs,
 		"subscribe_ms", subscribeMs,
-		"publish_ms", float64(time.Since(publishStarted).Microseconds())/1000,
+		"flow", flow,
 		"join_ms", float64(time.Since(started).Microseconds())/1000)
+	if flow != rtc.JoinFlowFast {
+		// The SDK falls back to the legacy join without failing it, so this is the only word of it.
+		e.logger.Warn("joined without the fast join: the deployment does not offer it", "flow", flow)
+	}
 	goroutine.Go(ctx, func() { e.reportICE(ctx, started) })
 
 	e.logger.Info("joined the call",
@@ -229,10 +236,18 @@ func (e *Edge) Join(ctx context.Context) error {
 
 // joinCall signals the join of call. A refusal for an account or a server that runs no video
 // is also agent.ErrNoVideo.
-func (e *Edge) joinCall(ctx context.Context, call *rtc.Call) (*sfu_events.JoinResponse, error) {
-	joined, err := call.Join(ctx, rtc.WithOnTrack(rtc.SubscriberFunc(func(remote rtc.OnTrackReceived) {
-		e.listen(remote)
-	})), rtc.WithPublisherPeerConfiguration(publisherPeer))
+func (e *Edge) joinCall(ctx context.Context, call *rtc.Call, info *sfu_models.TrackInfo, voice webrtc.TrackLocal) (*sfu_events.JoinResponse, error) {
+	joined, err := call.Join(ctx,
+		rtc.WithJoinFlow(rtc.JoinFlowFast),
+		// Published in the join: with the fast flow the publisher offer rides FastJoin; a
+		// legacy fallback adds it right after the join.
+		rtc.WithTrack(info, voice),
+		// Audio of whoever is already speaking, or starts to, reaches the agent through
+		// these slots without waiting for a subscription round trip or a renegotiation.
+		rtc.WithAudioReceiveSlots(audioReceiveSlots),
+		rtc.WithOnTrack(rtc.SubscriberFunc(func(remote rtc.OnTrackReceived) {
+			e.listen(remote)
+		})), rtc.WithPublisherPeerConfiguration(publisherPeer))
 	if err != nil {
 		if videoOff(err) {
 			err = noVideo{err}
@@ -447,21 +462,23 @@ func (e *Edge) connect() (*rtc.Client, error) {
 	return client, nil
 }
 
-// publish adds the agent's Opus track. The track starts pulling frames from the speaker as
-// soon as the transceiver is bound.
-func (e *Edge) publish() error {
+// audioReceiveSlots is how many audio receive slots the agent asks for at join: one per
+// person it is likely to hear first (a caller, maybe a second one). More slots cost
+// m-lines in the subscriber offer; later audio still arrives by renegotiation.
+const audioReceiveSlots = 2
+
+// voice is the agent's Opus track, published by the join. The track starts pulling
+// frames from the speaker as soon as the transceiver is bound.
+func (e *Edge) voice() (*sfu_models.TrackInfo, webrtc.TrackLocal, error) {
 	info := &sfu_models.TrackInfo{
 		TrackId:   uuid.NewString(),
 		TrackType: sfu_models.TrackType_TRACK_TYPE_AUDIO,
 	}
 	voice, err := e.voiceTrack(info)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	if _, err := e.call.AddTrack(info, voice); err != nil {
-		return stack.Wrap(fmt.Errorf("streamedge: publish audio track: %w", err))
-	}
-	return nil
+	return info, voice, nil
 }
 
 // voiceTrack is the agent's Opus track, with the SFU's reports on it counted.

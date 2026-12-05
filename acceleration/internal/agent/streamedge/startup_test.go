@@ -53,7 +53,7 @@ func (s *StreamEdgeSuite) unconnected() (*Edge, context.Context) {
 	s.Require().NoError(err)
 	// Without the coordinator's websocket and the location lookup the client reaches nothing.
 	client, err := rtc.NewClient("key", rtc.User{ID: "agent"}, rtc.StaticToken("token"),
-		rtc.WithoutCoordinatorWS(), rtc.WithoutLocationDiscovery())
+		rtc.WithoutCoordinatorWS())
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = client.Close() })
 	edge.call = client.Call(defaultCallType, "call-1")

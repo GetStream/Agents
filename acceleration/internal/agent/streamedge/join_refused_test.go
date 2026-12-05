@@ -38,12 +38,14 @@ func (s *StreamEdgeSuite) joinAt(ctx context.Context, address string) error {
 	edge, err := New(Options{CallID: "call-1", User: User{ID: "agent"}, APIKey: "key", UserToken: "token"})
 	s.Require().NoError(err)
 	client, err := rtc.NewClient("key", rtc.User{ID: "agent"}, rtc.StaticToken("token"),
-		rtc.WithoutCoordinatorWS(), rtc.WithoutLocationDiscovery(),
+		rtc.WithoutCoordinatorWS(),
 		rtc.WithCoordinatorOptions(coordinator.ApiURL(address)))
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = client.Close() })
 
-	joined, err := edge.joinCall(ctx, client.Call(defaultCallType, "call-1"))
+	info, voice, err := edge.voice()
+	s.Require().NoError(err)
+	joined, err := edge.joinCall(ctx, client.Call(defaultCallType, "call-1"), info, voice)
 	s.Require().Error(err)
 	s.Nil(joined)
 	return err
@@ -59,7 +61,7 @@ func (s *StreamEdgeSuite) TestTheEdgesJoinMarksAServerWithNoVideo() {
 	}))
 	s.T().Cleanup(coordinatorAPI.Close)
 	edge, err := New(Options{CallID: "call-1", User: User{ID: "agent"}, APIKey: "key", UserToken: "token",
-		clientOptions: []rtc.Option{rtc.WithoutCoordinatorWS(), rtc.WithoutLocationDiscovery(),
+		clientOptions: []rtc.Option{rtc.WithoutCoordinatorWS(),
 			rtc.WithCoordinatorOptions(coordinator.ApiURL(coordinatorAPI.URL))}})
 	s.Require().NoError(err)
 
@@ -68,7 +70,7 @@ func (s *StreamEdgeSuite) TestTheEdgesJoinMarksAServerWithNoVideo() {
 	s.Require().Error(err)
 	s.T().Cleanup(func() { _ = edge.client.Close() })
 	s.ErrorIs(err, agent.ErrNoVideo)
-	s.Equal(`streamedge: join agent:call-1: join call agent:call-1: code: , message: JoinCall failed with error: `+
+	s.Equal(`streamedge: join agent:call-1: fast join call agent:call-1: code: 17, status: 403, message: JoinCall failed with error: `+
 		`"video is not enabled on this server"`, err.Error())
 }
 
@@ -83,7 +85,7 @@ func (s *StreamEdgeSuite) TestAJoinRefusedForAServerWithNoVideoIsNoVideoInStream
 	refused, ok := errors.AsType[*coordinator.Error](err)
 	s.Require().True(ok, "the mark hides Stream's refusal")
 	s.Equal(17, refused.Code)
-	s.Equal(`streamedge: join agent:call-1: join call agent:call-1: code: , message: JoinCall failed with error: `+
+	s.Equal(`streamedge: join agent:call-1: join call agent:call-1: code: 17, status: 403, message: JoinCall failed with error: `+
 		`"video is not enabled on this server"`, err.Error())
 }
 
