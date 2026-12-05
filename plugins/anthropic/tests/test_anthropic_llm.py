@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 from typing import AsyncIterator
@@ -11,7 +12,6 @@ from vision_agents.core.agents.conversation import InMemoryConversation, Message
 from vision_agents.core.edge.types import Participant
 from vision_agents.core.llm.llm import SEVERAL_SPEAKERS
 from vision_agents.plugins.anthropic.anthropic_llm import ClaudeLLM
-
 from vision_agents.testing import answer, collect_simple_response
 
 load_dotenv()
@@ -21,14 +21,12 @@ BOB = Participant(original=None, user_id="bob", id="bob-1", name="Bob")
 
 
 @pytest.fixture
-async def anthropic_api() -> AsyncIterator[tuple[str, list[dict]]]:
-    """A real server standing in for Anthropic: its URL, and every request body sent.
-
-    Every answer is one streamed "Ok", in the events of
-    https://docs.anthropic.com/en/docs/build-with-claude/streaming: the tests are
-    about requests.
-    """
+async def anthropic_api() -> AsyncIterator[
+    tuple[str, list[dict], list[dict | list[dict]]]
+]:
+    """Serve queued Anthropic responses, defaulting to a streamed "Ok"."""
     bodies: list[dict] = []
+    replies: list[dict | list[dict]] = []
     events = [
         {
             "type": "message_start",
@@ -63,10 +61,14 @@ async def anthropic_api() -> AsyncIterator[tuple[str, list[dict]]]:
     ]
 
     async def messages(request: web.Request) -> web.StreamResponse:
+        index = len(bodies)
         bodies.append(await request.json())
+        reply = replies[index] if replies else events
+        if isinstance(reply, dict):
+            return web.json_response(reply)
         response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
         await response.prepare(request)
-        for event in events:
+        for event in reply:
             line = f"event: {event['type']}\ndata: {json.dumps(event)}\n\n"
             await response.write(line.encode())
         await response.write_eof()
@@ -76,8 +78,10 @@ async def anthropic_api() -> AsyncIterator[tuple[str, list[dict]]]:
     app.router.add_post("/v1/messages", messages)
     server = TestServer(app)
     await server.start_server()
-    yield str(server.make_url("")).rstrip("/"), bodies
-    await server.close()
+    try:
+        yield str(server.make_url("")).rstrip("/"), bodies, replies
+    finally:
+        await server.close()
 
 
 @pytest.fixture
@@ -92,7 +96,9 @@ class TestClaudeLLM:
     @pytest.fixture
     async def llm(self):
         """A key of its own: these tests build messages and send none."""
-        llm = ClaudeLLM(model="claude-sonnet-4-6", api_key="test-key")
+        llm = await asyncio.to_thread(
+            ClaudeLLM, model="claude-sonnet-4-6", api_key="test-key"
+        )
         llm.set_conversation(InMemoryConversation("be friendly", []))
         yield llm
         await llm.close()
@@ -115,9 +121,9 @@ class TestClaudeLLM:
     # Building the Anthropic client stats files, which blockbuster refuses in a loop.
     @pytest.mark.skip_blockbuster
     async def test_the_model_is_told_once_a_second_person_has_spoken(
-        self, anthropic_api: tuple[str, list[dict]]
+        self, anthropic_api: tuple[str, list[dict], list[dict | list[dict]]]
     ):
-        url, bodies = anthropic_api
+        url, bodies, _ = anthropic_api
         conversation = InMemoryConversation("", [])
         llm = ClaudeLLM(
             model="test", client=anthropic.AsyncAnthropic(api_key="test", base_url=url)
@@ -134,11 +140,10 @@ class TestClaudeLLM:
         assert told == ["be brief", "be brief", "be brief\n\n" + SEVERAL_SPEAKERS]
         assert bodies[-1]["messages"][-1] == {"role": "user", "content": "Bob: Me too"}
 
-    # Building the Anthropic client stats files, which blockbuster refuses in a loop.
-    @pytest.mark.skip_blockbuster
-    async def test_a_named_turn_already_in_the_conversation_is_sent_once(self):
+    async def test_a_named_turn_already_in_the_conversation_is_sent_once(
+        self, llm: ClaudeLLM
+    ):
         conversation = InMemoryConversation("", [])
-        llm = ClaudeLLM(model="claude-sonnet-4-6")
         llm.set_conversation(conversation)
         alice = Participant(original=None, user_id="alice", id="alice-1", name="Alice")
         bob = Participant(original=None, user_id="bob", id="bob-1", name="Bob")
@@ -153,8 +158,6 @@ class TestClaudeLLM:
         sent = llm._apply_conversation_history(
             [{"role": "user", "content": "Bob: Me too"}]
         )
-        await llm.close()
-
         assert sent == [
             {"role": "user", "content": "Hi"},
             {"role": "assistant", "content": "Ok"},
@@ -227,6 +230,112 @@ class TestClaudeLLM:
         assert messages[0].content == "hello world"
         assert isinstance(messages[0].content, str)
         assert messages[0].role == "assistant"
+
+    @pytest.fixture
+    def usage_llm(
+        self, anthropic_api: tuple[str, list[dict], list[dict | list[dict]]]
+    ) -> tuple[ClaudeLLM, list[dict | list[dict]]]:
+        url, _, replies = anthropic_api
+        # Construct the SDK client outside the async loop so Blockbuster stays active.
+        llm = ClaudeLLM(
+            model="test", client=anthropic.AsyncAnthropic(api_key="test", base_url=url)
+        )
+        llm.set_conversation(InMemoryConversation("be friendly", []))
+
+        @llm.register_function(description="probe")
+        async def probe() -> str:
+            return "ok"
+
+        return llm, replies
+
+    @pytest.mark.parametrize("stream", [False, True])
+    async def test_usage_is_summed_across_tool_hops(
+        self, usage_llm: tuple[ClaudeLLM, list[dict | list[dict]]], stream: bool
+    ) -> None:
+        llm, replies = usage_llm
+        tool = {"type": "tool_use", "id": "toolu_1", "name": "probe", "input": {}}
+        hop = {"type": "text", "text": "thinking"}
+        finalization = {"type": "text", "text": "done"}
+        if stream:
+            replies.extend(
+                [
+                    _usage_stream(tool, 10, 2, 5),
+                    _usage_stream(hop, 20, 3, 6),
+                    _usage_stream(finalization, 30, 4, 7),
+                ]
+            )
+        else:
+            replies.extend(
+                [
+                    _usage_message(tool, 10, 5),
+                    _usage_message(hop, 20, 6),
+                    _usage_message(finalization, 30, 7),
+                ]
+            )
+
+        try:
+            final = await llm.create_message(
+                messages=[{"role": "user", "content": "hi"}],
+                max_tokens=1000,
+                stream=stream,
+            )
+        finally:
+            await llm.close()
+
+        assert final.input_tokens == 60
+        assert final.output_tokens == 18
+        assert final.total_tokens == 78
+
+    async def test_streaming_usage_without_tools_is_unchanged(
+        self, usage_llm: tuple[ClaudeLLM, list[dict | list[dict]]]
+    ) -> None:
+        llm, replies = usage_llm
+        replies.append(_usage_stream({"type": "text", "text": "done"}, 10, 3, 5))
+        try:
+            _, final = await collect_simple_response(llm.simple_response("hi"))
+        finally:
+            await llm.close()
+
+        assert final.input_tokens == 10
+        assert final.output_tokens == 5
+
+
+def _usage_message(block: dict, input_tokens: int, output_tokens: int) -> dict:
+    return {
+        "id": "msg_1",
+        "type": "message",
+        "role": "assistant",
+        "model": "test",
+        "content": [block],
+        "stop_reason": "tool_use" if block["type"] == "tool_use" else "end_turn",
+        "stop_sequence": None,
+        "usage": {"input_tokens": input_tokens, "output_tokens": output_tokens},
+    }
+
+
+def _usage_stream(
+    block: dict, input_tokens: int, first_output: int, final_output: int
+) -> list[dict]:
+    message = _usage_message(block, input_tokens, 0)
+    stop_reason = message["stop_reason"]
+    message["content"] = []
+    message["stop_reason"] = None
+    return [
+        {"type": "message_start", "message": message},
+        {"type": "content_block_start", "index": 0, "content_block": block},
+        {"type": "content_block_stop", "index": 0},
+        {
+            "type": "message_delta",
+            "delta": {"stop_reason": None, "stop_sequence": None},
+            "usage": {"output_tokens": first_output},
+        },
+        {
+            "type": "message_delta",
+            "delta": {"stop_reason": stop_reason, "stop_sequence": None},
+            "usage": {"output_tokens": final_output},
+        },
+        {"type": "message_stop"},
+    ]
 
 
 @pytest.mark.integration
