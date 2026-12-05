@@ -96,8 +96,8 @@ class CreateSessionRequest:
             more tools and made to answer from what it has. Zero is the default of 8; a negative number never withdraws
             them, for a written conversation that chains many lookups. Server-side only: a device sending it is refused with
             a 403.
-        memory (SessionMemory | Unset): Who the session's memories are about. Without a user id nothing is recalled or
-            stored, which is the case for a call with nobody identified on it.
+        memory (SessionMemory | Unset): The memory of a session: whether it is on, and whose memories the session keeps.
+            If you do not send it, the session has no memory.
         min_confidence (float | Unset): How sure the transcriber must be before the agent answers rather than checks
             what was meant.
         model_overwrites (ModelOverwrites | Unset): What to change about the models for one session, over whatever its

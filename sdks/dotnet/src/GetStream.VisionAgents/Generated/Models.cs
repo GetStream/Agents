@@ -14307,7 +14307,7 @@ namespace GetStream.VisionAgents.Models
     }
 
     /// <summary>
-    /// Who the session's memories are about. Without a user id nothing is recalled or stored, which is the case for a call with nobody identified on it.
+    /// The memory of a session: whether it is on, and whose memories the session keeps. If you do not send it, the session has no memory.
     /// </summary>
     [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.7.1.0 (NJsonSchema v11.6.1.0 (Newtonsoft.Json v13.0.0.0))")]
     public partial class SessionMemory
@@ -14320,13 +14320,19 @@ namespace GetStream.VisionAgents.Models
         public string? AppId { get; set; } = default!;
 
         /// <summary>
+        /// If true, the session recalls and stores memories for one user: the user in a device's token, or the user_id a backend sends. If false, the session has no memory.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("enabled")]
+        public bool Enabled { get; set; } = default!;
+
+        /// <summary>
         /// Your own labels, which narrow recall further. A filter never widens recall, because it is applied together with the user id. A device may set it or leave it out, so it does not keep a user's memories apart. To keep memories apart by group, such as workspaces, name a different user id for each group from your backend.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("filter")]
         public System.Collections.Generic.Dictionary<string, string>? Filter { get; set; } = default!;
 
         /// <summary>
-        /// The user the memories belong to. A backend may name any of its users, and if it sends none the session remembers nothing. A device may send only its own user id: its session always uses the user of its token, and an anonymous caller gets no memory.
+        /// The ID of the user whose memories the session recalls and stores. A backend must send it when enabled is true. Server-side only: a device that sends it gets a 403.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("user_id")]
         public string? UserId { get; set; } = default!;
