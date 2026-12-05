@@ -146,6 +146,8 @@ func (s *SocketHangUpSuite) TestAfterJoinedDropsOnlyOneLeadingJoinedFrame() {
 	s.Equal([]frame{failure}, afterJoined([]frame{failure}))
 	s.Equal([]frame{joined, failure}, afterJoined([]frame{joined, joined, failure}))
 	s.Equal([]frame{failure, joined}, afterJoined([]frame{failure, joined}))
+	s.Empty(afterJoined([]frame{joined}))
+	s.Empty(afterJoined(nil))
 }
 
 func (s *SocketHangUpSuite) SetupTest() {
