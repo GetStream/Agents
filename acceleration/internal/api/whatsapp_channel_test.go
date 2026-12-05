@@ -1002,6 +1002,33 @@ func (s *WhatsAppChannelSuite) TestAStopTapWhoseOptOutCannotBeRecordedIsDelivere
 	s.ErrorIs(s.followUp(channel), channelbridge.ErrOptedOut)
 }
 
+// Deliver records the opt-out before the window. So while the opt-out cannot be recorded, the tap does not open the
+// window either, and the backend's follow-up is still refused until Meta's retry records both. Defect caught: the
+// window recorded first, so the follow-up reaches the person who tapped stop as free text before the retry.
+func (s *WhatsAppChannelSuite) TestAStopTapWhoseOptOutCannotBeRecordedLeavesTheWindowClosed() {
+	person, channel := s.wroteADayAgo(s.unit)
+	s.failFirstQueries(`INSERT INTO "opt_outs"`, 1)
+
+	s.Require().Equal(http.StatusInternalServerError, s.deliver(s.delivery(s.unit, s.tap(person, "PROMO_OPT_OUT", "Stop promotions"))))
+
+	s.ErrorIs(s.followUp(channel), channelbridge.ErrOutsideWindow)
+}
+
+// Deliver records the opt-outs after every message of the delivery is taken. So an opt-out that cannot be recorded does
+// not keep another person's message after it, in the same delivery, from being answered. Defect caught: the opt-out
+// recorded as the tap is taken, so the store's failure ends the delivery and the other person waits for Meta's retry.
+func (s *WhatsAppChannelSuite) TestAStopTapWhoseOptOutCannotBeRecordedDoesNotHoldBackTheTextAfterIt() {
+	person, other := s.digits(), s.digits()
+	s.awayOn(s.unit, person)
+	answered := len(s.meta.sent())
+	s.failFirstQueries(`INSERT INTO "opt_outs"`, 1)
+
+	s.Require().Equal(http.StatusInternalServerError, s.deliver(s.delivery(s.unit, s.tap(person, "PROMO_OPT_OUT", "Stop promotions"), s.text(other, "Hi"))))
+
+	s.threadChannel(other)
+	s.Equal(metaMessage{unit: s.unit, to: "+" + other, kind: "text", text: "Noted."}, s.took(answered + 1)[answered].withoutAuthorization())
+}
+
 // The control: a message dropped for another reason than being a tap records no opt-out, even when it is a stop
 // word, and the follow-up after it goes out, as before this change. A revision 1 connection drops a captioned photo
 // or video, since it reads no captions. Defect caught: a photo captioned «STOP» or a video captioned «Cancel» on such
