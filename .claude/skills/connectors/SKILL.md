@@ -231,7 +231,8 @@ instead, such as «Stop updates» or «Unsubscribe from All». Any other label r
 «Cancel» may cancel an appointment, and «Help» or «Start» answers the template, so neither is
 taken as the typed keyword.
 On a line without a `waba_id` the agent does not get the tap, since a template there came from your
-own backend. The tap goes to your event destinations whose `forward` is `unhandled`.
+own backend. The tap goes to your event destinations whose `forward` is `unhandled`. A tap there whose
+label opts out still opts the person out, and the router sends them the same one confirmation a typed STOP gets.
 
 For a session your backend creates, pass the end user's connection in
 `connector_bindings: [{"name": "linear", "connection_id": "…"}]`. Leave it out and the

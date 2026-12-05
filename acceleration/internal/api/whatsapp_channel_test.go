@@ -32,6 +32,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/bearer"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/verifiers/hmacheader"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation/chattest"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	getstream "github.com/GetStream/getstream-go/v5"
@@ -936,11 +937,11 @@ func (s *WhatsAppChannelSuite) TestATapOnALineWithoutAWABAIDGoesToTheUnhandledDe
 	s.Len(unhandled.requests(), 1, "the text is answered, so it is not forwarded")
 }
 
-// A tap that opts out on a line without a waba_id records the person's opt-out, though the line does not take the tap.
-// The tap still opens the 24-hour window, so without the record the backend's next follow-up would reach the person as
-// free text. The bridge sends no confirmation, since the customer's backend sent the template and gets the tap.
-// Defect caught: a person who tapped «Stop promotions» on a template a day after they last wrote gets the follow-ups.
-func (s *WhatsAppChannelSuite) TestAStopTapOnALineWithoutAWABAIDOptsThePersonOut() {
+// A tap that opts out on a line without a waba_id records the person's opt-out, though the line does not take the tap,
+// and the person gets the one confirmation a typed STOP gets. The tap still opens the 24-hour window, so without the
+// record the backend's next follow-up would reach the person as free text. Defects caught: a person who tapped «Stop
+// promotions» on a template a day after they last wrote gets the follow-ups, or is opted out without being told.
+func (s *WhatsAppChannelSuite) TestAStopTapOnALineWithoutAWABAIDOptsThePersonOutAndConfirmsIt() {
 	s.Require().NotContains(s.connection.Inputs, "waba_id")
 	for _, label := range []string{"Stop promotions", "Unsubscribe from All", "Opt-out"} {
 		s.Run(label, func() {
@@ -949,24 +950,137 @@ func (s *WhatsAppChannelSuite) TestAStopTapOnALineWithoutAWABAIDOptsThePersonOut
 
 			s.Require().Equal(http.StatusOK, s.deliver(s.delivery(s.unit, s.tap(person, "PROMO_OPT_OUT", label))))
 
+			s.Equal(metaMessage{unit: s.unit, to: "+" + person, kind: "text", text: telnyxStopped},
+				s.took(sent + 1)[sent].withoutAuthorization(), "the confirmation goes out as text, as the tap opened the window")
 			s.Equal(1, s.liveOptOuts("+"+person))
 			s.ErrorIs(s.followUp(channel), channelbridge.ErrOptedOut)
 			s.settled()
-			s.Never(func() bool { return len(s.meta.sent()) > sent }, dropped, 20*time.Millisecond,
-				"neither a confirmation nor the follow-up goes out")
+			s.Never(func() bool { return len(s.meta.sent()) > sent+1 }, dropped, 20*time.Millisecond,
+				"nothing follows the confirmation")
 		})
 	}
 }
 
-// The same on a line still on revision 3, which drops every tap for its revision, not for its inputs.
-func (s *WhatsAppChannelSuite) TestAStopTapOnARevision3LineOptsThePersonOut() {
+// The same on a line still on revision 3, which drops every tap for its revision, not for its inputs. Its revision
+// reads no tap, so the confirmation's recipient comes from the latest revision, which read the tap. Defect caught: the
+// thread's parts read with the connection's own revision, so a revision 3 line confirms nothing.
+func (s *WhatsAppChannelSuite) TestAStopTapOnARevision3LineOptsThePersonOutAndConfirmsIt() {
 	s.pinTo(3)
 	person, channel := s.wroteADayAgo(s.unit)
+	sent := len(s.meta.sent())
 
 	s.Require().Equal(http.StatusOK, s.deliver(s.delivery(s.unit, s.tap(person, "PROMO_OPT_OUT", "Stop promotions"))))
 
+	s.Equal(metaMessage{unit: s.unit, to: "+" + person, kind: "text", text: telnyxStopped}, s.took(sent + 1)[sent].withoutAuthorization())
 	s.Equal(1, s.liveOptOuts("+"+person))
 	s.ErrorIs(s.followUp(channel), channelbridge.ErrOptedOut)
+}
+
+// The confirmation of a dropped Stop tap is the use case's text when the line's use case has one, as a typed STOP's is.
+// Defect caught: the dropped tap confirmed with the default text while a typed STOP on the same line gets the
+// customer's own.
+func (s *WhatsAppChannelSuite) TestAStopTapIsConfirmedWithTheUseCasesText() {
+	useCase := store.UseCase{CustomerID: s.customerID(), Name: "acme", IsDefault: true, Status: dlc.Draft, OptOutMessage: "Acme: you are unsubscribed."}
+	s.Require().NoError(s.store.UseCases.Insert(context.Background(), &useCase))
+	person, typist := s.digits(), s.digits()
+
+	s.Require().Equal(http.StatusOK, s.deliver(s.delivery(s.unit, s.tap(person, "PROMO_OPT_OUT", "Stop promotions"))))
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, typist, "STOP")))
+
+	confirmations := s.took(2)
+	s.Equal(metaMessage{unit: s.unit, to: "+" + person, kind: "text", text: useCase.OptOutMessage}, confirmations[0].withoutAuthorization())
+	s.Equal(metaMessage{unit: s.unit, to: "+" + typist, kind: "text", text: useCase.OptOutMessage}, confirmations[1].withoutAuthorization())
+}
+
+// The same tap delivered again, as Meta retries a delivery or as anyone the customer forwards the signed body to sends it
+// again, gets no second confirmation: the tap's claim is the record of the answer. Defect caught: each delivery of the
+// tap tells the person again that they are unsubscribed.
+func (s *WhatsAppChannelSuite) TestAStopTapDeliveredAgainIsConfirmedOnce() {
+	person, _ := s.wroteADayAgo(s.unit)
+	sent := len(s.meta.sent())
+	body := s.delivery(s.unit, s.tap(person, "PROMO_OPT_OUT", "Stop promotions"))
+	s.Require().Equal(http.StatusOK, s.deliver(body))
+	s.took(sent + 1)
+
+	s.Require().Equal(http.StatusOK, s.deliver(body))
+
+	s.settled()
+	s.Never(func() bool { return len(s.meta.sent()) > sent+1 }, dropped, 20*time.Millisecond)
+}
+
+// A delivery answered 500 after the tap's opt-out was recorded, here because the window cannot be recorded, still
+// confirms the tap, and Meta's retry confirms nothing. Defects caught: the confirmation skipped on the 500, so the person
+// is never told, since the retry finds the tap claimed; or sent again by the retry.
+func (s *WhatsAppChannelSuite) TestAStopTapAnswered500IsConfirmedOnce() {
+	person, _ := s.wroteADayAgo(s.unit)
+	sent := len(s.meta.sent())
+	body := s.delivery(s.unit, s.tap(person, "PROMO_OPT_OUT", "Stop promotions"))
+	s.failFirstQueries("SET last_inbound_at = '", 1)
+
+	s.Require().Equal(http.StatusInternalServerError, s.deliver(body))
+	s.Equal(metaMessage{unit: s.unit, to: "+" + person, kind: "text", text: telnyxStopped}, s.took(sent + 1)[sent].withoutAuthorization())
+
+	s.Require().Equal(http.StatusOK, s.deliver(body))
+
+	s.settled()
+	s.Never(func() bool { return len(s.meta.sent()) > sent+1 }, dropped, 20*time.Millisecond)
+}
+
+// Two people tap stop in one delivery, and the second one's opt-out cannot be recorded, so the delivery is answered 500.
+// The first person, whose tap is claimed already, is confirmed now, and Meta's retry confirms only the second. Defect
+// caught: the taps claimed before the failure are left out, so the first person is opted out without being told.
+func (s *WhatsAppChannelSuite) TestATapClaimedBeforeAnotherOneFailsIsConfirmed() {
+	first, second := s.digits(), s.digits()
+	body := s.delivery(s.unit, s.tap(first, "PROMO_OPT_OUT", "Stop promotions"), s.tap(second, "PROMO_OPT_OUT", "Stop promotions"))
+	s.failQueriesAfter(`INSERT INTO "opt_outs"`, 1, 1)
+
+	s.Require().Equal(http.StatusInternalServerError, s.deliver(body))
+	s.Equal(metaMessage{unit: s.unit, to: "+" + first, kind: "text", text: telnyxStopped}, s.took(1)[0].withoutAuthorization())
+
+	s.Require().Equal(http.StatusOK, s.deliver(body))
+
+	s.Equal(metaMessage{unit: s.unit, to: "+" + second, kind: "text", text: telnyxStopped}, s.took(2)[1].withoutAuthorization())
+	s.settled()
+	s.Never(func() bool { return len(s.meta.sent()) > 2 }, dropped, 20*time.Millisecond)
+}
+
+// A confirmation Meta did not take is not sent again: the bridge cannot tell whether Meta delivered it, as with a router
+// that stops during the send, so the tap stays claimed and the delivery is answered 200. Defects caught: the failed send
+// answered 500, or the claim given back, so Meta's retry may send the person a second confirmation.
+func (s *WhatsAppChannelSuite) TestAConfirmationMetaDidNotTakeIsNotSentAgain() {
+	person, _ := s.wroteADayAgo(s.unit)
+	sent := len(s.meta.sent())
+	body := s.delivery(s.unit, s.tap(person, "PROMO_OPT_OUT", "Stop promotions"))
+	failed := strings.Count(s.logged.String(), "could not answer a keyword")
+	s.meta.textRefusal = &metaRefusal{status: http.StatusInternalServerError, body: `{"error": {"message": "synthetic failure", "code": 1}}`}
+
+	s.Require().Equal(http.StatusOK, s.deliver(body))
+	s.Equal(failed+1, strings.Count(s.logged.String(), "could not answer a keyword"), "the bridge tried the send")
+	s.Equal(1, s.liveOptOuts("+"+person))
+
+	s.meta.textRefusal = nil
+	s.Require().Equal(http.StatusOK, s.deliver(body))
+
+	s.settled()
+	s.Never(func() bool { return len(s.meta.sent()) > sent }, dropped, 20*time.Millisecond)
+}
+
+// Two people tap stop in one delivery, and the first one's confirmation cannot be prepared because the store fails. The
+// second person is still confirmed, and both are opted out. Defect caught: the first failure ends the loop, so the
+// second person is opted out without being told.
+func (s *WhatsAppChannelSuite) TestAConfirmationThatFailsDoesNotStopTheNextOne() {
+	first, second := s.digits(), s.digits()
+	// The events route reads the latest revision first, then each confirmation reads it before its send does.
+	s.failQueriesAfter(`ORDER BY "revision" DESC`, 1, 1)
+
+	s.Require().Equal(http.StatusOK, s.deliver(s.delivery(s.unit,
+		s.tap(first, "PROMO_OPT_OUT", "Stop promotions"), s.tap(second, "PROMO_OPT_OUT", "Stop promotions"))))
+
+	s.Equal(metaMessage{unit: s.unit, to: "+" + second, kind: "text", text: telnyxStopped}, s.took(1)[0].withoutAuthorization())
+	s.Equal(1, s.liveOptOuts("+"+first))
+	s.Equal(1, s.liveOptOuts("+"+second))
+	s.settled()
+	s.Never(func() bool { return len(s.meta.sent()) > 1 }, dropped, 20*time.Millisecond)
 }
 
 // The control: a dropped tap whose label does not opt out records no opt-out, and the follow-up after it goes out, as
