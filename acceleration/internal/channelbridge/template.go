@@ -413,7 +413,11 @@ func (b *Bridge) metaRefusal(thread store.ChannelThread, step string, response *
 	b.logger.Warn("WhatsApp refused a template", "step", step, "app_id", thread.CustomerID, "connection", thread.ConnectionID,
 		"channel", thread.ChannelID, "status", response.StatusCode, "code", refused.Error.Code,
 		"error_subcode", refused.Error.Subcode, "fbtrace_id", refused.Error.FbtraceID)
-	return harness.Correctable(errors.New(whatsapptemplate.SendFailure(refused.Error.Code).Message))
+	failure := whatsapptemplate.ReadFailure(refused.Error.Code)
+	if step == "send" {
+		failure = whatsapptemplate.SendFailure(refused.Error.Code, refused.Error.Subcode)
+	}
+	return harness.Correctable(errors.New(failure.Message))
 }
 
 // templateHeldBack is what the model is told when refusesReply keeps a template from the person.

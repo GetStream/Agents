@@ -719,6 +719,52 @@ func (s *WhatsAppChannelSuite) TestARefusedReadIsToldByItsCode() {
 	s.Empty(s.templatesSent())
 }
 
+// A read of the templates sends no value, so Meta's code 100 there (a wrong waba_id answers it) is
+// not a value the model can fix. Defect caught: the model told to check each value, so it retries
+// with other values that fail the same way.
+func (s *WhatsAppChannelSuite) TestARefusedReadWithAValueCodeTellsTheModelToStop() {
+	waba := s.digits()
+	unit := s.templateLine(waba, confirmationTemplate)
+	s.meta.readRefusal = &metaRefusal{status: http.StatusBadRequest,
+		body: `{"error": {"message": "synthetic unsupported get request", "type": "OAuthException", "code": 100}}`}
+	s.planTool("send_whatsapp_template", orderCall(map[string]string{"1": "Kanat", "2": "1234", "3": "tomorrow"}))
+
+	s.templateTurn(unit, "16505551234", 1)
+
+	s.toldTheModel("WhatsApp refused the template with error code 100, and the cause is not known: do not send another template")
+	s.Empty(s.templatesSent())
+}
+
+// A send Meta refuses with code 100 and error_subcode 33 names an id the line's token cannot load.
+// Defect caught: the model told to check each value and send again.
+func (s *WhatsAppChannelSuite) TestASendRefusedWithCode100AndSubcode33TellsTheModelToStop() {
+	waba := s.digits()
+	unit := s.templateLine(waba, confirmationTemplate)
+	s.meta.templates[waba] = [][]map[string]any{s.testWABATemplates()}
+	s.meta.refusal = &metaRefusal{status: http.StatusBadRequest,
+		body: `{"error": {"message": "synthetic unsupported post request", "type": "GraphMethodException", "code": 100, "error_subcode": 33}}`}
+	s.planTool("send_whatsapp_template", orderCall(map[string]string{"1": "Kanat", "2": "1234", "3": "tomorrow"}))
+
+	s.templateTurn(unit, "16505551234", 1)
+
+	s.toldTheModel("WhatsApp refused the template with error code 100, and the cause is not known: do not send another template")
+}
+
+// A send Meta refuses with code 100 and no subcode is a value the model can fix. Defect caught:
+// the step or the subcode ignored, so every code 100 tells the model to stop.
+func (s *WhatsAppChannelSuite) TestASendRefusedWithCode100AsksToCheckEachValue() {
+	waba := s.digits()
+	unit := s.templateLine(waba, confirmationTemplate)
+	s.meta.templates[waba] = [][]map[string]any{s.testWABATemplates()}
+	s.meta.refusal = &metaRefusal{status: http.StatusBadRequest,
+		body: `{"error": {"message": "synthetic invalid parameter", "type": "OAuthException", "code": 100}}`}
+	s.planTool("send_whatsapp_template", orderCall(map[string]string{"1": "Kanat", "2": "1234", "3": "tomorrow"}))
+
+	s.templateTurn(unit, "16505551234", 1)
+
+	s.toldTheModel("WhatsApp refused a value sent for the template: read the template again and check each value")
+}
+
 // The tool reads at most 10 pages of templates, so an account that keeps answering pages does not
 // keep the turn.
 func (s *WhatsAppChannelSuite) TestTheToolReadsAtMostTenPages() {

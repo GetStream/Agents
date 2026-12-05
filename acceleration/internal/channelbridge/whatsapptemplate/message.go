@@ -82,10 +82,58 @@ const sendNoMore = "do not send another template"
 // checkEachValue is the next step for a code that says a value is wrong.
 const checkEachValue = "read the template again and check each value"
 
-// SendFailure maps the code of Meta's error answer ({"error": {"code": ...}}) to a Failure.
+// SendFailure maps the code and error_subcode of Meta's error answer to a send
+// ({"error": {"code": ..., "error_subcode": ...}}) to a Failure.
 // Meta asks callers to handle errors by this code rather than the HTTP status. The codes and what
 // they mean are on https://developers.facebook.com/documentation/business-messaging/whatsapp/support/error-codes.
-func SendFailure(code int) Failure {
+func SendFailure(code, subcode int) Failure {
+	if failure, ok := valueFailure(code, subcode); ok {
+		return failure
+	}
+	return failure(code)
+}
+
+// ReadFailure maps the code of Meta's error answer to a read of the templates to a Failure. A read
+// sends no value, so a code that SendFailure reads as a wrong value tells the model to stop here.
+func ReadFailure(code int) Failure {
+	return failure(code)
+}
+
+// valueFailure is the Failure of a code that says a value sent for the template is wrong or too
+// long: the only codes the model can fix by sending other values.
+func valueFailure(code, subcode int) (Failure, bool) {
+	switch code {
+	case 100, 131008, 131009:
+		// Code 100 with error_subcode 33 is Graph's answer for an id the token cannot load: «Unsupported
+		// get request. Object with ID ... does not exist, cannot be loaded due to missing permissions»
+		// (conversation-routing/routing-roles, «Errors», gives the text; Meta's pages do not list the
+		// subcode). The line's id or token is wrong, and no value fixes that.
+		if code == 100 && subcode == 33 {
+			return Failure{}, false
+		}
+		// "The request included one or more unsupported or misspelled parameters", "The request is
+		// missing a required parameter" and "One or more parameter values are invalid"
+		// (support/error-codes, «Other errors»). The router writes every other part of the request
+		// the same way for each template, so the values are what the model can change.
+		return Failure{Message: "WhatsApp refused a value sent for the template: " + checkEachValue}, true
+	case 132005:
+		// "Translated text is too long" (support/error-codes, «Other errors»). Fill checks Meta's
+		// documented limits before the send, so this comes only if Meta counts the text another
+		// way. Shorter values are still the one fix the model can make.
+		return Failure{Message: "WhatsApp says the text of the template is too long with these values: " +
+			"read the template again and shorten the values"}, true
+	case 132012:
+		// "Variable parameter values formatted incorrectly" (support/error-codes, «Other errors»).
+		return Failure{Message: "WhatsApp says a value does not have the format the template needs: " + checkEachValue}, true
+	case 132018:
+		// "There's an issue with the parameters in your template": Meta says to review the errors and resend.
+		return Failure{Message: "WhatsApp found an issue with the values sent for the template: " + checkEachValue}, true
+	}
+	return Failure{}, false
+}
+
+// failure is the Failure of a code that no value sent for the template causes.
+func failure(code int) Failure {
 	// «Authorization errors» (support/error-codes) lists 3, «Capability or permissions issue», and
 	// 10 and 200-299, «Permission is either not granted or has been removed». «Other errors» lists
 	// 131005 with the same words. Reading templates needs whatsapp_business_management, which a
@@ -101,18 +149,6 @@ func SendFailure(code int) Failure {
 		// "Your access token has expired" (support/error-codes, «Authorization errors»). Only the
 		// business can give the line a new token, so a different template fails the same way.
 		return Failure{Message: "the access token of this WhatsApp line has expired: " + sendNoMore}
-	case 100, 131008, 131009:
-		// "The request included one or more unsupported or misspelled parameters", "The request is
-		// missing a required parameter" and "One or more parameter values are invalid"
-		// (support/error-codes, «Other errors»). The router writes every other part of the request
-		// the same way for each template, so the values are what the model can change.
-		return Failure{Message: "WhatsApp refused a value sent for the template: " + checkEachValue}
-	case 132005:
-		// "Translated text is too long" (support/error-codes, «Other errors»). Fill checks Meta's
-		// documented limits before the send, so this comes only if Meta counts the text another
-		// way. Shorter values are still the one fix the model can make.
-		return Failure{Message: "WhatsApp says the text of the template is too long with these values: " +
-			"read the template again and shorten the values"}
 	case 131047:
 		// More than 24 hours have passed since the recipient last replied.
 		return Failure{Message: "WhatsApp refused the message because the person last wrote more than 24 hours ago: " +
@@ -137,9 +173,6 @@ func SendFailure(code int) Failure {
 		// Meta lists reasons on the recipient's side: not a WhatsApp number, terms not accepted, an old app.
 		return Failure{Message: "WhatsApp could not deliver the message to this person: ask them another way to check " +
 			"that they can use WhatsApp and have its latest version"}
-	case 132018:
-		// "There's an issue with the parameters in your template": Meta says to review the errors and resend.
-		return Failure{Message: "WhatsApp found an issue with the values sent for the template: " + checkEachValue}
 	case 368, 131031:
 		// The WhatsApp Business Account is restricted or disabled for breaking a platform policy
 		// (support/error-codes, «Integrity errors»). Every later send is refused too.
@@ -158,9 +191,6 @@ func SendFailure(code int) Failure {
 	case 132007:
 		// "Template content violates a WhatsApp policy" (support/error-codes, «Other errors»).
 		return Failure{Message: "WhatsApp says the content of the template breaks one of its policies: " + sendNoMore}
-	case 132012:
-		// "Variable parameter values formatted incorrectly" (support/error-codes, «Other errors»).
-		return Failure{Message: "WhatsApp says a value does not have the format the template needs: " + checkEachValue}
 	case 2, 4, 80007, 130429, 131056, 131000, 131016:
 		// Rate limits, an unknown error and a service that is down for a while (2 is a temporary downtime). Meta says to try again later for
 		// all of them.
