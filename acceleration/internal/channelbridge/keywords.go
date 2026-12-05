@@ -246,7 +246,7 @@ func droppedLine(customerID string, message core.InboundMessage) string {
 	return "bridge/" + customerID + "/" + message.ConnectorID + "/" + message.ProviderUnitID
 }
 
-// optOut is the opt-out a STOP from author records in the customer's opt-outs.
+// optOut returns the record that a STOP from author adds to the customer's opt-outs.
 func (source episodeSource) optOut(customerID, author string) *store.OptOut {
 	return &store.OptOut{CustomerID: customerID, Recipient: source.recipientOf(author), Channel: source.optOuts, Source: optOutSource}
 }
