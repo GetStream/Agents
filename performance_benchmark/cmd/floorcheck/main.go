@@ -161,8 +161,9 @@ func printReport(r floorcheck.ScenarioReport) {
 		if !st.Passed {
 			mark = "FAIL"
 		}
-		fmt.Printf("  %-4s %-28s ints=%d heard=%d resp=%d fcs=%d rt=%.0fms\n",
-			mark, st.ID, st.Interrupts, len(st.Heard), len(st.Responded), st.FloorChecks, st.MaxRoundtripMs)
+		fmt.Printf("  %-4s %-30s ints=%d heard=%d resp=%d fcs=%d cut=%dms aresp=%dms rt=%.0fms\n",
+			mark, st.ID, st.Interrupts, len(st.Heard), len(st.Responded), st.FloorChecks,
+			st.AudioCutMs, st.AudioResponseMs, st.MaxRoundtripMs)
 		for _, a := range st.Assertions {
 			if !a.Passed {
 				fmt.Printf("       FAIL %s (%s)\n", a.Name, a.Details)

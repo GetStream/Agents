@@ -26,6 +26,7 @@ type DispatcherSuite struct {
 }
 
 func TestDispatcherSuite(t *testing.T) {
+	t.Parallel()
 	suite.Run(t, new(DispatcherSuite))
 }
 

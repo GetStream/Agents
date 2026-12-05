@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"strings"
 	"testing"
 	"time"
 
@@ -18,7 +17,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store/storetest"
 )
 
 // ReplicateIDsSuite copies phone numbers into a target with a shard of its own the way `router
@@ -34,34 +33,22 @@ type ReplicateIDsSuite struct {
 }
 
 func TestReplicateIDsSuite(t *testing.T) {
+	t.Parallel()
 	suite.Run(t, new(ReplicateIDsSuite))
 }
 
 func (s *ReplicateIDsSuite) SetupTest() {
 	s.ctx = context.Background()
-	shared, shard := s.emptyDatabase("replicate"), s.emptyDatabase("replicate_shard")
-	target, err := store.OpenShards(store.Options{DSN: shared, ShardDSN: shard, Shard: "one"})
-	s.Require().NoError(err)
-	s.Require().NoError(target.Migrate(s.ctx))
-	s.T().Cleanup(func() { target.Close() })
-	s.target = target
-}
-
-func (s *ReplicateIDsSuite) emptyDatabase(name string) string {
 	dsn := os.Getenv(dsnEnvVar)
 	if dsn == "" {
 		s.T().Skipf("%s not set", dsnEnvVar)
 	}
-	own := testenv.Database(dsn, name)
-	empty, err := store.Open(own)
+	shared, shards, err := storetest.FreshShardedDatabases(s.ctx, dsn, "replicate", []string{"replicate_shard"}, false)
 	s.Require().NoError(err)
-	defer empty.Close()
-	var database string
-	s.Require().NoError(empty.GlobalDB().QueryRowContext(s.ctx, "SELECT current_database()").Scan(&database))
-	s.Require().True(strings.HasSuffix(database, "_test"), "refusing to drop the schema of %s, which is not a test database", database)
-	_, err = empty.GlobalDB().ExecContext(s.ctx, "DROP SCHEMA public CASCADE; CREATE SCHEMA public")
+	target, err := store.OpenShards(store.Options{DSN: shared, ShardDSN: shards[0], Shard: "one"})
 	s.Require().NoError(err)
-	return own
+	s.T().Cleanup(func() { target.Close() })
+	s.target = target
 }
 
 // replicate copies acme's numbers with the ids exported, then follows one page of the

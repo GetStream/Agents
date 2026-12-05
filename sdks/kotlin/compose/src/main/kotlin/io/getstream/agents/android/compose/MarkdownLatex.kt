@@ -1,0 +1,951 @@
+@file:Suppress("MagicNumber")
+
+package io.getstream.agents.android.compose
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.Typography
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.getstream.chat.android.ai.compose.ui.component.AIAssistantMessage
+import io.getstream.chat.android.ai.compose.ui.component.AIConversationAssistantMessageParams
+
+/** Precomputed chat markdown typography shared by [SessionScreen] / [MessageList] across bubbles. */
+internal val LocalChatMarkdownTypography = staticCompositionLocalOf<Typography?> { null }
+
+private val LatexBlockShape = RoundedCornerShape(14.dp)
+
+/**
+ * Renders an AI assistant message with full Stream Chat Markdown support (headings, bold/italic,
+ * lists, tables, syntax-highlighted code blocks, reasoning panels, tool approvals) **plus**
+ * LaTeX math extensions:
+ * - Display/block math: `$$ ... $$` and `\[ ... \]` rendered as structured visual math blocks
+ *   (stacked fractions, square roots, superscripts/subscripts, operators with limits, matrices)
+ * - Inline math: `$ ... $` and `\( ... \)` formatted cleanly inside Markdown prose while keeping
+ *   code fences, inline code spans, and currency amounts (`$5`, `$19.99`) untouched
+ */
+@Composable
+public fun MarkdownMessage(
+    params: AIConversationAssistantMessageParams,
+    modifier: Modifier = Modifier,
+    showToolCalls: Boolean = LocalShowToolCalls.current,
+) {
+    val hasMathSyntax = remember(params.text) {
+        params.text.indexOf('$') >= 0 || params.text.indexOf('\\') >= 0
+    }
+    val segments = remember(params.text, hasMathSyntax) {
+        if (hasMathSyntax) parseMarkdownWithLatex(params.text) else null
+    }
+    val hasBlockMath = remember(segments) {
+        segments != null && segments.any { it is MarkdownSegment.LatexBlock }
+    }
+
+    val providedTypography = LocalChatMarkdownTypography.current
+    val baseTypography = if (providedTypography == null) MaterialTheme.typography else null
+    val chatTypography = providedTypography ?: remember(baseTypography) {
+        chatMarkdownTypography(baseTypography!!)
+    }
+
+    val (statusToolParts, passthroughParts) = remember(params.parts) {
+        if (params.parts.isEmpty()) {
+            emptyList<io.getstream.chat.android.ai.compose.parts.AIMessagePart>() to emptyList()
+        } else {
+            params.parts.partition { part ->
+                val call = part.toolCall
+                call != null && !call.requiresUserAction()
+            }
+        }
+    }
+
+    val renderToolCalls = showToolCalls && statusToolParts.isNotEmpty()
+    // Only subscribe to tool-call start timestamps for messages that actually display tool calls.
+    val toolCallItems = if (renderToolCalls) {
+        val sharedStartTimes by LocalToolCallStartTimesFlow.current.collectAsStateWithLifecycle()
+        val localStartTimes = remember { mutableMapOf<String, Long>() }
+        remember(statusToolParts, sharedStartTimes) {
+            val now = System.currentTimeMillis()
+            statusToolParts.mapNotNull { part ->
+                val call = part.toolCall ?: return@mapNotNull null
+                val startMs = sharedStartTimes[call.id]
+                    ?: localStartTimes[call.id]
+                    ?: if (!call.status.isFinished) now.also { localStartTimes[call.id] = it } else null
+                call.toUIState(startedAtMillis = startMs)
+            }
+        }
+    } else {
+        emptyList()
+    }
+
+    MaterialTheme(typography = chatTypography) {
+        if (!hasBlockMath && !renderToolCalls) {
+            val formatted = if (segments == null) {
+                params.text
+            } else {
+                remember(segments, params.text) {
+                    (segments.firstOrNull() as? MarkdownSegment.Markdown)?.text ?: params.text
+                }
+            }
+            AIAssistantMessage(
+                text = formatted,
+                modifier = modifier,
+                isGenerating = params.isGenerating,
+                parts = passthroughParts,
+                attachments = params.attachments,
+                approver = params.approver,
+                reasoningText = params.reasoningText,
+            )
+            return@MaterialTheme
+        }
+
+        val resolvedSegments = segments ?: remember(params.text) {
+            listOf(MarkdownSegment.Markdown(params.text))
+        }
+        var renderedParts = false
+        Column(
+            modifier = modifier,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (renderToolCalls) {
+                ToolCallsPanel(
+                    toolCalls = toolCallItems,
+                    showToolCalls = true,
+                )
+            }
+            resolvedSegments.forEachIndexed { index, segment ->
+                val isLast = index == resolvedSegments.lastIndex
+                key(index) {
+                    when (segment) {
+                        is MarkdownSegment.Markdown -> {
+                            val trimmed = segment.text.trim()
+                            val attachMeta = !renderedParts
+                            if (trimmed.isNotEmpty() || (attachMeta && (passthroughParts.isNotEmpty() || params.attachments.isNotEmpty()))) {
+                                AIAssistantMessage(
+                                    text = trimmed,
+                                    isGenerating = params.isGenerating && isLast,
+                                    parts = if (attachMeta) passthroughParts else emptyList(),
+                                    attachments = if (attachMeta) params.attachments else emptyList(),
+                                    approver = if (attachMeta) params.approver else null,
+                                    reasoningText = if (attachMeta) params.reasoningText else EmptyReasoningText,
+                                )
+                                renderedParts = true
+                            }
+                        }
+                        is MarkdownSegment.LatexBlock -> {
+                            if (!renderedParts && (passthroughParts.isNotEmpty() || params.attachments.isNotEmpty())) {
+                                AIAssistantMessage(
+                                    text = "",
+                                    isGenerating = false,
+                                    parts = passthroughParts,
+                                    attachments = params.attachments,
+                                    approver = params.approver,
+                                    reasoningText = params.reasoningText,
+                                )
+                                renderedParts = true
+                            }
+                            LatexBlock(expression = segment.expression)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private val EmptyReasoningText: (io.getstream.chat.android.ai.compose.parts.AIReasoningPart) -> String? = { null }
+
+/**
+ * Scales Material 3 display/headline slots to chat-appropriate heading proportions for
+ * `multiplatform-markdown-renderer-m3` (`h1`..`h6` map to `displayLarge`..`titleLarge`).
+ */
+internal fun chatMarkdownTypography(base: Typography): Typography = base.copy(
+    displayLarge = base.titleLarge.copy(fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold),
+    displayMedium = base.titleMedium.copy(fontSize = 17.5.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold),
+    displaySmall = base.titleMedium.copy(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold),
+    headlineMedium = base.titleSmall.copy(fontSize = 15.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold),
+    headlineSmall = base.titleSmall.copy(fontSize = 14.5.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold),
+    titleLarge = base.titleSmall.copy(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold),
+    bodyLarge = base.bodyLarge.copy(fontSize = 15.sp, lineHeight = 22.sp),
+    bodyMedium = base.bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.sp),
+)
+
+/**
+ * Renders a standalone display LaTeX expression (`$$...$$` or `\[...\]`) with structured math
+ * layout: stacked fractions, radical signs, superscripts/subscripts, big operators with limits,
+ * matrices, and Greek/mathematical symbols.
+ */
+@Composable
+public fun LatexBlock(
+    expression: String,
+    modifier: Modifier = Modifier,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f),
+    borderColor: Color = MaterialTheme.colorScheme.outlineVariant,
+    textColor: Color = MaterialTheme.colorScheme.onSurface,
+) {
+    val nodes = remember(expression) { parseLatexAst(expression) }
+    val border = remember(borderColor) { BorderStroke(1.dp, borderColor) }
+
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = LatexBlockShape,
+        color = containerColor,
+        border = border,
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            MathNodeRow(nodes = nodes, fontSize = 18.sp, color = textColor)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Markdown + LaTeX segmentation (code-fence and inline-code aware)
+// ---------------------------------------------------------------------------
+
+internal sealed interface MarkdownSegment {
+    @Immutable data class Markdown(val text: String) : MarkdownSegment
+    @Immutable data class LatexBlock(val expression: String) : MarkdownSegment
+}
+
+internal fun parseMarkdownWithLatex(input: String): List<MarkdownSegment> {
+    if (input.isEmpty()) return listOf(MarkdownSegment.Markdown(""))
+    // Fast path for non-LaTeX messages: avoids scanning and copying every streaming token.
+    if (input.indexOf('$') < 0 && input.indexOf('\\') < 0) {
+        return listOf(MarkdownSegment.Markdown(input))
+    }
+
+    val out = mutableListOf<MarkdownSegment>()
+    val md = StringBuilder()
+    var i = 0
+    val n = input.length
+
+    fun flushMarkdown() {
+        if (md.isNotEmpty()) {
+            out += MarkdownSegment.Markdown(md.toString())
+            md.clear()
+        }
+    }
+
+    while (i < n) {
+        // 1. Preserve fenced code blocks ```...``` verbatim
+        if (input.startsWith("```", i)) {
+            val end = input.indexOf("```", i + 3)
+            val closeEnd = if (end >= 0) end + 3 else n
+            md.append(input, i, closeEnd)
+            i = closeEnd
+            continue
+        }
+
+        // 2. Preserve inline code spans `...` verbatim
+        if (input[i] == '`') {
+            val end = input.indexOf('`', i + 1)
+            if (end > i) {
+                md.append(input, i, end + 1)
+                i = end + 1
+                continue
+            }
+        }
+
+        // 3. Display math: $$ ... $$
+        if (input.startsWith("$$", i) && !isEscaped(input, i)) {
+            val end = findClosingDelimiter(input, i + 2, "$$")
+            if (end > i + 2) {
+                val expr = input.substring(i + 2, end).trim()
+                if (expr.isNotEmpty()) {
+                    flushMarkdown()
+                    out += MarkdownSegment.LatexBlock(expr)
+                    i = end + 2
+                    continue
+                }
+            }
+        }
+
+        // 4. Display math: \[ ... \]
+        if (input.startsWith("\\[", i) && !isEscaped(input, i)) {
+            val end = findClosingDelimiter(input, i + 2, "\\]")
+            if (end > i + 2) {
+                val expr = input.substring(i + 2, end).trim()
+                if (expr.isNotEmpty()) {
+                    flushMarkdown()
+                    out += MarkdownSegment.LatexBlock(expr)
+                    i = end + 2
+                    continue
+                }
+            }
+        }
+
+        // 5. Inline math: \( ... \)
+        if (input.startsWith("\\(", i) && !isEscaped(input, i)) {
+            val end = findClosingDelimiter(input, i + 2, "\\)")
+            if (end > i + 2) {
+                val expr = input.substring(i + 2, end).trim()
+                md.append(formatInlineLatex(expr))
+                i = end + 2
+                continue
+            }
+        }
+
+        // 6. Inline math: $ ... $ (skip currency like "$5" or "$19.99 and $20")
+        if (input[i] == '$' && !isEscaped(input, i) && i + 1 < n && !input[i + 1].isWhitespace()) {
+            val end = findInlineDollarEnd(input, i + 1)
+            if (end > i + 1) {
+                val expr = input.substring(i + 1, end)
+                if (looksLikeLatex(expr)) {
+                    md.append(formatInlineLatex(expr))
+                    i = end + 1
+                    continue
+                }
+            }
+        }
+
+        md.append(input[i])
+        i++
+    }
+
+    flushMarkdown()
+    return out.ifEmpty { listOf(MarkdownSegment.Markdown("")) }
+}
+
+private fun isEscaped(text: String, index: Int): Boolean {
+    var backslashes = 0
+    var pos = index - 1
+    while (pos >= 0 && text[pos] == '\\') {
+        backslashes++
+        pos--
+    }
+    return backslashes % 2 == 1
+}
+
+private fun findClosingDelimiter(text: String, from: Int, delimiter: String): Int {
+    var pos = from
+    while (pos < text.length) {
+        val idx = text.indexOf(delimiter, pos)
+        if (idx < 0) return -1
+        if (!isEscaped(text, idx)) return idx
+        pos = idx + delimiter.length
+    }
+    return -1
+}
+
+private fun findInlineDollarEnd(text: String, from: Int): Int {
+    var pos = from
+    while (pos < text.length) {
+        val ch = text[pos]
+        if (ch == '\n') return -1
+        if (ch == '$' && !isEscaped(text, pos)) {
+            if (pos > from && text[pos - 1].isWhitespace()) return -1
+            if (pos + 1 < text.length && text[pos + 1].isDigit()) return -1
+            return pos
+        }
+        pos++
+    }
+    return -1
+}
+
+private fun looksLikeLatex(expr: String): Boolean {
+    val trimmed = expr.trim()
+    if (trimmed.isEmpty()) return false
+    // Reject obvious currency ranges like "5 and " or "10.00"
+    if (trimmed.first().isDigit() && trimmed.all { it.isDigit() || it == '.' || it == ',' }) return false
+    if (trimmed.contains("  ")) return false
+    return true
+}
+
+/** Converts an inline LaTeX expression into clean Unicode mathematical typography. */
+internal fun formatInlineLatex(raw: String): String {
+    val nodes = parseLatexAst(raw)
+    return renderNodesToInlineUnicode(nodes).trim()
+}
+
+// ---------------------------------------------------------------------------
+// Visual LaTeX AST & Compose renderer
+// ---------------------------------------------------------------------------
+
+@Immutable
+internal sealed interface MathNode {
+    @Immutable data class TextRun(val text: String, val italic: Boolean = false, val bold: Boolean = false) : MathNode
+    @Immutable data class Group(val children: List<MathNode>) : MathNode
+    @Immutable data class Fraction(val numerator: List<MathNode>, val denominator: List<MathNode>) : MathNode
+    @Immutable data class Sqrt(val radicand: List<MathNode>, val index: List<MathNode>? = null) : MathNode
+    @Immutable data class Script(
+        val base: MathNode,
+        val sup: List<MathNode>? = null,
+        val sub: List<MathNode>? = null,
+    ) : MathNode
+    @Immutable data class BigOp(
+        val symbol: String,
+        val lower: List<MathNode>? = null,
+        val upper: List<MathNode>? = null,
+    ) : MathNode
+    @Immutable data class Matrix(val rows: List<List<List<MathNode>>>, val leftDelim: String, val rightDelim: String) : MathNode
+}
+
+@Composable
+private fun MathNodeRow(
+    nodes: List<MathNode>,
+    fontSize: TextUnit,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        nodes.forEach { node ->
+            MathNodeView(node = node, fontSize = fontSize, color = color)
+        }
+    }
+}
+
+@Composable
+private fun MathNodeView(
+    node: MathNode,
+    fontSize: TextUnit,
+    color: Color,
+) {
+    when (node) {
+        is MathNode.TextRun -> Text(
+            text = node.text,
+            color = color,
+            fontSize = fontSize,
+            fontFamily = FontFamily.Serif,
+            fontStyle = if (node.italic) FontStyle.Italic else FontStyle.Normal,
+            fontWeight = if (node.bold) FontWeight.Bold else FontWeight.Normal,
+        )
+
+        is MathNode.Group -> MathNodeRow(node.children, fontSize, color)
+
+        is MathNode.Fraction -> {
+            val childSize = (fontSize.value * 0.82f).coerceAtLeast(12f).sp
+            Column(
+                modifier = Modifier
+                    .width(IntrinsicSize.Max)
+                    .padding(horizontal = 3.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Box(modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)) {
+                    MathNodeRow(node.numerator, childSize, color)
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.2.dp)
+                        .background(color.copy(alpha = 0.85f)),
+                )
+                Box(modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)) {
+                    MathNodeRow(node.denominator, childSize, color)
+                }
+            }
+        }
+
+        is MathNode.Sqrt -> {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (node.index != null) {
+                    Box(modifier = Modifier.padding(bottom = 10.dp, end = 1.dp)) {
+                        MathNodeRow(node.index, (fontSize.value * 0.58f).coerceAtLeast(10f).sp, color)
+                    }
+                }
+                val radicalWidth = (fontSize.value * 0.72f).dp
+                val radicalColor = color.copy(alpha = 0.9f)
+                Box(
+                    modifier = Modifier
+                        .drawWithCache {
+                            val strokePx = 1.3.dp.toPx()
+                            val radW = radicalWidth.toPx()
+                            val topY = strokePx
+                            val botY = size.height - strokePx
+                            val midY = size.height * 0.56f
+                            val path = Path().apply {
+                                moveTo(0f, midY + 1.5.dp.toPx())
+                                lineTo(radW * 0.22f, midY)
+                                lineTo(radW * 0.52f, botY)
+                                lineTo(radW * 0.94f, topY)
+                                lineTo(size.width, topY)
+                            }
+                            val stroke = Stroke(
+                                width = strokePx,
+                                cap = StrokeCap.Round,
+                                join = StrokeJoin.Miter,
+                            )
+                            onDrawBehind {
+                                drawPath(
+                                    path = path,
+                                    color = radicalColor,
+                                    style = stroke,
+                                )
+                            }
+                        }
+                        .padding(start = radicalWidth + 3.dp, top = 3.dp, end = 4.dp, bottom = 1.dp),
+                ) {
+                    MathNodeRow(node.radicand, fontSize, color)
+                }
+            }
+        }
+
+        is MathNode.Script -> {
+            val scriptSize = (fontSize.value * 0.68f).coerceAtLeast(10f).sp
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                MathNodeView(node.base, fontSize, color)
+                Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                    if (node.sup != null) {
+                        Box(modifier = Modifier.padding(bottom = if (node.sub == null) 8.dp else 0.dp)) {
+                            MathNodeRow(node.sup, scriptSize, color)
+                        }
+                    }
+                    if (node.sub != null) {
+                        Box(modifier = Modifier.padding(top = if (node.sup == null) 8.dp else 0.dp)) {
+                            MathNodeRow(node.sub, scriptSize, color)
+                        }
+                    }
+                }
+            }
+        }
+
+        is MathNode.BigOp -> {
+            val limitSize = (fontSize.value * 0.62f).coerceAtLeast(10f).sp
+            Column(
+                modifier = Modifier.padding(horizontal = 3.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                if (node.upper != null) {
+                    MathNodeRow(node.upper, limitSize, color)
+                }
+                Text(
+                    text = node.symbol,
+                    color = color,
+                    fontSize = (fontSize.value * 1.35f).sp,
+                    fontFamily = FontFamily.Serif,
+                )
+                if (node.lower != null) {
+                    MathNodeRow(node.lower, limitSize, color)
+                }
+            }
+        }
+
+        is MathNode.Matrix -> {
+            val cellSize = (fontSize.value * 0.88f).coerceAtLeast(12f).sp
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (node.leftDelim.isNotEmpty()) {
+                    Text(
+                        text = node.leftDelim,
+                        color = color,
+                        fontSize = (fontSize.value * 1.5f).sp,
+                        fontFamily = FontFamily.Serif,
+                    )
+                }
+                Column(
+                    modifier = Modifier.padding(horizontal = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    node.rows.forEach { row ->
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            row.forEach { cell ->
+                                MathNodeRow(cell, cellSize, color)
+                            }
+                        }
+                    }
+                }
+                if (node.rightDelim.isNotEmpty()) {
+                    Text(
+                        text = node.rightDelim,
+                        color = color,
+                        fontSize = (fontSize.value * 1.5f).sp,
+                        fontFamily = FontFamily.Serif,
+                    )
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Recursive-descent LaTeX parser
+// ---------------------------------------------------------------------------
+
+internal fun parseLatexAst(input: String): List<MathNode> = LatexParser(input.trim()).parseSequence()
+
+private class LatexParser(private val src: String) {
+    private var pos = 0
+
+    fun parseSequence(stopChar: Char? = null): List<MathNode> {
+        val nodes = mutableListOf<MathNode>()
+        while (pos < src.length) {
+            val ch = src[pos]
+            if (stopChar != null && ch == stopChar) {
+                pos++
+                break
+            }
+            if (ch.isWhitespace()) {
+                pos++
+                continue
+            }
+            val expectUnary = nodes.isEmpty() || isUnaryPrefix(nodes.last())
+            val atom = parseAtom(expectUnary = expectUnary) ?: break
+            nodes += attachScripts(atom)
+        }
+        return nodes
+    }
+
+    private fun isUnaryPrefix(node: MathNode): Boolean {
+        val run = node as? MathNode.TextRun ?: return false
+        val t = run.text.trim()
+        return t in UNARY_PREFIX_TOKENS
+    }
+
+    private fun parseAtom(expectUnary: Boolean = false): MathNode? {
+        skipWhitespace()
+        if (pos >= src.length) return null
+        return when (val ch = src[pos]) {
+            '{' -> {
+                pos++
+                MathNode.Group(parseSequence('}'))
+            }
+            '\\' -> parseCommand()
+            in BINARY_OPS -> {
+                pos++
+                val sym = BINARY_OPS.getValue(ch)
+                if (expectUnary && (ch == '-' || ch == '+')) {
+                    MathNode.TextRun(sym)
+                } else {
+                    MathNode.TextRun(" $sym ")
+                }
+            }
+            else -> {
+                pos++
+                val isVar = ch.isLetter()
+                MathNode.TextRun(ch.toString(), italic = isVar)
+            }
+        }
+    }
+
+    private fun attachScripts(base: MathNode): MathNode {
+        var sup: List<MathNode>? = null
+        var sub: List<MathNode>? = null
+        while (true) {
+            skipWhitespace()
+            if (pos >= src.length) break
+            when (src[pos]) {
+                '^' -> {
+                    pos++
+                    sup = parseArgAsList()
+                }
+                '_' -> {
+                    pos++
+                    sub = parseArgAsList()
+                }
+                else -> break
+            }
+        }
+        if (sup == null && sub == null) return base
+        return if (base is MathNode.BigOp) {
+            base.copy(lower = sub ?: base.lower, upper = sup ?: base.upper)
+        } else {
+            MathNode.Script(base = base, sup = sup, sub = sub)
+        }
+    }
+
+    private fun parseArgAsList(): List<MathNode> {
+        skipWhitespace()
+        if (pos >= src.length) return emptyList()
+        return if (src[pos] == '{') {
+            pos++
+            parseSequence('}')
+        } else {
+            listOfNotNull(parseAtom())
+        }
+    }
+
+    private fun parseRawBraceGroup(): String {
+        skipWhitespace()
+        if (pos >= src.length || src[pos] != '{') return ""
+        pos++
+        val start = pos
+        var depth = 1
+        while (pos < src.length && depth > 0) {
+            when (src[pos]) {
+                '{' -> depth++
+                '}' -> depth--
+            }
+            if (depth > 0) pos++
+        }
+        val content = src.substring(start, pos)
+        if (pos < src.length && src[pos] == '}') pos++
+        return content
+    }
+
+    private fun parseCommand(): MathNode {
+        pos++ // consume '\'
+        if (pos >= src.length) return MathNode.TextRun("")
+        val first = src[pos]
+        if (!first.isLetter()) {
+            pos++
+            return when (first) {
+                ',', ';', ' ' -> MathNode.TextRun(" ")
+                '!' -> MathNode.TextRun("")
+                '{', '}' -> MathNode.TextRun(first.toString())
+                else -> MathNode.TextRun(first.toString())
+            }
+        }
+
+        val start = pos
+        while (pos < src.length && src[pos].isLetter()) pos++
+        val cmd = src.substring(start, pos)
+
+        return when (cmd) {
+            "frac", "dfrac", "tfrac" -> {
+                val num = parseArgAsList()
+                val den = parseArgAsList()
+                MathNode.Fraction(num, den)
+            }
+            "sqrt" -> {
+                skipWhitespace()
+                val index = if (pos < src.length && src[pos] == '[') {
+                    pos++
+                    parseSequence(']')
+                } else {
+                    null
+                }
+                val radicand = parseArgAsList()
+                MathNode.Sqrt(radicand, index)
+            }
+            "text", "textrm", "mathrm", "operatorname" -> {
+                MathNode.TextRun(parseRawBraceGroup(), italic = false)
+            }
+            "mathbf", "textbf", "boldsymbol" -> {
+                MathNode.TextRun(parseRawBraceGroup(), italic = false, bold = true)
+            }
+            "mathbb" -> {
+                val inner = parseRawBraceGroup()
+                val mapped = inner.map { BLACKBOARD_BOLD[it] ?: it.toString() }.joinToString("")
+                MathNode.TextRun(mapped, italic = false)
+            }
+            "left", "right", "limits", "displaystyle", "textstyle" -> {
+                if (cmd == "left" || cmd == "right") {
+                    skipWhitespace()
+                    if (pos < src.length && src[pos] == '.') {
+                        pos++
+                        MathNode.TextRun("")
+                    } else if (pos < src.length && src[pos] == '\\') {
+                        parseCommand()
+                    } else if (pos < src.length) {
+                        val delim = src[pos++].toString()
+                        MathNode.TextRun(delim)
+                    } else {
+                        MathNode.TextRun("")
+                    }
+                } else {
+                    MathNode.TextRun("")
+                }
+            }
+            "begin" -> parseEnvironment()
+            in BIG_OPERATORS -> MathNode.BigOp(BIG_OPERATORS.getValue(cmd))
+            in SYMBOLS -> MathNode.TextRun(SYMBOLS.getValue(cmd))
+            in FUNCTIONS -> MathNode.TextRun(cmd, italic = false)
+            else -> MathNode.TextRun(cmd)
+        }
+    }
+
+    private fun parseEnvironment(): MathNode {
+        val env = parseRawBraceGroup()
+        val endMarker = "\\end{$env}"
+        val endIdx = src.indexOf(endMarker, pos)
+        val body = if (endIdx >= 0) {
+            src.substring(pos, endIdx).also { pos = endIdx + endMarker.length }
+        } else {
+            src.substring(pos).also { pos = src.length }
+        }
+        val (left, right) = when (env) {
+            "pmatrix" -> "(" to ")"
+            "bmatrix" -> "[" to "]"
+            "Bmatrix" -> "{" to "}"
+            "vmatrix" -> "|" to "|"
+            "Vmatrix" -> "‖" to "‖"
+            else -> "" to ""
+        }
+        val rows = body.split("\\\\")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .map { row ->
+                row.split("&").map { cell -> parseLatexAst(cell) }
+            }
+        return MathNode.Matrix(rows, left, right)
+    }
+
+    private fun skipWhitespace() {
+        while (pos < src.length && src[pos].isWhitespace()) pos++
+    }
+}
+
+private fun renderNodesToInlineUnicode(nodes: List<MathNode>): String = buildString {
+    nodes.forEach { node ->
+        when (node) {
+            is MathNode.TextRun -> append(node.text)
+            is MathNode.Group -> append(renderNodesToInlineUnicode(node.children))
+            is MathNode.Fraction -> {
+                val num = renderNodesToInlineUnicode(node.numerator).trim()
+                val den = renderNodesToInlineUnicode(node.denominator).trim()
+                val numStr = if (num.length > 1 && num.any { it == ' ' || it == '+' || it == '-' }) "($num)" else num
+                val denStr = if (den.length > 1 && den.any { it == ' ' || it == '+' || it == '-' }) "($den)" else den
+                append("$numStr/$denStr")
+            }
+            is MathNode.Sqrt -> {
+                val inner = renderNodesToInlineUnicode(node.radicand).trim()
+                append(if (inner.length > 1) "√($inner)" else "√$inner")
+            }
+            is MathNode.Script -> {
+                append(renderNodesToInlineUnicode(listOf(node.base)))
+                node.sub?.let { append(toSubscript(renderNodesToInlineUnicode(it))) }
+                node.sup?.let { append(toSuperscript(renderNodesToInlineUnicode(it))) }
+            }
+            is MathNode.BigOp -> {
+                append(node.symbol)
+                node.lower?.let { append(toSubscript(renderNodesToInlineUnicode(it))) }
+                node.upper?.let { append(toSuperscript(renderNodesToInlineUnicode(it))) }
+            }
+            is MathNode.Matrix -> {
+                append(node.leftDelim)
+                append(
+                    node.rows.joinToString("; ") { row ->
+                        row.joinToString(", ") { cell -> renderNodesToInlineUnicode(cell).trim() }
+                    },
+                )
+                append(node.rightDelim)
+            }
+        }
+    }
+}
+
+private fun toSuperscript(text: String): String {
+    val clean = text.trim()
+    val mapped = clean.map { SUPERSCRIPTS[it] ?: return "^($clean)" }
+    return mapped.joinToString("")
+}
+
+private fun toSubscript(text: String): String {
+    val clean = text.trim()
+    val mapped = clean.map { SUBSCRIPTS[it] ?: return "_($clean)" }
+    return mapped.joinToString("")
+}
+
+private val BINARY_OPS = mapOf(
+    '+' to "+",
+    '-' to "−",
+    '=' to "=",
+    '<' to "<",
+    '>' to ">",
+)
+
+private val UNARY_PREFIX_TOKENS = setOf(
+    "=", "+", "−", "-", "<", ">", "≤", "≥", "≠", "≈", "±", "∓", "(", "[", "{", ",", ":", "→", "⇒",
+)
+
+private val BIG_OPERATORS = mapOf(
+    "sum" to "∑",
+    "prod" to "∏",
+    "int" to "∫",
+    "iint" to "∬",
+    "oint" to "∮",
+    "lim" to "lim",
+    "bigcup" to "⋃",
+    "bigcap" to "⋂",
+)
+
+private val FUNCTIONS = setOf(
+    "sin", "cos", "tan", "cot", "sec", "csc",
+    "arcsin", "arccos", "arctan", "sinh", "cosh", "tanh",
+    "log", "ln", "exp", "det", "dim", "gcd", "max", "min", "arg", "mod",
+)
+
+private val BLACKBOARD_BOLD = mapOf(
+    'R' to "ℝ", 'N' to "ℕ", 'Z' to "ℤ", 'Q' to "ℚ", 'C' to "ℂ", 'E' to "𝔼", 'P' to "ℙ",
+)
+
+private val SYMBOLS = mapOf(
+    // Greek lowercase
+    "alpha" to "α", "beta" to "β", "gamma" to "γ", "delta" to "δ", "epsilon" to "ϵ",
+    "varepsilon" to "ε", "zeta" to "ζ", "eta" to "η", "theta" to "θ", "vartheta" to "ϑ",
+    "iota" to "ι", "kappa" to "κ", "lambda" to "λ", "mu" to "μ", "nu" to "ν",
+    "xi" to "ξ", "pi" to "π", "rho" to "ρ", "sigma" to "σ", "tau" to "τ",
+    "upsilon" to "υ", "phi" to "ϕ", "varphi" to "φ", "chi" to "χ", "psi" to "ψ", "omega" to "ω",
+    // Greek uppercase
+    "Gamma" to "Γ", "Delta" to "Δ", "Theta" to "Θ", "Lambda" to "Λ", "Xi" to "Ξ",
+    "Pi" to "Π", "Sigma" to "Σ", "Upsilon" to "Υ", "Phi" to "Φ", "Psi" to "Ψ", "Omega" to "Ω",
+    // Operators & relations
+    "pm" to " ± ", "mp" to " ∓ ", "times" to " × ", "div" to " ÷ ", "cdot" to " · ",
+    "ast" to " ∗ ", "star" to " ⋆ ", "circ" to " ∘ ", "oplus" to " ⊕ ", "otimes" to " ⊗ ",
+    "leq" to " ≤ ", "le" to " ≤ ", "geq" to " ≥ ", "ge" to " ≥ ", "neq" to " ≠ ", "ne" to " ≠ ",
+    "approx" to " ≈ ", "equiv" to " ≡ ", "sim" to " ∼ ", "simeq" to " ≃ ", "propto" to " ∝ ",
+    "ll" to " ≪ ", "gg" to " ≫ ", "in" to " ∈ ", "notin" to " ∉ ", "subset" to " ⊂ ",
+    "subseteq" to " ⊆ ", "supset" to " ⊃ ", "supseteq" to " ⊇ ", "cup" to " ∪ ", "cap" to " ∩ ",
+    "emptyset" to "∅", "varnothing" to "∅",
+    // Logic & arrows
+    "forall" to "∀", "exists" to "∃", "neg" to "¬", "land" to " ∧ ", "lor" to " ∨ ",
+    "to" to " → ", "rightarrow" to " → ", "leftarrow" to " ← ", "leftrightarrow" to " ↔ ",
+    "Rightarrow" to " ⇒ ", "Leftarrow" to " ⇐ ", "Leftrightarrow" to " ⇔ ", "iff" to " ⇔ ",
+    "mapsto" to " ↦ ", "implies" to " ⇒ ",
+    // Misc
+    "infty" to "∞", "partial" to "∂", "nabla" to "∇", "degree" to "°",
+    "ldots" to "…", "cdots" to "⋯", "dots" to "…", "vdots" to "⋮", "ddots" to "⋱",
+    "angle" to "∠", "perp" to " ⊥ ", "parallel" to " ∥ ", "therefore" to " ∴ ", "because" to " ∵ ",
+    "quad" to "  ", "qquad" to "    ",
+)
+
+private val SUPERSCRIPTS = mapOf(
+    '0' to '⁰', '1' to '¹', '2' to '²', '3' to '³', '4' to '⁴',
+    '5' to '⁵', '6' to '⁶', '7' to '⁷', '8' to '⁸', '9' to '⁹',
+    '+' to '⁺', '-' to '⁻', '−' to '⁻', '=' to '⁼', '(' to '⁽', ')' to '⁾',
+    'n' to 'ⁿ', 'i' to 'ⁱ', 'x' to 'ˣ', 'y' to 'ʸ', 'a' to 'ᵃ', 'b' to 'ᵇ',
+    'c' to 'ᶜ', 'd' to 'ᵈ', 'e' to 'ᵉ', 'k' to 'ᵏ', 'm' to 'ᵐ', 't' to 'ᵗ',
+)
+
+private val SUBSCRIPTS = mapOf(
+    '0' to '₀', '1' to '₁', '2' to '₂', '3' to '₃', '4' to '₄',
+    '5' to '₅', '6' to '₆', '7' to '₇', '8' to '₈', '9' to '₉',
+    '+' to '₊', '-' to '₋', '−' to '₋', '=' to '₌', '(' to '₍', ')' to '₎',
+    'a' to 'ₐ', 'e' to 'ₑ', 'i' to 'ᵢ', 'j' to 'ⱼ', 'k' to 'ₖ', 'm' to 'ₘ',
+    'n' to 'ₙ', 'o' to 'ₒ', 'p' to 'ₚ', 'r' to 'ᵣ', 's' to 'ₛ', 't' to 'ₜ',
+    'u' to 'ᵤ', 'v' to 'ᵥ', 'x' to 'ₓ',
+)

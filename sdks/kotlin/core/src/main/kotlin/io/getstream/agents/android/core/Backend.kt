@@ -148,7 +148,8 @@ public class Backend(
      * The application's context, from [StreamAgents]: what a text session watches the device's
      * network and the app's state with. Null when none was given, and then nothing is watched.
      */
-    @Volatile internal var appContext: Context? = null
+    @Volatile public var appContext: Context? = null
+        internal set
 
     /** The app's OkHttp client, or one built here on first use. */
     private val okHttp: OkHttpClient by lazy { okHttpClient ?: OkHttpClient() }

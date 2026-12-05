@@ -10,16 +10,43 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"regexp"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/suite"
 	"github.com/uptrace/bun"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 )
+
+// ExplainSuite verifies every hot-table query plan against a 100k-row seeded database. It
+// runs once in parallel with StoreSuite and ShardedStoreSuite because it already checks both
+// unsharded and sharded query plans on its own database.
+type ExplainSuite struct {
+	suite.Suite
+	ctx       context.Context
+	base      time.Time
+	seededDSN string
+}
+
+func TestEveryHotTableIsReadByIndex(t *testing.T) {
+	t.Parallel()
+	suite.Run(t, new(ExplainSuite))
+}
+
+func (s *ExplainSuite) SetupSuite() {
+	if os.Getenv(DSNEnvVar) == "" {
+		s.T().Skipf("%s not set", DSNEnvVar)
+	}
+	s.ctx = context.Background()
+	s.base = time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
+}
 
 // seedRows is how many rows each hot table is seeded with, spread over 200 customers, so a
 // plan that reads a whole table costs more than one that reads a customer's slice of it.
@@ -31,52 +58,62 @@ var hotTables = regexp.MustCompile(`\b(requests|agent_sessions|calls|call_legs|a
 // seqScans finds a sequential scan of one of hotTables in a plan.
 var seqScans = regexp.MustCompile(`Seq Scan on (requests|agent_sessions|calls|call_legs|agent_logs|image_jobs|session_homes|call_homes|session_index|call_index|shard_spend_hourly|shard_activity_hourly|shard_people_hourly|shard_session_turns_hourly|shard_tool_hourly|shard_tool_sessions_hourly|shard_concurrency_minute|data_changes)\b`)
 
-// seededDatabase fills a database of its own with seedRows of each hot table, once per run of the
-// suite: the suite's databases are emptied before every test, and seeding them for each would
-// take minutes. Row n belongs to customer n % 200, as do agent n % 2000, user n % 20000 and
-// session n, so the rows that point at each other agree on whose they are. They are spread
-// over the 90 days before s.base.
-func (s *StoreSuite) seededDatabase() string {
+// seededDatabase fills a template database once with seedRows of each hot table and clones
+// store_explain from it. Row n belongs to customer n % 200, as do agent n % 2000, user
+// n % 20000 and session n, so the rows that point at each other agree on whose they are.
+// They are spread over the 90 days before s.base.
+func (s *ExplainSuite) seededDatabase() string {
 	if s.seededDSN != "" {
 		return s.seededDSN
 	}
-	dsn := s.emptyDatabase("store_explain")
-	// Seeding is setup, not the store's own work: its inserts of seedRows may run past the
-	// serving statement limit and the driver's read timeout, which the DSN lifts for it.
-	parsed, err := url.Parse(dsn)
-	s.Require().NoError(err)
-	query := parsed.Query()
-	query.Set("statement_timeout", "0")
-	query.Set("read_timeout", "2m")
-	parsed.RawQuery = query.Encode()
-	store, err := Open(parsed.String())
-	s.Require().NoError(err)
-	defer store.Close()
-	s.Require().NoError(store.Migrate(s.ctx))
-	s.Require().NoError(store.global.RunInTx(s.ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-		// Neither the change log's triggers nor the request log's, which would double the
-		// rows written, and no foreign key checks: every row seeded points at a seeded one.
-		for _, statement := range append([]string{"SET LOCAL session_replication_role = replica"}, seedStatements...) {
-			if _, err := tx.ExecContext(ctx, statement, s.base, seedRows); err != nil {
-				return err
-			}
-		}
-		// Statistics read off every row rather than a sample, so the planner breaks a tie
-		// between two indexes the same way every run. Autovacuum is off, or it would replace
-		// them with a sample's while the checks run.
-		if _, err := tx.ExecContext(ctx, `DO $$ DECLARE t regclass; BEGIN
-			FOR t IN SELECT c.oid FROM pg_class AS c WHERE c.relkind = 'r' AND c.relnamespace = 'public'::regnamespace LOOP
-				EXECUTE format('ALTER TABLE %s SET (autovacuum_enabled = false)', t);
-			END LOOP;
-		END $$`); err != nil {
+	baseDSN := os.Getenv(DSNEnvVar)
+	tpl, err := testenv.EnsureTemplate(s.ctx, baseDSN, "tpl_exp_"+MigrationHash(), func(tplDSN string) error {
+		// Seeding is setup, not the store's own work: its inserts of seedRows may run past the
+		// serving statement limit and the driver's read timeout, which the DSN lifts for it.
+		parsed, err := url.Parse(tplDSN)
+		if err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, "SET LOCAL default_statistics_target = 1000; "+
-			"ANALYZE agent_sessions, calls, call_legs, requests, agent_logs, image_jobs, session_homes, call_homes, session_index, call_index, "+
-			"shard_spend_hourly, shard_activity_hourly, shard_people_hourly, shard_session_turns_hourly, shard_tool_hourly, "+
-			"shard_tool_sessions_hourly, shard_concurrency_minute, data_changes")
-		return err
-	}))
+		query := parsed.Query()
+		query.Set("statement_timeout", "0")
+		query.Set("read_timeout", "2m")
+		parsed.RawQuery = query.Encode()
+		store, err := Open(parsed.String())
+		if err != nil {
+			return err
+		}
+		defer store.Close()
+		if err := store.Migrate(s.ctx); err != nil {
+			return err
+		}
+		return store.global.RunInTx(s.ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+			// Neither the change log's triggers nor the request log's, which would double the
+			// rows written, and no foreign key checks: every row seeded points at a seeded one.
+			for _, statement := range append([]string{"SET LOCAL session_replication_role = replica"}, seedStatements...) {
+				if _, err := tx.ExecContext(ctx, statement, s.base, seedRows); err != nil {
+					return err
+				}
+			}
+			// Statistics read off every row rather than a sample, so the planner breaks a tie
+			// between two indexes the same way every run. Autovacuum is off, or it would replace
+			// them with a sample's while the checks run.
+			if _, err := tx.ExecContext(ctx, `DO $$ DECLARE t regclass; BEGIN
+				FOR t IN SELECT c.oid FROM pg_class AS c WHERE c.relkind = 'r' AND c.relnamespace = 'public'::regnamespace LOOP
+					EXECUTE format('ALTER TABLE %s SET (autovacuum_enabled = false)', t);
+				END LOOP;
+			END $$`); err != nil {
+				return err
+			}
+			_, err := tx.ExecContext(ctx, "SET LOCAL default_statistics_target = 1000; "+
+				"ANALYZE agent_sessions, calls, call_legs, requests, agent_logs, image_jobs, session_homes, call_homes, session_index, call_index, "+
+				"shard_spend_hourly, shard_activity_hourly, shard_people_hourly, shard_session_turns_hourly, shard_tool_hourly, "+
+				"shard_tool_sessions_hourly, shard_concurrency_minute, data_changes")
+			return err
+		})
+	})
+	s.Require().NoError(err)
+	dsn, err := testenv.CloneDatabase(s.ctx, baseDSN, "store_explain", tpl, true)
+	s.Require().NoError(err)
 	s.seededDSN = dsn
 	return dsn
 }
@@ -224,13 +261,13 @@ var seedStatements = []string{
 
 // explained runs read on a store of the seeded database and answers the plan of each
 // statement it sent that names a hot table, on either handle.
-func (s *StoreSuite) explained(read func(*Store)) []string {
+func (s *ExplainSuite) explained(read func(*Store)) []string {
 	return s.explainedOn(Options{DSN: s.seededDatabase()}, read)
 }
 
 // explainedSharded is explained on a store whose shard is a handle of its own on the same
 // database, for the reads only a sharded store makes.
-func (s *StoreSuite) explainedSharded(read func(*Store)) []string {
+func (s *ExplainSuite) explainedSharded(read func(*Store)) []string {
 	dsn := s.seededDatabase()
 	separator := "?"
 	if strings.Contains(dsn, "?") {
@@ -252,7 +289,7 @@ func (q *sentQueries) AfterQuery(_ context.Context, event *bun.QueryEvent) {
 	q.sent = append(q.sent, event.Query)
 }
 
-func (s *StoreSuite) explainedOn(options Options, read func(*Store)) []string {
+func (s *ExplainSuite) explainedOn(options Options, read func(*Store)) []string {
 	watched, err := OpenShards(options)
 	s.Require().NoError(err)
 	defer watched.Close()
@@ -277,7 +314,7 @@ func (s *StoreSuite) explainedOn(options Options, read func(*Store)) []string {
 }
 
 // usesIndex checks no plan reads a hot table in full, and that one reads index.
-func (s *StoreSuite) usesIndex(plans []string, index string) {
+func (s *ExplainSuite) usesIndex(plans []string, index string) {
 	for _, plan := range plans {
 		s.NotRegexp(seqScans, plan, plan)
 	}
@@ -308,7 +345,7 @@ func seededUsage(n int) uuid.UUID {
 // purpose: BackfillStreamPins pins every unpinned session and call, and LegacyStreamPins counts
 // every customer's sessions and calls still in the deployment's app. An index for either holds
 // every row of a deployment that never pins one, written on every insert for a command run once.
-func (s *StoreSuite) TestEveryHotTableIsReadByIndex() {
+func (s *ExplainSuite) TestReads() {
 	since := s.base.Add(-24 * time.Hour)
 	until := s.base
 	score := 2
@@ -618,6 +655,15 @@ func (s *StoreSuite) TestEveryHotTableIsReadByIndex() {
 			return err
 		}},
 		{name: "Store.ShipIndex", index: "agent_sessions_changed_idx", sharded: true, run: func(ctx context.Context, store *Store) error {
+			// Seed watermarks near s.base so ShipIndex exercises the exact same index-scan
+			// queries against the 100k-row tables without shipping all 90 days of rows.
+			for _, kind := range []string{indexedSessions.kind, indexedCalls.kind} {
+				if _, err := store.global.NewInsert().Model(&indexShipped{
+					Shard: store.shardName, Kind: kind, ShippedThrough: s.base.Add(-time.Hour),
+				}).On("CONFLICT (shard, kind) DO UPDATE").Set("shipped_through = EXCLUDED.shipped_through").Exec(ctx); err != nil {
+					return err
+				}
+			}
 			return store.ShipIndex(ctx, s.base)
 		}},
 		{name: "Sessions.Exists of another shard's", index: "session_homes_pkey", sharded: true, run: func(ctx context.Context, store *Store) error {
@@ -917,6 +963,13 @@ func (s *StoreSuite) TestEveryHotTableIsReadByIndex() {
 			return err
 		}},
 		{name: "Store.ShipStats", index: "requests_started_idx", sharded: true, run: func(ctx context.Context, store *Store) error {
+			// Seed the watermark near s.base so ShipStats exercises the exact same index-scan
+			// aggregation queries against the 100k-row tables without re-shipping all 90 days.
+			if _, err := store.global.NewInsert().Model(&statsShipped{
+				Shard: store.shardName, ShippedThrough: s.base.Add(-time.Hour),
+			}).On("CONFLICT (shard) DO UPDATE").Set("shipped_through = EXCLUDED.shipped_through").Exec(ctx); err != nil {
+				return err
+			}
 			return store.ShipStats(ctx, s.base)
 		}},
 		{name: "Requests.Spend shipped", index: "shard_spend_hourly_customer_idx", sharded: true, run: func(ctx context.Context, store *Store) error {

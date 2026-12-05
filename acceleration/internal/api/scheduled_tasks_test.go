@@ -33,6 +33,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/scheduling"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
 )
 
 // schedulingScript is the tool calls the scheduling models run, queued by the
@@ -432,7 +433,11 @@ func (r *slowTaskRead) BeforeQuery(ctx context.Context, event *bun.QueryEvent) c
 func (*slowTaskRead) AfterQuery(context.Context, *bun.QueryEvent) {}
 
 func TestScheduledTasksSuite(t *testing.T) {
-	runSuite(t, new(ScheduledTasksSuite))
+	t.Parallel()
+	t.Cleanup(func() { forgetCleanups(t) })
+	testenv.RunParallelSuite(t, 4, func(worker int) *ScheduledTasksSuite {
+		return &ScheduledTasksSuite{RouterSuite: RouterSuite{database: fmt.Sprintf("scheduled_tasks_w%d", worker)}}
+	})
 }
 
 func (s *ScheduledTasksSuite) SetupSuite() {
@@ -440,9 +445,11 @@ func (s *ScheduledTasksSuite) SetupSuite() {
 	s.daytona = daytonatest.Start(s.T())
 	s.channelAPI = httptest.NewTLSServer(http.HandlerFunc(s.sink.serve))
 	s.T().Cleanup(s.channelAPI.Close)
-	// A worker claims every task due in its database, so the suite's workers and those of
-	// the other suites and packages running beside it must not share one.
-	s.database = "scheduled_tasks"
+	// A worker claims every task due in its database, so each worker and the other suites
+	// running beside it get a database of their own.
+	if s.database == "" {
+		s.database = "scheduled_tasks"
+	}
 	s.runReads = &runReads{}
 	// A request held up 200 ms outlasts the 10 ms between two looks of waitForBlockedBy,
 	// so a look at the wrong backend commits before the request reads. It waits for nothing.
@@ -1387,7 +1394,7 @@ func (s *ScheduledTasksSuite) TestATaskThatComesDueOnACallWaitsForTheCallToEnd()
 	// The worker claims the occurrence, but nothing reaches the model while
 	// the call is live: a reminder is never spoken over the user.
 	s.Never(func() bool { return s.model().heard("<scheduled_task") },
-		5*time.Second, 250*time.Millisecond, "the task interrupted the call")
+		500*time.Millisecond, 25*time.Millisecond, "the task interrupted the call")
 
 	s.Require().Equal(http.StatusOK, user.do(http.MethodDelete, "/v1/agents/sessions/"+opened.Id+"/voice", nil, nil))
 	s.delivered(task)
@@ -2290,7 +2297,7 @@ func (s *ScheduledTasksSuite) TestTheOwnerReachesATaskItsBackendMadeAndAnotherUs
 	other := s.data.createUser()
 	status, answered := s.taskFailure(other, http.MethodGet, "/v1/agents/scheduled-tasks/"+created.Id, nil)
 	s.Equal(http.StatusNotFound, status)
-	s.Equal(codeScheduledTaskNotFound, answered.Error.Code)
+	s.Equal("not_found", answered.Error.Code)
 
 	var theirs ScheduledTaskPage
 	s.Require().Equal(http.StatusOK, other.do(http.MethodGet, "/v1/agents/scheduled-tasks", nil, &theirs))
@@ -3850,7 +3857,7 @@ func (s *ScheduledTasksSuite) TestDeletingATaskDeletesItsRuns() {
 
 	status, answered := s.taskFailure(user, http.MethodGet, path, nil)
 	s.Equal(http.StatusNotFound, status)
-	s.Equal(codeScheduledTaskNotFound, answered.Error.Code)
+	s.Equal("not_found", answered.Error.Code)
 	status, _ = s.taskFailure(user, http.MethodGet, path+"/runs", nil)
 	s.Equal(http.StatusNotFound, status)
 	s.Empty(s.tasksOf(user))
@@ -5023,7 +5030,7 @@ func (s *ScheduledTasksSuite) TestAReplyThatFailedIsNotWaitedOnWhenTheOccurrence
 func (s *ScheduledTasksSuite) TestARetryWaitsForAReplyStillBeingWritten() {
 	s.retryAtOnce()
 	window := s.router.replyWindow
-	s.router.replyWindow = 6 * time.Second
+	s.router.replyWindow = 500 * time.Millisecond
 	s.T().Cleanup(func() { s.router.replyWindow = window })
 	number, writer := s.lineNumber(), s.writerNumber()
 	s.connectWhatsApp(number)

@@ -665,7 +665,9 @@ func TestRedactLogTextReadsALongJSONTextInTime(t *testing.T) {
 			require.True(t, json.Valid([]byte(text)))
 			started := time.Now()
 			got := RedactLogText(text)
-			require.Less(t, time.Since(started), 5*time.Second)
+			// 15s leaves headroom for CPU contention when packages run in parallel,
+			// while still failing immediately on any super-linear regression.
+			require.Less(t, time.Since(started), 15*time.Second)
 			require.True(t, json.Valid([]byte(got)))
 		})
 	}

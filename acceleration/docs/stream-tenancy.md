@@ -34,6 +34,7 @@ App mode needs Postgres, a keyring (`ROUTER_AUTH_KEK_V<n>_WRAPPED` with `ROUTER_
 - **What the gateway sends.** Only in proxy mode with `auth.proxy_declares_kind`, which is what lets the router believe it:
   - `X-Stream-Server-Token` and `X-Stream-Server-Token-Key` on every request it vouches for;
   - `X-Stream-Hook-App` on a hook whose signature it checked with the app's secret.
+  - `X-Stream-Organization-KYC` (`verified` or `not-verified`) on every request. Without it the organization is taken as not verified, and every phone number purchase gets 403 `verification_required`.
 - **Pins.** Sessions, calls, phone numbers and call resources record the app they were made in (`stream_app_pk`): NULL is the deployment's app, `-1` an imported row this deployment cannot place, anything else a customer's own app. Reads and later writes follow the pin, never the caller's current app. A pin that can no longer be written parks, and is never delivered elsewhere.
 - **Conversations.** Held in memory by customer and channel id, since a channel id is unique only within one app. One nobody holds finds its app from its session's pin.
 - **Status.** `GET /v1/settings/app` reports the mode, where the app's work is written, its `stream_app_id`, and whether the `agent` channel and call types exist and are safe. The router creates neither.

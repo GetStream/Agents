@@ -21,3 +21,4 @@ dependencyResolutionManagement {
 rootProject.name = "stream-agents-kotlin"
 
 include(":core")
+include(":compose")

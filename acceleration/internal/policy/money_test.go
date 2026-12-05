@@ -46,7 +46,7 @@ const (
 // the suite's own, with its management API. Every test has organizations of its own.
 func (s *PolicySuite) startUsage() {
 	s.service = usagetest.Start(s.T(), usagetest.Options{
-		DSN: usagetest.Database(s.T(), "usage_policy"), ManageKey: "manage-" + uuid.NewString(),
+		DSN: usagetest.Database(s.T(), fmt.Sprintf("usage_policy_%d", s.workerID)), ManageKey: "manage-" + uuid.NewString(),
 		Logger: slog.New(slog.DiscardHandler),
 	})
 	s.service.SetTier(s.T(), usage.Tier{Name: openTier, FailMode: usage.FailOpen})
@@ -308,7 +308,7 @@ func (s *PolicySuite) TestASuspendedOrganizationIsRefusedOutright() {
 
 func (s *PolicySuite) TestAnAppLimitIsMeasuredInTheBackground() {
 	// A store of the test's own, so the hook is on before anything reads through it.
-	db, err := store.Open(os.Getenv("ROUTER_POSTGRES_DSN"))
+	db, err := store.Open(s.dsn)
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = db.Close() })
 	reads := &requestReads{}
@@ -795,7 +795,7 @@ func (s *PolicySuite) TestAnUnackedHoldGoesOnceTheShardSaysItShipped() {
 }
 
 func (s *PolicySuite) TestAShardThatDoesNotAnswerKeepsUnackedHolds() {
-	db, err := store.Open(os.Getenv("ROUTER_POSTGRES_DSN"))
+	db, err := store.Open(s.dsn)
 	s.Require().NoError(err)
 	configs := db
 	enforcer := s.billedOn(configs)
@@ -841,7 +841,7 @@ func (s *PolicySuite) TestBalanceHoldsGoOnTheStandingsWhileLimitsCannotBeRead() 
 // the test's own, which mirrors its windows to the suites' Redis.
 func (s *PolicySuite) counted() (*Enforcer, *usagetest.Service, rueidis.Client) {
 	service := usagetest.Start(s.T(), usagetest.Options{
-		DSN: usagetest.Database(s.T(), "usage_policy_counters"), RedisURL: usagetest.RedisURL(s.T()),
+		DSN: usagetest.Database(s.T(), fmt.Sprintf("usage_policy_counters_%d", s.workerID)), RedisURL: usagetest.RedisURL(s.T()),
 		ManageKey: "manage-" + uuid.NewString(), Logger: slog.New(slog.DiscardHandler),
 	})
 	counters := usagetest.Redis(s.T())
@@ -920,7 +920,7 @@ func (c *cuttable) sever() {
 
 func (s *PolicySuite) TestCountersThatFailAreReadThroughTheService() {
 	service := usagetest.Start(s.T(), usagetest.Options{
-		DSN: usagetest.Database(s.T(), "usage_policy_counters"), RedisURL: usagetest.RedisURL(s.T()),
+		DSN: usagetest.Database(s.T(), fmt.Sprintf("usage_policy_counters_%d", s.workerID)), RedisURL: usagetest.RedisURL(s.T()),
 		ManageKey: "manage-" + uuid.NewString(), Logger: slog.New(slog.DiscardHandler),
 	})
 	redis, counters := s.cuttableRedis()
@@ -1330,7 +1330,7 @@ func (s *PolicySuite) TestAColdStartReadsItsFirstAccountsInBatches() {
 	// Policies cached in Redis, as a router has them, so the admissions reach their first read
 	// of money together rather than as each read of its policies lands.
 	db, err := redisready.Retry(os.Getenv("ROUTER_REDIS_ADDR"), func() (*store.Store, error) {
-		return store.OpenShards(store.Options{DSN: os.Getenv("ROUTER_POSTGRES_DSN"), Redis: store.Redis{Address: os.Getenv("ROUTER_REDIS_ADDR")}})
+		return store.OpenShards(store.Options{DSN: s.dsn, Redis: store.Redis{Address: os.Getenv("ROUTER_REDIS_ADDR")}})
 	})
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = db.Close() })

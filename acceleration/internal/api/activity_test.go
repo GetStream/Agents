@@ -198,7 +198,7 @@ func (s *ActivitySuite) TestARefusalAnOperationReturnedIsCountedWithItsCode() {
 
 	row := s.countedOnce(activity.AreaDashboardReads, store.AuditSourceSDK)
 	s.Equal(int64(1), row.refused)
-	s.Equal(codeAgentConfigNotFound, row.code)
+	s.Equal("not_found", row.code)
 	s.Equal(s.errorCode(payload), row.code)
 }
 
@@ -367,7 +367,7 @@ func (s *ActivitySuite) TestASocketNamingAConfigNobodyHoldsIsCountedWithItsCode(
 
 	row := s.countedOnce(activity.AreaConversations, store.AuditSourceSDK)
 	s.Equal(int64(1), row.refused)
-	s.Equal(codeAgentConfigNotFound, row.code)
+	s.Equal("not_found", row.code)
 }
 
 // Defect: a socket naming a session that is already open counted with the code of a request the

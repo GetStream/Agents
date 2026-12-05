@@ -156,7 +156,7 @@ func (s *CallStatusSuite) TestAPlanFetchIsCountedAsItsCallsPhoneWork() {
 
 	// Twilio takes its plan on the request that places the call, so it has none to fetch: the
 	// fetch is still the app's, refused.
-	s.Require().Equal(http.StatusNotFound, s.unauthenticatedClient.do(http.MethodGet, "/v1/phone/answer/"+token, nil, nil))
+	s.Require().Equal(http.StatusConflict, s.unauthenticatedClient.do(http.MethodGet, "/v1/phone/answer/"+token, nil, nil))
 
 	s.Equal(int64(1), s.countedOnce(activity.AreaPhoneSMS, store.AuditSourceAPI).refused)
 }

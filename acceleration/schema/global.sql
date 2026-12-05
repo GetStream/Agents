@@ -1323,6 +1323,7 @@ TABLE session_index
     shard text NOT NULL
     state text NOT NULL
     stream_app_pk bigint
+    tags jsonb
     team text NOT NULL DEFAULT ''::text
     title text NOT NULL DEFAULT ''::text
     tool_timeout_ms integer

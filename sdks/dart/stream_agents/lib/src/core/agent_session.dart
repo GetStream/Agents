@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:meta/meta.dart';
@@ -8,9 +9,11 @@ import 'agent_event.dart';
 import 'backend.dart';
 import 'command.dart';
 import 'conversation.dart';
+import 'device_watch.dart';
 import 'errors.dart';
 import 'live_value.dart';
 import 'models.dart';
+import 'recovery.dart';
 import 'sessions.dart';
 import 'socket.dart';
 import 'tools.dart';
@@ -28,44 +31,49 @@ typedef CameraPicture = ({Uint8List jpeg, DateTime capturedAt});
 /// Takes `limit` pictures, 1 to 8, for a question the agent took at `at`.
 typedef CameraHandler = Future<List<CameraPicture>> Function(DateTime at, int limit);
 
-/// Whether the socket is carrying the conversation.
-sealed class Connection {
-  const Connection();
+/// How long a dropped socket's waits between attempts to open it again are, and how long a
+/// socket must stay open, or a question be waited on, to count.
+@internal
+final class Reconnection {
+  const Reconnection({
+    this.firstRetry = const Duration(seconds: 1),
+    this.lastRetry = const Duration(seconds: 25),
+    this.steadyAfter = const Duration(seconds: 10),
+    this.askAgainWithin = const Duration(minutes: 5),
+    this.askingAgainLimit = const Duration(seconds: 30),
+  });
 
-  static const notStarted = NotStarted._();
-  static const connected = Connected._();
+  /// The wait before the second attempt; the first is at once. Each wait doubles after it.
+  final Duration firstRetry;
+
+  /// The longest wait between two attempts.
+  final Duration lastRetry;
+
+  /// How long a socket stays open before its drop starts the waits over, at once: one router
+  /// healthcheck interval.
+  final Duration steadyAfter;
+
+  /// How recently a question must have been asked to be asked again once the router says it
+  /// stopped answering it on its way down.
+  final Duration askAgainWithin;
+
+  /// How long closing waits for a question being asked again: as long as a request has to be
+  /// answered.
+  final Duration askingAgainLimit;
 }
 
-/// [AgentSession.start] has not been called.
-final class NotStarted extends Connection {
-  const NotStarted._();
-}
+/// What a dropped socket opens again with: resumable, and with the router's healthchecks.
+const _resumable = {'resumable': 'true', 'healthcheck': 'true'};
 
-/// The socket is open.
-final class Connected extends Connection {
-  const Connected._();
-}
-
-/// The socket has stopped, for good.
-final class Disconnected extends Connection {
-  const Disconnected([this.failure]);
-
-  /// Why, or null for a conversation that ended normally or was closed here.
-  final AgentsException? failure;
-
-  @override
-  bool operator ==(Object other) => other is Disconnected && other.failure == failure;
-
-  @override
-  int get hashCode => failure.hashCode;
-}
+/// The code the router closes a resumable socket with when it goes down.
+const _routerRestarting = 1012;
 
 /// A live conversation, as state a UI can build from.
 ///
-/// The state is two [LiveValue]s, [conversation] and [connection], so a widget rebuilds from
-/// exactly what it shows. They change in one place, the read loop below, and nowhere else.
-/// Tool calls are answered in that loop too, so answering one never depends on anybody
-/// listening to anything.
+/// The state is [LiveValue]s, such as [conversation], [isConnected] and [failure], so a widget
+/// rebuilds from exactly what it shows. They change in one place, the read loop below, and
+/// nowhere else. Tool calls are answered in that loop too, so answering one never depends on
+/// anybody listening to anything.
 final class AgentSession {
   @internal
   AgentSession(
@@ -101,6 +109,11 @@ final class AgentSession {
   @internal
   CameraHandler? camera;
 
+  /// Whether this session was opened to be followed, rather than with `watch: false`, which
+  /// opens no socket: only a followed one has events to listen to.
+  @internal
+  bool get isWatched => _watch;
+
   final Backend _backend;
   final Sessions _sessions;
 
@@ -120,11 +133,14 @@ final class AgentSession {
   Future<void> _changingTools = Future.value();
 
   final _conversation = LiveValueController(const Conversation());
-  final _connection = LiveValueController<Connection>(Connection.notStarted);
+  final _isConnected = LiveValueController(false);
+  final _failure = LiveValueController<AgentsException?>(null);
   final _approvals = LiveValueController<List<ToolApprovalRequest>>(const []);
-  final _toolCalls = LiveValueController<Map<String, ToolCallState>>(const {});
   final Set<_Subscriber> _subscribers = {};
-  final Set<String> _running = {};
+
+  /// The calls running here, by id, each with its cancellation, which the router cancelling
+  /// the call, or the session stopping, completes.
+  final Map<String, Completer<void>> _running = {};
 
   /// The calls the router cancelled, which nothing here answers or runs.
   final Set<String> _cancelled = {};
@@ -146,49 +162,104 @@ final class AgentSession {
   /// and once closed or detached it stays so.
   _Phase _phase = _Phase.idle;
 
+  /// The waits between attempts to open a dropped socket again.
+  @internal
+  Reconnection reconnection = const Reconnection();
+
+  /// The cursor of the last frame read, which a socket opened again carries on after.
+  String _cursor = '';
+
+  /// The question asked through [responses] last, which a socket opened again asks after.
+  _Awaiting? _awaiting;
+
+  /// A question being asked again, which [close] waits for before it stops the session.
+  Future<void>? _askingAgain;
+
+  /// The results of calls answered here that the router has not said it settled, by call id,
+  /// oldest first: sent again on a socket opened again.
+  final Map<String, ToolResultCommand> _kept = {};
+
+  /// Why the socket dropped, while it is opened again: what a command sent meanwhile fails
+  /// with.
+  SocketClosedException? _dropped;
+
+  /// The attempts to open a dropped socket again, while they run.
+  Future<void>? _reconnecting;
+
+  /// Whether the router closed the socket normally, which is how it says it read a close.
+  bool _hungUp = false;
+
+  /// The wait before the next attempt, carried from one drop to the next.
+  Duration _retryWait = Duration.zero;
+
+  /// When the socket followed now opened, by [_clock].
+  Duration? _openedAt;
+  final _clock = Stopwatch()..start();
+  final _random = Random();
+
+  /// Completed once nothing here follows the conversation any more, closed, detached or
+  /// stopped: cuts every wait short.
+  final _released = Completer<void>();
+
+  /// Completed with why the conversation stopped being followed here, once it has.
+  final _stopped = Completer<AgentsException?>();
+
+  /// What the device said of its network and the app, since the watch began.
+  Recovery _recovery = Recovery();
+  DeviceWatch? _deviceWatch;
+
   /// What the router holds this session by, which addresses it and its socket.
   String get id => session.id;
 
   /// The transcript and what the agent is doing.
   LiveValue<Conversation> get conversation => _conversation;
 
-  /// Whether the socket is carrying the conversation, and why it stopped.
-  LiveValue<Connection> get connection => _connection;
+  /// Whether the socket is carrying the conversation: false before [start], while a socket
+  /// that dropped is opened again, when [failure] is still null, and once it stopped.
+  LiveValue<bool> get isConnected => _isConnected;
+
+  /// Why the socket stopped for good, or null. A conversation that ended normally has none,
+  /// and nor does the socket while it is opened again.
+  LiveValue<AgentsException?> get failure => _failure;
 
   /// Calls of tools that ask first, waiting for the person to answer with [decide], oldest
   /// first.
   LiveValue<List<ToolApprovalRequest>> get approvals => _approvals;
 
-  /// Every tool call of the session by its id, as it was last reported: running, waiting for a
-  /// person's approval, or how it ended, whichever process runs it. Finished calls stay.
-  LiveValue<Map<String, ToolCallState>> get toolCalls => _toolCalls;
-
-  /// The calls one agent turn made, in the order they started: the ones to show under that
-  /// turn's message. Build it from [toolCalls]' stream to redraw as they change.
-  List<ToolCallState> toolCallsForTurn(String turnId) => [
-    for (final call in _toolCalls.value.values)
-      if (call.turnId == turnId) call,
-  ];
-
   List<Turn> get turns => _conversation.value.turns;
   ConversationState get state => _conversation.value.state;
-  bool get isConnected => _connection.value is Connected;
 
-  /// Why the socket stopped, or null. A conversation that ended normally has none.
-  AgentsException? get failure => switch (_connection.value) {
-    Disconnected(:final failure) => failure,
-    _ => null,
-  };
+  /// Completes with why this stopped following the conversation, once it has: null for a
+  /// session that ended, was closed or was let go of, or the failure of a socket that stopped
+  /// for good. A `left` event is not this: the router sends one whenever the agent moves between
+  /// a call and writing, and the socket stays open.
+  @internal
+  Future<AgentsException?> get stopped => _stopped.future;
+
+  /// Whether this stopped following the conversation, as [stopped] says once it has.
+  @internal
+  bool get hasStopped => _stopped.isCompleted;
 
   /// Opens the socket and starts following the conversation. Calling it again, even while it
   /// is opening, opens nothing more, and after [close] it opens nothing at all.
   ///
-  /// Throws a [TransportException] when the socket cannot be opened, and a [StateError] for a
-  /// session opened with `watch: false`. A socket that never opened, such as one the router
+  /// Throws a [TransportException] when the socket cannot be opened, a [StateError] for a
+  /// session opened with `watch: false`, and a [ConfigurationException] for a session whose id
+  /// is empty, `.` or `..`. A socket that never opened, such as one the router
   /// refused, leaves the conversation as it was, so calling this again tries again. A refused
   /// socket is dialled once more with a fresh token before this throws, since an expired token
-  /// is the likeliest reason for it. One that stopped once open is not opened again: nothing
-  /// resumes where it left off, so attach to the session again instead.
+  /// is the likeliest reason for it.
+  ///
+  /// A socket that drops once open is opened again by itself, carrying on after the last event
+  /// it read, one gone quiet included: it asks for the router's healthchecks, and once one has
+  /// come, three of their intervals with nothing read is a lost connection. It is tried, as
+  /// [isConnected] shows, until it opens, the router refuses it for good, which [failure] says,
+  /// or the session is closed or let go of. No attempt is made while the device has no network
+  /// or the app is in the background, unless a call keeps it running, and the first after
+  /// either comes back is at once. One closed normally is the session ending, and is not. A
+  /// call's socket is not opened again once the router closes it on its way down, which
+  /// [failure] says, nor once the call ended while it was away: each attempt looks the session
+  /// up first. Whether a session is on a call is decided as its socket first opens.
   Future<void> start() {
     _watched();
     return _starting ??= _start();
@@ -200,15 +271,24 @@ final class AgentSession {
       return;
     }
     _phase = _Phase.connecting;
+    // Before the socket opens, so a change of user while it opens lets go of it too.
+    _backend.following(this, detach);
+    // Whether it is on a call is decided now: a text session moved onto one later keeps the
+    // rules of one in writing, as its conversation outlives the call.
+    final call = _onCall;
+    // Watched from before the socket opens, so nothing the device says meanwhile is missed.
+    _watchDevice();
     final Stream<AgentEvent>? events;
     try {
-      events = await _open();
+      events = await _open(() => _phase == _Phase.connecting, _resumable);
     } on Object {
       // Nothing was opened, so starting again may work.
       _starting = null;
       if (_phase == _Phase.connecting) {
         _phase = _Phase.idle;
         _socket = null;
+        _unwatchDevice();
+        _backend.left(this);
       }
       rethrow;
     }
@@ -219,22 +299,45 @@ final class AgentSession {
       await _socket?.close();
       return;
     }
-    _phase = _Phase.connected;
-    _connection.value = Connection.connected;
-    _pump = events.listen(
-      _apply,
-      onError: (Object error) =>
-          _stopped(error is AgentsException ? error : TransportException(error)),
-      onDone: () => _stopped(null),
-    );
+    _connected(events, call: call, reconnected: false);
   }
 
-  /// Opens the socket, or returns null when the session was closed or detached while its
-  /// token was fetched.
+  /// Follows [events], the socket just opened, as the one carrying the conversation.
+  void _connected(Stream<AgentEvent> events, {required bool call, required bool reconnected}) {
+    _phase = _Phase.connected;
+    _dropped = null;
+    _isConnected.value = true;
+    _openedAt = _clock.elapsed;
+    final socket = _socket;
+    late final StreamSubscription<AgentEvent> pump;
+    // A socket's events end with its failure, then are done: the done says nothing more.
+    var failed = false;
+    pump = _pump = events.listen(
+      (event) => _read(event, pump, reconnected: reconnected),
+      onError: (Object error) {
+        failed = true;
+        _dropping(socket, error, call: call);
+      },
+      onDone: () {
+        if (!failed && identical(_socket, socket)) {
+          _hungUp = true;
+          _stopFollowing(null);
+        }
+      },
+    );
+    _letGoIfAway();
+  }
+
+  /// Opens the socket with [query], or returns null when [current] says the session was closed,
+  /// detached or stopped while its token was fetched.
   ///
   /// A refused upgrade is dialled once more, unless the session was closed meanwhile, with the
   /// token it sent dropped so a fresh one is asked for. A second refusal is not the token's age.
-  Future<Stream<AgentEvent>?> _open({bool redialled = false}) async {
+  Future<Stream<AgentEvent>?> _open(
+    bool Function() current,
+    Map<String, String> query, {
+    bool redialled = false,
+  }) async {
     // Read before the token is: a refusal is dialled again only while they are still the one
     // set.
     final sentFor = _backend.user?.id;
@@ -242,8 +345,9 @@ final class AgentSession {
       // Decisions arrive several times a second and are for somebody watching a call, not
       // for an app holding one.
       'decisions': 'false',
+      ...query,
     });
-    if (_phase != _Phase.connecting) {
+    if (!current()) {
       return null;
     }
     final socket = _socket = SessionSocket(uri);
@@ -253,14 +357,243 @@ final class AgentSession {
       final sent = {'Authorization': 'Bearer ${uri.queryParameters['token']}'};
       if (redialled ||
           error.cause is! RefusedUpgrade ||
-          _phase != _Phase.connecting ||
+          !current() ||
           !expireBackendToken(_backend, sent, sentFor: sentFor)) {
         rethrow;
       }
       // Commands sent while the fresh token is asked for are refused as before a start.
       _socket = null;
-      return _open(redialled: true);
+      return _open(current, query, redialled: true);
     }
+  }
+
+  /// Takes one event of the socket carrying the conversation. The `resumed` a first socket
+  /// starts with only says where its frames start, so it is not handed on; a reconnected one's
+  /// says what the socket missed.
+  void _read(AgentEvent event, StreamSubscription<AgentEvent> pump, {required bool reconnected}) {
+    final resumed = event.kind == AgentEventKind.resumed;
+    final missedSome = event['complete'] == false;
+    // A reconnected socket's `resumed` names the newest frame, and the ones the socket missed
+    // follow it: its cursor is taken only when they are not coming, so a drop before they are
+    // read asks for them again.
+    if (event['cursor'] case final String at
+        when at.isNotEmpty && (!resumed || !reconnected || missedSome)) {
+      _cursor = at;
+    }
+    if (resumed && !reconnected) {
+      return;
+    }
+    _apply(event);
+    // Before the frames after it, which answer the question if it is asked.
+    if (resumed && missedSome) {
+      if (_askAgain(event) case final asking?) {
+        pump.pause(asking);
+      }
+    }
+  }
+
+  /// Opens the socket again after [error] dropped it, unless it ends the conversation: a
+  /// close the router meant, one this SDK cannot carry on from, or a call's socket the router
+  /// closed on its way down, which took the call with it, where a watch on the next router would
+  /// carry the conversation on in writing.
+  void _dropping(SessionSocket? socket, Object error, {required bool call}) {
+    if (!identical(_socket, socket)) {
+      return;
+    }
+    // Being closed here, which says nothing went wrong.
+    if (_phase == _Phase.closing) {
+      _stopFollowing(null);
+      return;
+    }
+    if (_phase == _Phase.connected &&
+        error is SocketClosedException &&
+        !(call && error.code == _routerRestarting)) {
+      _dropped = error;
+      _reconnecting = _reconnect(call: call);
+      return;
+    }
+    _stopFollowing(AgentsException.reporting(error));
+  }
+
+  /// Opens the socket again after the last frame read, now that it dropped without the session
+  /// ending, until it opens, the router refuses it for good, which stops following the
+  /// conversation, or the session is closed or let go of.
+  ///
+  /// The package cannot read why an upgrade was refused, so a refusal, once dialled again with a
+  /// fresh token, is followed by a look at the session: the router answering that with a 4xx
+  /// other than 429, or saying the session ended, is for good; anything else is tried again. A
+  /// rate limit, a 5xx or no answer at all are tried again. The waits between attempts grow from
+  /// [Reconnection.firstRetry] to [Reconnection.lastRetry], each cut to a random point in its
+  /// second half, and carry on from one drop to the next: only a socket that stayed open
+  /// [Reconnection.steadyAfter] starts them over, with the first attempt at once. No attempt is
+  /// made while the device has no network or the app is in the background, unless a call keeps
+  /// it running, and either coming back cuts the wait short.
+  ///
+  /// Meanwhile nothing is let go: readers of [events] keep reading, calls waiting for the person
+  /// keep waiting, and tools running keep running, what they return sent once it is back. Every
+  /// result the router has not said it settled is sent again on the socket that opens. An error
+  /// from the app's token provider that is not an [Exception] stops following the session.
+  Future<void> _reconnect({required bool call}) async {
+    _phase = _Phase.reconnecting;
+    _isConnected.value = false;
+    bool current() => _phase == _Phase.reconnecting;
+    // A socket that stayed open a while was working, so this starts over from no failures, at
+    // once. One dropped soon after it opened is one more failure, and waits longer.
+    final openedAt = _openedAt;
+    if (openedAt == null || _clock.elapsed - openedAt >= reconnection.steadyAfter) {
+      _retryWait = Duration.zero;
+    }
+    while (current()) {
+      // Somewhere in the second half of the wait, so phones a restart dropped together don't
+      // all ask again at the same moment.
+      await _recovery.pause(_retryWait * (0.5 + _random.nextDouble() / 2), _released.future);
+      // None while the network is gone or the app is in the background, unless a call keeps it
+      // running: the first after either is back is at once.
+      await _recovery.untilMayTry(() => _onCall, _released.future);
+      if (!current()) return;
+      final doubled = _retryWait * 2;
+      _retryWait = doubled < reconnection.firstRetry
+          ? reconnection.firstRetry
+          : doubled > reconnection.lastRetry
+          ? reconnection.lastRetry
+          : doubled;
+      // A call that ended while its socket was away, as when the agent left it, is followed no
+      // further: a watch would carry the conversation on in writing.
+      if (call && !await _stillGoing()) return;
+      if (!current()) return;
+      final Stream<AgentEvent>? events;
+      try {
+        events = await _open(current, _resuming());
+      } on TransportException catch (error) {
+        if (error.cause is RefusedUpgrade && !await _stillGoing()) return;
+        continue;
+      } on ConfigurationException catch (error) {
+        // Nobody to act for any more, as after signing out: no attempt would get through.
+        _gaveUp(error);
+        return;
+      } on Exception {
+        // No token to be had, such as with no network: tried again.
+        continue;
+      } on Object catch (error) {
+        // An error, rather than an exception, from the app's token provider is a mistake no
+        // later attempt gets past.
+        _gaveUp(AgentsException.reporting(error));
+        return;
+      }
+      if (events == null) return;
+      if (!current()) {
+        await _socket?.close();
+        return;
+      }
+      final again = [..._kept.values];
+      _connected(events, call: call, reconnected: true);
+      again.forEach(_send);
+      return;
+    }
+  }
+
+  /// Looks the session up, and says whether to go on trying: not when the router refuses the
+  /// look-up for good, nor when the session ended, both of which stop following it.
+  Future<bool> _stillGoing() async {
+    final Session now;
+    try {
+      now = await _sessions.get(id);
+    } on RouterException catch (error) {
+      // Who is asking or what the session is, which the router would say again.
+      if (error.status >= 400 && error.status < 500 && error.status != 429) {
+        _gaveUp(error);
+        return false;
+      }
+      return true;
+    } on ConfigurationException catch (error) {
+      _gaveUp(error);
+      return false;
+    } on Exception {
+      return true;
+    } on Object catch (error) {
+      // An error from the app's token provider, which no later look-up gets past.
+      _gaveUp(AgentsException.reporting(error));
+      return false;
+    }
+    if (now.state == SessionState.ended) {
+      if (_phase == _Phase.reconnecting) _stopFollowing(null);
+      return false;
+    }
+    return true;
+  }
+
+  /// Stops following the conversation over [error], unless it was closed or let go of
+  /// meanwhile.
+  void _gaveUp(AgentsException error) {
+    if (_phase == _Phase.reconnecting) _stopFollowing(error);
+  }
+
+  /// What the socket is opened again with: after the last frame read, asking after the question
+  /// waited on.
+  Map<String, String> _resuming() => {
+    ..._resumable,
+    if (_cursor.isNotEmpty) 'cursor': _cursor,
+    if (_awaiting case final awaiting?) 'request_id': awaiting.requestId,
+  };
+
+  /// Whether the session is on a call now, which keeps the app running in the background.
+  bool get _onCall => session.callId.isNotEmpty;
+
+  /// Watches the device's network and the app's state for this session, from before the socket
+  /// opens.
+  void _watchDevice() {
+    if (_deviceWatch != null) return;
+    // Afresh for each watch: what an earlier one heard, such as the app going away, may have
+    // changed unheard since.
+    _recovery = Recovery();
+    final watch = _deviceWatch = DeviceWatch(_recovery, onCall: () => _onCall, lost: _lost);
+    watch.start();
+  }
+
+  void _unwatchDevice() {
+    _deviceWatch?.stop();
+    _deviceWatch = null;
+  }
+
+  /// Lets the socket go as lost, as the device's network or the app's state says it can carry
+  /// nothing more, so that it is opened again once one could get through. Only a socket
+  /// carrying the conversation now: one being opened is left to that.
+  void _lost(String reason) {
+    if (_phase == _Phase.connected) _socket?.drop(reason);
+  }
+
+  /// Lets go of a socket that just opened when the app went to the background while it was
+  /// opening and its grace period there is over: nothing would read it. It is opened again once
+  /// the app is back.
+  void _letGoIfAway() {
+    if (_recovery.letsGoOnOpening(onCall: _onCall)) _lost('the app is in the background');
+  }
+
+  /// Asks the question waited on once more when [resumed] says the router stopped answering it
+  /// on its way down, which it never answers again, under a request id of its own, and returns
+  /// the asking. Asked once: one interrupted again is left as the router left it, and so is one
+  /// asked too long ago to be waited on still. [conversation] does not show it again; a
+  /// conversation kept in Stream Chat shows the person's message once more, as the router writes
+  /// one for each request.
+  Future<void>? _askAgain(AgentEvent resumed) {
+    final receipt = resumed['command'];
+    final waited = _awaiting;
+    final again = waited?.again;
+    if (receipt is! Map ||
+        waited == null ||
+        again == null ||
+        receipt['state'] != 'interrupted' ||
+        receipt['request_id'] != waited.requestId ||
+        DateTime.now().difference(waited.at) >= reconnection.askAgainWithin ||
+        _phase != _Phase.connected) {
+      return null;
+    }
+    final (:requestId, :sent) = again();
+    _awaiting = (requestId: requestId, at: DateTime.now(), again: null);
+    // Asked on nobody's behalf, so nobody to throw to: if it fails, the reply stays as the
+    // router left it, interrupted, which the transcript shows.
+    final asking = _askingAgain = sent.then((_) {}, onError: (Object _) {});
+    return asking.whenComplete(() => _askingAgain = null);
   }
 
   /// Everything the conversation did from now on, until it ends.
@@ -276,7 +609,7 @@ final class AgentSession {
   Stream<AgentEvent> _events({AgentEventKind? kind}) {
     _watched();
     final subscriber = _Subscriber(kind: kind);
-    if (_connection.value is Disconnected) {
+    if (_stopped.isCompleted) {
       subscriber.controller.close();
       return subscriber.controller.stream;
     }
@@ -296,23 +629,13 @@ final class AgentSession {
   StreamSubscription<AgentEvent> on(AgentEventKind kind, void Function(AgentEvent event) handler) =>
       _events(kind: kind).listen(handler);
 
-  /// Speaks this without going through the model.
-  ///
-  /// [interrupt] stops what the agent is saying first, rather than waiting for it to finish.
-  void say(String text, {bool interrupt = false}) {
-    final socket = _held();
-    if (interrupt) {
-      socket.send(const InterruptCommand());
-    }
-    socket.send(SayCommand(text));
-  }
-
   /// Abandons the reply in flight.
   ///
   /// With [requestId], the `request_id` a reply answers (as `command_accepted` and its tool
   /// calls carry it), only that reply is abandoned and the router reports `command_stopped`.
   /// An id the router does not know, or any id on a conversation that keeps no commands,
-  /// comes back as an `error` event.
+  /// comes back as an `error` event. While a socket that dropped is opened again, this throws the
+  /// [SocketClosedException] it dropped with.
   void interrupt({String requestId = ''}) => _held().send(InterruptCommand(requestId: requestId));
 
   /// Answers a call waiting in [approvals].
@@ -321,7 +644,8 @@ final class AgentSession {
   /// runs: the model is told the person declined, and the call's step shows [summary]. A call
   /// that is not waiting is left alone, so answering twice does nothing; one the conversation
   /// shows waiting that this session was never asked is answered with [decideShown]. If the
-  /// answer cannot be sent, the call goes on waiting.
+  /// answer cannot be sent, such as while a socket that dropped is opened again, this throws the
+  /// [SocketClosedException] it dropped with and the call goes on waiting.
   void decide(String toolCallId, {required bool allowed, String summary = ''}) {
     final waiting = _approvals.value;
     final index = waiting.indexWhere((request) => request.id == toolCallId);
@@ -344,7 +668,7 @@ final class AgentSession {
     if (allowed) {
       _run(call, request._tool);
     } else {
-      _held().send(
+      _deliver(
         ToolResultCommand(
           call.id,
           error: 'The person declined this call.',
@@ -375,26 +699,26 @@ final class AgentSession {
   /// takes it only from a reply the agent wrote, still waiting and asking this user: anybody in
   /// the channel can post a card, and an allowed call runs with the arguments it shows. A call
   /// written by anybody but the agent, [Session.agentId], or waiting for another user than
-  /// [Backend.user] is refused with an [ArgumentError], and nothing is sent or run. On a
-  /// session that names no agent no reply is the agent's, so every call is refused there, with
-  /// a [StateError].
+  /// [Backend.user] is refused with a [ConfigurationException], and nothing is sent or run. On
+  /// a session that names no agent no reply is the agent's, so every call is refused there, in
+  /// the same way.
   void decideShown(ShownToolCall call, {required bool allowed, String summary = ''}) {
     if (session.agentId.isEmpty) {
-      throw StateError(
+      throw const ConfigurationException(
         'this session names no agent, so no tool call shown in the conversation is known to be '
         'the agent\'s',
       );
     }
     if (call.writtenBy != session.agentId) {
-      throw ArgumentError(
+      throw ConfigurationException(
         'tool call ${call.id} is shown on a message ${call.writtenBy} wrote, not on the agent\'s '
         'reply: only the agent asks for a tool',
       );
     }
     if (call.targetUserId.isNotEmpty && call.targetUserId != _backend.user?.id) {
-      throw ArgumentError(
+      throw ConfigurationException(
         'tool call ${call.id} waits for ${call.targetUserId}, whose it is to answer, not '
-        '${_backend.user?.id}',
+        '${_backend.user?.id ?? 'no user'}',
       );
     }
     final socket = _held();
@@ -416,7 +740,7 @@ final class AgentSession {
     );
     _answered.add(call.id);
     if (!allowed) {
-      socket.send(
+      _deliver(
         ToolResultCommand(
           call.id,
           error: 'The person declined this call.',
@@ -539,38 +863,26 @@ final class AgentSession {
   /// Unpins this conversation, and returns [session] as it now is.
   Future<Session> unpin() => update(pinned: false);
 
-  /// Continues this conversation as a new session, leaving this one as it was.
+  /// Continues this conversation as a new session held in writing, leaving this one as it was.
   ///
-  /// The fork keeps this session's tools as they are now, those added since it opened and not
-  /// those removed, as the router gives it them: they are here in this process, and a
-  /// conversation continued without them would offer the model tools it cannot run. One whose
-  /// adding or removing got no answer that settles it is unsettled in the fork too, so the
-  /// fork's own next change of it settles it. It is returned unstarted.
-  ///
-  /// It waits for a change of tools under way, so the router and the fork are given the same
-  /// ones, and that change waits for the reply in progress and every call it made. So do not
-  /// wait for this from inside one of this session's tools while its tools are changing: it
-  /// waits for that call.
-  Future<AgentSession> fork([ForkOptions options = const ForkOptions()]) => _oneAtATime(
-    () async => AgentSession(
-      await _sessions.fork(id, options),
-      backend: _backend,
-      sessions: _sessions,
-      tools: _tools.values.toList(),
-      watch: _watch,
-    ).._unsettled.addAll(_unsettled),
-  );
+  /// The router offers the fork the tools this session has now, but nothing here answers their
+  /// calls until the fork is followed with [Sessions.attach], passing those tools. Forking an
+  /// incognito session is refused, since nothing was recorded to fork from.
+  Future<Session> fork([ForkOptions options = const ForkOptions()]) => _sessions.fork(id, options);
 
   /// Stops the session and closes the socket. Safe to call more than once, and while
   /// [start] is still opening it.
   ///
   /// Over an open socket, the router is asked to stop and given up to 5 seconds to hang up
   /// before this side closes: a socket closed straight after the frame can lose it behind a
-  /// proxy, leaving the agent running with nobody on it. Any other session, one never
-  /// connected, whose socket closed or whose router did not hang up in time, is stopped with a
-  /// request instead, once an opening still under way is over. The opening is waited for up to
-  /// 15 seconds and the request up to 30, the app's token provider included, so a provider that
-  /// never answers cannot keep this from returning.
+  /// proxy, and one whose network went without a word never delivers it, leaving the agent
+  /// running with nobody on it. Any other session, one never connected, being opened again,
+  /// whose socket closed or whose router did not hang up in time, is stopped with a request
+  /// instead, once an opening still under way is over. The opening is waited for up to 15
+  /// seconds and the request up to 30, the app's token provider included, so a provider that
+  /// never answers cannot keep this from returning. A question being asked again, once the
+  /// router said it stopped answering it on its way down, is over first, since the router
+  /// carries an ended conversation on when it is asked something.
   ///
   /// Telling the router is a best effort: offline or refused, this still lets go of everything
   /// here and returns, and the router ends the session on its own timeout.
@@ -579,15 +891,21 @@ final class AgentSession {
   Future<void> close() => _closing ??= _close();
 
   Future<void> _close() async {
+    final was = _phase;
     _phase = _Phase.closing;
+    _cancelRunning();
+    await _askingAgain?.timeout(reconnection.askingAgainLimit, onTimeout: () {});
+    // Reading waits for a question being asked again; closing reads on, to hear the router hang up.
+    if (_pump case final pump? when pump.isPaused) pump.resume();
     final socket = _socket;
     var told = false;
-    if (isConnected && socket != null) {
+    if (was == _Phase.connected && socket != null) {
       try {
         socket.send(const CloseCommand());
-        // Only a router that hung up is known to have read the frame.
-        told = await _connection.stream
-            .any((connection) => connection is Disconnected)
+        // Only a router that hung up is known to have read the frame: a socket that dropped
+        // meanwhile may have lost it.
+        told = await _stopped.future
+            .then((_) => _hungUp)
             .timeout(_routerHangsUp, onTimeout: () => false);
       } on SocketClosedException {
         // Gone before the frame left, so only a request reaches the router.
@@ -599,10 +917,13 @@ final class AgentSession {
     if (told) {
       return;
     }
-    // An opening still under way is over before the stop, so it cannot start the conversation
-    // again after it. An opening still waiting for its token when closed opens nothing, and
-    // one past it gives up on the socket within these 15 seconds.
-    await _starting?.then((_) {}, onError: (_) {}).timeout(_opening, onTimeout: () {});
+    // An opening still under way, the first or one after a drop, is over before the stop, so it
+    // cannot start the conversation again after it. An opening still waiting for its token when
+    // closed opens nothing, and one past it gives up on the socket within these 15 seconds.
+    await Future.wait([
+      for (final opening in [_starting, _reconnecting])
+        if (opening != null) opening.then((_) {}, onError: (_) {}),
+    ]).timeout(_opening, onTimeout: () => const []);
     await _stopQuietly().timeout(_stopping, onTimeout: () {});
   }
 
@@ -621,13 +942,24 @@ final class AgentSession {
     await _sessions.delete(id);
     // Deleting it stopped it, so closing it afterwards has nothing to tell the router.
     _closing ??= Future<void>.value();
+    _phase = _Phase.closing;
     await _hangUp();
   }
 
   Future<void> _hangUp() async {
+    _cancelRunning();
+    _release();
     await _socket?.close();
     await _pump?.cancel();
-    _stopped(null);
+    _stopFollowing(null);
+  }
+
+  /// Cuts every wait short and stops watching the device: nothing here follows the
+  /// conversation any more.
+  void _release() {
+    if (!_released.isCompleted) _released.complete();
+    _unwatchDevice();
+    _backend.left(this);
   }
 
   /// [_stop] for a session nothing here follows any more: a failure is dropped, since there is
@@ -644,7 +976,7 @@ final class AgentSession {
   /// Stops the session on the router, which may have stopped it already.
   Future<void> _stop() async {
     try {
-      await _sessions.stop(id);
+      await _sessions.close(id);
     } on RouterException catch (error) {
       if (error.status != 404) {
         rethrow;
@@ -675,9 +1007,8 @@ final class AgentSession {
     _unsettled.remove(name);
   }
 
-  /// Runs one change of tools at a time, in the order they were asked for, and a fork between
-  /// them, so the fork is given the tools the router gives it. A handler is put in place
-  /// before the router is asked and taken back when it refuses, so two changes interleaved
+  /// Runs one change of tools at a time, in the order they were asked for. A handler is put in
+  /// place before the router is asked and taken back when it refuses, so two changes interleaved
   /// across their requests could take back what the other put in place.
   Future<T> _oneAtATime<T>(Future<T> Function() change) {
     final changed = _changingTools.then((_) => change());
@@ -686,10 +1017,11 @@ final class AgentSession {
     return changed;
   }
 
-  void Function() _asked(String text) {
+  void Function() _asked(String text, String requestId, AskAgain again) {
     final asked = _conversation.value.said(text.trim());
     final id = asked.turns.last.id;
     _conversation.value = asked;
+    _awaiting = (requestId: requestId, at: DateTime.now(), again: again);
     return () => _conversation.value = _conversation.value.withoutTurn(id);
   }
 
@@ -703,8 +1035,13 @@ final class AgentSession {
     }
   }
 
+  /// The socket carrying the conversation. While a socket that dropped is opened again, a
+  /// command fails with why it went, as one sent on it would.
   SessionSocket _held() {
     _watched();
+    if (_phase == _Phase.reconnecting) {
+      throw _dropped ?? const SocketClosedException(0, 'the socket is not open');
+    }
     final socket = _socket;
     if (socket == null) {
       throw StateError(
@@ -716,17 +1053,28 @@ final class AgentSession {
   }
 
   void _apply(AgentEvent event) {
-    _conversation.value = _conversation.value.apply(event);
-    if (event.toolCallState case final call?) {
-      _toolCalls.value = {..._toolCalls.value, call.id: call};
+    if (event.kind == AgentEventKind.resumed && event['complete'] == false) {
+      // The router may have restarted, and then has none of the calls these ask about: allowing
+      // one would run it for nothing. The ones it still waits on it asks about again after this,
+      // and they wait here again. Nor would it take a result sent again: those resent on opening
+      // are answered `tool_result_ignored`, and none is kept for the next drop.
+      _approvals.value = const [];
+      _kept.clear();
     }
+    _conversation.value = _conversation.value.apply(event);
     switch (event.kind) {
       case AgentEventKind.toolCall:
         _answer(event.toolCall!);
+      case AgentEventKind.toolCallFinished:
+        if (event.toolCallState case final call?) _kept.remove(call.id);
+      case AgentEventKind.toolRan:
+        _kept.remove(event['tool_call_id']);
       case AgentEventKind.toolCancel:
         final id = event['id'];
         if (id is String) {
           _cancelled.add(id);
+          _running.remove(id)?.complete();
+          _kept.remove(id);
         }
         _approvals.value = [
           for (final request in _approvals.value)
@@ -781,7 +1129,7 @@ final class AgentSession {
     // question back in front of the person, and running it again would do what it does twice.
     if (!allowed &&
         (_answered.contains(call.id) ||
-            _running.contains(call.id) ||
+            _running.containsKey(call.id) ||
             _approvals.value.any((request) => request.id == call.id))) {
       return;
     }
@@ -846,12 +1194,17 @@ final class AgentSession {
 
   /// Runs a tool and sends back what it returned.
   ///
-  /// A tool that throws is answered with the error: the model is waiting, and can only say
-  /// something useful about a tool that did not work if it is told so.
+  /// A tool that throws is answered with its error's message: the model is waiting, and can
+  /// only say something useful about a tool that did not work if it is told so.
   void _run(ToolCall call, AgentTool tool) {
     // Answered by this session from here on, also once it has finished and left `_running`:
     // the same call sent again afterwards is not run again.
     _answered.add(call.id);
+    // Cancelled while the person's answer to it was on its way, or asked for as the session
+    // closes: nothing could send what it returns.
+    if (_cancelled.contains(call.id) || _phase == _Phase.closing || _phase == _Phase.closed) {
+      return;
+    }
     _reply(call, () async {
       try {
         final output = await tool.run(call.argumentValues);
@@ -865,7 +1218,7 @@ final class AgentSession {
       } catch (error) {
         return ToolResultCommand(
           call.id,
-          error: '$error',
+          error: toolFailure(error),
           requestId: call.requestId,
           turnId: call.turnId,
         );
@@ -873,33 +1226,81 @@ final class AgentSession {
     });
   }
 
-  /// Sends back the result [answer] comes to for [call], unless the router cancelled the call
-  /// or the conversation ended meanwhile.
+  /// Sends back the result [answer] comes to for [call], unless the call was cancelled or the
+  /// conversation ended meanwhile.
   ///
   /// On its own, not awaited, so a slow answer holds up neither the transcript nor the
-  /// `tool_cancel` that might be on its way for it. [answer] does not throw.
+  /// `tool_cancel` that might be on its way for it. [answer] runs as the call, so
+  /// `AgentTool.cancelled` tells it when the call is cancelled. [answer] does not throw.
   void _reply(ToolCall call, Future<ToolResultCommand> Function() answer) {
-    _running.add(call.id);
+    final cancellation = Completer<void>();
+    _running[call.id] = cancellation;
     unawaited(() async {
-      final result = await answer();
-      _running.remove(call.id);
-      if (_cancelled.contains(call.id) || !isConnected) {
+      final result = await runCall(cancellation, answer);
+      if (_running[call.id] == cancellation) {
+        _running.remove(call.id);
+      }
+      if (cancellation.isCompleted || _cancelled.contains(call.id)) {
         return;
       }
-      try {
-        _socket?.send(result);
-      } on SocketClosedException {
-        // The conversation ended while answering; there is nobody left to tell.
-      }
+      _deliver(result);
     }());
   }
 
-  void _stopped(AgentsException? failure) {
-    _phase = _Phase.closed;
-    if (_connection.value is Disconnected) {
+  /// Cancels every call running here: nothing could send what they return.
+  void _cancelRunning() {
+    for (final cancellation in _running.values) {
+      cancellation.complete();
+    }
+    _running.clear();
+  }
+
+  /// Sends a call's result, and keeps it until the router says the call settled: sent while the
+  /// socket is opened again, or on one that was dropping, it goes on the socket that carries
+  /// on. Once the conversation stopped being followed here there is nobody left to tell.
+  void _deliver(ToolResultCommand result) {
+    // Closing, the router may still read it until it hangs up.
+    if (_phase == _Phase.closing) {
+      return _send(result);
+    }
+    if (_phase != _Phase.connected && _phase != _Phase.reconnecting) {
       return;
     }
-    _connection.value = Disconnected(failure);
+    _kept
+      ..remove(result.toolCallId)
+      ..[result.toolCallId] = result;
+    if (_kept.length > _bufferedEvents) {
+      _kept.remove(_kept.keys.first);
+    }
+    // Sent with the others kept once the socket carries on.
+    if (_phase == _Phase.connected) {
+      _send(result);
+    }
+  }
+
+  /// Sends a kept result on the socket as it is now. Not sent, it goes on the socket that
+  /// carries on.
+  void _send(ToolResultCommand result) {
+    try {
+      _socket?.send(result);
+    } on SocketClosedException {
+      // Not sent, which the socket's own end says more of.
+    }
+  }
+
+  /// Stops following the conversation, over [failure] or without one: for good, unlike a drop
+  /// the socket is opened again after.
+  void _stopFollowing(AgentsException? failure) {
+    _phase = _Phase.closed;
+    _release();
+    if (_stopped.isCompleted) {
+      return;
+    }
+    _stopped.complete(failure);
+    _cancelRunning();
+    _kept.clear();
+    _failure.value = failure;
+    _isConnected.value = false;
     _conversation.value = _conversation.value.withState(ConversationState.ended);
     for (final subscriber in _subscribers) {
       subscriber.controller.close();
@@ -907,13 +1308,17 @@ final class AgentSession {
     _subscribers.clear();
     _approvals.value = const [];
     _conversation.close();
-    _connection.close();
+    _isConnected.close();
+    _failure.close();
     _approvals.close();
-    _toolCalls.close();
   }
 }
 
-enum _Phase { idle, connecting, connected, closing, closed }
+enum _Phase { idle, connecting, connected, reconnecting, closing, closed }
+
+/// The question asked through [AgentSession.responses] last: its request id, when it was asked,
+/// and how to ask it once more, which is null once it was.
+typedef _Awaiting = ({String requestId, DateTime at, AskAgain? again});
 
 /// The tool the router asks for frames with. Answered by the session, never offered to the
 /// model as one of the app's tools.

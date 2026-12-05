@@ -1585,7 +1585,7 @@ describe("Session", () => {
       const [session, connection] = await opened(own());
       let held = true;
       router.serve("POST", TOOLS, () => (held ? refusal(409, "conflict") : ((held = true), { status: 204 })));
-      router.serve("DELETE", `${TOOLS}/reserve_table`, () => (held ? ((held = false), { status: 204 }) : refusal(404, "tool_not_found")));
+      router.serve("DELETE", `${TOOLS}/reserve_table`, () => (held ? ((held = false), { status: 204 }) : refusal(404, "not_found")));
 
       await session.addTools(reserving("Reserved"));
 
@@ -1610,7 +1610,7 @@ describe("Session", () => {
       });
       for (const name of ["reserve_table", "calendar"]) {
         router.serve("DELETE", `${TOOLS}/${name}`, () =>
-          callers.delete(name) && offered.delete(name) ? { status: 204 } : refusal(404, "tool_not_found"),
+          callers.delete(name) && offered.delete(name) ? { status: 204 } : refusal(404, "not_found"),
         );
       }
       const batch = reserving("Reserved").register({ name: "calendar", description: "Read the calendar", run: () => "free" });
@@ -1627,7 +1627,7 @@ describe("Session", () => {
     it("still refuses a name the session offers from elsewhere, which the caller cannot withdraw", async () => {
       const [session, connection] = await opened(own());
       router.serve("POST", TOOLS, refusal(409, "conflict"));
-      router.serve("DELETE", `${TOOLS}/reserve_table`, refusal(404, "tool_not_found"));
+      router.serve("DELETE", `${TOOLS}/reserve_table`, refusal(404, "not_found"));
 
       await assert.rejects(session.addTools(reserving("Reserved")), (cause: unknown) =>
         cause instanceof RouterError && cause.status === 409,
@@ -1641,7 +1641,7 @@ describe("Session", () => {
     it("keeps running a function whose adding got no answer, and withdraws it with a 404 as good", async () => {
       const [session, connection] = await opened(own());
       router.serve("POST", TOOLS, { drop: true });
-      router.serve("DELETE", `${TOOLS}/reserve_table`, refusal(404, "tool_not_found"));
+      router.serve("DELETE", `${TOOLS}/reserve_table`, refusal(404, "not_found"));
 
       await assert.rejects(session.addTools(reserving("Reserved")), (cause: unknown) =>
         cause instanceof RouterError && cause.status === 0,
@@ -1661,7 +1661,7 @@ describe("Session", () => {
       const [session, connection] = await opened(own().register(reserveTable("Held")));
       // The router withdraws it and the answer is lost: asked again, it has no tool by the name.
       router.serve("DELETE", `${TOOLS}/reserve_table`, (_, calls) =>
-        calls === 0 ? { drop: true } : refusal(404, "tool_not_found"),
+        calls === 0 ? { drop: true } : refusal(404, "not_found"),
       );
 
       await assert.rejects(session.removeTool("reserve_table"), (cause: unknown) =>
@@ -1703,7 +1703,7 @@ describe("Session", () => {
       const [session, connection] = await opened(own().register(reserveTable("Held")));
       // The router withdrew it, and the gateway in front of it answered with an error of its own.
       router.serve("DELETE", `${TOOLS}/reserve_table`, (_, calls) =>
-        calls === 0 ? { status: 502, text: "Bad Gateway" } : refusal(404, "tool_not_found"),
+        calls === 0 ? { status: 502, text: "Bad Gateway" } : refusal(404, "not_found"),
       );
 
       await assert.rejects(session.removeTool("reserve_table"), (cause: unknown) =>
@@ -1723,7 +1723,7 @@ describe("Session", () => {
       router.serve("DELETE", `${TOOLS}/reserve_table`, { drop: true });
       await assert.rejects(session.removeTool("reserve_table"));
       // The router did withdraw it, so it takes the name again rather than refusing it.
-      router.serve("DELETE", `${TOOLS}/reserve_table`, refusal(404, "tool_not_found"));
+      router.serve("DELETE", `${TOOLS}/reserve_table`, refusal(404, "not_found"));
 
       await session.addTools(reserving("Booked"));
 
@@ -1740,7 +1740,7 @@ describe("Session", () => {
       router.serve("POST", TOOLS, { drop: true });
       await assert.rejects(session.addTools(reserving("Reserved")));
       router.serve("POST", TOOLS, { status: 204 });
-      router.serve("DELETE", `${TOOLS}/reserve_table`, refusal(404, "tool_not_found"));
+      router.serve("DELETE", `${TOOLS}/reserve_table`, refusal(404, "not_found"));
 
       await session.addTools(reserving("Booked"));
 
@@ -1861,7 +1861,7 @@ describe("Session", () => {
       // The router never added it, so the fork has no tool by the name either.
       router.serve("POST", TOOLS, { drop: true });
       router.serve("POST", FORK, forked);
-      router.serve("DELETE", `${FORKED_TOOLS}/reserve_table`, refusal(404, "tool_not_found"));
+      router.serve("DELETE", `${FORKED_TOOLS}/reserve_table`, refusal(404, "not_found"));
       router.serve("POST", FORKED_TOOLS, { status: 204 });
       await assert.rejects(session.addTools(reserving("Reserved")));
       const forking = session.fork();

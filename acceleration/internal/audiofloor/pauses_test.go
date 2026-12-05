@@ -14,6 +14,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv/parallel"
 )
 
 // asking is an agent that has its transcriber ask about each pause, ending turns by hearer's
@@ -185,7 +186,22 @@ type PausesSuite struct {
 }
 
 func TestPausesSuite(t *testing.T) {
-	suite.Run(t, new(PausesSuite))
+	parallel.RunParallelSuite(t, 4, func(int) *PausesSuite { return new(PausesSuite) })
+}
+
+func (s *PausesSuite) SequentialTests() map[string]bool {
+	return map[string]bool{
+		"TestACheckOverTheAgentHasTheDeploymentsWait":                            true,
+		"TestACheckOverTheAgentPastTheWaitIsADeadlineMissed":                     true,
+		"TestALateSecondCheckAfterAwaitFailsIsNotReportedAsActed":                true,
+		"TestALateSecondCheckStoppingOverAgentAfterAwaitFailsDoesNotStrandStop":  true,
+		"TestANoisyWordlessTailEndsTheTurnWithinTheBound":                        true,
+		"TestAPausesCheckKeepsItsOwnDeadline":                                    true,
+		"TestAPausesWordsAnsweredBusyAreBusyNotAConnection":                      true,
+		"TestARetryAfterHoldsTheInterimsAndTheChecksOverTheAgentButNotThePauses": true,
+		"TestAwaitFailingDuringStandsOverPollDoesNotLaunchRecheck":               true,
+		"TestSpeechResumingBeforeAwaitFailsResetsTheNextPause":                   true,
+	}
 }
 
 func (s *PausesSuite) SetupTest() {

@@ -31,6 +31,7 @@ type RateLimitSuite struct {
 }
 
 func TestRateLimitSuite(t *testing.T) {
+	t.Parallel()
 	suite.Run(t, new(RateLimitSuite))
 }
 

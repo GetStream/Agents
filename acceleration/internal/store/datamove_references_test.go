@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/uptrace/bun"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
 )
 
 // namingRow is a row of a moved table and the row of another table it names.
@@ -37,6 +39,10 @@ func (s *DataMoveSuite) layouts(check func(destination *Store, rows []namingRow)
 }
 
 func (s *DataMoveSuite) shardedDestination() *Store {
+	if s.shardedDest != nil {
+		s.Require().NoError(testenv.CleanDirtyTables(s.ctx, s.shardedDest.ShardDB().DB))
+		return s.shardedDest
+	}
 	dsn := os.Getenv(DSNEnvVar)
 	shard := s.open(elsewhere(dsn, "moved_shard"))
 	var sharded []string
@@ -467,7 +473,7 @@ var bareColumns = map[string][]string{
 	"scheduled_tasks":        {"channels", "config_id", "conversation_id", "custom", "origin_session_id", "quiet_hours", "session_id", "usage_categories", "user_id"},
 	"scheduled_task_runs":    {"session_id", "texted"},
 	"recordings":             {"result", "stt", "tags", "tts"},
-	"agent_sessions":         {"agent_id", "caller_tools", "config_id", "connector_selections", "conversation_id", "custom", "floor_control", "fork_point", "model_overwrites", "resume_history", "stream_app_pk", "usage_categories", "user_id"},
+	"agent_sessions":         {"agent_id", "caller_tools", "config_id", "connector_selections", "conversation_id", "custom", "floor_control", "fork_point", "model_overwrites", "resume_history", "stream_app_pk", "tags", "usage_categories", "user_id"},
 	"agent_session_tools":    {"tools"},
 	"calls":                  {"agent_id", "agent_user_id", "call_id", "campaign_id", "contact_id", "conversation_id", "skills", "stream_app_pk", "tags"},
 	"agent_responses":        {"parent_response_id", "question_response_id"},

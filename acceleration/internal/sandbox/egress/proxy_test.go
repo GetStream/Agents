@@ -47,7 +47,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox/egress"
-	_ "github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv/redisready"
 )
 
@@ -92,7 +92,45 @@ type ProxySuite struct {
 }
 
 func TestProxySuite(t *testing.T) {
-	suite.Run(t, new(ProxySuite))
+	testenv.RunParallelSuite(t, 8, func(int) *ProxySuite { return new(ProxySuite) })
+}
+
+func (s *ProxySuite) SequentialTests() map[string]bool {
+	return map[string]bool{
+		"TestABlindTunnelThatCannotBeDialedIsCountedAsBlindWithAServerStatus":      true,
+		"TestABodyThatStopsArrivingIsCutOff":                                       true,
+		"TestABodyThatTricklesInIsCutOff":                                          true,
+		"TestACheckPastItsSandboxsShareOfTheBudgetIsRefused":                       true,
+		"TestACheckPastTheWholeBudgetIsRefused":                                    true,
+		"TestAConnectionThatCannotBeTakenOverIsCountedAsAnError":                   true,
+		"TestAConnectionThatGivesNoTokenIsCountedAsAnError":                        true,
+		"TestACredentialThatIsNotASandboxsIsCountedAsDeniedAuth":                   true,
+		"TestAGrantThatEndedIsCountedAsDeniedHost":                                 true,
+		"TestAHostOrAPortWithoutAGrantIsCountedAsDeniedHost":                       true,
+		"TestAMethodOverrideHeaderIsRefusedOnEveryRead":                            true,
+		"TestAMethodOverrideTrailerIsRefusedOnEveryRead":                           true,
+		"TestARefusedMethodIsCountedAndLoggedBounded":                              true,
+		"TestARequestTheProxyDoesNotServeIsCountedAsDeniedRequest":                 true,
+		"TestARequestToAGrantedHostWithNoPlaceholderIsCountedAsGrantedNoToken":     true,
+		"TestARequestWithAPlaceholderIsCountedAsAToken":                            true,
+		"TestASQLReadIsCountedAsTheOtherReadsAre":                                  true,
+		"TestASQLRequestNoCheckReadsTakesNoShare":                                  true,
+		"TestASandboxHoldsAtMostItsLimitOfTunnels":                                 true,
+		"TestATunnelToAnAllowedDomainWhoseEndReadsNothingIsClosedAtTheIdleTimeout": true,
+		"TestAnAllowedDomainTunnelIsCountedAsBlindUnderOther":                      true,
+		"TestAnInformationalResponseDoesNotHideTheFinalStatus":                     true,
+		"TestAnLFSReadsDownloadHostGetsGETsWithNoToken":                            true,
+		"TestAnotherHostInAGrantedTunnelIsCountedAsDeniedHost":                     true,
+		"TestEveryStandardMethodIsItsOwnLabel":                                     true,
+		"TestGitLFSPushIsRefusedAtLocksVerifyWithTheHint":                          true,
+		"TestGrantsThatCannotBeReadAreCountedAsAnError":                            true,
+		"TestGrantsThatCannotBeReadInAnOpenTunnelAreCountedAsAnError":              true,
+		"TestOpenTunnelsAreCountedUntilTheyClose":                                  true,
+		"TestStalledBodiesKeepNoMoreThanTheBudget":                                 true,
+		"TestTheLabelsHoldNoNameTheSandboxChoosesNorAnySecret":                     true,
+		"TestTheSandboxReadsNoTokenErrorText":                                      true,
+		"TestTheStatusIsTheClassTheSandboxGot":                                     true,
+	}
 }
 
 func (s *ProxySuite) SetupSuite() {

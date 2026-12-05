@@ -175,7 +175,7 @@ func (s *Server) createRun(ctx context.Context, request *createRunRequest) (*cre
 		}
 		return nil, runFailed(ctx, err, modelFailed(ctx, err))
 	}
-	if ctx.Err() != nil {
+	if deadline, ok := ctx.Deadline(); ctx.Err() != nil || (ok && !time.Now().Before(deadline)) {
 		return nil, errRunTimedOut
 	}
 	if run.Failed != nil {

@@ -162,19 +162,7 @@ func (s *DrainSuite) TestARouterDrainingAnInboundWriteTakesNoMoreMessages() {
 	customer := "customer-" + uuid.NewString()
 	writing, later := s.thread(customer), s.thread(customer)
 	waiting, release := chat.Hold("/" + writing.ChannelID + "/message")
-	// Due after the router has started and been told to stop: the workers wait for it then.
-	// Well under writeTimeout (30 s), so the write held is still in flight once it is due and
-	// has the rest to finish in.
-	due := time.Now().Add(12 * time.Second)
 	s.queueInbound(writing, time.Now())
-	s.queueInbound(later, due)
-	message := "message-" + uuid.NewString()
-	queued, err := s.db.ChatInbounds.Queue(s.ctx, store.ChatInbound{
-		StreamAppPK: 1, MessageID: message, Deployment: true, Body: []byte(`{}`), NextAttemptAt: due,
-	})
-	s.Require().NoError(err)
-	s.Require().True(queued)
-	s.T().Cleanup(func() { s.deleteChatInbound(message) })
 
 	stopped := make(chan struct{})
 	var runErr error
@@ -205,13 +193,22 @@ func (s *DrainSuite) TestARouterDrainingAnInboundWriteTakesNoMoreMessages() {
 	}
 	// The worker starts before the listeners do; the signal is for a router that serves.
 	s.Require().Eventually(func() bool { return serving(settings.Node.Listen) }, 15*time.Second, 10*time.Millisecond)
-	s.Require().True(time.Now().Before(due.Add(-2*time.Second)), "the router took too long to start")
+	// Due shortly after SIGTERM while the held write keeps the drain open.
+	due := time.Now().Add(1500 * time.Millisecond)
+	s.queueInbound(later, due)
+	message := "message-" + uuid.NewString()
+	queued, err := s.db.ChatInbounds.Queue(s.ctx, store.ChatInbound{
+		StreamAppPK: 1, MessageID: message, Deployment: true, Body: []byte(`{}`), NextAttemptAt: due,
+	})
+	s.Require().NoError(err)
+	s.Require().True(queued)
+	s.T().Cleanup(func() { s.deleteChatInbound(message) })
 
 	s.Require().NoError(syscall.Kill(os.Getpid(), syscall.SIGTERM))
 	s.Never(func() bool {
 		return isClosed(stopped) || !serving(settings.Node.Listen) || s.inbound(later).NextAttemptAt.After(due.Add(time.Second)) ||
 			s.chatInbound(message).NextAttemptAt.After(due.Add(time.Second))
-	}, time.Until(due.Add(2*time.Second)), 50*time.Millisecond,
+	}, time.Until(due.Add(500*time.Millisecond)), 50*time.Millisecond,
 		"the drain ended with the write in flight, or a draining router took a message")
 	release()
 

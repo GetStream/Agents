@@ -300,8 +300,12 @@ func (s *RoutingPolicySuite) TestASocketWhoseFirstShardCannotBeReachedIsServedIn
 }
 
 // A carried run was cut at forwardTimeout, which cancelled it in the shard doing it. The cap is
-// a constant, and a run held for less passes either way, so the test waits it out.
+// checked against the production default, then shortened on the router so the test proves the
+// carried run outlives forwardTimeout without sleeping thirty seconds.
 func (s *RoutingPolicySuite) TestARunCarriedToItsShardMayTakeLongerThanAnyOtherCarriedRequest() {
+	s.Require().Equal(30*time.Second, forwardTimeout)
+	s.router.forwardTimeout = 500 * time.Millisecond
+	s.T().Cleanup(func() { s.router.forwardTimeout = forwardTimeout })
 	config := store.AgentConfig{CustomerID: s.customerID(), Name: "config-" + s.utils.uuid(), Mode: store.AgentModeText,
 		Models: store.AgentModels{LLM: "holding/holding-model"}, RoutingPolicy: string(shardmap.PolicyEUOnly)}
 	s.Require().NoError(s.store.AgentConfigs.Insert(context.Background(), &config))
@@ -319,7 +323,7 @@ func (s *RoutingPolicySuite) TestARunCarriedToItsShardMayTakeLongerThanAnyOtherC
 	select {
 	case status := <-finished:
 		s.FailNowf("the carried run ended before its model answered", "status %d", status)
-	case <-time.After(forwardTimeout + time.Second):
+	case <-time.After(s.router.forwardTimeout + 250*time.Millisecond):
 	}
 	s.holding.answers()
 

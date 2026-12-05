@@ -4,6 +4,7 @@ package urls
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"log/slog"
 	"net/url"
@@ -35,10 +36,6 @@ const dsnEnvVar = "ROUTER_POSTGRES_DSN"
 
 // redisEnvVar is where the tests look for a Redis to queue the reads on.
 const redisEnvVar = "ROUTER_REDIS_ADDR"
-
-// redisDB keeps the tests' queue apart from a router running against the same Redis,
-// which would otherwise take the reads for itself.
-const redisDB = 13
 
 // crawler is a reader with no web behind it: it answers with whatever the test wrote down.
 // failures is how many reads fail before one works, which is what a crawl that failed for
@@ -210,12 +207,14 @@ func exampleOrPublic(ctx context.Context, raw string) error {
 
 type URLsSuite struct {
 	suite.Suite
-	ctx     context.Context
-	store   *store.Store
-	redis   asynq.RedisClientOpt
-	reader  *crawler
-	base    *base
-	service *Service
+	ctx         context.Context
+	store       *store.Store
+	redis       asynq.RedisClientOpt
+	queuePrefix string
+	queue       string
+	reader      *crawler
+	base        *base
+	service     *Service
 	// recorder records the knowledge rows the service writes, into the suite's database.
 	recorder *routing.Recorder
 }
@@ -232,7 +231,10 @@ func (s *URLsSuite) SetupSuite() {
 	}
 
 	s.ctx = context.Background()
-	s.redis = asynq.RedisClientOpt{Addr: address, DB: redisDB}
+	s.redis = asynq.RedisClientOpt{Addr: address}
+	s.queuePrefix = "urls-test-" + rand.Text()[:10]
+	// urls.New uses Options.Queue as a prefix and enqueues tasks on "<prefix>:knowledge".
+	s.queue = s.queuePrefix + ":" + defaultQueue
 
 	// A database of this suite's own, since it empties the queued urls between tests.
 	opened, err := store.Open(testenv.Database(dsn, "knowledge"))
@@ -242,6 +244,11 @@ func (s *URLsSuite) SetupSuite() {
 }
 
 func (s *URLsSuite) TearDownSuite() {
+	if s.queue != "" {
+		inspector := asynq.NewInspector(s.redis)
+		_ = inspector.DeleteQueue(s.queue, true)
+		_ = inspector.Close()
+	}
 	if s.store != nil {
 		s.Require().NoError(s.store.Close())
 	}
@@ -262,13 +269,13 @@ func (s *URLsSuite) SetupTest() {
 
 	// Whatever a test before this one left queued would be read into this one's base.
 	inspector := asynq.NewInspector(s.redis)
-	_ = inspector.DeleteQueue(defaultQueue, true)
+	_ = inspector.DeleteQueue(s.queue, true)
 	s.Require().NoError(inspector.Close())
 
 	// A small chunk so a page cuts into several passages without needing a long fixture,
 	// which is what the tests about orphans and removal depend on.
 	service, err := New(Options{
-		Store: s.store, Redis: s.redis, Reader: s.reader, PublicURL: exampleOrPublic, Knowledge: metered.NewKnowledge(s.base, s.recorder, nil),
+		Store: s.store, Redis: s.redis, Queue: s.queuePrefix, Reader: s.reader, PublicURL: exampleOrPublic, Knowledge: metered.NewKnowledge(s.base, s.recorder, nil),
 		ChunkSize: 200, Limits: ingest.DefaultLimits, CheckInterval: 10 * time.Millisecond, RefreshInterval: 10 * time.Millisecond,
 	})
 	s.Require().NoError(err)
@@ -301,7 +308,7 @@ func (s *URLsSuite) drained(page store.KnowledgeURL) {
 	inspector := asynq.NewInspector(s.redis)
 	defer inspector.Close()
 	s.Require().Eventually(func() bool {
-		_, err := inspector.GetTaskInfo(defaultQueue, page.ID)
+		_, err := inspector.GetTaskInfo(s.queue, page.ID)
 		return errors.Is(err, asynq.ErrTaskNotFound) || errors.Is(err, asynq.ErrQueueNotFound)
 	}, 10*time.Second, 10*time.Millisecond)
 }
@@ -501,7 +508,7 @@ func (s *URLsSuite) TestAPageThatCouldNotBeReadIsKeptWithTheReason() {
 
 func (s *URLsSuite) TestAPageOfACustomerWhoMayNotPayIsNeverRead() {
 	s.Require().NoError(s.service.Close())
-	service, err := New(Options{Store: s.store, Redis: s.redis, Reader: s.reader, PublicURL: exampleOrPublic,
+	service, err := New(Options{Store: s.store, Redis: s.redis, Queue: s.queuePrefix, Reader: s.reader, PublicURL: exampleOrPublic,
 		Knowledge: metered.NewKnowledge(s.base, s.recorder, unpaid{}), Limits: ingest.DefaultLimits, CheckInterval: 10 * time.Millisecond})
 	s.Require().NoError(err)
 	s.service = service
@@ -551,7 +558,7 @@ func (s *URLsSuite) TestRemovingAPageTakesItsPassagesWithIt() {
 func (s *URLsSuite) TestAPageRemovedBeforeItWasReadWritesNothing() {
 	// Nothing is reading until the page is gone, so the read finds nothing to read into.
 	s.Require().NoError(s.service.Close())
-	service, err := New(Options{Store: s.store, Redis: s.redis, Reader: s.reader, PublicURL: exampleOrPublic,
+	service, err := New(Options{Store: s.store, Redis: s.redis, Queue: s.queuePrefix, Reader: s.reader, PublicURL: exampleOrPublic,
 		Knowledge: metered.NewKnowledge(s.base, s.recorder, nil), Limits: ingest.DefaultLimits, CheckInterval: 10 * time.Millisecond})
 	s.Require().NoError(err)
 	s.service = service

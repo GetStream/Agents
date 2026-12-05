@@ -843,6 +843,7 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 		}
 		scheduling.approvals.changed = created.trackToolCall
 		scheduling.approvals.wait = m.options.Connectors.ApprovalWait
+		scheduling.approvals.poll = m.options.Connectors.LoginPoll
 		created.scheduling = scheduling
 	}
 	// The dispatcher goes in front, so the names it opened are its own whatever else the
@@ -2301,16 +2302,21 @@ func (m *Manager) Shutdown() error {
 	m.mu.Unlock()
 
 	// Each close may wait for the agent to finish speaking, so every session stops being
-	// billed before the first of them is closed.
+	// billed before the first of them is closed, and all of them halt concurrently rather than
+	// serialising every finishWithin wait behind the previous session.
 	for _, found := range running {
 		found.runtime.Stop()
 	}
-	var failures []error
-	for _, found := range running {
-		if err := found.halt(); err != nil {
-			failures = append(failures, err)
-		}
+	failures := make([]error, len(running))
+	var halting sync.WaitGroup
+	for i, found := range running {
+		halting.Add(1)
+		go func(idx int, sess *Session) {
+			defer halting.Done()
+			failures[idx] = sess.halt()
+		}(i, found)
 	}
+	halting.Wait()
 	m.ended.Wait()
 
 	// The recorders go last so the endings those closes queued are written rather than

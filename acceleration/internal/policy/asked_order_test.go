@@ -4,7 +4,6 @@ package policy
 
 import (
 	"context"
-	"os"
 	"strings"
 	"time"
 
@@ -43,7 +42,7 @@ func (r *policyReads) AfterQuery(_ context.Context, event *bun.QueryEvent) {
 // ordered is an enforcer over a store of the test's own whose every read of the app's policies
 // is held (policyReads), and which reads them again only when the test asks.
 func (s *PolicySuite) ordered() (*Enforcer, *policyReads) {
-	db, err := store.Open(os.Getenv("ROUTER_POSTGRES_DSN"))
+	db, err := store.Open(s.dsn)
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = db.Close() })
 	reads := &policyReads{app: s.app, held: make(chan chan struct{}), done: make(chan struct{})}
@@ -175,7 +174,7 @@ func (s *PolicySuite) TestARefreshKeepsWhenTheDecisionWasLastUsed() {
 }
 
 func (s *PolicySuite) TestARefreshThatFailsWithNoDecisionYetKeepsNothing() {
-	db, err := store.Open(os.Getenv("ROUTER_POSTGRES_DSN"))
+	db, err := store.Open(s.dsn)
 	s.Require().NoError(err)
 	s.Require().NoError(db.Close())
 	enforcer := s.newEnforcer(db, nil)

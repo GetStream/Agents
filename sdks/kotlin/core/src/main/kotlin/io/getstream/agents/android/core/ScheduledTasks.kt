@@ -51,9 +51,12 @@ public class ScheduledTasks internal constructor(private val backend: Backend) {
      * come is refused; both are a 400 whose code is `interval_too_short`. An empty [deliverTo] is
      * the conversation alone, and [quietHours] with both ends empty clears the hold.
      *
+     * A completed task has no next occurrence: [next] on one is a 400 whose code is
+     * `invalid_request`. A new [schedule] for one is saved, but leaves it completed with nothing
+     * due: schedule a new task instead.
+     *
      * A 409 whose [AgentsException.Http.code] is `task_changed` means the task changed while this
-     * was being saved, and nothing was: [get] it again and retry. A completed task is a final
-     * 409.
+     * was being saved, and nothing was: [get] it again and retry.
      */
     public suspend fun update(
         id: String,
@@ -83,9 +86,10 @@ public class ScheduledTasks internal constructor(private val backend: Backend) {
      * Holds a task: nothing comes due while it is paused, and what it slept through is never
      * replayed.
      *
+     * A task already paused, completed or failed is returned as it is, unchanged.
+     *
      * A 409 whose [AgentsException.Http.code] is `task_changed` means the task changed while this
-     * was being saved, and nothing was: [get] it again and retry. A completed task is a final
-     * 409.
+     * was being saved, and nothing was: [get] it again and retry.
      */
     public suspend fun pause(id: String): ScheduledTask =
         ScheduledTask.of(backend.send(HttpMethod.Post, path(id, "pause"), TaskSchema.serializer().kept)!!)

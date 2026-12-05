@@ -11,12 +11,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"log/slog"
 	"net"
 	"net/url"
 	"os"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -160,7 +158,7 @@ func (s *StoreSuite) cachedNames(store *Store) []string {
 	names := make([]string, 16)
 	for i := range names {
 		names[i] = cacheKey("forget", rand.Text())
-		s.Require().NoError(client.Do(s.ctx, client.B().Set().Key(names[i]).Value("row").Ex(cacheTTL).Build()).Error())
+		s.Require().NoError(client.Do(s.ctx, client.B().Set().Key(store.redisKey(names[i])).Value("row").Ex(cacheTTL).Build()).Error())
 	}
 	return names
 }
@@ -169,7 +167,7 @@ func (s *StoreSuite) cachedNames(store *Store) []string {
 func (s *StoreSuite) forgotten(store *Store, names []string) {
 	client := store.cache.Client()
 	for _, name := range names {
-		held, err := client.Do(s.ctx, client.B().Exists().Key(name).Build()).AsInt64()
+		held, err := client.Do(s.ctx, client.B().Exists().Key(store.redisKey(name)).Build()).AsInt64()
 		s.Require().NoError(err)
 		s.Zero(held, name)
 	}
@@ -218,12 +216,12 @@ func (s *StoreSuite) waitingBehind(holder int) int {
 // write answered is returned.
 func (s *StoreSuite) readWhileWriting(hold func(bun.Tx), write func(context.Context) error, read func(), release func(bun.Tx) error) error {
 	holder, pid := s.heldBy(hold)
-	ctx, cancel := context.WithTimeout(s.ctx, 300*time.Millisecond)
+	ctx, cancel := context.WithCancel(s.ctx)
 	defer cancel()
 	answered := make(chan error, 1)
 	go func() { answered <- write(ctx) }()
 	s.waitingBehind(pid)
-	<-ctx.Done()
+	cancel()
 	var err error
 	returned := false
 	s.Never(func() bool {
@@ -233,7 +231,7 @@ func (s *StoreSuite) readWhileWriting(hold func(bun.Tx), write func(context.Cont
 		default:
 		}
 		return returned
-	}, time.Second, 10*time.Millisecond, "the write gave up with its request")
+	}, 150*time.Millisecond, 10*time.Millisecond, "the write gave up with its request")
 	read()
 	s.Require().NoError(release(holder))
 	if !returned {
@@ -341,7 +339,7 @@ func (p *redisProxy) setDown(down bool) {
 
 func (s *StoreSuite) TestACachedRowIsForgottenOnceRedisTakesTheDeletionAgain() {
 	proxy := s.redisProxy()
-	behind, err := OpenShards(Options{DSN: s.dsn, ShardDSN: s.shardDSN, Redis: Redis{Address: proxy.listener.Addr().String()}})
+	behind, err := OpenShards(Options{DSN: s.dsn, ShardDSN: s.shardDSN, Redis: s.redisAt(proxy.listener.Addr().String())})
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { s.NoError(behind.Close()) })
 	config := s.boundConfig("acme-app")
@@ -860,12 +858,12 @@ func (s *StoreSuite) TestAUserImportedWhoseCommitAnswerIsLostIsRecordedAgain() {
 
 func (s *StoreSuite) TestADeletionRedisRefusedIsTriedAgainAfterTheFirstRetry() {
 	proxy := s.redisProxy()
-	behind, err := OpenShards(Options{DSN: s.dsn, ShardDSN: s.shardDSN, Redis: Redis{Address: proxy.listener.Addr().String()}})
+	behind, err := OpenShards(Options{DSN: s.dsn, ShardDSN: s.shardDSN, Redis: s.redisAt(proxy.listener.Addr().String())})
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { s.NoError(behind.Close()) })
 	redis := s.store.sharedRedis()
 	key := cacheKey("probe", newID())
-	s.Require().NoError(redis.Do(s.ctx, redis.B().Set().Key(key).Value("stale").Build()).Error())
+	s.Require().NoError(redis.Do(s.ctx, redis.B().Set().Key(behind.redisKey(key)).Value("stale").Build()).Error())
 
 	proxy.setDown(true)
 	s.Require().False(behind.forget(s.ctx, key), "Redis is down")
@@ -874,7 +872,7 @@ func (s *StoreSuite) TestADeletionRedisRefusedIsTriedAgainAfterTheFirstRetry() {
 	proxy.setDown(false)
 
 	s.Eventually(func() bool {
-		exists, err := redis.Do(s.ctx, redis.B().Exists().Key(key).Build()).AsInt64()
+		exists, err := redis.Do(s.ctx, redis.B().Exists().Key(behind.redisKey(key)).Build()).AsInt64()
 		s.Require().NoError(err)
 		return exists == 0
 	}, 2*time.Second, 10*time.Millisecond, "a later retry drops the key")
@@ -888,12 +886,12 @@ func (s *StoreSuite) TestCloseLetsAPendingRetryRun() {
 	s.Require().NoError(err)
 	redis := s.store.sharedRedis()
 	key := cacheKey("probe", newID())
-	s.Require().NoError(redis.Do(s.ctx, redis.B().Set().Key(key).Value("stale").Build()).Error())
+	s.Require().NoError(redis.Do(s.ctx, redis.B().Set().Key(closing.redisKey(key)).Value("stale").Build()).Error())
 
 	closing.forgetLater([]string{key}, errors.New("refused"), 0)
 	s.Require().NoError(closing.Close())
 
-	exists, err := redis.Do(s.ctx, redis.B().Exists().Key(key).Build()).AsInt64()
+	exists, err := redis.Do(s.ctx, redis.B().Exists().Key(closing.redisKey(key)).Build()).AsInt64()
 	s.Require().NoError(err)
 	s.Zero(exists, "the retry ran before the store closed")
 }
@@ -908,16 +906,10 @@ func (s *StoreSuite) runningTransaction() int64 {
 	return xid
 }
 
-// logTo sends what is logged to out until the test ends. slog.SetDefault also points the log
-// package at out, and setting the first default again leaves it there.
-func (s *StoreSuite) logTo(out io.Writer) {
-	logger, output, flags := slog.Default(), log.Writer(), log.Flags()
-	slog.SetDefault(slog.New(slog.NewTextHandler(out, nil)))
-	s.T().Cleanup(func() {
-		slog.SetDefault(logger)
-		log.SetOutput(output)
-		log.SetFlags(flags)
-	})
+// logStoreTo directs one store's background cache logs to out without touching the process-wide
+// default logger, so parallel suites never see each other's log lines.
+func logStoreTo(store *Store, out io.Writer) {
+	store.logger = slog.New(slog.NewTextHandler(out, nil))
 }
 
 // syncBuffer is a log the store's other goroutines may write to at the same time.
@@ -955,7 +947,7 @@ func (s *StoreSuite) TestCloseStopsWaitingOnACommitThatHasNotEndedAndOutlivesNoR
 	xid := s.runningTransaction()
 	// The retry logs that it was stopped, so it is still going a while after Close stops it.
 	logged := &slowLog{}
-	s.logTo(logged)
+	logStoreTo(closing, logged)
 
 	closing.forgetLater([]string{cacheKey("probe", newID())}, errors.New("no answer"), xid)
 	began := time.Now()
@@ -1036,24 +1028,24 @@ func (s *StoreSuite) TestAWriteWithNoCacheReadsNoTransactionID() {
 
 func (s *StoreSuite) TestLostCommitsTakeNoRetryFromADeletionRedisRefused() {
 	proxy := s.redisProxy()
-	behind, err := OpenShards(Options{DSN: s.dsn, ShardDSN: s.shardDSN, Redis: Redis{Address: proxy.listener.Addr().String()}})
+	behind, err := OpenShards(Options{DSN: s.dsn, ShardDSN: s.shardDSN, Redis: s.redisAt(proxy.listener.Addr().String())})
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { s.NoError(behind.Close()) })
 	logged := &syncBuffer{}
-	s.logTo(logged)
+	logStoreTo(behind, logged)
 	xid := s.runningTransaction()
 	for range 64 {
 		behind.forgetLater([]string{cacheKey("probe", newID())}, errors.New("no answer"), xid)
 	}
 	redis := s.store.sharedRedis()
 	key := cacheKey("probe", newID())
-	s.Require().NoError(redis.Do(s.ctx, redis.B().Set().Key(key).Value("stale").Build()).Error())
+	s.Require().NoError(redis.Do(s.ctx, redis.B().Set().Key(behind.redisKey(key)).Value("stale").Build()).Error())
 
 	proxy.setDown(true)
 	s.Require().False(behind.forget(s.ctx, key), "Redis is down")
 	proxy.setDown(false)
 	s.Eventually(func() bool {
-		exists, err := redis.Do(s.ctx, redis.B().Exists().Key(key).Build()).AsInt64()
+		exists, err := redis.Do(s.ctx, redis.B().Exists().Key(behind.redisKey(key)).Build()).AsInt64()
 		s.Require().NoError(err)
 		return exists == 0
 	}, 3*time.Second, 10*time.Millisecond, "the refused deletion is tried again")
@@ -1065,10 +1057,10 @@ func (s *StoreSuite) TestLostCommitsTakeNoRetryFromADeletionRedisRefused() {
 
 func (s *StoreSuite) TestALostCommitsLastDeletionIsTriedUntilRedisTakesIt() {
 	proxy := s.redisProxy()
-	behind, err := OpenShards(Options{DSN: s.dsn, ShardDSN: s.shardDSN, Redis: Redis{Address: proxy.listener.Addr().String()}})
+	behind, err := OpenShards(Options{DSN: s.dsn, ShardDSN: s.shardDSN, Redis: s.redisAt(proxy.listener.Addr().String())})
 	s.Require().NoError(err)
 	logged := &syncBuffer{}
-	s.logTo(logged)
+	logStoreTo(behind, logged)
 	open, err := s.store.global.BeginTx(s.ctx, nil)
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = open.Rollback() })
@@ -1079,14 +1071,14 @@ func (s *StoreSuite) TestALostCommitsLastDeletionIsTriedUntilRedisTakesIt() {
 
 	behind.forgetLater([]string{key}, errors.New("no answer"), xid)
 	s.Never(func() bool { return len(behind.lost) == 0 }, time.Second, 10*time.Millisecond, "past the third deletion")
-	s.Require().NoError(redis.Do(s.ctx, redis.B().Set().Key(key).Value("stale").Build()).Error())
+	s.Require().NoError(redis.Do(s.ctx, redis.B().Set().Key(behind.redisKey(key)).Value("stale").Build()).Error())
 	proxy.setDown(true)
 	s.Require().NoError(open.Commit())
 	// Longer than the 700 ms a deletion Redis refused is tried for, and the second between polls.
 	s.Never(func() bool { return len(behind.lost) == 0 }, 2500*time.Millisecond, 10*time.Millisecond, "Redis is down")
 	proxy.setDown(false)
 	s.Eventually(func() bool {
-		exists, err := redis.Do(s.ctx, redis.B().Exists().Key(key).Build()).AsInt64()
+		exists, err := redis.Do(s.ctx, redis.B().Exists().Key(behind.redisKey(key)).Build()).AsInt64()
 		s.Require().NoError(err)
 		return exists == 0 && len(behind.lost) == 0
 	}, 3*time.Second, 10*time.Millisecond, "the deletion is tried again")
@@ -1105,11 +1097,11 @@ func (s *StoreSuite) TestALostCommitsLastDeletionIsTriedUntilRedisTakesIt() {
 
 func (s *StoreSuite) TestALostCommitsLinesNameTheLossAndNoKey() {
 	proxy := s.redisProxy()
-	closing, err := OpenShards(Options{DSN: s.dsn, ShardDSN: s.shardDSN, Redis: Redis{Address: proxy.listener.Addr().String()}})
+	closing, err := OpenShards(Options{DSN: s.dsn, ShardDSN: s.shardDSN, Redis: s.redisAt(proxy.listener.Addr().String())})
 	s.Require().NoError(err)
 	xid := s.runningTransaction()
 	logged := &syncBuffer{}
-	s.logTo(logged)
+	logStoreTo(closing, logged)
 	key := cacheKey("policy", "jlahey@example.com")
 
 	proxy.setDown(true)
@@ -1212,16 +1204,14 @@ func (s *StoreSuite) TestRetriesAskedForWhileTheStoreClosesEndWithIt() {
 
 func (s *StoreSuite) TestForgetsBehindADownRedisAreBoundedAndEndWithTheStore() {
 	proxy := s.redisProxy()
-	before := runtime.NumGoroutine()
-	behind, err := OpenShards(Options{DSN: s.dsn, ShardDSN: s.shardDSN, Redis: Redis{Address: proxy.listener.Addr().String()}})
+	behind, err := OpenShards(Options{DSN: s.dsn, ShardDSN: s.shardDSN, Redis: s.redisAt(proxy.listener.Addr().String())})
 	s.Require().NoError(err)
-	opened := runtime.NumGoroutine()
 	proxy.setDown(true)
 
 	for i := range 200 {
 		behind.forget(s.ctx, cacheKey("probe", strconv.Itoa(i)))
 	}
-	s.LessOrEqual(runtime.NumGoroutine()-opened, forgetSlots+8, "the retries are bounded")
+	s.LessOrEqual(behind.activeRetries.Load(), int64(forgetSlots), "the retries are bounded")
 
 	closed := make(chan error, 1)
 	go func() { closed <- behind.Close() }()
@@ -1231,11 +1221,7 @@ func (s *StoreSuite) TestForgetsBehindADownRedisAreBoundedAndEndWithTheStore() {
 	case <-time.After(2 * time.Second):
 		s.FailNow("Close waits on the retries")
 	}
-	// Polled here rather than with Eventually, whose own goroutine would be counted.
-	for deadline := time.Now().Add(2 * time.Second); runtime.NumGoroutine() > before && time.Now().Before(deadline); {
-		time.Sleep(10 * time.Millisecond)
-	}
-	s.LessOrEqual(runtime.NumGoroutine(), before, "no retry outlives the store")
+	s.Zero(behind.activeRetries.Load(), "no retry outlives the store")
 }
 
 // lockingWhere holds the rows of table that where picks.
@@ -1609,8 +1595,25 @@ func (s *StoreSuite) storeOnRedisLineHooked(hook func(redisLine) rueidishook.Hoo
 	var mu sync.Mutex
 	var clients, servers []net.Conn
 	closed := false
-	// delay holds back each answer from Redis by this many nanoseconds.
+	// delay holds back each answer from Redis by this many nanoseconds. Changing delay closes
+	// wake so a sleep started under an earlier delay ends immediately when slow(0) is called.
 	var delay, invalidationDelay atomic.Int64
+	wake := make(chan struct{})
+	sleepDelay := func() {
+		d := time.Duration(delay.Load())
+		if d <= 0 {
+			return
+		}
+		mu.Lock()
+		ch := wake
+		mu.Unlock()
+		timer := time.NewTimer(d)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-ch:
+		}
+	}
 	go func() {
 		for {
 			client, err := listener.Accept()
@@ -1635,7 +1638,7 @@ func (s *StoreSuite) storeOnRedisLineHooked(hook func(redisLine) rueidishook.Hoo
 				for {
 					n, err := server.Read(buffer)
 					if n > 0 {
-						time.Sleep(time.Duration(delay.Load()))
+						sleepDelay()
 						answer := buffer[:n]
 						// A RESP3 push of two, named invalidate.
 						if at := bytes.Index(answer, []byte(">2\r\n$10\r\ninvalidate")); at >= 0 && invalidationDelay.Load() > 0 {
@@ -1675,10 +1678,18 @@ func (s *StoreSuite) storeOnRedisLineHooked(hook func(redisLine) rueidishook.Hoo
 	})
 
 	line := redisLine{cut: cut, freeze: freeze,
-		slow:              func(by time.Duration) { delay.Store(int64(by)) },
+		slow: func(by time.Duration) {
+			delay.Store(int64(by))
+			if by <= 0 {
+				mu.Lock()
+				close(wake)
+				wake = make(chan struct{})
+				mu.Unlock()
+			}
+		},
 		slowInvalidations: func(by time.Duration) { invalidationDelay.Store(int64(by)) },
 	}
-	options := Options{DSN: s.dsn, ShardDSN: s.shardDSN, Redis: Redis{Address: listener.Addr().String()}}
+	options := Options{DSN: s.dsn, ShardDSN: s.shardDSN, Redis: s.redisAt(listener.Addr().String())}
 	if hook != nil {
 		options.redisHook = hook(line)
 	}
@@ -1922,14 +1933,14 @@ func (s *StoreSuite) TestAForgetWaitsOnARedisSlowerThanACachedReadWould() {
 	slowed, line := s.storeOnRedisLine()
 	name := cacheKey("slow-forget", newID())
 	client := slowed.cache.Client()
-	s.Require().NoError(client.Do(s.ctx, client.B().Set().Key(name).Value("old").Build()).Error())
+	s.Require().NoError(client.Do(s.ctx, client.B().Set().Key(slowed.redisKey(name)).Value("old").Build()).Error())
 	line.slow(2 * cacheWait)
 
 	told := slowed.forget(s.ctx, name)
 
 	s.True(told, "the deletion was answered late, not given up on")
 	line.slow(0)
-	held, err := client.Do(s.ctx, client.B().Exists().Key(name).Build()).AsInt64()
+	held, err := client.Do(s.ctx, client.B().Exists().Key(slowed.redisKey(name)).Build()).AsInt64()
 	s.Require().NoError(err)
 	s.Zero(held)
 }

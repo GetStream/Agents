@@ -25,6 +25,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/node"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv/redisready"
 )
 
@@ -44,7 +45,11 @@ type ForwardedSessionSuite struct {
 }
 
 func TestForwardedSessionSuite(t *testing.T) {
-	runSuite(t, new(ForwardedSessionSuite))
+	t.Parallel()
+	t.Cleanup(func() { forgetCleanups(t) })
+	testenv.RunParallelSuite(t, 4, func(int) *ForwardedSessionSuite {
+		return new(ForwardedSessionSuite)
+	})
 }
 
 func (s *ForwardedSessionSuite) SetupSuite() {

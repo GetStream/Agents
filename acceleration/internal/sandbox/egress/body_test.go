@@ -206,11 +206,14 @@ func (s *ProxySuite) TestAStalledBodyLeavesAnotherSandboxsRequestsAlone() {
 	s.put(s.credential, egress.Record{Session: s.session, Grants: []egress.Grant{grant}})
 	other := egress.NewCredential()
 	s.put(other, egress.Record{Session: "session-" + uuid.NewString(), Grants: []egress.Grant{grant}})
-	s.waitingForBodies(func(options *egress.Options) { options.KeptBodies, options.BodyTimeout = keptBody, 2*time.Second })
 	reads := s.bodyReads()
 	graphQL, kept := reads[0], reads[3]
+	budget := int64(graphQL.declared) + keptBody
+	s.waitingForBodies(func(options *egress.Options) { options.KeptBodies, options.BodyTimeout = budget, 2*time.Second })
 
 	stalled := []*tls.Conn{s.stop(s.credential, graphQL), s.stop(s.credential, kept)}
+	s.Require().Eventually(func() bool { return s.keptBodies() == budget }, 5*time.Second, time.Millisecond,
+		"the stalled bodies hold the whole budget before the other sandbox sends its requests")
 	since := time.Now()
 
 	query := `{"query":"query { viewer { login } }"}`
