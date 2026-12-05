@@ -1758,6 +1758,9 @@ func (f *fakeMeta) send(w http.ResponseWriter, r *http.Request) {
 	if refusal != nil {
 		f.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
+		if refusal.challenge != "" {
+			w.Header().Set("WWW-Authenticate", refusal.challenge)
+		}
 		w.WriteHeader(refusal.status)
 		_, _ = w.Write([]byte(refusal.body))
 		return

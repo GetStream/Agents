@@ -2,96 +2,37 @@ package channelbridge
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/metagraph"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
-// TemplateAnswersSuite is how the bridge reads Meta's answers about templates: the page after
-// one, and an error answer. Sending a template end to end is WhatsAppChannelSuite's in
-// internal/api.
+// TemplateAnswersSuite is how the bridge reads Meta's answers about templates: what the model and
+// the log are told of an error answer, and of a check that holds a template back, and how a photo
+// download fails. The requests to Graph and its paging are metagraph's (ClientSuite). Sending a
+// template end to end is WhatsAppChannelSuite's in internal/api.
 type TemplateAnswersSuite struct {
 	suite.Suite
 }
 
 func TestTemplateAnswersSuite(t *testing.T) {
 	suite.Run(t, new(TemplateAnswersSuite))
-}
-
-// The last page has no paging.next, or no paging at all.
-func (s *TemplateAnswersSuite) TestTheLastPageHasNoNext() {
-	for _, answer := range []string{`{"data": []}`, `{"data": [], "paging": {"cursors": {"before": "a", "after": "b"}}}`} {
-		next, err := nextPage([]byte(answer))
-
-		s.NoError(err, answer)
-		s.Empty(next, answer)
-	}
-}
-
-// A next page on Graph's own host over HTTPS is followed as Meta wrote it.
-func (s *TemplateAnswersSuite) TestANextPageOnGraphIsFollowed() {
-	next, err := nextPage([]byte(`{"paging": {"next": "https://graph.facebook.com/v25.0/1/message_templates?name=a&after=MjQZD%3D"}}`))
-
-	s.Require().NoError(err)
-	s.Equal("https://graph.facebook.com/v25.0/1/message_templates?name=a&after=MjQZD%3D", next)
-}
-
-// A token in a next page's query is dropped, since the client sends its own in a header and an
-// error that names the URL would hold it. Defect caught: page 2 times out and the error, the log
-// and the model's tool result hold the line's token.
-func (s *TemplateAnswersSuite) TestATokenInANextPageIsDropped() {
-	next, err := nextPage([]byte(`{"paging": {"next": "https://graph.facebook.com/v25.0/1/message_templates?access_token=synthetic-token&after=MjQZD"}}`))
-
-	s.Require().NoError(err)
-	s.Equal("https://graph.facebook.com/v25.0/1/message_templates?after=MjQZD", next)
-}
-
-// A next page whose query cannot be read is refused, since the pair the reader would drop could
-// be the token, and the URL would then reach Meta, the error and the log with it. Defect caught:
-// the query is read with Query(), which drops an unreadable pair, so «access_token=...;x=1» keeps
-// the token.
-func (s *TemplateAnswersSuite) TestANextPageWhoseQueryCannotBeReadIsRefused() {
-	for _, query := range []string{"access_token=synthetic-token;x=1&after=b", "after=b&access_token=synthetic-token%zz", "after=b;access_token=synthetic-token"} {
-		next, err := nextPage([]byte(`{"paging": {"next": "https://graph.facebook.com/v25.0/1/message_templates?` + query + `"}}`))
-
-		s.Require().Error(err, query)
-		s.NotContains(err.Error(), "synthetic-token", query)
-		s.Empty(next, query)
-	}
-}
-
-// A request that fails names the host alone, whatever net/http says about the failure. Defect
-// caught: a redirect to a Location header that cannot be parsed, which net/http quotes in its
-// error, reaches the error, the log and the model's tool result.
-func (s *TemplateAnswersSuite) TestARequestThatFailsNamesOnlyTheHost() {
-	badLocation := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Location", "https://other.example/%zz?marker=synthetic-marker")
-		w.WriteHeader(http.StatusFound)
-	}))
-	defer badLocation.Close()
-
-	_, _, err := (&Bridge{}).metaRequest(s.T().Context(), http.DefaultClient, http.MethodGet, badLocation.URL+"/page?after=b", nil)
-
-	s.Require().Error(err)
-	s.NotContains(err.Error(), "synthetic-marker")
-	s.NotContains(err.Error(), "other.example")
-	s.Contains(err.Error(), strings.TrimPrefix(badLocation.URL, "http://"))
 }
 
 // A media download that fails keeps the error that says why, such as a server that closed the
@@ -109,44 +50,6 @@ func (s *TemplateAnswersSuite) TestAMediaDownloadThatFailsKeepsItsCause() {
 
 	s.Require().ErrorIs(err, io.EOF)
 	s.Contains(err.Error(), strings.TrimPrefix(hangsUp.URL, "http://"))
-}
-
-// A request whose transport fails with a *url.Error of a request of its own, such as a token
-// refresh, does not name that request's URL. Defect caught: the inner *url.Error kept as a
-// net.Error, with a URL that can hold a token.
-func (s *TemplateAnswersSuite) TestARequestThatFailsInsideItsTransportNamesNoURL() {
-	inner := &url.Error{Op: "Post", URL: "https://token.example/refresh?access_token=synthetic-secret", Err: errors.New("synthetic failure")}
-	client := &http.Client{Transport: failingTransport{err: fmt.Errorf("refresh the token: %w", inner)}}
-
-	_, _, err := (&Bridge{}).metaRequest(s.T().Context(), client, http.MethodGet, "https://graph.example/page", nil)
-
-	s.Require().ErrorIs(err, errUnshownFailure)
-	s.Contains(err.Error(), "the request failed, and its error text is left out because it can contain a URL")
-	s.NotContains(err.Error(), "synthetic-secret")
-	s.NotContains(err.Error(), "token.example")
-	s.Contains(err.Error(), "graph.example")
-}
-
-// failingTransport fails every request with err, as a transport whose own request failed.
-type failingTransport struct{ err error }
-
-func (t failingTransport) RoundTrip(*http.Request) (*http.Response, error) { return nil, t.err }
-
-// A request that fails to connect, or whose context was cancelled, keeps that error, since it
-// names no URL. Defect caught: every failure replaced by one fixed text, so the log no longer says
-// whether Meta refused the connection or the session ended.
-func (s *TemplateAnswersSuite) TestARequestKeepsAConnectionOrContextError() {
-	closed := httptest.NewServer(http.NotFoundHandler())
-	closed.Close()
-	_, _, err := (&Bridge{}).metaRequest(s.T().Context(), http.DefaultClient, http.MethodGet, closed.URL+"/page?after=b", nil)
-	var network net.Error
-	s.Require().ErrorAs(err, &network)
-	s.NotErrorIs(err, errUnshownFailure)
-
-	ctx, cancel := context.WithCancel(s.T().Context())
-	cancel()
-	_, _, err = (&Bridge{}).metaRequest(ctx, http.DefaultClient, http.MethodGet, closed.URL+"/page?after=b", nil)
-	s.ErrorIs(err, context.Canceled)
 }
 
 // Meta's refusals of the reads for the tool's description are logged once a minute for an app,
@@ -176,32 +79,6 @@ func (s *TemplateAnswersSuite) TestOnlyTheDescriptionsRefusalsAreLoggedOnceAMinu
 	refuse("app-a", "c1", "send", false)
 	s.Equal(3, strings.Count(logged.String(), "step=read"), "a send's read after a description read")
 	s.Equal(2, strings.Count(logged.String(), "step=send"), "two sends")
-}
-
-// The line's token goes with the next page, so a next page anywhere but Graph over HTTPS is
-// refused: plain HTTP, another host, a host that only starts with Graph's, and a URL whose
-// Graph part is a user name.
-func (s *TemplateAnswersSuite) TestANextPageAnywhereElseIsRefused() {
-	for _, next := range []string{
-		"http://graph.facebook.com/v25.0/1/message_templates?after=b",
-		"https://example.com/v25.0/1/message_templates?after=b",
-		"https://graph.facebook.com.example/v25.0/1/message_templates?after=b",
-		"https://graph.facebook.com@example.com/v25.0/1/message_templates?after=b",
-		"/v25.0/1/message_templates?after=b",
-	} {
-		_, err := nextPage([]byte(`{"paging": {"next": "` + next + `"}}`))
-
-		s.Error(err, next)
-	}
-}
-
-// An answer that is not JSON, or whose paging is of the wrong type, has no page to follow.
-func (s *TemplateAnswersSuite) TestAnAnswerItCannotReadIsAnError() {
-	for _, answer := range []string{`<html>`, `{"paging": "next"}`, `{"paging": {"next": 1}}`} {
-		_, err := nextPage([]byte(answer))
-
-		s.Error(err, answer)
-	}
 }
 
 // Meta's error answer is told to the model by its code, in whatsapptemplate's words. The log gets
@@ -261,4 +138,76 @@ func (s *TemplateAnswersSuite) TestOnlyATemplateRefusalIsTheModels() {
 
 	s.False(errors.Is(err, harness.ErrCorrectable))
 	s.Equal("the tool failed", harness.ToolFailure(err))
+}
+
+// A template read and a template send ask Meta for the same URLs, headers and bodies as before
+// the requests moved to metagraph: the expected lines are those the bridge of b346b8757 sent for
+// the same answers. Defect caught: a moved request that asks another version or path, keeps the
+// token in the next page, or posts without the JSON Content-Type.
+func (s *TemplateAnswersSuite) TestAReadAndASendAskMetaWhatTheyAskedBefore() {
+	meta := &graphAnswers{answers: []string{
+		`{"data": [{"name": "order_update_x", "language": "en_US"}], "paging": {"next": "https://graph.facebook.com/v25.0/100000000000001/message_templates?access_token=synthetic&after=QVFI&name=order_update&language=en_US"}}`,
+		`{"data": [{"name": "order_update", "language": "en_US", "status": "APPROVED", "category": "UTILITY", "components": [{"type": "BODY", "text": "Hi {{1}}"}]}]}`,
+		`{"messages": [{"id": "wamid.synthetic"}]}`,
+	}}
+	line := graph{meta: metagraph.New(&http.Client{Transport: meta}, time.Minute)}
+	bridge := &Bridge{}
+
+	template, err := bridge.readTemplate(s.T().Context(), line, store.ChannelThread{}, "100000000000001", "order_update", "en_US", false)
+	s.Require().NoError(err)
+	id, err := bridge.postTemplate(s.T().Context(), line, store.ChannelThread{}, "https://graph.facebook.com/v25.0/200000000000001/messages", []byte(`{"to":"x"}`))
+	s.Require().NoError(err)
+
+	s.Equal("order_update", template.Name)
+	s.Equal("wamid.synthetic", id)
+	s.Equal([]string{
+		`GET https://graph.facebook.com/v25.0/100000000000001/message_templates?fields=name%2Clanguage%2Cstatus%2Ccategory%2Ccomponents&language=en_US&name=order_update content-type="" content-length=0 body=`,
+		`GET https://graph.facebook.com/v25.0/100000000000001/message_templates?after=QVFI&language=en_US&name=order_update content-type="" content-length=0 body=`,
+		`POST https://graph.facebook.com/v25.0/200000000000001/messages content-type="application/json" content-length=10 body={"to":"x"}`,
+	}, meta.asked)
+}
+
+// A read that reaches the page bound says which template it was looking for. Defect caught: the log
+// line of a read that hit the bound lost the template's name and language, which tell an operator
+// what the model asked for, so only "Meta has more than 10 pages" was left.
+func (s *TemplateAnswersSuite) TestAReadThatHitsThePageBoundNamesTheTemplate() {
+	page := `{"data": [{"name": "order_update_x", "language": "en_US"}], "paging": {"next": "https://graph.facebook.com/v25.0/100000000000001/message_templates?after=QVFI"}}`
+	meta := &graphAnswers{answers: slices.Repeat([]string{page}, metagraph.MaxPages)}
+	line := graph{meta: metagraph.New(&http.Client{Transport: meta}, time.Minute)}
+
+	_, err := (&Bridge{}).readTemplate(s.T().Context(), line, store.ChannelThread{}, "100000000000001", "order_update", "en_US", false)
+
+	s.ErrorContains(err, `template "order_update" in "en_US" is not in the first 10 pages of the account's templates`)
+	s.ErrorIs(err, metagraph.ErrMorePages)
+	s.Len(meta.asked, metagraph.MaxPages)
+}
+
+// A send Meta answers with an empty message id is not confirmed. Defect caught: an id of "" taken
+// as Meta's, so the run counts as delivered with no message behind it.
+func (s *TemplateAnswersSuite) TestASendAnsweredWithAnEmptyMessageIDIsNotConfirmed() {
+	meta := &graphAnswers{answers: []string{`{"messages": [{"id": ""}]}`}}
+	line := graph{meta: metagraph.New(&http.Client{Transport: meta}, time.Minute)}
+
+	_, err := (&Bridge{}).postTemplate(s.T().Context(), line, store.ChannelThread{}, "https://graph.facebook.com/v25.0/200000000000001/messages", []byte(`{}`))
+
+	s.ErrorContains(err, "no message id")
+}
+
+// graphAnswers answers each request to Graph with the next of answers, and keeps a line for each
+// request: the method, the URL, the Content-Type, the length and the body.
+type graphAnswers struct {
+	answers []string
+	asked   []string
+}
+
+func (g *graphAnswers) RoundTrip(request *http.Request) (*http.Response, error) {
+	body, err := io.ReadAll(request.Body)
+	if err != nil {
+		return nil, err
+	}
+	g.asked = append(g.asked, fmt.Sprintf("%s %s content-type=%q content-length=%d body=%s", request.Method, request.URL,
+		request.Header.Get("Content-Type"), request.ContentLength, body))
+	answer := g.answers[0]
+	g.answers = g.answers[1:]
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(answer)), Request: request}, nil
 }
