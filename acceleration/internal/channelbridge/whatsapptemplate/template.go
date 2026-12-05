@@ -9,7 +9,9 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
 
@@ -81,10 +83,6 @@ var placeholder = regexp.MustCompile(`\{\{([a-z0-9_]+)\}\}`)
 // positional is a parameter Meta takes by its place in the text, with no parameter_name.
 var positional = regexp.MustCompile(`^[0-9]+$`)
 
-// shownValueLimit keeps a name the model made up short in a refusal, as the API does with
-// refusedValueLimit.
-const shownValueLimit = 200
-
 // Find returns the template called name in language from Meta's answer to
 // GET /{waba_id}/message_templates, which lists templates under data.
 func Find(answer []byte, name, language string) (Template, error) {
@@ -100,7 +98,7 @@ func Find(answer []byte, name, language string) (Template, error) {
 		}
 	}
 	return Template{}, stack.Wrap(refuse("the template %q in language %q does not exist on this WhatsApp account: "+
-		"check its name and language", cut(name), cut(language)))
+		"check its name and language", quote.Value(name), quote.Value(language)))
 }
 
 // slot is one parameter the template needs: the key the agent gives its value under, and the
@@ -130,24 +128,22 @@ func (t Template) Fill(variables map[string]string, to string) (Message, error) 
 	if refusal := t.check(slots, variables); refusal != nil {
 		return Message{}, stack.Wrap(refusal)
 	}
+	if refusal := t.tooLong(variables); refusal != nil {
+		return Message{}, stack.Wrap(refusal)
+	}
 	return t.message(slots, variables, to), nil
 }
 
-// onlyUtility and useUtility are what a refused category tells the model, in both its texts.
-const (
-	onlyUtility = "only utility templates can be sent"
-	useUtility  = "use a utility template"
-)
+// useUtility is the next step the model gets when a template is refused for its category.
+const useUtility = "use a utility template"
 
 // notUtility refuses a template that is not a utility one. Any category but UTILITY is refused,
 // including one Meta adds later, so a category this package does not know is never sent.
 func (t Template) notUtility() *Refusal {
 	if t.Category == marketing {
-		return refuse("the template %q is a marketing template, and "+onlyUtility+", since "+
-			"WhatsApp can refuse a marketing message after it accepts the send, and this tool never learns of it: "+
-			useUtility, t.Name)
+		return refuse("the template %q is a marketing template: "+useUtility, t.Name)
 	}
-	return refuse("the template %q is in the category %q, and "+onlyUtility+": "+useUtility, t.Name, t.Category)
+	return refuse("the template %q is in the category %q: "+useUtility, t.Name, t.Category)
 }
 
 // slots lists the template's parameters in the order Meta takes them, or refuses a template that
@@ -167,7 +163,13 @@ func (t Template) slots() ([]slot, *Refusal) {
 		case bodyComponent:
 			slots = append(slots, textSlots("body", "", c.Text)...)
 		case "FOOTER":
-			// A footer is fixed text with no parameters (templates/components, «Footer»).
+			// Meta's components page calls a footer text only, and its utility templates page says a
+			// footer supports variables. This tool has no key for a footer variable, so such a footer
+			// is refused rather than sent without its value.
+			if holdsVariable(c.Text) {
+				return nil, refuse("the template %q has a variable in its footer, which this tool cannot fill: "+
+					"use another template", t.Name)
+			}
 		case "BUTTONS":
 			if refusal := t.buttons(c.Buttons); refusal != nil {
 				return nil, refusal
@@ -190,7 +192,7 @@ func (t Template) buttons(buttons []button) *Refusal {
 	for _, b := range buttons {
 		switch b.Type {
 		case "URL":
-			if strings.Contains(b.URL, "{{") {
+			if holdsVariable(b.URL) {
 				return refuse("the template %q has a URL button with a variable, which this tool cannot fill: "+
 					"use another template", t.Name)
 			}
@@ -208,12 +210,9 @@ func (t Template) buttons(buttons []button) *Refusal {
 }
 
 // textSlots lists the parameters of a header or body text in the order Meta takes their values.
-// A variable that appears twice in the text is one parameter, listed once.
-// Positional parameters go by their number: Meta says they «must be ordered array index numbers,
-// starting from 1», so the value of {{2}} is the second in the list, even in a text that writes
-// {{2}} before {{1}}.
-// Named parameters carry their parameter_name, and Meta takes them «in any order» (templates
-// overview, «Parameter formats»), so they keep the order of the text.
+// Positional ones go by number, so {{2}} stays second even when the text writes it first; named ones
+// carry their name and keep the order of the text.
+// A variable that appears twice is listed once.
 func textSlots(component, prefix, text string) []slot {
 	var slots []slot
 	seen := map[string]bool{}
@@ -274,13 +273,69 @@ func (t Template) check(slots []slot, variables map[string]string) *Refusal {
 	return nil
 }
 
-func braced(key string) string {
-	return "{{" + cut(key) + "}}"
+// Meta's Parameter object limits the text of a value: «For the header component type: 60
+// characters. For the body component type: 1024 characters if other component types are included,
+// 32768 characters if body is the only component type included» (Cloud API reference, messages,
+// «Parameter object», https://developers.facebook.com/docs/whatsapp/cloud-api/reference/messages,
+// archived at https://web.archive.org/web/20241125004724/https://developers.facebook.com/docs/whatsapp/cloud-api/reference/messages).
+const (
+	maxHeaderValue = 60
+	maxBodyOnly    = 32768
+)
+
+// tooLong refuses a header value longer than 60 characters, and a body longer than Meta takes with
+// its values, since Meta counts each value against the body (templates/marketing-templates/media-card-carousel-templates).
+// A text with no variable is never refused here, since Meta approved it.
+func (t Template) tooLong(variables map[string]string) *Refusal {
+	bodyLimit := maxBodyOnly
+	if slices.ContainsFunc(t.Components, func(c component) bool { return c.Type != bodyComponent }) {
+		bodyLimit = maxBodyText
+	}
+	for _, c := range t.Components {
+		switch c.Type {
+		case headerComponent:
+			for _, s := range textSlots(headerComponent, headerKey, c.Text) {
+				if n := utf8.RuneCountInString(variables[s.key]); n > maxHeaderValue {
+					return refuse("the value of %s for the template %q is %d characters long, more than the %d "+
+						"WhatsApp allows in a header: shorten it", braced(s.key), t.Name, n, maxHeaderValue)
+				}
+			}
+		case bodyComponent:
+			if refusal := t.bodyTooLong(c.Text, variables, bodyLimit); refusal != nil {
+				return refusal
+			}
+		}
+	}
+	return nil
 }
 
-// cut shortens a value the model made up to shownValueLimit characters.
-func cut(value string) string {
-	return within(value, shownValueLimit)
+// bodyTooLong refuses a body that is longer than limit with its values, naming the longest value.
+func (t Template) bodyTooLong(text string, variables map[string]string, limit int) *Refusal {
+	longest, longestLength := "", -1
+	filled := placeholder.ReplaceAllStringFunc(text, func(p string) string {
+		key := placeholder.FindStringSubmatch(p)[1]
+		if n := utf8.RuneCountInString(variables[key]); n > longestLength {
+			longest, longestLength = key, n
+		}
+		return variables[key]
+	})
+	if longest == "" {
+		return nil
+	}
+	if n := utf8.RuneCountInString(filled); n > limit {
+		return refuse("the body of the template %q is %d characters long with these values, more than the %d "+
+			"WhatsApp allows: shorten %s", t.Name, n, limit, braced(longest))
+	}
+	return nil
+}
+
+// holdsVariable reports whether a footer or a button URL has a variable. This tool has no key for one there.
+func holdsVariable(text string) bool {
+	return strings.Contains(text, "{{")
+}
+
+func braced(key string) string {
+	return "{{" + quote.Value(key) + "}}"
 }
 
 // within shortens value to limit characters.
