@@ -430,7 +430,7 @@ class VisionAgentsTest {
         agents.sessions.create(SessionOptions(memory = SessionOptions.Memory(), incognito = true, watch = false))
 
         val (narrowed, incognito) = router.requests.map { Json.parseToJsonElement(it.body).jsonObject }
-        assertEquals("""{"app_id":"web","enabled":true,"filter":{"topic":"billing"}}""", narrowed["memory"].toString())
+        assertEquals("""{"enabled":true,"app_id":"web","filter":{"topic":"billing"}}""", narrowed["memory"].toString())
         // The router keeps nothing of an incognito session, so the two are sent as asked and it decides.
         assertEquals(setOf("incognito", "memory"), incognito.keys)
         assertEquals("""{"enabled":true}""", incognito["memory"].toString())
