@@ -151,12 +151,13 @@ class CreateSessionRequest:
         tools (list[SessionTool] | Unset):
         tts (str | Unset): Omit it and the config decides, or en-low-latency when there is no config. Server-side only:
             a device sending it is refused with a 403.
-        user_id (str | Unset): The name the agent joins the call as. It is not the owner of the session. The owner is
-            the caller, from its auth. A backend opens a session for one of its end users with the query parameter user_id.
-            Left out, it is the user the agent config names, or vision-agent. Server-side only: a device sending it is
-            refused with a 403.
-        user_name (str | Unset): The name the agent joins the call and writes Chat messages under. Left out, it is the
-            name the agent config gives, or Vision Agent. Server-side only: a device sending it is refused with a 403.
+        user_id (str | Unset): The user ID the agent joins the call as. It does not own the session: the caller does,
+            from its auth. A backend opens a session for one of its end users with the query parameter user_id. Server-side
+            only: a device that sends it gets a 403. If you leave it out, the agent config's user ID is used, or vision-
+            agent when the config has none.
+        user_name (str | Unset): The name the agent joins the call with and writes Chat messages under. Server-side
+            only: a device that sends it gets a 403. If you leave it out, the agent config's user name is used, or Vision
+            Agent when the config has none.
         video (SessionVideo | Unset):
         voice (str | Unset): The voice to speak in: a provider's own voice id, or one of your voices by id or by the
             name you gave it. Prefix it with custom: to mean only the latter: without the prefix a name that is not one of
