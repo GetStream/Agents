@@ -161,7 +161,7 @@ import os
         #expect(body["custom"] == .dictionary(["ticket": .string("T-7")]))
         #expect(
             body["memory"]
-                == .dictionary(["user_id": .string("jlahey"), "filter": .dictionary(["topic": .string("billing")])]))
+                == .dictionary(["enabled": .bool(true), "filter": .dictionary(["topic": .string("billing")])]))
     }
 
     @Test func aSessionWithoutMemoryOrLabelsSendsNeither() async throws {
