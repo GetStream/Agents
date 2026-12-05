@@ -472,7 +472,7 @@ Each rule names the test that fails when it breaks. Suites: `SchedulerSuite`
     `TestWhatsAppChannelSuite/TestATaskWhoseDeliveryStoppedWaitingAfterALostAnswerIsNotRunAgain`,
     `TestWhatsAppChannelSuite/TestATaskWhoseReplyFailedAfterALostAnswerIsNotRunAgain`,
     `TestWhatsAppChannelSuite/TestATaskInsideTheWindowWhoseRouterDiedAfterItsTemplateWentOutIsDeliveredWithoutASecond`,
-    `TestWhatsAppChannelSuite/TestATaskInsideTheWindowWhoseDeliveryStoppedWaitingAfterALostAnswerFailsAsReplyFailed`,
+    `TestWhatsAppChannelSuite/TestATaskInsideTheWindowWhoseRouterDiedWhileItsTemplateWasSentFailsAsReplyFailed`,
     `TestWhatsAppChannelSuite/TestATemplateWhoseMarkStreamRefusesIsNotSent`,
     `TestWhatsAppChannelSuite/TestATemplateRemovedWhileTheTaskWaitsForTheThreadIsNotSent`,
     `TestWhatsAppChannelSuite/TestAWorkersToolOfTheSameNameIsTheOneCalled`,
