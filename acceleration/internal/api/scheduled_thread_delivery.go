@@ -192,7 +192,7 @@ const windowClosedNote = "\n\nThe person last wrote on WhatsApp more than 24 hou
 // not known, since the person may have the template, and the run ends for good: outside_window
 // past the window (templateOnly), reply_failed inside it, as the turn's reply never finished.
 func templateWentOut(found *session.Session, id string, templateOnly bool) (wentOut bool, err error) {
-	if state, _, _ := found.FollowUpReply(id); state != "cancelled" && state != "interrupted" && state != "failed" {
+	if state, _, _ := found.FollowUpReply(id); !cutOff(state) {
 		return false, nil
 	}
 	if found.FollowUpSentTemplate(id) {
