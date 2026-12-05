@@ -134,7 +134,7 @@ func (t Template) Fill(variables map[string]string, to string) (Message, error) 
 	return t.message(slots, variables, to), nil
 }
 
-// useUtility is what a refused category tells the model, in both its texts.
+// useUtility is the next step the model gets when a template is refused for its category.
 const useUtility = "use a utility template"
 
 // notUtility refuses a template that is not a utility one. Any category but UTILITY is refused,
