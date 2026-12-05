@@ -39,7 +39,8 @@ import (
 //	    (Session.FollowUpTemplateUnconfirmed)                   reply_failed inside it; final, no turn
 //	  past the window, the session does not send templates      outside_window, final, no turn
 //	    (Session.SendsTemplates)
-//	    its template lookup failed (Session.TemplatesUnread)     delivery_failed
+//	    a session it opened whose template lookup failed         delivery_failed
+//	    (Session.TemplatesUnread)
 //	  the organization may not pay                              its code, final
 //	  held to the end of the delivery (Session.Hold)
 //	Session.FollowUp("st_<run>"), wait for its reply            no_reply, reply_failed
