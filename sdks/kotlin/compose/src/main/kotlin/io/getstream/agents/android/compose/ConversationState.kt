@@ -8,8 +8,6 @@ import android.graphics.Matrix
 import android.net.Uri
 import android.os.Build
 import android.util.Base64
-import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.Stable
 import androidx.exifinterface.media.ExifInterface
 import io.getstream.agents.android.core.AgentEvent
 import io.getstream.agents.android.core.AgentSession
@@ -69,54 +67,39 @@ private const val PHOTO_LONGEST_SIDE = 1280
 /** JPEG compression quality for photos encoded inline. */
 private const val PHOTO_JPEG_QUALITY = 70
 
+internal const val PENDING_MESSAGE_ID = "__pending_user_message__"
+
 /**
- * Native Compose conversation state holder bridging an [AgentSession] (either backed by a
- * persistent Stream Chat channel or an incognito session's live turns) to [SessionScreen],
- * [MessageList], and [MessageInput].
+ * Internal chat runtime backing [AgentSessionState]. Keeps messages, optimistic pending turns,
+ * [ChatStatus], pagination, tool start times, and tool approvals/authorizations in sync.
  */
-@Stable
-public class ConversationState internal constructor(
-    public val messages: StateFlow<List<ConversationMessage>>,
-    public val pendingMessage: StateFlow<PendingMessage?>,
-    public val status: StateFlow<ConversationStatus>,
-    public val activity: StateFlow<AgentActivity?>,
-    public val error: StateFlow<Throwable?>,
-    public val hasOlderMessages: StateFlow<Boolean>,
-    public val approver: ToolApprover?,
-    private val sendAction: (String, List<Uri>) -> Unit,
-    private val stopAction: () -> Unit,
-    private val retryAction: () -> Unit,
-    private val clearErrorAction: () -> Unit,
-    private val loadOlderAction: () -> Unit,
-) {
-    /** Sends [text] and optional local [attachments] (photos and/or audio note) to the agent. */
-    public fun send(text: String, attachments: List<Uri> = emptyList()) {
-        sendAction(text, attachments)
-    }
+internal class ChatEngine(
+    val messages: StateFlow<List<ConversationMessage>>,
+    val status: StateFlow<ChatStatus>,
+    val hasOlderMessages: StateFlow<Boolean>,
+    val send: (String, List<Uri>) -> Unit,
+    val sendAudioNote: (AudioNote, String) -> Unit,
+    val stop: () -> Unit,
+    val retry: () -> Unit,
+    val clearError: () -> Unit,
+    val loadOlderMessages: () -> Unit,
+    val decideTool: (String, Boolean) -> Unit,
+    val connectTool: (String, String) -> Unit,
+    val declineToolAuthorization: (String) -> Unit,
+)
 
-    /** Stops the response currently in flight (`session.interrupt()`). */
-    public fun stop() {
-        stopAction()
-    }
+private data class PendingAttempt(
+    val text: String,
+    val attachments: List<Uri> = emptyList(),
+)
 
-    /** Retries the last failed send, or dismisses a model-reported [AgentError]. */
-    public fun retry() {
-        retryAction()
-    }
-
-    /** Clears the current error banner state. */
-    public fun clearError() {
-        clearErrorAction()
-    }
-
-    /** Loads the next page of older messages for persistent Stream Chat conversations. */
-    public fun loadOlderMessages() {
-        loadOlderAction()
-    }
-}
+private data class ToolDecisionState(
+    val isSending: Boolean = false,
+    val failed: Boolean = false,
+)
 
 /**
- * Connects [session] to a live [ConversationState] bound to [scope].
+ * Connects [session] to a live [ChatEngine] bound to [scope].
  *
  * Persistent sessions (`session.session.conversationId.isNotEmpty()`) watch their Stream Chat
  * channel, fold live reasoning windows from `MessageUpdatedEvent`, and overlay streaming socket UI
@@ -124,12 +107,13 @@ public class ConversationState internal constructor(
  * directly without opening a Stream Chat channel.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
-internal suspend fun connectConversationState(
+internal suspend fun connectChatEngine(
     session: AgentSession,
     context: Context,
     scope: CoroutineScope,
+    observedToolStarts: MutableMap<String, Long>,
     signIn: (suspend (url: String) -> Boolean)? = null,
-): ConversationState {
+): ChatEngine {
     val app = context.applicationContext ?: context
     val isPersistent = session.session.conversationId.isNotEmpty()
     val channel: StateFlow<ChannelState?>? = if (isPersistent) {
@@ -138,31 +122,43 @@ internal suspend fun connectConversationState(
         null
     }
 
-    val messagesFlow = MutableStateFlow<List<ConversationMessage>>(emptyList())
-    val pendingMessageFlow = MutableStateFlow<PendingMessage?>(null)
+    val baseMessagesFlow = MutableStateFlow<List<ConversationMessage>>(emptyList())
+    val pendingAttemptFlow = MutableStateFlow<PendingAttempt?>(null)
     val hasOlderMessagesFlow = MutableStateFlow(false)
     val inFlightFlow = MutableStateFlow(false)
     val sendErrorFlow = MutableStateFlow<Throwable?>(null)
     val agentFailedFlow = MutableStateFlow(false)
     val suppressedStopFlow = MutableStateFlow(false)
     val stoppedMessageIdFlow = MutableStateFlow<String?>(null)
+    val pendingDecisionsFlow = MutableStateFlow<Map<String, ToolDecisionState>>(emptyMap())
 
-    val approverImpl = SessionToolApprover(
-        session = session,
-        scope = scope,
-        channelMessages = { channel?.value?.messages?.value.orEmpty() },
-        signIn = signIn,
-    )
-
-    var pendingAnchor: PendingAnchor? = null
-    var lastAttempt: PendingMessage? = null
+    var pendingAnchor: String? = null
+    var lastAttempt: PendingAttempt? = null
     var sawActiveSinceSend = false
     var sendJob: Job? = null
     var loadOlderJob: Job? = null
 
-    fun onMessagesUpdated(updated: List<ConversationMessage>) {
-        messagesFlow.value = updated
-        approverImpl.pruneSettled(updated)
+    fun pruneSettledDecisions(messages: List<ConversationMessage>) {
+        val current = pendingDecisionsFlow.value
+        if (current.isEmpty()) return
+        val awaitingIds = HashSet<String>()
+        for (message in messages) {
+            for (part in message.parts) {
+                val call = (part as? MessagePart.Tool)?.call ?: continue
+                if (call.status.requiresUserAction) {
+                    awaitingIds += call.id
+                }
+            }
+        }
+        val toRemove = current.keys.filter { it !in awaitingIds }
+        if (toRemove.isNotEmpty()) {
+            pendingDecisionsFlow.update { it - toRemove.toSet() }
+        }
+    }
+
+    fun onBaseMessagesUpdated(updated: List<ConversationMessage>) {
+        baseMessagesFlow.value = updated
+        pruneSettledDecisions(updated)
 
         val stoppedId = stoppedMessageIdFlow.value
         if (stoppedId != null) {
@@ -174,20 +170,30 @@ internal suspend fun connectConversationState(
         }
 
         val anchor = pendingAnchor
-        if (pendingMessageFlow.value != null && sendErrorFlow.value == null) {
+        if (pendingAttemptFlow.value != null && sendErrorFlow.value == null) {
             val last = updated.lastOrNull()
-            if (last != null && last.id != anchor?.previousLastId) {
-                pendingMessageFlow.value = null
+            if (last != null && last.id != anchor) {
+                pendingAttemptFlow.value = null
                 if (last.role == MessageRole.Assistant) {
                     inFlightFlow.value = false
                 }
             }
         } else if (inFlightFlow.value && anchor != null) {
             val last = updated.lastOrNull()
-            if (last != null && last.id != anchor.previousLastId && last.role == MessageRole.Assistant) {
+            if (last != null && last.id != anchor && last.role == MessageRole.Assistant) {
                 inFlightFlow.value = false
             }
         }
+    }
+
+    fun lookupToolStart(callId: String, status: ToolCallStatus, durationMs: Long?): Long? {
+        observedToolStarts[callId]?.let { return it }
+        if (!status.isFinished) {
+            val start = System.currentTimeMillis() - (durationMs ?: 0L).coerceAtLeast(0L)
+            observedToolStarts[callId] = start
+            return start
+        }
+        return null
     }
 
     if (channel != null) {
@@ -239,7 +245,7 @@ internal suspend fun connectConversationState(
                     ) {
                         existing.built
                     } else {
-                        ChannelConversationMessage(msg, reasoning, version, liveData).also {
+                        buildChannelMessage(msg, reasoning, ::lookupToolStart).also {
                             cache[id] = CachedChannelMessage(msg, version, liveData, it)
                         }
                     }
@@ -251,7 +257,7 @@ internal suspend fun connectConversationState(
                     cache.keys.retainAll(activeIds)
                 }
                 built
-            }.collect(::onMessagesUpdated)
+            }.collect(::onBaseMessagesUpdated)
         }
     } else {
         scope.launch {
@@ -263,7 +269,7 @@ internal suspend fun connectConversationState(
                     val item = if (existing != null && existing.source == turn) {
                         existing.built
                     } else {
-                        TurnConversationMessage(turn).also {
+                        buildTurnMessage(turn, ::lookupToolStart).also {
                             cache[turn.id] = CachedTurnMessage(turn, it)
                         }
                     }
@@ -274,7 +280,7 @@ internal suspend fun connectConversationState(
                     for (turn in turns) activeIds += turn.id
                     cache.keys.retainAll(activeIds)
                 }
-                onMessagesUpdated(built)
+                onBaseMessagesUpdated(built)
             }
         }
     }
@@ -313,61 +319,71 @@ internal suspend fun connectConversationState(
                 event.kind == AgentEvent.Kind.ToolApprovalIgnored -> {
                     val ignoredId = event.string("tool_call_id").ifEmpty { event.string("id") }
                     if (ignoredId.isNotEmpty()) {
-                        approverImpl.clearDecision(ignoredId)
+                        pendingDecisionsFlow.update { if (ignoredId in it) it - ignoredId else it }
                     }
                 }
             }
         }
     }
 
-    val activityFlow: StateFlow<AgentActivity?> = combine(
-        session.conversation,
-        agentFailedFlow,
-        suppressedStopFlow,
-    ) { conv, failed, suppressed ->
-        when {
-            failed -> AgentActivity(AgentActivity.State.Error)
-            suppressed -> null
-            else -> conv.state.toAgentActivity()
+    val messagesFlow: StateFlow<List<ConversationMessage>> = combine(
+        baseMessagesFlow,
+        pendingAttemptFlow,
+        pendingDecisionsFlow,
+    ) { base, pending, decisions ->
+        val overlaid = if (decisions.isEmpty()) base else overlayToolDecisions(base, decisions)
+        if (pending == null) {
+            overlaid
+        } else {
+            overlaid + ConversationMessage(
+                id = PENDING_MESSAGE_ID,
+                role = MessageRole.User,
+                text = pending.text,
+                attachments = pending.attachments.map { MessageAttachment.image(it) },
+            )
         }
-    }.distinctUntilChanged().stateIn(scope, SharingStarted.Eagerly, null)
+    }.stateIn(scope, SharingStarted.Eagerly, emptyList())
 
-    val errorFlow: StateFlow<Throwable?> = combine(
+    val statusFlow: StateFlow<ChatStatus> = combine(
+        baseMessagesFlow,
+        inFlightFlow,
+        session.conversation,
         sendErrorFlow,
         agentFailedFlow,
-    ) { sendErr, agentFailed ->
-        sendErr ?: if (agentFailed) AgentError("The agent couldn't answer.") else null
-    }.stateIn(scope, SharingStarted.Eagerly, null)
-
-    val statusFlow: StateFlow<ConversationStatus> = combine(
-        messagesFlow,
-        inFlightFlow,
-        activityFlow,
-        errorFlow,
+        suppressedStopFlow,
         stoppedMessageIdFlow,
-    ) { messages, inFlight, activity, error, stoppedId ->
-        computeConversationStatus(
+    ) { values ->
+        @Suppress("UNCHECKED_CAST")
+        val messages = values[0] as List<ConversationMessage>
+        val inFlight = values[1] as Boolean
+        val conv = values[2] as Conversation
+        val sendErr = values[3] as Throwable?
+        val agentFailed = values[4] as Boolean
+        val suppressed = values[5] as Boolean
+        val stoppedId = values[6] as String?
+        computeChatStatus(
             messages = messages,
             inFlight = inFlight,
-            activity = activity,
-            error = error,
+            conversationState = if (suppressed) Conversation.State.Idle else conv.state,
+            sendError = sendErr,
+            agentFailed = agentFailed,
             stoppedMessageId = stoppedId,
         )
-    }.distinctUntilChanged().stateIn(scope, SharingStarted.Eagerly, ConversationStatus.Ready)
+    }.distinctUntilChanged().stateIn(scope, SharingStarted.Eagerly, ChatStatus.Idle)
 
     fun doSend(text: String, attachments: List<Uri>) {
         val trimmed = text.trim()
         if (trimmed.isEmpty() && attachments.isEmpty()) return
 
-        val attempt = PendingMessage(text = trimmed, attachments = attachments)
+        val attempt = PendingAttempt(text = trimmed, attachments = attachments)
         lastAttempt = attempt
-        pendingAnchor = PendingAnchor(messagesFlow.value.lastOrNull()?.id)
+        pendingAnchor = baseMessagesFlow.value.lastOrNull()?.id
         sendErrorFlow.value = null
         agentFailedFlow.value = false
         suppressedStopFlow.value = false
         stoppedMessageIdFlow.value = null
         sawActiveSinceSend = false
-        pendingMessageFlow.value = attempt
+        pendingAttemptFlow.value = attempt
         inFlightFlow.value = true
 
         sendJob?.cancel()
@@ -382,7 +398,17 @@ internal suspend fun connectConversationState(
             } catch (e: Throwable) {
                 inFlightFlow.value = false
                 sendErrorFlow.value = e
-                pendingMessageFlow.value = attempt
+                pendingAttemptFlow.value = attempt
+            }
+        }
+    }
+
+    fun doSendAudioNote(note: AudioNote, text: String) {
+        val uri = note.uri ?: return
+        scope.launch {
+            runCatching {
+                val audio = AudioNotes.source(app, uri, note.mimeType)
+                session.responses.create(text = text, audio = audio)
             }
         }
     }
@@ -392,28 +418,28 @@ internal suspend fun connectConversationState(
         sendErrorFlow.value = null
         agentFailedFlow.value = false
         if (hadSendError) {
-            pendingMessageFlow.value = null
+            pendingAttemptFlow.value = null
         }
     }
 
     fun doStop() {
-        val hadActiveActivity = activityFlow.value != null
+        val hadActiveStatus = statusFlow.value.isBusy
         sendJob?.cancel()
         sendJob = null
         inFlightFlow.value = false
         suppressedStopFlow.value = true
         sawActiveSinceSend = false
 
-        val currentMessages = messagesFlow.value
+        val currentMessages = baseMessagesFlow.value
         val generating = currentMessages.lastOrNull { it.isGenerating }
         if (generating != null) {
             stoppedMessageIdFlow.value = generating.id
-            pendingMessageFlow.value = null
+            pendingAttemptFlow.value = null
         } else if (
-            hadActiveActivity ||
-            (pendingAnchor != null && currentMessages.isNotEmpty() && currentMessages.last().id != pendingAnchor.previousLastId)
+            hadActiveStatus ||
+            (pendingAnchor != null && currentMessages.isNotEmpty() && currentMessages.last().id != pendingAnchor)
         ) {
-            pendingMessageFlow.value = null
+            pendingAttemptFlow.value = null
         }
 
         scope.launch {
@@ -422,12 +448,12 @@ internal suspend fun connectConversationState(
     }
 
     fun doRetry() {
-        val currentError = errorFlow.value
-        if (currentError is AgentError) {
+        val currentStatus = statusFlow.value
+        if (currentStatus is ChatStatus.Error && !currentStatus.canRetry) {
             agentFailedFlow.value = false
             return
         }
-        val attempt = lastAttempt ?: pendingMessageFlow.value
+        val attempt = lastAttempt ?: pendingAttemptFlow.value
         if (attempt != null) {
             doSend(attempt.text, attempt.attachments)
         } else {
@@ -446,74 +472,100 @@ internal suspend fun connectConversationState(
         }
     }
 
-    return ConversationState(
-        messages = messagesFlow.asStateFlow(),
-        pendingMessage = pendingMessageFlow.asStateFlow(),
+    fun doDecideTool(toolCallId: String, allowed: Boolean) {
+        if (pendingDecisionsFlow.value[toolCallId]?.isSending == true) return
+        pendingDecisionsFlow.update { it + (toolCallId to ToolDecisionState(isSending = true, failed = false)) }
+        scope.launch {
+            try {
+                val rawMessages = channel?.value?.messages?.value.orEmpty()
+                val shown = session.shownToolCall(rawMessages, toolCallId)
+                if (shown != null) {
+                    session.decide(shown, allowed)
+                } else {
+                    if (session.approvals.value.none { it.id == toolCallId }) {
+                        throw AgentsException.Configuration(
+                            "no reply of the agent's shows tool call $toolCallId waiting for an answer",
+                        )
+                    }
+                    session.decide(toolCallId, allowed)
+                }
+            } catch (e: CancellationException) {
+                pendingDecisionsFlow.update { it - toolCallId }
+                throw e
+            } catch (_: Throwable) {
+                pendingDecisionsFlow.update { it + (toolCallId to ToolDecisionState(isSending = false, failed = true)) }
+            }
+        }
+    }
+
+    fun doConnectTool(toolCallId: String, url: String) {
+        if (pendingDecisionsFlow.value[toolCallId]?.isSending == true) return
+        val handler = signIn
+        if (handler == null || url.isBlank()) {
+            pendingDecisionsFlow.update { it + (toolCallId to ToolDecisionState(isSending = false, failed = true)) }
+            return
+        }
+        pendingDecisionsFlow.update { it + (toolCallId to ToolDecisionState(isSending = true, failed = false)) }
+        scope.launch {
+            try {
+                val connected = handler(url)
+                if (!connected) {
+                    pendingDecisionsFlow.update { it - toolCallId }
+                }
+            } catch (e: CancellationException) {
+                pendingDecisionsFlow.update { it - toolCallId }
+                throw e
+            } catch (_: Throwable) {
+                pendingDecisionsFlow.update { it + (toolCallId to ToolDecisionState(isSending = false, failed = true)) }
+            }
+        }
+    }
+
+    fun doDeclineToolAuthorization(toolCallId: String) {
+        if (pendingDecisionsFlow.value[toolCallId]?.isSending == true) return
+        pendingDecisionsFlow.update { it + (toolCallId to ToolDecisionState(isSending = true, failed = false)) }
+        scope.launch {
+            try {
+                session.declineLogin(toolCallId)
+            } catch (e: CancellationException) {
+                pendingDecisionsFlow.update { it - toolCallId }
+                throw e
+            } catch (_: Throwable) {
+                pendingDecisionsFlow.update { it + (toolCallId to ToolDecisionState(isSending = false, failed = true)) }
+            }
+        }
+    }
+
+    return ChatEngine(
+        messages = messagesFlow,
         status = statusFlow,
-        activity = activityFlow,
-        error = errorFlow,
         hasOlderMessages = hasOlderMessagesFlow.asStateFlow(),
-        approver = approverImpl,
-        sendAction = ::doSend,
-        stopAction = ::doStop,
-        retryAction = ::doRetry,
-        clearErrorAction = ::doClearError,
-        loadOlderAction = ::doLoadOlderMessages,
+        send = ::doSend,
+        sendAudioNote = ::doSendAudioNote,
+        stop = ::doStop,
+        retry = ::doRetry,
+        clearError = ::doClearError,
+        loadOlderMessages = ::doLoadOlderMessages,
+        decideTool = ::doDecideTool,
+        connectTool = ::doConnectTool,
+        declineToolAuthorization = ::doDeclineToolAuthorization,
     )
 }
 
-/**
- * Controller for offline [AgentSessionState.preview] conversations, pairing a real in-memory
- * [ConversationState] with voice-note insertion.
- */
-internal class PreviewConversationController(
-    val state: ConversationState,
-    private val appendAudioNoteAction: (AudioNote, String) -> Unit,
-) {
-    fun appendAudioNote(note: AudioNote, text: String) {
-        appendAudioNoteAction(note, text)
-    }
-}
-
-/** Creates an offline in-memory [ConversationState] for `@Preview`, demos, and Compose UI tests. */
-internal fun createPreviewConversationState(
+/** Creates an offline in-memory [ChatEngine] for `@Preview`, demos, and Compose UI tests. */
+internal fun createPreviewChatEngine(
     scope: CoroutineScope,
     initialMessages: List<ConversationMessage>,
-    initialActivity: AgentActivity?,
+    initialStatus: ChatStatus,
     reply: (suspend (String) -> String)?,
     onSend: (String) -> Unit,
     onSendAudioNote: (AudioNote) -> Unit,
     onStop: () -> Unit,
-): PreviewConversationController {
+): ChatEngine {
     val items = initialMessages.toMutableList()
     val messagesFlow = MutableStateFlow(initialMessages)
-    val pendingMessageFlow = MutableStateFlow<PendingMessage?>(null)
-    val activityFlow = MutableStateFlow(initialActivity)
-    val errorFlow = MutableStateFlow<Throwable?>(null)
+    val statusFlow = MutableStateFlow(initialStatus)
     val hasOlderMessagesFlow = MutableStateFlow(false)
-    val statusFlow = combine(
-        messagesFlow,
-        activityFlow,
-        errorFlow,
-    ) { messages, activity, error ->
-        computeConversationStatus(
-            messages = messages,
-            inFlight = false,
-            activity = activity,
-            error = error,
-            stoppedMessageId = null,
-        )
-    }.distinctUntilChanged().stateIn(
-        scope,
-        SharingStarted.Eagerly,
-        computeConversationStatus(
-            messages = initialMessages,
-            inFlight = false,
-            activity = initialActivity,
-            error = null,
-            stoppedMessageId = null,
-        ),
-    )
 
     var replyJob: Job? = null
     var lastPrompt: String? = null
@@ -524,49 +576,53 @@ internal fun createPreviewConversationState(
         replyJob?.cancel()
         replyJob = scope.launch {
             try {
-                activityFlow.value = AgentActivity(AgentActivity.State.Thinking)
+                statusFlow.value = ChatStatus.Thinking()
                 delay(350L)
                 val fullReply = responder(prompt)
                 val assistantId = "preview-reply-${items.size + 1}"
                 val index = items.size
                 val words = fullReply.split(" ")
                 val builder = StringBuilder()
-                items += PreviewMessage(
+                items += ConversationMessage(
                     id = assistantId,
                     role = MessageRole.Assistant,
                     text = "",
                     isGenerating = true,
                 )
-                activityFlow.value = null
+                statusFlow.value = ChatStatus.Streaming
                 for ((i, word) in words.withIndex()) {
                     if (i > 0) builder.append(' ')
                     builder.append(word)
-                    items[index] = PreviewMessage(
+                    val stillGenerating = i < words.lastIndex
+                    items[index] = ConversationMessage(
                         id = assistantId,
                         role = MessageRole.Assistant,
                         text = builder.toString(),
-                        isGenerating = i < words.lastIndex,
+                        isGenerating = stillGenerating,
                     )
                     messagesFlow.value = items.toList()
                     delay(28L)
                 }
+                statusFlow.value = ChatStatus.Idle
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                activityFlow.value = null
-                errorFlow.value = e
+                statusFlow.value = ChatStatus.Error(
+                    message = e.message ?: "Something went wrong.",
+                    cause = e,
+                )
             }
         }
     }
 
-    fun send(text: String, attachments: List<Uri>) {
+    fun doSend(text: String, attachments: List<Uri>) {
         val trimmed = text.trim()
         if (trimmed.isEmpty() && attachments.isEmpty()) return
-        errorFlow.value = null
+        statusFlow.value = ChatStatus.Idle
         val previewAttachments = attachments.map { uri ->
             MessageAttachment.image(uri = uri, name = uri.lastPathSegment)
         }
-        items += PreviewMessage(
+        items += ConversationMessage(
             id = "preview-${items.size + 1}",
             role = MessageRole.User,
             text = trimmed,
@@ -577,9 +633,9 @@ internal fun createPreviewConversationState(
         streamPreviewReply(trimmed.ifBlank { "attachment" })
     }
 
-    fun appendAudioNote(note: AudioNote, text: String) {
-        errorFlow.value = null
-        items += PreviewMessage(
+    fun doSendAudioNote(note: AudioNote, text: String) {
+        statusFlow.value = ChatStatus.Idle
+        items += ConversationMessage(
             id = "preview-audio-${items.size + 1}",
             role = MessageRole.User,
             text = text,
@@ -590,12 +646,12 @@ internal fun createPreviewConversationState(
         streamPreviewReply(text.ifBlank { "voice note" })
     }
 
-    fun stop() {
+    fun doStop() {
         replyJob?.cancel()
         replyJob = null
-        activityFlow.value = null
+        statusFlow.value = ChatStatus.Idle
         val lastIndex = items.lastIndex
-        val last = items.getOrNull(lastIndex) as? PreviewMessage
+        val last = items.getOrNull(lastIndex)
         if (last != null && last.isGenerating) {
             items[lastIndex] = last.copy(isGenerating = false)
             messagesFlow.value = items.toList()
@@ -603,110 +659,111 @@ internal fun createPreviewConversationState(
         onStop()
     }
 
-    fun retry() {
-        errorFlow.value = null
+    fun doRetry() {
+        statusFlow.value = ChatStatus.Idle
         val prompt = lastPrompt ?: return
         streamPreviewReply(prompt)
     }
 
-    fun clearError() {
-        errorFlow.value = null
+    fun doClearError() {
+        if (statusFlow.value is ChatStatus.Error) {
+            statusFlow.value = ChatStatus.Idle
+        }
     }
 
-    val state = ConversationState(
+    return ChatEngine(
         messages = messagesFlow.asStateFlow(),
-        pendingMessage = pendingMessageFlow.asStateFlow(),
-        status = statusFlow,
-        activity = activityFlow.asStateFlow(),
-        error = errorFlow.asStateFlow(),
+        status = statusFlow.asStateFlow(),
         hasOlderMessages = hasOlderMessagesFlow.asStateFlow(),
-        approver = null,
-        sendAction = ::send,
-        stopAction = ::stop,
-        retryAction = ::retry,
-        clearErrorAction = ::clearError,
-        loadOlderAction = {},
-    )
-
-    return PreviewConversationController(
-        state = state,
-        appendAudioNoteAction = ::appendAudioNote,
+        send = ::doSend,
+        sendAudioNote = ::doSendAudioNote,
+        stop = ::doStop,
+        retry = ::doRetry,
+        clearError = ::doClearError,
+        loadOlderMessages = {},
+        decideTool = { _, _ -> },
+        connectTool = { _, _ -> },
+        declineToolAuthorization = {},
     )
 }
 
 // ---------------------------------------------------------------------------
-// Native ConversationMessage implementations & incremental caches
+// Message builders, decision overlay & incremental caches
 // ---------------------------------------------------------------------------
-
-private class PendingAnchor(
-    val previousLastId: String?,
-)
 
 private class CachedChannelMessage(
     val source: Message,
     val version: Int,
     val live: Map<String, Any?>?,
-    val built: ChannelConversationMessage,
+    val built: ConversationMessage,
 )
 
 private class CachedTurnMessage(
     val source: TurnMessage,
-    val built: TurnConversationMessage,
+    val built: ConversationMessage,
 )
 
-@Immutable
-internal data class ChannelConversationMessage(
-    val message: Message,
-    private val reasoning: LiveReasoning,
-    private val version: Int,
-    private val live: Map<String, Any?>?,
-) : ConversationMessage {
-    override val id: String = message.id
-
-    override val role: MessageRole =
-        if (message.isAgentReply) MessageRole.Assistant else MessageRole.User
-
-    override val text: String = message.text
-
-    override val isGenerating: Boolean = message.extraData["generating"] == true
-
-    override val parts: List<MessagePart> = parseMessageParts(
+private fun buildChannelMessage(
+    message: Message,
+    reasoning: LiveReasoning,
+    startTimeLookup: (callId: String, status: ToolCallStatus, durationMs: Long?) -> Long?,
+): ConversationMessage = ConversationMessage(
+    id = message.id,
+    role = if (message.isAgentReply) MessageRole.Assistant else MessageRole.User,
+    text = message.text,
+    isGenerating = message.extraData["generating"] == true,
+    parts = parseMessageParts(
         rawSteps = message.attachments.map { attachment ->
             attachment.type.orEmpty() to (attachment.extraData + ("name" to (attachment.name ?: attachment.extraData["name"])))
         },
-        liveReasoningLookup = { stepId -> reasoning[id, stepId] },
-    )
+        liveReasoningLookup = { stepId -> reasoning[message.id, stepId] },
+        startTimeLookup = startTimeLookup,
+    ),
+    attachments = parseMediaAttachments(message.attachments),
+)
 
-    override val attachments: List<MessageAttachment> = parseMediaAttachments(message.attachments)
-
-    override fun reasoningText(step: ReasoningPart): String? =
-        reasoning[id, step.id]?.takeIf { it.isNotEmpty() }
-            ?: step.text.takeIf { it.isNotEmpty() }
-}
-
-@Immutable
-internal data class TurnConversationMessage(
-    val turn: TurnMessage,
-) : ConversationMessage {
-    override val id: String = turn.id
-
-    override val role: MessageRole =
-        if (turn.isAgentReply) MessageRole.Assistant else MessageRole.User
-
-    override val text: String = turn.text
-
-    override val isGenerating: Boolean = turn.isGenerating
-
-    override val parts: List<MessagePart> = parseMessageParts(
+private fun buildTurnMessage(
+    turn: TurnMessage,
+    startTimeLookup: (callId: String, status: ToolCallStatus, durationMs: Long?) -> Long?,
+): ConversationMessage = ConversationMessage(
+    id = turn.id,
+    role = if (turn.isAgentReply) MessageRole.Assistant else MessageRole.User,
+    text = turn.text,
+    isGenerating = turn.isGenerating,
+    parts = parseMessageParts(
         rawSteps = turn.steps.map { it.type to it.fields },
         liveReasoningLookup = { stepId -> turn.reasoning[stepId] },
-    )
+        startTimeLookup = startTimeLookup,
+    ),
+)
 
-    override val attachments: List<MessageAttachment> = emptyList()
-
-    override fun reasoningText(step: ReasoningPart): String? =
-        turn.reasoning[step.id]?.takeIf { it.isNotEmpty() }
-            ?: step.text.takeIf { it.isNotEmpty() }
+private fun overlayToolDecisions(
+    messages: List<ConversationMessage>,
+    decisions: Map<String, ToolDecisionState>,
+): List<ConversationMessage> = messages.map { message ->
+    var changed = false
+    val updatedParts = message.parts.map { part ->
+        val tool = (part as? MessagePart.Tool)?.call
+        val decision = tool?.let { decisions[it.id] }
+        if (tool == null || decision == null) {
+            part
+        } else {
+            changed = true
+            MessagePart.Tool(
+                tool.copy(
+                    approval = tool.approval?.copy(
+                        isSending = decision.isSending,
+                        failed = decision.failed,
+                    ),
+                    authorization = tool.authorization?.copy(
+                        isSending = decision.isSending,
+                        failed = decision.failed,
+                    ),
+                ),
+            )
+        }
+    }
+    if (changed) message.copy(parts = updatedParts) else message
 }
 
 // ---------------------------------------------------------------------------
@@ -726,6 +783,7 @@ private fun isToolCallStepType(type: String, fields: Map<String, Any?>): Boolean
 internal fun parseMessageParts(
     rawSteps: List<Pair<String, Map<String, Any?>>>,
     liveReasoningLookup: (stepId: String) -> String? = { null },
+    startTimeLookup: (callId: String, status: ToolCallStatus, durationMs: Long?) -> Long? = { _, _, _ -> null },
 ): List<MessagePart> {
     if (rawSteps.isEmpty()) return emptyList()
     val result = ArrayList<MessagePart>(rawSteps.size)
@@ -743,12 +801,10 @@ internal fun parseMessageParts(
                 val isStreaming = rawStatus == "streaming" || rawStatus == "in_progress" || rawStatus == "running"
                 val durationMs = (fields["duration_ms"] as? Number)?.toLong()?.takeIf { it >= 0L }
                 result += MessagePart.Reasoning(
-                    ReasoningPart(
-                        id = stepId,
-                        text = liveText ?: storedText,
-                        isStreaming = isStreaming,
-                        durationMs = durationMs,
-                    ),
+                    id = stepId,
+                    text = liveText ?: storedText,
+                    isStreaming = isStreaming,
+                    durationMs = durationMs,
                 )
             }
 
@@ -757,20 +813,23 @@ internal fun parseMessageParts(
                     ?.takeIf { it.isNotEmpty() }
                     ?: "tool-$index"
                 val name = (fields["name"] as? String ?: fields["tool"] as? String).orEmpty()
-                val status = ToolCallPart.Status.fromWire(fields["status"] as? String)
+                val status = ToolCallStatus.fromWire(fields["status"] as? String)
                 val displayTitle = (fields["display_title"] as? String ?: fields["title"] as? String)
                     ?.takeIf { it.isNotBlank() }
                 val summary = (fields["summary"] as? String)?.takeIf { it.isNotBlank() }
-                val durationMs = (fields["duration_ms"] as? Number)?.toInt()?.takeIf { it >= 0 }
-                val approval = parseToolApproval(fields, status, name, displayTitle, summary)
-                val authorization = parseToolAuthorization(fields, status, displayTitle, summary)
-                result += MessagePart.ToolCall(
-                    ToolCallPart(
+                val durationMs = (fields["duration_ms"] as? Number)?.toLong()?.takeIf { it >= 0L }
+                val title = displayTitle ?: humanizeToolName(name)
+                val detail = summary?.takeIf { it != title }
+                val approval = parseToolApproval(id, fields, status, name, displayTitle, summary)
+                val authorization = parseToolAuthorization(id, fields, status, displayTitle, summary)
+                result += MessagePart.Tool(
+                    ToolCall(
                         id = id,
                         name = name,
+                        title = title,
                         status = status,
-                        displayTitle = displayTitle,
-                        summary = summary,
+                        detail = detail,
+                        startedAtMillis = startTimeLookup(id, status, durationMs),
                         durationMs = durationMs,
                         approval = approval,
                         authorization = authorization,
@@ -783,8 +842,9 @@ internal fun parseMessageParts(
 }
 
 private fun parseToolApproval(
+    id: String,
     fields: Map<String, Any?>,
-    status: ToolCallPart.Status,
+    status: ToolCallStatus,
     name: String,
     displayTitle: String?,
     summary: String?,
@@ -792,6 +852,7 @@ private fun parseToolApproval(
     val map = fields["approval"] as? Map<*, *>
     if (map != null) {
         return ToolApproval(
+            id = id,
             title = (map["title"] as? String)?.takeIf { it.isNotBlank() }
                 ?: displayTitle
                 ?: humanizeToolName(name),
@@ -801,8 +862,9 @@ private fun parseToolApproval(
             declineTitle = (map["decline_title"] as? String)?.takeIf { it.isNotBlank() } ?: "Decline",
         )
     }
-    if (status == ToolCallPart.Status.AwaitingApproval) {
+    if (status == ToolCallStatus.AwaitingApproval) {
         return ToolApproval(
+            id = id,
             title = displayTitle ?: humanizeToolName(name),
             message = summary.orEmpty(),
         )
@@ -811,8 +873,9 @@ private fun parseToolApproval(
 }
 
 private fun parseToolAuthorization(
+    id: String,
     fields: Map<String, Any?>,
-    status: ToolCallPart.Status,
+    status: ToolCallStatus,
     displayTitle: String?,
     summary: String?,
 ): ToolAuthorization? {
@@ -829,6 +892,7 @@ private fun parseToolAuthorization(
             ?.takeIf { it.isNotBlank() }
             ?.let { "Connect $it" }
         return ToolAuthorization(
+            id = id,
             title = (map["title"] as? String)?.takeIf { it.isNotBlank() }
                 ?: providerTitle
                 ?: displayTitle
@@ -839,8 +903,9 @@ private fun parseToolAuthorization(
             declineTitle = (map["decline_title"] as? String)?.takeIf { it.isNotBlank() } ?: "Not now",
         )
     }
-    if (status == ToolCallPart.Status.AwaitingAuthorization) {
+    if (status == ToolCallStatus.AwaitingAuthorization) {
         return ToolAuthorization(
+            id = id,
             title = displayTitle ?: "Connect account",
             message = summary.orEmpty(),
             url = (fields["url"] as? String ?: fields["launch_url"] as? String).orEmpty(),
@@ -856,6 +921,7 @@ private fun parseMediaAttachments(attachments: List<Attachment>): List<MessageAt
         if (isReasoningStepType(type) || isToolCallStepType(type, attachment.extraData)) {
             return@mapNotNull null
         }
+
         val mime = attachment.mimeType
         val isAudio = type == "audio" ||
             type == "voiceRecording" ||
@@ -873,7 +939,7 @@ private fun parseMediaAttachments(attachments: List<Attachment>): List<MessageAt
                     attachment.extraData["waveform"]?.let { put("waveform", it) }
                 }
                 MessageAttachment(
-                    kind = MessageAttachment.Audio,
+                    kind = MessageAttachment.Kind.Audio,
                     uri = Uri.parse(url),
                     name = name,
                     size = size,
@@ -886,7 +952,7 @@ private fun parseMediaAttachments(attachments: List<Attachment>): List<MessageAt
                 ?.takeIf { it.isNotBlank() }
                 ?.let { url ->
                     MessageAttachment(
-                        kind = MessageAttachment.Image,
+                        kind = MessageAttachment.Kind.Image,
                         uri = Uri.parse(url),
                         name = name,
                         size = size,
@@ -902,7 +968,7 @@ private fun parseMediaAttachments(attachments: List<Attachment>): List<MessageAt
                         attachment.extraData["duration"]?.let { put("duration", it) }
                     }
                     MessageAttachment(
-                        kind = MessageAttachment.Video,
+                        kind = MessageAttachment.Kind.Video,
                         uri = Uri.parse(url),
                         name = name,
                         size = size,
@@ -928,139 +994,48 @@ private fun parseMediaAttachments(attachments: List<Attachment>): List<MessageAt
 }
 
 // ---------------------------------------------------------------------------
-// Tool approval & authorization handler
+// ChatStatus derivation & local photo encoding
 // ---------------------------------------------------------------------------
 
-@Stable
-private class SessionToolApprover(
-    private val session: AgentSession,
-    private val scope: CoroutineScope,
-    private val channelMessages: () -> List<Message>,
-    private val signIn: (suspend (url: String) -> Boolean)?,
-) : ToolApprover {
-    private val _pendingDecisions = MutableStateFlow<Map<String, ToolApprovalUIState>>(emptyMap())
-    override val pendingDecisions: StateFlow<Map<String, ToolApprovalUIState>> = _pendingDecisions.asStateFlow()
-
-    override fun decide(call: ToolCallPart, allowed: Boolean) {
-        if (_pendingDecisions.value[call.id]?.isSending == true) return
-        _pendingDecisions.update { it + (call.id to ToolApprovalUIState(isSending = true, failed = false)) }
-        scope.launch {
-            try {
-                val shown = session.shownToolCall(channelMessages(), call.id)
-                if (shown != null) {
-                    session.decide(shown, allowed)
-                } else {
-                    if (session.approvals.value.none { it.id == call.id }) {
-                        throw AgentsException.Configuration(
-                            "no reply of the agent's shows tool call ${call.id} waiting for an answer",
-                        )
-                    }
-                    session.decide(call.id, allowed)
-                }
-            } catch (e: CancellationException) {
-                _pendingDecisions.update { it - call.id }
-                throw e
-            } catch (_: Throwable) {
-                _pendingDecisions.update { it + (call.id to ToolApprovalUIState(isSending = false, failed = true)) }
-            }
-        }
-    }
-
-    override fun connect(call: ToolCallPart, url: String) {
-        if (_pendingDecisions.value[call.id]?.isSending == true) return
-        val handler = signIn
-        if (handler == null || url.isBlank()) {
-            _pendingDecisions.update { it + (call.id to ToolApprovalUIState(isSending = false, failed = true)) }
-            return
-        }
-        _pendingDecisions.update { it + (call.id to ToolApprovalUIState(isSending = true, failed = false)) }
-        scope.launch {
-            try {
-                val connected = handler(url)
-                if (!connected) {
-                    _pendingDecisions.update { it - call.id }
-                }
-            } catch (e: CancellationException) {
-                _pendingDecisions.update { it - call.id }
-                throw e
-            } catch (_: Throwable) {
-                _pendingDecisions.update { it + (call.id to ToolApprovalUIState(isSending = false, failed = true)) }
-            }
-        }
-    }
-
-    override fun declineAuthorization(call: ToolCallPart) {
-        if (_pendingDecisions.value[call.id]?.isSending == true) return
-        _pendingDecisions.update { it + (call.id to ToolApprovalUIState(isSending = true, failed = false)) }
-        scope.launch {
-            try {
-                session.declineLogin(call.id)
-            } catch (e: CancellationException) {
-                _pendingDecisions.update { it - call.id }
-                throw e
-            } catch (_: Throwable) {
-                _pendingDecisions.update { it + (call.id to ToolApprovalUIState(isSending = false, failed = true)) }
-            }
-        }
-    }
-
-    fun clearDecision(callId: String) {
-        _pendingDecisions.update { if (callId in it) it - callId else it }
-    }
-
-    fun pruneSettled(messages: List<ConversationMessage>) {
-        val current = _pendingDecisions.value
-        if (current.isEmpty()) return
-        val awaitingIds = HashSet<String>()
-        for (message in messages) {
-            for (part in message.parts) {
-                val call = part.toolCall ?: continue
-                if (
-                    call.status == ToolCallPart.Status.AwaitingApproval ||
-                    call.status == ToolCallPart.Status.AwaitingAuthorization
-                ) {
-                    awaitingIds += call.id
-                }
-            }
-        }
-        val toRemove = current.keys.filter { it !in awaitingIds }
-        if (toRemove.isNotEmpty()) {
-            _pendingDecisions.update { map -> map - toRemove.toSet() }
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Activity, status, and local image encoding helpers
-// ---------------------------------------------------------------------------
-
-private fun Conversation.State.toAgentActivity(): AgentActivity? = when (this) {
-    Conversation.State.Responding -> AgentActivity(AgentActivity.State.Thinking)
-    is Conversation.State.Working -> AgentActivity(
-        state = AgentActivity.State.CheckingExternalSources,
-        label = skills.takeIf { it.isNotEmpty() }?.let { names ->
-            "Working on " + names.joinToString(" and ") { it.replace('_', ' ') }
-        },
-    )
-    else -> null
-}
-
-private fun computeConversationStatus(
+internal fun computeChatStatus(
     messages: List<ConversationMessage>,
     inFlight: Boolean,
-    activity: AgentActivity?,
-    error: Throwable?,
+    conversationState: Conversation.State,
+    sendError: Throwable?,
+    agentFailed: Boolean,
     stoppedMessageId: String?,
-): ConversationStatus {
+): ChatStatus {
     val isStreaming = messages.any { it.isGenerating && it.id != stoppedMessageId }
-    val isActiveActivity = activity?.state == AgentActivity.State.Thinking ||
-        activity?.state == AgentActivity.State.CheckingExternalSources
-    return when {
-        isStreaming -> ConversationStatus.Streaming
-        inFlight || isActiveActivity -> ConversationStatus.Submitted
-        error != null -> ConversationStatus.Error
-        else -> ConversationStatus.Ready
+    if (isStreaming) return ChatStatus.Streaming
+
+    val thinkingLabel: String? = when (conversationState) {
+        Conversation.State.Responding -> null
+        is Conversation.State.Working -> conversationState.skills
+            .takeIf { it.isNotEmpty() }
+            ?.let { names -> "Working on " + names.joinToString(" and ") { it.replace('_', ' ') } }
+            ?: "Checking sources…"
+        else -> null
     }
+    val isWorkingOrResponding = conversationState is Conversation.State.Responding ||
+        conversationState is Conversation.State.Working
+    if (inFlight || isWorkingOrResponding) {
+        return ChatStatus.Thinking(label = thinkingLabel)
+    }
+
+    if (sendError != null) {
+        return ChatStatus.Error(
+            message = sendError.message?.takeIf { it.isNotBlank() } ?: "Something went wrong.",
+            cause = sendError,
+            canRetry = true,
+        )
+    }
+    if (agentFailed) {
+        return ChatStatus.Error(
+            message = "The agent couldn't answer.",
+            canRetry = false,
+        )
+    }
+    return ChatStatus.Idle
 }
 
 /**
@@ -1096,7 +1071,6 @@ private fun decodePhotoBitmap(context: Context, uri: Uri): Bitmap? = try {
                 (info.size.width * scale).roundToInt().coerceAtLeast(1),
                 (info.size.height * scale).roundToInt().coerceAtLeast(1),
             )
-            // A hardware bitmap cannot be compressed to JPEG.
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
         }
     } else {
@@ -1172,4 +1146,7 @@ private fun photoScale(width: Int, height: Int): Float =
     if (width <= 0 || height <= 0) 1f else minOf(1f, PHOTO_LONGEST_SIDE.toFloat() / max(width, height))
 
 private val Result.Failure.isCanceled: Boolean
-    get() = value == (Call.callCanceledError<Unit>() as Result.Failure).value
+    get() = (value as? io.getstream.result.Error.ThrowableError)?.cause is CancellationException
+
+private suspend fun <T : Any> Call<T>.await(): Result<T> =
+    withContext(Dispatchers.IO) { execute() }

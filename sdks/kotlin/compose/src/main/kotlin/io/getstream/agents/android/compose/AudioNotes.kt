@@ -60,9 +60,6 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Attachment kind used for voice notes in [MessageAttachment]. */
-public val AUDIO_NOTE_ATTACHMENT_KIND: MessageAttachment.Kind = MessageAttachment.Audio
-
 /**
  * A recorded or received voice note with normalized waveform amplitudes (`0f..1f`).
  */
@@ -77,7 +74,7 @@ public data class AudioNote(
 /** Converts an [AudioNote] into a [MessageAttachment] for messages and previews. */
 public fun AudioNote.toAttachment(name: String? = null): MessageAttachment =
     MessageAttachment(
-        kind = AUDIO_NOTE_ATTACHMENT_KIND,
+        kind = MessageAttachment.Kind.Audio,
         uri = uri,
         name = name ?: "voice-note.m4a",
         mimeType = mimeType,
@@ -89,7 +86,7 @@ public fun AudioNote.toAttachment(name: String? = null): MessageAttachment =
 
 /** Extracts an [AudioNote] when this attachment represents an audio clip / voice note. */
 public fun MessageAttachment.toAudioNote(): AudioNote? {
-    val isAudio = kind == AUDIO_NOTE_ATTACHMENT_KIND || mimeType?.startsWith("audio/") == true
+    val isAudio = kind == MessageAttachment.Kind.Audio || mimeType?.startsWith("audio/") == true
     if (!isAudio) return null
     val duration = when (val raw = extraData["duration"]) {
         is Number -> raw.toLong()

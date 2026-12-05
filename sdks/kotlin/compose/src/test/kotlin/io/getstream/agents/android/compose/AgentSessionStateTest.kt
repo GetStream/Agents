@@ -36,28 +36,34 @@ class AgentSessionStateTest {
     }
 
     @Test
-    fun blankCreateResponseIsIgnored() = runTest {
+    fun blankSendIsIgnored() = runTest {
         var sentCount = 0
         val state = AgentSessionState(
             connection = MutableStateFlow<SessionConnectionState>(SessionConnectionState.Ready),
-            conversationState = MutableStateFlow(null),
-            session = MutableStateFlow(null),
+            messages = MutableStateFlow(emptyList()),
+            status = MutableStateFlow<ChatStatus>(ChatStatus.Idle),
             hasMessages = MutableStateFlow(false),
+            hasOlderMessages = MutableStateFlow(false),
             isOffline = MutableStateFlow(false),
             activeToolCalls = MutableStateFlow(emptyList()),
-            toolCallStartTimes = MutableStateFlow(emptyMap()),
+            session = MutableStateFlow(null),
             voice = VoiceState.preview(initialState = VoiceUIState(phase = VoicePhase.Idle)),
-            sendAction = { sentCount += 1 },
+            sendAction = { _, _ -> sentCount += 1 },
             sendAudioNoteAction = { _, _ -> },
             stopAction = {},
             retryAction = {},
+            clearErrorAction = {},
+            loadOlderAction = {},
+            decideToolAction = { _, _ -> },
+            connectToolAction = { _, _ -> },
+            declineToolAuthAction = {},
             closeAction = {},
         )
 
-        state.createResponse("   ")
+        state.send("   ")
         assertEquals(0, sentCount)
 
-        state.createResponse("  Hello agent  ")
+        state.send("  Hello agent  ")
         assertEquals(1, sentCount)
     }
 
@@ -82,17 +88,23 @@ class AgentSessionStateTest {
         val voice = VoiceState.preview(initialState = VoiceUIState(phase = VoicePhase.Idle))
         val state = AgentSessionState(
             connection = MutableStateFlow<SessionConnectionState>(SessionConnectionState.Ready),
-            conversationState = MutableStateFlow(null),
-            session = MutableStateFlow(null),
+            messages = MutableStateFlow(emptyList()),
+            status = MutableStateFlow<ChatStatus>(ChatStatus.Idle),
             hasMessages = MutableStateFlow(false),
+            hasOlderMessages = MutableStateFlow(false),
             isOffline = MutableStateFlow(false),
             activeToolCalls = MutableStateFlow(emptyList()),
-            toolCallStartTimes = MutableStateFlow(emptyMap()),
+            session = MutableStateFlow(null),
             voice = voice,
-            sendAction = {},
+            sendAction = { _, _ -> },
             sendAudioNoteAction = { _, _ -> },
             stopAction = {},
             retryAction = {},
+            clearErrorAction = {},
+            loadOlderAction = {},
+            decideToolAction = { _, _ -> },
+            connectToolAction = { _, _ -> },
+            declineToolAuthAction = {},
             closeAction = {},
         )
 

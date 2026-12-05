@@ -60,10 +60,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.getstream.agents.android.compose.AgentSessionState
 import io.getstream.agents.android.compose.AssistantMessageParams
 import io.getstream.agents.android.compose.AudioNoteBubble
-import io.getstream.agents.android.compose.ConversationState
-import io.getstream.agents.android.compose.ConversationStatus
 import io.getstream.agents.android.compose.LocalShowToolCalls
 import io.getstream.agents.android.compose.MarkdownMessage
+import io.getstream.agents.android.compose.MessagePart
 import io.getstream.agents.android.compose.ReplyActionsParams
 import io.getstream.agents.android.compose.SessionComponentFactory
 import io.getstream.agents.android.compose.SessionScreen
@@ -80,7 +79,6 @@ private data class StarterCard(
 
 private val LixBubbleShape = RoundedCornerShape(18.dp)
 private val LixBubbleBorder = BorderStroke(1.dp, LixColors.SubtleBorder)
-private val LixActionRequiredToolStatuses = setOf("awaiting_approval", "awaiting_authorization")
 
 private val LixStarters = listOf(
     StarterCard(
@@ -147,20 +145,20 @@ fun LixChatScreen(
             emptyContent = {
                 LixWelcomeContent(
                     userName = userName,
-                    onStarterClick = { state.createResponse(it.prompt) },
+                    onStarterClick = { state.send(it.prompt) },
                 )
             },
-            messageInput = { active ->
+            messageInput = {
                 if (hasMessages) {
                     LixChatPillComposer(
-                        conversation = active,
+                        state = state,
                         showToolCalls = showToolCalls,
                         onToggleToolCalls = { showToolCalls = !showToolCalls },
                         onMicClick = onOpenVoice,
                     )
                 } else {
                     LixWelcomeProComposer(
-                        conversation = active,
+                        state = state,
                         showToolCalls = showToolCalls,
                         onToggleToolCalls = { showToolCalls = !showToolCalls },
                         onMicClick = onOpenVoice,
@@ -274,15 +272,15 @@ private fun LixStarterCard(
 /** Screen 1 elevated composer card with the "Unlock more features with Pro" banner. */
 @Composable
 private fun LixWelcomeProComposer(
-    conversation: ConversationState,
+    state: AgentSessionState,
     showToolCalls: Boolean,
     onToggleToolCalls: () -> Unit,
     onMicClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var draft by rememberSaveable { mutableStateOf("") }
-    val status by conversation.status.collectAsStateWithLifecycle()
-    val isResponding = status == ConversationStatus.Streaming || status == ConversationStatus.Submitted
+    val status by state.status.collectAsStateWithLifecycle()
+    val isResponding = status.isBusy
 
     Surface(
         modifier = modifier
@@ -370,10 +368,10 @@ private fun LixWelcomeProComposer(
                                     val text = draft.trim()
                                     if (text.isNotEmpty()) {
                                         draft = ""
-                                        conversation.send(text)
+                                        state.send(text)
                                     }
                                 },
-                                onStop = conversation::stop,
+                                onStop = state::stop,
                             )
                         }
                     }
@@ -386,15 +384,15 @@ private fun LixWelcomeProComposer(
 /** Screen 3 sleek floating pill composer (`+ | Toggle tool calls | Message... | Mic | Send`). */
 @Composable
 private fun LixChatPillComposer(
-    conversation: ConversationState,
+    state: AgentSessionState,
     showToolCalls: Boolean,
     onToggleToolCalls: () -> Unit,
     onMicClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var draft by rememberSaveable { mutableStateOf("") }
-    val status by conversation.status.collectAsStateWithLifecycle()
-    val isResponding = status == ConversationStatus.Streaming || status == ConversationStatus.Submitted
+    val status by state.status.collectAsStateWithLifecycle()
+    val isResponding = status.isBusy
 
     Surface(
         modifier = modifier
@@ -449,10 +447,10 @@ private fun LixChatPillComposer(
                     val text = draft.trim()
                     if (text.isNotEmpty()) {
                         draft = ""
-                        conversation.send(text)
+                        state.send(text)
                     }
                 },
-                onStop = conversation::stop,
+                onStop = state::stop,
             )
         }
     }
@@ -491,17 +489,18 @@ private fun LixSendOrStopButton(
 private object LixComponentFactory : SessionComponentFactory {
     @Composable
     override fun AssistantMessage(params: AssistantMessageParams) {
+        val message = params.message
         val showToolCalls = LocalShowToolCalls.current
-        val hasVisibleParts = remember(params.parts, showToolCalls) {
-            params.parts.any { part ->
-                val call = part.toolCall
-                call == null || showToolCalls || call.status.rawValue in LixActionRequiredToolStatuses
+        val hasVisibleParts = remember(message.parts, showToolCalls) {
+            message.parts.any { part ->
+                val call = (part as? MessagePart.Tool)?.call
+                call == null || showToolCalls || call.status.requiresUserAction
             }
         }
-        if (params.text.isBlank() && params.attachments.isEmpty() && !hasVisibleParts) return
+        if (message.text.isBlank() && message.attachments.isEmpty() && !hasVisibleParts) return
 
-        val showVisualDeck = remember(params.text) {
-            params.text.contains("write-up for these visuals", ignoreCase = true)
+        val showVisualDeck = remember(message.text) {
+            message.text.contains("write-up for these visuals", ignoreCase = true)
         }
         Row(
             modifier = params.modifier
@@ -576,8 +575,9 @@ private object LixComponentFactory : SessionComponentFactory {
 
     @Composable
     override fun UserMessage(params: UserMessageParams) {
-        val audioNote = remember(params.attachments) {
-            params.attachments.firstNotNullOfOrNull { it.toAudioNote() }
+        val message = params.message
+        val audioNote = remember(message.attachments) {
+            message.attachments.firstNotNullOfOrNull { it.toAudioNote() }
         }
         Row(
             modifier = params.modifier
@@ -597,7 +597,7 @@ private object LixComponentFactory : SessionComponentFactory {
                     color = LixColors.Ink,
                 ) {
                     Text(
-                        text = params.text,
+                        text = message.text,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                         style = MaterialTheme.typography.bodyMedium,
                         color = LixColors.White,

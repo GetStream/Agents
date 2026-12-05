@@ -77,7 +77,7 @@ private val QueuedThumbnailShape = RoundedCornerShape(12.dp)
  */
 @Composable
 public fun MessageInput(
-    conversation: ConversationState,
+    state: AgentSessionState,
     modifier: Modifier = Modifier,
     placeholder: String = "Ask Assistant",
     enableAttachments: Boolean = true,
@@ -85,8 +85,8 @@ public fun MessageInput(
 ) {
     val context = LocalContext.current
     val isPreview = LocalInspectionMode.current
-    val status by conversation.status.collectAsStateWithLifecycle()
-    val isBusy = status == ConversationStatus.Streaming || status == ConversationStatus.Submitted
+    val status by state.status.collectAsStateWithLifecycle()
+    val isBusy = status.isBusy
 
     var draft by rememberSaveable { mutableStateOf("") }
     var attachedUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
@@ -219,7 +219,7 @@ public fun MessageInput(
         if (isListening) stopDictation()
         draft = ""
         attachedUris = emptyList()
-        conversation.send(textToSend, attachmentsToSend)
+        state.send(textToSend, attachmentsToSend)
     }
 
     val outlineColor = MaterialTheme.colorScheme.outlineVariant
@@ -332,7 +332,7 @@ public fun MessageInput(
                     when {
                         isBusy -> {
                             ComposerActionCircle(
-                                onClick = { conversation.stop() },
+                                onClick = { state.stop() },
                                 containerColor = MaterialTheme.colorScheme.onSurface,
                                 contentColor = MaterialTheme.colorScheme.surface,
                             ) {

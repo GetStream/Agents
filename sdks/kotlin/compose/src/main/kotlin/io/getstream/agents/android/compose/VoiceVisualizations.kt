@@ -36,14 +36,22 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 
-/** Visual animation state rendered by [VoiceGlow] and [VoiceWave]. */
+/** Internal visual animation bucket mapped from [VoicePhase]. */
 @Immutable
-public enum class VoiceVisualState {
+private enum class VoiceVisualState {
     Idle,
     Connecting,
     Listening,
     Thinking,
     Speaking,
+}
+
+private fun VoicePhase.toVisualState(): VoiceVisualState = when (this) {
+    VoicePhase.Idle, VoicePhase.Ready, VoicePhase.Failed -> VoiceVisualState.Idle
+    VoicePhase.Connecting -> VoiceVisualState.Connecting
+    VoicePhase.Listening -> VoiceVisualState.Listening
+    VoicePhase.Thinking, is VoicePhase.Working -> VoiceVisualState.Thinking
+    VoicePhase.Speaking -> VoiceVisualState.Speaking
 }
 
 /** Default color palettes and tuning constants for [VoiceGlow] and [VoiceWave]. */
@@ -69,13 +77,13 @@ public object VoiceVisualizationDefaults {
  */
 @Composable
 public fun VoiceGlow(
-    state: VoiceVisualState,
+    phase: VoicePhase,
     audioLevel: () -> Float?,
     modifier: Modifier = Modifier,
     colors: List<Color> = VoiceVisualizationDefaults.colors(),
 ) {
     val motion = rememberVoiceMotionState(
-        state = state,
+        state = phase.toVisualState(),
         audioLevel = audioLevel,
         colors = colors,
     )
@@ -123,19 +131,19 @@ public fun VoiceGlow(
 /**
  * Audio-reactive flowing wave and multi-bar visualization.
  *
- * Animates gently during [VoiceVisualState.Idle], [VoiceVisualState.Connecting], and
- * [VoiceVisualState.Thinking], and responds dynamically to [audioLevel] during
- * [VoiceVisualState.Listening] and [VoiceVisualState.Speaking] with zero per-frame recompositions.
+ * Animates gently during [VoicePhase.Idle], [VoicePhase.Connecting], and
+ * [VoicePhase.Thinking], and responds dynamically to [audioLevel] during
+ * [VoicePhase.Listening] and [VoicePhase.Speaking] with zero per-frame recompositions.
  */
 @Composable
 public fun VoiceWave(
-    state: VoiceVisualState,
+    phase: VoicePhase,
     audioLevel: () -> Float?,
     modifier: Modifier = Modifier,
     colors: List<Color> = VoiceVisualizationDefaults.colors(),
 ) {
     val motion = rememberVoiceMotionState(
-        state = state,
+        state = phase.toVisualState(),
         audioLevel = audioLevel,
         colors = colors,
     )

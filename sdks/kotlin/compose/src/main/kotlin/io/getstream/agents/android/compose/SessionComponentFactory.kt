@@ -11,8 +11,6 @@ import androidx.compose.ui.Modifier
 @Immutable
 public data class UserMessageParams(
     public val message: ConversationMessage,
-    public val text: String = message.text,
-    public val attachments: List<MessageAttachment> = message.attachments,
     public val modifier: Modifier = Modifier,
 )
 
@@ -20,12 +18,9 @@ public data class UserMessageParams(
 @Immutable
 public data class AssistantMessageParams(
     public val message: ConversationMessage,
-    public val text: String = message.text,
-    public val isGenerating: Boolean = message.isGenerating,
-    public val parts: List<MessagePart> = message.parts,
-    public val attachments: List<MessageAttachment> = message.attachments,
-    public val approver: ToolApprover? = null,
-    public val reasoningText: (ReasoningPart) -> String? = message::reasoningText,
+    public val onDecideTool: (toolCallId: String, allowed: Boolean) -> Unit = { _, _ -> },
+    public val onConnectTool: (toolCallId: String, url: String) -> Unit = { _, _ -> },
+    public val onDeclineAuthorization: (toolCallId: String) -> Unit = {},
     public val modifier: Modifier = Modifier,
 )
 

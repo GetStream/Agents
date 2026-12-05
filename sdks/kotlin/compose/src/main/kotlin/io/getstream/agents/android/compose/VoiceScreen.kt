@@ -163,21 +163,11 @@ public fun VoiceScreen(
                 )
             }
 
-            ui.pendingApproval?.let { request ->
+            ui.pendingApproval?.let { approval ->
                 Spacer(Modifier.height(16.dp))
                 ToolApprovalCard(
-                    approval = ToolApproval(
-                        title = request.approval.title,
-                        message = request.approval.message.orEmpty(),
-                        reason = request.reason.ifEmpty { null },
-                        allowTitle = request.approval.allowTitle?.takeIf { it.isNotBlank() } ?: "Allow",
-                        declineTitle = request.approval.declineTitle?.takeIf { it.isNotBlank() } ?: "Decline",
-                    ),
-                    state = ToolApprovalUIState(
-                        isSending = ui.isSubmittingApproval,
-                        failed = ui.approvalFailed,
-                    ),
-                    onDecide = { allowed -> state.decideTool(request.id, allowed) },
+                    approval = approval,
+                    onDecide = { allowed -> state.decideTool(approval.id, allowed) },
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -202,7 +192,6 @@ public fun VoiceIndicator(
     listeningColors: List<Color> = UserSpeakingColors,
     showStatusLabel: Boolean = true,
 ) {
-    val visualState = phase.toVisualState()
     val activeColors = if (phase == VoicePhase.Listening) listeningColors else colors
     val visualModifier = Modifier
         .widthIn(max = 300.dp)
@@ -215,13 +204,13 @@ public fun VoiceIndicator(
     ) {
         when (visual) {
             VoiceVisual.Glow -> VoiceGlow(
-                state = visualState,
+                phase = phase,
                 audioLevel = audioLevel,
                 modifier = visualModifier,
                 colors = activeColors,
             )
             VoiceVisual.Wave -> VoiceWave(
-                state = visualState,
+                phase = phase,
                 audioLevel = audioLevel,
                 modifier = visualModifier,
                 colors = activeColors,

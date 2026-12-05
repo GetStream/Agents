@@ -27,12 +27,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
 /**
- * Drop-in, edge-to-edge AI chat screen backed by [MessageList], [Suggestions],
+ * Drop-in, edge-to-edge AI chat screen backed by [AgentSessionState], [MessageList], [Suggestions],
  * [AudioNoteBubble], and [MessageInput].
  *
  * Handles connection loading/retry states, `WindowInsets.safeDrawing`, `imePadding()`, and
@@ -54,42 +53,37 @@ public fun SessionScreen(
     connectingContent: @Composable () -> Unit = { DefaultSessionConnectingState() },
     connectionFailedContent: @Composable (SessionConnectionState.Failed, onRetry: () -> Unit) -> Unit =
         { failed, onRetry -> DefaultSessionFailedState(failed, onRetry) },
-    footer: (@Composable (ConversationState) -> Unit)? = null,
-    messageList: @Composable (ConversationState, Modifier) -> Unit = { conversation, listModifier ->
+    footer: (@Composable () -> Unit)? = null,
+    messageList: @Composable (Modifier) -> Unit = { listModifier ->
         MessageList(
-            conversation = conversation,
+            state = state,
             modifier = listModifier,
             showToolCalls = showToolCalls,
             emptyContent = emptyContent,
             footer = {
                 if (footer != null) {
-                    footer(conversation)
+                    footer()
                 } else {
                     DefaultConversationFooter(
-                        conversation = conversation,
-                        activeToolCallsFlow = state.activeToolCalls,
+                        state = state,
                         showToolCalls = showToolCalls,
                     )
                 }
             },
         )
     },
-    messageInput: @Composable (ConversationState) -> Unit = { conversation ->
-        MessageInput(conversation = conversation)
+    messageInput: @Composable () -> Unit = {
+        MessageInput(state = state)
     },
 ) {
     val connection by state.connection.collectAsStateWithLifecycle()
-    val conversation by state.conversationState.collectAsStateWithLifecycle()
     val hasMessages by state.hasMessages.collectAsStateWithLifecycle()
     val sessionOffline by state.isOffline.collectAsStateWithLifecycle()
     val deviceOffline by rememberIsDeviceOffline()
     val isOffline = sessionOffline || deviceOffline
     val onRetry = remember(state) { state::retry }
 
-    CompositionLocalProvider(
-        LocalShowToolCalls provides showToolCalls,
-        LocalToolCallStartTimesFlow provides state.toolCallStartTimes,
-    ) {
+    CompositionLocalProvider(LocalShowToolCalls provides showToolCalls) {
         WithSessionComponentFactory(componentFactory) {
             Scaffold(
                 modifier = modifier,
@@ -97,8 +91,7 @@ public fun SessionScreen(
                 contentWindowInsets = contentWindowInsets,
                 topBar = { topBar(hasMessages) },
                 bottomBar = {
-                    val active = conversation
-                    if (connection is SessionConnectionState.Ready && active != null) {
+                    if (connection is SessionConnectionState.Ready) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -106,15 +99,15 @@ public fun SessionScreen(
                                 .imePadding(),
                         ) {
                             if (suggestions.isNotEmpty() && !hasMessages) {
-                                val onSuggestionClick = remember(active) {
-                                    { text: String -> active.send(text) }
+                                val onSuggestionClick = remember(state) {
+                                    { text: String -> state.send(text) }
                                 }
                                 Suggestions(
                                     suggestions = suggestions,
                                     onSuggestionClick = onSuggestionClick,
                                 )
                             }
-                            messageInput(active)
+                            messageInput()
                         }
                     }
                 },
@@ -142,16 +135,11 @@ public fun SessionScreen(
                             connectionFailedContent(effectiveFailed, onRetry)
                         }
 
-                        SessionConnectionState.Ready -> {
-                            val active = conversation
-                            if (active != null) {
-                                Column(modifier = Modifier.fillMaxSize()) {
-                                    if (isOffline) {
-                                        OfflineBanner(onRetry = onRetry)
-                                    }
-                                    messageList(active, Modifier.weight(1f).fillMaxWidth())
-                                }
+                        SessionConnectionState.Ready -> Column(modifier = Modifier.fillMaxSize()) {
+                            if (isOffline) {
+                                OfflineBanner(onRetry = onRetry)
                             }
+                            messageList(Modifier.weight(1f).fillMaxWidth())
                         }
                     }
                 }
@@ -185,19 +173,15 @@ internal fun WithSessionComponentFactory(
 
 @Composable
 internal fun DefaultConversationFooter(
-    conversation: ConversationState,
-    activeToolCallsFlow: StateFlow<List<ToolCallUIState>>?,
+    state: AgentSessionState,
     showToolCalls: Boolean,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
-        if (showToolCalls && activeToolCallsFlow != null) {
-            PendingThinkingToolCalls(
-                conversation = conversation,
-                activeToolCallsFlow = activeToolCallsFlow,
-            )
+        if (showToolCalls) {
+            PendingThinkingToolCalls(state = state)
         }
-        ConversationErrorBanner(conversation = conversation)
+        ConversationErrorBanner(state = state)
     }
 }
 
@@ -207,15 +191,12 @@ internal fun DefaultConversationFooter(
  * streaming triggers zero footer recompositions.
  */
 @Composable
-private fun PendingThinkingToolCalls(
-    conversation: ConversationState,
-    activeToolCallsFlow: StateFlow<List<ToolCallUIState>>,
-) {
-    val activeToolCalls by activeToolCallsFlow.collectAsStateWithLifecycle()
+private fun PendingThinkingToolCalls(state: AgentSessionState) {
+    val activeToolCalls by state.activeToolCalls.collectAsStateWithLifecycle()
     if (activeToolCalls.isEmpty()) return
 
-    val latestRenderedToolIdsFlow = remember(conversation) {
-        conversation.messages
+    val latestRenderedToolIdsFlow = remember(state) {
+        state.messages
             .map { messages ->
                 val parts = messages.lastOrNull()?.parts
                 if (parts.isNullOrEmpty()) {
@@ -223,7 +204,7 @@ private fun PendingThinkingToolCalls(
                 } else {
                     val ids = HashSet<String>(parts.size)
                     for (part in parts) {
-                        part.toolCall?.id?.let { ids += it }
+                        (part as? MessagePart.Tool)?.call?.id?.let { ids += it }
                     }
                     ids
                 }
@@ -249,24 +230,19 @@ private fun PendingThinkingToolCalls(
 }
 
 @Composable
-private fun ConversationErrorBanner(
-    conversation: ConversationState,
-) {
-    val status by conversation.status.collectAsStateWithLifecycle()
-    if (status != ConversationStatus.Error) return
-    val error by conversation.error.collectAsStateWithLifecycle()
-    val activeError = error ?: return
-    val onRetry = remember(conversation) { conversation::retry }
-    val onClearError = remember(conversation) { conversation::clearError }
+private fun ConversationErrorBanner(state: AgentSessionState) {
+    val status by state.status.collectAsStateWithLifecycle()
+    val error = status as? ChatStatus.Error ?: return
+    val onRetry = remember(state) { state::retry }
+    val onClearError = remember(state) { state::clearError }
 
-    if (isOfflineError(activeError)) {
+    if (isOfflineError(error.cause)) {
         OfflineBanner(
             onRetry = onRetry,
             title = "You're offline",
             message = "Couldn't send your message. Check your internet connection and try again.",
         )
     } else {
-        val isAgentError = activeError is AgentError
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -275,32 +251,55 @@ private fun ConversationErrorBanner(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = if (isAgentError) {
-                    activeError.message?.takeIf { it.isNotBlank() } ?: "The agent couldn't answer."
-                } else {
-                    activeError.message ?: "Something went wrong."
-                },
+                text = error.message,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.error,
                 modifier = Modifier.weight(1f, fill = false),
             )
-            TextButton(onClick = if (isAgentError) onClearError else onRetry) {
-                Text(if (isAgentError) "Dismiss" else "Retry")
+            TextButton(onClick = if (error.canRetry) onRetry else onClearError) {
+                Text(if (error.canRetry) "Retry" else "Dismiss")
             }
         }
     }
 }
 
 @Composable
-private fun DefaultSessionConnectingState(modifier: Modifier = Modifier) {
+internal fun DefaultSessionEmptyState(modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(horizontal = 32.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "How can I help?",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                text = "Send a message below to start a conversation.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DefaultSessionConnectingState() {
     Column(
-        modifier = modifier.padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         CircularProgressIndicator()
         Text(
-            text = "Connecting to agent...",
+            text = "Connecting…",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -311,28 +310,9 @@ private fun DefaultSessionConnectingState(modifier: Modifier = Modifier) {
 private fun DefaultSessionFailedState(
     failed: SessionConnectionState.Failed,
     onRetry: () -> Unit,
-    modifier: Modifier = Modifier,
 ) {
     SessionErrorState(
         failed = failed,
         onRetry = onRetry,
-        modifier = modifier,
     )
-}
-
-@Composable
-internal fun DefaultSessionEmptyState(modifier: Modifier = Modifier) {
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .padding(24.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = "Ask anything to start a conversation.",
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-        )
-    }
 }

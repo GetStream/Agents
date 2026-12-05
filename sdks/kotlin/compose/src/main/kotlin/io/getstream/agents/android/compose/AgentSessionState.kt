@@ -1,10 +1,10 @@
 package io.getstream.agents.android.compose
 
 import android.content.Context
+import android.net.Uri
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import io.getstream.agents.android.core.AgentSession
-import io.getstream.agents.android.core.AudioNotes
 import io.getstream.agents.android.core.Conversation
 import io.getstream.agents.android.core.VoiceSession
 import kotlinx.coroutines.CancellationException
@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -43,8 +44,9 @@ public sealed interface SessionConnectionState {
  * `@Stable` Compose state holder connecting an [AgentSession] to Stream Agents' native Compose UI
  * components ([SessionScreen], [MessageList], [MessageInput], and [VoiceScreen]).
  *
- * Exposes [voice] for upgrading the same session onto a live voice call (`VoiceSession.of`),
- * [hasMessages] for adapting top bars and empty states, and [sendAudioNote] for voice-note turns.
+ * Owns connection lifecycle, observable [messages] (including optimistic pending sends and inline
+ * tool approvals), [status] ([ChatStatus]), pagination, offline detection, live [activeToolCalls],
+ * and [voice] ([VoiceState]) for upgrading the same session onto a live voice call.
  *
  * Designed to live inside **your own** `ViewModel` via [AgentSessionState.connect] (using
  * `viewModelScope`, with no Android `Context` required when `StreamAgents` was created with
@@ -54,31 +56,39 @@ public sealed interface SessionConnectionState {
 @Stable
 public class AgentSessionState internal constructor(
     public val connection: StateFlow<SessionConnectionState>,
-    public val conversationState: StateFlow<ConversationState?>,
-    public val session: StateFlow<AgentSession?>,
-    /** Whether the conversation has at least one message or pending turn. */
+    public val messages: StateFlow<List<ConversationMessage>>,
+    public val status: StateFlow<ChatStatus>,
+    /** Whether the conversation has at least one message. */
     public val hasMessages: StateFlow<Boolean>,
+    /** Whether older message pages can be fetched via [loadOlderMessages]. */
+    public val hasOlderMessages: StateFlow<Boolean>,
     /** Whether the session or device is currently offline. */
     public val isOffline: StateFlow<Boolean>,
     /**
      * Tool calls for the turn currently thinking/running, including start timestamps and final
      * durations so UIs can render live running timers during the thinking state.
      */
-    public val activeToolCalls: StateFlow<List<ToolCallUIState>>,
-    internal val toolCallStartTimes: StateFlow<Map<String, Long>>,
+    public val activeToolCalls: StateFlow<List<ToolCall>>,
+    /** Underlying core [AgentSession] once connected, or `null` while connecting. */
+    public val session: StateFlow<AgentSession?>,
     /** Voice state bound to this session's call so text and voice share one conversation. */
     public val voice: VoiceState,
-    private val sendAction: (String) -> Unit,
+    private val sendAction: (String, List<Uri>) -> Unit,
     private val sendAudioNoteAction: (AudioNote, String) -> Unit,
     private val stopAction: () -> Unit,
     private val retryAction: () -> Unit,
+    private val clearErrorAction: () -> Unit,
+    private val loadOlderAction: () -> Unit,
+    private val decideToolAction: (String, Boolean) -> Unit,
+    private val connectToolAction: (String, String) -> Unit,
+    private val declineToolAuthAction: (String) -> Unit,
     private val closeAction: () -> Unit,
 ) {
-    /** Sends [text] to the agent via `session.responses.create(...)`. */
-    public fun createResponse(text: String) {
+    /** Sends [text] and optional local [attachments] (photos and/or audio note) to the agent. */
+    public fun send(text: String, attachments: List<Uri> = emptyList()) {
         val trimmed = text.trim()
-        if (trimmed.isEmpty()) return
-        sendAction(trimmed)
+        if (trimmed.isEmpty() && attachments.isEmpty()) return
+        sendAction(trimmed, attachments)
     }
 
     /** Sends a recorded [note] (voice note) to the agent, optionally accompanied by [text]. */
@@ -92,12 +102,30 @@ public class AgentSessionState internal constructor(
     /** Retries either a failed initial session connection or the last failed turn. */
     public fun retry(): Unit = retryAction()
 
+    /** Dismisses the current turn error banner. */
+    public fun clearError(): Unit = clearErrorAction()
+
+    /** Loads the next page of older messages for persistent Stream Chat conversations. */
+    public fun loadOlderMessages(): Unit = loadOlderAction()
+
+    /** Answers a pending tool approval prompt for [toolCallId]. */
+    public fun decideTool(toolCallId: String, allowed: Boolean): Unit =
+        decideToolAction(toolCallId, allowed)
+
+    /** Launches OAuth / connector sign-in for [toolCallId] at [url]. */
+    public fun connectTool(toolCallId: String, url: String): Unit =
+        connectToolAction(toolCallId, url)
+
+    /** Declines a pending OAuth / connector sign-in prompt for [toolCallId]. */
+    public fun declineToolAuthorization(toolCallId: String): Unit =
+        declineToolAuthAction(toolCallId)
+
     /** Releases collectors, leaves any active voice call, and closes/detaches the [AgentSession]. */
     public fun close(): Unit = closeAction()
 
     public companion object {
         /**
-         * Opens a session using [createSession] and binds [ConversationState] and [voice]
+         * Opens a session using [createSession] and binds messages, status, and [voice]
          * ([VoiceState]) to [scope].
          *
          * When [scope] cancels (for example, when the owning `ViewModel` clears), the session and
@@ -137,84 +165,73 @@ public class AgentSessionState internal constructor(
         )
 
         /**
-         * Creates an offline [AgentSessionState] backed by a real in-memory [ConversationState]
-         * and [VoiceState] for Android Studio `@Preview`, demos, and Compose UI tests.
+         * Creates an offline [AgentSessionState] backed by an in-memory conversation and
+         * [VoiceState] for Android Studio `@Preview`, demos, and Compose UI tests.
          *
          * When [reply] is non-null, sending a message or audio note simulates a realistic thinking
          * indicator and streams the assistant's reply word by word (interruptible with [stop]).
          */
         public fun preview(
             messages: List<ConversationMessage> = defaultPreviewMessages(),
-            activity: AgentActivity? = null,
-            activeToolCalls: List<ToolCallUIState> = emptyList(),
+            status: ChatStatus = ChatStatus.Idle,
+            activeToolCalls: List<ToolCall> = emptyList(),
             connection: SessionConnectionState = SessionConnectionState.Ready,
             isOffline: Boolean = (connection as? SessionConnectionState.Failed)?.isOffline == true,
             voice: VoiceState = VoiceState.preview(),
             reply: (suspend (String) -> String)? = ::defaultPreviewReply,
-            onCreateResponse: (String) -> Unit = {},
+            onSend: (String) -> Unit = {},
             onSendAudioNote: (AudioNote) -> Unit = {},
             onStop: () -> Unit = {},
             onRetry: () -> Unit = {},
         ): AgentSessionState {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-            val controller = createPreviewConversationState(
+            val engine = createPreviewChatEngine(
                 scope = scope,
                 initialMessages = messages,
-                initialActivity = activity,
+                initialStatus = status,
                 reply = reply,
-                onSend = onCreateResponse,
+                onSend = onSend,
                 onSendAudioNote = onSendAudioNote,
                 onStop = onStop,
             )
-            val conversation = controller.state
-            val hasMessages = combine(conversation.messages, conversation.pendingMessage) { list, pending ->
-                list.isNotEmpty() || pending != null
-            }.stateIn(scope, SharingStarted.WhileSubscribed(5_000L), messages.isNotEmpty())
-            val startTimes = activeToolCalls.mapNotNull { call ->
-                call.startedAtMillis?.let { call.id to it }
-            }.toMap()
+            val hasMessages = engine.messages
+                .map { it.isNotEmpty() }
+                .stateIn(scope, SharingStarted.WhileSubscribed(5_000L), messages.isNotEmpty())
             return AgentSessionState(
                 connection = MutableStateFlow(connection).asStateFlow(),
-                conversationState = MutableStateFlow<ConversationState?>(
-                    if (connection is SessionConnectionState.Ready) conversation else null,
-                ).asStateFlow(),
-                session = MutableStateFlow<AgentSession?>(null).asStateFlow(),
+                messages = engine.messages,
+                status = engine.status,
                 hasMessages = hasMessages,
+                hasOlderMessages = engine.hasOlderMessages,
                 isOffline = MutableStateFlow(isOffline).asStateFlow(),
                 activeToolCalls = MutableStateFlow(activeToolCalls).asStateFlow(),
-                toolCallStartTimes = MutableStateFlow(startTimes).asStateFlow(),
+                session = MutableStateFlow<AgentSession?>(null).asStateFlow(),
                 voice = voice,
-                sendAction = { conversation.send(it) },
-                sendAudioNoteAction = { note, text -> controller.appendAudioNote(note, text) },
-                stopAction = { conversation.stop() },
+                sendAction = engine.send,
+                sendAudioNoteAction = engine.sendAudioNote,
+                stopAction = engine.stop,
                 retryAction = {
                     onRetry()
-                    conversation.retry()
+                    engine.retry()
                 },
+                clearErrorAction = engine.clearError,
+                loadOlderAction = engine.loadOlderMessages,
+                decideToolAction = engine.decideTool,
+                connectToolAction = engine.connectTool,
+                declineToolAuthAction = engine.declineToolAuthorization,
                 closeAction = {},
             )
         }
     }
 }
 
-/** Simple immutable [ConversationMessage] implementation for [AgentSessionState.preview]. */
-@Immutable
-public data class PreviewMessage(
-    override val id: String,
-    override val role: MessageRole,
-    override val text: String,
-    override val isGenerating: Boolean = false,
-    override val parts: List<MessagePart> = emptyList(),
-    override val attachments: List<MessageAttachment> = emptyList(),
-) : ConversationMessage
-
 private fun defaultPreviewMessages(): List<ConversationMessage> = listOf(
-    PreviewMessage(
+    ConversationMessage(
         id = "u-1",
         role = MessageRole.User,
         text = "How do I connect Stream Agents to Jetpack Compose?",
     ),
-    PreviewMessage(
+    ConversationMessage(
         id = "a-1",
         role = MessageRole.Assistant,
         text = """
@@ -239,13 +256,16 @@ private class LiveSessionController(
     private val createSession: suspend () -> AgentSession,
 ) {
     private val connection = MutableStateFlow<SessionConnectionState>(SessionConnectionState.Connecting)
-    private val conversationState = MutableStateFlow<ConversationState?>(null)
+    private val engineFlow = MutableStateFlow<ChatEngine?>(null)
     private val sessionFlow = MutableStateFlow<AgentSession?>(null)
-    private val hasMessagesFlow = MutableStateFlow(false)
     private val isOfflineFlow = MutableStateFlow(false)
-    private val activeToolCallsFlow = MutableStateFlow<List<ToolCallUIState>>(emptyList())
-    private val toolCallStartTimesFlow = MutableStateFlow<Map<String, Long>>(emptyMap())
+    private val activeToolCallsFlow = MutableStateFlow<List<ToolCall>>(emptyList())
     private val observedToolStarts = HashMap<String, Long>()
+
+    private val messagesFlow = MutableStateFlow<List<ConversationMessage>>(emptyList())
+    private val statusFlow = MutableStateFlow<ChatStatus>(ChatStatus.Idle)
+    private val hasMessagesFlow = MutableStateFlow(false)
+    private val hasOlderMessagesFlow = MutableStateFlow(false)
 
     private val voice: VoiceState = VoiceState.createInternal(
         scope = scope,
@@ -277,8 +297,7 @@ private class LiveSessionController(
 
     @Volatile private var closed = false
     private var connectJob: Job? = null
-    private var conversationScope: CoroutineScope? = null
-    private var messagesJob: Job? = null
+    private var engineScope: CoroutineScope? = null
     private var toolCallsJob: Job? = null
     private var connectivityJob: Job? = null
 
@@ -304,23 +323,30 @@ private class LiveSessionController(
                 val session = createSession()
                 sessionFlow.value = session
                 val context = resolveContext(session)
-                conversationScope?.cancel()
+                engineScope?.cancel()
                 val childScope = CoroutineScope(
                     scope.coroutineContext.minusKey(Job) + SupervisorJob(scope.coroutineContext[Job]),
                 )
-                conversationScope = childScope
-                val conversation = connectConversationState(
+                engineScope = childScope
+                val engine = connectChatEngine(
                     session = session,
                     context = context,
                     scope = childScope,
+                    observedToolStarts = observedToolStarts,
                     signIn = signIn,
                 )
-                conversationState.value = conversation
-                messagesJob?.cancel()
-                messagesJob = scope.launch {
-                    combine(conversation.messages, conversation.pendingMessage) { messages, pending ->
-                        messages.isNotEmpty() || pending != null
-                    }.collect { hasMessagesFlow.value = it }
+                engineFlow.value = engine
+                childScope.launch {
+                    engine.messages.collect { msgs ->
+                        messagesFlow.value = msgs
+                        hasMessagesFlow.value = msgs.isNotEmpty()
+                    }
+                }
+                childScope.launch {
+                    engine.status.collect { statusFlow.value = it }
+                }
+                childScope.launch {
+                    engine.hasOlderMessages.collect { hasOlderMessagesFlow.value = it }
                 }
                 toolCallsJob?.cancel()
                 toolCallsJob = scope.launch {
@@ -366,16 +392,12 @@ private class LiveSessionController(
             }
         }
 
-        val previousStartCount = observedToolStarts.size
         val activeCalls = extractActiveExchangeToolCalls(
             turns = turns,
             isActive = isActive,
             observedStarts = observedToolStarts,
             nowMillis = System.currentTimeMillis(),
         )
-        if (observedToolStarts.size != previousStartCount) {
-            toolCallStartTimesFlow.value = observedToolStarts.toMap()
-        }
         if (activeCalls != activeToolCallsFlow.value) {
             activeToolCallsFlow.value = activeCalls
         }
@@ -388,45 +410,56 @@ private class LiveSessionController(
                     "when creating StreamAgents, or pass context to AgentSessionState.connect().",
             )
 
-    fun send(text: String) {
-        conversationState.value?.send(text)
+    fun send(text: String, attachments: List<Uri>) {
+        engineFlow.value?.send?.invoke(text, attachments)
     }
 
     fun sendAudioNote(note: AudioNote, text: String) {
-        val activeSession = sessionFlow.value ?: return
-        val uri = note.uri ?: return
-        val context = resolveContext(activeSession)
-        scope.launch {
-            runCatching {
-                val audio = AudioNotes.source(context, uri, note.mimeType)
-                activeSession.responses.create(text = text, audio = audio)
-            }
-        }
+        engineFlow.value?.sendAudioNote?.invoke(note, text)
     }
 
     fun stop() {
-        conversationState.value?.stop()
+        engineFlow.value?.stop?.invoke()
     }
 
     fun retry() {
         val currentSession = sessionFlow.value
-        val activeConversation = conversationState.value
+        val activeEngine = engineFlow.value
         when {
             connection.value is SessionConnectionState.Failed -> start()
             currentSession?.failure?.value != null -> start()
-            activeConversation?.error?.value != null -> activeConversation.retry()
+            statusFlow.value is ChatStatus.Error -> activeEngine?.retry?.invoke()
             isOfflineFlow.value -> start()
-            else -> activeConversation?.retry()
+            else -> activeEngine?.retry?.invoke()
         }
+    }
+
+    fun clearError() {
+        engineFlow.value?.clearError?.invoke()
+    }
+
+    fun loadOlderMessages() {
+        engineFlow.value?.loadOlderMessages?.invoke()
+    }
+
+    fun decideTool(toolCallId: String, allowed: Boolean) {
+        engineFlow.value?.decideTool?.invoke(toolCallId, allowed)
+    }
+
+    fun connectTool(toolCallId: String, url: String) {
+        engineFlow.value?.connectTool?.invoke(toolCallId, url)
+    }
+
+    fun declineToolAuthorization(toolCallId: String) {
+        engineFlow.value?.declineToolAuthorization?.invoke(toolCallId)
     }
 
     fun close() {
         if (closed) return
         closed = true
         connectJob?.cancel()
-        conversationScope?.cancel()
-        conversationScope = null
-        messagesJob?.cancel()
+        engineScope?.cancel()
+        engineScope = null
         toolCallsJob?.cancel()
         connectivityJob?.cancel()
         voice.close()
@@ -441,17 +474,23 @@ private class LiveSessionController(
 
     fun toPublicState(): AgentSessionState = AgentSessionState(
         connection = connection.asStateFlow(),
-        conversationState = conversationState.asStateFlow(),
-        session = sessionFlow.asStateFlow(),
+        messages = messagesFlow.asStateFlow(),
+        status = statusFlow.asStateFlow(),
         hasMessages = hasMessagesFlow.asStateFlow(),
+        hasOlderMessages = hasOlderMessagesFlow.asStateFlow(),
         isOffline = isOfflineFlow.asStateFlow(),
         activeToolCalls = activeToolCallsFlow.asStateFlow(),
-        toolCallStartTimes = toolCallStartTimesFlow.asStateFlow(),
+        session = sessionFlow.asStateFlow(),
         voice = voice,
         sendAction = ::send,
         sendAudioNoteAction = ::sendAudioNote,
         stopAction = ::stop,
         retryAction = ::retry,
+        clearErrorAction = ::clearError,
+        loadOlderAction = ::loadOlderMessages,
+        decideToolAction = ::decideTool,
+        connectToolAction = ::connectTool,
+        declineToolAuthAction = ::declineToolAuthorization,
         closeAction = ::close,
     )
 }

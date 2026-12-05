@@ -12,7 +12,7 @@ import kotlin.time.Instant
 class VoiceStateTest {
 
     @Test
-    fun resolvesTargetPhaseAndMapsToVoiceVisualState() {
+    fun resolvesTargetPhaseAndStatusLabels() {
         val speaking = resolveVoiceTargetPhase(
             agentIsAudible = true,
             personSpeaking = false,
@@ -21,7 +21,7 @@ class VoiceStateTest {
             awaitingVoiceForReply = false,
         )
         assertEquals(VoicePhase.Speaking, speaking)
-        assertEquals(VoiceVisualState.Speaking, speaking.toVisualState())
+        assertEquals("Speaking", speaking.statusLabel())
 
         val working = resolveVoiceTargetPhase(
             agentIsAudible = false,
@@ -32,7 +32,6 @@ class VoiceStateTest {
         )
         assertEquals(VoicePhase.Working(listOf("web_search", "calendar")), working)
         assertEquals("Working on web search and calendar", working.statusLabel())
-        assertEquals(VoiceVisualState.Thinking, working.toVisualState())
 
         val listening = resolveVoiceTargetPhase(
             agentIsAudible = false,
@@ -42,7 +41,7 @@ class VoiceStateTest {
             awaitingVoiceForReply = false,
         )
         assertEquals(VoicePhase.Listening, listening)
-        assertEquals(VoiceVisualState.Listening, listening.toVisualState())
+        assertEquals("Listening", listening.statusLabel())
     }
 
     @Test

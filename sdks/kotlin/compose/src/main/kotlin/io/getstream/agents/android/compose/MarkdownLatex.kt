@@ -57,7 +57,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mikepenz.markdown.compose.components.markdownComponents
 import com.mikepenz.markdown.compose.elements.highlightedCodeBlock
 import com.mikepenz.markdown.compose.elements.highlightedCodeFence
@@ -88,11 +87,13 @@ public fun MarkdownMessage(
     modifier: Modifier = Modifier,
     showToolCalls: Boolean = LocalShowToolCalls.current,
 ) {
-    val hasMathSyntax = remember(params.text) {
-        params.text.indexOf('$') >= 0 || params.text.indexOf('\\') >= 0
+    val message = params.message
+    val text = message.text
+    val hasMathSyntax = remember(text) {
+        text.indexOf('$') >= 0 || text.indexOf('\\') >= 0
     }
-    val segments = remember(params.text, hasMathSyntax) {
-        if (hasMathSyntax) parseMarkdownWithLatex(params.text) else null
+    val segments = remember(text, hasMathSyntax) {
+        if (hasMathSyntax) parseMarkdownWithLatex(text) else null
     }
     val hasBlockMath = remember(segments) {
         segments != null && segments.any { it is MarkdownSegment.LatexBlock }
@@ -104,21 +105,21 @@ public fun MarkdownMessage(
         chatMarkdownTypography(baseTypography!!)
     }
 
-    val partitioned = remember(params.parts) {
-        if (params.parts.isEmpty()) {
+    val partitioned = remember(message.parts) {
+        if (message.parts.isEmpty()) {
             PartitionedParts.Empty
         } else {
-            val reasoning = ArrayList<ReasoningPart>()
-            val passiveTools = ArrayList<ToolCallPart>()
-            val actionTools = ArrayList<ToolCallPart>()
-            for (part in params.parts) {
+            val reasoning = ArrayList<MessagePart.Reasoning>()
+            val passiveTools = ArrayList<ToolCall>()
+            val actionTools = ArrayList<ToolCall>()
+            for (part in message.parts) {
                 when (part) {
-                    is MessagePart.Reasoning -> reasoning += part.reasoning
-                    is MessagePart.ToolCall -> {
-                        if (part.toolCall.requiresUserAction()) {
-                            actionTools += part.toolCall
+                    is MessagePart.Reasoning -> reasoning += part
+                    is MessagePart.Tool -> {
+                        if (part.call.status.requiresUserAction) {
+                            actionTools += part.call
                         } else {
-                            passiveTools += part.toolCall
+                            passiveTools += part.call
                         }
                     }
                 }
@@ -128,38 +129,21 @@ public fun MarkdownMessage(
     }
 
     val renderToolCalls = showToolCalls && partitioned.passiveTools.isNotEmpty()
-    // Only subscribe to tool-call start timestamps for messages that actually display tool calls.
-    val toolCallItems = if (renderToolCalls) {
-        val sharedStartTimes by LocalToolCallStartTimesFlow.current.collectAsStateWithLifecycle()
-        val localStartTimes = remember { mutableMapOf<String, Long>() }
-        remember(partitioned.passiveTools, sharedStartTimes) {
-            val now = System.currentTimeMillis()
-            partitioned.passiveTools.map { call ->
-                val startMs = sharedStartTimes[call.id]
-                    ?: localStartTimes[call.id]
-                    ?: if (!call.status.isFinished) now.also { localStartTimes[call.id] = it } else null
-                call.toUIState(startedAtMillis = startMs)
-            }
-        }
-    } else {
-        emptyList()
-    }
-
     val factory = LocalSessionComponentFactory.current
 
     MaterialTheme(typography = chatTypography) {
         val hasExtras = partitioned.reasoning.isNotEmpty() ||
             renderToolCalls ||
             partitioned.actionTools.isNotEmpty() ||
-            params.attachments.isNotEmpty()
+            message.attachments.isNotEmpty()
 
         // Fast path for plain non-LaTeX text messages with no reasoning/tools/attachments.
         if (!hasBlockMath && !hasExtras) {
             val formatted = if (segments == null) {
-                params.text
+                text
             } else {
-                remember(segments, params.text) {
-                    (segments.firstOrNull() as? MarkdownSegment.Markdown)?.text ?: params.text
+                remember(segments, text) {
+                    (segments.firstOrNull() as? MarkdownSegment.Markdown)?.text ?: text
                 }
             }
             if (formatted.isNotBlank()) {
@@ -174,34 +158,31 @@ public fun MarkdownMessage(
         ) {
             partitioned.reasoning.forEach { step ->
                 key(step.id) {
-                    ReasoningPanel(
-                        part = step,
-                        prose = params.reasoningText(step),
-                    )
+                    ReasoningPanel(part = step)
                 }
             }
 
             if (renderToolCalls) {
                 ToolCallsPanel(
-                    toolCalls = toolCallItems,
+                    toolCalls = partitioned.passiveTools,
                     showToolCalls = true,
                 )
             }
 
             if (!hasBlockMath) {
                 val formatted = if (segments == null) {
-                    params.text
+                    text
                 } else {
-                    remember(segments, params.text) {
-                        (segments.firstOrNull() as? MarkdownSegment.Markdown)?.text ?: params.text
+                    remember(segments, text) {
+                        (segments.firstOrNull() as? MarkdownSegment.Markdown)?.text ?: text
                     }
                 }
                 if (formatted.isNotBlank()) {
                     MarkdownBody(text = formatted)
                 }
             } else {
-                val resolvedSegments = segments ?: remember(params.text) {
-                    listOf(MarkdownSegment.Markdown(params.text))
+                val resolvedSegments = segments ?: remember(text) {
+                    listOf(MarkdownSegment.Markdown(text))
                 }
                 resolvedSegments.forEachIndexed { index, segment ->
                     key(index) {
@@ -223,12 +204,14 @@ public fun MarkdownMessage(
             if (partitioned.actionTools.isNotEmpty()) {
                 ActionRequiredToolCalls(
                     calls = partitioned.actionTools,
-                    approver = params.approver,
+                    onDecideTool = params.onDecideTool,
+                    onConnectTool = params.onConnectTool,
+                    onDeclineAuthorization = params.onDeclineAuthorization,
                 )
             }
 
-            if (params.attachments.isNotEmpty()) {
-                params.attachments.forEachIndexed { index, attachment ->
+            if (message.attachments.isNotEmpty()) {
+                message.attachments.forEachIndexed { index, attachment ->
                     key(index, attachment.uri?.toString() ?: attachment.name) {
                         factory.Attachment(AttachmentParams(attachment = attachment))
                     }
@@ -240,9 +223,9 @@ public fun MarkdownMessage(
 
 @Immutable
 private data class PartitionedParts(
-    val reasoning: List<ReasoningPart>,
-    val passiveTools: List<ToolCallPart>,
-    val actionTools: List<ToolCallPart>,
+    val reasoning: List<MessagePart.Reasoning>,
+    val passiveTools: List<ToolCall>,
+    val actionTools: List<ToolCall>,
 ) {
     companion object {
         val Empty: PartitionedParts = PartitionedParts(emptyList(), emptyList(), emptyList())
@@ -284,11 +267,11 @@ private fun MarkdownBody(
 
 @Composable
 private fun ReasoningPanel(
-    part: ReasoningPart,
-    prose: String?,
+    part: MessagePart.Reasoning,
     modifier: Modifier = Modifier,
 ) {
-    val hasProse = !prose.isNullOrBlank()
+    val prose = part.text.takeIf { it.isNotBlank() }
+    val hasProse = prose != null
     var expanded by rememberSaveable(part.id) { mutableStateOf(false) }
 
     val outlineColor = MaterialTheme.colorScheme.outlineVariant
@@ -390,58 +373,50 @@ private fun ReasoningPanel(
 }
 
 /**
- * Isolated composable so only assistant messages containing interactive approval or authorization
- * prompts subscribe to [ToolApprover.pendingDecisions].
+ * Renders inline approval and OAuth authorization cards for tool calls requiring user action.
  */
 @Composable
 private fun ActionRequiredToolCalls(
-    calls: List<ToolCallPart>,
-    approver: ToolApprover?,
+    calls: List<ToolCall>,
+    onDecideTool: (toolCallId: String, allowed: Boolean) -> Unit,
+    onConnectTool: (toolCallId: String, url: String) -> Unit,
+    onDeclineAuthorization: (toolCallId: String) -> Unit,
 ) {
-    val decisions by if (approver != null) {
-        approver.pendingDecisions.collectAsStateWithLifecycle()
-    } else {
-        remember { mutableStateOf(emptyMap()) }
-    }
-
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         calls.forEach { call ->
             key(call.id) {
-                val uiState = decisions[call.id] ?: ToolApprovalUIState()
                 when (call.status) {
-                    ToolCallPart.Status.AwaitingApproval -> {
+                    ToolCallStatus.AwaitingApproval -> {
                         val approval = call.approval ?: ToolApproval(
-                            title = call.displayTitle?.takeIf { it.isNotBlank() }
-                                ?: humanizeToolName(call.name),
-                            message = call.summary.orEmpty(),
+                            id = call.id,
+                            title = call.title,
+                            message = call.detail.orEmpty(),
                         )
-                        val onDecide = remember(approver, call) {
-                            { allowed: Boolean -> approver?.decide(call, allowed) ?: Unit }
+                        val onDecide = remember(onDecideTool, call.id) {
+                            { allowed: Boolean -> onDecideTool(call.id, allowed) }
                         }
                         ToolApprovalCard(
                             approval = approval,
-                            state = uiState,
                             onDecide = onDecide,
                         )
                     }
-                    ToolCallPart.Status.AwaitingAuthorization -> {
+                    ToolCallStatus.AwaitingAuthorization -> {
                         val authorization = call.authorization ?: ToolAuthorization(
-                            title = call.displayTitle?.takeIf { it.isNotBlank() }
-                                ?: humanizeToolName(call.name),
-                            message = call.summary.orEmpty(),
+                            id = call.id,
+                            title = call.title,
+                            message = call.detail.orEmpty(),
                         )
-                        val onConnect = remember(approver, call, authorization.url) {
-                            { approver?.connect(call, authorization.url) ?: Unit }
+                        val onConnect = remember(onConnectTool, call.id, authorization.url) {
+                            { onConnectTool(call.id, authorization.url) }
                         }
-                        val onDecline = remember(approver, call) {
-                            { approver?.declineAuthorization(call) ?: Unit }
+                        val onDecline = remember(onDeclineAuthorization, call.id) {
+                            { onDeclineAuthorization(call.id) }
                         }
                         ToolAuthorizationCard(
                             authorization = authorization,
-                            state = uiState,
                             onConnect = onConnect,
                             onDecline = onDecline,
                         )

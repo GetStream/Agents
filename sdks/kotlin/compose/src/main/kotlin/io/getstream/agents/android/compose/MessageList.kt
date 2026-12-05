@@ -109,24 +109,24 @@ private val AttachmentBitmapCache: LruCache<String, ImageBitmap> = run {
 }
 
 /**
- * Scrollable AI message list backed by [ConversationState]: top-down turn layout, streaming
+ * Scrollable AI message list backed by [AgentSessionState]: top-down turn layout, streaming
  * markdown + LaTeX, syntax-highlighted code blocks, collapsible reasoning, tool calls with live
  * running timers & inline approvals, audio notes, image/file attachments, pagination, and
  * auto-scroll with a floating scroll-to-latest button.
  */
 @Composable
 public fun MessageList(
-    conversation: ConversationState,
+    state: AgentSessionState,
     modifier: Modifier = Modifier,
     showToolCalls: Boolean = LocalShowToolCalls.current,
     componentFactory: SessionComponentFactory? = null,
     emptyContent: @Composable () -> Unit = { DefaultSessionEmptyState() },
-    footer: @Composable () -> Unit = { DefaultConversationFooter(conversation, null, showToolCalls) },
+    footer: @Composable () -> Unit = { DefaultConversationFooter(state, showToolCalls) },
 ) {
     CompositionLocalProvider(LocalShowToolCalls provides showToolCalls) {
         WithSessionComponentFactory(componentFactory) {
             MessageListContent(
-                conversation = conversation,
+                state = state,
                 modifier = modifier,
                 emptyContent = emptyContent,
                 footer = footer,
@@ -137,21 +137,18 @@ public fun MessageList(
 
 @Composable
 private fun MessageListContent(
-    conversation: ConversationState,
+    state: AgentSessionState,
     modifier: Modifier,
     emptyContent: @Composable () -> Unit,
     footer: @Composable () -> Unit,
 ) {
-    val messages by conversation.messages.collectAsStateWithLifecycle()
-    val pendingMessage by conversation.pendingMessage.collectAsStateWithLifecycle()
-    val activity by conversation.activity.collectAsStateWithLifecycle()
-    val status by conversation.status.collectAsStateWithLifecycle()
-    val hasOlderMessages by conversation.hasOlderMessages.collectAsStateWithLifecycle()
+    val messages by state.messages.collectAsStateWithLifecycle()
+    val status by state.status.collectAsStateWithLifecycle()
+    val hasOlderMessages by state.hasOlderMessages.collectAsStateWithLifecycle()
 
-    val activeActivity = activity?.takeIf { it.state != AgentActivity.State.Error }
-    val pending = pendingMessage
+    val thinking = status as? ChatStatus.Thinking
 
-    if (messages.isEmpty() && pending == null && activeActivity == null) {
+    if (messages.isEmpty() && thinking == null) {
         Column(modifier = modifier.fillMaxSize()) {
             Box(
                 modifier = Modifier
@@ -168,9 +165,15 @@ private fun MessageListContent(
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
     val factory = LocalSessionComponentFactory.current
+    val onDecideTool = remember(state) { state::decideTool }
+    val onConnectTool = remember(state) { state::connectTool }
+    val onDeclineAuthorization = remember(state) { state::declineToolAuthorization }
 
     val latestAssistantId = remember(messages) {
         messages.lastOrNull { it.role == MessageRole.Assistant }?.id
+    }
+    val latestUserId = remember(messages) {
+        messages.lastOrNull { it.role == MessageRole.User }?.id
     }
 
     val lastMessage = messages.lastOrNull()
@@ -178,7 +181,8 @@ private fun MessageListContent(
         lastMessage.role == MessageRole.Assistant &&
         lastMessage.isGenerating &&
         lastMessage.text.isNotBlank()
-    val showThinking = activeActivity != null && !isStreamingAssistantText
+    val showThinking = thinking != null && !isStreamingAssistantText
+    val activeThinking = thinking?.takeIf { !isStreamingAssistantText }
 
     var autoScrollEnabled by remember { mutableStateOf(true) }
 
@@ -196,8 +200,8 @@ private fun MessageListContent(
     }
 
     // Re-engage auto-scroll whenever the user sends a new prompt.
-    LaunchedEffect(pendingMessage) {
-        if (pendingMessage != null) {
+    LaunchedEffect(latestUserId) {
+        if (latestUserId != null) {
             autoScrollEnabled = true
             val target = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
             if (target > 0) {
@@ -207,12 +211,12 @@ private fun MessageListContent(
     }
 
     // Follow new messages, thinking indicators, and streaming text while pinned to the bottom.
-    val streamingLength = if (status == ConversationStatus.Streaming || lastMessage?.isGenerating == true) {
+    val streamingLength = if (status == ChatStatus.Streaming || lastMessage?.isGenerating == true) {
         lastMessage?.text?.length ?: 0
     } else {
         0
     }
-    LaunchedEffect(messages.size, pendingMessage != null, showThinking, streamingLength) {
+    LaunchedEffect(messages.size, showThinking, streamingLength) {
         if (!autoScrollEnabled) return@LaunchedEffect
         val total = listState.layoutInfo.totalItemsCount
         if (total <= 0) return@LaunchedEffect
@@ -236,7 +240,7 @@ private fun MessageListContent(
     }
     LaunchedEffect(shouldLoadOlder) {
         if (shouldLoadOlder) {
-            conversation.loadOlderMessages()
+            state.loadOlderMessages()
         }
     }
 
@@ -268,7 +272,9 @@ private fun MessageListContent(
                             factory.AssistantMessage(
                                 AssistantMessageParams(
                                     message = msg,
-                                    approver = conversation.approver,
+                                    onDecideTool = onDecideTool,
+                                    onConnectTool = onConnectTool,
+                                    onDeclineAuthorization = onDeclineAuthorization,
                                 ),
                             )
                             factory.ReplyActions(
@@ -282,25 +288,12 @@ private fun MessageListContent(
                 }
             }
 
-            if (pending != null) {
+            if (activeThinking != null) {
                 item(
-                    key = "__pending_message__",
-                    contentType = "pending",
+                    key = "__agent_thinking__",
+                    contentType = "thinking",
                 ) {
-                    val synthetic = remember(pending) { PendingConversationMessage(pending) }
-                    factory.UserMessage(UserMessageParams(message = synthetic))
-                }
-            }
-
-            if (showThinking) {
-                val indicatorActivity = activeActivity
-                if (indicatorActivity != null) {
-                    item(
-                        key = "__agent_activity__",
-                        contentType = "activity",
-                    ) {
-                        AgentThinkingIndicator(activity = indicatorActivity)
-                    }
+                    AgentThinkingIndicator(label = activeThinking.label)
                 }
             }
 
@@ -355,26 +348,27 @@ private fun MessageListContent(
 @Composable
 internal fun DefaultUserMessage(params: UserMessageParams) {
     val factory = LocalSessionComponentFactory.current
+    val message = params.message
     Column(
         modifier = params.modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.End,
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        if (params.attachments.isNotEmpty()) {
-            params.attachments.forEachIndexed { index, attachment ->
+        if (message.attachments.isNotEmpty()) {
+            message.attachments.forEachIndexed { index, attachment ->
                 key(index, attachment.uri?.toString() ?: attachment.name) {
                     factory.Attachment(AttachmentParams(attachment = attachment))
                 }
             }
         }
-        if (params.text.isNotBlank()) {
+        if (message.text.isNotBlank()) {
             Surface(
                 shape = UserBubbleShape,
                 color = MaterialTheme.colorScheme.surfaceVariant,
                 modifier = Modifier.widthIn(max = 312.dp),
             ) {
                 Text(
-                    text = params.text,
+                    text = message.text,
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -397,7 +391,7 @@ internal fun DefaultAttachmentView(params: AttachmentParams) {
         return
     }
 
-    val isImage = attachment.kind == MessageAttachment.Image ||
+    val isImage = attachment.kind == MessageAttachment.Kind.Image ||
         attachment.mimeType?.startsWith("image/") == true
     if (isImage) {
         ImageAttachmentCard(
@@ -461,7 +455,7 @@ private fun FileAttachmentChip(
     attachment: MessageAttachment,
     modifier: Modifier = Modifier,
 ) {
-    val isVideo = attachment.kind == MessageAttachment.Video ||
+    val isVideo = attachment.kind == MessageAttachment.Kind.Video ||
         attachment.mimeType?.startsWith("video/") == true
     val displayName = attachment.name?.takeIf { it.isNotBlank() }
         ?: if (isVideo) "Video" else "Attachment"
@@ -511,14 +505,10 @@ private fun FileAttachmentChip(
 
 @Composable
 private fun AgentThinkingIndicator(
-    activity: AgentActivity,
+    label: String?,
     modifier: Modifier = Modifier,
 ) {
-    val label = activity.label?.takeIf { it.isNotBlank() } ?: when (activity.state) {
-        AgentActivity.State.Thinking -> "Thinking…"
-        AgentActivity.State.CheckingExternalSources -> "Checking sources…"
-        AgentActivity.State.Error -> "Something went wrong"
-    }
+    val displayLabel = label?.takeIf { it.isNotBlank() } ?: "Thinking…"
 
     val transition = rememberInfiniteTransition(label = "thinking-pulse")
     val pulseAlpha by transition.animateFloat(
@@ -544,25 +534,12 @@ private fun AgentThinkingIndicator(
                 .background(MaterialTheme.colorScheme.primary),
         )
         Text(
-            text = label,
+            text = displayLabel,
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.alpha(pulseAlpha),
         )
     }
-}
-
-@Immutable
-private class PendingConversationMessage(
-    private val pending: PendingMessage,
-) : ConversationMessage {
-    override val id: String = "__pending__"
-    override val role: MessageRole = MessageRole.User
-    override val text: String = pending.text
-    override val isGenerating: Boolean = false
-    override val parts: List<MessagePart> = emptyList()
-    override val attachments: List<MessageAttachment> =
-        pending.attachments.map { MessageAttachment.image(it) }
 }
 
 /**
