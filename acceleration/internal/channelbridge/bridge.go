@@ -421,8 +421,8 @@ func (b *Bridge) Close() {
 // records the opt-out of each dropped tap that opts out (optOutDropped), then the window of all these messages in
 // one statement (markInbound), after every message is taken. It waits because Meta batches several people into one
 // delivery, and a store failure on one person's record must not stop another person's message from being queued. The
-// error then reaches the endpoint, so the provider delivers the event again. Last, Deliver sends each tap it opted out
-// the confirmation a typed STOP gets (confirmDropped), so the provider waits for that send.
+// error then reaches the endpoint, so the provider delivers the event again. Last, Deliver sends the person behind each
+// tap it opted out the confirmation a typed STOP gets (confirmDropped). The provider waits for that send.
 func (b *Bridge) Deliver(ctx context.Context, app store.ConnectorOAuthClient, messages, unread []core.InboundMessage, unanswered *eventforward.Event) (answered bool, err error) {
 	var forward *store.ChannelInboundForward
 	if unanswered != nil {
@@ -769,11 +769,11 @@ func (r retryable) Unwrap() error { return r.err }
 // zero one for a message nobody answers. waiting, for a message that starts its thread, reads
 // a reply that waited for the link (wait) as take reads this message, so its mention is left
 // out too; read is false for a reply the connection's revision does not read, which is
-// dropped. It is nil for any other message. dropped is the connection of a message the person sent
-// that no agent answers because of its kind: one its connection's revision does not read, or one
-// the connection lacks an input for. It is nil for any other message. take writes nothing for a
-// dropped message, since Deliver records the window of all of them at once, after every message is
-// taken, and confirms a dropped tap that opts out through this connection.
+// dropped. It is nil for any other message. dropped is the connection of a message that no agent
+// answers because of its kind: one its connection's revision does not read, or one the connection
+// lacks an input for. It is nil for any other message. take writes nothing for a dropped message.
+// Deliver records the window of all of them at once, after every message is taken, and uses this
+// connection to confirm a dropped tap that opts out.
 func (b *Bridge) take(ctx context.Context, app store.ConnectorOAuthClient, message *core.InboundMessage) (thread store.ChannelThread, config store.AgentConfig, waiting func(core.InboundMessage) (reply core.InboundMessage, read bool, err error), dropped *store.ConnectorConnection, err error) {
 	if app.CustomerID == "" || message.ProviderUnitID == "" {
 		b.logger.Info("dropped an inbound message that names no provider app or no provider unit",

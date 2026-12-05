@@ -265,11 +265,11 @@ func (b *Bridge) optOutDropped(ctx context.Context, app store.ConnectorOAuthClie
 	return stopped, nil
 }
 
-// confirmDropped sends the person behind each tap that optOutDropped recorded the answer a typed STOP gets (keyword), so
-// a person who tapped «Stop promotions» on a line that takes no taps learns that they are opted out. The tap's claim is the record that
-// keeps it to one answer: it is stored before the send, so Meta's retry of the delivery, or the delivery again after a
-// router stopped during the send, finds the tap claimed and sends nothing. The send runs on the request, since a
-// queued one would need a record of its own to stay at most once, and taps that opt out are rare.
+// confirmDropped sends the answer a typed STOP gets (keyword) to the person behind each tap that optOutDropped recorded.
+// A person who tapped «Stop promotions» on a line that takes no taps then learns that they are opted out. The tap's claim
+// keeps it to one answer: it is stored before the send, so Meta's retry, or a delivery again after a router stopped during
+// the send, finds the tap claimed and sends nothing. The send runs on the request, because a queued send would need a
+// record of its own to stay at most once, and taps that opt out are rare.
 func (b *Bridge) confirmDropped(ctx context.Context, stopped []droppedMessage) {
 	if len(stopped) == 0 {
 		return
