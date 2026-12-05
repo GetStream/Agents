@@ -419,6 +419,23 @@ func (s *WhatsAppChannelSuite) TestARefusedReadOfASendIsLoggedAfterTheDescriptio
 	s.Equal(2, s.loggedForLine("WhatsApp refused a template"))
 }
 
+// A description that fails after one that read every template is logged. Defect caught: the
+// throttle consulted before the failure, so each description that succeeds uses up the minute's
+// warn, and a line that opens a session every minute never logs a failure.
+func (s *WhatsAppChannelSuite) TestAFailedReadAfterASuccessfulDescriptionIsLogged() {
+	waba, person := s.digits(), "16505551234"
+	unit := s.templateLine(waba, confirmationTemplate)
+	s.meta.templates[waba] = [][]map[string]any{s.testWABATemplates()}
+	channel := s.templateTurn(unit, person, 1)
+	bindings := slices.Clone(s.config.Connectors)
+	bindings[0].Templates = []store.WhatsAppTemplate{{Name: "zz_not_listed", Language: "en_US"}}
+
+	_, err := s.bridge.(*channelbridge.Bridge).Templates(s.T().Context(), s.customerID(), channel, bindings)
+
+	s.Require().NoError(err)
+	s.Equal(1, s.loggedForLine("could not read the text of WhatsApp templates"))
+}
+
 // loggedForLine counts the log lines with message that name the test line's connection.
 func (s *WhatsAppChannelSuite) loggedForLine(message string) int {
 	var count int
