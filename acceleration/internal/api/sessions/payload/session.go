@@ -107,23 +107,15 @@ func (*CreateSessionRequest) TransformSchema(_ huma.Registry, s *huma.Schema) *h
 	return s
 }
 
-// Validate checks POST /v1/agents/sessions's body, including the rules for call.
-// It runs after server-side field checks.
+// Validate checks a new session's request in this order: the caller (refuseCaller, 403), then all field errors
+// together with the call's first (400 validation_failed), then the timezone (400 invalid_timezone), then end_of_turn
+// and floor_control (400 invalid_request). serverside.Refuse runs before it, so a device that sends a server-side
+// field gets a 403 before any of these rules run.
 func (r *CreateSessionRequest) Validate(ctx context.Context) error {
-	return r.Check(ctx, r.validateCall())
-}
-
-// Check validates a new session's request in this order: the caller (refuseCaller, 403), then all
-// field errors together (400 validation_failed), then the timezone (400 invalid_timezone), then
-// end_of_turn and floor_control (400 invalid_request). extra holds field errors found earlier and
-// lists them first: Validate passes the call's, and the session socket passes none because it
-// takes no call. serverside.Refuse runs before Check, so a device that sends a server-side field
-// gets a 403 before any field rule runs.
-func (r *CreateSessionRequest) Check(ctx context.Context, extra ...*field.Error) error {
 	if err := r.refuseCaller(ctx); err != nil {
 		return err
 	}
-	found := append(field.List(extra...), r.validateFields(ctx)...)
+	found := append(field.List(r.validateCall()), r.validateFields(ctx)...)
 	if len(found) > 0 {
 		return found
 	}
@@ -220,9 +212,8 @@ func (r *CreateSessionRequest) validateFields(ctx context.Context) field.Errors 
 	return errs
 }
 
-// validateCall reports what is wrong with the call in a backend's request. Only POST
-// /v1/agents/sessions runs it: the session socket takes no call and answers one with
-// errSocketCall.
+// validateCall reports what is wrong with the call in a backend's request. The session socket refuses
+// any call with errSocketCall before Validate runs, so these rules are only ever answered over HTTP.
 func (r *CreateSessionRequest) validateCall() *field.Error {
 	if r.Call == nil {
 		return nil
