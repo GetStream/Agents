@@ -51,6 +51,27 @@ type schedulingScript struct {
 	heldTexts chan struct{}
 	// silent has every model answer without a word, running only the tool calls queued.
 	silent bool
+	// failingRounds is how many rounds a tool's answer starts fail from now on, in any model.
+	failingRounds int
+}
+
+// failRounds has the next times a tool's answer starts a round fail with a provider error, which
+// ends the turn's reply as failed after its tool ran.
+func (s *schedulingScript) failRounds(times int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.failingRounds = times
+}
+
+// failingRound reports whether this round a tool's answer started fails, and counts it.
+func (s *schedulingScript) failingRound() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.failingRounds == 0 {
+		return false
+	}
+	s.failingRounds--
+	return true
 }
 
 // saySilently has every model answer from now on without a word, as a turn whose only
@@ -244,6 +265,7 @@ func (m *schedulingModel) Create(ctx context.Context, params llm.ResponseParams)
 			calls = m.script.next()
 		case llm.ToolResult:
 			calls = m.script.nextRound()
+			failing = failing || m.script.failingRound()
 		}
 	}
 	script := llmtest.New(llm.StreamOptions{ResponseID: params.ID, Provider: m.Provider(), Model: m.Model()})

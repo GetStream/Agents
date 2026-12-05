@@ -119,9 +119,10 @@ type templateRunner struct {
 	channel string
 	// allowed are the templates the line's binding lists.
 	allowed []whatsapptemplate.Template
-	// conversation is told of each template sent, or that may have gone out. A scheduled delivery
-	// uses it to know its turn reached the person (persistent.Conversation.MarkTemplateSent), and
-	// the runner uses it to send only one template per turn.
+	// conversation is told of each template before its send and after it. A scheduled delivery
+	// uses it to know its turn reached the person (persistent.Conversation.MarkTemplateSent), or
+	// may have (persistent.Conversation.MarkTemplateUnconfirmed), and the runner uses it to send
+	// only one template per turn.
 	conversation *persistent.Conversation
 	// sending is held from the check of the mark to the mark itself, since the calls of one
 	// round run at the same time and would all pass the check before the first one is marked.
@@ -164,13 +165,19 @@ func (r *templateRunner) Run(ctx context.Context, call llm.ToolCall) ([]llm.Cont
 	if !may {
 		return nil, harness.Correctable(errors.New("this turn can send no more templates: do not try again until the person writes"))
 	}
+	// The mark is in Stream before the send, because a router that stops after Meta took the
+	// template would otherwise leave no trace of it, and a retried scheduled run would send another.
+	if err := r.conversation.MarkTemplateUnconfirmed(reply); err != nil {
+		return nil, err
+	}
 	id, err := r.templates.SendTemplate(ctx, r.customerID, r.channel, args.Name, args.Language, args.Variables)
-	// Meta may have sent and billed this template though no answer says so, so the turn sends no
-	// other one.
+	// Meta may have sent and billed this template though no answer says so, so the mark stays and
+	// the turn sends no other one.
 	if errors.Is(err, whatsapptemplate.ErrUnconfirmed) {
-		r.conversation.MarkTemplateUnconfirmed(reply)
+		return nil, err
 	}
 	if err != nil {
+		r.conversation.MarkTemplateNotSent(reply)
 		return nil, err
 	}
 	r.conversation.MarkTemplateSent(reply)

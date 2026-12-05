@@ -854,6 +854,7 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 		// than leave the person's message unanswered.
 		m.logger.Warn("could not read the WhatsApp templates of a thread's line; the session opens without send_whatsapp_template",
 			"session", created.id, "channel", spec.ThreadChannel, "error", err)
+		created.templatesUnread = true
 	}
 	if templates != nil {
 		tools = append(tools, offered...)
