@@ -12,6 +12,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/fielderr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/humabind"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/serverside"
+	sessionpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
 )
 
 // How the router validates what a request sends, in the order a request meets it:
@@ -21,16 +22,14 @@ import (
 //     validates all of it before a handler runs and answers a 400 validation_failed.
 //   - A field only a backend may send carries a serverside tag (package serverside).
 //     validateServerSideFields refuses a request an end user's device sent it in, with
-//     a 403 server_side_only, before controller authorization or input rules run.
-//   - A controller with caller-dependent field permissions implements endpoint.Authorizer
-//     (Authorize(context.Context, Input) error), bound at humabind.AuthorizeHook.
+//     a 403 server_side_only, before input rules run.
 //   - A rule a tag cannot say, such as two fields that exclude each other or a value that
 //     has to parse, is Validate(context.Context) error on the request type (inputValidator),
 //     returning fielderr.Errors (answered as 400 validation_failed) or an apierr.APIError
 //     when the refusal needs its own status or code.
 //
 // Legacy operations still in package api may implement huma.ResolverWithPath directly;
-// new controllers implement endpoint.Authorizer and Validate with no Huma dependency.
+// new controllers implement Validate with no Huma dependency.
 //
 // A handler is left with what only stored state can decide.
 
@@ -42,7 +41,6 @@ type inputValidator interface {
 // and the controllers humabind registers.
 var validators = []humabind.ValidateFunc{
 	validateServerSideFields,
-	humabind.AuthorizeHook,
 	validateInput,
 }
 
@@ -55,6 +53,9 @@ func register[I, O any](api huma.API, operation huma.Operation, handler func(con
 // validateServerSideFields refuses a request when a caller that is not server-side sent a field
 // marked serverside.
 func validateServerSideFields(ctx context.Context, input any) error {
+	if created, ok := input.(*sessionpayload.CreateSessionInput); ok {
+		created.Body.DropSwiftV071Defaults() // KA-60: remove once Swift v0.7.1 apps are gone
+	}
 	if failure, refused := serverside.Refuse(ctx, input); refused {
 		return failure
 	}

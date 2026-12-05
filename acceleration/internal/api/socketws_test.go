@@ -16,6 +16,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	sessionpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 )
 
 // SocketSessionSuite covers the socket a voice conversation is held over when there is no
@@ -281,19 +282,76 @@ func (s *SocketSessionSuite) TestAStartFrameForAConversationNobodyHoldsIsAnUnkno
 }
 
 // The router's credentials act as whoever a session names the agent, so neither createSession
-// nor the socket lets a device name another user, an agent id or a display name for it.
-func (s *SocketSessionSuite) TestADeviceMayNotHandTheSocketAnotherAgentIdentity() {
+// nor the socket lets a device name a user, an agent id or a display name for it, its own included.
+func (s *SocketSessionSuite) TestADeviceMayNotHandTheSocketAnAgentIdentity() {
 	for _, device := range []*testClient{s.client, s.guestClient, s.anonymousClient} {
 		s.Run("user_id/"+string(device.kind), func() {
-			s.assertSocketRefuses(device, map[string]any{"user_id": "someone-else"}, sessionpayload.ErrDeviceAgentUser)
+			s.assertSocketRefuses(device, map[string]any{"user_id": device.userID}, deviceRefusal("user_id"))
 		})
 		s.Run("agent_id/"+string(device.kind), func() {
-			s.assertSocketRefuses(device, map[string]any{"agent_id": "support"}, sessionpayload.ErrDeviceAgentID)
+			s.assertSocketRefuses(device, map[string]any{"agent_id": "support"}, deviceRefusal("agent_id"))
 		})
 		s.Run("user_name/"+string(device.kind), func() {
-			s.assertSocketRefuses(device, map[string]any{"user_name": "Your Bank"}, sessionpayload.ErrDeviceAgentUserName)
+			s.assertSocketRefuses(device, map[string]any{"user_name": "Your Bank"}, deviceRefusal("user_name"))
 		})
 	}
+}
+
+// The Swift SDK v0.7.1 sends the default user_id and user_name on every new session, so the socket lets a device
+// send exactly those, as createSession does. Any other value is still refused.
+func (s *SocketSessionSuite) TestADeviceSendingTheDefaultAgentIdentityOpensASocketSession() {
+	for _, device := range []*testClient{s.client, s.guestClient, s.anonymousClient} {
+		answered := s.socketStartedWith(device, map[string]any{"user_id": session.DefaultUserID, "user_name": session.DefaultUserName})
+		s.Equal(session.DefaultUserID, answered["user_id"], string(device.kind))
+
+		s.assertSocketRefuses(device, map[string]any{"user_id": session.DefaultUserID, "user_name": "Other"}, deviceRefusal("user_name"))
+	}
+}
+
+// A session reads and writes the memories of the user it names, so neither createSession nor the
+// socket lets a device name another user's, or an anonymous caller name any.
+func (s *SocketSessionSuite) TestADeviceMayNotHandTheSocketAnotherUsersMemories() {
+	stranger := s.data.createUser().userID
+	for _, device := range []*testClient{s.client, s.guestClient} {
+		s.Run(string(device.kind), func() {
+			s.assertSocketRefuses(device, map[string]any{"memory": map[string]any{"user_id": stranger}},
+				sessionpayload.ErrDeviceMemoryUser)
+		})
+	}
+	s.Run(string(s.anonymousClient.kind), func() {
+		s.assertSocketRefuses(s.anonymousClient, map[string]any{"memory": map[string]any{"user_id": s.anonymousClient.userID}},
+			sessionpayload.ErrAnonymousMemory)
+	})
+}
+
+// A device's socket session remembers under the user of its token, as createSession's does, and an
+// anonymous caller's remembers nothing.
+func (s *SocketSessionSuite) TestADevicesSocketSessionRemembersUnderTheUserOfItsToken() {
+	for _, device := range []*testClient{s.client, s.guestClient} {
+		answered := s.socketStartedWith(device, map[string]any{"memory": map[string]any{}})
+
+		s.Equal(device.userID, s.memoryUserOf(answered["id"].(string)), string(device.kind))
+	}
+	answered := s.socketStartedWith(s.anonymousClient, map[string]any{"memory": map[string]any{}})
+	s.Empty(s.memoryUserOf(answered["id"].(string)))
+}
+
+// The socket refuses another user's memories before it reads the rest of the start frame, as createSession does.
+func (s *SocketSessionSuite) TestADeviceNamingAnotherUsersMemoriesIsRefusedBeforeABadSampleRate() {
+	connection := s.client.opens("/v1/agents/socket")
+	s.Require().NoError(connection.WriteJSON(map[string]any{"type": "start", "sample_rate": 1,
+		"session": map[string]any{"memory": map[string]any{"user_id": s.data.createUser().userID}}}))
+
+	refused := s.readFrame(connection)
+	s.Equal(sessionpayload.ErrDeviceMemoryUser.Message, refused["error"], "%v", refused)
+	s.Equal(sessionpayload.ErrDeviceMemoryUser.Code, refused["code"], "%v", refused)
+}
+
+// An anonymous caller goes by a name nobody checked, so neither createSession nor the socket lets
+// it carry on a conversation by its id.
+func (s *SocketSessionSuite) TestAnAnonymousCallerMayNotHandTheSocketAConversation() {
+	s.assertSocketRefuses(s.anonymousClient, map[string]any{"conversation_id": "agent:" + s.utils.uuid()},
+		sessionpayload.ErrAnonymousConversation)
 }
 
 // A voice session is keyed under its call id, which is the session id a device may choose, so

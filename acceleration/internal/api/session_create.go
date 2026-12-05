@@ -80,25 +80,19 @@ func decodeSocketSession(ctx context.Context, raw json.RawMessage) (req CreateSe
 	if len(result.Errors) > 0 {
 		return req, validationRefusal(result.Errors), true, false
 	}
+	req.DropSwiftV071Defaults() // KA-60: remove once Swift v0.7.1 apps are gone
 	if failure, refused = refuseSessionRequest(ctx, req); refused {
 		return req, failure, true, false
 	}
 	return req, APIError{}, false, false
 }
 
-// refuseSessionRequest refuses the session socket's first frame as POST /v1/agents/sessions
-// refuses its body, in the same order: fields only a backend may send, then caller authorization
-// (AuthorizeCreateSession), then the fields (Check). The socket takes no call, so it passes no
-// rules for one, and openSocketSession refuses any call itself with errSocketCall.
+// refuseSessionRequest refuses the socket's first frame the way POST /v1/agents/sessions refuses
+// its body: fields only a backend may send first, then Check. The socket takes no call, so it
+// passes Check no rules for one, and openSocketSession refuses a call itself with errSocketCall.
 func refuseSessionRequest(ctx context.Context, request CreateSessionRequest) (APIError, bool) {
 	if failure, refused := serverside.Refuse(ctx, &request); refused {
 		return failure, true
-	}
-	if err := controller.AuthorizeCreateSession(ctx, &request); err != nil {
-		if failure, ok := errors.AsType[APIError](err); ok {
-			return failure, true
-		}
-		return invalidRequest(err.Error()), true
 	}
 	if err := validationError(fielderr.Prefix("body", request.Check(ctx))); err != nil {
 		if failure, ok := errors.AsType[APIError](err); ok {
