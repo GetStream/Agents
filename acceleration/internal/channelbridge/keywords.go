@@ -250,7 +250,11 @@ func (b *Bridge) optOutDropped(ctx context.Context, app store.ConnectorOAuthClie
 			continue
 		}
 		optOut := episodeSources[message.ConnectorID].optOut(app.CustomerID, message.AuthorID)
-		fresh, err := b.store.ChannelDeliveries.ClaimStop(ctx, droppedLine(app.CustomerID, message), message.ProviderMessageID, message.AuthorID, optOut)
+		// Off the request, as Accept is: a hang-up must not roll the claim back, or end it committed with the tap never
+		// confirmed.
+		claiming, cancel := b.detached(ctx)
+		fresh, err := b.store.ChannelDeliveries.ClaimStop(claiming, droppedLine(app.CustomerID, message), message.ProviderMessageID, message.AuthorID, optOut)
+		cancel()
 		if err != nil {
 			return stopped, err
 		}

@@ -1044,6 +1044,21 @@ func (s *WhatsAppChannelSuite) TestATapClaimedBeforeAnotherOneFailsIsConfirmed()
 	s.Never(func() bool { return len(s.meta.sent()) > 2 }, dropped, 20*time.Millisecond)
 }
 
+// Meta hangs up while the tap's opt-out is being recorded. The record is kept off the request, so it still completes, and
+// the person is confirmed once. Defect caught: the record runs on the request, so the hang-up rolls it back and the
+// delivery's retry, if any, starts again, or, when it committed as the hang-up came, the tap is claimed but never
+// confirmed.
+func (s *WhatsAppChannelSuite) TestAStopTapMetaHangsUpOnWhileItsOptOutIsRecordedIsConfirmed() {
+	person, _ := s.wroteADayAgo(s.unit)
+	sent := len(s.meta.sent())
+	s.trigger("slow_opt_out", "opt_outs", "INSERT", "NEW.customer_id = '"+s.customerID()+"'", "PERFORM pg_sleep(1);")
+
+	s.hangUp(s.delivery(s.unit, s.tap(person, "PROMO_OPT_OUT", "Stop promotions")), 300*time.Millisecond)
+
+	s.Equal(metaMessage{unit: s.unit, to: "+" + person, kind: "text", text: telnyxStopped}, s.took(sent + 1)[sent].withoutAuthorization())
+	s.Equal(1, s.liveOptOuts("+"+person))
+}
+
 // A confirmation Meta did not take is not sent again: the bridge cannot tell whether Meta delivered it, as with a router
 // that stops during the send, so the tap stays claimed and the delivery is answered 200. Defects caught: the failed send
 // answered 500, or the claim given back, so Meta's retry may send the person a second confirmation.
@@ -1549,6 +1564,19 @@ func (s *WhatsAppChannelSuite) deliverSigned(body []byte, secret string) int {
 	defer response.Body.Close()
 	_, _ = io.Copy(io.Discard, response.Body)
 	return response.StatusCode
+}
+
+// hangUp posts body to the app's events URL as deliverSigned does, and gives up after wait, as Meta does when the router
+// is slow to answer.
+func (s *WhatsAppChannelSuite) hangUp(body []byte, wait time.Duration) {
+	mac := hmac.New(sha256.New, []byte(s.secret))
+	mac.Write(body)
+	request, err := http.NewRequest(http.MethodPost, s.server.URL+providerAppEventsPath+"whatsapp/"+s.app, bytes.NewReader(body))
+	s.Require().NoError(err)
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+	_, err = (&http.Client{Timeout: wait}).Do(request)
+	s.Require().Error(err, "the router answered before Meta hung up")
 }
 
 // handshake is Meta's GET on an app's events URL.
