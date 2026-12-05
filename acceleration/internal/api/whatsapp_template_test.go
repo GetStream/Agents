@@ -440,6 +440,28 @@ func (s *WhatsAppChannelSuite) TestAReadRefusedForAScopeMovesTheConnection() {
 		body: `{"error": {"message": "synthetic", "type": "OAuthException", "code": 200}}`})
 }
 
+// A send Meta refuses for a scope the grant lacks moves the connection, as a refused read does.
+// Defect caught: the send's answer not handed to the resolver, so the line keeps showing connected
+// while Meta refuses each template.
+func (s *WhatsAppChannelSuite) TestASendRefusedForAScopeMovesTheConnection() {
+	waba, person := s.digits(), "16505551234"
+	unit := s.templateLine(waba, confirmationTemplate)
+	s.meta.templates[waba] = [][]map[string]any{s.testWABATemplates()}
+	s.meta.refusal = &metaRefusal{status: http.StatusForbidden, challenge: `Bearer error="insufficient_scope", scope="whatsapp_business_messaging"`,
+		body: `{"error": {"message": "synthetic", "type": "OAuthException", "code": 200}}`}
+	s.planTool("send_whatsapp_template", orderCall(map[string]string{"1": "Kanat", "2": "1234", "3": "tomorrow"}))
+
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(unit, person, "Please confirm my order")))
+
+	connection := s.config.Connectors[0].Connection.ConnectionID
+	s.Require().Eventually(func() bool {
+		stored, err := s.store.ConnectorConnections.Get(context.Background(), s.customerID(), connection)
+		return err == nil && stored.Status == store.ConnectionNeedsReauthorization
+	}, settleFor, 10*time.Millisecond)
+	s.threadTurnIsFree(s.threadChannel(person))
+	s.Empty(s.templatesSent())
+}
+
 // refusedRead has Meta refuse every read of the templates with refusal, and waits until a turn
 // that sends a template has moved the line's connection to needs_reauthorization.
 func (s *WhatsAppChannelSuite) refusedRead(refusal *metaRefusal) {
