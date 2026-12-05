@@ -9,7 +9,6 @@ import io.getstream.agents.android.core.Conversation
 import io.getstream.agents.android.core.ToolApprovalRequest
 import io.getstream.agents.android.core.Turn
 import io.getstream.agents.android.core.VoiceSession
-import io.getstream.chat.android.ai.compose.ui.component.AIVoiceAgentState
 import io.getstream.video.android.core.Call
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -34,10 +33,10 @@ import org.webrtc.AudioTrack
 /** Visualization style rendered by [VoiceIndicator]. */
 @Immutable
 public enum class VoiceVisual {
-    /** Stream's layered audio-reactive shader orb (`AIVoiceGlow`). */
+    /** Stream's layered audio-reactive shader orb ([VoiceGlow]). */
     Glow,
 
-    /** Stream's audio-reactive waveform (`AIVoiceWave`). */
+    /** Stream's audio-reactive waveform ([VoiceWave]). */
     Wave,
 }
 
@@ -53,12 +52,12 @@ public sealed interface VoicePhase {
     public data object Speaking : VoicePhase
     public data object Failed : VoicePhase
 
-    public fun toAgentState(): AIVoiceAgentState = when (this) {
-        Idle, Ready, Failed -> AIVoiceAgentState.Idle
-        Connecting -> AIVoiceAgentState.Connecting
-        Listening -> AIVoiceAgentState.Listening
-        Thinking, is Working -> AIVoiceAgentState.Thinking
-        Speaking -> AIVoiceAgentState.Speaking
+    public fun toVisualState(): VoiceVisualState = when (this) {
+        Idle, Ready, Failed -> VoiceVisualState.Idle
+        Connecting -> VoiceVisualState.Connecting
+        Listening -> VoiceVisualState.Listening
+        Thinking, is Working -> VoiceVisualState.Thinking
+        Speaking -> VoiceVisualState.Speaking
     }
 
     public fun statusLabel(): String = when (this) {

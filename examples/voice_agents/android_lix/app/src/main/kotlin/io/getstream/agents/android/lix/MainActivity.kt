@@ -14,19 +14,19 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
-import io.getstream.agents.android.compose.AudioNote
 import io.getstream.agents.android.compose.AgentSessionState
+import io.getstream.agents.android.compose.AudioNote
+import io.getstream.agents.android.compose.MessageRole
+import io.getstream.agents.android.compose.PreviewMessage
+import io.getstream.agents.android.compose.VoiceCaption
 import io.getstream.agents.android.compose.VoicePhase
 import io.getstream.agents.android.compose.VoiceState
 import io.getstream.agents.android.compose.VoiceUIState
-import io.getstream.agents.android.compose.PreviewMessage
-import io.getstream.agents.android.compose.VoiceCaption
 import io.getstream.agents.android.compose.rememberAgentSessionState
 import io.getstream.agents.android.compose.toAttachment
 import io.getstream.agents.android.core.AgentTool
 import io.getstream.agents.android.core.SessionOptions
 import io.getstream.agents.android.core.StreamAgents
-import io.getstream.chat.android.ai.compose.conversation.AIMessageRole
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -182,16 +182,16 @@ private fun lixDemoReply(prompt: String): String {
 }
 
 private fun lixDemoMessages() = listOf(
-    PreviewMessage("a-1", AIMessageRole.Assistant, "How can I help you?"),
+    PreviewMessage("a-1", MessageRole.Assistant, "How can I help you?"),
     PreviewMessage(
         id = "u-1",
-        role = AIMessageRole.User,
+        role = MessageRole.User,
         text = "",
         attachments = listOf(AudioNote(durationMs = 5_400L).toAttachment()),
     ),
     PreviewMessage(
         id = "a-2",
-        role = AIMessageRole.Assistant,
+        role = MessageRole.Assistant,
         text = "I'm preparing a short write-up for these visuals, and I want it to sound confident without feeling overly formal.",
     ),
 )

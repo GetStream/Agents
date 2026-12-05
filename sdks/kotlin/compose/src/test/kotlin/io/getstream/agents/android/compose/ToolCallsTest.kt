@@ -1,7 +1,6 @@
 package io.getstream.agents.android.compose
 
 import io.getstream.agents.android.core.AgentEvent
-import io.getstream.chat.android.ai.compose.parts.AIToolCallPart
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -122,20 +121,20 @@ class ToolCallsTest {
 
     @Test
     fun requiresUserActionDistinguishesApprovalAndAuthorizationFromPassiveCalls() {
-        val running = AIToolCallPart(
+        val running = ToolCallPart(
             id = "1",
             name = "search",
-            status = AIToolCallPart.Status.Running,
+            status = ToolCallPart.Status.Running,
         )
-        val approval = AIToolCallPart(
+        val approval = ToolCallPart(
             id = "2",
             name = "send_email",
-            status = AIToolCallPart.Status.AwaitingApproval,
+            status = ToolCallPart.Status.AwaitingApproval,
         )
-        val auth = AIToolCallPart(
+        val auth = ToolCallPart(
             id = "3",
             name = "calendar",
-            status = AIToolCallPart.Status.AwaitingAuthorization,
+            status = ToolCallPart.Status.AwaitingAuthorization,
         )
         assertFalse(running.requiresUserAction())
         assertTrue(approval.requiresUserAction())

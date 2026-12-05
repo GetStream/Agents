@@ -18,7 +18,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -28,25 +27,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import io.getstream.chat.android.ai.compose.conversation.AIAgentError
-import io.getstream.chat.android.ai.compose.conversation.AIConversationState
-import io.getstream.chat.android.ai.compose.conversation.AIConversationStatus
-import io.getstream.chat.android.ai.compose.conversation.AIMessage
-import io.getstream.chat.android.ai.compose.ui.component.AIConversation
-import io.getstream.chat.android.ai.compose.ui.component.AIConversationAssistantMessageParams
-import io.getstream.chat.android.ai.compose.ui.component.AIConversationAttachmentParams
-import io.getstream.chat.android.ai.compose.ui.component.AIConversationReplyActionsParams
-import io.getstream.chat.android.ai.compose.ui.component.AISuggestions
-import io.getstream.chat.android.ai.compose.ui.component.ChatAiComponentFactory
-import io.getstream.chat.android.ai.compose.ui.component.ChatComposer
-import io.getstream.chat.android.ai.compose.ui.component.LocalChatAiComponentFactory
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
 /**
- * Drop-in, edge-to-edge AI chat screen backed by Stream's [AIConversation], [AISuggestions],
- * [AudioNoteBubble], and [ChatComposer] components.
+ * Drop-in, edge-to-edge AI chat screen backed by [MessageList], [Suggestions],
+ * [AudioNoteBubble], and [MessageInput].
  *
  * Handles connection loading/retry states, `WindowInsets.safeDrawing`, `imePadding()`, and
  * `navigationBarsPadding()` out of the box, passes `hasMessages` to [topBar], and exposes slot
@@ -61,14 +48,14 @@ public fun SessionScreen(
     containerColor: Color = MaterialTheme.colorScheme.background,
     suggestions: List<String> = emptyList(),
     showToolCalls: Boolean = true,
-    componentFactory: ChatAiComponentFactory? = null,
+    componentFactory: SessionComponentFactory? = null,
     topBar: @Composable (hasMessages: Boolean) -> Unit = {},
     emptyContent: @Composable () -> Unit = { DefaultSessionEmptyState() },
     connectingContent: @Composable () -> Unit = { DefaultSessionConnectingState() },
     connectionFailedContent: @Composable (SessionConnectionState.Failed, onRetry: () -> Unit) -> Unit =
         { failed, onRetry -> DefaultSessionFailedState(failed, onRetry) },
-    footer: (@Composable (AIConversationState<out AIMessage>) -> Unit)? = null,
-    messageList: @Composable (AIConversationState<out AIMessage>, Modifier) -> Unit = { conversation, listModifier ->
+    footer: (@Composable (ConversationState) -> Unit)? = null,
+    messageList: @Composable (ConversationState, Modifier) -> Unit = { conversation, listModifier ->
         MessageList(
             conversation = conversation,
             modifier = listModifier,
@@ -87,7 +74,7 @@ public fun SessionScreen(
             },
         )
     },
-    messageInput: @Composable (AIConversationState<out AIMessage>) -> Unit = { conversation ->
+    messageInput: @Composable (ConversationState) -> Unit = { conversation ->
         MessageInput(conversation = conversation)
     },
 ) {
@@ -103,7 +90,7 @@ public fun SessionScreen(
         LocalShowToolCalls provides showToolCalls,
         LocalToolCallStartTimesFlow provides state.toolCallStartTimes,
     ) {
-        WithAudioNoteComponentFactory(componentFactory) {
+        WithSessionComponentFactory(componentFactory) {
             Scaffold(
                 modifier = modifier,
                 containerColor = containerColor,
@@ -122,7 +109,7 @@ public fun SessionScreen(
                                 val onSuggestionClick = remember(active) {
                                     { text: String -> active.send(text) }
                                 }
-                                AISuggestions(
+                                Suggestions(
                                     suggestions = suggestions,
                                     onSuggestionClick = onSuggestionClick,
                                 )
@@ -173,58 +160,11 @@ public fun SessionScreen(
     }
 }
 
-/**
- * Scrollable AI message list backed by Stream's [AIConversation]: top-down turn layout,
- * streaming markdown + LaTeX, syntax-highlighted code blocks, tables, collapsible reasoning,
- * tool calls with live running timers & inline approvals, audio notes, OpenUI generative UI,
- * and reply actions.
- */
-@Composable
-public fun MessageList(
-    conversation: AIConversationState<out AIMessage>,
-    modifier: Modifier = Modifier,
-    showToolCalls: Boolean = LocalShowToolCalls.current,
-    componentFactory: ChatAiComponentFactory? = null,
-    emptyContent: @Composable () -> Unit = { DefaultSessionEmptyState() },
-    footer: @Composable () -> Unit = { DefaultConversationFooter(conversation, null, showToolCalls) },
-) {
-    CompositionLocalProvider(LocalShowToolCalls provides showToolCalls) {
-        WithAudioNoteComponentFactory(componentFactory) {
-            @Suppress("UNCHECKED_CAST")
-            AIConversation(
-                state = conversation as AIConversationState<AIMessage>,
-                modifier = modifier,
-                emptyContent = emptyContent,
-                footer = footer,
-            )
-        }
-    }
-}
-
-/**
- * Composer backed by Stream's [ChatComposer] with send/stop controls, photo picker, and
- * voice dictation.
- */
-@Composable
-public fun MessageInput(
-    conversation: AIConversationState<out AIMessage>,
-    modifier: Modifier = Modifier,
-    componentFactory: ChatAiComponentFactory? = null,
-) {
-    WithAudioNoteComponentFactory(componentFactory) {
-        @Suppress("UNCHECKED_CAST")
-        ChatComposer(
-            state = conversation as AIConversationState<AIMessage>,
-            modifier = modifier.padding(horizontal = 8.dp, vertical = 8.dp),
-        )
-    }
-}
-
 private val LocalSessionFactoryProvided = staticCompositionLocalOf { false }
 
 @Composable
-private fun WithAudioNoteComponentFactory(
-    factory: ChatAiComponentFactory?,
+internal fun WithSessionComponentFactory(
+    factory: SessionComponentFactory?,
     content: @Composable () -> Unit,
 ) {
     val alreadyProvided = LocalSessionFactoryProvided.current
@@ -232,53 +172,20 @@ private fun WithAudioNoteComponentFactory(
         content()
         return
     }
-    val current = LocalChatAiComponentFactory.current
-    val resolved = remember(factory, current) {
-        factory ?: AudioNoteDefaultFactory(current)
-    }
+    val resolved = factory ?: LocalSessionComponentFactory.current
     val baseTypography = MaterialTheme.typography
     val chatTypography = remember(baseTypography) { chatMarkdownTypography(baseTypography) }
     CompositionLocalProvider(
-        LocalChatAiComponentFactory provides resolved,
+        LocalSessionComponentFactory provides resolved,
         LocalSessionFactoryProvided provides true,
         LocalChatMarkdownTypography provides chatTypography,
         content = content,
     )
 }
 
-/**
- * Default factory enabling [AudioNoteBubble] and Markdown + LaTeX ([MarkdownMessage]),
- * while hiding the default reply-action bar (copy/share/thumbs) unless a custom
- * [ChatAiComponentFactory] is provided.
- */
-@Stable
-private class AudioNoteDefaultFactory(
-    private val delegate: ChatAiComponentFactory,
-) : ChatAiComponentFactory by delegate {
-    @Composable
-    override fun AIConversationAssistantMessage(params: AIConversationAssistantMessageParams) {
-        MarkdownMessage(params = params, modifier = params.modifier)
-    }
-
-    @Composable
-    override fun AIConversationAttachment(params: AIConversationAttachmentParams) {
-        val note = remember(params.attachment) { params.attachment.toAudioNote() }
-        if (note != null) {
-            AudioNoteBubble(note = note, modifier = params.modifier)
-        } else {
-            delegate.AIConversationAttachment(params)
-        }
-    }
-
-    @Composable
-    override fun AIConversationReplyActions(params: AIConversationReplyActionsParams) {
-        // Hidden in the default UI; pass a custom ChatAiComponentFactory to show reply actions.
-    }
-}
-
 @Composable
-private fun DefaultConversationFooter(
-    conversation: AIConversationState<out AIMessage>,
+internal fun DefaultConversationFooter(
+    conversation: ConversationState,
     activeToolCallsFlow: StateFlow<List<ToolCallUIState>>?,
     showToolCalls: Boolean,
     modifier: Modifier = Modifier,
@@ -301,7 +208,7 @@ private fun DefaultConversationFooter(
  */
 @Composable
 private fun PendingThinkingToolCalls(
-    conversation: AIConversationState<out AIMessage>,
+    conversation: ConversationState,
     activeToolCallsFlow: StateFlow<List<ToolCallUIState>>,
 ) {
     val activeToolCalls by activeToolCallsFlow.collectAsStateWithLifecycle()
@@ -343,13 +250,14 @@ private fun PendingThinkingToolCalls(
 
 @Composable
 private fun ConversationErrorBanner(
-    conversation: AIConversationState<out AIMessage>,
+    conversation: ConversationState,
 ) {
     val status by conversation.status.collectAsStateWithLifecycle()
-    if (status != AIConversationStatus.Error) return
+    if (status != ConversationStatus.Error) return
     val error by conversation.error.collectAsStateWithLifecycle()
     val activeError = error ?: return
     val onRetry = remember(conversation) { conversation::retry }
+    val onClearError = remember(conversation) { conversation::clearError }
 
     if (isOfflineError(activeError)) {
         OfflineBanner(
@@ -358,6 +266,7 @@ private fun ConversationErrorBanner(
             message = "Couldn't send your message. Check your internet connection and try again.",
         )
     } else {
+        val isAgentError = activeError is AgentError
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -366,8 +275,8 @@ private fun ConversationErrorBanner(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = if (activeError is AIAgentError) {
-                    "The agent couldn't answer."
+                text = if (isAgentError) {
+                    activeError.message?.takeIf { it.isNotBlank() } ?: "The agent couldn't answer."
                 } else {
                     activeError.message ?: "Something went wrong."
                 },
@@ -375,8 +284,8 @@ private fun ConversationErrorBanner(
                 color = MaterialTheme.colorScheme.error,
                 modifier = Modifier.weight(1f, fill = false),
             )
-            TextButton(onClick = onRetry) {
-                Text(if (activeError is AIAgentError) "Dismiss" else "Retry")
+            TextButton(onClick = if (isAgentError) onClearError else onRetry) {
+                Text(if (isAgentError) "Dismiss" else "Retry")
             }
         }
     }
@@ -412,7 +321,7 @@ private fun DefaultSessionFailedState(
 }
 
 @Composable
-private fun DefaultSessionEmptyState(modifier: Modifier = Modifier) {
+internal fun DefaultSessionEmptyState(modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
             .fillMaxSize()

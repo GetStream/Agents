@@ -45,8 +45,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import io.getstream.chat.android.ai.compose.conversation.AIMessage
-import io.getstream.chat.android.ai.compose.conversation.AIMessageAttachment
 import java.io.File
 import java.util.UUID
 import kotlin.math.min
@@ -62,8 +60,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Attachment kind used for voice notes in [AIMessageAttachment]. */
-public val AUDIO_NOTE_ATTACHMENT_KIND: AIMessageAttachment.Kind = AIMessageAttachment.Kind("audio")
+/** Attachment kind used for voice notes in [MessageAttachment]. */
+public val AUDIO_NOTE_ATTACHMENT_KIND: MessageAttachment.Kind = MessageAttachment.Audio
 
 /**
  * A recorded or received voice note with normalized waveform amplitudes (`0f..1f`).
@@ -76,9 +74,9 @@ public data class AudioNote(
     public val mimeType: String = "audio/mp4",
 )
 
-/** Converts an [AudioNote] into an [AIMessageAttachment] for messages and previews. */
-public fun AudioNote.toAttachment(name: String? = null): AIMessageAttachment =
-    AIMessageAttachment(
+/** Converts an [AudioNote] into a [MessageAttachment] for messages and previews. */
+public fun AudioNote.toAttachment(name: String? = null): MessageAttachment =
+    MessageAttachment(
         kind = AUDIO_NOTE_ATTACHMENT_KIND,
         uri = uri,
         name = name ?: "voice-note.m4a",
@@ -90,7 +88,7 @@ public fun AudioNote.toAttachment(name: String? = null): AIMessageAttachment =
     )
 
 /** Extracts an [AudioNote] when this attachment represents an audio clip / voice note. */
-public fun AIMessageAttachment.toAudioNote(): AudioNote? {
+public fun MessageAttachment.toAudioNote(): AudioNote? {
     val isAudio = kind == AUDIO_NOTE_ATTACHMENT_KIND || mimeType?.startsWith("audio/") == true
     if (!isAudio) return null
     val duration = when (val raw = extraData["duration"]) {
@@ -106,8 +104,8 @@ public fun AIMessageAttachment.toAudioNote(): AudioNote? {
     )
 }
 
-/** Returns all audio notes attached to this [AIMessage]. */
-public fun AIMessage.audioNotes(): List<AudioNote> =
+/** Returns all audio notes attached to this [ConversationMessage]. */
+public fun ConversationMessage.audioNotes(): List<AudioNote> =
     attachments.mapNotNull { it.toAudioNote() }
 
 /**
