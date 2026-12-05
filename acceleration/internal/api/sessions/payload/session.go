@@ -107,10 +107,10 @@ func (*CreateSessionRequest) TransformSchema(_ huma.Registry, s *huma.Schema) *h
 	return s
 }
 
-// Validate checks a new session's request in this order: the caller (refuseCaller, 403), then all field errors
-// together with the call's first (400 validation_failed), then the timezone (400 invalid_timezone), then end_of_turn
-// and floor_control (400 invalid_request). serverside.Refuse runs before it, so a device that sends a server-side
-// field gets a 403 before any of these rules run.
+// Validate checks a new session's request in four steps and stops at the first that fails: the caller (403), the
+// fields, with the call's errors listed first (400 validation_failed), the timezone (400 invalid_timezone), then
+// end_of_turn and floor_control (400 invalid_request). serverside.Refuse runs before Validate, so a device that sends
+// a server-side field gets a 403 before any of these rules.
 func (r *CreateSessionRequest) Validate(ctx context.Context) error {
 	if err := r.refuseCaller(ctx); err != nil {
 		return err
