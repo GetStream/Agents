@@ -1,6 +1,6 @@
 # internal/api/reservedid
 
-This package refuses the user ids Stream keeps for itself, which start with `!`, where a request names one. `Refuse` and `Check` refuse such an id in a field, `RefuseActingFor` refuses a backend acting for one, and `Switch` turns on the refusals that CHA-7277 added. Package `api` calls it through the delegates in `user_policies.go`.
+This package refuses the user ids Stream keeps for itself, which start with `!`, where a request names one. `Reserved` says whether an id is one, `Refuse` and `Check` refuse such an id in a field, `RefuseActingFor` refuses a backend acting for one, and `Switch` turns on the refusals that CHA-7277 added. Package `api` calls it through the delegates in `user_policies.go`.
 
 Every command below runs from `acceleration/`.
 

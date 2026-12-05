@@ -22,7 +22,7 @@ const Prefix = "!"
 // storing a reserved id on its own writes, but not the token the router signs locally or the
 // call it joins, so the router checks them where they come in.
 func Refuse(field, userID string) (apierr.APIError, bool) {
-	if isReserved(userID) {
+	if Reserved(userID) {
 		return apierr.InvalidRequest(field + " " + message), true
 	}
 	return apierr.APIError{}, false
@@ -30,15 +30,15 @@ func Refuse(field, userID string) (apierr.APIError, bool) {
 
 const message = "may not start with " + Prefix + ": Stream keeps those user ids for itself"
 
-// isReserved reports whether userID is one Stream keeps for itself.
-func isReserved(userID string) bool {
+// Reserved reports whether userID is one Stream keeps for itself.
+func Reserved(userID string) bool {
 	return strings.HasPrefix(strings.TrimSpace(userID), Prefix)
 }
 
 // Check is Refuse for a request's Validate: returns the field error when userID
 // starts with Prefix, or nil.
 func Check(field, userID string) *fielderr.Error {
-	if !isReserved(userID) {
+	if !Reserved(userID) {
 		return nil
 	}
 	return fielderr.Invalid(field, message, userID)

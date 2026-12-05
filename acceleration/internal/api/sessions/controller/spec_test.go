@@ -253,6 +253,13 @@ func (s *SpecSuite) TestADeviceRemembersUnderTheUserOfItsToken() {
 	}
 }
 
+// A user id Stream keeps for itself is refused as memory.user_id, so the same id taken from a token owns no memories.
+func (s *SpecSuite) TestADeviceGoingByAReservedUserIdRemembersNothing() {
+	for _, kind := range []auth.Kind{auth.KindAuthenticated, auth.KindGuest} {
+		s.Empty(s.memoryOf(device(kind, "!anon"), &payload.SessionMemory{}).UserID, kind)
+	}
+}
+
 // A device that asks for no memory gets none, since a session that remembers bills the memory store.
 func (s *SpecSuite) TestADeviceThatSendsNoMemoryRemembersNothing() {
 	s.Zero(s.memoryOf(device(auth.KindAuthenticated, "alice"), nil))

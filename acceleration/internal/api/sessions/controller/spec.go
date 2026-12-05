@@ -7,6 +7,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/agentconfig"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reservedid"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
@@ -150,11 +151,16 @@ func SpecOf(request payload.CreateSessionRequest, appID string, config *store.Ag
 // names, whether or not the device named its own user id. An anonymous caller's name is a claim
 // nobody checked, so its session remembers nothing. A backend's session keeps the user id the
 // backend sent. Check has already refused a device that names another user's memories.
+//
+// A user id that Stream keeps for itself gets no memory either. A request that names such an id
+// in memory.user_id is refused, so the same id taken from a token is not used.
 func KeyDeviceMemory(ctx context.Context, request payload.CreateSessionRequest, spec *session.Spec) {
 	if request.Memory == nil || reqctx.ServerSideFrom(ctx) || !reqctx.KindFrom(ctx).Verified() {
 		return
 	}
-	spec.Memory.UserID = reqctx.CallerFrom(ctx).UserID
+	if caller := reqctx.CallerFrom(ctx).UserID; !reservedid.Reserved(caller) {
+		spec.Memory.UserID = caller
+	}
 }
 
 // KeyDeviceAgent gives an end user's device's voice session an agent id nobody chose.
