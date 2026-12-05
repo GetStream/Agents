@@ -413,10 +413,10 @@ func (b *Bridge) Close() {
 //
 // unread holds the messages of the event that the manifest does not read (core.VerifiedEvent.Unread). The person still
 // wrote each of them. take also drops some messages for their kind, such as a tap on a line that reads no taps. Deliver
-// records the window of all these messages in one statement (markInbound) after every message is taken. It waits
-// because Meta batches several people into one delivery, and a store failure on one person's window must not stop
-// another person's message from being queued. The error then reaches the endpoint, so the provider delivers the event
-// again.
+// records the opt-out of each dropped tap that opts out (optOutDropped), then the window of all these messages in
+// one statement (markInbound), after every message is taken. It waits because Meta batches several people into one
+// delivery, and a store failure on one person's record must not stop another person's message from being queued. The
+// error then reaches the endpoint, so the provider delivers the event again.
 func (b *Bridge) Deliver(ctx context.Context, app store.ConnectorOAuthClient, messages, unread []core.InboundMessage, unanswered *eventforward.Event) (answered bool, err error) {
 	var forward *store.ChannelInboundForward
 	if unanswered != nil {
@@ -425,16 +425,14 @@ func (b *Bridge) Deliver(ctx context.Context, app store.ConnectorOAuthClient, me
 			forward.HeadersUntil = &unanswered.HeadersUntil
 		}
 	}
-	// slices.Clone keeps the dropped messages out of the caller's slice, since append could write into its
-	// spare capacity.
-	recorded := slices.Clone(unread)
+	var dropped []core.InboundMessage
 	for _, message := range messages {
-		thread, config, waiting, dropped, err := b.take(ctx, app, &message)
+		thread, config, waiting, wasDropped, err := b.take(ctx, app, &message)
 		if err != nil {
 			return false, err
 		}
-		if dropped {
-			recorded = append(recorded, message)
+		if wasDropped {
+			dropped = append(dropped, message)
 		}
 		// take links a thread only for a message an agent answers.
 		if thread.ChannelID == "" {
@@ -467,7 +465,12 @@ func (b *Bridge) Deliver(ctx context.Context, app store.ConnectorOAuthClient, me
 		}
 		b.wake()
 	}
-	if err := b.markInbound(ctx, app, recorded); err != nil {
+	if err := b.optOutDropped(ctx, app, dropped); err != nil {
+		return false, err
+	}
+	// slices.Clone keeps the dropped messages out of the caller's slice, since append could write into its
+	// spare capacity.
+	if err := b.markInbound(ctx, app, append(slices.Clone(unread), dropped...)); err != nil {
 		return false, err
 	}
 	return answered, nil
