@@ -426,11 +426,11 @@ export class Sessions {
 }
 
 /**
- * The memory a session is opened with, for whom it is remembered.
+ * The memory to open a session with.
  *
- * A device sends no `user_id`, since the router refuses it from a device and keeps a device's
- * memories under the user in its token. A backend may name any of its users, and names the one
- * it acts for when it names none.
+ * A device sends no `user_id`: the router refuses it and uses the user in the device's token. A backend may
+ * name any of its users. When it names none, this function sends the user the backend acts for, or the
+ * backend's own user.
  */
 function memoryFor(
   client: Client,
