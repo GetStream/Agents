@@ -210,14 +210,9 @@ func (t Template) buttons(buttons []button) *Refusal {
 }
 
 // textSlots lists the parameters of a header or body text in the order Meta takes their values.
-// A variable that appears twice in the text is one parameter, listed once.
-// Positional parameters go by their number. Meta says they «must be ordered array index numbers,
-// starting from 1», and that real values «must appear in the order in which their corresponding
-// placeholders appear in the component text string» (templates overview, «Parameter formats»).
-// Review rejects a template whose «variable parameters are not sequential» (templates/template-review),
-// so in an approved template both orders are the same. Sending by number keeps {{2}} second.
-// Named parameters carry their parameter_name, and Meta takes them «in any order» (templates
-// overview, «Parameter formats»), so they keep the order of the text.
+// Positional ones go by number, so {{2}} stays second even when the text writes it first; named ones
+// carry their name and keep the order of the text.
+// A variable that appears twice is listed once.
 func textSlots(component, prefix, text string) []slot {
 	var slots []slot
 	seen := map[string]bool{}
