@@ -49,7 +49,8 @@ var (
 )
 
 // Vendor is the vendor list embedded in the binary. Its tests parse it, so a build whose
-// file does not parse never ships.
+// file does not parse never ships. Every caller shares the maps inside the entries, so none
+// writes into them: copy an entry with pricing.Clone first.
 func Vendor() File {
 	vendorOnce.Do(func() {
 		file, err := Parse(VendorFile, vendorJSON)
