@@ -23,8 +23,9 @@ New HTTP operations are controllers grouped by resource. They replace `register`
 - `callapp/`: which Stream app a call is in, and whether a session acting in an app may name that call.
 - `userteams/`: reads an end user's teams from Stream, and says which agent configs those teams let them open.
 - `agentconfig/`: finds the agent config a request names, and reads config fields from a request.
+- `validation/`: transport-free rules for values that more than one request names, such as a user id Stream keeps for itself (`!anon`).
 - `validation/field/`: the transport-free field refusals a request type's `Validate` method returns.
-- `reservedid/`: refuses the user ids Stream keeps for itself (`!anon`) where a request names one.
+- `actingfor/`: refuses a backend that acts for a user id Stream keeps for itself.
 - `returnurl/`: checks the `return_url` a consent or a session goes back to.
 - `serverside/`: refuses the fields only a backend may send (`serverside:"true"`) when a device sends them.
 

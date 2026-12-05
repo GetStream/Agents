@@ -7,9 +7,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/actingfor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reservedid"
 	sessionpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -104,7 +104,7 @@ func TestAnAnonymousConversationIsRefusedBeforeAWrongField(t *testing.T) {
 }
 
 func TestABackendActingForAReservedUserIdIsRefusedBeforeAWrongField(t *testing.T) {
-	t.Setenv(reservedid.Switch.Env, "true")
+	t.Setenv(actingfor.Switch.Env, "true")
 
 	failure := refusedAlike(t, actingFor("!anon"), `{"return_url":"ftp://example.com"}`)
 

@@ -79,7 +79,7 @@ func TestATeamRefusalPointsAtTheTeamField(t *testing.T) {
 		if name != "malformed" {
 			team = "finance"
 		}
-		err := (&CreateSessionRequest{Team: &team}).Check(ctx)
+		err := (&CreateSessionRequest{Team: &team}).Validate(ctx)
 
 		errs, ok := errors.AsType[field.Errors](err)
 		require.True(t, ok, name)

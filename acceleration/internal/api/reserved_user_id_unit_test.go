@@ -2,17 +2,19 @@ package api
 
 import (
 	"context"
+	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reservedid"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/actingfor"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 )
 
 func TestAUserIdStartingWithTheReservedPrefixIsRefused(t *testing.T) {
-	failure, refused := reservedid.Refuse("user_id", "!anon")
+	failure, refused := refuseReservedUserID("user_id", "!anon")
 
 	require.True(t, refused)
 	require.Equal(t, ErrorTypeInvalidRequest, failure.Type)
@@ -20,14 +22,14 @@ func TestAUserIdStartingWithTheReservedPrefixIsRefused(t *testing.T) {
 }
 
 func TestAReservedUserIdIsRefusedThroughLeadingSpace(t *testing.T) {
-	_, refused := reservedid.Refuse("user_id", "  !anon")
+	_, refused := refuseReservedUserID("user_id", "  !anon")
 
 	require.True(t, refused)
 }
 
 func TestAnOrdinaryOrEmptyUserIdIsLetThrough(t *testing.T) {
 	for _, id := range []string{"", "alice", "a!ice", "@alice"} {
-		_, refused := reservedid.Refuse("user_id", id)
+		_, refused := refuseReservedUserID("user_id", id)
 
 		require.False(t, refused, id)
 	}
@@ -61,7 +63,7 @@ func actingFor(userID string) context.Context {
 }
 
 func TestABackendActingForAReservedUserIdOpensNoSession(t *testing.T) {
-	t.Setenv(reservedid.Switch.Env, "true")
+	t.Setenv(actingfor.Switch.Env, "true")
 
 	failure, refused := refuseSessionRequest(actingFor("!anon"), CreateSessionRequest{})
 
@@ -78,7 +80,7 @@ func TestABackendActingForAnOrdinaryUserIdOpensASession(t *testing.T) {
 // A device's user id comes from its verified token, and Chat has already checked that token against its own rules.
 // So even an anonymous user's own id is not refused as the id a request acts for.
 func TestADeviceOfAnAnonymousUserOpensASession(t *testing.T) {
-	t.Setenv(reservedid.Switch.Env, "true")
+	t.Setenv(actingfor.Switch.Env, "true")
 	device := routing.WithCaller(context.Background(), routing.Caller{UserID: "!anon"})
 
 	_, refused := refuseSessionRequest(device, CreateSessionRequest{})
@@ -86,37 +88,33 @@ func TestADeviceOfAnAnonymousUserOpensASession(t *testing.T) {
 	require.False(t, refused)
 }
 
-// A voice session that names no agent id is keyed under its call id (Spec.KeyedAgentID).
+// A voice session that names no agent id is keyed under its call id (Spec.KeyedAgentID). Only POST
+// /v1/agents/sessions takes a call, so these go through it.
 func TestABackendsCallIdThatWouldBecomeAReservedAgentIdIsRefused(t *testing.T) {
-	t.Setenv(reservedid.Switch.Env, "true")
+	t.Setenv(actingfor.Switch.Env, "true")
 
-	failure, refused := refuseSessionRequest(backendAsking(), CreateSessionRequest{
-		Call: &SessionCall{Type: "default", Id: "!anon"}, StartVoice: new(true),
-	})
+	status, answered := sessionCreatedAs(t, backendAsking(), `{"call":{"type":"default","id":"!anon"},"start_voice":true}`)
 
-	require.True(t, refused)
-	require.Contains(t, failure.Message, "may not start with !")
-	require.Contains(t, failure.Message, "(body.call.id: !anon)")
+	require.Equal(t, http.StatusBadRequest, status)
+	require.Contains(t, answered.Error.Message, "may not start with !")
+	require.Contains(t, answered.Error.Message, "(body.call.id: !anon)")
 }
 
 // A voice session that names its own agent id is keyed under that id, so its call id never becomes the agent id.
 func TestABackendsReservedCallIdIsLetThroughWhenTheSessionNamesItsAgentId(t *testing.T) {
-	t.Setenv(reservedid.Switch.Env, "true")
+	t.Setenv(actingfor.Switch.Env, "true")
 
-	_, refused := refuseSessionRequest(backendAsking(), CreateSessionRequest{
-		Call: &SessionCall{Type: "default", Id: "!anon"}, AgentId: new("support"), StartVoice: new(true),
-	})
+	_, answered := sessionCreatedAs(t, backendAsking(),
+		`{"call":{"type":"default","id":"!anon"},"agent_id":"support","start_voice":true}`)
 
-	require.False(t, refused)
+	require.Equal(t, apierr.ErrNoSessions.Code, answered.Error.Code)
 }
 
 // Until its switch is on, the change keeps the old answer: the request is let through.
 func TestWithTheSwitchOffAReservedActingForIdOrCallIdIsLetThrough(t *testing.T) {
-	_, refused := refuseSessionRequest(actingFor("!anon"), CreateSessionRequest{
-		Call: &SessionCall{Type: "default", Id: "!anon"}, StartVoice: new(true),
-	})
+	_, answered := sessionCreatedAs(t, actingFor("!anon"), `{"call":{"type":"default","id":"!anon"},"start_voice":true}`)
 
-	require.False(t, refused)
+	require.Equal(t, apierr.ErrNoSessions.Code, answered.Error.Code)
 }
 
 // actingForPrincipal is a backend's credential acting for userID.
@@ -125,7 +123,7 @@ func actingForPrincipal(app, userID string) auth.Principal {
 }
 
 func TestABackendActingForAReservedUserIdIsNotRecorded(t *testing.T) {
-	t.Cleanup(reservedid.Switch.EnableForApp("cha7323-on"))
+	t.Cleanup(actingfor.Switch.EnableForApp("cha7323-on"))
 
 	for _, id := range []string{"!anon", "  !anon"} {
 		require.False(t, recordsActingFor(actingForPrincipal("cha7323-on", id)), id)
@@ -139,7 +137,7 @@ func TestWithTheSwitchOffABackendActingForAReservedUserIdIsRecordedAsBefore(t *t
 }
 
 func TestOrdinaryCallersAreRecorded(t *testing.T) {
-	t.Cleanup(reservedid.Switch.EnableForApp("cha7323-ordinary"))
+	t.Cleanup(actingfor.Switch.EnableForApp("cha7323-ordinary"))
 
 	require.True(t, recordsActingFor(actingForPrincipal("cha7323-ordinary", "alice")))
 	require.True(t, recordsActingFor(auth.Principal{

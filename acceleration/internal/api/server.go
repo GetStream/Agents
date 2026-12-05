@@ -38,10 +38,12 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/actingfor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/humabind"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/userteams"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/validation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
@@ -1693,15 +1695,15 @@ func (s *Server) recordUser(ctx context.Context, principal auth.Principal) {
 }
 
 // recordsActingFor reports whether a request's user is written down (recordUser, recordEmail).
-// A backend acting for a user id Stream keeps for itself (!) is not, once reservedIDsSwitch is
-// on: no session, run, task or connection is made for such an id then (refuseReservedActingFor),
+// A backend acting for a user id Stream keeps for itself (!) is not, once actingfor.Switch is
+// on: no session, run, task or connection is made for such an id then (actingfor.Refuse),
 // and the reads left open to it should not leave a users row behind either. Off, it is recorded
 // as before. Not counted here: the switch's count is of requests it would refuse, and a read is not one.
 func recordsActingFor(principal auth.Principal) bool {
-	if !principal.ServerSide || !strings.HasPrefix(strings.TrimSpace(principal.UserID), reservedUserIDPrefix) {
+	if !principal.ServerSide || !validation.ReservedUserID(principal.UserID) {
 		return true
 	}
-	return !reservedIDsSwitch.On(principal.AppID)
+	return !actingfor.Switch.On(principal.AppID)
 }
 
 // recordShard keeps the shard that served a request the user's own client sent, which the load

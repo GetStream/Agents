@@ -11,11 +11,12 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/actingfor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reservedid"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/returnurl"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/validation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/validation/field"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/memory"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -106,23 +107,17 @@ func (*CreateSessionRequest) TransformSchema(_ huma.Registry, s *huma.Schema) *h
 	return s
 }
 
-// Validate checks POST /v1/agents/sessions's body, including the rules for call.
-// It runs after server-side field checks.
+// Validate checks a new session's request in four steps and stops at the first that fails. First the caller: a
+// device that names a conversation or memory it may not gets a 403, and a backend acting for a user id that Stream
+// keeps for itself gets a 400 invalid_request. Then the fields, with the call's errors listed before the others
+// (400 validation_failed), then the timezone (400 invalid_timezone), then end_of_turn and floor_control
+// (400 invalid_request). serverside.Refuse runs before Validate, so a device that sends a server-side field gets a
+// 403 before any of these rules.
 func (r *CreateSessionRequest) Validate(ctx context.Context) error {
-	return r.Check(ctx, r.validateCall())
-}
-
-// Check validates a new session's request in this order: the caller (refuseCaller, 403), then all
-// field errors together (400 validation_failed), then the timezone (400 invalid_timezone), then
-// end_of_turn and floor_control (400 invalid_request). extra holds field errors found earlier and
-// lists them first: Validate passes the call's, and the session socket passes none because it
-// takes no call. serverside.Refuse runs before Check, so a device that sends a server-side field
-// gets a 403 before any field rule runs.
-func (r *CreateSessionRequest) Check(ctx context.Context, extra ...*field.Error) error {
 	if err := r.refuseCaller(ctx); err != nil {
 		return err
 	}
-	found := append(field.List(extra...), r.validateFields(ctx)...)
+	found := append(field.List(r.validateCall()), r.validateFields(ctx)...)
 	if len(found) > 0 {
 		return found
 	}
@@ -145,7 +140,7 @@ func (r *CreateSessionRequest) Check(ctx context.Context, extra ...*field.Error)
 // the name it goes by, so the conversation could be somebody else's. A device may name only its
 // own memories, and an anonymous caller none.
 func (r *CreateSessionRequest) refuseCaller(ctx context.Context) error {
-	if failure, refused := reservedid.RefuseActingFor(ctx, createSessionOperation); refused {
+	if failure, refused := actingfor.Refuse(ctx, createSessionOperation); refused {
 		return failure
 	}
 	if schema.Value(r.LegacyConversationId) != "" && !reqctx.KindFrom(ctx).Verified() {
@@ -202,7 +197,7 @@ func (r *CreateSessionRequest) validateFields(ctx context.Context) field.Errors 
 		{"agent_id", schema.Value(r.AgentId)},
 		{"memory.user_id", memoryUserID(r.Memory)},
 	} {
-		if err := reservedid.Check(named.field, named.userID); err != nil {
+		if err := validation.UserID(named.field, named.userID); err != nil {
 			errs = append(errs, *err)
 		}
 	}
@@ -213,15 +208,14 @@ func (r *CreateSessionRequest) validateFields(ctx context.Context) field.Errors 
 			}
 		}
 	}
-	if err := reservedid.Check("call.id", callAgentID(*r)); err != nil && reservedid.Applies(ctx, createSessionOperation) {
+	if err := validation.UserID("call.id", callAgentID(*r)); err != nil && actingfor.Applies(ctx, createSessionOperation) {
 		errs = append(errs, *err)
 	}
 	return errs
 }
 
-// validateCall reports what is wrong with the call in a backend's request. Only POST
-// /v1/agents/sessions runs it: the session socket takes no call and answers one with
-// errSocketCall.
+// validateCall reports what is wrong with the call in a backend's request. The session socket refuses
+// any call with errSocketCall before Validate runs, so these rules are only ever answered over HTTP.
 func (r *CreateSessionRequest) validateCall() *field.Error {
 	if r.Call == nil {
 		return nil
