@@ -248,7 +248,11 @@ func (s *TemplateCacheSuite) TestAnAppAtItsShareInAFullCacheDropsItsOwnEntry() {
 		before[app] = n
 	}
 
-	cache.put(appCacheKey("app-0", "new"), approvedTemplate, nil)
+	// Sixteen new keys, not one: under the mutant the dropped entry is a random one, and one put
+	// leaves the counts equal 1 time in 4, when that entry is the app's own.
+	for i := range 16 {
+		cache.put(appCacheKey("app-0", "new-"+strconv.Itoa(i)), approvedTemplate, nil)
+	}
 
 	s.Equal(before, cache.perApp)
 	s.Len(cache.entries, maxCachedTemplates)
