@@ -1037,6 +1037,9 @@ pub struct AgentConnectorBinding {
     ///Whether code in the session's sandbox may call the connector's API with the binding's connection. The sandbox gets the env var the connector's sandbox block names, holding a placeholder that the sandbox's egress swaps for the credential only in a request to one of its hosts. Refused for a connector without a sandbox block, for a config that sets no sandbox, and for two sandbox bindings whose connectors name the same env var. Omitted is false.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub sandbox: ::std::option::Option<bool>,
+    ///The approved WhatsApp message templates the agent may send through this binding. The agent sends utility templates only: it cannot send a listed template of another category, such as marketing. Use it only on a binding of the whatsapp connector that names one connection, and only when that connection has a waba_id: the config is refused otherwise. Omitted, the agent sends no template.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub templates: ::std::option::Option<::std::vec::Vec<WhatsAppTemplate>>,
     ///How long one tool call may take, in milliseconds. Omitted, the session's default applies.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub timeout_ms: ::std::option::Option<i64>,
@@ -3824,7 +3827,7 @@ pub struct ConnectionRequest {
     pub auth_scheme: ::std::option::Option<::std::string::String>,
     ///A built-in, such as slack, or one of the app's own.
     pub connector_id: ::std::string::String,
-    ///Values for the connector's inputs, such as a region. One without a default is required, and each must match the connector's enum or pattern.
+    ///Values for the connector's inputs, such as a region. An input without a default is required, unless the connector marks it optional. Each value must match the input's enum or pattern.
     #[serde(
         default,
         skip_serializing_if = ":: std :: collections :: BTreeMap::is_empty"
@@ -4523,7 +4526,7 @@ impl ::std::convert::TryFrom<::std::string::String> for ConnectorEventForward {
 ///`ConnectorInput`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq, Default)]
 pub struct ConnectorInput {
-    ///Used when the connection gives no value. An input without one is required.
+    ///Used when the connection gives no value. An input without a default is required, unless optional is true.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub default: ::std::option::Option<::std::string::String>,
     ///The values it may take. Absent when a pattern decides.
@@ -4533,6 +4536,9 @@ pub struct ConnectorInput {
     )]
     pub enum_: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     pub name: ::std::string::String,
+    ///If true, a connection can be created without this input. Such a connection has no value for it.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub optional: ::std::option::Option<bool>,
     ///A regular expression the whole value must match.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub pattern: ::std::option::Option<::std::string::String>,
@@ -15940,6 +15946,14 @@ pub struct WhatsAppProfile {
     ///sms or voice.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub verification_method: ::std::option::Option<::std::string::String>,
+}
+///An approved WhatsApp message template, by its name and language.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq, Default)]
+pub struct WhatsAppTemplate {
+    ///The language code of the template's approved translation, such as en_US.
+    pub language: ::std::string::String,
+    ///The name of the template in WhatsApp Manager, such as appointment_reminder.
+    pub name: ::std::string::String,
 }
 ///`WindowSpend`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]

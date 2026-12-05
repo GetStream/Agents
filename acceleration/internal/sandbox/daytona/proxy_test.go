@@ -22,7 +22,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox/egress"
-	_ "github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv/redisready"
 )
 
@@ -41,7 +41,7 @@ type ProxySuite struct {
 }
 
 func TestProxySuite(t *testing.T) {
-	suite.Run(t, new(ProxySuite))
+	testenv.RunParallelSuite(t, 8, func(int) *ProxySuite { return new(ProxySuite) })
 }
 
 func (s *ProxySuite) SetupSuite() {

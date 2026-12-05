@@ -197,6 +197,42 @@ sends data on to anyone else, declare it with `approval`. On a voice call the ro
 the user and sends the call only on yes. In text the router does not ask: the caller's client
 must wait for `tool_approval` before it runs the tool.
 
+A fixed binding of the `whatsapp` connector may list `templates`, the approved WhatsApp message
+templates the agent may send (utility templates only, as below), each as `{name, language}` the way WhatsApp Manager shows them:
+`[{name: "appointment_reminder", language: "en_US"}]`. A name is lowercase letters, digits and
+`_`, a language a Meta code such as `en` or `en_US`, and a binding holds at most 32. The binding
+names the line's own connection, and that connection must have a `waba_id`. The router refuses
+templates on a binding of any other connector and on a session binding with 400
+`validation_failed` (`connectorBindingsComplaint`, `api/configs.go`), and on a fixed binding whose
+connection has no `waba_id` with 400 `validation_failed` too (`unboundConnectors`).
+The line's access token needs two Meta permissions: `whatsapp_business_messaging` to send, and
+`whatsapp_business_management` to read the templates
+(https://developers.facebook.com/docs/graph-api/reference/whats-app-business-account/message_templates/).
+A token made with the first alone answers text, but the agent sees each template by name only and
+every send is refused; the model is told that the line's token lacks a permission.
+In agent.yaml it is `templates:` on a connector entry that also names its `connection:` (Go SDK).
+A session on a WhatsApp thread gets the tool `send_whatsapp_template` when the binding of the
+thread's line lists templates (`session/whatsapp_template_tool.go`). When the router cannot read
+the line's templates as the session opens, the session opens without the tool and logs a warning.
+The tool's description shows the model the header and body of each template as Meta lists them, so it can see what `{{1}}` or
+`{{first_name}}` stands for. It does not tell the model when to send which template: say that in the
+agent's instructions, for example "once an order is paid and the person has not written for a day,
+send jaspers_market_order_confirmation_v1". The model names a listed
+template and gives its variables. The channel bridge reads the template from Meta, fills it and sends it to the
+person, after the opt-out and sandbox checks a reply passes (`channelbridge/template.go`).
+Only a template in the `UTILITY` category is sent: Meta reports the refusals of a marketing template (a person who stopped
+marketing messages, a per-user limit) only in a status webhook the router does not read, so the tool refuses
+a marketing template and tells the model to use a utility one.
+A turn sends at most one template, since Meta bills each one: the tool refuses a second call in the
+same turn, and the person's next message starts a turn that may send one again.
+When the person taps a quick-reply button of a template, the agent gets the button's label as
+their message. A label that starts with «Stop» or «Unsubscribe», or holds «opt out», opts them out
+instead, such as «Stop updates» or «Unsubscribe from All». Any other label reaches the agent:
+«Cancel» may cancel an appointment, and «Help» or «Start» answers the template, so neither is
+taken as the typed keyword.
+On a line without a `waba_id` the agent does not get the tap, since a template there came from your
+own backend. The tap goes to your event destinations whose `forward` is `unhandled`.
+
 For a session your backend creates, pass the end user's connection in
 `connector_bindings: [{"name": "linear", "connection_id": "…"}]`. Leave it out and the
 router uses the user's only connected connection to that connector, if there is exactly one.

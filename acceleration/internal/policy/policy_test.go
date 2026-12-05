@@ -25,6 +25,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store/storetest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv/redisready"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
@@ -68,6 +69,8 @@ func (c *classifier) Model() string               { return "judge" }
 
 type PolicySuite struct {
 	suite.Suite
+	workerID int
+	dsn      string
 	ctx      context.Context
 	store    *store.Store
 	enforcer *Enforcer
@@ -78,7 +81,9 @@ type PolicySuite struct {
 }
 
 func TestPolicySuite(t *testing.T) {
-	suite.Run(t, new(PolicySuite))
+	testenv.RunParallelSuite(t, 8, func(worker int) *PolicySuite {
+		return &PolicySuite{workerID: worker}
+	})
 }
 
 func (s *PolicySuite) SetupSuite() {
@@ -87,9 +92,11 @@ func (s *PolicySuite) SetupSuite() {
 		s.T().Skip("ROUTER_POSTGRES_DSN is not set")
 	}
 	s.ctx = context.Background()
-	db, err := store.Open(dsn)
+	dbDSN, err := storetest.MigratedDatabase(s.ctx, dsn, fmt.Sprintf("policy_w%d", s.workerID))
 	s.Require().NoError(err)
-	s.Require().NoError(db.Migrate(s.ctx))
+	s.dsn = dbDSN
+	db, err := store.Open(dbDSN)
+	s.Require().NoError(err)
 	s.store = db
 	s.T().Cleanup(func() { s.Require().NoError(db.Close()) })
 	s.startUsage()
@@ -144,9 +151,9 @@ func (s *PolicySuite) newEnforcer(configs *store.Store, logger *slog.Logger, cha
 func (s *PolicySuite) SetupTest() {
 	configs := s.store
 	s.enforcer = s.newEnforcer(configs, nil)
-	stamp := time.Now().UnixNano()
-	s.app = fmt.Sprintf("app-%d", stamp)
-	s.org = fmt.Sprintf("org-%d", stamp)
+	stamp := uuid.NewString()
+	s.app = "app-" + stamp
+	s.org = "org-" + stamp
 	s.Require().NoError(s.store.AppOrganizations.Upsert(s.ctx, &store.AppOrganization{AppID: s.app, OrganizationID: s.org}))
 }
 
@@ -378,7 +385,7 @@ func (s *PolicySuite) TestAGrantAdmitsPastASpentLimitUntilItIsUsed() {
 // organization and a limit on the app, and configs over it.
 func (s *PolicySuite) sharded() (*store.Store, *store.Store) {
 	dsn := os.Getenv("ROUTER_POSTGRES_DSN")
-	shared, shard := testenv.Database(dsn, "policy_grants_shared"), testenv.Database(dsn, "policy_grants_shard")
+	shared, shard := testenv.Database(dsn, fmt.Sprintf("policy_grants_shared_%d", s.workerID)), testenv.Database(dsn, fmt.Sprintf("policy_grants_shard_%d", s.workerID))
 	for _, each := range []string{shared, shard} {
 		db, err := store.Open(each)
 		s.Require().NoError(err)
@@ -1021,7 +1028,7 @@ func (s *PolicySuite) TestAnAppMayRequireItsOwnAppWhateverItsOrganizationSays() 
 func (s *PolicySuite) TestAPolicyReadErrorRequiresItsOwnApp() {
 	// Everything else here fails open. This fails closed, since the other answer writes a
 	// customer into an app it may have been kept out of on purpose.
-	closed, err := store.Open(os.Getenv("ROUTER_POSTGRES_DSN"))
+	closed, err := store.Open(s.dsn)
 	s.Require().NoError(err)
 	s.Require().NoError(closed.Close())
 	configs := closed
@@ -1179,7 +1186,7 @@ func (s *PolicySuite) TestAUserQuotaSavedOnAnotherRouterHoldsTheNextRequest() {
 }
 
 func (s *PolicySuite) TestADailyLimitThatCannotBeReadIsTheDeployments() {
-	closed, err := store.Open(os.Getenv("ROUTER_POSTGRES_DSN"))
+	closed, err := store.Open(s.dsn)
 	s.Require().NoError(err)
 	s.Require().NoError(closed.Close())
 	configs := closed
@@ -1189,7 +1196,7 @@ func (s *PolicySuite) TestADailyLimitThatCannotBeReadIsTheDeployments() {
 }
 
 func (s *PolicySuite) TestAUsersOwnQuotaThatCannotBeReadIsMarkedUnread() {
-	closed, err := store.Open(os.Getenv("ROUTER_POSTGRES_DSN"))
+	closed, err := store.Open(s.dsn)
 	s.Require().NoError(err)
 	s.Require().NoError(closed.Close())
 	configs := closed
@@ -1212,7 +1219,7 @@ func (s *PolicySuite) TestADebitIsCountedForAUserWhoseOwnQuotaCannotBeRead() {
 	client, err := redisready.NewClient(rueidis.ClientOption{InitAddress: []string{address}, DisableCache: true})
 	s.Require().NoError(err)
 	s.T().Cleanup(client.Close)
-	closed, err := store.Open(os.Getenv("ROUTER_POSTGRES_DSN"))
+	closed, err := store.Open(s.dsn)
 	s.Require().NoError(err)
 	s.Require().NoError(closed.Close())
 	configs := closed
@@ -1245,7 +1252,7 @@ func (s *PolicySuite) TestADailyLimitHoldsWhenOnlyTheSpendCannotBeRead() {
 		s.T().Skip("ROUTER_REDIS_ADDR is not set")
 	}
 	db, err := redisready.Retry(address, func() (*store.Store, error) {
-		return store.OpenShards(store.Options{DSN: os.Getenv("ROUTER_POSTGRES_DSN"), Redis: store.Redis{Address: address}})
+		return store.OpenShards(store.Options{DSN: s.dsn, Redis: store.Redis{Address: address}})
 	})
 	s.Require().NoError(err)
 	configs := db
@@ -1301,7 +1308,7 @@ func (s *PolicySuite) TestAnOrganizationsToolOutputRetentionAppliesToAnAppWithou
 }
 
 func (s *PolicySuite) TestAPolicyReadErrorKeepsNoToolOutput() {
-	closed, err := store.Open(os.Getenv("ROUTER_POSTGRES_DSN"))
+	closed, err := store.Open(s.dsn)
 	s.Require().NoError(err)
 	s.Require().NoError(closed.Close())
 	configs := closed

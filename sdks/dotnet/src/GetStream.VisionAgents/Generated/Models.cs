@@ -1616,6 +1616,12 @@ namespace GetStream.VisionAgents.Models
         public bool? Sandbox { get; set; } = default!;
 
         /// <summary>
+        /// The approved WhatsApp message templates the agent may send through this binding. The agent sends utility templates only: it cannot send a listed template of another category, such as marketing. Use it only on a binding of the whatsapp connector that names one connection, and only when that connection has a waba_id: the config is refused otherwise. Omitted, the agent sends no template.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("templates")]
+        public System.Collections.Generic.List<WhatsAppTemplate>? Templates { get; set; } = default!;
+
+        /// <summary>
         /// How long one tool call may take, in milliseconds. Omitted, the session's default applies.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("timeout_ms")]
@@ -5061,7 +5067,7 @@ namespace GetStream.VisionAgents.Models
         public string ConnectorId { get; set; } = default!;
 
         /// <summary>
-        /// Values for the connector's inputs, such as a region. One without a default is required, and each must match the connector's enum or pattern.
+        /// Values for the connector's inputs, such as a region. An input without a default is required, unless the connector marks it optional. Each value must match the input's enum or pattern.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("inputs")]
         public System.Collections.Generic.Dictionary<string, string>? Inputs { get; set; } = default!;
@@ -5871,7 +5877,7 @@ namespace GetStream.VisionAgents.Models
     {
 
         /// <summary>
-        /// Used when the connection gives no value. An input without one is required.
+        /// Used when the connection gives no value. An input without a default is required, unless optional is true.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("default")]
         public string? Default { get; set; } = default!;
@@ -5884,6 +5890,12 @@ namespace GetStream.VisionAgents.Models
 
         [System.Text.Json.Serialization.JsonPropertyName("name")]
         public string Name { get; set; } = default!;
+
+        /// <summary>
+        /// If true, a connection can be created without this input. Such a connection has no value for it.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("optional")]
+        public bool? Optional { get; set; } = default!;
 
         /// <summary>
         /// A regular expression the whole value must match.
@@ -19128,6 +19140,36 @@ namespace GetStream.VisionAgents.Models
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("verification_method")]
         public string? VerificationMethod { get; set; } = default!;
+
+        private System.Collections.Generic.IDictionary<string, object>? _additionalProperties;
+
+        [System.Text.Json.Serialization.JsonExtensionData]
+        public System.Collections.Generic.IDictionary<string, object> AdditionalProperties
+        {
+            get { return _additionalProperties ?? (_additionalProperties = new System.Collections.Generic.Dictionary<string, object>()); }
+            set { _additionalProperties = value; }
+        }
+
+    }
+
+    /// <summary>
+    /// An approved WhatsApp message template, by its name and language.
+    /// </summary>
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.7.1.0 (NJsonSchema v11.6.1.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class WhatsAppTemplate
+    {
+
+        /// <summary>
+        /// The language code of the template's approved translation, such as en_US.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("language")]
+        public string Language { get; set; } = default!;
+
+        /// <summary>
+        /// The name of the template in WhatsApp Manager, such as appointment_reminder.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("name")]
+        public string Name { get; set; } = default!;
 
         private System.Collections.Generic.IDictionary<string, object>? _additionalProperties;
 

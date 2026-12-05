@@ -4,6 +4,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -18,6 +19,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -63,6 +65,8 @@ type WhatsAppChannelSuite struct {
 	config     store.AgentConfig
 	// logged is what the router logged, at debug and up.
 	logged *lockedLog
+	// definitionReads counts the reads of a connector's definitions while a test has it count.
+	definitionReads *definitionReads
 }
 
 func TestWhatsAppChannelSuite(t *testing.T) {
@@ -81,6 +85,10 @@ func (s *WhatsAppChannelSuite) SetupSuite() {
 	s.channelProvider = func() string { return s.meta.server.Listener.Addr().String() }
 	s.logged = &lockedLog{}
 	s.logs = s.logged
+	s.definitionReads = &definitionReads{}
+	s.queryHooks = append(s.queryHooks, s.definitionReads)
+	// A delivery no agent answers goes to the test's destinations of unhandled events.
+	s.forwardHTTP = destinationClient()
 	// The model's fetch of a photo reads it where the test's Stream Chat says it stored it.
 	s.imageHTTP = &http.Client{Transport: roundTripper(s.cdn)}
 	s.RouterSuite.SetupSuite()
@@ -114,6 +122,79 @@ func (s *WhatsAppChannelSuite) SetupTest() {
 func (s *WhatsAppChannelSuite) TestTheConnectionsAccountIsItsPhoneNumberID() {
 	s.Equal(store.ConnectionConnected, string(s.connection.Status))
 	s.Equal(s.unit, s.connection.AccountID)
+}
+
+// The connection SetupTest makes, with phone_number_id alone and its token saved again, is on
+// revision 5 and has no waba_id: no value for it, not an empty one.
+func (s *WhatsAppChannelSuite) TestAConnectionWithoutAWABAIDIsMadeOnRevision5() {
+	s.Equal(5, s.connection.DefinitionRevision)
+	s.Equal(map[string]string{"phone_number_id": s.unit}, s.connection.Inputs)
+	s.Equal(store.ConnectionConnected, string(s.connection.Status))
+}
+
+// A connection made with the WhatsApp Business Account's id keeps it when its token is saved,
+// and its account is still the number, so the bridge finds it by the number an event names.
+func (s *WhatsAppChannelSuite) TestAConnectionWithAWABAIDKeepsIt() {
+	unit, waba := s.digits(), s.digits()
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections",
+		appOwned("whatsapp", "phone_number_id", unit, "waba_id", waba), &created))
+	s.Equal(5, created.DefinitionRevision)
+	s.Equal(map[string]string{"phone_number_id": unit, "waba_id": waba}, created.Inputs)
+
+	var saved Connection
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+created.ID+"/credentials",
+		map[string]any{"expected_revision": created.Revision, "values": map[string]string{bearer.SuppliedToken: s.token}}, &saved))
+
+	s.Equal(5, saved.DefinitionRevision)
+	s.Equal(map[string]string{"phone_number_id": unit, "waba_id": waba}, saved.Inputs)
+	s.Equal(store.ConnectionConnected, string(saved.Status))
+	s.Equal(unit, saved.AccountID)
+}
+
+// A waba_id that is sent is checked against the manifest's pattern, an empty one included.
+func (s *WhatsAppChannelSuite) TestAWABAIDThatIsNotDigitsIsRefused() {
+	for _, value := range []string{"", "waba-1", "../1"} {
+		status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/connections",
+			appOwned("whatsapp", "phone_number_id", s.digits(), "waba_id", value))
+
+		s.Equal(http.StatusBadRequest, status, value)
+		s.Contains(failure, `input "waba_id": "`+value+`" does not match`, value)
+	}
+}
+
+// The catalog shows which inputs a connection may leave out, so a form can mark waba_id as
+// optional and phone_number_id as required.
+func (s *WhatsAppChannelSuite) TestTheCatalogShowsWABAIDAsOptional() {
+	var connector Connector
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/whatsapp", nil, &connector))
+
+	s.Equal([]ConnectorInput{
+		{Name: "phone_number_id", Pattern: "[0-9]{1,32}"},
+		{Name: "waba_id", Pattern: "[0-9]{1,32}", Optional: true},
+	}, connector.Inputs)
+}
+
+// The control: a connection pinned to revision 3, as every WhatsApp connection made before
+// revision 5 is, still answers from its number. Its token saved again moves it to revision 5
+// with its inputs as they were, as a saved token moves a bearer connection to any latest
+// revision that takes its inputs.
+func (s *WhatsAppChannelSuite) TestARevision3ConnectionAnswersAndMovesToRevision5AsItWas() {
+	s.pinTo(3)
+	person := "16505551234"
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "Is it open on Sunday?")))
+	s.Equal(metaMessage{unit: s.unit, to: "+" + person, kind: "text", text: "Noted."}, s.took(1)[0].withoutAuthorization())
+
+	var pinned Connection
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connections/"+s.connection.ID, nil, &pinned))
+	s.Require().Equal(3, pinned.DefinitionRevision)
+	var saved Connection
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+s.connection.ID+"/credentials",
+		map[string]any{"expected_revision": pinned.Revision, "values": map[string]string{bearer.SuppliedToken: s.token}}, &saved))
+
+	s.Equal(5, saved.DefinitionRevision)
+	s.Equal(map[string]string{"phone_number_id": s.unit}, saved.Inputs)
+	s.Equal(store.ConnectionConnected, string(saved.Status))
 }
 
 // Meta's Verify Token check (hooks): hub.mode subscribe, the app id as the token, and an int
@@ -696,9 +777,367 @@ func (s *WhatsAppChannelSuite) TestAPhotoCaptionedStopIsTheKeyword() {
 	s.Zero(s.episodes(), "a keyword opens no card")
 }
 
+// A tap on a quick-reply button of a template (revision 5) is the person's message, with the
+// button's label as its text, answered as typed text is; the payload is not what the agent
+// reads. A text message after it is answered as before. Defect caught: the tap dropped, so the
+// person who answered the template gets no reply (whatsapp.yaml, [button]).
+func (s *WhatsAppChannelSuite) TestATapOnAQuickReplyButtonIsAnsweredAsItsLabel() {
+	unit, person := s.wabaLine(), s.digits()
+
+	s.Require().Equal(http.StatusOK, s.deliver(s.delivery(unit, s.tap(person, "CONFIRM_ORDER_1234", "Yes, confirm my order"))))
+
+	channel := s.threadChannel(person)
+	s.Equal("Yes, confirm my order", s.written(channel, 1)[0]["text"])
+	s.Equal(metaMessage{unit: unit, to: "+" + person, kind: "text", text: "Noted."}, s.took(1)[0].withoutAuthorization())
+
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(unit, person, "And when does it ship?")))
+
+	s.Equal("And when does it ship?", s.written(channel, 3)[2]["text"], "the tap, the answer, then the text")
+	s.Equal(metaMessage{unit: unit, to: "+" + person, kind: "text", text: "Noted."}, s.took(2)[1].withoutAuthorization())
+}
+
+// A tap on a button whose label starts with STOP or UNSUBSCRIBE, or holds OPT OUT, opts the
+// person out: the one confirmation, the number's opt-out, and no agent. Meta names opting out as
+// the common use of these buttons, and labels them «Unsubscribe» or «Unsubscribe from All».
+// Defect caught: the person taps «Stop updates» and keeps getting the agent's messages and
+// templates.
+func (s *WhatsAppChannelSuite) TestATapOnAnUnsubscribeButtonOptsThePersonOut() {
+	unit := s.wabaLine()
+	for _, label := range []string{"Unsubscribe", "STOP", "Opt-out", "Stop updates", "Unsubscribe from All", "Stop promotions"} {
+		s.Run(label, func() {
+			person, sent := s.digits(), len(s.meta.sent())
+
+			s.Require().Equal(http.StatusOK, s.deliver(s.delivery(unit, s.tap(person, label, label))))
+
+			s.Equal(metaMessage{unit: unit, to: "+" + person, kind: "text", text: telnyxStopped},
+				s.took(sent + 1)[sent].withoutAuthorization())
+			s.Equal(1, s.liveOptOuts("+"+person))
+			channel := s.threadChannel(person)
+			s.settled()
+			s.Never(func() bool { return len(s.chat.Stored(channel)) > 0 || len(s.meta.sent()) > sent+1 }, dropped, 20*time.Millisecond)
+		})
+	}
+	s.Zero(s.episodes(), "a keyword opens no card")
+}
+
+// A tap on a button labelled «Cancel», «End» or «Quit» is the template's own answer, such as
+// cancelling an appointment, so the agent gets it and the person stays on the line. The same
+// word typed still opts the person out. Defect caught: a person who taps «Cancel» on a reminder
+// is unsubscribed from every message of the line.
+func (s *WhatsAppChannelSuite) TestATapOnACancelButtonReachesTheAgent() {
+	unit := s.wabaLine()
+	for _, label := range []string{"Cancel", "End", "Quit"} {
+		s.Run(label, func() {
+			person, sent := s.digits(), len(s.meta.sent())
+
+			s.Require().Equal(http.StatusOK, s.deliver(s.delivery(unit, s.tap(person, label, label))))
+
+			s.Equal(label, s.written(s.threadChannel(person), 1)[0]["text"])
+			s.Equal(metaMessage{unit: unit, to: "+" + person, kind: "text", text: "Noted."}, s.took(sent + 1)[sent].withoutAuthorization())
+			s.Zero(s.liveOptOuts("+" + person))
+		})
+	}
+	person, sent := s.digits(), len(s.meta.sent())
+
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(unit, person, "cancel")))
+
+	s.Equal(metaMessage{unit: unit, to: "+" + person, kind: "text", text: telnyxStopped}, s.took(sent + 1)[sent].withoutAuthorization())
+	s.Equal(1, s.liveOptOuts("+"+person), "typed, the word still opts out")
+}
+
+// A tap on a button labelled «Help» or «Start» is the person's answer to the template, so the agent
+// gets it as it gets any other label, and the bridge sends no keyword answer. Defect caught: the
+// person taps «Help» on a utility template and gets «Reply STOP to unsubscribe.» instead of help.
+func (s *WhatsAppChannelSuite) TestATapOnAHelpOrStartButtonReachesTheAgent() {
+	unit := s.wabaLine()
+	for _, label := range []string{"Help", "Start"} {
+		s.Run(label, func() {
+			person, sent := s.digits(), len(s.meta.sent())
+
+			s.Require().Equal(http.StatusOK, s.deliver(s.delivery(unit, s.tap(person, label, label))))
+
+			s.Equal(label, s.written(s.threadChannel(person), 1)[0]["text"])
+			s.Equal(metaMessage{unit: unit, to: "+" + person, kind: "text", text: "Noted."}, s.took(sent + 1)[sent].withoutAuthorization())
+		})
+	}
+}
+
+// A tap counts as the person writing, so it opens WhatsApp's 24-hour window again: the thread's
+// last inbound time moves to the tap, and the agent's answer goes out as free text. Defect
+// caught: a person who answered a template by its button stays past the window, so the agent
+// can only send them templates.
+func (s *WhatsAppChannelSuite) TestATapPastTheWindowOpensItAgain() {
+	unit, person := s.wabaLine(), s.digits()
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(unit, person, "Hi")))
+	channel := s.threadChannel(person)
+	s.took(1)
+	s.pastTheWindow(channel)
+
+	s.Require().Equal(http.StatusOK, s.deliver(s.delivery(unit, s.tap(person, "Yes", "Yes"))))
+
+	s.Equal(metaMessage{unit: unit, to: "+" + person, kind: "text", text: "Noted."}, s.took(2)[1].withoutAuthorization())
+	var recent bool
+	s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),
+		"SELECT last_inbound_at > now() - interval '1 hour' FROM channel_threads WHERE channel_id = ?", channel).Scan(&recent))
+	s.True(recent, "the tap is the person's last message")
+}
+
+// The control: a connection still on revision 3, until its next credential save, reads no tap,
+// as before revision 5; the text beside it is answered. Defect caught: revision 3 rebuilt with
+// the button kind, so this test would no longer show what a connection made before revision 5
+// does.
+func (s *WhatsAppChannelSuite) TestARevision3ConnectionDropsATap() {
+	s.pinTo(3)
+	person := s.digits()
+
+	s.Require().Equal(http.StatusOK, s.deliver(s.delivery(s.unit, s.tap(person, "Yes", "Yes"), s.text(person, "Hi"))))
+
+	channel := s.threadChannel(person)
+	s.Equal("Hi", s.written(channel, 1)[0]["text"])
+	s.Equal(metaMessage{unit: s.unit, to: "+" + person, kind: "text", text: "Noted."}, s.took(1)[0].withoutAuthorization())
+	s.settled()
+	s.Never(func() bool {
+		return len(s.meta.sent()) > 1 || slices.ContainsFunc(s.chat.Stored(channel), func(stored map[string]any) bool {
+			return stored["text"] == "Yes"
+		})
+	}, dropped, 20*time.Millisecond)
+	s.Contains(s.logged.String(), "dropped an inbound message the revision of its connection does not read")
+}
+
+// The control: a line without a waba_id sends no templates, so a tap there answers a template
+// the customer's own backend sent. The agent does not take it, and the customer's destination of
+// unhandled events gets the delivery, as before taps were read; a text beside it on the same line
+// is still answered. Defect caught: the agent answers a template it never saw, and the
+// customer's backend no longer gets the tap.
+func (s *WhatsAppChannelSuite) TestATapOnALineWithoutAWABAIDGoesToTheUnhandledDestination() {
+	s.Require().NotContains(s.connection.Inputs, "waba_id")
+	unhandled := newDestination(s.T())
+	s.createDestination("whatsapp", unhandled.URL, store.ForwardUnhandled)
+	person := s.digits()
+	body := s.delivery(s.unit, s.tap(person, "APPT_CONFIRM_77", "Confirm"))
+
+	s.Require().Equal(http.StatusOK, s.deliver(body))
+
+	s.Require().Eventually(func() bool { return len(unhandled.requests()) == 1 }, settleFor, 10*time.Millisecond)
+	s.Equal(body, unhandled.requests()[0].body)
+	s.settled()
+	s.Never(func() bool {
+		var threads int
+		s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),
+			"SELECT count(*) FROM channel_threads WHERE customer_id = ? AND connector_id = 'whatsapp' AND thread_key = ?",
+			s.customerID(), person).Scan(&threads))
+		return len(s.meta.sent()) > 0 || threads > 0
+	}, dropped, 20*time.Millisecond, "the tap links no thread channel and gets no answer")
+	s.Contains(s.logged.String(), "dropped an inbound message of a kind its connection lacks an input for")
+
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "Hi")))
+
+	s.Equal("Hi", s.written(s.threadChannel(person), 1)[0]["text"])
+	s.Len(unhandled.requests(), 1, "the text is answered, so it is not forwarded")
+}
+
+// A tap that opts out on a line without a waba_id records the person's opt-out, though the line does not take the tap.
+// The tap still opens the 24-hour window, so without the record the backend's next follow-up would reach the person as
+// free text. The bridge sends no confirmation, since the customer's backend sent the template and gets the tap.
+// Defect caught: a person who tapped «Stop promotions» on a template a day after they last wrote gets the follow-ups.
+func (s *WhatsAppChannelSuite) TestAStopTapOnALineWithoutAWABAIDOptsThePersonOut() {
+	s.Require().NotContains(s.connection.Inputs, "waba_id")
+	for _, label := range []string{"Stop promotions", "Unsubscribe from All", "Opt-out"} {
+		s.Run(label, func() {
+			person, channel := s.wroteADayAgo(s.unit)
+			sent := len(s.meta.sent())
+
+			s.Require().Equal(http.StatusOK, s.deliver(s.delivery(s.unit, s.tap(person, "PROMO_OPT_OUT", label))))
+
+			s.Equal(1, s.liveOptOuts("+"+person))
+			s.ErrorIs(s.followUp(channel), channelbridge.ErrOptedOut)
+			s.settled()
+			s.Never(func() bool { return len(s.meta.sent()) > sent }, dropped, 20*time.Millisecond,
+				"neither a confirmation nor the follow-up goes out")
+		})
+	}
+}
+
+// The same on a line still on revision 3, which drops every tap for its revision, not for its inputs.
+func (s *WhatsAppChannelSuite) TestAStopTapOnARevision3LineOptsThePersonOut() {
+	s.pinTo(3)
+	person, channel := s.wroteADayAgo(s.unit)
+
+	s.Require().Equal(http.StatusOK, s.deliver(s.delivery(s.unit, s.tap(person, "PROMO_OPT_OUT", "Stop promotions"))))
+
+	s.Equal(1, s.liveOptOuts("+"+person))
+	s.ErrorIs(s.followUp(channel), channelbridge.ErrOptedOut)
+}
+
+// The control: a dropped tap whose label does not opt out records no opt-out, and the follow-up after it goes out, as
+// before this change. Typed, «Cancel» would opt the person out, but as a label it is the template's own answer.
+// Defects caught: every dropped tap opting the person out, and a dropped tap read by the typed keywords.
+func (s *WhatsAppChannelSuite) TestADroppedTapThatDoesNotOptOutLetsTheFollowUpOut() {
+	for _, label := range []string{"Confirm", "Cancel"} {
+		s.Run(label, func() {
+			person, channel := s.wroteADayAgo(s.unit)
+			sent := len(s.meta.sent())
+
+			s.Require().Equal(http.StatusOK, s.deliver(s.delivery(s.unit, s.tap(person, "APPT_ANSWER", label))))
+
+			s.Require().NoError(s.followUp(channel))
+			s.Equal("Your appointment is confirmed", s.took(sent + 1)[sent].text)
+			s.Zero(s.liveOptOuts("+" + person))
+		})
+	}
+}
+
+// An opt-out the store cannot record is answered 500, so Meta delivers the tap again, and the retry records it.
+// Defect caught: the failure ignored, so the person who tapped stop is reached as if they had not.
+func (s *WhatsAppChannelSuite) TestAStopTapWhoseOptOutCannotBeRecordedIsDeliveredAgain() {
+	person, channel := s.wroteADayAgo(s.unit)
+	body := s.delivery(s.unit, s.tap(person, "PROMO_OPT_OUT", "Stop promotions"))
+	s.failFirstQueries(`INSERT INTO "opt_outs"`, 1)
+
+	s.Equal(http.StatusInternalServerError, s.deliver(body))
+	s.Zero(s.liveOptOuts("+" + person))
+
+	s.Require().Equal(http.StatusOK, s.deliver(body))
+	s.Equal(1, s.liveOptOuts("+"+person))
+	s.ErrorIs(s.followUp(channel), channelbridge.ErrOptedOut)
+}
+
+// Deliver records the opt-out before the window. So while the opt-out cannot be recorded, the tap does not open the
+// window either, and the backend's follow-up is still refused until Meta's retry records both. Defect caught: the
+// window recorded first, so the follow-up reaches the person who tapped stop as free text before the retry.
+func (s *WhatsAppChannelSuite) TestAStopTapWhoseOptOutCannotBeRecordedLeavesTheWindowClosed() {
+	person, channel := s.wroteADayAgo(s.unit)
+	s.failFirstQueries(`INSERT INTO "opt_outs"`, 1)
+
+	s.Require().Equal(http.StatusInternalServerError, s.deliver(s.delivery(s.unit, s.tap(person, "PROMO_OPT_OUT", "Stop promotions"))))
+
+	s.ErrorIs(s.followUp(channel), channelbridge.ErrOutsideWindow)
+}
+
+// Deliver records the opt-outs after every message of the delivery is taken. So an opt-out that cannot be recorded does
+// not keep another person's message after it, in the same delivery, from being answered. Defect caught: the opt-out
+// recorded as the tap is taken, so the store's failure ends the delivery and the other person waits for Meta's retry.
+func (s *WhatsAppChannelSuite) TestAStopTapWhoseOptOutCannotBeRecordedDoesNotHoldBackTheTextAfterIt() {
+	person, other := s.digits(), s.digits()
+	s.awayOn(s.unit, person)
+	answered := len(s.meta.sent())
+	s.failFirstQueries(`INSERT INTO "opt_outs"`, 1)
+
+	s.Require().Equal(http.StatusInternalServerError, s.deliver(s.delivery(s.unit, s.tap(person, "PROMO_OPT_OUT", "Stop promotions"), s.text(other, "Hi"))))
+
+	s.threadChannel(other)
+	s.Equal(metaMessage{unit: s.unit, to: "+" + other, kind: "text", text: "Noted."}, s.took(answered + 1)[answered].withoutAuthorization())
+}
+
+// The control: a message dropped for another reason than being a tap records no opt-out, even when it is a stop
+// word, and the follow-up after it goes out, as before this change. A revision 1 connection drops a captioned photo
+// or video, since it reads no captions. Defect caught: a photo captioned «STOP» or a video captioned «Cancel» on such
+// a line opts the person out, which neither the line nor the ticket asked for.
+func (s *WhatsAppChannelSuite) TestADroppedMessageThatIsNoTapRecordsNoOptOut() {
+	s.pinToRevision1()
+	for _, kind := range []string{"image", "video"} {
+		for _, caption := range []string{"STOP", "Cancel"} {
+			s.Run(kind+" "+caption, func() {
+				person, channel := s.wroteADayAgo(s.unit)
+				sent := len(s.meta.sent())
+
+				s.Require().Equal(http.StatusOK, s.deliver(s.delivery(s.unit, s.captioned(person, kind, caption))))
+
+				s.Require().NoError(s.followUp(channel))
+				s.Equal("Your appointment is confirmed", s.took(sent + 1)[sent].text)
+				s.Zero(s.liveOptOuts("+" + person))
+			})
+		}
+	}
+}
+
+// A dropped Stop tap is recorded once, by its message id. Meta delivers it again after a 500, and anyone the customer
+// forwards the signed body to can send it again. Defect caught: a person who tapped stop and then typed START is opted
+// out again by the second delivery of the same tap, and stops getting the replies they asked for.
+func (s *WhatsAppChannelSuite) TestAStopTapDeliveredAgainAfterStartRecordsNothing() {
+	person, _ := s.wroteADayAgo(s.unit)
+	body := s.delivery(s.unit, s.tap(person, "PROMO_OPT_OUT", "Stop promotions"))
+	s.Require().Equal(http.StatusOK, s.deliver(body))
+	s.Require().Equal(1, s.liveOptOuts("+"+person))
+	s.startAgain(person)
+
+	s.Require().Equal(http.StatusOK, s.deliver(body))
+
+	s.Zero(s.liveOptOuts("+" + person))
+}
+
+// The same after a 500 that comes once the opt-out is recorded: the window of the tap cannot be recorded, so Meta
+// delivers the tap again, maybe after the person typed START. Defect caught: that retry opts the person out again.
+func (s *WhatsAppChannelSuite) TestAStopTapRetriedAfterStartRecordsNothing() {
+	person, _ := s.wroteADayAgo(s.unit)
+	body := s.delivery(s.unit, s.tap(person, "PROMO_OPT_OUT", "Stop promotions"))
+	s.failFirstQueries("SET last_inbound_at = '", 1)
+	s.Require().Equal(http.StatusInternalServerError, s.deliver(body))
+	s.Require().Equal(1, s.liveOptOuts("+"+person))
+	s.startAgain(person)
+
+	s.Require().Equal(http.StatusOK, s.deliver(body))
+
+	s.Zero(s.liveOptOuts("+" + person))
+}
+
+// The claim is of the tap's message id, not of the person: a person who tapped stop, typed START and tapped stop again
+// (a new tap, so a new message id) asked to stop again. Defect caught: a claim keyed by the sender, or by anything but
+// the message, swallows the second tap and leaves the person getting messages after they asked to stop.
+func (s *WhatsAppChannelSuite) TestASecondStopTapAfterStartOptsThePersonOutAgain() {
+	person, _ := s.wroteADayAgo(s.unit)
+	s.Require().Equal(http.StatusOK, s.deliver(s.delivery(s.unit, s.tap(person, "PROMO_OPT_OUT", "Stop promotions"))))
+	s.Require().Equal(1, s.liveOptOuts("+"+person))
+	s.startAgain(person)
+
+	s.Require().Equal(http.StatusOK, s.deliver(s.delivery(s.unit, s.tap(person, "PROMO_OPT_OUT", "Stop promotions"))))
+
+	s.Equal(1, s.liveOptOuts("+"+person))
+}
+
+// Two customers can each connect the same number, and Meta delivers the same tap (the same message id) to each of
+// their apps. Defect caught: a claim kept without the customer swallows the second customer's tap, and that
+// customer's person keeps getting the agent's messages after they asked to stop.
+func (s *WhatsAppChannelSuite) TestTwoCustomersOnTheSameNumberEachRecordTheSameStopTap() {
+	person, _ := s.wroteADayAgo(s.unit)
+	firstUnit := s.unit
+	body := s.delivery(firstUnit, s.tap(person, "PROMO_OPT_OUT", "Stop promotions"))
+	s.Require().Equal(http.StatusOK, s.deliver(body))
+	s.Require().Equal(1, s.liveOptOuts("+"+person))
+
+	s.SetupTest()
+	var second Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned("whatsapp", "phone_number_id", firstUnit), &second))
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+second.ID+"/credentials",
+		map[string]any{"expected_revision": second.Revision, "values": map[string]string{bearer.SuppliedToken: s.token}}, &second))
+	s.config.Connectors[0].Connection.ConnectionID = second.ID
+	s.Require().NoError(s.store.AgentConfigs.Update(context.Background(), &s.config))
+
+	s.Require().Equal(http.StatusOK, s.deliver(body))
+
+	s.Equal(1, s.liveOptOuts("+"+person))
+}
+
+// startAgain has person type START on the test's line and waits until their opt-outs are lifted.
+func (s *WhatsAppChannelSuite) startAgain(person string) {
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "START")))
+	s.Require().Eventually(func() bool { return s.liveOptOuts("+"+person) == 0 }, settleFor, 10*time.Millisecond)
+}
+
+// wroteADayAgo has a new person write on unit and waits for the agent's answer, then moves their last message 25 hours
+// back, past WhatsApp's 24-hour window. It returns the person and their thread channel.
+func (s *WhatsAppChannelSuite) wroteADayAgo(unit string) (person, channel string) {
+	person, sent := s.digits(), len(s.meta.sent())
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(unit, person, "Hi")))
+	channel = s.threadChannel(person)
+	s.took(sent + 1)
+	s.pastTheWindow(channel)
+	return person, channel
+}
+
 // Nothing else is read (payload, the webhook reference pages beside image): an image with no
-// file and no caption, a reaction, a sticker, a voice note, a location, a button or
-// interactive reply, a video or a document with no caption, an unsupported message, and a
+// file and no caption, a reaction, a sticker, a voice note, a location, a tap with no label,
+// an interactive reply, a video or a document with no caption, an unsupported message, and a
 // delivery report of the agent's own reply, in value.statuses, reach no agent and write
 // nothing to Stream Chat.
 func (s *WhatsAppChannelSuite) TestAPhotoWithoutACaptionAndOtherKindsAreNotWritten() {
@@ -720,7 +1159,7 @@ func (s *WhatsAppChannelSuite) TestAPhotoWithoutACaptionAndOtherKindsAreNotWritt
 		kind("sticker", map[string]any{"sticker": media("image/webp", map[string]any{"animated": false})}),
 		kind("audio", map[string]any{"audio": media("audio/ogg; codecs=opus", map[string]any{"voice": true})}),
 		kind("location", map[string]any{"location": map[string]any{"latitude": 37.48, "longitude": -122.15, "name": "Dental Co"}}),
-		kind("button", map[string]any{"button": map[string]any{"payload": "yes", "text": "Yes"}}),
+		kind("button", map[string]any{"button": map[string]any{"payload": "yes"}}),
 		kind("interactive", map[string]any{"interactive": map[string]any{"type": "button_reply", "button_reply": map[string]any{"id": "yes", "title": "Yes"}}}),
 		kind("video", map[string]any{"video": media("video/mp4", nil)}),
 		kind("video", map[string]any{"video": media("video/mp4", map[string]any{"caption": ""})}),
@@ -797,24 +1236,26 @@ func (s *WhatsAppChannelSuite) pinToRevision1() {
 	s.pinTo(1)
 }
 
-// pinTo stores the manifest as revision 1 or 2 was and pins the test's connection to it:
-// revision 2 is revision 3 without the photo's file (also[0].media, media_lookup), and
-// revision 1 is revision 2 without its caption entries.
+// pinTo stores the manifest as revision 1, 2 or 3 was and pins the test's connection to it:
+// revision 3 is revision 5 without the waba_id input and the button kind, revision 2 is revision
+// 3 without the photo's file (also[0].media, media_lookup), and revision 1 is revision 2 without
+// its caption entries.
 func (s *WhatsAppChannelSuite) pinTo(revision int) {
 	ctx := context.Background()
-	raw, err := fs.ReadFile(providers.FS, "whatsapp.yaml")
-	s.Require().NoError(err)
-	// The photo's file with the comment above it, which revision 2 did not have.
-	media := "        media:\n          id: $.entry[*].changes[*].value.messages[*].image.id\n" +
-		"          mime_type: $.entry[*].changes[*].value.messages[*].image.mime_type\n"
-	start, end := strings.Index(string(raw), "        # [image]: id is"), strings.Index(string(raw), media)
-	s.Require().True(start >= 0 && end > start)
-	file := string(raw)[start : end+len(media)]
-	lookup := "    media_lookup:\n      url: https://graph.facebook.com/v25.0/{id}\n      file: $.url\n      host: lookaside.fbsbx.com\n"
-	s.Require().Contains(string(raw), lookup)
-	older := strings.NewReplacer("\nrevision: 3\n", "\nrevision: 2\n", file, "", lookup, "").Replace(string(raw))
-	s.Require().NotContains(older, "media_lookup:")
-	s.Require().NotContains(older, "media:\n")
+	older := string(s.revision3())
+	if revision < 3 {
+		// The photo's file with the comment above it, which revision 2 did not have.
+		media := "        media:\n          id: $.entry[*].changes[*].value.messages[*].image.id\n" +
+			"          mime_type: $.entry[*].changes[*].value.messages[*].image.mime_type\n"
+		start, end := strings.Index(older, "        # [image]: id is"), strings.Index(older, media)
+		s.Require().True(start >= 0 && end > start)
+		file := older[start : end+len(media)]
+		lookup := "    media_lookup:\n      url: https://graph.facebook.com/v25.0/{id}\n      file: $.url\n      host: lookaside.fbsbx.com\n"
+		s.Require().Contains(older, lookup)
+		older = strings.NewReplacer("\nrevision: 3\n", "\nrevision: 2\n", file, "", lookup, "").Replace(older)
+		s.Require().NotContains(older, "media_lookup:")
+		s.Require().NotContains(older, "media:\n")
+	}
 	if revision == 1 {
 		also := ""
 		for _, kind := range []string{"image", "video", "document"} {
@@ -832,6 +1273,28 @@ func (s *WhatsAppChannelSuite) pinTo(revision int) {
 			connection.DefinitionRevision = revision
 			return true, nil
 		}))
+}
+
+// revision3 is whatsapp.yaml as revision 3 was: revision 5 without the waba_id input and
+// without the button kind.
+func (s *WhatsAppChannelSuite) revision3() []byte {
+	raw, err := fs.ReadFile(providers.FS, "whatsapp.yaml")
+	s.Require().NoError(err)
+	start := strings.Index(string(raw), "  # The WhatsApp Business Account (WABA) that owns")
+	waba := "  - name: waba_id\n    pattern: \"[0-9]{1,32}\"\n    optional: true\n"
+	end := strings.Index(string(raw), waba)
+	s.Require().True(start >= 0 && end > start)
+	tapStart := strings.Index(string(raw), "      # [button]: a tap on a quick-reply button")
+	tap := "      - match:\n          $.entry[*].changes[*].value.messages[*].type: button\n" +
+		"        text: $.entry[*].changes[*].value.messages[*].button.text\n" +
+		"        requires: waba_id\n"
+	tapEnd := strings.Index(string(raw), tap)
+	s.Require().True(tapStart >= 0 && tapEnd > tapStart)
+	older := strings.NewReplacer("\nrevision: 5\n", "\nrevision: 3\n", string(raw)[start:end+len(waba)], "",
+		string(raw)[tapStart:tapEnd+len(tap)], "").Replace(string(raw))
+	s.Require().NotContains(older, "name: waba_id")
+	s.Require().NotContains(older, "button.text")
+	return []byte(older)
 }
 
 // answersWith makes the test's agent answer with model.
@@ -923,6 +1386,26 @@ func jpegOf(t *testing.T) []byte {
 		t.Fatal(err)
 	}
 	return append(append([]byte(nil), jpegStart...), tail...)
+}
+
+// wabaLine binds the test's agent to a second business number whose connection has a waba_id,
+// the only kind of line that takes a tap on a template's button, and returns its
+// phone_number_id.
+func (s *WhatsAppChannelSuite) wabaLine() string {
+	unit, connection := s.connectNumber(s.digits())
+	s.config.Connectors[0].Connection.ConnectionID = connection
+	s.Require().NoError(s.store.AgentConfigs.Update(context.Background(), &s.config))
+	return unit
+}
+
+// tap is a tap on a quick-reply button with its payload and label, shaped as the example in
+// Meta's button webhook reference (whatsapp.yaml, [button]): a reply to the template the
+// context names.
+func (s *WhatsAppChannelSuite) tap(person, payload, label string) map[string]any {
+	message := s.message(person, "button")
+	message["context"] = map[string]any{"from": "15550783881", "id": "wamid." + s.utils.uuid()}
+	message["button"] = map[string]any{"payload": payload, "text": label}
+	return message
 }
 
 // captioned is a message of kind (image, video or document) with its caption, shaped as the
@@ -1072,6 +1555,46 @@ type fakeMeta struct {
 	// media is what the test's Graph serves for each media id, and gets the GETs it was sent.
 	media map[string]metaMedia
 	gets  []metaGet
+	// templates are the pages of templates the test's Graph lists for each WABA id, and
+	// templateReads the query of each read of them. pagingHost is the host each page's
+	// paging.next names, graph.facebook.com when empty.
+	templates     map[string][][]map[string]any
+	templateReads []url.Values
+	pagingHost    string
+	// pagingToken, when set, is the access_token each page's paging.next carries, as Graph's link
+	// carries a token sent in the query. A read of page dropFrom or later, when it is not zero, has
+	// its connection closed with no answer.
+	pagingToken string
+	dropFrom    int
+	// refusal, when set, is how the test's Graph answers a template's send: the message is not
+	// taken. textRefusal is the same for a text message. readRefusal, when set, is how it answers
+	// a read of the templates.
+	refusal, textRefusal, readRefusal *metaRefusal
+	// holdReads, when set, keeps each read of the templates waiting until it is closed or the
+	// reader gives up, as a Graph that does not answer.
+	holdReads chan struct{}
+	// readDelay, when set, is how long each read of the templates waits before it is answered, as a
+	// Graph that is slow but answers.
+	readDelay time.Duration
+	// refuseOnce, when set, refuses the next template send as refusal does, and is then cleared.
+	refuseOnce *metaRefusal
+	// lostAnswers is how many of the next template sends the fake takes but answers 200 with no
+	// message id, as a send whose answer from Meta was lost.
+	lostAnswers int
+	// dropAnswers is how many of the next template sends the fake takes but then closes the
+	// connection on, as a send whose answer never arrived.
+	dropAnswers int
+	// held, when set, keeps the answer to each template send the fake takes until it is closed,
+	// as a send Meta is slow to answer.
+	held chan struct{}
+}
+
+// metaRefusal is an answer in which Meta refuses a send: its status and body, and its
+// WWW-Authenticate challenge when not empty.
+type metaRefusal struct {
+	status    int
+	body      string
+	challenge string
 }
 
 // metaMedia is one photo the fake's Graph serves (media): its lookup, GET /v25.0/{media id},
@@ -1174,6 +1697,8 @@ func (f *fakeMeta) saw(r *http.Request, id string) (metaMedia, bool) {
 // metaMessage is one message the fake took.
 type metaMessage struct {
 	unit, to, kind, text string
+	// template is the template object of a template message, as JSON.
+	template string
 	// authorization is the header it was sent with. Compare it with ==, never print it.
 	authorization string
 }
@@ -1189,9 +1714,10 @@ func (m metaMessage) withoutAuthorization() metaMessage {
 const metaTokenPrefix = "synthetic-meta-token-"
 
 func newFakeMeta(t *testing.T) *fakeMeta {
-	meta := &fakeMeta{t: t, media: map[string]metaMedia{}}
+	meta := &fakeMeta{t: t, media: map[string]metaMedia{}, templates: map[string][][]map[string]any{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v25.0/{unit}/messages", meta.send)
+	mux.HandleFunc("GET /v25.0/{waba}/message_templates", meta.listTemplates)
 	mux.HandleFunc("GET /v25.0/{media}", meta.lookup)
 	// Every host the bridge dials reaches this server (channelProvider), so a file on another
 	// host is served here too, and recorded.
@@ -1210,9 +1736,11 @@ func (f *fakeMeta) send(w http.ResponseWriter, r *http.Request) {
 		Text             struct {
 			Body string `json:"body"`
 		} `json:"text"`
+		Template json.RawMessage `json:"template"`
 	}
+	// [send] posts the body with «-H 'Content-Type: application/json'».
 	if err := json.NewDecoder(r.Body).Decode(&sent); err != nil || sent.MessagingProduct != "whatsapp" ||
-		sent.RecipientType != "individual" || sent.To == "" {
+		sent.RecipientType != "individual" || sent.To == "" || r.Header.Get("Content-Type") != "application/json" {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
@@ -1221,15 +1749,126 @@ func (f *fakeMeta) send(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(header, "Bearer "+metaTokenPrefix) && header != f.authorization {
 		f.t.Errorf("Meta took a send with another test's token: a reply outlived its test")
 	}
+	refusal := f.refusal
+	if sent.Type != "template" {
+		refusal = f.textRefusal
+	} else if f.refuseOnce != nil {
+		refusal, f.refuseOnce = f.refuseOnce, nil
+	}
+	if refusal != nil {
+		f.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(refusal.status)
+		_, _ = w.Write([]byte(refusal.body))
+		return
+	}
 	f.messages = append(f.messages, metaMessage{unit: r.PathValue("unit"), to: sent.To, kind: sent.Type, text: sent.Text.Body,
-		authorization: header})
+		template: string(sent.Template), authorization: header})
+	lost := sent.Type == "template" && f.lostAnswers > 0
+	if lost {
+		f.lostAnswers--
+	}
 	f.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
+	if lost {
+		_, _ = w.Write([]byte(`{"messaging_product": "whatsapp"}`))
+		return
+	}
+	f.mu.Lock()
+	drop := sent.Type == "template" && f.dropAnswers > 0
+	if drop {
+		f.dropAnswers--
+	}
+	held := f.held
+	f.mu.Unlock()
+	if held != nil && sent.Type == "template" {
+		select {
+		case <-held:
+		case <-r.Context().Done():
+			return
+		}
+	}
+	if drop {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err == nil {
+			_ = conn.Close()
+		}
+		return
+	}
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"messaging_product": "whatsapp",
 		"contacts":          []map[string]any{{"input": sent.To, "wa_id": sent.To}},
 		"messages":          []map[string]any{{"id": "wamid.sent"}},
 	})
+}
+
+// listTemplates answers GET /v25.0/{waba}/message_templates as Graph does
+// (https://developers.facebook.com/docs/graph-api/reference/whats-app-business-account/message_templates/),
+// to the test's token only: the page the query's after names, the first when none, with a
+// paging.next to the page after it, if there is one (https://developers.facebook.com/docs/graph-api/results).
+// It filters nothing, so a test lists what Meta's name filter would answer.
+func (f *fakeMeta) listTemplates(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	authorized := r.Header.Get("Authorization") == f.authorization
+	f.templateReads = append(f.templateReads, r.URL.Query())
+	pages, host, refusal, hold := f.templates[r.PathValue("waba")], cmp.Or(f.pagingHost, "graph.facebook.com"), f.readRefusal, f.holdReads
+	token, dropFrom, delay := f.pagingToken, f.dropFrom, f.readDelay
+	f.mu.Unlock()
+	if hold != nil {
+		select {
+		case <-hold:
+		case <-r.Context().Done():
+			return
+		}
+	}
+	if delay > 0 {
+		select {
+		case <-time.After(delay):
+		case <-r.Context().Done():
+			return
+		}
+	}
+	if !authorized {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	if refusal != nil {
+		w.Header().Set("Content-Type", "application/json")
+		if refusal.challenge != "" {
+			w.Header().Set("WWW-Authenticate", refusal.challenge)
+		}
+		w.WriteHeader(refusal.status)
+		_, _ = w.Write([]byte(refusal.body))
+		return
+	}
+	page, _ := strconv.Atoi(r.URL.Query().Get("after"))
+	if dropFrom > 0 && page >= dropFrom {
+		connection, _, err := http.NewResponseController(w).Hijack()
+		if err == nil {
+			_ = connection.Close()
+		}
+		return
+	}
+	answer := map[string]any{"data": []map[string]any{}}
+	if page < len(pages) {
+		answer["data"] = pages[page]
+	}
+	if page+1 < len(pages) {
+		next := url.Values{"after": {strconv.Itoa(page + 1)}}
+		if token != "" {
+			next.Set("access_token", token)
+		}
+		answer["paging"] = map[string]any{"next": "https://" + host + r.URL.Path + "?" + next.Encode()}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(answer)
+}
+
+// reads is the query of every read of the templates, in order.
+func (f *fakeMeta) reads() []url.Values {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.templateReads)
 }
 
 func (f *fakeMeta) sent() []metaMessage {

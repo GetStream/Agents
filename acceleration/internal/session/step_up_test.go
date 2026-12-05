@@ -34,6 +34,7 @@ type StepUpSuite struct {
 }
 
 func TestStepUpSuite(t *testing.T) {
+	t.Parallel()
 	suite.Run(t, new(StepUpSuite))
 }
 

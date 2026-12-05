@@ -23,7 +23,6 @@ import (
 	"strings"
 
 	"github.com/joho/godotenv"
-	"github.com/uptrace/bun/driver/pgdriver"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv/redisready"
@@ -68,9 +67,10 @@ func awaitConfiguredRedis() {
 	redisAwaited = address
 }
 
-// loadDotEnv loads the nearest .env at or above the working directory. A test runs with
-// the working directory set to its own package, so the file is looked for upwards rather
-// than beside it.
+// loadDotEnv loads the nearest .env at or above the working directory, stopping at the
+// repository root (.git or go.work) so a personal .env higher up (such as $HOME/.env) is never
+// silently pulled into test runs. A test runs with the working directory set to its own package,
+// so the file is looked for upwards rather than beside it.
 //
 // A missing file is not a failure: every suite already skips itself on the credentials it
 // needs, which says the same thing in a better place. A file that cannot be parsed is
@@ -80,7 +80,10 @@ func loadDotEnv() {
 	if err != nil {
 		return
 	}
+	loadDotEnvFrom(dir)
+}
 
+func loadDotEnvFrom(dir string) {
 	for {
 		path := filepath.Join(dir, ".env")
 		if _, err := os.Stat(path); err == nil {
@@ -91,6 +94,9 @@ func loadDotEnv() {
 			}
 			return
 		}
+		if isRepoRoot(dir) {
+			return
+		}
 
 		parent := filepath.Dir(dir)
 		if parent == dir {
@@ -98,6 +104,15 @@ func loadDotEnv() {
 		}
 		dir = parent
 	}
+}
+
+func isRepoRoot(dir string) bool {
+	for _, marker := range []string{".git", "go.work"} {
+		if _, err := os.Stat(filepath.Join(dir, marker)); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // Database is a database of one suite's own, created if this is the first run against it.
@@ -121,24 +136,20 @@ const maxDatabaseName = 63
 // postgres database to do it. A server that cannot be reached is left to the suites, which
 // skip or fail on it themselves. A name Postgres would cut is a panic.
 func createDatabase(dsn string) {
-	parsed, err := url.Parse(dsn)
+	name, _, err := databaseName(dsn)
 	if err != nil {
 		return
 	}
-	name := strings.TrimPrefix(parsed.Path, "/")
-	if len(name) > maxDatabaseName {
-		panic(fmt.Sprintf("testenv: database name %q is %d bytes and Postgres keeps %d: shorten the suite's name", name, len(name), maxDatabaseName))
-	}
-	parsed.Path = "/postgres"
-	db := sql.OpenDB(pgdriver.NewConnector(pgdriver.WithDSN(parsed.String())))
-	defer db.Close()
-
-	ctx := context.Background()
-	var exists bool
-	if err := db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)", name).Scan(&exists); err != nil || exists {
-		return
-	}
-	if _, err := db.ExecContext(ctx, `CREATE DATABASE "`+strings.ReplaceAll(name, `"`, `""`)+`"`); err != nil {
-		fmt.Fprintf(os.Stderr, "testenv: create database %s: %v\n", name, err)
-	}
+	err = withAdminLock(context.Background(), dsn, "create:"+name, func(conn *sql.Conn, name string, _ *url.URL) error {
+		var exists bool
+		if err := conn.QueryRowContext(context.Background(),
+			"SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)", name).Scan(&exists); err != nil || exists {
+			return err
+		}
+		if _, err := conn.ExecContext(context.Background(), `CREATE DATABASE `+quoteIdent(name)); err != nil {
+			fmt.Fprintf(os.Stderr, "testenv: create database %s: %v\n", name, err)
+		}
+		return nil
+	})
+	_ = err
 }

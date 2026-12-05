@@ -689,6 +689,7 @@ from .voice_sample import VoiceSample
 from .voice_sample_request import VoiceSampleRequest
 from .voicemail_action import VoicemailAction
 from .whats_app_profile import WhatsAppProfile
+from .whats_app_template import WhatsAppTemplate
 from .window_spend import WindowSpend
 
 __all__ = (
@@ -1375,5 +1376,6 @@ __all__ = (
     "VoiceSampleRequest",
     "VoicemailAction",
     "WhatsAppProfile",
+    "WhatsAppTemplate",
     "WindowSpend",
 )

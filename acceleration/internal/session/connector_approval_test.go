@@ -34,6 +34,7 @@ type ConnectorApprovalSuite struct {
 }
 
 func TestConnectorApprovalSuite(t *testing.T) {
+	t.Parallel()
 	suite.Run(t, new(ConnectorApprovalSuite))
 }
 

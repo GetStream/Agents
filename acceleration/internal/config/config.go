@@ -1005,6 +1005,11 @@ func Load(path string) (Config, string, error) {
 	if err := k.Unmarshal("", &config); err != nil {
 		return Config{}, "", fmt.Errorf("config: %s: %w", name, err)
 	}
+	if name == Testing {
+		if err := applyTestPorts(&config); err != nil {
+			return Config{}, "", err
+		}
+	}
 	// A file that still holds a plain key would otherwise start a router that silently
 	// lacks it. The router refuses the variable that once carried it at its own start.
 	if k.Exists("auth.kek") {
@@ -1038,6 +1043,36 @@ func Load(path string) (Config, string, error) {
 		return Config{}, "", err
 	}
 	return config, name, nil
+}
+
+// applyTestPorts redirects the testing file's Postgres and Redis ports to the ephemeral ports
+// CI or a local runner bound them to, without editing testing.yaml (which is embedded and would
+// invalidate the Go build cache) and without allowing the database name or host to change.
+func applyTestPorts(cfg *Config) error {
+	if raw := strings.TrimSpace(os.Getenv("ROUTER_TEST_POSTGRES_PORT")); raw != "" {
+		port, err := strconv.Atoi(raw)
+		if err != nil || port < 1 || port > 65535 {
+			return fmt.Errorf("config: ROUTER_TEST_POSTGRES_PORT must be a TCP port, got %q", raw)
+		}
+		parsed, err := url.Parse(cfg.Postgres.DSN)
+		if err != nil {
+			return fmt.Errorf("config: parse testing postgres.dsn: %w", err)
+		}
+		parsed.Host = fmt.Sprintf("%s:%d", parsed.Hostname(), port)
+		cfg.Postgres.DSN = parsed.String()
+	}
+	if raw := strings.TrimSpace(os.Getenv("ROUTER_TEST_REDIS_PORT")); raw != "" {
+		port, err := strconv.Atoi(raw)
+		if err != nil || port < 1 || port > 65535 {
+			return fmt.Errorf("config: ROUTER_TEST_REDIS_PORT must be a TCP port, got %q", raw)
+		}
+		host := strings.Split(cfg.Redis.Addr, ":")[0]
+		if host == "" {
+			host = "localhost"
+		}
+		cfg.Redis.Addr = fmt.Sprintf("%s:%d", host, port)
+	}
+	return nil
 }
 
 // environment reads the ROUTER_ variables this package knows, and nothing else: a

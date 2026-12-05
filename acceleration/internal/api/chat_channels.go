@@ -181,7 +181,7 @@ func (s *Server) answerChatChannel(ctx context.Context, origin hookOrigin, event
 // (store.ChannelTurns.Take), and a message that arrives while another router answers waits
 // for it, so the session opened for it reads that router's reply from the channel.
 func (s *Server) answerChatChannelTurn(ctx context.Context, origin hookOrigin, config store.AgentConfig, cid string, event messageEvent) {
-	ctx, cancel := context.WithTimeout(ctx, askTimeout)
+	ctx, cancel := context.WithTimeout(ctx, s.askTimeout)
 	defer cancel()
 	holder := uuid.NewString()
 	if err := takeTurn(ctx, func(ctx context.Context) (bool, error) {

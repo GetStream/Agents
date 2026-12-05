@@ -773,12 +773,13 @@ func (r *Requests) RenameUser(ctx context.Context, appID, userID, replacement st
 		return 0, nil
 	}
 	db := r.store.shard
+	limit := r.store.currentWriteBatch()
 	var renamed int64
 	for _, left := range []*bun.SelectQuery{
 		db.NewSelect().Model((*Request)(nil)).Column("id").
-			Where("customer_id = ?", appID).Where("user_id = ?", userID).Limit(writeBatch),
+			Where("customer_id = ?", appID).Where("user_id = ?", userID).Limit(limit),
 		db.NewSelect().Model((*dataChange)(nil)).ColumnExpr("(payload->>'id')::bigint").
-			Where("customer_id = ? AND table_name = 'requests' AND payload->>'user_id' = ?", appID, userID).Limit(writeBatch),
+			Where("customer_id = ? AND table_name = 'requests' AND payload->>'user_id' = ?", appID, userID).Limit(limit),
 	} {
 		for {
 			// Read first and sent as literals: the planner expects few values of a subquery's
@@ -809,7 +810,7 @@ func (r *Requests) RenameUser(ctx context.Context, appID, userID, replacement st
 			if err != nil {
 				return renamed, stack.Wrap(fmt.Errorf("store: rename user requests: %w", err))
 			}
-			if len(ids) < writeBatch {
+			if len(ids) < limit {
 				break
 			}
 		}

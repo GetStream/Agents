@@ -1673,6 +1673,9 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 			if conversations, err := sessions.Conversations(); err == nil {
 				conversations.OnFinishedReply(bridge.Reply)
 			}
+			// A session on a WhatsApp thread sends the line's approved templates through the
+			// bridge, so they pass the checks a reply passes.
+			sessions.SetWhatsAppTemplates(bridge)
 		}
 	}
 	// The customer's Slack app (managed) and Stream's own (operator) are written only where

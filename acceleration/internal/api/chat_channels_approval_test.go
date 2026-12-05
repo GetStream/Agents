@@ -119,6 +119,10 @@ func TestChannelTypeTurnSuite(t *testing.T) { runSuite(t, new(ChannelTypeTurnSui
 func (s *ChannelTypeTurnSuite) SetupSuite() {
 	s.approvalWait = 10 * time.Minute
 	s.AppHooksSuite.SetupSuite()
+	// Verify the production constant matches what the docs say, then use a short turn budget so
+	// the two timeout tests prove the exact turn-expiry behaviour without sleeping four minutes.
+	s.Require().Equal(2*time.Minute, askTimeout)
+	s.router.askTimeout = 600 * time.Millisecond
 }
 
 // BeforeTest runs this suite's own test alone: the rest are AppHooksSuite's, run there.
@@ -131,12 +135,11 @@ func (s *ChannelTypeTurnSuite) BeforeTest(suiteName, testName string) {
 
 // The Router answers one message in a channel of a type for at most askTimeout (two minutes)
 // and then closes the session it opened for it, so Anya's call, held for her, is stopped then,
-// within seconds, eight minutes before the call's own wait would end: her answer after it is a
-// 404, and nothing reaches the provider. The operation's description and the connectors skill
-// say two minutes.
+// well before the call's own ten-minute wait would end: her answer after it is a 409, and
+// nothing reaches the provider. The operation's description and the connectors skill say two
+// minutes (checked against askTimeout in SetupSuite).
 func (s *ChannelTypeTurnSuite) TestAWritersApprovalAfterTheTurnEndsIsTooLate() {
-	// What the docs say, not askTimeout, so a change to the turn budget fails here first.
-	const twoMinutes = 2 * time.Minute
+	turnBudget := s.router.askTimeout
 	s.holdsType("callouts", memberWrites)
 	s.approvingIn("callouts")
 	anya := s.person("Anya")
@@ -148,9 +151,9 @@ func (s *ChannelTypeTurnSuite) TestAWritersApprovalAfterTheTurnEndsIsTooLate() {
 	before := s.provider.Hits(fakeprovider.PathMCP)
 
 	s.Require().Eventually(func() bool { return s.stepIn(cid)["status"] == "cancelled" },
-		twoMinutes+30*time.Second, time.Second, "the call outlived the two minutes the docs give")
-	s.T().Logf("the call was stopped %s after Anya wrote", time.Since(start).Round(time.Second))
-	s.GreaterOrEqual(time.Since(start), twoMinutes, "the call was stopped before the two minutes the docs give")
+		turnBudget+10*time.Second, 20*time.Millisecond, "the call outlived the turn budget")
+	s.T().Logf("the call was stopped %s after Anya wrote", time.Since(start).Round(time.Millisecond))
+	s.GreaterOrEqual(time.Since(start), turnBudget, "the call was stopped before the turn budget elapsed")
 	s.Equal(http.StatusConflict, s.approves(s.data.signedInAs(anya), cid, step, request, true))
 	s.Equal(before, s.provider.Hits(fakeprovider.PathMCP), "nothing reached the provider")
 	// AI-3302: the model gets no round after the turn, so the reply says the approval expired;
@@ -163,12 +166,12 @@ func (s *ChannelTypeTurnSuite) TestAWritersApprovalAfterTheTurnEndsIsTooLate() {
 }
 
 // A session a caller opened on the channel is not the Router's to close with the turn: a
-// message answered in it leaves its call waiting past the two minutes, and when the caller
-// closes it, the reply ends as any closed session's does, without the expired line, which is for
+// message answered in it leaves its call waiting past askTimeout, and when the caller closes
+// it, the reply ends as any closed session's does, without the expired line, which is for
 // the session the Router opened for the message. (The API cannot name a channel of a customer's
 // own type, so the session is opened as the Router opens one for a hook, but not by one.)
 func (s *ChannelTypeTurnSuite) TestASessionNotOpenedForTheMessageIsNotExpiredWithTheTurn() {
-	const twoMinutes = 2 * time.Minute
+	turnBudget := s.router.askTimeout
 	s.holdsType("callouts", memberWrites)
 	configID := s.approvingIn("callouts")
 	anya := s.person("Anya")
@@ -186,7 +189,7 @@ func (s *ChannelTypeTurnSuite) TestASessionNotOpenedForTheMessageIsNotExpiredWit
 	s.awaitingIn(cid)
 
 	s.Never(func() bool { return s.stepIn(cid)["status"] != "awaiting_approval" },
-		twoMinutes+10*time.Second, time.Second, "the call stopped with the turn of a session the Router did not open for it")
+		turnBudget+400*time.Millisecond, 20*time.Millisecond, "the call stopped with the turn of a session the Router did not open for it")
 	_, err = s.manager.Close(opened.ID(), session.OwnerOf(opened.Spec()))
 	s.Require().NoError(err)
 

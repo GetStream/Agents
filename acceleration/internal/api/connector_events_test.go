@@ -428,7 +428,7 @@ type deliveries struct {
 	failure error
 }
 
-func (d *deliveries) Deliver(_ context.Context, _ store.ConnectorOAuthClient, messages []core.InboundMessage, _ *eventforward.Event) (bool, error) {
+func (d *deliveries) Deliver(_ context.Context, _ store.ConnectorOAuthClient, messages, _ []core.InboundMessage, _ *eventforward.Event) (bool, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.failure != nil {
@@ -451,8 +451,8 @@ func (d *deliveries) failing(t *testing.T, failure error) {
 }
 
 // Reachable keeps no threads, so it reaches none, and neither holds nor sends a reply.
-func (d *deliveries) Reachable(context.Context, store.ChannelThread) error {
-	return errors.New("deliveries keeps no threads")
+func (d *deliveries) Reachable(context.Context, store.ChannelThread, func(context.Context) ([]store.ConnectorBinding, error)) (bool, error) {
+	return false, errors.New("deliveries keeps no threads")
 }
 
 func (d *deliveries) Hold(string) (<-chan conversation.FinishedReply, func()) {

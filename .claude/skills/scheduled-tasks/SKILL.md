@@ -62,6 +62,23 @@ final (`internal/api/scheduled_thread_delivery.go`); a Linq chat that became a g
 `thread_gone`, final, too. Such a task's `deliver_to` reads `sms`, `whatsapp` or `imessage`
 and cannot be changed.
 
+On WhatsApp, a task that comes due more than 24 hours after the person last wrote runs only when
+the line can send a template: the config's `whatsapp` binding of the thread's connection lists
+`templates`, and the connection has a `waba_id`. The turn is told that the window is closed and
+that only `send_whatsapp_template` reaches the person. Its text is not sent, since Meta refuses
+free text past the window. The run is `delivered_to` `whatsapp` when the turn sent a template.
+A turn that sent none fails with `outside_window`. The reply's message is marked in Stream before
+each template send (`support_template_unconfirmed`) and again once Meta took it
+(`support_template_sent`). So a turn cut off by a router that stopped, or by a delivery that gave
+up, is never run again once it started a send, inside the window too. A retried attempt reads the
+marks back, and the run is delivered when Meta took the template. When the outcome of the send is
+not known, the run fails for good, since Meta may have sent and billed the template: with
+`outside_window` past the window, and with `reply_failed` inside it. A line that cannot
+send a template is refused with `outside_window` before the turn, so nothing is paid for. So is a
+task whose turn would run in a session your backend keeps open on the thread, since that session
+is not offered `send_whatsapp_template`. A tool your backend declares under that name does not
+count, because the router cannot see whether it reached the person.
+
 The REST create does not need `scheduling.enabled` (`internal/api/scheduled_tasks.go:752`).
 
 A follow-up needs a kept conversation, and a conversation is kept only in Stream Chat. A
@@ -198,12 +215,12 @@ Run `error` codes (`internal/scheduling/scheduler.go:105`):
 | `schedule_unreadable` | The stored schedule no longer parses; the task is paused | no |
 | `user_on_call` | The user stayed on a call through the 10 min window | yes |
 | `channel_unreachable` | SMS, WhatsApp or iMessage would refuse: never wrote on it, opted out, outside WhatsApp's 24 h window, no line. On a thread task: opted out (before the turn or by the time the reply is sent), or the sandbox gate holds it back (a thread task's text refused for money is not this: it has the money codes below) | yes; not for a thread task's opted-out person |
-| `outside_window` | A WhatsApp thread task whose person last wrote over 24 h ago, with no template to send after the window | no |
+| `outside_window` | A WhatsApp thread task whose person last wrote over 24 h ago: the line cannot send a template, or the session on the thread is not offered the tool (both refused before the turn), or the turn sent none, or a turn that was cut off may have sent one | no |
 | `thread_gone` | A thread task's thread no longer exists, or is not its user's thread of its customer | no |
 | `connection_removed` | A thread task's line (its connection) was removed | no |
 | `not_in_team` | In an app that keeps each team's agent configs to its own users (`agent_teams`), the end user the task is for is no longer in its config's team: one they made (`caller_kind` not `server`), or one the agent made talking with them (`created_by` `agent`, outside a thread), whoever opened that chat. The agent is not run and no session is opened. A task the backend made through the API, or the agent made on an SMS, WhatsApp or iMessage thread, is not checked; teams Stream could not read fail the attempt as `delivery_failed`, retried | no |
 | `no_reply` | The agent said nothing and made no file to carry | yes |
-| `reply_failed` | The reply failed, or was cancelled or interrupted and, when run once more under `st_<run>_r1`, was cut off again (a text channel's or a thread task's first cut-off also gives it, and the retry runs it again) | yes |
+| `reply_failed` | The reply failed, or was cancelled or interrupted and, when run once more under `st_<run>_r1`, was cut off again (a text channel's or a thread task's first cut-off also gives it, and the retry runs it again). Inside WhatsApp's window, a thread task whose cut-off turn may have sent a template also gives it, final | yes, except that WhatsApp case |
 | `no_phone_number` | The user never texted this agent by SMS; a number used only on WhatsApp is not rung | yes |
 | `no_agent_number` | The config has no SMS line to ring from | yes |
 | `not_answered` | Nobody picked up within the 90 s ring | no |

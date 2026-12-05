@@ -165,7 +165,7 @@ type ConnectionRequest struct {
 	ConnectorID string            `json:"connector_id" minLength:"1" doc:"A built-in, such as slack, or one of the app's own."`
 	Owner       ConnectionOwner   `json:"owner"`
 	AuthScheme  string            `json:"auth_scheme,omitempty" doc:"One of the connector's schemes. Omitted is its only one, or else its only one that is not a static token or key (bearer, api_key), such as oauth2_code for github; a connector with several others needs it named."`
-	Inputs      map[string]string `json:"inputs,omitempty" doc:"Values for the connector's inputs, such as a region. One without a default is required, and each must match the connector's enum or pattern."`
+	Inputs      map[string]string `json:"inputs,omitempty" doc:"Values for the connector's inputs, such as a region. An input without a default is required, unless the connector marks it optional. Each value must match the input's enum or pattern."`
 	Label       string            `json:"label,omitempty" maxLength:"120" doc:"A name to tell connections apart by."`
 }
 

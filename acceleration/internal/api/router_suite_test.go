@@ -102,6 +102,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/simulation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/simulation/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store/storetest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stsrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
@@ -121,7 +122,7 @@ import (
 
 // suiteActivityInterval is how often a suite's activity record is written: a router writes it
 // once a minute, which no test waits for.
-const suiteActivityInterval = 50 * time.Millisecond
+const suiteActivityInterval = 250 * time.Millisecond
 
 // suiteConnections caps each suite's pool, so ten suites at once stay well inside the
 // hundred connections Postgres allows.
@@ -151,16 +152,24 @@ func migrate(ctx context.Context, db *store.Store, dsn string) error {
 	return nil
 }
 
-// redisDB hands each suite a Redis database of its own, so the queues one suite works
-// through are not read by another. Redis serves sixteen; the first is left to whatever
-// else is on the machine.
-var redisDB atomic.Int32
+// queueSeq and queueRun give each suite's Asynq queues a name unique across suites and
+// concurrent test processes, so everything stays isolated on Redis database 0.
+var (
+	queueSeq atomic.Int32
+	queueRun = uuid.NewString()[:8]
+)
 
 // runSuite runs a suite beside the others. Every suite has its own router, sessions,
 // queues and connections, and shares only Postgres, where every row a test makes has an id
 // of its own.
 func runSuite(t *testing.T, s suite.TestingSuite) {
 	t.Parallel()
+	runSerialSuite(t, s)
+}
+
+// runSerialSuite runs a suite before any parallel suites start, for suites that assert
+// exact counts on process-wide Prometheus counters that parallel suites also increment.
+func runSerialSuite(t *testing.T, s suite.TestingSuite) {
 	// Registered first, so it runs once every other cleanup has.
 	t.Cleanup(func() { forgetCleanups(t) })
 	suite.Run(t, s)
@@ -461,6 +470,11 @@ type RouterSuite struct {
 	// knowledgeLimits is how documents are cut, for a suite about knowledge limits to set
 	// before it starts the harness. Zero is ingest.DefaultLimits.
 	knowledgeLimits ingest.Limits
+	// withKnowledgeURLs and withKnowledgeFiles opt a suite into the asynq-backed background
+	// workers for URL crawling and uploaded file ingestion. Suites that do not exercise those
+	// endpoints leave them off to avoid spinning up idle Redis polling workers per suite.
+	withKnowledgeURLs  bool
+	withKnowledgeFiles bool
 	// eventSecrets and bridge are the connector events endpoint's secrets and channel
 	// bridge, for a suite about connector events to set before it starts the harness. Nil
 	// takes no events and drops messages, as a deployment without them does.
@@ -665,13 +679,21 @@ func (s *RouterSuite) SetupSuite() {
 
 	// A shard database and Redis run the suite as a hosted shard runs: the shared rows in one
 	// place and the calls, sessions and requests in another.
-	options := store.Options{DSN: testDatabase(s.T(), dsn), Redis: store.Redis{Address: redisAddr},
-		ShardRedis: store.Redis{Address: os.Getenv("ROUTER_REDIS_SHARD_ADDR")}}
+	baseDSN := testDatabase(s.T(), dsn)
+	options := store.Options{
+		DSN:          baseDSN,
+		Redis:        store.Redis{Address: redisAddr},
+		ShardRedis:   store.Redis{Address: os.Getenv("ROUTER_REDIS_SHARD_ADDR")},
+		MaxOpenConns: suiteConnections,
+		MaxLockConns: 4,
+	}
 	if s.channelProvider != nil && s.database == "" {
 		s.T().Fatal("a suite with the real channel bridge needs a database of its own: its inbound worker takes every queued message there")
 	}
 	if s.database != "" {
-		options.DSN = testenv.Database(options.DSN, s.database)
+		freshDSN, err := storetest.FreshDatabase(ctx, baseDSN, s.database)
+		s.Require().NoError(err)
+		options.DSN = freshDSN
 	}
 	if shardDSN := os.Getenv("ROUTER_POSTGRES_SHARD_DSN"); shardDSN != "" {
 		options.ShardDSN = testDatabase(s.T(), shardDSN)
@@ -680,8 +702,9 @@ func (s *RouterSuite) SetupSuite() {
 	s.storeOptions = options
 	pgStore, err := store.OpenShards(options)
 	s.Require().NoError(err)
-	pgStore.GlobalDB().SetMaxOpenConns(suiteConnections)
-	s.Require().NoError(migrate(ctx, pgStore, options.DSN))
+	if s.database == "" {
+		s.Require().NoError(migrate(ctx, pgStore, options.DSN))
+	}
 	s.store = pgStore
 	s.failing = &failingQueries{}
 	s.failing.hook(pgStore)
@@ -694,7 +717,10 @@ func (s *RouterSuite) SetupSuite() {
 		otherOptions := options
 		otherOptions.Shard = s.otherShard
 		if s.otherShardApart {
-			otherOptions.ShardDSN = testenv.Database(options.DSN, "othershard")
+			suiteTag := strings.ToLower(strings.TrimSuffix(strings.TrimPrefix(s.T().Name(), "Test"), "Suite"))
+			otherDSN, err := storetest.MigratedShardDatabase(ctx, baseDSN, "other_"+suiteTag)
+			s.Require().NoError(err)
+			otherOptions.ShardDSN = otherDSN
 		}
 		s.otherStore, err = store.OpenShards(otherOptions)
 		s.Require().NoError(err)
@@ -824,7 +850,10 @@ func (s *RouterSuite) SetupSuite() {
 	// After the forwarder, which the bridge hands the deliveries of the messages it gives up,
 	// as cmd/router builds them.
 	if s.channelProvider != nil {
-		s.bridge = s.channelBridge(logger)
+		bridge := s.channelBridge(logger)
+		s.bridge = bridge
+		// As cmd/router hands it the sessions, which send a WhatsApp thread's templates through it.
+		sessions.SetWhatsAppTemplates(bridge)
 	}
 
 	if s.mcpEventsOn {
@@ -869,6 +898,14 @@ func (s *RouterSuite) SetupSuite() {
 	s.activity.Start()
 	s.T().Cleanup(s.activity.Close)
 	knowledgeBase := s.knowledgeWriter(policies)
+	var knowledgeURLs *urls.Service
+	if s.withKnowledgeURLs {
+		knowledgeURLs = s.pages(redisAddr)
+	}
+	var knowledgeFiles *files.Service
+	if s.withKnowledgeFiles {
+		knowledgeFiles = s.knowledgeFiles(redisAddr, knowledgeBase, streams.OCR)
+	}
 	server := s.newNode(s.shard, logger, Options{
 		Routers:   s.modalities,
 		Pricer:    s.serverPricer(logger),
@@ -896,8 +933,8 @@ func (s *RouterSuite) SetupSuite() {
 		Secrets:           s.sealer,
 		Knowledge:         knowledgeBase,
 		KnowledgeLimits:   s.knowledgeLimits,
-		KnowledgeURLs:     s.pages(redisAddr),
-		KnowledgeFiles:    s.knowledgeFiles(redisAddr, knowledgeBase, streams.OCR),
+		KnowledgeURLs:     knowledgeURLs,
+		KnowledgeFiles:    knowledgeFiles,
 		Voices:            s.voiceService(policies),
 		VoiceLibrary:      s.library,
 		Dispatch:          s.dispatch,
@@ -1128,6 +1165,14 @@ func (s *RouterSuite) failQueries(value string) {
 // failFirstQueries makes the first n queries that contain value fail, and the ones after them
 // pass, until the test ends.
 func (s *RouterSuite) failFirstQueries(value string, n int64) {
+	s.failQueriesAfter(value, 0, n)
+}
+
+// failQueriesAfter lets the first skip queries that contain value pass, makes the n after them
+// fail, and lets the rest pass, until the test ends. It reaches a read that runs the same query
+// as the reads before it.
+func (s *RouterSuite) failQueriesAfter(value string, skip, n int64) {
+	s.failing.skip.Store(skip)
 	s.failing.left.Store(n)
 	s.failing.value.Store(&value)
 	s.T().Cleanup(func() { s.failing.value.Store(nil) })
@@ -1138,12 +1183,13 @@ func (s *RouterSuite) failFirstQueries(value string, n int64) {
 // in time.
 type failingQueries struct {
 	value atomic.Pointer[string]
+	skip  atomic.Int64
 	left  atomic.Int64
 }
 
 func (f *failingQueries) BeforeQuery(ctx context.Context, event *bun.QueryEvent) context.Context {
 	value := f.value.Load()
-	if value == nil || !strings.Contains(event.Query, *value) || f.left.Add(-1) < 0 {
+	if value == nil || !strings.Contains(event.Query, *value) || f.skip.Add(-1) >= 0 || f.left.Add(-1) < 0 {
 		return ctx
 	}
 	expired, cancel := context.WithDeadline(ctx, time.Time{})
@@ -1958,18 +2004,18 @@ func (s *RouterSuite) schedulingModel(routing.Spec) (llmrouter.Provider, error) 
 	return model, nil
 }
 
-// pages keeps the knowledge bases filled from pages published elsewhere. Its queue is in a
-// Redis database of its own, so neither another suite nor a router running against the
-// same Redis takes the jobs for itself.
+// pages keeps the knowledge bases filled from pages published elsewhere. Its queue is named
+// uniquely per suite and process on Redis database 0, so neither another suite nor a router
+// running against the same Redis takes the jobs for itself.
 func (s *RouterSuite) pages(redisAddr string) *urls.Service {
-	// Sixteen Redis databases do not go round every suite running at once, so the queue is
-	// also named for the suite: one suite's worker taking another's read loses it.
-	n := redisDB.Add(1)
+	n := queueSeq.Add(1)
+	redisOpt := asynq.RedisClientOpt{Addr: redisAddr}
+	queue := fmt.Sprintf("knowledge-%s-%d", queueRun, n)
 	s.pageKnowledge = newKnowledgeBase()
 	service, err := urls.New(urls.Options{
 		Store:         s.store,
-		Redis:         asynq.RedisClientOpt{Addr: redisAddr, DB: int(n)%15 + 1},
-		Queue:         fmt.Sprintf("knowledge-%d", n),
+		Redis:         redisOpt,
+		Queue:         queue,
 		Reader:        pageReader{},
 		PublicURL:     exampleOrPublic,
 		Knowledge:     metered.NewKnowledge(s.pageKnowledge, s.metering, nil),
@@ -1978,7 +2024,12 @@ func (s *RouterSuite) pages(redisAddr string) *urls.Service {
 	})
 	s.Require().NoError(err)
 	s.Require().NoError(service.Start())
-	s.T().Cleanup(func() { s.Require().NoError(service.Close()) })
+	s.T().Cleanup(func() {
+		s.Require().NoError(service.Close())
+		inspector := asynq.NewInspector(redisOpt)
+		_ = inspector.DeleteQueue(queue+":"+string(tasks.QueueKnowledge), true)
+		_ = inspector.Close()
+	})
 	return service
 }
 
@@ -2001,9 +2052,9 @@ func (s *RouterSuite) knowledgeFiles(redisAddr string, base *metered.Knowledge, 
 	s.T().Cleanup(func() { s.Require().NoError(bucket.Close()) })
 	s.knowledgeBucket = bucket
 
-	n := redisDB.Add(1)
-	s.knowledgeRedis = asynq.RedisClientOpt{Addr: redisAddr, DB: int(n)%15 + 1}
-	prefix := fmt.Sprintf("knowledge-files-%d", n)
+	n := queueSeq.Add(1)
+	s.knowledgeRedis = asynq.RedisClientOpt{Addr: redisAddr}
+	prefix := fmt.Sprintf("knowledge-files-%s-%d", queueRun, n)
 	// The service uses Queue as a prefix and queues the reads on "<prefix>:knowledge-files", so the
 	// suite has to wait on that queue: a queue named only for the prefix never exists.
 	s.knowledgeQueue = prefix + ":" + string(tasks.QueueKnowledgeFiles)
@@ -2020,7 +2071,12 @@ func (s *RouterSuite) knowledgeFiles(redisAddr string, base *metered.Knowledge, 
 	})
 	s.Require().NoError(err)
 	s.Require().NoError(service.Start())
-	s.T().Cleanup(func() { s.Require().NoError(service.Close()) })
+	s.T().Cleanup(func() {
+		s.Require().NoError(service.Close())
+		inspector := asynq.NewInspector(s.knowledgeRedis)
+		_ = inspector.DeleteQueue(s.knowledgeQueue, true)
+		_ = inspector.Close()
+	})
 	return service
 }
 

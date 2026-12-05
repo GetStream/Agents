@@ -100,6 +100,19 @@ func (s *ConfigSuite) TestTheTestingFileWinsOverTheEnvironment() {
 	s.Contains(config.Postgres.DSN, "model_router_test")
 }
 
+func (s *ConfigSuite) TestTestingPortOverridesKeepTheTestDatabase() {
+	s.T().Setenv(EnvVar, Testing)
+	s.T().Setenv("ROUTER_POSTGRES_DSN", "postgres://prod.example:5432/model_router")
+	s.T().Setenv("ROUTER_TEST_POSTGRES_PORT", "45432")
+	s.T().Setenv("ROUTER_TEST_REDIS_PORT", "46379")
+
+	config, _, err := Load("")
+	s.Require().NoError(err)
+
+	s.Equal("postgres://postgres:postgres@localhost:45432/model_router_test?sslmode=disable", config.Postgres.DSN)
+	s.Equal("localhost:46379", config.Redis.Addr)
+}
+
 func (s *ConfigSuite) TestAFileOfYourOwn() {
 	path := filepath.Join(s.T().TempDir(), "router.yaml")
 	s.Require().NoError(os.WriteFile(path, []byte(`

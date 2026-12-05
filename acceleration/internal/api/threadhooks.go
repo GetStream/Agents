@@ -92,7 +92,7 @@ func (s *Server) linkedThread(ctx context.Context, origin hookOrigin, channelID 
 // turn, on whichever router, opens the conversation again from the channel, with every reply
 // in it.
 func (s *Server) answerThread(ctx context.Context, origin hookOrigin, thread store.ChannelThread, event messageEvent) {
-	ctx, cancel := context.WithTimeout(ctx, askTimeout)
+	ctx, cancel := context.WithTimeout(ctx, s.askTimeout)
 	defer cancel()
 
 	// Stream may deliver one message.new more than once, and each would be another reply.
@@ -154,7 +154,7 @@ func (s *Server) AnswerQueued(ctx context.Context, thread store.ChannelThread, w
 	}
 	origin := hookOrigin{customer: thread.CustomerID, app: thread.StreamAppPK}
 	return func() {
-		turn, cancel := context.WithTimeout(context.WithoutCancel(ctx), askTimeout)
+		turn, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.askTimeout)
 		defer cancel()
 		s.answerClaimed(turn, origin, thread, event)
 	}, nil
@@ -196,7 +196,7 @@ func (s *Server) answerHosted(ctx context.Context, origin hookOrigin, cid, custo
 	if event.ChannelType != chatlog.ChannelType {
 		written = agent.WithWriter(attributed, event.Message.User.ID, conversation.AuthorName(event.Message.User.Name))
 	}
-	turn, cancelTurn := context.WithTimeout(written, askTimeout)
+	turn, cancelTurn := context.WithTimeout(written, s.askTimeout)
 	defer cancelTurn()
 
 	// A session a caller opened on the channel through the API answers there; otherwise this

@@ -810,7 +810,7 @@ func (s *DataMoveSuite) TestAnImportRefusedAtTheRoutersCapLeavesItsAppFree() {
 }
 
 func (s *DataMoveSuite) TestAnImportWhoseBodyStallsLetsGoOfItsPlace() {
-	s.withImportLineWait(2 * time.Second)
+	s.withImportLineWait(250 * time.Millisecond)
 	// A declared length is longer than what is sent, and small enough that net/http reads the
 	// rest of it before answering, so the answer needs the stalled read to stay bounded.
 	const chunked, declared = -1, 100
@@ -832,7 +832,7 @@ func (s *DataMoveSuite) TestAnImportWhoseBodyStallsLetsGoOfItsPlace() {
 		s.Run(stall.name, func() {
 			status, payload, took, _ := s.stalledImport(stall.sent, stall.length)
 
-			s.Less(took, 4*time.Second, "answered after one wait for the line, not two")
+			s.Less(took, 2*time.Second, "answered after one wait for the line, not two")
 			s.Require().Equal(http.StatusGatewayTimeout, status, payload)
 			var failure ErrorResponse
 			s.Require().NoError(json.Unmarshal([]byte(payload), &failure))

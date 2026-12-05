@@ -39,6 +39,14 @@ Before any change to Go code or Go tests, read the file for what you change, by 
 - Do not start a fire-and-forget goroutine for work that an HTTP request, webhook or session callback triggers: the work is lost when the pod stops.
 - `async.md` says what to use instead, how to add a background task and how to test it.
 
+## Tests
+
+Full rules live in `.claude/skills/go-testing/SKILL.md` (`store.md`, `controllers.md`). Key pointers when adding a new test:
+
+- Store-backed integration tests: embed `storetest.SeededSuite` (preloaded immutable baseline `Org`/`App`/`Agent`/`User` guarded by Postgres triggers), `storetest.Suite` (empty dirty-tracked DB), or `storetest.ShardedSuite`, and run via `storetest.RunParallel` (`internal/store/storetest`).
+- HTTP integration tests in `internal/api`: embed `RouterSuite` and launch with `runSuite`.
+- Parallel safety (enforced by `internal/testenv/conventions_test.go`): stay on Redis DB `0` with `store.Redis.KeyPrefix` + prefix-scoped `UNLINK` (never `FLUSHDB`/`FLUSHALL`, bare `KEYS *`, or non-zero Redis DBs), keep `MaxIdleConns >= MaxOpenConns`, and never mutate `slog.SetDefault` or read `runtime.NumGoroutine` in parallel test files.
+
 ## Comments
 
 - A comment says why, once, in the fewest words. Do not narrate what the code does.

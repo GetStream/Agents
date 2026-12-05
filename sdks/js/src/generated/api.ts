@@ -5274,6 +5274,8 @@ export type components = {
             readonly required?: boolean;
             /** @description Whether code in the session's sandbox may call the connector's API with the binding's connection. The sandbox gets the env var the connector's sandbox block names, holding a placeholder that the sandbox's egress swaps for the credential only in a request to one of its hosts. Refused for a connector without a sandbox block, for a config that sets no sandbox, and for two sandbox bindings whose connectors name the same env var. Omitted is false. */
             readonly sandbox?: boolean;
+            /** @description The approved WhatsApp message templates the agent may send through this binding. The agent sends utility templates only: it cannot send a listed template of another category, such as marketing. Use it only on a binding of the whatsapp connector that names one connection, and only when that connection has a waba_id: the config is refused otherwise. Omitted, the agent sends no template. */
+            readonly templates?: readonly components["schemas"]["WhatsAppTemplate"][];
             /**
              * Format: int64
              * @description How long one tool call may take, in milliseconds. Omitted, the session's default applies.
@@ -6543,7 +6545,7 @@ export type components = {
             readonly auth_scheme?: string;
             /** @description A built-in, such as slack, or one of the app's own. */
             readonly connector_id: string;
-            /** @description Values for the connector's inputs, such as a region. One without a default is required, and each must match the connector's enum or pattern. */
+            /** @description Values for the connector's inputs, such as a region. An input without a default is required, unless the connector marks it optional. Each value must match the input's enum or pattern. */
             readonly inputs?: {
                 readonly [key: string]: string;
             };
@@ -6850,11 +6852,13 @@ export type components = {
          */
         readonly ConnectorEventForward: "unhandled" | "all";
         readonly ConnectorInput: {
-            /** @description Used when the connection gives no value. An input without one is required. */
+            /** @description Used when the connection gives no value. An input without a default is required, unless optional is true. */
             readonly default?: string;
             /** @description The values it may take. Absent when a pattern decides. */
             readonly enum?: readonly string[] | null;
             readonly name: string;
+            /** @description If true, a connection can be created without this input. Such a connection has no value for it. */
+            readonly optional?: boolean;
             /** @description A regular expression the whole value must match. */
             readonly pattern?: string;
         };
@@ -12128,6 +12132,13 @@ export type components = {
             readonly phone_number?: string;
             /** @description sms or voice. */
             readonly verification_method?: string;
+        };
+        /** @description An approved WhatsApp message template, by its name and language. */
+        readonly WhatsAppTemplate: {
+            /** @description The language code of the template's approved translation, such as en_US. */
+            readonly language: string;
+            /** @description The name of the template in WhatsApp Manager, such as appointment_reminder. */
+            readonly name: string;
         };
         readonly WindowSpend: {
             readonly interval: components["schemas"]["LimitInterval"];

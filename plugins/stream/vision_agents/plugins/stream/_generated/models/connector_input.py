@@ -17,15 +17,19 @@ class ConnectorInput:
     """
     Attributes:
         name (str):
-        default (str | Unset): Used when the connection gives no value. An input without one is required.
+        default (str | Unset): Used when the connection gives no value. An input without a default is required, unless
+            optional is true.
         enum (list[str] | None | Unset): The values it may take. Absent when a pattern decides.
         pattern (str | Unset): A regular expression the whole value must match.
+        optional (bool | Unset): If true, a connection can be created without this input. Such a connection has no value
+            for it.
     """
 
     name: str
     default: str | Unset = UNSET
     enum: list[str] | None | Unset = UNSET
     pattern: str | Unset = UNSET
+    optional: bool | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -44,6 +48,8 @@ class ConnectorInput:
 
         pattern = self.pattern
 
+        optional = self.optional
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -57,6 +63,8 @@ class ConnectorInput:
             field_dict["enum"] = enum
         if pattern is not UNSET:
             field_dict["pattern"] = pattern
+        if optional is not UNSET:
+            field_dict["optional"] = optional
 
         return field_dict
 
@@ -86,11 +94,14 @@ class ConnectorInput:
 
         pattern = d.pop("pattern", UNSET)
 
+        optional = d.pop("optional", UNSET)
+
         connector_input = cls(
             name=name,
             default=default,
             enum=enum,
             pattern=pattern,
+            optional=optional,
         )
 
         connector_input.additional_properties = d

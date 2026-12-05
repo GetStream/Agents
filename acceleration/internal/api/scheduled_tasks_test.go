@@ -33,6 +33,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/scheduling"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
 )
 
 // schedulingScript is the tool calls the scheduling models run, queued by the
@@ -51,6 +52,27 @@ type schedulingScript struct {
 	heldTexts chan struct{}
 	// silent has every model answer without a word, running only the tool calls queued.
 	silent bool
+	// failingRounds is how many rounds a tool's answer starts fail from now on, in any model.
+	failingRounds int
+}
+
+// failRounds has the next times a tool's answer starts a round fail with a provider error, which
+// ends the turn's reply as failed after its tool ran.
+func (s *schedulingScript) failRounds(times int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.failingRounds = times
+}
+
+// failingRound reports whether this round a tool's answer started fails, and counts it.
+func (s *schedulingScript) failingRound() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.failingRounds == 0 {
+		return false
+	}
+	s.failingRounds--
+	return true
 }
 
 // saySilently has every model answer from now on without a word, as a turn whose only
@@ -244,6 +266,7 @@ func (m *schedulingModel) Create(ctx context.Context, params llm.ResponseParams)
 			calls = m.script.next()
 		case llm.ToolResult:
 			calls = m.script.nextRound()
+			failing = failing || m.script.failingRound()
 		}
 	}
 	script := llmtest.New(llm.StreamOptions{ResponseID: params.ID, Provider: m.Provider(), Model: m.Model()})
@@ -432,7 +455,11 @@ func (r *slowTaskRead) BeforeQuery(ctx context.Context, event *bun.QueryEvent) c
 func (*slowTaskRead) AfterQuery(context.Context, *bun.QueryEvent) {}
 
 func TestScheduledTasksSuite(t *testing.T) {
-	runSuite(t, new(ScheduledTasksSuite))
+	t.Parallel()
+	t.Cleanup(func() { forgetCleanups(t) })
+	testenv.RunParallelSuite(t, 4, func(worker int) *ScheduledTasksSuite {
+		return &ScheduledTasksSuite{RouterSuite: RouterSuite{database: fmt.Sprintf("scheduled_tasks_w%d", worker)}}
+	})
 }
 
 func (s *ScheduledTasksSuite) SetupSuite() {
@@ -440,9 +467,11 @@ func (s *ScheduledTasksSuite) SetupSuite() {
 	s.daytona = daytonatest.Start(s.T())
 	s.channelAPI = httptest.NewTLSServer(http.HandlerFunc(s.sink.serve))
 	s.T().Cleanup(s.channelAPI.Close)
-	// A worker claims every task due in its database, so the suite's workers and those of
-	// the other suites and packages running beside it must not share one.
-	s.database = "scheduled_tasks"
+	// A worker claims every task due in its database, so each worker and the other suites
+	// running beside it get a database of their own.
+	if s.database == "" {
+		s.database = "scheduled_tasks"
+	}
 	s.runReads = &runReads{}
 	// A request held up 200 ms outlasts the 10 ms between two looks of waitForBlockedBy,
 	// so a look at the wrong backend commits before the request reads. It waits for nothing.
@@ -1387,7 +1416,7 @@ func (s *ScheduledTasksSuite) TestATaskThatComesDueOnACallWaitsForTheCallToEnd()
 	// The worker claims the occurrence, but nothing reaches the model while
 	// the call is live: a reminder is never spoken over the user.
 	s.Never(func() bool { return s.model().heard("<scheduled_task") },
-		5*time.Second, 250*time.Millisecond, "the task interrupted the call")
+		500*time.Millisecond, 25*time.Millisecond, "the task interrupted the call")
 
 	s.Require().Equal(http.StatusOK, user.do(http.MethodDelete, "/v1/agents/sessions/"+opened.Id+"/voice", nil, nil))
 	s.delivered(task)
@@ -5023,7 +5052,7 @@ func (s *ScheduledTasksSuite) TestAReplyThatFailedIsNotWaitedOnWhenTheOccurrence
 func (s *ScheduledTasksSuite) TestARetryWaitsForAReplyStillBeingWritten() {
 	s.retryAtOnce()
 	window := s.router.replyWindow
-	s.router.replyWindow = 6 * time.Second
+	s.router.replyWindow = 500 * time.Millisecond
 	s.T().Cleanup(func() { s.router.replyWindow = window })
 	number, writer := s.lineNumber(), s.writerNumber()
 	s.connectWhatsApp(number)

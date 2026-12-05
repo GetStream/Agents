@@ -2698,6 +2698,7 @@ func (s *Store) PruneDataChanges(ctx context.Context, retention time.Duration) (
 	// how far the pruning got.
 	var removed int64
 	for {
+		limit := s.currentWriteBatch()
 		var batch int64
 		err = s.global.QueryRowContext(ctx, `
 WITH pruned AS (
@@ -2713,12 +2714,12 @@ WITH pruned AS (
   WHERE c.customer_id = p.customer_id AND c.pruned_through < p.seq
 )
 SELECT count(*) FROM pruned`,
-			retention.Seconds(), mark, retention.Seconds(), writeBatch).Scan(&batch)
+			retention.Seconds(), mark, retention.Seconds(), limit).Scan(&batch)
 		if err != nil {
 			return removed, fmt.Errorf("store: prune data changes: %w", err)
 		}
 		removed += batch
-		if batch < int64(writeBatch) {
+		if batch < int64(limit) {
 			return removed, nil
 		}
 	}

@@ -425,6 +425,7 @@ type Server struct {
 	importLineWait   time.Duration
 	forwardTimeout   time.Duration
 	exportWait       time.Duration
+	askTimeout       time.Duration
 	// healthcheckEvery is how often a session socket that asked for healthchecks is sent one.
 	// relayRefreshEvery is how often a relayed socket pings its client and refreshes its holder,
 	// and relayQuietWait how long the holder may leave a refresh unanswered before the socket is
@@ -681,6 +682,7 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 		importLineWait:     importLineWait,
 		forwardTimeout:     forwardTimeout,
 		exportWait:         exportWait,
+		askTimeout:         askTimeout,
 		healthcheckEvery:   healthcheckEvery,
 		relayRefreshEvery:  pingEvery,
 		relayQuietWait:     pongWait,

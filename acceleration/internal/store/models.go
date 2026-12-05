@@ -122,6 +122,24 @@ type ConnectorBinding struct {
 	// were given and gave back: options.RetentionNone, a duration, or empty for as long as the
 	// session. The app's and the organization's policies can shorten it.
 	OutputRetention options.Retention `json:"output_retention,omitempty"`
+	// Templates are the approved WhatsApp message templates the agent may send through a
+	// binding of the whatsapp connector. The agent sends utility templates only: a listed template
+	// of another category, such as marketing, is stored here and refused when the agent tries to
+	// send it. The field is JSON inside agent_configs.connectors, so an older router drops it and
+	// the binding allows no template.
+	Templates []WhatsAppTemplate `json:"templates,omitempty"`
+}
+
+// WhatsAppConnector is the id of the built-in WhatsApp connector
+// (internal/connectors/providers/whatsapp.yaml). Only its bindings can have templates, since
+// Meta's message templates exist on WhatsApp alone.
+const WhatsAppConnector = "whatsapp"
+
+// WhatsAppTemplate is one approved WhatsApp message template, named as Meta names it: the
+// template's name and the language code of one of its translations.
+type WhatsAppTemplate struct {
+	Name     string `json:"name"`
+	Language string `json:"language"`
 }
 
 // The ways a tool is offered. Full sends its whole description and input schema from the
