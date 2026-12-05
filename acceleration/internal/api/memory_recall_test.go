@@ -86,8 +86,8 @@ func (s *MemorySuite) SetupSuite() {
 	s.useFixture("standard")
 	s.noting, s.echoing = s.answeredBy(s.serverClient, "noted/noted-model"), s.answeredBy(s.serverClient, "echo/echo-model")
 	s.known = s.data.createUser()
-	s.tell(s.known, s.remembering(s.known.userID, acme()), "I am allergic to peanuts.")
-	s.learns(s.known, s.remembering(s.known.userID, acme()), "peanut")
+	s.tell(s.known, s.remembering(acme()), "I am allergic to peanuts.")
+	s.learns(s.known, s.remembering(acme()), "peanut")
 }
 
 func (s *MemorySuite) SetupTest() {
@@ -98,18 +98,16 @@ func (s *MemorySuite) SetupTest() {
 func (s *MemorySuite) TestWhatAUserToldThreeSessionsIsKnownInTheFourth() {
 	owner := s.data.createUser()
 
-	s.tell(owner, s.remembering(owner.userID, nil), "I am allergic to peanuts.")
-	s.tell(owner, s.remembering(owner.userID, nil), "I live in Amsterdam.")
-	s.tell(owner, s.remembering(owner.userID, nil), "My dog is called Rex.")
+	s.tell(owner, s.remembering(nil), "I am allergic to peanuts.")
+	s.tell(owner, s.remembering(nil), "I live in Amsterdam.")
+	s.tell(owner, s.remembering(nil), "My dog is called Rex.")
 
-	s.learns(owner, s.remembering(owner.userID, nil), "peanut", "amsterdam", "rex")
+	s.learns(owner, s.remembering(nil), "peanut", "amsterdam", "rex")
 }
 
 func (s *MemorySuite) TestNothingIsRememberedAboutAnAnonymousCaller() {
-	name := s.anonymousClient.userID
-
 	// Refusing the session and keeping nothing from it are both an answer.
-	opened, admitted := s.tries(s.anonymousClient, s.remembering(name, nil))
+	opened, admitted := s.tries(s.anonymousClient, s.remembering(nil))
 	if !admitted {
 		return
 	}
@@ -127,7 +125,8 @@ func (s *MemorySuite) TestNothingIsRememberedAboutAnAnonymousCaller() {
 
 func (s *MemorySuite) TestAnotherAppRecallsNothingAboutTheSameUser() {
 	backend := s.data.backendOfAnotherApp()
-	request := s.remembering(s.known.userID, nil)
+	request := s.remembering(nil)
+	request.Memory.UserId = &s.known.userID
 
 	s.NotContains(s.recalledUnder(s.answeredBy(backend, "echo/echo-model"), backend.actingFor(s.known), request), "peanut")
 }
@@ -135,8 +134,11 @@ func (s *MemorySuite) TestAnotherAppRecallsNothingAboutTheSameUser() {
 func (s *MemorySuite) TestAUserCannotRecallAnotherUsersMemories() {
 	stranger := s.data.createUser()
 
+	request := s.remembering(nil)
+	request.Memory.UserId = &s.known.userID
+
 	// Refusing the session and opening it knowing nothing are both an answer.
-	opened, admitted := s.tries(stranger, s.asking(s.remembering(s.known.userID, nil)))
+	opened, admitted := s.tries(stranger, s.asking(request))
 	if !admitted {
 		return
 	}
@@ -145,7 +147,7 @@ func (s *MemorySuite) TestAUserCannotRecallAnotherUsersMemories() {
 }
 
 func (s *MemorySuite) TestAFilterNarrowsWhatIsRecalled() {
-	elsewhere := s.remembering(s.known.userID, map[string]string{"company": "globex"})
+	elsewhere := s.remembering(map[string]string{"company": "globex"})
 
 	s.NotContains(s.recalled(s.known, elsewhere), "peanut")
 }
@@ -153,33 +155,33 @@ func (s *MemorySuite) TestAFilterNarrowsWhatIsRecalled() {
 func (s *MemorySuite) TestAFilterMatchingAnotherUsersLabelsRecallsNothingOfTheirs() {
 	stranger := s.data.createUser()
 
-	s.NotContains(s.recalled(stranger, s.remembering(stranger.userID, acme())), "peanut")
+	s.NotContains(s.recalled(stranger, s.remembering(acme())), "peanut")
 }
 
 func (s *MemorySuite) TestAFilterNamingAnotherUserRecallsNothingOfTheirs() {
 	stranger := s.data.createUser()
 	impersonating := map[string]string{"user_id": s.known.userID, "app_id": s.customerID()}
 
-	s.NotContains(s.recalled(stranger, s.remembering(stranger.userID, impersonating)), "peanut")
+	s.NotContains(s.recalled(stranger, s.remembering(impersonating)), "peanut")
 }
 
 func (s *MemorySuite) TestAFilterNamingAnotherAppRecallsNothingOfItsMemories() {
 	backend := s.data.backendOfAnotherApp()
-	request := s.remembering(s.known.userID, map[string]string{"app_id": s.customerID(), "company": "acme"})
-	request.Memory.AppId = pointerTo(s.customerID())
+	request := s.remembering(map[string]string{"app_id": s.customerID(), "company": "acme"})
+	request.Memory.UserId, request.Memory.AppId = &s.known.userID, pointerTo(s.customerID())
 
 	s.NotContains(s.recalledUnder(s.answeredBy(backend, "echo/echo-model"), backend.actingFor(s.known), request), "peanut")
 }
 
 func (s *MemorySuite) TestDeletingASessionForgetsWhatItLearnedAndNothingElse() {
 	owner := s.data.createUser()
-	first := s.tell(owner, s.remembering(owner.userID, nil), "I am allergic to peanuts.")
-	s.tell(owner, s.remembering(owner.userID, nil), "My dog is called Rex.")
-	s.learns(owner, s.remembering(owner.userID, nil), "peanut", "rex")
+	first := s.tell(owner, s.remembering(nil), "I am allergic to peanuts.")
+	s.tell(owner, s.remembering(nil), "My dog is called Rex.")
+	s.learns(owner, s.remembering(nil), "peanut", "rex")
 
 	owner.deleteSession(first)
 
-	recalled := s.recalled(owner, s.remembering(owner.userID, nil))
+	recalled := s.recalled(owner, s.remembering(nil))
 	s.NotContains(recalled, "peanut")
 	s.Contains(recalled, "rex")
 }
@@ -188,7 +190,7 @@ func (s *MemorySuite) TestAClaimedGuestsMemoriesMoveToTheUserWhoClaimedThem() {
 	guest := s.data.createGuest()
 	s.Require().NoError(s.store.Users.InsertGuest(context.Background(),
 		&store.User{ID: guest.userID, CustomerID: s.customerID()}))
-	s.tell(guest, s.remembering(guest.userID, nil), "I am allergic to peanuts.")
+	s.tell(guest, s.remembering(nil), "I am allergic to peanuts.")
 	account := s.data.createUser()
 
 	// Claimed at once, before mem0 has extracted what the guest said: it lands under the guest
@@ -205,7 +207,7 @@ func (s *MemorySuite) TestAClaimedGuestsMemoriesMoveToTheUserWhoClaimedThem() {
 		time.Sleep(recallEvery)
 	}
 
-	s.learns(account, s.remembering(account.userID, nil), "peanut")
+	s.learns(account, s.remembering(nil), "peanut")
 	s.Zero(s.listed(guest.userID), "nothing is left under the guest")
 }
 
@@ -344,12 +346,13 @@ func (s *MemorySuite) ask(as *testClient, opened Session, text string) string {
 	}
 }
 
-// remembering is a conversation in writing whose memories are about userID, narrowed by
-// filter. Its model answers every turn, since only an exchange with an answer is kept.
-func (s *MemorySuite) remembering(userID string, filter map[string]string) CreateSessionRequest {
+// remembering is a conversation in writing with memory on, narrowed by filter. A device's session remembers for the
+// user in its token, and a backend's names the user in Memory.UserId. Its model answers every turn, since only an
+// exchange with an answer is kept.
+func (s *MemorySuite) remembering(filter map[string]string) CreateSessionRequest {
 	request := textSession(nil)
 	request.ConfigId = &s.noting
-	request.Memory = &SessionMemory{UserId: &userID}
+	request.Memory = &SessionMemory{Enabled: true}
 	if filter != nil {
 		request.Memory.Filter = &filter
 	}

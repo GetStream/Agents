@@ -63,7 +63,9 @@ func (s *SpecSuite) TestEveryFieldOfTheRequestReachesTheSession() {
 		Languages: &[]string{"nl"}, Keyterms: &[]string{"Stream"},
 		ConnectorBindings: &[]payload.SessionConnectorBinding{{Name: "crm", ConnectionId: "connection"}},
 		ReturnUrl:         new("https://example.com/back"), Tags: &map[string]string{"cost": "x"},
-		Memory: &payload.SessionMemory{UserId: new("remembered"), AppId: new("deployment"), Filter: &map[string]string{"k": "v"}},
+		Memory: &payload.SessionMemory{
+			Enabled: true, UserId: new("remembered"), AppId: new("deployment"), Filter: &map[string]string{"k": "v"},
+		},
 		Phone: &payload.SessionPhone{Number: "+1", Vendor: new("telnyx"), VendorCallId: new("leg"), Voicemail: &payload.SessionVoicemail{
 			Action: payload.VoicemailActionLeaveMessage, Message: new("call back"),
 		}},
@@ -239,11 +241,11 @@ func (s *SpecSuite) memoryOf(ctx context.Context, memory *payload.SessionMemory)
 	return spec.Memory
 }
 
-// A device's memory is its own whether it names itself or nobody, and what else it sends about memory is kept.
+// A device's memory is the user's in its token, and what else it sends about memory is kept.
 func (s *SpecSuite) TestADeviceRemembersUnderTheUserOfItsToken() {
 	for _, kind := range []auth.Kind{auth.KindAuthenticated, auth.KindGuest} {
 		for _, sent := range []*payload.SessionMemory{
-			{}, {UserId: new("alice")}, {UserId: new("")}, {AppId: new("web"), Filter: &map[string]string{"team": "a"}},
+			{Enabled: true}, {Enabled: true, AppId: new("web"), Filter: &map[string]string{"team": "a"}},
 		} {
 			memory := s.memoryOf(device(kind, "alice"), sent)
 
@@ -253,10 +255,16 @@ func (s *SpecSuite) TestADeviceRemembersUnderTheUserOfItsToken() {
 	}
 }
 
+// A device that turns memory off gets none, whatever else it sends about memory.
+func (s *SpecSuite) TestADeviceWithMemoryOffRemembersNothing() {
+	s.Zero(s.memoryOf(device(auth.KindAuthenticated, "alice"),
+		&payload.SessionMemory{AppId: new("web"), Filter: &map[string]string{"team": "a"}}))
+}
+
 // A user id Stream keeps for itself is refused as memory.user_id, so the same id taken from a token owns no memories.
 func (s *SpecSuite) TestADeviceGoingByAReservedUserIdRemembersNothing() {
 	for _, kind := range []auth.Kind{auth.KindAuthenticated, auth.KindGuest} {
-		s.Empty(s.memoryOf(device(kind, "!anon"), &payload.SessionMemory{}).UserID, kind)
+		s.Empty(s.memoryOf(device(kind, "!anon"), &payload.SessionMemory{Enabled: true}).UserID, kind)
 	}
 }
 
@@ -267,16 +275,17 @@ func (s *SpecSuite) TestADeviceThatSendsNoMemoryRemembersNothing() {
 
 // An anonymous caller's name is a claim nobody checked, so memories kept under it could be anybody's.
 func (s *SpecSuite) TestAnAnonymousCallerRemembersNothing() {
-	s.Empty(s.memoryOf(device(auth.KindAnonymous, "bob"), &payload.SessionMemory{}).UserID)
+	s.Empty(s.memoryOf(device(auth.KindAnonymous, "bob"), &payload.SessionMemory{Enabled: true}).UserID)
 }
 
-// A backend names whose memories a session reads, and acting for a user does not change that.
+// A backend names whose memories a session reads, and acting for a user does not change that. With enabled false
+// there is no memory, whoever the backend names.
 func (s *SpecSuite) TestABackendRemembersUnderTheUserItNames() {
 	backend := reqctx.WithServerSide(context.Background(), true)
 	actingForAlice := routing.WithCaller(backend, routing.Caller{UserID: "alice", ServerSide: true})
 
 	for name, ctx := range map[string]context.Context{"for itself": backend, "for alice": actingForAlice} {
-		s.Equal("bob", s.memoryOf(ctx, &payload.SessionMemory{UserId: new("bob")}).UserID, name)
-		s.Empty(s.memoryOf(ctx, &payload.SessionMemory{}).UserID, name)
+		s.Equal("bob", s.memoryOf(ctx, &payload.SessionMemory{Enabled: true, UserId: new("bob")}).UserID, name)
+		s.Zero(s.memoryOf(ctx, &payload.SessionMemory{UserId: new("bob")}), name)
 	}
 }
