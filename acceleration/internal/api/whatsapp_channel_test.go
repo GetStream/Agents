@@ -1081,6 +1081,43 @@ func (s *WhatsAppChannelSuite) TestAStopTapRetriedAfterStartRecordsNothing() {
 	s.Zero(s.liveOptOuts("+" + person))
 }
 
+// The claim is of the tap's message id, not of the person: a person who tapped stop, typed START and tapped stop again
+// (a new tap, so a new message id) asked to stop again. Defect caught: a claim keyed by the sender, or by anything but
+// the message, swallows the second tap and leaves the person getting messages after they asked to stop.
+func (s *WhatsAppChannelSuite) TestASecondStopTapAfterStartOptsThePersonOutAgain() {
+	person, _ := s.wroteADayAgo(s.unit)
+	s.Require().Equal(http.StatusOK, s.deliver(s.delivery(s.unit, s.tap(person, "PROMO_OPT_OUT", "Stop promotions"))))
+	s.Require().Equal(1, s.liveOptOuts("+"+person))
+	s.startAgain(person)
+
+	s.Require().Equal(http.StatusOK, s.deliver(s.delivery(s.unit, s.tap(person, "PROMO_OPT_OUT", "Stop promotions"))))
+
+	s.Equal(1, s.liveOptOuts("+"+person))
+}
+
+// Two customers can each connect the same number, and Meta delivers the same tap (the same message id) to each of
+// their apps. Defect caught: a claim kept without the customer swallows the second customer's tap, and that
+// customer's person keeps getting the agent's messages after they asked to stop.
+func (s *WhatsAppChannelSuite) TestTwoCustomersOnTheSameNumberEachRecordTheSameStopTap() {
+	person, _ := s.wroteADayAgo(s.unit)
+	firstUnit := s.unit
+	body := s.delivery(firstUnit, s.tap(person, "PROMO_OPT_OUT", "Stop promotions"))
+	s.Require().Equal(http.StatusOK, s.deliver(body))
+	s.Require().Equal(1, s.liveOptOuts("+"+person))
+
+	s.SetupTest()
+	var second Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned("whatsapp", "phone_number_id", firstUnit), &second))
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+second.ID+"/credentials",
+		map[string]any{"expected_revision": second.Revision, "values": map[string]string{bearer.SuppliedToken: s.token}}, &second))
+	s.config.Connectors[0].Connection.ConnectionID = second.ID
+	s.Require().NoError(s.store.AgentConfigs.Update(context.Background(), &s.config))
+
+	s.Require().Equal(http.StatusOK, s.deliver(body))
+
+	s.Equal(1, s.liveOptOuts("+"+person))
+}
+
 // startAgain has person type START on the test's line and waits until their opt-outs are lifted.
 func (s *WhatsAppChannelSuite) startAgain(person string) {
 	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "START")))
