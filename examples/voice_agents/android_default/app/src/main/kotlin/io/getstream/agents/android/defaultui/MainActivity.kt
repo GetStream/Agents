@@ -27,10 +27,9 @@ import io.getstream.agents.android.compose.SessionScreen
 import io.getstream.agents.android.compose.StreamAITheme
 import io.getstream.agents.android.compose.VoiceCaption
 import io.getstream.agents.android.compose.VoiceControls
-import io.getstream.agents.android.compose.VoicePhase
+import io.getstream.agents.android.compose.CallConnectionState
 import io.getstream.agents.android.compose.VoiceScreen
 import io.getstream.agents.android.compose.VoiceState
-import io.getstream.agents.android.compose.VoiceUIState
 import io.getstream.agents.android.compose.rememberAgentSessionState
 import io.getstream.agents.android.core.AgentTool
 import io.getstream.agents.android.core.SessionOptions
@@ -87,15 +86,13 @@ private fun DefaultAgentApp(
             AgentSessionState.preview(
                 messages = emptyList(),
                 voice = VoiceState.preview(
-                    initialState = VoiceUIState(
-                        phase = VoicePhase.Speaking,
-                        isCallJoined = true,
-                        caption = VoiceCaption(
-                            text = "Hi! I'm your Stream Agent running in offline preview mode.",
-                            isUser = false,
-                        ),
+                    phase = CallConnectionState.Speaking,
+                    isCallJoined = true,
+                    caption = VoiceCaption(
+                        text = "Hi! I'm your Stream Agent running in offline preview mode.",
+                        isUser = false,
                     ),
-                    initialAudioLevel = 0.55f,
+                    audioLevel = 0.55f,
                 ),
                 reply = ::demoOfflineReply,
             )
@@ -129,11 +126,10 @@ private fun DefaultAgentApp(
                     },
                 )
             },
-            controls = { ui, onStart ->
+            controls = { voiceState, onStart ->
                 VoiceControls(
-                    ui = ui,
+                    state = voiceState,
                     onStart = onStart,
-                    onToggleMute = state.voice::toggleMute,
                     onHangUp = leaveVoice,
                 )
             },

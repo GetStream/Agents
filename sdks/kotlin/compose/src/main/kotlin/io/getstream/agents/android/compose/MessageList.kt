@@ -379,18 +379,12 @@ internal fun DefaultUserMessage(params: UserMessageParams) {
 }
 
 /**
- * Default attachment renderer supporting audio notes ([AudioNoteBubble]), LRU-cached async
- * images, and compact Material 3 chips for video and generic files.
+ * Default attachment renderer supporting LRU-cached async images and compact Material 3 chips
+ * for audio, video, and generic files.
  */
 @Composable
 internal fun DefaultAttachmentView(params: AttachmentParams) {
     val attachment = params.attachment
-    val audioNote = remember(attachment) { attachment.toAudioNote() }
-    if (audioNote != null) {
-        AudioNoteBubble(note = audioNote, modifier = params.modifier)
-        return
-    }
-
     val isImage = attachment.kind == MessageAttachment.Kind.Image ||
         attachment.mimeType?.startsWith("image/") == true
     if (isImage) {

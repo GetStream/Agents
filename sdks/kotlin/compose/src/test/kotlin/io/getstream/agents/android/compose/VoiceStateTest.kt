@@ -20,7 +20,7 @@ class VoiceStateTest {
             latestTurnIsUser = false,
             awaitingVoiceForReply = false,
         )
-        assertEquals(VoicePhase.Speaking, speaking)
+        assertEquals(CallConnectionState.Speaking, speaking)
         assertEquals("Speaking", speaking.statusLabel())
 
         val working = resolveVoiceTargetPhase(
@@ -30,7 +30,7 @@ class VoiceStateTest {
             latestTurnIsUser = false,
             awaitingVoiceForReply = false,
         )
-        assertEquals(VoicePhase.Working(listOf("web_search", "calendar")), working)
+        assertEquals(CallConnectionState.Working(listOf("web_search", "calendar")), working)
         assertEquals("Working on web search and calendar", working.statusLabel())
 
         val listening = resolveVoiceTargetPhase(
@@ -40,7 +40,7 @@ class VoiceStateTest {
             latestTurnIsUser = false,
             awaitingVoiceForReply = false,
         )
-        assertEquals(VoicePhase.Listening, listening)
+        assertEquals(CallConnectionState.Listening, listening)
         assertEquals("Listening", listening.statusLabel())
     }
 
@@ -53,19 +53,19 @@ class VoiceStateTest {
 
     @Test
     fun previewStartsMutesAndHangsUp() {
-        val state = VoiceState.preview(initialState = VoiceUIState(phase = VoicePhase.Idle))
-        assertFalse(state.uiState.value.isActive)
+        val state = VoiceState.preview(phase = CallConnectionState.Idle)
+        assertFalse(state.isActive.value)
 
         state.start()
-        assertTrue(state.uiState.value.isActive)
-        assertEquals(VoicePhase.Listening, state.uiState.value.phase)
+        assertTrue(state.isActive.value)
+        assertEquals(CallConnectionState.Listening, state.phase.value)
 
         state.toggleMute()
-        assertTrue(state.uiState.value.isMuted)
+        assertTrue(state.isMuted.value)
 
         state.hangUp()
-        assertFalse(state.uiState.value.isActive)
-        assertEquals(VoicePhase.Idle, state.uiState.value.phase)
+        assertFalse(state.isActive.value)
+        assertEquals(CallConnectionState.Idle, state.phase.value)
     }
 
     @Test

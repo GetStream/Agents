@@ -59,7 +59,6 @@ import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.getstream.agents.android.compose.AgentSessionState
 import io.getstream.agents.android.compose.AssistantMessageParams
-import io.getstream.agents.android.compose.AudioNoteBubble
 import io.getstream.agents.android.compose.LocalShowToolCalls
 import io.getstream.agents.android.compose.MarkdownMessage
 import io.getstream.agents.android.compose.MessagePart
@@ -67,7 +66,6 @@ import io.getstream.agents.android.compose.ReplyActionsParams
 import io.getstream.agents.android.compose.SessionComponentFactory
 import io.getstream.agents.android.compose.SessionScreen
 import io.getstream.agents.android.compose.UserMessageParams
-import io.getstream.agents.android.compose.toAudioNote
 
 @Immutable
 private data class StarterCard(
@@ -112,7 +110,7 @@ private val LixStarters = listOf(
  * (Speaking to LIX chat bubbles + playable audio note + fanned visuals + pill composer) using
  * a single [SessionScreen]:
  * - `topBar = { hasMessages -> ... }` adapts automatically with zero manual flow unwrapping
- * - `LixComponentFactory` renders [AudioNoteBubble] for typed audio-note attachments and
+ * - `LixComponentFactory` renders [LixAudioNoteBubble] for typed audio-note attachments and
  *   customizes reply actions via [SessionComponentFactory.ReplyActions]
  */
 @Composable
@@ -145,7 +143,7 @@ fun LixChatScreen(
             emptyContent = {
                 LixWelcomeContent(
                     userName = userName,
-                    onStarterClick = { state.send(it.prompt) },
+                    onStarterClick = { state.createResponse(it.prompt) },
                 )
             },
             messageInput = {
@@ -368,7 +366,7 @@ private fun LixWelcomeProComposer(
                                     val text = draft.trim()
                                     if (text.isNotEmpty()) {
                                         draft = ""
-                                        state.send(text)
+                                        state.createResponse(text)
                                     }
                                 },
                                 onStop = state::stop,
@@ -447,7 +445,7 @@ private fun LixChatPillComposer(
                     val text = draft.trim()
                     if (text.isNotEmpty()) {
                         draft = ""
-                        state.send(text)
+                        state.createResponse(text)
                     }
                 },
                 onStop = state::stop,
@@ -484,7 +482,7 @@ private fun LixSendOrStopButton(
  * Customizes [SessionScreen]'s message bubbles and reply actions to match Screen 3 of LIX:
  * - Assistant messages: small purple-pink orb avatar + white rounded card + fanned visual deck
  * - Reply actions: renders LIX's `Regenerate | 👍 | 👎` row via [SessionComponentFactory.ReplyActions]
- * - User messages: renders SDK [AudioNoteBubble] for audio-note attachments, or black text pill
+ * - User messages: renders [LixAudioNoteBubble] for audio-note attachments, or black text pill
  */
 private object LixComponentFactory : SessionComponentFactory {
     @Composable
@@ -577,7 +575,7 @@ private object LixComponentFactory : SessionComponentFactory {
     override fun UserMessage(params: UserMessageParams) {
         val message = params.message
         val audioNote = remember(message.attachments) {
-            message.attachments.firstNotNullOfOrNull { it.toAudioNote() }
+            message.attachments.firstNotNullOfOrNull { it.toLixAudioNote() }
         }
         Row(
             modifier = params.modifier
@@ -586,7 +584,7 @@ private object LixComponentFactory : SessionComponentFactory {
             horizontalArrangement = Arrangement.End,
         ) {
             if (audioNote != null) {
-                AudioNoteBubble(
+                LixAudioNoteBubble(
                     note = audioNote,
                     containerColor = LixColors.Ink,
                     contentColor = LixColors.White,

@@ -219,7 +219,7 @@ public fun MessageInput(
         if (isListening) stopDictation()
         draft = ""
         attachedUris = emptyList()
-        state.send(textToSend, attachmentsToSend)
+        state.createResponse(textToSend, attachmentsToSend)
     }
 
     val outlineColor = MaterialTheme.colorScheme.outlineVariant

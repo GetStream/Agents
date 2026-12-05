@@ -36,7 +36,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 
-/** Internal visual animation bucket mapped from [VoicePhase]. */
+/** Internal visual animation bucket mapped from [CallConnectionState]. */
 @Immutable
 private enum class VoiceVisualState {
     Idle,
@@ -46,12 +46,12 @@ private enum class VoiceVisualState {
     Speaking,
 }
 
-private fun VoicePhase.toVisualState(): VoiceVisualState = when (this) {
-    VoicePhase.Idle, VoicePhase.Ready, VoicePhase.Failed -> VoiceVisualState.Idle
-    VoicePhase.Connecting -> VoiceVisualState.Connecting
-    VoicePhase.Listening -> VoiceVisualState.Listening
-    VoicePhase.Thinking, is VoicePhase.Working -> VoiceVisualState.Thinking
-    VoicePhase.Speaking -> VoiceVisualState.Speaking
+private fun CallConnectionState.toVisualState(): VoiceVisualState = when (this) {
+    CallConnectionState.Idle, CallConnectionState.Ready, CallConnectionState.Failed -> VoiceVisualState.Idle
+    CallConnectionState.Connecting -> VoiceVisualState.Connecting
+    CallConnectionState.Listening -> VoiceVisualState.Listening
+    CallConnectionState.Thinking, is CallConnectionState.Working -> VoiceVisualState.Thinking
+    CallConnectionState.Speaking -> VoiceVisualState.Speaking
 }
 
 /** Default color palettes and tuning constants for [VoiceGlow] and [VoiceWave]. */
@@ -77,7 +77,7 @@ public object VoiceVisualizationDefaults {
  */
 @Composable
 public fun VoiceGlow(
-    phase: VoicePhase,
+    phase: CallConnectionState,
     audioLevel: () -> Float?,
     modifier: Modifier = Modifier,
     colors: List<Color> = VoiceVisualizationDefaults.colors(),
@@ -131,13 +131,13 @@ public fun VoiceGlow(
 /**
  * Audio-reactive flowing wave and multi-bar visualization.
  *
- * Animates gently during [VoicePhase.Idle], [VoicePhase.Connecting], and
- * [VoicePhase.Thinking], and responds dynamically to [audioLevel] during
- * [VoicePhase.Listening] and [VoicePhase.Speaking] with zero per-frame recompositions.
+ * Animates gently during [CallConnectionState.Idle], [CallConnectionState.Connecting], and
+ * [CallConnectionState.Thinking], and responds dynamically to [audioLevel] during
+ * [CallConnectionState.Listening] and [CallConnectionState.Speaking] with zero per-frame recompositions.
  */
 @Composable
 public fun VoiceWave(
-    phase: VoicePhase,
+    phase: CallConnectionState,
     audioLevel: () -> Float?,
     modifier: Modifier = Modifier,
     colors: List<Color> = VoiceVisualizationDefaults.colors(),

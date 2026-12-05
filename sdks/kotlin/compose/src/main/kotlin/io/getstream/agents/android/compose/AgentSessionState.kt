@@ -74,7 +74,6 @@ public class AgentSessionState internal constructor(
     /** Voice state bound to this session's call so text and voice share one conversation. */
     public val voice: VoiceState,
     private val sendAction: (String, List<Uri>) -> Unit,
-    private val sendAudioNoteAction: (AudioNote, String) -> Unit,
     private val stopAction: () -> Unit,
     private val retryAction: () -> Unit,
     private val clearErrorAction: () -> Unit,
@@ -84,16 +83,11 @@ public class AgentSessionState internal constructor(
     private val declineToolAuthAction: (String) -> Unit,
     private val closeAction: () -> Unit,
 ) {
-    /** Sends [text] and optional local [attachments] (photos and/or audio note) to the agent. */
-    public fun send(text: String, attachments: List<Uri> = emptyList()) {
+    /** Creates an agent response for [text] and optional local [attachments] (photos and/or audio). */
+    public fun createResponse(text: String, attachments: List<Uri> = emptyList()) {
         val trimmed = text.trim()
         if (trimmed.isEmpty() && attachments.isEmpty()) return
         sendAction(trimmed, attachments)
-    }
-
-    /** Sends a recorded [note] (voice note) to the agent, optionally accompanied by [text]. */
-    public fun sendAudioNote(note: AudioNote, text: String = "") {
-        sendAudioNoteAction(note, text.trim())
     }
 
     /** Interrupts the response currently streaming (`session.interrupt()`). */
@@ -180,7 +174,6 @@ public class AgentSessionState internal constructor(
             voice: VoiceState = VoiceState.preview(),
             reply: (suspend (String) -> String)? = ::defaultPreviewReply,
             onSend: (String) -> Unit = {},
-            onSendAudioNote: (AudioNote) -> Unit = {},
             onStop: () -> Unit = {},
             onRetry: () -> Unit = {},
         ): AgentSessionState {
@@ -191,7 +184,6 @@ public class AgentSessionState internal constructor(
                 initialStatus = status,
                 reply = reply,
                 onSend = onSend,
-                onSendAudioNote = onSendAudioNote,
                 onStop = onStop,
             )
             val hasMessages = engine.messages
@@ -208,7 +200,6 @@ public class AgentSessionState internal constructor(
                 session = MutableStateFlow<AgentSession?>(null).asStateFlow(),
                 voice = voice,
                 sendAction = engine.send,
-                sendAudioNoteAction = engine.sendAudioNote,
                 stopAction = engine.stop,
                 retryAction = {
                     onRetry()
@@ -414,10 +405,6 @@ private class LiveSessionController(
         engineFlow.value?.send?.invoke(text, attachments)
     }
 
-    fun sendAudioNote(note: AudioNote, text: String) {
-        engineFlow.value?.sendAudioNote?.invoke(note, text)
-    }
-
     fun stop() {
         engineFlow.value?.stop?.invoke()
     }
@@ -483,7 +470,6 @@ private class LiveSessionController(
         session = sessionFlow.asStateFlow(),
         voice = voice,
         sendAction = ::send,
-        sendAudioNoteAction = ::sendAudioNote,
         stopAction = ::stop,
         retryAction = ::retry,
         clearErrorAction = ::clearError,

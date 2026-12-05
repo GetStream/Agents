@@ -7,7 +7,6 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
-import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -26,7 +25,7 @@ class AgentSessionStateTest {
         val firstFailure = assertIs<SessionConnectionState.Failed>(state.connection.value)
         assertEquals("Network unavailable #1", firstFailure.message)
         assertFalse(state.hasMessages.value)
-        assertFalse(state.voice.uiState.value.isActive)
+        assertFalse(state.voice.isActive.value)
 
         state.retry()
         testScheduler.runCurrent()
@@ -36,7 +35,7 @@ class AgentSessionStateTest {
     }
 
     @Test
-    fun blankSendIsIgnored() = runTest {
+    fun blankCreateResponseIsIgnored() = runTest {
         var sentCount = 0
         val state = AgentSessionState(
             connection = MutableStateFlow<SessionConnectionState>(SessionConnectionState.Ready),
@@ -47,9 +46,8 @@ class AgentSessionStateTest {
             isOffline = MutableStateFlow(false),
             activeToolCalls = MutableStateFlow(emptyList()),
             session = MutableStateFlow(null),
-            voice = VoiceState.preview(initialState = VoiceUIState(phase = VoicePhase.Idle)),
+            voice = VoiceState.preview(phase = CallConnectionState.Idle),
             sendAction = { _, _ -> sentCount += 1 },
-            sendAudioNoteAction = { _, _ -> },
             stopAction = {},
             retryAction = {},
             clearErrorAction = {},
@@ -60,32 +58,16 @@ class AgentSessionStateTest {
             closeAction = {},
         )
 
-        state.send("   ")
+        state.createResponse("   ")
         assertEquals(0, sentCount)
 
-        state.send("  Hello agent  ")
+        state.createResponse("  Hello agent  ")
         assertEquals(1, sentCount)
     }
 
     @Test
-    fun audioNoteAttachmentRoundTripsMetadata() {
-        val original = AudioNote(
-            durationMs = 5_200L,
-            waveform = listOf(0.2f, 0.8f, 0.5f),
-            mimeType = "audio/mp4",
-        )
-        val attachment = original.toAttachment(name = "memo.m4a")
-        val decoded = attachment.toAudioNote()
-
-        assertNotNull(decoded)
-        assertEquals(5_200L, decoded.durationMs)
-        assertEquals(listOf(0.2f, 0.8f, 0.5f), decoded.waveform)
-        assertEquals("audio/mp4", decoded.mimeType)
-    }
-
-    @Test
     fun voiceStateOnSessionStartsAndHangsUp() {
-        val voice = VoiceState.preview(initialState = VoiceUIState(phase = VoicePhase.Idle))
+        val voice = VoiceState.preview(phase = CallConnectionState.Idle)
         val state = AgentSessionState(
             connection = MutableStateFlow<SessionConnectionState>(SessionConnectionState.Ready),
             messages = MutableStateFlow(emptyList()),
@@ -97,7 +79,6 @@ class AgentSessionStateTest {
             session = MutableStateFlow(null),
             voice = voice,
             sendAction = { _, _ -> },
-            sendAudioNoteAction = { _, _ -> },
             stopAction = {},
             retryAction = {},
             clearErrorAction = {},
@@ -108,10 +89,10 @@ class AgentSessionStateTest {
             closeAction = {},
         )
 
-        assertFalse(state.voice.uiState.value.isActive)
+        assertFalse(state.voice.isActive.value)
         state.voice.start()
-        assertTrue(state.voice.uiState.value.isActive)
+        assertTrue(state.voice.isActive.value)
         state.voice.hangUp()
-        assertFalse(state.voice.uiState.value.isActive)
+        assertFalse(state.voice.isActive.value)
     }
 }

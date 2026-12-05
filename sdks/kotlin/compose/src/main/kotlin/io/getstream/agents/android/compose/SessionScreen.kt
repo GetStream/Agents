@@ -32,7 +32,7 @@ import kotlinx.coroutines.flow.map
 
 /**
  * Drop-in, edge-to-edge AI chat screen backed by [AgentSessionState], [MessageList], [Suggestions],
- * [AudioNoteBubble], and [MessageInput].
+ * and [MessageInput].
  *
  * Handles connection loading/retry states, `WindowInsets.safeDrawing`, `imePadding()`, and
  * `navigationBarsPadding()` out of the box, passes `hasMessages` to [topBar], and exposes slot
@@ -100,7 +100,7 @@ public fun SessionScreen(
                         ) {
                             if (suggestions.isNotEmpty() && !hasMessages) {
                                 val onSuggestionClick = remember(state) {
-                                    { text: String -> state.send(text) }
+                                    { text: String -> state.createResponse(text) }
                                 }
                                 Suggestions(
                                     suggestions = suggestions,
@@ -222,8 +222,9 @@ private fun PendingThinkingToolCalls(state: AgentSessionState) {
     }
 
     if (pendingThinkingToolCalls.isNotEmpty()) {
-        ThinkingToolCalls(
+        ToolCallsPanel(
             toolCalls = pendingThinkingToolCalls,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             showToolCalls = true,
         )
     }

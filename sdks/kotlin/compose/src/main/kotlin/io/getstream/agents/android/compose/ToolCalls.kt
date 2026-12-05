@@ -119,26 +119,6 @@ public fun ToolCallsPanel(
 }
 
 /**
- * Thinking-state tool activity block rendered beneath the thinking indicator while the agent is
- * running tools before (or between) streamed assistant text.
- *
- * Controlled by [showToolCalls] (defaults to [LocalShowToolCalls]).
- */
-@Composable
-public fun ThinkingToolCalls(
-    toolCalls: List<ToolCall>,
-    modifier: Modifier = Modifier,
-    showToolCalls: Boolean = LocalShowToolCalls.current,
-) {
-    if (!showToolCalls || toolCalls.isEmpty()) return
-    ToolCallsPanel(
-        toolCalls = toolCalls,
-        modifier = modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-        showToolCalls = true,
-    )
-}
-
-/**
  * Inline Material 3 approval prompt for a tool call awaiting user confirmation.
  */
 @Composable

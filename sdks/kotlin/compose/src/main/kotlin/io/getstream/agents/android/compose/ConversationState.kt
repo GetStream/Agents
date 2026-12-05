@@ -78,7 +78,6 @@ internal class ChatEngine(
     val status: StateFlow<ChatStatus>,
     val hasOlderMessages: StateFlow<Boolean>,
     val send: (String, List<Uri>) -> Unit,
-    val sendAudioNote: (AudioNote, String) -> Unit,
     val stop: () -> Unit,
     val retry: () -> Unit,
     val clearError: () -> Unit,
@@ -403,16 +402,6 @@ internal suspend fun connectChatEngine(
         }
     }
 
-    fun doSendAudioNote(note: AudioNote, text: String) {
-        val uri = note.uri ?: return
-        scope.launch {
-            runCatching {
-                val audio = AudioNotes.source(app, uri, note.mimeType)
-                session.responses.create(text = text, audio = audio)
-            }
-        }
-    }
-
     fun doClearError() {
         val hadSendError = sendErrorFlow.value != null
         sendErrorFlow.value = null
@@ -541,7 +530,6 @@ internal suspend fun connectChatEngine(
         status = statusFlow,
         hasOlderMessages = hasOlderMessagesFlow.asStateFlow(),
         send = ::doSend,
-        sendAudioNote = ::doSendAudioNote,
         stop = ::doStop,
         retry = ::doRetry,
         clearError = ::doClearError,
@@ -559,7 +547,6 @@ internal fun createPreviewChatEngine(
     initialStatus: ChatStatus,
     reply: (suspend (String) -> String)?,
     onSend: (String) -> Unit,
-    onSendAudioNote: (AudioNote) -> Unit,
     onStop: () -> Unit,
 ): ChatEngine {
     val items = initialMessages.toMutableList()
@@ -633,19 +620,6 @@ internal fun createPreviewChatEngine(
         streamPreviewReply(trimmed.ifBlank { "attachment" })
     }
 
-    fun doSendAudioNote(note: AudioNote, text: String) {
-        statusFlow.value = ChatStatus.Idle
-        items += ConversationMessage(
-            id = "preview-audio-${items.size + 1}",
-            role = MessageRole.User,
-            text = text,
-            attachments = listOf(note.toAttachment()),
-        )
-        messagesFlow.value = items.toList()
-        onSendAudioNote(note)
-        streamPreviewReply(text.ifBlank { "voice note" })
-    }
-
     fun doStop() {
         replyJob?.cancel()
         replyJob = null
@@ -676,7 +650,6 @@ internal fun createPreviewChatEngine(
         status = statusFlow.asStateFlow(),
         hasOlderMessages = hasOlderMessagesFlow.asStateFlow(),
         send = ::doSend,
-        sendAudioNote = ::doSendAudioNote,
         stop = ::doStop,
         retry = ::doRetry,
         clearError = ::doClearError,

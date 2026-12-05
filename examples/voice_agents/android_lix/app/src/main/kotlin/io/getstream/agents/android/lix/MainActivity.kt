@@ -15,15 +15,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
 import io.getstream.agents.android.compose.AgentSessionState
-import io.getstream.agents.android.compose.AudioNote
 import io.getstream.agents.android.compose.ConversationMessage
 import io.getstream.agents.android.compose.MessageRole
 import io.getstream.agents.android.compose.VoiceCaption
-import io.getstream.agents.android.compose.VoicePhase
+import io.getstream.agents.android.compose.CallConnectionState
 import io.getstream.agents.android.compose.VoiceState
-import io.getstream.agents.android.compose.VoiceUIState
 import io.getstream.agents.android.compose.rememberAgentSessionState
-import io.getstream.agents.android.compose.toAttachment
 import io.getstream.agents.android.core.AgentTool
 import io.getstream.agents.android.core.SessionOptions
 import io.getstream.agents.android.core.StreamAgents
@@ -62,15 +59,13 @@ private fun LixApp(
 
     val previewVoice = remember {
         VoiceState.preview(
-            initialState = VoiceUIState(
-                phase = VoicePhase.Speaking,
-                isCallJoined = true,
-                caption = VoiceCaption(
-                    text = "Hey, I'm trying to write something powerful for my portfolio — not too formal, but still confident. Can you help with that?",
-                    isUser = true,
-                ),
+            phase = CallConnectionState.Speaking,
+            isCallJoined = true,
+            caption = VoiceCaption(
+                text = "Hey, I'm trying to write something powerful for my portfolio — not too formal, but still confident. Can you help with that?",
+                isUser = true,
             ),
-            initialAudioLevel = 0.62f,
+            audioLevel = 0.62f,
         )
     }
 
@@ -187,7 +182,7 @@ private fun lixDemoMessages() = listOf(
         id = "u-1",
         role = MessageRole.User,
         text = "",
-        attachments = listOf(AudioNote(durationMs = 5_400L).toAttachment()),
+        attachments = listOf(LixAudioNote(durationMs = 5_400L).toAttachment()),
     ),
     ConversationMessage(
         id = "a-2",
