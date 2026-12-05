@@ -68,10 +68,16 @@ var (
 // like any other answer to the template. Typed text is a keyword only when it is nothing else.
 func keywordsOf(message core.InboundMessage) (stop, start, help bool) {
 	word := keywordOf(message.Text)
-	if tap := episodeSources[message.ConnectorID].tap; tap != nil && tap(message) {
+	if isTap(message) {
 		return tapOptsOut(word), false, false
 	}
 	return slices.Contains(stopWords, word), slices.Contains(startWords, word), slices.Contains(helpWords, word)
+}
+
+// isTap is whether a message is a tap on a template's button, on a connector that has taps.
+func isTap(message core.InboundMessage) bool {
+	tap := episodeSources[message.ConnectorID].tap
+	return tap != nil && tap(message)
 }
 
 // tapOptsOut is whether a button's label, read by keywordOf, opts the person out: it starts with
@@ -152,9 +158,7 @@ func (b *Bridge) keyword(ctx context.Context, thread store.ChannelThread, queued
 				return false, err
 			}
 		}
-		err = b.store.OptOuts.Insert(ctx, &store.OptOut{
-			CustomerID: thread.CustomerID, Recipient: source.recipientOf(message.AuthorID), Channel: channel, Source: optOutSource,
-		})
+		err = b.store.OptOuts.Insert(ctx, source.optOut(thread.CustomerID, message.AuthorID))
 		reply = cmp.Or(useCase.OptOutMessage, stoppedReply)
 	case start:
 		err = b.store.OptOuts.RevokeAll(ctx, thread.CustomerID, source.recipientOf(message.AuthorID), channel)
@@ -205,6 +209,46 @@ func (b *Bridge) keyword(ctx context.Context, thread store.ChannelThread, queued
 		b.logger.Error("could not answer a keyword", "connector", thread.ConnectorID, "channel", thread.ChannelID, "error", err)
 	}
 	return true, nil
+}
+
+// optOutDropped records the opt-out of each tap take dropped that opts out, as keyword records it for a queued one,
+// such as a tap on «Stop promotions» on a line without a waba_id: the line takes no taps, but the person still asked to
+// stop, and Meta's policy asks a business to respect that. Without the record, the dropped tap would open the 24-hour
+// window (markInbound), and the backend's next follow-up would reach the person as free text. The bridge sends no
+// confirmation here, because the tap answers a template the customer's own backend sent, and the customer's
+// destinations of unhandled events get the delivery. take drops a message for its kind only after it found the
+// provider app's connection, so app always names the customer.
+//
+// The opt-out is recorded with a claim of the message's id, in one transaction (ChannelDeliveries.ClaimStop), so it is
+// recorded once. Without the claim, the same tap delivered again would opt the person out again after they typed
+// START: Meta retries a delivery we answered with 500, and anyone the customer forwards the signed body to can send it
+// again. The claim is kept under droppedLine, a key no line of internal/channels has.
+func (b *Bridge) optOutDropped(ctx context.Context, app store.ConnectorOAuthClient, dropped []core.InboundMessage) error {
+	for _, message := range dropped {
+		// Only a tap: a message dropped for another reason, such as a photo captioned «STOP» on a revision that reads no
+		// captions, records nothing.
+		if !isTap(message) || !optsOut(message) {
+			continue
+		}
+		optOut := episodeSources[message.ConnectorID].optOut(app.CustomerID, message.AuthorID)
+		if _, err := b.store.ChannelDeliveries.ClaimStop(ctx, droppedLine(app.CustomerID, message), message.ProviderMessageID, message.AuthorID, optOut); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// droppedLine is the account a dropped message's claim is kept under in channel_deliveries: the customer, the connector
+// and the provider unit. The customer is part of it because two customers may each connect the same number and both
+// get its deliveries. The "bridge/" prefix keeps it apart from internal/channels' account ids, which are ids of
+// channel_accounts.
+func droppedLine(customerID string, message core.InboundMessage) string {
+	return "bridge/" + customerID + "/" + message.ConnectorID + "/" + message.ProviderUnitID
+}
+
+// optOut returns the record that a STOP from author adds to the customer's opt-outs.
+func (source episodeSource) optOut(customerID, author string) *store.OptOut {
+	return &store.OptOut{CustomerID: customerID, Recipient: source.recipientOf(author), Channel: source.optOuts, Source: optOutSource}
 }
 
 // optsOut is whether a message is a STOP on a connector with an opt-out channel, which keyword
