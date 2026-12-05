@@ -107,7 +107,9 @@ func valueFailure(code, subcode int) (Failure, bool) {
 		// Code 100 with error_subcode 33 is Graph's answer for an id the token cannot load: «Unsupported
 		// get request. Object with ID ... does not exist, cannot be loaded due to missing permissions»
 		// (conversation-routing/routing-roles, «Errors», gives the text; Meta's pages do not list the
-		// subcode). The line's id or token is wrong, and no value fixes that.
+		// subcode). The line's id or token is wrong, and no value fixes that. Meta's error-codes page
+		// calls error_subcode deprecated, but v25.0 still answers code 100 with subcode 33 (probe
+		// 2026-12-05), so keep this check.
 		if code == 100 && subcode == 33 {
 			return Failure{}, false
 		}

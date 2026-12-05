@@ -394,9 +394,11 @@ func (b *Bridge) metaRequest(ctx context.Context, client *http.Client, method, t
 }
 
 // metaRefusal is what the model is told of an answer in which Meta refused to read or send a
-// template. Meta's error code picks the text (whatsapptemplate.SendFailure). The log gets only
-// Meta's code, error_subcode and fbtrace_id: Meta's message and details can hold a person's text
-// or a URL with a token. An answer with no code is the router's failure.
+// template. The step picks the text: whatsapptemplate.ReadFailure for a refused read, and
+// whatsapptemplate.SendFailure for a refused send. Meta's error code picks the text of a read,
+// and its code and error_subcode pick the text of a send. The log gets only Meta's code,
+// error_subcode and fbtrace_id: Meta's message and details can hold a person's text or a URL
+// with a token. An answer with no code is the router's failure.
 func (b *Bridge) metaRefusal(thread store.ChannelThread, step string, response *http.Response, answer []byte) error {
 	// Meta's error answer: {"error": {"message", "type", "code", "error_data": {"details"}}}
 	// (https://developers.facebook.com/documentation/business-messaging/whatsapp/support/error-codes).
