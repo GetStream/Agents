@@ -32,10 +32,21 @@ func (s *RouterSuite) socketEnd(connection *websocket.Conn) ([]frame, error) {
 	}
 }
 
+// afterJoined drops the joined frames that open a session's events socket. The session sends
+// joined once its agent has started, and it does so on its own goroutine, so a socket opened
+// right after the session was created may or may not get it before the frame it is testing.
+func afterJoined(read []frame) []frame {
+	for len(read) > 0 && read[0]["type"] == "joined" {
+		read = read[1:]
+	}
+	return read
+}
+
 // refusedAsUnreadable checks a socket answered a frame it could not read with one error
-// frame and then a close with 1008.
+// frame and then a close with 1008. A joined frame may come first (afterJoined).
 func (s *RouterSuite) refusedAsUnreadable(connection *websocket.Conn) {
 	read, ended := s.socketEnd(connection)
+	read = afterJoined(read)
 
 	s.Require().Len(read, 1)
 	s.Equal(frame{
