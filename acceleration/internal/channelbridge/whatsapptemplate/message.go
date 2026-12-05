@@ -117,9 +117,10 @@ func valueFailure(code, subcode int) (Failure, bool) {
 		// the same way for each template, so the values are what the model can change.
 		return Failure{Message: "WhatsApp refused a value sent for the template: " + checkEachValue}, true
 	case 132005:
-		// "Translated text is too long" (support/error-codes, «Other errors»). Fill checks Meta's
-		// documented limits before the send, so this comes only if Meta counts the text another
-		// way. Shorter values are still the one fix the model can make.
+		// "Translated text is too long", and Meta's handling is "Check the WhatsApp Manager to verify
+		// that your template has been translated" (support/error-codes, «Other errors»). Only the
+		// business can fix a translation. The values are the one part the model can change, and Fill
+		// checks them only against Meta's documented limits, so shorter values may still get through.
 		return Failure{Message: "WhatsApp says the text of the template is too long with these values: " +
 			"read the template again and shorten the values"}, true
 	case 132012:
