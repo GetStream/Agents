@@ -14,6 +14,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/scheduling"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -279,4 +280,31 @@ func (s *WhatsAppChannelSuite) TestATemplateRemovedWhileTheTaskWaitsForTheThread
 	}
 	s.Empty(s.templatesSent(), "a template the config no longer lists was sent")
 	s.Zero(s.scheduledTurns(), "a turn ran that could reach nobody")
+}
+
+// Past the window, a session the delivery finds running on the thread ends the run outside_window
+// for good when it has no template tool, even when its own template lookup failed, as before the
+// retry of a failed lookup: the next attempt would find the same session. Defect caught: the run
+// tried again until its attempts run out and failed as delivery_failed.
+func (s *WhatsAppChannelSuite) TestATaskPastTheWindowInARunningSessionWhoseTemplateLookupFailedFailsForGood() {
+	task, channel := s.templateTask(s.digits(), "16505551234", confirmationTemplate)
+	s.pastTheWindow(channel)
+	thread, err := s.store.ChannelThreads.Get(context.Background(), channel)
+	s.Require().NoError(err)
+	run := s.manualRun(task)
+	// The session's connectors read the line's connection first, and the template lookup
+	// (Bridge.Templates) reads it next.
+	s.failQueriesAfter("id = '"+s.config.Connectors[0].Connection.ConnectionID+"'", 1, 1)
+	running, _, err := s.router.taskThreadSession(context.Background(),
+		s.router.occurrenceDelivery(context.Background(), store.ClaimedScheduledTask{Task: task, Run: run}), thread)
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _, _ = s.router.sessions.Close(running.ID(), session.OwnerOf(running.Spec())) })
+	s.Require().True(running.TemplatesUnread(), "the session's template lookup did not fail")
+	before := s.scheduledTurns()
+
+	_, err = s.deliverRun(task, run)
+
+	s.failedAs(err, scheduling.ReasonOutsideWindow, true)
+	s.Equal(before, s.scheduledTurns(), "no turn ran")
+	s.Empty(s.templatesSent())
 }

@@ -123,10 +123,12 @@ func (s *Server) deliverOnThread(ctx context.Context, delivery scheduledDelivery
 	// keeps on the thread does not have it, even when its caller declared a tool of the same name,
 	// so its turn would be paid for and reach nobody.
 	if templateOnly && !found.SendsTemplates() {
-		// A session whose template lookup failed (Bridge.Templates) may get the tool on the next
-		// attempt, when the store or Meta answers, so retry. Any other cause, such as a tool of the
-		// same name that the config's worker hosts, would stop the next attempt too.
-		if found.TemplatesUnread() {
+		// A session the delivery opened, and whose template lookup failed (Bridge.Templates), may
+		// get the tool on the next attempt, when the store or Meta answers, so retry. Any other
+		// cause, such as a tool of the same name that the config's worker hosts, would stop the next
+		// attempt too. So would a session the delivery found running, which the next attempt finds
+		// again.
+		if opened && found.TemplatesUnread() {
 			return "", "", undelivered(scheduling.ReasonFailed, errors.New("could not read the templates of the thread's line"))
 		}
 		return "", "", undeliveredFinally(scheduling.ReasonOutsideWindow, stack.Wrap(channelbridge.ErrOutsideWindow))
