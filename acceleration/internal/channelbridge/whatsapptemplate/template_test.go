@@ -450,86 +450,108 @@ func (s *TemplateSuite) TestAFooterOfFixedTextIsSentWithNoValue() {
 		`"components":[{"type":"body","parameters":[{"type":"text","text":"Kanat"}]}]`)
 }
 
+// withFooter is a made-up template with this body and a footer of fixed text, so the body has Meta's
+// limit for a template with other components, 1024 characters.
+func (s *TemplateSuite) withFooter(body string) Template {
+	return s.oneComponent(`{"type":"BODY","text":"` + body + `"},{"type":"FOOTER","text":"Reply STOP to opt out"}`)
+}
+
 // "Hi " and "." are 4 characters, so a value of 1020 fills the body to Meta's limit of 1024.
 func (s *TemplateSuite) TestABodyOf1024CharactersWithItsValueIsSent() {
-	t := s.oneComponent(`{"type":"BODY","text":"Hi {{1}}."}`)
-	s.Contains(s.sent(t, map[string]string{"1": strings.Repeat("a", 1020)}), strings.Repeat("a", 1020))
+	s.Contains(s.sent(s.withFooter("Hi {{1}}."), map[string]string{"1": strings.Repeat("a", 1020)}), strings.Repeat("a", 1020))
 }
 
 // Defect caught: a body over 1024 characters sent to Meta, whose refusal the model hears as a
 // cause it cannot fix.
 func (s *TemplateSuite) TestABodyOf1025CharactersIsRefusedNamingTheValue() {
-	t := s.oneComponent(`{"type":"BODY","text":"Hi {{1}}."}`)
 	s.Equal(`the body of the template "made_up" is 1025 characters long with these values, more than the 1024 `+
-		`WhatsApp allows: shorten {{1}}`, s.refused(t, map[string]string{"1": strings.Repeat("a", 1021)}))
+		`WhatsApp allows: shorten {{1}}`, s.refused(s.withFooter("Hi {{1}}."), map[string]string{"1": strings.Repeat("a", 1021)}))
+}
+
+// Meta takes 32768 characters in a body that is the template's only component. Defect caught: a
+// body-only template of 1025 characters refused, though Meta sends it.
+func (s *TemplateSuite) TestABodyOnlyTemplateOf32768CharactersIsSent() {
+	t := s.oneComponent(`{"type":"BODY","text":"Hi {{1}}."}`)
+	s.Contains(s.sent(t, map[string]string{"1": strings.Repeat("a", 32764)}), strings.Repeat("a", 32764))
+}
+
+// Defect caught: a body-only template not checked at all.
+func (s *TemplateSuite) TestABodyOnlyTemplateOf32769CharactersIsRefused() {
+	t := s.oneComponent(`{"type":"BODY","text":"Hi {{1}}."}`)
+	s.Equal(`the body of the template "made_up" is 32769 characters long with these values, more than the 32768 `+
+		`WhatsApp allows: shorten {{1}}`, s.refused(t, map[string]string{"1": strings.Repeat("a", 32765)}))
 }
 
 // Meta counts characters, not bytes. Defect caught: a body of 1024 "é", 2048 bytes, refused.
 func (s *TemplateSuite) TestTheBodyIsCountedInCharacters() {
-	t := s.oneComponent(`{"type":"BODY","text":"Hi {{1}}."}`)
-	s.Contains(s.sent(t, map[string]string{"1": strings.Repeat("é", 1020)}), strings.Repeat("é", 1020))
+	s.Contains(s.sent(s.withFooter("Hi {{1}}."), map[string]string{"1": strings.Repeat("é", 1020)}), strings.Repeat("é", 1020))
 }
 
 // A value fills each place its variable stands. Defect caught: a variable written twice counted
 // once, so 1025 characters go to Meta.
 func (s *TemplateSuite) TestAVariableWrittenTwiceCountsTwice() {
-	t := s.oneComponent(`{"type":"BODY","text":"{{1}} and {{1}}"}`)
-	s.Contains(s.refused(t, map[string]string{"1": strings.Repeat("a", 510)}), "is 1025 characters long")
+	s.Contains(s.refused(s.withFooter("{{1}} and {{1}}"), map[string]string{"1": strings.Repeat("a", 510)}),
+		"is 1025 characters long")
 }
 
 // The refusal names the value that is most worth shortening. Defect caught: the first value
 // named, which the model shortens to no effect.
 func (s *TemplateSuite) TestTheLongestValueIsNamed() {
-	t := s.oneComponent(`{"type":"BODY","text":"{{1}} {{2}} {{3}}"}`)
-	s.Contains(s.refused(t, map[string]string{"1": "Kanat", "2": strings.Repeat("a", 1100), "3": "1234"}),
-		"shorten {{2}}")
+	s.Contains(s.refused(s.withFooter("{{1}} {{2}} {{3}}"),
+		map[string]string{"1": "Kanat", "2": strings.Repeat("a", 1100), "3": "1234"}), "shorten {{2}}")
 }
 
 // The longest value is the one with the most characters. Defect caught: 600 "é" (1200 bytes)
 // named before 700 "a".
 func (s *TemplateSuite) TestTheLongestValueIsCountedInCharacters() {
-	t := s.oneComponent(`{"type":"BODY","text":"{{1}} {{2}}"}`)
-	s.Contains(s.refused(t, map[string]string{"1": strings.Repeat("é", 600), "2": strings.Repeat("a", 700)}),
-		"shorten {{2}}")
+	s.Contains(s.refused(s.withFooter("{{1}} {{2}}"),
+		map[string]string{"1": strings.Repeat("é", 600), "2": strings.Repeat("a", 700)}), "shorten {{2}}")
 }
 
 // Of two values of the same length the first is named, so the refusal does not change between
 // calls.
 func (s *TemplateSuite) TestOfTwoLongestValuesTheFirstIsNamed() {
-	t := s.oneComponent(`{"type":"BODY","text":"{{1}} {{2}}"}`)
-	s.Contains(s.refused(t, map[string]string{"1": strings.Repeat("a", 600), "2": strings.Repeat("b", 600)}),
-		"shorten {{1}}")
+	s.Contains(s.refused(s.withFooter("{{1}} {{2}}"),
+		map[string]string{"1": strings.Repeat("a", 600), "2": strings.Repeat("b", 600)}), "shorten {{1}}")
 }
 
-// "Order " is 6 characters, so a value of 54 fills the header to Meta's limit of 60.
-func (s *TemplateSuite) TestAHeaderOf60CharactersWithItsValueIsSent() {
+// Meta holds a header value to 60 characters, whatever the header's own text. "Order " makes the
+// header 66 characters long. Defect caught: the header's text counted against the value, so the
+// model is told to shorten a value Meta takes.
+func (s *TemplateSuite) TestAHeaderValueOf60CharactersIsSent() {
 	t := s.oneComponent(`{"type":"HEADER","format":"TEXT","text":"Order {{1}}"},{"type":"BODY","text":"Thanks."}`)
-	s.Contains(s.sent(t, map[string]string{"header.1": strings.Repeat("a", 54)}), strings.Repeat("a", 54))
+	s.Contains(s.sent(t, map[string]string{"header.1": strings.Repeat("a", 60)}), strings.Repeat("a", 60))
 }
 
-// Defect caught: a header held to the body's limit, or not checked at all.
-func (s *TemplateSuite) TestAHeaderOf61CharactersIsRefusedNamingItsValue() {
+// Defect caught: a header value held to the body's limit, or not checked at all.
+func (s *TemplateSuite) TestAHeaderValueOf61CharactersIsRefusedNamingIt() {
 	t := s.oneComponent(`{"type":"HEADER","format":"TEXT","text":"Order {{1}}"},{"type":"BODY","text":"Thanks."}`)
-	s.Equal(`the header of the template "made_up" is 61 characters long with these values, more than the 60 `+
-		`WhatsApp allows: shorten {{header.1}}`, s.refused(t, map[string]string{"header.1": strings.Repeat("a", 55)}))
+	s.Equal(`the value of {{header.1}} for the template "made_up" is 61 characters long, more than the 60 `+
+		`WhatsApp allows in a header: shorten it`, s.refused(t, map[string]string{"header.1": strings.Repeat("a", 61)}))
+}
+
+// A header value that fits does not end the check: the body is checked after it. Defect caught:
+// a body over 1024 characters sent because the header before it fits.
+func (s *TemplateSuite) TestABodyTooLongIsRefusedAfterAHeaderThatFits() {
+	t := s.oneComponent(`{"type":"HEADER","format":"TEXT","text":"Order {{1}}"},{"type":"BODY","text":"Hi {{1}}."}`)
+	s.Equal(`the body of the template "made_up" is 1025 characters long with these values, more than the 1024 `+
+		`WhatsApp allows: shorten {{1}}`, s.refused(t, map[string]string{"header.1": "1234", "1": strings.Repeat("a", 1021)}))
 }
 
 // The body's own text is what Meta approved, so a body with no variable is never refused for its
 // length. Defect caught: a template sent before this check, refused after it.
 func (s *TemplateSuite) TestABodyWithNoVariableIsSentWhateverItsLength() {
-	t := s.oneComponent(`{"type":"BODY","text":"` + strings.Repeat("a", 1100) + `"}`)
 	s.JSONEq(`{
 		"messaging_product": "whatsapp",
 		"recipient_type": "individual",
 		"to": "15550001111",
 		"type": "template",
 		"template": {"name": "made_up", "language": {"code": "en_US"}}
-	}`, s.sent(t, nil))
+	}`, s.sent(s.withFooter(strings.Repeat("a", 1100)), nil))
 }
 
 // A missing value is named before a long one, since the length is only known with every value.
 func (s *TemplateSuite) TestAMissingValueIsNamedBeforeALongOne() {
-	t := s.oneComponent(`{"type":"BODY","text":"{{1}} {{2}}"}`)
 	s.Equal(`the variables do not match the template "made_up": give a value for {{2}}`,
-		s.refused(t, map[string]string{"1": strings.Repeat("a", 1100)}))
+		s.refused(s.withFooter("{{1}} {{2}}"), map[string]string{"1": strings.Repeat("a", 1100)}))
 }

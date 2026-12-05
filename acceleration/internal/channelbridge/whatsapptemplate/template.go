@@ -278,39 +278,58 @@ func (t Template) check(slots []slot, variables map[string]string) *Refusal {
 	return nil
 }
 
-// tooLong refuses values that make the text header or the body longer than Meta allows. Meta
-// counts a value against the text it fills: «There is no maximum character limit on this value,
-// but it does count against the message body text limit of 1024 characters»
-// (templates/marketing-templates/media-card-carousel-templates). The 60 characters of a text
-// header (templates/components) are checked the same way. A text with no variable is the one Meta
-// approved, so it is never refused here.
+// Meta's Parameter object limits the text of a value: «For the header component type: 60
+// characters. For the body component type: 1024 characters if other component types are included,
+// 32768 characters if body is the only component type included» (Cloud API reference, messages,
+// «Parameter object», https://developers.facebook.com/docs/whatsapp/cloud-api/reference/messages,
+// archived at https://web.archive.org/web/20241125004724/https://developers.facebook.com/docs/whatsapp/cloud-api/reference/messages).
+const (
+	maxHeaderValue = 60
+	maxBodyOnly    = 32768
+)
+
+// tooLong refuses a header value longer than 60 characters, and a body longer than Meta takes with
+// its values, since Meta counts each value against the body (templates/marketing-templates/media-card-carousel-templates).
+// A text with no variable is never refused here, since Meta approved it.
 func (t Template) tooLong(variables map[string]string) *Refusal {
+	bodyLimit := maxBodyOnly
+	if slices.ContainsFunc(t.Components, func(c component) bool { return c.Type != bodyComponent }) {
+		bodyLimit = maxBodyText
+	}
 	for _, c := range t.Components {
-		var prefix string
-		var limit int
 		switch c.Type {
 		case headerComponent:
-			prefix, limit = headerKey, maxHeaderText
-		case bodyComponent:
-			limit = maxBodyText
-		default:
-			continue
-		}
-		longest, longestLength := "", -1
-		filled := placeholder.ReplaceAllStringFunc(c.Text, func(p string) string {
-			key := prefix + placeholder.FindStringSubmatch(p)[1]
-			if n := utf8.RuneCountInString(variables[key]); n > longestLength {
-				longest, longestLength = key, n
+			for _, s := range textSlots(headerComponent, headerKey, c.Text) {
+				if n := utf8.RuneCountInString(variables[s.key]); n > maxHeaderValue {
+					return refuse("the value of %s for the template %q is %d characters long, more than the %d "+
+						"WhatsApp allows in a header: shorten it", braced(s.key), t.Name, n, maxHeaderValue)
+				}
 			}
-			return variables[key]
-		})
-		if longest == "" {
-			continue
+		case bodyComponent:
+			if refusal := t.bodyTooLong(c.Text, variables, bodyLimit); refusal != nil {
+				return refusal
+			}
 		}
-		if n := utf8.RuneCountInString(filled); n > limit {
-			return refuse("the %s of the template %q is %d characters long with these values, more than the %d "+
-				"WhatsApp allows: shorten %s", strings.ToLower(c.Type), t.Name, n, limit, braced(longest))
+	}
+	return nil
+}
+
+// bodyTooLong refuses a body that is longer than limit with its values, naming the longest value.
+func (t Template) bodyTooLong(text string, variables map[string]string, limit int) *Refusal {
+	longest, longestLength := "", -1
+	filled := placeholder.ReplaceAllStringFunc(text, func(p string) string {
+		key := placeholder.FindStringSubmatch(p)[1]
+		if n := utf8.RuneCountInString(variables[key]); n > longestLength {
+			longest, longestLength = key, n
 		}
+		return variables[key]
+	})
+	if longest == "" {
+		return nil
+	}
+	if n := utf8.RuneCountInString(filled); n > limit {
+		return refuse("the body of the template %q is %d characters long with these values, more than the %d "+
+			"WhatsApp allows: shorten %s", t.Name, n, limit, braced(longest))
 	}
 	return nil
 }

@@ -18,8 +18,9 @@ caller: GET /{waba_id}/message_templates (Meta's answer, {"data": [...]})
                                      with a variable, a flow, a carousel, another button
                                      or component type: Refusal naming it
     variables                        missing, empty or extra: one Refusal naming each
-    length                           header over 60 or body over 1024 characters with
-                                     the values: Refusal naming the longest value
+    length                           a header value over 60 characters, or a body over
+                                     1024 with its values (32768 when the body is the
+                                     only component): Refusal naming the value
   -> Message                         marshal it as the body of POST /{phone_number_id}/messages
 caller: Meta answers {"error": {"code": ...}}
   SendFailure(code, subcode)         a refused send: Failure, Message for the model
@@ -56,10 +57,12 @@ cannot clash with a body name.
   JSON) is the router's, and the model is told only that the tool failed.
 - **Only utility templates are sent.** Meta reports a refused marketing message only in a status webhook, which the router does not read. The tool would answer "sent" for a message nobody got, and a recurring task would keep messaging a person who opted out (131050). The same holds for a per-user limit (131049) and a US number. So the router refuses any category but `UTILITY` before it calls Meta, after the status check and before the checks of the template's parts. The message tells the model to use a utility template. A template with no category is refused too.
 - **Nothing is sent that Meta would refuse for a value we could have checked.** A missing
-  variable would otherwise come back from Meta as 132000 after the send. Meta counts each value
-  against the text it fills, so the text header with its values may have at most 60 characters and
-  the body at most 1024. The refusal names the longest value of that part for the model to shorten.
-  A text with no variable is what Meta approved, and it is never refused for its length.
+  variable would otherwise come back from Meta as 132000 after the send. Meta's Parameter object
+  allows 60 characters in a header value. A body value counts against the body, which may have
+  1024 characters with its values when the template has other components, and 32768 when the body
+  is its only component. The refusal names the value for the model to shorten: the header value,
+  or the longest value of the body. A text with no variable is what Meta approved, and it is never
+  refused for its length.
 - **Only text is filled.** A template whose send body needs a media id, a URL part, a flow token
   or a card is refused, and so is any button or component type this package does not know, so a
   type Meta adds later is never sent without its value.
