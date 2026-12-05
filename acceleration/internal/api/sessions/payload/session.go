@@ -135,22 +135,13 @@ func (r *CreateSessionRequest) Validate(ctx context.Context) error {
 
 // refuseCaller refuses a new session for who asks for it. A backend may not act for a user id that
 // Stream keeps for itself. An anonymous caller may not name a conversation, because nobody checked
-// the name it goes by, so the conversation could be somebody else's. A device may name only its
-// own memories, and an anonymous caller none.
+// the name it goes by, so the conversation could be somebody else's.
 func (r *CreateSessionRequest) refuseCaller(ctx context.Context) error {
 	if failure, refused := actingfor.Refuse(ctx, createSessionOperation); refused {
 		return failure
 	}
 	if schema.Value(r.LegacyConversationId) != "" && !reqctx.KindFrom(ctx).Verified() {
 		return ErrAnonymousConversation
-	}
-	if named := memoryUserID(r.Memory); named != "" && !reqctx.ServerSideFrom(ctx) {
-		if !reqctx.KindFrom(ctx).Verified() {
-			return ErrAnonymousMemory
-		}
-		if named != reqctx.CallerFrom(ctx).UserID {
-			return ErrDeviceMemoryUser
-		}
 	}
 	return nil
 }
@@ -198,6 +189,11 @@ func (r *CreateSessionRequest) validateFields(ctx context.Context) field.Errors 
 		if err := validation.UserID(named.field, named.userID); err != nil {
 			errs = append(errs, *err)
 		}
+	}
+	// A device's memories are those of the user in its token (KeyDeviceMemory), so only a backend names the user.
+	if r.Memory != nil && r.Memory.Enabled && memoryUserID(r.Memory) == "" && reqctx.ServerSideFrom(ctx) {
+		errs = append(errs, *field.Invalid("memory.user_id",
+			"is required when enabled is true: send the ID of the user whose memories the session keeps", nil))
 	}
 	if r.Memory != nil && r.Memory.Filter != nil {
 		for _, label := range slices.Sorted(maps.Keys(*r.Memory.Filter)) {
@@ -309,15 +305,16 @@ type Session struct {
 	Voice            *string                  `json:"voice,omitempty" doc:"The voice speaking, in the provider's own terms. It is the provider's default when the session asked for none."`
 }
 
-// SessionMemory Who the session's memories are about. Without a user id nothing is recalled or stored, which is the case for a call with nobody identified on it.
+// SessionMemory turns memory on for a session and says whose memories it keeps.
 type SessionMemory struct {
-	AppId  *string            `json:"app_id,omitempty" doc:"Tells apart two deployments that share one memory account. A device may set it or leave it out. It only narrows what is recalled: it does not keep the user's other memories out of reach."`
-	Filter *map[string]string `json:"filter,omitempty" doc:"Your own labels, which narrow recall further. A filter never widens recall, because it is applied together with the user id. A device may set it or leave it out, so it does not keep a user's memories apart. To keep memories apart by group, such as workspaces, name a different user id for each group from your backend."`
-	UserId *string            `json:"user_id,omitempty" doc:"The user the memories belong to. A backend may name any of its users, and if it sends none the session remembers nothing. A device may send only its own user id: its session always uses the user of its token, and an anonymous caller gets no memory."`
+	AppId   *string            `json:"app_id,omitempty" doc:"Tells apart two deployments that share one memory account. A device may set it or leave it out. It only narrows what is recalled: it does not keep the user's other memories out of reach."`
+	Enabled bool               `json:"enabled" doc:"If true, the session recalls and stores memories for one user: the user in a device's token, or the user_id a backend sends. If false, the session has no memory."`
+	Filter  *map[string]string `json:"filter,omitempty" doc:"Your own labels, which narrow recall further. A filter never widens recall, because it is applied together with the user id. A device may set it or leave it out, so it does not keep a user's memories apart. To keep memories apart by group, such as workspaces, name a different user id for each group from your backend."`
+	UserId  *string            `json:"user_id,omitempty" doc:"The ID of the user whose memories the session recalls and stores. A backend must send it when enabled is true. Server-side only: a device that sends it gets a 403." serverside:"true"`
 }
 
 func (*SessionMemory) TransformSchema(_ huma.Registry, s *huma.Schema) *huma.Schema {
-	s.Description = "Who the session's memories are about. Without a user id nothing is recalled or stored, which is the case for a call with nobody identified on it."
+	s.Description = "The memory of a session: whether it is on, and whose memories the session keeps. If you do not send it, the session has no memory."
 	return s
 }
 
