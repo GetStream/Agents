@@ -31,10 +31,11 @@ const failedReadTTL = time.Minute
 // lines, and a template is small (the largest of the test account is 1185 bytes as JSON).
 const maxCachedTemplates = 4096
 
-// maxCachedTemplatesPerApp bounds how many entries one app keeps, so the reads of one app cannot
-// push the templates of another app out of the cache. Any read is kept, a failed one too, so one
-// app could otherwise fill the cache with reads of names it made up. It is our choice: a quarter
-// of the cache, which holds every template of 32 lines that each list 32.
+// maxCachedTemplatesPerApp bounds how many entries one app keeps. Any read is kept, a failed one
+// too, so one app could otherwise fill the cache with reads of names it made up. With this bound,
+// an app pushes out other apps' entries only when the cache is full, at most this many of them, and
+// only once: after that it drops its own. It is our choice: a quarter of the cache, which holds
+// every template of 32 lines that each list 32.
 const maxCachedTemplatesPerApp = maxCachedTemplates / 4
 
 // templateKey names one template of one connection. The customer and the connection keep each

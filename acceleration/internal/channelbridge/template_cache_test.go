@@ -142,10 +142,11 @@ func (s *TemplateCacheSuite) TestAFullCacheStaysAtItsBound() {
 	s.True(found)
 }
 
-// One app's reads, failed ones included, never push another app's template out of the cache:
-// past its share, an app drops one of its own entries. Defect caught: one app that reads made-up
-// template names fills the shared cache and pushes out the templates of every other app, whose
-// sessions then read Meta again against their own hourly limit.
+// While the cache has room, one app's reads, failed ones included, never push another app's
+// template out: past its share, an app drops one of its own entries. When the cache is full, an app
+// can push out at most its share of other apps' entries, once. Defect caught: one app that reads
+// made-up template names fills the shared cache and pushes out the templates of every other app,
+// whose sessions then read Meta again against their own hourly limit.
 func (s *TemplateCacheSuite) TestOneAppsReadsDoNotPushOutAnotherAppsTemplate() {
 	cache := newTemplateCache()
 	kept := appCacheKey("app-a", "c1")
