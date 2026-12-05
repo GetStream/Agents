@@ -295,7 +295,7 @@ func (b *Bridge) droppedThread(ctx context.Context, drop droppedMessage) (store.
 	}
 	return store.ChannelThread{
 		CustomerID: drop.connection.CustomerID, ConnectorID: drop.message.ConnectorID, ProviderUnitID: drop.message.ProviderUnitID,
-		ThreadKey: drop.message.ThreadKey, ConnectionID: drop.connection.ID, ThreadParts: read.ThreadParts,
+		ConnectionID: drop.connection.ID, ThreadParts: read.ThreadParts,
 	}, nil
 }
 
