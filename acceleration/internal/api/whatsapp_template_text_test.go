@@ -3,7 +3,6 @@
 package api
 
 import (
-	"context"
 	"net/http"
 	"net/url"
 	"slices"
@@ -176,13 +175,14 @@ func (s *WhatsAppChannelSuite) TestTwoSessionsOpeningTogetherReadATemplateOnce()
 	waba, person := s.digits(), "16505551234"
 	unit := s.templateLine(waba, confirmationTemplate)
 	s.meta.templates[waba] = [][]map[string]any{s.testWABATemplates()}
-	s.meta.readRefusal = &metaRefusal{status: http.StatusBadRequest, body: `{"error": {"message": "synthetic limit", "code": 80007}}`}
 	channel := s.templateTurn(unit, person, 1)
 	s.meta.mu.Lock()
-	s.meta.readRefusal = nil
 	s.meta.readDelay = time.Second
 	s.meta.mu.Unlock()
 	before := len(s.meta.reads())
+	// The first turn read confirmationTemplate, so the sessions ask for a template nobody read yet.
+	bindings := slices.Clone(s.config.Connectors)
+	bindings[0].Templates = []store.WhatsAppTemplate{hello}
 
 	answers := make([][]whatsapptemplate.Template, 2)
 	var sessions sync.WaitGroup
@@ -190,7 +190,7 @@ func (s *WhatsAppChannelSuite) TestTwoSessionsOpeningTogetherReadATemplateOnce()
 		sessions.Add(1)
 		go func() {
 			defer sessions.Done()
-			answer, err := s.bridge.(*channelbridge.Bridge).Templates(context.Background(), s.customerID(), channel, s.config.Connectors)
+			answer, err := s.bridge.(*channelbridge.Bridge).Templates(s.T().Context(), s.customerID(), channel, bindings)
 			s.NoError(err)
 			answers[i] = answer
 		}()
@@ -266,7 +266,7 @@ func (s *WhatsAppChannelSuite) TestASendKeepsItsTemplateForTheNextDescription() 
 	s.meta.mu.Lock()
 	s.meta.readRefusal = nil
 	s.meta.mu.Unlock()
-	_, err := s.bridge.(*channelbridge.Bridge).SendTemplate(context.Background(), s.customerID(), channel,
+	_, err := s.bridge.(*channelbridge.Bridge).SendTemplate(s.T().Context(), s.customerID(), channel,
 		confirmationTemplate.Name, confirmationTemplate.Language, orderVariables)
 	s.Require().NoError(err)
 	s.Require().Len(s.meta.reads(), 2)
@@ -345,4 +345,66 @@ func (s *WhatsAppChannelSuite) TestATemplateOneLineReadIsNotUsedForAnother() {
 	s.templateTurn(second, "16505551235", 2)
 
 	s.Len(s.meta.reads(), 2)
+}
+
+// Five sessions of a line whose template is still PENDING review read it from Meta once, and the
+// tool still lists its text. Defect caught: only an approved template kept, so every session of the
+// line reads Meta against the hourly limit its sends need too.
+func (s *WhatsAppChannelSuite) TestFiveSessionsReadAPendingTemplateOnce() {
+	waba, person := s.digits(), "16505551234"
+	unit := s.templateLine(waba, confirmationTemplate)
+	s.listConfirmationWith(waba, "status", "PENDING")
+
+	s.templateTurn(unit, person, 1)
+	for count := 2; count <= 5; count++ {
+		s.nextTurn(unit, person, count)
+	}
+
+	s.Equal([]url.Values{confirmationRead}, s.meta.reads(), "one read for five sessions")
+	s.toldTheTool("send_whatsapp_template", `- jaspers_market_order_confirmation_v1 (en_US), header "Order confirmed"`)
+}
+
+// Three sessions of a line whose template read Meta refuses ask Meta once, and log each warn line
+// once. Defect caught: a refused read not kept, so every session reads Meta again; or warn lines on
+// every session of the line.
+func (s *WhatsAppChannelSuite) TestARefusedReadIsReadAndLoggedOnceAMinute() {
+	waba, person := s.digits(), "16505551234"
+	unit := s.templateLine(waba, confirmationTemplate)
+	s.meta.readRefusal = &metaRefusal{status: http.StatusBadRequest, body: `{"error": {"message": "synthetic limit", "code": 80007}}`}
+
+	s.templateTurn(unit, person, 1)
+	s.nextTurn(unit, person, 2)
+	s.nextTurn(unit, person, 3)
+
+	s.Len(s.meta.reads(), 1, "one read for three sessions")
+	s.Equal(1, s.loggedForLine("could not read the text of WhatsApp templates"))
+	s.Equal(1, s.loggedForLine("WhatsApp refused a template"))
+}
+
+// loggedForLine counts the log lines with message that name the test line's connection.
+func (s *WhatsAppChannelSuite) loggedForLine(message string) int {
+	var count int
+	for _, line := range strings.Split(s.logged.String(), "\n") {
+		if strings.Contains(line, message) && strings.Contains(line, "connection="+s.config.Connectors[0].Connection.ConnectionID) {
+			count++
+		}
+	}
+	return count
+}
+
+// A config that binds the line's connection twice, the first time without templates, offers the
+// templates the second binding lists. Defect caught: the first binding of the connection read as
+// the line's, so the agent is offered no template and a task past the window is never run.
+func (s *WhatsAppChannelSuite) TestTheTemplatesOfASecondBindingOfTheLineAreOffered() {
+	waba := s.digits()
+	unit := s.templateLine(waba, confirmationTemplate)
+	plain := s.config.Connectors[0]
+	plain.Name, plain.Templates = "whatsapp_plain", nil
+	s.config.Connectors = []store.ConnectorBinding{plain, s.config.Connectors[0]}
+	s.schedulingModelOn(&s.config)
+	s.meta.templates[waba] = [][]map[string]any{s.testWABATemplates()}
+
+	s.templateTurn(unit, "16505551234", 1)
+
+	s.toldTheTool("send_whatsapp_template", `- jaspers_market_order_confirmation_v1 (en_US), header "Order confirmed"`)
 }
