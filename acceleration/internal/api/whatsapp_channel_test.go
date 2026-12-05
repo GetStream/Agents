@@ -936,6 +936,83 @@ func (s *WhatsAppChannelSuite) TestATapOnALineWithoutAWABAIDGoesToTheUnhandledDe
 	s.Len(unhandled.requests(), 1, "the text is answered, so it is not forwarded")
 }
 
+// A tap that opts out on a line without a waba_id records the person's opt-out, though the line does not take the tap.
+// The tap still opens the 24-hour window, so without the record the backend's next follow-up would reach the person as
+// free text. The bridge sends no confirmation, since the customer's backend sent the template and gets the tap.
+// Defect caught: a person who tapped «Stop promotions» on a template a day after they last wrote gets the follow-ups.
+func (s *WhatsAppChannelSuite) TestAStopTapOnALineWithoutAWABAIDOptsThePersonOut() {
+	s.Require().NotContains(s.connection.Inputs, "waba_id")
+	for _, label := range []string{"Stop promotions", "Unsubscribe from All", "Opt-out"} {
+		s.Run(label, func() {
+			person, channel := s.wroteADayAgo(s.unit)
+			sent := len(s.meta.sent())
+
+			s.Require().Equal(http.StatusOK, s.deliver(s.delivery(s.unit, s.tap(person, "PROMO_OPT_OUT", label))))
+
+			s.Equal(1, s.liveOptOuts("+"+person))
+			s.ErrorIs(s.followUp(channel), channelbridge.ErrOptedOut)
+			s.settled()
+			s.Never(func() bool { return len(s.meta.sent()) > sent }, dropped, 20*time.Millisecond,
+				"neither a confirmation nor the follow-up goes out")
+		})
+	}
+}
+
+// The same on a line still on revision 3, which drops every tap for its revision, not for its inputs.
+func (s *WhatsAppChannelSuite) TestAStopTapOnARevision3LineOptsThePersonOut() {
+	s.pinTo(3)
+	person, channel := s.wroteADayAgo(s.unit)
+
+	s.Require().Equal(http.StatusOK, s.deliver(s.delivery(s.unit, s.tap(person, "PROMO_OPT_OUT", "Stop promotions"))))
+
+	s.Equal(1, s.liveOptOuts("+"+person))
+	s.ErrorIs(s.followUp(channel), channelbridge.ErrOptedOut)
+}
+
+// The control: a dropped tap whose label does not opt out records no opt-out, and the follow-up after it goes out, as
+// before this change. Typed, «Cancel» would opt the person out, but as a label it is the template's own answer.
+// Defects caught: every dropped tap opting the person out, and a dropped tap read by the typed keywords.
+func (s *WhatsAppChannelSuite) TestADroppedTapThatDoesNotOptOutLetsTheFollowUpOut() {
+	for _, label := range []string{"Confirm", "Cancel"} {
+		s.Run(label, func() {
+			person, channel := s.wroteADayAgo(s.unit)
+			sent := len(s.meta.sent())
+
+			s.Require().Equal(http.StatusOK, s.deliver(s.delivery(s.unit, s.tap(person, "APPT_ANSWER", label))))
+
+			s.Require().NoError(s.followUp(channel))
+			s.Equal("Your appointment is confirmed", s.took(sent + 1)[sent].text)
+			s.Zero(s.liveOptOuts("+" + person))
+		})
+	}
+}
+
+// An opt-out the store cannot record is answered 500, so Meta delivers the tap again, and the retry records it.
+// Defect caught: the failure ignored, so the person who tapped stop is reached as if they had not.
+func (s *WhatsAppChannelSuite) TestAStopTapWhoseOptOutCannotBeRecordedIsDeliveredAgain() {
+	person, channel := s.wroteADayAgo(s.unit)
+	body := s.delivery(s.unit, s.tap(person, "PROMO_OPT_OUT", "Stop promotions"))
+	s.failFirstQueries(`INSERT INTO "opt_outs"`, 1)
+
+	s.Equal(http.StatusInternalServerError, s.deliver(body))
+	s.Zero(s.liveOptOuts("+" + person))
+
+	s.Require().Equal(http.StatusOK, s.deliver(body))
+	s.Equal(1, s.liveOptOuts("+"+person))
+	s.ErrorIs(s.followUp(channel), channelbridge.ErrOptedOut)
+}
+
+// wroteADayAgo has a new person write on unit and waits for the agent's answer, then moves their last message 25 hours
+// back, past WhatsApp's 24-hour window. It returns the person and their thread channel.
+func (s *WhatsAppChannelSuite) wroteADayAgo(unit string) (person, channel string) {
+	person, sent := s.digits(), len(s.meta.sent())
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(unit, person, "Hi")))
+	channel = s.threadChannel(person)
+	s.took(sent + 1)
+	s.pastTheWindow(channel)
+	return person, channel
+}
+
 // Nothing else is read (payload, the webhook reference pages beside image): an image with no
 // file and no caption, a reaction, a sticker, a voice note, a location, a tap with no label,
 // an interactive reply, a video or a document with no caption, an unsupported message, and a
