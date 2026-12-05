@@ -176,7 +176,6 @@ final class Sessions {
       options,
       startVoice: voice,
       agent: _agent,
-      userId: _backend.user?.id ?? '',
       watch: watched,
     );
     final session = AgentSession(

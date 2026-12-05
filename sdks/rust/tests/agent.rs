@@ -60,7 +60,7 @@ async fn joining_starts_voice_on_the_sessions_own_call_and_carries_the_agents_co
             "user_name": "rust_sdk_test_agent",
             "start_voice": true,
             "tags": {"env": "production"},
-            "memory": {"user_id": "123", "filter": {"team": "blue"}},
+            "memory": {"enabled": true, "user_id": "123", "filter": {"team": "blue"}},
         })
     );
     assert!(session.voice_started());

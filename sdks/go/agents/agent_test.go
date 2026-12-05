@@ -1542,6 +1542,9 @@ func TestAMemoryFilterSaysWhoTheMemoriesAreAboutAndWhatNarrowsThem(t *testing.T)
 	if memory.UserId == nil || *memory.UserId != "123" {
 		t.Fatalf("the memories are about %+v", memory.UserId)
 	}
+	if !memory.Enabled {
+		t.Error("a filter naming a user does not turn memory on")
+	}
 	if memory.Filter == nil || (*memory.Filter)["tenant"] != "acme" {
 		t.Errorf("the filter is %+v", memory.Filter)
 	}

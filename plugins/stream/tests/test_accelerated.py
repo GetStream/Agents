@@ -487,6 +487,7 @@ class TestAccelerated:
         self, router: Router, joined: stream.Accelerated
     ):
         assert router.created is not None
+        assert router.created["memory"]["enabled"] is True
         assert router.created["memory"]["user_id"] == "222"
         assert router.created["memory"]["filter"] == {"company_id": "12312"}
 

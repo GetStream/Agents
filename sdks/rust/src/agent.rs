@@ -842,6 +842,7 @@ fn memory_of(filter: &BTreeMap<String, String>) -> Option<types::SessionMemory> 
     for (key, value) in filter {
         if key == USER_KEY {
             memory.user_id = Some(value.clone());
+            memory.enabled = true;
         } else {
             memory.filter.insert(key.clone(), value.clone());
         }

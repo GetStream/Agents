@@ -35,7 +35,7 @@ class TestAgent < LocalRouterTest
     assert started
     assert_equal({ "agent" => "support", "user_id" => "support", "user_name" => "support", "agent_id" => "support",
                    "tags" => { "env" => "production", "team" => "7" },
-                   "memory" => { "user_id" => "123", "filter" => { "plan" => "pro" } },
+                   "memory" => { "enabled" => true, "user_id" => "123", "filter" => { "plan" => "pro" } },
                    "start_voice" => true }, session_request)
   end
 

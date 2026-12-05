@@ -134,7 +134,7 @@ describe("Agent", () => {
       }),
     );
 
-    assert.deepEqual(requested().memory, { user_id: "ana", filter: { region: "eu" } });
+    assert.deepEqual(requested().memory, { enabled: true, user_id: "ana", filter: { region: "eu" } });
   });
 
   it("carries the cost labels onto the session", async () => {

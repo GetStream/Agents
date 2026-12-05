@@ -67,7 +67,7 @@ final class AgentTest extends TestCase
         self::assertSame('openai/gpt-5.6', $sent['llm']);
         self::assertSame(['fr'], $sent['languages']);
         self::assertSame(['env' => 'production'], $sent['tags']);
-        self::assertSame(['filter' => ['topic' => 'billing'], 'user_id' => '123'], $sent['memory']);
+        self::assertSame(['enabled' => true, 'filter' => ['topic' => 'billing'], 'user_id' => '123'], $sent['memory']);
         foreach (['sandbox', 'skills', 'subagent', 'tasks'] as $harness) {
             self::assertArrayNotHasKey($harness, $sent, 'the harness is the config\'s, written by sync');
         }

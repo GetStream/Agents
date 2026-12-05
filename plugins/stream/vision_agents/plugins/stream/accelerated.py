@@ -471,7 +471,7 @@ class Accelerated(OmniLLM):
 
     def _memory(self, memory_filter: dict[str, str]) -> SessionMemory:
         """Split the filter into who the memories are about and what narrows them."""
-        memory = SessionMemory()
+        memory = SessionMemory(enabled=USER_KEY in memory_filter)
         if USER_KEY in memory_filter:
             memory.user_id = str(memory_filter[USER_KEY])
 

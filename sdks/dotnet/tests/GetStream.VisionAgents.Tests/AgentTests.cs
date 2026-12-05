@@ -43,7 +43,8 @@ public sealed class AgentTests : IDisposable
         Assert.Equal(["fr"], request.Languages!);
         Assert.Equal(2000, request.ToolTimeoutMs);
         Assert.Equal("support", request.Tags!["team"]);
-        Assert.Equal("ada", request.Memory!.UserId);
+        Assert.True(request.Memory!.Enabled);
+        Assert.Equal("ada", request.Memory.UserId);
         Assert.Equal(new Dictionary<string, string> { ["topic"] = "billing" }, request.Memory.Filter);
         Assert.Equal((null, "Billing"), (request.Incognito, request.Title));
         Assert.Equal(("billing_ada-1", "docs"), (request.Id, request.ProjectId));

@@ -752,6 +752,7 @@ public sealed class Agent : IAsyncDisposable
         var narrowing = filter.Where(pair => pair.Key != UserKey).ToDictionary(pair => pair.Key, pair => pair.Value);
         return new SessionMemory
         {
+            Enabled = filter.ContainsKey(UserKey),
             UserId = filter.TryGetValue(UserKey, out var user) ? user : null,
             Filter = narrowing.Count > 0 ? narrowing : null,
         };

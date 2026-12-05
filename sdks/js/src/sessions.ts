@@ -428,22 +428,27 @@ export class Sessions {
 /**
  * The memory a session is opened with, for whom it is remembered.
  *
- * A device remembers for the user `setUser` named and nobody else, whatever `user_id` it was
- * handed, since the router refuses a device naming another user. A backend may name any of its
- * users, and names the one it acts for when it names none.
+ * A device sends no `user_id`, since the router refuses it from a device and keeps a device's
+ * memories under the user in its token. A backend may name any of its users, and names the one
+ * it acts for when it names none.
  */
 function memoryFor(
   client: Client,
   memory: Schemas["SessionMemory"],
 ): Schemas["SessionMemory"] {
   const backend = client.backend;
-  const user = backend.serverSide ? memory.user_id || backend.actsFor || backend.userId : backend.userId;
-  if (!user) {
-    throw new ConfigurationError(
-      "memory is remembered for a user: call setUser first, or on a server name user_id",
-    );
+  const { user_id: named, ...sent } = memory;
+  if (!backend.serverSide) {
+    return sent;
   }
-  return { ...memory, user_id: user };
+  if (!memory.enabled) {
+    return memory;
+  }
+  const user = named || backend.actsFor || backend.userId;
+  if (!user) {
+    throw new ConfigurationError("memory is remembered for a user: on a server, name user_id");
+  }
+  return { ...sent, user_id: user };
 }
 
 /**
