@@ -87,6 +87,7 @@ final class AgentTest extends TestCase
         $agent->chat();
 
         $memory = $this->router->to('POST', '/v1/agents/sessions')[0]->json()['memory'];
+        self::assertIsArray($memory);
         self::assertFalse($memory['enabled']);
         self::assertArrayNotHasKey('user_id', $memory);
         self::assertSame($narrowing, $memory['filter'] ?? null);
