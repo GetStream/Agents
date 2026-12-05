@@ -381,6 +381,20 @@ func (s *WhatsAppChannelSuite) TestARefusedReadIsReadAndLoggedOnceAMinute() {
 	s.Equal(1, s.loggedForLine("WhatsApp refused a template"))
 }
 
+// Two templates of one line that Meta refuses to read are logged once between them, since both
+// reads are the description's. Defect caught: the description's reads not marked as such, so each
+// template's refusal is logged and a line that lists many templates logs once for each.
+func (s *WhatsAppChannelSuite) TestTwoRefusedReadsOfOneDescriptionAreLoggedOnce() {
+	waba, person := s.digits(), "16505551234"
+	unit := s.templateLine(waba, confirmationTemplate, hello)
+	s.meta.readRefusal = &metaRefusal{status: http.StatusBadRequest, body: `{"error": {"message": "synthetic limit", "code": 80007}}`}
+
+	s.templateTurn(unit, person, 1)
+
+	s.Len(s.meta.reads(), 2, "one read for each template")
+	s.Equal(1, s.loggedForLine("WhatsApp refused a template"))
+}
+
 // Two sends Meta refuses on one line are each logged, with their fbtrace_id. Defect caught: the
 // once-a-minute throttle of the description's refusals also applied to sends, so the second
 // refusal leaves nothing for Meta's support to look up.
