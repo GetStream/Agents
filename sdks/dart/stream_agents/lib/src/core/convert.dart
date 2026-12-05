@@ -67,12 +67,11 @@ Guest guestOf(api.GuestUser wire) => Guest(
 );
 
 /// The request for a session. [agent] is the name to open it against when the options name
-/// no config of their own, and [userId] whose memories it reads.
+/// no config of their own.
 api.CreateSessionRequest createRequestOf(
   SessionOptions options, {
   required bool startVoice,
   String? agent,
-  String userId = '',
   bool? watch,
 }) => api.CreateSessionRequest(
   id: _set(options.id),
@@ -89,13 +88,13 @@ api.CreateSessionRequest createRequestOf(
       ? null
       : [for (final tool in options.tools) sessionToolOf(tool)],
   returnUrl: _set(options.returnUrl),
-  // The router remembers only for a user id, and a device only ever means its own user.
+  // The router keeps a device's memories under the user in its token, so a device sends no user id.
   memory: switch (options.memory) {
     null => null,
     final memory => api.SessionMemory(
       appId: _set(memory.appId),
+      enabled: true,
       filter: memory.filter.isEmpty ? null : memory.filter,
-      userId: _set(userId),
     ),
   },
   timezone: _set(options.timezone),

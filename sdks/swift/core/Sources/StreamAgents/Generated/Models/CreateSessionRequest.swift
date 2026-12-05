@@ -42,7 +42,7 @@ final class CreateSessionRequest: Sendable, Codable, JSONEncodable {
     let maxTokens: Int?
     /// The reply to a tool result, counted since the user last spoke, that is offered no more tools and made to answer from what it has. Zero is the default of 8; a negative number never withdraws them, for a written conversation that chains many lookups. Server-side only: a device sending it is refused with a 403.
     let maxToolRounds: Int?
-    /// Who the session's memories are about. Without a user id nothing is recalled or stored, which is the case for a call with nobody identified on it.
+    /// The memory of a session: whether it is on, and whose memories the session keeps. If you do not send it, the session has no memory.
     let memory: SessionMemory?
     /// How sure the transcriber must be before the agent answers rather than checks what was meant.
     let minConfidence: Double?

@@ -487,8 +487,41 @@ class TestAccelerated:
         self, router: Router, joined: stream.Accelerated
     ):
         assert router.created is not None
+        assert router.created["memory"]["enabled"] is True
         assert router.created["memory"]["user_id"] == "222"
         assert router.created["memory"]["filter"] == {"company_id": "12312"}
+
+    @pytest.mark.parametrize(
+        "memory_filter, filter_sent",
+        [
+            ({"plan": "pro"}, {"plan": "pro"}),
+            ({"user_id": ""}, None),
+            ({"user_id": "", "plan": "pro"}, {"plan": "pro"}),
+        ],
+    )
+    async def test_a_memory_filter_naming_no_user_leaves_memory_off(
+        self,
+        router: Router,
+        llm: stream.Accelerated,
+        memory_filter: dict[str, str],
+        filter_sent: dict[str, str] | None,
+    ):
+        await llm.join_remote(
+            RemoteCall(
+                call_type="default",
+                call_id="call-9",
+                agent_user_id="agent",
+                instructions="",
+                memory_filter=memory_filter,
+            )
+        )
+        await llm.leave_remote()
+
+        assert router.created is not None
+        memory = router.created["memory"]
+        assert memory["enabled"] is False
+        assert "user_id" not in memory
+        assert memory.get("filter") == filter_sent
 
     async def test_registered_functions_are_offered_to_the_model(
         self, router: Router, joined: stream.Accelerated

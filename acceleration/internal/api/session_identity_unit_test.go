@@ -112,37 +112,84 @@ func TestABackendActingForAReservedUserIdIsRefusedBeforeAWrongField(t *testing.T
 		failure.Message)
 }
 
-// A session reads and writes the memories of the user it names, so a device may name only its own. It is told so
-// before a wrong field, as it was when a separate step checked the caller.
-func TestADeviceMayNotNameAnotherUsersMemories(t *testing.T) {
-	for _, kind := range []auth.Kind{auth.KindAuthenticated, auth.KindGuest} {
-		for _, body := range []string{
-			`{"memory":{"user_id":"bob"}}`,
-			`{"memory":{"user_id":"bob"},"return_url":"ftp://example.com"}`,
-		} {
-			require.Equal(t, sessionpayload.ErrDeviceMemoryUser, refusedAlike(t, deviceAsking(kind, "alice"), body), "%s %s", kind, body)
-		}
-		require.Zero(t, refusedAlike(t, deviceAsking(kind, "alice"), `{"memory":{"user_id":"alice"}}`), kind)
-	}
-}
-
-// An anonymous caller's name is a claim nobody checked, so it may name no memories, its own included.
-func TestAnAnonymousCallerMayNotNameMemories(t *testing.T) {
-	for _, body := range []string{
-		`{"memory":{"user_id":"bob"}}`,
-		`{"memory":{"user_id":"bob"},"return_url":"ftp://example.com"}`,
-	} {
-		require.Equal(t, sessionpayload.ErrAnonymousMemory, refusedAlike(t, deviceAsking(auth.KindAnonymous, "bob"), body), body)
-	}
-}
-
-// A memory that names no user id reads nobody's memories, so any device may send its app id and filter.
-func TestADeviceSendingMemoryWithoutAUserIdIsLetThrough(t *testing.T) {
-	sent := CreateSessionRequest{Memory: &SessionMemory{AppId: new("web"), Filter: &map[string]string{"company": "acme"}}}
+// A device's memories are the user's in its token, so memory.user_id is server-side only, the device's own id
+// included. It is refused before a wrong field and whether or not memory is on.
+func TestADeviceMayNotSendMemoryUserId(t *testing.T) {
 	for _, kind := range []auth.Kind{auth.KindAuthenticated, auth.KindGuest, auth.KindAnonymous} {
-		_, refused := refuseSessionRequest(deviceAsking(kind, "alice"), sent)
+		for _, body := range []string{
+			`{"memory":{"enabled":true,"user_id":"alice"}}`,
+			`{"memory":{"enabled":true,"user_id":"bob"}}`,
+			`{"memory":{"enabled":true,"user_id":""}}`,
+			`{"memory":{"enabled":false,"user_id":"bob"}}`,
+			`{"memory":{"enabled":true,"user_id":"bob"},"return_url":"ftp://example.com"}`,
+		} {
+			require.Equal(t, memoryUserRefusal, refusedAlike(t, deviceAsking(kind, "alice"), body), "%s %s", kind, body)
+		}
+	}
+}
 
-		require.False(t, refused, string(kind))
+func TestADeviceSendingMemoryUserIdIsToldOfItsOtherServerSideFieldsToo(t *testing.T) {
+	failure := refusedAlike(t, deviceAsking(auth.KindAuthenticated, "alice"),
+		`{"llm":"llm-fast","memory":{"enabled":true,"user_id":"alice"}}`)
+
+	require.Equal(t, codeServerSideOnly, failure.Code)
+	require.Equal(t, deviceRefusal("llm").Message+"; "+memoryUserRefusal.Message, failure.Message)
+}
+
+// A device names no user, so it may turn memory on or off and send its app id and filter.
+func TestADeviceSendingMemoryWithoutAUserIdIsLetThrough(t *testing.T) {
+	for _, kind := range []auth.Kind{auth.KindAuthenticated, auth.KindGuest, auth.KindAnonymous} {
+		for _, body := range []string{
+			`{"memory":{"enabled":true}}`,
+			`{"memory":{"enabled":true,"app_id":"web","filter":{"company":"acme"}}}`,
+			`{"memory":{"enabled":false}}`,
+		} {
+			require.Zero(t, refusedAlike(t, deviceAsking(kind, "alice"), body), "%s %s", kind, body)
+		}
+	}
+}
+
+// Nothing in a memory object says "on" unless enabled is there, so a memory without it is refused for every caller.
+func TestMemoryWithoutEnabledIsRefused(t *testing.T) {
+	for name, ctx := range map[string]context.Context{
+		"device":  deviceAsking(auth.KindAuthenticated, "alice"),
+		"backend": backendAsking(),
+	} {
+		for _, body := range []string{`{"memory":{}}`, `{"memory":{"app_id":"web"}}`} {
+			failure := refusedAlike(t, ctx, body)
+
+			require.Equal(t, apierr.CodeValidationFailed, failure.Code, "%s %s", name, body)
+			require.Contains(t, failure.Message, "expected required property enabled to be present (body.memory", "%s %s", name, body)
+		}
+	}
+	failure := refusedAlike(t, backendAsking(), `{"memory":{"user_id":"bob"}}`)
+	require.Equal(t, apierr.CodeValidationFailed, failure.Code)
+	require.Contains(t, failure.Message, "expected required property enabled to be present (body.memory")
+}
+
+// A backend's session has no token user to remember for, so a backend that turns memory on names the user.
+func TestABackendThatTurnsMemoryOnWithoutAUserIdIsRefused(t *testing.T) {
+	for name, ctx := range map[string]context.Context{
+		"for itself": backendAsking(),
+		"for alice":  routing.WithCaller(backendAsking(), routing.Caller{UserID: "alice", ServerSide: true}),
+	} {
+		for _, body := range []string{`{"memory":{"enabled":true}}`, `{"memory":{"enabled":true,"user_id":""}}`} {
+			failure := refusedAlike(t, ctx, body)
+
+			require.Equal(t, apierr.CodeValidationFailed, failure.Code, "%s %s", name, body)
+			require.Equal(t, "validation failed: is required when enabled is true: send the ID of the user whose memories "+
+				"the session keeps (body.memory.user_id)", failure.Message, "%s %s", name, body)
+		}
+	}
+}
+
+func TestABackendMayTurnMemoryOnForAUserOrLeaveItOff(t *testing.T) {
+	for _, body := range []string{
+		`{"memory":{"enabled":true,"user_id":"bob"}}`,
+		`{"memory":{"enabled":false}}`,
+		`{"memory":{"enabled":false,"user_id":"bob"}}`,
+	} {
+		require.Zero(t, refusedAlike(t, backendAsking(), body), body)
 	}
 }
 

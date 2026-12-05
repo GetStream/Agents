@@ -62,6 +62,7 @@ extension StringCodingKey {
     static let direction: StringCodingKey = "direction"
     static let displayTitle: StringCodingKey = "display_title"
     static let durationSeconds: StringCodingKey = "duration_seconds"
+    static let enabled: StringCodingKey = "enabled"
     static let end: StringCodingKey = "end"
     static let endFault: StringCodingKey = "end_fault"
     static let endReason: StringCodingKey = "end_reason"

@@ -309,43 +309,54 @@ func (s *SocketSessionSuite) TestADeviceSendingTheDefaultAgentIdentityOpensASock
 	}
 }
 
-// A session reads and writes the memories of the user it names, so neither createSession nor the
-// socket lets a device name another user's, or an anonymous caller name any.
-func (s *SocketSessionSuite) TestADeviceMayNotHandTheSocketAnotherUsersMemories() {
+// A device's memories are the user's in its token, so neither createSession nor the socket lets a device send
+// memory.user_id, its own included.
+func (s *SocketSessionSuite) TestADeviceMayNotHandTheSocketAMemoryUserId() {
 	stranger := s.data.createUser().userID
-	for _, device := range []*testClient{s.client, s.guestClient} {
+	for _, device := range []*testClient{s.client, s.guestClient, s.anonymousClient} {
 		s.Run(string(device.kind), func() {
-			s.assertSocketRefuses(device, map[string]any{"memory": map[string]any{"user_id": stranger}},
-				sessionpayload.ErrDeviceMemoryUser)
+			for _, named := range []string{device.userID, stranger} {
+				s.assertSocketRefuses(device, map[string]any{"memory": map[string]any{"enabled": true, "user_id": named}},
+					memoryUserRefusal)
+			}
 		})
 	}
-	s.Run(string(s.anonymousClient.kind), func() {
-		s.assertSocketRefuses(s.anonymousClient, map[string]any{"memory": map[string]any{"user_id": s.anonymousClient.userID}},
-			sessionpayload.ErrAnonymousMemory)
-	})
 }
 
 // A device's socket session remembers under the user of its token, as createSession's does, and an
 // anonymous caller's remembers nothing.
 func (s *SocketSessionSuite) TestADevicesSocketSessionRemembersUnderTheUserOfItsToken() {
 	for _, device := range []*testClient{s.client, s.guestClient} {
-		answered := s.socketStartedWith(device, map[string]any{"memory": map[string]any{}})
+		answered := s.socketStartedWith(device, map[string]any{"memory": map[string]any{"enabled": true}})
 
 		s.Equal(device.userID, s.memoryUserOf(answered["id"].(string)), string(device.kind))
 	}
-	answered := s.socketStartedWith(s.anonymousClient, map[string]any{"memory": map[string]any{}})
+	answered := s.socketStartedWith(s.anonymousClient, map[string]any{"memory": map[string]any{"enabled": true}})
+	s.Empty(s.memoryUserOf(answered["id"].(string)))
+	answered = s.socketStartedWith(s.client, map[string]any{"memory": map[string]any{"enabled": false}})
 	s.Empty(s.memoryUserOf(answered["id"].(string)))
 }
 
-// The socket refuses another user's memories before it reads the rest of the start frame, as createSession does.
-func (s *SocketSessionSuite) TestADeviceNamingAnotherUsersMemoriesIsRefusedBeforeABadSampleRate() {
+// A socket session's memory needs enabled, as createSession's does.
+func (s *SocketSessionSuite) TestASocketSessionWithMemoryWithoutEnabledIsRefused() {
 	connection := s.client.opens("/v1/agents/socket")
-	s.Require().NoError(connection.WriteJSON(map[string]any{"type": "start", "sample_rate": 1,
-		"session": map[string]any{"memory": map[string]any{"user_id": s.data.createUser().userID}}}))
+	s.Require().NoError(connection.WriteJSON(map[string]any{"type": "start",
+		"session": map[string]any{"memory": map[string]any{"app_id": "web"}}}))
 
 	refused := s.readFrame(connection)
-	s.Equal(sessionpayload.ErrDeviceMemoryUser.Message, refused["error"], "%v", refused)
-	s.Equal(sessionpayload.ErrDeviceMemoryUser.Code, refused["code"], "%v", refused)
+	s.Equal(codeValidationFailed, refused["code"], "%v", refused)
+	s.Contains(refused["error"], "expected required property enabled to be present (body.memory", "%v", refused)
+}
+
+// The socket refuses memory.user_id from a device before it reads the rest of the start frame, as createSession does.
+func (s *SocketSessionSuite) TestADeviceSendingMemoryUserIdIsRefusedBeforeABadSampleRate() {
+	connection := s.client.opens("/v1/agents/socket")
+	s.Require().NoError(connection.WriteJSON(map[string]any{"type": "start", "sample_rate": 1,
+		"session": map[string]any{"memory": map[string]any{"enabled": true, "user_id": s.client.userID}}}))
+
+	refused := s.readFrame(connection)
+	s.Equal(memoryUserRefusal.Message, refused["error"], "%v", refused)
+	s.Equal(memoryUserRefusal.Code, refused["code"], "%v", refused)
 }
 
 // An anonymous caller goes by a name nobody checked, so neither createSession nor the socket lets
@@ -448,7 +459,7 @@ func (s *SocketSessionSuite) TestACallIsRefusedBeforeTheOtherFaultsOfAStartFrame
 	for name, session := range map[string]map[string]any{
 		"bad timezone":       {"call": call, "timezone": "Mars/Olympus"},
 		"bad return_url":     {"call": call, "return_url": "http://example.com/done"},
-		"reserved memory":    {"call": call, "memory": map[string]any{"user_id": "!anon"}},
+		"reserved memory":    {"call": call, "memory": map[string]any{"enabled": true, "user_id": "!anon"}},
 		"call with phone":    {"call": call, "start_voice": true, "phone": map[string]any{"number": "+15550100"}},
 		"call without voice": {"call": call, "start_voice": false},
 	} {

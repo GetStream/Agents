@@ -24,3 +24,10 @@ func deviceRefusal(field string) APIError {
 	}
 	panic(field + " is not a field of CreateSessionRequest")
 }
+
+// memoryUserRefusal is what an end user's device is told when it sends memory.user_id, which only a backend may send.
+var memoryUserRefusal = APIError{
+	Type:    ErrorTypePermission,
+	Code:    codeServerSideOnly,
+	Message: "field memory.user_id can only be sent using server-side authentication",
+}

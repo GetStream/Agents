@@ -39,7 +39,7 @@ func TestABackendNamingAReservedUserIdForASessionIsRefused(t *testing.T) {
 	for field, sent := range map[string]CreateSessionRequest{
 		"user_id":        {UserId: new("!anon")},
 		"agent_id":       {AgentId: new("!anon")},
-		"memory.user_id": {Memory: &SessionMemory{UserId: new("!anon")}},
+		"memory.user_id": {Memory: &SessionMemory{Enabled: true, UserId: new("!anon")}},
 	} {
 		failure, refused := refuseSessionRequest(backendAsking(), sent)
 
@@ -51,7 +51,7 @@ func TestABackendNamingAReservedUserIdForASessionIsRefused(t *testing.T) {
 
 func TestABackendNamingOrdinaryIdsForASessionIsLetThrough(t *testing.T) {
 	_, refused := refuseSessionRequest(backendAsking(), CreateSessionRequest{
-		UserId: new("support-bot"), AgentId: new("support"), Memory: &SessionMemory{UserId: new("alice")},
+		UserId: new("support-bot"), AgentId: new("support"), Memory: &SessionMemory{Enabled: true, UserId: new("alice")},
 	})
 
 	require.False(t, refused)
@@ -147,7 +147,7 @@ func TestOrdinaryCallersAreRecorded(t *testing.T) {
 
 func TestAMemoryFilterNamingTheTurnLabelIsRefused(t *testing.T) {
 	failure, refused := refuseSessionRequest(backendAsking(), CreateSessionRequest{
-		Memory: &SessionMemory{UserId: new("alice"), Filter: &map[string]string{"agent_turn_id": "t1"}},
+		Memory: &SessionMemory{Enabled: true, UserId: new("alice"), Filter: &map[string]string{"agent_turn_id": "t1"}},
 	})
 
 	require.True(t, refused)
@@ -158,7 +158,7 @@ func TestAMemoryFilterNamingTheTurnLabelIsRefused(t *testing.T) {
 
 func TestAMemoryFilterOfTheCallersOwnLabelsIsLetThrough(t *testing.T) {
 	_, refused := refuseSessionRequest(backendAsking(), CreateSessionRequest{
-		Memory: &SessionMemory{UserId: new("alice"), Filter: &map[string]string{"company": "acme"}},
+		Memory: &SessionMemory{Enabled: true, UserId: new("alice"), Filter: &map[string]string{"company": "acme"}},
 	})
 
 	require.False(t, refused)
@@ -166,7 +166,7 @@ func TestAMemoryFilterOfTheCallersOwnLabelsIsLetThrough(t *testing.T) {
 
 func TestAMemoryFilterNamingTheMovedLabelIsRefused(t *testing.T) {
 	failure, refused := refuseSessionRequest(backendAsking(), CreateSessionRequest{
-		Memory: &SessionMemory{UserId: new("alice"), Filter: &map[string]string{"moved_from": "m1"}},
+		Memory: &SessionMemory{Enabled: true, UserId: new("alice"), Filter: &map[string]string{"moved_from": "m1"}},
 	})
 
 	require.True(t, refused)

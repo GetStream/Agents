@@ -333,10 +333,10 @@ and the hour in. Opened from a page and left out, it is the zone the browser rep
 device, when that reads as a zone name; anywhere else nothing is read from the machine, and
 `timezone: ""` sends none anywhere, leaving the user's stored zone to decide.
 
-`memory: {}` has the session recall what the agent learned about the user in earlier ones, and
-keep what it learns in this one, with `filter` and `app_id` to narrow it. From a page it is
-remembered for the user `setUser` named, whatever `user_id` it was handed, since a device may
-only name its own; a backend names whichever of its users it means, or the one it acts for.
+With `memory: { enabled: true }` the session recalls what the agent learned about the user in earlier
+sessions, and keeps what it learns in this one. `filter` and `app_id` narrow what is recalled. From a page,
+the memories belong to the user `setUser` signed in, and the page sends no `user_id`, because the router
+refuses one from a device. From a backend, they belong to `user_id`; if you leave it out, the SDK uses the user the backend acts for, or its own user.
 
 `session.close()` ends a conversation for everyone watching it, other pages and devices
 included, and keeps everything it recorded and remembered. `session.detach()` lets go of it

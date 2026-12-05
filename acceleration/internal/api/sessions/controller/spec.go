@@ -113,7 +113,7 @@ func SpecOf(request payload.CreateSessionRequest, appID string, config *store.Ag
 			spec.Tags[key] = tag
 		}
 	}
-	if request.Memory != nil {
+	if request.Memory != nil && request.Memory.Enabled {
 		spec.Memory = session.MemorySpec{
 			UserID: schema.Value(request.Memory.UserId),
 			AppID:  schema.Value(request.Memory.AppId),
@@ -147,15 +147,13 @@ func SpecOf(request payload.CreateSessionRequest, appID string, config *store.Ag
 	return spec
 }
 
-// KeyDeviceMemory sets a device's memory owner to the user in its token, so a device that sends
-// memory gets its own memories whether or not it names its own user id. Validate has already refused
-// a device that names another user. An anonymous caller's name was never checked, so its session
-// gets no memory. A backend's session keeps the user id the backend sent.
+// KeyDeviceMemory makes the user in a device's token the owner of its memories, because a device may not send
+// memory.user_id. A backend's session keeps the user id the backend sent.
 //
-// A user id that Stream keeps for itself gets no memory either. A request that names such an id
-// in memory.user_id is refused, so the same id taken from a token is not used.
+// The session gets no memory when the caller is anonymous (nobody checked its user id) or when the user id is
+// one Stream keeps for itself. A backend that sends such an id in memory.user_id is refused.
 func KeyDeviceMemory(ctx context.Context, request payload.CreateSessionRequest, spec *session.Spec) {
-	if request.Memory == nil || reqctx.ServerSideFrom(ctx) || !reqctx.KindFrom(ctx).Verified() {
+	if request.Memory == nil || !request.Memory.Enabled || reqctx.ServerSideFrom(ctx) || !reqctx.KindFrom(ctx).Verified() {
 		return
 	}
 	if caller := reqctx.CallerFrom(ctx).UserID; !validation.ReservedUserID(caller) {
