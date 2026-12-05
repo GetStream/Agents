@@ -66,8 +66,12 @@ cannot clash with a body name.
 - **Only text is filled.** A template whose send body needs a media id, a URL part, a flow token
   or a card is refused, and so is any button or component type this package does not know, so a
   type Meta adds later is never sent without its value.
-- **A `Failure` never repeats Meta's text.** Each code Meta documents has a fixed message that says what to do next. A code that restricts the account, the phone number or the template (368, 131031, 131042, 131048, 132007) tells the model not to send another template, and so does a code this package does not map. So does a missing permission (3, 10, 131005 and 200-299): reading templates needs the token's `whatsapp_business_management` permission, and the message says the line's token lacks a permission. So does an expired token (190). A value Meta refuses (100, 131008, 131009, 132012, 132018) tells it to check each value, and a text that is too long (132005) tells it to shorten the values.
-  The caller logs only Meta's `code`, `error_subcode` and `fbtrace_id`, never its `message` or `details`.
+- **A `Failure` never repeats Meta's text.** Each code Meta documents has a fixed message that says what to do next.
+  - Do not send another template: a code that restricts the account, the phone number or the template (368, 131031, 131042, 131048, 132007), a code this package does not map, a missing permission (3, 10, 131005 and 200-299) and an expired token (190). A missing permission means the line's token lacks a permission: reading templates needs `whatsapp_business_management`.
+  - Check each value: a value Meta refuses on a send (100, 131008, 131009, 132012, 132018). Code 100 with `error_subcode` 33 is an id the line's token cannot load, so it is told as a code this package does not map.
+  - Shorten the values: a text that is too long on a send (132005).
+  - A read of the templates sends no value, so `ReadFailure` tells the model not to send another template for the codes of the last two items.
+  - The caller logs only Meta's `code`, `error_subcode` and `fbtrace_id`, never its `message` or `details`.
 - **The model reads a template's text.** `Template.Text` is its text header and body with their
   variables, for the tool's description. Each is cut to Meta's limit (60 and 1024 characters),
   since the text comes from an answer we do not control.
