@@ -273,6 +273,21 @@ func (s *WhatsAppChannelSuite) TestACallMissingAVariableSendsNothingAndNamesIt()
 	s.Empty(s.templatesSent())
 }
 
+// A value that makes the body longer than Meta's 1024 characters is refused before the send, and
+// the model is told which value to shorten. Defect caught: the send goes to Meta, whose refusal the
+// model hears as a cause it cannot fix.
+func (s *WhatsAppChannelSuite) TestACallWithATooLongValueSendsNothingAndNamesIt() {
+	waba := s.digits()
+	unit := s.templateLine(waba, confirmationTemplate)
+	s.meta.templates[waba] = [][]map[string]any{s.testWABATemplates()}
+	s.planTool("send_whatsapp_template", orderCall(map[string]string{"1": strings.Repeat("a", 1100), "2": "1234", "3": "tomorrow"}))
+
+	s.templateTurn(unit, "16505551234", 1)
+
+	s.toldTheModel("WhatsApp allows: shorten {{1}}")
+	s.Empty(s.templatesSent())
+}
+
 // A marketing template the line lists is read from Meta and then refused: nothing is sent, and the
 // model is told to use a utility template. Defect caught: the bridge sends marketing templates, whose
 // refusals arrive only in a status webhook it does not read, so the run counts as delivered.
@@ -285,7 +300,7 @@ func (s *WhatsAppChannelSuite) TestAMarketingTemplateSendsNothingAndAsksForAUtil
 
 	s.templateTurn(unit, "16505551234", 1)
 
-	s.toldTheModel("is a marketing template, and only utility templates can be sent")
+	s.toldTheModel("is a marketing template: use a utility template")
 	s.Empty(s.templatesSent())
 }
 

@@ -14,10 +14,12 @@ caller: GET /{waba_id}/message_templates (Meta's answer, {"data": [...]})
   Template.Fill(variables, to)
     status APPROVED                  else Refusal naming the status
     category UTILITY                 marketing, authentication or any other: Refusal, use a utility template
-    components                       a media or location header, a URL button with a
-                                     variable, a flow, a carousel, another button or
-                                     component type: Refusal naming it
+    components                       a media or location header, a footer or URL button
+                                     with a variable, a flow, a carousel, another button
+                                     or component type: Refusal naming it
     variables                        missing, empty or extra: one Refusal naming each
+    length                           header over 60 or body over 1024 characters with
+                                     the values: Refusal naming the longest value
   -> Message                         marshal it as the body of POST /{phone_number_id}/messages
 caller: Meta answers {"error": {"code": ...}}
   SendFailure(code) -> Failure       Message for the model
@@ -33,9 +35,12 @@ caller: no answer says what Meta did  ErrUnconfirmed: no other template in its p
 | text header `Our {{1}} is on!` | `header.1` | header parameter, by its number |
 | text header `Hello {{first_name}}` | `header.first_name` | header parameter with `parameter_name` |
 
-Meta fills `{{n}}` with the n-th value of a component's list, so the values go in the order of
-their numbers, not where they stand in the text: `Order {{2}} for {{1}}` with `1` "Kanat" and `2`
-"1234" is sent as ["Kanat", "1234"], and the person reads «Order 1234 for Kanat». A variable that
+The values of positional variables go in the order of their numbers: `Order {{2}} for {{1}}` with
+`1` "Kanat" and `2` "1234" is sent as ["Kanat", "1234"]. Meta's overview says the variables «must be
+ordered array index numbers, starting from 1», and also that real values «must appear in the order
+in which their corresponding placeholders appear in the component text string». Its review rejects
+a template whose variables are not sequential, so in an approved template both orders are the same.
+Which one Meta follows for a text that writes `{{2}}` first has not been tried live. A variable that
 appears twice is sent once. Named values carry their name and keep the order of the text.
 
 A text header and the body both number their positional parameters from `{{1}}`, so the header's
@@ -50,11 +55,14 @@ cannot clash with a body name.
   JSON) is the router's, and the model is told only that the tool failed.
 - **Only utility templates are sent.** Meta reports a refused marketing message only in a status webhook, which the router does not read. The tool would answer "sent" for a message nobody got, and a recurring task would keep messaging a person who opted out (131050). The same holds for a per-user limit (131049) and a US number. So the router refuses any category but `UTILITY` before it calls Meta, after the status check and before the checks of the template's parts. The message tells the model to use a utility template. A template with no category is refused too.
 - **Nothing is sent that Meta would refuse for a value we could have checked.** A missing
-  variable would otherwise come back from Meta as 132000 after the send.
+  variable would otherwise come back from Meta as 132000 after the send. Meta counts each value
+  against the text it fills, so the text header with its values may have at most 60 characters and
+  the body at most 1024. The refusal names the longest value of that part for the model to shorten.
+  A text with no variable is what Meta approved, and it is never refused for its length.
 - **Only text is filled.** A template whose send body needs a media id, a URL part, a flow token
   or a card is refused, and so is any button or component type this package does not know, so a
   type Meta adds later is never sent without its value.
-- **A `Failure` never repeats Meta's text.** Each code Meta documents has a fixed message that says what to do next. A code that restricts the account, the phone number or the template (368, 131031, 131042, 131048, 132007) tells the model not to send another template, and so does a code this package does not map. So does a missing permission (3, 10 and 200-299): reading templates needs the token's `whatsapp_business_management` permission, and the message says the line's token lacks a permission. 132012 tells it to check each value.
+- **A `Failure` never repeats Meta's text.** Each code Meta documents has a fixed message that says what to do next. A code that restricts the account, the phone number or the template (368, 131031, 131042, 131048, 132007) tells the model not to send another template, and so does a code this package does not map. So does a missing permission (3, 10, 131005 and 200-299): reading templates needs the token's `whatsapp_business_management` permission, and the message says the line's token lacks a permission. So does an expired token (190). A value Meta refuses (100, 131008, 131009, 132012, 132018) tells it to check each value, and a text that is too long (132005) tells it to shorten the values.
   The caller logs only Meta's `code`, `error_subcode` and `fbtrace_id`, never its `message` or `details`.
 - **The model reads a template's text.** `Template.Text` is its text header and body with their
   variables, for the tool's description. Each is cut to Meta's limit (60 and 1024 characters),

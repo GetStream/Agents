@@ -197,12 +197,13 @@ func (s *TemplateSuite) TestAMissingAndAnExtraVariableAreBothNamed() {
 		s.refused(s.orderConfirmation(), map[string]string{"first_name": "Kanat", "2": "1234"}))
 }
 
-func (s *TemplateSuite) TestALongExtraNameIsCutTo200Characters() {
+// The name is cut with quote.Value, at 200 bytes, so a "é" of two bytes is kept 100 times.
+func (s *TemplateSuite) TestALongExtraNameIsCutTo200Bytes() {
 	long := strings.Repeat("é", 300)
 	message := s.refused(s.orderConfirmation(),
 		map[string]string{"1": "Kanat", "2": "1234", "3": "tomorrow", long: "x"})
 	s.Equal(`the variables do not match the template "jaspers_market_order_confirmation_v1": remove {{`+
-		strings.Repeat("é", 200)+`}}`, message)
+		strings.Repeat("é", 100)+`}}`, message)
 }
 
 func (s *TemplateSuite) TestANamedTemplateSendsEachValueWithItsName() {
@@ -306,7 +307,7 @@ func (s *TemplateSuite) TestALongNameIsCutInTheNotFoundRefusal() {
 	_, err := Find(s.testWABA, strings.Repeat("é", 300), strings.Repeat("ü", 300))
 	refusal, ok := errors.AsType[*Refusal](err)
 	s.Require().True(ok, "want a refusal, got %v", err)
-	s.Equal(`the template "`+strings.Repeat("é", 200)+`" in language "`+strings.Repeat("ü", 200)+
+	s.Equal(`the template "`+strings.Repeat("é", 100)+`" in language "`+strings.Repeat("ü", 100)+
 		`" does not exist on this WhatsApp account: check its name and language`, refusal.Error())
 }
 
@@ -339,13 +340,12 @@ func (s *TemplateSuite) TestTheStatusIsCheckedBeforeTheVariables() {
 	s.Contains(s.refused(t, nil), `has the status "PAUSED"`)
 }
 
-func (s *TemplateSuite) TestAMarketingTemplateIsRefusedWithAReasonAndAnAlternative() {
+func (s *TemplateSuite) TestAMarketingTemplateIsRefusedWithAnAlternative() {
 	// Plain text and no variables: nothing but its category stops this real template of the test account.
 	t := s.find(s.testWABA, "jaspers_market_plain_text_v1", "en_US")
 	s.Equal("MARKETING", t.Category)
-	s.Equal(`the template "jaspers_market_plain_text_v1" is a marketing template, and only utility templates can be `+
-		`sent, since WhatsApp can refuse a marketing message after it accepts the send, and this tool never learns of it: `+
-		`use a utility template`, s.refused(t, nil))
+	s.Equal(`the template "jaspers_market_plain_text_v1" is a marketing template: use a utility template`,
+		s.refused(t, nil))
 }
 
 func (s *TemplateSuite) TestAMarketingTemplateWithEveryValueIsRefused() {
@@ -359,8 +359,8 @@ func (s *TemplateSuite) TestAnotherCategoryIsRefusedNamingIt() {
 	for _, category := range []string{"AUTHENTICATION", "TRANSACTIONAL", "utility", ""} {
 		answer := []byte(`{"data":[{"name":"plain","language":"en_US","status":"APPROVED","category":` +
 			strconv.Quote(category) + `,"components":[{"type":"BODY","text":"Hello."}]}]}`)
-		s.Equal(`the template "plain" is in the category "`+category+`", and only utility templates can be sent: `+
-			`use a utility template`, s.refused(s.find(answer, "plain", "en_US"), nil), "category %q", category)
+		s.Equal(`the template "plain" is in the category "`+category+`": use a utility template`,
+			s.refused(s.find(answer, "plain", "en_US"), nil), "category %q", category)
 	}
 }
 
@@ -433,4 +433,103 @@ func (s *TemplateSuite) TestAComponentThisPackageDoesNotKnowIsRefused() {
 	t := s.utility(s.find(s.madeUp, "flash_sale", "en_US"))
 	s.Equal(`the template "flash_sale" has a component of type "LIMITED_TIME_OFFER", which this tool cannot send: `+
 		`use another template`, s.refused(t, nil))
+}
+
+// A variable in the footer has no key the model can give, so the template is refused before Meta
+// is called. Defect caught: the footer sent without its value, which Meta refuses on every retry.
+func (s *TemplateSuite) TestAFooterWithAVariableIsRefused() {
+	t := s.oneComponent(`{"type":"BODY","text":"Hi {{1}}."},{"type":"FOOTER","text":"Ref {{1}}"}`)
+	s.Equal(`the template "made_up" has a variable in its footer, which this tool cannot fill: use another template`,
+		s.refused(t, map[string]string{"1": "Kanat"}))
+}
+
+// A footer of fixed text takes no value. Defect caught: every footer refused.
+func (s *TemplateSuite) TestAFooterOfFixedTextIsSentWithNoValue() {
+	t := s.oneComponent(`{"type":"BODY","text":"Hi {{1}}."},{"type":"FOOTER","text":"Reply STOP to opt out"}`)
+	s.Contains(s.sent(t, map[string]string{"1": "Kanat"}),
+		`"components":[{"type":"body","parameters":[{"type":"text","text":"Kanat"}]}]`)
+}
+
+// "Hi " and "." are 4 characters, so a value of 1020 fills the body to Meta's limit of 1024.
+func (s *TemplateSuite) TestABodyOf1024CharactersWithItsValueIsSent() {
+	t := s.oneComponent(`{"type":"BODY","text":"Hi {{1}}."}`)
+	s.Contains(s.sent(t, map[string]string{"1": strings.Repeat("a", 1020)}), strings.Repeat("a", 1020))
+}
+
+// Defect caught: a body over 1024 characters sent to Meta, whose refusal the model hears as a
+// cause it cannot fix.
+func (s *TemplateSuite) TestABodyOf1025CharactersIsRefusedNamingTheValue() {
+	t := s.oneComponent(`{"type":"BODY","text":"Hi {{1}}."}`)
+	s.Equal(`the body of the template "made_up" is 1025 characters long with these values, more than the 1024 `+
+		`WhatsApp allows: shorten {{1}}`, s.refused(t, map[string]string{"1": strings.Repeat("a", 1021)}))
+}
+
+// Meta counts characters, not bytes. Defect caught: a body of 1024 "é", 2048 bytes, refused.
+func (s *TemplateSuite) TestTheBodyIsCountedInCharacters() {
+	t := s.oneComponent(`{"type":"BODY","text":"Hi {{1}}."}`)
+	s.Contains(s.sent(t, map[string]string{"1": strings.Repeat("é", 1020)}), strings.Repeat("é", 1020))
+}
+
+// A value fills each place its variable stands. Defect caught: a variable written twice counted
+// once, so 1025 characters go to Meta.
+func (s *TemplateSuite) TestAVariableWrittenTwiceCountsTwice() {
+	t := s.oneComponent(`{"type":"BODY","text":"{{1}} and {{1}}"}`)
+	s.Contains(s.refused(t, map[string]string{"1": strings.Repeat("a", 510)}), "is 1025 characters long")
+}
+
+// The refusal names the value that is most worth shortening. Defect caught: the first value
+// named, which the model shortens to no effect.
+func (s *TemplateSuite) TestTheLongestValueIsNamed() {
+	t := s.oneComponent(`{"type":"BODY","text":"{{1}} {{2}} {{3}}"}`)
+	s.Contains(s.refused(t, map[string]string{"1": "Kanat", "2": strings.Repeat("a", 1100), "3": "1234"}),
+		"shorten {{2}}")
+}
+
+// The longest value is the one with the most characters. Defect caught: 600 "é" (1200 bytes)
+// named before 700 "a".
+func (s *TemplateSuite) TestTheLongestValueIsCountedInCharacters() {
+	t := s.oneComponent(`{"type":"BODY","text":"{{1}} {{2}}"}`)
+	s.Contains(s.refused(t, map[string]string{"1": strings.Repeat("é", 600), "2": strings.Repeat("a", 700)}),
+		"shorten {{2}}")
+}
+
+// Of two values of the same length the first is named, so the refusal does not change between
+// calls.
+func (s *TemplateSuite) TestOfTwoLongestValuesTheFirstIsNamed() {
+	t := s.oneComponent(`{"type":"BODY","text":"{{1}} {{2}}"}`)
+	s.Contains(s.refused(t, map[string]string{"1": strings.Repeat("a", 600), "2": strings.Repeat("b", 600)}),
+		"shorten {{1}}")
+}
+
+// "Order " is 6 characters, so a value of 54 fills the header to Meta's limit of 60.
+func (s *TemplateSuite) TestAHeaderOf60CharactersWithItsValueIsSent() {
+	t := s.oneComponent(`{"type":"HEADER","format":"TEXT","text":"Order {{1}}"},{"type":"BODY","text":"Thanks."}`)
+	s.Contains(s.sent(t, map[string]string{"header.1": strings.Repeat("a", 54)}), strings.Repeat("a", 54))
+}
+
+// Defect caught: a header held to the body's limit, or not checked at all.
+func (s *TemplateSuite) TestAHeaderOf61CharactersIsRefusedNamingItsValue() {
+	t := s.oneComponent(`{"type":"HEADER","format":"TEXT","text":"Order {{1}}"},{"type":"BODY","text":"Thanks."}`)
+	s.Equal(`the header of the template "made_up" is 61 characters long with these values, more than the 60 `+
+		`WhatsApp allows: shorten {{header.1}}`, s.refused(t, map[string]string{"header.1": strings.Repeat("a", 55)}))
+}
+
+// The body's own text is what Meta approved, so a body with no variable is never refused for its
+// length. Defect caught: a template sent before this check, refused after it.
+func (s *TemplateSuite) TestABodyWithNoVariableIsSentWhateverItsLength() {
+	t := s.oneComponent(`{"type":"BODY","text":"` + strings.Repeat("a", 1100) + `"}`)
+	s.JSONEq(`{
+		"messaging_product": "whatsapp",
+		"recipient_type": "individual",
+		"to": "15550001111",
+		"type": "template",
+		"template": {"name": "made_up", "language": {"code": "en_US"}}
+	}`, s.sent(t, nil))
+}
+
+// A missing value is named before a long one, since the length is only known with every value.
+func (s *TemplateSuite) TestAMissingValueIsNamedBeforeALongOne() {
+	t := s.oneComponent(`{"type":"BODY","text":"{{1}} {{2}}"}`)
+	s.Equal(`the variables do not match the template "made_up": give a value for {{2}}`,
+		s.refused(t, map[string]string{"1": strings.Repeat("a", 1100)}))
 }

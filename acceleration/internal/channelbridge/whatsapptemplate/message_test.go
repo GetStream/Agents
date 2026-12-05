@@ -88,7 +88,7 @@ func (s *SendFailureSuite) TestAValueInTheWrongFormatAsksToCheckEachValue() {
 // the cause, for each code of Meta's «Authorization errors» table (3, 10 and 200-299). Defect caught:
 // a read of a messaging-only line that Meta refuses with code 3 answered «the cause is not known».
 func (s *SendFailureSuite) TestAMissingPermissionNamesTheTokenAndAsksToSendNoMoreTemplates() {
-	for _, code := range []int{3, 10, 200, 250, 299} {
+	for _, code := range []int{3, 10, 131005, 200, 250, 299} {
 		s.Equal(Failure{Message: "the access token of this WhatsApp line does not have a permission that WhatsApp " +
 			"needs for templates: do not send another template"}, SendFailure(code), "code %d", code)
 	}
@@ -101,4 +101,24 @@ func (s *SendFailureSuite) TestAnyOtherCodeIsNamedAndAsksToSendNoMoreTemplates()
 		s.Equal(Failure{Message: fmt.Sprintf("WhatsApp refused the template with error code %d, and the cause is not known: "+
 			"do not send another template", code)}, SendFailure(code), "code %d", code)
 	}
+}
+
+// Defect caught: an expired token told as a cause that is not known.
+func (s *SendFailureSuite) TestAnExpiredTokenIsNamedAndAsksToSendNoMoreTemplates() {
+	s.Equal(Failure{Message: "the access token of this WhatsApp line has expired: do not send another template"},
+		SendFailure(190))
+}
+
+// Meta's codes for a parameter it cannot use. Defect caught: the model told to stop when it could
+// correct a value.
+func (s *SendFailureSuite) TestARefusedParameterAsksToCheckEachValue() {
+	for _, code := range []int{100, 131008, 131009} {
+		s.Equal(Failure{Message: "WhatsApp refused a value sent for the template: read the template again and " +
+			"check each value"}, SendFailure(code), "code %d", code)
+	}
+}
+
+func (s *SendFailureSuite) TestATextTooLongAsksToShortenTheValues() {
+	s.Equal(Failure{Message: "WhatsApp says the text of the template is too long with these values: " +
+		"read the template again and shorten the values"}, SendFailure(132005))
 }
