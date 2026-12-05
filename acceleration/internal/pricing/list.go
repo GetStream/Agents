@@ -398,11 +398,11 @@ func (l *List) Entry(item Item) (Entry, bool) {
 	if !ok {
 		return Entry{}, false
 	}
-	return cloned(entry), true
+	return Clone(entry), true
 }
 
-// cloned is a copy of the entry that shares nothing with it.
-func cloned(entry Entry) Entry {
+// Clone is a copy of the entry that shares nothing with it.
+func Clone(entry Entry) Entry {
 	entry.When = maps.Clone(entry.When)
 	entry.Rates = maps.Clone(entry.Rates)
 	entry.Tiers = clonedTiers(entry.Tiers)
@@ -425,7 +425,7 @@ func (l *List) Entries() []Entry {
 	var entries []Entry
 	for _, item := range l.entries {
 		for _, entry := range item {
-			entries = append(entries, cloned(entry))
+			entries = append(entries, Clone(entry))
 		}
 	}
 	slices.SortFunc(entries, func(a, b Entry) int {
