@@ -51,6 +51,7 @@ members = [
     "vision-agents-plugins-vogent",
     "vision-agents-plugins-wizper",
     "vision-agents-plugins-xai",
+    "vision-agents-plugins-yoob",
 ]
 overrides = [{ name = "numpy", specifier = ">=1.26.0,<2.0" }]
 build-constraints = [{ name = "cython", specifier = "<3.3" }]
@@ -6501,6 +6502,9 @@ wizper = [
 xai = [
     { name = "vision-agents-plugins-xai" },
 ]
+yoob = [
+    { name = "vision-agents-plugins-yoob" },
+]
 
 [package.metadata]
 requires-dist = [
@@ -6563,8 +6567,9 @@ requires-dist = [
     { name = "vision-agents-plugins-vogent", marker = "extra == 'vogent'", editable = "plugins/vogent" },
     { name = "vision-agents-plugins-wizper", marker = "extra == 'wizper'", editable = "plugins/wizper" },
     { name = "vision-agents-plugins-xai", marker = "extra == 'xai'", editable = "plugins/xai" },
+    { name = "vision-agents-plugins-yoob", marker = "extra == 'yoob'", editable = "plugins/yoob" },
 ]
-provides-extras = ["anam", "anthropic", "assemblyai", "aws", "cartesia", "decart", "deepgram", "dev", "elevenlabs", "fast-whisper", "fish", "gemini", "getstream", "huggingface", "inworld", "kokoro", "local", "minimax", "mistral", "moondream", "nvidia", "omni", "openai", "openrouter", "pocket", "qdrant", "qwen", "redis", "roboflow", "sarvam", "smart-turn", "speechify", "stream", "telnyx", "tencent", "turbopuffer", "twelvelabs", "twilio", "ultralytics", "vogent", "wizper", "xai"]
+provides-extras = ["anam", "anthropic", "assemblyai", "aws", "cartesia", "decart", "deepgram", "dev", "elevenlabs", "fast-whisper", "fish", "gemini", "getstream", "huggingface", "inworld", "kokoro", "local", "minimax", "mistral", "moondream", "nvidia", "omni", "openai", "openrouter", "pocket", "qdrant", "qwen", "redis", "roboflow", "sarvam", "smart-turn", "speechify", "stream", "telnyx", "tencent", "turbopuffer", "twelvelabs", "twilio", "ultralytics", "vogent", "wizper", "xai", "yoob"]
 
 [[package]]
 name = "vision-agents-plugins-anam"
@@ -7743,6 +7748,32 @@ dev = [
     { name = "pytest", specifier = ">=8.4.1" },
     { name = "pytest-asyncio", specifier = ">=1.0.0" },
     { name = "python-dotenv", specifier = ">=1.1.1" },
+]
+
+[[package]]
+name = "vision-agents-plugins-yoob"
+source = { editable = "plugins/yoob" }
+dependencies = [
+    { name = "aiohttp" },
+    { name = "vision-agents" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "pytest" },
+    { name = "pytest-asyncio" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "aiohttp", specifier = ">=3.9" },
+    { name = "vision-agents", editable = "sdks/python" },
+]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "pytest", specifier = ">=8.4.1" },
+    { name = "pytest-asyncio", specifier = ">=1.0.0" },
 ]
 
 [[package]]
