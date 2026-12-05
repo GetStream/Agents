@@ -147,7 +147,7 @@ func (s *TemplateCacheSuite) TestAFullCacheStaysAtItsBound() {
 // can push out at most its share of other apps' entries, once. Defect caught: one app that reads
 // made-up template names fills the shared cache and pushes out the templates of every other app,
 // whose sessions then read Meta again against their own hourly limit.
-func (s *TemplateCacheSuite) TestOneAppsReadsDoNotPushOutAnotherAppsTemplate() {
+func (s *TemplateCacheSuite) TestOneAppsReadsDoNotPushOutAnotherAppsTemplateWhileTheCacheHasRoom() {
 	cache := newTemplateCache()
 	kept := appCacheKey("app-a", "c1")
 	cache.put(kept, approvedTemplate, nil)
