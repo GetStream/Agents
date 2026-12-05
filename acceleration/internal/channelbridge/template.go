@@ -399,6 +399,11 @@ func requestFailure(err error) error {
 	if errors.As(err, &failed) {
 		err = failed.Err
 	}
+	// A transport that makes a request of its own, such as a token refresh, can return its
+	// *url.Error inside this one, and a *url.Error is a net.Error too.
+	if errors.As(err, &failed) {
+		return errUnshownFailure
+	}
 	var network net.Error
 	if errors.Is(err, context.Canceled) || errors.As(err, &network) {
 		return err

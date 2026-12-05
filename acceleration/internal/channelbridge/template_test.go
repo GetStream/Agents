@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -109,6 +110,26 @@ func (s *TemplateAnswersSuite) TestAMediaDownloadThatFailsKeepsItsCause() {
 	s.Require().ErrorIs(err, io.EOF)
 	s.Contains(err.Error(), strings.TrimPrefix(hangsUp.URL, "http://"))
 }
+
+// A request whose transport fails with a *url.Error of a request of its own, such as a token
+// refresh, does not name that request's URL. Defect caught: the inner *url.Error kept as a
+// net.Error, with a URL that can hold a token.
+func (s *TemplateAnswersSuite) TestARequestThatFailsInsideItsTransportNamesNoURL() {
+	inner := &url.Error{Op: "Post", URL: "https://token.example/refresh?access_token=synthetic-secret", Err: errors.New("synthetic failure")}
+	client := &http.Client{Transport: failingTransport{err: fmt.Errorf("refresh the token: %w", inner)}}
+
+	_, _, err := (&Bridge{}).metaRequest(s.T().Context(), client, http.MethodGet, "https://graph.example/page", nil)
+
+	s.Require().ErrorIs(err, errUnshownFailure)
+	s.NotContains(err.Error(), "synthetic-secret")
+	s.NotContains(err.Error(), "token.example")
+	s.Contains(err.Error(), "graph.example")
+}
+
+// failingTransport fails every request with err, as a transport whose own request failed.
+type failingTransport struct{ err error }
+
+func (t failingTransport) RoundTrip(*http.Request) (*http.Response, error) { return nil, t.err }
 
 // A request that fails to connect, or whose context was cancelled, keeps that error, since it
 // names no URL. Defect caught: every failure replaced by one fixed text, so the log no longer says
