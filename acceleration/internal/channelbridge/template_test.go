@@ -127,21 +127,29 @@ func (s *TemplateAnswersSuite) TestARequestKeepsAConnectionOrContextError() {
 	s.ErrorIs(err, context.Canceled)
 }
 
-// Meta's refusals of one connection are logged once a minute for each step, and the model is told
-// each one. Defect caught: a warn on every session of a line whose token lacks a permission.
-func (s *TemplateAnswersSuite) TestMetasRefusalsOfOneConnectionAreLoggedOnceAMinute() {
+// Meta's refusals of the reads for the tool's description are logged once a minute for a
+// connection, and every refusal of a send, or of the read a send makes, is logged. The model is
+// told each one. Defect caught: a warn on every session of a line whose token lacks a permission;
+// or a refused send left out of the log, with its fbtrace_id, because another was logged.
+func (s *TemplateAnswersSuite) TestOnlyTheDescriptionsRefusalsAreLoggedOnceAMinute() {
 	var logged bytes.Buffer
 	bridge := &Bridge{logger: slog.New(slog.NewTextHandler(&logged, nil)), templateCache: newTemplateCache()}
 	thread := store.ChannelThread{ConnectionID: "c1"}
 	refused := []byte(`{"error": {"message": "synthetic", "code": 200}}`)
-
-	for _, step := range []string{"read", "read", "send"} {
-		err := bridge.metaRefusal(thread, step, &http.Response{StatusCode: http.StatusForbidden}, refused)
+	refuse := func(step string, described bool) {
+		err := bridge.metaRefusal(thread, step, described, &http.Response{StatusCode: http.StatusForbidden}, refused)
 		s.ErrorIs(err, harness.ErrCorrectable)
 	}
 
-	s.Equal(1, strings.Count(logged.String(), "step=read"))
-	s.Equal(1, strings.Count(logged.String(), "step=send"))
+	refuse("read", true)
+	refuse("read", true)
+	s.Equal(1, strings.Count(logged.String(), "step=read"), "two description reads")
+
+	refuse("read", false)
+	refuse("send", false)
+	refuse("send", false)
+	s.Equal(2, strings.Count(logged.String(), "step=read"), "a send's read after a description read")
+	s.Equal(2, strings.Count(logged.String(), "step=send"), "two sends")
 }
 
 // The line's token goes with the next page, so a next page anywhere but Graph over HTTPS is
@@ -177,7 +185,7 @@ func (s *TemplateAnswersSuite) TestMetasErrorIsToldByItsCode() {
 	var logged bytes.Buffer
 	bridge := &Bridge{logger: slog.New(slog.NewTextHandler(&logged, nil)), templateCache: newTemplateCache()}
 
-	err := bridge.metaRefusal(store.ChannelThread{}, "send", &http.Response{StatusCode: http.StatusBadRequest},
+	err := bridge.metaRefusal(store.ChannelThread{}, "send", false, &http.Response{StatusCode: http.StatusBadRequest},
 		[]byte(`{"error": {"message": "synthetic meta text https://graph.example/cb?access_token=synthetic-secret", "code": 132001, "error_subcode": 2494073, "fbtrace_id": "synthetic-trace", "error_data": {"details": "synthetic details"}}}`))
 
 	s.True(errors.Is(err, harness.ErrCorrectable))
@@ -195,7 +203,7 @@ func (s *TemplateAnswersSuite) TestMetasErrorIsToldByItsCode() {
 func (s *TemplateAnswersSuite) TestAnAnswerWithNoErrorCodeIsNotTheModels() {
 	bridge := &Bridge{logger: slog.New(slog.DiscardHandler)}
 	for _, answer := range []string{`<html>Bad Gateway</html>`, ``, `{"error": {"message": "x", "code": 0}}`, `{"error": "x"}`} {
-		err := bridge.metaRefusal(store.ChannelThread{}, "read", &http.Response{StatusCode: http.StatusBadGateway}, []byte(answer))
+		err := bridge.metaRefusal(store.ChannelThread{}, "read", false, &http.Response{StatusCode: http.StatusBadGateway}, []byte(answer))
 
 		s.Error(err, answer)
 		s.False(errors.Is(err, harness.ErrCorrectable), answer)

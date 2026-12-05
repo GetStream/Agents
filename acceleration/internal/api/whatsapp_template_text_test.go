@@ -381,6 +381,44 @@ func (s *WhatsAppChannelSuite) TestARefusedReadIsReadAndLoggedOnceAMinute() {
 	s.Equal(1, s.loggedForLine("WhatsApp refused a template"))
 }
 
+// Two sends Meta refuses on one line are each logged, with their fbtrace_id. Defect caught: the
+// once-a-minute throttle of the description's refusals also applied to sends, so the second
+// refusal leaves nothing for Meta's support to look up.
+func (s *WhatsAppChannelSuite) TestEachRefusedSendIsLogged() {
+	waba := s.digits()
+	unit := s.templateLine(waba, confirmationTemplate)
+	s.meta.templates[waba] = [][]map[string]any{s.testWABATemplates()}
+	s.meta.refusal = &metaRefusal{status: http.StatusBadRequest,
+		body: `{"error": {"message": "synthetic meta text", "code": 131048, "fbtrace_id": "synthetic-trace"}}`}
+	channel := s.templateTurn(unit, "16505551234", 1)
+
+	for range 2 {
+		_, err := s.bridge.(*channelbridge.Bridge).SendTemplate(s.T().Context(), s.customerID(), channel,
+			confirmationTemplate.Name, confirmationTemplate.Language, orderVariables)
+		s.Require().Error(err)
+	}
+
+	s.Equal(2, s.loggedForLine("step=send"))
+}
+
+// A send whose own read Meta refuses is logged, even right after the tool's description logged a
+// refused read of the same line. Defect caught: the send's read sharing the description's
+// once-a-minute throttle, so the send's refusal and its fbtrace_id are lost.
+func (s *WhatsAppChannelSuite) TestARefusedReadOfASendIsLoggedAfterTheDescriptions() {
+	waba := s.digits()
+	unit := s.templateLine(waba, confirmationTemplate)
+	s.meta.readRefusal = &metaRefusal{status: http.StatusBadRequest,
+		body: `{"error": {"message": "synthetic limit", "code": 80007, "fbtrace_id": "synthetic-trace"}}`}
+	channel := s.templateTurn(unit, "16505551234", 1)
+	s.Require().Equal(1, s.loggedForLine("WhatsApp refused a template"), "the description's read")
+
+	_, err := s.bridge.(*channelbridge.Bridge).SendTemplate(s.T().Context(), s.customerID(), channel,
+		confirmationTemplate.Name, confirmationTemplate.Language, orderVariables)
+
+	s.Require().Error(err)
+	s.Equal(2, s.loggedForLine("WhatsApp refused a template"))
+}
+
 // loggedForLine counts the log lines with message that name the test line's connection.
 func (s *WhatsAppChannelSuite) loggedForLine(message string) int {
 	var count int
