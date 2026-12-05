@@ -5,9 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -83,12 +86,96 @@ func (s *TemplateAnswersSuite) TestARequestThatFailsNamesOnlyTheHost() {
 	}))
 	defer badLocation.Close()
 
-	_, _, err := (&Bridge{}).metaRequest(context.Background(), http.DefaultClient, http.MethodGet, badLocation.URL+"/page?after=b", nil)
+	_, _, err := (&Bridge{}).metaRequest(s.T().Context(), http.DefaultClient, http.MethodGet, badLocation.URL+"/page?after=b", nil)
 
 	s.Require().Error(err)
 	s.NotContains(err.Error(), "synthetic-marker")
 	s.NotContains(err.Error(), "other.example")
 	s.Contains(err.Error(), strings.TrimPrefix(badLocation.URL, "http://"))
+}
+
+// A media download that fails keeps the error that says why, such as a server that closed the
+// connection. Defect caught: the template reads' replacement of such an error by a fixed text also
+// used for a photo download, so its warn line no longer says why the photo is missing.
+func (s *TemplateAnswersSuite) TestAMediaDownloadThatFailsKeepsItsCause() {
+	hangsUp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		connection, _, err := w.(http.Hijacker).Hijack()
+		s.Require().NoError(err)
+		s.Require().NoError(connection.Close())
+	}))
+	defer hangsUp.Close()
+
+	_, err := get(s.T().Context(), http.DefaultClient, hangsUp.URL+"/media?hash=b", 1024)
+
+	s.Require().ErrorIs(err, io.EOF)
+	s.Contains(err.Error(), strings.TrimPrefix(hangsUp.URL, "http://"))
+}
+
+// A request whose transport fails with a *url.Error of a request of its own, such as a token
+// refresh, does not name that request's URL. Defect caught: the inner *url.Error kept as a
+// net.Error, with a URL that can hold a token.
+func (s *TemplateAnswersSuite) TestARequestThatFailsInsideItsTransportNamesNoURL() {
+	inner := &url.Error{Op: "Post", URL: "https://token.example/refresh?access_token=synthetic-secret", Err: errors.New("synthetic failure")}
+	client := &http.Client{Transport: failingTransport{err: fmt.Errorf("refresh the token: %w", inner)}}
+
+	_, _, err := (&Bridge{}).metaRequest(s.T().Context(), client, http.MethodGet, "https://graph.example/page", nil)
+
+	s.Require().ErrorIs(err, errUnshownFailure)
+	s.Contains(err.Error(), "the request failed, and its error text is left out because it can contain a URL")
+	s.NotContains(err.Error(), "synthetic-secret")
+	s.NotContains(err.Error(), "token.example")
+	s.Contains(err.Error(), "graph.example")
+}
+
+// failingTransport fails every request with err, as a transport whose own request failed.
+type failingTransport struct{ err error }
+
+func (t failingTransport) RoundTrip(*http.Request) (*http.Response, error) { return nil, t.err }
+
+// A request that fails to connect, or whose context was cancelled, keeps that error, since it
+// names no URL. Defect caught: every failure replaced by one fixed text, so the log no longer says
+// whether Meta refused the connection or the session ended.
+func (s *TemplateAnswersSuite) TestARequestKeepsAConnectionOrContextError() {
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closed.Close()
+	_, _, err := (&Bridge{}).metaRequest(s.T().Context(), http.DefaultClient, http.MethodGet, closed.URL+"/page?after=b", nil)
+	var network net.Error
+	s.Require().ErrorAs(err, &network)
+	s.NotErrorIs(err, errUnshownFailure)
+
+	ctx, cancel := context.WithCancel(s.T().Context())
+	cancel()
+	_, _, err = (&Bridge{}).metaRequest(ctx, http.DefaultClient, http.MethodGet, closed.URL+"/page?after=b", nil)
+	s.ErrorIs(err, context.Canceled)
+}
+
+// Meta's refusals of the reads for the tool's description are logged once a minute for an app,
+// and every refusal of a send, or of the read a send makes, is logged. The model is told each one.
+// Defect caught: a warn on every session of a line whose token lacks a permission; a refused send
+// left out of the log, with its fbtrace_id, because another was logged; or a throttle keyed by
+// connection, whose map gains a key for every connection that was ever refused.
+func (s *TemplateAnswersSuite) TestOnlyTheDescriptionsRefusalsAreLoggedOnceAMinute() {
+	var logged bytes.Buffer
+	bridge := &Bridge{logger: slog.New(slog.NewTextHandler(&logged, nil)), templateCache: newTemplateCache()}
+	refused := []byte(`{"error": {"message": "synthetic", "code": 200}}`)
+	refuse := func(app, connection, step string, described bool) {
+		thread := store.ChannelThread{CustomerID: app, ConnectionID: connection}
+		err := bridge.metaRefusal(thread, step, described, &http.Response{StatusCode: http.StatusForbidden}, refused)
+		s.ErrorIs(err, harness.ErrCorrectable)
+	}
+
+	refuse("app-a", "c1", "read", true)
+	refuse("app-a", "c1", "read", true)
+	refuse("app-a", "c2", "read", true)
+	s.Equal(1, strings.Count(logged.String(), "step=read"), "three description reads of one app")
+	refuse("app-b", "c3", "read", true)
+	s.Equal(2, strings.Count(logged.String(), "step=read"), "a description read of another app")
+
+	refuse("app-a", "c1", "read", false)
+	refuse("app-a", "c1", "send", false)
+	refuse("app-a", "c1", "send", false)
+	s.Equal(3, strings.Count(logged.String(), "step=read"), "a send's read after a description read")
+	s.Equal(2, strings.Count(logged.String(), "step=send"), "two sends")
 }
 
 // The line's token goes with the next page, so a next page anywhere but Graph over HTTPS is
@@ -122,9 +209,9 @@ func (s *TemplateAnswersSuite) TestAnAnswerItCannotReadIsAnError() {
 // person's text or a URL with a token.
 func (s *TemplateAnswersSuite) TestMetasErrorIsToldByItsCode() {
 	var logged bytes.Buffer
-	bridge := &Bridge{logger: slog.New(slog.NewTextHandler(&logged, nil))}
+	bridge := &Bridge{logger: slog.New(slog.NewTextHandler(&logged, nil)), templateCache: newTemplateCache()}
 
-	err := bridge.metaRefusal(store.ChannelThread{}, "send", &http.Response{StatusCode: http.StatusBadRequest},
+	err := bridge.metaRefusal(store.ChannelThread{}, "send", false, &http.Response{StatusCode: http.StatusBadRequest},
 		[]byte(`{"error": {"message": "synthetic meta text https://graph.example/cb?access_token=synthetic-secret", "code": 132001, "error_subcode": 2494073, "fbtrace_id": "synthetic-trace", "error_data": {"details": "synthetic details"}}}`))
 
 	s.True(errors.Is(err, harness.ErrCorrectable))
@@ -142,7 +229,7 @@ func (s *TemplateAnswersSuite) TestMetasErrorIsToldByItsCode() {
 func (s *TemplateAnswersSuite) TestAnAnswerWithNoErrorCodeIsNotTheModels() {
 	bridge := &Bridge{logger: slog.New(slog.DiscardHandler)}
 	for _, answer := range []string{`<html>Bad Gateway</html>`, ``, `{"error": {"message": "x", "code": 0}}`, `{"error": "x"}`} {
-		err := bridge.metaRefusal(store.ChannelThread{}, "read", &http.Response{StatusCode: http.StatusBadGateway}, []byte(answer))
+		err := bridge.metaRefusal(store.ChannelThread{}, "read", false, &http.Response{StatusCode: http.StatusBadGateway}, []byte(answer))
 
 		s.Error(err, answer)
 		s.False(errors.Is(err, harness.ErrCorrectable), answer)

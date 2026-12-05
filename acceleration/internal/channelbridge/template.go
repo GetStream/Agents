@@ -7,10 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -53,6 +53,10 @@ const maxTemplatePages = 10
 // it has not read by name only, and a send reads its template itself.
 const describeTimeout = 3 * time.Second
 
+// errMetaTooSlow is the cause of a description's context once describeTimeout has run out. The
+// cache keeps a read that failed with it, so the next sessions of the line do not wait as long.
+var errMetaTooSlow = errors.New("channelbridge: Meta did not answer the template reads in time")
+
 // Templates are the approved templates an agent may send to the person of a thread channel. They
 // are the ones its whatsapp binding of the thread's connection lists, and only when that connection
 // names its WhatsApp Business Account (waba_id); on any other thread there are none. The session
@@ -86,7 +90,7 @@ func (b *Bridge) described(ctx context.Context, thread store.ChannelThread, conn
 	for i, template := range listed {
 		templates[i] = whatsapptemplate.Template{Name: template.Name, Language: template.Language}
 	}
-	if unread, err := b.readText(ctx, thread, connection, templates); err != nil {
+	if unread, err := b.readText(ctx, thread, connection, templates); err != nil && b.templateCache.warnDue("describe", thread.CustomerID) {
 		b.logger.Warn("could not read the text of WhatsApp templates", "app_id", thread.CustomerID,
 			"connection", connection.ID, "channel", thread.ChannelID, "unread", unread, "error", err)
 	}
@@ -103,7 +107,7 @@ func (b *Bridge) readText(ctx context.Context, thread store.ChannelThread, conne
 	if !found {
 		return len(templates), stack.Wrap(fmt.Errorf("%w: %q", store.ErrUnregisteredScheme, connection.AuthScheme))
 	}
-	ctx, cancel := context.WithTimeout(ctx, describeTimeout)
+	ctx, cancel := context.WithTimeoutCause(ctx, describeTimeout, errMetaTooSlow)
 	defer cancel()
 	line := b.graphOf(connection, scheme)
 	// A read that panics never sets its place in failures, so each starts as unread.
@@ -143,7 +147,7 @@ var errUnread = errors.New("channelbridge: a template read ended without an answ
 // Sessions that ask for the same template at the same time share one read (templateCache.read).
 func (b *Bridge) template(ctx context.Context, line graph, thread store.ChannelThread, key templateKey) (whatsapptemplate.Template, error) {
 	return b.templateCache.read(ctx, key, func() (whatsapptemplate.Template, error) {
-		return b.readTemplate(ctx, line, thread, key.waba, key.name, key.language)
+		return b.readTemplate(ctx, line, thread, key.waba, key.name, key.language, true)
 	})
 }
 
@@ -201,11 +205,11 @@ func (b *Bridge) SendTemplate(ctx context.Context, customerID, channelID, name, 
 	// The send reads the template from Meta, never from the cache, because Meta still sends a
 	// template it moved to MARKETING after the tool's description read it. The answer refreshes the
 	// cache, so the next description reads nothing.
-	template, err := b.readTemplate(ctx, line, thread, waba, name, language)
+	template, err := b.readTemplate(ctx, line, thread, waba, name, language, false)
 	if err != nil {
 		return "", err
 	}
-	b.templateCache.put(templateKey{connection: line.ref, waba: waba, name: name, language: language}, template)
+	b.templateCache.put(templateKey{connection: line.ref, waba: waba, name: name, language: language}, template, nil)
 	to, err := b.replyTo(ctx, thread)
 	if err != nil {
 		return "", err
@@ -262,7 +266,7 @@ func (b *Bridge) postTemplate(ctx context.Context, line graph, thread store.Chan
 	}
 	if response.StatusCode < 200 || response.StatusCode > 299 {
 		b.refused(ctx, line.ref, line.scheme, response, answer)
-		return "", b.metaRefusal(thread, "send", response, answer)
+		return "", b.metaRefusal(thread, "send", false, response, answer)
 	}
 	// Meta answers a message it took with its id in messages[].id
 	// (https://developers.facebook.com/docs/whatsapp/cloud-api/guides/send-messages).
@@ -292,8 +296,10 @@ func (b *Bridge) customersThread(ctx context.Context, customerID, channelID stri
 
 // readTemplate reads the template called name in language from the WABA's templates, page by page
 // (paging.next, https://developers.facebook.com/docs/graph-api/results), since the name filter
-// also answers templates whose names only contain name.
-func (b *Bridge) readTemplate(ctx context.Context, line graph, thread store.ChannelThread, waba, name, language string) (whatsapptemplate.Template, error) {
+// also answers templates whose names only contain name. described is whether the read is for the
+// tool's description, whose refusals are logged at most once a minute (metaRefusal).
+func (b *Bridge) readTemplate(ctx context.Context, line graph, thread store.ChannelThread, waba, name, language string,
+	described bool) (whatsapptemplate.Template, error) {
 	query := url.Values{"name": {name}, "language": {language}, "fields": {templateFields}}
 	next := fmt.Sprintf(templatesURL, url.PathEscape(waba)) + "?" + query.Encode()
 	for range maxTemplatePages {
@@ -303,7 +309,7 @@ func (b *Bridge) readTemplate(ctx context.Context, line graph, thread store.Chan
 		}
 		if response.StatusCode < 200 || response.StatusCode > 299 {
 			b.refused(ctx, line.ref, line.scheme, response, answer)
-			return whatsapptemplate.Template{}, b.metaRefusal(thread, "read", response, answer)
+			return whatsapptemplate.Template{}, b.metaRefusal(thread, "read", described, response, answer)
 		}
 		template, err := whatsapptemplate.Find(answer, name, language)
 		var missing *whatsapptemplate.Refusal
@@ -374,16 +380,7 @@ func (b *Bridge) metaRequest(ctx context.Context, client *http.Client, method, t
 	}
 	response, err := client.Do(request)
 	if err != nil {
-		var failed *url.Error
-		if errors.As(err, &failed) {
-			err = failed.Err
-			// net/http quotes a Location header it cannot parse in its error, and the header is
-			// Meta's to write: that error is replaced, so the host is the only part of a URL named.
-			if strings.HasPrefix(err.Error(), "failed to parse Location header") {
-				err = errors.New("the redirect's Location header cannot be read")
-			}
-		}
-		return nil, nil, stack.Wrap(fmt.Errorf("channelbridge: %s on %s: %w", method, request.URL.Host, err))
+		return nil, nil, stack.Wrap(fmt.Errorf("channelbridge: %s on %s: %w", method, request.URL.Host, requestFailure(err)))
 	}
 	defer response.Body.Close() //nolint:errcheck // the answer has been read
 	answer, err := io.ReadAll(io.LimitReader(response.Body, maxAnswerBytes))
@@ -393,13 +390,38 @@ func (b *Bridge) metaRequest(ctx context.Context, client *http.Client, method, t
 	return response, answer, nil
 }
 
+// requestFailure returns err without the URL that a *url.Error names. It keeps only a cancelled
+// context or a net.Error, which name a host at most. It replaces every other error, because net/http
+// can quote an unparsable redirect Location header in its text, and the provider writes that header.
+func requestFailure(err error) error {
+	var failed *url.Error
+	if errors.As(err, &failed) {
+		err = failed.Err
+	}
+	// A transport that makes a request of its own, such as a token refresh, can return its
+	// *url.Error inside this one, and a *url.Error is a net.Error too.
+	if errors.As(err, &failed) {
+		return errUnshownFailure
+	}
+	var network net.Error
+	if errors.Is(err, context.Canceled) || errors.As(err, &network) {
+		return err
+	}
+	return errUnshownFailure
+}
+
+// errUnshownFailure stands for an error of client.Do whose text can hold a URL.
+var errUnshownFailure = errors.New("the request failed, and its error text is left out because it can contain a URL")
+
 // metaRefusal is what the model is told of an answer in which Meta refused to read or send a
 // template. The step picks the text: whatsapptemplate.ReadFailure for a refused read, and
 // whatsapptemplate.SendFailure for a refused send. Meta's error code picks the text of a read,
 // and its code and error_subcode pick the text of a send. The log gets only Meta's code,
 // error_subcode and fbtrace_id: Meta's message and details can hold a person's text or a URL
-// with a token. An answer with no code is the router's failure.
-func (b *Bridge) metaRefusal(thread store.ChannelThread, step string, response *http.Response, answer []byte) error {
+// with a token. An answer with no code is the router's failure. A refusal of a read for the tool's
+// description (described) is logged at most once a minute, since every session of the line reads
+// again. A send, and the read it makes, is logged every time, so each keeps its fbtrace_id.
+func (b *Bridge) metaRefusal(thread store.ChannelThread, step string, described bool, response *http.Response, answer []byte) error {
 	// Meta's error answer: {"error": {"message", "type", "code", "error_data": {"details"}}}
 	// (https://developers.facebook.com/documentation/business-messaging/whatsapp/support/error-codes).
 	var refused struct {
@@ -412,9 +434,11 @@ func (b *Bridge) metaRefusal(thread store.ChannelThread, step string, response *
 	if json.Unmarshal(answer, &refused) != nil || refused.Error.Code == 0 {
 		return stack.Wrap(fmt.Errorf("channelbridge: whatsapp answered a template %s with %d and no error code", step, response.StatusCode))
 	}
-	b.logger.Warn("WhatsApp refused a template", "step", step, "app_id", thread.CustomerID, "connection", thread.ConnectionID,
-		"channel", thread.ChannelID, "status", response.StatusCode, "code", refused.Error.Code,
-		"error_subcode", refused.Error.Subcode, "fbtrace_id", refused.Error.FbtraceID)
+	if !described || b.templateCache.warnDue("refusal", thread.CustomerID) {
+		b.logger.Warn("WhatsApp refused a template", "step", step, "app_id", thread.CustomerID, "connection", thread.ConnectionID,
+			"channel", thread.ChannelID, "status", response.StatusCode, "code", refused.Error.Code,
+			"error_subcode", refused.Error.Subcode, "fbtrace_id", refused.Error.FbtraceID)
+	}
 	failure := whatsapptemplate.ReadFailure(refused.Error.Code)
 	if step == "send" {
 		failure = whatsapptemplate.SendFailure(refused.Error.Code, refused.Error.Subcode)

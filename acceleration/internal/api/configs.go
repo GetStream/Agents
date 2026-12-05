@@ -851,6 +851,10 @@ func connectorBindingsComplaint(bindings *[]AgentConnectorBinding) (string, bool
 		return "", true
 	}
 	aliases := make(map[string]bool, len(*bindings))
+	// templateLines are the bindings that list templates, by the connection they bind. The bridge
+	// reads the templates of a line from one binding, so a second list for the same connection
+	// would never be offered.
+	templateLines := map[string]string{}
 	for _, binding := range *bindings {
 		alias := binding.Name
 		if strings.Contains(alias, aliasSeparator) {
@@ -935,6 +939,14 @@ func connectorBindingsComplaint(bindings *[]AgentConnectorBinding) (string, bool
 				return fmt.Sprintf("connector binding %q lists template %q in language %q twice", alias, template.Name, template.Language), false
 			}
 			templates[template] = true
+		}
+		if len(binding.Templates) > 0 {
+			connection := value(binding.Connection.ConnectionId)
+			if other, found := templateLines[connection]; found {
+				return fmt.Sprintf("connector bindings %q and %q list templates for the same connection: list all "+
+					"of its templates on one binding", other, alias), false
+			}
+			templateLines[connection] = alias
 		}
 	}
 	return "", true
