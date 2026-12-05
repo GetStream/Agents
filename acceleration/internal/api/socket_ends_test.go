@@ -32,11 +32,12 @@ func (s *RouterSuite) socketEnd(connection *websocket.Conn) ([]frame, error) {
 	}
 }
 
-// afterJoined drops the joined frames that open a session's events socket. The session sends
-// joined once its agent has started, and it does so on its own goroutine, so a socket opened
-// right after the session was created may or may not get it before the frame it is testing.
+// afterJoined drops the joined frame that may open a session's events socket. The session sends
+// joined once, when its agent has started, and it does so on its own goroutine, so a socket
+// opened right after the session was created may or may not get it before the frame it is testing.
+// A second joined frame stays in the result, so a session that sends it twice fails the test.
 func afterJoined(read []frame) []frame {
-	for len(read) > 0 && read[0]["type"] == "joined" {
+	if len(read) > 0 && read[0]["type"] == "joined" {
 		read = read[1:]
 	}
 	return read
@@ -134,6 +135,17 @@ func (s *SocketHangUpSuite) SetupSuite() {
 		"multilingual-high-accuracy": {Only: []string{"summarising/summarising-model"}},
 	}
 	s.RouterSuite.SetupSuite()
+}
+
+// TestAfterJoinedDropsOnlyOneLeadingJoinedFrame checks the helper that tolerates the joined
+// frame does not hide a session that sends it twice, or one that sends another frame first.
+func (s *SocketHangUpSuite) TestAfterJoinedDropsOnlyOneLeadingJoinedFrame() {
+	joined, failure := frame{"type": "joined"}, frame{"type": "error"}
+
+	s.Equal([]frame{failure}, afterJoined([]frame{joined, failure}))
+	s.Equal([]frame{failure}, afterJoined([]frame{failure}))
+	s.Equal([]frame{joined, failure}, afterJoined([]frame{joined, joined, failure}))
+	s.Equal([]frame{failure, joined}, afterJoined([]frame{failure, joined}))
 }
 
 func (s *SocketHangUpSuite) SetupTest() {
