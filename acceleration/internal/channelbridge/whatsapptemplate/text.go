@@ -2,7 +2,8 @@ package whatsapptemplate
 
 // Meta allows at most 60 characters in a text header and 1024 in a body (templates/components,
 // «Text header» and «Body»). The text comes from an answer we do not control, so it is cut to
-// those limits before a model reads it.
+// those limits before a model reads it. A send of a template with other components holds the body
+// with its values to the same 1024 (tooLong).
 const (
 	maxHeaderText = 60
 	maxBodyText   = 1024
