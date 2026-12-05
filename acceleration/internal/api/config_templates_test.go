@@ -281,6 +281,37 @@ func (s *ConfigsSuite) TestATemplateListedTwiceIsRefused() {
 	s.Len(value(s.read(created.Id).Connectors)[0].Templates, 2)
 }
 
+// TestTwoBindingsListingTemplatesForOneConnectionAreRefused catches a second list of templates
+// for a line, which the bridge never reads: the agent would not be offered those templates.
+func (s *ConfigsSuite) TestTwoBindingsListingTemplatesForOneConnectionAreRefused() {
+	line := s.appWhatsApp("1234567890")
+	second := fixedWhatsApp(line, map[string]any{"name": "appointment_reminder", "language": "en"})
+	second["name"] = "reminders"
+
+	s.refusedEverywhereAll([]map[string]any{fixedWhatsApp(line, orderConfirmation), second},
+		`connector bindings "whatsapp" and "reminders" list templates for the same connection: list all of its templates on one binding`)
+}
+
+// TestOneConnectionBoundTwiceWithTemplatesOnOneBindingIsKept is the control of the rule above: a
+// line bound a second time without templates, and two lines with templates of their own, are
+// stored. Defect caught: a rule that refuses any connection bound twice, or any two template lists.
+func (s *ConfigsSuite) TestOneConnectionBoundTwiceWithTemplatesOnOneBindingIsKept() {
+	line := s.appWhatsApp("1234567890")
+	plain := fixedWhatsApp(line)
+	plain["name"] = "whatsapp_plain"
+	other := fixedWhatsApp(s.appWhatsApp("1234567891"), orderConfirmation)
+	other["name"] = "second_line"
+
+	created := s.createConfig(map[string]any{"name": "support",
+		"connectors": []map[string]any{plain, fixedWhatsApp(line, orderConfirmation), other}})
+
+	connectors := value(s.read(created.Id).Connectors)
+	s.Require().Len(connectors, 3)
+	s.Empty(connectors[0].Templates)
+	s.Len(connectors[1].Templates, 1)
+	s.Len(connectors[2].Templates, 1)
+}
+
 // TestAnEmptyTemplatesListIsStoredAsNone catches the connector rule refusing a list that names
 // nothing, which a client may send for every binding: it is read back as no templates at all.
 func (s *ConfigsSuite) TestAnEmptyTemplatesListIsStoredAsNone() {
@@ -314,6 +345,12 @@ func (s *ConfigsSuite) TestABindingWithoutTemplatesIsReadAndStoredWithoutThem() 
 // validation_failed, naming what the refusal must say, and that no config was stored.
 func (s *ConfigsSuite) refusedEverywhere(binding map[string]any, says string) {
 	s.T().Helper()
+	s.refusedEverywhereAll([]map[string]any{binding}, says)
+}
+
+// refusedEverywhereAll is refusedEverywhere for a config with all of bindings.
+func (s *ConfigsSuite) refusedEverywhereAll(bindings []map[string]any, says string) {
+	s.T().Helper()
 	kept := s.createConfig(map[string]any{"name": "kept-" + s.utils.uuid()})
 	for _, write := range []struct{ method, path string }{
 		{http.MethodPost, "/v1/agents/configs"},
@@ -321,11 +358,11 @@ func (s *ConfigsSuite) refusedEverywhere(binding map[string]any, says string) {
 		{http.MethodPatch, "/v1/agents/configs/" + kept.Id},
 	} {
 		name := "refused-" + s.utils.uuid()
-		status, answered := s.refusalOf(write.method, write.path, map[string]any{"name": name, "connectors": []map[string]any{binding}})
-		s.Equal(http.StatusBadRequest, status, "%s %v", write.method, binding["templates"])
-		s.Equal("validation_failed", answered.Code, "%s %v", write.method, binding["templates"])
-		s.Contains(answered.Message, says, "%s %v", write.method, binding["templates"])
-		s.Empty(s.configsNamed(name), "%s %v", write.method, binding["templates"])
+		status, answered := s.refusalOf(write.method, write.path, map[string]any{"name": name, "connectors": bindings})
+		s.Equal(http.StatusBadRequest, status, "%s %v", write.method, bindings)
+		s.Equal("validation_failed", answered.Code, "%s %v", write.method, bindings)
+		s.Contains(answered.Message, says, "%s %v", write.method, bindings)
+		s.Empty(s.configsNamed(name), "%s %v", write.method, bindings)
 	}
 	s.Empty(value(s.read(kept.Id).Connectors), "a refused write left the kept config's bindings alone")
 }
@@ -360,6 +397,22 @@ func (s *SyncSuite) TestASyncWithTemplatesOnAnotherConnectorIsRefused() {
 	s.Equal(http.StatusBadRequest, status)
 	s.Equal("validation_failed", answered.Code)
 	s.Contains(answered.Message, `connector binding "inbox" is not a whatsapp binding: remove templates from it`)
+	s.Empty(s.configsNamed("support"))
+}
+
+// TestASyncListingTemplatesTwiceForOneConnectionIsRefused catches the rule for two template lists
+// of one line missing from the sync.
+func (s *SyncSuite) TestASyncListingTemplatesTwiceForOneConnectionIsRefused() {
+	line := s.appWhatsApp("1234567890")
+	second := fixedWhatsApp(line, map[string]any{"name": "appointment_reminder", "language": "en"})
+	second["name"] = "reminders"
+
+	status, answered := s.refusalOf(http.MethodPost, "/v1/agents/sync", map[string]any{"name": "support", "hash": "v1",
+		"connectors": []map[string]any{fixedWhatsApp(line, orderConfirmation), second}})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal("validation_failed", answered.Code)
+	s.Contains(answered.Message, `connector bindings "whatsapp" and "reminders" list templates for the same connection`)
 	s.Empty(s.configsNamed("support"))
 }
 
