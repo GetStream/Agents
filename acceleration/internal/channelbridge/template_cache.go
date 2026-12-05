@@ -21,9 +21,9 @@ import (
 const templateTTL = 5 * time.Minute
 
 // failedReadTTL is how long the bridge keeps a read that got no template: Meta refused it, did not
-// list the template, or did not answer within describeTimeout. One minute is our choice. A template
-// created since, or a Meta that is back, is read again within a minute, and a line reads such a
-// template at most 60 times an hour on each router instead of once per session.
+// list the template, or did not answer within describeTimeout. One minute lets a new template or a
+// recovered Meta show up quickly. It also limits a line to 60 reads an hour per router for such a
+// template, where it would otherwise read once per session.
 const failedReadTTL = time.Minute
 
 // maxCachedTemplates bounds how many templates one router keeps. It is our choice: a binding lists
@@ -70,9 +70,9 @@ type templateRead struct {
 	done     chan struct{}
 	template whatsapptemplate.Template
 	err      error
-	// callerEnded is whether the read failed after the call that ran it was cancelled or ran out of
-	// its own time. That error is the caller's, so a waiter with time left reads again and the cache
-	// keeps nothing.
+	// callerEnded is true when the read failed because the call that ran it was cancelled or used up
+	// its own time. That error belongs to that caller, so a waiter that has time left reads again and
+	// the cache keeps nothing.
 	callerEnded bool
 }
 
@@ -93,12 +93,11 @@ func newTemplateCache() *templateCache {
 }
 
 // read returns the template or the error kept under key. When nothing is kept, it calls fetch and
-// keeps its answer. A second call for the same key while fetch runs waits for that answer and
-// returns it, an error included. The read runs under the first call's ctx, so it fails when that
-// call is cancelled or runs out of time. A waiter then reads again under its own ctx, so one
-// session's short budget does not cost another session the text of its template. A ctx that ran
-// out of describeTimeout (errMetaTooSlow) is the exception: Meta took the whole time, so that
-// failure is Meta's and is kept.
+// keeps its answer. A second call for the same key waits for the running fetch and returns its
+// answer, an error included. The fetch runs under the first call's ctx. When that ctx is cancelled
+// or runs out of time, a waiter reads again under its own ctx, so one session's short budget does
+// not cost another session the text of its template. The exception is a ctx that used up
+// describeTimeout (errMetaTooSlow): that is Meta being slow, so the failure is kept.
 func (c *templateCache) read(ctx context.Context, key templateKey,
 	fetch func() (whatsapptemplate.Template, error)) (whatsapptemplate.Template, error) {
 	for {

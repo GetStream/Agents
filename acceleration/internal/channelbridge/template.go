@@ -390,10 +390,9 @@ func (b *Bridge) metaRequest(ctx context.Context, client *http.Client, method, t
 	return response, answer, nil
 }
 
-// requestFailure is the error of a failed client.Do without the URL its *url.Error names. Only a
-// context error or a net.Error is kept, since they name a host at most. Any other error is replaced,
-// because net/http quotes in its text a redirect's Location header it cannot parse, and the provider
-// writes that header.
+// requestFailure returns err without the URL that a *url.Error names. It keeps only a cancelled
+// context or a net.Error, which name a host at most. It replaces every other error, because net/http
+// can quote an unparsable redirect Location header in its text, and the provider writes that header.
 func requestFailure(err error) error {
 	var failed *url.Error
 	if errors.As(err, &failed) {
