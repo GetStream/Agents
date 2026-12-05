@@ -273,6 +273,21 @@ func (s *WhatsAppChannelSuite) TestACallMissingAVariableSendsNothingAndNamesIt()
 	s.Empty(s.templatesSent())
 }
 
+// A value that makes the body longer than Meta's 1024 characters is refused before the send, and
+// the model is told which value to shorten. Defect caught: the send goes to Meta, whose refusal the
+// model hears as a cause it cannot fix.
+func (s *WhatsAppChannelSuite) TestACallWithATooLongValueSendsNothingAndNamesIt() {
+	waba := s.digits()
+	unit := s.templateLine(waba, confirmationTemplate)
+	s.meta.templates[waba] = [][]map[string]any{s.testWABATemplates()}
+	s.planTool("send_whatsapp_template", orderCall(map[string]string{"1": strings.Repeat("a", 1100), "2": "1234", "3": "tomorrow"}))
+
+	s.templateTurn(unit, "16505551234", 1)
+
+	s.toldTheModel("WhatsApp allows: shorten {{1}}")
+	s.Empty(s.templatesSent())
+}
+
 // A marketing template the line lists is read from Meta and then refused: nothing is sent, and the
 // model is told to use a utility template. Defect caught: the bridge sends marketing templates, whose
 // refusals arrive only in a status webhook it does not read, so the run counts as delivered.
@@ -285,7 +300,7 @@ func (s *WhatsAppChannelSuite) TestAMarketingTemplateSendsNothingAndAsksForAUtil
 
 	s.templateTurn(unit, "16505551234", 1)
 
-	s.toldTheModel("is a marketing template, and only utility templates can be sent")
+	s.toldTheModel("is a marketing template: use a utility template")
 	s.Empty(s.templatesSent())
 }
 
@@ -702,6 +717,52 @@ func (s *WhatsAppChannelSuite) TestARefusedReadIsToldByItsCode() {
 
 	s.toldTheModel("WhatsApp could not send the template now: try again in a few minutes")
 	s.Empty(s.templatesSent())
+}
+
+// A read of the templates sends no value, so Meta's code 100 there (a wrong waba_id answers it) is
+// not a value the model can fix. Defect caught: the model told to check each value, so it retries
+// with other values that fail the same way.
+func (s *WhatsAppChannelSuite) TestARefusedReadWithAValueCodeTellsTheModelToStop() {
+	waba := s.digits()
+	unit := s.templateLine(waba, confirmationTemplate)
+	s.meta.readRefusal = &metaRefusal{status: http.StatusBadRequest,
+		body: `{"error": {"message": "synthetic unsupported get request", "type": "OAuthException", "code": 100}}`}
+	s.planTool("send_whatsapp_template", orderCall(map[string]string{"1": "Kanat", "2": "1234", "3": "tomorrow"}))
+
+	s.templateTurn(unit, "16505551234", 1)
+
+	s.toldTheModel("WhatsApp refused the template with error code 100, and the cause is not known: do not send another template")
+	s.Empty(s.templatesSent())
+}
+
+// A send Meta refuses with code 100 and error_subcode 33 names an id the line's token cannot load.
+// Defect caught: the model told to check each value and send again.
+func (s *WhatsAppChannelSuite) TestASendRefusedWithCode100AndSubcode33TellsTheModelToStop() {
+	waba := s.digits()
+	unit := s.templateLine(waba, confirmationTemplate)
+	s.meta.templates[waba] = [][]map[string]any{s.testWABATemplates()}
+	s.meta.refusal = &metaRefusal{status: http.StatusBadRequest,
+		body: `{"error": {"message": "synthetic unsupported post request", "type": "GraphMethodException", "code": 100, "error_subcode": 33}}`}
+	s.planTool("send_whatsapp_template", orderCall(map[string]string{"1": "Kanat", "2": "1234", "3": "tomorrow"}))
+
+	s.templateTurn(unit, "16505551234", 1)
+
+	s.toldTheModel("WhatsApp refused the template with error code 100, and the cause is not known: do not send another template")
+}
+
+// A send Meta refuses with code 100 and no subcode is a value the model can fix. Defect caught:
+// the step or the subcode ignored, so every code 100 tells the model to stop.
+func (s *WhatsAppChannelSuite) TestASendRefusedWithCode100AsksToCheckEachValue() {
+	waba := s.digits()
+	unit := s.templateLine(waba, confirmationTemplate)
+	s.meta.templates[waba] = [][]map[string]any{s.testWABATemplates()}
+	s.meta.refusal = &metaRefusal{status: http.StatusBadRequest,
+		body: `{"error": {"message": "synthetic invalid parameter", "type": "OAuthException", "code": 100}}`}
+	s.planTool("send_whatsapp_template", orderCall(map[string]string{"1": "Kanat", "2": "1234", "3": "tomorrow"}))
+
+	s.templateTurn(unit, "16505551234", 1)
+
+	s.toldTheModel("WhatsApp refused a value sent for the template: read the template again and check each value")
 }
 
 // The tool reads at most 10 pages of templates, so an account that keeps answering pages does not

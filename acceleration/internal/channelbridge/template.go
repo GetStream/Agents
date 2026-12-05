@@ -408,9 +408,11 @@ func requestFailure(err error) error {
 var errUnshownFailure = errors.New("the request failed with an error that is not shown, since its text can hold a URL")
 
 // metaRefusal is what the model is told of an answer in which Meta refused to read or send a
-// template. Meta's error code picks the text (whatsapptemplate.SendFailure). The log gets only
-// Meta's code, error_subcode and fbtrace_id: Meta's message and details can hold a person's text
-// or a URL with a token. An answer with no code is the router's failure.
+// template. The step picks the text: whatsapptemplate.ReadFailure for a refused read, and
+// whatsapptemplate.SendFailure for a refused send. Meta's error code picks the text of a read,
+// and its code and error_subcode pick the text of a send. The log gets only Meta's code,
+// error_subcode and fbtrace_id: Meta's message and details can hold a person's text or a URL
+// with a token. An answer with no code is the router's failure.
 func (b *Bridge) metaRefusal(thread store.ChannelThread, step string, response *http.Response, answer []byte) error {
 	// Meta's error answer: {"error": {"message", "type", "code", "error_data": {"details"}}}
 	// (https://developers.facebook.com/documentation/business-messaging/whatsapp/support/error-codes).
@@ -429,7 +431,11 @@ func (b *Bridge) metaRefusal(thread store.ChannelThread, step string, response *
 			"channel", thread.ChannelID, "status", response.StatusCode, "code", refused.Error.Code,
 			"error_subcode", refused.Error.Subcode, "fbtrace_id", refused.Error.FbtraceID)
 	}
-	return harness.Correctable(errors.New(whatsapptemplate.SendFailure(refused.Error.Code).Message))
+	failure := whatsapptemplate.ReadFailure(refused.Error.Code)
+	if step == "send" {
+		failure = whatsapptemplate.SendFailure(refused.Error.Code, refused.Error.Subcode)
+	}
+	return harness.Correctable(errors.New(failure.Message))
 }
 
 // templateHeldBack is what the model is told when refusesReply keeps a template from the person.
