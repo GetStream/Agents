@@ -140,7 +140,7 @@ func (s *Server) openSocketSession(w http.ResponseWriter, r *http.Request) {
 	_ = connection.SetReadDeadline(time.Time{})
 
 	// The start frame carries POST /v1/agents/sessions's body, so it is checked and refused here
-	// as it is there. The call rules run only over HTTP, so the check below refuses any call.
+	// as it is there, except that a call is refused first (refuseSessionRequest).
 	sessionReq, sessionFailure, refused, malformed := decodeSocketSession(ctx, start.Session)
 	if malformed {
 		refuse(refusal, invalidRequest("").Code, startFirst)
@@ -148,10 +148,6 @@ func (s *Server) openSocketSession(w http.ResponseWriter, r *http.Request) {
 	}
 	if refused {
 		refuseWith(refusedByRouter, sessionFailure)
-		return
-	}
-	if sessionReq.Call != nil {
-		refuseWith(refusedByRouter, errSocketCall)
 		return
 	}
 

@@ -15,6 +15,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/actingfor"
 	sessionpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 )
@@ -440,30 +441,53 @@ func (s *SocketSessionSuite) TestTheSocketTakesNoCall() {
 	s.Equal(errSocketCall.Message, refused["error"])
 }
 
-// A backend's start frame that names a call is answered as before the call rules of POST /v1/agents/sessions: the
-// frame's other faults first, and the socket's own refusal of a call after them. Those rules do not apply on the socket.
-func (s *SocketSessionSuite) TestTheSocketAnswersACallAsItDidBeforeTheRulesOfACall() {
+// A backend's start frame that names a call is told first that the socket takes no call, whatever else is wrong
+// with it: a caller who fixed the other faults would only then learn that the call cannot be sent at all.
+func (s *SocketSessionSuite) TestACallIsRefusedBeforeTheOtherFaultsOfAStartFrame() {
 	call := map[string]any{"type": "default", "id": s.utils.uuid()}
-	for _, row := range []struct {
-		name    string
-		session map[string]any
-		code    string
-		message string
-	}{
-		{"bad timezone", map[string]any{"call": call, "timezone": "Mars/Olympus"}, codeInvalidTimezone, ""},
-		{"call with phone", map[string]any{"call": call, "start_voice": true, "phone": map[string]any{"number": "+15550100"}}, errSocketCall.Code, errSocketCall.Message},
-		{"call without voice", map[string]any{"call": call, "start_voice": false}, errSocketCall.Code, errSocketCall.Message},
+	for name, session := range map[string]map[string]any{
+		"bad timezone":       {"call": call, "timezone": "Mars/Olympus"},
+		"bad return_url":     {"call": call, "return_url": "http://example.com/done"},
+		"reserved memory":    {"call": call, "memory": map[string]any{"user_id": "!anon"}},
+		"call with phone":    {"call": call, "start_voice": true, "phone": map[string]any{"number": "+15550100"}},
+		"call without voice": {"call": call, "start_voice": false},
 	} {
-		connection := s.serverClient.opens("/v1/agents/socket")
-		s.Require().NoError(connection.WriteJSON(map[string]any{"type": "start", "session": row.session}))
-
-		refused := s.readFrame(connection)
-
-		s.Equal(row.code, refused["code"], row.name)
-		if row.message != "" {
-			s.Equal(row.message, refused["error"], row.name)
-		}
+		s.Run(name, func() {
+			s.assertSocketCallRefused(s.serverClient, session)
+		})
 	}
+}
+
+// A backend acting for a user id Stream keeps for itself is refused before any field rule runs, but a call in its
+// start frame is refused before that.
+func (s *SocketSessionSuite) TestACallIsRefusedBeforeABackendActingForAReservedUserID() {
+	s.T().Cleanup(actingfor.Switch.EnableForApp(s.customerID()))
+	reserved := s.serverClient.actingFor(&testClient{userID: "!anon"})
+
+	s.assertSocketCallRefused(reserved, map[string]any{"call": map[string]any{"type": "default", "id": s.utils.uuid()}})
+}
+
+// The control: a device may not send a call at all, so it is told that first, as before.
+func (s *SocketSessionSuite) TestADeviceSendingACallIsToldItIsServerSideOnly() {
+	connection := s.client.opens("/v1/agents/socket")
+	s.Require().NoError(connection.WriteJSON(map[string]any{"type": "start", "session": map[string]any{
+		"call": map[string]any{"type": "default", "id": s.utils.uuid()}, "return_url": "http://example.com/done",
+	}}))
+
+	refused := s.readFrame(connection)
+
+	s.Equal(codeServerSideOnly, refused["code"], "the socket answered %v", refused)
+}
+
+// assertSocketCallRefused checks that client's start frame with session is answered with errSocketCall.
+func (s *SocketSessionSuite) assertSocketCallRefused(client *testClient, session map[string]any) {
+	connection := client.opens("/v1/agents/socket")
+	s.Require().NoError(connection.WriteJSON(map[string]any{"type": "start", "session": session}))
+
+	refused := s.readFrame(connection)
+
+	s.Equal(errSocketCall.Code, refused["code"], "the socket answered %v", refused)
+	s.Equal(errSocketCall.Message, refused["error"])
 }
 
 // A refused start frame that names a call waits for the caller to answer the close, as a refusal does.
