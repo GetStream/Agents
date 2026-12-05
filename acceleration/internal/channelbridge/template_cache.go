@@ -31,6 +31,12 @@ const failedReadTTL = time.Minute
 // lines, and a template is small (the largest of the test account is 1185 bytes as JSON).
 const maxCachedTemplates = 4096
 
+// maxCachedTemplatesPerApp bounds how many entries one app keeps, so the reads of one app cannot
+// push the templates of another app out of the cache. Any read is kept, a failed one too, so one
+// app could otherwise fill the cache with reads of names it made up. It is our choice: a quarter
+// of the cache, which holds every template of 32 lines that each list 32.
+const maxCachedTemplatesPerApp = maxCachedTemplates / 4
+
 // templateKey names one template of one connection. The customer and the connection keep each
 // customer's templates apart. The WABA is part of it, so a connection saved again with another
 // account reads that account's templates.
@@ -47,6 +53,9 @@ type templateKey struct {
 type templateCache struct {
 	mu      sync.Mutex
 	entries map[templateKey]cachedTemplate
+	// perApp counts the entries of each app (core.ConnectionRef.CustomerID), for
+	// maxCachedTemplatesPerApp.
+	perApp map[string]int
 	// reads are the reads from Meta that run now, one for each template. A session that needs a
 	// template while it is read waits for that read, so two sessions of a line do not both ask Meta.
 	reads map[templateKey]*templateRead
@@ -80,7 +89,7 @@ type cachedTemplate struct {
 }
 
 func newTemplateCache() *templateCache {
-	return &templateCache{entries: map[templateKey]cachedTemplate{}, reads: map[templateKey]*templateRead{}}
+	return &templateCache{entries: map[templateKey]cachedTemplate{}, perApp: map[string]int{}, reads: map[templateKey]*templateRead{}}
 }
 
 // read returns the template or the error kept under key. When nothing is kept, it calls fetch and
@@ -146,7 +155,7 @@ func (c *templateCache) kept(key templateKey) (cachedTemplate, bool) {
 		return cachedTemplate{}, false
 	}
 	if !time.Now().Before(entry.expires) {
-		delete(c.entries, key)
+		c.drop(key)
 		return cachedTemplate{}, false
 	}
 	return entry, true
@@ -159,8 +168,15 @@ func (c *templateCache) put(key templateKey, template whatsapptemplate.Template,
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := time.Now()
-	if _, found := c.entries[key]; !found && len(c.entries) >= maxCachedTemplates {
-		c.makeRoom(now)
+	if _, found := c.entries[key]; !found {
+		app := key.connection.CustomerID
+		switch {
+		case c.perApp[app] >= maxCachedTemplatesPerApp:
+			c.dropFirstToExpire(app)
+		case len(c.entries) >= maxCachedTemplates:
+			c.makeRoom(now)
+		}
+		c.perApp[app]++
 	}
 	ttl := templateTTL
 	if err != nil {
@@ -180,14 +196,40 @@ func (c *templateCache) warnDue(kind, connection string) bool {
 func (c *templateCache) makeRoom(now time.Time) {
 	for key, entry := range c.entries {
 		if !now.Before(entry.expires) {
-			delete(c.entries, key)
+			c.drop(key)
 		}
 	}
 	if len(c.entries) < maxCachedTemplates {
 		return
 	}
 	for key := range c.entries {
-		delete(c.entries, key)
+		c.drop(key)
 		return
+	}
+}
+
+// dropFirstToExpire drops the entry of app that expires first, the one that would leave the cache
+// soonest anyway.
+func (c *templateCache) dropFirstToExpire(app string) {
+	var first templateKey
+	var expires time.Time
+	for key, entry := range c.entries {
+		if key.connection.CustomerID == app && (expires.IsZero() || entry.expires.Before(expires)) {
+			first, expires = key, entry.expires
+		}
+	}
+	c.drop(first)
+}
+
+// drop removes the entry under key and counts it out of its app's.
+func (c *templateCache) drop(key templateKey) {
+	if _, found := c.entries[key]; !found {
+		return
+	}
+	delete(c.entries, key)
+	app := key.connection.CustomerID
+	c.perApp[app]--
+	if c.perApp[app] == 0 {
+		delete(c.perApp, app)
 	}
 }

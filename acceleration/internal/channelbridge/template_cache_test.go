@@ -30,8 +30,18 @@ func TestTemplateCacheSuite(t *testing.T) {
 var approvedTemplate = whatsapptemplate.Template{Name: "order_update", Language: "en_US", Status: "APPROVED"}
 
 func cacheKey(connection string) templateKey {
-	return templateKey{connection: core.ConnectionRef{CustomerID: "customer-a", ConnectionID: connection}, waba: "waba-1",
+	return appCacheKey("customer-a", connection)
+}
+
+// appCacheKey is cacheKey for a connection of app.
+func appCacheKey(app, connection string) templateKey {
+	return templateKey{connection: core.ConnectionRef{CustomerID: app, ConnectionID: connection}, waba: "waba-1",
 		name: approvedTemplate.Name, language: approvedTemplate.Language}
+}
+
+// sharedCacheKey is the key of entry i of a cache that apps fill together, each up to its share.
+func sharedCacheKey(i int) templateKey {
+	return appCacheKey("app-"+strconv.Itoa(i%(maxCachedTemplates/maxCachedTemplatesPerApp)), strconv.Itoa(i))
 }
 
 // A template is used until templateTTL has passed since it was read, and read again after.
@@ -118,15 +128,86 @@ func (s *TemplateCacheSuite) TestATemplatePausedSinceItWasKeptReplacesIt() {
 func (s *TemplateCacheSuite) TestAFullCacheStaysAtItsBound() {
 	cache := newTemplateCache()
 	for i := range maxCachedTemplates {
-		cache.put(cacheKey(strconv.Itoa(i)), approvedTemplate, nil)
+		cache.put(sharedCacheKey(i), approvedTemplate, nil)
 	}
 
-	cache.put(cacheKey("newest"), approvedTemplate, nil)
-	cache.put(cacheKey("1"), approvedTemplate, nil)
+	cache.put(appCacheKey("app-new", "newest"), approvedTemplate, nil)
+	cache.put(sharedCacheKey(1), approvedTemplate, nil)
 
 	s.Len(cache.entries, maxCachedTemplates)
-	_, found := cache.get(cacheKey("newest"))
+	_, found := cache.get(appCacheKey("app-new", "newest"))
 	s.True(found)
+}
+
+// One app's reads, failed ones included, never push another app's template out of the cache:
+// past its share, an app drops one of its own entries. Defect caught: one app that reads made-up
+// template names fills the shared cache and pushes out the templates of every other app, whose
+// sessions then read Meta again against their own hourly limit.
+func (s *TemplateCacheSuite) TestOneAppsReadsDoNotPushOutAnotherAppsTemplate() {
+	cache := newTemplateCache()
+	kept := appCacheKey("app-a", "c1")
+	cache.put(kept, approvedTemplate, nil)
+
+	for i := range 10 * maxCachedTemplates {
+		made := appCacheKey("app-b", "c2")
+		made.name = "made_up_" + strconv.Itoa(i)
+		cache.put(made, whatsapptemplate.Template{}, errors.New("meta does not list it"))
+	}
+
+	entry, found := cache.get(kept)
+	s.Require().True(found)
+	s.Equal(approvedTemplate, entry.template)
+	s.Equal(maxCachedTemplatesPerApp+1, len(cache.entries))
+}
+
+// An app past its share drops its entry that expires first, and keeps the new one. Defect caught:
+// the app's newest read dropped, or a random entry of it, so a template its lines read a second
+// ago is read from Meta again.
+func (s *TemplateCacheSuite) TestAnAppPastItsShareDropsItsEntryThatExpiresFirst() {
+	synctest.Test(s.T(), func(t *testing.T) {
+		cache := newTemplateCache()
+		cache.put(appCacheKey("app-a", "first"), approvedTemplate, nil)
+		time.Sleep(time.Second)
+		for i := range maxCachedTemplatesPerApp - 1 {
+			cache.put(appCacheKey("app-a", strconv.Itoa(i)), approvedTemplate, nil)
+		}
+
+		cache.put(appCacheKey("app-a", "newest"), approvedTemplate, nil)
+
+		s.Equal(maxCachedTemplatesPerApp, len(cache.entries))
+		_, found := cache.get(appCacheKey("app-a", "first"))
+		s.False(found, "the entry that expires first is dropped")
+		for _, connection := range []string{"newest", "0", strconv.Itoa(maxCachedTemplatesPerApp - 2)} {
+			_, found := cache.get(appCacheKey("app-a", connection))
+			s.True(found, connection)
+		}
+	})
+}
+
+// The entries of an app that expired and were dropped no longer count toward its share. Defect
+// caught: a count that only grows, so an app whose templates expired once drops its fresh reads
+// as if it were past its share.
+func (s *TemplateCacheSuite) TestAnAppsExpiredEntriesLeaveItsShare() {
+	synctest.Test(s.T(), func(t *testing.T) {
+		cache := newTemplateCache()
+		for i := range maxCachedTemplatesPerApp {
+			cache.put(appCacheKey("app-a", "old-"+strconv.Itoa(i)), approvedTemplate, nil)
+		}
+		time.Sleep(templateTTL)
+		for i := range maxCachedTemplatesPerApp {
+			_, found := cache.get(appCacheKey("app-a", "old-"+strconv.Itoa(i)))
+			s.Require().False(found)
+		}
+
+		for i := range maxCachedTemplatesPerApp {
+			cache.put(appCacheKey("app-a", strconv.Itoa(i)), approvedTemplate, nil)
+		}
+
+		for i := range maxCachedTemplatesPerApp {
+			_, found := cache.get(appCacheKey("app-a", strconv.Itoa(i)))
+			s.Require().True(found, i)
+		}
+	})
 }
 
 // A full cache drops the templates past their time before any other. Defect caught: a template
@@ -135,19 +216,21 @@ func (s *TemplateCacheSuite) TestAFullCacheDropsExpiredTemplatesFirst() {
 	synctest.Test(s.T(), func(t *testing.T) {
 		cache := newTemplateCache()
 		for i := range maxCachedTemplates / 2 {
-			cache.put(cacheKey("old-"+strconv.Itoa(i)), approvedTemplate, nil)
+			old := sharedCacheKey(i)
+			old.name = "old"
+			cache.put(old, approvedTemplate, nil)
 		}
 		time.Sleep(templateTTL)
 		for i := range maxCachedTemplates / 2 {
-			cache.put(cacheKey("fresh-"+strconv.Itoa(i)), approvedTemplate, nil)
+			cache.put(sharedCacheKey(i), approvedTemplate, nil)
 		}
 
-		cache.put(cacheKey("newest"), approvedTemplate, nil)
+		cache.put(appCacheKey("app-new", "newest"), approvedTemplate, nil)
 
 		s.Len(cache.entries, maxCachedTemplates/2+1)
 		for i := range maxCachedTemplates / 2 {
-			_, found := cache.get(cacheKey("fresh-" + strconv.Itoa(i)))
-			s.Require().True(found, "fresh-%d", i)
+			_, found := cache.get(sharedCacheKey(i))
+			s.Require().True(found, "fresh %d", i)
 		}
 	})
 }
