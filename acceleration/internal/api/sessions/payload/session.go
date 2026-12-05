@@ -11,11 +11,12 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/actingfor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reservedid"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/returnurl"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/validation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/validation/field"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/memory"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -145,7 +146,7 @@ func (r *CreateSessionRequest) Check(ctx context.Context, extra ...*field.Error)
 // the name it goes by, so the conversation could be somebody else's. A device may name only its
 // own memories, and an anonymous caller none.
 func (r *CreateSessionRequest) refuseCaller(ctx context.Context) error {
-	if failure, refused := reservedid.RefuseActingFor(ctx, createSessionOperation); refused {
+	if failure, refused := actingfor.Refuse(ctx, createSessionOperation); refused {
 		return failure
 	}
 	if schema.Value(r.LegacyConversationId) != "" && !reqctx.KindFrom(ctx).Verified() {
@@ -202,7 +203,7 @@ func (r *CreateSessionRequest) validateFields(ctx context.Context) field.Errors 
 		{"agent_id", schema.Value(r.AgentId)},
 		{"memory.user_id", memoryUserID(r.Memory)},
 	} {
-		if err := reservedid.Check(named.field, named.userID); err != nil {
+		if err := validation.UserID(named.field, named.userID); err != nil {
 			errs = append(errs, *err)
 		}
 	}
@@ -213,7 +214,7 @@ func (r *CreateSessionRequest) validateFields(ctx context.Context) field.Errors 
 			}
 		}
 	}
-	if err := reservedid.Check("call.id", callAgentID(*r)); err != nil && reservedid.Applies(ctx, createSessionOperation) {
+	if err := validation.UserID("call.id", callAgentID(*r)); err != nil && actingfor.Applies(ctx, createSessionOperation) {
 		errs = append(errs, *err)
 	}
 	return errs

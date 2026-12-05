@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/callapp"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reservedid"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
@@ -279,7 +278,7 @@ func (s *Server) createCallToken(ctx context.Context, request *createCallTokenRe
 	if request.Body != nil {
 		wanted = *request.Body
 	}
-	if failure, refused := reservedid.Refuse("user_id", value(wanted.UserId)); refused {
+	if failure, refused := refuseReservedUserID("user_id", value(wanted.UserId)); refused {
 		return nil, failure
 	}
 	listener := "listener-" + call.ID
@@ -342,10 +341,10 @@ func (s *Server) createChatToken(ctx context.Context, request *createChatTokenRe
 	if agentID == "" {
 		return nil, invalidRequest("an agent id is required, since it names the channel")
 	}
-	if failure, refused := reservedid.Refuse("agent_id", agentID); refused {
+	if failure, refused := refuseReservedUserID("agent_id", agentID); refused {
 		return nil, failure
 	}
-	if failure, refused := reservedid.Refuse("user_id", value(request.Body.UserId)); refused {
+	if failure, refused := refuseReservedUserID("user_id", value(request.Body.UserId)); refused {
 		return nil, failure
 	}
 

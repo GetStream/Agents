@@ -7,9 +7,9 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/agentconfig"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reservedid"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/validation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -158,7 +158,7 @@ func KeyDeviceMemory(ctx context.Context, request payload.CreateSessionRequest, 
 	if request.Memory == nil || reqctx.ServerSideFrom(ctx) || !reqctx.KindFrom(ctx).Verified() {
 		return
 	}
-	if caller := reqctx.CallerFrom(ctx).UserID; !reservedid.Reserved(caller) {
+	if caller := reqctx.CallerFrom(ctx).UserID; !validation.ReservedUserID(caller) {
 		spec.Memory.UserID = caller
 	}
 }

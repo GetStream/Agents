@@ -12,6 +12,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/actingfor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -302,7 +303,7 @@ func (s *Server) createConnection(ctx context.Context, request *createConnection
 	if !ok {
 		return nil, errMissingCustomer
 	}
-	if failure, refused := refuseReservedActingFor(ctx, "CreateConnection"); refused {
+	if failure, refused := actingfor.Refuse(ctx, "CreateConnection"); refused {
 		return nil, failure
 	}
 	if s.store == nil {

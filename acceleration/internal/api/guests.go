@@ -13,6 +13,7 @@ import (
 	getstream "github.com/GetStream/getstream-go/v5"
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/validation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -111,7 +112,7 @@ func (s *Server) createGuestUser(ctx context.Context, request *createGuestUserRe
 
 	// A reserved id is never a guest's, so it is taken as naming none, and a new guest is
 	// minted, as for any id the caller cannot prove is theirs.
-	if requested := strings.TrimSpace(value(body.Id)); requested != "" && !strings.HasPrefix(requested, reservedUserIDPrefix) {
+	if requested := strings.TrimSpace(value(body.Id)); requested != "" && !validation.ReservedUserID(requested) {
 		returning, err := s.returningGuest(ctx, customerID, bound, requested, body)
 		if err != nil || returning != nil {
 			return returning, err

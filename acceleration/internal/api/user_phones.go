@@ -8,7 +8,6 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reservedid"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/omnichannel"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -178,7 +177,7 @@ func (s *Server) putUser(ctx context.Context, request *putUserRequest) (*putUser
 		return &putUserResponse{Body: AgentUser{UserID: request.UserID}}, s.store.UserPhones.Unlink(ctx, customerID, app, request.UserID)
 	}
 	// Unlinking stays open above, so a number kept under such an id before can still be let go.
-	if failure, refused := reservedid.Refuse("user_id", request.UserID); refused {
+	if failure, refused := refuseReservedUserID("user_id", request.UserID); refused {
 		return nil, failure
 	}
 	person, err := omnichannel.Phone(*request.Body.Phone)

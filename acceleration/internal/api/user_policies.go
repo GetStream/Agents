@@ -8,7 +8,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reservedid"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/validation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
@@ -234,18 +234,12 @@ func (s *Server) userPolicyCaller(ctx context.Context) (string, error) {
 	return customerID, nil
 }
 
-// The reserved user id rules live in reservedid, so a payload package can use them too. These delegates spare the
-// call sites here.
-
-const reservedUserIDPrefix = reservedid.Prefix
-
-var reservedIDsSwitch = reservedid.Switch
-
-func refuseReservedUserID(field, userID string) (APIError, bool) {
-	return reservedid.Refuse(field, userID)
-}
-func refuseReservedActingFor(ctx context.Context, endpoint string) (APIError, bool) {
-	return reservedid.RefuseActingFor(ctx, endpoint)
+// refuseReservedUserID refuses a user id, named in name, that Stream keeps for itself (validation.UserID).
+func refuseReservedUserID(name, userID string) (APIError, bool) {
+	if refused := validation.UserID(name, userID); refused != nil {
+		return invalidRequest(name + " " + refused.Message), true
+	}
+	return APIError{}, false
 }
 
 // checkUserID holds a user id to Stream Chat's rule, as a spend limit's is.
