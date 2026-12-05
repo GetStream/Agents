@@ -240,6 +240,9 @@ type Options struct {
 	// QueueTimeout bounds the transaction that claims and queues a message, which Deliver
 	// finishes off the request (detached). Zero is defaultQueueTimeout. Tests shorten it.
 	QueueTimeout time.Duration
+	// ConfirmTimeout bounds all the confirmations Deliver sends for one delivery (confirmDropped). Zero is
+	// sendTimeout. Tests shorten it.
+	ConfirmTimeout time.Duration
 	// DownloadTimeout bounds downloading one message's photos (download). Zero is
 	// downloadTimeout. Tests shorten it.
 	DownloadTimeout time.Duration
@@ -285,6 +288,8 @@ type Bridge struct {
 	// queueTimeout bounds the claim and queue transaction Deliver finishes off the request
 	// (Options).
 	queueTimeout time.Duration
+	// confirmTimeout bounds all the confirmations of one delivery (confirmDropped).
+	confirmTimeout time.Duration
 	// downloadTimeout bounds downloading one message's photos (Options).
 	downloadTimeout time.Duration
 	// kick wakes the worker: a message was queued, or a slot freed.
@@ -335,6 +340,10 @@ func New(options Options) (*Bridge, error) {
 	if queueTimeout <= 0 {
 		queueTimeout = defaultQueueTimeout
 	}
+	confirmTimeout := options.ConfirmTimeout
+	if confirmTimeout <= 0 {
+		confirmTimeout = sendTimeout
+	}
 	downloading := options.DownloadTimeout
 	if downloading <= 0 {
 		downloading = downloadTimeout
@@ -363,6 +372,7 @@ func New(options Options) (*Bridge, error) {
 		inboundPoll:     inboundPoll,
 		unanswered:      options.Unhandled,
 		queueTimeout:    queueTimeout,
+		confirmTimeout:  confirmTimeout,
 		downloadTimeout: downloading,
 		kick:            make(chan struct{}, 1),
 		slots:           make(chan struct{}, inboundInFlight),

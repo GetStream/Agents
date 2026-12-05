@@ -1073,6 +1073,27 @@ func (s *WhatsAppChannelSuite) TestAStopTapMetaHangsUpOnBeforeTheConfirmationSta
 	s.Equal(metaMessage{unit: s.unit, to: "+" + person, kind: "text", text: telnyxStopped}, s.took(sent + 1)[sent].withoutAuthorization())
 }
 
+// Several people tap stop in one delivery, and Meta does not answer the confirmations. The confirmations share one
+// timeout, so the delivery waits for it once, not once per tap, and each person is still opted out. Defect caught: each
+// confirmation has its own timeout, so a delivery of n taps holds Meta's webhook n times as long.
+func (s *WhatsAppChannelSuite) TestTheConfirmationsOfOneDeliveryShareOneTimeout() {
+	people := []string{s.digits(), s.digits(), s.digits()}
+	s.meta.heldTexts = make(chan struct{})
+	s.T().Cleanup(func() { close(s.meta.heldTexts) })
+	taps := make([]map[string]any, len(people))
+	for i, person := range people {
+		taps[i] = s.tap(person, "PROMO_OPT_OUT", "Stop promotions")
+	}
+
+	started := time.Now()
+	s.Require().Equal(http.StatusOK, s.deliver(s.delivery(s.unit, taps...)))
+
+	s.Less(time.Since(started), 2*confirmTimeout, "the delivery waited for one confirmation timeout, not one per tap")
+	for _, person := range people {
+		s.Equal(1, s.liveOptOuts("+"+person))
+	}
+}
+
 // A confirmation Meta did not take is not sent again: the bridge cannot tell whether Meta delivered it, as with a router
 // that stops during the send, so the tap stays claimed and the delivery is answered 200. Defects caught: the failed send
 // answered 500, or the claim given back, so Meta's retry may send the person a second confirmation.
@@ -1743,6 +1764,9 @@ type fakeMeta struct {
 	// held, when set, keeps the answer to each template send the fake takes until it is closed,
 	// as a send Meta is slow to answer.
 	held chan struct{}
+	// heldTexts is the same for each text send: its answer waits until it is closed, or the sender gives up, as a Graph that
+	// does not answer a confirmation.
+	heldTexts chan struct{}
 }
 
 // metaRefusal is an answer in which Meta refuses a send: its status and body, and its
@@ -1865,6 +1889,10 @@ func (m metaMessage) withoutAuthorization() metaMessage {
 	return m
 }
 
+// confirmTimeout is how long the test's bridge lets one delivery's confirmations take (channelBridgeOptions), not the
+// production sendTimeout of 20 s.
+const confirmTimeout = time.Second
+
 // metaTokenPrefix starts the access token of every test's number: the bearer header of a send
 // tells whose test it came from.
 const metaTokenPrefix = "synthetic-meta-token-"
@@ -1939,8 +1967,11 @@ func (f *fakeMeta) send(w http.ResponseWriter, r *http.Request) {
 		f.dropAnswers--
 	}
 	held := f.held
+	if sent.Type != "template" {
+		held = f.heldTexts
+	}
 	f.mu.Unlock()
-	if held != nil && sent.Type == "template" {
+	if held != nil {
 		select {
 		case <-held:
 		case <-r.Context().Done():

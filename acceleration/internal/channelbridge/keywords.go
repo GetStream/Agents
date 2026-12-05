@@ -271,9 +271,14 @@ func (b *Bridge) optOutDropped(ctx context.Context, app store.ConnectorOAuthClie
 // router stopped during the send, finds the tap claimed and sends nothing. The send runs on the request, since a
 // queued one would need a record of its own to stay at most once, and taps that opt out are rare.
 func (b *Bridge) confirmDropped(ctx context.Context, stopped []droppedMessage) {
+	if len(stopped) == 0 {
+		return
+	}
+	// Meta hanging up must not cut a confirmation that started, because its retry would not send it again. All the
+	// confirmations of the delivery share one timeout, so Meta waits for it once, however many taps the delivery holds.
+	confirming, cancel := context.WithTimeout(context.WithoutCancel(ctx), b.confirmTimeout)
+	defer cancel()
 	for _, drop := range stopped {
-		// Meta hanging up must not cut a confirmation that started, because its retry would not send it again.
-		confirming, cancel := context.WithTimeout(context.WithoutCancel(ctx), sendTimeout)
 		thread, err := b.droppedThread(confirming, drop)
 		if err == nil {
 			b.sendAnswer(confirming, thread, optOutAnswer(b.useCase(confirming, thread)))
@@ -281,7 +286,6 @@ func (b *Bridge) confirmDropped(ctx context.Context, stopped []droppedMessage) {
 			b.logger.Error("could not read whom to confirm a dropped tap to", "connector", drop.connection.ConnectorID,
 				"connection", drop.connection.ID, "error", err)
 		}
-		cancel()
 	}
 }
 

@@ -1235,6 +1235,8 @@ func (s *RouterSuite) channelBridgeOptions(logger *slog.Logger) channelbridge.Op
 		// A photo whose download stalls is cut in 2 s, not the production 10 s, well inside
 		// the settleFor a test waits for its caption's answer.
 		DownloadTimeout: 2 * time.Second,
+		// The confirmations of a delivery wait for a Graph that does not answer for this long, not the production 20 s.
+		ConfirmTimeout: confirmTimeout,
 	}
 	if s.forwarder != nil {
 		options.Unhandled = s.forwarder.Unhandled()
