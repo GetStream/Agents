@@ -196,10 +196,11 @@ func (s *TemplateAnswersSuite) TestASendAnsweredWithAnEmptyMessageIDIsNotConfirm
 	s.ErrorContains(err, "no message id")
 }
 
-// A send that Meta does not answer ends at sendTimeout, and the router reports it as a failure. The
-// bound comes from the client graphOf builds, so this test builds the graph the way SendTemplate
-// does. Defect caught: a send that waits as long as the caller's context allows, such as the
-// client built with an hour, which holds the model's turn for as long.
+// A send that Meta does not answer ends at sendTimeout, and the router reports it as a failure. This
+// pins the bound graphOf gives metagraph, which is a second bound behind the connection client's
+// 10 s timeout in the router (cmd/router connectorHTTPTimeout). The test's client has no such
+// timeout, so this bound is the only one that can end the send. Defect caught: graphOf passing
+// a longer bound, such as an hour, so that nothing here stops a send that waits for Meta.
 func (s *TemplateAnswersSuite) TestASendMetaDoesNotAnswerEndsAtTheSendTimeout() {
 	synctest.Test(s.T(), func(t *testing.T) {
 		line, held := s.lineWhereMetaDoesNotAnswer()
@@ -215,7 +216,7 @@ func (s *TemplateAnswersSuite) TestASendMetaDoesNotAnswerEndsAtTheSendTimeout() 
 }
 
 // The read a send makes before it posts has the same bound. Defect caught: the same as the send's:
-// a template read that Meta does not answer holds the send for as long as the caller's context allows.
+// graphOf passing a longer bound, so that nothing here stops a template read that waits for Meta.
 func (s *TemplateAnswersSuite) TestTheReadASendMakesEndsAtTheSendTimeoutWhenMetaDoesNotAnswer() {
 	synctest.Test(s.T(), func(t *testing.T) {
 		line, held := s.lineWhereMetaDoesNotAnswer()
@@ -235,6 +236,7 @@ func (s *TemplateAnswersSuite) TestTheReadASendMakesEndsAtTheSendTimeoutWhenMeta
 func (s *TemplateAnswersSuite) lineWhereMetaDoesNotAnswer() (graph, *heldRequests) {
 	held := &heldRequests{}
 	transports, err := core.NewTransports(core.TransportsConfig{Resolver: stubResolver{},
+		// The client has no Timeout on purpose: the router's 10 s would end the request first and hide sendTimeout.
 		NewClient: func(_ time.Duration, _ func(http.RoundTripper) http.RoundTripper) *http.Client {
 			return &http.Client{Transport: held}
 		}})
