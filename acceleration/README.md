@@ -3598,11 +3598,14 @@ turned on. This is a feature switch rather than a limit, so unlike a policy's da
 is not the strictest level that wins. The session row keeps what the session was opened with,
 policies included, so reopening it in another process reads the conversation the same way.
 
-A session on a thread channel (an SMS, WhatsApp or Slack thread) gets `include_tools` on when no
-level sets it and the session offers tools. Every message in a thread opens a new session, so without the tool calls the model
-reads its own earlier "I have scheduled your reminder" with no call before it, and repeats that
-answer instead of calling the tool. Set `include_tools: false` at any level to hand a thread its
-replies as text only. Other sessions are handed text only unless a level turns it on.
+A session on a thread channel, such as an SMS, WhatsApp, iMessage or Slack thread, gets
+`include_tools` on when no level sets it and the session offers tools. Every message in a thread
+opens a new session, so without the tool calls the model reads its own earlier "I have scheduled
+your reminder" with no call before it, and repeats that answer instead of calling the tool. A
+thread session gets back only the tool calls of sessions with its own owner, so the results of a
+session that a backend opened on the thread for one of its users stay out. Set
+`include_tools: false` at any level to hand a thread its replies as text only. Other sessions are
+handed text only unless a level turns it on.
 
 - `max_messages` (1 to 100) and `max_characters` (1,000 to 400,000) replace the 100-turn and
   60,000-character caps. Tool calls and results count toward the characters, not the turns.

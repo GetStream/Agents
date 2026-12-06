@@ -1442,7 +1442,7 @@ namespace GetStream.VisionAgents.Models
         public string? Region { get; set; } = default!;
 
         /// <summary>
-        /// How a conversation is handed back to the model when a session under this agent carries it on: reopened, resumed by id, joined by voice or forked. Each field set here wins over the app's and the organization's policy, and a session request's wins over this; a field set nowhere is the router's default: the newest 100 turns within 60000 characters, as text, with tool calls added on a thread channel. Left out on an update, the stored settings stay.
+        /// How a conversation is handed back to the model when a session under this agent carries it on: reopened, resumed by id, joined by voice or forked. Each field set here wins over the app's and the organization's policy, and a session request's wins over this; a field set nowhere is the router's default: the newest 100 turns within 60000 characters, as text, with tool calls added for a session that offers tools on a thread channel. Left out on an update, the stored settings stay.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("resume_history")]
         public ResumeHistory? ResumeHistory { get; set; } = default!;
@@ -11203,7 +11203,7 @@ namespace GetStream.VisionAgents.Models
         public bool? RequireOwnStreamApp { get; set; } = default!;
 
         /// <summary>
-        /// How the scope's sessions are handed back a conversation they carry on. The most specific level wins, field by field: a server-side session request, then its agent config, then the app's policy, then the organization's, then the router's default: 100 turns within 60000 characters, as text, with tool calls added on a thread channel.
+        /// How the scope's sessions are handed back a conversation they carry on. The most specific level wins, field by field: a server-side session request, then its agent config, then the app's policy, then the organization's, then the router's default: 100 turns within 60000 characters, as text, with tool calls added for a session that offers tools on a thread channel.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("resume_history")]
         public ResumeHistory? ResumeHistory { get; set; } = default!;
@@ -12807,7 +12807,7 @@ namespace GetStream.VisionAgents.Models
     {
 
         /// <summary>
-        /// Hand each reply back with the tool calls it made and what they returned, as they were recorded, so a resumed agent knows what it already looked up and does not run its tools again. Over max_characters the oldest results are replaced with [result trimmed] before any turn is left out, and the conversation's first message is kept. A reply whose calls were not recorded, have been removed with their session or redacted under a retention setting is handed back as text. Results are replayed as recorded: credentials redacted and any result over 8 KB cut to its first 2048 characters. False turns off what a broader level turned on. If no level sets it, it is true for a session on a thread channel (an SMS, WhatsApp or Slack thread) and false for any other session.
+        /// Hand each reply back with the tool calls it made and what they returned, as they were recorded, so a resumed agent knows what it already looked up and does not run its tools again. Over max_characters the oldest results are replaced with [result trimmed] before any turn is left out, and the conversation's first message is kept. A reply whose calls were not recorded, have been removed with their session or redacted under a retention setting is handed back as text. Results are replayed as recorded: credentials redacted and any result over 8 KB cut to its first 2048 characters. False turns off what a broader level turned on. If no level sets it, it is true for a session that offers tools on a thread channel, such as an SMS, WhatsApp, iMessage or Slack thread, and false for any other session.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("include_tools")]
         public bool? IncludeTools { get; set; } = default!;
