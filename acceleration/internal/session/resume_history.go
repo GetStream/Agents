@@ -90,7 +90,11 @@ func (r recordedConversation) Rounds(ctx context.Context, cid string, turns []st
 }
 
 func (r recordedConversation) Opening(ctx context.Context, cid string) (string, time.Time) {
-	opening, err := r.store.Responses.Opening(ctx, r.customerID, cid)
+	var owner *store.SessionOwner
+	if r.ownOnly {
+		owner = &r.reader
+	}
+	opening, err := r.store.Responses.Opening(ctx, r.customerID, cid, owner)
 	if err != nil {
 		r.logger.Warn("resuming a conversation without its first message", "conversation", cid, "error", err)
 		return "", time.Time{}

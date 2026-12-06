@@ -812,7 +812,7 @@ func (s *ExplainSuite) TestReads() {
 			return err
 		}},
 		{name: "Responses.Opening", index: "agent_sessions_conversation_idx", run: func(ctx context.Context, store *Store) error {
-			_, err := store.Responses.Opening(ctx, "customer-7", "conversation-7")
+			_, err := store.Responses.Opening(ctx, "customer-7", "conversation-7", nil)
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil
 			}

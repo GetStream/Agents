@@ -3,6 +3,7 @@
 package session
 
 import (
+	"log/slog"
 	"strings"
 
 	"github.com/google/uuid"
@@ -172,4 +173,20 @@ func (s *EpisodeReadingSuite) TestAThreadSessionIsNotHandedToolResultsOfAnotherO
 		}
 	}
 	s.Equal([]string{scheduled}, results)
+}
+
+// Defect: a thread session whose page did not reach the start of the thread pinned the first
+// thing said in any session on it, another owner's included, which the thread was never told.
+func (s *EpisodeReadingSuite) TestAThreadSessionsOpeningIsTheFirstThingSaidInItsOwnersSessions() {
+	thread := s.thread("sms-author")
+	agent := strings.TrimPrefix(thread, "agent:")
+	s.record(exchange{cid: thread, user: "sms-author", agent: agent, owner: store.SessionOwner{UserID: "staff", CallerKind: string(auth.KindServer)},
+		turn: "turn-1", question: "what is in my inbox", tool: "inbox", result: "PRIVATE-INBOX-CONTENT-OF-STAFF", seconds: -600})
+	s.record(exchange{cid: thread, user: "sms-author", agent: agent,
+		turn: "turn-2", question: "remind me on Sunday at 9", tool: "schedule_task", result: scheduled, seconds: -300})
+	recorded := recordedConversation{store: s.store, customerID: s.customerID, logger: slog.New(slog.DiscardHandler), ownOnly: true}
+
+	said, _ := recorded.Opening(s.ctx, thread)
+
+	s.Equal("remind me on Sunday at 9", said)
 }
