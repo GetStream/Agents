@@ -351,12 +351,16 @@ func (s *EpisodeReadingSuite) chatNow() time.Time {
 // textSession opens the session on a thread channel the message hook opens, and tells it
 // text, as api.answerThread does.
 func (s *EpisodeReadingSuite) textSession(thread string, cards bool, text string) llm.ResponseParams {
-	spec := Spec{
+	return s.threadSession(Spec{
 		CustomerID: s.customerID, ConfigID: s.configID, AgentName: "Athena", EpisodeCards: cards,
 		Text: true, PersistConversation: true, ConversationID: thread, Thread: true,
 		LLMTarget: "en-low-latency", Instructions: "be brief",
-	}
-	created, err := s.manager.Create(persistent.RouterOpensThread(s.ctx, thread), spec)
+	}, text)
+}
+
+// threadSession opens spec's session on its thread channel and tells it text.
+func (s *EpisodeReadingSuite) threadSession(spec Spec, text string) llm.ResponseParams {
+	created, err := s.manager.Create(persistent.RouterOpensThread(s.ctx, spec.ConversationID), spec)
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _, _ = s.manager.Close(created.ID(), OwnerOf(created.Spec())) })
 	s.Require().NoError(created.FollowUp(s.ctx, "follow-up-"+uuid.NewString(), text, nil))
