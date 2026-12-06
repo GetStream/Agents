@@ -2,18 +2,21 @@ package io.getstream.agents.android.defaultui
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -22,13 +25,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import io.getstream.agents.android.compose.AgentSessionState
+import io.getstream.agents.android.compose.CallConnectionState
 import io.getstream.agents.android.compose.SessionScreen
 import io.getstream.agents.android.compose.StreamAITheme
 import io.getstream.agents.android.compose.VoiceCaption
-import io.getstream.agents.android.compose.VoiceControls
-import io.getstream.agents.android.compose.CallConnectionState
-import io.getstream.agents.android.compose.VoiceScreen
 import io.getstream.agents.android.compose.VoiceState
 import io.getstream.agents.android.compose.rememberAgentSessionState
 import io.getstream.agents.android.core.AgentTool
@@ -100,39 +103,12 @@ private fun DefaultAgentApp(
     }
     var inVoice by rememberSaveable { mutableStateOf(false) }
 
-    val leaveVoice = {
-        state.voice.hangUp()
-        inVoice = false
-    }
-
     if (inVoice) {
-        BackHandler(onBack = leaveVoice)
-        VoiceScreen(
-            state = state.voice,
-            autoStart = true,
-            topBar = {
-                TopAppBar(
-                    title = { Text("Voice") },
-                    actions = {
-                        IconButton(onClick = onToggleTheme) {
-                            Icon(
-                                imageVector = if (darkTheme) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
-                                contentDescription = "Toggle theme",
-                            )
-                        }
-                        IconButton(onClick = leaveVoice) {
-                            Icon(Icons.Outlined.Close, contentDescription = "Back to chat")
-                        }
-                    },
-                )
-            },
-            controls = { voiceState, onStart ->
-                VoiceControls(
-                    state = voiceState,
-                    onStart = onStart,
-                    onHangUp = leaveVoice,
-                )
-            },
+        BareboneVoiceScreen(
+            voiceState = state.voice,
+            darkTheme = darkTheme,
+            onToggleTheme = onToggleTheme,
+            onBackToChat = { inVoice = false },
         )
     } else {
         SessionScreen(
@@ -153,8 +129,17 @@ private fun DefaultAgentApp(
                                 contentDescription = "Toggle theme",
                             )
                         }
-                        IconButton(onClick = { inVoice = true }) {
-                            Icon(Icons.Outlined.Mic, contentDescription = "Voice mode")
+                        OutlinedButton(
+                            onClick = { inVoice = true },
+                            modifier = Modifier.padding(end = 8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Mic,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Voice")
                         }
                     },
                 )
