@@ -4,6 +4,7 @@ import (
 	"github.com/openai/openai-go/v3/option"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/anthropic"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/appliedcompute"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/atlascloud"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/baidu"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/baseten"
@@ -145,27 +146,28 @@ func DefaultRegistry() *Registry {
 	// openweights.Host, because a host with something of its own to do -- Cloudflare
 	// builds its endpoint out of an account id -- does it there.
 	hosts := map[string]func(openweights.Options) (*openaicompat.LLM, error){
-		atlascloud.ProviderName:   atlascloud.New,
-		baidu.ProviderName:        baidu.New,
-		baseten.ProviderName:      baseten.New,
-		cloudflare.ProviderName:   cloudflare.New,
-		coreweave.ProviderName:    coreweave.New,
-		deepinfra.ProviderName:    deepinfra.New,
-		digitalocean.ProviderName: digitalocean.New,
-		fireworks.ProviderName:    fireworks.New,
-		gmicloud.ProviderName:     gmicloud.New,
-		inceptron.ProviderName:    inceptron.New,
-		ionet.ProviderName:        ionet.New,
-		nextbit.ProviderName:      nextbit.New,
-		novita.ProviderName:       novita.New,
-		ollama.ProviderName:       ollama.New,
-		parasail.ProviderName:     parasail.New,
-		phala.ProviderName:        phala.New,
-		sailresearch.ProviderName: sailresearch.New,
-		siliconflow.ProviderName:  siliconflow.New,
-		together.ProviderName:     together.New,
-		venice.ProviderName:       venice.New,
-		wafer.ProviderName:        wafer.New,
+		appliedcompute.ProviderName: appliedcompute.New,
+		atlascloud.ProviderName:     atlascloud.New,
+		baidu.ProviderName:          baidu.New,
+		baseten.ProviderName:        baseten.New,
+		cloudflare.ProviderName:     cloudflare.New,
+		coreweave.ProviderName:      coreweave.New,
+		deepinfra.ProviderName:      deepinfra.New,
+		digitalocean.ProviderName:   digitalocean.New,
+		fireworks.ProviderName:      fireworks.New,
+		gmicloud.ProviderName:       gmicloud.New,
+		inceptron.ProviderName:      inceptron.New,
+		ionet.ProviderName:          ionet.New,
+		nextbit.ProviderName:        nextbit.New,
+		novita.ProviderName:         novita.New,
+		ollama.ProviderName:         ollama.New,
+		parasail.ProviderName:       parasail.New,
+		phala.ProviderName:          phala.New,
+		sailresearch.ProviderName:   sailresearch.New,
+		siliconflow.ProviderName:    siliconflow.New,
+		together.ProviderName:       together.New,
+		venice.ProviderName:         venice.New,
+		wafer.ProviderName:          wafer.New,
 	}
 	for name, build := range hosts {
 		registry.Register(name, func(spec routing.Spec) (Provider, error) {
