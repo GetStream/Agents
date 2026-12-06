@@ -32,7 +32,8 @@ and says which product it is.
 - It ships no views. Apps compose Stream Chat's AI components, the way Swift apps compose
   `StreamChatAI`, on what core makes for them: `AIConversationState(session, context, scope)`
   (`AgentTransport` + `AgentMessage` + `transport.approver(signIn)`) for the conversation, and
-  `VoiceSession.agentState` (`AIVoiceAgentState`) for the voice glow.
+  `AgentVoice(session, context, scope)` for its call: `talk()`, `hangUp()` and `agentState`
+  (`AIVoiceAgentState`) for the voice glow, on `VoiceSession.of`.
 - Stream Chat 7.15.0+ comes from `https://stream-io-repo.com`, not Maven Central;
   `settings.gradle.kts` lists it for `io.getstream` only.
 - AGP 9 compiles Kotlin itself: apply `com.android.library`, never
