@@ -146,7 +146,7 @@ private fun MessageListContent(
     val status by state.status.collectAsStateWithLifecycle()
     val hasOlderMessages by state.hasOlderMessages.collectAsStateWithLifecycle()
 
-    val thinking = status as? ChatStatus.Thinking
+    val thinking = status as? ThinkingStatus.Thinking
 
     if (messages.isEmpty() && thinking == null) {
         Column(modifier = modifier.fillMaxSize()) {
@@ -211,7 +211,7 @@ private fun MessageListContent(
     }
 
     // Follow new messages, thinking indicators, and streaming text while pinned to the bottom.
-    val streamingLength = if (status == ChatStatus.Streaming || lastMessage?.isGenerating == true) {
+    val streamingLength = if (status == ThinkingStatus.Streaming || lastMessage?.isGenerating == true) {
         lastMessage?.text?.length ?: 0
     } else {
         0

@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -82,6 +83,8 @@ public fun MessageInput(
     placeholder: String = "Ask Assistant",
     enableAttachments: Boolean = true,
     enableVoiceDictation: Boolean = true,
+    leadingActions: (@Composable RowScope.() -> Unit)? = null,
+    trailingActions: (@Composable RowScope.() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val isPreview = LocalInspectionMode.current
@@ -257,7 +260,9 @@ public fun MessageInput(
             verticalAlignment = Alignment.Bottom,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (enableAttachments) {
+            if (leadingActions != null) {
+                leadingActions()
+            } else if (enableAttachments) {
                 Surface(
                     onClick = {
                         photoPicker.launch(
@@ -329,10 +334,12 @@ public fun MessageInput(
                         )
                     }
 
+                    trailingActions?.invoke(this)
+
                     when {
                         isBusy -> {
                             ComposerActionCircle(
-                                onClick = { state.stop() },
+                                onClick = { state.interrupt() },
                                 containerColor = MaterialTheme.colorScheme.onSurface,
                                 contentColor = MaterialTheme.colorScheme.surface,
                             ) {

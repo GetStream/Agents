@@ -71,11 +71,11 @@ internal const val PENDING_MESSAGE_ID = "__pending_user_message__"
 
 /**
  * Internal chat runtime backing [AgentSessionState]. Keeps messages, optimistic pending turns,
- * [ChatStatus], pagination, tool start times, and tool approvals/authorizations in sync.
+ * [ThinkingStatus], pagination, tool start times, and tool approvals/authorizations in sync.
  */
 internal class ChatEngine(
-    val messages: StateFlow<List<ConversationMessage>>,
-    val status: StateFlow<ChatStatus>,
+    val messages: StateFlow<List<AIMessage>>,
+    val status: StateFlow<ThinkingStatus>,
     val hasOlderMessages: StateFlow<Boolean>,
     val send: (String, List<Uri>) -> Unit,
     val stop: () -> Unit,
@@ -121,7 +121,7 @@ internal suspend fun connectChatEngine(
         null
     }
 
-    val baseMessagesFlow = MutableStateFlow<List<ConversationMessage>>(emptyList())
+    val baseMessagesFlow = MutableStateFlow<List<AIMessage>>(emptyList())
     val pendingAttemptFlow = MutableStateFlow<PendingAttempt?>(null)
     val hasOlderMessagesFlow = MutableStateFlow(false)
     val inFlightFlow = MutableStateFlow(false)
@@ -137,7 +137,7 @@ internal suspend fun connectChatEngine(
     var sendJob: Job? = null
     var loadOlderJob: Job? = null
 
-    fun pruneSettledDecisions(messages: List<ConversationMessage>) {
+    fun pruneSettledDecisions(messages: List<AIMessage>) {
         val current = pendingDecisionsFlow.value
         if (current.isEmpty()) return
         val awaitingIds = HashSet<String>()
@@ -155,7 +155,7 @@ internal suspend fun connectChatEngine(
         }
     }
 
-    fun onBaseMessagesUpdated(updated: List<ConversationMessage>) {
+    fun onBaseMessagesUpdated(updated: List<AIMessage>) {
         baseMessagesFlow.value = updated
         pruneSettledDecisions(updated)
 
@@ -230,7 +230,7 @@ internal suspend fun connectChatEngine(
             val cache = HashMap<String, CachedChannelMessage>()
             combine(kept, thinking, streamed) { rawMessages, versions, _ ->
                 val live = liveUi.overlay(rawMessages)
-                val built = ArrayList<ConversationMessage>(rawMessages.size)
+                val built = ArrayList<AIMessage>(rawMessages.size)
                 for (msg in rawMessages) {
                     val id = msg.id
                     val version = versions[id] ?: 0
@@ -262,7 +262,7 @@ internal suspend fun connectChatEngine(
         scope.launch {
             val cache = HashMap<String, CachedTurnMessage>()
             session.turnMessages.collect { turns ->
-                val built = ArrayList<ConversationMessage>(turns.size)
+                val built = ArrayList<AIMessage>(turns.size)
                 for (turn in turns) {
                     val existing = cache[turn.id]
                     val item = if (existing != null && existing.source == turn) {
@@ -325,7 +325,7 @@ internal suspend fun connectChatEngine(
         }
     }
 
-    val messagesFlow: StateFlow<List<ConversationMessage>> = combine(
+    val messagesFlow: StateFlow<List<AIMessage>> = combine(
         baseMessagesFlow,
         pendingAttemptFlow,
         pendingDecisionsFlow,
@@ -334,7 +334,7 @@ internal suspend fun connectChatEngine(
         if (pending == null) {
             overlaid
         } else {
-            overlaid + ConversationMessage(
+            overlaid + AIMessage(
                 id = PENDING_MESSAGE_ID,
                 role = MessageRole.User,
                 text = pending.text,
@@ -343,7 +343,7 @@ internal suspend fun connectChatEngine(
         }
     }.stateIn(scope, SharingStarted.Eagerly, emptyList())
 
-    val statusFlow: StateFlow<ChatStatus> = combine(
+    val statusFlow: StateFlow<ThinkingStatus> = combine(
         baseMessagesFlow,
         inFlightFlow,
         session.conversation,
@@ -353,14 +353,14 @@ internal suspend fun connectChatEngine(
         stoppedMessageIdFlow,
     ) { values ->
         @Suppress("UNCHECKED_CAST")
-        val messages = values[0] as List<ConversationMessage>
+        val messages = values[0] as List<AIMessage>
         val inFlight = values[1] as Boolean
         val conv = values[2] as Conversation
         val sendErr = values[3] as Throwable?
         val agentFailed = values[4] as Boolean
         val suppressed = values[5] as Boolean
         val stoppedId = values[6] as String?
-        computeChatStatus(
+        computeThinkingStatus(
             messages = messages,
             inFlight = inFlight,
             conversationState = if (suppressed) Conversation.State.Idle else conv.state,
@@ -368,7 +368,7 @@ internal suspend fun connectChatEngine(
             agentFailed = agentFailed,
             stoppedMessageId = stoppedId,
         )
-    }.distinctUntilChanged().stateIn(scope, SharingStarted.Eagerly, ChatStatus.Idle)
+    }.distinctUntilChanged().stateIn(scope, SharingStarted.Eagerly, ThinkingStatus.Idle)
 
     fun doSend(text: String, attachments: List<Uri>) {
         val trimmed = text.trim()
@@ -438,7 +438,7 @@ internal suspend fun connectChatEngine(
 
     fun doRetry() {
         val currentStatus = statusFlow.value
-        if (currentStatus is ChatStatus.Error && !currentStatus.canRetry) {
+        if (currentStatus is ThinkingStatus.Error && !currentStatus.canRetry) {
             agentFailedFlow.value = false
             return
         }
@@ -543,8 +543,8 @@ internal suspend fun connectChatEngine(
 /** Creates an offline in-memory [ChatEngine] for `@Preview`, demos, and Compose UI tests. */
 internal fun createPreviewChatEngine(
     scope: CoroutineScope,
-    initialMessages: List<ConversationMessage>,
-    initialStatus: ChatStatus,
+    initialMessages: List<AIMessage>,
+    initialStatus: ThinkingStatus,
     reply: (suspend (String) -> String)?,
     onSend: (String) -> Unit,
     onStop: () -> Unit,
@@ -563,25 +563,25 @@ internal fun createPreviewChatEngine(
         replyJob?.cancel()
         replyJob = scope.launch {
             try {
-                statusFlow.value = ChatStatus.Thinking()
+                statusFlow.value = ThinkingStatus.Thinking()
                 delay(350L)
                 val fullReply = responder(prompt)
                 val assistantId = "preview-reply-${items.size + 1}"
                 val index = items.size
                 val words = fullReply.split(" ")
                 val builder = StringBuilder()
-                items += ConversationMessage(
+                items += AIMessage(
                     id = assistantId,
                     role = MessageRole.Assistant,
                     text = "",
                     isGenerating = true,
                 )
-                statusFlow.value = ChatStatus.Streaming
+                statusFlow.value = ThinkingStatus.Streaming
                 for ((i, word) in words.withIndex()) {
                     if (i > 0) builder.append(' ')
                     builder.append(word)
                     val stillGenerating = i < words.lastIndex
-                    items[index] = ConversationMessage(
+                    items[index] = AIMessage(
                         id = assistantId,
                         role = MessageRole.Assistant,
                         text = builder.toString(),
@@ -590,11 +590,11 @@ internal fun createPreviewChatEngine(
                     messagesFlow.value = items.toList()
                     delay(28L)
                 }
-                statusFlow.value = ChatStatus.Idle
+                statusFlow.value = ThinkingStatus.Idle
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                statusFlow.value = ChatStatus.Error(
+                statusFlow.value = ThinkingStatus.Error(
                     message = e.message ?: "Something went wrong.",
                     cause = e,
                 )
@@ -605,11 +605,11 @@ internal fun createPreviewChatEngine(
     fun doSend(text: String, attachments: List<Uri>) {
         val trimmed = text.trim()
         if (trimmed.isEmpty() && attachments.isEmpty()) return
-        statusFlow.value = ChatStatus.Idle
+        statusFlow.value = ThinkingStatus.Idle
         val previewAttachments = attachments.map { uri ->
             MessageAttachment.image(uri = uri, name = uri.lastPathSegment)
         }
-        items += ConversationMessage(
+        items += AIMessage(
             id = "preview-${items.size + 1}",
             role = MessageRole.User,
             text = trimmed,
@@ -623,7 +623,7 @@ internal fun createPreviewChatEngine(
     fun doStop() {
         replyJob?.cancel()
         replyJob = null
-        statusFlow.value = ChatStatus.Idle
+        statusFlow.value = ThinkingStatus.Idle
         val lastIndex = items.lastIndex
         val last = items.getOrNull(lastIndex)
         if (last != null && last.isGenerating) {
@@ -634,14 +634,14 @@ internal fun createPreviewChatEngine(
     }
 
     fun doRetry() {
-        statusFlow.value = ChatStatus.Idle
+        statusFlow.value = ThinkingStatus.Idle
         val prompt = lastPrompt ?: return
         streamPreviewReply(prompt)
     }
 
     fun doClearError() {
-        if (statusFlow.value is ChatStatus.Error) {
-            statusFlow.value = ChatStatus.Idle
+        if (statusFlow.value is ThinkingStatus.Error) {
+            statusFlow.value = ThinkingStatus.Idle
         }
     }
 
@@ -668,19 +668,19 @@ private class CachedChannelMessage(
     val source: Message,
     val version: Int,
     val live: Map<String, Any?>?,
-    val built: ConversationMessage,
+    val built: AIMessage,
 )
 
 private class CachedTurnMessage(
     val source: TurnMessage,
-    val built: ConversationMessage,
+    val built: AIMessage,
 )
 
 private fun buildChannelMessage(
     message: Message,
     reasoning: LiveReasoning,
     startTimeLookup: (callId: String, status: ToolCallStatus, durationMs: Long?) -> Long?,
-): ConversationMessage = ConversationMessage(
+): AIMessage = AIMessage(
     id = message.id,
     role = if (message.isAgentReply) MessageRole.Assistant else MessageRole.User,
     text = message.text,
@@ -698,7 +698,7 @@ private fun buildChannelMessage(
 private fun buildTurnMessage(
     turn: TurnMessage,
     startTimeLookup: (callId: String, status: ToolCallStatus, durationMs: Long?) -> Long?,
-): ConversationMessage = ConversationMessage(
+): AIMessage = AIMessage(
     id = turn.id,
     role = if (turn.isAgentReply) MessageRole.Assistant else MessageRole.User,
     text = turn.text,
@@ -711,9 +711,9 @@ private fun buildTurnMessage(
 )
 
 private fun overlayToolDecisions(
-    messages: List<ConversationMessage>,
+    messages: List<AIMessage>,
     decisions: Map<String, ToolDecisionState>,
-): List<ConversationMessage> = messages.map { message ->
+): List<AIMessage> = messages.map { message ->
     var changed = false
     val updatedParts = message.parts.map { part ->
         val tool = (part as? MessagePart.Tool)?.call
@@ -967,19 +967,19 @@ private fun parseMediaAttachments(attachments: List<Attachment>): List<MessageAt
 }
 
 // ---------------------------------------------------------------------------
-// ChatStatus derivation & local photo encoding
+// ThinkingStatus derivation & local photo encoding
 // ---------------------------------------------------------------------------
 
-internal fun computeChatStatus(
-    messages: List<ConversationMessage>,
+internal fun computeThinkingStatus(
+    messages: List<AIMessage>,
     inFlight: Boolean,
     conversationState: Conversation.State,
     sendError: Throwable?,
     agentFailed: Boolean,
     stoppedMessageId: String?,
-): ChatStatus {
+): ThinkingStatus {
     val isStreaming = messages.any { it.isGenerating && it.id != stoppedMessageId }
-    if (isStreaming) return ChatStatus.Streaming
+    if (isStreaming) return ThinkingStatus.Streaming
 
     val thinkingLabel: String? = when (conversationState) {
         Conversation.State.Responding -> null
@@ -992,23 +992,23 @@ internal fun computeChatStatus(
     val isWorkingOrResponding = conversationState is Conversation.State.Responding ||
         conversationState is Conversation.State.Working
     if (inFlight || isWorkingOrResponding) {
-        return ChatStatus.Thinking(label = thinkingLabel)
+        return ThinkingStatus.Thinking(label = thinkingLabel)
     }
 
     if (sendError != null) {
-        return ChatStatus.Error(
+        return ThinkingStatus.Error(
             message = sendError.message?.takeIf { it.isNotBlank() } ?: "Something went wrong.",
             cause = sendError,
             canRetry = true,
         )
     }
     if (agentFailed) {
-        return ChatStatus.Error(
+        return ThinkingStatus.Error(
             message = "The agent couldn't answer.",
             canRetry = false,
         )
     }
-    return ChatStatus.Idle
+    return ThinkingStatus.Idle
 }
 
 /**

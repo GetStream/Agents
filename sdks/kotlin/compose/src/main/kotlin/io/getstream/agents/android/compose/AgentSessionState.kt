@@ -45,7 +45,7 @@ public sealed interface SessionConnectionState {
  * components ([SessionScreen], [MessageList], [MessageInput], and [VoiceScreen]).
  *
  * Owns connection lifecycle, observable [messages] (including optimistic pending sends and inline
- * tool approvals), [status] ([ChatStatus]), pagination, offline detection, live [activeToolCalls],
+ * tool approvals), [status] ([ThinkingStatus]), pagination, offline detection, live [activeToolCalls],
  * and [voice] ([VoiceState]) for upgrading the same session onto a live voice call.
  *
  * Designed to live inside **your own** `ViewModel` via [AgentSessionState.connect] (using
@@ -56,8 +56,8 @@ public sealed interface SessionConnectionState {
 @Stable
 public class AgentSessionState internal constructor(
     public val connection: StateFlow<SessionConnectionState>,
-    public val messages: StateFlow<List<ConversationMessage>>,
-    public val status: StateFlow<ChatStatus>,
+    public val messages: StateFlow<List<AIMessage>>,
+    public val status: StateFlow<ThinkingStatus>,
     /** Whether the conversation has at least one message. */
     public val hasMessages: StateFlow<Boolean>,
     /** Whether older message pages can be fetched via [loadOlderMessages]. */
@@ -74,7 +74,7 @@ public class AgentSessionState internal constructor(
     /** Voice state bound to this session's call so text and voice share one conversation. */
     public val voice: VoiceState,
     private val sendAction: (String, List<Uri>) -> Unit,
-    private val stopAction: () -> Unit,
+    private val interruptAction: () -> Unit,
     private val retryAction: () -> Unit,
     private val clearErrorAction: () -> Unit,
     private val loadOlderAction: () -> Unit,
@@ -91,7 +91,7 @@ public class AgentSessionState internal constructor(
     }
 
     /** Interrupts the response currently streaming (`session.interrupt()`). */
-    public fun stop(): Unit = stopAction()
+    public fun interrupt(): Unit = interruptAction()
 
     /** Retries either a failed initial session connection or the last failed turn. */
     public fun retry(): Unit = retryAction()
@@ -166,8 +166,8 @@ public class AgentSessionState internal constructor(
          * indicator and streams the assistant's reply word by word (interruptible with [stop]).
          */
         public fun preview(
-            messages: List<ConversationMessage> = defaultPreviewMessages(),
-            status: ChatStatus = ChatStatus.Idle,
+            messages: List<AIMessage> = defaultPreviewMessages(),
+            status: ThinkingStatus = ThinkingStatus.Idle,
             activeToolCalls: List<ToolCall> = emptyList(),
             connection: SessionConnectionState = SessionConnectionState.Ready,
             isOffline: Boolean = (connection as? SessionConnectionState.Failed)?.isOffline == true,
@@ -200,7 +200,7 @@ public class AgentSessionState internal constructor(
                 session = MutableStateFlow<AgentSession?>(null).asStateFlow(),
                 voice = voice,
                 sendAction = engine.send,
-                stopAction = engine.stop,
+                interruptAction = engine.stop,
                 retryAction = {
                     onRetry()
                     engine.retry()
@@ -216,13 +216,13 @@ public class AgentSessionState internal constructor(
     }
 }
 
-private fun defaultPreviewMessages(): List<ConversationMessage> = listOf(
-    ConversationMessage(
+private fun defaultPreviewMessages(): List<AIMessage> = listOf(
+    AIMessage(
         id = "u-1",
         role = MessageRole.User,
         text = "How do I connect Stream Agents to Jetpack Compose?",
     ),
-    ConversationMessage(
+    AIMessage(
         id = "a-1",
         role = MessageRole.Assistant,
         text = """
@@ -253,8 +253,8 @@ private class LiveSessionController(
     private val activeToolCallsFlow = MutableStateFlow<List<ToolCall>>(emptyList())
     private val observedToolStarts = HashMap<String, Long>()
 
-    private val messagesFlow = MutableStateFlow<List<ConversationMessage>>(emptyList())
-    private val statusFlow = MutableStateFlow<ChatStatus>(ChatStatus.Idle)
+    private val messagesFlow = MutableStateFlow<List<AIMessage>>(emptyList())
+    private val statusFlow = MutableStateFlow<ThinkingStatus>(ThinkingStatus.Idle)
     private val hasMessagesFlow = MutableStateFlow(false)
     private val hasOlderMessagesFlow = MutableStateFlow(false)
 
@@ -415,7 +415,7 @@ private class LiveSessionController(
         when {
             connection.value is SessionConnectionState.Failed -> start()
             currentSession?.failure?.value != null -> start()
-            statusFlow.value is ChatStatus.Error -> activeEngine?.retry?.invoke()
+            statusFlow.value is ThinkingStatus.Error -> activeEngine?.retry?.invoke()
             isOfflineFlow.value -> start()
             else -> activeEngine?.retry?.invoke()
         }
@@ -470,7 +470,7 @@ private class LiveSessionController(
         session = sessionFlow.asStateFlow(),
         voice = voice,
         sendAction = ::send,
-        stopAction = ::stop,
+        interruptAction = ::stop,
         retryAction = ::retry,
         clearErrorAction = ::clearError,
         loadOlderAction = ::loadOlderMessages,

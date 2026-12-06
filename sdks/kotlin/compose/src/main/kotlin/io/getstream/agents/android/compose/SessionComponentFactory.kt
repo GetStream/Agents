@@ -10,14 +10,14 @@ import androidx.compose.ui.Modifier
 /** Parameters passed to [SessionComponentFactory.UserMessage]. */
 @Immutable
 public data class UserMessageParams(
-    public val message: ConversationMessage,
+    public val message: AIMessage,
     public val modifier: Modifier = Modifier,
 )
 
 /** Parameters passed to [SessionComponentFactory.AssistantMessage]. */
 @Immutable
 public data class AssistantMessageParams(
-    public val message: ConversationMessage,
+    public val message: AIMessage,
     public val onDecideTool: (toolCallId: String, allowed: Boolean) -> Unit = { _, _ -> },
     public val onConnectTool: (toolCallId: String, url: String) -> Unit = { _, _ -> },
     public val onDeclineAuthorization: (toolCallId: String) -> Unit = {},
@@ -34,7 +34,7 @@ public data class AttachmentParams(
 /** Parameters passed to [SessionComponentFactory.ReplyActions]. */
 @Immutable
 public data class ReplyActionsParams(
-    public val message: ConversationMessage,
+    public val message: AIMessage,
     public val isLatestReply: Boolean,
     public val modifier: Modifier = Modifier,
 )

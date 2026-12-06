@@ -29,12 +29,10 @@ public fun Suggestions(
     suggestions: List<String>,
     onSuggestionClick: (String) -> Unit,
     modifier: Modifier = Modifier,
+    chipContent: @Composable (suggestion: String, onClick: () -> Unit) -> Unit =
+        { suggestion, onClick -> DefaultSuggestionChip(suggestion = suggestion, onClick = onClick) },
 ) {
     if (suggestions.isEmpty()) return
-
-    val containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-    val outlineColor = MaterialTheme.colorScheme.outlineVariant
-    val border = remember(outlineColor) { BorderStroke(1.dp, outlineColor) }
 
     LazyRow(
         modifier = modifier.fillMaxWidth(),
@@ -45,23 +43,35 @@ public fun Suggestions(
             items = suggestions,
             key = { index, text -> "$index:$text" },
         ) { _, suggestion ->
-            Surface(
-                onClick = { onSuggestionClick(suggestion) },
-                shape = SuggestionChipShape,
-                color = containerColor,
-                border = border,
-            ) {
-                Text(
-                    text = suggestion,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .widthIn(max = 260.dp)
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                )
-            }
+            chipContent(suggestion) { onSuggestionClick(suggestion) }
         }
+    }
+}
+
+@Composable
+private fun DefaultSuggestionChip(
+    suggestion: String,
+    onClick: () -> Unit,
+) {
+    val containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+    val outlineColor = MaterialTheme.colorScheme.outlineVariant
+    val border = remember(outlineColor) { BorderStroke(1.dp, outlineColor) }
+
+    Surface(
+        onClick = onClick,
+        shape = SuggestionChipShape,
+        color = containerColor,
+        border = border,
+    ) {
+        Text(
+            text = suggestion,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .widthIn(max = 260.dp)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+        )
     }
 }

@@ -369,7 +369,7 @@ private fun LixWelcomeProComposer(
                                         state.createResponse(text)
                                     }
                                 },
-                                onStop = state::stop,
+                                onStop = state::interrupt,
                             )
                         }
                     }
@@ -448,7 +448,7 @@ private fun LixChatPillComposer(
                         state.createResponse(text)
                     }
                 },
-                onStop = state::stop,
+                onStop = state::interrupt,
             )
         }
     }

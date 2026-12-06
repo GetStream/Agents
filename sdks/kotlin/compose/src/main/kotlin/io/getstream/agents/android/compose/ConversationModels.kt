@@ -6,34 +6,34 @@ import java.util.Locale
 
 /** High-level chat turn status on [AgentSessionState.status]. */
 @Immutable
-public sealed interface ChatStatus {
-    public data object Idle : ChatStatus
+public sealed interface ThinkingStatus {
+    public data object Idle : ThinkingStatus
 
     public data class Thinking(
         public val label: String? = null,
-    ) : ChatStatus
+    ) : ThinkingStatus
 
-    public data object Streaming : ChatStatus
+    public data object Streaming : ThinkingStatus
 
     public data class Error(
         public val message: String,
         public val cause: Throwable? = null,
         public val canRetry: Boolean = true,
-    ) : ChatStatus
+    ) : ThinkingStatus
 
     /** Whether the agent is actively thinking or streaming a reply. */
     public val isBusy: Boolean
         get() = this is Thinking || this is Streaming
 }
 
-/** Who authored a [ConversationMessage]. */
+/** Who authored an [AIMessage]. */
 @Immutable
 public enum class MessageRole {
     User,
     Assistant,
 }
 
-/** An attachment on a [ConversationMessage] (image, audio note, video, or generic file). */
+/** An attachment on an [AIMessage] (image, audio note, video, or generic file). */
 @Immutable
 public data class MessageAttachment(
     public val kind: Kind,
@@ -133,7 +133,7 @@ public data class ToolAuthorization(
 
 /**
  * Unified model for a tool call shown during thinking ([AgentSessionState.activeToolCalls]) or
- * inside an assistant [ConversationMessage] ([MessagePart.Tool]).
+ * inside an assistant [AIMessage] ([MessagePart.Tool]).
  */
 @Immutable
 public data class ToolCall(
@@ -159,7 +159,7 @@ public data class ToolCall(
     }
 }
 
-/** Ordered structured part of an assistant [ConversationMessage] (reasoning round or tool call). */
+/** Ordered structured part of an assistant [AIMessage] (reasoning round or tool call). */
 @Immutable
 public sealed interface MessagePart {
     @Immutable
@@ -178,7 +178,7 @@ public sealed interface MessagePart {
 
 /** A single message in an [AgentSessionState] conversation. */
 @Immutable
-public data class ConversationMessage(
+public data class AIMessage(
     public val id: String,
     public val role: MessageRole,
     public val text: String,

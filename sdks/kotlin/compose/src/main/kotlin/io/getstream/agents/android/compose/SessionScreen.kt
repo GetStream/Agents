@@ -54,6 +54,8 @@ public fun SessionScreen(
     connectionFailedContent: @Composable (SessionConnectionState.Failed, onRetry: () -> Unit) -> Unit =
         { failed, onRetry -> DefaultSessionFailedState(failed, onRetry) },
     footer: (@Composable () -> Unit)? = null,
+    suggestionsContent: @Composable (suggestions: List<String>, onSuggestionClick: (String) -> Unit) -> Unit =
+        { items, onClick -> Suggestions(suggestions = items, onSuggestionClick = onClick) },
     messageList: @Composable (Modifier) -> Unit = { listModifier ->
         MessageList(
             state = state,
@@ -102,10 +104,7 @@ public fun SessionScreen(
                                 val onSuggestionClick = remember(state) {
                                     { text: String -> state.createResponse(text) }
                                 }
-                                Suggestions(
-                                    suggestions = suggestions,
-                                    onSuggestionClick = onSuggestionClick,
-                                )
+                                suggestionsContent(suggestions, onSuggestionClick)
                             }
                             messageInput()
                         }
@@ -233,7 +232,7 @@ private fun PendingThinkingToolCalls(state: AgentSessionState) {
 @Composable
 private fun ConversationErrorBanner(state: AgentSessionState) {
     val status by state.status.collectAsStateWithLifecycle()
-    val error = status as? ChatStatus.Error ?: return
+    val error = status as? ThinkingStatus.Error ?: return
     val onRetry = remember(state) { state::retry }
     val onClearError = remember(state) { state::clearError }
 

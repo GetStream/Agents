@@ -15,7 +15,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
 import io.getstream.agents.android.compose.AgentSessionState
-import io.getstream.agents.android.compose.ConversationMessage
+import io.getstream.agents.android.compose.AIMessage
 import io.getstream.agents.android.compose.MessageRole
 import io.getstream.agents.android.compose.VoiceCaption
 import io.getstream.agents.android.compose.CallConnectionState
@@ -177,14 +177,14 @@ private fun lixDemoReply(prompt: String): String {
 }
 
 private fun lixDemoMessages() = listOf(
-    ConversationMessage("a-1", MessageRole.Assistant, "How can I help you?"),
-    ConversationMessage(
+    AIMessage("a-1", MessageRole.Assistant, "How can I help you?"),
+    AIMessage(
         id = "u-1",
         role = MessageRole.User,
         text = "",
         attachments = listOf(LixAudioNote(durationMs = 5_400L).toAttachment()),
     ),
-    ConversationMessage(
+    AIMessage(
         id = "a-2",
         role = MessageRole.Assistant,
         text = "I'm preparing a short write-up for these visuals, and I want it to sound confident without feeling overly formal.",

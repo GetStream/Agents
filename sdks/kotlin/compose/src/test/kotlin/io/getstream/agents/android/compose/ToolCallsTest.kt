@@ -128,16 +128,16 @@ class ToolCallsTest {
     }
 
     @Test
-    fun computesUnifiedChatStatusTransitions() {
-        val streamingMsg = ConversationMessage(
+    fun computesUnifiedThinkingStatusTransitions() {
+        val streamingMsg = AIMessage(
             id = "a-1",
             role = MessageRole.Assistant,
             text = "Hello",
             isGenerating = true,
         )
         assertEquals(
-            ChatStatus.Streaming,
-            computeChatStatus(
+            ThinkingStatus.Streaming,
+            computeThinkingStatus(
                 messages = listOf(streamingMsg),
                 inFlight = false,
                 conversationState = Conversation.State.Responding,
@@ -147,8 +147,8 @@ class ToolCallsTest {
             ),
         )
 
-        val working = assertIs<ChatStatus.Thinking>(
-            computeChatStatus(
+        val working = assertIs<ThinkingStatus.Thinking>(
+            computeThinkingStatus(
                 messages = emptyList(),
                 inFlight = true,
                 conversationState = Conversation.State.Working(listOf("web_search")),
@@ -160,8 +160,8 @@ class ToolCallsTest {
         assertEquals("Working on web search", working.label)
         assertTrue(working.isBusy)
 
-        val sendErr = assertIs<ChatStatus.Error>(
-            computeChatStatus(
+        val sendErr = assertIs<ThinkingStatus.Error>(
+            computeThinkingStatus(
                 messages = emptyList(),
                 inFlight = false,
                 conversationState = Conversation.State.Idle,
@@ -173,8 +173,8 @@ class ToolCallsTest {
         assertTrue(sendErr.canRetry)
         assertEquals("Timeout", sendErr.message)
 
-        val agentErr = assertIs<ChatStatus.Error>(
-            computeChatStatus(
+        val agentErr = assertIs<ThinkingStatus.Error>(
+            computeThinkingStatus(
                 messages = emptyList(),
                 inFlight = false,
                 conversationState = Conversation.State.Idle,
