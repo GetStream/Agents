@@ -1307,6 +1307,20 @@ func (s *PolicySuite) TestAnOrganizationsToolOutputRetentionAppliesToAnAppWithou
 	s.Equal(options.Retention("24h"), kept)
 }
 
+// Defect: a policy that could not be read set no include_tools, so a thread session got its tool
+// calls back by default even where the app's policy turned them off.
+func (s *PolicySuite) TestAPolicyReadErrorHandsBackNoToolCalls() {
+	s.save(store.ScopeApp, s.app, store.PolicyDocument{ResumeHistory: &store.ResumeHistory{IncludeTools: new(false)}})
+	closed, err := store.Open(s.dsn)
+	s.Require().NoError(err)
+	s.Require().NoError(closed.Close())
+	enforcer := s.newEnforcer(closed, slog.New(slog.DiscardHandler))
+
+	asked := enforcer.ResumeHistory(s.ctx, s.app)
+
+	s.Equal(store.ResumeHistory{IncludeTools: new(false)}, asked)
+}
+
 func (s *PolicySuite) TestAPolicyReadErrorKeepsNoToolOutput() {
 	closed, err := store.Open(s.dsn)
 	s.Require().NoError(err)

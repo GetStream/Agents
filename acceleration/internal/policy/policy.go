@@ -644,13 +644,18 @@ func (e *Enforcer) ToolOutputRetention(ctx context.Context, customerID string) (
 
 // ResumeHistory is how a customer's sessions are handed back a conversation they carry on,
 // as its app's and organization's policies set it; an agent config and a session may say
-// otherwise. A policy that could not be read is the router's default: this changes what a
-// model is sent, never what is kept or who may see it, so failing open withholds nothing.
+// otherwise. A policy that could not be read is the router's default, except that it sets
+// include_tools to false. The app or organization may have turned the tool calls off, and a
+// thread session would otherwise get them by default.
 func (e *Enforcer) ResumeHistory(ctx context.Context, customerID string) store.ResumeHistory {
 	if e == nil || customerID == "" {
 		return store.ResumeHistory{}
 	}
-	return e.decide(ctx, customerID).resumeHistory
+	decided := e.decide(ctx, customerID)
+	if decided.unread != nil {
+		return store.ResumeHistory{IncludeTools: new(false)}
+	}
+	return decided.resumeHistory
 }
 
 func resumeHistoryOf(document store.PolicyDocument) store.ResumeHistory {
