@@ -105,7 +105,7 @@ func (c CreateSession) refuseCall(ctx context.Context, appID string, request pay
 }
 
 // refuseFloorControl checks what only this deployment and its chorus-asr server can decide
-// about floor_control; pure input rules ran in CreateSessionInput.Validate.
+// about floor_control; pure input rules ran in CreateSessionRequest.Validate.
 func (c CreateSession) refuseFloorControl(ctx context.Context, request payload.CreateSessionRequest) error {
 	failure, refused := agentconfig.SessionFloorRuntimeRefusal(
 		ctx, c.Deps.AudioFloor(), c.Deps.Logger(), request.FloorControl,
