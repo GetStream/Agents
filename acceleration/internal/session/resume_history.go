@@ -25,7 +25,7 @@ type ResumeHistories interface {
 // it is the linked user's word on what they may be told.
 //
 // A thread session gets its replies back with their tool calls unless include_tools is set
-// at some level. Each message in a thread opens a new session, so without the calls the model
+// at some level or the session offers no tools (Manager.Create). Each message in a thread opens a new session, so without the calls the model
 // reads its own earlier "I have scheduled your reminder" with no tool call before it, and
 // copies that answer instead of calling the tool again.
 func (m *Manager) restoring(ctx context.Context, spec Spec) (context.Context, error) {
@@ -47,6 +47,13 @@ func (m *Manager) restoring(ctx context.Context, spec Spec) (context.Context, er
 			reader: store.SessionOwner{UserID: spec.Caller.UserID, CallerKind: string(spec.CallerKind)}, ownOnly: spec.Thread}
 	}
 	return persistent.WithRestore(ctx, restore), nil
+}
+
+// textOnly is history without the tool calls and results a restore replayed into it (roundsOf).
+func textOnly(history []llm.Message) []llm.Message {
+	return slices.DeleteFunc(slices.Clone(history), func(m llm.Message) bool {
+		return m.Role == llm.ToolResult || len(m.ToolCalls) > 0 && m.Content == ""
+	})
 }
 
 // recordedConversation is what a customer's sessions recorded about a conversation.

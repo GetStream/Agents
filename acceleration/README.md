@@ -3599,7 +3599,7 @@ is not the strictest level that wins. The session row keeps what the session was
 policies included, so reopening it in another process reads the conversation the same way.
 
 A session on a thread channel (an SMS, WhatsApp or Slack thread) gets `include_tools` on when no
-level sets it. Every message in a thread opens a new session, so without the tool calls the model
+level sets it and the session offers tools. Every message in a thread opens a new session, so without the tool calls the model
 reads its own earlier "I have scheduled your reminder" with no call before it, and repeats that
 answer instead of calling the tool. Set `include_tools: false` at any level to hand a thread its
 replies as text only. Other sessions are handed text only unless a level turns it on.

@@ -887,6 +887,12 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 		runner = newProgressiveRunner(runner, created.summarised)
 	}
 	created.otherTools = slices.Clone(tools[len(spec.Tools):])
+	// A thread session that offers no tools is handed its replies as text unless a level set
+	// include_tools (Manager.restoring): some providers refuse a request whose history holds
+	// tool calls when it defines no tools. Only a thread session gets tool calls with it unset.
+	if spec.ResumeHistory.IncludeTools == nil && len(tools) == 0 {
+		previous = textOnly(previous)
+	}
 
 	var toolStarted func(agent.ToolStarted)
 	if conv != nil {

@@ -21,13 +21,16 @@ import (
 // scheduled is what schedule_task answered an earlier message in these tests' threads.
 const scheduled = "Scheduled: once, Sunday at 09:00. Remind the user to confirm order 1234."
 
-// threadSessionSpec is a thread session as api.threadSession opens it for an agent config
-// that sets no resume_history, on an app and organization whose policies set none either.
+// threadSessionSpec is a thread session as api.threadSession opens it for the person an SMS
+// thread belongs to, under an agent config that schedules tasks and sets no resume_history, on an
+// app and organization whose policies set none either. It offers schedule_task.
 func (s *EpisodeReadingSuite) threadSessionSpec(thread string) Spec {
 	return Spec{
 		CustomerID: s.customerID, ConfigID: s.configID, AgentName: "Athena",
 		Text: true, PersistConversation: true, ConversationID: thread, Thread: true,
 		LLMTarget: "en-low-latency", Instructions: "be brief",
+		Scheduling:   store.AgentScheduling{Enabled: true},
+		ThreadPerson: "sms-author", ThreadChannel: strings.TrimPrefix(thread, "agent:"),
 	}
 }
 
@@ -189,4 +192,36 @@ func (s *EpisodeReadingSuite) TestAThreadSessionsOpeningIsTheFirstThingSaidInIts
 	said, _ := recorded.Opening(s.ctx, thread)
 
 	s.Equal("remind me on Sunday at 9", said)
+}
+
+// Defect: a thread session that offers no tools was handed tool calls and results anyway, in a
+// request that defines no tools, which a provider may refuse.
+func (s *EpisodeReadingSuite) TestAThreadSessionThatOffersNoToolsIsHandedTextOnly() {
+	thread := s.remindedThread()
+	spec := s.threadSessionSpec(thread)
+	spec.Scheduling = store.AgentScheduling{}
+
+	params := s.threadSession(spec, "and one on Monday at 10 "+uuid.NewString())
+
+	s.Empty(params.Tools)
+	s.Equal([]llm.Message{{Role: llm.Assistant, Content: "Done."}}, replayed(params))
+}
+
+// The control: a level that sets include_tools to true still gets the tool calls on a session that
+// offers no tools, as before thread sessions got them by default.
+func (s *EpisodeReadingSuite) TestAThreadSessionThatOffersNoToolsWithIncludeToolsTrueIsHandedItsToolCalls() {
+	thread := s.remindedThread()
+	spec := s.threadSessionSpec(thread)
+	spec.Scheduling = store.AgentScheduling{}
+	on := true
+	spec.ResumeHistory = store.ResumeHistory{IncludeTools: &on}
+
+	params := s.threadSession(spec, "and one on Monday at 10 "+uuid.NewString())
+
+	s.Empty(params.Tools)
+	s.Equal([]llm.Message{
+		{Role: llm.Assistant, ToolCalls: []llm.ToolCall{{ID: "call-turn-1", Name: "schedule_task", Arguments: `{}`}}},
+		{Role: llm.ToolResult, ToolCallID: "call-turn-1", Content: scheduled},
+		{Role: llm.Assistant, Content: "Done."},
+	}, replayed(params))
 }
