@@ -5275,10 +5275,10 @@ pub struct CreateSessionRequest {
     ///Whether the model is told its config's ui_instructions in this session. Left out or true, it is told them after the instructions; false leaves them out, for a client that shows no UI. It is no filter: instructions that teach UI themselves still do, and a UI block the model writes is still split off the reply. Reopening or forking the session keeps it. A device may send it, since it only chooses whether to use what the agent's owner wrote.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub ui: ::std::option::Option<bool>,
-    ///The name the agent joins the call as. It is not the owner of the session. The owner is the caller, from its auth. A backend opens a session for one of its end users with the query parameter user_id. Left out, it is the user the agent config names, or vision-agent. Server-side only: a device may send only vision-agent or its own user id, and is refused with a 403 for any other.
+    ///The user ID the agent joins the call as. It does not own the session: the caller does, from its auth. A backend opens a session for one of its end users with the query parameter user_id. Server-side only: a device that sends it gets a 403. If you leave it out, the agent config's user ID is used, or vision-agent when the config has none.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub user_id: ::std::option::Option<::std::string::String>,
-    ///The name the agent joins the call and writes Chat messages under. Left out, it is the name the agent config gives, or Vision Agent. Server-side only: a device may send only Vision Agent, and is refused with a 403 for any other.
+    ///The name the agent joins the call with and writes Chat messages under. Server-side only: a device that sends it gets a 403. If you leave it out, the agent config's user name is used, or Vision Agent when the config has none.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub user_name: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -11953,19 +11953,21 @@ pub struct SessionFilter {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub user_id: ::std::option::Option<Equals>,
 }
-///Who the session's memories are about. Without a user id nothing is recalled or stored, which is the case for a call with nobody identified on it.
-#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Default, PartialEq)]
+///The memory of a session: whether it is on, and whose memories the session keeps. If you do not send it, the session has no memory.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq, Default)]
 pub struct SessionMemory {
     ///Tells apart two deployments that share one memory account. A device may set it or leave it out. It only narrows what is recalled: it does not keep the user's other memories out of reach.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub app_id: ::std::option::Option<::std::string::String>,
+    ///If true, the session recalls and stores memories for one user: the user in a device's token, or the user_id a backend sends. If false, the session has no memory.
+    pub enabled: bool,
     ///Your own labels, which narrow recall further. A filter never widens recall, because it is applied together with the user id. A device may set it or leave it out, so it does not keep a user's memories apart. To keep memories apart by group, such as workspaces, name a different user id for each group from your backend.
     #[serde(
         default,
         skip_serializing_if = ":: std :: collections :: BTreeMap::is_empty"
     )]
     pub filter: ::std::collections::BTreeMap<::std::string::String, ::std::string::String>,
-    ///Who the memories belong to. Empty means the customer. An end user's device may only name its own user id, and an anonymous caller none; a backend may name any of its users.
+    ///The ID of the user whose memories the session recalls and stores. A backend must send it when enabled is true. Server-side only: a device that sends it gets a 403.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub user_id: ::std::option::Option<::std::string::String>,
 }

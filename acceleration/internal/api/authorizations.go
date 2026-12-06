@@ -18,11 +18,11 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/returnurl"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
@@ -158,9 +158,9 @@ type createAuthorizationRequest struct {
 	Body *AuthorizationRequest
 }
 
-// maxReturnURLBytes bounds return_url: 2048 is the length the router takes for every other URL
-// it keeps (ConnectorEventDestinationRequest.url).
-const maxReturnURLBytes = 2048
+// The return_url rules live in returnurl, so a payload package can use them too. This delegate spares the call sites
+// here.
+func checkReturnURL(raw string) error { return returnurl.Check(raw) }
 
 // AuthorizationRequest is what a backend may tell a consent it starts.
 type AuthorizationRequest struct {
@@ -1278,75 +1278,10 @@ func originOf(raw string) (string, error) {
 	return scheme + "://" + host, nil
 }
 
-// checkReturnURL is why raw cannot be a consent's return_url, or nil. The launch page posts
-// the handoff to its origin's opener and the callback sends the browser to it, so it must be
-// a page a browser opens: an http(s) URL with a host. Or it is a native app's own scheme,
-// which the callback's redirect hands back to the app, and whose launch page reads its fragment
-// rather than an opener, so it needs no host and no origin.
-func checkReturnURL(raw string) error {
-	if len(raw) > maxReturnURLBytes {
-		return fmt.Errorf("longer than %d bytes", maxReturnURLBytes)
-	}
-	parsed, err := url.Parse(raw)
-	app := err == nil && nativeAppScheme(parsed.Scheme)
-	if err != nil || !parsed.IsAbs() || (!app && parsed.Hostname() == "") {
-		return errors.New("not an absolute URL with a host")
-	}
-	// A browser's Origin holds the host in punycode (URL Standard, host parsing), so the origin
-	// the launch page would name for a Unicode host never matches event.origin.
-	host := parsed.Hostname()
-	for _, r := range host {
-		if r > unicode.MaxASCII && !app {
-			return errors.New("a host with non-ASCII characters is refused; write it in punycode (xn--)")
-		}
-	}
-	// A browser writes an IPv4-mapped address in its hexadecimal form ([::ffff:7f00:1]), not as
-	// written here, so the origin the launch page names would never match.
-	if ip := net.ParseIP(host); ip != nil && strings.Contains(host, ":") && ip.To4() != nil && !app {
-		return errors.New("an IPv4-mapped IPv6 address is refused; write the IPv4 address")
-	}
-	if parsed.User != nil {
-		return errors.New("a URL carrying a user name or password is refused")
-	}
-	// An empty fragment ("…#") leaves parsed.Fragment empty, so the string is what is checked.
-	if strings.Contains(raw, "#") {
-		return errors.New("a URL with a fragment is refused (RFC 6749 section 3.1.2)")
-	}
-	// The callback adds connection_id and status to the query (finishConnectorConsent); a pair
-	// that does not parse would be dropped there rather than kept.
-	if _, err := url.ParseQuery(parsed.RawQuery); err != nil {
-		return errors.New("a query that is not key=value pairs is refused, since the callback adds to it")
-	}
-	switch parsed.Scheme {
-	case "https":
-		return nil
-	case "http":
-		// RFC 8252 sections 7.3 and 8.3: plain http is for the loopback interface alone,
-		// which never leaves the machine.
-		if loopbackHost(parsed.Hostname()) {
-			return nil
-		}
-		return errors.New("http is taken for a loopback host alone (localhost, 127.0.0.0/8 or [::1]); use https")
-	}
-	if app {
-		return nil
-	}
-	return errors.New("the scheme must be https, or a native app's own in reverse domain form, " +
-		"such as com.example.app (RFC 8252 section 7.1)")
-}
-
-// nativeAppScheme is whether scheme is a native app's private-use one: RFC 8252 section 7.1
-// has an app use a domain name it controls, in reverse order, which is what keeps it from
-// colliding with another app's. Requiring that dot is also what leaves out javascript, data,
-// file and every other scheme a browser runs or reads rather than hands to an app.
-func nativeAppScheme(scheme string) bool {
-	return strings.Contains(scheme, ".") && scheme != "http" && scheme != "https"
-}
-
 // returnsToNativeApp is whether a return_url checkReturnURL took is a native app's own scheme.
 func returnsToNativeApp(raw string) bool {
 	parsed, err := url.Parse(raw)
-	return err == nil && nativeAppScheme(parsed.Scheme)
+	return err == nil && returnurl.NativeAppScheme(parsed.Scheme)
 }
 
 // randomToken is size bytes from crypto/rand, base64url without padding, which is safe in a

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/actingfor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/moderator"
@@ -84,7 +85,7 @@ func (s *Server) createRun(ctx context.Context, request *createRunRequest) (*cre
 	if !ok {
 		return nil, errMissingCustomer
 	}
-	if failure, refused := refuseReservedActingFor(ctx, "CreateRun"); refused {
+	if failure, refused := actingfor.Refuse(ctx, "CreateRun"); refused {
 		return nil, failure
 	}
 	if s.sessions == nil {

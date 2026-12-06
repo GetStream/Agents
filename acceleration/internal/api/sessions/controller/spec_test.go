@@ -1,13 +1,16 @@
 package controller
 
 import (
+	"context"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/suite"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -60,7 +63,9 @@ func (s *SpecSuite) TestEveryFieldOfTheRequestReachesTheSession() {
 		Languages: &[]string{"nl"}, Keyterms: &[]string{"Stream"},
 		ConnectorBindings: &[]payload.SessionConnectorBinding{{Name: "crm", ConnectionId: "connection"}},
 		ReturnUrl:         new("https://example.com/back"), Tags: &map[string]string{"cost": "x"},
-		Memory: &payload.SessionMemory{UserId: new("remembered"), AppId: new("deployment"), Filter: &map[string]string{"k": "v"}},
+		Memory: &payload.SessionMemory{
+			Enabled: true, UserId: new("remembered"), AppId: new("deployment"), Filter: &map[string]string{"k": "v"},
+		},
 		Phone: &payload.SessionPhone{Number: "+1", Vendor: new("telnyx"), VendorCallId: new("leg"), Voicemail: &payload.SessionVoicemail{
 			Action: payload.VoicemailActionLeaveMessage, Message: new("call back"),
 		}},
@@ -221,4 +226,66 @@ func (s *SpecSuite) TestEveryModelOverwriteIsReadIntoItsOwnField() {
 // An overwrite left out would fail on a nil pointer.
 func (s *SpecSuite) TestAModelOverwriteLeftOutIsEmpty() {
 	s.Equal(store.ModelOverwrites{}, ModelOverwritesOf(schema.ModelOverwrites{}))
+}
+
+// device is an end user's device of kind, going by userID.
+func device(kind auth.Kind, userID string) context.Context {
+	return routing.WithCaller(reqctx.WithKind(context.Background(), kind), routing.Caller{UserID: userID})
+}
+
+// memoryOf is the memory a session asked for with memory gets for the caller in ctx.
+func (s *SpecSuite) memoryOf(ctx context.Context, memory *payload.SessionMemory) session.MemorySpec {
+	request := payload.CreateSessionRequest{Memory: memory}
+	spec := SpecOf(request, "app", nil)
+	KeyDeviceMemory(ctx, request, &spec)
+	return spec.Memory
+}
+
+// A device's memory is the user's in its token, and what else it sends about memory is kept.
+func (s *SpecSuite) TestADeviceRemembersUnderTheUserOfItsToken() {
+	for _, kind := range []auth.Kind{auth.KindAuthenticated, auth.KindGuest} {
+		for _, sent := range []*payload.SessionMemory{
+			{Enabled: true}, {Enabled: true, AppId: new("web"), Filter: &map[string]string{"team": "a"}},
+		} {
+			memory := s.memoryOf(device(kind, "alice"), sent)
+
+			s.Equal(session.MemorySpec{UserID: "alice", AppID: schema.Value(sent.AppId), Filter: schema.Value(sent.Filter)},
+				memory, kind)
+		}
+	}
+}
+
+// A device that turns memory off gets none, whatever else it sends about memory.
+func (s *SpecSuite) TestADeviceWithMemoryOffRemembersNothing() {
+	s.Zero(s.memoryOf(device(auth.KindAuthenticated, "alice"),
+		&payload.SessionMemory{AppId: new("web"), Filter: &map[string]string{"team": "a"}}))
+}
+
+// A user id Stream keeps for itself is refused as memory.user_id, so the same id taken from a token owns no memories.
+func (s *SpecSuite) TestADeviceGoingByAReservedUserIdRemembersNothing() {
+	for _, kind := range []auth.Kind{auth.KindAuthenticated, auth.KindGuest} {
+		s.Empty(s.memoryOf(device(kind, "!anon"), &payload.SessionMemory{Enabled: true}).UserID, kind)
+	}
+}
+
+// A device that asks for no memory gets none, since a session that remembers bills the memory store.
+func (s *SpecSuite) TestADeviceThatSendsNoMemoryRemembersNothing() {
+	s.Zero(s.memoryOf(device(auth.KindAuthenticated, "alice"), nil))
+}
+
+// An anonymous caller's name is a claim nobody checked, so memories kept under it could be anybody's.
+func (s *SpecSuite) TestAnAnonymousCallerRemembersNothing() {
+	s.Empty(s.memoryOf(device(auth.KindAnonymous, "bob"), &payload.SessionMemory{Enabled: true}).UserID)
+}
+
+// A backend names whose memories a session reads, and acting for a user does not change that. With enabled false
+// there is no memory, whoever the backend names.
+func (s *SpecSuite) TestABackendRemembersUnderTheUserItNames() {
+	backend := reqctx.WithServerSide(context.Background(), true)
+	actingForAlice := routing.WithCaller(backend, routing.Caller{UserID: "alice", ServerSide: true})
+
+	for name, ctx := range map[string]context.Context{"for itself": backend, "for alice": actingForAlice} {
+		s.Equal("bob", s.memoryOf(ctx, &payload.SessionMemory{Enabled: true, UserId: new("bob")}).UserID, name)
+		s.Zero(s.memoryOf(ctx, &payload.SessionMemory{UserId: new("bob")}), name)
+	}
 }

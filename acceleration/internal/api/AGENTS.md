@@ -23,6 +23,11 @@ New HTTP operations are controllers grouped by resource. They replace `register`
 - `callapp/`: which Stream app a call is in, and whether a session acting in an app may name that call.
 - `userteams/`: reads an end user's teams from Stream, and says which agent configs those teams let them open.
 - `agentconfig/`: finds the agent config a request names, and reads config fields from a request.
+- `validation/`: transport-free rules for values that more than one request names, such as a user id Stream keeps for itself (`!anon`).
+- `validation/field/`: the transport-free field refusals a request type's `Validate` method returns.
+- `actingfor/`: refuses a backend that acts for a user id Stream keeps for itself.
+- `returnurl/`: checks the `return_url` a consent or a session goes back to.
+- `serverside/`: refuses the fields only a backend may send (`serverside:"true"`) when a device sends them.
 
 ## Controllers
 
@@ -90,15 +95,15 @@ var _ controller.Deps = Deps{}
 
 // sessions/routes.go
 func Register(api *humabind.API, d Deps) {
-	sessionsAPI := api.With(humabind.Require(d.Sessions() != nil, apierr.ErrNoSessions))
-	humabind.Post(sessionsAPI, "/v1/agents/sessions", controller.CreateSession{Deps: d})
+	humabind.Post(api.With(humabind.Require(d.Sessions() != nil, apierr.ErrNoSessions)),
+		"/v1/agents/sessions", controller.CreateSession{Deps: d})
 }
 ```
 
 `*humabind.API` is immutable: `humabind.New` takes the global validators once in `Server.newAPI`, and
 `api.With` returns a copy whose validators run after them for those routes only. `humabind.Require` refuses
 every request with the error it is given when its condition is false. Sessions passes `apierr.ErrNoSessions`
-on `sessionsAPI`, so guarded controllers read `Sessions()` without a nil check while leaving the unguarded
+on its route, so guarded controllers read `Sessions()` without a nil check while leaving the unguarded
 `api` available for routes that tolerate a missing layer (such as `querySessions`). When operations in one
 resource need different layers, derive a named API per route group with `api.With` rather than shadowing
 `api` or guarding the whole resource with every layer.
@@ -169,10 +174,25 @@ An ID in the request body that refers to nothing is a 400 `validation_failed`.
 
 ## Validation
 
-Validate input as the root `AGENTS.md` «HTTP API» section says: tags, then `Resolve`, then
-`Handle`, with no check repeated in a later layer. The one addition here is that `humabind`
-runs the API's validators (`validateServerSideFields`, which refuses `serverside` fields from
-a client) between `Resolve` and `Handle`, so always register through it.
+Validate input in a fixed order before `Handle`, with no check repeated in a later layer:
+
+1. **Struct tags** (`minLength`, `minimum`, `enum`, `pattern`, `maxItems`, ...): Huma validates
+   the decoded body against the OpenAPI schema (`400 validation_failed`).
+2. **`validateServerSideFields`** (`serverside:"true"`): refuses fields only a backend may send
+   when a device sends them (`403 server_side_only`).
+3. **`validateInput`**: runs `Validate(ctx context.Context) error` for rules a tag cannot express,
+   returning `field.Errors` (`400 validation_failed`) or an `apierr.APIError` when the refusal needs
+   its own status or code (such as `400 invalid_timezone`). It runs the method of the `Body` type
+   first and writes `body.` before its field names. Only when the body had no errors does it run
+   the method of the input struct, whose field names are written in full (`query.limit`).
+4. **Route validators** (`api.With(humabind.Require(...))`): deployment-layer availability checks.
+
+A field only a backend may send is tagged `serverside:"true"`; never write a per-caller check for
+it. New controllers implement `Validate` with no `huma/v2` dependency. Put it on the body type
+(`CreateSessionRequest` in `sessions/payload/session.go`, `SimulationRequest` in
+`simulations/payload/simulation.go`) and write its field names without `body.`. Put it on the
+input struct only for a rule that needs a path or query parameter too, and do not forward to
+the body from there, since `validateInput` has run the body already.
 
 `TestRequestStructsFollowTheValidationRules` walks every subpackage, payloads included, and
 `TestRequestsFollowTheValidationRules` checks every operation `newAPI` mounts. Neither needs

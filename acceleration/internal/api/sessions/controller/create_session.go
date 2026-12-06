@@ -12,7 +12,6 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/endpoint"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/refusal"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/outcome"
@@ -72,6 +71,7 @@ func (c CreateSession) Handle(ctx context.Context, in *payload.CreateSessionInpu
 	}
 
 	spec := SpecOf(in.Body, identity.AppID, config)
+	KeyDeviceMemory(ctx, in.Body, &spec)
 	KeyDeviceAgent(identity.ServerSide, &spec)
 	ctx = ThreadConversation(ctx, c.Deps.Store(), c.Deps.Logger(), identity.AppID, &spec)
 	// Who asked comes from the credential rather than from SpecOf, which merges the request
@@ -97,12 +97,6 @@ func (c CreateSession) refuseCall(ctx context.Context, appID string, request pay
 	if request.Call == nil {
 		return nil
 	}
-	if request.Phone != nil {
-		return apierr.ErrCallWithPhone
-	}
-	if !schema.Value(request.StartVoice) {
-		return apierr.ErrCallWithoutVoice
-	}
 	acting, err := callapp.PinApp(ctx, c.Deps.Store(), c.Deps.Stream(), appID, request.Call.Type, request.Call.Id)
 	if err != nil {
 		return err
@@ -110,11 +104,11 @@ func (c CreateSession) refuseCall(ctx context.Context, appID string, request pay
 	return callapp.RefuseOutside(ctx, c.Deps.Sessions(), c.Deps.Store(), c.Deps.Stream(), appID, request.Call.Type, request.Call.Id, acting)
 }
 
-// refuseFloorControl returns the error that refuses a new session for the floor_control or end_of_turn it sent, or nil
-// when the request is fine.
+// refuseFloorControl checks what only this deployment and its chorus-asr server can decide
+// about floor_control; pure input rules ran in CreateSessionRequest.Validate.
 func (c CreateSession) refuseFloorControl(ctx context.Context, request payload.CreateSessionRequest) error {
-	failure, refused := agentconfig.SessionFloorRefusal(
-		ctx, c.Deps.AudioFloor(), c.Deps.Logger(), request.FloorControl, request.EndOfTurn,
+	failure, refused := agentconfig.SessionFloorRuntimeRefusal(
+		ctx, c.Deps.AudioFloor(), c.Deps.Logger(), request.FloorControl,
 	)
 	if refused {
 		return failure

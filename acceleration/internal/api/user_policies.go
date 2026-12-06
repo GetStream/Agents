@@ -4,15 +4,13 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/validation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/transitional"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 )
 
@@ -236,73 +234,13 @@ func (s *Server) userPolicyCaller(ctx context.Context) (string, error) {
 	return customerID, nil
 }
 
-// reservedUserIDPrefix starts the user ids Stream keeps for itself, such as anonymous users'.
-const reservedUserIDPrefix = "!"
-
-// refuseReservedUserID refuses a user id, named in field, that Stream keeps for itself.
-//
-// Why: the router acts as the ids it is handed with the app's own credentials. Chat refuses
-// storing a reserved id on its own writes, but not the token the router signs locally or the
-// call it joins, so the router checks them where they come in.
-func refuseReservedUserID(field, userID string) (APIError, bool) {
-	if reservedUserID(userID) {
-		return invalidRequest(field + " " + reservedUserIDMessage), true
+// refuseReservedUserID refuses a user id that Stream keeps for itself (validation.UserID). name is the field the id
+// came in, and the error names it.
+func refuseReservedUserID(name, userID string) (APIError, bool) {
+	if refused := validation.UserID(name, userID); refused != nil {
+		return invalidRequest(name + " " + refused.Message), true
 	}
 	return APIError{}, false
-}
-
-const reservedUserIDMessage = "may not start with " + reservedUserIDPrefix + ": Stream keeps those user ids for itself"
-
-func reservedUserID(userID string) bool {
-	return strings.HasPrefix(strings.TrimSpace(userID), reservedUserIDPrefix)
-}
-
-// reservedUserIDProblem is refuseReservedUserID for a Resolve: what is wrong with the user id
-// the request names at field, or nil.
-func reservedUserIDProblem(prefix *huma.PathBuffer, field, userID string) *huma.ErrorDetail {
-	if !reservedUserID(userID) {
-		return nil
-	}
-	return invalid(prefix, field, reservedUserIDMessage, userID)
-}
-
-// refuseReservedActingFor refuses a backend's session, run, task or connection made for a user
-// id Stream keeps for itself, named in X-Stream-User-Id or ?user_id=. The router stores what it
-// writes under that id and acts as it in Chat.
-//
-// Why: the Chat proxy refuses such an id, but the router is reachable by other ways too. Reads
-// and deletes are left open, so what is already kept under the id stays readable and erasable.
-// A device's id comes from its verified token, which the proxy has already held to Chat's rules.
-func refuseReservedActingFor(ctx context.Context, endpoint string) (APIError, bool) {
-	if !ServerSideFrom(ctx) {
-		return APIError{}, false
-	}
-	return refuseReservedNewly(ctx, endpoint, "the user acted for ("+auth.UserHeader+" or ?"+auth.UserParam+"=)", CallerFrom(ctx).UserID)
-}
-
-// reservedIDsSwitch turns on refusing a reserved user id in the places CHA-7277 added: the
-// acting-for id, a guest's id and a call id that becomes the agent id. Off, such a request is
-// let through as before and counted (transitional.Switch).
-var reservedIDsSwitch = transitional.Switch{
-	Name: "security.cha7277.reserved_user_ids",
-	Env:  "ROUTER_SECURITY_CHA7277_RESERVED_USER_IDS",
-}
-
-// refuseReservedNewly is refuseReservedUserID for the places reservedIDsSwitch covers: a
-// reserved id is counted, and refused only while the switch is on.
-func refuseReservedNewly(ctx context.Context, endpoint, field, userID string) (APIError, bool) {
-	failure, refused := refuseReservedUserID(field, userID)
-	if !refused || !reservedIDsApply(ctx, endpoint) {
-		return APIError{}, false
-	}
-	return failure, true
-}
-
-// reservedIDsApply is whether a reserved id is refused to the caller of endpoint, which
-// reservedIDsSwitch decides, and counts when it is not.
-func reservedIDsApply(ctx context.Context, endpoint string) bool {
-	customer, _ := CustomerFrom(ctx)
-	return reservedIDsSwitch.Applies(customer, endpoint)
 }
 
 // checkUserID holds a user id to Stream Chat's rule, as a spend limit's is.

@@ -161,7 +161,7 @@ import os
         #expect(body["custom"] == .dictionary(["ticket": .string("T-7")]))
         #expect(
             body["memory"]
-                == .dictionary(["user_id": .string("jlahey"), "filter": .dictionary(["topic": .string("billing")])]))
+                == .dictionary(["enabled": .bool(true), "filter": .dictionary(["topic": .string("billing")])]))
     }
 
     @Test func aSessionWithoutMemoryOrLabelsSendsNeither() async throws {
@@ -497,7 +497,8 @@ import os
         #expect(created.body["title"] == .string("Trip to Lisbon"))
         #expect(created.body["incognito"] == .bool(true))
         #expect(created.body["return_url"] == .string("com.example.app:/connected"))
-        #expect(created.body["memory"]?["user_id"] == .string("jlahey"))
+        #expect(created.body["memory"]?["enabled"] == .bool(true))
+        #expect(created.body["memory"]?["user_id"] == nil, "the router keeps a device's memories under its token's user")
         #expect(created.body["tools"]?.arrayValue?.first?["name"] == .string("local_lookup"))
     }
 

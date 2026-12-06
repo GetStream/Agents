@@ -651,8 +651,8 @@ void main() {
       expect(narrowed, {
         'memory': {
           'app_id': 'web',
+          'enabled': true,
           'filter': {'topic': 'billing'},
-          'user_id': 'ada',
         },
         'timezone': 'Europe/Amsterdam',
       });
@@ -661,11 +661,11 @@ void main() {
       expect(router.last('POST /v1/agents/sessions').json, {
         'agent': 'docs',
         'incognito': true,
-        'memory': {'user_id': 'ada'},
+        'memory': {'enabled': true},
       });
     });
 
-    test('remembering with nobody named sends no user, and no memory is none at all', () async {
+    test('remembering with nobody signed in sends no user, and no memory is none at all', () async {
       router.answer('POST /v1/agents/sessions', Answer(201, sessionJson()));
 
       await agents.sessions.create(const SessionOptions(memory: SessionMemory()));
@@ -673,7 +673,9 @@ void main() {
       agents.setUser(const StreamUser(id: 'ada'), token: () async => 'token');
       await agents.sessions.create(const SessionOptions(timezone: ''));
 
-      expect(remembering, {'memory': <String, Object?>{}});
+      expect(remembering, {
+        'memory': {'enabled': true},
+      });
       expect(router.last('POST /v1/agents/sessions').json, <String, Object?>{});
     });
 

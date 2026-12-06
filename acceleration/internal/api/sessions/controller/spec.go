@@ -1,12 +1,15 @@
 package controller
 
 import (
+	"context"
 	"strings"
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/agentconfig"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/validation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -110,7 +113,7 @@ func SpecOf(request payload.CreateSessionRequest, appID string, config *store.Ag
 			spec.Tags[key] = tag
 		}
 	}
-	if request.Memory != nil {
+	if request.Memory != nil && request.Memory.Enabled {
 		spec.Memory = session.MemorySpec{
 			UserID: schema.Value(request.Memory.UserId),
 			AppID:  schema.Value(request.Memory.AppId),
@@ -144,13 +147,26 @@ func SpecOf(request payload.CreateSessionRequest, appID string, config *store.Ag
 	return spec
 }
 
-// KeyDeviceAgent gives an end user's device's voice session an agent id nobody chose.
+// KeyDeviceMemory makes the user in a device's token the owner of its memories, because a device may not send
+// memory.user_id. A backend's session keeps the user id the backend sent.
 //
-// Why: a voice session that names no agent id is keyed under its call id, which is its session
-// id, and a device picks that. The agent id is the Chat user the conversation is created by
-// and written as, which a device may not choose (errDeviceAgentID). A text session is given a
-// fresh one already. One that carries on a conversation is left as it is: opening that
-// conversation refuses an agent id other than the one it was kept under.
+// The session gets no memory when the caller is anonymous (nobody checked its user id) or when the user id is
+// one Stream keeps for itself. A backend that sends such an id in memory.user_id is refused.
+func KeyDeviceMemory(ctx context.Context, request payload.CreateSessionRequest, spec *session.Spec) {
+	if request.Memory == nil || !request.Memory.Enabled || reqctx.ServerSideFrom(ctx) || !reqctx.KindFrom(ctx).Verified() {
+		return
+	}
+	if caller := reqctx.CallerFrom(ctx).UserID; !validation.ReservedUserID(caller) {
+		spec.Memory.UserID = caller
+	}
+}
+
+// KeyDeviceAgent gives a device's voice session a fresh agent id.
+//
+// Why: a voice session without an agent id is keyed by its call id, which is its session id, and
+// a device picks that. The agent id is the Chat user that creates and writes the conversation, so
+// only a backend may choose it. A text session already gets a fresh id. A session that carries on
+// a conversation keeps the id the conversation was opened with, since opening it refuses any other.
 func KeyDeviceAgent(serverSide bool, spec *session.Spec) {
 	if serverSide || spec.Text || spec.AgentID != "" || spec.ConversationID != "" {
 		return
@@ -158,17 +174,17 @@ func KeyDeviceAgent(serverSide bool, spec *session.Spec) {
 	spec.AgentID = session.NewAgentID()
 }
 
-// identifyAs gives a new session the identity its config sets wherever the request named none.
+// identifyAs gives a new session the user, user name and agent id from its config when the request
+// names none.
 //
-// Why: a device may not name who the agent is (refuseDeviceAgentIdentity), so the app's backend
-// names it once on the config. A user_id or user_name at its default counts as naming none:
-// clients generated before the schema dropped its defaults (CHA-7262) still send them. A session carrying on a conversation is given no agent id: opening the conversation
-// refuses any but the one it was kept under, which the conversation supplies. Nor is an
-// incognito session, which keeps no conversation: a message hook hands a message in
-// agent:<agent id> to the newest session under that id that keeps none (routeArrivingMessage),
-// so one shared agent id would hand any Chat user's message to the newest visitor's session.
-// The agent id's Chat user, which a text session writes as, is made with the identity's
-// user_name when a new conversation makes it.
+// Why: user_id, user_name and agent_id are server-side only, so the app's backend sets them once
+// on the config for its devices' sessions. A user_id or user_name equal to the default counts as
+// not sent, because clients generated before CHA-7262 still send the defaults. A session that
+// carries on a conversation gets no agent id, since the conversation supplies the one it was kept
+// under. An incognito session gets none either: routeArrivingMessage hands a Chat message for
+// agent:<agent id> to the newest session under that id that keeps no conversation, so a shared id
+// would give one visitor's session another user's message. When a new conversation creates the
+// agent id's Chat user, that user gets the config's user_name.
 func identifyAs(spec *session.Spec, identity store.AgentIdentity) {
 	ActAs(spec, identity)
 	if identity.AgentID != "" && spec.AgentID == "" && spec.ConversationID == "" && !spec.Incognito {

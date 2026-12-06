@@ -47,6 +47,17 @@ func (s *SessionCreateSuite) TestASessionIsHeldByTheIdTheDeviceChose() {
 	s.Equal(id, s.client.getSession(id).Id)
 }
 
+func (s *SessionCreateSuite) TestACallsErrorIsListedBeforeTheOtherFieldErrors() {
+	request := textSession(nil)
+	request.Call = &SessionCall{Type: "default", Id: "probe-call"}
+	request.ReturnUrl = pointerTo("http://example.com/done")
+	status, payload := s.serverClient.call(http.MethodPost, "/v1/agents/sessions", request)
+	s.Equal(http.StatusBadRequest, status)
+	s.Require().Contains(string(payload), "body.call")
+	s.Require().Contains(string(payload), "body.return_url")
+	s.Less(strings.Index(string(payload), "body.call"), strings.Index(string(payload), "body.return_url"), string(payload))
+}
+
 // A router that only routes models would answer with its own failure, since it has no session manager to ask.
 func (s *SessionCreateSuite) TestARouterThatRunsNoSessionsSaysSo() {
 	modelsOnly, _, _ := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler), func(o *Options) { o.Sessions = nil })
@@ -920,25 +931,105 @@ func (s *SessionCreateSuite) TestADeviceIsToldWhichServerSideFieldItMayNotSend()
 	}
 }
 
-func (s *SessionCreateSuite) TestADeviceMayNotOpenAnotherUsersMemories() {
-	request := textSession(nil)
-	request.Memory = &SessionMemory{UserId: pointerTo(s.data.createUser().userID)}
+// A device's memories are the user's in its token, so it may not send memory.user_id, its own included.
+func (s *SessionCreateSuite) TestADeviceMayNotSendMemoryUserId() {
+	for _, device := range []*testClient{s.client, s.guestClient, s.anonymousClient} {
+		for _, named := range []string{device.userID, s.data.createUser().userID} {
+			request := textSession(nil)
+			request.Memory = &SessionMemory{Enabled: true, UserId: pointerTo(named)}
 
-	for _, device := range []*testClient{s.client, s.guestClient} {
-		status, failure := device.failure(http.MethodPost, "/v1/agents/sessions", request)
-		s.Equal(http.StatusForbidden, status, "%s", device.kind)
-		s.Equal(errDeviceMemoryUser.Message, failure, "%s", device.kind)
+			status, failure := device.failure(http.MethodPost, "/v1/agents/sessions", request)
+			s.Equal(http.StatusForbidden, status, "%s", device.kind)
+			s.Equal(memoryUserRefusal.Message, failure, "%s", device.kind)
+		}
 	}
 }
 
-func (s *SessionCreateSuite) TestAnAnonymousCallerMayNotOpenMemoriesEvenUnderItsOwnName() {
+// A device's memory is its own: the router takes the user from its token.
+func (s *SessionCreateSuite) TestADeviceRemembersUnderTheUserOfItsToken() {
+	for _, device := range []*testClient{s.data.createUser(), s.data.createGuest()} {
+		request := textSession(nil)
+		request.Memory = &SessionMemory{Enabled: true}
+
+		s.Equal(device.userID, s.memoryUserOf(device.createSession(request).Id), "%s", device.kind)
+	}
+}
+
+// A user id Stream keeps for itself is refused as memory.user_id, so a device going by one gets a session that
+// remembers nothing.
+func (s *SessionCreateSuite) TestADeviceGoingByAReservedUserIdGetsASessionThatRemembersNothing() {
 	request := textSession(nil)
-	request.Memory = &SessionMemory{UserId: pointerTo(s.anonymousClient.userID)}
+	request.Memory = &SessionMemory{Enabled: true}
 
-	status, failure := s.anonymousClient.failure(http.MethodPost, "/v1/agents/sessions", request)
+	s.Empty(s.memoryUserOf(s.data.signedInAs("!" + s.utils.uuid()).createSession(request).Id))
+}
 
+// An anonymous caller's name is a claim nobody checked, so its session opens and remembers nothing.
+func (s *SessionCreateSuite) TestAnAnonymousCallerTurningMemoryOnGetsASessionThatRemembersNothing() {
+	request := textSession(nil)
+	request.Memory = &SessionMemory{Enabled: true}
+
+	s.Empty(s.memoryUserOf(s.anonymousClient.createSession(request).Id))
+}
+
+// A backend names whose memories a session reads.
+func (s *SessionCreateSuite) TestABackendRemembersUnderTheUserItNames() {
+	alice := s.data.createUser()
+	request := textSession(nil)
+	request.Memory = &SessionMemory{Enabled: true, UserId: pointerTo(alice.userID)}
+
+	s.Equal(alice.userID, s.memoryUserOf(s.serverClient.createSession(request).Id))
+}
+
+// Memory is on only with enabled true, whatever else the request says about it.
+func (s *SessionCreateSuite) TestASessionWithMemoryOffRemembersNothing() {
+	off, none := textSession(nil), textSession(nil)
+	off.Memory = &SessionMemory{UserId: pointerTo(s.data.createUser().userID)}
+
+	s.Empty(s.memoryUserOf(s.serverClient.createSession(off).Id))
+	s.Empty(s.memoryUserOf(s.serverClient.createSession(none).Id))
+
+	device := s.data.createUser()
+	off.Memory = &SessionMemory{}
+	s.Empty(s.memoryUserOf(device.createSession(off).Id))
+}
+
+func (s *SessionCreateSuite) TestABackendTurningMemoryOnWithoutAUserIdIsRefused() {
+	request := textSession(nil)
+	request.Memory = &SessionMemory{Enabled: true}
+
+	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/sessions", request)
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Contains(failure, "(body.memory.user_id)")
+}
+
+func (s *SessionCreateSuite) TestMemoryWithoutEnabledIsRefused() {
+	for _, caller := range []*testClient{s.client, s.serverClient} {
+		status, failure := caller.failure(http.MethodPost, "/v1/agents/sessions",
+			`{"memory":{"app_id":"web"}}`)
+
+		s.Equal(http.StatusBadRequest, status, "%s", caller.kind)
+		s.Contains(failure, "expected required property enabled to be present (body.memory", "%s", caller.kind)
+	}
+}
+
+// A device that sends memory.user_id is told so before the router looks up the agent config it named.
+func (s *SessionCreateSuite) TestADeviceSendingMemoryUserIdIsRefusedBeforeItsConfigIsRead() {
+	request := textSession(nil)
+	request.Memory = &SessionMemory{Enabled: true, UserId: pointerTo(s.client.userID)}
+	request.Agent = pointerTo("no-such-agent-" + s.utils.uuid())
+
+	status, failure := s.client.failure(http.MethodPost, "/v1/agents/sessions", request)
 	s.Equal(http.StatusForbidden, status)
-	s.Equal(errAnonymousMemory.Message, failure)
+	s.Equal(memoryUserRefusal.Message, failure)
+}
+
+// memoryUserOf is the user whose memories the running session id reads and writes.
+func (s *RouterSuite) memoryUserOf(id string) string {
+	held, ok := s.manager.Get(id, session.Owner{CustomerID: s.customerID(), Kind: auth.KindServer})
+	s.Require().True(ok, "session %s is held", id)
+	return held.Spec().Memory.UserID
 }
 
 // TestAForkPastARefusedTurnCarriesItWithheld: a fork past a turn the prompt injection screen

@@ -17,6 +17,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/returnurl"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
@@ -91,16 +92,7 @@ func originAllowed(mode auth.Mode, origin string) bool {
 	if err != nil {
 		return false
 	}
-	return loopbackHost(parsed.Hostname())
-}
-
-// loopbackHost reports whether a URL's host is this machine: localhost, 127.0.0.0/8 or ::1.
-func loopbackHost(host string) bool {
-	if host == "localhost" {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
+	return returnurl.LoopbackHost(parsed.Hostname())
 }
 
 // frame is one message in either direction. The type names the event and the rest of the

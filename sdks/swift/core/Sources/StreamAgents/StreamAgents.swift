@@ -264,10 +264,9 @@ public struct StreamAgents: Sendable {
             description: options.description,
             id: options.id.flatMap { $0.isEmpty ? nil : $0 },
             incognito: options.incognito,
-            // The router remembers only for a user id, and a device only ever means its own user.
+            // The router keeps a device's memories under the user in its token, so a device sends no user id.
             memory: options.memory.map {
-                SessionMemory(
-                    appId: $0.appID, filter: $0.filter.isEmpty ? nil : $0.filter, userId: backend.user?.id)
+                SessionMemory(appId: $0.appID, enabled: true, filter: $0.filter.isEmpty ? nil : $0.filter)
             },
             projectId: options.projectID,
             returnUrl: options.returnURL?.absoluteString,

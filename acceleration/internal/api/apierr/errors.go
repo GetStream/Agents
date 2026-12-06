@@ -35,9 +35,6 @@ var ErrNoChorusASR = NotConfigured("floor_control: this router does not take str
 var ErrEndOfTurn = InvalidRequest("end_of_turn is no longer read: send floor_control: " +
 	"{model: stream/chorus-asr, max_wait_ms: N}, where max_wait_ms is how long a caller may wait once they stop")
 
-// ErrCallWithoutVoice refuses a call named for a session held in writing.
-var ErrCallWithoutVoice = InvalidRequest("call needs start_voice: a session held in writing is on no call")
-
 // ErrCallWithPhone refuses a call named for a phone session, which is on its own call.
 var ErrCallWithPhone = InvalidRequest("call cannot be given with phone: a phone session is on its own call, agent:<session id>")
 
