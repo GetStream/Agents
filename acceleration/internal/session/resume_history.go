@@ -25,9 +25,10 @@ type ResumeHistories interface {
 // it is the linked user's word on what they may be told.
 //
 // A thread session gets its replies back with their tool calls unless include_tools is set
-// at some level or the session offers no tools (Manager.Create). Each message in a thread opens a new session, so without the calls the model
-// reads its own earlier "I have scheduled your reminder" with no tool call before it, and
-// copies that answer instead of calling the tool again.
+// at some level or the session offers no tools (Manager.Create). Each message in a thread
+// opens a new session, so without the calls the model reads its own earlier "I have
+// scheduled your reminder" with no tool call before it, and copies that answer instead of
+// calling the tool again.
 func (m *Manager) restoring(ctx context.Context, spec Spec) (context.Context, error) {
 	asked := spec.ResumeHistory
 	tools := asked.Tools() || spec.Thread && asked.IncludeTools == nil
