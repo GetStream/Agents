@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -280,4 +281,203 @@ func taggedServerSide(t reflect.Type, seen map[reflect.Type]bool) []reflect.Stru
 		}
 	}
 	return found
+}
+
+// ruleBody refuses the name "bad" with a field error and the name "teapot" with an APIError.
+type ruleBody struct {
+	Name string `json:"name"`
+}
+
+func (r *ruleBody) Validate(context.Context) error {
+	switch r.Name {
+	case "bad":
+		return field.Errors{*field.Invalid("name", "is not allowed", r.Name)}
+	case "teapot":
+		return APIError{Type: ErrorTypePermission, Code: "own_code", Message: "no tea"}
+	}
+	return nil
+}
+
+// valueRuleBody validates with a value receiver and is sent as a pointer, so a request without it has nil.
+type valueRuleBody struct {
+	Name string `json:"name"`
+}
+
+func (r valueRuleBody) Validate(context.Context) error {
+	if r.Name == "bad" {
+		return field.Errors{*field.Invalid("name", "is not allowed", r.Name)}
+	}
+	return nil
+}
+
+type plainBody struct {
+	Name string `json:"name"`
+}
+
+type bodyOnlyRequest struct {
+	Body ruleBody
+}
+
+type pointerBodyRequest struct {
+	Body *valueRuleBody
+}
+
+// bodyAndPathRequest has its own rule, which needs a query parameter beside the body.
+type bodyAndPathRequest struct {
+	Cursor string `query:"cursor"`
+	Body   ruleBody
+}
+
+func (r *bodyAndPathRequest) Validate(context.Context) error {
+	if r.Cursor == "bad" {
+		return field.Errors{*field.Invalid("query.cursor", "is not a valid cursor", r.Cursor)}
+	}
+	return nil
+}
+
+type plainBodyRequest struct {
+	Body plainBody
+}
+
+type inputOnlyRequest struct {
+	Cursor string `query:"cursor"`
+}
+
+func (r *inputOnlyRequest) Validate(context.Context) error {
+	if r.Cursor == "bad" {
+		return field.Errors{*field.Invalid("query.cursor", "is not a valid cursor", r.Cursor)}
+	}
+	return nil
+}
+
+type probeAnswer struct {
+	Body struct {
+		OK bool `json:"ok"`
+	}
+}
+
+// serveInput serves a request type on /probe through register, so the standard validators run.
+func serveInput[I any](t *testing.T) humatest.TestAPI {
+	t.Helper()
+	_, api := humatest.New(t, huma.DefaultConfig("probe", "1"))
+	register(api, huma.Operation{OperationID: "probe", Method: http.MethodPost, Path: "/probe"},
+		func(context.Context, *I) (*probeAnswer, error) {
+			answer := &probeAnswer{}
+			answer.Body.OK = true
+			return answer, nil
+		})
+	return api
+}
+
+func TestValidateInputValidatesTheBodyItself(t *testing.T) {
+	t.Run("a body refusal is a 400 at body.<field>", func(t *testing.T) {
+		status, failure := answerOf(t, serveInput[bodyOnlyRequest](t), `{"name":"bad"}`)
+		require.Equal(t, http.StatusBadRequest, status)
+		require.Equal(t, codeValidationFailed, failure.Code)
+		require.Equal(t, "validation failed: is not allowed (body.name: bad)", failure.Message)
+	})
+
+	t.Run("a body that passes is served", func(t *testing.T) {
+		status, _ := answerOf(t, serveInput[bodyOnlyRequest](t), `{"name":"fine"}`)
+		require.Equal(t, http.StatusOK, status)
+	})
+
+	t.Run("an APIError from the body is answered as it is", func(t *testing.T) {
+		status, failure := answerOf(t, serveInput[bodyOnlyRequest](t), `{"name":"teapot"}`)
+		require.Equal(t, http.StatusForbidden, status)
+		require.Equal(t, APIError{Type: ErrorTypePermission, Code: "own_code", Message: "no tea"}, failure)
+	})
+
+	t.Run("a pointer body that was not sent runs nothing, and one that was sent is validated", func(t *testing.T) {
+		api := serveInput[pointerBodyRequest](t)
+		status, _ := answerOf(t, api, ``)
+		require.Equal(t, http.StatusOK, status)
+
+		status, failure := answerOf(t, api, `{"name":"bad"}`)
+		require.Equal(t, http.StatusBadRequest, status)
+		require.Equal(t, "validation failed: is not allowed (body.name: bad)", failure.Message)
+	})
+
+	t.Run("a body without a Validate method is served", func(t *testing.T) {
+		status, _ := answerOf(t, serveInput[plainBodyRequest](t), `{"name":"bad"}`)
+		require.Equal(t, http.StatusOK, status)
+	})
+
+	t.Run("a request without a body is validated by its own method", func(t *testing.T) {
+		api := serveInput[inputOnlyRequest](t)
+		status, _ := answerOf(t, api, ``)
+		require.Equal(t, http.StatusOK, status)
+
+		recorded := api.Post("/probe?cursor=bad", strings.NewReader(``))
+		require.Equal(t, http.StatusBadRequest, recorded.Code)
+		require.Contains(t, recorded.Body.String(), "query.cursor")
+	})
+}
+
+func TestTheRequestsOwnRuleRunsOnlyWhenTheBodyIsClean(t *testing.T) {
+	api := serveInput[bodyAndPathRequest](t)
+
+	t.Run("a refused body is answered without the request's own rule", func(t *testing.T) {
+		recorded := api.Post("/probe?cursor=bad", strings.NewReader(`{"name":"bad"}`))
+		require.Equal(t, http.StatusBadRequest, recorded.Code)
+		require.Contains(t, recorded.Body.String(), "body.name")
+		require.NotContains(t, recorded.Body.String(), "query.cursor")
+	})
+
+	t.Run("a refused body with an APIError is answered without the request's own rule", func(t *testing.T) {
+		recorded := api.Post("/probe?cursor=bad", strings.NewReader(`{"name":"teapot"}`))
+		require.Equal(t, http.StatusForbidden, recorded.Code)
+		require.Contains(t, recorded.Body.String(), "own_code")
+	})
+
+	t.Run("a clean body lets the request's own rule run", func(t *testing.T) {
+		recorded := api.Post("/probe?cursor=bad", strings.NewReader(`{"name":"fine"}`))
+		require.Equal(t, http.StatusBadRequest, recorded.Code)
+		require.Contains(t, recorded.Body.String(), "validation failed: is not a valid cursor (query.cursor: bad)")
+	})
+
+	t.Run("both are clean and the request is served", func(t *testing.T) {
+		recorded := api.Post("/probe?cursor=ok", strings.NewReader(`{"name":"fine"}`))
+		require.Equal(t, http.StatusOK, recorded.Code)
+	})
+}
+
+func TestValidateBodyIsTheOnePlaceThatWritesBody(t *testing.T) {
+	body := &ruleBody{Name: "bad"}
+	err := validateBody(t.Context(), body)
+	failure, ok := errors.AsType[APIError](err)
+	require.True(t, ok)
+	require.Equal(t, codeValidationFailed, failure.Code)
+	require.Equal(t, "validation failed: is not allowed (body.name: bad)", failure.Message)
+
+	require.NoError(t, validateBody(t.Context(), &ruleBody{Name: "fine"}))
+}
+
+type notABodyRequest struct {
+	Payload ruleBody
+}
+
+type bodyHolder struct {
+	Body ruleBody
+}
+
+type embeddedBodyRequest struct {
+	bodyHolder
+}
+
+func TestValidateInputSkipsWhatIsNotARequestWithABody(t *testing.T) {
+	for name, input := range map[string]any{
+		"a struct value":                 bodyOnlyRequest{Body: ruleBody{Name: "bad"}},
+		"a nil pointer":                  (*bodyOnlyRequest)(nil),
+		"a pointer to something else":    new(string),
+		"nil":                            nil,
+		"a field that is not named Body": &notABodyRequest{Payload: ruleBody{Name: "bad"}},
+		"a Body that only an embedded struct has": &embeddedBodyRequest{bodyHolder{Body: ruleBody{Name: "bad"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.NoError(t, validateInput(t.Context(), input))
+		})
+	}
+
+	require.Error(t, validateInput(t.Context(), &bodyOnlyRequest{Body: ruleBody{Name: "bad"}}), "the same body is refused in a request")
 }

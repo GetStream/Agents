@@ -180,14 +180,19 @@ Validate input in a fixed order before `Handle`, with no check repeated in a lat
    the decoded body against the OpenAPI schema (`400 validation_failed`).
 2. **`validateServerSideFields`** (`serverside:"true"`): refuses fields only a backend may send
    when a device sends them (`403 server_side_only`).
-3. **`validateInput`**: runs `Validate(ctx context.Context) error` on request types for rules
-   a tag cannot express, returning `field.Errors` (`400 validation_failed`) or an
-   `apierr.APIError` when the refusal needs its own status or code (such as `400 invalid_timezone`).
+3. **`validateInput`**: runs `Validate(ctx context.Context) error` for rules a tag cannot express,
+   returning `field.Errors` (`400 validation_failed`) or an `apierr.APIError` when the refusal needs
+   its own status or code (such as `400 invalid_timezone`). It runs the method of the `Body` type
+   first and writes `body.` before its field names. Only when the body had no errors does it run
+   the method of the input struct, whose field names are written in full (`query.limit`).
 4. **Route validators** (`api.With(humabind.Require(...))`): deployment-layer availability checks.
 
 A field only a backend may send is tagged `serverside:"true"`; never write a per-caller check for
-it. New controllers implement `Validate` on their payload with no `huma/v2` dependency (see
-`sessions/payload/session.go` and `simulations/payload/simulation.go`).
+it. New controllers implement `Validate` with no `huma/v2` dependency. Put it on the body type
+(`CreateSessionRequest` in `sessions/payload/session.go`, `SimulationRequest` in
+`simulations/payload/simulation.go`) and write its field names without `body.`. Put it on the
+input struct only for a rule that needs a path or query parameter too, and do not forward to
+the body from there, since `validateInput` has run the body already.
 
 `TestRequestStructsFollowTheValidationRules` walks every subpackage, payloads included, and
 `TestRequestsFollowTheValidationRules` checks every operation `newAPI` mounts. Neither needs

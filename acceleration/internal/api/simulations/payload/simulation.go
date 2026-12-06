@@ -31,11 +31,6 @@ type CreateSimulationInput struct {
 	Body SimulationRequest
 }
 
-// Validate forwards body validation to SimulationRequest, scoping field paths under "body".
-func (in *CreateSimulationInput) Validate(ctx context.Context) error {
-	return field.Prefix("body", in.Body.Validate(ctx))
-}
-
 type CreateSimulationOutput struct {
 	Body Simulation
 }
@@ -51,11 +46,6 @@ type GetSimulationOutput struct {
 type UpdateSimulationInput struct {
 	Id   string `path:"id" doc:"The resource, as returned when it was created."`
 	Body SimulationRequest
-}
-
-// Validate forwards body validation to SimulationRequest, scoping field paths under "body".
-func (in *UpdateSimulationInput) Validate(ctx context.Context) error {
-	return field.Prefix("body", in.Body.Validate(ctx))
 }
 
 type UpdateSimulationOutput struct {
