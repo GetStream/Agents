@@ -304,6 +304,9 @@ type valueRuleBody struct {
 }
 
 func (r valueRuleBody) Validate(context.Context) error {
+	if r.Name == "" {
+		return field.Errors{*field.Invalid("name", "is required", r.Name)}
+	}
 	if r.Name == "bad" {
 		return field.Errors{*field.Invalid("name", "is not allowed", r.Name)}
 	}
@@ -465,19 +468,36 @@ type embeddedBodyRequest struct {
 	bodyHolder
 }
 
+type embeddedBodyPointerRequest struct {
+	*bodyHolder
+}
+
 func TestValidateInputSkipsWhatIsNotARequestWithABody(t *testing.T) {
-	for name, input := range map[string]any{
-		"a struct value":                 bodyOnlyRequest{Body: ruleBody{Name: "bad"}},
-		"a nil pointer":                  (*bodyOnlyRequest)(nil),
-		"a pointer to something else":    new(string),
-		"nil":                            nil,
-		"a field that is not named Body": &notABodyRequest{Payload: ruleBody{Name: "bad"}},
-		"a Body that only an embedded struct has": &embeddedBodyRequest{bodyHolder{Body: ruleBody{Name: "bad"}}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			require.NoError(t, validateInput(t.Context(), input))
+	skipped := []struct {
+		name  string
+		input any
+	}{
+		{"a struct value", bodyOnlyRequest{Body: ruleBody{Name: "bad"}}},
+		{"a nil pointer", (*bodyOnlyRequest)(nil)},
+		{"a pointer to something else", new(string)},
+		{"nil", nil},
+		{"a field that is not named Body", &notABodyRequest{Payload: ruleBody{Name: "bad"}}},
+		{"a nil pointer to an embedded struct with a Body", &embeddedBodyPointerRequest{}},
+		{"a nil pointer Body", &pointerBodyRequest{}},
+	}
+	for _, c := range skipped {
+		t.Run(c.name, func(t *testing.T) {
+			require.NoError(t, validateInput(t.Context(), c.input))
 		})
 	}
+}
 
+func TestValidateInputValidatesABodyPromotedFromAnEmbeddedStruct(t *testing.T) {
+	err := validateInput(t.Context(), &embeddedBodyRequest{bodyHolder{Body: ruleBody{Name: "bad"}}})
+	failure, ok := errors.AsType[APIError](err)
+	require.True(t, ok)
+	require.Equal(t, "validation failed: is not allowed (body.name: bad)", failure.Message)
+
+	require.NoError(t, validateInput(t.Context(), &embeddedBodyRequest{bodyHolder{Body: ruleBody{Name: "fine"}}}))
 	require.Error(t, validateInput(t.Context(), &bodyOnlyRequest{Body: ruleBody{Name: "bad"}}), "the same body is refused in a request")
 }

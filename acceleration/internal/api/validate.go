@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"reflect"
 	"strings"
-	"sync"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -29,8 +28,9 @@ import (
 //     has to parse, is Validate(context.Context) error (inputValidator), returning field.Errors
 //     (answered as 400 validation_failed) or an apierr.APIError when the refusal needs its own
 //     status or code. Put it on the body type: validateInput runs it and writes "body" before
-//     the field names. Put it on the input only for a rule that needs a path or query
-//     parameter too. That one runs when the body had no errors, and names its fields in full.
+//     the field names. Put it on the input only for a rule that needs a path or query parameter
+//     too: validateInput runs that one only when the body had no errors, and its field names are
+//     written in full.
 //
 // Legacy operations still in package api may implement huma.ResolverWithPath directly;
 // new controllers implement Validate with no Huma dependency.
@@ -89,49 +89,32 @@ func validateBody(ctx context.Context, body inputValidator) error {
 	return validationError(field.Prefix("body", body.Validate(ctx)))
 }
 
-// bodyFields holds, for each request type, the index of its Body field when that field can
-// validate itself, and -1 otherwise, so reflect looks at a type once.
-var bodyFields sync.Map // reflect.Type -> int
-
-// bodyValidator returns the Body field of a request when it has a Validate method, and nil when
-// it has none or when a pointer Body was not sent.
+// bodyValidator returns the Body field of a request as a validator. It returns nil when the
+// Body type has no Validate method, or when Body is a pointer that was not sent. It finds Body
+// the way Huma does, so a Body promoted from an embedded struct counts too.
 func bodyValidator(input any) inputValidator {
 	value := reflect.ValueOf(input)
-	if value.Kind() != reflect.Pointer || value.Elem().Kind() != reflect.Struct {
+	if value.Kind() != reflect.Pointer || value.IsNil() || value.Elem().Kind() != reflect.Struct {
 		return nil
 	}
 	value = value.Elem()
-	cached, ok := bodyFields.Load(value.Type())
+	found, ok := value.Type().FieldByName("Body")
 	if !ok {
-		cached, _ = bodyFields.LoadOrStore(value.Type(), bodyFieldIndex(value.Type()))
-	}
-	index := cached.(int)
-	if index < 0 {
 		return nil
 	}
-	body := value.Field(index)
+	body, err := value.FieldByIndexErr(found.Index)
+	if err != nil {
+		return nil // an embedded pointer that is nil
+	}
 	if body.Kind() == reflect.Pointer {
 		if body.IsNil() {
 			return nil
 		}
-		return body.Interface().(inputValidator)
+	} else {
+		body = body.Addr()
 	}
-	return body.Addr().Interface().(inputValidator)
-}
-
-// bodyFieldIndex is the index of the Body field of a request type when a value of that field's
-// type validates itself, and -1 otherwise.
-func bodyFieldIndex(request reflect.Type) int {
-	for candidate := range request.Fields() {
-		bodyType := candidate.Type
-		if bodyType.Kind() != reflect.Pointer {
-			bodyType = reflect.PointerTo(bodyType)
-		}
-		if candidate.Name == "Body" && bodyType.Implements(reflect.TypeFor[inputValidator]()) {
-			return candidate.Index[0]
-		}
-	}
-	return -1
+	validator, _ := body.Interface().(inputValidator)
+	return validator
 }
 
 // validationError turns an error returned by Validate or Check into an APIError when it is
