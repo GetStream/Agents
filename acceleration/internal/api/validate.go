@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"reflect"
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -24,9 +25,12 @@ import (
 //     validateServerSideFields refuses a request an end user's device sent it in, with
 //     a 403 server_side_only, before input rules run.
 //   - A rule a tag cannot say, such as two fields that exclude each other or a value that
-//     has to parse, is Validate(context.Context) error on the request type (inputValidator),
-//     returning field.Errors (answered as 400 validation_failed) or an apierr.APIError
-//     when the refusal needs its own status or code.
+//     has to parse, is Validate(context.Context) error (inputValidator), returning field.Errors
+//     (answered as 400 validation_failed) or an apierr.APIError when the refusal needs its own
+//     status or code. Put it on the body type: validateInput runs it and writes "body" before
+//     the field names. Put it on the input only for a rule that needs a path or query parameter
+//     too: validateInput runs that one only when the body had no errors, and its field names are
+//     written in full.
 //
 // Legacy operations still in package api may implement huma.ResolverWithPath directly;
 // new controllers implement Validate with no Huma dependency.
@@ -62,15 +66,55 @@ func validateServerSideFields(ctx context.Context, input any) error {
 	return nil
 }
 
-// validateInput runs a request's transport-free Validate method and turns field.Errors into
-// a 400 validation_failed envelope. Any other error (such as an apierr.APIError with its own
-// status or code) is returned as is.
+// validateInput runs the Validate method of a request's body and then, when the body had no
+// errors, the one of the request itself, and turns field.Errors into a 400 validation_failed
+// envelope. Any other error (such as an apierr.APIError with its own status or code) is
+// returned as is.
 func validateInput(ctx context.Context, input any) error {
+	if body := bodyValidator(input); body != nil {
+		if err := validateBody(ctx, body); err != nil {
+			return err
+		}
+	}
 	validator, ok := input.(inputValidator)
 	if !ok {
 		return nil
 	}
 	return validationError(validator.Validate(ctx))
+}
+
+// validateBody runs the Validate method of a request body. It is the one place that writes
+// "body" before the field names, for a request and for the first frame of the session socket.
+func validateBody(ctx context.Context, body inputValidator) error {
+	return validationError(field.Prefix("body", body.Validate(ctx)))
+}
+
+// bodyValidator returns the Body field of a request as a validator. It returns nil when the
+// Body type has no Validate method, or when Body is a pointer that was not sent. It finds Body
+// the way Huma does, so a Body promoted from an embedded struct counts too.
+func bodyValidator(input any) inputValidator {
+	value := reflect.ValueOf(input)
+	if value.Kind() != reflect.Pointer || value.IsNil() || value.Elem().Kind() != reflect.Struct {
+		return nil
+	}
+	value = value.Elem()
+	found, ok := value.Type().FieldByName("Body")
+	if !ok {
+		return nil
+	}
+	body, err := value.FieldByIndexErr(found.Index)
+	if err != nil {
+		return nil // an embedded pointer that is nil
+	}
+	if body.Kind() == reflect.Pointer {
+		if body.IsNil() {
+			return nil
+		}
+	} else {
+		body = body.Addr()
+	}
+	validator, _ := body.Interface().(inputValidator)
+	return validator
 }
 
 // validationError turns an error returned by Validate or Check into an APIError when it is

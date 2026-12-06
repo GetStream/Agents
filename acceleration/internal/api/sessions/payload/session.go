@@ -38,11 +38,6 @@ type CreateSessionInput struct {
 	Body CreateSessionRequest
 }
 
-// Validate forwards body validation to CreateSessionRequest, scoping field paths under "body".
-func (in *CreateSessionInput) Validate(ctx context.Context) error {
-	return field.Prefix("body", in.Body.Validate(ctx))
-}
-
 // CreateSessionOutput is the createSession response.
 type CreateSessionOutput struct {
 	Body Session
