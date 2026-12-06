@@ -2,7 +2,6 @@ package io.getstream.agents.android.compose
 
 import io.getstream.agents.android.core.Conversation
 import io.getstream.agents.android.core.Turn
-import io.getstream.chat.android.ai.compose.ui.component.AIVoiceAgentState
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -13,7 +12,7 @@ import kotlin.time.Instant
 class VoiceStateTest {
 
     @Test
-    fun resolvesTargetPhaseAndMapsToStreamVoiceAgentState() {
+    fun resolvesTargetPhaseAndStatusLabels() {
         val speaking = resolveVoiceTargetPhase(
             agentIsAudible = true,
             personSpeaking = false,
@@ -21,8 +20,8 @@ class VoiceStateTest {
             latestTurnIsUser = false,
             awaitingVoiceForReply = false,
         )
-        assertEquals(VoicePhase.Speaking, speaking)
-        assertEquals(AIVoiceAgentState.Speaking, speaking.toAgentState())
+        assertEquals(CallConnectionState.Speaking, speaking)
+        assertEquals("Speaking", speaking.statusLabel())
 
         val working = resolveVoiceTargetPhase(
             agentIsAudible = false,
@@ -31,9 +30,8 @@ class VoiceStateTest {
             latestTurnIsUser = false,
             awaitingVoiceForReply = false,
         )
-        assertEquals(VoicePhase.Working(listOf("web_search", "calendar")), working)
+        assertEquals(CallConnectionState.Working(listOf("web_search", "calendar")), working)
         assertEquals("Working on web search and calendar", working.statusLabel())
-        assertEquals(AIVoiceAgentState.Thinking, working.toAgentState())
 
         val listening = resolveVoiceTargetPhase(
             agentIsAudible = false,
@@ -42,8 +40,8 @@ class VoiceStateTest {
             latestTurnIsUser = false,
             awaitingVoiceForReply = false,
         )
-        assertEquals(VoicePhase.Listening, listening)
-        assertEquals(AIVoiceAgentState.Listening, listening.toAgentState())
+        assertEquals(CallConnectionState.Listening, listening)
+        assertEquals("Listening", listening.statusLabel())
     }
 
     @Test
@@ -55,19 +53,19 @@ class VoiceStateTest {
 
     @Test
     fun previewStartsMutesAndHangsUp() {
-        val state = VoiceState.preview(initialState = VoiceUIState(phase = VoicePhase.Idle))
-        assertFalse(state.uiState.value.isActive)
+        val state = VoiceState.preview(phase = CallConnectionState.Idle)
+        assertFalse(state.isActive.value)
 
         state.start()
-        assertTrue(state.uiState.value.isActive)
-        assertEquals(VoicePhase.Listening, state.uiState.value.phase)
+        assertTrue(state.isActive.value)
+        assertEquals(CallConnectionState.Listening, state.phase.value)
 
         state.toggleMute()
-        assertTrue(state.uiState.value.isMuted)
+        assertTrue(state.isMuted.value)
 
         state.hangUp()
-        assertFalse(state.uiState.value.isActive)
-        assertEquals(VoicePhase.Idle, state.uiState.value.phase)
+        assertFalse(state.isActive.value)
+        assertEquals(CallConnectionState.Idle, state.phase.value)
     }
 
     @Test

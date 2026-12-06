@@ -40,10 +40,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import io.getstream.agents.android.compose.VoicePhase
+import io.getstream.agents.android.compose.CallConnectionState
 import io.getstream.agents.android.compose.VoiceScreen
 import io.getstream.agents.android.compose.VoiceState
-import io.getstream.agents.android.compose.VoiceUIState
 import io.getstream.agents.android.compose.VoiceVisual
 import io.getstream.agents.android.compose.VoiceCaption
 import io.getstream.agents.android.compose.VoiceIndicator
@@ -63,7 +62,8 @@ fun LixVoiceScreen(
     onMenuClick: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    val ui by voiceState.uiState.collectAsStateWithLifecycle()
+    val phase by voiceState.phase.collectAsStateWithLifecycle()
+    val isMuted by voiceState.isMuted.collectAsStateWithLifecycle()
 
     val leaveAndReturnToChat: () -> Unit = {
         voiceState.hangUp()
@@ -93,15 +93,15 @@ fun LixVoiceScreen(
                     onTrailingClick = leaveAndReturnToChat,
                 )
                 Text(
-                    text = lixVoiceSubtitle(ui),
+                    text = lixVoiceSubtitle(phase = phase, isMuted = isMuted),
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (ui.isMuted) LixColors.Magenta else LixColors.Muted,
+                    color = if (isMuted) LixColors.Magenta else LixColors.Muted,
                 )
             }
         },
-        indicator = { phase, level ->
+        indicator = { indicatorPhase, level ->
             VoiceIndicator(
-                phase = phase,
+                phase = indicatorPhase,
                 audioLevel = level,
                 visual = VoiceVisual.Glow,
                 colors = LixColors.OrbColors,
@@ -112,29 +112,30 @@ fun LixVoiceScreen(
         captions = { caption ->
             LixFadingTranscript(
                 caption = caption,
-                ui = ui,
+                phase = phase,
+                isMuted = isMuted,
             )
         },
-        controls = { controlUi, onStart ->
+        controls = { state, onStart ->
             LixVoiceControlBar(
-                ui = controlUi,
+                state = state,
                 onStart = onStart,
-                onToggleMute = voiceState::toggleMute,
+                onToggleMute = state::toggleMute,
                 onClose = leaveAndReturnToChat,
             )
         },
     )
 }
 
-private fun lixVoiceSubtitle(ui: VoiceUIState): String = when {
-    ui.isMuted -> "Microphone muted"
-    ui.phase == VoicePhase.Connecting -> "Connecting to LIX…"
-    ui.phase == VoicePhase.Listening -> "Listening…"
-    ui.phase == VoicePhase.Thinking -> "Thinking…"
-    ui.phase is VoicePhase.Working -> ui.phase.statusLabel()
-    ui.phase == VoicePhase.Speaking -> "Speaking…"
-    ui.phase == VoicePhase.Ready -> "Say it — I'm listening"
-    ui.phase == VoicePhase.Failed -> "Tap the mic to reconnect"
+private fun lixVoiceSubtitle(phase: CallConnectionState, isMuted: Boolean): String = when {
+    isMuted -> "Microphone muted"
+    phase == CallConnectionState.Connecting -> "Connecting to LIX…"
+    phase == CallConnectionState.Listening -> "Listening…"
+    phase == CallConnectionState.Thinking -> "Thinking…"
+    phase is CallConnectionState.Working -> phase.statusLabel()
+    phase == CallConnectionState.Speaking -> "Speaking…"
+    phase == CallConnectionState.Ready -> "Say it — I'm listening"
+    phase == CallConnectionState.Failed -> "Tap the mic to reconnect"
     else -> "Tap the mic to start talking"
 }
 
@@ -142,17 +143,18 @@ private fun lixVoiceSubtitle(ui: VoiceUIState): String = when {
 @Composable
 private fun LixFadingTranscript(
     caption: VoiceCaption?,
-    ui: VoiceUIState,
+    phase: CallConnectionState,
+    isMuted: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val displayText = caption?.text ?: when {
-        ui.phase == VoicePhase.Connecting -> "Joining voice session…"
-        ui.isMuted -> "Microphone is muted — tap the mic to unmute"
-        ui.phase == VoicePhase.Ready || ui.phase == VoicePhase.Listening ->
+        phase == CallConnectionState.Connecting -> "Joining voice session…"
+        isMuted -> "Microphone is muted — tap the mic to unmute"
+        phase == CallConnectionState.Ready || phase == CallConnectionState.Listening ->
             "Go ahead and speak — I'm listening"
-        ui.phase == VoicePhase.Thinking || ui.phase is VoicePhase.Working ->
+        phase == CallConnectionState.Thinking || phase is CallConnectionState.Working ->
             "Thinking…"
-        ui.phase == VoicePhase.Failed ->
+        phase == CallConnectionState.Failed ->
             "Couldn't connect — tap the mic below to try again"
         else ->
             "Tap the mic below to start talking to LIX"
@@ -189,20 +191,25 @@ private fun LixFadingTranscript(
 /** Three-button LIX voice footer: Camera | Pulsing Halo Mic | Close X. */
 @Composable
 private fun LixVoiceControlBar(
-    ui: VoiceUIState,
+    state: VoiceState,
     onStart: () -> Unit,
     onToggleMute: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val isConnecting = ui.phase == VoicePhase.Connecting
+    val phase by state.phase.collectAsStateWithLifecycle()
+    val isActive by state.isActive.collectAsStateWithLifecycle()
+    val isMuted by state.isMuted.collectAsStateWithLifecycle()
+    val isCallJoined by state.isCallJoined.collectAsStateWithLifecycle()
+
+    val isConnecting = phase == CallConnectionState.Connecting
     val haloColor = when {
-        ui.isMuted -> Color(0xFFDC2626).copy(alpha = 0.18f)
-        ui.isCallJoined -> LixColors.Purple.copy(alpha = 0.24f)
+        isMuted -> Color(0xFFDC2626).copy(alpha = 0.18f)
+        isCallJoined -> LixColors.Purple.copy(alpha = 0.24f)
         else -> LixColors.Ink.copy(alpha = 0.14f)
     }
     val buttonColor = when {
-        ui.isMuted -> Color(0xFFDC2626)
+        isMuted -> Color(0xFFDC2626)
         else -> LixColors.Ink
     }
 
@@ -233,7 +240,7 @@ private fun LixVoiceControlBar(
                 onClick = {
                     when {
                         isConnecting -> Unit
-                        ui.isActive -> onToggleMute()
+                        isActive -> onToggleMute()
                         else -> onStart()
                     }
                 },
@@ -251,10 +258,10 @@ private fun LixVoiceControlBar(
                         )
                     } else {
                         Icon(
-                            imageVector = if (ui.isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+                            imageVector = if (isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
                             contentDescription = when {
-                                !ui.isActive -> "Start voice"
-                                ui.isMuted -> "Unmute"
+                                !isActive -> "Start voice"
+                                isMuted -> "Unmute"
                                 else -> "Mute"
                             },
                             tint = LixColors.White,

@@ -1,10 +1,10 @@
 # LIX AI Assistant Example (Jetpack Compose)
 
-A Dribbble-inspired AI assistant Android app (`LIX`) built on `io.getstream:stream-agents-android-compose` (branch `kotlin-2027`) implementing all three screens:
+A Dribbble-inspired AI assistant Android app (`LIX`) built on the 100% self-contained `io.getstream:stream-agents-android-compose` SDK (zero `stream-chat-android-ai-compose` dependencies), implementing all three screens:
 
 1. **Welcome Home (`LixChatScreen` empty state)** — soft lavender gradient, `"Hi, Hendricks / How can I help today?"`, 2x2 suggestion card grid, and elevated `"Unlock more features with Pro"` composer card.
-2. **Speaking to LIX (`LixVoiceScreen`)** — Stream's audio-reactive `AIVoiceGlow` tinted with LIX's purple-magenta-pink palette, large fading centered live transcript, `RECORD_AUDIO` permission handling, and 3-button voice footer.
-3. **Active Chat (`LixChatScreen`)** — custom `ChatAiComponentFactory` rendering the purple orb avatar, white rounded assistant bubbles, dark audio waveform voice-note bubble, fanned 3-card visual deck, and floating pill composer.
+2. **Speaking to LIX (`LixVoiceScreen`)** — Stream Agents' audio-reactive `VoiceVisual.Glow` indicator tinted with LIX's purple-magenta-pink palette, large fading centered live transcript, `RECORD_AUDIO` permission handling, and 3-button voice footer.
+3. **Active Chat (`LixChatScreen`)** — custom `SessionComponentFactory` rendering the purple orb avatar, white rounded assistant bubbles, dark audio waveform voice-note bubble, fanned 3-card visual deck, and floating pill composer.
 
 ## Running
 

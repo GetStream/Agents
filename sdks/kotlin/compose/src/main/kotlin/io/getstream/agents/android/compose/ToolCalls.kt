@@ -7,22 +7,26 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ProvidableCompositionLocal
 import androidx.compose.runtime.getValue
@@ -43,11 +47,8 @@ import androidx.compose.ui.unit.sp
 import io.getstream.agents.android.core.AgentEvent
 import io.getstream.agents.android.core.Turn
 import io.getstream.agents.android.core.TurnStep
-import io.getstream.chat.android.ai.compose.parts.AIToolCallPart
 import java.util.Locale
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 
 /**
  * Controls whether tool call status and running durations are shown in thinking states and
@@ -57,54 +58,6 @@ import kotlinx.coroutines.flow.StateFlow
  * `MessageList(showToolCalls = false)`, or `CompositionLocalProvider(LocalShowToolCalls provides false)`.
  */
 public val LocalShowToolCalls: ProvidableCompositionLocal<Boolean> = staticCompositionLocalOf { true }
-
-private val EmptyToolCallStartTimesFlow: StateFlow<Map<String, Long>> = MutableStateFlow(emptyMap())
-
-/**
- * Shares the stable [StateFlow] of observed tool-call start timestamps (epoch millis) from
- * [AgentSessionState] into [MarkdownMessage] so providing it never invalidates the screen tree,
- * and only messages containing tool calls collect updates.
- */
-internal val LocalToolCallStartTimesFlow: ProvidableCompositionLocal<StateFlow<Map<String, Long>>> =
-    staticCompositionLocalOf { EmptyToolCallStartTimesFlow }
-
-/** Lifecycle status of an [ToolCallUIState] row. */
-public enum class ToolCallUIStatus {
-    Running,
-    AwaitingApproval,
-    AwaitingAuthorization,
-    Completed,
-    Failed,
-    Cancelled,
-}
-
-/**
- * UI model for a tool call shown during thinking or inside an assistant message, including its
- * start timestamp and/or final duration so the UI can display live running time.
- */
-@Immutable
-public data class ToolCallUIState(
-    public val id: String,
-    public val name: String,
-    public val title: String = humanizeToolName(name),
-    public val status: ToolCallUIStatus = ToolCallUIStatus.Running,
-    public val detail: String? = null,
-    public val startedAtMillis: Long? = null,
-    public val durationMs: Long? = null,
-) {
-    /** Whether the tool call is still in flight and its timer should continue ticking. */
-    public val isRunning: Boolean
-        get() = status == ToolCallUIStatus.Running ||
-            status == ToolCallUIStatus.AwaitingApproval ||
-            status == ToolCallUIStatus.AwaitingAuthorization
-
-    /** Computes the elapsed duration in milliseconds at [nowMillis]. */
-    public fun elapsedMs(nowMillis: Long): Long = when {
-        !isRunning && durationMs != null -> durationMs.coerceAtLeast(0L)
-        startedAtMillis != null -> (nowMillis - startedAtMillis).coerceAtLeast(durationMs ?: 0L)
-        else -> (durationMs ?: 0L).coerceAtLeast(0L)
-    }
-}
 
 /**
  * Formats a tool call duration for display:
@@ -127,6 +80,8 @@ public fun formatToolCallDuration(durationMs: Long, isRunning: Boolean = false):
 }
 
 private val ToolCallCardShape = RoundedCornerShape(12.dp)
+private val ToolActionCardShape = RoundedCornerShape(16.dp)
+private val ToolActionButtonPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
 private val ToolCallRunningAmber = Color(0xFFF59E0B)
 private val ToolCallSuccessBg = Color(0xFF16A34A).copy(alpha = 0.14f)
 private val ToolCallSuccessTint = Color(0xFF15803D)
@@ -139,7 +94,7 @@ private val ToolCallSuccessTint = Color(0xFF15803D)
  */
 @Composable
 public fun ToolCallsPanel(
-    toolCalls: List<ToolCallUIState>,
+    toolCalls: List<ToolCall>,
     modifier: Modifier = Modifier,
     showToolCalls: Boolean = LocalShowToolCalls.current,
     containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -153,7 +108,7 @@ public fun ToolCallsPanel(
     ) {
         toolCalls.forEach { call ->
             key(call.id) {
-                AIToolCallRow(
+                ToolCallRow(
                     call = call,
                     containerColor = containerColor,
                     borderColor = borderColor,
@@ -164,28 +119,178 @@ public fun ToolCallsPanel(
 }
 
 /**
- * Thinking-state tool activity block rendered beneath the thinking indicator while the agent is
- * running tools before (or between) streamed assistant text.
- *
- * Controlled by [showToolCalls] (defaults to [LocalShowToolCalls]).
+ * Inline Material 3 approval prompt for a tool call awaiting user confirmation.
  */
 @Composable
-public fun ThinkingToolCalls(
-    toolCalls: List<ToolCallUIState>,
+public fun ToolApprovalCard(
+    approval: ToolApproval,
+    onDecide: (allowed: Boolean) -> Unit,
     modifier: Modifier = Modifier,
-    showToolCalls: Boolean = LocalShowToolCalls.current,
 ) {
-    if (!showToolCalls || toolCalls.isEmpty()) return
-    ToolCallsPanel(
-        toolCalls = toolCalls,
-        modifier = modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-        showToolCalls = true,
-    )
+    val outlineColor = MaterialTheme.colorScheme.outlineVariant
+    val border = remember(outlineColor) { BorderStroke(1.dp, outlineColor) }
+
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = ToolActionCardShape,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = border,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = approval.title.ifBlank { "Approve action" },
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+
+            if (approval.message.isNotBlank()) {
+                Text(
+                    text = approval.message,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            val reason = approval.reason?.takeIf { it.isNotBlank() }
+            if (reason != null) {
+                Text(
+                    text = reason,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            if (approval.failed) {
+                Text(
+                    text = "Couldn't submit your decision. Please try again.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (approval.isSending) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(Modifier.width(4.dp))
+                }
+                OutlinedButton(
+                    onClick = { onDecide(false) },
+                    enabled = !approval.isSending,
+                    contentPadding = ToolActionButtonPadding,
+                ) {
+                    Text(approval.declineTitle.ifBlank { "Decline" })
+                }
+                Button(
+                    onClick = { onDecide(true) },
+                    enabled = !approval.isSending,
+                    contentPadding = ToolActionButtonPadding,
+                ) {
+                    Text(approval.allowTitle.ifBlank { "Allow" })
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Inline Material 3 OAuth / connector authorization prompt for a tool call requiring sign-in.
+ */
+@Composable
+public fun ToolAuthorizationCard(
+    authorization: ToolAuthorization,
+    onConnect: () -> Unit,
+    onDecline: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val outlineColor = MaterialTheme.colorScheme.outlineVariant
+    val border = remember(outlineColor) { BorderStroke(1.dp, outlineColor) }
+
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = ToolActionCardShape,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = border,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = authorization.title.ifBlank { "Connect account" },
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+
+            if (authorization.message.isNotBlank()) {
+                Text(
+                    text = authorization.message,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            if (authorization.failed) {
+                Text(
+                    text = "Authorization didn't complete. Please try again.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (authorization.isSending) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(Modifier.width(4.dp))
+                }
+                OutlinedButton(
+                    onClick = onDecline,
+                    enabled = !authorization.isSending,
+                    contentPadding = ToolActionButtonPadding,
+                ) {
+                    Text(authorization.declineTitle.ifBlank { "Not now" })
+                }
+                Button(
+                    onClick = onConnect,
+                    enabled = !authorization.isSending,
+                    contentPadding = ToolActionButtonPadding,
+                ) {
+                    Text(authorization.connectTitle.ifBlank { "Connect" })
+                }
+            }
+        }
+    }
 }
 
 @Composable
-private fun AIToolCallRow(
-    call: ToolCallUIState,
+private fun ToolCallRow(
+    call: ToolCall,
     containerColor: Color,
     borderColor: Color,
 ) {
@@ -252,10 +357,10 @@ private fun AIToolCallRow(
 
 /**
  * Isolated leaf composable so the 100ms running timer recomposes only this single duration label,
- * never its parent [AIToolCallRow], sibling rows, or [ToolCallsPanel].
+ * never its parent [ToolCallRow], sibling rows, or [ToolCallsPanel].
  */
 @Composable
-private fun ToolCallDurationText(call: ToolCallUIState) {
+private fun ToolCallDurationText(call: ToolCall) {
     var nowMillis by remember(call.id) { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(call.id, call.isRunning) {
         if (!call.isRunning) return@LaunchedEffect
@@ -288,17 +393,17 @@ private fun ToolCallDurationText(call: ToolCallUIState) {
 }
 
 @Composable
-private fun ToolCallStatusIndicator(status: ToolCallUIStatus) {
+private fun ToolCallStatusIndicator(status: ToolCallStatus) {
     when (status) {
-        ToolCallUIStatus.Running -> {
+        ToolCallStatus.Running -> {
             CircularProgressIndicator(
                 modifier = Modifier.size(14.dp),
                 strokeWidth = 1.8.dp,
                 color = MaterialTheme.colorScheme.primary,
             )
         }
-        ToolCallUIStatus.AwaitingApproval,
-        ToolCallUIStatus.AwaitingAuthorization,
+        ToolCallStatus.AwaitingApproval,
+        ToolCallStatus.AwaitingAuthorization,
         -> {
             Box(
                 modifier = Modifier
@@ -307,7 +412,7 @@ private fun ToolCallStatusIndicator(status: ToolCallUIStatus) {
                     .background(ToolCallRunningAmber),
             )
         }
-        ToolCallUIStatus.Completed -> {
+        ToolCallStatus.Completed -> {
             Box(
                 modifier = Modifier
                     .size(16.dp)
@@ -323,8 +428,8 @@ private fun ToolCallStatusIndicator(status: ToolCallUIStatus) {
                 )
             }
         }
-        ToolCallUIStatus.Failed,
-        ToolCallUIStatus.Cancelled,
+        ToolCallStatus.Failed,
+        ToolCallStatus.Cancelled,
         -> {
             Box(
                 modifier = Modifier
@@ -335,7 +440,7 @@ private fun ToolCallStatusIndicator(status: ToolCallUIStatus) {
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
-                    contentDescription = if (status == ToolCallUIStatus.Failed) "Failed" else "Cancelled",
+                    contentDescription = if (status == ToolCallStatus.Failed) "Failed" else "Cancelled",
                     tint = MaterialTheme.colorScheme.error,
                     modifier = Modifier.size(11.dp),
                 )
@@ -344,14 +449,14 @@ private fun ToolCallStatusIndicator(status: ToolCallUIStatus) {
     }
 }
 
-internal fun AgentEvent.ToolCallState.toUIState(observedStartMillis: Long): ToolCallUIState {
+internal fun AgentEvent.ToolCallState.toToolCall(observedStartMillis: Long): ToolCall {
     val uiStatus = when (status) {
-        AgentEvent.ToolCallState.Status.InProgress -> ToolCallUIStatus.Running
-        AgentEvent.ToolCallState.Status.Waiting -> ToolCallUIStatus.AwaitingApproval
-        AgentEvent.ToolCallState.Status.Success -> ToolCallUIStatus.Completed
-        AgentEvent.ToolCallState.Status.Failed -> ToolCallUIStatus.Failed
-        AgentEvent.ToolCallState.Status.Cancelled -> ToolCallUIStatus.Cancelled
-        else -> ToolCallUIStatus.Running
+        AgentEvent.ToolCallState.Status.InProgress -> ToolCallStatus.Running
+        AgentEvent.ToolCallState.Status.Waiting -> ToolCallStatus.AwaitingApproval
+        AgentEvent.ToolCallState.Status.Success -> ToolCallStatus.Completed
+        AgentEvent.ToolCallState.Status.Failed -> ToolCallStatus.Failed
+        AgentEvent.ToolCallState.Status.Cancelled -> ToolCallStatus.Cancelled
+        else -> ToolCallStatus.Running
     }
     val baseTitle = displayTitle.ifBlank { humanizeToolName(tool) }
     val activeTitle = if (!status.isFinished && progress.isNotBlank()) progress else baseTitle
@@ -362,7 +467,7 @@ internal fun AgentEvent.ToolCallState.toUIState(observedStartMillis: Long): Tool
         else -> null
     }
     val finalDuration = durationMs.takeIf { it > 0L || status.isFinished }
-    return ToolCallUIState(
+    return ToolCall(
         id = id,
         name = tool,
         title = activeTitle,
@@ -382,7 +487,7 @@ internal fun extractActiveExchangeToolCalls(
     isActive: Boolean,
     observedStarts: MutableMap<String, Long>,
     nowMillis: Long,
-): List<ToolCallUIState> {
+): List<ToolCall> {
     var firstAgentIdx = turns.size
     while (firstAgentIdx > 0 && turns[firstAgentIdx - 1].isAgent) {
         firstAgentIdx--
@@ -402,46 +507,17 @@ internal fun extractActiveExchangeToolCalls(
     }
     if (!isActive || toolCount == 0) return emptyList()
 
-    val result = ArrayList<ToolCallUIState>(toolCount)
+    val result = ArrayList<ToolCall>(toolCount)
     for (i in firstAgentIdx until turns.size) {
         for (step in turns[i].steps) {
             if (step is TurnStep.ToolCall) {
                 val startMs = observedStarts[step.call.id] ?: nowMillis
-                result += step.call.toUIState(observedStartMillis = startMs)
+                result += step.call.toToolCall(observedStartMillis = startMs)
             }
         }
     }
     return result
 }
-
-internal fun AIToolCallPart.toUIState(startedAtMillis: Long?): ToolCallUIState {
-    val uiStatus = when (status) {
-        AIToolCallPart.Status.Running,
-        AIToolCallPart.Status.AwaitingClient,
-        -> ToolCallUIStatus.Running
-        AIToolCallPart.Status.AwaitingApproval -> ToolCallUIStatus.AwaitingApproval
-        AIToolCallPart.Status.AwaitingAuthorization -> ToolCallUIStatus.AwaitingAuthorization
-        AIToolCallPart.Status.Completed -> ToolCallUIStatus.Completed
-        AIToolCallPart.Status.Failed -> ToolCallUIStatus.Failed
-        AIToolCallPart.Status.Cancelled -> ToolCallUIStatus.Cancelled
-        else -> if (status.isFinished) ToolCallUIStatus.Completed else ToolCallUIStatus.Running
-    }
-    val title = displayTitle?.takeIf { it.isNotBlank() } ?: humanizeToolName(name)
-    val detail = summary?.takeIf { it.isNotBlank() && it != title }
-    return ToolCallUIState(
-        id = id,
-        name = name,
-        title = title,
-        status = uiStatus,
-        detail = detail,
-        startedAtMillis = startedAtMillis,
-        durationMs = durationMs?.toLong(),
-    )
-}
-
-internal fun AIToolCallPart.requiresUserAction(): Boolean =
-    status == AIToolCallPart.Status.AwaitingApproval ||
-        status == AIToolCallPart.Status.AwaitingAuthorization
 
 private val CAMEL_CASE_REGEX = Regex("([a-z0-9])([A-Z])")
 private val WHITESPACE_REGEX = Regex("\\s+")

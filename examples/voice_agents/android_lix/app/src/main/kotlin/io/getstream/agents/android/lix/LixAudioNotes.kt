@@ -1,13 +1,9 @@
 @file:Suppress("MagicNumber")
 
-package io.getstream.agents.android.compose
+package io.getstream.agents.android.lix
 
-import android.content.Context
 import android.media.MediaPlayer
-import android.media.MediaRecorder
 import android.net.Uri
-import android.os.Build
-import android.os.SystemClock
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -29,12 +25,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,41 +39,24 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import io.getstream.chat.android.ai.compose.conversation.AIMessage
-import io.getstream.chat.android.ai.compose.conversation.AIMessageAttachment
-import java.io.File
-import java.util.UUID
-import kotlin.math.min
+import io.getstream.agents.android.compose.MessageAttachment
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Attachment kind used for voice notes in [AIMessageAttachment]. */
-public val AUDIO_NOTE_ATTACHMENT_KIND: AIMessageAttachment.Kind = AIMessageAttachment.Kind("audio")
-
-/**
- * A recorded or received voice note with normalized waveform amplitudes (`0f..1f`).
- */
 @Immutable
-public data class AudioNote(
-    public val uri: Uri? = null,
-    public val durationMs: Long = 0L,
-    public val waveform: List<Float> = DefaultAudioNoteWaveform,
-    public val mimeType: String = "audio/mp4",
+internal data class LixAudioNote(
+    val uri: Uri? = null,
+    val durationMs: Long = 0L,
+    val waveform: List<Float> = DefaultLixAudioNoteWaveform,
+    val mimeType: String = "audio/mp4",
 )
 
-/** Converts an [AudioNote] into an [AIMessageAttachment] for messages and previews. */
-public fun AudioNote.toAttachment(name: String? = null): AIMessageAttachment =
-    AIMessageAttachment(
-        kind = AUDIO_NOTE_ATTACHMENT_KIND,
+internal fun LixAudioNote.toAttachment(name: String? = null): MessageAttachment =
+    MessageAttachment(
+        kind = MessageAttachment.Kind.Audio,
         uri = uri,
         name = name ?: "voice-note.m4a",
         mimeType = mimeType,
@@ -89,16 +66,15 @@ public fun AudioNote.toAttachment(name: String? = null): AIMessageAttachment =
         },
     )
 
-/** Extracts an [AudioNote] when this attachment represents an audio clip / voice note. */
-public fun AIMessageAttachment.toAudioNote(): AudioNote? {
-    val isAudio = kind == AUDIO_NOTE_ATTACHMENT_KIND || mimeType?.startsWith("audio/") == true
+internal fun MessageAttachment.toLixAudioNote(): LixAudioNote? {
+    val isAudio = kind == MessageAttachment.Kind.Audio || mimeType?.startsWith("audio/") == true
     if (!isAudio) return null
     val duration = when (val raw = extraData["duration"]) {
         is Number -> raw.toLong()
         else -> 0L
     }
-    val waveform = parseWaveform(extraData["waveform"]) ?: DefaultAudioNoteWaveform
-    return AudioNote(
+    val waveform = parseWaveform(extraData["waveform"]) ?: DefaultLixAudioNoteWaveform
+    return LixAudioNote(
         uri = uri,
         durationMs = duration,
         waveform = waveform,
@@ -106,21 +82,11 @@ public fun AIMessageAttachment.toAudioNote(): AudioNote? {
     )
 }
 
-/** Returns all audio notes attached to this [AIMessage]. */
-public fun AIMessage.audioNotes(): List<AudioNote> =
-    attachments.mapNotNull { it.toAudioNote() }
-
-/**
- * Playable audio-note waveform pill.
- *
- * Uses Android's [MediaPlayer] when [note.uri] is present, and supports interactive play/pause
- * progress in offline `@Preview`s when [note.uri] is `null`.
- */
-private val AudioNoteBubbleShape = RoundedCornerShape(24.dp)
+private val LixAudioNoteBubbleShape = RoundedCornerShape(24.dp)
 
 @Composable
-public fun AudioNoteBubble(
-    note: AudioNote,
+internal fun LixAudioNoteBubble(
+    note: LixAudioNote,
     modifier: Modifier = Modifier,
     containerColor: Color = MaterialTheme.colorScheme.primary,
     contentColor: Color = MaterialTheme.colorScheme.onPrimary,
@@ -203,7 +169,7 @@ public fun AudioNoteBubble(
     Surface(
         onClick = { isPlaying = !isPlaying },
         modifier = modifier,
-        shape = AudioNoteBubbleShape,
+        shape = LixAudioNoteBubbleShape,
         color = containerColor,
     ) {
         Row(
@@ -225,8 +191,6 @@ public fun AudioNoteBubble(
                     modifier = Modifier.size(17.dp),
                 )
             }
-            // Drawn on a single Canvas so 20Hz playback progress triggers draw-only updates
-            // with zero Compose recompositions or layout passes.
             val waveformWidth = (bars.size * 2 + (bars.size - 1).coerceAtLeast(0) * 3).dp
             Canvas(
                 modifier = Modifier
@@ -263,126 +227,6 @@ public fun AudioNoteBubble(
     }
 }
 
-/**
- * Records AAC/M4A voice notes with live waveform metering for [AgentSessionState.sendAudioNote].
- *
- * Caller must hold `Manifest.permission.RECORD_AUDIO` before calling [start].
- */
-@Stable
-public class AudioNoteRecorder internal constructor(
-    private val context: Context,
-    private val scope: CoroutineScope,
-) {
-    private val _isRecording = MutableStateFlow(false)
-    public val isRecording: StateFlow<Boolean> = _isRecording.asStateFlow()
-
-    private val _elapsedMs = MutableStateFlow(0L)
-    public val elapsedMs: StateFlow<Long> = _elapsedMs.asStateFlow()
-
-    private val _amplitudes = MutableStateFlow<List<Float>>(emptyList())
-    public val amplitudes: StateFlow<List<Float>> = _amplitudes.asStateFlow()
-
-    private var recorder: MediaRecorder? = null
-    private var outputFile: File? = null
-    private var startedAtMs: Long = 0L
-    private var meterJob: Job? = null
-
-    /** Starts recording into a temporary `.m4a` file in the app cache directory. */
-    public fun start(): Boolean {
-        if (_isRecording.value) return true
-        val dir = File(context.cacheDir, "stream_audio_notes").apply { mkdirs() }
-        val file = File(dir, "note-${UUID.randomUUID()}.m4a")
-        val mediaRecorder = try {
-            @Suppress("DEPRECATION")
-            val r = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                MediaRecorder(context)
-            } else {
-                MediaRecorder()
-            }
-            r.apply {
-                setAudioSource(MediaRecorder.AudioSource.MIC)
-                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-                setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                setAudioEncodingBitRate(64_000)
-                setAudioSamplingRate(44_100)
-                setOutputFile(file.absolutePath)
-                prepare()
-                start()
-            }
-        } catch (_: Exception) {
-            runCatching { file.delete() }
-            return false
-        }
-
-        recorder = mediaRecorder
-        outputFile = file
-        startedAtMs = SystemClock.elapsedRealtime()
-        _amplitudes.value = emptyList()
-        _elapsedMs.value = 0L
-        _isRecording.value = true
-
-        meterJob?.cancel()
-        meterJob = scope.launch {
-            while (isActive && _isRecording.value) {
-                val amp = runCatching { mediaRecorder.maxAmplitude }.getOrDefault(0)
-                val normalized = min(1f, amp / 18_000f)
-                _elapsedMs.value = SystemClock.elapsedRealtime() - startedAtMs
-                _amplitudes.value = (_amplitudes.value + normalized).takeLast(64)
-                delay(60L)
-            }
-        }
-        return true
-    }
-
-    /** Stops recording and returns the finished [AudioNote], or `null` if nothing was recorded. */
-    public fun stop(): AudioNote? {
-        if (!_isRecording.value) return null
-        val duration = (SystemClock.elapsedRealtime() - startedAtMs).coerceAtLeast(250L)
-        val samples = _amplitudes.value.ifEmpty { DefaultAudioNoteWaveform }
-        val file = outputFile
-        releaseRecorder(deleteFile = false)
-        if (file == null || !file.exists() || file.length() == 0L) return null
-        return AudioNote(
-            uri = Uri.fromFile(file),
-            durationMs = duration,
-            waveform = resampleWaveform(samples, count = 24),
-            mimeType = "audio/mp4",
-        )
-    }
-
-    /** Cancels any active recording and deletes the temporary audio file. */
-    public fun cancel() {
-        releaseRecorder(deleteFile = true)
-    }
-
-    private fun releaseRecorder(deleteFile: Boolean) {
-        meterJob?.cancel()
-        meterJob = null
-        _isRecording.value = false
-        val r = recorder
-        recorder = null
-        runCatching { r?.stop() }
-        runCatching { r?.release() }
-        val file = outputFile
-        outputFile = null
-        if (deleteFile) {
-            runCatching { file?.delete() }
-        }
-    }
-}
-
-/** Remembers an [AudioNoteRecorder] and releases it cleanly when the composable leaves composition. */
-@Composable
-public fun rememberAudioNoteRecorder(): AudioNoteRecorder {
-    val context = LocalContext.current.applicationContext
-    val scope = rememberCoroutineScope()
-    val recorder = remember(context) { AudioNoteRecorder(context, scope) }
-    DisposableEffect(recorder) {
-        onDispose { recorder.cancel() }
-    }
-    return recorder
-}
-
 private fun parseWaveform(raw: Any?): List<Float>? = when (raw) {
     is List<*> -> raw.mapNotNull { (it as? Number)?.toFloat()?.coerceIn(0f, 1f) }.takeIf { it.isNotEmpty() }
     is FloatArray -> raw.map { it.coerceIn(0f, 1f) }.takeIf { it.isNotEmpty() }
@@ -390,7 +234,7 @@ private fun parseWaveform(raw: Any?): List<Float>? = when (raw) {
 }
 
 private fun resampleWaveform(samples: List<Float>, count: Int): List<Float> {
-    if (samples.isEmpty() || count <= 0) return DefaultAudioNoteWaveform
+    if (samples.isEmpty() || count <= 0) return DefaultLixAudioNoteWaveform
     if (samples.size == count) return samples
     return List(count) { i ->
         val pos = i.toFloat() / count * samples.size
@@ -398,7 +242,7 @@ private fun resampleWaveform(samples: List<Float>, count: Int): List<Float> {
     }
 }
 
-internal val DefaultAudioNoteWaveform: List<Float> = listOf(
+private val DefaultLixAudioNoteWaveform: List<Float> = listOf(
     0.15f, 0.38f, 0.69f, 0.31f, 0.85f, 0.54f, 1.0f, 0.46f,
     0.77f, 0.35f, 0.92f, 0.62f, 0.42f, 0.77f, 0.27f, 0.58f,
     0.85f, 0.38f, 0.54f, 0.23f, 0.46f, 0.31f, 0.19f,

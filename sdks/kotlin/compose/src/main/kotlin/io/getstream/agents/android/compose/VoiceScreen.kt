@@ -39,6 +39,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -50,16 +51,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import io.getstream.chat.android.ai.compose.parts.AIToolApproval
-import io.getstream.chat.android.ai.compose.ui.component.AIToolApprovalCard
-import io.getstream.chat.android.ai.compose.ui.component.AIToolApprovalState
-import io.getstream.chat.android.ai.compose.ui.component.AIVoiceGlow
-import io.getstream.chat.android.ai.compose.ui.component.AIVoiceVisualizationDefaults
-import io.getstream.chat.android.ai.compose.ui.component.AIVoiceWave
 
 /**
- * Drop-in, edge-to-edge voice session screen backed by Stream's audio-reactive [AIVoiceGlow] /
- * [AIVoiceWave], synchronized two-line [VoiceCaptions], inline [AIToolApprovalCard], automatic
+ * Drop-in, edge-to-edge voice session screen backed by Stream's audio-reactive [VoiceGlow] /
+ * [VoiceWave], synchronized two-line [VoiceCaptions], inline [ToolApprovalCard], automatic
  * `RECORD_AUDIO` permission handling, and circular [VoiceControls].
  */
 @Composable
@@ -70,10 +65,10 @@ public fun VoiceScreen(
     autoStart: Boolean = false,
     contentWindowInsets: WindowInsets = WindowInsets.safeDrawing,
     containerColor: Color = MaterialTheme.colorScheme.background,
-    indicatorColors: List<Color> = AIVoiceVisualizationDefaults.colors(),
+    indicatorColors: List<Color> = VoiceVisualizationDefaults.colors(),
     listeningColors: List<Color> = UserSpeakingColors,
     topBar: @Composable () -> Unit = {},
-    indicator: @Composable (VoicePhase, () -> Float?) -> Unit = { phase, level ->
+    indicator: @Composable (CallConnectionState, () -> Float?) -> Unit = { phase, level ->
         VoiceIndicator(
             phase = phase,
             audioLevel = level,
@@ -85,17 +80,14 @@ public fun VoiceScreen(
     captions: @Composable (VoiceCaption?) -> Unit = { caption ->
         VoiceCaptions(caption = caption)
     },
-    controls: @Composable (VoiceUIState, onStart: () -> Unit) -> Unit = { ui, onStart ->
+    controls: @Composable (VoiceState, onStart: () -> Unit) -> Unit = { voiceState, onStart ->
         VoiceControls(
-            ui = ui,
+            state = voiceState,
             onStart = onStart,
-            onToggleMute = state::toggleMute,
-            onHangUp = state::hangUp,
         )
     },
 ) {
-    val ui by state.uiState.collectAsStateWithLifecycle()
-    val audioLevel by state.audioLevel.collectAsStateWithLifecycle()
+    val readAudioLevel: () -> Float? = remember(state) { { state.audioLevel.value } }
     val context = LocalContext.current
     var permissionDenied by rememberSaveable { mutableStateOf(false) }
     var autoStarted by rememberSaveable { mutableStateOf(false) }
@@ -122,7 +114,7 @@ public fun VoiceScreen(
 
     val currentStartWithPermission by rememberUpdatedState(startWithPermission)
     LaunchedEffect(state, autoStart) {
-        if (autoStart && !autoStarted && !state.uiState.value.isActive) {
+        if (autoStart && !autoStarted && !state.isActive.value) {
             autoStarted = true
             currentStartWithPermission()
         }
@@ -134,7 +126,7 @@ public fun VoiceScreen(
         contentWindowInsets = contentWindowInsets,
         topBar = topBar,
         bottomBar = {
-            controls(ui, startWithPermission)
+            controls(state, startWithPermission)
         },
     ) { innerPadding ->
         Column(
@@ -146,7 +138,11 @@ public fun VoiceScreen(
         ) {
             Spacer(Modifier.weight(1f))
 
-            indicator(ui.phase) { audioLevel }
+            VoiceIndicatorSlot(
+                state = state,
+                readAudioLevel = readAudioLevel,
+                indicator = indicator,
+            )
 
             if (permissionDenied) {
                 Spacer(Modifier.height(12.dp))
@@ -158,57 +154,73 @@ public fun VoiceScreen(
                 )
             }
 
-            ui.error?.let { message ->
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    text = message,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                    textAlign = TextAlign.Center,
-                )
-            }
-
-            ui.pendingApproval?.let { request ->
-                Spacer(Modifier.height(16.dp))
-                AIToolApprovalCard(
-                    approval = AIToolApproval(
-                        title = request.approval.title,
-                        message = request.approval.message,
-                        reason = request.reason.ifEmpty { null },
-                        allowTitle = request.approval.allowTitle,
-                        declineTitle = request.approval.declineTitle,
-                    ),
-                    state = AIToolApprovalState(
-                        isSending = ui.isSubmittingApproval,
-                        failed = ui.approvalFailed,
-                    ),
-                    decide = { allowed -> state.decideTool(request.id, allowed) },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
+            VoiceFeedbackSlot(state = state)
 
             Spacer(Modifier.weight(1f))
-            captions(ui.caption)
+            VoiceCaptionsSlot(state = state, captions = captions)
         }
     }
 }
 
+@Composable
+private fun VoiceIndicatorSlot(
+    state: VoiceState,
+    readAudioLevel: () -> Float?,
+    indicator: @Composable (CallConnectionState, () -> Float?) -> Unit,
+) {
+    val phase by state.phase.collectAsStateWithLifecycle()
+    indicator(phase, readAudioLevel)
+}
+
+@Composable
+private fun VoiceFeedbackSlot(state: VoiceState) {
+    val error by state.error.collectAsStateWithLifecycle()
+    val pendingApproval by state.pendingApproval.collectAsStateWithLifecycle()
+
+    error?.let { message ->
+        Spacer(Modifier.height(12.dp))
+        Text(
+            text = message,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+            textAlign = TextAlign.Center,
+        )
+    }
+
+    pendingApproval?.let { approval ->
+        Spacer(Modifier.height(16.dp))
+        ToolApprovalCard(
+            approval = approval,
+            onDecide = { allowed -> state.decideTool(approval.id, allowed) },
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
+private fun VoiceCaptionsSlot(
+    state: VoiceState,
+    captions: @Composable (VoiceCaption?) -> Unit,
+) {
+    val caption by state.caption.collectAsStateWithLifecycle()
+    captions(caption)
+}
+
 /**
- * Audio-reactive voice visualization backed by Stream's [AIVoiceGlow] and [AIVoiceWave],
+ * Audio-reactive voice visualization backed by Stream's [VoiceGlow] and [VoiceWave],
  * paired with a smooth animated status label.
  */
 @Composable
 public fun VoiceIndicator(
-    phase: VoicePhase,
+    phase: CallConnectionState,
     audioLevel: () -> Float?,
     modifier: Modifier = Modifier,
     visual: VoiceVisual = VoiceVisual.Glow,
-    colors: List<Color> = AIVoiceVisualizationDefaults.colors(),
+    colors: List<Color> = VoiceVisualizationDefaults.colors(),
     listeningColors: List<Color> = UserSpeakingColors,
     showStatusLabel: Boolean = true,
 ) {
-    val agentState = phase.toAgentState()
-    val activeColors = if (phase == VoicePhase.Listening) listeningColors else colors
+    val activeColors = if (phase == CallConnectionState.Listening) listeningColors else colors
     val visualModifier = Modifier
         .widthIn(max = 300.dp)
         .fillMaxWidth()
@@ -219,17 +231,17 @@ public fun VoiceIndicator(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         when (visual) {
-            VoiceVisual.Glow -> AIVoiceGlow(
-                state = agentState,
-                colors = activeColors,
+            VoiceVisual.Glow -> VoiceGlow(
+                phase = phase,
                 audioLevel = audioLevel,
                 modifier = visualModifier,
+                colors = activeColors,
             )
-            VoiceVisual.Wave -> AIVoiceWave(
-                state = agentState,
-                colors = activeColors,
+            VoiceVisual.Wave -> VoiceWave(
+                phase = phase,
                 audioLevel = audioLevel,
                 modifier = visualModifier,
+                colors = activeColors,
             )
         }
 
@@ -252,12 +264,16 @@ public fun VoiceIndicator(
 /** Circular Material 3 call controls for starting, muting, and hanging up a voice call. */
 @Composable
 public fun VoiceControls(
-    ui: VoiceUIState,
+    state: VoiceState,
     onStart: () -> Unit,
-    onToggleMute: () -> Unit,
-    onHangUp: () -> Unit,
     modifier: Modifier = Modifier,
+    onToggleMute: () -> Unit = state::toggleMute,
+    onHangUp: () -> Unit = state::hangUp,
 ) {
+    val isActive by state.isActive.collectAsStateWithLifecycle()
+    val isCallJoined by state.isCallJoined.collectAsStateWithLifecycle()
+    val isMuted by state.isMuted.collectAsStateWithLifecycle()
+
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -266,7 +282,7 @@ public fun VoiceControls(
         horizontalArrangement = Arrangement.spacedBy(24.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (!ui.isActive) {
+        if (!isActive) {
             Button(onClick = onStart) {
                 Icon(Icons.Filled.Mic, contentDescription = null)
                 Spacer(Modifier.size(8.dp))
@@ -275,12 +291,12 @@ public fun VoiceControls(
         } else {
             FilledTonalIconButton(
                 onClick = onToggleMute,
-                enabled = ui.isCallJoined,
+                enabled = isCallJoined,
                 modifier = Modifier.size(56.dp),
             ) {
                 Icon(
-                    imageVector = if (ui.isMuted) Icons.Filled.MicOff else Icons.Filled.Mic,
-                    contentDescription = if (ui.isMuted) "Unmute" else "Mute",
+                    imageVector = if (isMuted) Icons.Filled.MicOff else Icons.Filled.Mic,
+                    contentDescription = if (isMuted) "Unmute" else "Mute",
                 )
             }
             FilledIconButton(

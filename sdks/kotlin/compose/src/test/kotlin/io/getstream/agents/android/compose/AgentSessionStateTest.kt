@@ -7,7 +7,6 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
-import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -26,7 +25,7 @@ class AgentSessionStateTest {
         val firstFailure = assertIs<SessionConnectionState.Failed>(state.connection.value)
         assertEquals("Network unavailable #1", firstFailure.message)
         assertFalse(state.hasMessages.value)
-        assertFalse(state.voice.uiState.value.isActive)
+        assertFalse(state.voice.isActive.value)
 
         state.retry()
         testScheduler.runCurrent()
@@ -40,17 +39,22 @@ class AgentSessionStateTest {
         var sentCount = 0
         val state = AgentSessionState(
             connection = MutableStateFlow<SessionConnectionState>(SessionConnectionState.Ready),
-            conversationState = MutableStateFlow(null),
-            session = MutableStateFlow(null),
+            messages = MutableStateFlow(emptyList()),
+            status = MutableStateFlow<ThinkingStatus>(ThinkingStatus.Idle),
             hasMessages = MutableStateFlow(false),
+            hasOlderMessages = MutableStateFlow(false),
             isOffline = MutableStateFlow(false),
             activeToolCalls = MutableStateFlow(emptyList()),
-            toolCallStartTimes = MutableStateFlow(emptyMap()),
-            voice = VoiceState.preview(initialState = VoiceUIState(phase = VoicePhase.Idle)),
-            sendAction = { sentCount += 1 },
-            sendAudioNoteAction = { _, _ -> },
-            stopAction = {},
+            session = MutableStateFlow(null),
+            voice = VoiceState.preview(phase = CallConnectionState.Idle),
+            sendAction = { _, _ -> sentCount += 1 },
+            interruptAction = {},
             retryAction = {},
+            clearErrorAction = {},
+            loadOlderAction = {},
+            decideToolAction = { _, _ -> },
+            connectToolAction = { _, _ -> },
+            declineToolAuthAction = {},
             closeAction = {},
         )
 
@@ -62,44 +66,33 @@ class AgentSessionStateTest {
     }
 
     @Test
-    fun audioNoteAttachmentRoundTripsMetadata() {
-        val original = AudioNote(
-            durationMs = 5_200L,
-            waveform = listOf(0.2f, 0.8f, 0.5f),
-            mimeType = "audio/mp4",
-        )
-        val attachment = original.toAttachment(name = "memo.m4a")
-        val decoded = attachment.toAudioNote()
-
-        assertNotNull(decoded)
-        assertEquals(5_200L, decoded.durationMs)
-        assertEquals(listOf(0.2f, 0.8f, 0.5f), decoded.waveform)
-        assertEquals("audio/mp4", decoded.mimeType)
-    }
-
-    @Test
     fun voiceStateOnSessionStartsAndHangsUp() {
-        val voice = VoiceState.preview(initialState = VoiceUIState(phase = VoicePhase.Idle))
+        val voice = VoiceState.preview(phase = CallConnectionState.Idle)
         val state = AgentSessionState(
             connection = MutableStateFlow<SessionConnectionState>(SessionConnectionState.Ready),
-            conversationState = MutableStateFlow(null),
-            session = MutableStateFlow(null),
+            messages = MutableStateFlow(emptyList()),
+            status = MutableStateFlow<ThinkingStatus>(ThinkingStatus.Idle),
             hasMessages = MutableStateFlow(false),
+            hasOlderMessages = MutableStateFlow(false),
             isOffline = MutableStateFlow(false),
             activeToolCalls = MutableStateFlow(emptyList()),
-            toolCallStartTimes = MutableStateFlow(emptyMap()),
+            session = MutableStateFlow(null),
             voice = voice,
-            sendAction = {},
-            sendAudioNoteAction = { _, _ -> },
-            stopAction = {},
+            sendAction = { _, _ -> },
+            interruptAction = {},
             retryAction = {},
+            clearErrorAction = {},
+            loadOlderAction = {},
+            decideToolAction = { _, _ -> },
+            connectToolAction = { _, _ -> },
+            declineToolAuthAction = {},
             closeAction = {},
         )
 
-        assertFalse(state.voice.uiState.value.isActive)
+        assertFalse(state.voice.isActive.value)
         state.voice.start()
-        assertTrue(state.voice.uiState.value.isActive)
+        assertTrue(state.voice.isActive.value)
         state.voice.hangUp()
-        assertFalse(state.voice.uiState.value.isActive)
+        assertFalse(state.voice.isActive.value)
     }
 }
