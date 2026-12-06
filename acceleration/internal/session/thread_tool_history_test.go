@@ -149,3 +149,27 @@ func (s *EpisodeReadingSuite) TestAThreadOpenToItsMembersIsNotHandedAnotherMembe
 	}
 	s.Equal([]string{scheduled}, results)
 }
+
+// Defect: a thread session read back the tool results of every session on the thread. A backend
+// may open a session on a thread for one of its users (controller.ThreadConversation), whose tools
+// run with that user's own connections; the next message's session, the router's own, was then
+// handed that user's results.
+func (s *EpisodeReadingSuite) TestAThreadSessionIsNotHandedToolResultsOfAnotherOwnersSession() {
+	thread := s.thread("sms-author")
+	agent := strings.TrimPrefix(thread, "agent:")
+	s.record(exchange{cid: thread, user: "sms-author", agent: agent,
+		turn: "turn-1", question: "remind me on Sunday at 9", tool: "schedule_task", result: scheduled, seconds: -600})
+	s.record(exchange{cid: thread, user: "sms-author", agent: agent, owner: store.SessionOwner{UserID: "staff", CallerKind: string(auth.KindServer)},
+		turn: "turn-2", question: "what is in my inbox", tool: "inbox", result: "PRIVATE-INBOX-CONTENT-OF-STAFF", seconds: -300})
+	s.at(0)
+
+	params := s.threadSession(s.threadSessionSpec(thread), "and one on Monday at 10 "+uuid.NewString())
+
+	var results []string
+	for _, message := range replayed(params) {
+		if message.Role == llm.ToolResult {
+			results = append(results, message.Content)
+		}
+	}
+	s.Equal([]string{scheduled}, results)
+}

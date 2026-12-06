@@ -44,7 +44,7 @@ func (m *Manager) restoring(ctx context.Context, spec Spec) (context.Context, er
 	restore := persistent.Restore{MaxMessages: asked.MaxMessages, MaxRunes: asked.MaxCharacters, Since: since}
 	if tools && m.options.Store != nil {
 		restore.Recorded = recordedConversation{store: m.options.Store, customerID: spec.CustomerID, logger: m.logger,
-			reader: store.SessionOwner{UserID: spec.Caller.UserID, CallerKind: string(spec.CallerKind)}}
+			reader: store.SessionOwner{UserID: spec.Caller.UserID, CallerKind: string(spec.CallerKind)}, ownOnly: spec.Thread}
 	}
 	return persistent.WithRestore(ctx, restore), nil
 }
@@ -60,11 +60,15 @@ type recordedConversation struct {
 	// reader is the owner of the session this conversation is read for. A read for its own
 	// sessions finds only the replies those sessions wrote.
 	reader store.SessionOwner
+	// ownOnly reads only the reader's own sessions, on any page. A thread is answered by the
+	// router's own sessions, and a backend may open a session on it for one of its users, whose
+	// tools run with that user's connections. Their results are not for the thread's next session.
+	ownOnly bool
 }
 
 func (r recordedConversation) Rounds(ctx context.Context, cid string, turns []string, own bool) map[string][]llm.Message {
 	var owner *store.SessionOwner
-	if own {
+	if own || r.ownOnly {
 		owner = &r.reader
 	}
 	replies, err := r.store.Responses.Replies(ctx, r.customerID, cid, turns, owner)
