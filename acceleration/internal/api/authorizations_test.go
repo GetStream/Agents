@@ -1551,6 +1551,29 @@ func (s *AuthorizationsSuite) TestAChatConsentIsLoggedByItsReasonNotWhatTheProvi
 	s.Equal("the provider did not register an OAuth client", core.LoggedError(err))
 }
 
+// TestAChatConsentAtAServerThatIsNoMCPServerLogsTheHostAndTheCause (AI-4852): a consent begun
+// from the chat has no access line, so the session's Warn line (core.LoggedError) logs the
+// endpoint that did not answer and why, while the session is given only the answer an API caller
+// gets.
+func (s *AuthorizationsSuite) TestAChatConsentAtAServerThatIsNoMCPServerLogsTheHostAndTheCause() {
+	server := s.notAnMCPServer()
+	connector := "custom_fake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	manifest, err := core.ParseManifest([]byte(discoveringManifest(connector, "", server.URL+"/mcp")))
+	s.Require().NoError(err)
+	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
+	s.Require().NoError(err)
+	request := session.ConsentRequest{CustomerID: s.customerID(), ConnectorID: connector, UserID: "chat-user"}
+
+	_, err = ConnectorConsents(s.store, s.connectors, s.sealer, nil, s.publicURL)(context.Background(), request)
+
+	s.Require().Error(err)
+	host := strings.TrimPrefix(server.URL, "https://")
+	s.Equal(fmt.Sprintf("the provider's consent could not be started: %q did not answer with the sign-in metadata "+
+		"of an MCP server: check the host, and that its MCP server is on", host), err.Error())
+	s.Equal("the server the app named answered with no usable OAuth metadata: "+
+		"oauth2code: no usable protected resource metadata for "+server.URL+"/mcp", core.LoggedError(err))
+}
+
 // TestAConsentWithoutAClientForAPublicClientAsksForNoSecret (AI-1357): PUT oauth-client
 // refuses a client_secret for auth_method none, so the answer asks for the client_id alone.
 func (s *AuthorizationsSuite) TestAConsentWithoutAClientForAPublicClientAsksForNoSecret() {
