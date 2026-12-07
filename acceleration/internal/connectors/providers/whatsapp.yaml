@@ -123,8 +123,8 @@ inputs:
   - name: waba_id
     label: WhatsApp Business Account ID
     description: >-
-      Optional. Needed only to send message templates. In the App Dashboard, WhatsApp > API
-      Setup shows it as the Messaging account ID. Digits only.
+      Leave it empty unless the agent sends message templates. The App Dashboard shows it in
+      WhatsApp > API Setup as the Messaging account ID. Digits only.
     pattern: "[0-9]{1,32}"
     optional: true
 identity: [phone_number_id]
