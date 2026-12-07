@@ -489,6 +489,8 @@ func (s *Server) tryNewEndpoint(ctx context.Context, customerID string, manifest
 		return err
 	}
 	client := s.connectorTransports.Anonymous()
+	// Each try builds its own client, whose pool nothing else uses.
+	defer client.CloseIdleConnections()
 	mcpAnswered := &mcpAnswer{base: client.Transport}
 	answered := &lastAnswer{base: mcpAnswered}
 	client.Transport = answered
