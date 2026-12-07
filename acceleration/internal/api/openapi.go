@@ -18,6 +18,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/deps"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/humabind"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/jsonkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/simulations"
@@ -288,6 +289,23 @@ func errorResponse(description string) *huma.Response {
 	return humabind.ErrorResponse(description)
 }
 
+// jsonFormat reads and writes JSON as Huma's own format does, and refuses a body that sends a key twice in one
+// object (ignoring case). Huma decodes a body twice: into an any for the schema check, where a failure is answered
+// as a body that does not parse, and then into the request's own type, where a failure is answered as one that does
+// not validate. The check runs on the second decode, so the caller gets a 400 validation_failed.
+var jsonFormat = huma.Format{
+	Marshal: huma.DefaultJSONFormat.Marshal,
+	Unmarshal: func(data []byte, v any) error {
+		if err := json.Unmarshal(data, v); err != nil {
+			return err
+		}
+		if _, forSchema := v.(*any); forSchema {
+			return nil
+		}
+		return jsonkeys.Check(data, "body")
+	},
+}
+
 // newAPI registers every operation declared in Go on router, and returns the API whose
 // OpenAPI document describes them.
 func (s *Server) newAPI(router chi.Router) huma.API {
@@ -319,7 +337,8 @@ func (s *Server) newAPI(router chi.Router) huma.API {
 			},
 			OnAddOperation: []huma.AddOpFunc{shareErrorResponses, apispec.DeprecateParams},
 		},
-		Formats:       huma.DefaultFormats,
+		// Huma reads every JSON media type with the format of its suffix, so "json" covers application/foo+json.
+		Formats:       map[string]huma.Format{"application/json": jsonFormat, "json": jsonFormat},
 		DefaultFormat: "application/json",
 		Transformers:  []huma.Transformer{noteRefusals},
 	}
