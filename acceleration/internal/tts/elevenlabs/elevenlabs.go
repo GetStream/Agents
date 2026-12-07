@@ -15,7 +15,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -208,6 +207,10 @@ type alignment struct {
 // remembered to suppress delayed deltas, preventing unbounded growth in long sessions.
 const maxTerminalIDs = 64
 
+// closeSendWait bounds event delivery during Close so a consumer that stopped reading
+// cannot deadlock teardown before emitter.Close cancels blocked sends.
+const closeSendWait = 250 * time.Millisecond
+
 // connState tracks the lifecycle of the provider's WebSocket session.
 type connState uint8
 
@@ -250,56 +253,6 @@ type socket struct {
 	once    sync.Once
 }
 
-// dialAttempt lets cancellation close the raw transport while Gorilla is waiting for
-// the HTTP upgrade response. Once finish succeeds, cancellation no longer owns it.
-type dialAttempt struct {
-	mu       sync.Mutex
-	raw      net.Conn
-	finished bool
-	canceled bool
-	callback chan struct{}
-}
-
-func (a *dialAttempt) setRaw(conn net.Conn) {
-	a.mu.Lock()
-	if a.finished || a.canceled {
-		a.mu.Unlock()
-		_ = conn.Close()
-		return
-	}
-	a.raw = conn
-	a.mu.Unlock()
-}
-
-func (a *dialAttempt) abort() {
-	defer close(a.callback)
-	a.mu.Lock()
-	var conn net.Conn
-	if !a.finished {
-		a.canceled = true
-		conn = a.raw
-	}
-	a.mu.Unlock()
-	if conn != nil {
-		_ = conn.Close()
-	}
-}
-
-func (a *dialAttempt) finish(keep bool) bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.canceled {
-		return false
-	}
-	a.finished = true
-	conn := a.raw
-	a.raw = nil
-	if !keep && conn != nil {
-		_ = conn.Close()
-	}
-	return true
-}
-
 // TTS is a streaming ElevenLabs text-to-speech session.
 type TTS struct {
 	// call is the context of the call that Start got. The goroutines of the session start
@@ -318,6 +271,7 @@ type TTS struct {
 	cancel    context.CancelFunc
 
 	mu            sync.Mutex
+	sockets       []*socket
 	active        map[string]*utterance
 	terminalIDs   map[string]struct{}
 	terminalOrder []string
@@ -570,10 +524,15 @@ func (t *TTS) Synthesize(request tts.Request) error {
 	}
 
 	if request.Text != "" {
-		current.tracker.AddText(request.Text)
 		// The trailing space is what ElevenLabs uses to tell one word from the next
-		// across deltas.
-		err := t.send(current.socket, clientMessage{Text: request.Text + " ", ContextID: current.tracker.ID})
+		// across deltas. Trim a single leading space on continuations so callers that
+		// already separate chunks do not send or bill double spaces.
+		text := request.Text
+		if !opened {
+			text = strings.TrimPrefix(text, " ")
+		}
+		current.tracker.AddText(text)
+		err := t.send(current.socket, clientMessage{Text: text + " ", ContextID: current.tracker.ID})
 		if err != nil {
 			return stack.Wrap(fmt.Errorf("elevenlabs: send text: %w", err))
 		}
@@ -654,12 +613,13 @@ func (t *TTS) Close() error {
 	sock := t.conn
 	t.mu.Unlock()
 
-	t.settleOutstanding()
+	t.settleOutstandingWithin(min(t.options.CloseTimeout, closeSendWait))
 
 	if sock != nil {
 		// The protocol tears down in two steps: we ask the server to close, then it does.
-		// Waiting for its close avoids ending the session on an abnormal closure.
-		if err := t.send(sock, clientMessage{CloseSocket: true}); err != nil {
+		// Write directly without triggering connectionEnded so Close cannot deadlock on
+		// sock.once.Do if readLoop is already inside connectionEnded on a full emitter.
+		if err := t.writeClose(sock); err != nil {
 			t.logger.Debug("close_socket not delivered", "error", err)
 		} else {
 			select {
@@ -668,6 +628,7 @@ func (t *TTS) Close() error {
 				t.logger.Debug("server did not close the socket in time")
 			}
 		}
+		// Best effort during session teardown.
 		_ = sock.conn.Close()
 		t.mu.Lock()
 		if t.conn == sock {
@@ -675,6 +636,25 @@ func (t *TTS) Close() error {
 		}
 		t.mu.Unlock()
 	}
+
+	// Wait boundedly for any socket whose connectionEnded is still settling utterances so
+	// Close does not close the emitter ahead of its SynthesisComplete events.
+	t.mu.Lock()
+	ending := append([]*socket(nil), t.sockets...)
+	t.mu.Unlock()
+	if len(ending) > 0 {
+		timer := time.NewTimer(t.options.CloseTimeout)
+		defer timer.Stop()
+		for _, s := range ending {
+			select {
+			case <-s.ended:
+			case <-timer.C:
+				t.logger.Debug("timed out waiting for socket teardown")
+				goto doneWaiting
+			}
+		}
+	}
+doneWaiting:
 
 	t.emitter.Close()
 	return nil
@@ -767,6 +747,17 @@ func valueOr(asked *float64, fallback float64) float64 {
 	return *asked
 }
 
+func (t *TTS) writeClose(sock *socket) error {
+	payload, err := json.Marshal(clientMessage{CloseSocket: true})
+	if err != nil {
+		return stack.Wrap(err)
+	}
+	sock.writeMu.Lock()
+	err = sock.conn.WriteMessage(websocket.TextMessage, payload)
+	sock.writeMu.Unlock()
+	return stack.Wrap(err)
+}
+
 func (t *TTS) send(sock *socket, message clientMessage) error {
 	payload, err := json.Marshal(message)
 	if err != nil {
@@ -805,45 +796,17 @@ func (t *TTS) connect(ctx context.Context, failState connState) (*socket, *http.
 	t.state = connConnecting
 	t.mu.Unlock()
 
-	attempt := &dialAttempt{callback: make(chan struct{})}
-	stop := context.AfterFunc(ctx, attempt.abort)
-	dialer := &websocket.Dialer{
-		HandshakeTimeout: t.options.HandshakeTimeout,
-		NetDialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-			conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
-			if err == nil {
-				attempt.setRaw(conn)
-			}
-			return conn, err
-		},
-	}
+	dialer := &websocket.Dialer{HandshakeTimeout: t.options.HandshakeTimeout}
 	conn, response, key, err := t.keys.Dial(ctx, dialer, func(key string) (string, http.Header) {
 		return t.url(), http.Header{"xi-api-key": []string{key}}
 	})
-	stopped := stop()
-	if !stopped {
-		<-attempt.callback
-	}
 	if err != nil {
-		attempt.finish(false)
 		t.mu.Lock()
 		if t.state == connConnecting {
 			t.state = failState
 		}
 		t.mu.Unlock()
 		return nil, response, err
-	}
-	if ctx.Err() != nil || !attempt.finish(true) {
-		_ = conn.Close()
-		t.mu.Lock()
-		if t.state == connConnecting {
-			t.state = failState
-		}
-		t.mu.Unlock()
-		if ctx.Err() != nil {
-			return nil, response, ctx.Err()
-		}
-		return nil, response, context.Canceled
 	}
 
 	sock := &socket{conn: conn, key: key, ended: make(chan struct{})}
@@ -859,6 +822,7 @@ func (t *TTS) connect(ctx context.Context, failState connState) (*socket, *http.
 		return current, response, nil
 	}
 	t.conn = sock
+	t.sockets = append(t.sockets, sock)
 	t.state = connConnected
 	t.mu.Unlock()
 
@@ -896,7 +860,12 @@ func (t *TTS) readLoop(sock *socket) {
 
 func (t *TTS) connectionEnded(sock *socket, err error) {
 	sock.once.Do(func() {
-		defer close(sock.ended)
+		defer func() {
+			t.mu.Lock()
+			t.sockets = slices.DeleteFunc(t.sockets, func(s *socket) bool { return s == sock })
+			t.mu.Unlock()
+			close(sock.ended)
+		}()
 		t.mu.Lock()
 		current := t.conn == sock
 		if current {
@@ -994,7 +963,13 @@ func (t *TTS) handleMessage(sock *socket, message serverMessage) {
 				if hasAudio {
 					base = beforeAudioMs
 				}
-				if offset := max(base, current.alignedEndMs); offset > 0 && words[0].StartMs < offset {
+				// Shift chunk-relative timings into the utterance timeline. Cumulative
+				// timings only look smaller than base after trailing silence, whereas
+				// chunk-relative timings restart below the previous word's end.
+				offset := max(base, current.alignedEndMs)
+				chunkRelative := (current.alignedEndMs == 0 && base > 0 && words[0].StartMs < base) ||
+					(current.alignedEndMs > 0 && words[0].StartMs < current.alignedEndMs)
+				if chunkRelative {
 					for i := range words {
 						words[i].StartMs += offset
 						words[i].EndMs += offset
@@ -1011,10 +986,13 @@ func (t *TTS) handleMessage(sock *socket, message serverMessage) {
 }
 
 func alignmentOf(message serverMessage) *alignment {
-	if message.Alignment != nil {
+	if message.Alignment != nil && len(message.Alignment.Chars) > 0 {
 		return message.Alignment
 	}
-	return message.NormalizedAlignment
+	if message.NormalizedAlignment != nil && len(message.NormalizedAlignment.Chars) > 0 {
+		return message.NormalizedAlignment
+	}
+	return nil
 }
 
 // wordsFromAlignment groups character timings into word timings delimited by whitespace.
@@ -1099,9 +1077,9 @@ func (t *TTS) complete(sock *socket, id string) {
 	t.emitter.Send(current.tracker.Complete(ProviderName, t.options.Model, interrupted))
 }
 
-// settleOutstanding reports every utterance still in flight as interrupted. A connection
-// that dies, or a session that is torn down, must not leave work unaccounted for.
-func (t *TTS) settleOutstanding() {
+// settleOutstandingWithin reports every utterance still in flight as interrupted, bounding
+// each send so Close cannot deadlock on a consumer that stopped draining Events.
+func (t *TTS) settleOutstandingWithin(wait time.Duration) {
 	t.mu.Lock()
 	outstanding := make([]*utterance, 0, len(t.active))
 	for _, current := range t.active {
@@ -1111,7 +1089,7 @@ func (t *TTS) settleOutstanding() {
 	t.mu.Unlock()
 
 	for _, current := range outstanding {
-		t.emitter.Send(current.tracker.Complete(ProviderName, t.options.Model, true))
+		_ = t.emitter.SendWithin(current.tracker.Complete(ProviderName, t.options.Model, true), wait)
 	}
 }
 
