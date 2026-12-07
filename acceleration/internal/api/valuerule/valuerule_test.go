@@ -88,6 +88,17 @@ type allChoiceBody struct {
 	Part allChoice `json:"part"`
 }
 
+// notChoice is a value whose schema is a not of variant: a text that is not a variant passes.
+type notChoice struct{}
+
+func (notChoice) Schema(r huma.Registry) *huma.Schema {
+	return &huma.Schema{Not: r.Schema(reflect.TypeFor[variant](), true, "")}
+}
+
+type notChoiceBody struct {
+	Part notChoice `json:"part"`
+}
+
 type probeInput[B any] struct {
 	Body B
 }
@@ -191,6 +202,10 @@ func TestTheRuleReachesAStructHeldByAOneOf(t *testing.T) {
 
 	require.NotEmpty(t, refusals(t, serve[anyChoiceBody](t), `{"part": {"text": "   "}}`), "anyOf")
 	require.NotEmpty(t, refusals(t, serve[allChoiceBody](t), `{"part": {"text": "   "}}`), "allOf")
+
+	notAPI := serve[notChoiceBody](t)
+	require.Empty(t, refusals(t, notAPI, `{"part": {"text": "   "}}`), "blank text does not match the variant, so not is satisfied")
+	require.NotEmpty(t, refusals(t, notAPI, `{"part": {"text": "a"}}`), "a text that matches the variant is refused by not")
 }
 
 func TestTheRuleIsWrittenIntoTheSpec(t *testing.T) {
