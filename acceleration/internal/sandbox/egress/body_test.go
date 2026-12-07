@@ -140,33 +140,45 @@ func (s *ProxySuite) cutOffWith(conn *tls.Conn, c bodyRead, message string) {
 	s.Empty(rest, c.name)
 }
 
-// postedToHost is what the host the proxy forwards to answers to a POST that declares declared bytes of body and sends
-// body, and then half-closes the connection, as a proxy that cuts a body off does.
+// postedToHost is what the host the proxy forwards to answers to a POST of body, and then half-closes the connection,
+// so the body ends early as it does when the proxy cuts it off. A declared of -1 sends body as one chunk of a chunked
+// body and never its last chunk; any other declared is the body's Content-Length.
 func (s *ProxySuite) postedToHost(declared int, body string) string {
 	conn, err := tls.Dial("tcp", s.granted.server.Listener.Addr().String(),
 		&tls.Config{RootCAs: s.upstream, ServerName: "api.github.test"})
 	s.Require().NoError(err)
 	defer conn.Close()
 	s.Require().NoError(conn.SetDeadline(time.Now().Add(5 * time.Second)))
-	_, err = fmt.Fprintf(conn, "POST /o/r.git/git-upload-pack HTTP/1.1\r\nHost: api.github.test\r\nContent-Length: %d\r\n\r\n%s",
-		declared, body)
+	head := "POST /o/r.git/git-upload-pack HTTP/1.1\r\nHost: api.github.test\r\n"
+	if declared < 0 {
+		_, err = fmt.Fprintf(conn, "%sTransfer-Encoding: chunked\r\n\r\n%x\r\n%s\r\n", head, len(body), body)
+	} else {
+		_, err = fmt.Fprintf(conn, "%sContent-Length: %d\r\n\r\n%s", head, declared, body)
+	}
 	s.Require().NoError(err)
 	s.Require().NoError(conn.CloseWrite())
-	// A host that answers nothing closes the connection without a TLS close_notify, and the read ends with an error that
-	// says no more than that.
+	// Only the bytes the host sent count: how the read ends (a clean end or an error) depends on how the host closes
+	// the connection, and the test does not look at it.
 	answer, _ := io.ReadAll(conn)
 	return string(answer)
 }
 
 // TestTheHostGivesNoAnswerToABodyThatEndsEarly: the host the proxy forwards to answers nothing when its request body
-// ends before the declared length, as it does when the proxy cuts the body off and closes the connection. An answer
-// written then can reach Go's transport before the close does, and the sandbox reads that 200 and not the proxy's 408.
+// ends before its end, a sized body short of its length or a chunked one with no last chunk, as it does when the proxy
+// cuts the body off and closes the connection. An answer written then can reach Go's transport before the close does,
+// and the sandbox reads that 200 and not the proxy's 408.
 func (s *ProxySuite) TestTheHostGivesNoAnswerToABodyThatEndsEarly() {
-	s.Empty(s.postedToHost(100, "short"))
+	for _, c := range []struct {
+		name     string
+		declared int
+	}{{"a sized body", 100}, {"a chunked body", -1}} {
+		s.granted.forget()
+		s.Empty(s.postedToHost(c.declared, "short"), c.name)
 
-	requests := s.granted.requests()
-	s.Require().Len(requests, 1, "the host still records the request it got")
-	s.Equal("short", requests[0].Body)
+		requests := s.granted.requests()
+		s.Require().Len(requests, 1, "%s: the host still records the request it got", c.name)
+		s.Equal("short", requests[0].Body, c.name)
+	}
 }
 
 // TestTheHostAnswersABodyThatEndsAtItsLength: a body that arrives whole gets the host's answer, so the host that stays
