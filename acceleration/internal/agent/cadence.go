@@ -416,7 +416,9 @@ func (c *cadence) Speaking(participant stt.Participant, utterance int64) {
 		current.participant = participant
 	}
 	current.glimpsedAt = time.Now()
-	current.glimpsedUtterance = utterance
+	if utterance != 0 {
+		current.glimpsedUtterance = utterance
+	}
 	if current.timer != nil && current.candidateID == "" && utterance != 0 && utterance != current.utterance {
 		c.scheduleLocked(current, c.retry)
 	}

@@ -1254,8 +1254,10 @@ func (s *CadenceSuite) TestQuietClearsPhantomGlimpsedAt() {
 	_, _, active := s.cadence.Active()
 	s.Require().True(active)
 
-	// A newer numbered utterance's glimpse must survive a late echo-only final for utterance 1.
+	// A newer numbered utterance's glimpse (even followed by an unnumbered audio-floor glimpse)
+	// must survive a late echo-only final for utterance 1.
 	s.cadence.Speaking(alice, 2)
+	s.cadence.Speaking(alice, 0)
 	s.cadence.Quiet(alice.ID, 1)
 	_, _, active = s.cadence.Active()
 	s.True(active, "Quiet for an older echo utterance must preserve a newer real glimpse")
