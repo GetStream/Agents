@@ -15,6 +15,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/blob"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -410,6 +411,14 @@ func (s *Service) prepareOne(
 	if err != nil {
 		binding.State = store.VoiceFailed
 		binding.Error, binding.ErrorCode = prepareFailed, errcode.ModelFailed
+		// The code is the code of the error frame for the same failure. This package cannot
+		// import session.FailureCode: the tests of ttsrouter import this package.
+		switch {
+		case policy.Code(err) != "":
+			binding.ErrorCode = policy.Code(err)
+		case errors.Is(err, routing.ErrRequest):
+			binding.ErrorCode = errcode.InvalidRequest
+		}
 		s.logger.Warn("a provider would not take this voice",
 			"voice", voice.ID, "provider", provider, "error", err)
 	} else {

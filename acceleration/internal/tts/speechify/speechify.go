@@ -328,6 +328,10 @@ func (t *TTS) synthesize(
 
 	response, err := t.post(ctx, text, request)
 	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			t.emitter.Send(synthesis.Complete(ProviderName, t.options.Model, true))
+			return
+		}
 		t.fail(synthesis, err, "request")
 		return
 	}
@@ -408,7 +412,12 @@ func (t *TTS) post(ctx context.Context, text string, request tts.Request) (*http
 	httpRequest.Header.Set("Accept", "audio/pcm")
 	httpRequest.Header.Set("Speechify-Caller", caller)
 
-	return t.client.Do(httpRequest)
+	response, err := t.client.Do(httpRequest)
+	// A request that the router cancelled or that ran out of time is not Speechify's failure.
+	if err != nil && ctx.Err() == nil {
+		return nil, providerfailure.Wrap(err)
+	}
+	return response, err
 }
 
 // voiceFor lets a request override the session's voice, which Speechify allows because

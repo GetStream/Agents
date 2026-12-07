@@ -17,8 +17,8 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
@@ -602,16 +602,13 @@ func inlineResult(ctx context.Context, job store.Recording, provider, model stri
 
 // recordingReason returns the text and the code that a failed job gives its caller. It returns
 // the refusal when the caller can correct it (an unknown voice, target or region). Otherwise it
-// returns store.RecordingFailure. A refusal for money gives its own code, so the customer can
-// add credit.
+// returns store.RecordingFailure. The code is the code of the error frame for the same failure.
+// The batch adapters mark the failures of a vendor, so these are model_failed.
 func recordingReason(failure error) (reason, code string) {
 	if errors.Is(failure, routing.ErrRequest) {
 		return store.SafeLogText(failure.Error()), errcode.InvalidRequest
 	}
-	if code := policy.Code(failure); code != "" {
-		return store.RecordingFailure, code
-	}
-	return store.RecordingFailure, errcode.ModelFailed
+	return store.RecordingFailure, session.FailureCode(failure)
 }
 
 // registerRecordings declares the operations served in recordings.go.

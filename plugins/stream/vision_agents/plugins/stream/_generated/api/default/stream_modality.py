@@ -137,12 +137,12 @@ def sync_detailed(
     listener heard. What the routed model cannot do is refused with an `error` frame rather than
     dropped. All four report failures as `error` frames and end with `closed`. Every `error` frame
     contains `error` (the message), `code`, `error_type` and `doc_url`, as an HTTP request is refused. A
-    failed model is `model_failed` (`unavailable`). Any other failure of the router is `internal_error`
-    (`internal`). A refusal about money is `account_suspended` (`permission`) for any model. It is
-    `insufficient_credits`, `system_limit_reached` or `spend_limit_reached` (`payment_required`) for a
-    model that costs money. The router still serves a model that costs nothing. After a refusal about
-    money, the socket closes with 1008. A socket that closes on a failure sends the code of the failure
-    as the close reason.
+    failed model is `model_failed` (`unavailable`). A failed database or network is `unavailable`
+    (`unavailable`). Any other failure of the router is `internal_error` (`internal`). A refusal about
+    money is `account_suspended` (`permission`) for any model. It is `insufficient_credits`,
+    `system_limit_reached` or `spend_limit_reached` (`payment_required`) for a model that costs money.
+    The router still serves a model that costs nothing. After a refusal about money, the socket closes
+    with 1008. A socket that closes on a failure sends the code of the failure as the close reason.
     A server-side caller is told what each unit cost and when its organization's credit runs low; an end
     user's device is told neither. A settled `transcript`, a `synthesis_complete` and a `complete` carry
     `cost_micros`, what that turn, utterance or response cost in millionths of a dollar. What is
@@ -252,12 +252,12 @@ def sync(
     listener heard. What the routed model cannot do is refused with an `error` frame rather than
     dropped. All four report failures as `error` frames and end with `closed`. Every `error` frame
     contains `error` (the message), `code`, `error_type` and `doc_url`, as an HTTP request is refused. A
-    failed model is `model_failed` (`unavailable`). Any other failure of the router is `internal_error`
-    (`internal`). A refusal about money is `account_suspended` (`permission`) for any model. It is
-    `insufficient_credits`, `system_limit_reached` or `spend_limit_reached` (`payment_required`) for a
-    model that costs money. The router still serves a model that costs nothing. After a refusal about
-    money, the socket closes with 1008. A socket that closes on a failure sends the code of the failure
-    as the close reason.
+    failed model is `model_failed` (`unavailable`). A failed database or network is `unavailable`
+    (`unavailable`). Any other failure of the router is `internal_error` (`internal`). A refusal about
+    money is `account_suspended` (`permission`) for any model. It is `insufficient_credits`,
+    `system_limit_reached` or `spend_limit_reached` (`payment_required`) for a model that costs money.
+    The router still serves a model that costs nothing. After a refusal about money, the socket closes
+    with 1008. A socket that closes on a failure sends the code of the failure as the close reason.
     A server-side caller is told what each unit cost and when its organization's credit runs low; an end
     user's device is told neither. A settled `transcript`, a `synthesis_complete` and a `complete` carry
     `cost_micros`, what that turn, utterance or response cost in millionths of a dollar. What is
@@ -362,12 +362,12 @@ async def asyncio_detailed(
     listener heard. What the routed model cannot do is refused with an `error` frame rather than
     dropped. All four report failures as `error` frames and end with `closed`. Every `error` frame
     contains `error` (the message), `code`, `error_type` and `doc_url`, as an HTTP request is refused. A
-    failed model is `model_failed` (`unavailable`). Any other failure of the router is `internal_error`
-    (`internal`). A refusal about money is `account_suspended` (`permission`) for any model. It is
-    `insufficient_credits`, `system_limit_reached` or `spend_limit_reached` (`payment_required`) for a
-    model that costs money. The router still serves a model that costs nothing. After a refusal about
-    money, the socket closes with 1008. A socket that closes on a failure sends the code of the failure
-    as the close reason.
+    failed model is `model_failed` (`unavailable`). A failed database or network is `unavailable`
+    (`unavailable`). Any other failure of the router is `internal_error` (`internal`). A refusal about
+    money is `account_suspended` (`permission`) for any model. It is `insufficient_credits`,
+    `system_limit_reached` or `spend_limit_reached` (`payment_required`) for a model that costs money.
+    The router still serves a model that costs nothing. After a refusal about money, the socket closes
+    with 1008. A socket that closes on a failure sends the code of the failure as the close reason.
     A server-side caller is told what each unit cost and when its organization's credit runs low; an end
     user's device is told neither. A settled `transcript`, a `synthesis_complete` and a `complete` carry
     `cost_micros`, what that turn, utterance or response cost in millionths of a dollar. What is
@@ -475,12 +475,12 @@ async def asyncio(
     listener heard. What the routed model cannot do is refused with an `error` frame rather than
     dropped. All four report failures as `error` frames and end with `closed`. Every `error` frame
     contains `error` (the message), `code`, `error_type` and `doc_url`, as an HTTP request is refused. A
-    failed model is `model_failed` (`unavailable`). Any other failure of the router is `internal_error`
-    (`internal`). A refusal about money is `account_suspended` (`permission`) for any model. It is
-    `insufficient_credits`, `system_limit_reached` or `spend_limit_reached` (`payment_required`) for a
-    model that costs money. The router still serves a model that costs nothing. After a refusal about
-    money, the socket closes with 1008. A socket that closes on a failure sends the code of the failure
-    as the close reason.
+    failed model is `model_failed` (`unavailable`). A failed database or network is `unavailable`
+    (`unavailable`). Any other failure of the router is `internal_error` (`internal`). A refusal about
+    money is `account_suspended` (`permission`) for any model. It is `insufficient_credits`,
+    `system_limit_reached` or `spend_limit_reached` (`payment_required`) for a model that costs money.
+    The router still serves a model that costs nothing. After a refusal about money, the socket closes
+    with 1008. A socket that closes on a failure sends the code of the failure as the close reason.
     A server-side caller is told what each unit cost and when its organization's credit runs low; an end
     user's device is told neither. A settled `transcript`, a `synthesis_complete` and a `complete` carry
     `cost_micros`, what that turn, utterance or response cost in millionths of a dollar. What is

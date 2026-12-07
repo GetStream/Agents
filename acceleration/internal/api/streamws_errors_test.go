@@ -154,10 +154,10 @@ func TestAStreamSocketThatFailsOnTheNetworkSaysNothingOfIt(t *testing.T) {
 
 	sent, closed := failedAndEnded(t, failure)
 
-	require.Equal(t, `{"code":"model_failed","doc_url":"https://getstream.io/agents/docs/api/errors/#model_failed",`+
+	require.Equal(t, `{"code":"unavailable","doc_url":"https://getstream.io/agents/docs/api/errors/#unavailable",`+
 		`"error":"something went wrong","error_type":"unavailable","type":"error"}`+"\n", sent)
 	require.Equal(t, websocket.CloseInternalServerErr, closed.Code)
-	require.Equal(t, "model_failed", closed.Text)
+	require.Equal(t, "unavailable", closed.Text)
 	for socket, sent := range errorFrames(t, failure) {
 		t.Run(socket, func(t *testing.T) {
 			require.NotContains(t, sent, "vendor.invalid")

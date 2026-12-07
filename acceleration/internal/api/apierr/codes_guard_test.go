@@ -29,6 +29,16 @@ var codesElsewhere = map[codeSource]string{
 	{"api/scheduled_tasks.go", "failure.Code"}: "a scheduling.Error has its code from internal/scheduling. Those codes stay in that package",
 }
 
+// codeArguments are the methods that store the code of an error, with the index of the code
+// argument. The key is the method after the name of its repository, or the method alone.
+var codeArguments = map[string]int{
+	"KnowledgeDocuments.Fail": 5, "Recordings.Finish": 7, "Responses.Finish": 5, "endTurn": 3, "Responded": 4,
+}
+
+// codedFailures are the types of a failure with a reason and a code, in the packages that
+// store the code.
+var codedFailures = []string{"told", "unreadable"}
+
 // codeUse is one failure in the router source that names a code.
 type codeUse struct {
 	position string
@@ -375,14 +385,46 @@ func (s *APIErrSuite) codeUses() []codeUse {
 				})
 			}
 		}
+		// returned finds each code that a function returns as its result named code. A function
+		// literal in the body is a different function.
+		returned := func(signature *ast.FuncType, body *ast.BlockStmt) {
+			if signature.Results == nil {
+				return
+			}
+			at, count := -1, 0
+			for _, result := range signature.Results.List {
+				for _, name := range result.Names {
+					if name.Name == "code" {
+						at = count
+					}
+					count++
+				}
+			}
+			if at < 0 {
+				return
+			}
+			ast.Inspect(body, func(node ast.Node) bool {
+				switch node := node.(type) {
+				case *ast.FuncLit:
+					return false
+				case *ast.ReturnStmt:
+					if len(node.Results) == count {
+						stored(node.Pos(), node.Results[at])
+					}
+				}
+				return true
+			})
+		}
 		ast.Inspect(file, func(node ast.Node) bool {
 			switch node := node.(type) {
 			case *ast.FuncDecl:
 				if node.Body != nil {
 					assignments(node.Body)
+					returned(node.Type, node.Body)
 				}
 			case *ast.FuncLit:
 				assignments(node.Body)
+				returned(node.Type, node.Body)
 			case *ast.AssignStmt:
 				if len(node.Lhs) == len(node.Rhs) {
 					for i, target := range node.Lhs {
@@ -395,6 +437,11 @@ func (s *APIErrSuite) codeUses() []codeUse {
 				if codeExpr := field(node, "ErrorCode"); codeExpr != nil {
 					stored(node.Pos(), codeExpr)
 				}
+				if name, ok := node.Type.(*ast.Ident); ok && slices.Contains(codedFailures, name.Name) {
+					if codeExpr := field(node, "code"); codeExpr != nil {
+						stored(node.Pos(), codeExpr)
+					}
+				}
 				if !isAPIError(in, node.Type) {
 					return true
 				}
@@ -405,6 +452,30 @@ func (s *APIErrSuite) codeUses() []codeUse {
 				kind, _ := typeOf(in, node)
 				use(node.Pos(), kind, codeExpr)
 			case *ast.CallExpr:
+				if method, ok := node.Fun.(*ast.SelectorExpr); ok {
+					key := method.Sel.Name
+					if repository, ok := method.X.(*ast.SelectorExpr); ok {
+						if _, known := codeArguments[repository.Sel.Name+"."+key]; known {
+							key = repository.Sel.Name + "." + key
+						}
+					}
+					if at, ok := codeArguments[key]; ok && at < len(node.Args) {
+						stored(node.Pos(), node.Args[at])
+					}
+					// A bun update that sets error_code. In a CASE, the value after THEN or ELSE is a
+					// code, and the other values are conditions. Otherwise each value is a code.
+					if key == "Set" && len(node.Args) > 1 {
+						if sql, _, resolved := resolve(in, node.Args[0]); resolved && strings.HasPrefix(sql, "error_code =") {
+							before := strings.Split(sql, "?")
+							for i, codeExpr := range node.Args[1:] {
+								said := strings.TrimSpace(before[min(i, len(before)-1)])
+								if !strings.Contains(sql, "CASE") || strings.HasSuffix(said, "THEN") || strings.HasSuffix(said, "ELSE") {
+									stored(node.Pos(), codeExpr)
+								}
+							}
+						}
+					}
+				}
 				dir, name, ok := member(in, node.Fun)
 				if !ok || dir != apierrDir || name != "PaymentRequired" || len(node.Args) == 0 {
 					return true

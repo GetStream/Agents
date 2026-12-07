@@ -425,6 +425,9 @@ func (s *Service) ProcessIndex(ctx context.Context, payload urlstasks.IndexURL) 
 	// Checked again at each read: a name public when the page was added can resolve to a
 	// private address since, and a row stored before the check existed never passed it.
 	err = s.publicURL(ctx, page.URL)
+	if err != nil {
+		err = fmt.Errorf("%w: %w", errUnreachable, err)
+	}
 	if err == nil {
 		err = owned.Admit(ctx)
 	}
@@ -526,6 +529,10 @@ func (r refused) Unwrap() []error { return []error{r.err, ErrRefused} }
 // errEmpty is a page read whole with no text on it.
 var errEmpty = errors.New("urls: there is nothing to read at the page")
 
+// errUnreachable is a page whose URL the check refused when the router read it. The text does
+// not tell the address or the reason, because these tell what a name resolves to in the router.
+var errUnreachable = errors.New("urls: could not reach the page")
+
 // spendRefusals are the refusals of an admission that are the customer's own to read and to
 // fix. A spend check that could not be made is the router's, and reads as any other error.
 var spendRefusals = []error{
@@ -534,11 +541,15 @@ var spendRefusals = []error{
 
 // reason returns the text and the code of a failed read for the row. An answer of a crawler or
 // a store contains hosts and bodies, so reason returns only the texts that this package or a
-// spend refusal wrote. The router reads the page again at its next refresh after any other
-// failure.
+// spend refusal wrote. After any other failure, the router tries again. After the last try, it
+// reads the page again at the next refresh. When refresh_hours is 0, it does not read the page
+// again.
 func reason(err error) (text, code string) {
 	if errors.Is(err, errEmpty) {
 		return errEmpty.Error(), errcode.DocumentUnreadable
+	}
+	if errors.Is(err, errUnreachable) {
+		return errUnreachable.Error(), errcode.InvalidRequest
 	}
 	for _, refusal := range spendRefusals {
 		if errors.Is(err, refusal) {

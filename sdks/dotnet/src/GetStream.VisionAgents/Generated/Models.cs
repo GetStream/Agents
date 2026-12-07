@@ -9106,7 +9106,7 @@ namespace GetStream.VisionAgents.Models
         public string? Error { get; set; } = default!;
 
         /// <summary>
-        /// The code of the error. A caller can use it to select an action. It is a code of the error envelope, for example document_unreadable, insufficient_credits or unavailable. unavailable means that the router could not read the page. The router reads it again at the next refresh. The field is absent when error is absent. An older page can have error and no error_code.
+        /// The code of the error. A caller can use it to select an action. It is a code of the error envelope, for example document_unreadable, insufficient_credits, invalid_request or unavailable. invalid_request means that the router cannot reach the URL of the page. unavailable means that the router could not read the page. The router tries again. After the last try, the router reads the page again at the next refresh. When refresh_hours is 0, it does not read the page again. The field is absent when error is absent. An older page can have error and no error_code.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("error_code")]
         public string? ErrorCode { get; set; } = default!;
@@ -18905,7 +18905,7 @@ namespace GetStream.VisionAgents.Models
         public string? Error { get; set; } = default!;
 
         /// <summary>
-        /// The code of the error. A caller can use it to select an action. The code is model_failed. The field is absent when error is absent. An older binding can have error and no error_code.
+        /// The code of the error. A caller can use it to select an action. It is a code of the error envelope, for example model_failed or insufficient_credits. The field is absent when error is absent. An older binding can have error and no error_code.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("error_code")]
         public string? ErrorCode { get; set; } = default!;

@@ -1,10 +1,13 @@
 package api
 
 import (
+	"context"
 	"crypto/rand"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"strconv"
 	"testing"
 	"time"
@@ -17,6 +20,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/providerfailure"
@@ -580,6 +584,44 @@ func TestAnErrorFrameForATurnStoppedForMoneyNamesTheMoneyCode(t *testing.T) {
 	require.JSONEq(t, `"insufficient_credits"`, string(mustField(t, raw, "code")))
 	require.JSONEq(t, `"payment_required"`, string(mustField(t, raw, "error_type")))
 	require.JSONEq(t, `"https://getstream.io/agents/docs/api/errors/#insufficient_credits"`, string(mustField(t, raw, "doc_url")))
+}
+
+// Defect: a failed turn stores a code that is not the code of the error frame for the same
+// failure, so a client that reads the turn later is told a different thing.
+func TestAFailedTurnStoresTheCodeOfItsErrorFrame(t *testing.T) {
+	for name, failure := range map[string]struct {
+		err  error
+		code string
+	}{
+		"screen unchecked": {fmt.Errorf("%w: %w: %w", policy.ErrPromptInjection, policy.ErrScreenUnchecked, policy.ErrScreenUnavailable),
+			errcode.PromptInjectionUnchecked},
+		"correctable tool call":    {harness.Correctable(errors.New("lookup: no order with ID \"o_1\"")), errcode.InvalidRequest},
+		"money":                    {policy.Refusal(errcode.InsufficientCredits, false), errcode.InsufficientCredits},
+		"customer key unavailable": {routing.ErrCustomerKeyUnavailable, errcode.Unavailable},
+		"call unchecked":           {store.ErrCallUnchecked, errcode.Unavailable},
+		"tool not configured":      {session.ErrToolNotConfigured, errcode.ToolNotConfigured},
+		"no memory":                {session.ErrNoMemory, errcode.NotConfigured},
+		"session not configured":   {session.ErrNotConfigured, errcode.NotConfigured},
+		"conversation not yours":   {conversation.ErrNotYours, errcode.NotFound},
+		"conversation open":        {conversation.ErrAlreadyOpen, errcode.Conflict},
+		"no video":                 {agent.ErrNoVideo, errcode.InvalidRequest},
+		"unkept":                   {session.ErrNoStreamKeys, errcode.NotConfigured},
+		"caller mistake":           {routing.Refused(errors.New("routing: down/news does not take category")), errcode.InvalidRequest},
+		"prompt injection":         {injection, errcode.PromptInjection},
+		"screen images":            {fmt.Errorf("%w: %w", policy.ErrPromptInjection, policy.ErrScreenImages), errcode.PromptInjection},
+		"model":                    {&llm.ProviderFailure{Err: errors.New("gemini: http 503"), Transient: true}, errcode.ModelFailed},
+		"speech provider":          {providerfailure.Wrap(errors.New("deepgram: NET-0001")), errcode.ModelFailed},
+		"vendors":                  {routing.ErrVendorsFailed, errcode.ModelFailed},
+		"deadline":                 {context.DeadlineExceeded, errcode.ModelFailed},
+		"network":                  {&net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}, errcode.Unavailable},
+		"database":                 {fmt.Errorf("store: save turn: %w", driver.ErrBadConn), errcode.Unavailable},
+		"other":                    {errors.New("agent: a broken invariant"), errcode.InternalError},
+	} {
+		turn := agent.Error{Err: fmt.Errorf("agent: %w", failure.err), Context: "llm"}
+
+		require.Equal(t, failure.code, socketFailure(turn.Err).Code, name)
+		require.Equal(t, failure.code, session.FailureCode(turn.Err), name)
+	}
 }
 
 func TestEveryErrorFrameCarriesACodeATypeAndADocURL(t *testing.T) {

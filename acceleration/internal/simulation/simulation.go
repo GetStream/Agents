@@ -664,10 +664,10 @@ var errNoAnswer = &told{reason: "simulation: the agent did not answer", code: er
 // failed logs why a conversation stopped. It returns the reason and the code for the case. It
 // returns only the reason of a told error, because any other error can contain the answer of a
 // model vendor, a host or a query. A refusal for money gives its own code, so the customer can
-// add credit.
+// add credit. Any other error that is not told has the code of its error frame.
 func (r *Runner) failed(kase store.SimulationCase, step string, err error) (reason, code string) {
 	r.logger.Warn("a simulated conversation stopped", "case", kase.ID, "step", step, "error", store.SafeLogText(err.Error()))
-	reason, code = "simulation: could not "+step, errcode.InternalError
+	reason, code = "simulation: could not "+step, session.FailureCode(err)
 	if told, ok := errors.AsType[*told](err); ok {
 		reason, code = told.reason, told.code
 	}

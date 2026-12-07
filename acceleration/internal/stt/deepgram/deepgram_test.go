@@ -2,6 +2,8 @@ package deepgram
 
 import (
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	msginterfaces "github.com/deepgram/deepgram-go-sdk/v3/pkg/api/listen/v2/websocket/interfaces"
@@ -521,4 +523,20 @@ func (s *DeepgramSuite) TestUnexpectedCloseEmitsUncleanDisconnectAndResetsTurnIn
 
 func (s *DeepgramSuite) TestSatisfiesSTTInterface() {
 	var _ stt.STT = s.newSTT(Options{})
+}
+
+// Defect: a failed transcription job says that the router failed when Deepgram refused the audio.
+func (s *DeepgramSuite) TestARefusalOfTheBatchEndpointIsAFailureOfTheVendor() {
+	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"err_code":"INTERNAL"}`))
+	}))
+	defer refusing.Close()
+	prerecorded, err := NewPrerecorded(PrerecordedOptions{APIKey: "test-key", BaseURL: refusing.URL})
+	s.Require().NoError(err)
+
+	_, err = prerecorded.Transcribe(s.T().Context(), stt.Recording{Audio: []byte("RIFF\x00\x00\x00\x00WAVE")})
+
+	_, vendor := errors.AsType[*providerfailure.Error](err)
+	s.True(vendor, "the error is %v", err)
 }

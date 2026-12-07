@@ -706,7 +706,8 @@ func (s *URLsSuite) TestAPageThatIsNotPublicIsRefusedAndNotStored() {
 }
 
 // A page is checked again when it is read, so one stored before the check, or whose name has
-// since moved to a private address, fails without the crawler being asked.
+// since moved to a private address, fails without the crawler being asked. Defect: the page
+// said unavailable, so the caller waited for a read that can never succeed.
 func (s *URLsSuite) TestAStoredPageThatIsNotPublicIsNeverRead() {
 	page := store.KnowledgeURL{CustomerID: "acme", Namespace: "docs",
 		URL: "http://169.254.169.254/latest/meta-data/", State: store.KnowledgeURLPending}
@@ -715,7 +716,8 @@ func (s *URLsSuite) TestAStoredPageThatIsNotPublicIsNeverRead() {
 	read := s.reindexed(page)
 
 	s.Equal(store.KnowledgeURLFailed, read.State)
-	s.Equal("urls: the page could not be read", read.Error)
+	s.Equal("urls: could not reach the page", read.Error, "the text does not say the address or why it was refused")
+	s.Equal(errcode.InvalidRequest, read.ErrorCode)
 	s.Zero(s.readsMade(), "the crawler was never asked for it")
 	s.Empty(s.base.ids())
 }

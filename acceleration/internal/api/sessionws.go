@@ -1299,9 +1299,10 @@ func errorText(err error) string {
 // the caller can correct (harness.ErrCorrectable) have their own words. A refusal that the
 // caller can correct (refusedRequest, or a non-internal APIError in err) has its own code. A
 // turn that the prompt injection screen refused gets the fixed words of the screen, without the
-// harms that it found, as the turn stores them. A failed model or vendor is model_failed, and
-// any other failure is only that something went wrong. The redactor of the requests table
-// redacts the message at its whole length, because a refusal can contain a credential that the
+// harms that it found, as the turn stores them. A failed model or vendor is model_failed. A
+// failed database or network is unavailable. Any other failure is only that something went
+// wrong. session.FailureCode gives the same code for a stored failure. The redactor of the
+// requests table redacts the message at its whole length, because a refusal can contain a credential that the
 // caller sent. A refusal that contains what the caller sent thus stays whole. The agent log line, the socket access line or the request row of a router
 // records the failure itself.
 func socketFailure(err error) APIError {
@@ -1322,8 +1323,10 @@ func socketFailure(err error) APIError {
 		failure = APIError{Type: ErrorTypeInvalidRequest, Code: codePromptInjection, Message: policy.ErrScreenImages.Error()}
 	case errors.Is(err, policy.ErrPromptInjection):
 		failure = APIError{Type: ErrorTypeInvalidRequest, Code: codePromptInjection, Message: policy.ErrPromptInjection.Error()}
-	case session.DependencyFailed(err):
+	case session.VendorFailed(err):
 		failure = APIError{Type: ErrorTypeUnavailable, Code: codeModelFailed, Message: somethingWentWrong}
+	case session.DependencyFailed(err):
+		failure = unavailable(somethingWentWrong)
 	}
 	failure.Message = store.RedactLogText(failure.Message)
 	return failure

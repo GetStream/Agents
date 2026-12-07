@@ -7630,7 +7630,7 @@ type KnowledgeUrl struct {
 	// Error Why the last read failed. Empty otherwise.
 	Error *string `json:"error,omitempty"`
 
-	// ErrorCode The code of the error. A caller can use it to select an action. It is a code of the error envelope, for example document_unreadable, insufficient_credits or unavailable. unavailable means that the router could not read the page. The router reads it again at the next refresh. The field is absent when error is absent. An older page can have error and no error_code.
+	// ErrorCode The code of the error. A caller can use it to select an action. It is a code of the error envelope, for example document_unreadable, insufficient_credits, invalid_request or unavailable. invalid_request means that the router cannot reach the URL of the page. unavailable means that the router could not read the page. The router tries again. After the last try, the router reads the page again at the next refresh. When refresh_hours is 0, it does not read the page again. The field is absent when error is absent. An older page can have error and no error_code.
 	ErrorCode *string `json:"error_code,omitempty"`
 	Id        string  `json:"id"`
 
@@ -11963,7 +11963,7 @@ type VoiceBinding struct {
 	// Error Why the provider would not take the recordings, when it would not.
 	Error *string `json:"error,omitempty"`
 
-	// ErrorCode The code of the error. A caller can use it to select an action. The code is model_failed. The field is absent when error is absent. An older binding can have error and no error_code.
+	// ErrorCode The code of the error. A caller can use it to select an action. It is a code of the error envelope, for example model_failed or insufficient_credits. The field is absent when error is absent. An older binding can have error and no error_code.
 	ErrorCode *string `json:"error_code,omitempty"`
 
 	// ExternalId What this provider calls the voice.

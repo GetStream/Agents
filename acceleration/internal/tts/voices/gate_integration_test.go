@@ -19,6 +19,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/blob"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy/policytest"
@@ -250,6 +251,25 @@ func (s *GateSuite) TestACloneThatCostsMoneyNeedsCredit() {
 	s.Empty(s.asked["elevenlabs"])
 	s.Require().NoError(s.prepare(), "the vendor that clones for free has it")
 	s.Equal([]string{"fish"}, s.ready())
+}
+
+// Defect: a clone that the reservation refused for money is stored as model_failed, so the
+// customer does not know that it must add credit.
+func (s *GateSuite) TestACloneRefusedForMoneyKeepsTheMoneyCode() {
+	s.pricedClone("elevenlabs")
+	s.pricedClone("fish")
+	// Enough credit for the first clone only: the second is refused when it reserves.
+	s.own(1_000_000)
+
+	s.Require().NoError(s.prepare())
+
+	bindings, err := s.service.Bindings(s.ctx, s.voice.ID)
+	s.Require().NoError(err)
+	codes := map[string]string{}
+	for _, binding := range bindings {
+		codes[binding.Provider] = binding.ErrorCode
+	}
+	s.Equal(map[string]string{"elevenlabs": "", "fish": errcode.InsufficientCredits}, codes)
 }
 
 // spokenAt prices the model a preview speaks with as entry, or not at all.

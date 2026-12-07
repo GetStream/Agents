@@ -499,6 +499,29 @@ func (s *SimulationSuite) TestAnAgentThatDidNotAnswerForMoneySaysSoWithTheMoneyC
 	s.Equal(errcode.InsufficientCredits, kase.ErrorCode)
 }
 
+// Defect: a case whose judge or agent model failed is stored as a failure of the router.
+func (s *SimulationSuite) TestACaseWhoseModelFailedIsModelFailed() {
+	runner := &Runner{logger: slog.New(slog.DiscardHandler)}
+	failed := &llm.ProviderFailure{Err: errors.New(`openai: http 503: {"error":"upstream 10.0.3.7:443 reset"}`), Transient: true}
+
+	kase := runner.errored(store.SimulationCase{ID: "case-1"}, "get a ruling", fmt.Errorf("simulation: judge: %w", failed))
+
+	s.Equal("simulation: could not get a ruling", kase.Error)
+	s.Equal(errcode.ModelFailed, kase.ErrorCode)
+}
+
+// Defect: a case whose request routing refused is stored as a failure of the router, so the
+// customer does not know that the agent config must change.
+func (s *SimulationSuite) TestACaseThatRoutingRefusedIsInvalidRequest() {
+	runner := &Runner{logger: slog.New(slog.DiscardHandler)}
+
+	kase := runner.errored(store.SimulationCase{ID: "case-1"}, "start the caller",
+		fmt.Errorf("simulation: %w", routing.Refused(errors.New("routing: down/news does not take category"))))
+
+	s.Equal("simulation: could not start the caller", kase.Error)
+	s.Equal(errcode.InvalidRequest, kase.ErrorCode)
+}
+
 func (s *SimulationSuite) TestACaseThatErroredForAReasonOfOursSaysIt() {
 	_, err := s.ruledBy(&llmtest.Thinker{Thinks: judgeTokens + llm.ThinkingRoom - len(ruling) + 20, Answer: ruling})
 	s.Require().Error(err)

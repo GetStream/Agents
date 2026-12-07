@@ -25,8 +25,9 @@ class VoiceBinding:
         synced_at (datetime.datetime | Unset): When this provider last came back with a voice that can be spoken in,
             absent until one does. It is not updated_at, which moves again when a binding goes back to pending.
         updated_at (datetime.datetime | Unset):
-        error_code (str | Unset): The code of the error. A caller can use it to select an action. The code is
-            model_failed. The field is absent when error is absent. An older binding can have error and no error_code.
+        error_code (str | Unset): The code of the error. A caller can use it to select an action. It is a code of the
+            error envelope, for example model_failed or insufficient_credits. The field is absent when error is absent. An
+            older binding can have error and no error_code.
     """
 
     provider: str

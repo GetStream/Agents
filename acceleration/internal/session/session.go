@@ -27,7 +27,6 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	persistent "github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/guardrail"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
@@ -2576,27 +2575,22 @@ func (s *Session) abandonTurns() {
 // the prompt injection screen refused, with every reply that continued it, is closed as
 // refused, so what it asked is never replayed to a model; the others failed with it.
 // Callers read the reason back, so it names the part that failed and never the cause's text,
-// which whoever reported it logged. The error frame of the same failure has the same code.
+// which whoever reported it logged. FailureCode gives the code, so the error frame of the same
+// failure has the same code.
 func (s *Session) failTurns(where string, cause error, refusedTurn string) {
 	reason := "the turn failed"
 	if where != "" {
 		reason = where + " failed"
 	}
-	code := errcode.InternalError
 	switch {
 	case errors.Is(cause, policy.ErrScreenUnchecked):
-		reason, code = policy.ErrScreenUnchecked.Error(), errcode.PromptInjectionUnchecked
+		reason = policy.ErrScreenUnchecked.Error()
 	case errors.Is(cause, policy.ErrScreenImages):
-		reason, code = policy.ErrScreenImages.Error(), errcode.PromptInjection
+		reason = policy.ErrScreenImages.Error()
 	case errors.Is(cause, policy.ErrPromptInjection):
-		reason, code = policy.ErrPromptInjection.Error(), errcode.PromptInjection
-	case policy.Code(cause) != "":
-		code = policy.Code(cause)
-	case CallerMistake(cause):
-		code = errcode.InvalidRequest
-	case DependencyFailed(cause):
-		code = errcode.ModelFailed
+		reason = policy.ErrPromptInjection.Error()
 	}
+	code := FailureCode(cause)
 
 	s.turnsMu.Lock()
 	refused := s.turns[refusedTurn]

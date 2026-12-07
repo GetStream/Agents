@@ -73,7 +73,8 @@ func documentHandWritten(api huma.API) {
 			"`models_changed`, `error` and `left`.\n" +
 			"Every `error` frame contains `error` (the message), `code`, `error_type` and `doc_url`. " +
 			"They have the values of the HTTP answer to the same failure. A failed model is " +
-			"`model_failed`. Any other failure of the router is `internal_error`. " +
+			"`model_failed`. A failed database or network is `unavailable`. " +
+			"Any other failure of the router is `internal_error`. " +
 			"An `error` frame for a turn the prompt injection screen refused carries `code` " +
 			"`prompt_injection`, and the turn's `responded` has empty text: what streamed before " +
 			"the verdict is not the answer.\n" +
@@ -411,7 +412,8 @@ func documentHandWritten(api huma.API) {
 			"model cannot do is refused with an `error` frame rather than dropped. All four report " +
 			"failures as `error` frames and end with `closed`. Every `error` frame contains `error` " +
 			"(the message), `code`, `error_type` and `doc_url`, as an HTTP request is refused. A " +
-			"failed model is `model_failed` (`unavailable`). Any other failure of the router is " +
+			"failed model is `model_failed` (`unavailable`). A failed database or network is " +
+			"`unavailable` (`unavailable`). Any other failure of the router is " +
 			"`internal_error` (`internal`). A refusal about money is `account_suspended` " +
 			"(`permission`) for any model. It is `insufficient_credits`, `system_limit_reached` or " +
 			"`spend_limit_reached` (`payment_required`) for a model that costs money. The router " +

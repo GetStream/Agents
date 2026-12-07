@@ -339,6 +339,10 @@ func (t *TTS) synthesize(
 
 	response, err := t.post(ctx, text, request)
 	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			t.emitter.Send(synthesis.Complete(ProviderName, t.options.Model, true))
+			return
+		}
 		t.fail(synthesis, err, "request")
 		return
 	}
@@ -419,7 +423,12 @@ func (t *TTS) post(ctx context.Context, text string, request tts.Request) (*http
 	// The model is selected by header rather than in the body.
 	httpRequest.Header.Set("model", t.options.Model)
 
-	return t.client.Do(httpRequest)
+	response, err := t.client.Do(httpRequest)
+	// A request that the router cancelled or that ran out of time is not Fish's failure.
+	if err != nil && ctx.Err() == nil {
+		return nil, providerfailure.Wrap(err)
+	}
+	return response, err
 }
 
 // voiceFor lets a request override the session's voice, which Fish allows because each
