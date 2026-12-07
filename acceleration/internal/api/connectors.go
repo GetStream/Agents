@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"mime"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -459,7 +461,8 @@ func (s *Server) createConnector(ctx context.Context, request *createConnectorRe
 // latest revision when its credentials are saved again, so a URL that is no MCP server would
 // drop the connector's tools from every session that moves. No credential is sent:
 // a server that answers 401 or 403 asks for one, which is an MCP server's answer to a request
-// without it (MCP 2025-11-25 «Authorization»), so it is taken. A first revision and a revision
+// without it (MCP 2025-11-25 «Authorization»), so it is taken, and so is one whose answer to
+// initialize is an MCP server's whatever came after (mcpAnswer). A first revision and a revision
 // that keeps the endpoint are not tried, so a sync that changes nothing reaches no server.
 func (s *Server) tryNewEndpoint(ctx context.Context, customerID string, manifest core.Manifest) error {
 	endpoint := manifest.Endpoints[core.SourceKindMCP]
@@ -486,10 +489,11 @@ func (s *Server) tryNewEndpoint(ctx context.Context, customerID string, manifest
 		return err
 	}
 	client := s.connectorTransports.Anonymous()
-	answered := &lastAnswer{base: client.Transport}
+	mcpAnswered := &mcpAnswer{base: client.Transport}
+	answered := &lastAnswer{base: mcpAnswered}
 	client.Transport = answered
 	_, err = source.Discover(ctx, core.ResolvedBinding{Manifest: resolved, HTTP: client})
-	if err == nil || answered.status() == http.StatusUnauthorized || answered.status() == http.StatusForbidden {
+	if err == nil || mcpAnswered.answered() || answered.status() == http.StatusUnauthorized || answered.status() == http.StatusForbidden {
 		return nil
 	}
 	// The cause names hosts and addresses, and goes only to the log: one answer for every
@@ -498,6 +502,40 @@ func (s *Server) tryNewEndpoint(ctx context.Context, customerID string, manifest
 	return invalidRequest(fmt.Sprintf("endpoint %q did not answer as an MCP server, so %s was not changed: "+
 		"check the URL", quote.Value(endpoint), manifest.ID)).
 		Because("a custom connector's new endpoint did not answer as an MCP server")
+}
+
+// mcpAnswer notes whether any answer is one an MCP server gives: a 2xx whose Content-Type is
+// application/json or text/event-stream, which a Streamable HTTP server must use (MCP
+// 2025-11-25, Transports, «Sending Messages to the Server»). A server that answers initialize
+// and then fails tools/list without a credential, or with a tool schema the source refuses, is
+// still an MCP server, so the move is taken. The client's first request may be one an older
+// server refuses (go-sdk sends server/discover before initialize), so any answer counts, not
+// the first. A web page answers text/html, and a POST to one is mostly refused.
+type mcpAnswer struct {
+	base http.RoundTripper
+	mu   sync.Mutex
+	mcp  bool
+}
+
+func (a *mcpAnswer) RoundTrip(request *http.Request) (*http.Response, error) {
+	response, err := a.base.RoundTrip(request)
+	if err != nil {
+		return response, err
+	}
+	media, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type"))
+	if response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices &&
+		(media == "application/json" || media == "text/event-stream") {
+		a.mu.Lock()
+		a.mcp = true
+		a.mu.Unlock()
+	}
+	return response, err
+}
+
+func (a *mcpAnswer) answered() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.mcp
 }
 
 // deleteConnector deletes one of the caller's own definitions, refused while something uses

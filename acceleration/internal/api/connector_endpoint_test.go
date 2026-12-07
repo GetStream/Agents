@@ -33,8 +33,8 @@ func TestConnectorEndpointSuite(t *testing.T) {
 	runSuite(t, new(ConnectorEndpointSuite))
 }
 
-// SetupSuite serves an MCP server at /mcp and /moved, a server that asks for a credential at
-// /needs-key, and a web server that is no MCP server at every other path.
+// SetupSuite serves an MCP server at /mcp and /moved, one that answers initialize alone at
+// /lists-nothing, a server that asks for a credential at /needs-key, and a web server that is no MCP server at every other path.
 func (s *ConnectorEndpointSuite) SetupSuite() {
 	tools := sdkmcp.NewServer(&sdkmcp.Implementation{Name: "crm", Version: "1"}, nil)
 	tools.AddTool(&sdkmcp.Tool{Name: "lookup", InputSchema: map[string]any{"type": "object"}},
@@ -42,11 +42,32 @@ func (s *ConnectorEndpointSuite) SetupSuite() {
 			return &sdkmcp.CallToolResult{}, nil
 		})
 	answering := sdkmcp.NewStreamableHTTPHandler(func(*http.Request) *sdkmcp.Server { return tools },
-		&sdkmcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
+		// The suite's server listens on loopback and is dialed as 8.8.8.8, which go-sdk's DNS
+		// rebinding protection answers 403.
+		&sdkmcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true, DisableLocalhostProtection: true})
 	s.server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/mcp", "/moved":
 			answering.ServeHTTP(w, r)
+		case "/lists-nothing":
+			// Answers initialize as an MCP server (MCP 2025-11-25, Lifecycle, «Initialization»)
+			// and fails every other request, server/discover before it included.
+			var call struct {
+				ID     json.RawMessage `json:"id"`
+				Method string          `json:"method"`
+				Params struct {
+					ProtocolVersion string `json:"protocolVersion"`
+				} `json:"params"`
+			}
+			if json.NewDecoder(r.Body).Decode(&call) != nil || call.Method != "initialize" {
+				http.Error(w, "no", http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": call.ID, "result": map[string]any{
+				"protocolVersion": call.Params.ProtocolVersion, "capabilities": map[string]any{"tools": map[string]any{}},
+				"serverInfo": map[string]any{"name": "crm", "version": "1"},
+			}})
 		case "/needs-key":
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			w.WriteHeader(http.StatusUnauthorized)
@@ -107,6 +128,16 @@ func (s *ConnectorEndpointSuite) TestANewEndpointThatAsksForACredentialIsStored(
 	id := s.connector("https://8.8.8.8/mcp")
 
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/connectors", s.body(id, "https://8.8.8.8/needs-key"), nil))
+
+	s.Equal(2, s.revision(id))
+}
+
+// TestANewEndpointThatAnswersInitializeAsAnMCPServerIsStored: a server whose answer to
+// initialize is an MCP server's is one, though it fails tools/list without a credential.
+func (s *ConnectorEndpointSuite) TestANewEndpointThatAnswersInitializeAsAnMCPServerIsStored() {
+	id := s.connector("https://8.8.8.8/mcp")
+
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/connectors", s.body(id, "https://8.8.8.8/lists-nothing"), nil))
 
 	s.Equal(2, s.revision(id))
 }
