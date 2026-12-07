@@ -10,6 +10,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/controller"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/socketedge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -23,9 +24,10 @@ type socketStart struct {
 	// SampleRate is the rate of the PCM16 mono audio carried both ways, from
 	// socketedge.MinSampleRate to socketedge.MaxSampleRate. Zero means 16 kHz.
 	SampleRate int `json:"sample_rate"`
-	// Session is what POST /v1/agents/sessions takes. call_id may be left out: there is no
-	// call to join, so one is made up for the records.
-	Session CreateSessionRequest `json:"session"`
+	// Session is what POST /v1/agents/sessions takes, kept raw so decodeSocketSession validates
+	// it against the same OpenAPI schema before unmarshaling. call_id may be left out: there is
+	// no call to join, so one is made up for the records.
+	Session json.RawMessage `json:"session"`
 }
 
 // errSocketCall refuses a call named in a socket session's start frame: the socket carries
@@ -137,14 +139,15 @@ func (s *Server) openSocketSession(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = connection.SetReadDeadline(time.Time{})
 
-	// The start frame carries POST /v1/agents/sessions's body, so a request is refused here
-	// as it is refused there.
-	if failure, refused := refuseSessionRequest(ctx, start.Session); refused {
-		refuseWith(refusedByRouter, failure)
+	// The start frame carries POST /v1/agents/sessions's body, so it is checked and refused here
+	// as it is there, except that a call is refused first (refuseSessionRequest).
+	sessionReq, sessionFailure, refused, malformed := decodeSocketSession(ctx, start.Session)
+	if malformed {
+		refuse(refusal, invalidRequest("").Code, startFirst)
 		return
 	}
-	if start.Session.Call != nil {
-		refuseWith(refusedByRouter, errSocketCall)
+	if refused {
+		refuseWith(refusedByRouter, sessionFailure)
 		return
 	}
 
@@ -159,7 +162,7 @@ func (s *Server) openSocketSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	config, failure := s.configFor(ctx, customerID, start.Session.ConfigId, start.Session.Agent)
+	config, failure := s.configFor(ctx, customerID, sessionReq.ConfigId, sessionReq.Agent)
 	// A failure that is not an APIError comes from the database or from another service. The
 	// device gets no text of it.
 	if _, answered := errors.AsType[APIError](failure); failure != nil && !answered {
@@ -175,18 +178,19 @@ func (s *Server) openSocketSession(w http.ResponseWriter, r *http.Request) {
 		refuseWith(refusedByRouter, failure)
 		return
 	}
-	if failure, refused := s.sessionFloorRefusal(ctx, start.Session); refused {
+	if failure, refused := s.sessionFloorRefusal(ctx, sessionReq); refused {
 		refuseWith(refusedByRouter, failure)
 		return
 	}
-	spec := specOf(start.Session, customerID, config)
+	spec := specOf(sessionReq, customerID, config)
+	controller.KeyDeviceMemory(ctx, sessionReq, &spec)
 	// A socket session carries audio, so voice is started on it whatever the frame says.
 	spec.Text = false
 	keyDeviceAgent(ctx, &spec)
 	ctx = s.threadConversation(ctx, customerID, &spec)
 	spec.Caller = CallerFrom(ctx)
 	spec.CallerKind = KindFrom(ctx)
-	spec.NameProject(start.Session.ProjectId, spec.CallerKind)
+	spec.NameProject(sessionReq.ProjectId, spec.CallerKind)
 	spec.Edge = edge
 
 	created, err := s.sessions.Create(ctx, spec)

@@ -3,11 +3,22 @@
 package payload
 
 import (
+	"context"
+	"fmt"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/validation/field"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+)
+
+const (
+	// maxSimulationVariations and maxSimulationTurns match store's simulation bounds so an
+	// out-of-range request is refused before touching the database.
+	maxSimulationVariations = 10
+	maxSimulationTurns      = 200
 )
 
 type ListSimulationsInput struct{}
@@ -128,6 +139,35 @@ func (*SimulationRequest) TransformSchema(_ huma.Registry, schema *huma.Schema) 
 	schema.Properties["max_turns"].Format = ""
 	schema.Properties["variations"].Format = ""
 	return schema
+}
+
+// Validate refuses a simulation that cannot be run, before anything is stored. A text of only
+// spaces counts as blank, because Stored trims it. Whether config_id names an agent config
+// is left to the handler, since only the store can say.
+func (r *SimulationRequest) Validate(_ context.Context) error {
+	var tags, variations, maxTurns *field.Error
+	if r.Tags != nil {
+		if err := routing.Tags(*r.Tags).Validate(); err != nil {
+			tags = field.Invalid("tags", err.Error(), nil)
+		}
+	}
+	if r.Variations != nil && (*r.Variations < 0 || *r.Variations > maxSimulationVariations) {
+		variations = field.Invalid("variations",
+			fmt.Sprintf("variations is not between 1 and %d", maxSimulationVariations), *r.Variations)
+	}
+	if r.MaxTurns != nil && (*r.MaxTurns < 0 || *r.MaxTurns > maxSimulationTurns) {
+		maxTurns = field.Invalid("max_turns",
+			fmt.Sprintf("max_turns is not between 1 and %d", maxSimulationTurns), *r.MaxTurns)
+	}
+	return field.List(
+		field.Blank("name", r.Name, "a simulation needs a name"),
+		field.Blank("config_id", r.ConfigId, "a simulation needs an agent to run against"),
+		field.Blank("scenario", r.Scenario, "a simulation needs something to ask"),
+		field.Blank("assertion", r.Assertion, "a simulation needs something to check"),
+		variations,
+		maxTurns,
+		tags,
+	).Err()
 }
 
 // SimulationMode is the SimulationMode schema.

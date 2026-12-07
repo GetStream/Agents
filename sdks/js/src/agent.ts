@@ -796,6 +796,7 @@ export class Agent {
     }
     return {
       memory: {
+        enabled: userId !== "",
         ...(userId ? { user_id: userId } : {}),
         ...(Object.keys(narrowing).length > 0 ? { filter: narrowing } : {}),
       },

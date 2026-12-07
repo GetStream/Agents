@@ -14,6 +14,10 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/actingfor"
+	sessionpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 )
 
 // SocketSessionSuite covers the socket a voice conversation is held over when there is no
@@ -279,19 +283,87 @@ func (s *SocketSessionSuite) TestAStartFrameForAConversationNobodyHoldsIsAnUnkno
 }
 
 // The router's credentials act as whoever a session names the agent, so neither createSession
-// nor the socket lets a device name another user, an agent id or a display name for it.
-func (s *SocketSessionSuite) TestADeviceMayNotHandTheSocketAnotherAgentIdentity() {
+// nor the socket lets a device name a user, an agent id or a display name for it, its own included.
+func (s *SocketSessionSuite) TestADeviceMayNotHandTheSocketAnAgentIdentity() {
 	for _, device := range []*testClient{s.client, s.guestClient, s.anonymousClient} {
 		s.Run("user_id/"+string(device.kind), func() {
-			s.assertSocketRefuses(device, map[string]any{"user_id": "someone-else"}, errDeviceAgentUser)
+			s.assertSocketRefuses(device, map[string]any{"user_id": device.userID}, deviceRefusal("user_id"))
 		})
 		s.Run("agent_id/"+string(device.kind), func() {
-			s.assertSocketRefuses(device, map[string]any{"agent_id": "support"}, errDeviceAgentID)
+			s.assertSocketRefuses(device, map[string]any{"agent_id": "support"}, deviceRefusal("agent_id"))
 		})
 		s.Run("user_name/"+string(device.kind), func() {
-			s.assertSocketRefuses(device, map[string]any{"user_name": "Your Bank"}, errDeviceAgentUserName)
+			s.assertSocketRefuses(device, map[string]any{"user_name": "Your Bank"}, deviceRefusal("user_name"))
 		})
 	}
+}
+
+// The Swift SDK v0.7.1 sends the default user_id and user_name on every new session, so the socket lets a device
+// send exactly those, as createSession does. Any other value is still refused.
+func (s *SocketSessionSuite) TestADeviceSendingTheDefaultAgentIdentityOpensASocketSession() {
+	for _, device := range []*testClient{s.client, s.guestClient, s.anonymousClient} {
+		answered := s.socketStartedWith(device, map[string]any{"user_id": session.DefaultUserID, "user_name": session.DefaultUserName})
+		s.Equal(session.DefaultUserID, answered["user_id"], string(device.kind))
+
+		s.assertSocketRefuses(device, map[string]any{"user_id": session.DefaultUserID, "user_name": "Other"}, deviceRefusal("user_name"))
+	}
+}
+
+// A device's memories are the user's in its token, so neither createSession nor the socket lets a device send
+// memory.user_id, its own included.
+func (s *SocketSessionSuite) TestADeviceMayNotHandTheSocketAMemoryUserId() {
+	stranger := s.data.createUser().userID
+	for _, device := range []*testClient{s.client, s.guestClient, s.anonymousClient} {
+		s.Run(string(device.kind), func() {
+			for _, named := range []string{device.userID, stranger} {
+				s.assertSocketRefuses(device, map[string]any{"memory": map[string]any{"enabled": true, "user_id": named}},
+					memoryUserRefusal)
+			}
+		})
+	}
+}
+
+// A device's socket session remembers under the user of its token, as createSession's does, and an
+// anonymous caller's remembers nothing.
+func (s *SocketSessionSuite) TestADevicesSocketSessionRemembersUnderTheUserOfItsToken() {
+	for _, device := range []*testClient{s.client, s.guestClient} {
+		answered := s.socketStartedWith(device, map[string]any{"memory": map[string]any{"enabled": true}})
+
+		s.Equal(device.userID, s.memoryUserOf(answered["id"].(string)), string(device.kind))
+	}
+	answered := s.socketStartedWith(s.anonymousClient, map[string]any{"memory": map[string]any{"enabled": true}})
+	s.Empty(s.memoryUserOf(answered["id"].(string)))
+	answered = s.socketStartedWith(s.client, map[string]any{"memory": map[string]any{"enabled": false}})
+	s.Empty(s.memoryUserOf(answered["id"].(string)))
+}
+
+// A socket session's memory needs enabled, as createSession's does.
+func (s *SocketSessionSuite) TestASocketSessionWithMemoryWithoutEnabledIsRefused() {
+	connection := s.client.opens("/v1/agents/socket")
+	s.Require().NoError(connection.WriteJSON(map[string]any{"type": "start",
+		"session": map[string]any{"memory": map[string]any{"app_id": "web"}}}))
+
+	refused := s.readFrame(connection)
+	s.Equal(codeValidationFailed, refused["code"], "%v", refused)
+	s.Contains(refused["error"], "expected required property enabled to be present (body.memory", "%v", refused)
+}
+
+// The socket refuses memory.user_id from a device before it reads the rest of the start frame, as createSession does.
+func (s *SocketSessionSuite) TestADeviceSendingMemoryUserIdIsRefusedBeforeABadSampleRate() {
+	connection := s.client.opens("/v1/agents/socket")
+	s.Require().NoError(connection.WriteJSON(map[string]any{"type": "start", "sample_rate": 1,
+		"session": map[string]any{"memory": map[string]any{"enabled": true, "user_id": s.client.userID}}}))
+
+	refused := s.readFrame(connection)
+	s.Equal(memoryUserRefusal.Message, refused["error"], "%v", refused)
+	s.Equal(memoryUserRefusal.Code, refused["code"], "%v", refused)
+}
+
+// An anonymous caller goes by a name nobody checked, so neither createSession nor the socket lets
+// it carry on a conversation by its id.
+func (s *SocketSessionSuite) TestAnAnonymousCallerMayNotHandTheSocketAConversation() {
+	s.assertSocketRefuses(s.anonymousClient, map[string]any{"conversation_id": "agent:" + s.utils.uuid()},
+		sessionpayload.ErrAnonymousConversation)
 }
 
 // A voice session is keyed under its call id, which is the session id a device may choose, so
@@ -377,6 +449,70 @@ func (s *SocketSessionSuite) TestTheSocketTakesNoCall() {
 	refused := s.readFrame(connection)
 
 	s.Equal("error", refused["type"])
+	s.Equal(errSocketCall.Message, refused["error"])
+}
+
+// A backend's start frame that names a call is told that the socket takes no call before any rule of Validate
+// runs: a caller who fixed the other faults would only then learn that the call cannot be sent at all.
+func (s *SocketSessionSuite) TestACallIsRefusedBeforeTheOtherFaultsOfAStartFrame() {
+	call := map[string]any{"type": "default", "id": s.utils.uuid()}
+	for name, session := range map[string]map[string]any{
+		"bad timezone":       {"call": call, "timezone": "Mars/Olympus"},
+		"bad return_url":     {"call": call, "return_url": "http://example.com/done"},
+		"reserved memory":    {"call": call, "memory": map[string]any{"enabled": true, "user_id": "!anon"}},
+		"call with phone":    {"call": call, "start_voice": true, "phone": map[string]any{"number": "+15550100"}},
+		"call without voice": {"call": call, "start_voice": false},
+	} {
+		s.Run(name, func() {
+			s.assertSocketCallRefused(s.serverClient, session)
+		})
+	}
+}
+
+// The schema check runs before the call is looked at, so a call whose id is empty is answered as a schema failure,
+// not with errSocketCall.
+func (s *SocketSessionSuite) TestTheSchemaIsCheckedBeforeACallIsRefused() {
+	connection := s.serverClient.opens("/v1/agents/socket")
+	s.Require().NoError(connection.WriteJSON(map[string]any{
+		"type": "start", "session": map[string]any{"call": map[string]any{"type": "default", "id": ""}},
+	}))
+
+	refused := s.readFrame(connection)
+
+	s.Equal("error", refused["type"])
+	s.NotEqual(errSocketCall.Code, refused["code"], "the socket answered %v", refused)
+	s.Equal("validation_failed", refused["code"])
+}
+
+// A backend acting for a user id Stream keeps for itself is refused before any field rule runs, but a call in its
+// start frame is refused before that.
+func (s *SocketSessionSuite) TestACallIsRefusedBeforeABackendActingForAReservedUserID() {
+	s.T().Cleanup(actingfor.Switch.EnableForApp(s.customerID()))
+	reserved := s.serverClient.actingFor(&testClient{userID: "!anon"})
+
+	s.assertSocketCallRefused(reserved, map[string]any{"call": map[string]any{"type": "default", "id": s.utils.uuid()}})
+}
+
+// The control: a device may not send a call at all, so it is told that first, as before.
+func (s *SocketSessionSuite) TestADeviceSendingACallIsToldItIsServerSideOnly() {
+	connection := s.client.opens("/v1/agents/socket")
+	s.Require().NoError(connection.WriteJSON(map[string]any{"type": "start", "session": map[string]any{
+		"call": map[string]any{"type": "default", "id": s.utils.uuid()}, "return_url": "http://example.com/done",
+	}}))
+
+	refused := s.readFrame(connection)
+
+	s.Equal(codeServerSideOnly, refused["code"], "the socket answered %v", refused)
+}
+
+// assertSocketCallRefused checks that client's start frame with session is answered with errSocketCall.
+func (s *SocketSessionSuite) assertSocketCallRefused(client *testClient, session map[string]any) {
+	connection := client.opens("/v1/agents/socket")
+	s.Require().NoError(connection.WriteJSON(map[string]any{"type": "start", "session": session}))
+
+	refused := s.readFrame(connection)
+
+	s.Equal(errSocketCall.Code, refused["code"], "the socket answered %v", refused)
 	s.Equal(errSocketCall.Message, refused["error"])
 }
 

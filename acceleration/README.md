@@ -1804,7 +1804,7 @@ curl -s localhost:8080/v1/agents/sessions -H 'X-Customer-Id: acme' \
     "instructions": "Keep your replies short.",
     "llm": "llm-fast",
     "tags": {"project": "support"},
-    "memory": {"user_id": "222"}
+    "memory": {"enabled": true, "user_id": "222"}
   }'
 ```
 

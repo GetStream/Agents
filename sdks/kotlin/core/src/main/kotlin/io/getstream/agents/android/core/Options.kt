@@ -103,9 +103,9 @@ public data class SessionOptions(
          */
         val appId: String? = null,
     ) {
-        /** The router remembers only for a user id, and a device only ever means its own user. */
-        internal fun schema(userId: String?): SessionMemory =
-            SessionMemory(appId = appId?.ifEmpty { null }, filter = filter.ifEmpty { null }, userId = userId)
+        /** The router keeps a device's memories under the user in its token, so a device sends no user id. */
+        internal fun schema(): SessionMemory =
+            SessionMemory(appId = appId?.ifEmpty { null }, enabled = true, filter = filter.ifEmpty { null })
     }
 }
 

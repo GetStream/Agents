@@ -13,7 +13,7 @@ func (request SimulationRequest) Stored(customerID string) store.Simulation {
 		CustomerID:   customerID,
 		Name:         strings.TrimSpace(request.Name),
 		Mode:         store.SimulationText,
-		ConfigID:     request.ConfigId,
+		ConfigID:     strings.TrimSpace(request.ConfigId),
 		Scenario:     strings.TrimSpace(request.Scenario),
 		Assertion:    strings.TrimSpace(request.Assertion),
 		Variations:   value(request.Variations),

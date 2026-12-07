@@ -19,6 +19,7 @@ import (
 
 	"github.com/teambition/rrule-go"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -195,7 +196,7 @@ func (s *Schedule) Location() *time.Location { return s.location }
 func LoadZone(name string) (*time.Location, error) {
 	loc, err := time.LoadLocation(strings.TrimSpace(name))
 	if err != nil || loc == time.Local {
-		return nil, fail(CodeInvalidTimezone, "%q is not a timezone I know; use an IANA name such as Europe/Amsterdam", name)
+		return nil, fail(CodeInvalidTimezone, "%q is not a timezone I know; use an IANA name such as Europe/Amsterdam", quote.Value(name))
 	}
 	return loc, nil
 }

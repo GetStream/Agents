@@ -72,17 +72,6 @@ func (s *CreateSessionControllerSuite) TestARequestWithNoCustomerIsRefused() {
 	s.Nil(created)
 }
 
-// A call given to a phone session, or to one held in writing, would be dropped without a word.
-func (s *CreateSessionControllerSuite) TestACallIsRefusedForAPhoneSessionAndWithoutVoice() {
-	call := &payload.SessionCall{Type: "default", Id: "call-1"}
-
-	s.Equal(apierr.ErrCallWithPhone, s.refuses(payload.CreateSessionRequest{
-		Call: call, StartVoice: new(true), Phone: &payload.SessionPhone{},
-	}))
-	s.Equal(apierr.ErrCallWithoutVoice, s.refuses(payload.CreateSessionRequest{Call: call}))
-	s.Equal(apierr.ErrCallWithoutVoice, s.refuses(payload.CreateSessionRequest{Call: call, StartVoice: new(false)}))
-}
-
 // Without this a session that names no call would be refused for one, or look for one in the database.
 func (s *CreateSessionControllerSuite) TestASessionThatNamesNoCallIsNotRefusedForOne() {
 	s.NoError(s.refuses(payload.CreateSessionRequest{}))

@@ -172,13 +172,7 @@ final class Sessions {
     final watched = watch ?? options.watch;
     // Taken before the request, so what is declared is what is answered here.
     final tools = watched ? List.of(options.tools) : const <AgentTool>[];
-    final request = createRequestOf(
-      options,
-      startVoice: voice,
-      agent: _agent,
-      userId: _backend.user?.id ?? '',
-      watch: watched,
-    );
+    final request = createRequestOf(options, startVoice: voice, agent: _agent, watch: watched);
     final session = AgentSession(
       sessionOf(await _operations.createSession(body: request)),
       backend: _backend,

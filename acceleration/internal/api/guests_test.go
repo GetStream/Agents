@@ -764,7 +764,7 @@ func (s *GuestsSuite) TestTruncatingTheAccountDuringAPassTakesBackItsCopies() {
 func (s *GuestsSuite) TestAGuestSessionEndingAfterTheMoveQueuesItAgain() {
 	guest, account := s.recordGuest(), s.data.createUser()
 	request := textSession(nil)
-	request.Memory = &SessionMemory{UserId: &guest}
+	request.Memory = &SessionMemory{Enabled: true, UserId: &guest}
 	opened := s.serverClient.createSession(request)
 	s.claim(guest, account.userID)
 	for range 10 {

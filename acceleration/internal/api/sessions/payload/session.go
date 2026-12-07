@@ -3,11 +3,34 @@ package payload
 
 import (
 	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/actingfor"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/returnurl"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/validation"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/validation/field"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/memory"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/scheduling"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
+)
+
+const (
+	// createSessionOperation is the endpoint name the reserved user id switch logs for createSession.
+	createSessionOperation = "CreateSession"
+
+	// teamField is where a refusal of the request's team points.
+	teamField = "team"
 )
 
 // CreateSessionInput is the createSession request.
@@ -23,7 +46,7 @@ type CreateSessionOutput struct {
 // CreateSessionRequest is the CreateSessionRequest schema.
 type CreateSessionRequest struct {
 	Agent             *string                    `json:"agent,omitempty" doc:"The name of an agent config to start from, as an alternative to config_id. It is what a caller actually knows the agent as: \"docs\" rather than an id they never chose. A name matching nothing is refused rather than silently starting an unconfigured agent, and naming both this and config_id is refused too, since there is no sensible answer when they disagree."`
-	AgentId           *string                    `json:"agent_id,omitempty" doc:"Keys transcripts and statistics. Empty means the call id. Server-side only: a device sending it is refused with a 403."`
+	AgentId           *string                    `json:"agent_id,omitempty" doc:"Keys transcripts and statistics. Empty means the call id. Server-side only: a device sending it is refused with a 403." serverside:"true"`
 	Backchannel       *bool                      `json:"backchannel,omitempty" doc:"Murmur while a participant is still talking, the way a person does." default:"false"`
 	Call              *SessionCall               `json:"call,omitempty" doc:"An existing Stream call for the agent to join, such as the default call the people are already on, in place of agent:<session id>. Left out, the agent joins agent:<session id>, which joining creates. It needs start_voice, because a session held in writing is on no call, and it cannot be given with phone. The session has to act in the customer's own Stream app: app tenancy with an app of its own, or the deployment's own customer. A session acting in a Stream app shared with other customers (deployment tenancy, or app tenancy falling back to the deployment's app) is refused with a 403, since a call there could be another customer's. The call has to be in the Stream app the session acts in: a call another session runs in another app is refused. The router does not ask Stream whether the call exists, and joining one that does not creates it. The call runs on its own type's audio settings: the built-in agent type turns DTX and noise cancellation off so turn detection hears every word, and the default type has DTX on and noise cancellation on. Voice stopped and started again goes back to this call. Every session on one named call has the call id as its agent_id when none is given, so they share statistics and the agent's Stream Chat user; each keeps its own conversation channel. Server-side only: a device sending it is refused with a 403." serverside:"true"`
 	ConnectorBindings *[]SessionConnectorBinding `json:"connector_bindings,omitempty" maxItems:"64" doc:"The connection to use for each of the agent config's connector bindings chosen per session (connection.type session), by its alias. Each must be the verified caller's own connection to the binding's connector: an end user's, or the one a backend names with X-Stream-User-Id, never an anonymous caller's or a guest's. A binding with a fixed connection cannot be given one here, and an alias the config does not declare is refused. A session binding given none here uses the caller's own connection to its connector when exactly one of theirs is connected. Otherwise, with none connected or more than one, a required binding fails the session; an optional one is left out and reported with a connector_unavailable event (no_selection). A fork chooses the same connections again, against the config as it is then and the caller asking for the fork."`
@@ -66,8 +89,8 @@ type CreateSessionRequest struct {
 	Tools                *[]SessionTool          `json:"tools,omitempty"`
 	Tts                  *string                 `json:"tts,omitempty" doc:"Omit it and the config decides, or en-low-latency when there is no config. Server-side only: a device sending it is refused with a 403." serverside:"true"`
 	Ui                   *bool                   `json:"ui,omitempty" doc:"Whether the model is told its config's ui_instructions in this session. Left out or true, it is told them after the instructions; false leaves them out, for a client that shows no UI. It is no filter: instructions that teach UI themselves still do, and a UI block the model writes is still split off the reply. Reopening or forking the session keeps it. A device may send it, since it only chooses whether to use what the agent's owner wrote."`
-	UserId               *string                 `json:"user_id,omitempty" doc:"The name the agent joins the call as. It is not the owner of the session. The owner is the caller, from its auth. A backend opens a session for one of its end users with the query parameter user_id. Left out, it is the user the agent config names, or vision-agent. Server-side only: a device may send only vision-agent or its own user id, and is refused with a 403 for any other."`
-	UserName             *string                 `json:"user_name,omitempty" doc:"The name the agent joins the call and writes Chat messages under. Left out, it is the name the agent config gives, or Vision Agent. Server-side only: a device may send only Vision Agent, and is refused with a 403 for any other."`
+	UserId               *string                 `json:"user_id,omitempty" doc:"The user ID the agent joins the call as. It does not own the session: the caller does, from its auth. A backend opens a session for one of its end users with the query parameter user_id. Server-side only: a device that sends it gets a 403. If you leave it out, the agent config's user ID is used, or vision-agent when the config has none." serverside:"true"`
+	UserName             *string                 `json:"user_name,omitempty" doc:"The name the agent joins the call with and writes Chat messages under. Server-side only: a device that sends it gets a 403. If you leave it out, the agent config's user name is used, or Vision Agent when the config has none." serverside:"true"`
 	Video                *schema.SessionVideo    `json:"video,omitempty"`
 	Voice                *string                 `json:"voice,omitempty" doc:"The voice to speak in: a provider's own voice id, or one of your voices by id or by the name you gave it. Prefix it with custom: to mean only the latter: without the prefix a name that is not one of yours is passed through to the provider's library, and with it a name that is not one of yours is refused. A native session (sts) takes the vendor's own voice name instead, such as marin at OpenAI. Server-side only: a device sending it is refused with a 403." serverside:"true"`
 }
@@ -79,15 +102,142 @@ func (*CreateSessionRequest) TransformSchema(_ huma.Registry, s *huma.Schema) *h
 	return s
 }
 
-// CreateSessionProblems is what is wrong with a new session's request. internal/api sets it,
-// because the rules read the caller. This is a workaround.
-var CreateSessionProblems func(ctx context.Context, r *CreateSessionRequest, prefix *huma.PathBuffer) []error
+// Validate checks a new session's request in four steps and stops at the first that fails. First the caller: a
+// device that names a conversation it may not gets a 403, and a backend acting for a user id that Stream
+// keeps for itself gets a 400 invalid_request. Then the fields, with the call's errors listed before the others
+// (400 validation_failed), then the timezone (400 invalid_timezone), then end_of_turn and floor_control
+// (400 invalid_request). serverside.Refuse runs before Validate, so a device that sends a server-side field gets a
+// 403 before any of these rules.
+func (r *CreateSessionRequest) Validate(ctx context.Context) error {
+	if err := r.refuseCaller(ctx); err != nil {
+		return err
+	}
+	found := append(field.List(r.validateCall()), r.validateFields(ctx)...)
+	if len(found) > 0 {
+		return found
+	}
+	if zone := schema.Value(r.Timezone); zone != "" {
+		if _, err := scheduling.LoadZone(zone); err != nil {
+			return apierr.InvalidTimezone("timezone: " + err.Error())
+		}
+	}
+	if r.EndOfTurn != nil {
+		return apierr.ErrEndOfTurn
+	}
+	if err := r.FloorControl.Validate(); err != nil {
+		return apierr.InvalidRequest(err.Error())
+	}
+	return nil
+}
 
-// Resolve refuses a new session's request before anything is made for it, as Huma runs it
-// after the request is read and before createSession. The session socket reads the same
-// request from its first frame and refuses it by the same rules, so both answer alike.
-func (r *CreateSessionRequest) Resolve(ctx huma.Context, prefix *huma.PathBuffer) []error {
-	return CreateSessionProblems(ctx.Context(), r, prefix)
+// refuseCaller refuses requests that this caller may not make. A backend may not act for a user id that Stream
+// keeps for itself. An anonymous caller may not name a conversation, because nobody checked its user id, so the
+// conversation could belong to someone else.
+func (r *CreateSessionRequest) refuseCaller(ctx context.Context) error {
+	if failure, refused := actingfor.Refuse(ctx, createSessionOperation); refused {
+		return failure
+	}
+	if schema.Value(r.LegacyConversationId) != "" && !reqctx.KindFrom(ctx).Verified() {
+		return ErrAnonymousConversation
+	}
+	return nil
+}
+
+// DropSwiftV071Defaults treats user_id vision-agent and user_name Vision Agent as not sent. The
+// Swift SDK v0.7.1 sends both on every new session, and its apps would otherwise get a 403, since
+// only a backend may send these fields. A session that names neither gets the same defaults, so a
+// backend that sends them sees no change. Remove it once apps on v0.7.1 are gone (KA-60).
+func (r *CreateSessionRequest) DropSwiftV071Defaults() {
+	if schema.Value(r.UserId) == session.DefaultUserID {
+		r.UserId = nil
+	}
+	if schema.Value(r.UserName) == session.DefaultUserName {
+		r.UserName = nil
+	}
+}
+
+// validateFields lists every field of the request that is wrong.
+func (r *CreateSessionRequest) validateFields(ctx context.Context) field.Errors {
+	var errs field.Errors
+	// The same rules as createAuthorization's, since it is the same attempt that seals it.
+	if returnURL := schema.Value(r.ReturnUrl); returnURL != "" {
+		if err := returnurl.Check(returnURL); err != nil {
+			errs = append(errs, *field.Invalid("return_url", err.Error(), nil))
+		}
+	}
+	if plan := r.Phone; plan != nil && plan.Voicemail != nil &&
+		plan.Voicemail.Action == VoicemailActionLeaveMessage && strings.TrimSpace(schema.Value(plan.Voicemail.Message)) == "" {
+		errs = append(errs, *field.Invalid("phone.voicemail.message", "is required to leave a message", nil))
+	}
+	if team := r.Team; team != nil {
+		if err := usage.CheckTeam(*team); err != nil {
+			errs = append(errs, *field.Invalid(teamField,
+				fmt.Sprintf("is not 1 to %d letters, digits, _ . and -", usage.MaxTeamLength), *team))
+		} else if signed := routing.AttributionFrom(ctx).Team(); signed != "" && signed != *team {
+			errs = append(errs, *field.Invalid(teamField,
+				fmt.Sprintf("is not the team %q the token was signed for, which the session is counted under", signed), *team))
+		}
+	}
+	for _, named := range []struct{ field, userID string }{
+		{"user_id", schema.Value(r.UserId)},
+		{"agent_id", schema.Value(r.AgentId)},
+		{"memory.user_id", memoryUserID(r.Memory)},
+	} {
+		if err := validation.UserID(named.field, named.userID); err != nil {
+			errs = append(errs, *err)
+		}
+	}
+	// A device's memories are those of the user in its token (KeyDeviceMemory), so only a backend names the user.
+	if r.Memory != nil && r.Memory.Enabled && memoryUserID(r.Memory) == "" && reqctx.ServerSideFrom(ctx) {
+		errs = append(errs, *field.Invalid("memory.user_id",
+			"is required when enabled is true: send the ID of the user whose memories the session keeps", nil))
+	}
+	if r.Memory != nil && r.Memory.Filter != nil {
+		for _, label := range slices.Sorted(maps.Keys(*r.Memory.Filter)) {
+			if memory.Reserved(label) {
+				errs = append(errs, *field.Invalid("memory.filter", "may not name "+label+", which the router writes", nil))
+			}
+		}
+	}
+	if err := validation.UserID("call.id", callAgentID(*r)); err != nil && actingfor.Applies(ctx, createSessionOperation) {
+		errs = append(errs, *err)
+	}
+	return errs
+}
+
+// validateCall reports what is wrong with the call in a backend's request. The session socket refuses
+// any call with errSocketCall before Validate runs, so these rules are only ever answered over HTTP.
+func (r *CreateSessionRequest) validateCall() *field.Error {
+	if r.Call == nil {
+		return nil
+	}
+	var msg string
+	switch {
+	case r.Phone != nil:
+		msg = "cannot be sent with phone: leave call out of a phone session"
+	case !schema.Value(r.StartVoice):
+		msg = "needs start_voice set to true"
+	default:
+		return nil
+	}
+	return field.Invalid("call", msg, nil)
+}
+
+// callAgentID is the call id a voice session is keyed under as its agent id, when it names no
+// agent id of its own (Spec.KeyedAgentID), and empty otherwise.
+func callAgentID(request CreateSessionRequest) string {
+	if request.Call == nil || schema.Value(request.AgentId) != "" {
+		return ""
+	}
+	return request.Call.Id
+}
+
+// memoryUserID is the user id a session's memory names, empty when it names none.
+func memoryUserID(memory *SessionMemory) string {
+	if memory == nil {
+		return ""
+	}
+	return schema.Value(memory.UserId)
 }
 
 // SessionConnectorBinding is the connection a session uses for one of its config's connector
@@ -152,15 +302,16 @@ type Session struct {
 	Voice            *string                  `json:"voice,omitempty" doc:"The voice speaking, in the provider's own terms. It is the provider's default when the session asked for none."`
 }
 
-// SessionMemory Who the session's memories are about. Without a user id nothing is recalled or stored, which is the case for a call with nobody identified on it.
+// SessionMemory turns memory on for a session and says whose memories it keeps.
 type SessionMemory struct {
-	AppId  *string            `json:"app_id,omitempty" doc:"Tells apart two deployments that share one memory account. A device may set it or leave it out. It only narrows what is recalled: it does not keep the user's other memories out of reach."`
-	Filter *map[string]string `json:"filter,omitempty" doc:"Your own labels, which narrow recall further. A filter never widens recall, because it is applied together with the user id. A device may set it or leave it out, so it does not keep a user's memories apart. To keep memories apart by group, such as workspaces, name a different user id for each group from your backend."`
-	UserId *string            `json:"user_id,omitempty" doc:"Who the memories belong to. Empty means the customer. An end user's device may only name its own user id, and an anonymous caller none; a backend may name any of its users."`
+	AppId   *string            `json:"app_id,omitempty" doc:"Tells apart two deployments that share one memory account. A device may set it or leave it out. It only narrows what is recalled: it does not keep the user's other memories out of reach."`
+	Enabled bool               `json:"enabled" doc:"If true, the session recalls and stores memories for one user: the user in a device's token, or the user_id a backend sends. If false, the session has no memory."`
+	Filter  *map[string]string `json:"filter,omitempty" doc:"Your own labels, which narrow recall further. A filter never widens recall, because it is applied together with the user id. A device may set it or leave it out, so it does not keep a user's memories apart. To keep memories apart by group, such as workspaces, name a different user id for each group from your backend."`
+	UserId  *string            `json:"user_id,omitempty" doc:"The ID of the user whose memories the session recalls and stores. A backend must send it when enabled is true. Server-side only: a device that sends it gets a 403." serverside:"true"`
 }
 
 func (*SessionMemory) TransformSchema(_ huma.Registry, s *huma.Schema) *huma.Schema {
-	s.Description = "Who the session's memories are about. Without a user id nothing is recalled or stored, which is the case for a call with nobody identified on it."
+	s.Description = "The memory of a session: whether it is on, and whose memories the session keeps. If you do not send it, the session has no memory."
 	return s
 }
 
