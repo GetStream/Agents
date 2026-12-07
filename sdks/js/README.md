@@ -628,9 +628,8 @@ them. A worker that also answers calls or messages hosts them with `dispatch.hos
 before `run`.
 
 The worker logs the tools it runs as it starts, a tool that throws, and every minute that saw
-calls, how many it has handled, their average and p99 time, and how many failed.
-`new Client({ logging: false })` keeps it quiet, and `logging` also takes a `Logger` (anything
-with `info` and `warn`, such as `console`) to send the lines elsewhere.
+calls, how many it has handled, their average and p99 time, and how many failed, under the
+`agents:dispatch` scope: [Logging](#logging) says how to quiet it or send it elsewhere.
 
 Tool names must be unique across the clients hosted by one worker. `stop` also cancels a
 socket upgrade still in progress; work already running is drained. A hosted call still running
@@ -1371,6 +1370,58 @@ speaks for the whole app, is never written into an access log with the URL; `Soc
 them. A socket never says it is a backend: `Stream-Auth-Type: server` has no query
 counterpart on purpose, and the proxy is only ever told `stream-auth-type=jwt`, which is how
 it reads a user's token.
+
+## Logging
+
+The SDK logs through `@stream-io/logger`, as Stream Chat 10 and Stream Video do: at `info` and
+above, to the console, until it is told otherwise. Each line names the scope it came from, and a
+session's lines its id:
+
+```
+[agents:dispatch]: running tool dispatch for tools: [weather_lookup]
+[agents:session](sess_1): socket dropped: the router closed the socket (1012: restarting)
+[agents:session](sess_1): resumed, complete=true
+```
+
+| Scope | What it logs |
+| --- | --- |
+| `agents:dispatch` | the tools a worker runs, a tool that throws, and every minute that saw calls, how they went |
+| `agents:session` | a socket dropping, each attempt to dial it again (`debug`), resuming and giving up; a socket let go of; a listener of the app's that threw (`error`) |
+| `agents:stream` | a token the Stream Chat or Video client could not be given, and a client that could not be disconnected |
+
+A level and a sink can be set for every scope at once, through `default`, or for one scope:
+
+```ts
+import { Client, agentsLoggerSystem } from "@stream-io/stream-agents";
+
+new Client({ logOptions: { default: { level: "warn" }, "agents:dispatch": { level: "info" } } });
+// or, for a client built from a Backend:
+agentsLoggerSystem.configureLoggers({ default: { level: "warn" } });
+```
+
+The configuration belongs to the SDK, not to one client: every client logs the same way, and a
+client given no `logOptions` leaves it as it is. There is no level that turns logging off; a sink
+that does nothing does. A sink is a function of the level, the line and what came with it, such as
+the error a tool threw, so the one an app hands Stream Chat and Video takes this SDK's lines too:
+
+```ts
+import { chatLoggerSystem } from "stream-chat";
+import { videoLoggerSystem } from "@stream-io/video-client";
+import { agentsLoggerSystem, type Sink } from "@stream-io/stream-agents";
+
+const sink: Sink = (level, message, ...data) => myLogger[level](message, ...data);
+for (const system of [chatLoggerSystem, videoLoggerSystem, agentsLoggerSystem]) {
+  system.configureLoggers({ default: { level: "info", sink } });
+}
+```
+
+Stream Chat 9 has no `chatLoggerSystem`: it takes a `logger` function of its own. A line never
+carries a token, a URL or what was said: a request that got no answer is named, not described,
+since what the network says of it names the router's host.
+
+A listener of the app's that throws, on a session or its speech, is logged at `error` and, where
+there is one, reported through `reportError` as a browser reports a DOM event listener's error, so
+a page's console can show it twice.
 
 ## Working on this package
 

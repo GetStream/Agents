@@ -11,6 +11,7 @@ import {
   type InboundCall,
   type InboundMessage,
 } from "../src/index.js";
+import { captureLogs, messages, quiet } from "./logs.js";
 import { TestRouter, claimsOf, type Connection } from "./router.js";
 
 describe("Dispatch", () => {
@@ -19,10 +20,11 @@ describe("Dispatch", () => {
 
   beforeEach(async () => {
     router = await TestRouter.start();
-    api = new Client({ url: router.url, customerId: "local", logging: false });
+    api = new Client({ url: router.url, customerId: "local" });
   });
 
   afterEach(async () => {
+    quiet();
     await router.stop();
   });
 
@@ -800,8 +802,7 @@ describe("Dispatch", () => {
   });
 
   it("logs the tools it runs, a tool that fails, and how its calls went", async () => {
-    const lines: string[] = [];
-    api.logging = { info: (line) => lines.push(line), warn: (line) => lines.push(line) };
+    const logged = captureLogs();
     api.tools.register({ name: "lookup", description: "Look up", run: () => "found" });
     api.tools.register({
       name: "broken",
@@ -814,40 +815,52 @@ describe("Dispatch", () => {
 
     const running = dispatch.run();
     const connection = await router.socket();
-    assert.deepEqual(lines, ["[stream-agents] running tool dispatch for tools: [lookup, broken]"]);
+    assert.deepEqual(logged.map(({ level, message }) => [level, message]), [
+      ["info", "[agents:dispatch]: running tool dispatch for tools: [lookup, broken]"],
+    ]);
 
     connection.send({ type: "tool_call", id: "call_1", name: "lookup", arguments: "{}" });
     await connection.next();
     connection.send({ type: "tool_call", id: "call_2", name: "broken", arguments: "{}" });
     await connection.next();
-    assert.equal(lines[1], "[stream-agents] tool broken failed: no such order");
+    assert.equal(logged[1]?.level, "warn");
+    assert.equal(logged[1]?.message, "[agents:dispatch]: tool broken failed: no such order");
+    assert.equal((logged[1]?.data[0] as Error | undefined)?.message, "no such order", "the sink is handed what the tool threw");
 
     await new Promise((resolve) => setTimeout(resolve, 60));
-    const summaries = lines.filter((line) => line.includes("so far"));
+    const summaries = messages(logged).filter((line) => line.includes("so far"));
     assert.equal(summaries.length, 1, "a quiet worker does not repeat its summary");
     assert.match(
       summaries[0] ?? "",
-      /^\[stream-agents\] so far handled 2 tool calls: [\d.]+ m?s average, [\d.]+ m?s p99, 50% success rate, 1 error$/,
+      /^\[agents:dispatch\]: so far handled 2 tool calls: [\d.]+ m?s average, [\d.]+ m?s p99, 50% success rate, 1 error$/,
     );
     dispatch.stop();
     await running;
   });
 
-  it("logs nothing once the client's logging is off", async () => {
-    const lines: string[] = [];
-    const logger = { info: (line: string) => lines.push(line), warn: (line: string) => lines.push(line) };
-    const quiet = new Client({ url: router.url, customerId: "local", logging: logger });
-    quiet.logging = false;
-    quiet.tools.register({ name: "lookup", description: "Look up", run: () => "found" });
+  it("logs at the level a client's logOptions names, for every client", async () => {
+    const logged = captureLogs();
+    // Given to another client: the configuration is the SDK's, so `api`'s worker logs this way too.
+    new Client({ url: router.url, customerId: "local", logOptions: { "agents:dispatch": { level: "warn" } } });
+    api.tools.register({ name: "lookup", description: "Look up", run: () => "found" });
+    api.tools.register({
+      name: "broken",
+      description: "Fail",
+      run: () => {
+        throw new Error("no such order");
+      },
+    });
     const stop = new AbortController();
 
-    const running = quiet.runDispatch(stop.signal);
+    const running = api.runDispatch(stop.signal);
     const connection = await router.socket();
     connection.send({ type: "tool_call", id: "call_1", name: "lookup", arguments: "{}" });
     await connection.next();
+    connection.send({ type: "tool_call", id: "call_2", name: "broken", arguments: "{}" });
+    await connection.next();
     stop.abort();
     await running;
-    assert.deepEqual(lines, []);
+    assert.deepEqual(messages(logged), ["[agents:dispatch]: tool broken failed: no such order"]);
   });
 
   it("answers the second message on a channel from the session that answered the first", async () => {

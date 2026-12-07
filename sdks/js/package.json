@@ -62,12 +62,16 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "types": "node scripts/generate.mjs",
     "a2ui": "node scripts/a2ui.mjs",
-    "test": "tsc -p tsconfig.json && node --test --test-timeout 20000 \"build/tests/*.test.js\"",
-    "test:local": "tsc -p tsconfig.json && node --env-file-if-exists=../../.env --test --test-timeout 180000 \"build/tests/live/local.test.js\"",
-    "test:qa": "tsc -p tsconfig.json && node --env-file-if-exists=../../.env --test --test-timeout 180000 \"build/tests/live/hosted.test.js\"",
-    "test:integration": "tsc -p tsconfig.json && node --env-file-if-exists=../../.env --test --test-timeout 180000 \"build/tests/live/integration.test.js\"",
+    "test": "tsc -p tsconfig.json && node --import ./build/tests/logs.js --test --test-timeout 20000 \"build/tests/*.test.js\"",
+    "test:local": "tsc -p tsconfig.json && node --env-file-if-exists=../../.env --import ./build/tests/logs.js --test --test-timeout 180000 \"build/tests/live/local.test.js\"",
+    "test:qa": "tsc -p tsconfig.json && node --env-file-if-exists=../../.env --import ./build/tests/logs.js --test --test-timeout 180000 \"build/tests/live/hosted.test.js\"",
+    "test:integration": "tsc -p tsconfig.json && node --env-file-if-exists=../../.env --import ./build/tests/logs.js --test --test-timeout 180000 \"build/tests/live/integration.test.js\"",
     "example": "npm run build && tsc -p tsconfig.json && node",
     "prepublishOnly": "npm run build"
+  },
+  "dependencies": {
+    "@stream-io/logger": "^2.1.0",
+    "@stream-io/state-store": "^1.4.0"
   },
   "devDependencies": {
     "@stream-io/node-sdk": "^0.8.15",
@@ -106,8 +110,5 @@
     "use-sync-external-store": {
       "optional": true
     }
-  },
-  "dependencies": {
-    "@stream-io/state-store": "^1.4.0"
   }
 }

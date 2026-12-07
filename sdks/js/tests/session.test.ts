@@ -22,6 +22,7 @@ import {
 } from "../src/index.js";
 import { Responses } from "../src/responses.js";
 import { Folded } from "./folded.js";
+import { captureLogs, messages, quiet } from "./logs.js";
 import { TestRouter, type Connection } from "./router.js";
 import { registerChat, registerVideo, type VideoConstructor } from "../src/stream.js";
 import { EVENT_PATH, QUERY_PATH, arrive, channelPage, chatClient, chatMessage, heldIds, rewind, until, watch } from "./stream-chat.js";
@@ -951,6 +952,7 @@ describe("Session", () => {
 
   it("reports a handler that throws without ending the process or the handlers after it", async () => {
     const [session, connection] = await opened();
+    const logged = captureLogs();
     const reported: unknown[] = [];
     const global = globalThis as { reportError?: ((error: unknown) => void) | undefined };
     const before = global.reportError;
@@ -967,6 +969,7 @@ describe("Session", () => {
         if (event.kind === "say") break;
       }
     } finally {
+      quiet();
       if (before) {
         global.reportError = before;
       } else {
@@ -976,6 +979,41 @@ describe("Session", () => {
 
     assert.deepEqual(heard, ["heard"]);
     assert.match(String(reported[0]), /the page's mistake/);
+    const errors = logged.filter(({ level }) => level === "error");
+    assert.deepEqual(messages(errors), [`[agents:session](${session.id}): a handler of heard events threw, and goes on hearing them`]);
+    assert.equal(errors[0]?.data[0], reported[0], "the sink is handed what the handler threw");
+    assert.equal(isLive(session.state.getLatestValue()), true);
+    await session.close();
+  });
+
+  it("logs a handler that throws where there is no reportError, as in Node, without throwing it again", async () => {
+    const [session, connection] = await opened();
+    const logged = captureLogs();
+    const global = globalThis as { reportError?: ((error: unknown) => void) | undefined };
+    const before = global.reportError;
+    delete global.reportError;
+    const heard: string[] = [];
+    session.on("heard", () => {
+      throw new Error("the page's mistake");
+    });
+    session.on("heard", (event) => heard.push(event.kind));
+    try {
+      connection.send({ type: "heard", text: "hello" });
+      connection.send({ type: "say", text: "marker" });
+      for await (const event of session.events()) {
+        if (event.kind === "say") break;
+      }
+    } finally {
+      quiet();
+      if (before) {
+        global.reportError = before;
+      }
+    }
+
+    assert.deepEqual(heard, ["heard"]);
+    const errors = logged.filter(({ level }) => level === "error");
+    assert.equal(errors.length, 1);
+    assert.match(String(errors[0]?.data[0]), /the page's mistake/);
     assert.equal(isLive(session.state.getLatestValue()), true);
     await session.close();
   });
