@@ -140,6 +140,41 @@ func (s *ProxySuite) cutOffWith(conn *tls.Conn, c bodyRead, message string) {
 	s.Empty(rest, c.name)
 }
 
+// postedToHost is what the host the proxy forwards to answers to a POST that declares declared bytes of body and sends
+// body, and then half-closes the connection, as a proxy that cuts a body off does.
+func (s *ProxySuite) postedToHost(declared int, body string) string {
+	conn, err := tls.Dial("tcp", s.granted.server.Listener.Addr().String(),
+		&tls.Config{RootCAs: s.upstream, ServerName: "api.github.test"})
+	s.Require().NoError(err)
+	defer conn.Close()
+	s.Require().NoError(conn.SetDeadline(time.Now().Add(5 * time.Second)))
+	_, err = fmt.Fprintf(conn, "POST /o/r.git/git-upload-pack HTTP/1.1\r\nHost: api.github.test\r\nContent-Length: %d\r\n\r\n%s",
+		declared, body)
+	s.Require().NoError(err)
+	s.Require().NoError(conn.CloseWrite())
+	// A host that answers nothing closes the connection without a TLS close_notify, and the read ends with an error that
+	// says no more than that.
+	answer, _ := io.ReadAll(conn)
+	return string(answer)
+}
+
+// TestTheHostGivesNoAnswerToABodyThatEndsEarly: the host the proxy forwards to answers nothing when its request body
+// ends before the declared length, as it does when the proxy cuts the body off and closes the connection. An answer
+// written then can reach Go's transport before the close does, and the sandbox reads that 200 and not the proxy's 408.
+func (s *ProxySuite) TestTheHostGivesNoAnswerToABodyThatEndsEarly() {
+	s.Empty(s.postedToHost(100, "short"))
+
+	requests := s.granted.requests()
+	s.Require().Len(requests, 1, "the host still records the request it got")
+	s.Equal("short", requests[0].Body)
+}
+
+// TestTheHostAnswersABodyThatEndsAtItsLength: a body that arrives whole gets the host's answer, so the host that stays
+// silent for a body cut short is not one that never answers.
+func (s *ProxySuite) TestTheHostAnswersABodyThatEndsAtItsLength() {
+	s.Contains(s.postedToHost(5, "short"), "200 OK")
+}
+
 // TestABodyThatStopsArrivingIsCutOff: a body no byte of which comes for the body timeout, on every path that reads one
 // (the three checks, resendable, and the forward as the body streams, sized or chunked; and a chunked body whose trailer
 // stops arriving after its last chunk), gets a 408 that closes the
