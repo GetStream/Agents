@@ -106,7 +106,8 @@ func documentHandWritten(api huma.API) {
 			"Persistent text sessions also emit `conversation_updated` with conversation_id and a " +
 			"complete message snapshot: id, request_id, question_id, role, text, state, " +
 			"response_started_at, state_started_at, finished_at, duration_ms, saved, " +
-			"persistence_error, refused (true on a reply the prompt injection screen refused) and " +
+			"persistence_error, refused (true on a reply the prompt injection screen refused), " +
+			"blocked (on a reply that is a guardrail's refusal: the guardrail's kind and model) and " +
 			"attachments. Each tool_calling attachment has tool_call_id, name, " +
 			"title, status, phase, summary, immutable started_at, execution_started_at, finished_at " +
 			"and duration_ms. " +

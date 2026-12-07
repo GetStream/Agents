@@ -2351,7 +2351,7 @@ func (s *Session) write(event Event) {
 	case agent.Blocked:
 		s.blockTurn(typed.TurnID)
 		s.item(typed.TurnID, store.ItemBlocked, "", "", map[string]any{
-			"reason": typed.Reason, "probability": typed.Probability,
+			"reason": typed.Reason, "probability": typed.Probability, "kind": typed.Kind, "model": typed.Model,
 		})
 	case agent.Responded:
 		// A reply followed by tools or delegated work is not the end of the turn, so the

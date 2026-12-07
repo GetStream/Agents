@@ -273,6 +273,10 @@ type Blocked struct {
 	// what screening in parallel costs a caller. Zero in blocking mode, where the model
 	// was not asked until the verdict was in.
 	HeldMs float64
+	// Kind and Model are the guardrail that refused it: decision_model, llm or webhook, and
+	// the "provider/model" that answered, empty from a webhook.
+	Kind  string
+	Model string
 }
 
 func (Blocked) isAgentEvent() {}
