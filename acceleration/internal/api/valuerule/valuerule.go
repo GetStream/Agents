@@ -95,6 +95,9 @@ func applyFields(t reflect.Type, s *huma.Schema) {
 			panic(fmt.Errorf("valuerule: %s.%s: a validate rule fits only a string or *string, not %s", t, field.Name, field.Type))
 		}
 		property := s.Properties[name]
+		if _, ok := field.Tag.Lookup("pattern"); ok {
+			panic(fmt.Errorf("valuerule: %s.%s: the field has a pattern tag already, and a rule would replace it", t, field.Name))
+		}
 		for rule := range strings.SplitSeq(value, ",") {
 			rules[rule](property)
 		}

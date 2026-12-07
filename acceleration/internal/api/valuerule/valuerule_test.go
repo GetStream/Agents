@@ -193,6 +193,15 @@ func TestARuleOnAFieldThatIsNotAStringStopsTheOperationFromBeingRegistered(t *te
 	require.Panics(t, func() { serve[list](t) })
 }
 
+func TestARuleOnAFieldWithAPatternStopsTheOperationFromBeingRegistered(t *testing.T) {
+	type slug struct {
+		Name string `json:"name" pattern:"^[a-z]+$" validate:"notblank"`
+	}
+	require.PanicsWithError(t,
+		"valuerule: valuerule.slug.Name: the field has a pattern tag already, and a rule would replace it",
+		func() { serve[slug](t) })
+}
+
 func TestAnOperationWithoutABodyIsServed(t *testing.T) {
 	config := huma.DefaultConfig("probe", "1")
 	config.OnAddOperation = append(config.OnAddOperation, ApplyToOperation)

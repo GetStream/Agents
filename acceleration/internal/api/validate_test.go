@@ -247,6 +247,9 @@ func TestRequestStructsFollowTheValidationRules(t *testing.T) {
 				if !isText(astField.Type) {
 					t.Errorf("%s: a validate rule fits only a string or *string", at)
 				}
+				if _, ok := tag.Lookup("pattern"); ok {
+					t.Errorf("%s: a validate rule would replace the field's pattern tag; keep one of them", at)
+				}
 				for _, parameter := range parameters {
 					if _, ok := tag.Lookup(parameter); ok {
 						t.Errorf("%s: a validate rule is applied to a request body only, so a %s parameter says it with Huma's tags", at, parameter)
