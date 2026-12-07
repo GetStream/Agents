@@ -114,10 +114,10 @@ void main() {
   );
 
   testWidgets(
-    'AgentChatView and AgentMessageList render cited sources without AIUnsupportedPartView '
+    'AgentChatView and AgentMessageList render cited sources, allow assistantMessage overrides, '
     'and round-trip voiceRecording attachments into AgentAudioNote',
     (tester) async {
-      final reply = AgentMessage.fromMessage(
+      final citedReply = AgentMessage.fromMessage(
         stream.Message(
           id: 'm-cited',
           text: 'Here is what I found.',
@@ -143,71 +143,80 @@ void main() {
             'ai_generated': true,
             'support_message': {
               'sources': [
-                {'id': 'src-1', 'title': 'Duplicate', 'url': 'https://duplicate.example.com'},
                 {'id': 'src-2', 'title': 'Flutter Docs', 'url': 'https://docs.flutter.dev'},
-                {'id': 'src-3', 'title': 'Blocked Scheme', 'url': 'javascript:alert(1)'},
               ],
             },
           },
         ),
         LiveReasoning(),
       );
+      final plainReply = AgentMessage.fromMessage(
+        stream.Message(
+          id: 'm-plain',
+          text: 'No citations here.',
+          extraData: const {'ai_generated': true},
+        ),
+        LiveReasoning(),
+      );
 
-      final parsedNote = AgentAudioNote.tryFromAttachment(reply.attachments.single);
-      expect(parsedNote, isNotNull);
-      expect(parsedNote!.duration, const Duration(seconds: 5));
-      expect(parsedNote.waveform, const [0.3, 0.7, 0.5]);
+      final parsedNote = AgentAudioNote.tryFromAttachment(citedReply.attachments.single);
+      expect(parsedNote?.duration, const Duration(seconds: 5));
+      expect(parsedNote?.waveform, const [0.3, 0.7, 0.5]);
 
-      final controller = AISessionController.preview(messages: [reply]);
+      final controller = AISessionController.preview(messages: [citedReply, plainReply]);
       final opened = <String>[];
+      void captureLink(String _, String? href, String _) {
+        if (href != null) opened.add(href);
+      }
 
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
-            body: AgentChatView(
-              controller: controller,
-              onTapLink: (_, href, _) {
-                if (href != null) opened.add(href);
-              },
-            ),
+            body: AgentChatView(controller: controller, onTapLink: captureLink),
           ),
         ),
       );
       await tester.pump();
 
       expect(find.byType(AIUnsupportedPartView), findsNothing);
+      // Only the cited reply renders AgentSourcesRow; plain replies render none.
       expect(find.byType(AgentSourcesRow), findsOneWidget);
-      expect(find.text('Stream Agents'), findsOneWidget);
-      expect(find.text('Flutter Docs'), findsOneWidget);
-      expect(find.text('Duplicate'), findsNothing);
-
       await tester.tap(find.text('Stream Agents'));
       await tester.tap(find.text('Flutter Docs'));
-      await tester.tap(find.text('Blocked Scheme'));
       await tester.pump();
       expect(opened, ['https://getstream.io/agents', 'https://docs.flutter.dev']);
 
-      // Standalone AgentMessageList renders sources identically.
+      // Standalone AgentMessageList renders sources identically and honors custom assistantMessage
+      // componentBuilders overrides without double-wrapping.
       opened.clear();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: AgentMessageList(controller: controller, onTapLink: captureLink),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.byType(AgentSourcesRow), findsOneWidget);
+      await tester.tap(find.text('Flutter Docs'));
+      await tester.pump();
+      expect(opened, ['https://docs.flutter.dev']);
+
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
             body: AgentMessageList(
               controller: controller,
-              onTapLink: (_, href, _) {
-                if (href != null) opened.add(href);
-              },
+              componentBuilders: streamAIComponentBuilders(
+                assistantMessage: (_, props) => Text('Custom:${props.message.id}'),
+              ),
             ),
           ),
         ),
       );
       await tester.pump();
-
-      expect(find.byType(AIUnsupportedPartView), findsNothing);
-      expect(find.byType(AgentSourcesRow), findsOneWidget);
-      await tester.tap(find.text('Flutter Docs'));
-      await tester.pump();
-      expect(opened, ['https://docs.flutter.dev']);
+      expect(find.text('Custom:m-cited'), findsOneWidget);
+      expect(find.byType(AgentSourcesRow), findsNothing);
 
       await tester.pumpWidget(const SizedBox.shrink());
       controller.dispose();

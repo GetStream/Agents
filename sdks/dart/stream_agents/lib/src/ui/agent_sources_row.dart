@@ -10,16 +10,15 @@ import '_stream_theme_scope.dart';
 
 /// Horizontal scrollable row of clickable citation chips for [AgentSource] items.
 ///
-/// Renders nothing when [sources] is empty. Tapping a chip opens `http://` and `https://` URLs
-/// via [onSourceTap], [onTapLink], or the platform browser (`url_launcher`) in that order. Non-HTTP
-/// URL schemes are ignored on tap.
+/// Renders nothing when [sources] is empty. Tapping a chip with an `http://` or `https://` URL
+/// invokes [onSourceTap] or falls back to opening the URL in the platform browser via
+/// `url_launcher`. Chips with non-HTTP URLs are rendered as non-interactive.
 class AgentSourcesRow extends StatelessWidget {
   /// Creates an [AgentSourcesRow].
   const AgentSourcesRow({
     super.key,
     required this.sources,
     this.onSourceTap,
-    this.onTapLink,
     this.padding = EdgeInsets.zero,
     this.maxChipWidth = 220,
   });
@@ -27,11 +26,10 @@ class AgentSourcesRow extends StatelessWidget {
   /// Cited sources to render as chips, in order.
   final List<AgentSource> sources;
 
-  /// Optional custom handler invoked when the user taps a source chip with a safe HTTP(S) URL.
+  /// Optional handler invoked when the user taps a source chip with a safe HTTP(S) URL.
+  ///
+  /// When `null`, tapping launches the URL externally via `url_launcher`.
   final ValueChanged<AgentSource>? onSourceTap;
-
-  /// Optional markdown link handler invoked when [onSourceTap] is `null`.
-  final MarkdownTapLinkCallback? onTapLink;
 
   /// Outer padding around the scrollable chip strip.
   final EdgeInsetsGeometry padding;
@@ -39,15 +37,9 @@ class AgentSourcesRow extends StatelessWidget {
   /// Maximum width of an individual source chip before its label truncates. Defaults to `220`.
   final double maxChipWidth;
 
-  void _handleTap(AgentSource source) {
-    final uri = _safeHttpUri(source.url);
-    if (uri == null) return;
+  void _handleTap(AgentSource source, Uri uri) {
     if (onSourceTap case final handleSource?) {
       handleSource(source);
-      return;
-    }
-    if (onTapLink case final handleLink?) {
-      handleLink(source.title, source.url, source.citation ?? source.title);
       return;
     }
     unawaited(_launchExternal(uri));
@@ -79,7 +71,10 @@ class AgentSourcesRow extends StatelessWidget {
                   backgroundColor: colors.backgroundSurfaceSubtle,
                   borderColor: colors.borderSubtle,
                   textStyle: textTheme.captionEmphasis.copyWith(color: colors.textSecondary),
-                  onTap: () => _handleTap(source),
+                  onTap: switch (_safeHttpUri(source.url)) {
+                    final uri? => () => _handleTap(source, uri),
+                    null => null,
+                  },
                 ),
             ],
           ),
@@ -107,7 +102,7 @@ class _SourceChip extends StatelessWidget {
   final Color backgroundColor;
   final Color borderColor;
   final TextStyle textStyle;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {

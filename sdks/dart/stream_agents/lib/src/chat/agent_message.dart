@@ -81,10 +81,7 @@ final class AgentMessage with AIMessage {
       _reasoning = null,
       _live = null,
       _reasoningRevision = 0,
-      parts = AIMessagePart.parseAll([
-        for (final step in turn.steps)
-          if (!_isSourceType(step.type)) step,
-      ]);
+      parts = AIMessagePart.parseAll(turn.steps);
 
   /// The channel's message this is, or null for an incognito session's turn.
   final stream.Message? message;
@@ -144,9 +141,9 @@ final class AgentMessage with AIMessage {
   ///
   /// Combines `ai_source` / `source` attachments with `support_message.sources` (or top-level
   /// `sources`) in [customData], deduplicated by [AgentSource.id].
-  late final List<AgentSource> sources = List<AgentSource>.unmodifiable(
-    _parseSources(attachments: message?.attachments, steps: turn?.steps, customData: customData),
-  );
+  late final List<AgentSource> sources = message == null
+      ? const <AgentSource>[]
+      : _parseSources(message!);
 
   /// The media and file attachments on the message (images, audio/voice recordings, videos, and
   /// files). The photos asked with an incognito question don't show.
@@ -192,11 +189,6 @@ final class AgentMessage with AIMessage {
   int get hashCode => Object.hash(message, turn, _reasoningRevision);
 }
 
-bool _isReasoningType(String? type) => type == 'ai_reasoning' || type == 'reasoning';
-
-bool _isToolCallType(String? type, Map<String, Object?> extraData) =>
-    type == 'ai_tool_call' || type == 'tool_call' || extraData['tool_call_id'] != null;
-
 bool _isSourceType(String? type) => type == 'ai_source' || type == 'source';
 
 String? _trimmedString(Object? value) {
@@ -213,17 +205,15 @@ AgentSource? _parseSourceFields(
 }) {
   final url = _trimmedString(fields['url']) ?? _trimmedString(fallbackUrl);
   if (url == null) return null;
-  final title = _trimmedString(fields['title']) ?? _trimmedString(fallbackTitle) ?? url;
-  final id = _trimmedString(fields['id']) ?? fallbackId;
-  final citation = _trimmedString(fields['citation']);
-  return AgentSource(id: id, title: title, url: url, citation: citation);
+  return AgentSource(
+    id: _trimmedString(fields['id']) ?? fallbackId,
+    title: _trimmedString(fields['title']) ?? _trimmedString(fallbackTitle) ?? url,
+    url: url,
+    citation: _trimmedString(fields['citation']),
+  );
 }
 
-List<AgentSource> _parseSources({
-  required List<stream.Attachment>? attachments,
-  required List<({String type, Map<String, Object?> payload})>? steps,
-  required Map<String, Object?> customData,
-}) {
+List<AgentSource> _parseSources(stream.Message message) {
   final result = <AgentSource>[];
   final seen = <String>{};
 
@@ -233,39 +223,23 @@ List<AgentSource> _parseSources({
     }
   }
 
-  if (attachments != null) {
-    for (var i = 0; i < attachments.length; i++) {
-      final attachment = attachments[i];
-      if (!_isSourceType(attachment.rawType)) continue;
-      final fields = <Object?, Object?>{
-        if (attachment.id.trim().isNotEmpty) 'id': attachment.id,
-        ...attachment.extraData,
-      };
-      add(
-        _parseSourceFields(
-          fields,
-          fallbackId: 'source-$i',
-          fallbackTitle: attachment.title,
-          fallbackUrl: attachment.titleLink,
-        ),
-      );
-    }
+  for (var i = 0; i < message.attachments.length; i++) {
+    final attachment = message.attachments[i];
+    if (!_isSourceType(attachment.rawType)) continue;
+    add(
+      _parseSourceFields(
+        attachment.extraData,
+        fallbackId: _trimmedString(attachment.id) ?? 'source-$i',
+        fallbackTitle: attachment.title,
+        fallbackUrl: attachment.titleLink,
+      ),
+    );
   }
 
-  if (steps != null) {
-    for (var i = 0; i < steps.length; i++) {
-      final step = steps[i];
-      if (!_isSourceType(step.type)) continue;
-      add(_parseSourceFields(step.payload, fallbackId: 'source-$i'));
-    }
-  }
-
-  final rawSources = switch (customData['support_message']) {
+  final rawSources = switch (message.extraData) {
+    {'support_message': {'sources': final List<Object?> list}} => list,
     {'sources': final List<Object?> list} => list,
-    _ => switch (customData['sources']) {
-      final List<Object?> list => list,
-      _ => null,
-    },
+    _ => null,
   };
   if (rawSources != null) {
     for (var i = 0; i < rawSources.length; i++) {
@@ -275,48 +249,60 @@ List<AgentSource> _parseSources({
     }
   }
 
-  return result;
+  return result.isEmpty ? const <AgentSource>[] : List<AgentSource>.unmodifiable(result);
 }
 
 AIUIDocument? _parseUIDocument(Map<String, Object?> customData) {
-  final raw = customData[AIUIDocument.customDataKey];
-  if (raw is! Map<Object?, Object?>) return null;
-  final content = raw['content'];
-  if (content == null) return null;
-  if (content is String && content.trim().isEmpty) return null;
+  if (customData[AIUIDocument.customDataKey] case final Map<Object?, Object?> raw) {
+    final content = raw['content'];
+    if (content == null || (content is String && content.trim().isEmpty)) return null;
 
-  final format = _trimmedString(raw['format']);
-  final rawStatus = raw['status'];
-  final needsStatusNormalization =
-      rawStatus is String && rawStatus != 'streaming' && rawStatus.toLowerCase() == 'streaming';
+    final format = _trimmedString(raw['format']) ?? TurnUI.openUI;
+    final rawStatus = raw['status'];
+    final normalizedStatus = rawStatus is String && rawStatus.toLowerCase() == 'streaming'
+        ? 'streaming'
+        : rawStatus;
+    if (raw['format'] == format && rawStatus == normalizedStatus) {
+      return AIUIDocument.fromCustomData(customData);
+    }
 
-  if (format != null && !needsStatusNormalization) {
-    return AIUIDocument.fromCustomData(customData);
+    return AIUIDocument.fromCustomData({
+      ...customData,
+      AIUIDocument.customDataKey: <String, Object?>{
+        for (final MapEntry(:key, :value) in raw.entries)
+          if (key is String) key: value,
+        'format': format,
+        if (rawStatus != normalizedStatus) 'status': normalizedStatus,
+      },
+    });
   }
-
-  final normalizedUi = <String, Object?>{
-    for (final MapEntry(:key, :value) in raw.entries)
-      if (key is String) key: value,
-    if (format == null) 'format': TurnUI.openUI,
-    if (needsStatusNormalization) 'status': 'streaming',
-  };
-  return AIUIDocument.fromCustomData({...customData, AIUIDocument.customDataKey: normalizedUi});
+  return null;
 }
+
+Map<String, Object?> _durationFields(Map<String, Object?> extra) => {
+  if (extra['duration_ms'] case final num ms) 'duration_ms': ms,
+  if (extra['duration'] case final num seconds) 'duration': seconds,
+};
 
 /// [attachment] as a media or file attachment the conversation shows, or null for AI step
 /// attachments, unsupported kinds, and entries whose URL doesn't read.
 AIMessageAttachment? _shown(stream.Attachment attachment) {
-  final rawType = attachment.rawType;
-  if (_isReasoningType(rawType) ||
-      _isToolCallType(rawType, attachment.extraData) ||
-      _isSourceType(rawType)) {
+  final extra = attachment.extraData;
+  if (extra['tool_call_id'] != null) return null;
+  if (attachment.rawType
+      case 'ai_reasoning' ||
+          'reasoning' ||
+          'ai_tool_call' ||
+          'tool_call' ||
+          'ai_source' ||
+          'source') {
     return null;
   }
 
   final type = attachment.type;
-  final mime = _trimmedString(attachment.extraData['mime_type']);
+  final mime = _trimmedString(extra['mime_type']);
   final lowerMime = mime?.toLowerCase();
-  final size = switch (attachment.extraData['file_size']) {
+  final size = switch (extra['file_size']) {
     final num bytes when bytes > 0 => bytes.toInt(),
     _ => null,
   };
@@ -324,26 +310,22 @@ AIMessageAttachment? _shown(stream.Attachment attachment) {
 
   if (type == stream.AttachmentType.audio ||
       type == stream.AttachmentType.voiceRecording ||
-      (lowerMime?.startsWith('audio/') ?? false)) {
-    final url = _url(attachment.assetUrl ?? attachment.titleLink);
+      lowerMime?.startsWith('audio/') == true) {
+    final url = _url(attachment.assetUrl) ?? _url(attachment.titleLink);
     if (url == null) return null;
-    final waveform = attachment.extraData['waveform'] ?? attachment.extraData['waveform_data'];
+    final waveform = extra['waveform'] ?? extra['waveform_data'];
     return AIMessageAttachment(
       kind: const AIMessageAttachmentKind('audio'),
       url: url,
       name: name,
       size: size,
       mimeType: mime ?? 'audio/mp4',
-      extraData: {
-        if (attachment.extraData['duration_ms'] case final num ms) 'duration_ms': ms,
-        if (attachment.extraData['duration'] case final num seconds) 'duration': seconds,
-        if (waveform is List<Object?>) 'waveform': waveform,
-      },
+      extraData: {..._durationFields(extra), if (waveform is List<Object?>) 'waveform': waveform},
     );
   }
 
-  if (type == stream.AttachmentType.image || (lowerMime?.startsWith('image/') ?? false)) {
-    final url = _url(attachment.imageUrl ?? attachment.thumbUrl ?? attachment.assetUrl);
+  if (type == stream.AttachmentType.image || lowerMime?.startsWith('image/') == true) {
+    final url = _url(attachment.imageUrl) ?? _url(attachment.thumbUrl) ?? _url(attachment.assetUrl);
     if (url == null) return null;
     return AIMessageAttachment(
       kind: AIMessageAttachmentKind.image,
@@ -354,26 +336,22 @@ AIMessageAttachment? _shown(stream.Attachment attachment) {
     );
   }
 
-  if (type == stream.AttachmentType.video || (lowerMime?.startsWith('video/') ?? false)) {
-    final url = _url(attachment.assetUrl ?? attachment.titleLink ?? attachment.thumbUrl);
+  if (type == stream.AttachmentType.video || lowerMime?.startsWith('video/') == true) {
+    final url =
+        _url(attachment.assetUrl) ?? _url(attachment.titleLink) ?? _url(attachment.thumbUrl);
     if (url == null) return null;
-    final thumbUrl = _trimmedString(attachment.thumbUrl);
     return AIMessageAttachment(
       kind: const AIMessageAttachmentKind('video'),
       url: url,
       name: name,
       size: size,
       mimeType: mime ?? 'video/*',
-      extraData: {
-        'thumb_url': ?thumbUrl,
-        if (attachment.extraData['duration_ms'] case final num ms) 'duration_ms': ms,
-        if (attachment.extraData['duration'] case final num seconds) 'duration': seconds,
-      },
+      extraData: {'thumb_url': ?_trimmedString(attachment.thumbUrl), ..._durationFields(extra)},
     );
   }
 
   if (type == stream.AttachmentType.file) {
-    final url = _url(attachment.assetUrl ?? attachment.titleLink);
+    final url = _url(attachment.assetUrl) ?? _url(attachment.titleLink);
     if (url == null) return null;
     return AIMessageAttachment.file(url, name: name, size: size, mimeType: mime);
   }

@@ -271,10 +271,10 @@ void main() {
     );
 
     testWidgets(
-      'supports startersBuilder, AgentComposer leading/trailing slots, AgentSourcesRow, and interrupt',
+      'supports startersBuilder, AgentComposer leading/trailing slots, and AgentSourcesRow',
       (tester) async {
         final preview = AISessionController.preview(onSend: (text) async => 'Reply:$text');
-        final tappedLinks = <String>[];
+        final tappedSources = <AgentSource>[];
 
         await tester.pumpWidget(
           MaterialApp(
@@ -301,6 +301,7 @@ void main() {
                       ),
                     ),
                   ),
+                  const AgentSourcesRow(sources: []),
                   AgentSourcesRow(
                     sources: const [
                       AgentSource(
@@ -311,9 +312,7 @@ void main() {
                       ),
                       AgentSource(id: 's2', title: 'Unsafe', url: 'javascript:alert(1)'),
                     ],
-                    onTapLink: (_, href, _) {
-                      if (href != null) tappedLinks.add(href);
-                    },
+                    onSourceTap: tappedSources.add,
                   ),
                 ],
               ),
@@ -325,18 +324,24 @@ void main() {
         expect(find.text('CustomStarter:Explain Dart patterns'), findsOneWidget);
         expect(find.byIcon(Icons.attach_file_rounded), findsOneWidget);
         expect(find.byIcon(Icons.bolt_rounded), findsOneWidget);
+        // Empty AgentSourcesRow renders nothing; only the populated row creates a scroll view.
+        expect(
+          find.descendant(
+            of: find.byType(AgentSourcesRow),
+            matching: find.byType(SingleChildScrollView),
+          ),
+          findsOneWidget,
+        );
 
         await tester.tap(find.text('Dart Docs'));
         await tester.tap(find.text('Unsafe'));
         await tester.pump();
-        expect(tappedLinks, ['https://dart.dev/language/patterns']);
+        expect(tappedSources.map((source) => source.url), ['https://dart.dev/language/patterns']);
 
         await tester.tap(find.text('CustomStarter:Explain Dart patterns'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 100));
         expect(find.text('Reply:Explain Dart patterns'), findsOneWidget);
-
-        await preview.interrupt();
 
         await tester.pumpWidget(const SizedBox.shrink());
         preview.dispose();

@@ -30,13 +30,19 @@ Widget _defaultAssistantMessageBuilder(BuildContext context, AIAssistantMessageP
     onTapLink: props.onTapLink,
   );
   if (props.message case final AgentMessage agentMessage when agentMessage.sources.isNotEmpty) {
+    final onTapLink = props.onTapLink;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       spacing: 8,
       children: [
         view,
-        AgentSourcesRow(sources: agentMessage.sources, onTapLink: props.onTapLink),
+        AgentSourcesRow(
+          sources: agentMessage.sources,
+          onSourceTap: onTapLink == null
+              ? null
+              : (source) => onTapLink(source.title, source.url, source.citation ?? source.title),
+        ),
       ],
     );
   }
@@ -188,8 +194,8 @@ class AgentChatView extends StatelessWidget {
   /// omits non-approval [AIToolCallView] rows while preserving approval and authorization prompts.
   final bool showToolCalls;
 
-  /// Optional Stream component builder extensions merged with SDK defaults (`AgentMathView` and
-  /// [showToolCalls]) and any enclosing [StreamComponentFactory].
+  /// Optional Stream component builder extensions merged with SDK defaults (`AgentMathView`,
+  /// [AgentSourcesRow], and [showToolCalls]) and any enclosing [StreamComponentFactory].
   final Iterable<StreamComponentBuilderExtension<Object>>? componentBuilders;
 
   /// Whether the default [AgentComposer] enables built-in speech-to-text dictation.
@@ -211,6 +217,8 @@ class AgentChatView extends StatelessWidget {
     // ignore: invalid_use_of_internal_member
     return AgentsException.reporting(conversationError);
   }
+
+  void _sendStarter(String text) => unawaited(controller.send(text));
 
   void _retry(AISessionSnapshot snapshot) {
     if (snapshot.conversation.error != null) {
@@ -375,15 +383,11 @@ class AgentChatView extends StatelessWidget {
                 Expanded(child: bodyContent),
                 if (showStarters && !showConnectionFailed)
                   if (startersBuilder case final buildStarters?)
-                    buildStarters(
-                      context,
-                      effectiveStarters,
-                      (text) => unawaited(controller.send(text)),
-                    )
+                    buildStarters(context, effectiveStarters, _sendStarter)
                   else
                     AISuggestionsView(
                       suggestions: effectiveStarters,
-                      onSuggestionSelected: (text) => unawaited(controller.send(text)),
+                      onSuggestionSelected: _sendStarter,
                     ),
                 ?errorBanner,
                 if (composerBuilder case final buildComposer?)
@@ -410,9 +414,9 @@ class AgentChatView extends StatelessWidget {
 /// Standalone composable message list backed by [AISessionController] and [AIConversationView].
 ///
 /// Wraps [AIConversationView.conversation] with [EnsureStreamTheme], [AgentShowToolCalls], and
-/// merged SDK component builders (`AgentMathView` and [showToolCalls]) so custom chat screens can
-/// compose their own chrome around the transcript without duplicating Stream theme or component
-/// wiring.
+/// merged SDK component builders (`AgentMathView`, [AgentSourcesRow], and [showToolCalls]) so
+/// custom chat screens can compose their own chrome around the transcript without duplicating
+/// Stream theme or component wiring.
 class AgentMessageList extends StatelessWidget {
   /// Creates an [AgentMessageList] bound to [controller].
   const AgentMessageList({
@@ -556,36 +560,17 @@ class AgentComposer extends StatelessWidget {
       allowSendWhileGenerating: allowSendWhileGenerating,
     );
 
-    final voiceCallback = onVoicePressed;
-    final leadingWidget = leading;
-    final trailingWidget = trailing;
     final Widget row;
-    if (leadingWidget == null && trailingWidget == null && voiceCallback == null) {
+    if (leading == null && trailing == null && onVoicePressed == null) {
       row = composer;
     } else {
-      final isDark = Theme.of(context).brightness == Brightness.dark;
-      final voiceBg = isDark ? const Color(0xFFFFFFFF) : const Color(0xFF1A1B25);
-      final voiceFg = isDark ? const Color(0xFF000000) : const Color(0xFFFFFFFF);
       row = Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          ?leadingWidget,
+          ?leading,
           Expanded(child: composer),
-          ?trailingWidget,
-          if (voiceCallback != null)
-            Padding(
-              padding: EdgeInsets.only(right: context.streamSpacing.md),
-              child: Material(
-                color: voiceBg,
-                shape: const CircleBorder(),
-                clipBehavior: Clip.antiAlias,
-                child: IconButton(
-                  tooltip: 'Start voice',
-                  icon: Icon(Icons.graphic_eq_rounded, color: voiceFg),
-                  onPressed: voiceCallback,
-                ),
-              ),
-            ),
+          ?trailing,
+          if (onVoicePressed case final voiceCallback?) _buildVoiceButton(context, voiceCallback),
         ],
       );
     }
@@ -598,6 +583,26 @@ class AgentComposer extends StatelessWidget {
       content = SafeArea(top: false, child: content);
     }
     return content;
+  }
+
+  Widget _buildVoiceButton(BuildContext context, VoidCallback onPressed) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Padding(
+      padding: EdgeInsets.only(right: context.streamSpacing.md),
+      child: Material(
+        color: isDark ? const Color(0xFFFFFFFF) : const Color(0xFF1A1B25),
+        shape: const CircleBorder(),
+        clipBehavior: Clip.antiAlias,
+        child: IconButton(
+          tooltip: 'Start voice',
+          icon: Icon(
+            Icons.graphic_eq_rounded,
+            color: isDark ? const Color(0xFF000000) : const Color(0xFFFFFFFF),
+          ),
+          onPressed: onPressed,
+        ),
+      ),
+    );
   }
 
   @override
