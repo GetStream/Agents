@@ -105,8 +105,67 @@ async fn a_backend_acting_for_a_user_names_them() {
     let seen = server.request(Method::GET, "/health");
     assert_eq!(seen.header("x-stream-user-id"), "");
     let c = claims(seen.header("authorization"));
-    assert_eq!(c["kind"], "server");
+    assert_eq!(c["kind"], "authenticated");
     assert_eq!(c["user_id"], "ada");
+}
+
+#[tokio::test]
+async fn a_token_handed_in_cannot_act_for_another_user() {
+    let server = Server::start().await;
+    let holder = Client::new(ClientOptions {
+        url: Some(server.url.clone()),
+        api_key: Some("key".into()),
+        api_secret: Some(SECRET.into()),
+        token: Some("minted-elsewhere".into()),
+        ..Default::default()
+    })
+    .unwrap();
+
+    let refused = holder.connections().get("conn_1", Some("bob")).await;
+
+    assert!(
+        matches!(&refused, Err(Error::Configuration(message)) if message.contains("cannot act for another user")),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn a_user_token_has_the_kind_of_an_end_user() {
+    let backend = Client::new(ClientOptions {
+        url: Some("http://localhost:1".into()),
+        api_key: Some("key".into()),
+        api_secret: Some(SECRET.into()),
+        ..Default::default()
+    })
+    .unwrap();
+
+    let token = backend.user_token("user-42", None, &[], 600).unwrap();
+
+    assert_eq!(claims(&token)["kind"], "authenticated");
+}
+
+#[tokio::test]
+async fn a_noauth_token_has_no_alg_and_no_signature() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+    let server = Server::start().await;
+    server.route(
+        Method::GET,
+        "/health",
+        200,
+        json!({"status": "ok", "dependencies": {}}),
+    );
+    server.client().get_health().await.unwrap();
+
+    let seen = server.request(Method::GET, "/health");
+    let token = seen.header("authorization").trim_start_matches("Bearer ");
+    let mut parts = token.split('.');
+    let header: serde_json::Value =
+        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts.next().unwrap()).unwrap()).unwrap();
+    assert_eq!(header, json!({"typ": "JWT"}));
+    assert_eq!(parts.nth(1), Some(""));
+    assert_eq!(claims(token)["app_id"], "examples");
 }
 
 #[tokio::test]

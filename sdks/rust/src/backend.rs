@@ -319,15 +319,8 @@ impl Backend {
     /// The JWT sent in `Authorization: Bearer <jwt>` (HTTP) and `Sec-WebSocket-Protocol` (WS).
     pub fn request_token(&self) -> Result<String> {
         if self.api_key.is_empty() {
-            let mut claims = json!({"kind": "server", "app_id": self.customer_id});
-            let acting = if !self.acting_for.is_empty() {
-                self.acting_for.as_str()
-            } else {
-                self.user_id.as_str()
-            };
-            if !acting.is_empty() {
-                claims["user_id"] = json!(acting);
-            }
+            let mut claims = self.user_claims();
+            claims["app_id"] = json!(self.customer_id);
             return Ok(unsigned(self.claimed(claims)));
         }
 
@@ -335,16 +328,20 @@ impl Backend {
             return Ok(self.token.clone());
         }
 
-        let mut claims = json!({"kind": "server"});
-        let acting = if !self.acting_for.is_empty() {
-            self.acting_for.as_str()
+        sign(self.claimed(self.user_claims()), &self.api_secret)
+    }
+
+    /// The kind and user a request is made as: the app acting for a user is a server naming the
+    /// user, a backend built for a user is that user, and neither is the app. The router hands
+    /// an end user's message to the app's dispatch worker and answers a server's with the model.
+    fn user_claims(&self) -> Value {
+        if !self.acting_for.is_empty() {
+            json!({"kind": "server", "user_id": self.acting_for})
+        } else if !self.user_id.is_empty() {
+            json!({"kind": "authenticated", "user_id": self.user_id})
         } else {
-            self.user_id.as_str()
-        };
-        if !acting.is_empty() {
-            claims["user_id"] = json!(acting);
+            json!({"kind": "server"})
         }
-        sign(self.claimed(claims), &self.api_secret)
     }
 
     /// The WebSocket URL for a path on the router, including `?api_key=` when using an API key.

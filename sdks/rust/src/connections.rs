@@ -181,7 +181,7 @@ impl Connections {
                  device holds its user's token (as_user) and acts only as that user, so leave \
                  user_id off",
             )),
-            Some(user_id) => Ok(self.client.acting_for(user_id)),
+            Some(user_id) => self.client.acting_for(user_id),
             None => Ok(self.client.clone()),
         }
     }
