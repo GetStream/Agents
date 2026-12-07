@@ -809,7 +809,11 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 	var reported error
 	if err != nil {
 		reported = toolTold{err}
-		parts = llm.TextParts(fmt.Sprintf(didNotWork+"%s. Tell the caller, in your own words.", reported))
+		if errors.Is(ctx.Err(), context.Canceled) && !left {
+			parts = llm.TextParts("Cancelled before finishing.")
+		} else {
+			parts = llm.TextParts(fmt.Sprintf(didNotWork+"%s. Tell the caller, in your own words.", reported))
+		}
 	}
 	result := llm.TextOf(parts)
 	a.mu.Lock()
@@ -904,6 +908,7 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 	// A tool that left the call did so before the caller's speech cancelled ctx, so the
 	// agent still goes.
 	if ctx.Err() != nil && !left {
+		a.respondQueued()
 		return
 	}
 	if !left {
@@ -913,6 +918,7 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 		if follows {
 			a.queueToolReply()
 		}
+		a.respondQueued()
 		return
 	}
 	// Closing waits for the goroutine this is running on, so the agent cannot end its own
@@ -1399,6 +1405,7 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (string, bool, 
 	turnID := handoffPrefix + turnStamp()
 	a.lockAfterAbandoningGenerating()
 	a.speakingTurn = turnID
+	a.clearTailHeardLocked()
 	a.mu.Unlock()
 	a.turns.started(turnID, kindHandoff)
 

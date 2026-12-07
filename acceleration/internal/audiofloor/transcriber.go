@@ -663,6 +663,15 @@ func (t *Transcriber) Close() error {
 	return nil
 }
 
+// LastAudio returns up to length of the most recent encoded audio heard by this transcriber,
+// allowing callers to reuse its Opus stream instead of encoding a second copy alongside it.
+func (t *Transcriber) LastAudio(length time.Duration) harness.Audio {
+	if t == nil || t.heard == nil {
+		return harness.Audio{}
+	}
+	return t.heard.Last(length)
+}
+
 // Provider is the stable provider name used in stats.
 func (t *Transcriber) Provider() string { return ProviderName }
 

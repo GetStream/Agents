@@ -940,6 +940,7 @@ func (t *Transcriber) retryOrParkStop(asker Asker, participant stt.Participant, 
 				})
 			} else {
 				t.droppedStops = append(t.droppedStops, reported)
+				resume = true
 			}
 			hasDropped := len(t.droppedStops) > 0
 			t.mu.Unlock()

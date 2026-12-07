@@ -363,3 +363,35 @@ func TestFindRuledMatchesWholeWordsNewestFirstAndUtterance(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, ignored, got, "stored utterance 0 must still match by whole words")
 }
+
+func TestAudioFloorReusesTranscriberStreamWithoutDoubleEncoding(t *testing.T) {
+	client := audiofloor.New("http://127.0.0.1:1", audiofloor.PCM, nil)
+	v := newAudioFloor(client, audiofloor.Act, audiofloor.EndOfTurn{}, quietLogger())
+	tr := audiofloor.NewTranscriber(client, "", nil, quietLogger())
+	require.NoError(t, tr.Start(t.Context()))
+	t.Cleanup(func() { _ = tr.Close() })
+
+	v.registerTranscriber("alice", tr)
+	samples := make([]int16, 320)
+	samples[0] = 42
+	frame := InboundAudio{
+		Participant: stt.Participant{ID: "alice"},
+		Audio:       audio.PcmData{Samples: samples, SampleRate: 16000, Channels: 1},
+	}
+	require.NoError(t, tr.ProcessAudio(frame.Audio, frame.Participant))
+	v.heard(frame)
+
+	v.mu.Lock()
+	_, duplicateStream := v.streams["alice"]
+	v.mu.Unlock()
+	require.False(t, duplicateStream, "audioFloor.heard must not allocate a duplicate encoder stream when transcriber owns one")
+
+	turn := harness.FlowTurn{ID: "t-1"}
+	v.listen(&turn, "alice", "hello", 1, nil)
+	require.Equal(t, 20*time.Millisecond, turn.Audio.Duration)
+	require.Equal(t, frame.Audio.Bytes(), turn.Audio.Data)
+
+	// Guardrailed stopped turn sent with empty audio must skip hearer.Hear without error metric pollution.
+	_, err := v.acting().Hear(t.Context(), harness.FlowTurn{ID: "t-no-audio", Text: "book a flight"})
+	require.ErrorIs(t, err, errNoFloorAudio)
+}

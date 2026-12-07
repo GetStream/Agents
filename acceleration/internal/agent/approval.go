@@ -95,9 +95,10 @@ type approvalQuestion struct {
 
 // approval is one call's approval entry. Its fields are guarded by Agent.mu.
 type approval struct {
-	call     llm.ToolCall
-	question string
-	state    approvalState
+	call        llm.ToolCall
+	question    string
+	participant string
+	state       approvalState
 	// turn is the turn a cascade says the question in, as written.
 	turn string
 	// said is set once the question was said: given to a cascade's voice, or a native model's
@@ -218,7 +219,7 @@ func (a *Agent) askApproval(call llm.ToolCall, question string) []llm.ContentPar
 	if a.approvals == nil {
 		a.approvals = map[string]*approval{}
 	}
-	entry := &approval{call: call, question: question, state: approvalStateQueued}
+	entry := &approval{call: call, question: question, participant: a.lastParticipant.ID, state: approvalStateQueued}
 	a.approvals[call.ID] = entry
 	if !native {
 		a.approvalQuestions = append(a.approvalQuestions, approvalQuestion{entry: entry, text: question})
@@ -328,6 +329,7 @@ func (a *Agent) takeApprovalQuestionsLocked() (string, []*approval) {
 func (a *Agent) askLocked(turnID, question string, entries []*approval) error {
 	a.toolReply = false
 	a.speakingTurn, a.keptReply = turnID, turnID
+	a.clearTailHeardLocked()
 	a.saying = question
 	for _, waiting := range entries {
 		if waiting.state.pending() && waiting.turn == "" {
@@ -538,6 +540,37 @@ func (a *Agent) runningAsLocked(id string) string {
 		return run.confirmation
 	}
 	return id
+}
+
+// expireApprovalsLocked lapses pending approvals owned by a departing participant so another
+// speaker in a multi-party call cannot confirm them. The caller holds the lock.
+func (a *Agent) expireApprovalsLocked(participantID string) []*approval {
+	if participantID == "" {
+		return nil
+	}
+	var expired []*approval
+	for _, waiting := range a.approvals {
+		if !waiting.state.pending() || waiting.participant != participantID {
+			continue
+		}
+		a.finishApprovalLocked(waiting, approvalStateLapsed)
+		expired = append(expired, waiting)
+		if a.native() {
+			continue
+		}
+		note := llm.Message{
+			Role:    llm.User,
+			Content: fmt.Sprintf("(The caller left before confirming %s, so it was not run and that question is closed.)", waiting.call.Name),
+			Typed:   true,
+			Router:  true,
+		}
+		if callsOpen(a.history) {
+			a.lateResults = append(a.lateResults, note)
+		} else {
+			a.history = append(a.history, note)
+		}
+	}
+	return expired
 }
 
 // tickApprovals starts each asked question's wait once nothing is being said, and declines

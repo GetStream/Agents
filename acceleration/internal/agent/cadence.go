@@ -119,8 +119,10 @@ type cadenceSpeaker struct {
 	held *heldTranscript
 	// carried is what was still unanswered when the transcriber started this utterance.
 	// Every revision of the utterance replaces only its own words, so it is put back in
-	// front of each one rather than only the first.
-	carried string
+	// front of each one rather than only the first. carryAlways forces carried to be
+	// prepended even when the new utterance begins with the same words (e.g. "5." + "5.").
+	carried     string
+	carryAlways bool
 	// committed is the utterance the agent last acted on, kept so the transcriber's own
 	// restatement of it is not mistaken for the caller repeating themselves. It is the
 	// utterance's own words, without any carried in front of them: those are all the
@@ -273,15 +275,20 @@ func (c *cadence) Observe(transcript stt.Transcript) (superseded string, saying 
 
 	if newUtterance {
 		current.carried = ""
-		if current.text != "" && !revisesTranscript(current.text, text) {
-			// A new utterance that is not a revision of the words in flight, which is how a
-			// transcriber splitting "6:15" into "6:00." and "fifteen" arrives. Keep both so
-			// the next answer is about everything the caller said, not only the tail.
+		current.carryAlways = false
+		finalizedNew := current.candidateID == "" && current.ended && numberedTogether(transcript.Utterance, current.utterance)
+		if current.text != "" && (finalizedNew || !extendsTranscript(current.text, text)) {
+			// A new utterance that does not already carry the words in flight, which is how a
+			// transcriber splitting "6:15" into "6:00." and "fifteen", a caller starting a
+			// second sentence with the same opening word ("I..."), or a caller dictating
+			// repeated digits ("5", "5" or "5", "5 2") arrives. Keep both so the next answer
+			// is about everything the caller said, not only the tail.
 			current.carried = strings.TrimSpace(current.text)
+			current.carryAlways = finalizedNew
 		}
 	}
 	if current.carried != "" && mode != stt.ModeDelta &&
-		!strings.HasPrefix(strings.ToLower(words(text)), strings.ToLower(words(current.carried))) {
+		(current.carryAlways || !opensWith(text, current.carried)) {
 		text = current.carried + " " + strings.TrimSpace(text)
 	}
 
@@ -436,6 +443,7 @@ func (c *cadence) resolve(candidateID string, wait bool, again time.Duration) bo
 			current.committedGeneration = current.generation
 			current.text = ""
 			current.carried = ""
+			current.carryAlways = false
 			current.repeats = ""
 			current.speaker = ""
 			current.language = ""
@@ -461,6 +469,7 @@ func (c *cadence) Drop(candidateID string) {
 			current.candidateID = ""
 			current.text = ""
 			current.carried = ""
+			current.carryAlways = false
 			current.speaker = ""
 			return
 		}
@@ -493,6 +502,7 @@ func (c *cadence) Hold(ready *candidate) bool {
 		current.candidateID = ""
 		current.text = ""
 		current.carried = ""
+		current.carryAlways = false
 		current.speaker = ""
 		current.language = ""
 		current.confidence = 0
@@ -623,6 +633,17 @@ func replacedNumber(utterance int64) int64 {
 // whether the utterance is the same one.
 func numberedTogether(a, b int64) bool {
 	return a > 0 && b > 0 || a < 0 && b < 0
+}
+
+// Quiet clears an audio-only glimpse (glimpsedAt) for participantID, used when an utterance
+// ended with only the agent's own echo dropped before Observe, so Waiting does not stall for
+// callerHold on phantom speech.
+func (c *cadence) Quiet(participantID string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if current, ok := c.speakers[participantID]; ok {
+		current.glimpsedAt = time.Time{}
+	}
 }
 
 func (c *cadence) Forget(participant stt.Participant) {
@@ -836,6 +857,17 @@ func revisesTranscript(previous, next string) bool {
 		return true
 	}
 	return strings.HasPrefix(nxt, prev) || strings.HasPrefix(prev, nxt)
+}
+
+// extendsTranscript reports whether next already opens with all whole words of previous
+// (e.g. a new utterance that restates and grows the previous one). Unlike revisesTranscript,
+// a shorter next ("I" after "I need to reschedule") or partial-word match ("No." vs "Nothing")
+// is false so previous is carried rather than erased.
+func extendsTranscript(previous, next string) bool {
+	if words(previous) == "" || words(next) == "" {
+		return true
+	}
+	return opensWith(next, previous)
 }
 
 // growsTranscript reports whether next is previous with more words or a longer last token,

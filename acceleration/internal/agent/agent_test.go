@@ -1981,8 +1981,10 @@ func (s *AgentSuite) TestSomebodyLeavingIsNoLongerKeptForTheAudioFloor() {
 		v := s.agent.audioFloor
 		v.mu.Lock()
 		defer v.mu.Unlock()
-		_, ok := v.streams[participant.ID]
-		return ok
+		_, inStreams := v.streams[participant.ID]
+		_, inFloors := v.floors[participant.ID]
+		_, inTranscribers := v.transcribers[participant.ID]
+		return inStreams || inFloors || inTranscribers
 	}
 	s.speak(participant)
 	s.eventually(kept, "the audio never reached what the model hears")
