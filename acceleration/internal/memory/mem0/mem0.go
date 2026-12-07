@@ -296,7 +296,9 @@ func (s *Store) settle(ctx context.Context, who memory.Scope) (memory.Billed, er
 	if err != nil || len(waiting) == 0 {
 		return billed, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, s.settleWithin)
+	// The events are forgotten on ctx, not within the wait: one found finished as the wait ends
+	// is still forgotten, and not read and billed again by the next deletion.
+	reading, cancel := context.WithTimeout(ctx, s.settleWithin)
 	defer cancel()
 	poll := time.NewTicker(s.settlePoll)
 	defer poll.Stop()
@@ -305,7 +307,7 @@ func (s *Store) settle(ctx context.Context, who memory.Scope) (memory.Billed, er
 		var settled []string
 		for _, id := range waiting {
 			var event eventResponse
-			err := s.call(ctx, opEvent, who, http.MethodGet, "/v1/event/"+url.PathEscape(id)+"/", nil, &event)
+			err := s.call(reading, opEvent, who, http.MethodGet, "/v1/event/"+url.PathEscape(id)+"/", nil, &event)
 			var refused *statusError
 			switch {
 			case errors.As(err, &refused) && refused.status == http.StatusNotFound:
@@ -330,7 +332,7 @@ func (s *Store) settle(ctx context.Context, who memory.Scope) (memory.Billed, er
 		}
 		select {
 		case <-poll.C:
-		case <-ctx.Done():
+		case <-reading.Done():
 			still := fmt.Errorf("%w: %d of its adds", ErrStillExtracting, len(waiting))
 			if unanswered != nil {
 				return billed, stack.Wrap(fmt.Errorf("%w, the last read failing: %w", still, unanswered))
