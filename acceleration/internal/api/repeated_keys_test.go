@@ -3,6 +3,7 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -85,6 +86,26 @@ func (s *RepeatedKeysSuite) TestTheSameKeyInAnotherObjectIsNotARepeat() {
 	status, body = s.client.call(http.MethodPost, "/v1/agents/sessions",
 		`{"custom":{"Enabled":"x"},"memory":{"enabled":true}}`)
 	s.Equal(http.StatusCreated, status, string(body))
+}
+
+// custom is a map the caller fills with keys of its own, and encoding/json keeps each of them, so none is a repeat.
+func (s *RepeatedKeysSuite) TestTheKeysOfAMapTheCallerFillsAreKeptAsSent() {
+	status, body := s.client.call(http.MethodPost, "/v1/agents/sessions", `{"custom":{"userId":"a","userid":"b"}}`)
+	s.Require().Equal(http.StatusCreated, status, string(body))
+
+	var created struct {
+		Custom map[string]any `json:"custom"`
+	}
+	s.Require().NoError(json.Unmarshal(body, &created))
+	s.Equal(map[string]any{"userId": "a", "userid": "b"}, created.Custom)
+}
+
+// Each message of history fills a struct, so a message that sends a key twice is refused where it is in the list.
+func (s *RepeatedKeysSuite) TestAMessageInHistorySendingAKeyAgainIsRefused() {
+	status, body := s.client.call(http.MethodPost, "/v1/agents/sessions",
+		`{"history":[{"role":"user","text":"hi"},{"role":"user","text":"hi","TEXT":"   "}]}`)
+
+	s.refusedFor(status, body, `body.history[1].TEXT repeats the key \"text\"`)
 }
 
 // simulationBody is a simulation the router would store, with fields in place of its name.

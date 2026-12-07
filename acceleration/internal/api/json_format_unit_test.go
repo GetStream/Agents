@@ -44,3 +44,13 @@ func (s *JSONFormatSuite) TestTheDecodeForTheSchemaCheckLeavesARepeatToTheNextDe
 	_, repeated := errors.AsType[*jsonkeys.RepeatedKeyError](err)
 	s.True(repeated)
 }
+
+// Defect: a caller's own keys in a map refused, though encoding/json keeps each of them.
+func (s *JSONFormatSuite) TestTheKeysOfAMapInTheBodyAreKeptAsSent() {
+	var request struct {
+		Custom map[string]string `json:"custom"`
+	}
+
+	s.Require().NoError(jsonFormat.Unmarshal([]byte(`{"custom":{"userId":"a","userid":"b"}}`), &request))
+	s.Equal(map[string]string{"userId": "a", "userid": "b"}, request.Custom)
+}
