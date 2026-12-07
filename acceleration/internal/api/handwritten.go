@@ -634,9 +634,10 @@ func documentHandWritten(api huma.API) {
 			Summary:     "Call a connection's provider directly (" + method + ")",
 			Description: "Forwards the request to the connector's api_base with path appended, and answers " +
 				"with the provider's answer as it came: status, headers and body. The request goes as it " +
-				"came, but for the router's own credentials and caller headers (Authorization, " +
-				"X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and query parameters (api_key, " +
-				"token, customer_id, user_id), which never reach the provider; the connection's own " +
+				"came, but for the router's own credentials (Authorization, Sec-WebSocket-Protocol), the " +
+				"headers older routers read to name the caller (X-Api-Key, Stream-Auth-Type, X-Stream-*, " +
+				"X-Customer-Id) and the query parameters (api_key, token, customer_id, user_id), which " +
+				"never reach the provider; the connection's own " +
 				"credential is added instead. On a 401 the credential is renewed and the request sent " +
 				"once more when the scheme can renew it. A provider's 429 and Retry-After come back as " +
 				"they are, and the connection's calls are then refused with a 429 here until that " +
@@ -1028,7 +1029,7 @@ func documentHandWritten(api huma.API) {
 			"An app runs one export at a time on a router, and an export ends after an hour, or when one line " +
 			"has taken a minute to write: an export with no cursor line is one to run again.\n" +
 			"Server-side only, and refused entirely when the router runs with " +
-			"ROUTER_AUTH_MODE=noauth, where naming a customer is all it takes to be one.",
+			"ROUTER_AUTH_MODE=noauth, where an unsigned token that names an app is all it takes to be its backend.",
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The export, streamed", Content: map[string]*huma.MediaType{"text/plain": {Schema: &huma.Schema{Type: huma.TypeString}}}},
 			"400": {Ref: "#/components/responses/BadRequest"},
