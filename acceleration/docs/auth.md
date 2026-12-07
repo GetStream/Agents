@@ -13,8 +13,8 @@ The router separates authentication by route group:
 | **Router API** | `/v1/agents/*`, `/v1/{modality}/*`, client & server WebSockets (`ROUTER_ADDR`, default `:8080`) | Pluggable backend: `api_key`, `proxy`, `noauth`, or `custom` | `ROUTER_AUTH_MODE` |
 | **Management API** | `/v1/manage/*` (same `ROUTER_ADDR`) | HS256 JWT with required `kid`, `iat`, `exp`, and `scope` (`manage` or `activity:read`) | `ROUTER_AUTH_MANAGE_KEYS` |
 | **Webhooks** | `/v1/chat/hooks`, `/v1/video/hooks`, telephony, channels, MCP events | No Router/Manage JWT; verified per vendor signature, path capability token, or proxy-verified `X-Stream-Hook-App` | Per-vendor keys / proxy |
-| **OAuth Consent** | `/v1/agents/connectors/oauth/*`, `/.well-known/oauth-client-metadata` (`ROUTER_CONSENT_ADDR`, default `:62884`) | Unauthenticated browser flow protected by one-time attempt ID and `HttpOnly` state cookie | `ROUTER_CONSENT_ADDR` |
-| **Peer (Node-to-Node)** | gRPC multi-region peer traffic (`ROUTER_NODE_LISTEN`, default `:7337`) | Internal cluster transport (no HTTP/JWT auth) | `ROUTER_NODE_LISTEN` |
+| **OAuth Consent** | `/v1/agents/connectors/oauth/*`, `/.well-known/oauth-client-metadata` (same `ROUTER_ADDR`) | Unauthenticated browser flow protected by one-time attempt ID and `HttpOnly` state cookie | `ROUTER_ADDR` |
+| **Peer (Node-to-Node)** | Peer traffic between router nodes, on `ROUTER_ADDR`, or on `ROUTER_NODE_LISTEN` when that is set | Internal cluster transport (no HTTP/JWT auth) | `ROUTER_NODE_LISTEN` |
 | **Health & Observability** | `GET /health`, `GET /healthz`, `GET /metrics`, `GET /debug/pprof/*` | Unauthenticated | `ROUTER_ADDR`, `ROUTER_METRICS_ADDR`, `ROUTER_PPROF_ADDR` |
 
 ### Router API Auth Modes (`ROUTER_AUTH_MODE`)
@@ -103,7 +103,7 @@ flowchart LR
 
 ### 5. Management API (`/v1/manage/*`)
 
-Staff and control-plane automation call `/v1/manage/*` independently of `ROUTER_AUTH_MODE`. If `ROUTER_AUTH_MANAGE_KEYS` is empty, every management endpoint returns `404 not_configured`.
+Staff and control-plane automation call `/v1/manage/*` independently of `ROUTER_AUTH_MODE`. If `ROUTER_AUTH_MANAGE_KEYS` is empty, every management endpoint returns `400 not_configured`.
 
 ```mermaid
 sequenceDiagram
@@ -221,9 +221,11 @@ user_client = stream.Client(
 
 # 3. Local noauth router (ROUTER_AUTH_MODE=noauth, DEVELOPMENT=true)
 local = stream.Client(
-    url="http://localhost:8080",
-    app_id="local-app",
-    organization_id="local-org",
+    backend=stream.Backend(
+        url="http://localhost:8080",
+        app_id="local-app",
+        organization_id="local-org",
+    )
 )
 ```
 
@@ -260,7 +262,7 @@ curl -sS "http://localhost:8080/v1/agents/configs" \
    Authorization: Bearer <jwt>
    ```
 5. The client may send `X-Stream-Client: <client-id>` (for example, `stream-agents-go-v0.5.1`, `cli`, or `dashboard`) to identify the SDK or tool in audit logs.
-6. Do not send legacy headers (`Stream-Auth-Type`, `X-Stream-User-Id`, `X-Customer-Id`, `X-Stream-Server-Token`, `X-Stream-Server-Token-Key`, `X-Api-Key`, or `X-Stream-User-Email`). The router ignores them (and strips them before forwarding calls to third-party providers). For OAuth authorization start (`POST /v1/agents/connections/{id}/authorizations`), send `email` in the JSON request body.
+6. Do not send legacy headers (`Stream-Auth-Type`, `X-Stream-User-Id`, `X-Customer-Id`, `X-Stream-Server-Token`, `X-Stream-Server-Token-Key` or `X-Stream-User-Email`). The router ignores them (and strips them before forwarding calls to third-party providers). The webhook routes are the one exception: they still read `X-Api-Key` to pick the secret that checks the signature of a Stream webhook. For OAuth authorization start (`POST /v1/agents/connections/{id}/authorizations`), send `email` in the JSON request body.
 
 ### 2. WebSocket Transport
 
@@ -322,17 +324,18 @@ Every Router API JWT is a compact JWS (`<base64url-header>.<base64url-payload>.<
    - `actor_name` (optional): Display name for audit logs.
    - `iat` (required): Unix timestamp in seconds.
    - `exp` (required): Unix timestamp in seconds. The lifetime (`exp - iat`) must not exceed 15 minutes (plus 1 minute of clock skew).
-4. When `ROUTER_AUTH_MANAGE_KEYS` is empty, the router returns `404 not_configured` for every `/v1/manage/*` request.
+4. When `ROUTER_AUTH_MANAGE_KEYS` is empty, the router returns `400 not_configured` for every `/v1/manage/*` request.
 
 ### 7. Authentication Error Responses
 
 | HTTP Status | Error `code` | Meaning |
 |---|---|---|
 | `400` | `invalid_usage_categories` | `team` or `usage_categories` claim breaks length, character, count, or `team:` rules. |
-| `401` | `unauthenticated` | Missing, malformed, expired, or invalid JWT, unknown/revoked `?api_key=`, or missing/unknown `kid`, missing `actor_id`, or excessive lifetime on Management API. |
+| `400` | `not_configured` | Management API called while `ROUTER_AUTH_MANAGE_KEYS` is empty. |
+| `401` | `missing_customer` | Router API: a missing, malformed, expired or invalid JWT, or an unknown or revoked `?api_key=`. |
+| `401` | `unauthenticated` | Management API only: a missing, invalid or expired JWT, an unknown or missing `kid`, a missing `actor_id`, or a lifetime over 15 minutes. |
 | `403` | `forbidden` | Valid caller, but the app refuses that caller `kind` (anonymous/guest) or the Management JWT lacks the required `scope`. |
 | `403` | `server_side_only` | Valid non-`server` caller requested a server-side-only route. |
-| `404` | `not_configured` | Management API called while `ROUTER_AUTH_MANAGE_KEYS` is empty. |
 
 ---
 
@@ -342,7 +345,7 @@ Follow these steps to put your own authenticating proxy in front of the Agents r
 
 ### 1. Isolate the Router and Configure Keys
 
-1. Run the Agents router on a private network. Do not expose `ROUTER_ADDR` (`:8080`) or `ROUTER_NODE_LISTEN` (`:7337`) to the public internet.
+1. Run the Agents router on a private network. Do not expose `ROUTER_ADDR` (`:8080`) or, when you set it, `ROUTER_NODE_LISTEN` to the public internet.
 2. Start the router with proxy mode and at least one shared HMAC signing key:
    ```bash
    ROUTER_AUTH_MODE=proxy
@@ -367,7 +370,7 @@ Follow these steps to put your own authenticating proxy in front of the Agents r
 | `/v1/chat/hooks`, `/v1/video/hooks` | Bound body size (e.g., 1 MiB) and timeout. Verify the Stream webhook signature with the app's secret. Set `X-Stream-Hook-App: <app_id>` and strip `Authorization`. |
 | Telephony / channel / MCP webhooks (`/v1/phone/*`, `/v1/agents/channels/hooks/*`, `/v1/connectors/mcp-events/*`) | Bound body size and timeout. Strip `Authorization` and `X-Stream-Hook-App`. Forward to the router, which verifies each vendor signature or path token. |
 | `/v1/manage/*` | **Block on the public edge.** Expose only on an internal admin network, or mint a Management API JWT only after verifying internal staff identity. |
-| `/v1/agents/connectors/oauth/*`, `/.well-known/oauth-client-metadata` | Forward directly to `ROUTER_CONSENT_ADDR` (`:62884`) without adding auth headers. |
+| `/v1/agents/connectors/oauth/*`, `/.well-known/oauth-client-metadata` | Forward to `ROUTER_ADDR` without adding auth headers. The router serves them on the same port as the rest of the API. |
 | `GET /health` | Expose only to your load balancer health checks. |
 
 ### 3. Handle Each Router API Request (HTTP and WebSocket)
