@@ -57,6 +57,14 @@ func (s *NamesSuite) TestAnAgentCannotBeCreatedUnderANameAnotherHas() {
 	s.taken(status, failure, "an agent with this name already exists")
 }
 
+func (s *NamesSuite) TestASecondAgentWithTheSameNameIsRefusedAtName() {
+	s.agent("support")
+
+	_, failure := s.refused(http.MethodPost, "/v1/agents/configs", map[string]any{"name": "support"})
+
+	s.Equal(map[string]string{"name": "an agent with this name already exists"}, failure.ExceptionFields)
+}
+
 func (s *NamesSuite) TestAnAgentCannotBeRenamedToANameAnotherHas() {
 	s.agent("support")
 	sales := s.agent("sales")
