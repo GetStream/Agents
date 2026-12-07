@@ -185,14 +185,46 @@ func (s *AnthropicSuite) TestAJSONObjectWithoutASchemaSendsNoFormat() {
 	s.NotContains(s.sent()[0].body, "output_config")
 }
 
+// TestAModelWithoutStructuredOutputsIsSentNoSchema uses Sonnet 4.5: every model the API still
+// serves takes a schema, so only a retired one, left off the structured outputs page, lacks it.
 func (s *AnthropicSuite) TestAModelWithoutStructuredOutputsIsSentNoSchema() {
-	_, err := s.collect(s.provider(Options{Model: "claude-opus-4-6"}), llm.ResponseParams{
+	_, err := s.collect(s.provider(Options{Model: "claude-sonnet-4-5"}), llm.ResponseParams{
 		Input: []llm.Message{{Role: llm.User, Content: "did it pass"}},
 		Text:  llm.TextParams{Format: llm.FormatJSONSchema, Schema: ruling},
 	})
 	s.Require().NoError(err)
 
 	s.NotContains(s.sent()[0].body, "output_config")
+}
+
+// structuredOutputModels is the supported models list of the structured outputs page
+// (platform.claude.com/docs/en/build-with-claude/structured-outputs), as it was on 7 December
+// 2026.
+var structuredOutputModels = []string{
+	"claude-fable-5-2", "claude-mythos-5-2", "claude-fable-5-1", "claude-mythos-5-1",
+	"claude-fable-5", "claude-mythos-5", "claude-mythos-preview",
+	"claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5", "claude-sonnet-5", "claude-haiku-5-5",
+	"claude-haiku-4-5-20251001", "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6",
+	"claude-sonnet-4-6", "claude-opus-4-5-20251101",
+}
+
+func (s *AnthropicSuite) TestEveryModelTheStructuredOutputsPageListsIsSentTheSchema() {
+	for _, model := range structuredOutputModels {
+		s.Run(model, func() {
+			s.Require().True(s.provider(Options{Model: model}).Capabilities().JSONSchema, "reports no JSON Schema support")
+
+			_, err := s.collect(s.provider(Options{Model: model}), llm.ResponseParams{
+				Input: []llm.Message{{Role: llm.User, Content: "did it pass"}},
+				Text:  llm.TextParams{Format: llm.FormatJSONSchema, Schema: ruling},
+			})
+			s.Require().NoError(err)
+
+			sent := s.sent()
+			s.Equal(map[string]any{
+				"format": map[string]any{"type": "json_schema", "schema": ruling.Schema},
+			}, sent[len(sent)-1].body["output_config"])
+		})
+	}
 }
 
 func (s *AnthropicSuite) TestHaikuTakesAnEffortToo() {

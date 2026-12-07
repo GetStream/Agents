@@ -117,10 +117,16 @@ func toolChoices(model string) []string {
 }
 
 // schemaModels hold an answer to a JSON Schema sent as output_config.format, by the API's
-// structured outputs page (platform.claude.com/docs/en/build-with-claude/structured-outputs).
+// structured outputs page (platform.claude.com/docs/en/build-with-claude/structured-outputs),
+// checked on 7 December 2026. That is every model the API still serves; Sonnet 4.5, Opus 4.1
+// and older are retired and not on it.
+//
+// The page has one exception it cannot see from here: an organization that encrypts with its
+// own key (CMEK) has structured outputs turned off on Fable and Mythos. Nothing in a request
+// says whether the organization behind its key does, so the schema goes out regardless.
 var schemaModels = []string{
-	"claude-fable-5", "claude-mythos-5", "claude-opus-5", "claude-sonnet-5", "claude-haiku-5-5",
-	"claude-opus-4-8", "claude-haiku-4-5",
+	"claude-fable-5", "claude-mythos-5", "claude-mythos-preview", "claude-opus-5", "claude-sonnet-5", "claude-haiku-5-5",
+	"claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6", "claude-sonnet-4-6", "claude-opus-4-5", "claude-haiku-4-5",
 }
 
 func holdsToSchema(model string) bool {
