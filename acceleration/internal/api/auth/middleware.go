@@ -4,11 +4,13 @@ package auth
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/humabind"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
@@ -162,8 +164,8 @@ func (m RequireManage) authenticate(w http.ResponseWriter, r *http.Request) (*ht
 	cfg := m.Auth
 	if cfg == nil {
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusBadRequest)
-		_, _ = w.Write([]byte(`{"error":{"type":"invalid_request","code":"not_configured","message":"The management API is turned off because no manage keys are set. Set ROUTER_AUTH_MANAGE_KEYS on the router to turn it on."}}` + "\n"))
+		w.WriteHeader(apierr.ErrNoManagement.Status())
+		_ = json.NewEncoder(w).Encode(apierr.ErrNoManagement)
 		return nil, false
 	}
 	if cfg.Authenticator == nil {

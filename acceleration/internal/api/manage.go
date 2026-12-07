@@ -11,6 +11,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	apiauth "github.com/GetStream/Vision-Agents/acceleration/internal/api/auth"
 	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
@@ -34,7 +35,7 @@ type managePrincipalContextKey struct{}
 
 var (
 	// errNoManagement is what a management path says on a deployment with no manage keys.
-	errNoManagement = notConfigured("The management API is turned off because no manage keys are set. Set ROUTER_AUTH_MANAGE_KEYS on the router to turn it on.")
+	errNoManagement = apierr.ErrNoManagement
 	errActorID      = invalidRequest("actor_id must be 1 to 256 characters of valid UTF-8 with no control characters")
 )
 

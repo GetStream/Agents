@@ -263,6 +263,8 @@ func (s *ManageOffSuite) TestManagementIsOffWithoutKeys() {
 			var answered ErrorResponse
 			s.Require().NoError(json.Unmarshal(body, &answered))
 			s.Equal(codeNotConfigured, answered.Error.Code)
+			s.Equal(errNoManagement.Message, answered.Error.Message)
+			s.NotContains(answered.Error.Message, "ROUTER_", "a caller is told no setting of the deployment")
 		}
 	}
 }
