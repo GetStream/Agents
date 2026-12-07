@@ -228,6 +228,9 @@ func (u *utterance) waitAnnouncedWithin(wait time.Duration) bool {
 		return true
 	default:
 	}
+	if wait <= 0 {
+		return false
+	}
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	select {
@@ -1046,11 +1049,13 @@ func (t *TTS) settleOutstandingWithin(wait time.Duration) {
 	clear(t.active)
 	t.mu.Unlock()
 
+	deadline := time.Now().Add(wait)
 	for _, current := range outstanding {
-		if !current.waitAnnouncedWithin(wait) {
+		if !current.waitAnnouncedWithin(time.Until(deadline)) {
+			t.logger.Debug("skipped unannounced utterance on close", "synthesis_id", current.tracker.ID)
 			continue
 		}
-		_ = t.emitter.SendWithin(current.tracker.Complete(ProviderName, t.options.Model, true), wait)
+		_ = t.emitter.SendWithin(current.tracker.Complete(ProviderName, t.options.Model, true), time.Until(deadline))
 	}
 }
 

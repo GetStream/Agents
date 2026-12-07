@@ -636,3 +636,34 @@ func (s *S2ProSuite) TestCloseDuringHangingHandshakeAbortsStart() {
 	}
 	s.Nil(provider.Client())
 }
+
+func (s *S2ProSuite) TestDisconnectRacingFlushHasNoDataRace() {
+	// Exercise concurrent server disconnect while Synthesize flushes a partial utterance:
+	// utterance.announced is immutable after track(), so readLoop cannot race flush().
+	for range 20 {
+		fake := newFakeDeployment()
+		provider, conn := s.connect(fake, Options{})
+		s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "hello"}))
+		s.clientFrames(conn, 1)
+
+		collected := make(chan []tts.Event, 1)
+		go func() {
+			var all []tts.Event
+			for ev := range provider.Events() {
+				all = append(all, ev)
+			}
+			collected <- all
+		}()
+
+		flushDone := make(chan struct{})
+		go func() {
+			defer close(flushDone)
+			_ = provider.Synthesize(tts.Request{ID: "u1", Text: " world", Final: true})
+		}()
+		_ = conn.Close()
+		<-flushDone
+		s.Require().NoError(provider.Close())
+		fake.close()
+		<-collected
+	}
+}

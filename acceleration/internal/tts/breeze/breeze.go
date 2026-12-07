@@ -23,6 +23,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -126,27 +127,48 @@ type serverMessage struct {
 // cannot deadlock teardown before emitter.Close cancels blocked sends.
 const closeSendWait = 250 * time.Millisecond
 
-// utterance tracks one synthesis in flight. announced is created on flush and closed once
-// SynthesisStarted is emitted so fast server audio or final frames never overtake it.
+// utterance tracks one synthesis in flight. announced is allocated in track (immutable
+// thereafter) and closed once Synthesize finishes or aborts flushing so fast server frames
+// and disconnect settlement never race on it or overtake SynthesisStarted.
 type utterance struct {
 	tracker   *tts.Synthesis
 	announced chan struct{}
 	once      sync.Once
+	started   atomic.Bool
+	// flushed is guarded by TTS.mu; true once flush queued the utterance in t.order.
+	flushed bool
 }
 
-func (u *utterance) announce() {
+type remainingUtterance struct {
+	utterance *utterance
+	flushed   bool
+}
+
+func (u *utterance) announce(started bool) {
 	if u.announced != nil {
-		u.once.Do(func() { close(u.announced) })
+		u.once.Do(func() {
+			if started {
+				u.started.Store(true)
+			}
+			close(u.announced)
+		})
 	}
 }
 
-func (u *utterance) waitAnnounced(done <-chan struct{}) {
+func (u *utterance) waitAnnounced(done <-chan struct{}) bool {
 	if u.announced == nil {
-		return
+		return true
 	}
 	select {
 	case <-u.announced:
+		return u.started.Load()
+	default:
+	}
+	select {
+	case <-u.announced:
+		return u.started.Load()
 	case <-done:
+		return false
 	}
 }
 
@@ -156,14 +178,17 @@ func (u *utterance) waitAnnouncedWithin(wait time.Duration) bool {
 	}
 	select {
 	case <-u.announced:
-		return true
+		return u.started.Load()
 	default:
+	}
+	if wait <= 0 {
+		return false
 	}
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	select {
 	case <-u.announced:
-		return true
+		return u.started.Load()
 	case <-timer.C:
 		return false
 	}
@@ -365,7 +390,7 @@ func (t *TTS) Synthesize(request tts.Request) error {
 	if err := t.writeFrame(t.flushFrame(current.tracker.ID, request)); err != nil {
 		if !alreadyFlushed {
 			t.forget(current.tracker.ID)
-			current.announce()
+			current.announce(false)
 		}
 		t.requestMu.Unlock()
 		return stack.Wrap(fmt.Errorf("breeze: flush: %w", err))
@@ -383,7 +408,7 @@ func (t *TTS) Synthesize(request tts.Request) error {
 			Voice:       voice,
 			At:          time.Now(),
 		})
-		current.announce()
+		current.announce(true)
 	}
 	return nil
 }
@@ -499,12 +524,16 @@ func (t *TTS) Close() error {
 	}
 
 	// Whatever the deployment never finalled is still work the caller asked for, so it is
-	// settled as interrupted rather than left unaccounted for.
-	for _, current := range t.takeRemaining() {
-		if !current.waitAnnouncedWithin(sendWait) {
+	// settled as interrupted rather than left unaccounted for. Flushed utterances share one
+	// deadline to wait for SynthesisStarted; unflushed partials settle directly (matching
+	// Interrupt).
+	deadline := time.Now().Add(sendWait)
+	for _, item := range t.takeRemaining() {
+		if item.flushed && !item.utterance.waitAnnouncedWithin(time.Until(deadline)) {
+			t.logger.Debug("skipped unannounced utterance on close", "synthesis_id", item.utterance.tracker.ID)
 			continue
 		}
-		_ = t.emitter.SendWithin(current.tracker.Complete(ProviderName, t.options.Model, true), sendWait)
+		_ = t.emitter.SendWithin(item.utterance.tracker.Complete(ProviderName, t.options.Model, true), time.Until(deadline))
 	}
 
 	_ = t.emitter.SendWithin(tts.Disconnected{
@@ -632,7 +661,7 @@ func (t *TTS) track(request tts.Request) (*utterance, bool, error) {
 	current := t.speaking[request.ID]
 	opened := current == nil
 	if opened {
-		current = &utterance{tracker: tts.NewSynthesis(request.ID)}
+		current = &utterance{tracker: tts.NewSynthesis(request.ID), announced: make(chan struct{})}
 		t.speaking[current.tracker.ID] = current
 	}
 	return current, opened, nil
@@ -642,10 +671,10 @@ func (t *TTS) track(request tts.Request) (*utterance, bool, error) {
 func (t *TTS) flush(current *utterance) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if current.announced != nil {
+	if current.flushed {
 		return true
 	}
-	current.announced = make(chan struct{})
+	current.flushed = true
 	t.order = append(t.order, current.tracker.ID)
 	return false
 }
@@ -726,9 +755,11 @@ func (t *TTS) readLoop(conn *websocket.Conn) {
 			if !closed {
 				t.handleReadError(err)
 			}
-			for _, current := range remaining {
-				current.waitAnnounced(t.done)
-				t.emitter.Send(current.tracker.Complete(ProviderName, t.options.Model, true))
+			for _, item := range remaining {
+				if item.flushed && !item.utterance.waitAnnounced(t.done) {
+					continue
+				}
+				t.emitter.Send(item.utterance.tracker.Complete(ProviderName, t.options.Model, true))
 			}
 			return
 		}
@@ -787,7 +818,9 @@ func (t *TTS) handleAudio(raw []byte) {
 		t.logger.Debug("audio arrived with nothing in flight", "bytes", len(raw))
 		return
 	}
-	current.waitAnnounced(t.done)
+	if !current.waitAnnounced(t.done) {
+		return
+	}
 	t.emitter.Send(current.tracker.Chunk(audio.FromBytes(raw, t.options.SampleRate, 1)))
 }
 
@@ -813,16 +846,16 @@ func (t *TTS) handleMessage(message serverMessage) {
 }
 
 // takeRemaining removes and returns every utterance the deployment has not finalled.
-func (t *TTS) takeRemaining() []*utterance {
+func (t *TTS) takeRemaining() []remainingUtterance {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.takeRemainingLocked()
 }
 
-func (t *TTS) takeRemainingLocked() []*utterance {
-	remaining := make([]*utterance, 0, len(t.speaking))
+func (t *TTS) takeRemainingLocked() []remainingUtterance {
+	remaining := make([]remainingUtterance, 0, len(t.speaking))
 	for _, current := range t.speaking {
-		remaining = append(remaining, current)
+		remaining = append(remaining, remainingUtterance{utterance: current, flushed: current.flushed})
 	}
 	clear(t.speaking)
 	t.order = nil
@@ -844,8 +877,7 @@ func (t *TTS) complete(message serverMessage) {
 	shutdown := t.shutdown
 	t.mu.Unlock()
 
-	if current != nil {
-		current.waitAnnounced(t.done)
+	if current != nil && current.waitAnnounced(t.done) {
 		t.emitter.Send(current.tracker.Complete(ProviderName, t.options.Model, message.Cancelled))
 	}
 	if remaining == 0 && shutdown {

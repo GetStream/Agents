@@ -110,6 +110,9 @@ func (u *dialogueUtterance) waitAnnouncedWithin(wait time.Duration) bool {
 		return true
 	default:
 	}
+	if wait <= 0 {
+		return false
+	}
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	select {
@@ -443,11 +446,13 @@ func (d *Dialogue) Close() error {
 
 	// Whatever the server never finished is still work the caller asked for, so it is
 	// settled as interrupted rather than left unaccounted for.
+	deadline := time.Now().Add(sendWait)
 	for _, current := range d.remaining() {
-		if !current.waitAnnouncedWithin(sendWait) {
+		if !current.waitAnnouncedWithin(time.Until(deadline)) {
+			d.logger.Debug("skipped unannounced utterance on close", "synthesis_id", current.tracker.ID)
 			continue
 		}
-		_ = d.emitter.SendWithin(current.tracker.Complete(ProviderName, d.options.Model, true), sendWait)
+		_ = d.emitter.SendWithin(current.tracker.Complete(ProviderName, d.options.Model, true), time.Until(deadline))
 	}
 
 	_ = d.emitter.SendWithin(tts.Disconnected{
