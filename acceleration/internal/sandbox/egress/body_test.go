@@ -140,6 +140,53 @@ func (s *ProxySuite) cutOffWith(conn *tls.Conn, c bodyRead, message string) {
 	s.Empty(rest, c.name)
 }
 
+// postedToHost is what the host the proxy forwards to answers to a POST of body, and then half-closes the connection,
+// so the body ends early as it does when the proxy cuts it off. A declared of -1 sends body as one chunk of a chunked
+// body and never its last chunk; any other declared is the body's Content-Length.
+func (s *ProxySuite) postedToHost(declared int, body string) string {
+	conn, err := tls.Dial("tcp", s.granted.server.Listener.Addr().String(),
+		&tls.Config{RootCAs: s.upstream, ServerName: "api.github.test"})
+	s.Require().NoError(err)
+	defer conn.Close()
+	s.Require().NoError(conn.SetDeadline(time.Now().Add(5 * time.Second)))
+	head := "POST /o/r.git/git-upload-pack HTTP/1.1\r\nHost: api.github.test\r\n"
+	if declared < 0 {
+		_, err = fmt.Fprintf(conn, "%sTransfer-Encoding: chunked\r\n\r\n%x\r\n%s\r\n", head, len(body), body)
+	} else {
+		_, err = fmt.Fprintf(conn, "%sContent-Length: %d\r\n\r\n%s", head, declared, body)
+	}
+	s.Require().NoError(err)
+	s.Require().NoError(conn.CloseWrite())
+	// Only the bytes the host sent count: how the read ends (a clean end or an error) depends on how the host closes
+	// the connection, and the test does not look at it.
+	answer, _ := io.ReadAll(conn)
+	return string(answer)
+}
+
+// TestTheHostGivesNoAnswerToABodyThatEndsEarly: the host the proxy forwards to answers nothing when its request body
+// ends before its end, a sized body short of its length or a chunked one with no last chunk, as it does when the proxy
+// cuts the body off and closes the connection. An answer written then can reach Go's transport before the close does,
+// and the sandbox reads that 200 and not the proxy's 408.
+func (s *ProxySuite) TestTheHostGivesNoAnswerToABodyThatEndsEarly() {
+	for _, c := range []struct {
+		name     string
+		declared int
+	}{{"a sized body", 100}, {"a chunked body", -1}} {
+		s.granted.forget()
+		s.Empty(s.postedToHost(c.declared, "short"), c.name)
+
+		requests := s.granted.requests()
+		s.Require().Len(requests, 1, "%s: the host still records the request it got", c.name)
+		s.Equal("short", requests[0].Body, c.name)
+	}
+}
+
+// TestTheHostAnswersABodyThatEndsAtItsLength: a body that arrives whole gets the host's answer, so the host that stays
+// silent for a body cut short is not one that never answers.
+func (s *ProxySuite) TestTheHostAnswersABodyThatEndsAtItsLength() {
+	s.Contains(s.postedToHost(5, "short"), "200 OK")
+}
+
 // TestABodyThatStopsArrivingIsCutOff: a body no byte of which comes for the body timeout, on every path that reads one
 // (the three checks, resendable, and the forward as the body streams, sized or chunked; and a chunked body whose trailer
 // stops arriving after its last chunk), gets a 408 that closes the

@@ -2778,12 +2778,18 @@ func newHost(t *testing.T, ca *x509.Certificate, caKey *ecdsa.PrivateKey, names 
 // serve echoes the request back, gzipped when the client asks except on /plain, and
 // redirects /redirect to the outside host.
 func (h *host) serve(w http.ResponseWriter, r *http.Request) {
-	body, _ := io.ReadAll(r.Body)
+	body, err := io.ReadAll(r.Body)
 	got := seen{Host: r.Host, Authorization: r.Header.Get("Authorization"), Token: r.Header.Get("X-Token"),
 		Query: r.URL.RawQuery, Body: string(body)}
 	h.mu.Lock()
 	h.seen = append(h.seen, got)
 	h.mu.Unlock()
+	// A body that ends early, because the proxy cut it off and closed the connection, gets no answer here. The answer
+	// would travel on the closing connection, and Go's transport hands it to the proxy when it arrives before the
+	// transport reports the close, so the sandbox would read this 200 and not the proxy's 408.
+	if err != nil {
+		panic(http.ErrAbortHandler)
+	}
 	if r.URL.Path == "/redirect" {
 		http.Redirect(w, r, "https://outside.test/landing", http.StatusFound)
 		return
