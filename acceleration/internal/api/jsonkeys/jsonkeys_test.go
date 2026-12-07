@@ -185,6 +185,16 @@ func (s *CheckSuite) TestAnObjectNoStructIsFilledFromIsNotChecked() {
 	})))
 }
 
+// encoding/json calls the UnmarshalJSON of a field's pointer for a field that is not a pointer too.
+func (s *CheckSuite) TestAFieldWhosePointerTypeDecodesItselfIsNotChecked() {
+	var into struct {
+		Own decodesItself `json:"own"`
+	}
+
+	s.Nil(s.check(`{"own":{"enabled":true,"ENABLED":false}}`, &into))
+	s.Equal(map[string]any{"enabled": true, "ENABLED": false}, into.Own.keys)
+}
+
 func (s *CheckSuite) TestAStructInAMapValueIsChecked() {
 	s.Equal(&RepeatedKeyError{Location: "body.tools.t.NAME", Earlier: "name"},
 		s.check(`{"tools":{"t":{"name":"a","NAME":"b"}}}`, new(struct {
@@ -324,6 +334,18 @@ func (s *CheckSuite) TestAFieldNamedExactlyAsTheKeyIsFilled() {
 	s.Len(into.Upper, 2)
 }
 
+// A key named exactly as neither of two fields whose names differ only by case fills the first of them.
+func (s *CheckSuite) TestAKeyInAThirdCaseIsFollowedIntoTheFirstFieldItEquals() {
+	var into struct {
+		Lower *memory         `json:"memory"`
+		Upper map[string]bool `json:"MEMORY"`
+	}
+
+	s.Equal(&RepeatedKeyError{Location: "body.Memory.ENABLED", Earlier: "enabled"},
+		s.check(`{"Memory":{"enabled":true,"ENABLED":false}}`, &into))
+	s.Nil(into.Upper)
+}
+
 // check runs Check on document as decoded into into, which must decode it.
 func (s *CheckSuite) check(document string, into any) *RepeatedKeyError {
 	s.Require().NoError(json.Unmarshal([]byte(document), into), "the test's document decodes")
@@ -374,9 +396,10 @@ type UntaggedMemory struct {
 	Memory map[string]bool
 }
 
-// decodesItself is a struct that reads its object with its own UnmarshalJSON.
+// decodesItself is a struct that reads its object with its own UnmarshalJSON, into a map that keeps every key.
 type decodesItself struct {
-	keys map[string]any
+	Enabled bool `json:"enabled"`
+	keys    map[string]any
 }
 
 func (d *decodesItself) UnmarshalJSON(data []byte) error {
