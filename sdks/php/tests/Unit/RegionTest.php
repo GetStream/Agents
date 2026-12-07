@@ -122,25 +122,29 @@ final class RegionTest extends TestCase
     {
         $this->setEnv(Backend::API_KEY_ENV, null);
 
-        $this->expectException(ConfigurationException::class);
-        $this->expectExceptionMessage('STREAM_API_KEY is not set: pass apiKey or set the STREAM_API_KEY environment variable');
-        new Backend();
+        self::assertSame(
+            'STREAM_API_KEY is not set: pass apiKey or set the STREAM_API_KEY environment variable',
+            self::refusal(static fn () => new Backend()),
+        );
     }
 
     public function testAKeyInTheEnvironmentBesideACustomerIdIsSaidToBeUnread(): void
     {
-        $this->expectException(ConfigurationException::class);
-        $this->expectExceptionMessage('STREAM_API_KEY is not read when customerId is passed: pass apiKey');
-        new Backend(customerId: 'acme');
+        self::assertSame(
+            'STREAM_API_KEY is not read when customerId is passed: pass apiKey',
+            self::refusal(static fn () => new Backend(customerId: 'acme')),
+        );
     }
 
     public function testAKeyWithoutASecretNamesTheSecret(): void
     {
         $this->setEnv(Backend::API_SECRET_ENV, null);
 
-        $this->expectException(ConfigurationException::class);
-        $this->expectExceptionMessage('STREAM_API_SECRET is not set: pass apiSecret or set the STREAM_API_SECRET environment variable, or pass a token minted with apiKey');
-        (new Backend(apiKey: 'test-key'))->requestToken();
+        self::assertSame(
+            'STREAM_API_SECRET is not set: pass apiSecret or set the STREAM_API_SECRET environment variable, '
+            . 'or pass a token minted with apiKey',
+            self::refusal(static fn () => (new Backend(apiKey: 'test-key'))->requestToken()),
+        );
     }
 
     public function testARegionalClientCanActForAUser(): void
@@ -171,6 +175,19 @@ final class RegionTest extends TestCase
         self::assertSame('test-key', $query['api_key'] ?? '');
         self::assertSame('', $request->getHeaderLine('stream-auth-type'));
         self::assertNotSame('', $request->getHeaderLine('Authorization'));
+    }
+
+    /**
+     * The message of the ConfigurationException `$build` throws, or a failure if it throws none.
+     */
+    private static function refusal(\Closure $build): string
+    {
+        try {
+            $build();
+        } catch (ConfigurationException $refused) {
+            return $refused->getMessage();
+        }
+        self::fail('nothing was refused');
     }
 
     /**

@@ -659,9 +659,12 @@ export class Backend {
       );
     }
     if (!this.byCustomer && !this.apiSecret && !this.token) {
+      // A page has no environment, and a secret there is a secret published (see apiSecret).
       throw new ConfigurationError(
-        `${API_SECRET_ENV} is not set: pass apiSecret or set the ${API_SECRET_ENV} environment ` +
-          "variable, or pass a token minted with apiKey, or call setUser",
+        hasEnvironment()
+          ? `${API_SECRET_ENV} is not set: pass apiSecret or set the ${API_SECRET_ENV} environment ` +
+              "variable, or pass a token minted with apiKey, or call setUser"
+          : "there is no token for apiKey: call setUser, or pass a token minted with apiKey",
       );
     }
   }
@@ -1244,6 +1247,11 @@ function clientName(): string {
  * A browser has none, and reaching for `process` there would throw rather than fall back,
  * so the read goes through the global object.
  */
+/** Whether this runs where there are environment variables to read, which a page does not. */
+function hasEnvironment(): boolean {
+  return Boolean((globalThis as { process?: { env?: unknown } }).process?.env);
+}
+
 export function env(name: string): string | undefined {
   const values = (globalThis as { process?: { env?: Record<string, string | undefined> } })
     .process?.env;

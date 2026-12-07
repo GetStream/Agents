@@ -322,6 +322,17 @@ describe("Backend", () => {
     });
   });
 
+  it("asks a page for a token rather than the secret when a key arrives alone", async () => {
+    const backend = new Backend({ apiKey: "vak_live_x" });
+
+    await inABrowser(() =>
+      assert.rejects(() => backend.headers(), {
+        name: "ConfigurationError",
+        message: "there is no token for apiKey: call setUser, or pass a token minted with apiKey",
+      }),
+    );
+  });
+
   it("refuses a URL and a region together", () => {
     assert.throws(
       () => new Backend({ url: "https://acceleration.example.com", region: "us-east4", customerId: "acme" }),
