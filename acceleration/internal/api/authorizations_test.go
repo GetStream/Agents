@@ -1706,7 +1706,38 @@ func (s *AuthorizationsSuite) TestAConsentAtACustomConnectorThatIsNoMCPServerIsR
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Equal("invalid_request", failure.Code)
-	s.Contains(failure.Message, strconv.Quote(strings.TrimPrefix(server.URL, "https://"))+" did not answer")
+	s.Contains(failure.Message, strconv.Quote(strings.TrimPrefix(server.URL, "https://"))+" did not answer "+
+		"with the sign-in metadata of an MCP server: check the host, and that its MCP server is on")
+}
+
+// TestAConsentAtACustomConnectorWhoseIssuerDoesNotAnswerNamesItAsAnIssuer: a custom connector's
+// MCP server answers its metadata and names an authorization server that does not. The
+// connector is the app's, so it is refused, and the answer calls the failing host what it is.
+func (s *AuthorizationsSuite) TestAConsentAtACustomConnectorWhoseIssuerDoesNotAnswerNamesItAsAnIssuer() {
+	var server *httptest.Server
+	server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/.well-known/oauth-protected-resource/mcp" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"resource": server.URL + "/mcp",
+				"authorization_servers": []string{server.URL + "/issuer"}})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	s.T().Cleanup(server.Close)
+	connector := "custom_fake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	manifest, err := core.ParseManifest([]byte(discoveringManifest(connector, "", server.URL+"/mcp")))
+	s.Require().NoError(err)
+	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
+	s.Require().NoError(err)
+
+	status, failure := s.consentFailure(connector)
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal("invalid_request", failure.Code)
+	s.Contains(failure.Message, strconv.Quote(strings.TrimPrefix(server.URL, "https://"))+" did not answer "+
+		"with the sign-in metadata of an OAuth authorization server: check the host")
+	s.NotContains(failure.Message, "MCP server")
 }
 
 // TestAConsentAtABuiltInsOwnServerThatDoesNotAnswerStaysAnInternalError, the control: a

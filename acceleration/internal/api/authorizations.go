@@ -456,13 +456,19 @@ func (c consents) begin(ctx context.Context, connection store.ConnectorConnectio
 	// A server the app named, by a custom connector or by an input such as Metabase's host, is
 	// the app's to fix: a wrong host, or an MCP server that is off. A built-in's fixed server
 	// that does not answer is no such mistake, so it stays a 500, and so does an issuer the
-	// app's host names that does not answer, which the app never typed. The cause names hosts
-	// and addresses, and goes only to the log.
+	// app's host names that does not answer, which the app never typed. A named server that is
+	// down or out of reach is refused the same way: a host that does not resolve or answers 5xx
+	// is most often a wrong one, and the answer names it. The cause names hosts and addresses,
+	// and goes only to the log.
 	if discovery, ok := errors.AsType[*oauth2code.DiscoveryError](err); ok && (latest.CustomerID != store.BuiltinCustomer ||
 		typedEndpoint(latest.Manifest, manifest, "mcp", discovery.URL) || typedEndpoint(latest.Manifest, manifest, "issuer", discovery.URL)) {
 		recordFailure(ctx, err, "")
+		what, check := "an OAuth authorization server", "check the host"
+		if discovery.URL == manifest.Endpoints["mcp"] {
+			what, check = "an MCP server", "check the host, and that its MCP server is on"
+		}
 		return Authorization{}, invalidRequest(fmt.Sprintf("the provider's consent could not be started: %q did not answer "+
-			"with the sign-in metadata of an MCP server: check the host, and that its MCP server is on", quote.Value(hostOf(discovery.URL)))).
+			"with the sign-in metadata of %s: %s", quote.Value(hostOf(discovery.URL)), what, check)).
 			Because("the server the app named answered with no usable OAuth metadata")
 	}
 	if err != nil {
