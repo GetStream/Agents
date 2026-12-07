@@ -505,6 +505,13 @@ gateway, the gateway's signing key) can mint one, and nobody else can, so a brow
 make itself a backend. A token minted for an end user carries `kind: authenticated` or
 `guest` and a `user_id`. In `noauth` every token is taken at its word.
 
+In `api_key` mode a token may leave `kind` out, so the tokens of Stream's own SDKs still work.
+A token with a `user_id` is read as `authenticated` (as `guest` when its `role` is `guest`),
+and one with no `user_id` as `anonymous`. It is never read as `server`. So a customer backend
+that acts as a server adds `kind: server`, a Stream user token works as it is (as
+`authenticated`), and a Stream server token without `kind` is treated as `anonymous`.
+`proxy` and `noauth` tokens must say their `kind`. The table is in [docs/auth.md](docs/auth.md).
+
 The refusal is a 403 rather than a 401: the caller has already proved who it is, so a
 specific answer gives nothing away, and one told "unauthenticated" would go looking for a
 credential problem it does not have.
