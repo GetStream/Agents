@@ -5418,7 +5418,7 @@ namespace GetStream.VisionAgents.Models
         public string Name { get; set; } = default!;
 
         /// <summary>
-        /// The customer's own provider app the channel's events are verified with: its id and signing secret go on the connector's OAuth client record (provider_app_id and signing_secret), and the provider delivers to the app's events URL. Absent when the connector is no channel or its channel is verified with the operator's secret, as Slack's is.
+        /// The customer's own provider app, which signs this channel's events. Put its id and signing secret on the connector's OAuth client as provider_app_id and signing_secret, then point the provider at events_url_prefix followed by the id. Absent when the connector is not a channel, or when its events are signed with the operator's secret, as Slack's are.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("provider_app")]
         public ConnectorProviderAppFields? ProviderApp { get; set; } = default!;
@@ -6114,7 +6114,7 @@ namespace GetStream.VisionAgents.Models
     {
 
         /// <summary>
-        /// The app's events URL without the app's id at its end: ROUTER_PUBLIC_URL followed by /v1/connectors/events/{id}/. Followed by the provider_app_id, it is the URL the provider app delivers its events to, such as a Meta app's WhatsApp webhook Callback URL. Absent when ROUTER_PUBLIC_URL is not set.
+        /// The URL your provider app delivers events to, without the app's id: ROUTER_PUBLIC_URL followed by /v1/connectors/events/{id}/, where {id} is the connector id. Add your provider_app_id at the end. For a Meta app this is the webhook Callback URL. Absent when ROUTER_PUBLIC_URL is not set.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("events_url_prefix")]
         public System.Uri? EventsUrlPrefix { get; set; } = default!;
@@ -6144,7 +6144,7 @@ namespace GetStream.VisionAgents.Models
         public string? SecretLabel { get; set; } = default!;
 
         /// <summary>
-        /// The provider checks the events URL with a verify token before it delivers, as Meta does for a webhook: the token is the provider_app_id.
+        /// True when the provider checks the events URL with a verify token before it delivers events, as Meta does for a webhook. Enter your provider_app_id as the token.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("verify_token")]
         public bool VerifyToken { get; set; } = default!;

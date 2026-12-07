@@ -6670,7 +6670,7 @@ export type components = {
             /** @description What a connection is created with, such as a region or a shop. */
             readonly inputs: readonly components["schemas"]["ConnectorInput"][] | null;
             readonly name: string;
-            /** @description The customer's own provider app the channel's events are verified with: its id and signing secret go on the connector's OAuth client record (provider_app_id and signing_secret), and the provider delivers to the app's events URL. Absent when the connector is no channel or its channel is verified with the operator's secret, as Slack's is. */
+            /** @description The customer's own provider app, which signs this channel's events. Put its id and signing secret on the connector's OAuth client as provider_app_id and signing_secret, then point the provider at events_url_prefix followed by the id. Absent when the connector is not a channel, or when its events are signed with the operator's secret, as Slack's are. */
             readonly provider_app?: components["schemas"]["ConnectorProviderAppFields"];
             /**
              * Format: uri
@@ -6937,7 +6937,7 @@ export type components = {
         readonly ConnectorProviderAppFields: {
             /**
              * Format: uri
-             * @description The app's events URL without the app's id at its end: ROUTER_PUBLIC_URL followed by /v1/connectors/events/{id}/. Followed by the provider_app_id, it is the URL the provider app delivers its events to, such as a Meta app's WhatsApp webhook Callback URL. Absent when ROUTER_PUBLIC_URL is not set.
+             * @description The URL your provider app delivers events to, without the app's id: ROUTER_PUBLIC_URL followed by /v1/connectors/events/{id}/, where {id} is the connector id. Add your provider_app_id at the end. For a Meta app this is the webhook Callback URL. Absent when ROUTER_PUBLIC_URL is not set.
              */
             readonly events_url_prefix?: string;
             /** @description Where a person finds the app's id at the provider. Absent when the manifest says nothing. */
@@ -6948,7 +6948,7 @@ export type components = {
             readonly secret_description?: string;
             /** @description How the provider names the secret it signs the app's events with, such as Meta App Secret. Absent when the manifest says nothing. */
             readonly secret_label?: string;
-            /** @description The provider checks the events URL with a verify token before it delivers, as Meta does for a webhook: the token is the provider_app_id. */
+            /** @description True when the provider checks the events URL with a verify token before it delivers events, as Meta does for a webhook. Enter your provider_app_id as the token. */
             readonly verify_token: boolean;
         };
         /** @description The app the router creates and keeps in the customer's workspace. An unknown field is refused rather than ignored. */

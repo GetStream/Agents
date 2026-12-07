@@ -4089,7 +4089,7 @@ pub struct Connector {
     #[serde(deserialize_with = "::std::option::Option::deserialize")]
     pub inputs: ::std::option::Option<::std::vec::Vec<ConnectorInput>>,
     pub name: ::std::string::String,
-    ///The customer's own provider app the channel's events are verified with: its id and signing secret go on the connector's OAuth client record (provider_app_id and signing_secret), and the provider delivers to the app's events URL. Absent when the connector is no channel or its channel is verified with the operator's secret, as Slack's is.
+    ///The customer's own provider app, which signs this channel's events. Put its id and signing secret on the connector's OAuth client as provider_app_id and signing_secret, then point the provider at events_url_prefix followed by the id. Absent when the connector is not a channel, or when its events are signed with the operator's secret, as Slack's are.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub provider_app: ::std::option::Option<ConnectorProviderAppFields>,
     ///The redirect URI an OAuth client registered for this connector has to list: where every consent of this deployment sends the browser back to, ROUTER_PUBLIC_URL followed by /v1/agents/connectors/oauth/callback. Only on a connector that connects with oauth2_code, and absent when ROUTER_PUBLIC_URL is not set, since no consent can start then.
@@ -4727,7 +4727,7 @@ pub struct ConnectorProviderApp {
 #[serde(deny_unknown_fields)]
 #[derive(Default)]
 pub struct ConnectorProviderAppFields {
-    ///The app's events URL without the app's id at its end: ROUTER_PUBLIC_URL followed by /v1/connectors/events/{id}/. Followed by the provider_app_id, it is the URL the provider app delivers its events to, such as a Meta app's WhatsApp webhook Callback URL. Absent when ROUTER_PUBLIC_URL is not set.
+    ///The URL your provider app delivers events to, without the app's id: ROUTER_PUBLIC_URL followed by /v1/connectors/events/{id}/, where {id} is the connector id. Add your provider_app_id at the end. For a Meta app this is the webhook Callback URL. Absent when ROUTER_PUBLIC_URL is not set.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub events_url_prefix: ::std::option::Option<::std::string::String>,
     ///Where a person finds the app's id at the provider. Absent when the manifest says nothing.
@@ -4742,7 +4742,7 @@ pub struct ConnectorProviderAppFields {
     ///How the provider names the secret it signs the app's events with, such as Meta App Secret. Absent when the manifest says nothing.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub secret_label: ::std::option::Option<::std::string::String>,
-    ///The provider checks the events URL with a verify token before it delivers, as Meta does for a webhook: the token is the provider_app_id.
+    ///True when the provider checks the events URL with a verify token before it delivers events, as Meta does for a webhook. Enter your provider_app_id as the token.
     pub verify_token: bool,
 }
 ///The app the router creates and keeps in the customer's workspace. An unknown field is refused rather than ignored.

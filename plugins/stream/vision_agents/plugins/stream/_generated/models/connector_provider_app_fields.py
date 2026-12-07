@@ -16,12 +16,12 @@ class ConnectorProviderAppFields:
     """The customer's own provider app a channel's events are verified with.
 
     Attributes:
-        verify_token (bool): The provider checks the events URL with a verify token before it delivers, as Meta does for
-            a webhook: the token is the provider_app_id.
-        events_url_prefix (str | Unset): The app's events URL without the app's id at its end: ROUTER_PUBLIC_URL
-            followed by /v1/connectors/events/{id}/. Followed by the provider_app_id, it is the URL the provider app
-            delivers its events to, such as a Meta app's WhatsApp webhook Callback URL. Absent when ROUTER_PUBLIC_URL is not
-            set.
+        verify_token (bool): True when the provider checks the events URL with a verify token before it delivers events,
+            as Meta does for a webhook. Enter your provider_app_id as the token.
+        events_url_prefix (str | Unset): The URL your provider app delivers events to, without the app's id:
+            ROUTER_PUBLIC_URL followed by /v1/connectors/events/{id}/, where {id} is the connector id. Add your
+            provider_app_id at the end. For a Meta app this is the webhook Callback URL. Absent when ROUTER_PUBLIC_URL is
+            not set.
         id_description (str | Unset): Where a person finds the app's id at the provider. Absent when the manifest says
             nothing.
         id_label (str | Unset): How the provider names the app's id, such as Meta App ID. Absent when the manifest says

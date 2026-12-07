@@ -6284,7 +6284,7 @@ type ConnectorProviderApp struct {
 
 // ConnectorProviderAppFields The customer's own provider app a channel's events are verified with.
 type ConnectorProviderAppFields struct {
-	// EventsUrlPrefix The app's events URL without the app's id at its end: ROUTER_PUBLIC_URL followed by /v1/connectors/events/{id}/. Followed by the provider_app_id, it is the URL the provider app delivers its events to, such as a Meta app's WhatsApp webhook Callback URL. Absent when ROUTER_PUBLIC_URL is not set.
+	// EventsUrlPrefix The URL your provider app delivers events to, without the app's id: ROUTER_PUBLIC_URL followed by /v1/connectors/events/{id}/, where {id} is the connector id. Add your provider_app_id at the end. For a Meta app this is the webhook Callback URL. Absent when ROUTER_PUBLIC_URL is not set.
 	EventsUrlPrefix *string `json:"events_url_prefix,omitempty"`
 
 	// IdDescription Where a person finds the app's id at the provider. Absent when the manifest says nothing.
@@ -6299,7 +6299,7 @@ type ConnectorProviderAppFields struct {
 	// SecretLabel How the provider names the secret it signs the app's events with, such as Meta App Secret. Absent when the manifest says nothing.
 	SecretLabel *string `json:"secret_label,omitempty"`
 
-	// VerifyToken The provider checks the events URL with a verify token before it delivers, as Meta does for a webhook: the token is the provider_app_id.
+	// VerifyToken True when the provider checks the events URL with a verify token before it delivers events, as Meta does for a webhook. Enter your provider_app_id as the token.
 	VerifyToken bool `json:"verify_token"`
 }
 
