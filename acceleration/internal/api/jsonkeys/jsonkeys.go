@@ -39,7 +39,6 @@ func (e *RepeatedKeyError) Error() string {
 // Check returns nil for anything else.
 func Check(data []byte, root string, into any) error {
 	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.UseNumber() // keeps numbers as text, since Check never reads their values
 	path := []string{root}
 	// The error only says that data is not JSON, and encoding/json refuses such data before Check runs.
 	if repeated, _ := walk(decoder, &path, reflect.TypeOf(into)); repeated != nil {
