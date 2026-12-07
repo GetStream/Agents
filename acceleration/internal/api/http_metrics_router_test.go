@@ -59,7 +59,7 @@ func (s *HTTPMetricsRouterSuite) TestARequestWithoutCredentialsIsCountedAsARefus
 }
 
 // Defect: Handler passes withMetrics a router that serves nothing, so a request that
-// withServerSide refuses before the mux is counted under "unmatched", not its route template.
+// the server-side check refuses before the mux is counted under "unmatched", not its route template.
 func (s *HTTPMetricsRouterSuite) TestARefusalBeforeTheMuxIsCountedUnderTheRouteItWasFor() {
 	refused := map[string]string{"method": http.MethodGet, "route": "/v1/agents/configs/{id}", "status": "4xx"}
 	before := sumOf(s.T(), "router_http_requests_total", refused)

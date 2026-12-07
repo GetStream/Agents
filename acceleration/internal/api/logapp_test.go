@@ -83,7 +83,7 @@ func (s *LogAppSuite) TestTheAccessLineNamesTheOperationItServedRatherThanThePat
 	s.Equal("/v1/agents/sessions/"+id, s.field(line, "path"))
 }
 
-// Defect: a refusal before the route (withServerSide) logged without its operation.
+// Defect: a refusal before the route (the server-side check) logged without its operation.
 func (s *LogAppSuite) TestTheAccessLineOfARequestRefusedBeforeItsRouteNamesTheOperation() {
 	line := s.sent(s.client, http.MethodGet, "/v1/usage/events", nil)
 

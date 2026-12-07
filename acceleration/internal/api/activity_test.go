@@ -163,7 +163,7 @@ func (s *ActivitySuite) TestAnSDKNamingItsReleaseIsCountedAsTheSDK() {
 	s.Equal(int64(2), s.counted(activity.AreaDashboardReads, store.AuditSourceAPI).requests)
 }
 
-// Defect: a refusal answered before the request reached its route (withServerSide) counted as
+// Defect: a refusal answered before the request reached its route (the server-side check) counted as
 // a success, under no area, or without the code the caller was told.
 func (s *ActivitySuite) TestARequestRefusedBeforeItsRouteIsCountedAsRefusedWithItsCode() {
 	status, payload := s.client.with(clientHeader, store.AuditSourceDashboard).

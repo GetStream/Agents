@@ -50,9 +50,10 @@ func (s *PostureSuite) TestTheCommittedSpecIsRenderedFromTheOperations() {
 }
 
 func (s *PostureSuite) TestEveryOperationTheSpecDoesNotOpenIsRefusedToEveryDevice() {
-	// The middleware reads the spec, so this is what proves the default reaches every
-	// operation rather than only the ones a test happened to name. It is the whole point
-	// of the inverted default: an operation nobody thought about is refused here.
+	// The spec lists every operation, the routes served by hand included, so this reaches
+	// each one rather than only those a test named. An operation is refused by auth.RequireApp
+	// and a route served by hand by the ServerOnly group in routes/api.go, so a route mounted
+	// outside the group, or an operation left unmarked by mistake, fails here.
 	devices, refused := s.devices(), 0
 	for _, operation := range s.operations() {
 		if operation.public || operation.open {
@@ -91,7 +92,8 @@ func (s *PostureSuite) TestEveryOperationTheSpecOpensIsReachableByEveryDevice() 
 
 func (s *PostureSuite) TestEveryOperationTellsACallerWithoutBothCredentialsToAuthenticateFirst() {
 	// Opened operations and the routes served by hand, sockets among them, as well as the
-	// server-side ones: withServerSide leaves this caller to each handler's own 401.
+	// server-side ones: the server-side check refuses only a caller it knows, so this one is
+	// answered 401 before it.
 	tokenOnly := *s.serverClient
 	tokenOnly.apiKey = ""
 	keyOnly := s.serverClient.without("Authorization")

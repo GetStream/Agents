@@ -14,9 +14,13 @@ import (
 // documentHandWritten declares the routes served by hand rather than by Huma: the four
 // sockets, which an operation cannot express past the upgrade, the logs, exports and imports,
 // which stream, and the consent flow's browser routes, which a browser arrives at. They
-// are in the spec so a reader and a client generator know they exist, and so withServerSide
-// reads their marks the way it reads every other operation's: a route nothing declares is
-// the one place a default that refuses could fail open. Handler registers what serves them.
+// are in the spec so a reader and a client generator know they exist.
+//
+// The x-client-accessible mark of these routes decides nothing: a route served by hand is
+// server-side only when routes/api.go mounts it in the auth.ServerOnly group. PostureSuite
+// walks the spec and asks every route as a device, so a route that answers a device differently
+// from its mark fails there, and a route that is not declared here is one it cannot ask.
+// Handler registers what serves them.
 func documentHandWritten(api huma.API) {
 	document := api.OpenAPI()
 	registry := document.Components.Schemas
