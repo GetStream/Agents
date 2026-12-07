@@ -289,18 +289,10 @@ internal sealed class Backend
     /// <summary>The JWT sent in <c>Authorization: Bearer &lt;jwt&gt;</c> (HTTP) and <c>Sec-WebSocket-Protocol</c> (WS).</summary>
     public string RequestToken()
     {
-        var effectiveUser = ActingFor != "" ? ActingFor : UserId;
         if (ApiKey == "")
         {
-            var claims = new Dictionary<string, object>
-            {
-                ["kind"] = "server",
-                ["app_id"] = CustomerId,
-            };
-            if (effectiveUser != "")
-            {
-                claims["user_id"] = effectiveUser;
-            }
+            var claims = UserClaims();
+            claims["app_id"] = CustomerId;
             return UnsignedToken(Claims(claims));
         }
 
@@ -309,15 +301,27 @@ internal sealed class Backend
             return Token;
         }
 
-        var serverClaims = new Dictionary<string, object>
+        return SignToken(Claims(UserClaims()), ApiSecret);
+    }
+
+    /// <summary>
+    /// The kind and user a request is made as: the app acting for a user is a server naming the
+    /// user, a backend built for a user is that user, and neither is the app. The router hands an
+    /// end user's message to the app's dispatch worker and answers a server's with the model.
+    /// </summary>
+    private Dictionary<string, object> UserClaims()
+    {
+        if (ActingFor != "")
         {
-            ["kind"] = "server",
-        };
-        if (effectiveUser != "")
-        {
-            serverClaims["user_id"] = effectiveUser;
+            return new() { ["kind"] = "server", ["user_id"] = ActingFor };
         }
-        return SignToken(Claims(serverClaims), ApiSecret);
+
+        if (UserId != "")
+        {
+            return new() { ["kind"] = "authenticated", ["user_id"] = UserId };
+        }
+
+        return new() { ["kind"] = "server" };
     }
 
     /// <summary>Builds an unsigned noauth JWT with <c>alg</c> unset and an empty signature.</summary>

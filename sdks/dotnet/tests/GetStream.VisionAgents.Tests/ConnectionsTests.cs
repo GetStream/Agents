@@ -177,7 +177,7 @@ public sealed class ConnectionsTests
         Assert.Equal("server", named.Text("kind"));
         Assert.Equal("alice", named.Text("user_id"));
         var own = Fixtures.Claims(plain.Headers["Authorization"]);
-        Assert.Equal("server", own.Text("kind"));
+        Assert.Equal("authenticated", own.Text("kind"));
         Assert.Equal("ada", own.Text("user_id"));
     }
 
