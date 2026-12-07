@@ -183,11 +183,12 @@ func fieldsOf(t reflect.Type) *structFields {
 				continue
 			}
 			for field := range structType.Fields() {
-				if embedded := promotes(field); embedded != nil {
+				tag := field.Tag.Get("json")
+				if embedded := promotes(field, tag); embedded != nil {
 					next = append(next, embedded)
 					continue
 				}
-				name, tagged, ok := jsonName(field)
+				name, tagged, ok := jsonName(field, tag)
 				if !ok {
 					continue
 				}
@@ -223,8 +224,7 @@ func fieldsOf(t reflect.Type) *structFields {
 }
 
 // jsonName is the key encoding/json fills field from, whether its tag gives it, and false for a field it skips.
-func jsonName(field reflect.StructField) (name string, tagged, ok bool) {
-	tag := field.Tag.Get("json")
+func jsonName(field reflect.StructField, tag string) (name string, tagged, ok bool) {
 	if tag == "-" || !field.IsExported() {
 		return "", false, false
 	}
@@ -235,15 +235,14 @@ func jsonName(field reflect.StructField) (name string, tagged, ok bool) {
 	return field.Name, false, true
 }
 
-// promotes is the struct type of field when it is an untagged embedded struct, whose own fields encoding/json reads
-// as the outer struct's, and nil otherwise.
-func promotes(field reflect.StructField) reflect.Type {
+// promotes is the struct type of field when it is an embedded struct with no json name in tag, whose own fields
+// encoding/json reads as the outer struct's, and nil otherwise.
+func promotes(field reflect.StructField, tag string) reflect.Type {
 	t := field.Type
 	if t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
-	tag := field.Tag.Get("json")
-	if name, _, _ := strings.Cut(tag, ","); !field.Anonymous || t.Kind() != reflect.Struct || name != "" || tag == "-" {
+	if name, _, _ := strings.Cut(tag, ","); !field.Anonymous || t.Kind() != reflect.Struct || name != "" {
 		return nil
 	}
 	return t
