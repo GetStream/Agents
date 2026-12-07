@@ -1,6 +1,6 @@
 # internal/api/validation/field
 
-This package builds the transport-free field refusals a request type's `Validate` method returns: `Invalid` refuses one field, `Blank` refuses a required text that is empty or only spaces, `List` collects non-nil refusals into `Errors`, `Prefix` scopes locations (such as `body` or `query`), and `Errors.Error` renders the caller-facing validation message with sensitive, structured and long values omitted. A payload package calls it to write its own rules without importing `huma/v2`.
+This package builds the transport-free field refusals a request type's `Validate` method returns: `Invalid` refuses one field, `List` collects non-nil refusals into `Errors`, `Prefix` scopes locations (such as `body` or `query`), and `Errors.Error` renders the caller-facing validation message with sensitive, structured and long values omitted. A payload package calls it to write its own rules without importing `huma/v2`.
 
 Every command below runs from `acceleration/`.
 

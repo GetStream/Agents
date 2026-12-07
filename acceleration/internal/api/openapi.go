@@ -22,6 +22,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/simulations"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/valuerule"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/apispec"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 )
@@ -337,7 +338,7 @@ func (s *Server) newAPI(router chi.Router) huma.API {
 				Headers:         answerHeaders,
 				SecuritySchemes: securitySchemes,
 			},
-			OnAddOperation: []huma.AddOpFunc{shareErrorResponses, apispec.DeprecateParams},
+			OnAddOperation: []huma.AddOpFunc{shareErrorResponses, apispec.DeprecateParams, valuerule.ApplyToOperation},
 		},
 		// Huma reads every JSON media type with the format of its suffix, so "json" covers application/foo+json.
 		Formats:       map[string]huma.Format{"application/json": jsonFormat, "json": jsonFormat},

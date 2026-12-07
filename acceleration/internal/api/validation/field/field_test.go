@@ -48,12 +48,9 @@ func TestErrorsPrefixAndValueRedaction(t *testing.T) {
 		Prefix("query", List(Invalid("cursor", "is malformed", "bad"))).Error())
 }
 
-func TestBlankAndErrHelpers(t *testing.T) {
-	require.Nil(t, Blank("name", "support", "needs a name"))
-	require.NotNil(t, Blank("name", "   ", "needs a name"))
-
-	require.NoError(t, List(nil, Blank("name", "ok", "needs a name")).Err())
-	err := List(Blank("name", " ", "needs a name")).Err()
+func TestListAndErrHelpers(t *testing.T) {
+	require.NoError(t, List(nil, nil).Err())
+	err := List(nil, Invalid("name", "needs a name", nil)).Err()
 	require.Error(t, err)
 	require.Equal(t, "validation failed: needs a name (name)", err.Error())
 }

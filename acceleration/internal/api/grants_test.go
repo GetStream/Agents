@@ -314,6 +314,29 @@ func (s *LimitsSuite) TestAGrantsReasonIsMoreThanSpaces() {
 	s.Equal(codeValidationFailed, failure.Code)
 }
 
+func (s *LimitsSuite) TestAGrantsReasonOfOnlyAnyKindOfSpaceIsRefused() {
+	s.create(map[string]any{"subject": "organization", "interval": "monthly", "limit_micros": 5})
+	made := s.grant(map[string]any{"subject": "organization", "amount_micros": 5, "reason": "x"})
+	paths := map[string]string{
+		"create":   "/v1/spend/limits/grants",
+		"revoke":   grantPath(made.Id, "revoke"),
+		"unrevoke": grantPath(made.Id, "unrevoke"),
+	}
+
+	for _, blank := range []string{"\u00a0", "\u2003", "\v", "\u0085", "\u2028", "\u3000"} {
+		for operation, path := range paths {
+			body := map[string]any{"reason": blank}
+			if operation == "create" {
+				body = map[string]any{"subject": "organization", "amount_micros": 5, "reason": blank}
+			}
+			status, failure := s.refusal(s.serverClient, http.MethodPost, path, body)
+			s.Equal(http.StatusBadRequest, status, "%s %q", operation, blank)
+			s.Equal(codeValidationFailed, failure.Code, "%s %q", operation, blank)
+		}
+	}
+	s.grant(map[string]any{"subject": "organization", "amount_micros": 5, "reason": "\u00a0close\u2003"})
+}
+
 func (s *LimitsSuite) TestACustomerGrantDoesNotLiftTheSpendHardLimit() {
 	daily := int64(1_000_000)
 	s.usage.SetLimits(s.T(), s.organization(), usage.Limits{SpendHardLimit: &usage.SpendHardLimit{DailyMicros: &daily}})

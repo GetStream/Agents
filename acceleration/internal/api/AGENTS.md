@@ -29,6 +29,7 @@ New HTTP operations are controllers grouped by resource. They replace `register`
 - `returnurl/`: checks the `return_url` a consent or a session goes back to.
 - `serverside/`: refuses the fields only a backend may send (`serverside:"true"`) when a device sends them.
 - `jsonkeys/`: finds two keys of a JSON body that fill one struct field, such as `name` and `NAME`.
+- `valuerule/`: the router's own value rules for a request body field (`validate:"notblank"`), added to the schema Huma checks.
 
 ## Controllers
 
@@ -178,7 +179,9 @@ An ID in the request body that refers to nothing is a 400 `validation_failed`.
 Validate input in a fixed order before `Handle`, with no check repeated in a later layer:
 
 1. **Struct tags** (`minLength`, `minimum`, `enum`, `pattern`, `maxItems`, ...): Huma validates
-   the decoded body against the OpenAPI schema (`400 validation_failed`).
+   the decoded body against the OpenAPI schema (`400 validation_failed`). A rule on one value that
+   Huma has no tag for is a `validate:"..."` tag (`valuerule/`, today only `notblank`), which
+   `valuerule.ApplyToOperation` adds to the body's schema, so Huma checks it in the same answer.
    A body with two keys that fill one struct field, such as `name` and `NAME`, is refused next with the same answer
    (`jsonFormat` in `openapi.go`), since encoding/json would fill the field from the key the schema did not check.
 2. **`validateServerSideFields`** (`serverside:"true"`): refuses fields only a backend may send

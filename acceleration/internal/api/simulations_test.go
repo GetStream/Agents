@@ -153,22 +153,22 @@ func (s *SimulationsSuite) TestADeletedSimulationIsGone() {
 }
 
 func (s *SimulationsSuite) TestASimulationWithNothingToCheckIsRefusedNamingTheField() {
-	s.refusesBlank("assertion", "a simulation needs something to check",
+	s.refusesBlank("assertion",
 		func(request *simulationpayload.SimulationRequest, text string) { request.Assertion = text })
 }
 
 func (s *SimulationsSuite) TestASimulationWithNothingToAskIsRefusedNamingTheField() {
-	s.refusesBlank("scenario", "a simulation needs something to ask",
+	s.refusesBlank("scenario",
 		func(request *simulationpayload.SimulationRequest, text string) { request.Scenario = text })
 }
 
 func (s *SimulationsSuite) TestASimulationWithoutANameIsRefusedNamingTheField() {
-	s.refusesBlank("name", "a simulation needs a name",
+	s.refusesBlank("name",
 		func(request *simulationpayload.SimulationRequest, text string) { request.Name = text })
 }
 
 func (s *SimulationsSuite) TestASimulationWithoutAnAgentIsRefusedNamingTheField() {
-	s.refusesBlank("config_id", "a simulation needs an agent to run against",
+	s.refusesBlank("config_id",
 		func(request *simulationpayload.SimulationRequest, text string) { request.ConfigId = text })
 }
 
@@ -180,6 +180,65 @@ func (s *SimulationsSuite) TestEveryBlankFieldIsNamedInOneAnswer() {
 		s.Contains(string(body), field)
 	}
 	s.NotContains(string(body), "body.config_id", "a field that is set is not named")
+}
+
+func (s *SimulationsSuite) TestBlankFieldsAndANumberOutOfRangeAreNamedInOneAnswer() {
+	request := simulationpayload.SimulationRequest{Name: "   ", ConfigId: "", Scenario: "order a pizza",
+		Assertion: "was one ordered?", Variations: pointerTo(11)}
+
+	status, body := s.serverClient.call(http.MethodPost, "/v1/agents/simulations", request)
+
+	s.Equal(http.StatusBadRequest, status, string(body))
+	s.Contains(string(body), `"code":"validation_failed"`)
+	s.Contains(string(body), "expected string to be not blank (body.name")
+	s.Contains(string(body), "expected string to be not blank (body.config_id")
+	s.Contains(string(body), "expected number <= 10 (body.variations")
+	s.NotContains(string(body), "body.scenario", "a field that says something is not named")
+}
+
+func (s *SimulationsSuite) TestASpaceAroundALetterIsAcceptedInAnyTextField() {
+	for _, space := range []string{"\u00a0", "\u2003", "\v", "\u0085"} {
+		request := s.against(s.data.createAgentConfig())
+		request.Name, request.Scenario, request.Assertion = space+"a"+space, space+"b"+space, space+"c"+space
+
+		status, body := s.serverClient.call(http.MethodPost, "/v1/agents/simulations", request)
+
+		s.Equal(http.StatusCreated, status, "%q: %s", space, body)
+	}
+}
+
+func (s *SimulationsSuite) TestOneCharacterIsEnoughForATextField() {
+	request := s.against(s.data.createAgentConfig())
+	request.Name, request.Scenario, request.Assertion = "a", "b", "c"
+
+	created := s.createSimulation(request)
+
+	s.Equal("a", created.Name)
+}
+
+func (s *SimulationsSuite) TestZeroAndTheMostVariationsAndTurnsAreAccepted() {
+	agent := s.data.createAgentConfig()
+	for _, bound := range [][2]int{{0, 0}, {10, 200}} {
+		request := s.against(agent)
+		request.Variations, request.MaxTurns = pointerTo(bound[0]), pointerTo(bound[1])
+
+		var created simulationpayload.Simulation
+		s.Equal(http.StatusCreated,
+			s.serverClient.do(http.MethodPost, "/v1/agents/simulations", request, &created), "%v", bound)
+	}
+}
+
+func (s *SimulationsSuite) TestANegativeOrTooLargeMaxTurnsIsRefusedNamingTheField() {
+	agent := s.data.createAgentConfig()
+	for turns, says := range map[int]string{-1: "expected number >= 0", 201: "expected number <= 200"} {
+		request := s.against(agent)
+		request.MaxTurns = pointerTo(turns)
+
+		status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/simulations", request)
+
+		s.Equal(http.StatusBadRequest, status, failure)
+		s.Contains(failure, says+" (body.max_turns", turns)
+	}
 }
 
 func (s *SimulationsSuite) TestATagKeyWithASpaceIsRefusedNamingTheField() {
@@ -227,7 +286,7 @@ func (s *SimulationsSuite) TestAnEditThatBlanksAFieldIsRefusedAndLeavesTheSimula
 	status, failure := s.serverClient.failure(http.MethodPut, "/v1/agents/simulations/"+created.Id, edited)
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "a simulation needs something to ask (body.scenario")
+	s.Contains(failure, "expected string to be not blank (body.scenario")
 	s.Equal(created.Scenario, s.simulation(created.Id).Scenario)
 	s.Equal(created.Name, s.simulation(created.Id).Name)
 }
@@ -436,22 +495,25 @@ func (s *SimulationsSuite) TestARunBeyondTheRunsTheRouterHasAtOnceIsAskedToWait(
 	s.NotContains(string(payload), "simulation:")
 }
 
-func (s *SimulationsSuite) TestMoreVariationsThanARunTriesIsRefusedSayingHowMany() {
-	request := s.against(s.data.createAgentConfig())
-	request.Variations = pointerTo(11)
+func (s *SimulationsSuite) TestANegativeOrTooLargeVariationsIsRefusedSayingHowMany() {
+	agent := s.data.createAgentConfig()
+	for variations, says := range map[int]string{-1: "expected number >= 0", 11: "expected number <= 10"} {
+		request := s.against(agent)
+		request.Variations = pointerTo(variations)
 
-	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/simulations", request)
+		status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/simulations", request)
 
-	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "variations is not between 1 and 10")
+		s.Equal(http.StatusBadRequest, status, failure)
+		s.Contains(failure, says+" (body.variations", variations)
+	}
 }
 
 // refusesBlank sends a simulation whose one field is empty and then only spaces, to create
 // and to replace, and expects a 400 that names the field as the caller sent it.
-func (s *SimulationsSuite) refusesBlank(field, message string, blank func(*simulationpayload.SimulationRequest, string)) {
+func (s *SimulationsSuite) refusesBlank(field string, blank func(*simulationpayload.SimulationRequest, string)) {
 	agent := s.data.createAgentConfig()
 	created := s.createSimulation(s.against(agent))
-	for _, text := range []string{"", "   ", "\t\n"} {
+	for _, text := range []string{"", "   ", "\t\n", "\u00a0", "\u2003", "\v", "\u0085"} {
 		request := s.against(agent)
 		blank(&request, text)
 		for method, path := range map[string]string{
@@ -461,7 +523,7 @@ func (s *SimulationsSuite) refusesBlank(field, message string, blank func(*simul
 			status, failure := s.serverClient.failure(method, path, request)
 
 			s.Equal(http.StatusBadRequest, status, "%s %q: %s", method, text, failure)
-			s.Contains(failure, message+" (body."+field, "%s %q", method, text)
+			s.Contains(failure, "expected string to be not blank (body."+field, "%s %q", method, text)
 		}
 	}
 }

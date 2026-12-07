@@ -23,6 +23,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/serverside"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/validation/field"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/valuerule"
 )
 
 type probeBody struct {
@@ -211,10 +212,13 @@ func TestRequestsFollowTheValidationRules(t *testing.T) {
 }
 
 // TestRequestStructsFollowTheValidationRules checks what Huma's schema registry does not hold: the
-// parameters of a request, and whether its body is a pointer. It reads them from the source.
+// parameters of a request, whether its body is a pointer, and the validate tags of a struct no
+// operation reads. It reads them from the source.
 func TestRequestStructsFollowTheValidationRules(t *testing.T) {
 	files := token.NewFileSet()
-	marked := 0
+	marked, ruled := 0, 0
+	var hidden []token.Position
+	parameters := []string{"path", "query", "header", "cookie"}
 	err := filepath.WalkDir(".", func(path string, _ fs.DirEntry, err error) error {
 		if err != nil || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
 			return err
@@ -224,6 +228,9 @@ func TestRequestStructsFollowTheValidationRules(t *testing.T) {
 			return err
 		}
 		ast.Inspect(file, func(node ast.Node) bool {
+			if isHiddenOperation(node) {
+				hidden = append(hidden, files.Position(node.Pos()))
+			}
 			astField, ok := node.(*ast.Field)
 			if !ok || astField.Tag == nil {
 				return true
@@ -236,6 +243,23 @@ func TestRequestStructsFollowTheValidationRules(t *testing.T) {
 			if pointer && len(astField.Names) == 1 && astField.Names[0].Name == "Body" && tag.Get("required") == "true" {
 				t.Errorf("%s: a required body is a value, not a pointer tagged required", at)
 			}
+			if rules, ok := tag.Lookup(valuerule.Tag); ok {
+				ruled++
+				if err := valuerule.Check(rules); err != nil {
+					t.Errorf("%s: %v", at, err)
+				}
+				if !isText(astField.Type) {
+					t.Errorf("%s: a validate rule fits only a string or *string", at)
+				}
+				if _, ok := tag.Lookup("pattern"); ok {
+					t.Errorf("%s: a validate rule would replace the field's pattern tag; keep one of them", at)
+				}
+				for _, parameter := range parameters {
+					if _, ok := tag.Lookup(parameter); ok {
+						t.Errorf("%s: a validate rule is applied to a request body only, so a %s parameter says it with Huma's tags", at, parameter)
+					}
+				}
+			}
 			value, ok := tag.Lookup(serverside.Tag)
 			if !ok {
 				return true
@@ -244,7 +268,7 @@ func TestRequestStructsFollowTheValidationRules(t *testing.T) {
 			if value != "true" {
 				t.Errorf(`%s: the field must be tagged serverside:"true"`, at)
 			}
-			for _, parameter := range []string{"path", "query", "header", "cookie"} {
+			for _, parameter := range parameters {
 				if _, ok := tag.Lookup(parameter); !ok {
 					continue
 				}
@@ -260,6 +284,46 @@ func TestRequestStructsFollowTheValidationRules(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NotZero(t, marked, "the serverside fields are found")
+	require.NotZero(t, ruled, "the validate fields are found")
+	for _, at := range hidden {
+		t.Errorf("%s: Huma never passes a hidden operation to OnAddOperation, so the validate rules of its body would not apply; do not hide the operation", at)
+	}
+}
+
+// isHiddenOperation reports whether node is the field `Hidden: true` of an operation.
+func isHiddenOperation(node ast.Node) bool {
+	pair, ok := node.(*ast.KeyValueExpr)
+	if !ok {
+		return false
+	}
+	key, ok := pair.Key.(*ast.Ident)
+	value, isIdent := pair.Value.(*ast.Ident)
+	return ok && isIdent && key.Name == "Hidden" && value.Name == "true"
+}
+
+func TestAHiddenOperationIsFound(t *testing.T) {
+	found := func(source string) bool {
+		file, err := parser.ParseFile(token.NewFileSet(), "x.go", source, 0)
+		require.NoError(t, err)
+		hidden := false
+		ast.Inspect(file, func(node ast.Node) bool {
+			hidden = hidden || isHiddenOperation(node)
+			return true
+		})
+		return hidden
+	}
+	require.True(t, found("package x\nvar o = huma.Operation{Hidden: true}"))
+	require.False(t, found("package x\nvar o = huma.Operation{Hidden: false}"))
+	require.False(t, found("package x\nvar o = huma.Operation{Deprecated: true}"))
+}
+
+// isText reports whether a field's type is string or *string.
+func isText(expr ast.Expr) bool {
+	if star, ok := expr.(*ast.StarExpr); ok {
+		expr = star.X
+	}
+	ident, ok := expr.(*ast.Ident)
+	return ok && ident.Name == "string"
 }
 
 // taggedServerSide is every field marked serverside in t and the types it holds.
