@@ -278,6 +278,12 @@ func (s *Store) Remember(ctx context.Context, scope memory.Scope, messages []llm
 	if err == nil && response.EventID != "" && response.Status != addSucceeded && response.Status != addFailed {
 		queued = response.EventID
 	}
+	if err != nil && mayHaveQueued(err) {
+		// Why: an add whose answer timed out or was cut off may still have been queued, and
+		// dropping its marker would let a deletion right after miss what mem0 then writes. The
+		// marker is kept and waited on for addingFor, as for a router that stopped mid-add.
+		return memory.Billed{}, err
+	}
 	s.noteQueued(ctx, scope, marker, queued)
 	if err != nil {
 		return memory.Billed{}, err
@@ -310,6 +316,14 @@ func (s *Store) noteAdding(ctx context.Context, scope memory.Scope) string {
 }
 
 // noteQueued swaps an add's marker for the event mem0 is still working on, or drops it.
+// mayHaveQueued is whether an add that failed may still have been queued by mem0: one whose
+// answer never came or could not be read, or a server error, which a gateway answers for an add
+// it may have passed on. One mem0 refused (4xx) queued nothing.
+func mayHaveQueued(err error) bool {
+	var refused *statusError
+	return !errors.As(err, &refused) || refused.status >= http.StatusInternalServerError
+}
+
 func (s *Store) noteQueued(ctx context.Context, scope memory.Scope, marker, eventID string) {
 	if marker == "" {
 		return

@@ -381,7 +381,8 @@ func (s *ForgetRunSuite) TestAnAddInFlightIsWaitedFor() {
 	sent := make(chan struct{})
 	go func() {
 		defer close(sent)
-		s.remember()
+		_, err := s.store.Remember(s.ctx, s.scope, []llm.Message{{Role: llm.User, Content: "I like tea"}})
+		s.Assert().NoError(err)
 	}()
 	time.Sleep(100 * time.Millisecond)
 
@@ -416,4 +417,43 @@ func (s *ForgetRunSuite) TestADeadlineLeavesRoomToAnswer() {
 
 	s.Require().ErrorIs(err, ErrStillExtracting)
 	s.NoError(ctx.Err(), "the wait ended with time left to answer")
+}
+
+// Round 3 of the AI review: an add whose answer was cut off may have been queued all the same, so
+// its marker is kept and a deletion right after waits on it rather than missing what mem0 writes.
+func (s *ForgetRunSuite) TestAnAddCutOffBeforeItsAnswerIsStillWaitedFor() {
+	answering := s.platform.server.Config.Handler
+	s.platform.server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v3/memories/add/" {
+			answering.ServeHTTP(w, r)
+			return
+		}
+		answering.ServeHTTP(httptest.NewRecorder(), r)
+		panic(http.ErrAbortHandler)
+	})
+	_, err := s.store.Remember(s.ctx, s.scope, []llm.Message{{Role: llm.User, Content: "I like tea"}})
+	s.Require().Error(err, "the answer was cut off")
+	s.store.settleWithin = 100 * time.Millisecond
+
+	_, err = s.store.ForgetRun(s.ctx, "acme", "session-1")
+
+	s.Require().ErrorIs(err, ErrStillExtracting, "the queued add it cannot name is waited for")
+}
+
+// An add mem0 refused queued nothing, so it holds no deletion.
+func (s *ForgetRunSuite) TestAnAddMem0RefusedHoldsNoDeletion() {
+	answering := s.platform.server.Config.Handler
+	s.platform.server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v3/memories/add/" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		answering.ServeHTTP(w, r)
+	})
+	_, err := s.store.Remember(s.ctx, s.scope, []llm.Message{{Role: llm.User, Content: "I like tea"}})
+	s.Require().Error(err)
+
+	_, err = s.store.ForgetRun(s.ctx, "acme", "session-1")
+
+	s.Require().NoError(err)
 }
