@@ -262,7 +262,7 @@ curl -sS "http://localhost:8080/v1/agents/configs" \
    Authorization: Bearer <jwt>
    ```
 5. The client may send `X-Stream-Client: <client-id>` (for example, `stream-agents-go-v0.5.1`, `cli`, or `dashboard`) to identify the SDK or tool in audit logs.
-6. Do not send legacy headers (`Stream-Auth-Type`, `X-Stream-User-Id`, `X-Customer-Id`, `X-Stream-Server-Token`, `X-Stream-Server-Token-Key` or `X-Stream-User-Email`). The router ignores them (and strips them before forwarding calls to third-party providers). The webhook routes are the one exception: they still read `X-Api-Key` to pick the secret that checks the signature of a Stream webhook. For OAuth authorization start (`POST /v1/agents/connections/{id}/authorizations`), send `email` in the JSON request body.
+6. Do not send legacy headers (`Stream-Auth-Type`, `X-Stream-User-Id`, `X-Customer-Id`, `X-Stream-Server-Token`, `X-Stream-Server-Token-Key` or `X-Stream-User-Email`). The router ignores them (and strips them before forwarding calls to third-party providers). The webhook routes are the one exception: they still read `X-Api-Key` to pick the secret that checks the signature of a Stream webhook. For OAuth authorization start (`POST /v1/agents/connections/{id}/authorizations`), send `email` in the JSON request body, or as an `email` claim in the server token. The router reads that claim only from a server token.
 
 ### 2. WebSocket Transport
 
