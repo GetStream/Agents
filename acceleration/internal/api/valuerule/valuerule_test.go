@@ -1,0 +1,183 @@
+package valuerule
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/humatest"
+	"github.com/stretchr/testify/require"
+)
+
+type labelled struct {
+	Label string `json:"label" validate:"notblank"`
+}
+
+// listed is reached only through an array, and labelled only through a map.
+type listed struct {
+	Label string `json:"label" validate:"notblank"`
+}
+
+type Common struct {
+	Shared   *string `json:"shared,omitempty" validate:"notblank"`
+	Override string  `json:"override,omitempty" validate:"notblank"`
+}
+
+// Tagline is embedded without being a struct, so Huma leaves it out of the schema.
+type Tagline string
+
+type nested struct {
+	Label string  `json:"label" validate:"notblank"`
+	Next  *nested `json:"next,omitempty"`
+}
+
+type probeBody struct {
+	*Common
+	Tagline
+	Name     string              `json:"name" validate:"notblank"`
+	Note     *string             `json:"note,omitempty" validate:"notblank"`
+	Count    *int                `json:"count,omitempty" minimum:"1"`
+	Inner    *nested             `json:"inner,omitempty"`
+	Many     []listed            `json:"many,omitempty"`
+	ByKey    map[string]labelled `json:"by_key,omitempty"`
+	Plain    *string             `required:"false" validate:"notblank"`
+	Override string              `json:"override,omitempty"`
+	// Huma leaves these two out of the schema, so they have no property to write a rule into.
+	_       string `validate:"notblank"`
+	Ignored string `json:"-" validate:"notblank"`
+}
+
+type probeInput[B any] struct {
+	Body B
+}
+
+// serve registers an operation whose body is B on an API that applies the rules as Huma adds
+// each operation.
+func serve[B any](t *testing.T) humatest.TestAPI {
+	t.Helper()
+	config := huma.DefaultConfig("probe", "1")
+	config.OnAddOperation = append(config.OnAddOperation, ApplyToOperation)
+	_, api := humatest.New(t, config)
+	huma.Register(api, huma.Operation{OperationID: "probe", Method: http.MethodPost, Path: "/probe"},
+		func(context.Context, *probeInput[B]) (*struct{}, error) { return &struct{}{}, nil })
+	return api
+}
+
+// refusals is each location Huma refused in the answer to body, with its message.
+func refusals(t *testing.T, api humatest.TestAPI, body string) map[string]string {
+	t.Helper()
+	recorded := api.Post("/probe", strings.NewReader(body))
+	found := map[string]string{}
+	if recorded.Code == http.StatusNoContent || recorded.Code == http.StatusOK {
+		return found
+	}
+	var answer huma.ErrorModel
+	require.NoError(t, json.Unmarshal(recorded.Body.Bytes(), &answer), recorded.Body.String())
+	for _, detail := range answer.Errors {
+		found[detail.Location] = detail.Message
+	}
+	return found
+}
+
+func TestABlankTextIsRefusedInTheSameAnswerAsHumasOwnTags(t *testing.T) {
+	api := serve[probeBody](t)
+
+	require.Equal(t, map[string]string{
+		"body.name":  "expected string to be not blank",
+		"body.note":  "expected string to be not blank",
+		"body.count": "expected number >= 1",
+	}, refusals(t, api, `{"name": "   ", "note": "\t\n", "count": 0}`))
+	require.Equal(t, map[string]string{"body.name": "expected string to be not blank"},
+		refusals(t, api, `{"name": ""}`), "an empty text is blank too")
+}
+
+func TestATextWithOneCharacterThatIsNotASpacePasses(t *testing.T) {
+	api := serve[probeBody](t)
+
+	require.Empty(t, refusals(t, api, `{"name": "a"}`))
+	require.Empty(t, refusals(t, api, `{"name": "  a  ", "note": "b"}`))
+}
+
+func TestTheRuleReachesEveryStructTheBodyHolds(t *testing.T) {
+	api := serve[probeBody](t)
+
+	require.Equal(t, map[string]string{
+		"body.shared":           "expected string to be not blank",
+		"body.inner.label":      "expected string to be not blank",
+		"body.inner.next.label": "expected string to be not blank",
+		"body.many[1].label":    "expected string to be not blank",
+		"body.by_key.k.label":   "expected string to be not blank",
+		"body.Plain":            "expected string to be not blank",
+	}, refusals(t, api, `{"name": "a", "shared": " ", "inner": {"label": " ", "next": {"label": ""}},
+		"many": [{"label": "ok"}, {"label": " "}], "by_key": {"k": {"label": " "}}, "Plain": " "}`))
+	require.Empty(t, refusals(t, api, `{"name": "a", "override": " "}`),
+		"a field of the body hides the embedded field of the same name, and its rule")
+}
+
+func TestTheRuleIsWrittenIntoTheSpec(t *testing.T) {
+	api := serve[probeBody](t)
+
+	name := api.OpenAPI().Components.Schemas.Map()["ProbeBody"].Properties["name"]
+	require.Equal(t, `\S`, name.Pattern)
+	require.Equal(t, "not blank", name.PatternDescription)
+}
+
+func TestTheSchemaOfARegistryOutsideAnyOperationGetsTheRule(t *testing.T) {
+	registry := huma.NewMapRegistry("#/components/schemas/", huma.DefaultSchemaNamer)
+	schema := registry.Schema(reflect.TypeFor[labelled](), true, "")
+	Apply(registry, schema)
+
+	var result huma.ValidateResult
+	huma.Validate(registry, schema, huma.NewPathBuffer([]byte("body"), 0), huma.ModeWriteToServer,
+		map[string]any{"label": " "}, &result)
+	require.Len(t, result.Errors, 1)
+	require.Contains(t, result.Errors[0].Error(), "expected string to be not blank (body.label")
+}
+
+func TestAnUnknownRuleStopsTheOperationFromBeingRegistered(t *testing.T) {
+	type misspelled struct {
+		Name string `json:"name" validate:"nonblank"`
+	}
+	require.PanicsWithError(t, `valuerule: valuerule.misspelled.Name: there is no validate rule "nonblank"`,
+		func() { serve[misspelled](t) })
+
+	type secondUnknown struct {
+		Name string `json:"name" validate:"notblank,trimmed"`
+	}
+	require.Panics(t, func() { serve[secondUnknown](t) }, "every rule of a list is checked")
+}
+
+func TestARuleOnAFieldThatIsNotAStringStopsTheOperationFromBeingRegistered(t *testing.T) {
+	type number struct {
+		Count int `json:"count" validate:"notblank"`
+	}
+	require.PanicsWithError(t,
+		"valuerule: valuerule.number.Count: a validate rule fits only a string or *string, not int",
+		func() { serve[number](t) })
+
+	type list struct {
+		Names []string `json:"names" validate:"notblank"`
+	}
+	require.Panics(t, func() { serve[list](t) })
+}
+
+func TestAnOperationWithoutABodyIsServed(t *testing.T) {
+	config := huma.DefaultConfig("probe", "1")
+	config.OnAddOperation = append(config.OnAddOperation, ApplyToOperation)
+	_, api := humatest.New(t, config)
+	huma.Register(api, huma.Operation{OperationID: "list", Method: http.MethodGet, Path: "/list"},
+		func(context.Context, *struct{}) (*struct{}, error) { return &struct{}{}, nil })
+
+	require.Equal(t, http.StatusNoContent, api.Get("/list").Code)
+}
+
+func TestCheckAcceptsOnlyKnownRules(t *testing.T) {
+	require.NoError(t, Check("notblank"))
+	require.NoError(t, Check("notblank,notblank"))
+	require.Error(t, Check(""))
+	require.Error(t, Check("notblank,"))
+}

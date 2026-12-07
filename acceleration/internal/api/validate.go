@@ -20,6 +20,9 @@ import (
 //   - The request's struct says what it takes: a required field is a value, an optional
 //     one a pointer, and tags (minimum, enum, pattern, maxItems, ...) bound it. Huma
 //     validates all of it before a handler runs and answers a 400 validation_failed.
+//   - A rule on one value that Huma has no tag for, such as notblank, is a validate tag
+//     (package valuerule). It is written into the body's schema, so Huma checks it with the
+//     other tags.
 //   - A field only a backend may send carries a serverside tag (package serverside).
 //     validateServerSideFields refuses a request an end user's device sent it in, with
 //     a 403 server_side_only, before input rules run.

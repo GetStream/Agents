@@ -5,6 +5,7 @@ All input validation inside router API must follow this patterns and rules
 - Request input should a struct and validation should be done as much as possible with field tags annotations
 - Error checking should be done automatically and not require hand-written checks inside controllers
 - Avoid manual input validation as much as possible, rely on struct fields annotations instead
+- A rule on one value that Huma has no tag for is a `validate:"..."` tag: `validate:"notblank"` refuses a text of only spaces ("HTTP API" in `AGENTS.md`)
 - Implement `huma.Resolver` to perform more complex input validation on request types
 - When input validation is done manually, use `huma.ErrorDetail` to return clear and structured error messages about input errors
 - Input fields must be pointer types for optional fields and value type for required fields (eg. body)
@@ -30,6 +31,7 @@ type CreateWidgetRequest struct {
 	// --- Scalar field validation ---
 	// Required fields are value types; optional fields are pointers.
 	Name        string   `json:"name" minLength:"1" maxLength:"80" pattern:"^[a-zA-Z0-9_-]+$" patternDescription:"letters, digits, _ and -"`
+	Title       string   `json:"title" maxLength:"200" validate:"notblank"`
 	Mode        string   `json:"mode" enum:"fast,balanced,accurate"`
 	Temperature *float64 `json:"temperature,omitempty" minimum:"0" maximum:"2"`
 	StartAt     *string  `json:"start_at,omitempty" format:"date-time"`
@@ -63,14 +65,9 @@ type WidgetOverrides struct {
 // Keep it free of DB/store lookups; return huma.ErrorDetail (via invalid) for
 // 400 validation_failed, or an APIError when a custom status/code is needed.
 func (r *CreateWidgetRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
-	var nameErr, windowErr, labelErr *huma.ErrorDetail
+	var windowErr, labelErr *huma.ErrorDetail
 
-	// 1. Rules tags cannot express (e.g. whitespace-only string)
-	if strings.TrimSpace(r.Name) == "" {
-		nameErr = invalid(prefix, "name", "cannot be blank", nil)
-	}
-
-	// 2. Cross-field validation (e.g. end_at must be after start_at)
+	// 1. Cross-field validation (e.g. end_at must be after start_at)
 	if r.StartAt != nil && r.EndAt != nil {
 		start, err1 := time.Parse(time.RFC3339, *r.StartAt)
 		end, err2 := time.Parse(time.RFC3339, *r.EndAt)
@@ -79,7 +76,7 @@ func (r *CreateWidgetRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) [
 		}
 	}
 
-	// 3. Map key / element validation that tags cannot express
+	// 2. Map key / element validation that tags cannot express
 	if r.Labels != nil {
 		for k := range *r.Labels {
 			if strings.HasPrefix(k, "internal_") {
@@ -89,7 +86,7 @@ func (r *CreateWidgetRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) [
 		}
 	}
 
-	return problems(nameErr, windowErr, labelErr)
+	return problems(windowErr, labelErr)
 }
 
 // New operations are controllers registered through humabind.

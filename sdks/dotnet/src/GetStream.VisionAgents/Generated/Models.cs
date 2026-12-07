@@ -15090,7 +15090,7 @@ namespace GetStream.VisionAgents.Models
         public string? JudgeTarget { get; set; } = default!;
 
         /// <summary>
-        /// How many times the caller may speak, up to two hundred. It is what stops a caller that never decides it is finished. Twelve when left out.
+        /// How many times the caller may speak. It is what stops a caller that never decides it is finished. Twelve when left out.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("max_turns")]
         public int? MaxTurns { get; set; } = default!;
@@ -15116,7 +15116,7 @@ namespace GetStream.VisionAgents.Models
         public System.Collections.Generic.Dictionary<string, string>? Tags { get; set; } = default!;
 
         /// <summary>
-        /// How many ways of asking the same thing one run tries, up to ten. The scenario as written is always the first of them, and one is what left out means.
+        /// How many ways of asking the same thing one run tries. The scenario as written is always the first of them, and one is what left out means.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("variations")]
         public int? Variations { get; set; } = default!;

@@ -10497,7 +10497,7 @@ export type components = {
             readonly config_id: string;
             /** @description The model that rules on the conversations, named the way any other routing target is. Empty takes llm-judge, the deployment's quality-tier default, since nobody is waiting for it. */
             readonly judge_target?: string;
-            /** @description How many times the caller may speak, up to two hundred. It is what stops a caller that never decides it is finished. Twelve when left out. */
+            /** @description How many times the caller may speak. It is what stops a caller that never decides it is finished. Twelve when left out. */
             readonly max_turns?: number;
             /**
              * @description Text hands the agent the words, which tests everything between hearing and answering. Audio generates speech and runs the whole pipeline, so what is judged is what a caller would actually have heard. Text when left out.
@@ -10510,7 +10510,7 @@ export type components = {
             readonly tags?: {
                 readonly [key: string]: string;
             };
-            /** @description How many ways of asking the same thing one run tries, up to ten. The scenario as written is always the first of them, and one is what left out means. */
+            /** @description How many ways of asking the same thing one run tries. The scenario as written is always the first of them, and one is what left out means. */
             readonly variations?: number;
         };
         readonly SimulationRun: {

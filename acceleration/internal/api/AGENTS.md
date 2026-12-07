@@ -28,6 +28,7 @@ New HTTP operations are controllers grouped by resource. They replace `register`
 - `actingfor/`: refuses a backend that acts for a user id Stream keeps for itself.
 - `returnurl/`: checks the `return_url` a consent or a session goes back to.
 - `serverside/`: refuses the fields only a backend may send (`serverside:"true"`) when a device sends them.
+- `valuerule/`: the router's own value rules for a request body field (`validate:"notblank"`), added to the schema Huma checks.
 
 ## Controllers
 
@@ -177,7 +178,9 @@ An ID in the request body that refers to nothing is a 400 `validation_failed`.
 Validate input in a fixed order before `Handle`, with no check repeated in a later layer:
 
 1. **Struct tags** (`minLength`, `minimum`, `enum`, `pattern`, `maxItems`, ...): Huma validates
-   the decoded body against the OpenAPI schema (`400 validation_failed`).
+   the decoded body against the OpenAPI schema (`400 validation_failed`). A rule on one value that
+   Huma has no tag for is a `validate:"..."` tag (`valuerule/`, today only `notblank`), which
+   `valuerule.ApplyToOperation` adds to the body's schema, so Huma checks it in the same answer.
 2. **`validateServerSideFields`** (`serverside:"true"`): refuses fields only a backend may send
    when a device sends them (`403 server_side_only`).
 3. **`validateInput`**: runs `Validate(ctx context.Context) error` for rules a tag cannot express,

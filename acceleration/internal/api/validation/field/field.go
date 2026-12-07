@@ -92,15 +92,6 @@ func List(items ...*Error) Errors {
 	return found
 }
 
-// Blank refuses a required text that is empty or only spaces, which minLength counts
-// as present and the stored value would not.
-func Blank(field, text, message string) *Error {
-	if strings.TrimSpace(text) != "" {
-		return nil
-	}
-	return Invalid(field, message, nil)
-}
-
 func joinLocation(prefix, field string) string {
 	switch {
 	case prefix == "":

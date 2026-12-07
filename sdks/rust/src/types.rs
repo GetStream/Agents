@@ -12918,7 +12918,7 @@ pub struct SimulationRequest {
     ///The model that rules on the conversations, named the way any other routing target is. Empty takes llm-judge, the deployment's quality-tier default, since nobody is waiting for it.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub judge_target: ::std::option::Option<::std::string::String>,
-    ///How many times the caller may speak, up to two hundred. It is what stops a caller that never decides it is finished. Twelve when left out.
+    ///How many times the caller may speak. It is what stops a caller that never decides it is finished. Twelve when left out.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub max_turns: ::std::option::Option<i64>,
     ///Text hands the agent the words, which tests everything between hearing and answering. Audio generates speech and runs the whole pipeline, so what is judged is what a caller would actually have heard. Text when left out.
@@ -12932,7 +12932,7 @@ pub struct SimulationRequest {
         skip_serializing_if = ":: std :: collections :: BTreeMap::is_empty"
     )]
     pub tags: ::std::collections::BTreeMap<::std::string::String, ::std::string::String>,
-    ///How many ways of asking the same thing one run tries, up to ten. The scenario as written is always the first of them, and one is what left out means.
+    ///How many ways of asking the same thing one run tries. The scenario as written is always the first of them, and one is what left out means.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub variations: ::std::option::Option<i64>,
 }

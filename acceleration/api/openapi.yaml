@@ -10216,6 +10216,8 @@ components:
       properties:
         assertion:
           description: What has to be true at the end for the run to have passed.
+          pattern: \S
+          patternDescription: not blank
           type: string
         caller_stt:
           description: How the caller hears the agent. Audio simulations only.
@@ -10231,12 +10233,16 @@ components:
           type: string
         config_id:
           description: The agent being tested.
+          pattern: \S
+          patternDescription: not blank
           type: string
         judge_target:
           description: The model that rules on the conversations, named the way any other routing target is. Empty takes llm-judge, the deployment's quality-tier default, since nobody is waiting for it.
           type: string
         max_turns:
-          description: How many times the caller may speak, up to two hundred. It is what stops a caller that never decides it is finished. Twelve when left out.
+          description: How many times the caller may speak. It is what stops a caller that never decides it is finished. Twelve when left out.
+          maximum: 200
+          minimum: 0
           type: integer
         mode:
           description: Text hands the agent the words, which tests everything between hearing and answering. Audio generates speech and runs the whole pipeline, so what is judged is what a caller would actually have heard. Text when left out.
@@ -10245,16 +10251,22 @@ components:
             - audio
           type: string
         name:
+          pattern: \S
+          patternDescription: not blank
           type: string
         scenario:
           description: What to ask, in your own words and over as many turns as it takes. This is a brief for the caller rather than a script, so it may describe things that depend on what the agent says back.
+          pattern: \S
+          patternDescription: not blank
           type: string
         tags:
           additionalProperties:
             type: string
           type: object
         variations:
-          description: How many ways of asking the same thing one run tries, up to ten. The scenario as written is always the first of them, and one is what left out means.
+          description: How many ways of asking the same thing one run tries. The scenario as written is always the first of them, and one is what left out means.
+          maximum: 10
+          minimum: 0
           type: integer
       required:
         - assertion

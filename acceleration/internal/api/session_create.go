@@ -13,6 +13,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/callapp"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/serverside"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/controller"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/valuerule"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 )
 
@@ -45,6 +46,7 @@ func sessionRequestSchema() (huma.Registry, *huma.Schema) {
 		reg := huma.NewMapRegistry("#/components/schemas/", huma.DefaultSchemaNamer)
 		socketSessionSchemas = reg
 		socketSessionSchema = reg.Schema(reflect.TypeFor[CreateSessionRequest](), true, "")
+		valuerule.Apply(reg, socketSessionSchema)
 	})
 	return socketSessionSchemas, socketSessionSchema
 }
