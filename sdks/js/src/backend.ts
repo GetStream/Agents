@@ -636,7 +636,8 @@ export class Backend {
    *
    * Unlike `userId` it never mints a token for that user, so the request is still the
    * server's: what it writes is answered by the model rather than handed back to a dispatch
-   * worker, and no daily limit is counted. The user goes in `X-Stream-User-Id`.
+   * worker, and no daily limit is counted. The user goes in the `user_id` claim of the token
+   * this backend signs.
    *
    * @deprecated Name the user on the call instead, with its optional `userId`, such as
    * `api.connections.create("linear", { userId })`. A dispatch worker's `answer`
@@ -724,13 +725,22 @@ export class Backend {
   }
 
   /**
+   * The kind a token this backend signs has: a server naming the user it acts for, the user a
+   * backend was built for, or the app itself. The router hands an end user's message to the
+   * app's dispatch worker and answers a server's with the model.
+   */
+  private get userKind(): "server" | "authenticated" {
+    return !this.actingForValue && this.userId ? "authenticated" : "server";
+  }
+
+  /**
    * The JWT carried in Authorization: Bearer <jwt> (HTTP) and Sec-WebSocket-Protocol:
    * stream-agents.v1, stream-auth.<jwt> (WS).
    */
   private async requestToken(): Promise<string> {
     if (this.byCustomer) {
-      const kind = this.actingForValue ? "server" : this.isPage ? "authenticated" : "server";
       const userId = this.actingForValue || this.userId;
+      const kind = this.userKind;
       return unsignedToken({
         kind,
         app_id: this.appId,
@@ -745,7 +755,7 @@ export class Backend {
     if (this.apiSecret) {
       const userId = this.actingForValue || this.userId;
       return this.mint({
-        kind: "server",
+        kind: this.userKind,
         ...(userId ? { user_id: userId } : {}),
         ...this.categoryClaims(),
       });
@@ -1045,6 +1055,10 @@ const CATEGORIES_BESIDE_TOKEN =
   "a token handed in carries the team and usage categories it was signed with; " +
   "mint it with createUserToken(userId, { team, usageCategories })";
 
+const TOKEN_BESIDE_ACTING_FOR =
+  "a token handed in is sent as it is, so it cannot act for another user; " +
+  "mint the token for that user with createUserToken, or hold the secret and leave the token off";
+
 /** How long before the expiry a token carries it is fetched again rather than sent. */
 const EXPIRY_MARGIN_MS = 60_000;
 
@@ -1079,6 +1093,9 @@ function expiresSoon(token: string, now = Date.now()): boolean {
  * module, and the private fields are reached by name for the same reason.
  */
 export function speakingFor(backend: Backend, userId: string): Backend {
+  if (userId && backend["token"] && !backend["byCustomer"]) {
+    throw new ConfigurationError(TOKEN_BESIDE_ACTING_FOR);
+  }
   const acting = Object.assign(Object.create(Backend.prototype) as Backend, backend);
   acting["userIdValue"] = "";
   acting["user"] = undefined;
