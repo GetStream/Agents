@@ -12,10 +12,10 @@
 
 static int is_valid_hostchar(const uint8_t *link, size_t link_len) {
   int32_t ch;
-  int r = stream_cmark_utf8proc_iterate(link, (bufsize_t)link_len, &ch);
+  int r = stream_agents_cmark_utf8proc_iterate(link, (bufsize_t)link_len, &ch);
   if (r < 0)
     return 0;
-  return !stream_cmark_utf8proc_is_space(ch) && !stream_cmark_utf8proc_is_punctuation(ch);
+  return !stream_agents_cmark_utf8proc_is_space(ch) && !stream_agents_cmark_utf8proc_is_punctuation(ch);
 }
 
 static int sd_autolink_issafe(const uint8_t *link, size_t link_len) {
@@ -95,7 +95,7 @@ static size_t autolink_delim(uint8_t *data, size_t link_end) {
     case ';': {
       size_t new_end = link_end - 2;
 
-      while (new_end > 0 && stream_cmark_isalpha(data[new_end]))
+      while (new_end > 0 && stream_agents_cmark_isalpha(data[new_end]))
         new_end--;
 
       if (new_end < link_end - 2 && data[new_end] == '&')
@@ -167,16 +167,16 @@ static size_t check_domain(uint8_t *data, size_t size, int allow_short) {
 
 static cmark_node *www_match(cmark_parser *parser, cmark_node *parent,
                              cmark_inline_parser *inline_parser) {
-  cmark_chunk *chunk = stream_cmark_inline_parser_get_chunk(inline_parser);
-  size_t max_rewind = stream_cmark_inline_parser_get_offset(inline_parser);
+  cmark_chunk *chunk = stream_agents_cmark_inline_parser_get_chunk(inline_parser);
+  size_t max_rewind = stream_agents_cmark_inline_parser_get_offset(inline_parser);
   uint8_t *data = chunk->data + max_rewind;
   size_t size = chunk->len - max_rewind;
-  int start = stream_cmark_inline_parser_get_column(inline_parser);
+  int start = stream_agents_cmark_inline_parser_get_column(inline_parser);
 
   size_t link_end;
 
   if (max_rewind > 0 && strchr("*_~(", data[-1]) == NULL &&
-      !stream_cmark_isspace(data[-1]))
+      !stream_agents_cmark_isspace(data[-1]))
     return 0;
 
   if (size < 4 || memcmp(data, "www.", strlen("www.")) != 0)
@@ -187,7 +187,7 @@ static cmark_node *www_match(cmark_parser *parser, cmark_node *parent,
   if (link_end == 0)
     return NULL;
 
-  while (link_end < size && !stream_cmark_isspace(data[link_end]) && data[link_end] != '<')
+  while (link_end < size && !stream_agents_cmark_isspace(data[link_end]) && data[link_end] != '<')
     link_end++;
 
   link_end = autolink_delim(data, link_end);
@@ -195,27 +195,27 @@ static cmark_node *www_match(cmark_parser *parser, cmark_node *parent,
   if (link_end == 0)
     return NULL;
 
-  stream_cmark_inline_parser_set_offset(inline_parser, (int)(max_rewind + link_end));
+  stream_agents_cmark_inline_parser_set_offset(inline_parser, (int)(max_rewind + link_end));
 
-  cmark_node *node = stream_cmark_node_new_with_mem(CMARK_NODE_LINK, parser->mem);
+  cmark_node *node = stream_agents_cmark_node_new_with_mem(CMARK_NODE_LINK, parser->mem);
 
   cmark_strbuf buf;
-  stream_cmark_strbuf_init(parser->mem, &buf, 10);
-  stream_cmark_strbuf_puts(&buf, "http://");
-  stream_cmark_strbuf_put(&buf, data, (bufsize_t)link_end);
+  stream_agents_cmark_strbuf_init(parser->mem, &buf, 10);
+  stream_agents_cmark_strbuf_puts(&buf, "http://");
+  stream_agents_cmark_strbuf_put(&buf, data, (bufsize_t)link_end);
   node->as.link.url = cmark_chunk_buf_detach(&buf);
 
-  cmark_node *text = stream_cmark_node_new_with_mem(CMARK_NODE_TEXT, parser->mem);
+  cmark_node *text = stream_agents_cmark_node_new_with_mem(CMARK_NODE_TEXT, parser->mem);
   text->as.literal =
       cmark_chunk_dup(chunk, (bufsize_t)max_rewind, (bufsize_t)link_end);
-  stream_cmark_node_append_child(node, text);
+  stream_agents_cmark_node_append_child(node, text);
 
   node->start_line = text->start_line =
     node->end_line = text->end_line =
-    stream_cmark_inline_parser_get_line(inline_parser);
+    stream_agents_cmark_inline_parser_get_line(inline_parser);
 
   node->start_column = text->start_column = start - 1;
-  node->end_column = text->end_column = stream_cmark_inline_parser_get_column(inline_parser) - 1;
+  node->end_column = text->end_column = stream_agents_cmark_inline_parser_get_column(inline_parser) - 1;
 
   return node;
 }
@@ -225,15 +225,15 @@ static cmark_node *url_match(cmark_parser *parser, cmark_node *parent,
   size_t link_end, domain_len;
   int rewind = 0;
 
-  cmark_chunk *chunk = stream_cmark_inline_parser_get_chunk(inline_parser);
-  int max_rewind = stream_cmark_inline_parser_get_offset(inline_parser);
+  cmark_chunk *chunk = stream_agents_cmark_inline_parser_get_chunk(inline_parser);
+  int max_rewind = stream_agents_cmark_inline_parser_get_offset(inline_parser);
   uint8_t *data = chunk->data + max_rewind;
   size_t size = chunk->len - max_rewind;
 
   if (size < 4 || data[1] != '/' || data[2] != '/')
     return 0;
 
-  while (rewind < max_rewind && stream_cmark_isalpha(data[-rewind - 1]))
+  while (rewind < max_rewind && stream_agents_cmark_isalpha(data[-rewind - 1]))
     rewind++;
 
   if (!sd_autolink_issafe(data - rewind, size + rewind))
@@ -247,7 +247,7 @@ static cmark_node *url_match(cmark_parser *parser, cmark_node *parent,
     return 0;
 
   link_end += domain_len;
-  while (link_end < size && !stream_cmark_isspace(data[link_end]) && data[link_end] != '<')
+  while (link_end < size && !stream_agents_cmark_isspace(data[link_end]) && data[link_end] != '<')
     link_end++;
 
   link_end = autolink_delim(data, link_end);
@@ -255,23 +255,23 @@ static cmark_node *url_match(cmark_parser *parser, cmark_node *parent,
   if (link_end == 0)
     return NULL;
 
-  stream_cmark_inline_parser_set_offset(inline_parser, (int)(max_rewind + link_end));
-  stream_cmark_node_unput(parent, rewind);
+  stream_agents_cmark_inline_parser_set_offset(inline_parser, (int)(max_rewind + link_end));
+  stream_agents_cmark_node_unput(parent, rewind);
 
-  cmark_node *node = stream_cmark_node_new_with_mem(CMARK_NODE_LINK, parser->mem);
+  cmark_node *node = stream_agents_cmark_node_new_with_mem(CMARK_NODE_LINK, parser->mem);
 
   cmark_chunk url = cmark_chunk_dup(chunk, max_rewind - rewind,
                                     (bufsize_t)(link_end + rewind));
   node->as.link.url = url;
 
-  cmark_node *text = stream_cmark_node_new_with_mem(CMARK_NODE_TEXT, parser->mem);
+  cmark_node *text = stream_agents_cmark_node_new_with_mem(CMARK_NODE_TEXT, parser->mem);
   text->as.literal = url;
-  stream_cmark_node_append_child(node, text);
+  stream_agents_cmark_node_append_child(node, text);
   
-  node->start_line = text->start_line = node->end_line = text->end_line = stream_cmark_inline_parser_get_line(inline_parser);
+  node->start_line = text->start_line = node->end_line = text->end_line = stream_agents_cmark_inline_parser_get_line(inline_parser);
 
   node->start_column = text->start_column = max_rewind - rewind;
-  node->end_column = text->end_column = stream_cmark_inline_parser_get_column(inline_parser) - 1;
+  node->end_column = text->end_column = stream_agents_cmark_inline_parser_get_column(inline_parser) - 1;
 
   return node;
 }
@@ -279,8 +279,8 @@ static cmark_node *url_match(cmark_parser *parser, cmark_node *parent,
 static cmark_node *match(cmark_syntax_extension *ext, cmark_parser *parser,
                          cmark_node *parent, unsigned char c,
                          cmark_inline_parser *inline_parser) {
-  if (stream_cmark_inline_parser_in_bracket(inline_parser, false) ||
-      stream_cmark_inline_parser_in_bracket(inline_parser, true))
+  if (stream_agents_cmark_inline_parser_in_bracket(inline_parser, false) ||
+      stream_agents_cmark_inline_parser_in_bracket(inline_parser, true))
     return NULL;
 
   if (c == ':')
@@ -318,7 +318,7 @@ static bool validate_protocol(const char protocol[], uint8_t *data, size_t rewin
   char prev_char = data[-((ptrdiff_t)(rewind + len + 1))];
 
   // Make sure the character before the protocol is non-alphanumeric
-  return !stream_cmark_isalnum(prev_char);
+  return !stream_agents_cmark_isalnum(prev_char);
 }
 
 static void postprocess_text(cmark_parser *parser, cmark_node *text) {
@@ -357,7 +357,7 @@ found_at:
     for (rewind = 0; rewind < max_rewind; ++rewind) {
       uint8_t c = data[start + offset + max_rewind - rewind - 1];
 
-      if (stream_cmark_isalnum(c))
+      if (stream_agents_cmark_isalnum(c))
         continue;
 
       if (strchr(".+-_", c) != NULL)
@@ -388,7 +388,7 @@ found_at:
     for (link_end = 1; link_end < remaining - offset - max_rewind; ++link_end) {
       uint8_t c = data[start + offset + max_rewind + link_end];
 
-      if (stream_cmark_isalnum(c))
+      if (stream_agents_cmark_isalnum(c))
         continue;
 
       if (c == '@') {
@@ -397,7 +397,7 @@ found_at:
         max_rewind = link_end - 1;
         goto found_at;
       } else if (c == '.' && link_end < remaining - offset - max_rewind - 1 &&
-               stream_cmark_isalnum(data[start + offset + max_rewind + link_end + 1]))
+               stream_agents_cmark_isalnum(data[start + offset + max_rewind + link_end + 1]))
         np++;
       else if (c == '/' && is_xmpp)
         continue;
@@ -406,7 +406,7 @@ found_at:
     }
 
     if (link_end < 2 || np == 0 ||
-        (!stream_cmark_isalpha(data[start + offset + max_rewind + link_end - 1]) &&
+        (!stream_agents_cmark_isalpha(data[start + offset + max_rewind + link_end - 1]) &&
          data[start + offset + max_rewind + link_end - 1] != '.')) {
       offset += max_rewind + link_end;
       continue;
@@ -419,31 +419,31 @@ found_at:
       continue;
     }
 
-    cmark_node *link_node = stream_cmark_node_new_with_mem(CMARK_NODE_LINK, parser->mem);
+    cmark_node *link_node = stream_agents_cmark_node_new_with_mem(CMARK_NODE_LINK, parser->mem);
     cmark_strbuf buf;
-    stream_cmark_strbuf_init(parser->mem, &buf, 10);
+    stream_agents_cmark_strbuf_init(parser->mem, &buf, 10);
     if (auto_mailto)
-      stream_cmark_strbuf_puts(&buf, "mailto:");
-    stream_cmark_strbuf_put(&buf, data + start + offset + max_rewind - rewind, (bufsize_t)(link_end + rewind));
+      stream_agents_cmark_strbuf_puts(&buf, "mailto:");
+    stream_agents_cmark_strbuf_put(&buf, data + start + offset + max_rewind - rewind, (bufsize_t)(link_end + rewind));
     link_node->as.link.url = cmark_chunk_buf_detach(&buf);
 
-    cmark_node *link_text = stream_cmark_node_new_with_mem(CMARK_NODE_TEXT, parser->mem);
+    cmark_node *link_text = stream_agents_cmark_node_new_with_mem(CMARK_NODE_TEXT, parser->mem);
     cmark_chunk email = cmark_chunk_dup(
       &detached_chunk,
       (bufsize_t)(start + offset + max_rewind - rewind),
       (bufsize_t)(link_end + rewind));
     cmark_chunk_to_cstr(parser->mem, &email);
     link_text->as.literal = email;
-    stream_cmark_node_append_child(link_node, link_text);
+    stream_agents_cmark_node_append_child(link_node, link_text);
 
-    stream_cmark_node_insert_after(text, link_node);
+    stream_agents_cmark_node_insert_after(text, link_node);
 
-    cmark_node *post = stream_cmark_node_new_with_mem(CMARK_NODE_TEXT, parser->mem);
+    cmark_node *post = stream_agents_cmark_node_new_with_mem(CMARK_NODE_TEXT, parser->mem);
     post->as.literal = cmark_chunk_dup(&detached_chunk,
                                        (bufsize_t)(start + offset + max_rewind + link_end),
                                        (bufsize_t)(remaining - offset - max_rewind - link_end));
 
-    stream_cmark_node_insert_after(link_node, post);
+    stream_agents_cmark_node_insert_after(link_node, post);
 
     text->as.literal = cmark_chunk_dup(&detached_chunk, (bufsize_t)start, (bufsize_t)(offset + max_rewind - rewind));
     cmark_chunk_to_cstr(parser->mem, &text->as.literal);
@@ -468,11 +468,11 @@ static cmark_node *postprocess(cmark_syntax_extension *ext, cmark_parser *parser
   cmark_node *node;
   bool in_link = false;
 
-  stream_cmark_consolidate_text_nodes(root);
-  iter = stream_cmark_iter_new(root);
+  stream_agents_cmark_consolidate_text_nodes(root);
+  iter = stream_agents_cmark_iter_new(root);
 
-  while ((ev = stream_cmark_iter_next(iter)) != CMARK_EVENT_DONE) {
-    node = stream_cmark_iter_get_node(iter);
+  while ((ev = stream_agents_cmark_iter_next(iter)) != CMARK_EVENT_DONE) {
+    node = stream_agents_cmark_iter_get_node(iter);
     if (in_link) {
       if (ev == CMARK_EVENT_EXIT && node->type == CMARK_NODE_LINK) {
         in_link = false;
@@ -490,22 +490,22 @@ static cmark_node *postprocess(cmark_syntax_extension *ext, cmark_parser *parser
     }
   }
 
-  stream_cmark_iter_free(iter);
+  stream_agents_cmark_iter_free(iter);
 
   return root;
 }
 
-cmark_syntax_extension *stream_create_autolink_extension(void) {
-  cmark_syntax_extension *ext = stream_cmark_syntax_extension_new("autolink");
+cmark_syntax_extension *stream_agents_create_autolink_extension(void) {
+  cmark_syntax_extension *ext = stream_agents_cmark_syntax_extension_new("autolink");
   cmark_llist *special_chars = NULL;
 
-  stream_cmark_syntax_extension_set_match_inline_func(ext, match);
-  stream_cmark_syntax_extension_set_postprocess_func(ext, postprocess);
+  stream_agents_cmark_syntax_extension_set_match_inline_func(ext, match);
+  stream_agents_cmark_syntax_extension_set_postprocess_func(ext, postprocess);
 
-  cmark_mem *mem = stream_cmark_get_default_mem_allocator();
-  special_chars = stream_cmark_llist_append(mem, special_chars, (void *)':');
-  special_chars = stream_cmark_llist_append(mem, special_chars, (void *)'w');
-  stream_cmark_syntax_extension_set_special_inline_chars(ext, special_chars);
+  cmark_mem *mem = stream_agents_cmark_get_default_mem_allocator();
+  special_chars = stream_agents_cmark_llist_append(mem, special_chars, (void *)':');
+  special_chars = stream_agents_cmark_llist_append(mem, special_chars, (void *)'w');
+  stream_agents_cmark_syntax_extension_set_special_inline_chars(ext, special_chars);
 
   return ext;
 }

@@ -32,10 +32,10 @@ struct cmark_map {
 
 typedef struct cmark_map cmark_map;
 
-unsigned char *stream_normalize_map_label(cmark_mem *mem, cmark_chunk *ref);
-cmark_map *stream_cmark_map_new(cmark_mem *mem, cmark_map_free_f free);
-void stream_cmark_map_free(cmark_map *map);
-cmark_map_entry *stream_cmark_map_lookup(cmark_map *map, cmark_chunk *label);
+unsigned char *stream_agents_normalize_map_label(cmark_mem *mem, cmark_chunk *ref);
+cmark_map *stream_agents_cmark_map_new(cmark_mem *mem, cmark_map_free_f free);
+void stream_agents_cmark_map_free(cmark_map *map);
+cmark_map_entry *stream_agents_cmark_map_lookup(cmark_map *map, cmark_chunk *label);
 
 #ifdef __cplusplus
 }

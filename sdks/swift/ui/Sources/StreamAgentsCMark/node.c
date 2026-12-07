@@ -7,11 +7,11 @@
 
 /**
  * Expensive safety checks are off by default, but can be enabled
- * by calling stream_cmark_enable_safety_checks().
+ * by calling stream_agents_cmark_enable_safety_checks().
  */
 static bool enable_safety_checks = false;
 
-void stream_cmark_enable_safety_checks(bool enable) {
+void stream_agents_cmark_enable_safety_checks(bool enable) {
   enable_safety_checks = enable;
 }
 
@@ -19,19 +19,19 @@ static void S_node_unlink(cmark_node *node);
 
 #define NODE_MEM(node) cmark_node_mem(node)
 
-void stream_cmark_register_node_flag(cmark_node_internal_flags *flags) {
+void stream_agents_cmark_register_node_flag(cmark_node_internal_flags *flags) {
   static cmark_node_internal_flags nextflag = CMARK_NODE__REGISTER_FIRST;
 
   // flags should be a pointer to a global variable and this function
   // should only be called once to initialize its value.
   if (*flags) {
-    fprintf(stderr, "flag initialization error in stream_cmark_register_node_flag\n");
+    fprintf(stderr, "flag initialization error in stream_agents_cmark_register_node_flag\n");
     abort();
   }
 
   // Check that we haven't run out of bits.
   if (nextflag == 0) {
-    fprintf(stderr, "too many flags in stream_cmark_register_node_flag\n");
+    fprintf(stderr, "too many flags in stream_agents_cmark_register_node_flag\n");
     abort();
   }
 
@@ -39,9 +39,9 @@ void stream_cmark_register_node_flag(cmark_node_internal_flags *flags) {
   nextflag <<= 1;
 }
 
-void stream_cmark_init_standard_node_flags(void) {}
+void stream_agents_cmark_init_standard_node_flags(void) {}
 
-bool stream_cmark_node_can_contain_type(cmark_node *node, cmark_node_type child_type) {
+bool stream_agents_cmark_node_can_contain_type(cmark_node *node, cmark_node_type child_type) {
   if (child_type == CMARK_NODE_DOCUMENT) {
       return false;
     }
@@ -98,12 +98,12 @@ static bool S_can_contain(cmark_node *node, cmark_node *child) {
     } while (cur != NULL);
   }
 
-  return stream_cmark_node_can_contain_type(node, (cmark_node_type) child->type);
+  return stream_agents_cmark_node_can_contain_type(node, (cmark_node_type) child->type);
 }
 
-cmark_node *stream_cmark_node_new_with_mem_and_ext(cmark_node_type type, cmark_mem *mem, cmark_syntax_extension *extension) {
+cmark_node *stream_agents_cmark_node_new_with_mem_and_ext(cmark_node_type type, cmark_mem *mem, cmark_syntax_extension *extension) {
   cmark_node *node = (cmark_node *)mem->calloc(1, sizeof(*node));
-  stream_cmark_strbuf_init(mem, &node->content, 0);
+  stream_agents_cmark_strbuf_init(mem, &node->content, 0);
   node->type = (uint16_t)type;
   node->extension = extension;
 
@@ -131,18 +131,18 @@ cmark_node *stream_cmark_node_new_with_mem_and_ext(cmark_node_type type, cmark_m
   return node;
 }
 
-cmark_node *stream_cmark_node_new_with_ext(cmark_node_type type, cmark_syntax_extension *extension) {
-  extern cmark_mem stream_CMARK_DEFAULT_MEM_ALLOCATOR;
-  return stream_cmark_node_new_with_mem_and_ext(type, &stream_CMARK_DEFAULT_MEM_ALLOCATOR, extension);
+cmark_node *stream_agents_cmark_node_new_with_ext(cmark_node_type type, cmark_syntax_extension *extension) {
+  extern cmark_mem stream_agents_CMARK_DEFAULT_MEM_ALLOCATOR;
+  return stream_agents_cmark_node_new_with_mem_and_ext(type, &stream_agents_CMARK_DEFAULT_MEM_ALLOCATOR, extension);
 }
 
-cmark_node *stream_cmark_node_new_with_mem(cmark_node_type type, cmark_mem *mem)
+cmark_node *stream_agents_cmark_node_new_with_mem(cmark_node_type type, cmark_mem *mem)
 {
-  return stream_cmark_node_new_with_mem_and_ext(type, mem, NULL);
+  return stream_agents_cmark_node_new_with_mem_and_ext(type, mem, NULL);
 }
 
-cmark_node *stream_cmark_node_new(cmark_node_type type) {
-  return stream_cmark_node_new_with_ext(type, NULL);
+cmark_node *stream_agents_cmark_node_new(cmark_node_type type) {
+  return stream_agents_cmark_node_new_with_ext(type, NULL);
 }
 
 static void free_node_as(cmark_node *node) {
@@ -178,7 +178,7 @@ static void free_node_as(cmark_node *node) {
 static void S_free_nodes(cmark_node *e) {
   cmark_node *next;
   while (e != NULL) {
-    stream_cmark_strbuf_free(&e->content);
+    stream_agents_cmark_strbuf_free(&e->content);
 
     if (e->user_data && e->user_data_free_func)
       e->user_data_free_func(NODE_MEM(e), e->user_data);
@@ -199,13 +199,13 @@ static void S_free_nodes(cmark_node *e) {
   }
 }
 
-void stream_cmark_node_free(cmark_node *node) {
+void stream_agents_cmark_node_free(cmark_node *node) {
   S_node_unlink(node);
   node->next = NULL;
   S_free_nodes(node);
 }
 
-cmark_node_type stream_cmark_node_get_type(cmark_node *node) {
+cmark_node_type stream_agents_cmark_node_get_type(cmark_node *node) {
   if (node == NULL) {
     return CMARK_NODE_NONE;
   } else {
@@ -213,7 +213,7 @@ cmark_node_type stream_cmark_node_get_type(cmark_node *node) {
   }
 }
 
-int stream_cmark_node_set_type(cmark_node * node, cmark_node_type type) {
+int stream_agents_cmark_node_set_type(cmark_node * node, cmark_node_type type) {
   cmark_node_type initial_type;
 
   if (type == node->type)
@@ -236,7 +236,7 @@ int stream_cmark_node_set_type(cmark_node * node, cmark_node_type type) {
   return 1;
 }
 
-const char *stream_cmark_node_get_type_string(cmark_node *node) {
+const char *stream_agents_cmark_node_get_type_string(cmark_node *node) {
   if (node == NULL) {
     return "NONE";
   }
@@ -293,7 +293,7 @@ const char *stream_cmark_node_get_type_string(cmark_node *node) {
   return "<unknown>";
 }
 
-cmark_node *stream_cmark_node_next(cmark_node *node) {
+cmark_node *stream_agents_cmark_node_next(cmark_node *node) {
   if (node == NULL) {
     return NULL;
   } else {
@@ -301,7 +301,7 @@ cmark_node *stream_cmark_node_next(cmark_node *node) {
   }
 }
 
-cmark_node *stream_cmark_node_previous(cmark_node *node) {
+cmark_node *stream_agents_cmark_node_previous(cmark_node *node) {
   if (node == NULL) {
     return NULL;
   } else {
@@ -309,7 +309,7 @@ cmark_node *stream_cmark_node_previous(cmark_node *node) {
   }
 }
 
-cmark_node *stream_cmark_node_parent(cmark_node *node) {
+cmark_node *stream_agents_cmark_node_parent(cmark_node *node) {
   if (node == NULL) {
     return NULL;
   } else {
@@ -317,7 +317,7 @@ cmark_node *stream_cmark_node_parent(cmark_node *node) {
   }
 }
 
-cmark_node *stream_cmark_node_first_child(cmark_node *node) {
+cmark_node *stream_agents_cmark_node_first_child(cmark_node *node) {
   if (node == NULL) {
     return NULL;
   } else {
@@ -325,7 +325,7 @@ cmark_node *stream_cmark_node_first_child(cmark_node *node) {
   }
 }
 
-cmark_node *stream_cmark_node_last_child(cmark_node *node) {
+cmark_node *stream_agents_cmark_node_last_child(cmark_node *node) {
   if (node == NULL) {
     return NULL;
   } else {
@@ -333,7 +333,7 @@ cmark_node *stream_cmark_node_last_child(cmark_node *node) {
   }
 }
 
-cmark_node *stream_cmark_node_parent_footnote_def(cmark_node *node) {
+cmark_node *stream_agents_cmark_node_parent_footnote_def(cmark_node *node) {
   if (node == NULL) {
     return NULL;
   } else {
@@ -341,7 +341,7 @@ cmark_node *stream_cmark_node_parent_footnote_def(cmark_node *node) {
   }
 }
 
-void *stream_cmark_node_get_user_data(cmark_node *node) {
+void *stream_agents_cmark_node_get_user_data(cmark_node *node) {
   if (node == NULL) {
     return NULL;
   } else {
@@ -349,7 +349,7 @@ void *stream_cmark_node_get_user_data(cmark_node *node) {
   }
 }
 
-int stream_cmark_node_set_user_data(cmark_node *node, void *user_data) {
+int stream_agents_cmark_node_set_user_data(cmark_node *node, void *user_data) {
   if (node == NULL) {
     return 0;
   }
@@ -357,7 +357,7 @@ int stream_cmark_node_set_user_data(cmark_node *node, void *user_data) {
   return 1;
 }
 
-int stream_cmark_node_set_user_data_free_func(cmark_node *node,
+int stream_agents_cmark_node_set_user_data_free_func(cmark_node *node,
                                         cmark_free_func free_func) {
   if (node == NULL) {
     return 0;
@@ -366,7 +366,7 @@ int stream_cmark_node_set_user_data_free_func(cmark_node *node,
   return 1;
 }
 
-const char *stream_cmark_node_get_literal(cmark_node *node) {
+const char *stream_agents_cmark_node_get_literal(cmark_node *node) {
   if (node == NULL) {
     return NULL;
   }
@@ -390,7 +390,7 @@ const char *stream_cmark_node_get_literal(cmark_node *node) {
   return NULL;
 }
 
-int stream_cmark_node_set_literal(cmark_node *node, const char *content) {
+int stream_agents_cmark_node_set_literal(cmark_node *node, const char *content) {
   if (node == NULL) {
     return 0;
   }
@@ -415,16 +415,16 @@ int stream_cmark_node_set_literal(cmark_node *node, const char *content) {
   return 0;
 }
 
-const char *stream_cmark_node_get_string_content(cmark_node *node) {
+const char *stream_agents_cmark_node_get_string_content(cmark_node *node) {
   return (char *) node->content.ptr;
 }
 
-int stream_cmark_node_set_string_content(cmark_node *node, const char *content) {
-  stream_cmark_strbuf_sets(&node->content, content);
+int stream_agents_cmark_node_set_string_content(cmark_node *node, const char *content) {
+  stream_agents_cmark_strbuf_sets(&node->content, content);
   return true;
 }
 
-int stream_cmark_node_get_heading_level(cmark_node *node) {
+int stream_agents_cmark_node_get_heading_level(cmark_node *node) {
   if (node == NULL) {
     return 0;
   }
@@ -440,7 +440,7 @@ int stream_cmark_node_get_heading_level(cmark_node *node) {
   return 0;
 }
 
-int stream_cmark_node_set_heading_level(cmark_node *node, int level) {
+int stream_agents_cmark_node_set_heading_level(cmark_node *node, int level) {
   if (node == NULL || level < 1 || level > 6) {
     return 0;
   }
@@ -457,7 +457,7 @@ int stream_cmark_node_set_heading_level(cmark_node *node, int level) {
   return 0;
 }
 
-cmark_list_type stream_cmark_node_get_list_type(cmark_node *node) {
+cmark_list_type stream_agents_cmark_node_get_list_type(cmark_node *node) {
   if (node == NULL) {
     return CMARK_NO_LIST;
   }
@@ -469,7 +469,7 @@ cmark_list_type stream_cmark_node_get_list_type(cmark_node *node) {
   }
 }
 
-int stream_cmark_node_set_list_type(cmark_node *node, cmark_list_type type) {
+int stream_agents_cmark_node_set_list_type(cmark_node *node, cmark_list_type type) {
   if (!(type == CMARK_BULLET_LIST || type == CMARK_ORDERED_LIST)) {
     return 0;
   }
@@ -486,7 +486,7 @@ int stream_cmark_node_set_list_type(cmark_node *node, cmark_list_type type) {
   }
 }
 
-cmark_delim_type stream_cmark_node_get_list_delim(cmark_node *node) {
+cmark_delim_type stream_agents_cmark_node_get_list_delim(cmark_node *node) {
   if (node == NULL) {
     return CMARK_NO_DELIM;
   }
@@ -498,7 +498,7 @@ cmark_delim_type stream_cmark_node_get_list_delim(cmark_node *node) {
   }
 }
 
-int stream_cmark_node_set_list_delim(cmark_node *node, cmark_delim_type delim) {
+int stream_agents_cmark_node_set_list_delim(cmark_node *node, cmark_delim_type delim) {
   if (!(delim == CMARK_PERIOD_DELIM || delim == CMARK_PAREN_DELIM)) {
     return 0;
   }
@@ -515,7 +515,7 @@ int stream_cmark_node_set_list_delim(cmark_node *node, cmark_delim_type delim) {
   }
 }
 
-int stream_cmark_node_get_list_start(cmark_node *node) {
+int stream_agents_cmark_node_get_list_start(cmark_node *node) {
   if (node == NULL) {
     return 0;
   }
@@ -527,7 +527,7 @@ int stream_cmark_node_get_list_start(cmark_node *node) {
   }
 }
 
-int stream_cmark_node_set_list_start(cmark_node *node, int start) {
+int stream_agents_cmark_node_set_list_start(cmark_node *node, int start) {
   if (node == NULL || start < 0) {
     return 0;
   }
@@ -540,7 +540,7 @@ int stream_cmark_node_set_list_start(cmark_node *node, int start) {
   }
 }
 
-int stream_cmark_node_get_list_tight(cmark_node *node) {
+int stream_agents_cmark_node_get_list_tight(cmark_node *node) {
   if (node == NULL) {
     return 0;
   }
@@ -552,7 +552,7 @@ int stream_cmark_node_get_list_tight(cmark_node *node) {
   }
 }
 
-int stream_cmark_node_set_list_tight(cmark_node *node, int tight) {
+int stream_agents_cmark_node_set_list_tight(cmark_node *node, int tight) {
   if (node == NULL) {
     return 0;
   }
@@ -565,7 +565,7 @@ int stream_cmark_node_set_list_tight(cmark_node *node, int tight) {
   }
 }
 
-int stream_cmark_node_get_item_index(cmark_node *node) {
+int stream_agents_cmark_node_get_item_index(cmark_node *node) {
   if (node == NULL) {
     return 0;
   }
@@ -577,7 +577,7 @@ int stream_cmark_node_get_item_index(cmark_node *node) {
   }
 }
 
-int stream_cmark_node_set_item_index(cmark_node *node, int idx) {
+int stream_agents_cmark_node_set_item_index(cmark_node *node, int idx) {
   if (node == NULL || idx < 0) {
     return 0;
   }
@@ -590,7 +590,7 @@ int stream_cmark_node_set_item_index(cmark_node *node, int idx) {
   }
 }
 
-const char *stream_cmark_node_get_fence_info(cmark_node *node) {
+const char *stream_agents_cmark_node_get_fence_info(cmark_node *node) {
   if (node == NULL) {
     return NULL;
   }
@@ -602,7 +602,7 @@ const char *stream_cmark_node_get_fence_info(cmark_node *node) {
   }
 }
 
-int stream_cmark_node_set_fence_info(cmark_node *node, const char *info) {
+int stream_agents_cmark_node_set_fence_info(cmark_node *node, const char *info) {
   if (node == NULL) {
     return 0;
   }
@@ -615,7 +615,7 @@ int stream_cmark_node_set_fence_info(cmark_node *node, const char *info) {
   }
 }
 
-int stream_cmark_node_get_fenced(cmark_node *node, int *length, int *offset, char *character) {
+int stream_agents_cmark_node_get_fenced(cmark_node *node, int *length, int *offset, char *character) {
   if (node == NULL) {
     return 0;
   }
@@ -630,7 +630,7 @@ int stream_cmark_node_get_fenced(cmark_node *node, int *length, int *offset, cha
   }
 }
 
-int stream_cmark_node_set_fenced(cmark_node * node, int fenced,
+int stream_agents_cmark_node_set_fenced(cmark_node * node, int fenced,
     int length, int offset, char character) {
   if (node == NULL) {
     return 0;
@@ -647,7 +647,7 @@ int stream_cmark_node_set_fenced(cmark_node * node, int fenced,
   }
 }
 
-const char *stream_cmark_node_get_url(cmark_node *node) {
+const char *stream_agents_cmark_node_get_url(cmark_node *node) {
   if (node == NULL) {
     return NULL;
   }
@@ -663,7 +663,7 @@ const char *stream_cmark_node_get_url(cmark_node *node) {
   return NULL;
 }
 
-int stream_cmark_node_set_url(cmark_node *node, const char *url) {
+int stream_agents_cmark_node_set_url(cmark_node *node, const char *url) {
   if (node == NULL) {
     return 0;
   }
@@ -680,7 +680,7 @@ int stream_cmark_node_set_url(cmark_node *node, const char *url) {
   return 0;
 }
 
-const char *stream_cmark_node_get_title(cmark_node *node) {
+const char *stream_agents_cmark_node_get_title(cmark_node *node) {
   if (node == NULL) {
     return NULL;
   }
@@ -696,7 +696,7 @@ const char *stream_cmark_node_get_title(cmark_node *node) {
   return NULL;
 }
 
-int stream_cmark_node_set_title(cmark_node *node, const char *title) {
+int stream_agents_cmark_node_set_title(cmark_node *node, const char *title) {
   if (node == NULL) {
     return 0;
   }
@@ -713,7 +713,7 @@ int stream_cmark_node_set_title(cmark_node *node, const char *title) {
   return 0;
 }
 
-const char *stream_cmark_node_get_on_enter(cmark_node *node) {
+const char *stream_agents_cmark_node_get_on_enter(cmark_node *node) {
   if (node == NULL) {
     return NULL;
   }
@@ -729,7 +729,7 @@ const char *stream_cmark_node_get_on_enter(cmark_node *node) {
   return NULL;
 }
 
-int stream_cmark_node_set_on_enter(cmark_node *node, const char *on_enter) {
+int stream_agents_cmark_node_set_on_enter(cmark_node *node, const char *on_enter) {
   if (node == NULL) {
     return 0;
   }
@@ -746,7 +746,7 @@ int stream_cmark_node_set_on_enter(cmark_node *node, const char *on_enter) {
   return 0;
 }
 
-const char *stream_cmark_node_get_on_exit(cmark_node *node) {
+const char *stream_agents_cmark_node_get_on_exit(cmark_node *node) {
   if (node == NULL) {
     return NULL;
   }
@@ -762,7 +762,7 @@ const char *stream_cmark_node_get_on_exit(cmark_node *node) {
   return NULL;
 }
 
-int stream_cmark_node_set_on_exit(cmark_node *node, const char *on_exit) {
+int stream_agents_cmark_node_set_on_exit(cmark_node *node, const char *on_exit) {
   if (node == NULL) {
     return 0;
   }
@@ -779,7 +779,7 @@ int stream_cmark_node_set_on_exit(cmark_node *node, const char *on_exit) {
   return 0;
 }
 
-cmark_syntax_extension *stream_cmark_node_get_syntax_extension(cmark_node *node) {
+cmark_syntax_extension *stream_agents_cmark_node_get_syntax_extension(cmark_node *node) {
   if (node == NULL) {
     return NULL;
   }
@@ -787,7 +787,7 @@ cmark_syntax_extension *stream_cmark_node_get_syntax_extension(cmark_node *node)
   return node->extension;
 }
 
-int stream_cmark_node_set_syntax_extension(cmark_node *node, cmark_syntax_extension *extension) {
+int stream_agents_cmark_node_set_syntax_extension(cmark_node *node, cmark_syntax_extension *extension) {
   if (node == NULL) {
     return 0;
   }
@@ -796,28 +796,28 @@ int stream_cmark_node_set_syntax_extension(cmark_node *node, cmark_syntax_extens
   return 1;
 }
 
-int stream_cmark_node_get_start_line(cmark_node *node) {
+int stream_agents_cmark_node_get_start_line(cmark_node *node) {
   if (node == NULL) {
     return 0;
   }
   return node->start_line;
 }
 
-int stream_cmark_node_get_start_column(cmark_node *node) {
+int stream_agents_cmark_node_get_start_column(cmark_node *node) {
   if (node == NULL) {
     return 0;
   }
   return node->start_column;
 }
 
-int stream_cmark_node_get_end_line(cmark_node *node) {
+int stream_agents_cmark_node_get_end_line(cmark_node *node) {
   if (node == NULL) {
     return 0;
   }
   return node->end_line;
 }
 
-int stream_cmark_node_get_end_column(cmark_node *node) {
+int stream_agents_cmark_node_get_end_column(cmark_node *node) {
   if (node == NULL) {
     return 0;
   }
@@ -849,7 +849,7 @@ static void S_node_unlink(cmark_node *node) {
   }
 }
 
-void stream_cmark_node_unlink(cmark_node *node) {
+void stream_agents_cmark_node_unlink(cmark_node *node) {
   S_node_unlink(node);
 
   node->next = NULL;
@@ -857,7 +857,7 @@ void stream_cmark_node_unlink(cmark_node *node) {
   node->parent = NULL;
 }
 
-int stream_cmark_node_insert_before(cmark_node *node, cmark_node *sibling) {
+int stream_agents_cmark_node_insert_before(cmark_node *node, cmark_node *sibling) {
   if (node == NULL || sibling == NULL) {
     return 0;
   }
@@ -890,7 +890,7 @@ int stream_cmark_node_insert_before(cmark_node *node, cmark_node *sibling) {
   return 1;
 }
 
-int stream_cmark_node_insert_after(cmark_node *node, cmark_node *sibling) {
+int stream_agents_cmark_node_insert_after(cmark_node *node, cmark_node *sibling) {
   if (node == NULL || sibling == NULL) {
     return 0;
   }
@@ -923,15 +923,15 @@ int stream_cmark_node_insert_after(cmark_node *node, cmark_node *sibling) {
   return 1;
 }
 
-int stream_cmark_node_replace(cmark_node *oldnode, cmark_node *newnode) {
-  if (!stream_cmark_node_insert_before(oldnode, newnode)) {
+int stream_agents_cmark_node_replace(cmark_node *oldnode, cmark_node *newnode) {
+  if (!stream_agents_cmark_node_insert_before(oldnode, newnode)) {
     return 0;
   }
-  stream_cmark_node_unlink(oldnode);
+  stream_agents_cmark_node_unlink(oldnode);
   return 1;
 }
 
-int stream_cmark_node_prepend_child(cmark_node *node, cmark_node *child) {
+int stream_agents_cmark_node_prepend_child(cmark_node *node, cmark_node *child) {
   if (!S_can_contain(node, child)) {
     return 0;
   }
@@ -955,7 +955,7 @@ int stream_cmark_node_prepend_child(cmark_node *node, cmark_node *child) {
   return 1;
 }
 
-int stream_cmark_node_append_child(cmark_node *node, cmark_node *child) {
+int stream_agents_cmark_node_append_child(cmark_node *node, cmark_node *child) {
   if (!S_can_contain(node, child)) {
     return 0;
   }
@@ -984,11 +984,11 @@ static void S_print_error(FILE *out, cmark_node *node, const char *elem) {
     return;
   }
   fprintf(out, "Invalid '%s' in node type %s at %d:%d\n", elem,
-          stream_cmark_node_get_type_string(node), node->start_line,
+          stream_agents_cmark_node_get_type_string(node), node->start_line,
           node->start_column);
 }
 
-int stream_cmark_node_check(cmark_node *node, FILE *out) {
+int stream_agents_cmark_node_check(cmark_node *node, FILE *out) {
   cmark_node *cur;
   int errors = 0;
 

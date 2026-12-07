@@ -15,10 +15,10 @@ struct cmark_footnote {
 
 typedef struct cmark_footnote cmark_footnote;
 
-void stream_cmark_footnote_create(cmark_map *map, cmark_node *node);
-cmark_map *stream_cmark_footnote_map_new(cmark_mem *mem);
+void stream_agents_cmark_footnote_create(cmark_map *map, cmark_node *node);
+cmark_map *stream_agents_cmark_footnote_map_new(cmark_mem *mem);
 
-void stream_cmark_unlink_footnotes_map(cmark_map *map);
+void stream_agents_cmark_unlink_footnotes_map(cmark_map *map);
 
 #ifdef __cplusplus
 }

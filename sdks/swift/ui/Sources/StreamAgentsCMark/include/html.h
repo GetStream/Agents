@@ -7,7 +7,7 @@
 CMARK_INLINE
 static void cmark_html_render_cr(cmark_strbuf *html) {
   if (html->size && html->ptr[html->size - 1] != '\n')
-    stream_cmark_strbuf_putc(html, '\n');
+    stream_agents_cmark_strbuf_putc(html, '\n');
 }
 
 #define BUFFER_SIZE 100
@@ -17,9 +17,9 @@ static void cmark_html_render_sourcepos(cmark_node *node, cmark_strbuf *html, in
   char buffer[BUFFER_SIZE];
   if (CMARK_OPT_SOURCEPOS & options) {
     snprintf(buffer, BUFFER_SIZE, " data-sourcepos=\"%d:%d-%d:%d\"",
-             stream_cmark_node_get_start_line(node), stream_cmark_node_get_start_column(node),
-             stream_cmark_node_get_end_line(node), stream_cmark_node_get_end_column(node));
-    stream_cmark_strbuf_puts(html, buffer);
+             stream_agents_cmark_node_get_start_line(node), stream_agents_cmark_node_get_start_column(node),
+             stream_agents_cmark_node_get_end_line(node), stream_agents_cmark_node_get_end_column(node));
+    stream_agents_cmark_strbuf_puts(html, buffer);
   }
 }
 

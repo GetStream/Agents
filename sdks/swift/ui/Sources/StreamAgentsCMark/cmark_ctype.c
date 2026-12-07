@@ -26,19 +26,19 @@ static const uint8_t cmark_ctype_class[256] = {
 /**
  * Returns 1 if c is a "whitespace" character as defined by the spec.
  */
-int stream_cmark_isspace(char c) { return cmark_ctype_class[(uint8_t)c] == 1; }
+int stream_agents_cmark_isspace(char c) { return cmark_ctype_class[(uint8_t)c] == 1; }
 
 /**
  * Returns 1 if c is an ascii punctuation character.
  */
-int stream_cmark_ispunct(char c) { return cmark_ctype_class[(uint8_t)c] == 2; }
+int stream_agents_cmark_ispunct(char c) { return cmark_ctype_class[(uint8_t)c] == 2; }
 
-int stream_cmark_isalnum(char c) {
+int stream_agents_cmark_isalnum(char c) {
   uint8_t result;
   result = cmark_ctype_class[(uint8_t)c];
   return (result == 3 || result == 4);
 }
 
-int stream_cmark_isdigit(char c) { return cmark_ctype_class[(uint8_t)c] == 3; }
+int stream_agents_cmark_isdigit(char c) { return cmark_ctype_class[(uint8_t)c] == 3; }
 
-int stream_cmark_isalpha(char c) { return cmark_ctype_class[(uint8_t)c] == 4; }
+int stream_agents_cmark_isalpha(char c) { return cmark_ctype_class[(uint8_t)c] == 4; }

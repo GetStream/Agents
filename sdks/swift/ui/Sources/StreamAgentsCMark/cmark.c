@@ -7,12 +7,12 @@
 #include "cmark-gfm.h"
 #include "buffer.h"
 
-cmark_node_type stream_CMARK_NODE_LAST_BLOCK = CMARK_NODE_FOOTNOTE_DEFINITION;
-cmark_node_type stream_CMARK_NODE_LAST_INLINE = CMARK_NODE_FOOTNOTE_REFERENCE;
+cmark_node_type stream_agents_CMARK_NODE_LAST_BLOCK = CMARK_NODE_FOOTNOTE_DEFINITION;
+cmark_node_type stream_agents_CMARK_NODE_LAST_INLINE = CMARK_NODE_FOOTNOTE_REFERENCE;
 
-int stream_cmark_version(void) { return CMARK_GFM_VERSION; }
+int stream_agents_cmark_version(void) { return CMARK_GFM_VERSION; }
 
-const char *stream_cmark_version_string(void) { return CMARK_GFM_VERSION_STRING; }
+const char *stream_agents_cmark_version_string(void) { return CMARK_GFM_VERSION_STRING; }
 
 static void *xcalloc(size_t nmem, size_t size) {
   void *ptr = calloc(nmem, size);
@@ -36,20 +36,20 @@ static void xfree(void *ptr) {
   free(ptr);
 }
 
-cmark_mem stream_CMARK_DEFAULT_MEM_ALLOCATOR = {xcalloc, xrealloc, xfree};
+cmark_mem stream_agents_CMARK_DEFAULT_MEM_ALLOCATOR = {xcalloc, xrealloc, xfree};
 
-cmark_mem *stream_cmark_get_default_mem_allocator(void) {
-  return &stream_CMARK_DEFAULT_MEM_ALLOCATOR;
+cmark_mem *stream_agents_cmark_get_default_mem_allocator(void) {
+  return &stream_agents_CMARK_DEFAULT_MEM_ALLOCATOR;
 }
 
-char *stream_cmark_markdown_to_html(const char *text, size_t len, int options) {
+char *stream_agents_cmark_markdown_to_html(const char *text, size_t len, int options) {
   cmark_node *doc;
   char *result;
 
-  doc = stream_cmark_parse_document(text, len, options);
+  doc = stream_agents_cmark_parse_document(text, len, options);
 
-  result = stream_cmark_render_html(doc, options, NULL);
-  stream_cmark_node_free(doc);
+  result = stream_agents_cmark_render_html(doc, options, NULL);
+  stream_agents_cmark_node_free(doc);
 
   return result;
 }

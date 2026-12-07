@@ -3,7 +3,7 @@
 #include "chunk.h"
 #include <stdlib.h>
 
-bufsize_t stream__scan_at(bufsize_t (*scanner)(const unsigned char *), cmark_chunk *c,
+bufsize_t stream_agents__scan_at(bufsize_t (*scanner)(const unsigned char *), cmark_chunk *c,
                    bufsize_t offset) {
   bufsize_t res;
   unsigned char *ptr = (unsigned char *)c->data;
@@ -22,7 +22,7 @@ bufsize_t stream__scan_at(bufsize_t (*scanner)(const unsigned char *), cmark_chu
 }
 
 // Try to match a scheme including colon.
-bufsize_t stream__scan_scheme(const unsigned char *p) {
+bufsize_t stream_agents__scan_scheme(const unsigned char *p) {
   const unsigned char *marker = NULL;
   const unsigned char *start = p;
 
@@ -746,7 +746,7 @@ bufsize_t stream__scan_scheme(const unsigned char *p) {
 }
 
 // Try to match URI autolink after first <, returning number of chars matched.
-bufsize_t stream__scan_autolink_uri(const unsigned char *p) {
+bufsize_t stream_agents__scan_autolink_uri(const unsigned char *p) {
   const unsigned char *marker = NULL;
   const unsigned char *start = p;
 
@@ -1579,7 +1579,7 @@ bufsize_t stream__scan_autolink_uri(const unsigned char *p) {
 }
 
 // Try to match email autolink after first <, returning num of chars matched.
-bufsize_t stream__scan_autolink_email(const unsigned char *p) {
+bufsize_t stream_agents__scan_autolink_email(const unsigned char *p) {
   const unsigned char *marker = NULL;
   const unsigned char *start = p;
 
@@ -4848,7 +4848,7 @@ bufsize_t stream__scan_autolink_email(const unsigned char *p) {
 }
 
 // Try to match an HTML tag after first <, returning num of chars matched.
-bufsize_t stream__scan_html_tag(const unsigned char *p) {
+bufsize_t stream_agents__scan_html_tag(const unsigned char *p) {
   const unsigned char *marker = NULL;
   const unsigned char *start = p;
 
@@ -5413,7 +5413,7 @@ bufsize_t stream__scan_html_tag(const unsigned char *p) {
 
 // Try to (liberally) match an HTML tag after first <, returning num of chars
 // matched.
-bufsize_t stream__scan_liberal_html_tag(const unsigned char *p) {
+bufsize_t stream_agents__scan_liberal_html_tag(const unsigned char *p) {
   const unsigned char *marker = NULL;
   const unsigned char *start = p;
 
@@ -5670,7 +5670,7 @@ bufsize_t stream__scan_liberal_html_tag(const unsigned char *p) {
   }
 }
 
-bufsize_t stream__scan_html_comment(const unsigned char *p) {
+bufsize_t stream_agents__scan_html_comment(const unsigned char *p) {
   const unsigned char *marker = NULL;
   const unsigned char *start = p;
 
@@ -5861,7 +5861,7 @@ bufsize_t stream__scan_html_comment(const unsigned char *p) {
   }
 }
 
-bufsize_t stream__scan_html_pi(const unsigned char *p) {
+bufsize_t stream_agents__scan_html_pi(const unsigned char *p) {
   const unsigned char *marker = NULL;
   const unsigned char *start = p;
 
@@ -6123,7 +6123,7 @@ bufsize_t stream__scan_html_pi(const unsigned char *p) {
   }
 }
 
-bufsize_t stream__scan_html_declaration(const unsigned char *p) {
+bufsize_t stream_agents__scan_html_declaration(const unsigned char *p) {
   const unsigned char *marker = NULL;
   const unsigned char *start = p;
 
@@ -6271,7 +6271,7 @@ bufsize_t stream__scan_html_declaration(const unsigned char *p) {
   }
 }
 
-bufsize_t stream__scan_html_cdata(const unsigned char *p) {
+bufsize_t stream_agents__scan_html_cdata(const unsigned char *p) {
   const unsigned char *marker = NULL;
   const unsigned char *start = p;
 
@@ -6498,7 +6498,7 @@ bufsize_t stream__scan_html_cdata(const unsigned char *p) {
 // Try to match an HTML block tag start line, returning
 // an integer code for the type of block (1-6, matching the spec).
 // #7 is handled by a separate function, below.
-bufsize_t stream__scan_html_block_start(const unsigned char *p) {
+bufsize_t stream_agents__scan_html_block_start(const unsigned char *p) {
   const unsigned char *marker = NULL;
 
   {
@@ -8263,7 +8263,7 @@ bufsize_t stream__scan_html_block_start(const unsigned char *p) {
 
 // Try to match an HTML block tag start line of type 7, returning
 // 7 if successful, 0 if not.
-bufsize_t stream__scan_html_block_start_7(const unsigned char *p) {
+bufsize_t stream_agents__scan_html_block_start_7(const unsigned char *p) {
   const unsigned char *marker = NULL;
 
   {
@@ -8847,7 +8847,7 @@ bufsize_t stream__scan_html_block_start_7(const unsigned char *p) {
 }
 
 // Try to match an HTML block end line of type 1
-bufsize_t stream__scan_html_block_end_1(const unsigned char *p) {
+bufsize_t stream_agents__scan_html_block_end_1(const unsigned char *p) {
   const unsigned char *marker = NULL;
   const unsigned char *start = p;
 
@@ -10044,7 +10044,7 @@ bufsize_t stream__scan_html_block_end_1(const unsigned char *p) {
 }
 
 // Try to match an HTML block end line of type 2
-bufsize_t stream__scan_html_block_end_2(const unsigned char *p) {
+bufsize_t stream_agents__scan_html_block_end_2(const unsigned char *p) {
   const unsigned char *marker = NULL;
   const unsigned char *start = p;
 
@@ -10396,7 +10396,7 @@ bufsize_t stream__scan_html_block_end_2(const unsigned char *p) {
 }
 
 // Try to match an HTML block end line of type 3
-bufsize_t stream__scan_html_block_end_3(const unsigned char *p) {
+bufsize_t stream_agents__scan_html_block_end_3(const unsigned char *p) {
   const unsigned char *marker = NULL;
   const unsigned char *start = p;
 
@@ -10714,7 +10714,7 @@ bufsize_t stream__scan_html_block_end_3(const unsigned char *p) {
 }
 
 // Try to match an HTML block end line of type 4
-bufsize_t stream__scan_html_block_end_4(const unsigned char *p) {
+bufsize_t stream_agents__scan_html_block_end_4(const unsigned char *p) {
   const unsigned char *marker = NULL;
   const unsigned char *start = p;
 
@@ -10979,7 +10979,7 @@ bufsize_t stream__scan_html_block_end_4(const unsigned char *p) {
 }
 
 // Try to match an HTML block end line of type 5
-bufsize_t stream__scan_html_block_end_5(const unsigned char *p) {
+bufsize_t stream_agents__scan_html_block_end_5(const unsigned char *p) {
   const unsigned char *marker = NULL;
   const unsigned char *start = p;
 
@@ -11333,7 +11333,7 @@ bufsize_t stream__scan_html_block_end_5(const unsigned char *p) {
 // Try to match a link title (in single quotes, in double quotes, or
 // in parentheses), returning number of chars matched.  Allow one
 // level of internal nesting (quotes within quotes).
-bufsize_t stream__scan_link_title(const unsigned char *p) {
+bufsize_t stream_agents__scan_link_title(const unsigned char *p) {
   const unsigned char *marker = NULL;
   const unsigned char *start = p;
 
@@ -11897,7 +11897,7 @@ bufsize_t stream__scan_link_title(const unsigned char *p) {
 }
 
 // Match space characters, including newlines.
-bufsize_t stream__scan_spacechars(const unsigned char *p) {
+bufsize_t stream_agents__scan_spacechars(const unsigned char *p) {
   const unsigned char *start = p;
 
   {
@@ -11933,7 +11933,7 @@ bufsize_t stream__scan_spacechars(const unsigned char *p) {
 }
 
 // Match ATX heading start.
-bufsize_t stream__scan_atx_heading_start(const unsigned char *p) {
+bufsize_t stream_agents__scan_atx_heading_start(const unsigned char *p) {
   const unsigned char *marker = NULL;
   const unsigned char *start = p;
 
@@ -12069,7 +12069,7 @@ bufsize_t stream__scan_atx_heading_start(const unsigned char *p) {
 
 // Match setext heading line.  Return 1 for level-1 heading,
 // 2 for level-2, 0 for no match.
-bufsize_t stream__scan_setext_heading_line(const unsigned char *p) {
+bufsize_t stream_agents__scan_setext_heading_line(const unsigned char *p) {
   const unsigned char *marker = NULL;
 
   {
@@ -12211,7 +12211,7 @@ bufsize_t stream__scan_setext_heading_line(const unsigned char *p) {
 }
 
 // Scan an opening code fence.
-bufsize_t stream__scan_open_code_fence(const unsigned char *p) {
+bufsize_t stream_agents__scan_open_code_fence(const unsigned char *p) {
   const unsigned char *marker = NULL;
   const unsigned char *start = p;
 
@@ -12559,7 +12559,7 @@ bufsize_t stream__scan_open_code_fence(const unsigned char *p) {
 }
 
 // Scan a closing code fence with length at least len.
-bufsize_t stream__scan_close_code_fence(const unsigned char *p) {
+bufsize_t stream_agents__scan_close_code_fence(const unsigned char *p) {
   const unsigned char *marker = NULL;
   const unsigned char *start = p;
 
@@ -12706,7 +12706,7 @@ bufsize_t stream__scan_close_code_fence(const unsigned char *p) {
 
 // Scans an entity.
 // Returns number of chars matched.
-bufsize_t stream__scan_entity(const unsigned char *p) {
+bufsize_t stream_agents__scan_entity(const unsigned char *p) {
   const unsigned char *marker = NULL;
   const unsigned char *start = p;
 
@@ -13605,7 +13605,7 @@ bufsize_t stream__scan_entity(const unsigned char *p) {
 
 // Returns positive value if a URL begins in a way that is potentially
 // dangerous, with javascript:, vbscript:, file:, or data:, otherwise 0.
-bufsize_t stream__scan_dangerous_url(const unsigned char *p) {
+bufsize_t stream_agents__scan_dangerous_url(const unsigned char *p) {
   const unsigned char *marker = NULL;
   const unsigned char *start = p;
 
@@ -13919,7 +13919,7 @@ bufsize_t stream__scan_dangerous_url(const unsigned char *p) {
 }
 
 // Scans a footnote definition opening.
-bufsize_t stream__scan_footnote_definition(const unsigned char *p) {
+bufsize_t stream_agents__scan_footnote_definition(const unsigned char *p) {
   const unsigned char *marker = NULL;
   const unsigned char *start = p;
 

@@ -2,7 +2,7 @@
 #include <parser.h>
 #include <render.h>
 
-cmark_node_type stream_CMARK_NODE_STRIKETHROUGH;
+cmark_node_type stream_agents_CMARK_NODE_STRIKETHROUGH;
 
 static cmark_node *match(cmark_syntax_extension *self, cmark_parser *parser,
                          cmark_node *parent, unsigned char character,
@@ -14,7 +14,7 @@ static cmark_node *match(cmark_syntax_extension *self, cmark_parser *parser,
   if (character != '~')
     return NULL;
 
-  delims = stream_cmark_inline_parser_scan_delimiters(
+  delims = stream_agents_cmark_inline_parser_scan_delimiters(
       inline_parser, sizeof(buffer) - 1, '~',
       &left_flanking,
       &right_flanking, &punct_before, &punct_after);
@@ -22,14 +22,14 @@ static cmark_node *match(cmark_syntax_extension *self, cmark_parser *parser,
   memset(buffer, '~', delims);
   buffer[delims] = 0;
 
-  res = stream_cmark_node_new_with_mem(CMARK_NODE_TEXT, parser->mem);
-  stream_cmark_node_set_literal(res, buffer);
-  res->start_line = res->end_line = stream_cmark_inline_parser_get_line(inline_parser);
-  res->start_column = stream_cmark_inline_parser_get_column(inline_parser) - delims;
+  res = stream_agents_cmark_node_new_with_mem(CMARK_NODE_TEXT, parser->mem);
+  stream_agents_cmark_node_set_literal(res, buffer);
+  res->start_line = res->end_line = stream_agents_cmark_inline_parser_get_line(inline_parser);
+  res->start_column = stream_agents_cmark_inline_parser_get_column(inline_parser) - delims;
 
   if ((left_flanking || right_flanking) &&
       (delims == 2 || (!(parser->options & CMARK_OPT_STRIKETHROUGH_DOUBLE_TILDE) && delims == 1))) {
-    stream_cmark_inline_parser_push_delimiter(inline_parser, character, left_flanking,
+    stream_agents_cmark_inline_parser_push_delimiter(inline_parser, character, left_flanking,
                                        right_flanking, res);
   }
 
@@ -49,45 +49,45 @@ static delimiter *insert(cmark_syntax_extension *self, cmark_parser *parser,
   if (opener->inl_text->as.literal.len != closer->inl_text->as.literal.len)
     goto done;
 
-  if (!stream_cmark_node_set_type(strikethrough, stream_CMARK_NODE_STRIKETHROUGH))
+  if (!stream_agents_cmark_node_set_type(strikethrough, stream_agents_CMARK_NODE_STRIKETHROUGH))
     goto done;
 
-  stream_cmark_node_set_syntax_extension(strikethrough, self);
+  stream_agents_cmark_node_set_syntax_extension(strikethrough, self);
 
-  tmp = stream_cmark_node_next(opener->inl_text);
+  tmp = stream_agents_cmark_node_next(opener->inl_text);
 
   while (tmp) {
     if (tmp == closer->inl_text)
       break;
-    next = stream_cmark_node_next(tmp);
-    stream_cmark_node_append_child(strikethrough, tmp);
+    next = stream_agents_cmark_node_next(tmp);
+    stream_agents_cmark_node_append_child(strikethrough, tmp);
     tmp = next;
   }
 
   strikethrough->end_column = closer->inl_text->start_column + closer->inl_text->as.literal.len - 1;
-  stream_cmark_node_free(closer->inl_text);
+  stream_agents_cmark_node_free(closer->inl_text);
 
 done:
   delim = closer;
   while (delim != NULL && delim != opener) {
     tmp_delim = delim->previous;
-    stream_cmark_inline_parser_remove_delimiter(inline_parser, delim);
+    stream_agents_cmark_inline_parser_remove_delimiter(inline_parser, delim);
     delim = tmp_delim;
   }
 
-  stream_cmark_inline_parser_remove_delimiter(inline_parser, opener);
+  stream_agents_cmark_inline_parser_remove_delimiter(inline_parser, opener);
 
   return res;
 }
 
 static const char *get_type_string(cmark_syntax_extension *extension,
                                    cmark_node *node) {
-  return node->type == stream_CMARK_NODE_STRIKETHROUGH ? "strikethrough" : "<unknown>";
+  return node->type == stream_agents_CMARK_NODE_STRIKETHROUGH ? "strikethrough" : "<unknown>";
 }
 
 static int can_contain(cmark_syntax_extension *extension, cmark_node *node,
                        cmark_node_type child_type) {
-  if (node->type != stream_CMARK_NODE_STRIKETHROUGH)
+  if (node->type != stream_agents_CMARK_NODE_STRIKETHROUGH)
     return false;
 
   return CMARK_NODE_TYPE_INLINE_P(child_type);
@@ -129,9 +129,9 @@ static void html_render(cmark_syntax_extension *extension,
                         cmark_event_type ev_type, int options) {
   bool entering = (ev_type == CMARK_EVENT_ENTER);
   if (entering) {
-    stream_cmark_strbuf_puts(renderer->html, "<del>");
+    stream_agents_cmark_strbuf_puts(renderer->html, "<del>");
   } else {
-    stream_cmark_strbuf_puts(renderer->html, "</del>");
+    stream_agents_cmark_strbuf_puts(renderer->html, "</del>");
   }
 }
 
@@ -141,27 +141,27 @@ static void plaintext_render(cmark_syntax_extension *extension,
   renderer->out(renderer, node, "~", false, LITERAL);
 }
 
-cmark_syntax_extension *stream_create_strikethrough_extension(void) {
-  cmark_syntax_extension *ext = stream_cmark_syntax_extension_new("strikethrough");
+cmark_syntax_extension *stream_agents_create_strikethrough_extension(void) {
+  cmark_syntax_extension *ext = stream_agents_cmark_syntax_extension_new("strikethrough");
   cmark_llist *special_chars = NULL;
 
-  stream_cmark_syntax_extension_set_get_type_string_func(ext, get_type_string);
-  stream_cmark_syntax_extension_set_can_contain_func(ext, can_contain);
-  stream_cmark_syntax_extension_set_commonmark_render_func(ext, commonmark_render);
-  stream_cmark_syntax_extension_set_latex_render_func(ext, latex_render);
-  stream_cmark_syntax_extension_set_man_render_func(ext, man_render);
-  stream_cmark_syntax_extension_set_html_render_func(ext, html_render);
-  stream_cmark_syntax_extension_set_plaintext_render_func(ext, plaintext_render);
-  stream_CMARK_NODE_STRIKETHROUGH = stream_cmark_syntax_extension_add_node(1);
+  stream_agents_cmark_syntax_extension_set_get_type_string_func(ext, get_type_string);
+  stream_agents_cmark_syntax_extension_set_can_contain_func(ext, can_contain);
+  stream_agents_cmark_syntax_extension_set_commonmark_render_func(ext, commonmark_render);
+  stream_agents_cmark_syntax_extension_set_latex_render_func(ext, latex_render);
+  stream_agents_cmark_syntax_extension_set_man_render_func(ext, man_render);
+  stream_agents_cmark_syntax_extension_set_html_render_func(ext, html_render);
+  stream_agents_cmark_syntax_extension_set_plaintext_render_func(ext, plaintext_render);
+  stream_agents_CMARK_NODE_STRIKETHROUGH = stream_agents_cmark_syntax_extension_add_node(1);
 
-  stream_cmark_syntax_extension_set_match_inline_func(ext, match);
-  stream_cmark_syntax_extension_set_inline_from_delim_func(ext, insert);
+  stream_agents_cmark_syntax_extension_set_match_inline_func(ext, match);
+  stream_agents_cmark_syntax_extension_set_inline_from_delim_func(ext, insert);
 
-  cmark_mem *mem = stream_cmark_get_default_mem_allocator();
-  special_chars = stream_cmark_llist_append(mem, special_chars, (void *)'~');
-  stream_cmark_syntax_extension_set_special_inline_chars(ext, special_chars);
+  cmark_mem *mem = stream_agents_cmark_get_default_mem_allocator();
+  special_chars = stream_agents_cmark_llist_append(mem, special_chars, (void *)'~');
+  stream_agents_cmark_syntax_extension_set_special_inline_chars(ext, special_chars);
 
-  stream_cmark_syntax_extension_set_emphasis(ext, 1);
+  stream_agents_cmark_syntax_extension_set_emphasis(ext, 1);
 
   return ext;
 }

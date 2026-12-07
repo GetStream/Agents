@@ -10,14 +10,14 @@ static void footnote_free(cmark_map *map, cmark_map_entry *_ref) {
   if (ref != NULL) {
     mem->free(ref->entry.label);
     if (ref->node)
-      stream_cmark_node_free(ref->node);
+      stream_agents_cmark_node_free(ref->node);
     mem->free(ref);
   }
 }
 
-void stream_cmark_footnote_create(cmark_map *map, cmark_node *node) {
+void stream_agents_cmark_footnote_create(cmark_map *map, cmark_node *node) {
   cmark_footnote *ref;
-  unsigned char *reflabel = stream_normalize_map_label(map->mem, &node->as.literal);
+  unsigned char *reflabel = stream_agents_normalize_map_label(map->mem, &node->as.literal);
 
   /* empty footnote name, or composed from only whitespace */
   if (reflabel == NULL)
@@ -35,20 +35,20 @@ void stream_cmark_footnote_create(cmark_map *map, cmark_node *node) {
   map->size++;
 }
 
-cmark_map *stream_cmark_footnote_map_new(cmark_mem *mem) {
-  return stream_cmark_map_new(mem, footnote_free);
+cmark_map *stream_agents_cmark_footnote_map_new(cmark_mem *mem) {
+  return stream_agents_cmark_map_new(mem, footnote_free);
 }
 
-// Before calling `stream_cmark_map_free` on a map with `cmark_footnotes`, first
+// Before calling `stream_agents_cmark_map_free` on a map with `cmark_footnotes`, first
 // unlink all of the footnote nodes before freeing their memory.
 //
 // Sometimes, two (unused) footnote nodes can end up referencing each other,
-// which as they get freed up by calling `stream_cmark_map_free` -> `footnote_free` ->
+// which as they get freed up by calling `stream_agents_cmark_map_free` -> `footnote_free` ->
 // etc, can lead to a use-after-free error.
 //
 // Better to `unlink` every footnote node first, setting their next, prev, and
 // parent pointers to NULL, and only then walk thru & free them up.
-void stream_cmark_unlink_footnotes_map(cmark_map *map) {
+void stream_agents_cmark_unlink_footnotes_map(cmark_map *map) {
   cmark_map_entry *ref;
   cmark_map_entry *next;
 
@@ -56,7 +56,7 @@ void stream_cmark_unlink_footnotes_map(cmark_map *map) {
   while(ref) {
     next = ref->next;
     if (((cmark_footnote *)ref)->node) {
-      stream_cmark_node_unlink(((cmark_footnote *)ref)->node);
+      stream_agents_cmark_node_unlink(((cmark_footnote *)ref)->node);
     }
     ref = next;
   }

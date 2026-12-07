@@ -29,7 +29,7 @@ static CMARK_INLINE void cmark_chunk_free(cmark_mem *mem, cmark_chunk *c) {
 static CMARK_INLINE void cmark_chunk_ltrim(cmark_chunk *c) {
   assert(!c->alloc);
 
-  while (c->len && stream_cmark_isspace(c->data[0])) {
+  while (c->len && stream_agents_cmark_isspace(c->data[0])) {
     c->data++;
     c->len--;
   }
@@ -39,7 +39,7 @@ static CMARK_INLINE void cmark_chunk_rtrim(cmark_chunk *c) {
   assert(!c->alloc);
 
   while (c->len > 0) {
-    if (!stream_cmark_isspace(c->data[c->len - 1]))
+    if (!stream_agents_cmark_isspace(c->data[c->len - 1]))
       break;
 
     c->len--;
@@ -110,7 +110,7 @@ static CMARK_INLINE cmark_chunk cmark_chunk_buf_detach(cmark_strbuf *buf) {
   cmark_chunk c;
 
   c.len = buf->size;
-  c.data = stream_cmark_strbuf_detach(buf);
+  c.data = stream_agents_cmark_strbuf_detach(buf);
   c.alloc = 1;
 
   return c;

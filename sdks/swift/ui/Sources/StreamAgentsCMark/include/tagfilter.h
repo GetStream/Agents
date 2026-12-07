@@ -3,6 +3,6 @@
 
 #include "cmark-gfm-core-extensions.h"
 
-cmark_syntax_extension *stream_create_tagfilter_extension(void);
+cmark_syntax_extension *stream_agents_create_tagfilter_extension(void);
 
 #endif

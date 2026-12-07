@@ -43,7 +43,7 @@ static const char HREF_SAFE[] = {
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 };
 
-int stream_houdini_escape_href(cmark_strbuf *ob, const uint8_t *src, bufsize_t size) {
+int stream_agents_houdini_escape_href(cmark_strbuf *ob, const uint8_t *src, bufsize_t size) {
   static const uint8_t hex_chars[] = "0123456789ABCDEF";
   bufsize_t i = 0, org;
   uint8_t hex_str[3];
@@ -56,7 +56,7 @@ int stream_houdini_escape_href(cmark_strbuf *ob, const uint8_t *src, bufsize_t s
       i++;
 
     if (likely(i > org))
-      stream_cmark_strbuf_put(ob, src + org, i - org);
+      stream_agents_cmark_strbuf_put(ob, src + org, i - org);
 
     /* escaping */
     if (i >= size)
@@ -66,14 +66,14 @@ int stream_houdini_escape_href(cmark_strbuf *ob, const uint8_t *src, bufsize_t s
     /* amp appears all the time in URLs, but needs
      * HTML-entity escaping to be inside an href */
     case '&':
-      stream_cmark_strbuf_puts(ob, "&amp;");
+      stream_agents_cmark_strbuf_puts(ob, "&amp;");
       break;
 
     /* the single quote is a valid URL character
      * according to the standard; it needs HTML
      * entity escaping too */
     case '\'':
-      stream_cmark_strbuf_puts(ob, "&#x27;");
+      stream_agents_cmark_strbuf_puts(ob, "&#x27;");
       break;
 
 /* the space can be escaped to %20 or a plus
@@ -82,7 +82,7 @@ int stream_houdini_escape_href(cmark_strbuf *ob, const uint8_t *src, bufsize_t s
  * when building GET strings */
 #if 0
 		case ' ':
-			stream_cmark_strbuf_putc(ob, '+');
+			stream_agents_cmark_strbuf_putc(ob, '+');
 			break;
 #endif
 
@@ -90,7 +90,7 @@ int stream_houdini_escape_href(cmark_strbuf *ob, const uint8_t *src, bufsize_t s
     default:
       hex_str[1] = hex_chars[(src[i] >> 4) & 0xF];
       hex_str[2] = hex_chars[src[i] & 0xF];
-      stream_cmark_strbuf_put(ob, hex_str, 3);
+      stream_agents_cmark_strbuf_put(ob, hex_str, 3);
     }
 
     i++;

@@ -13,7 +13,7 @@
 static CMARK_INLINE void outc(cmark_renderer *renderer, cmark_node *node, 
                               cmark_escaping escape,
                               int32_t c, unsigned char nextc) {
-  stream_cmark_render_code_point(renderer, c);
+  stream_agents_cmark_render_code_point(renderer, c);
 }
 
 static int S_render_node(cmark_renderer *renderer, cmark_node *node,
@@ -64,11 +64,11 @@ static int S_render_node(cmark_renderer *renderer, cmark_node *node,
     break;
 
   case CMARK_NODE_ITEM:
-    if (stream_cmark_node_get_list_type(node->parent) == CMARK_BULLET_LIST) {
+    if (stream_agents_cmark_node_get_list_type(node->parent) == CMARK_BULLET_LIST) {
       marker_width = 4;
     } else {
-      list_number = stream_cmark_node_get_item_index(node);
-      list_delim = stream_cmark_node_get_list_delim(node->parent);
+      list_number = stream_agents_cmark_node_get_item_index(node);
+      list_delim = stream_agents_cmark_node_get_list_delim(node->parent);
       // we ensure a width of at least 4 so
       // we get nice transition from single digits
       // to double
@@ -78,7 +78,7 @@ static int S_render_node(cmark_renderer *renderer, cmark_node *node,
       marker_width = (bufsize_t)strlen(listmarker);
     }
     if (entering) {
-      if (stream_cmark_node_get_list_type(node->parent) == CMARK_BULLET_LIST) {
+      if (stream_agents_cmark_node_get_list_type(node->parent) == CMARK_BULLET_LIST) {
         LIT("  - ");
         renderer->begin_content = true;
       } else {
@@ -86,10 +86,10 @@ static int S_render_node(cmark_renderer *renderer, cmark_node *node,
         renderer->begin_content = true;
       }
       for (i = marker_width; i--;) {
-        stream_cmark_strbuf_putc(renderer->prefix, ' ');
+        stream_agents_cmark_strbuf_putc(renderer->prefix, ' ');
       }
     } else {
-      stream_cmark_strbuf_truncate(renderer->prefix,
+      stream_agents_cmark_strbuf_truncate(renderer->prefix,
                             renderer->prefix->size - marker_width);
       CR();
     }
@@ -112,7 +112,7 @@ static int S_render_node(cmark_renderer *renderer, cmark_node *node,
     if (!first_in_list_item) {
       BLANKLINE();
     }
-    OUT(stream_cmark_node_get_literal(node), false, LITERAL);
+    OUT(stream_agents_cmark_node_get_literal(node), false, LITERAL);
     BLANKLINE();
     break;
 
@@ -133,7 +133,7 @@ static int S_render_node(cmark_renderer *renderer, cmark_node *node,
     break;
 
   case CMARK_NODE_TEXT:
-    OUT(stream_cmark_node_get_literal(node), allow_wrap, NORMAL);
+    OUT(stream_agents_cmark_node_get_literal(node), allow_wrap, NORMAL);
     break;
 
   case CMARK_NODE_LINEBREAK:
@@ -153,7 +153,7 @@ static int S_render_node(cmark_renderer *renderer, cmark_node *node,
     break;
 
   case CMARK_NODE_CODE:
-    OUT(stream_cmark_node_get_literal(node), allow_wrap, LITERAL);
+    OUT(stream_agents_cmark_node_get_literal(node), allow_wrap, LITERAL);
     break;
 
   case CMARK_NODE_HTML_INLINE:
@@ -191,9 +191,9 @@ static int S_render_node(cmark_renderer *renderer, cmark_node *node,
       OUT(n, false, LITERAL);
       LIT("]: ");
 
-      stream_cmark_strbuf_puts(renderer->prefix, "    ");
+      stream_agents_cmark_strbuf_puts(renderer->prefix, "    ");
     } else {
-      stream_cmark_strbuf_truncate(renderer->prefix, renderer->prefix->size - 4);
+      stream_agents_cmark_strbuf_truncate(renderer->prefix, renderer->prefix->size - 4);
     }
     break;
   default:
@@ -204,15 +204,15 @@ static int S_render_node(cmark_renderer *renderer, cmark_node *node,
   return 1;
 }
 
-char *stream_cmark_render_plaintext(cmark_node *root, int options, int width) {
-  return stream_cmark_render_plaintext_with_mem(root, options, width, cmark_node_mem(root));
+char *stream_agents_cmark_render_plaintext(cmark_node *root, int options, int width) {
+  return stream_agents_cmark_render_plaintext_with_mem(root, options, width, cmark_node_mem(root));
 }
 
-char *stream_cmark_render_plaintext_with_mem(cmark_node *root, int options, int width, cmark_mem *mem) {
+char *stream_agents_cmark_render_plaintext_with_mem(cmark_node *root, int options, int width, cmark_mem *mem) {
   if (options & CMARK_OPT_HARDBREAKS) {
     // disable breaking on width, since it has
     // a different meaning with OPT_HARDBREAKS
     width = 0;
   }
-  return stream_cmark_render(mem, root, options, width, outc, S_render_node);
+  return stream_agents_cmark_render(mem, root, options, width, outc, S_render_node);
 }

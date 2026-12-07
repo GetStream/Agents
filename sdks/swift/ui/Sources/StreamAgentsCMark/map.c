@@ -6,7 +6,7 @@
 // remove leading/trailing whitespace, case fold
 // Return NULL if the label is actually empty (i.e. composed solely from
 // whitespace)
-unsigned char *stream_normalize_map_label(cmark_mem *mem, cmark_chunk *ref) {
+unsigned char *stream_agents_normalize_map_label(cmark_mem *mem, cmark_chunk *ref) {
   cmark_strbuf normalized = CMARK_BUF_INIT(mem);
   unsigned char *result;
 
@@ -16,11 +16,11 @@ unsigned char *stream_normalize_map_label(cmark_mem *mem, cmark_chunk *ref) {
   if (ref->len == 0)
     return NULL;
 
-  stream_cmark_utf8proc_case_fold(&normalized, ref->data, ref->len);
-  stream_cmark_strbuf_trim(&normalized);
-  stream_cmark_strbuf_normalize_whitespace(&normalized);
+  stream_agents_cmark_utf8proc_case_fold(&normalized, ref->data, ref->len);
+  stream_agents_cmark_strbuf_trim(&normalized);
+  stream_agents_cmark_strbuf_normalize_whitespace(&normalized);
 
-  result = stream_cmark_strbuf_detach(&normalized);
+  result = stream_agents_cmark_strbuf_detach(&normalized);
   assert(result);
 
   if (result[0] == '\0') {
@@ -71,7 +71,7 @@ static void sort_map(cmark_map *map) {
   map->size = last + 1;
 }
 
-cmark_map_entry *stream_cmark_map_lookup(cmark_map *map, cmark_chunk *label) {
+cmark_map_entry *stream_agents_cmark_map_lookup(cmark_map *map, cmark_chunk *label) {
   cmark_map_entry **ref = NULL;
   cmark_map_entry *r = NULL;
   unsigned char *norm;
@@ -82,7 +82,7 @@ cmark_map_entry *stream_cmark_map_lookup(cmark_map *map, cmark_chunk *label) {
   if (map == NULL || !map->size)
     return NULL;
 
-  norm = stream_normalize_map_label(map->mem, label);
+  norm = stream_agents_normalize_map_label(map->mem, label);
   if (norm == NULL)
     return NULL;
 
@@ -103,7 +103,7 @@ cmark_map_entry *stream_cmark_map_lookup(cmark_map *map, cmark_chunk *label) {
   return r;
 }
 
-void stream_cmark_map_free(cmark_map *map) {
+void stream_agents_cmark_map_free(cmark_map *map) {
   cmark_map_entry *ref;
 
   if (map == NULL)
@@ -120,7 +120,7 @@ void stream_cmark_map_free(cmark_map *map) {
   map->mem->free(map);
 }
 
-cmark_map *stream_cmark_map_new(cmark_mem *mem, cmark_map_free_f free) {
+cmark_map *stream_agents_cmark_map_new(cmark_mem *mem, cmark_map_free_f free) {
   cmark_map *map = (cmark_map *)mem->calloc(1, sizeof(cmark_map));
   map->mem = mem;
   map->free = free;

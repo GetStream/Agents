@@ -24,19 +24,19 @@ extension Array where Element == BlockNode {
 
   func renderMarkdown() -> String {
     UnsafeNode.makeDocument(self) { document in
-      String(cString: stream_cmark_render_commonmark(document, CMARK_OPT_DEFAULT, 0))
+      String(cString: stream_agents_cmark_render_commonmark(document, CMARK_OPT_DEFAULT, 0))
     } ?? ""
   }
 
   func renderPlainText() -> String {
     UnsafeNode.makeDocument(self) { document in
-      String(cString: stream_cmark_render_plaintext(document, CMARK_OPT_DEFAULT, 0))
+      String(cString: stream_agents_cmark_render_plaintext(document, CMARK_OPT_DEFAULT, 0))
     } ?? ""
   }
 
   func renderHTML() -> String {
     UnsafeNode.makeDocument(self) { document in
-      String(cString: stream_cmark_render_html(document, CMARK_OPT_DEFAULT, nil))
+      String(cString: stream_agents_cmark_render_html(document, CMARK_OPT_DEFAULT, nil))
     } ?? ""
   }
 }
@@ -193,7 +193,7 @@ private typealias UnsafeNode = UnsafeMutablePointer<cmark_node>
 @available(iOS 15.0, macOS 12.0, *)
 extension UnsafeNode {
   fileprivate var nodeType: NodeType {
-    let typeString = String(cString: stream_cmark_node_get_type_string(self))
+    let typeString = String(cString: stream_agents_cmark_node_get_type_string(self))
     guard let nodeType = NodeType(rawValue: typeString) else {
       fatalError("Unknown node type '\(typeString)' found.")
     }
@@ -201,7 +201,7 @@ extension UnsafeNode {
   }
 
   fileprivate var children: UnsafeNodeSequence {
-    .init(stream_cmark_node_first_child(self))
+    .init(stream_agents_cmark_node_first_child(self))
   }
 
   fileprivate func blockChildren(depth: Int) -> [BlockNode] {
@@ -216,14 +216,14 @@ extension UnsafeNode {
   // than recursion, and its length is at most the node's: cmark's plain text renderer indents
   // each line by every list around it.
   fileprivate var plainText: String {
-    guard let iterator = stream_cmark_iter_new(self) else { return "" }
-    defer { stream_cmark_iter_free(iterator) }
+    guard let iterator = stream_agents_cmark_iter_new(self) else { return "" }
+    defer { stream_agents_cmark_iter_free(iterator) }
     var text = ""
-    var event = stream_cmark_iter_next(iterator)
+    var event = stream_agents_cmark_iter_next(iterator)
     while event != CMARK_EVENT_DONE {
-      if let node = stream_cmark_iter_get_node(iterator) {
-        let type = stream_cmark_node_get_type(node)
-        if event == CMARK_EVENT_ENTER, let literal = stream_cmark_node_get_literal(node) {
+      if let node = stream_agents_cmark_iter_get_node(iterator) {
+        let type = stream_agents_cmark_node_get_type(node)
+        if event == CMARK_EVENT_ENTER, let literal = stream_agents_cmark_node_get_literal(node) {
           text += String(cString: literal)
         } else if event == CMARK_EVENT_ENTER, type == CMARK_NODE_SOFTBREAK {
           text += " "
@@ -233,17 +233,17 @@ extension UnsafeNode {
           text += "\n"
         }
       }
-      event = stream_cmark_iter_next(iterator)
+      event = stream_agents_cmark_iter_next(iterator)
     }
     return text.trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
   fileprivate var literal: String? {
-    stream_cmark_node_get_literal(self).map(String.init(cString:))
+    stream_agents_cmark_node_get_literal(self).map(String.init(cString:))
   }
 
   fileprivate var url: String? {
-    stream_cmark_node_get_url(self).map(String.init(cString:))
+    stream_agents_cmark_node_get_url(self).map(String.init(cString:))
   }
 
   fileprivate var isTaskListItem: Bool {
@@ -251,36 +251,36 @@ extension UnsafeNode {
   }
 
   fileprivate var listType: cmark_list_type {
-    stream_cmark_node_get_list_type(self)
+    stream_agents_cmark_node_get_list_type(self)
   }
 
   fileprivate var listStart: Int {
-    Int(stream_cmark_node_get_list_start(self))
+    Int(stream_agents_cmark_node_get_list_start(self))
   }
 
   fileprivate var isTaskListItemChecked: Bool {
-    stream_cmark_gfm_extensions_get_tasklist_item_checked(self)
+    stream_agents_cmark_gfm_extensions_get_tasklist_item_checked(self)
   }
 
   fileprivate var isTightList: Bool {
-    stream_cmark_node_get_list_tight(self) != 0
+    stream_agents_cmark_node_get_list_tight(self) != 0
   }
 
   fileprivate var fenceInfo: String? {
-    stream_cmark_node_get_fence_info(self).map(String.init(cString:))
+    stream_agents_cmark_node_get_fence_info(self).map(String.init(cString:))
   }
 
   fileprivate var headingLevel: Int {
-    Int(stream_cmark_node_get_heading_level(self))
+    Int(stream_agents_cmark_node_get_heading_level(self))
   }
 
   fileprivate var tableColumns: Int {
-    Int(stream_cmark_gfm_extensions_get_table_columns(self))
+    Int(stream_agents_cmark_gfm_extensions_get_table_columns(self))
   }
 
   fileprivate var tableAlignments: [RawTableColumnAlignment] {
     (0..<self.tableColumns).map { column in
-      let ascii = stream_cmark_gfm_extensions_get_table_alignments(self)[column]
+      let ascii = stream_agents_cmark_gfm_extensions_get_table_alignments(self)[column]
       let scalar = UnicodeScalar(ascii)
       let character = Character(scalar)
       return .init(rawValue: character) ?? .none
@@ -291,12 +291,12 @@ extension UnsafeNode {
     _ markdown: String,
     body: (UnsafeNode) throws -> ResultType
   ) rethrows -> ResultType? {
-    stream_cmark_gfm_core_extensions_ensure_registered()
+    stream_agents_cmark_gfm_core_extensions_ensure_registered()
 
     // Create a Markdown parser and attach the GitHub syntax extensions
 
-    let parser = stream_cmark_parser_new(CMARK_OPT_DEFAULT)
-    defer { stream_cmark_parser_free(parser) }
+    let parser = stream_agents_cmark_parser_new(CMARK_OPT_DEFAULT)
+    defer { stream_agents_cmark_parser_free(parser) }
 
     let extensionNames: Set<String>
 
@@ -307,21 +307,21 @@ extension UnsafeNode {
     }
 
     for extensionName in extensionNames {
-      guard let syntaxExtension = stream_cmark_find_syntax_extension(extensionName) else {
+      guard let syntaxExtension = stream_agents_cmark_find_syntax_extension(extensionName) else {
         continue
       }
-      stream_cmark_parser_attach_syntax_extension(parser, syntaxExtension)
+      stream_agents_cmark_parser_attach_syntax_extension(parser, syntaxExtension)
     }
 
     // Parse the Markdown document
 
-    stream_cmark_parser_feed(parser, markdown, markdown.utf8.count)
+    stream_agents_cmark_parser_feed(parser, markdown, markdown.utf8.count)
 
-    guard let document = stream_cmark_parser_finish(parser) else {
+    guard let document = stream_agents_cmark_parser_finish(parser) else {
       return nil
     }
 
-    defer { stream_cmark_node_free(document) }
+    defer { stream_agents_cmark_node_free(document) }
     return try body(document)
   }
 
@@ -329,159 +329,159 @@ extension UnsafeNode {
     _ blocks: [BlockNode],
     body: (UnsafeNode) throws -> ResultType
   ) rethrows -> ResultType? {
-    stream_cmark_gfm_core_extensions_ensure_registered()
-    guard let document = stream_cmark_node_new(CMARK_NODE_DOCUMENT) else { return nil }
-    blocks.compactMap(UnsafeNode.make).forEach { stream_cmark_node_append_child(document, $0) }
+    stream_agents_cmark_gfm_core_extensions_ensure_registered()
+    guard let document = stream_agents_cmark_node_new(CMARK_NODE_DOCUMENT) else { return nil }
+    blocks.compactMap(UnsafeNode.make).forEach { stream_agents_cmark_node_append_child(document, $0) }
 
-    defer { stream_cmark_node_free(document) }
+    defer { stream_agents_cmark_node_free(document) }
     return try body(document)
   }
 
   fileprivate static func make(_ block: BlockNode) -> UnsafeNode? {
     switch block {
     case .blockquote(let children):
-      guard let node = stream_cmark_node_new(CMARK_NODE_BLOCK_QUOTE) else { return nil }
-      children.compactMap(UnsafeNode.make).forEach { stream_cmark_node_append_child(node, $0) }
+      guard let node = stream_agents_cmark_node_new(CMARK_NODE_BLOCK_QUOTE) else { return nil }
+      children.compactMap(UnsafeNode.make).forEach { stream_agents_cmark_node_append_child(node, $0) }
       return node
     case .bulletedList(let isTight, let items):
-      guard let node = stream_cmark_node_new(CMARK_NODE_LIST) else { return nil }
-      stream_cmark_node_set_list_type(node, CMARK_BULLET_LIST)
-      stream_cmark_node_set_list_tight(node, isTight ? 1 : 0)
-      items.compactMap(UnsafeNode.make).forEach { stream_cmark_node_append_child(node, $0) }
+      guard let node = stream_agents_cmark_node_new(CMARK_NODE_LIST) else { return nil }
+      stream_agents_cmark_node_set_list_type(node, CMARK_BULLET_LIST)
+      stream_agents_cmark_node_set_list_tight(node, isTight ? 1 : 0)
+      items.compactMap(UnsafeNode.make).forEach { stream_agents_cmark_node_append_child(node, $0) }
       return node
     case .numberedList(let isTight, let start, let items):
-      guard let node = stream_cmark_node_new(CMARK_NODE_LIST) else { return nil }
-      stream_cmark_node_set_list_type(node, CMARK_ORDERED_LIST)
-      stream_cmark_node_set_list_tight(node, isTight ? 1 : 0)
-      stream_cmark_node_set_list_start(node, Int32(start))
-      items.compactMap(UnsafeNode.make).forEach { stream_cmark_node_append_child(node, $0) }
+      guard let node = stream_agents_cmark_node_new(CMARK_NODE_LIST) else { return nil }
+      stream_agents_cmark_node_set_list_type(node, CMARK_ORDERED_LIST)
+      stream_agents_cmark_node_set_list_tight(node, isTight ? 1 : 0)
+      stream_agents_cmark_node_set_list_start(node, Int32(start))
+      items.compactMap(UnsafeNode.make).forEach { stream_agents_cmark_node_append_child(node, $0) }
       return node
     case .taskList(let isTight, let items):
-      guard let node = stream_cmark_node_new(CMARK_NODE_LIST) else { return nil }
-      stream_cmark_node_set_list_type(node, CMARK_BULLET_LIST)
-      stream_cmark_node_set_list_tight(node, isTight ? 1 : 0)
-      items.compactMap(UnsafeNode.make).forEach { stream_cmark_node_append_child(node, $0) }
+      guard let node = stream_agents_cmark_node_new(CMARK_NODE_LIST) else { return nil }
+      stream_agents_cmark_node_set_list_type(node, CMARK_BULLET_LIST)
+      stream_agents_cmark_node_set_list_tight(node, isTight ? 1 : 0)
+      items.compactMap(UnsafeNode.make).forEach { stream_agents_cmark_node_append_child(node, $0) }
       return node
     case .codeBlock(let fenceInfo, let content):
-      guard let node = stream_cmark_node_new(CMARK_NODE_CODE_BLOCK) else { return nil }
+      guard let node = stream_agents_cmark_node_new(CMARK_NODE_CODE_BLOCK) else { return nil }
       if let fenceInfo {
-        stream_cmark_node_set_fence_info(node, fenceInfo)
+        stream_agents_cmark_node_set_fence_info(node, fenceInfo)
       }
-      stream_cmark_node_set_literal(node, content)
+      stream_agents_cmark_node_set_literal(node, content)
       return node
     case .htmlBlock(let content):
-      guard let node = stream_cmark_node_new(CMARK_NODE_HTML_BLOCK) else { return nil }
-      stream_cmark_node_set_literal(node, content)
+      guard let node = stream_agents_cmark_node_new(CMARK_NODE_HTML_BLOCK) else { return nil }
+      stream_agents_cmark_node_set_literal(node, content)
       return node
     case .paragraph(let content):
-      guard let node = stream_cmark_node_new(CMARK_NODE_PARAGRAPH) else { return nil }
-      content.compactMap(UnsafeNode.make).forEach { stream_cmark_node_append_child(node, $0) }
+      guard let node = stream_agents_cmark_node_new(CMARK_NODE_PARAGRAPH) else { return nil }
+      content.compactMap(UnsafeNode.make).forEach { stream_agents_cmark_node_append_child(node, $0) }
       return node
     case .heading(let level, let content):
-      guard let node = stream_cmark_node_new(CMARK_NODE_HEADING) else { return nil }
-      stream_cmark_node_set_heading_level(node, Int32(level))
-      content.compactMap(UnsafeNode.make).forEach { stream_cmark_node_append_child(node, $0) }
+      guard let node = stream_agents_cmark_node_new(CMARK_NODE_HEADING) else { return nil }
+      stream_agents_cmark_node_set_heading_level(node, Int32(level))
+      content.compactMap(UnsafeNode.make).forEach { stream_agents_cmark_node_append_child(node, $0) }
       return node
     case .table(let columnAlignments, let rows):
-      guard let table = stream_cmark_find_syntax_extension("table"),
-        let node = stream_cmark_node_new_with_ext(stream_CMARK_NODE_TABLE, table)
+      guard let table = stream_agents_cmark_find_syntax_extension("table"),
+        let node = stream_agents_cmark_node_new_with_ext(stream_agents_CMARK_NODE_TABLE, table)
       else {
         return nil
       }
-      stream_cmark_gfm_extensions_set_table_columns(node, UInt16(columnAlignments.count))
+      stream_agents_cmark_gfm_extensions_set_table_columns(node, UInt16(columnAlignments.count))
       var alignments = columnAlignments.map { $0.rawValue.asciiValue! }
-      stream_cmark_gfm_extensions_set_table_alignments(node, UInt16(columnAlignments.count), &alignments)
-      rows.compactMap(UnsafeNode.make).forEach { stream_cmark_node_append_child(node, $0) }
-      if let header = stream_cmark_node_first_child(node) {
-        stream_cmark_gfm_extensions_set_table_row_is_header(header, 1)
+      stream_agents_cmark_gfm_extensions_set_table_alignments(node, UInt16(columnAlignments.count), &alignments)
+      rows.compactMap(UnsafeNode.make).forEach { stream_agents_cmark_node_append_child(node, $0) }
+      if let header = stream_agents_cmark_node_first_child(node) {
+        stream_agents_cmark_gfm_extensions_set_table_row_is_header(header, 1)
       }
       return node
     case .thematicBreak:
-      guard let node = stream_cmark_node_new(CMARK_NODE_THEMATIC_BREAK) else { return nil }
+      guard let node = stream_agents_cmark_node_new(CMARK_NODE_THEMATIC_BREAK) else { return nil }
       return node
     }
   }
 
   fileprivate static func make(_ item: RawListItem) -> UnsafeNode? {
-    guard let node = stream_cmark_node_new(CMARK_NODE_ITEM) else { return nil }
-    item.children.compactMap(UnsafeNode.make).forEach { stream_cmark_node_append_child(node, $0) }
+    guard let node = stream_agents_cmark_node_new(CMARK_NODE_ITEM) else { return nil }
+    item.children.compactMap(UnsafeNode.make).forEach { stream_agents_cmark_node_append_child(node, $0) }
     return node
   }
 
   fileprivate static func make(_ item: RawTaskListItem) -> UnsafeNode? {
-    guard let tasklist = stream_cmark_find_syntax_extension("tasklist"),
-      let node = stream_cmark_node_new_with_ext(CMARK_NODE_ITEM, tasklist)
+    guard let tasklist = stream_agents_cmark_find_syntax_extension("tasklist"),
+      let node = stream_agents_cmark_node_new_with_ext(CMARK_NODE_ITEM, tasklist)
     else {
       return nil
     }
-    stream_cmark_gfm_extensions_set_tasklist_item_checked(node, item.isCompleted)
-    item.children.compactMap(UnsafeNode.make).forEach { stream_cmark_node_append_child(node, $0) }
+    stream_agents_cmark_gfm_extensions_set_tasklist_item_checked(node, item.isCompleted)
+    item.children.compactMap(UnsafeNode.make).forEach { stream_agents_cmark_node_append_child(node, $0) }
     return node
   }
 
   fileprivate static func make(_ tableRow: RawTableRow) -> UnsafeNode? {
-    guard let table = stream_cmark_find_syntax_extension("table"),
-      let node = stream_cmark_node_new_with_ext(stream_CMARK_NODE_TABLE_ROW, table)
+    guard let table = stream_agents_cmark_find_syntax_extension("table"),
+      let node = stream_agents_cmark_node_new_with_ext(stream_agents_CMARK_NODE_TABLE_ROW, table)
     else {
       return nil
     }
-    tableRow.cells.compactMap(UnsafeNode.make).forEach { stream_cmark_node_append_child(node, $0) }
+    tableRow.cells.compactMap(UnsafeNode.make).forEach { stream_agents_cmark_node_append_child(node, $0) }
     return node
   }
 
   fileprivate static func make(_ tableCell: RawTableCell) -> UnsafeNode? {
-    guard let table = stream_cmark_find_syntax_extension("table"),
-      let node = stream_cmark_node_new_with_ext(stream_CMARK_NODE_TABLE_CELL, table)
+    guard let table = stream_agents_cmark_find_syntax_extension("table"),
+      let node = stream_agents_cmark_node_new_with_ext(stream_agents_CMARK_NODE_TABLE_CELL, table)
     else {
       return nil
     }
-    tableCell.content.compactMap(UnsafeNode.make).forEach { stream_cmark_node_append_child(node, $0) }
+    tableCell.content.compactMap(UnsafeNode.make).forEach { stream_agents_cmark_node_append_child(node, $0) }
     return node
   }
 
   fileprivate static func make(_ inline: InlineNode) -> UnsafeNode? {
     switch inline {
     case .text(let content):
-      guard let node = stream_cmark_node_new(CMARK_NODE_TEXT) else { return nil }
-      stream_cmark_node_set_literal(node, content)
+      guard let node = stream_agents_cmark_node_new(CMARK_NODE_TEXT) else { return nil }
+      stream_agents_cmark_node_set_literal(node, content)
       return node
     case .softBreak:
-      return stream_cmark_node_new(CMARK_NODE_SOFTBREAK)
+      return stream_agents_cmark_node_new(CMARK_NODE_SOFTBREAK)
     case .lineBreak:
-      return stream_cmark_node_new(CMARK_NODE_LINEBREAK)
+      return stream_agents_cmark_node_new(CMARK_NODE_LINEBREAK)
     case .code(let content):
-      guard let node = stream_cmark_node_new(CMARK_NODE_CODE) else { return nil }
-      stream_cmark_node_set_literal(node, content)
+      guard let node = stream_agents_cmark_node_new(CMARK_NODE_CODE) else { return nil }
+      stream_agents_cmark_node_set_literal(node, content)
       return node
     case .html(let content):
-      guard let node = stream_cmark_node_new(CMARK_NODE_HTML_INLINE) else { return nil }
-      stream_cmark_node_set_literal(node, content)
+      guard let node = stream_agents_cmark_node_new(CMARK_NODE_HTML_INLINE) else { return nil }
+      stream_agents_cmark_node_set_literal(node, content)
       return node
     case .emphasis(let children):
-      guard let node = stream_cmark_node_new(CMARK_NODE_EMPH) else { return nil }
-      children.compactMap(UnsafeNode.make).forEach { stream_cmark_node_append_child(node, $0) }
+      guard let node = stream_agents_cmark_node_new(CMARK_NODE_EMPH) else { return nil }
+      children.compactMap(UnsafeNode.make).forEach { stream_agents_cmark_node_append_child(node, $0) }
       return node
     case .strong(let children):
-      guard let node = stream_cmark_node_new(CMARK_NODE_STRONG) else { return nil }
-      children.compactMap(UnsafeNode.make).forEach { stream_cmark_node_append_child(node, $0) }
+      guard let node = stream_agents_cmark_node_new(CMARK_NODE_STRONG) else { return nil }
+      children.compactMap(UnsafeNode.make).forEach { stream_agents_cmark_node_append_child(node, $0) }
       return node
     case .strikethrough(let children):
-      guard let strikethrough = stream_cmark_find_syntax_extension("strikethrough"),
-        let node = stream_cmark_node_new_with_ext(stream_CMARK_NODE_STRIKETHROUGH, strikethrough)
+      guard let strikethrough = stream_agents_cmark_find_syntax_extension("strikethrough"),
+        let node = stream_agents_cmark_node_new_with_ext(stream_agents_CMARK_NODE_STRIKETHROUGH, strikethrough)
       else {
         return nil
       }
-      children.compactMap(UnsafeNode.make).forEach { stream_cmark_node_append_child(node, $0) }
+      children.compactMap(UnsafeNode.make).forEach { stream_agents_cmark_node_append_child(node, $0) }
       return node
     case .link(let destination, let children):
-      guard let node = stream_cmark_node_new(CMARK_NODE_LINK) else { return nil }
-      stream_cmark_node_set_url(node, destination)
-      children.compactMap(UnsafeNode.make).forEach { stream_cmark_node_append_child(node, $0) }
+      guard let node = stream_agents_cmark_node_new(CMARK_NODE_LINK) else { return nil }
+      stream_agents_cmark_node_set_url(node, destination)
+      children.compactMap(UnsafeNode.make).forEach { stream_agents_cmark_node_append_child(node, $0) }
       return node
     case .image(let source, let children):
-      guard let node = stream_cmark_node_new(CMARK_NODE_IMAGE) else { return nil }
-      stream_cmark_node_set_url(node, source)
-      children.compactMap(UnsafeNode.make).forEach { stream_cmark_node_append_child(node, $0) }
+      guard let node = stream_agents_cmark_node_new(CMARK_NODE_IMAGE) else { return nil }
+      stream_agents_cmark_node_set_url(node, source)
+      children.compactMap(UnsafeNode.make).forEach { stream_agents_cmark_node_append_child(node, $0) }
       return node
     }
   }
@@ -534,7 +534,7 @@ private struct UnsafeNodeSequence: Sequence {
 
     mutating func next() -> UnsafeNode? {
       guard let node else { return nil }
-      defer { self.node = stream_cmark_node_next(node) }
+      defer { self.node = stream_agents_cmark_node_next(node) }
       return node
     }
   }

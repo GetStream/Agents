@@ -53,7 +53,7 @@ enum cmark_node__internal_flags {
   CMARK_NODE__LAST_LINE_BLANK = (1 << 1),
   CMARK_NODE__LAST_LINE_CHECKED = (1 << 2),
 
-  // Extensions can register custom flags by calling `stream_cmark_register_node_flag`.
+  // Extensions can register custom flags by calling `stream_agents_cmark_register_node_flag`.
   // This is the starting value for the custom flags.
   CMARK_NODE__REGISTER_FIRST = (1 << 3),
 };
@@ -83,7 +83,7 @@ struct cmark_node {
   cmark_syntax_extension *extension;
 
   /**
-   * Used during stream_cmark_render() to cache the most recent non-NULL
+   * Used during stream_agents_cmark_render() to cache the most recent non-NULL
    * extension, if you go up the parent chain like this:
    *
    * node->parent->...parent->extension
@@ -117,7 +117,7 @@ struct cmark_node {
  * which will store the flag value.
  */
 CMARK_GFM_EXPORT
-void stream_cmark_register_node_flag(cmark_node_internal_flags *flags);
+void stream_agents_cmark_register_node_flag(cmark_node_internal_flags *flags);
 
 /**
  * DEPRECATED.
@@ -128,12 +128,12 @@ void stream_cmark_register_node_flag(cmark_node_internal_flags *flags);
  * library. It is now a no-op.
  */
 CMARK_GFM_EXPORT
-void stream_cmark_init_standard_node_flags(void);
+void stream_agents_cmark_init_standard_node_flags(void);
 
 static CMARK_INLINE cmark_mem *cmark_node_mem(cmark_node *node) {
   return node->content.mem;
 }
-CMARK_GFM_EXPORT int stream_cmark_node_check(cmark_node *node, FILE *out);
+CMARK_GFM_EXPORT int stream_agents_cmark_node_check(cmark_node *node, FILE *out);
 
 static CMARK_INLINE bool CMARK_NODE_TYPE_BLOCK_P(cmark_node_type node_type) {
 	return (node_type & CMARK_NODE_TYPE_MASK) == CMARK_NODE_TYPE_BLOCK;
@@ -151,14 +151,14 @@ static CMARK_INLINE bool CMARK_NODE_INLINE_P(cmark_node *node) {
 	return node != NULL && CMARK_NODE_TYPE_INLINE_P((cmark_node_type) node->type);
 }
 
-CMARK_GFM_EXPORT bool stream_cmark_node_can_contain_type(cmark_node *node, cmark_node_type child_type);
+CMARK_GFM_EXPORT bool stream_agents_cmark_node_can_contain_type(cmark_node *node, cmark_node_type child_type);
 
 /**
  * Enable (or disable) extra safety checks. These extra checks cause
  * extra performance overhead (in some cases quadratic), so they are only
  * intended to be used during testing.
  */
-CMARK_GFM_EXPORT void stream_cmark_enable_safety_checks(bool enable);
+CMARK_GFM_EXPORT void stream_agents_cmark_enable_safety_checks(bool enable);
 
 #ifdef __cplusplus
 }

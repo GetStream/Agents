@@ -35,7 +35,7 @@ static const unsigned char *S_lookup_entity(const unsigned char *s, int len) {
   return S_lookup(CMARK_NUM_ENTITIES / 2, 0, CMARK_NUM_ENTITIES - 1, s, len);
 }
 
-bufsize_t stream_houdini_unescape_ent(cmark_strbuf *ob, const uint8_t *src,
+bufsize_t stream_agents_houdini_unescape_ent(cmark_strbuf *ob, const uint8_t *src,
                                bufsize_t size) {
   bufsize_t i = 0;
 
@@ -76,7 +76,7 @@ bufsize_t stream_houdini_unescape_ent(cmark_strbuf *ob, const uint8_t *src,
           codepoint >= 0x110000) {
         codepoint = 0xFFFD;
       }
-      stream_cmark_utf8proc_encode_char(codepoint, ob);
+      stream_agents_cmark_utf8proc_encode_char(codepoint, ob);
       return i + 1;
     }
   }
@@ -93,7 +93,7 @@ bufsize_t stream_houdini_unescape_ent(cmark_strbuf *ob, const uint8_t *src,
         const unsigned char *entity = S_lookup_entity(src, i);
 
         if (entity != NULL) {
-          stream_cmark_strbuf_puts(ob, (const char *)entity);
+          stream_agents_cmark_strbuf_puts(ob, (const char *)entity);
           return i + 1;
         }
 
@@ -105,7 +105,7 @@ bufsize_t stream_houdini_unescape_ent(cmark_strbuf *ob, const uint8_t *src,
   return 0;
 }
 
-int stream_houdini_unescape_html(cmark_strbuf *ob, const uint8_t *src,
+int stream_agents_houdini_unescape_html(cmark_strbuf *ob, const uint8_t *src,
                           bufsize_t size) {
   bufsize_t i = 0, org, ent;
 
@@ -119,10 +119,10 @@ int stream_houdini_unescape_html(cmark_strbuf *ob, const uint8_t *src,
         if (i >= size)
           return 0;
 
-        stream_cmark_strbuf_grow(ob, HOUDINI_UNESCAPED_SIZE(size));
+        stream_agents_cmark_strbuf_grow(ob, HOUDINI_UNESCAPED_SIZE(size));
       }
 
-      stream_cmark_strbuf_put(ob, src + org, i - org);
+      stream_agents_cmark_strbuf_put(ob, src + org, i - org);
     }
 
     /* escaping */
@@ -131,19 +131,19 @@ int stream_houdini_unescape_html(cmark_strbuf *ob, const uint8_t *src,
 
     i++;
 
-    ent = stream_houdini_unescape_ent(ob, src + i, size - i);
+    ent = stream_agents_houdini_unescape_ent(ob, src + i, size - i);
     i += ent;
 
     /* not really an entity */
     if (ent == 0)
-      stream_cmark_strbuf_putc(ob, '&');
+      stream_agents_cmark_strbuf_putc(ob, '&');
   }
 
   return 1;
 }
 
-void stream_houdini_unescape_html_f(cmark_strbuf *ob, const uint8_t *src,
+void stream_agents_houdini_unescape_html_f(cmark_strbuf *ob, const uint8_t *src,
                              bufsize_t size) {
-  if (!stream_houdini_unescape_html(ob, src, size))
-    stream_cmark_strbuf_put(ob, src, size);
+  if (!stream_agents_houdini_unescape_html(ob, src, size))
+    stream_agents_cmark_strbuf_put(ob, src, size);
 }

@@ -19,13 +19,13 @@ struct cmark_plugin {
 };
 
 cmark_llist *
-stream_cmark_plugin_steal_syntax_extensions(cmark_plugin *plugin);
+stream_agents_cmark_plugin_steal_syntax_extensions(cmark_plugin *plugin);
 
 cmark_plugin *
-stream_cmark_plugin_new(void);
+stream_agents_cmark_plugin_new(void);
 
 void
-stream_cmark_plugin_free(cmark_plugin *plugin);
+stream_agents_cmark_plugin_free(cmark_plugin *plugin);
 
 #ifdef __cplusplus
 }

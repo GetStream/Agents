@@ -15,10 +15,10 @@ static void reference_free(cmark_map *map, cmark_map_entry *_ref) {
   }
 }
 
-void stream_cmark_reference_create(cmark_map *map, cmark_chunk *label,
+void stream_agents_cmark_reference_create(cmark_map *map, cmark_chunk *label,
                             cmark_chunk *url, cmark_chunk *title) {
   cmark_reference *ref;
-  unsigned char *reflabel = stream_normalize_map_label(map->mem, label);
+  unsigned char *reflabel = stream_agents_normalize_map_label(map->mem, label);
 
   /* empty reference name, or composed from only whitespace */
   if (reflabel == NULL)
@@ -28,8 +28,8 @@ void stream_cmark_reference_create(cmark_map *map, cmark_chunk *label,
 
   ref = (cmark_reference *)map->mem->calloc(1, sizeof(*ref));
   ref->entry.label = reflabel;
-  ref->url = stream_cmark_clean_url(map->mem, url);
-  ref->title = stream_cmark_clean_title(map->mem, title);
+  ref->url = stream_agents_cmark_clean_url(map->mem, url);
+  ref->title = stream_agents_cmark_clean_title(map->mem, title);
   ref->entry.age = map->size;
   ref->entry.next = map->refs;
   ref->entry.size = ref->url.len + ref->title.len;
@@ -38,6 +38,6 @@ void stream_cmark_reference_create(cmark_map *map, cmark_chunk *label,
   map->size++;
 }
 
-cmark_map *stream_cmark_reference_map_new(cmark_mem *mem) {
-  return stream_cmark_map_new(mem, reference_free);
+cmark_map *stream_agents_cmark_reference_map_new(cmark_mem *mem) {
+  return stream_agents_cmark_map_new(mem, reference_free);
 }

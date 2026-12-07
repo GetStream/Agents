@@ -86,7 +86,7 @@ static CMARK_INLINE cmark_node *make_literal(subject *subj, cmark_node_type t,
                                              int start_column, int end_column,
                                              cmark_chunk s) {
   cmark_node *e = (cmark_node *)subj->mem->calloc(1, sizeof(*e));
-  stream_cmark_strbuf_init(subj->mem, &e->content, 0);
+  stream_agents_cmark_strbuf_init(subj->mem, &e->content, 0);
   e->type = (uint16_t)t;
   e->as.literal = s;
   e->start_line = e->end_line = subj->line;
@@ -99,7 +99,7 @@ static CMARK_INLINE cmark_node *make_literal(subject *subj, cmark_node_type t,
 // Create an inline with no value.
 static CMARK_INLINE cmark_node *make_simple(cmark_mem *mem, cmark_node_type t) {
   cmark_node *e = (cmark_node *)mem->calloc(1, sizeof(*e));
-  stream_cmark_strbuf_init(mem, &e->content, 0);
+  stream_agents_cmark_strbuf_init(mem, &e->content, 0);
   e->type = (uint16_t)t;
   return e;
 }
@@ -110,14 +110,14 @@ static cmark_node *make_str_with_entities(subject *subj,
                                           cmark_chunk *content) {
   cmark_strbuf unescaped = CMARK_BUF_INIT(subj->mem);
 
-  if (stream_houdini_unescape_html(&unescaped, content->data, content->len)) {
+  if (stream_agents_houdini_unescape_html(&unescaped, content->data, content->len)) {
     return make_str(subj, start_column, end_column, cmark_chunk_buf_detach(&unescaped));
   } else {
     return make_str(subj, start_column, end_column, *content);
   }
 }
 
-// Like stream_cmark_node_append_child but without costly sanity checks.
+// Like stream_agents_cmark_node_append_child but without costly sanity checks.
 // Assumes that child was newly created.
 static void append_child(cmark_node *node, cmark_node *child) {
   cmark_node *old_last_child = node->last_child;
@@ -163,9 +163,9 @@ static cmark_chunk cmark_clean_autolink(cmark_mem *mem, cmark_chunk *url,
   }
 
   if (is_email)
-    stream_cmark_strbuf_puts(&buf, "mailto:");
+    stream_agents_cmark_strbuf_puts(&buf, "mailto:");
 
-  stream_houdini_unescape_html_f(&buf, url->data, url->len);
+  stream_agents_houdini_unescape_html_f(&buf, url->data, url->len);
   return cmark_chunk_buf_detach(&buf);
 }
 
@@ -377,10 +377,10 @@ static void S_normalize_code(cmark_strbuf *s) {
   // begins and ends with space?
   if (contains_nonspace &&
       s->ptr[0] == ' ' && s->ptr[w - 1] == ' ') {
-    stream_cmark_strbuf_drop(s, 1);
-    stream_cmark_strbuf_truncate(s, w - 2);
+    stream_agents_cmark_strbuf_drop(s, 1);
+    stream_agents_cmark_strbuf_truncate(s, w - 2);
   } else {
-    stream_cmark_strbuf_truncate(s, w);
+    stream_agents_cmark_strbuf_truncate(s, w);
   }
 
 }
@@ -399,7 +399,7 @@ static cmark_node *handle_backticks(subject *subj, int options) {
   } else {
     cmark_strbuf buf = CMARK_BUF_INIT(subj->mem);
 
-    stream_cmark_strbuf_set(&buf, subj->input.data + startpos,
+    stream_agents_cmark_strbuf_set(&buf, subj->input.data + startpos,
                      endpos - startpos - openticks.len);
     S_normalize_code(&buf);
 
@@ -429,7 +429,7 @@ static int scan_delims(subject *subj, unsigned char c, bool *can_open,
     while ((peek_at(subj, before_char_pos) >> 6 == 2 || SKIP_CHARS[peek_at(subj, before_char_pos)]) && before_char_pos > 0) {
       before_char_pos -= 1;
     }
-    len = stream_cmark_utf8proc_iterate(subj->input.data + before_char_pos,
+    len = stream_agents_cmark_utf8proc_iterate(subj->input.data + before_char_pos,
                                  subj->pos - before_char_pos, &before_char);
     if (len == -1 || (before_char < 256 && SKIP_CHARS[(unsigned char) before_char])) {
       before_char = 10;
@@ -453,26 +453,26 @@ static int scan_delims(subject *subj, unsigned char c, bool *can_open,
     while (SKIP_CHARS[peek_at(subj, after_char_pos)] && after_char_pos < subj->input.len) {
       after_char_pos += 1;
     }
-    len = stream_cmark_utf8proc_iterate(subj->input.data + after_char_pos,
+    len = stream_agents_cmark_utf8proc_iterate(subj->input.data + after_char_pos,
                                  subj->input.len - after_char_pos, &after_char);
     if (len == -1 || (after_char < 256 && SKIP_CHARS[(unsigned char) after_char])) {
     after_char = 10;
   }
   }
 
-  left_flanking = numdelims > 0 && !stream_cmark_utf8proc_is_space(after_char) &&
-                  (!stream_cmark_utf8proc_is_punctuation(after_char) ||
-                   stream_cmark_utf8proc_is_space(before_char) ||
-                   stream_cmark_utf8proc_is_punctuation(before_char));
-  right_flanking = numdelims > 0 && !stream_cmark_utf8proc_is_space(before_char) &&
-                   (!stream_cmark_utf8proc_is_punctuation(before_char) ||
-                    stream_cmark_utf8proc_is_space(after_char) ||
-                    stream_cmark_utf8proc_is_punctuation(after_char));
+  left_flanking = numdelims > 0 && !stream_agents_cmark_utf8proc_is_space(after_char) &&
+                  (!stream_agents_cmark_utf8proc_is_punctuation(after_char) ||
+                   stream_agents_cmark_utf8proc_is_space(before_char) ||
+                   stream_agents_cmark_utf8proc_is_punctuation(before_char));
+  right_flanking = numdelims > 0 && !stream_agents_cmark_utf8proc_is_space(before_char) &&
+                   (!stream_agents_cmark_utf8proc_is_punctuation(before_char) ||
+                    stream_agents_cmark_utf8proc_is_space(after_char) ||
+                    stream_agents_cmark_utf8proc_is_punctuation(after_char));
   if (c == '_') {
     *can_open = left_flanking &&
-                (!right_flanking || stream_cmark_utf8proc_is_punctuation(before_char));
+                (!right_flanking || stream_agents_cmark_utf8proc_is_punctuation(before_char));
     *can_close = right_flanking &&
-                 (!left_flanking || stream_cmark_utf8proc_is_punctuation(after_char));
+                 (!left_flanking || stream_agents_cmark_utf8proc_is_punctuation(after_char));
   } else if (c == '\'' || c == '"') {
     *can_open = left_flanking && !right_flanking &&
 	         before_char != ']' && before_char != ')';
@@ -625,11 +625,11 @@ static cmark_node *handle_hyphen(subject *subj, bool smart) {
   }
 
   for (i = em_count; i > 0; i--) {
-    stream_cmark_strbuf_puts(&buf, EMDASH);
+    stream_agents_cmark_strbuf_puts(&buf, EMDASH);
   }
 
   for (i = en_count; i > 0; i--) {
-    stream_cmark_strbuf_puts(&buf, ENDASH);
+    stream_agents_cmark_strbuf_puts(&buf, ENDASH);
   }
 
   return make_str(subj, startpos, subj->pos - 1, cmark_chunk_buf_detach(&buf));
@@ -803,11 +803,11 @@ static delimiter *S_insert_emph(subject *subj, delimiter *opener,
   tmp = opener_inl->next;
   while (tmp && tmp != closer_inl) {
     tmpnext = tmp->next;
-    stream_cmark_node_unlink(tmp);
+    stream_agents_cmark_node_unlink(tmp);
     append_child(emph, tmp);
     tmp = tmpnext;
   }
-  stream_cmark_node_insert_after(opener_inl, emph);
+  stream_agents_cmark_node_insert_after(opener_inl, emph);
 
   emph->start_line = opener_inl->start_line;
   emph->end_line = closer_inl->end_line;
@@ -816,14 +816,14 @@ static delimiter *S_insert_emph(subject *subj, delimiter *opener,
 
   // if opener has 0 characters, remove it and its associated inline
   if (opener_num_chars == 0) {
-    stream_cmark_node_free(opener_inl);
+    stream_agents_cmark_node_free(opener_inl);
     remove_delimiter(subj, opener);
   }
 
   // if closer has 0 characters, remove it and its associated inline
   if (closer_num_chars == 0) {
     // remove empty closer inline
-    stream_cmark_node_free(closer_inl);
+    stream_agents_cmark_node_free(closer_inl);
     // remove closer from list
     tmp_delim = closer->next;
     remove_delimiter(subj, closer);
@@ -837,7 +837,7 @@ static delimiter *S_insert_emph(subject *subj, delimiter *opener,
 static cmark_node *handle_backslash(cmark_parser *parser, subject *subj) {
   advance(subj);
   unsigned char nextchar = peek_char(subj);
-  if ((parser->backslash_ispunct ? parser->backslash_ispunct : stream_cmark_ispunct)(nextchar)) {
+  if ((parser->backslash_ispunct ? parser->backslash_ispunct : stream_agents_cmark_ispunct)(nextchar)) {
     // only ascii symbols and newline can be escaped
     advance(subj);
     return make_str(subj, subj->pos - 2, subj->pos - 1, cmark_chunk_dup(&subj->input, subj->pos - 1, 1));
@@ -856,7 +856,7 @@ static cmark_node *handle_entity(subject *subj) {
 
   advance(subj);
 
-  len = stream_houdini_unescape_ent(&ent, subj->input.data + subj->pos,
+  len = stream_agents_houdini_unescape_ent(&ent, subj->input.data + subj->pos,
                              subj->input.len - subj->pos);
 
   if (len == 0)
@@ -868,7 +868,7 @@ static cmark_node *handle_entity(subject *subj) {
 
 // Clean a URL: remove surrounding whitespace, and remove \ that escape
 // punctuation.
-cmark_chunk stream_cmark_clean_url(cmark_mem *mem, cmark_chunk *url) {
+cmark_chunk stream_agents_cmark_clean_url(cmark_mem *mem, cmark_chunk *url) {
   cmark_strbuf buf = CMARK_BUF_INIT(mem);
 
   cmark_chunk_trim(url);
@@ -878,13 +878,13 @@ cmark_chunk stream_cmark_clean_url(cmark_mem *mem, cmark_chunk *url) {
     return result;
   }
 
-  stream_houdini_unescape_html_f(&buf, url->data, url->len);
+  stream_agents_houdini_unescape_html_f(&buf, url->data, url->len);
 
-  stream_cmark_strbuf_unescape(&buf);
+  stream_agents_cmark_strbuf_unescape(&buf);
   return cmark_chunk_buf_detach(&buf);
 }
 
-cmark_chunk stream_cmark_clean_title(cmark_mem *mem, cmark_chunk *title) {
+cmark_chunk stream_agents_cmark_clean_title(cmark_mem *mem, cmark_chunk *title) {
   cmark_strbuf buf = CMARK_BUF_INIT(mem);
   unsigned char first, last;
 
@@ -899,12 +899,12 @@ cmark_chunk stream_cmark_clean_title(cmark_mem *mem, cmark_chunk *title) {
   // remove surrounding quotes if any:
   if ((first == '\'' && last == '\'') || (first == '(' && last == ')') ||
       (first == '"' && last == '"')) {
-    stream_houdini_unescape_html_f(&buf, title->data + 1, title->len - 2);
+    stream_agents_houdini_unescape_html_f(&buf, title->data + 1, title->len - 2);
   } else {
-    stream_houdini_unescape_html_f(&buf, title->data, title->len);
+    stream_agents_houdini_unescape_html_f(&buf, title->data, title->len);
   }
 
-  stream_cmark_strbuf_unescape(&buf);
+  stream_agents_cmark_strbuf_unescape(&buf);
   return cmark_chunk_buf_detach(&buf);
 }
 
@@ -1035,7 +1035,7 @@ static int link_label(subject *subj, cmark_chunk *raw_label) {
     if (c == '\\') {
       advance(subj);
       length++;
-      if (stream_cmark_ispunct(peek_char(subj))) {
+      if (stream_agents_cmark_ispunct(peek_char(subj))) {
         advance(subj);
         length++;
       }
@@ -1069,7 +1069,7 @@ static bufsize_t manual_scan_link_url_2(cmark_chunk *input, bufsize_t offset,
   while (i < input->len) {
     if (input->data[i] == '\\' &&
         i + 1 < input-> len &&
-        stream_cmark_ispunct(input->data[i+1]))
+        stream_agents_cmark_ispunct(input->data[i+1]))
       i += 2;
     else if (input->data[i] == '(') {
       ++nb_p;
@@ -1081,7 +1081,7 @@ static bufsize_t manual_scan_link_url_2(cmark_chunk *input, bufsize_t offset,
         break;
       --nb_p;
       ++i;
-    } else if (stream_cmark_isspace(input->data[i])) {
+    } else if (stream_agents_cmark_isspace(input->data[i])) {
       if (i == offset) {
         return -1;
       }
@@ -1191,8 +1191,8 @@ static cmark_node *handle_close_bracket(cmark_parser *parser, subject *subj) {
 
       title_chunk =
           cmark_chunk_dup(&subj->input, starttitle, endtitle - starttitle);
-      url = stream_cmark_clean_url(subj->mem, &url_chunk);
-      title = stream_cmark_clean_title(subj->mem, &title_chunk);
+      url = stream_agents_cmark_clean_url(subj->mem, &url_chunk);
+      title = stream_agents_cmark_clean_title(subj->mem, &title_chunk);
       cmark_chunk_free(subj->mem, &url_chunk);
       cmark_chunk_free(subj->mem, &title_chunk);
       goto match;
@@ -1221,7 +1221,7 @@ static cmark_node *handle_close_bracket(cmark_parser *parser, subject *subj) {
   }
 
   if (found_label) {
-    ref = (cmark_reference *)stream_cmark_map_lookup(subj->refmap, &raw_label);
+    ref = (cmark_reference *)stream_agents_cmark_map_lookup(subj->refmap, &raw_label);
     cmark_chunk_free(subj->mem, &raw_label);
   }
 
@@ -1263,11 +1263,11 @@ noMatch:
       fnref->start_line = current_node->start_line;
       fnref->start_column = current_node->start_column;
       // Don't copy the first character, which is '^'.
-      stream_cmark_strbuf_put(&fnref_buf, literal->data + 1, literal->len - 1);
+      stream_agents_cmark_strbuf_put(&fnref_buf, literal->data + 1, literal->len - 1);
       cmark_node *next_node = current_node->next;
       while (next_node && next_node->type == CMARK_NODE_TEXT) {
         current_node = next_node;
-        stream_cmark_strbuf_put(&fnref_buf, current_node->as.literal.data, current_node->as.literal.len);
+        stream_agents_cmark_strbuf_put(&fnref_buf, current_node->as.literal.data, current_node->as.literal.len);
         next_node = current_node->next;
       }
       fnref->end_line = current_node->end_line;
@@ -1276,7 +1276,7 @@ noMatch:
 
       // we then replace the opener with this new fnref node, the net effect
       // being replacing the opening '[' text node with a `^footnote-ref]` node.
-      stream_cmark_node_insert_before(opener->inl_text, fnref);
+      stream_agents_cmark_node_insert_before(opener->inl_text, fnref);
 
       process_emphasis(parser, subj, opener->position);
       // sometimes, the footnote reference text gets parsed into multiple nodes
@@ -1295,11 +1295,11 @@ noMatch:
       current_node = opener->inl_text->next;
       while(current_node) {
         next_node = current_node->next;
-        stream_cmark_node_free(current_node);
+        stream_agents_cmark_node_free(current_node);
         current_node = next_node;
       }
 
-      stream_cmark_node_free(opener->inl_text);
+      stream_agents_cmark_node_free(opener->inl_text);
 
       pop_bracket(subj);
       return NULL;
@@ -1317,18 +1317,18 @@ match:
   inl->start_line = inl->end_line = subj->line;
   inl->start_column = opener->inl_text->start_column;
   inl->end_column = subj->pos + subj->column_offset + subj->block_offset;
-  stream_cmark_node_insert_before(opener->inl_text, inl);
+  stream_agents_cmark_node_insert_before(opener->inl_text, inl);
   // Add link text:
   tmp = opener->inl_text->next;
   while (tmp) {
     tmpnext = tmp->next;
-    stream_cmark_node_unlink(tmp);
+    stream_agents_cmark_node_unlink(tmp);
     append_child(inl, tmp);
     tmp = tmpnext;
   }
 
   // Free the bracket [:
-  stream_cmark_node_free(opener->inl_text);
+  stream_agents_cmark_node_free(opener->inl_text);
 
   process_emphasis(parser, subj, opener->position);
   pop_bracket(subj);
@@ -1409,13 +1409,13 @@ static bufsize_t subject_find_special_char(subject *subj, int options) {
   return subj->input.len;
 }
 
-void stream_cmark_inlines_add_special_character(unsigned char c, bool emphasis) {
+void stream_agents_cmark_inlines_add_special_character(unsigned char c, bool emphasis) {
   SPECIAL_CHARS[c] = 1;
   if (emphasis)
     SKIP_CHARS[c] = 1;
 }
 
-void stream_cmark_inlines_remove_special_character(unsigned char c, bool emphasis) {
+void stream_agents_cmark_inlines_remove_special_character(unsigned char c, bool emphasis) {
   SPECIAL_CHARS[c] = 0;
   if (emphasis)
     SKIP_CHARS[c] = 0;
@@ -1522,7 +1522,7 @@ static int parse_inline(cmark_parser *parser, subject *subj, cmark_node *parent,
 }
 
 // Parse inlines from parent's string_content, adding as children of parent.
-void stream_cmark_parse_inlines(cmark_parser *parser,
+void stream_agents_cmark_parse_inlines(cmark_parser *parser,
                          cmark_node *parent,
                          cmark_map *refmap,
                          int options) {
@@ -1556,7 +1556,7 @@ static void spnl(subject *subj) {
 // Modify refmap if a reference is encountered.
 // Return 0 if no reference found, otherwise position of subject
 // after reference is parsed.
-bufsize_t stream_cmark_parse_reference_inline(cmark_mem *mem, cmark_chunk *input,
+bufsize_t stream_agents_cmark_parse_reference_inline(cmark_mem *mem, cmark_chunk *input,
                                        cmark_map *refmap) {
   subject subj;
 
@@ -1614,19 +1614,19 @@ bufsize_t stream_cmark_parse_reference_inline(cmark_mem *mem, cmark_chunk *input
     }
   }
   // insert reference into refmap
-  stream_cmark_reference_create(refmap, &lab, &url, &title);
+  stream_agents_cmark_reference_create(refmap, &lab, &url, &title);
   return subj.pos;
 }
 
-unsigned char stream_cmark_inline_parser_peek_char(cmark_inline_parser *parser) {
+unsigned char stream_agents_cmark_inline_parser_peek_char(cmark_inline_parser *parser) {
   return peek_char(parser);
 }
 
-unsigned char stream_cmark_inline_parser_peek_at(cmark_inline_parser *parser, bufsize_t pos) {
+unsigned char stream_agents_cmark_inline_parser_peek_at(cmark_inline_parser *parser, bufsize_t pos) {
   return peek_at(parser, pos);
 }
 
-int stream_cmark_inline_parser_is_eof(cmark_inline_parser *parser) {
+int stream_agents_cmark_inline_parser_is_eof(cmark_inline_parser *parser) {
   return is_eof(parser);
 }
 
@@ -1647,7 +1647,7 @@ my_strndup (const char *s, size_t n)
   return (char *) memcpy (result, s, len);
 }
 
-char *stream_cmark_inline_parser_take_while(cmark_inline_parser *parser, cmark_inline_predicate pred) {
+char *stream_agents_cmark_inline_parser_take_while(cmark_inline_parser *parser, cmark_inline_predicate pred) {
   unsigned char c;
   bufsize_t startpos = parser->pos;
   bufsize_t len = 0;
@@ -1660,7 +1660,7 @@ char *stream_cmark_inline_parser_take_while(cmark_inline_parser *parser, cmark_i
   return my_strndup((const char *) parser->input.data + startpos, len);
 }
 
-void stream_cmark_inline_parser_push_delimiter(cmark_inline_parser *parser,
+void stream_agents_cmark_inline_parser_push_delimiter(cmark_inline_parser *parser,
                                   unsigned char c,
                                   int can_open,
                                   int can_close,
@@ -1668,11 +1668,11 @@ void stream_cmark_inline_parser_push_delimiter(cmark_inline_parser *parser,
   push_delimiter(parser, c, can_open != 0, can_close != 0, inl_text);
 }
 
-void stream_cmark_inline_parser_remove_delimiter(cmark_inline_parser *parser, delimiter *delim) {
+void stream_agents_cmark_inline_parser_remove_delimiter(cmark_inline_parser *parser, delimiter *delim) {
   remove_delimiter(parser, delim);
 }
 
-int stream_cmark_inline_parser_scan_delimiters(cmark_inline_parser *parser,
+int stream_agents_cmark_inline_parser_scan_delimiters(cmark_inline_parser *parser,
                                   int max_delims,
                                   unsigned char c,
                                   int *left_flanking,
@@ -1694,7 +1694,7 @@ int stream_cmark_inline_parser_scan_delimiters(cmark_inline_parser *parser,
     while (peek_at(parser, before_char_pos) >> 6 == 2 && before_char_pos > 0) {
       before_char_pos -= 1;
     }
-    len = stream_cmark_utf8proc_iterate(parser->input.data + before_char_pos,
+    len = stream_agents_cmark_utf8proc_iterate(parser->input.data + before_char_pos,
                                  parser->pos - before_char_pos, &before_char);
     if (len == -1) {
       before_char = 10;
@@ -1706,46 +1706,46 @@ int stream_cmark_inline_parser_scan_delimiters(cmark_inline_parser *parser,
     advance(parser);
   }
 
-  len = stream_cmark_utf8proc_iterate(parser->input.data + parser->pos,
+  len = stream_agents_cmark_utf8proc_iterate(parser->input.data + parser->pos,
                                parser->input.len - parser->pos, &after_char);
   if (len == -1) {
     after_char = 10;
   }
 
-  *punct_before = stream_cmark_utf8proc_is_punctuation(before_char);
-  *punct_after = stream_cmark_utf8proc_is_punctuation(after_char);
-  space_before = stream_cmark_utf8proc_is_space(before_char) != 0;
-  space_after = stream_cmark_utf8proc_is_space(after_char) != 0;
+  *punct_before = stream_agents_cmark_utf8proc_is_punctuation(before_char);
+  *punct_after = stream_agents_cmark_utf8proc_is_punctuation(after_char);
+  space_before = stream_agents_cmark_utf8proc_is_space(before_char) != 0;
+  space_after = stream_agents_cmark_utf8proc_is_space(after_char) != 0;
 
-  *left_flanking = numdelims > 0 && !stream_cmark_utf8proc_is_space(after_char) &&
+  *left_flanking = numdelims > 0 && !stream_agents_cmark_utf8proc_is_space(after_char) &&
                   !(*punct_after && !space_before && !*punct_before);
-  *right_flanking = numdelims > 0 && !stream_cmark_utf8proc_is_space(before_char) &&
+  *right_flanking = numdelims > 0 && !stream_agents_cmark_utf8proc_is_space(before_char) &&
                   !(*punct_before && !space_after && !*punct_after);
 
   return numdelims;
 }
 
-void stream_cmark_inline_parser_advance_offset(cmark_inline_parser *parser) {
+void stream_agents_cmark_inline_parser_advance_offset(cmark_inline_parser *parser) {
   advance(parser);
 }
 
-int stream_cmark_inline_parser_get_offset(cmark_inline_parser *parser) {
+int stream_agents_cmark_inline_parser_get_offset(cmark_inline_parser *parser) {
   return parser->pos;
 }
 
-void stream_cmark_inline_parser_set_offset(cmark_inline_parser *parser, int offset) {
+void stream_agents_cmark_inline_parser_set_offset(cmark_inline_parser *parser, int offset) {
   parser->pos = offset;
 }
 
-int stream_cmark_inline_parser_get_column(cmark_inline_parser *parser) {
+int stream_agents_cmark_inline_parser_get_column(cmark_inline_parser *parser) {
   return parser->pos + 1 + parser->column_offset + parser->block_offset;
 }
 
-cmark_chunk *stream_cmark_inline_parser_get_chunk(cmark_inline_parser *parser) {
+cmark_chunk *stream_agents_cmark_inline_parser_get_chunk(cmark_inline_parser *parser) {
   return &parser->input;
 }
 
-int stream_cmark_inline_parser_in_bracket(cmark_inline_parser *parser, int image) {
+int stream_agents_cmark_inline_parser_in_bracket(cmark_inline_parser *parser, int image) {
   bracket *b = parser->last_bracket;
   if (!b) {
     return 0;
@@ -1757,7 +1757,7 @@ int stream_cmark_inline_parser_in_bracket(cmark_inline_parser *parser, int image
   }
 }
 
-void stream_cmark_node_unput(cmark_node *node, int n) {
+void stream_agents_cmark_node_unput(cmark_node *node, int n) {
 	node = node->last_child;
 	while (n > 0 && node && node->type == CMARK_NODE_TEXT) {
 		if (node->as.literal.len < n) {
@@ -1771,10 +1771,10 @@ void stream_cmark_node_unput(cmark_node *node, int n) {
 	}
 }
 
-delimiter *stream_cmark_inline_parser_get_last_delimiter(cmark_inline_parser *parser) {
+delimiter *stream_agents_cmark_inline_parser_get_last_delimiter(cmark_inline_parser *parser) {
   return parser->last_delim;
 }
 
-int stream_cmark_inline_parser_get_line(cmark_inline_parser *parser) {
+int stream_agents_cmark_inline_parser_get_line(cmark_inline_parser *parser) {
   return parser->line;
 }

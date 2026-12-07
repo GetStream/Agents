@@ -18,17 +18,17 @@ static const char *get_type_string(cmark_syntax_extension *extension, cmark_node
 
 
 // Return 1 if state was set, 0 otherwise
-int stream_cmark_gfm_extensions_set_tasklist_item_checked(cmark_node *node, bool is_checked) {
+int stream_agents_cmark_gfm_extensions_set_tasklist_item_checked(cmark_node *node, bool is_checked) {
   // The node has to exist, and be an extension, and actually be the right type in order to get the value.
-  if (!node || !node->extension || strcmp(stream_cmark_node_get_type_string(node), TYPE_STRING))
+  if (!node || !node->extension || strcmp(stream_agents_cmark_node_get_type_string(node), TYPE_STRING))
     return 0;
 
   node->as.list.checked = is_checked;
   return 1;
 }
 
-bool stream_cmark_gfm_extensions_get_tasklist_item_checked(cmark_node *node) {
-  if (!node || !node->extension || strcmp(stream_cmark_node_get_type_string(node), TYPE_STRING))
+bool stream_agents_cmark_gfm_extensions_get_tasklist_item_checked(cmark_node *node) {
+  if (!node || !node->extension || strcmp(stream_agents_cmark_node_get_type_string(node), TYPE_STRING))
     return false;
 
   if (node->as.list.checked) {
@@ -45,7 +45,7 @@ static bool parse_node_item_prefix(cmark_parser *parser, const char *input,
 
   if (parser->indent >=
       container->as.list.marker_offset + container->as.list.padding) {
-    stream_cmark_parser_advance_offset(parser, input, container->as.list.marker_offset +
+    stream_agents_cmark_parser_advance_offset(parser, input, container->as.list.marker_offset +
                                         container->as.list.padding,
                      true);
     res = true;
@@ -53,7 +53,7 @@ static bool parse_node_item_prefix(cmark_parser *parser, const char *input,
     // if container->first_child is NULL, then the opening line
     // of the list item was blank after the list marker; in this
     // case, we are done with the list item.
-    stream_cmark_parser_advance_offset(parser, input, parser->first_nonspace - parser->offset,
+    stream_agents_cmark_parser_advance_offset(parser, input, parser->first_nonspace - parser->offset,
                      false);
     res = true;
   }
@@ -75,7 +75,7 @@ static cmark_node *open_tasklist_item(cmark_syntax_extension *self,
                                       int indented, cmark_parser *parser,
                                       cmark_node *parent_container,
                                       unsigned char *input, int len) {
-  cmark_node_type node_type = stream_cmark_node_get_type(parent_container);
+  cmark_node_type node_type = stream_agents_cmark_node_get_type(parent_container);
   if (node_type != CMARK_NODE_ITEM) {
     return NULL;
   }
@@ -85,8 +85,8 @@ static cmark_node *open_tasklist_item(cmark_syntax_extension *self,
     return NULL;
   }
 
-  stream_cmark_node_set_syntax_extension(parent_container, self);
-  stream_cmark_parser_advance_offset(parser, (char *)input, 3, false);
+  stream_agents_cmark_node_set_syntax_extension(parent_container, self);
+  stream_agents_cmark_parser_advance_offset(parser, (char *)input, 3, false);
 
   // Either an upper or lower case X means the task is completed.
   parent_container->as.list.checked = (strstr((char*)input, "[x]") || strstr((char*)input, "[X]"));
@@ -105,9 +105,9 @@ static void commonmark_render(cmark_syntax_extension *extension,
     } else {
       renderer->out(renderer, node, "- [ ] ", false, LITERAL);
     }
-    stream_cmark_strbuf_puts(renderer->prefix, "  ");
+    stream_agents_cmark_strbuf_puts(renderer->prefix, "  ");
   } else {
-    stream_cmark_strbuf_truncate(renderer->prefix, renderer->prefix->size - 2);
+    stream_agents_cmark_strbuf_truncate(renderer->prefix, renderer->prefix->size - 2);
     renderer->cr(renderer);
   }
 }
@@ -118,16 +118,16 @@ static void html_render(cmark_syntax_extension *extension,
   bool entering = (ev_type == CMARK_EVENT_ENTER);
   if (entering) {
     cmark_html_render_cr(renderer->html);
-    stream_cmark_strbuf_puts(renderer->html, "<li");
+    stream_agents_cmark_strbuf_puts(renderer->html, "<li");
     cmark_html_render_sourcepos(node, renderer->html, options);
-    stream_cmark_strbuf_putc(renderer->html, '>');
+    stream_agents_cmark_strbuf_putc(renderer->html, '>');
     if (node->as.list.checked) {
-      stream_cmark_strbuf_puts(renderer->html, "<input type=\"checkbox\" checked=\"\" disabled=\"\" /> ");
+      stream_agents_cmark_strbuf_puts(renderer->html, "<input type=\"checkbox\" checked=\"\" disabled=\"\" /> ");
     } else {
-      stream_cmark_strbuf_puts(renderer->html, "<input type=\"checkbox\" disabled=\"\" /> ");
+      stream_agents_cmark_strbuf_puts(renderer->html, "<input type=\"checkbox\" disabled=\"\" /> ");
     }
   } else {
-    stream_cmark_strbuf_puts(renderer->html, "</li>\n");
+    stream_agents_cmark_strbuf_puts(renderer->html, "</li>\n");
   }
 }
 
@@ -140,17 +140,17 @@ static const char *xml_attr(cmark_syntax_extension *extension,
   }
 }
 
-cmark_syntax_extension *stream_create_tasklist_extension(void) {
-  cmark_syntax_extension *ext = stream_cmark_syntax_extension_new("tasklist");
+cmark_syntax_extension *stream_agents_create_tasklist_extension(void) {
+  cmark_syntax_extension *ext = stream_agents_cmark_syntax_extension_new("tasklist");
 
-  stream_cmark_syntax_extension_set_match_block_func(ext, matches);
-  stream_cmark_syntax_extension_set_get_type_string_func(ext, get_type_string);
-  stream_cmark_syntax_extension_set_open_block_func(ext, open_tasklist_item);
-  stream_cmark_syntax_extension_set_can_contain_func(ext, can_contain);
-  stream_cmark_syntax_extension_set_commonmark_render_func(ext, commonmark_render);
-  stream_cmark_syntax_extension_set_plaintext_render_func(ext, commonmark_render);
-  stream_cmark_syntax_extension_set_html_render_func(ext, html_render);
-  stream_cmark_syntax_extension_set_xml_attr_func(ext, xml_attr);
+  stream_agents_cmark_syntax_extension_set_match_block_func(ext, matches);
+  stream_agents_cmark_syntax_extension_set_get_type_string_func(ext, get_type_string);
+  stream_agents_cmark_syntax_extension_set_open_block_func(ext, open_tasklist_item);
+  stream_agents_cmark_syntax_extension_set_can_contain_func(ext, can_contain);
+  stream_agents_cmark_syntax_extension_set_commonmark_render_func(ext, commonmark_render);
+  stream_agents_cmark_syntax_extension_set_plaintext_render_func(ext, commonmark_render);
+  stream_agents_cmark_syntax_extension_set_html_render_func(ext, html_render);
+  stream_agents_cmark_syntax_extension_set_xml_attr_func(ext, xml_attr);
 
   return ext;
 }

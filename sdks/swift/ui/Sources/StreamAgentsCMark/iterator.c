@@ -6,7 +6,7 @@
 #include "cmark-gfm.h"
 #include "iterator.h"
 
-cmark_iter *stream_cmark_iter_new(cmark_node *root) {
+cmark_iter *stream_agents_cmark_iter_new(cmark_node *root) {
   if (root == NULL) {
     return NULL;
   }
@@ -21,7 +21,7 @@ cmark_iter *stream_cmark_iter_new(cmark_node *root) {
   return iter;
 }
 
-void stream_cmark_iter_free(cmark_iter *iter) { iter->mem->free(iter); }
+void stream_agents_cmark_iter_free(cmark_iter *iter) { iter->mem->free(iter); }
 
 static bool S_is_leaf(cmark_node *node) {
   switch (node->type) {
@@ -38,7 +38,7 @@ static bool S_is_leaf(cmark_node *node) {
   return 0;
 }
 
-cmark_event_type stream_cmark_iter_next(cmark_iter *iter) {
+cmark_event_type stream_agents_cmark_iter_next(cmark_iter *iter) {
   cmark_event_type ev_type = iter->next.ev_type;
   cmark_node *node = iter->next.node;
 
@@ -77,43 +77,43 @@ cmark_event_type stream_cmark_iter_next(cmark_iter *iter) {
   return ev_type;
 }
 
-void stream_cmark_iter_reset(cmark_iter *iter, cmark_node *current,
+void stream_agents_cmark_iter_reset(cmark_iter *iter, cmark_node *current,
                       cmark_event_type event_type) {
   iter->next.ev_type = event_type;
   iter->next.node = current;
-  stream_cmark_iter_next(iter);
+  stream_agents_cmark_iter_next(iter);
 }
 
-cmark_node *stream_cmark_iter_get_node(cmark_iter *iter) { return iter->cur.node; }
+cmark_node *stream_agents_cmark_iter_get_node(cmark_iter *iter) { return iter->cur.node; }
 
-cmark_event_type stream_cmark_iter_get_event_type(cmark_iter *iter) {
+cmark_event_type stream_agents_cmark_iter_get_event_type(cmark_iter *iter) {
   return iter->cur.ev_type;
 }
 
-cmark_node *stream_cmark_iter_get_root(cmark_iter *iter) { return iter->root; }
+cmark_node *stream_agents_cmark_iter_get_root(cmark_iter *iter) { return iter->root; }
 
-void stream_cmark_consolidate_text_nodes(cmark_node *root) {
+void stream_agents_cmark_consolidate_text_nodes(cmark_node *root) {
   if (root == NULL) {
     return;
   }
-  cmark_iter *iter = stream_cmark_iter_new(root);
+  cmark_iter *iter = stream_agents_cmark_iter_new(root);
   cmark_strbuf buf = CMARK_BUF_INIT(iter->mem);
   cmark_event_type ev_type;
   cmark_node *cur, *tmp, *next;
 
-  while ((ev_type = stream_cmark_iter_next(iter)) != CMARK_EVENT_DONE) {
-    cur = stream_cmark_iter_get_node(iter);
+  while ((ev_type = stream_agents_cmark_iter_next(iter)) != CMARK_EVENT_DONE) {
+    cur = stream_agents_cmark_iter_get_node(iter);
     if (ev_type == CMARK_EVENT_ENTER && cur->type == CMARK_NODE_TEXT &&
         cur->next && cur->next->type == CMARK_NODE_TEXT) {
-      stream_cmark_strbuf_clear(&buf);
-      stream_cmark_strbuf_put(&buf, cur->as.literal.data, cur->as.literal.len);
+      stream_agents_cmark_strbuf_clear(&buf);
+      stream_agents_cmark_strbuf_put(&buf, cur->as.literal.data, cur->as.literal.len);
       tmp = cur->next;
       while (tmp && tmp->type == CMARK_NODE_TEXT) {
-        stream_cmark_iter_next(iter); // advance pointer
-        stream_cmark_strbuf_put(&buf, tmp->as.literal.data, tmp->as.literal.len);
+        stream_agents_cmark_iter_next(iter); // advance pointer
+        stream_agents_cmark_strbuf_put(&buf, tmp->as.literal.data, tmp->as.literal.len);
         cur->end_column = tmp->end_column;
         next = tmp->next;
-        stream_cmark_node_free(tmp);
+        stream_agents_cmark_node_free(tmp);
         tmp = next;
       }
       cmark_chunk_free(iter->mem, &cur->as.literal);
@@ -121,20 +121,20 @@ void stream_cmark_consolidate_text_nodes(cmark_node *root) {
     }
   }
 
-  stream_cmark_strbuf_free(&buf);
-  stream_cmark_iter_free(iter);
+  stream_agents_cmark_strbuf_free(&buf);
+  stream_agents_cmark_iter_free(iter);
 }
 
-void stream_cmark_node_own(cmark_node *root) {
+void stream_agents_cmark_node_own(cmark_node *root) {
   if (root == NULL) {
     return;
   }
-  cmark_iter *iter = stream_cmark_iter_new(root);
+  cmark_iter *iter = stream_agents_cmark_iter_new(root);
   cmark_event_type ev_type;
   cmark_node *cur;
 
-  while ((ev_type = stream_cmark_iter_next(iter)) != CMARK_EVENT_DONE) {
-    cur = stream_cmark_iter_get_node(iter);
+  while ((ev_type = stream_agents_cmark_iter_next(iter)) != CMARK_EVENT_DONE) {
+    cur = stream_agents_cmark_iter_get_node(iter);
     if (ev_type == CMARK_EVENT_ENTER) {
       switch (cur->type) {
       case CMARK_NODE_TEXT:
@@ -155,5 +155,5 @@ void stream_cmark_node_own(cmark_node *root) {
     }
   }
 
-  stream_cmark_iter_free(iter);
+  stream_agents_cmark_iter_free(iter);
 }

@@ -31,7 +31,7 @@ static int is_tag(const unsigned char *tag_data, size_t tag_size,
   if (i == tag_size)
     return 0;
 
-  if (stream_cmark_isspace(tag_data[i]) || tag_data[i] == '>')
+  if (stream_agents_cmark_isspace(tag_data[i]) || tag_data[i] == '>')
     return 1;
 
   if (tag_data[i] == '/' && tag_size >= i + 2 && tag_data[i + 1] == '>')
@@ -53,8 +53,8 @@ static int filter(cmark_syntax_extension *ext, const unsigned char *tag,
   return 1;
 }
 
-cmark_syntax_extension *stream_create_tagfilter_extension(void) {
-  cmark_syntax_extension *ext = stream_cmark_syntax_extension_new("tagfilter");
-  stream_cmark_syntax_extension_set_html_filter_func(ext, filter);
+cmark_syntax_extension *stream_agents_create_tagfilter_extension(void) {
+  cmark_syntax_extension *ext = stream_agents_cmark_syntax_extension_new("tagfilter");
+  stream_agents_cmark_syntax_extension_set_html_filter_func(ext, filter);
   return ext;
 }

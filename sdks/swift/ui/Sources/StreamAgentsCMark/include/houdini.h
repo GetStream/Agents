@@ -32,22 +32,22 @@ extern "C" {
 #define HOUDINI_UNESCAPED_SIZE(x) (x)
 
 CMARK_GFM_EXPORT
-bufsize_t stream_houdini_unescape_ent(cmark_strbuf *ob, const uint8_t *src,
+bufsize_t stream_agents_houdini_unescape_ent(cmark_strbuf *ob, const uint8_t *src,
                                       bufsize_t size);
 CMARK_GFM_EXPORT
-int stream_houdini_escape_html(cmark_strbuf *ob, const uint8_t *src,
+int stream_agents_houdini_escape_html(cmark_strbuf *ob, const uint8_t *src,
                                bufsize_t size);
 CMARK_GFM_EXPORT
-int stream_houdini_escape_html0(cmark_strbuf *ob, const uint8_t *src,
+int stream_agents_houdini_escape_html0(cmark_strbuf *ob, const uint8_t *src,
                                 bufsize_t size, int secure);
 CMARK_GFM_EXPORT
-int stream_houdini_unescape_html(cmark_strbuf *ob, const uint8_t *src,
+int stream_agents_houdini_unescape_html(cmark_strbuf *ob, const uint8_t *src,
                                  bufsize_t size);
 CMARK_GFM_EXPORT
-void stream_houdini_unescape_html_f(cmark_strbuf *ob, const uint8_t *src,
+void stream_agents_houdini_unescape_html_f(cmark_strbuf *ob, const uint8_t *src,
                                     bufsize_t size);
 CMARK_GFM_EXPORT
-int stream_houdini_escape_href(cmark_strbuf *ob, const uint8_t *src,
+int stream_agents_houdini_escape_href(cmark_strbuf *ob, const uint8_t *src,
                                bufsize_t size);
 
 #ifdef __cplusplus

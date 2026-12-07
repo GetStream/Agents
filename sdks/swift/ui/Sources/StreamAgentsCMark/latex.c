@@ -22,7 +22,7 @@ static CMARK_INLINE void outc(cmark_renderer *renderer, cmark_node *node,
                               cmark_escaping escape,
                               int32_t c, unsigned char nextc) {
   if (escape == LITERAL) {
-    stream_cmark_render_code_point(renderer, c);
+    stream_agents_cmark_render_code_point(renderer, c);
     return;
   }
 
@@ -32,114 +32,114 @@ static CMARK_INLINE void outc(cmark_renderer *renderer, cmark_node *node,
   case 35:  // '#'
   case 37:  // '%'
   case 38:  // '&'
-    stream_cmark_render_ascii(renderer, "\\");
-    stream_cmark_render_code_point(renderer, c);
+    stream_agents_cmark_render_ascii(renderer, "\\");
+    stream_agents_cmark_render_code_point(renderer, c);
     break;
   case 36: // '$'
   case 95: // '_'
     if (escape == NORMAL) {
-      stream_cmark_render_ascii(renderer, "\\");
+      stream_agents_cmark_render_ascii(renderer, "\\");
     }
-    stream_cmark_render_code_point(renderer, c);
+    stream_agents_cmark_render_code_point(renderer, c);
     break;
   case 45:             // '-'
     if (nextc == 45) { // prevent ligature
-      stream_cmark_render_ascii(renderer, "-{}");
+      stream_agents_cmark_render_ascii(renderer, "-{}");
     } else {
-      stream_cmark_render_ascii(renderer, "-");
+      stream_agents_cmark_render_ascii(renderer, "-");
     }
     break;
   case 126: // '~'
     if (escape == NORMAL) {
-      stream_cmark_render_ascii(renderer, "\\textasciitilde{}");
+      stream_agents_cmark_render_ascii(renderer, "\\textasciitilde{}");
     } else {
-      stream_cmark_render_code_point(renderer, c);
+      stream_agents_cmark_render_code_point(renderer, c);
     }
     break;
   case 94: // '^'
-    stream_cmark_render_ascii(renderer, "\\^{}");
+    stream_agents_cmark_render_ascii(renderer, "\\^{}");
     break;
   case 92: // '\\'
     if (escape == URL) {
       // / acts as path sep even on windows:
-      stream_cmark_render_ascii(renderer, "/");
+      stream_agents_cmark_render_ascii(renderer, "/");
     } else {
-      stream_cmark_render_ascii(renderer, "\\textbackslash{}");
+      stream_agents_cmark_render_ascii(renderer, "\\textbackslash{}");
     }
     break;
   case 124: // '|'
-    stream_cmark_render_ascii(renderer, "\\textbar{}");
+    stream_agents_cmark_render_ascii(renderer, "\\textbar{}");
     break;
   case 60: // '<'
-    stream_cmark_render_ascii(renderer, "\\textless{}");
+    stream_agents_cmark_render_ascii(renderer, "\\textless{}");
     break;
   case 62: // '>'
-    stream_cmark_render_ascii(renderer, "\\textgreater{}");
+    stream_agents_cmark_render_ascii(renderer, "\\textgreater{}");
     break;
   case 91: // '['
   case 93: // ']'
-    stream_cmark_render_ascii(renderer, "{");
-    stream_cmark_render_code_point(renderer, c);
-    stream_cmark_render_ascii(renderer, "}");
+    stream_agents_cmark_render_ascii(renderer, "{");
+    stream_agents_cmark_render_code_point(renderer, c);
+    stream_agents_cmark_render_ascii(renderer, "}");
     break;
   case 34: // '"'
-    stream_cmark_render_ascii(renderer, "\\textquotedbl{}");
+    stream_agents_cmark_render_ascii(renderer, "\\textquotedbl{}");
     // requires \usepackage[T1]{fontenc}
     break;
   case 39: // '\''
-    stream_cmark_render_ascii(renderer, "\\textquotesingle{}");
+    stream_agents_cmark_render_ascii(renderer, "\\textquotesingle{}");
     // requires \usepackage{textcomp}
     break;
   case 160: // nbsp
-    stream_cmark_render_ascii(renderer, "~");
+    stream_agents_cmark_render_ascii(renderer, "~");
     break;
   case 8230: // hellip
-    stream_cmark_render_ascii(renderer, "\\ldots{}");
+    stream_agents_cmark_render_ascii(renderer, "\\ldots{}");
     break;
   case 8216: // lsquo
     if (escape == NORMAL) {
-      stream_cmark_render_ascii(renderer, "`");
+      stream_agents_cmark_render_ascii(renderer, "`");
     } else {
-      stream_cmark_render_code_point(renderer, c);
+      stream_agents_cmark_render_code_point(renderer, c);
     }
     break;
   case 8217: // rsquo
     if (escape == NORMAL) {
-      stream_cmark_render_ascii(renderer, "\'");
+      stream_agents_cmark_render_ascii(renderer, "\'");
     } else {
-      stream_cmark_render_code_point(renderer, c);
+      stream_agents_cmark_render_code_point(renderer, c);
     }
     break;
   case 8220: // ldquo
     if (escape == NORMAL) {
-      stream_cmark_render_ascii(renderer, "``");
+      stream_agents_cmark_render_ascii(renderer, "``");
     } else {
-      stream_cmark_render_code_point(renderer, c);
+      stream_agents_cmark_render_code_point(renderer, c);
     }
     break;
   case 8221: // rdquo
     if (escape == NORMAL) {
-      stream_cmark_render_ascii(renderer, "''");
+      stream_agents_cmark_render_ascii(renderer, "''");
     } else {
-      stream_cmark_render_code_point(renderer, c);
+      stream_agents_cmark_render_code_point(renderer, c);
     }
     break;
   case 8212: // emdash
     if (escape == NORMAL) {
-      stream_cmark_render_ascii(renderer, "---");
+      stream_agents_cmark_render_ascii(renderer, "---");
     } else {
-      stream_cmark_render_code_point(renderer, c);
+      stream_agents_cmark_render_code_point(renderer, c);
     }
     break;
   case 8211: // endash
     if (escape == NORMAL) {
-      stream_cmark_render_ascii(renderer, "--");
+      stream_agents_cmark_render_ascii(renderer, "--");
     } else {
-      stream_cmark_render_code_point(renderer, c);
+      stream_agents_cmark_render_code_point(renderer, c);
     }
     break;
   default:
-    stream_cmark_render_code_point(renderer, c);
+    stream_agents_cmark_render_code_point(renderer, c);
   }
 }
 
@@ -162,7 +162,7 @@ static link_type get_link_type(cmark_node *node) {
     return NO_LINK;
   }
 
-  const char *url = stream_cmark_node_get_url(node);
+  const char *url = stream_agents_cmark_node_get_url(node);
   cmark_chunk url_chunk = cmark_chunk_literal(url);
 
   if (url && *url == '#') {
@@ -174,13 +174,13 @@ static link_type get_link_type(cmark_node *node) {
     return NO_LINK;
   }
 
-  const char *title = stream_cmark_node_get_title(node);
+  const char *title = stream_agents_cmark_node_get_title(node);
   title_len = strlen(title);
   // if it has a title, we can't treat it as an autolink:
   if (title_len == 0) {
 
     link_text = node->first_child;
-    stream_cmark_consolidate_text_nodes(link_text);
+    stream_agents_cmark_consolidate_text_nodes(link_text);
 
     if (!link_text)
       return NO_LINK;
@@ -211,7 +211,7 @@ static int S_get_enumlevel(cmark_node *node) {
   cmark_node *tmp = node;
   while (tmp) {
     if (tmp->type == CMARK_NODE_LIST &&
-        stream_cmark_node_get_list_type(node) == CMARK_ORDERED_LIST) {
+        stream_agents_cmark_node_get_list_type(node) == CMARK_ORDERED_LIST) {
       enumlevel++;
     }
     tmp = tmp->parent;
@@ -248,13 +248,13 @@ static int S_render_node(cmark_renderer *renderer, cmark_node *node,
     break;
 
   case CMARK_NODE_LIST:
-    list_type = stream_cmark_node_get_list_type(node);
+    list_type = stream_agents_cmark_node_get_list_type(node);
     if (entering) {
       LIT("\\begin{");
       LIT(list_type == CMARK_ORDERED_LIST ? "enumerate" : "itemize");
       LIT("}");
       CR();
-      list_number = stream_cmark_node_get_list_start(node);
+      list_number = stream_agents_cmark_node_get_list_start(node);
       if (list_number > 1) {
         enumlevel = S_get_enumlevel(node);
         // latex normally supports only five levels
@@ -294,7 +294,7 @@ static int S_render_node(cmark_renderer *renderer, cmark_node *node,
 
   case CMARK_NODE_HEADING:
     if (entering) {
-      switch (stream_cmark_node_get_heading_level(node)) {
+      switch (stream_agents_cmark_node_get_heading_level(node)) {
       case 1:
         LIT("\\section");
         break;
@@ -322,7 +322,7 @@ static int S_render_node(cmark_renderer *renderer, cmark_node *node,
     CR();
     LIT("\\begin{verbatim}");
     CR();
-    OUT(stream_cmark_node_get_literal(node), false, LITERAL);
+    OUT(stream_agents_cmark_node_get_literal(node), false, LITERAL);
     CR();
     LIT("\\end{verbatim}");
     BLANKLINE();
@@ -333,7 +333,7 @@ static int S_render_node(cmark_renderer *renderer, cmark_node *node,
 
   case CMARK_NODE_CUSTOM_BLOCK:
     CR();
-    OUT(entering ? stream_cmark_node_get_on_enter(node) : stream_cmark_node_get_on_exit(node),
+    OUT(entering ? stream_agents_cmark_node_get_on_enter(node) : stream_agents_cmark_node_get_on_exit(node),
         false, LITERAL);
     CR();
     break;
@@ -351,7 +351,7 @@ static int S_render_node(cmark_renderer *renderer, cmark_node *node,
     break;
 
   case CMARK_NODE_TEXT:
-    OUT(stream_cmark_node_get_literal(node), allow_wrap, NORMAL);
+    OUT(stream_agents_cmark_node_get_literal(node), allow_wrap, NORMAL);
     break;
 
   case CMARK_NODE_LINEBREAK:
@@ -372,7 +372,7 @@ static int S_render_node(cmark_renderer *renderer, cmark_node *node,
 
   case CMARK_NODE_CODE:
     LIT("\\texttt{");
-    OUT(stream_cmark_node_get_literal(node), false, NORMAL);
+    OUT(stream_agents_cmark_node_get_literal(node), false, NORMAL);
     LIT("}");
     break;
 
@@ -380,7 +380,7 @@ static int S_render_node(cmark_renderer *renderer, cmark_node *node,
     break;
 
   case CMARK_NODE_CUSTOM_INLINE:
-    OUT(entering ? stream_cmark_node_get_on_enter(node) : stream_cmark_node_get_on_exit(node),
+    OUT(entering ? stream_agents_cmark_node_get_on_enter(node) : stream_agents_cmark_node_get_on_exit(node),
         false, LITERAL);
     break;
 
@@ -404,7 +404,7 @@ static int S_render_node(cmark_renderer *renderer, cmark_node *node,
 
   case CMARK_NODE_LINK:
     if (entering) {
-      const char *url = stream_cmark_node_get_url(node);
+      const char *url = stream_agents_cmark_node_get_url(node);
       // requires \usepackage{hyperref}
       switch (get_link_type(node)) {
       case URL_AUTOLINK:
@@ -440,7 +440,7 @@ static int S_render_node(cmark_renderer *renderer, cmark_node *node,
     if (entering) {
       LIT("\\protect\\includegraphics{");
       // requires \include{graphicx}
-      OUT(stream_cmark_node_get_url(node), false, URL);
+      OUT(stream_agents_cmark_node_get_url(node), false, URL);
       LIT("}");
       return 0;
     }
@@ -459,10 +459,10 @@ static int S_render_node(cmark_renderer *renderer, cmark_node *node,
   return 1;
 }
 
-char *stream_cmark_render_latex(cmark_node *root, int options, int width) {
-  return stream_cmark_render_latex_with_mem(root, options, width, cmark_node_mem(root));
+char *stream_agents_cmark_render_latex(cmark_node *root, int options, int width) {
+  return stream_agents_cmark_render_latex_with_mem(root, options, width, cmark_node_mem(root));
 }
 
-char *stream_cmark_render_latex_with_mem(cmark_node *root, int options, int width, cmark_mem *mem) {
-  return stream_cmark_render(mem, root, options, width, outc, S_render_node);
+char *stream_agents_cmark_render_latex_with_mem(cmark_node *root, int options, int width, cmark_mem *mem) {
+  return stream_agents_cmark_render(mem, root, options, width, outc, S_render_node);
 }

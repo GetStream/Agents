@@ -2,7 +2,7 @@
 
 #include "cmark-gfm.h"
 
-cmark_llist *stream_cmark_llist_append(cmark_mem *mem, cmark_llist *head, void *data) {
+cmark_llist *stream_agents_cmark_llist_append(cmark_mem *mem, cmark_llist *head, void *data) {
   cmark_llist *tmp;
   cmark_llist *new_node = (cmark_llist *) mem->calloc(1, sizeof(cmark_llist));
 
@@ -19,7 +19,7 @@ cmark_llist *stream_cmark_llist_append(cmark_mem *mem, cmark_llist *head, void *
   return head;
 }
 
-void stream_cmark_llist_free_full(cmark_mem *mem, cmark_llist *head, cmark_free_func free_func) {
+void stream_agents_cmark_llist_free_full(cmark_mem *mem, cmark_llist *head, cmark_free_func free_func) {
   cmark_llist *tmp, *prev;
 
   for (tmp = head; tmp;) {
@@ -32,6 +32,6 @@ void stream_cmark_llist_free_full(cmark_mem *mem, cmark_llist *head, cmark_free_
   }
 }
 
-void stream_cmark_llist_free(cmark_mem *mem, cmark_llist *head) {
-  stream_cmark_llist_free_full(mem, head, NULL);
+void stream_agents_cmark_llist_free(cmark_mem *mem, cmark_llist *head) {
+  stream_agents_cmark_llist_free_full(mem, head, NULL);
 }

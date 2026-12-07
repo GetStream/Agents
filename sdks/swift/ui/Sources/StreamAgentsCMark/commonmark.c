@@ -28,7 +28,7 @@ static CMARK_INLINE void outc(cmark_renderer *renderer, cmark_node *node,
   bool needs_escaping = false;
   bool follows_digit =
       renderer->buffer->size > 0 &&
-      stream_cmark_isdigit(renderer->buffer->ptr[renderer->buffer->size - 1]);
+      stream_agents_cmark_isdigit(renderer->buffer->ptr[renderer->buffer->size - 1]);
   char encoded[ENCODED_SIZE];
 
   needs_escaping =
@@ -37,35 +37,35 @@ static CMARK_INLINE void outc(cmark_renderer *renderer, cmark_node *node,
         (c < 0x20 ||
 	 c == '*' || c == '_' || c == '[' || c == ']' || c == '#' || c == '<' ||
          c == '>' || c == '\\' || c == '`' || c == '~' || c == '!' ||
-         (c == '&' && stream_cmark_isalpha(nextc)) || (c == '!' && nextc == '[') ||
+         (c == '&' && stream_agents_cmark_isalpha(nextc)) || (c == '!' && nextc == '[') ||
          (renderer->begin_content && (c == '-' || c == '+' || c == '=') &&
           // begin_content doesn't get set to false til we've passed digits
           // at the beginning of line, so...
           !follows_digit) ||
          (renderer->begin_content && (c == '.' || c == ')') && follows_digit &&
-          (nextc == 0 || stream_cmark_isspace(nextc))))) ||
+          (nextc == 0 || stream_agents_cmark_isspace(nextc))))) ||
        (escape == URL &&
-        (c == '`' || c == '<' || c == '>' || stream_cmark_isspace((char)c) || c == '\\' ||
+        (c == '`' || c == '<' || c == '>' || stream_agents_cmark_isspace((char)c) || c == '\\' ||
          c == ')' || c == '(')) ||
        (escape == TITLE &&
         (c == '`' || c == '<' || c == '>' || c == '"' || c == '\\')));
 
   if (needs_escaping) {
-    if (escape == URL && stream_cmark_isspace((char)c)) {
+    if (escape == URL && stream_agents_cmark_isspace((char)c)) {
       // use percent encoding for spaces
       snprintf(encoded, ENCODED_SIZE, "%%%2X", c);
-      stream_cmark_strbuf_puts(renderer->buffer, encoded);
+      stream_agents_cmark_strbuf_puts(renderer->buffer, encoded);
       renderer->column += 3;
-    } else if (stream_cmark_ispunct((char)c)) {
-      stream_cmark_render_ascii(renderer, "\\");
-      stream_cmark_render_code_point(renderer, c);
+    } else if (stream_agents_cmark_ispunct((char)c)) {
+      stream_agents_cmark_render_ascii(renderer, "\\");
+      stream_agents_cmark_render_code_point(renderer, c);
     } else { // render as entity
       snprintf(encoded, ENCODED_SIZE, "&#%d;", c);
-      stream_cmark_strbuf_puts(renderer->buffer, encoded);
+      stream_agents_cmark_strbuf_puts(renderer->buffer, encoded);
       renderer->column += (int)strlen(encoded);
     }
   } else {
-    stream_cmark_render_code_point(renderer, c);
+    stream_agents_cmark_render_code_point(renderer, c);
   }
 }
 
@@ -141,7 +141,7 @@ static bool is_autolink(cmark_node *node) {
   if (link_text == NULL) {
     return false;
   }
-  stream_cmark_consolidate_text_nodes(link_text);
+  stream_agents_cmark_consolidate_text_nodes(link_text);
   realurl = (char *)url->data;
   realurllen = url->len;
   if (strncmp(realurl, "mailto:", 7) == 0) {
@@ -200,9 +200,9 @@ static int S_render_node(cmark_renderer *renderer, cmark_node *node,
     if (entering) {
       LIT("> ");
       renderer->begin_content = true;
-      stream_cmark_strbuf_puts(renderer->prefix, "> ");
+      stream_agents_cmark_strbuf_puts(renderer->prefix, "> ");
     } else {
-      stream_cmark_strbuf_truncate(renderer->prefix, renderer->prefix->size - 2);
+      stream_agents_cmark_strbuf_truncate(renderer->prefix, renderer->prefix->size - 2);
       BLANKLINE();
     }
     break;
@@ -219,11 +219,11 @@ static int S_render_node(cmark_renderer *renderer, cmark_node *node,
     break;
 
   case CMARK_NODE_ITEM:
-    if (stream_cmark_node_get_list_type(node->parent) == CMARK_BULLET_LIST) {
+    if (stream_agents_cmark_node_get_list_type(node->parent) == CMARK_BULLET_LIST) {
       marker_width = 4;
     } else {
-      list_number = stream_cmark_node_get_item_index(node);
-      list_delim = stream_cmark_node_get_list_delim(node->parent);
+      list_number = stream_agents_cmark_node_get_item_index(node);
+      list_delim = stream_agents_cmark_node_get_list_delim(node->parent);
       // we ensure a width of at least 4 so
       // we get nice transition from single digits
       // to double
@@ -233,7 +233,7 @@ static int S_render_node(cmark_renderer *renderer, cmark_node *node,
       marker_width = (bufsize_t)strlen(listmarker);
     }
     if (entering) {
-      if (stream_cmark_node_get_list_type(node->parent) == CMARK_BULLET_LIST) {
+      if (stream_agents_cmark_node_get_list_type(node->parent) == CMARK_BULLET_LIST) {
         LIT("  - ");
         renderer->begin_content = true;
       } else {
@@ -241,10 +241,10 @@ static int S_render_node(cmark_renderer *renderer, cmark_node *node,
         renderer->begin_content = true;
       }
       for (i = marker_width; i--;) {
-        stream_cmark_strbuf_putc(renderer->prefix, ' ');
+        stream_agents_cmark_strbuf_putc(renderer->prefix, ' ');
       }
     } else {
-      stream_cmark_strbuf_truncate(renderer->prefix,
+      stream_agents_cmark_strbuf_truncate(renderer->prefix,
                             renderer->prefix->size - marker_width);
       CR();
     }
@@ -252,7 +252,7 @@ static int S_render_node(cmark_renderer *renderer, cmark_node *node,
 
   case CMARK_NODE_HEADING:
     if (entering) {
-      for (i = stream_cmark_node_get_heading_level(node); i > 0; i--) {
+      for (i = stream_agents_cmark_node_get_heading_level(node); i > 0; i--) {
         LIT("#");
       }
       LIT(" ");
@@ -271,22 +271,22 @@ static int S_render_node(cmark_renderer *renderer, cmark_node *node,
     if (!first_in_list_item) {
       BLANKLINE();
     }
-    info = stream_cmark_node_get_fence_info(node);
+    info = stream_agents_cmark_node_get_fence_info(node);
     info_len = strlen(info);
     fencechar[0] = strchr(info, '`') == NULL ? '`' : '~';
-    code = stream_cmark_node_get_literal(node);
+    code = stream_agents_cmark_node_get_literal(node);
     code_len = strlen(code);
     // use indented form if no info, and code doesn't
     // begin or end with a blank line, and code isn't
     // first thing in a list item
-    if (info_len == 0 && (code_len > 2 && !stream_cmark_isspace(code[0]) &&
-                          !(stream_cmark_isspace(code[code_len - 1]) &&
-                            stream_cmark_isspace(code[code_len - 2]))) &&
+    if (info_len == 0 && (code_len > 2 && !stream_agents_cmark_isspace(code[0]) &&
+                          !(stream_agents_cmark_isspace(code[code_len - 1]) &&
+                            stream_agents_cmark_isspace(code[code_len - 2]))) &&
         !first_in_list_item) {
       LIT("    ");
-      stream_cmark_strbuf_puts(renderer->prefix, "    ");
-      OUT(stream_cmark_node_get_literal(node), false, LITERAL);
-      stream_cmark_strbuf_truncate(renderer->prefix, renderer->prefix->size - 4);
+      stream_agents_cmark_strbuf_puts(renderer->prefix, "    ");
+      OUT(stream_agents_cmark_node_get_literal(node), false, LITERAL);
+      stream_agents_cmark_strbuf_truncate(renderer->prefix, renderer->prefix->size - 4);
     } else {
       numticks = longest_backtick_sequence(code) + 1;
       if (numticks < 3) {
@@ -298,7 +298,7 @@ static int S_render_node(cmark_renderer *renderer, cmark_node *node,
       LIT(" ");
       OUT(info, false, LITERAL);
       CR();
-      OUT(stream_cmark_node_get_literal(node), false, LITERAL);
+      OUT(stream_agents_cmark_node_get_literal(node), false, LITERAL);
       CR();
       for (i = 0; i < numticks; i++) {
         LIT(fencechar);
@@ -309,13 +309,13 @@ static int S_render_node(cmark_renderer *renderer, cmark_node *node,
 
   case CMARK_NODE_HTML_BLOCK:
     BLANKLINE();
-    OUT(stream_cmark_node_get_literal(node), false, LITERAL);
+    OUT(stream_agents_cmark_node_get_literal(node), false, LITERAL);
     BLANKLINE();
     break;
 
   case CMARK_NODE_CUSTOM_BLOCK:
     BLANKLINE();
-    OUT(entering ? stream_cmark_node_get_on_enter(node) : stream_cmark_node_get_on_exit(node),
+    OUT(entering ? stream_agents_cmark_node_get_on_enter(node) : stream_agents_cmark_node_get_on_exit(node),
         false, LITERAL);
     BLANKLINE();
     break;
@@ -333,7 +333,7 @@ static int S_render_node(cmark_renderer *renderer, cmark_node *node,
     break;
 
   case CMARK_NODE_TEXT:
-    OUT(stream_cmark_node_get_literal(node), allow_wrap, NORMAL);
+    OUT(stream_agents_cmark_node_get_literal(node), allow_wrap, NORMAL);
     break;
 
   case CMARK_NODE_LINEBREAK:
@@ -357,7 +357,7 @@ static int S_render_node(cmark_renderer *renderer, cmark_node *node,
     break;
 
   case CMARK_NODE_CODE:
-    code = stream_cmark_node_get_literal(node);
+    code = stream_agents_cmark_node_get_literal(node);
     code_len = strlen(code);
     numticks = shortest_unused_backtick_sequence(code);
     extra_spaces = code_len == 0 ||
@@ -369,7 +369,7 @@ static int S_render_node(cmark_renderer *renderer, cmark_node *node,
     if (extra_spaces) {
       LIT(" ");
     }
-    OUT(stream_cmark_node_get_literal(node), allow_wrap, LITERAL);
+    OUT(stream_agents_cmark_node_get_literal(node), allow_wrap, LITERAL);
     if (extra_spaces) {
       LIT(" ");
     }
@@ -379,11 +379,11 @@ static int S_render_node(cmark_renderer *renderer, cmark_node *node,
     break;
 
   case CMARK_NODE_HTML_INLINE:
-    OUT(stream_cmark_node_get_literal(node), false, LITERAL);
+    OUT(stream_agents_cmark_node_get_literal(node), false, LITERAL);
     break;
 
   case CMARK_NODE_CUSTOM_INLINE:
-    OUT(entering ? stream_cmark_node_get_on_enter(node) : stream_cmark_node_get_on_exit(node),
+    OUT(entering ? stream_agents_cmark_node_get_on_enter(node) : stream_agents_cmark_node_get_on_exit(node),
         false, LITERAL);
     break;
 
@@ -417,10 +417,10 @@ static int S_render_node(cmark_renderer *renderer, cmark_node *node,
     if (is_autolink(node)) {
       if (entering) {
         LIT("<");
-        if (strncmp(stream_cmark_node_get_url(node), "mailto:", 7) == 0) {
-          LIT((const char *)stream_cmark_node_get_url(node) + 7);
+        if (strncmp(stream_agents_cmark_node_get_url(node), "mailto:", 7) == 0) {
+          LIT((const char *)stream_agents_cmark_node_get_url(node) + 7);
         } else {
-          LIT((const char *)stream_cmark_node_get_url(node));
+          LIT((const char *)stream_agents_cmark_node_get_url(node));
         }
         LIT(">");
         // return signal to skip contents of node...
@@ -431,8 +431,8 @@ static int S_render_node(cmark_renderer *renderer, cmark_node *node,
         LIT("[");
       } else {
         LIT("](");
-        OUT(stream_cmark_node_get_url(node), false, URL);
-        title = stream_cmark_node_get_title(node);
+        OUT(stream_agents_cmark_node_get_url(node), false, URL);
+        title = stream_agents_cmark_node_get_title(node);
         if (strlen(title) > 0) {
           LIT(" \"");
           OUT(title, false, TITLE);
@@ -448,8 +448,8 @@ static int S_render_node(cmark_renderer *renderer, cmark_node *node,
       LIT("![");
     } else {
       LIT("](");
-      OUT(stream_cmark_node_get_url(node), false, URL);
-      title = stream_cmark_node_get_title(node);
+      OUT(stream_agents_cmark_node_get_url(node), false, URL);
+      title = stream_agents_cmark_node_get_title(node);
       if (strlen(title) > 0) {
         OUT(" \"", allow_wrap, LITERAL);
         OUT(title, false, TITLE);
@@ -486,9 +486,9 @@ static int S_render_node(cmark_renderer *renderer, cmark_node *node,
 
       LIT("]:\n");
 
-      stream_cmark_strbuf_puts(renderer->prefix, "    ");
+      stream_agents_cmark_strbuf_puts(renderer->prefix, "    ");
     } else {
-      stream_cmark_strbuf_truncate(renderer->prefix, renderer->prefix->size - 4);
+      stream_agents_cmark_strbuf_truncate(renderer->prefix, renderer->prefix->size - 4);
     }
     break;
 
@@ -500,15 +500,15 @@ static int S_render_node(cmark_renderer *renderer, cmark_node *node,
   return 1;
 }
 
-char *stream_cmark_render_commonmark(cmark_node *root, int options, int width) {
-  return stream_cmark_render_commonmark_with_mem(root, options, width, cmark_node_mem(root));
+char *stream_agents_cmark_render_commonmark(cmark_node *root, int options, int width) {
+  return stream_agents_cmark_render_commonmark_with_mem(root, options, width, cmark_node_mem(root));
 }
 
-char *stream_cmark_render_commonmark_with_mem(cmark_node *root, int options, int width, cmark_mem *mem) {
+char *stream_agents_cmark_render_commonmark_with_mem(cmark_node *root, int options, int width, cmark_mem *mem) {
   if (options & CMARK_OPT_HARDBREAKS) {
     // disable breaking on width, since it has
     // a different meaning with OPT_HARDBREAKS
     width = 0;
   }
-  return stream_cmark_render(mem, root, options, width, outc, S_render_node);
+  return stream_agents_cmark_render(mem, root, options, width, outc, S_render_node);
 }

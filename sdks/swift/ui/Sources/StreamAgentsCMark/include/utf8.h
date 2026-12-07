@@ -9,24 +9,24 @@ extern "C" {
 #endif
 
 CMARK_GFM_EXPORT
-void stream_cmark_utf8proc_case_fold(cmark_strbuf *dest, const uint8_t *str,
+void stream_agents_cmark_utf8proc_case_fold(cmark_strbuf *dest, const uint8_t *str,
                               bufsize_t len);
 
 CMARK_GFM_EXPORT
-void stream_cmark_utf8proc_encode_char(int32_t uc, cmark_strbuf *buf);
+void stream_agents_cmark_utf8proc_encode_char(int32_t uc, cmark_strbuf *buf);
 
 CMARK_GFM_EXPORT
-int stream_cmark_utf8proc_iterate(const uint8_t *str, bufsize_t str_len, int32_t *dst);
+int stream_agents_cmark_utf8proc_iterate(const uint8_t *str, bufsize_t str_len, int32_t *dst);
 
 CMARK_GFM_EXPORT
-void stream_cmark_utf8proc_check(cmark_strbuf *dest, const uint8_t *line,
+void stream_agents_cmark_utf8proc_check(cmark_strbuf *dest, const uint8_t *line,
                           bufsize_t size);
 
 CMARK_GFM_EXPORT
-int stream_cmark_utf8proc_is_space(int32_t uc);
+int stream_agents_cmark_utf8proc_is_space(int32_t uc);
 
 CMARK_GFM_EXPORT
-int stream_cmark_utf8proc_is_punctuation(int32_t uc);
+int stream_agents_cmark_utf8proc_is_punctuation(int32_t uc);
 
 #ifdef __cplusplus
 }

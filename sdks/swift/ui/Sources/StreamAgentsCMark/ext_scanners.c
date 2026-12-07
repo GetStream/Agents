@@ -3,7 +3,7 @@
 #include "ext_scanners.h"
 #include <stdlib.h>
 
-bufsize_t stream__ext_scan_at(bufsize_t (*scanner)(const unsigned char *),
+bufsize_t stream_agents__ext_scan_at(bufsize_t (*scanner)(const unsigned char *),
                        unsigned char *ptr, int len, bufsize_t offset) {
   bufsize_t res;
 
@@ -20,7 +20,7 @@ bufsize_t stream__ext_scan_at(bufsize_t (*scanner)(const unsigned char *),
   return res;
 }
 
-bufsize_t stream__scan_table_start(const unsigned char *p) {
+bufsize_t stream_agents__scan_table_start(const unsigned char *p) {
   const unsigned char *marker = NULL;
   const unsigned char *start = p;
 
@@ -219,7 +219,7 @@ bufsize_t stream__scan_table_start(const unsigned char *p) {
   }
 }
 
-bufsize_t stream__scan_table_cell(const unsigned char *p) {
+bufsize_t stream_agents__scan_table_cell(const unsigned char *p) {
   const unsigned char *marker = NULL;
   const unsigned char *start = p;
 
@@ -463,7 +463,7 @@ bufsize_t stream__scan_table_cell(const unsigned char *p) {
   }
 }
 
-bufsize_t stream__scan_table_cell_end(const unsigned char *p) {
+bufsize_t stream_agents__scan_table_cell_end(const unsigned char *p) {
   const unsigned char *start = p;
 
   {
@@ -497,7 +497,7 @@ bufsize_t stream__scan_table_cell_end(const unsigned char *p) {
   }
 }
 
-bufsize_t stream__scan_table_row_end(const unsigned char *p) {
+bufsize_t stream_agents__scan_table_row_end(const unsigned char *p) {
   const unsigned char *marker = NULL;
   const unsigned char *start = p;
 
@@ -574,7 +574,7 @@ bufsize_t stream__scan_table_row_end(const unsigned char *p) {
   }
 }
 
-bufsize_t stream__scan_tasklist(const unsigned char *p) {
+bufsize_t stream_agents__scan_tasklist(const unsigned char *p) {
   const unsigned char *marker = NULL;
   const unsigned char *start = p;
 

@@ -32,7 +32,7 @@ static const char HTML_ESCAPE_TABLE[] = {
 static const char *HTML_ESCAPES[] = {"",      "&quot;", "&amp;", "&#39;",
                                      "&#47;", "&lt;",   "&gt;"};
 
-int stream_houdini_escape_html0(cmark_strbuf *ob, const uint8_t *src, bufsize_t size,
+int stream_agents_houdini_escape_html0(cmark_strbuf *ob, const uint8_t *src, bufsize_t size,
                          int secure) {
   bufsize_t i = 0, org, esc = 0;
 
@@ -42,7 +42,7 @@ int stream_houdini_escape_html0(cmark_strbuf *ob, const uint8_t *src, bufsize_t 
       i++;
 
     if (i > org)
-      stream_cmark_strbuf_put(ob, src + org, i - org);
+      stream_agents_cmark_strbuf_put(ob, src + org, i - org);
 
     /* escaping */
     if (unlikely(i >= size))
@@ -50,9 +50,9 @@ int stream_houdini_escape_html0(cmark_strbuf *ob, const uint8_t *src, bufsize_t 
 
     /* The forward slash and single quote are only escaped in secure mode */
     if ((src[i] == '/' || src[i] == '\'') && !secure) {
-      stream_cmark_strbuf_putc(ob, src[i]);
+      stream_agents_cmark_strbuf_putc(ob, src[i]);
     } else {
-      stream_cmark_strbuf_puts(ob, HTML_ESCAPES[esc]);
+      stream_agents_cmark_strbuf_puts(ob, HTML_ESCAPES[esc]);
     }
 
     i++;
@@ -61,6 +61,6 @@ int stream_houdini_escape_html0(cmark_strbuf *ob, const uint8_t *src, bufsize_t 
   return 1;
 }
 
-int stream_houdini_escape_html(cmark_strbuf *ob, const uint8_t *src, bufsize_t size) {
-  return stream_houdini_escape_html0(ob, src, size, 1);
+int stream_agents_houdini_escape_html(cmark_strbuf *ob, const uint8_t *src, bufsize_t size) {
+  return stream_agents_houdini_escape_html0(ob, src, size, 1);
 }

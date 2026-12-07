@@ -20,7 +20,7 @@ static const int8_t utf8proc_utf8class[256] = {
 
 static void encode_unknown(cmark_strbuf *buf) {
   static const uint8_t repl[] = {239, 191, 189};
-  stream_cmark_strbuf_put(buf, repl, 3);
+  stream_agents_cmark_strbuf_put(buf, repl, 3);
 }
 
 static int utf8proc_charlen(const uint8_t *str, bufsize_t str_len) {
@@ -107,7 +107,7 @@ static int utf8proc_valid(const uint8_t *str, bufsize_t str_len) {
   return length;
 }
 
-void stream_cmark_utf8proc_check(cmark_strbuf *ob, const uint8_t *line,
+void stream_agents_cmark_utf8proc_check(cmark_strbuf *ob, const uint8_t *line,
                           bufsize_t size) {
   bufsize_t i = 0;
 
@@ -134,7 +134,7 @@ void stream_cmark_utf8proc_check(cmark_strbuf *ob, const uint8_t *line,
     }
 
     if (i > org) {
-      stream_cmark_strbuf_put(ob, line + org, i - org);
+      stream_agents_cmark_strbuf_put(ob, line + org, i - org);
     }
 
     if (i >= size) {
@@ -147,7 +147,7 @@ void stream_cmark_utf8proc_check(cmark_strbuf *ob, const uint8_t *line,
   }
 }
 
-int stream_cmark_utf8proc_iterate(const uint8_t *str, bufsize_t str_len,
+int stream_agents_cmark_utf8proc_iterate(const uint8_t *str, bufsize_t str_len,
                            int32_t *dst) {
   int length;
   int32_t uc = -1;
@@ -186,7 +186,7 @@ int stream_cmark_utf8proc_iterate(const uint8_t *str, bufsize_t str_len,
   return length;
 }
 
-void stream_cmark_utf8proc_encode_char(int32_t uc, cmark_strbuf *buf) {
+void stream_agents_cmark_utf8proc_encode_char(int32_t uc, cmark_strbuf *buf) {
   uint8_t dst[4];
   bufsize_t len = 0;
 
@@ -221,17 +221,17 @@ void stream_cmark_utf8proc_encode_char(int32_t uc, cmark_strbuf *buf) {
     return;
   }
 
-  stream_cmark_strbuf_put(buf, dst, len);
+  stream_agents_cmark_strbuf_put(buf, dst, len);
 }
 
-void stream_cmark_utf8proc_case_fold(cmark_strbuf *dest, const uint8_t *str,
+void stream_agents_cmark_utf8proc_case_fold(cmark_strbuf *dest, const uint8_t *str,
                               bufsize_t len) {
   int32_t c;
 
-#define bufpush(x) stream_cmark_utf8proc_encode_char(x, dest)
+#define bufpush(x) stream_agents_cmark_utf8proc_encode_char(x, dest)
 
   while (len > 0) {
-    bufsize_t char_len = stream_cmark_utf8proc_iterate(str, len, &c);
+    bufsize_t char_len = stream_agents_cmark_utf8proc_iterate(str, len, &c);
 
     if (char_len >= 0) {
 #include "case_fold_switch.inc"
@@ -246,16 +246,16 @@ void stream_cmark_utf8proc_case_fold(cmark_strbuf *dest, const uint8_t *str,
 }
 
 // matches anything in the Zs class, plus LF, CR, TAB, FF.
-int stream_cmark_utf8proc_is_space(int32_t uc) {
+int stream_agents_cmark_utf8proc_is_space(int32_t uc) {
   return (uc == 9 || uc == 10 || uc == 12 || uc == 13 || uc == 32 ||
           uc == 160 || uc == 5760 || (uc >= 8192 && uc <= 8202) || uc == 8239 ||
           uc == 8287 || uc == 12288);
 }
 
 // matches anything in the P[cdefios] classes.
-int stream_cmark_utf8proc_is_punctuation(int32_t uc) {
+int stream_agents_cmark_utf8proc_is_punctuation(int32_t uc) {
   return (
-      (uc < 128 && stream_cmark_ispunct((char)uc)) || uc == 161 || uc == 167 ||
+      (uc < 128 && stream_agents_cmark_ispunct((char)uc)) || uc == 161 || uc == 167 ||
       uc == 171 || uc == 182 || uc == 183 || uc == 187 || uc == 191 ||
       uc == 894 || uc == 903 || (uc >= 1370 && uc <= 1375) || uc == 1417 ||
       uc == 1418 || uc == 1470 || uc == 1472 || uc == 1475 || uc == 1478 ||

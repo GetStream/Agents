@@ -23,14 +23,14 @@ static struct arena_chunk *alloc_arena_chunk(size_t sz, struct arena_chunk *prev
   return c;
 }
 
-void stream_cmark_arena_push(void) {
+void stream_agents_cmark_arena_push(void) {
   if (!A)
     return;
   A->push_point = 1;
   A = alloc_arena_chunk(10240, A);
 }
 
-int stream_cmark_arena_pop(void) {
+int stream_agents_cmark_arena_pop(void) {
   if (!A)
     return 0;
   while (A && !A->push_point) {
@@ -48,7 +48,7 @@ static void init_arena(void) {
   A = alloc_arena_chunk(4 * 1048576, NULL);
 }
 
-void stream_cmark_arena_reset(void) {
+void stream_agents_cmark_arena_reset(void) {
   while (A) {
     free(A->ptr);
     struct arena_chunk *n = A->prev;
@@ -97,8 +97,8 @@ static void arena_free(void *ptr) {
   /* no-op */
 }
 
-cmark_mem stream_CMARK_ARENA_MEM_ALLOCATOR = {arena_calloc, arena_realloc, arena_free};
+cmark_mem stream_agents_CMARK_ARENA_MEM_ALLOCATOR = {arena_calloc, arena_realloc, arena_free};
 
-cmark_mem *stream_cmark_get_arena_mem_allocator(void) {
-  return &stream_CMARK_ARENA_MEM_ALLOCATOR;
+cmark_mem *stream_agents_cmark_get_arena_mem_allocator(void) {
+  return &stream_agents_CMARK_ARENA_MEM_ALLOCATOR;
 }

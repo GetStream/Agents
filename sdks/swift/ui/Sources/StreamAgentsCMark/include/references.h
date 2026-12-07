@@ -15,9 +15,9 @@ struct cmark_reference {
 
 typedef struct cmark_reference cmark_reference;
 
-void stream_cmark_reference_create(cmark_map *map, cmark_chunk *label,
+void stream_agents_cmark_reference_create(cmark_map *map, cmark_chunk *label,
                             cmark_chunk *url, cmark_chunk *title);
-cmark_map *stream_cmark_reference_map_new(cmark_mem *mem);
+cmark_map *stream_agents_cmark_reference_map_new(cmark_mem *mem);
 
 #ifdef __cplusplus
 }

@@ -14,28 +14,28 @@
 /* Used as default value for cmark_strbuf->ptr so that people can always
  * assume ptr is non-NULL and zero terminated even for new cmark_strbufs.
  */
-unsigned char stream_cmark_strbuf__initbuf[1];
+unsigned char stream_agents_cmark_strbuf__initbuf[1];
 
 #ifndef MIN
 #define MIN(x, y) ((x < y) ? x : y)
 #endif
 
-void stream_cmark_strbuf_init(cmark_mem *mem, cmark_strbuf *buf,
+void stream_agents_cmark_strbuf_init(cmark_mem *mem, cmark_strbuf *buf,
                        bufsize_t initial_size) {
   buf->mem = mem;
   buf->asize = 0;
   buf->size = 0;
-  buf->ptr = stream_cmark_strbuf__initbuf;
+  buf->ptr = stream_agents_cmark_strbuf__initbuf;
 
   if (initial_size > 0)
-    stream_cmark_strbuf_grow(buf, initial_size);
+    stream_agents_cmark_strbuf_grow(buf, initial_size);
 }
 
 static CMARK_INLINE void S_strbuf_grow_by(cmark_strbuf *buf, bufsize_t add) {
-  stream_cmark_strbuf_grow(buf, buf->size + add);
+  stream_agents_cmark_strbuf_grow(buf, buf->size + add);
 }
 
-void stream_cmark_strbuf_grow(cmark_strbuf *buf, bufsize_t target_size) {
+void stream_agents_cmark_strbuf_grow(cmark_strbuf *buf, bufsize_t target_size) {
   assert(target_size > 0);
 
   if (target_size < buf->asize)
@@ -43,7 +43,7 @@ void stream_cmark_strbuf_grow(cmark_strbuf *buf, bufsize_t target_size) {
 
   if (target_size > (bufsize_t)(INT32_MAX / 2)) {
     fprintf(stderr,
-      "[cmark] stream_cmark_strbuf_grow requests buffer with size > %d, aborting\n",
+      "[cmark] stream_agents_cmark_strbuf_grow requests buffer with size > %d, aborting\n",
          (INT32_MAX / 2));
     abort();
   }
@@ -59,33 +59,33 @@ void stream_cmark_strbuf_grow(cmark_strbuf *buf, bufsize_t target_size) {
   buf->asize = new_size;
 }
 
-bufsize_t stream_cmark_strbuf_len(const cmark_strbuf *buf) { return buf->size; }
+bufsize_t stream_agents_cmark_strbuf_len(const cmark_strbuf *buf) { return buf->size; }
 
-void stream_cmark_strbuf_free(cmark_strbuf *buf) {
+void stream_agents_cmark_strbuf_free(cmark_strbuf *buf) {
   if (!buf)
     return;
 
-  if (buf->ptr != stream_cmark_strbuf__initbuf)
+  if (buf->ptr != stream_agents_cmark_strbuf__initbuf)
     buf->mem->free(buf->ptr);
 
-  stream_cmark_strbuf_init(buf->mem, buf, 0);
+  stream_agents_cmark_strbuf_init(buf->mem, buf, 0);
 }
 
-void stream_cmark_strbuf_clear(cmark_strbuf *buf) {
+void stream_agents_cmark_strbuf_clear(cmark_strbuf *buf) {
   buf->size = 0;
 
   if (buf->asize > 0)
     buf->ptr[0] = '\0';
 }
 
-void stream_cmark_strbuf_set(cmark_strbuf *buf, const unsigned char *data,
+void stream_agents_cmark_strbuf_set(cmark_strbuf *buf, const unsigned char *data,
                       bufsize_t len) {
   if (len <= 0 || data == NULL) {
-    stream_cmark_strbuf_clear(buf);
+    stream_agents_cmark_strbuf_clear(buf);
   } else {
     if (data != buf->ptr) {
       if (len >= buf->asize)
-        stream_cmark_strbuf_grow(buf, len);
+        stream_agents_cmark_strbuf_grow(buf, len);
       memmove(buf->ptr, data, len);
     }
     buf->size = len;
@@ -93,18 +93,18 @@ void stream_cmark_strbuf_set(cmark_strbuf *buf, const unsigned char *data,
   }
 }
 
-void stream_cmark_strbuf_sets(cmark_strbuf *buf, const char *string) {
-  stream_cmark_strbuf_set(buf, (const unsigned char *)string,
+void stream_agents_cmark_strbuf_sets(cmark_strbuf *buf, const char *string) {
+  stream_agents_cmark_strbuf_set(buf, (const unsigned char *)string,
                    string ? (bufsize_t)strlen(string) : 0);
 }
 
-void stream_cmark_strbuf_putc(cmark_strbuf *buf, int c) {
+void stream_agents_cmark_strbuf_putc(cmark_strbuf *buf, int c) {
   S_strbuf_grow_by(buf, 1);
   buf->ptr[buf->size++] = (unsigned char)(c & 0xFF);
   buf->ptr[buf->size] = '\0';
 }
 
-void stream_cmark_strbuf_put(cmark_strbuf *buf, const unsigned char *data,
+void stream_agents_cmark_strbuf_put(cmark_strbuf *buf, const unsigned char *data,
                       bufsize_t len) {
   if (len <= 0)
     return;
@@ -115,11 +115,11 @@ void stream_cmark_strbuf_put(cmark_strbuf *buf, const unsigned char *data,
   buf->ptr[buf->size] = '\0';
 }
 
-void stream_cmark_strbuf_puts(cmark_strbuf *buf, const char *string) {
-  stream_cmark_strbuf_put(buf, (const unsigned char *)string, (bufsize_t)strlen(string));
+void stream_agents_cmark_strbuf_puts(cmark_strbuf *buf, const char *string) {
+  stream_agents_cmark_strbuf_put(buf, (const unsigned char *)string, (bufsize_t)strlen(string));
 }
 
-void stream_cmark_strbuf_copy_cstr(char *data, bufsize_t datasize,
+void stream_agents_cmark_strbuf_copy_cstr(char *data, bufsize_t datasize,
                             const cmark_strbuf *buf) {
   bufsize_t copylen;
 
@@ -139,13 +139,13 @@ void stream_cmark_strbuf_copy_cstr(char *data, bufsize_t datasize,
   data[copylen] = '\0';
 }
 
-void stream_cmark_strbuf_swap(cmark_strbuf *buf_a, cmark_strbuf *buf_b) {
+void stream_agents_cmark_strbuf_swap(cmark_strbuf *buf_a, cmark_strbuf *buf_b) {
   cmark_strbuf t = *buf_a;
   *buf_a = *buf_b;
   *buf_b = t;
 }
 
-unsigned char *stream_cmark_strbuf_detach(cmark_strbuf *buf) {
+unsigned char *stream_agents_cmark_strbuf_detach(cmark_strbuf *buf) {
   unsigned char *data = buf->ptr;
 
   if (buf->asize == 0) {
@@ -153,17 +153,17 @@ unsigned char *stream_cmark_strbuf_detach(cmark_strbuf *buf) {
     return (unsigned char *)buf->mem->calloc(1, 1);
   }
 
-  stream_cmark_strbuf_init(buf->mem, buf, 0);
+  stream_agents_cmark_strbuf_init(buf->mem, buf, 0);
   return data;
 }
 
-int stream_cmark_strbuf_cmp(const cmark_strbuf *a, const cmark_strbuf *b) {
+int stream_agents_cmark_strbuf_cmp(const cmark_strbuf *a, const cmark_strbuf *b) {
   int result = memcmp(a->ptr, b->ptr, MIN(a->size, b->size));
   return (result != 0) ? result
                        : (a->size < b->size) ? -1 : (a->size > b->size) ? 1 : 0;
 }
 
-bufsize_t stream_cmark_strbuf_strchr(const cmark_strbuf *buf, int c, bufsize_t pos) {
+bufsize_t stream_agents_cmark_strbuf_strchr(const cmark_strbuf *buf, int c, bufsize_t pos) {
   if (pos >= buf->size)
     return -1;
   if (pos < 0)
@@ -177,7 +177,7 @@ bufsize_t stream_cmark_strbuf_strchr(const cmark_strbuf *buf, int c, bufsize_t p
   return (bufsize_t)(p - (const unsigned char *)buf->ptr);
 }
 
-bufsize_t stream_cmark_strbuf_strrchr(const cmark_strbuf *buf, int c, bufsize_t pos) {
+bufsize_t stream_agents_cmark_strbuf_strrchr(const cmark_strbuf *buf, int c, bufsize_t pos) {
   if (pos < 0 || buf->size == 0)
     return -1;
   if (pos >= buf->size)
@@ -192,7 +192,7 @@ bufsize_t stream_cmark_strbuf_strrchr(const cmark_strbuf *buf, int c, bufsize_t 
   return -1;
 }
 
-void stream_cmark_strbuf_truncate(cmark_strbuf *buf, bufsize_t len) {
+void stream_agents_cmark_strbuf_truncate(cmark_strbuf *buf, bufsize_t len) {
   if (len < 0)
     len = 0;
 
@@ -202,7 +202,7 @@ void stream_cmark_strbuf_truncate(cmark_strbuf *buf, bufsize_t len) {
   }
 }
 
-void stream_cmark_strbuf_drop(cmark_strbuf *buf, bufsize_t n) {
+void stream_agents_cmark_strbuf_drop(cmark_strbuf *buf, bufsize_t n) {
   if (n > 0) {
     if (n > buf->size)
       n = buf->size;
@@ -214,12 +214,12 @@ void stream_cmark_strbuf_drop(cmark_strbuf *buf, bufsize_t n) {
   }
 }
 
-void stream_cmark_strbuf_rtrim(cmark_strbuf *buf) {
+void stream_agents_cmark_strbuf_rtrim(cmark_strbuf *buf) {
   if (!buf->size)
     return;
 
   while (buf->size > 0) {
-    if (!stream_cmark_isspace(buf->ptr[buf->size - 1]))
+    if (!stream_agents_cmark_isspace(buf->ptr[buf->size - 1]))
       break;
 
     buf->size--;
@@ -228,28 +228,28 @@ void stream_cmark_strbuf_rtrim(cmark_strbuf *buf) {
   buf->ptr[buf->size] = '\0';
 }
 
-void stream_cmark_strbuf_trim(cmark_strbuf *buf) {
+void stream_agents_cmark_strbuf_trim(cmark_strbuf *buf) {
   bufsize_t i = 0;
 
   if (!buf->size)
     return;
 
-  while (i < buf->size && stream_cmark_isspace(buf->ptr[i]))
+  while (i < buf->size && stream_agents_cmark_isspace(buf->ptr[i]))
     i++;
 
-  stream_cmark_strbuf_drop(buf, i);
+  stream_agents_cmark_strbuf_drop(buf, i);
 
-  stream_cmark_strbuf_rtrim(buf);
+  stream_agents_cmark_strbuf_rtrim(buf);
 }
 
 // Destructively modify string, collapsing consecutive
 // space and newline characters into a single space.
-void stream_cmark_strbuf_normalize_whitespace(cmark_strbuf *s) {
+void stream_agents_cmark_strbuf_normalize_whitespace(cmark_strbuf *s) {
   bool last_char_was_space = false;
   bufsize_t r, w;
 
   for (r = 0, w = 0; r < s->size; ++r) {
-    if (stream_cmark_isspace(s->ptr[r])) {
+    if (stream_agents_cmark_isspace(s->ptr[r])) {
       if (!last_char_was_space) {
         s->ptr[w++] = ' ';
         last_char_was_space = true;
@@ -260,19 +260,19 @@ void stream_cmark_strbuf_normalize_whitespace(cmark_strbuf *s) {
     }
   }
 
-  stream_cmark_strbuf_truncate(s, w);
+  stream_agents_cmark_strbuf_truncate(s, w);
 }
 
 // Destructively unescape a string: remove backslashes before punctuation chars.
-extern void stream_cmark_strbuf_unescape(cmark_strbuf *buf) {
+extern void stream_agents_cmark_strbuf_unescape(cmark_strbuf *buf) {
   bufsize_t r, w;
 
   for (r = 0, w = 0; r < buf->size; ++r) {
-    if (buf->ptr[r] == '\\' && stream_cmark_ispunct(buf->ptr[r + 1]))
+    if (buf->ptr[r] == '\\' && stream_agents_cmark_ispunct(buf->ptr[r + 1]))
       r++;
 
     buf->ptr[w++] = buf->ptr[r];
   }
 
-  stream_cmark_strbuf_truncate(buf, w);
+  stream_agents_cmark_strbuf_truncate(buf, w);
 }

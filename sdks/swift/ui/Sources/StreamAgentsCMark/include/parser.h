@@ -20,26 +20,26 @@ struct cmark_parser {
   struct cmark_node *root;
   /* The last open block after a line is fully processed */
   struct cmark_node *current;
-  /* See the documentation for stream_cmark_parser_get_line_number() in cmark.h */
+  /* See the documentation for stream_agents_cmark_parser_get_line_number() in cmark.h */
   int line_number;
-  /* See the documentation for stream_cmark_parser_get_offset() in cmark.h */
+  /* See the documentation for stream_agents_cmark_parser_get_offset() in cmark.h */
   bufsize_t offset;
-  /* See the documentation for stream_cmark_parser_get_column() in cmark.h */
+  /* See the documentation for stream_agents_cmark_parser_get_column() in cmark.h */
   bufsize_t column;
-  /* See the documentation for stream_cmark_parser_get_first_nonspace() in cmark.h */
+  /* See the documentation for stream_agents_cmark_parser_get_first_nonspace() in cmark.h */
   bufsize_t first_nonspace;
-  /* See the documentation for stream_cmark_parser_get_first_nonspace_column() in cmark.h */
+  /* See the documentation for stream_agents_cmark_parser_get_first_nonspace_column() in cmark.h */
   bufsize_t first_nonspace_column;
   bufsize_t thematic_break_kill_pos;
-  /* See the documentation for stream_cmark_parser_get_indent() in cmark.h */
+  /* See the documentation for stream_agents_cmark_parser_get_indent() in cmark.h */
   int indent;
-  /* See the documentation for stream_cmark_parser_is_blank() in cmark.h */
+  /* See the documentation for stream_agents_cmark_parser_is_blank() in cmark.h */
   bool blank;
-  /* See the documentation for stream_cmark_parser_has_partially_consumed_tab() in cmark.h */
+  /* See the documentation for stream_agents_cmark_parser_has_partially_consumed_tab() in cmark.h */
   bool partially_consumed_tab;
   /* Contains the currently processed line */
   cmark_strbuf curline;
-  /* See the documentation for stream_cmark_parser_get_last_line_length() in cmark.h */
+  /* See the documentation for stream_agents_cmark_parser_get_last_line_length() in cmark.h */
   bufsize_t last_line_length;
   /* FIXME: not sure about the difference with curline */
   cmark_strbuf linebuf;

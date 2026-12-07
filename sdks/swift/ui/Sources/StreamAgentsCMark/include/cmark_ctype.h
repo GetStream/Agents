@@ -12,19 +12,19 @@ extern "C" {
  */
 
 CMARK_GFM_EXPORT
-int stream_cmark_isspace(char c);
+int stream_agents_cmark_isspace(char c);
 
 CMARK_GFM_EXPORT
-int stream_cmark_ispunct(char c);
+int stream_agents_cmark_ispunct(char c);
 
 CMARK_GFM_EXPORT
-int stream_cmark_isalnum(char c);
+int stream_agents_cmark_isalnum(char c);
 
 CMARK_GFM_EXPORT
-int stream_cmark_isdigit(char c);
+int stream_agents_cmark_isdigit(char c);
 
 CMARK_GFM_EXPORT
-int stream_cmark_isalpha(char c);
+int stream_agents_cmark_isalpha(char c);
 
 #ifdef __cplusplus
 }

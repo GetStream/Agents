@@ -83,7 +83,7 @@ static cmark_node *make_block(cmark_mem *mem, cmark_node_type tag,
   cmark_node *e;
 
   e = (cmark_node *)mem->calloc(1, sizeof(*e));
-  stream_cmark_strbuf_init(mem, &e->content, 32);
+  stream_agents_cmark_strbuf_init(mem, &e->content, 32);
   e->type = (uint16_t)tag;
   e->flags = CMARK_NODE__OPEN;
   e->start_line = start_line;
@@ -99,11 +99,11 @@ static cmark_node *make_document(cmark_mem *mem) {
   return e;
 }
 
-int stream_cmark_parser_attach_syntax_extension(cmark_parser *parser,
+int stream_agents_cmark_parser_attach_syntax_extension(cmark_parser *parser,
                                          cmark_syntax_extension *extension) {
-  parser->syntax_extensions = stream_cmark_llist_append(parser->mem, parser->syntax_extensions, extension);
+  parser->syntax_extensions = stream_agents_cmark_llist_append(parser->mem, parser->syntax_extensions, extension);
   if (extension->match_inline || extension->insert_inline_from_delim) {
-    parser->inline_syntax_extensions = stream_cmark_llist_append(
+    parser->inline_syntax_extensions = stream_agents_cmark_llist_append(
       parser->mem, parser->inline_syntax_extensions, extension);
   }
 
@@ -112,10 +112,10 @@ int stream_cmark_parser_attach_syntax_extension(cmark_parser *parser,
 
 static void cmark_parser_dispose(cmark_parser *parser) {
   if (parser->root)
-    stream_cmark_node_free(parser->root);
+    stream_agents_cmark_node_free(parser->root);
 
   if (parser->refmap)
-    stream_cmark_map_free(parser->refmap);
+    stream_agents_cmark_map_free(parser->refmap);
 }
 
 static void cmark_parser_reset(cmark_parser *parser) {
@@ -129,12 +129,12 @@ static void cmark_parser_reset(cmark_parser *parser) {
   memset(parser, 0, sizeof(cmark_parser));
   parser->mem = saved_mem;
 
-  stream_cmark_strbuf_init(parser->mem, &parser->curline, 256);
-  stream_cmark_strbuf_init(parser->mem, &parser->linebuf, 0);
+  stream_agents_cmark_strbuf_init(parser->mem, &parser->curline, 256);
+  stream_agents_cmark_strbuf_init(parser->mem, &parser->linebuf, 0);
 
   cmark_node *document = make_document(parser->mem);
 
-  parser->refmap = stream_cmark_reference_map_new(parser->mem);
+  parser->refmap = stream_agents_cmark_reference_map_new(parser->mem);
   parser->root = document;
   parser->current = document;
 
@@ -143,7 +143,7 @@ static void cmark_parser_reset(cmark_parser *parser) {
   parser->options = saved_options;
 }
 
-cmark_parser *stream_cmark_parser_new_with_mem(int options, cmark_mem *mem) {
+cmark_parser *stream_agents_cmark_parser_new_with_mem(int options, cmark_mem *mem) {
   cmark_parser *parser = (cmark_parser *)mem->calloc(1, sizeof(cmark_parser));
   parser->mem = mem;
   parser->options = options;
@@ -151,18 +151,18 @@ cmark_parser *stream_cmark_parser_new_with_mem(int options, cmark_mem *mem) {
   return parser;
 }
 
-cmark_parser *stream_cmark_parser_new(int options) {
-  extern cmark_mem stream_CMARK_DEFAULT_MEM_ALLOCATOR;
-  return stream_cmark_parser_new_with_mem(options, &stream_CMARK_DEFAULT_MEM_ALLOCATOR);
+cmark_parser *stream_agents_cmark_parser_new(int options) {
+  extern cmark_mem stream_agents_CMARK_DEFAULT_MEM_ALLOCATOR;
+  return stream_agents_cmark_parser_new_with_mem(options, &stream_agents_CMARK_DEFAULT_MEM_ALLOCATOR);
 }
 
-void stream_cmark_parser_free(cmark_parser *parser) {
+void stream_agents_cmark_parser_free(cmark_parser *parser) {
   cmark_mem *mem = parser->mem;
   cmark_parser_dispose(parser);
-  stream_cmark_strbuf_free(&parser->curline);
-  stream_cmark_strbuf_free(&parser->linebuf);
-  stream_cmark_llist_free(parser->mem, parser->syntax_extensions);
-  stream_cmark_llist_free(parser->mem, parser->inline_syntax_extensions);
+  stream_agents_cmark_strbuf_free(&parser->curline);
+  stream_agents_cmark_strbuf_free(&parser->linebuf);
+  stream_agents_cmark_llist_free(parser->mem, parser->syntax_extensions);
+  stream_agents_cmark_llist_free(parser->mem, parser->inline_syntax_extensions);
   mem->free(parser);
 }
 
@@ -213,10 +213,10 @@ static void add_line(cmark_node *node, cmark_chunk *ch, cmark_parser *parser) {
     // add space characters:
     chars_to_tab = TAB_STOP - (parser->column % TAB_STOP);
     for (i = 0; i < chars_to_tab; i++) {
-      stream_cmark_strbuf_putc(&node->content, ' ');
+      stream_agents_cmark_strbuf_putc(&node->content, ' ');
     }
   }
-  stream_cmark_strbuf_put(&node->content, ch->data + parser->offset,
+  stream_agents_cmark_strbuf_put(&node->content, ch->data + parser->offset,
                    ch->len - parser->offset);
 }
 
@@ -232,7 +232,7 @@ static void remove_trailing_blank_lines(cmark_strbuf *ln) {
   }
 
   if (i < 0) {
-    stream_cmark_strbuf_clear(ln);
+    stream_agents_cmark_strbuf_clear(ln);
     return;
   }
 
@@ -242,7 +242,7 @@ static void remove_trailing_blank_lines(cmark_strbuf *ln) {
     if (!S_is_line_end_char(c))
       continue;
 
-    stream_cmark_strbuf_truncate(ln, i);
+    stream_agents_cmark_strbuf_truncate(ln, i);
     break;
   }
 }
@@ -270,13 +270,13 @@ static bool resolve_reference_link_definitions(
   cmark_strbuf *node_content = &b->content;
   cmark_chunk chunk = {node_content->ptr, node_content->size, 0};
   while (chunk.len && chunk.data[0] == '[' &&
-         (pos = stream_cmark_parse_reference_inline(parser->mem, &chunk,
+         (pos = stream_agents_cmark_parse_reference_inline(parser->mem, &chunk,
 					     parser->refmap))) {
 
     chunk.data += pos;
     chunk.len -= pos;
   }
-  stream_cmark_strbuf_drop(node_content, (node_content->size - chunk.len));
+  stream_agents_cmark_strbuf_drop(node_content, (node_content->size - chunk.len));
   return !is_blank(&b->content, 0);
 }
 
@@ -318,7 +318,7 @@ static cmark_node *finalize(cmark_parser *parser, cmark_node *b) {
     has_content = resolve_reference_link_definitions(parser, b);
     if (!has_content) {
       // remove blank node (former reference def)
-      stream_cmark_node_free(b);
+      stream_agents_cmark_node_free(b);
     }
     break;
   }
@@ -326,7 +326,7 @@ static cmark_node *finalize(cmark_parser *parser, cmark_node *b) {
   case CMARK_NODE_CODE_BLOCK:
     if (!b->as.code.fenced) { // indented code
       remove_trailing_blank_lines(node_content);
-      stream_cmark_strbuf_putc(node_content, '\n');
+      stream_agents_cmark_strbuf_putc(node_content, '\n');
     } else {
       // first line of contents becomes info
       for (pos = 0; pos < node_content->size; ++pos) {
@@ -336,16 +336,16 @@ static cmark_node *finalize(cmark_parser *parser, cmark_node *b) {
       assert(pos < node_content->size);
 
       cmark_strbuf tmp = CMARK_BUF_INIT(parser->mem);
-      stream_houdini_unescape_html_f(&tmp, node_content->ptr, pos);
-      stream_cmark_strbuf_trim(&tmp);
-      stream_cmark_strbuf_unescape(&tmp);
+      stream_agents_houdini_unescape_html_f(&tmp, node_content->ptr, pos);
+      stream_agents_cmark_strbuf_trim(&tmp);
+      stream_agents_cmark_strbuf_unescape(&tmp);
       b->as.code.info = cmark_chunk_buf_detach(&tmp);
 
       if (node_content->ptr[pos] == '\r')
         pos += 1;
       if (node_content->ptr[pos] == '\n')
         pos += 1;
-      stream_cmark_strbuf_drop(node_content, pos);
+      stream_agents_cmark_strbuf_drop(node_content, pos);
     }
     b->as.code.literal = cmark_chunk_buf_detach(node_content);
     break;
@@ -397,7 +397,7 @@ static cmark_node *add_child(cmark_parser *parser, cmark_node *parent,
 
   // if 'parent' isn't the kind of node that can accept this child,
   // then back up til we hit a node that can.
-  while (!stream_cmark_node_can_contain_type(parent, block_type)) {
+  while (!stream_agents_cmark_node_can_contain_type(parent, block_type)) {
     parent = finalize(parser, parent);
   }
 
@@ -416,7 +416,7 @@ static cmark_node *add_child(cmark_parser *parser, cmark_node *parent,
   return child;
 }
 
-void stream_cmark_manage_extensions_special_characters(cmark_parser *parser, int add) {
+void stream_agents_cmark_manage_extensions_special_characters(cmark_parser *parser, int add) {
   cmark_llist *tmp_ext;
 
   for (tmp_ext = parser->inline_syntax_extensions; tmp_ext; tmp_ext=tmp_ext->next) {
@@ -425,9 +425,9 @@ void stream_cmark_manage_extensions_special_characters(cmark_parser *parser, int
     for (tmp_char = ext->special_inline_chars; tmp_char; tmp_char=tmp_char->next) {
       unsigned char c = (unsigned char)(size_t)tmp_char->data;
       if (add)
-        stream_cmark_inlines_add_special_character(c, ext->emphasis);
+        stream_agents_cmark_inlines_add_special_character(c, ext->emphasis);
       else
-        stream_cmark_inlines_remove_special_character(c, ext->emphasis);
+        stream_agents_cmark_inlines_remove_special_character(c, ext->emphasis);
     }
   }
 }
@@ -436,24 +436,24 @@ void stream_cmark_manage_extensions_special_characters(cmark_parser *parser, int
 // string content into inline content where appropriate.
 static void process_inlines(cmark_parser *parser,
                             cmark_map *refmap, int options) {
-  cmark_iter *iter = stream_cmark_iter_new(parser->root);
+  cmark_iter *iter = stream_agents_cmark_iter_new(parser->root);
   cmark_node *cur;
   cmark_event_type ev_type;
 
-  stream_cmark_manage_extensions_special_characters(parser, true);
+  stream_agents_cmark_manage_extensions_special_characters(parser, true);
 
-  while ((ev_type = stream_cmark_iter_next(iter)) != CMARK_EVENT_DONE) {
-    cur = stream_cmark_iter_get_node(iter);
+  while ((ev_type = stream_agents_cmark_iter_next(iter)) != CMARK_EVENT_DONE) {
+    cur = stream_agents_cmark_iter_get_node(iter);
     if (ev_type == CMARK_EVENT_ENTER) {
       if (contains_inlines(cur)) {
-        stream_cmark_parse_inlines(parser, cur, refmap, options);
+        stream_agents_cmark_parse_inlines(parser, cur, refmap, options);
       }
     }
   }
 
-  stream_cmark_manage_extensions_special_characters(parser, false);
+  stream_agents_cmark_manage_extensions_special_characters(parser, false);
 
-  stream_cmark_iter_free(iter);
+  stream_agents_cmark_iter_free(iter);
 }
 
 static int sort_footnote_by_ix(const void *_a, const void *_b) {
@@ -468,27 +468,27 @@ static void process_footnotes(cmark_parser *parser) {
   //   definitions in the order they're seen.
   // * Write out the footnotes at the bottom of the document in index order.
 
-  cmark_map *map = stream_cmark_footnote_map_new(parser->mem);
+  cmark_map *map = stream_agents_cmark_footnote_map_new(parser->mem);
 
-  cmark_iter *iter = stream_cmark_iter_new(parser->root);
+  cmark_iter *iter = stream_agents_cmark_iter_new(parser->root);
   cmark_node *cur;
   cmark_event_type ev_type;
 
-  while ((ev_type = stream_cmark_iter_next(iter)) != CMARK_EVENT_DONE) {
-    cur = stream_cmark_iter_get_node(iter);
+  while ((ev_type = stream_agents_cmark_iter_next(iter)) != CMARK_EVENT_DONE) {
+    cur = stream_agents_cmark_iter_get_node(iter);
     if (ev_type == CMARK_EVENT_EXIT && cur->type == CMARK_NODE_FOOTNOTE_DEFINITION) {
-      stream_cmark_footnote_create(map, cur);
+      stream_agents_cmark_footnote_create(map, cur);
     }
   }
 
-  stream_cmark_iter_free(iter);
-  iter = stream_cmark_iter_new(parser->root);
+  stream_agents_cmark_iter_free(iter);
+  iter = stream_agents_cmark_iter_new(parser->root);
   unsigned int ix = 0;
 
-  while ((ev_type = stream_cmark_iter_next(iter)) != CMARK_EVENT_DONE) {
-    cur = stream_cmark_iter_get_node(iter);
+  while ((ev_type = stream_agents_cmark_iter_next(iter)) != CMARK_EVENT_DONE) {
+    cur = stream_agents_cmark_iter_get_node(iter);
     if (ev_type == CMARK_EVENT_EXIT && cur->type == CMARK_NODE_FOOTNOTE_REFERENCE) {
-      cmark_footnote *footnote = (cmark_footnote *)stream_cmark_map_lookup(map, &cur->as.literal);
+      cmark_footnote *footnote = (cmark_footnote *)stream_agents_cmark_map_lookup(map, &cur->as.literal);
       if (footnote) {
         if (!footnote->ix)
           footnote->ix = ++ix;
@@ -506,43 +506,43 @@ static void process_footnotes(cmark_parser *parser) {
         snprintf(n, sizeof(n), "%d", footnote->ix);
         cmark_chunk_free(parser->mem, &cur->as.literal);
         cmark_strbuf buf = CMARK_BUF_INIT(parser->mem);
-        stream_cmark_strbuf_puts(&buf, n);
+        stream_agents_cmark_strbuf_puts(&buf, n);
 
         cur->as.literal = cmark_chunk_buf_detach(&buf);
       } else {
         cmark_node *text = (cmark_node *)parser->mem->calloc(1, sizeof(*text));
-        stream_cmark_strbuf_init(parser->mem, &text->content, 0);
+        stream_agents_cmark_strbuf_init(parser->mem, &text->content, 0);
         text->type = (uint16_t) CMARK_NODE_TEXT;
 
         cmark_strbuf buf = CMARK_BUF_INIT(parser->mem);
-        stream_cmark_strbuf_puts(&buf, "[^");
-        stream_cmark_strbuf_put(&buf, cur->as.literal.data, cur->as.literal.len);
-        stream_cmark_strbuf_putc(&buf, ']');
+        stream_agents_cmark_strbuf_puts(&buf, "[^");
+        stream_agents_cmark_strbuf_put(&buf, cur->as.literal.data, cur->as.literal.len);
+        stream_agents_cmark_strbuf_putc(&buf, ']');
 
         text->as.literal = cmark_chunk_buf_detach(&buf);
-        stream_cmark_node_insert_after(cur, text);
-        stream_cmark_node_free(cur);
+        stream_agents_cmark_node_insert_after(cur, text);
+        stream_agents_cmark_node_free(cur);
       }
     }
   }
 
-  stream_cmark_iter_free(iter);
+  stream_agents_cmark_iter_free(iter);
 
   if (map->sorted) {
     qsort(map->sorted, map->size, sizeof(cmark_map_entry *), sort_footnote_by_ix);
     for (unsigned int i = 0; i < map->size; ++i) {
       cmark_footnote *footnote = (cmark_footnote *)map->sorted[i];
       if (!footnote->ix) {
-        stream_cmark_node_unlink(footnote->node);
+        stream_agents_cmark_node_unlink(footnote->node);
         continue;
       }
-      stream_cmark_node_append_child(parser->root, footnote->node);
+      stream_agents_cmark_node_append_child(parser->root, footnote->node);
       footnote->node = NULL;
     }
   }
 
-  stream_cmark_unlink_footnotes_map(map);
-  stream_cmark_map_free(map);
+  stream_agents_cmark_unlink_footnotes_map(map);
+  stream_agents_cmark_map_free(map);
 }
 
 // Attempts to parse a list item marker (bullet or enumerated).
@@ -561,7 +561,7 @@ static bufsize_t parse_list_marker(cmark_mem *mem, cmark_chunk *input,
 
   if (c == '*' || c == '-' || c == '+') {
     pos++;
-    if (!stream_cmark_isspace(peek_at(input, pos))) {
+    if (!stream_agents_cmark_isspace(peek_at(input, pos))) {
       return 0;
     }
 
@@ -583,7 +583,7 @@ static bufsize_t parse_list_marker(cmark_mem *mem, cmark_chunk *input,
     data->start = 0;
     data->delimiter = CMARK_NO_DELIM;
     data->tight = false;
-  } else if (stream_cmark_isdigit(c)) {
+  } else if (stream_agents_cmark_isdigit(c)) {
     int start = 0;
     int digits = 0;
 
@@ -594,7 +594,7 @@ static bufsize_t parse_list_marker(cmark_mem *mem, cmark_chunk *input,
       // We limit to 9 digits to avoid overflow,
       // assuming max int is 2^31 - 1
       // This also seems to be the limit for 'start' in some browsers.
-    } while (digits < 9 && stream_cmark_isdigit(peek_at(input, pos)));
+    } while (digits < 9 && stream_agents_cmark_isdigit(peek_at(input, pos)));
 
     if (interrupts_paragraph && start != 1) {
       return 0;
@@ -602,7 +602,7 @@ static bufsize_t parse_list_marker(cmark_mem *mem, cmark_chunk *input,
     c = peek_at(input, pos);
     if (c == '.' || c == ')') {
       pos++;
-      if (!stream_cmark_isspace(peek_at(input, pos))) {
+      if (!stream_agents_cmark_isspace(peek_at(input, pos))) {
         return 0;
       }
       if (interrupts_paragraph) {
@@ -663,9 +663,9 @@ static cmark_node *finalize_document(cmark_parser *parser) {
   return parser->root;
 }
 
-cmark_node *stream_cmark_parse_file(FILE *f, int options) {
+cmark_node *stream_agents_cmark_parse_file(FILE *f, int options) {
   unsigned char buffer[4096];
-  cmark_parser *parser = stream_cmark_parser_new(options);
+  cmark_parser *parser = stream_agents_cmark_parser_new(options);
   size_t bytes;
   cmark_node *document;
 
@@ -677,37 +677,37 @@ cmark_node *stream_cmark_parse_file(FILE *f, int options) {
     }
   }
 
-  document = stream_cmark_parser_finish(parser);
-  stream_cmark_parser_free(parser);
+  document = stream_agents_cmark_parser_finish(parser);
+  stream_agents_cmark_parser_free(parser);
   return document;
 }
 
-cmark_node *stream_cmark_parse_document(const char *buffer, size_t len, int options) {
-  cmark_parser *parser = stream_cmark_parser_new(options);
+cmark_node *stream_agents_cmark_parse_document(const char *buffer, size_t len, int options) {
+  cmark_parser *parser = stream_agents_cmark_parser_new(options);
   cmark_node *document;
 
   S_parser_feed(parser, (const unsigned char *)buffer, len, true);
 
-  document = stream_cmark_parser_finish(parser);
-  stream_cmark_parser_free(parser);
+  document = stream_agents_cmark_parser_finish(parser);
+  stream_agents_cmark_parser_free(parser);
   return document;
 }
 
-void stream_cmark_parser_feed(cmark_parser *parser, const char *buffer, size_t len) {
+void stream_agents_cmark_parser_feed(cmark_parser *parser, const char *buffer, size_t len) {
   S_parser_feed(parser, (const unsigned char *)buffer, len, false);
 }
 
-void stream_cmark_parser_feed_reentrant(cmark_parser *parser, const char *buffer, size_t len) {
+void stream_agents_cmark_parser_feed_reentrant(cmark_parser *parser, const char *buffer, size_t len) {
   cmark_strbuf saved_linebuf;
 
-  stream_cmark_strbuf_init(parser->mem, &saved_linebuf, 0);
-  stream_cmark_strbuf_puts(&saved_linebuf, cmark_strbuf_cstr(&parser->linebuf));
-  stream_cmark_strbuf_clear(&parser->linebuf);
+  stream_agents_cmark_strbuf_init(parser->mem, &saved_linebuf, 0);
+  stream_agents_cmark_strbuf_puts(&saved_linebuf, cmark_strbuf_cstr(&parser->linebuf));
+  stream_agents_cmark_strbuf_clear(&parser->linebuf);
 
   S_parser_feed(parser, (const unsigned char *)buffer, len, true);
 
-  stream_cmark_strbuf_sets(&parser->linebuf, cmark_strbuf_cstr(&saved_linebuf));
-  stream_cmark_strbuf_free(&saved_linebuf);
+  stream_agents_cmark_strbuf_sets(&parser->linebuf, cmark_strbuf_cstr(&saved_linebuf));
+  stream_agents_cmark_strbuf_free(&saved_linebuf);
 }
 
 static void S_parser_feed(cmark_parser *parser, const unsigned char *buffer,
@@ -745,20 +745,20 @@ static void S_parser_feed(cmark_parser *parser, const unsigned char *buffer,
     chunk_len = (bufsize_t)(eol - buffer);
     if (process) {
       if (parser->linebuf.size > 0) {
-        stream_cmark_strbuf_put(&parser->linebuf, buffer, chunk_len);
+        stream_agents_cmark_strbuf_put(&parser->linebuf, buffer, chunk_len);
         S_process_line(parser, parser->linebuf.ptr, parser->linebuf.size);
-        stream_cmark_strbuf_clear(&parser->linebuf);
+        stream_agents_cmark_strbuf_clear(&parser->linebuf);
       } else {
         S_process_line(parser, buffer, chunk_len);
       }
     } else {
       if (eol < end && *eol == '\0') {
         // omit NULL byte
-        stream_cmark_strbuf_put(&parser->linebuf, buffer, chunk_len);
+        stream_agents_cmark_strbuf_put(&parser->linebuf, buffer, chunk_len);
         // add replacement character
-        stream_cmark_strbuf_put(&parser->linebuf, repl, 3);
+        stream_agents_cmark_strbuf_put(&parser->linebuf, repl, 3);
       } else {
-        stream_cmark_strbuf_put(&parser->linebuf, buffer, chunk_len);
+        stream_agents_cmark_strbuf_put(&parser->linebuf, buffer, chunk_len);
       }
     }
 
@@ -1456,18 +1456,18 @@ static void S_process_line(cmark_parser *parser, const unsigned char *buffer,
   cmark_chunk input;
   cmark_node *current;
 
-  stream_cmark_strbuf_clear(&parser->curline);
+  stream_agents_cmark_strbuf_clear(&parser->curline);
 
   if (parser->options & CMARK_OPT_VALIDATE_UTF8)
-    stream_cmark_utf8proc_check(&parser->curline, buffer, bytes);
+    stream_agents_cmark_utf8proc_check(&parser->curline, buffer, bytes);
   else
-    stream_cmark_strbuf_put(&parser->curline, buffer, bytes);
+    stream_agents_cmark_strbuf_put(&parser->curline, buffer, bytes);
 
   bytes = parser->curline.size;
 
   // ensure line ends with a newline:
   if (bytes == 0 || !S_is_line_end_char(parser->curline.ptr[bytes - 1]))
-    stream_cmark_strbuf_putc(&parser->curline, '\n');
+    stream_agents_cmark_strbuf_putc(&parser->curline, '\n');
 
   parser->offset = 0;
   parser->column = 0;
@@ -1514,10 +1514,10 @@ finished:
       input.data[parser->last_line_length - 1] == '\r')
     parser->last_line_length -= 1;
 
-  stream_cmark_strbuf_clear(&parser->curline);
+  stream_agents_cmark_strbuf_clear(&parser->curline);
 }
 
-cmark_node *stream_cmark_parser_finish(cmark_parser *parser) {
+cmark_node *stream_agents_cmark_parser_finish(cmark_parser *parser) {
   cmark_node *res;
   cmark_llist *extensions;
 
@@ -1527,18 +1527,18 @@ cmark_node *stream_cmark_parser_finish(cmark_parser *parser) {
 
   if (parser->linebuf.size) {
     S_process_line(parser, parser->linebuf.ptr, parser->linebuf.size);
-    stream_cmark_strbuf_clear(&parser->linebuf);
+    stream_agents_cmark_strbuf_clear(&parser->linebuf);
   }
 
   finalize_document(parser);
 
-  stream_cmark_consolidate_text_nodes(parser->root);
+  stream_agents_cmark_consolidate_text_nodes(parser->root);
 
-  stream_cmark_strbuf_free(&parser->curline);
-  stream_cmark_strbuf_free(&parser->linebuf);
+  stream_agents_cmark_strbuf_free(&parser->curline);
+  stream_agents_cmark_strbuf_free(&parser->linebuf);
 
 #if CMARK_DEBUG_NODES
-  if (stream_cmark_node_check(parser->root, stderr)) {
+  if (stream_agents_cmark_node_check(parser->root, stderr)) {
     abort();
   }
 #endif
@@ -1560,50 +1560,50 @@ cmark_node *stream_cmark_parser_finish(cmark_parser *parser) {
   return res;
 }
 
-int stream_cmark_parser_get_line_number(cmark_parser *parser) {
+int stream_agents_cmark_parser_get_line_number(cmark_parser *parser) {
   return parser->line_number;
 }
 
-bufsize_t stream_cmark_parser_get_offset(cmark_parser *parser) {
+bufsize_t stream_agents_cmark_parser_get_offset(cmark_parser *parser) {
   return parser->offset;
 }
 
-bufsize_t stream_cmark_parser_get_column(cmark_parser *parser) {
+bufsize_t stream_agents_cmark_parser_get_column(cmark_parser *parser) {
   return parser->column;
 }
 
-int stream_cmark_parser_get_first_nonspace(cmark_parser *parser) {
+int stream_agents_cmark_parser_get_first_nonspace(cmark_parser *parser) {
   return parser->first_nonspace;
 }
 
-int stream_cmark_parser_get_first_nonspace_column(cmark_parser *parser) {
+int stream_agents_cmark_parser_get_first_nonspace_column(cmark_parser *parser) {
   return parser->first_nonspace_column;
 }
 
-int stream_cmark_parser_get_indent(cmark_parser *parser) {
+int stream_agents_cmark_parser_get_indent(cmark_parser *parser) {
   return parser->indent;
 }
 
-int stream_cmark_parser_is_blank(cmark_parser *parser) {
+int stream_agents_cmark_parser_is_blank(cmark_parser *parser) {
   return parser->blank;
 }
 
-int stream_cmark_parser_has_partially_consumed_tab(cmark_parser *parser) {
+int stream_agents_cmark_parser_has_partially_consumed_tab(cmark_parser *parser) {
   return parser->partially_consumed_tab;
 }
 
-int stream_cmark_parser_get_last_line_length(cmark_parser *parser) {
+int stream_agents_cmark_parser_get_last_line_length(cmark_parser *parser) {
   return parser->last_line_length;
 }
 
-cmark_node *stream_cmark_parser_add_child(cmark_parser *parser,
+cmark_node *stream_agents_cmark_parser_add_child(cmark_parser *parser,
                                    cmark_node   *parent,
                                    cmark_node_type block_type,
                                    int start_column) {
   return add_child(parser, parent, block_type, start_column);
 }
 
-void stream_cmark_parser_advance_offset(cmark_parser *parser,
+void stream_agents_cmark_parser_advance_offset(cmark_parser *parser,
                                  const char *input,
                                  int count,
                                  int columns) {
@@ -1612,11 +1612,11 @@ void stream_cmark_parser_advance_offset(cmark_parser *parser,
   S_advance_offset(parser, &input_chunk, count, columns != 0);
 }
 
-void stream_cmark_parser_set_backslash_ispunct_func(cmark_parser *parser,
+void stream_agents_cmark_parser_set_backslash_ispunct_func(cmark_parser *parser,
                                              cmark_ispunct_func func) {
   parser->backslash_ispunct = func;
 }
 
-cmark_llist *stream_cmark_parser_get_syntax_extensions(cmark_parser *parser) {
+cmark_llist *stream_agents_cmark_parser_get_syntax_extensions(cmark_parser *parser) {
   return parser->syntax_extensions;
 }
