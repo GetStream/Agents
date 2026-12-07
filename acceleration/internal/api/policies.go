@@ -18,8 +18,8 @@ var (
 	errNoPolicies     = notConfigured("policies are not available: no database configured")
 	errNoOrganization = APIError{
 		Type: ErrorTypeInvalidRequest, Code: codeMissingOrganization,
-		Message: "this request names no organization: it needs X-Stream-Organization-Id, " +
-			"or an API key belonging to one",
+		Message: "this request names no organization: use an API key that belongs to one, " +
+			"or a token with an organization_id claim",
 	}
 
 	// errBudgetMoved answers a policy that still sends a budget.

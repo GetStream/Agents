@@ -1017,7 +1017,7 @@ func priceTiers(tiers []pricing.Tier) []PriceTier {
 }
 
 // priceListNote ends every price list operation's description.
-const priceListNote = "\n\nStream staff only: it needs the manage key, and names its actor in `X-Stream-Actor-Id`. " +
+const priceListNote = "\n\nStream staff only: it needs a management JWT with the `manage` scope, which names its actor in the `actor_id` claim. " +
 	"On a deployment with no database it answers 400 `not_configured`."
 
 // registerPriceLists declares the price list's management operations: reading the list in

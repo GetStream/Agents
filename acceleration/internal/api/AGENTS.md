@@ -1,7 +1,7 @@
 # internal/api
 
-New HTTP operations are controllers grouped by resource. They replace `register` in
-`validate.go`, which the operations still in `package api` use; do not add new ones that way.
+New HTTP operations are controllers grouped by resource. The operations still in `package api` are
+mounted with `route.<Method>` and `routing.LegacyHumaController`; do not add new ones that way.
 
 ```text
 <resource>/

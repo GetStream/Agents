@@ -140,7 +140,7 @@ to its database (migrations, and the router's own background work).
 3. **Local router.** Check nothing listens: `lsof -nP -iTCP:8080 -sTCP:LISTEN`; if something
    does, show it and ask. Starting it runs migrations, binds :8080 and may start background
    work that writes rows or calls models; ask a yes. Start
-   `bash -c 'set -o pipefail; set -a; . <env file>; set +a; cd acceleration && ROUTER_AUTH_MODE=noauth go run ./cmd/router 2>&1 | tee -a <scratchpad>/router.log'`
+   `bash -c 'set -o pipefail; set -a; . <env file>; set +a; cd acceleration && ROUTER_AUTH_MODE=noauth DEVELOPMENT=true go run ./cmd/router 2>&1 | tee -a <scratchpad>/router.log'`
    in the background;
    once it listens, write its process id (`lsof -tiTCP:8080 -sTCP:LISTEN`) to the state file. Wait for `listening`. If it never comes, show the last lines of
    the file and stop. Note the Stream app id from `stream_app=<id>` in

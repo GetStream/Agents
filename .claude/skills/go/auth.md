@@ -8,7 +8,7 @@ High-level index and patterns for authentication and authorization in `accelerat
 | --- | --- |
 | `internal/auth/` | Core authenticators (`api_key`, `proxy`, `noauth`, `ManageAuth`), `Principal`, `Kind`, `Scope*`, `ParseKeySet` |
 | `internal/api/auth/` | `routing.Middleware` (+ `routing.HumaMiddleware`) structs: `RequireApp`, `AllowAnonymous`, `ServerOnly`, `RequireManage` |
-| `internal/api/deps/` | `deps.Container` carries `Auth()`, `ManageAuth()`, `AuthMode()`, and `Identity(ctx)` |
+| `internal/api/deps/` | `deps.Container` carries `Identity(ctx)` |
 | `internal/api/routes/deps.go` | `routes.Deps` middleware helpers: `RequireApp()`, `AllowAnonymous()`, `ServerOnly()`, `RequireManage(scopes...)` |
 | `internal/api/reqctx/` | Request context identity (`IdentityFrom`, `CustomerFrom`, `OrganizationFrom`, `ServerSideFrom`) |
 
@@ -66,7 +66,8 @@ if err != nil {
 | --- | --- | --- |
 | `400` | `invalid_usage_categories` | Malformed `team` or `usage_categories` claim |
 | `400` | `not_configured` | `/v1/manage/*` called with no `ROUTER_AUTH_MANAGE_KEYS` |
-| `401` | `unauthenticated` | Missing/invalid/expired JWT, bad `?api_key=`, unknown `kid`, missing `actor_id`, TTL > 15m |
+| `401` | `missing_customer` | Router API: missing/invalid/expired JWT, bad `?api_key=` (`apierr.ErrMissingCustomer`) |
+| `401` | `unauthenticated` | `/v1/manage/*` only: missing/invalid/expired JWT, unknown `kid`, missing `actor_id`, TTL > 15m |
 | `403` | `forbidden` | App refuses `anonymous`/`guest` level, or manage JWT lacks required `scope` |
 | `403` | `server_side_only` | Non-`server` caller on a server-only route or `serverside:"true"` field |
 

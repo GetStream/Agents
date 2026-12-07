@@ -52,7 +52,8 @@ var securitySchemes = map[string]*huma.SecurityScheme{
 		In:   "query",
 		Name: "api_key",
 		Description: "The public API key identifying the app and its HS256 signing secret " +
-			"(required in api_key mode, optional for usage tracking in proxy mode).",
+			"(required in api_key mode). In noauth mode it only labels the request. Proxy mode ignores it " +
+			"and reads the api_key claim of the token instead.",
 	},
 	"BearerAuth": {
 		Type:         "http",
@@ -61,8 +62,9 @@ var securitySchemes = map[string]*huma.SecurityScheme{
 		Description: "A JWT carrying `kind` (`server`, `authenticated`, `guest`, or `anonymous`), " +
 			"optional `user_id`, and (in proxy/noauth modes) `organization_id` and `app_id`. " +
 			"Signed HS256 in `api_key` and `proxy` modes, or unsigned (alg unset) in " +
-			"`noauth` mode. On WebSocket upgrades in `api_key` mode, pass `stream-auth.<jwt>` " +
-			"alongside `stream-agents.v1` in `Sec-WebSocket-Protocol`.",
+			"`noauth` mode. On WebSocket upgrades in `api_key` and `noauth` modes, pass `stream-auth.<jwt>` " +
+			"alongside `stream-agents.v1` in `Sec-WebSocket-Protocol`. In `proxy` mode, send the token in " +
+			"`Authorization: Bearer` on the upgrade too.",
 	},
 	"ManageAuth": {
 		Type:         "http",
@@ -71,7 +73,7 @@ var securitySchemes = map[string]*huma.SecurityScheme{
 		Description: "An HS256-signed Management API JWT signed with one of `ROUTER_AUTH_MANAGE_KEYS`, " +
 			"carrying `kid` in its header and `scope` (`manage` or `activity:read`), `actor_id`, `iat`, `exp` " +
 			"(lifetime at most 15 minutes), and optional `actor_name` in its payload. A deployment with no manage keys " +
-			"configured answers 404 `not_configured` on every management operation.",
+			"configured answers 400 `not_configured` on every management operation.",
 	},
 }
 

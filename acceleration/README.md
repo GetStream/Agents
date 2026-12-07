@@ -419,11 +419,18 @@ key keep opening, and new ones go under the keyring.
 
 ## Authentication
 
-`ROUTER_AUTH_MODE` picks between the four deployments this serves.
+`ROUTER_AUTH_MODE` picks who checks the caller. Every mode reads the same thing from the caller:
+one JWT, in `Authorization: Bearer <jwt>` on a request and in `Sec-WebSocket-Protocol` as
+`stream-auth.<jwt>` (beside `stream-agents.v1`) on a socket. The token says what sort of caller
+it is in its `kind` claim: `server`, `authenticated`, `guest` or `anonymous`. The wire format,
+the claims and a guide to building your own proxy are in [docs/auth.md](docs/auth.md).
 
-`api_key`, the default, verifies the caller itself. `proxy` believes what something in
-front of it already decided. `noauth` asks for nothing and treats every caller as the
-customer's own backend. `custom` is an authenticator the deployment supplies in code.
+| Mode | Who checks the token | What the token is |
+| --- | --- | --- |
+| `api_key` (default) | The router | HS256, signed with the secret of the key named in `?api_key=`. The key's row says which app and organization it is |
+| `proxy` | A gateway in front of the router | HS256, signed with a key from `ROUTER_AUTH_SIGNING_KEYS`. The claims `app_id`, `organization_id`, `kind` and `user_id` are what the gateway decided. `?api_key=` is ignored; the `api_key` claim is read instead |
+| `noauth` | Nobody | Unsigned (no `alg`). Needs `DEVELOPMENT=true`, and logs a warning at startup |
+| `custom` | Your own `auth.Authenticator` | Whatever that authenticator reads |
 
 The default is the one that verifies something, because a default that trusts whatever
 reaches it is only correct when something else guarantees nothing does, and that guarantee
@@ -431,12 +438,8 @@ is a NetworkPolicy in one deployment and nothing at all in the next. `api_key` r
 start without a store and a key encryption key, and says which is missing, rather than
 starting and refusing every request for a reason only visible in a 401.
 
-`api_key` needs Postgres to look keys up in. A request
-carries the key in `X-Api-Key` and a token in `Authorization: Bearer`, signed HS256 with the
-secret belonging to that key; a socket takes the same two as `api_key` and `token`. The
-proxy headers are ignored entirely in this mode, since reading them would be a way around
-the key. Keys belong to apps and apps belong to organizations, and it is the app id that
-every other table's `customer_id` holds.
+`api_key` needs Postgres to look keys up in. Keys belong to apps and apps belong to
+organizations, and it is the app id that every other table's `customer_id` holds.
 
 A key is two values with different jobs. The id is public — `vak_live_…`, ending in a
 checksum so a truncated paste is rejected before the database is asked, and it is what a
@@ -446,22 +449,27 @@ means the secret cannot be hashed, so it is encrypted with AES-256-GCM under the
 encryption keyring and a leaked backup yields ciphertext. `kek_version` is there so that key
 can be rotated by re-wrapping rows rather than by reissuing every secret.
 
-Every failure is one 401 with one body, because a caller that could tell an unknown key
-from a bad signature could use the difference to find out which keys exist. Revoking a key
-keeps the row: a year of request rows pointing at a deleted key is unattributable noise.
+Every failure to authenticate is one 401 with one body (`missing_customer`), because a caller
+that could tell an unknown key from a bad signature could use the difference to find out
+which keys exist. Revoking a key keeps the row: a year of request rows pointing at a deleted
+key is unattributable noise.
 
-`proxy` names the caller by `X-Stream-App-Id` and `X-Stream-Organization-Id`, the end user
-by `X-Stream-User-Id` and the sort of caller by `Stream-Auth-Type`. Nothing is verified, so
-it is only safe where a proxy in front has already authenticated the caller and nothing
-else can reach the router. That proxy owns rate limiting, and it has to overwrite all four
-rather than pass a caller's own through.
+`proxy` believes the claims of a token signed with one of its keys, so it is only safe where
+a gateway in front has already authenticated the caller and nothing else can reach the
+router. That gateway owns rate limiting, and it mints the token from the credential it
+verified, so a caller cannot name its own `kind`, app or organization.
 
-`noauth` reads `X-Customer-Id`, or a `customer_id` query parameter on a socket since a
-browser WebSocket carries no headers, and takes every caller for that customer's own
-backend. It deliberately reads neither the user nor the auth type: nothing here verified
-them, so believing them would only let a caller name itself anything it liked, and a user
-id is what one person's conversations are kept from another's by. It is for a laptop, and
-it says so in a warning at startup.
+`noauth` believes whatever the token says and verifies nothing. It is for a laptop. To call a
+local router, build the unsigned token once and send it as the bearer:
+
+```bash
+b64() { base64 | tr '+/' '-_' | tr -d '=\n'; }
+TOKEN="$(printf '{"typ":"JWT"}' | b64).$(printf '{"kind":"server","app_id":"acme"}' | b64)."
+curl -s localhost:8080/v1/agents/configs -H "Authorization: Bearer $TOKEN"
+```
+
+The router must run with `ROUTER_AUTH_MODE=noauth DEVELOPMENT=true`. The curl examples in this
+file send `-H "Authorization: Bearer $TOKEN"` with that token.
 
 `custom` builds nothing. A deployment embedding this module passes its own
 `auth.Authenticator` to `api.NewServer` through `api.WithAuthenticator`; `auth.Func` makes
@@ -492,44 +500,33 @@ handlers both read the same marks, so there is one answer rather than two that c
 Unauthenticated paths — health, for one — declare `security: []` and sit
 outside this entirely: there is no caller to classify.
 
-A server-side caller says so twice. `Stream-Auth-Type: server` is the declaration, and a
-token carrying `server: true` and no `user_id` claim is the proof; `jwt` and a `user_id` are
-what a token minted for an end user carries, and are what a caller that names neither is
-taken to be. Both are required because each fails closed in a different direction: nothing
-signs the header, so it cannot promote a request on its own, and a server token pasted into
-a browser that sends the client header is used by a browser and treated as one. Stream's own
-convention is the same one, so a token minted by a Stream server SDK already fits.
+A server-side caller is a token with `kind: server`. Whoever holds the secret (or, behind a
+gateway, the gateway's signing key) can mint one, and nobody else can, so a browser cannot
+make itself a backend. A token minted for an end user carries `kind: authenticated` or
+`guest` and a `user_id`. In `noauth` every token is taken at its word.
 
-A browser WebSocket cannot set a header, so a socket in `proxy` mode, with no proxy that
-declares kinds, may name its auth type in the `stream-auth-type` query parameter instead. It
-is read only as `jwt` or `anonymous`, only when the header is absent, and only in that mode,
-where saying nothing already makes a caller a backend: the parameter can only make a socket
-weaker, never a backend. It is what lets a device's socket be the device that created its
-session, so the router asks it to run that device's tools. A plain request may send it too,
-and is read the same way.
+In `api_key` mode a token may leave `kind` out, so the tokens of Stream's own SDKs still work.
+A token with a `user_id` is read as `authenticated` (as `guest` when its `role` is `guest`),
+and one with no `user_id` as `anonymous`. It is never read as `server`. So a customer backend
+that acts as a server adds `kind: server`, a Stream user token works as it is (as
+`authenticated`), and a Stream server token without `kind` is treated as `anonymous`.
+`proxy` and `noauth` tokens must say their `kind`. The table is in [docs/auth.md](docs/auth.md).
 
 The refusal is a 403 rather than a 401: the caller has already proved who it is, so a
 specific answer gives nothing away, and one told "unauthenticated" would go looking for a
-credential problem it does not have. In `proxy` the auth type is believed the same way the
-app id is, and a caller that names none is taken to be a backend, since a proxy that has
-classified a caller says so. The gateway overwrites the header from the credential it
-verified, so a caller cannot name its own. In `noauth` there is nothing to declare: every
-caller is a backend because nothing there could make it anything else.
+credential problem it does not have.
 
-A backend may still say which of its users it is working for, in `X-Stream-User-Id`. A
-server token names no user by definition, so the header is the only place to put it, and it
-is unsigned because a caller holding the secret could mint a token for that user anyway.
-What it buys is that the session the backend opens belongs to that user, so the user's own
-device can reach it afterwards. The caller is still server-side and still reaches
-everything. It is held only to the daily quotas the customer set for that user, never to the
-router's default, and is refused only work that asks a model for something (a session, a
-turn, a run, a socket), never a read.
+A backend may still say which of its users it is working for, in the `user_id` claim of its
+`server` token. What it buys is that the session the backend opens belongs to that user, so
+the user's own device can reach it afterwards. The caller is still server-side and still
+reaches everything. It is held only to the daily quotas the customer set for that user, never
+to the router's default, and is refused only work that asks a model for something (a session,
+a turn, a run, a socket), never a read.
 
-Beside it, a backend may say the email that user signs in with, in `X-Stream-User-Email`. The
-router keeps the latest one per user and reads it from a server-side caller only, since a
-device that could set it could claim another person's address. A connector whose manifest sets
-`owner_email` (nessy) refuses a user-owned connection's first consent, storing nothing, unless
-the provider's `id_token` names that email (AI-1543).
+To start an OAuth consent that only one account may finish, a backend sends the email that
+user signs in with as `email` in the body of `POST /v1/agents/connections/{id}/authorizations`.
+A connector whose manifest sets `owner_email` (nessy) refuses a user-owned connection's first
+consent, storing nothing, unless the provider's `id_token` names that email (AI-1543).
 
 ### Who a session belongs to
 
@@ -541,10 +538,10 @@ A caller is one of four kinds, decided by the credential and not by the request:
 
 | Kind | How | Reaches |
 | --- | --- | --- |
-| server | `Stream-Auth-Type: server` and `server: true` | every session of its customer |
-| authenticated | a token naming a `user_id` | its own user's sessions |
-| guest | a token naming a `user_id` with the role `guest` | its own guest's sessions |
-| anonymous | no token, a user id merely claimed | the sessions opened under that claim |
+| server | a token with `kind: server` | every session of its customer |
+| authenticated | a token with `kind: authenticated` and a `user_id` | its own user's sessions |
+| guest | a token with `kind: guest` and a `user_id` | its own guest's sessions |
+| anonymous | a token with `kind: anonymous`, or no token on `POST /v1/agents/guests` | the sessions opened under the same `user_id` name, which nobody checks; callers that name nobody share theirs |
 
 The three that are not `server` are levels of end user, and an app may turn the bottom two
 away. That is a `settings` document on the app row — `allow_anonymous` and `allow_guest`,
@@ -610,12 +607,13 @@ that would get the credential out of a socket's query string.
 
 ### Running behind a proxy
 
-`proxy` exists for one deployment in particular. On Stream's own infrastructure
-the router runs with authentication off, reachable only from `stream-accelerate`,
-a proxy in the chat repository that verifies a Stream API key and the token
-signed with that app's secret, rate limits the caller, and sets the two headers
-above. It authenticates against Stream's own app records, so a customer holds
-one credential rather than a second one issued by this service.
+`proxy` exists for one deployment in particular. On Stream's own infrastructure the router
+runs in `proxy` mode, reachable only from `stream-accelerate`, a proxy in the chat repository.
+That proxy verifies a Stream API key and the token signed with that app's secret, rate limits
+the caller, and forwards the request with a short-lived HS256 JWT it signs itself, carrying
+`kind`, `app_id`, `organization_id` and the other claims. It authenticates against Stream's
+own app records, so a customer holds one credential rather than a second one issued by this
+service.
 
 That proxy is not part of this repository, and does not need to be: authenticating
 a Stream key means reading Stream's tables. Running this service on your own
@@ -723,8 +721,9 @@ to call a tool the person did not ask for. It decodes base64, hex and letter-spa
 so an encoded attack is judged on what it says.
 
 An organization's policy applies to the apps the router has seen that organization name. Behind
-a proxy that is the `X-Stream-Organization-Id` header; with API keys it is the key's app.
-`noauth` reads no organization, so only app policies apply there. Every read of a policy fails
+a proxy or in `noauth` that is the `organization_id` claim of the token; with API keys it is the
+organization the key's app belongs to. A `noauth` token that leaves the claim out names no
+organization, so only app policies apply to it. Every read of a policy fails
 open. A policy has no `budget` any more: one sent is a 400 `budget_moved`, and spend limits are
 their own table (below).
 
@@ -1417,7 +1416,7 @@ since a customer's key can be under an app's data key.
 only, like every routed modality but search.
 
 ```bash
-curl -s localhost:8080/v1/image/generations -H 'X-Customer-Id: acme' \
+curl -s localhost:8080/v1/image/generations -H "Authorization: Bearer $TOKEN" \
   -d '{"prompt": "A yellow watering can beside a seedling, flat illustration, no text",
        "options": {"target": "image-fast", "aspect_ratio": "16:9"}}'
 ```
@@ -1798,7 +1797,7 @@ started per call becomes a session in a process that is already running.
 | `GET  /v1/agents/socket`               | WebSocket: a voice session with no call, its audio on the socket |
 
 ```bash
-curl -s localhost:8080/v1/agents/sessions -H 'X-Customer-Id: acme' \
+curl -s localhost:8080/v1/agents/sessions -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' -d '{
     "call_id": "demo-1",
     "instructions": "Keep your replies short.",
@@ -1841,7 +1840,7 @@ reported as not existing at all, since a forbidden would confirm it was real.
 joined, nothing is transcribed and nothing is spoken, so neither speech target is used:
 
 ```bash
-curl -s localhost:8080/v1/agents/sessions -H 'X-Customer-Id: acme' \
+curl -s localhost:8080/v1/agents/sessions -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' -d '{"text": true, "config_id": "..."}'
 ```
 
@@ -2100,7 +2099,7 @@ retried three times before the page is marked `failed`.
 
 ```bash
 curl -X POST localhost:8080/v1/agents/knowledge/urls \
-  -H "X-Customer-Id: acme" -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   -d '{"namespace":"docs","url":"https://example.com/pricing","refresh_hours":24}'
 ```
 
@@ -2134,7 +2133,7 @@ by the server, in `internal/knowledge/ingest`, so a file read off disk by the co
 posted over HTTP are cut the same way and replace each other.
 
 ```bash
-curl -s localhost:8080/v1/agents/knowledge -H 'X-Customer-Id: acme' \
+curl -s localhost:8080/v1/agents/knowledge -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' -d '{
     "namespace": "docs",
     "documents": [{"source": "pricing.md", "text": "# Pricing\n\nA call costs..."}]
@@ -2205,15 +2204,15 @@ the customer's own voices, cloned from recordings they uploaded:
 
 ```bash
 curl -s -X POST localhost:8080/v1/agents/voices \
-  -H "X-Customer-Id: acme" -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"name":"founder","description":"the one from the ad"}'
 
 curl -s -X POST localhost:8080/v1/agents/voices/$ID/samples \
-  -H "X-Customer-Id: acme" -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"audio":"'"$(base64 < clip.wav)"'","filename":"clip.wav","transcript":"..."}'
 
 curl -s -X POST localhost:8080/v1/agents/voices/$ID/prepare \
-  -H "X-Customer-Id: acme" -H 'Content-Type: application/json' -d '{}'
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{}'
 ```
 
 **The voice is ours and the ids are theirs.** Preparing sends the recordings to each
@@ -2425,7 +2424,7 @@ is left out when the request has none:
 | `error_code` | The `code` of the error the request was answered with |
 | `error` | Why the request failed. For a refused connection or consent it is a sentence the router wrote, such as `no OAuth client is set for the connector`, because the answer's message can quote what the caller or the provider sent. For any other failure it is the error behind the answer |
 | `connector` | The connector of a connection a request created or read, such as `slack_bot`. None when the router did not find the connector, or the connection is not one the caller may reach |
-| `x_stream_client`, `stream_auth_type`, `user_agent` | The `X-Stream-Client`, `Stream-Auth-Type` and `User-Agent` headers, each cut to 256 bytes. `stream_auth_type` falls back to a socket's `stream-auth-type` query (`jwt` or `anonymous`) |
+| `x_stream_client`, `user_agent` | The `X-Stream-Client` and `User-Agent` headers, each cut to 256 bytes |
 | `request_size` | The request's `Content-Length`. None for a chunked body |
 | `user_id` | The end user of a request from a user's device, cut to 256 bytes. None for a backend's request, even one that names a user |
 | `build_version` | The release the router was built from. None in a local build |
@@ -2461,7 +2460,7 @@ The routes under `/v1/manage` are Stream staff's: they take an HS256-signed mana
 (`kid1:secret1,kid2:secret2`, each secret at least 32 bytes, distinct from `ROUTER_AUTH_SIGNING_KEYS`).
 Every management JWT must carry `kid` in its header, `iat` and `exp` (lifetime at most 15 minutes),
 `actor_id` (for auditing), and `scope` (`manage` or `activity:read`). An app's key, even its
-backend's, is answered 401, and a deployment with no manage keys configured answers 404
+backend's, is answered 401, and a deployment with no manage keys configured answers 400
 `not_configured`. These routes are tagged `Staff` in the spec.
 
 A JWT with `scope: "activity:read"` reaches only the two activity routes (`GET /v1/manage/activity`
@@ -2586,7 +2585,7 @@ was accepted (for example a caller refused for its user level). A request refuse
 ClickHouse holds these lines in `logs.agent_access_logs`. It takes `app_id` from the line's
 `app_id`, and from `customer`, the key older routers named it under, when that is missing. The status is `response`. It keeps 14 days.
 Each cluster has its own ClickHouse, so run the query on each. Find the organization's apps in Postgres first
-(`SELECT app_id FROM app_organizations WHERE organization_id = '<org>'`), then:
+(`SELECT id FROM apps WHERE organization_id = '<org>'`), then:
 
 ```sql
 SELECT error_code, operation_type, response AS status, count() AS refused, max(timestamp) AS last
