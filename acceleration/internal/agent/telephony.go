@@ -809,11 +809,7 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 	var reported error
 	if err != nil {
 		reported = toolTold{err}
-		if errors.Is(ctx.Err(), context.Canceled) && !left {
-			parts = llm.TextParts("Cancelled before finishing.")
-		} else {
-			parts = llm.TextParts(fmt.Sprintf(didNotWork+"%s. Tell the caller, in your own words.", reported))
-		}
+		parts = llm.TextParts(fmt.Sprintf(didNotWork+"%s. Tell the caller, in your own words.", reported))
 	}
 	result := llm.TextOf(parts)
 	a.mu.Lock()
