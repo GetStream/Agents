@@ -793,16 +793,16 @@ func (s *OAuth2CodeSuite) TestADiscoveryFailureLogsTheHostsAndNotTheEndpointsPat
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	s.T().Cleanup(srv.Close)
-	const token = "tok-4862-in-the-path"
+	const segment = "path-segment-only-the-endpoint-holds"
 
 	_, err := s.scheme(srv.Client(), oauth2code.Config{Clients: operatorClient}).Begin(s.ctx,
-		core.BeginInput{Ref: s.ref, Manifest: s.custom(srv.URL+"/mcp/s/"+token+"/mcp", ""), RedirectURI: fakeprovider.RedirectURI})
+		core.BeginInput{Ref: s.ref, Manifest: s.custom(srv.URL+"/mcp/s/"+segment+"/mcp", ""), RedirectURI: fakeprovider.RedirectURI})
 
 	s.Require().Error(err)
 	s.Equal("oauth2code: no usable protected resource metadata for "+srv.URL+"\n"+
 		"oauth2code: GET "+srv.URL+" HTTP 500\n"+
 		"oauth2code: GET "+srv.URL+" HTTP 500", core.LoggedError(err), "KeepHosts takes the colon after a URL with it")
-	s.NotContains(core.LoggedError(err), token)
+	s.NotContains(core.LoggedError(err), segment)
 }
 
 // AI-4862: the resource a server's protected resource metadata names is the server's to write,
