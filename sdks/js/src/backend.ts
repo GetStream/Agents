@@ -1241,17 +1241,17 @@ function clientName(): string {
   return `stream-agents-js-v${VERSION}-${runsOnNode() ? "node" : "browser"}`;
 }
 
+/** Whether this runs where there are environment variables to read, which a page does not. */
+function hasEnvironment(): boolean {
+  return Boolean((globalThis as { process?: { env?: unknown } }).process?.env);
+}
+
 /**
  * Reads an environment variable where there is an environment to read.
  *
  * A browser has none, and reaching for `process` there would throw rather than fall back,
  * so the read goes through the global object.
  */
-/** Whether this runs where there are environment variables to read, which a page does not. */
-function hasEnvironment(): boolean {
-  return Boolean((globalThis as { process?: { env?: unknown } }).process?.env);
-}
-
 export function env(name: string): string | undefined {
   const values = (globalThis as { process?: { env?: Record<string, string | undefined> } })
     .process?.env;

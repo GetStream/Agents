@@ -323,6 +323,7 @@ describe("Backend", () => {
   });
 
   it("asks a page for a token rather than the secret when a key arrives alone", async () => {
+    delete process.env["STREAM_API_SECRET"];
     const backend = new Backend({ apiKey: "vak_live_x" });
 
     await inABrowser(() =>
