@@ -6448,7 +6448,8 @@ components:
           description: Why it is made; more than spaces.
           maxLength: 500
           minLength: 1
-          pattern: \S
+          pattern: '[^\t\n\v\f\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]'
+          patternDescription: not blank
           type: string
         subject:
           $ref: '#/components/schemas/LimitSubject'
@@ -6488,7 +6489,8 @@ components:
           description: Why it ends; more than spaces.
           maxLength: 500
           minLength: 1
-          pattern: \S
+          pattern: '[^\t\n\v\f\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]'
+          patternDescription: not blank
           type: string
       required:
         - reason
@@ -6514,7 +6516,8 @@ components:
           description: Why it is live again; more than spaces.
           maxLength: 500
           minLength: 1
-          pattern: \S
+          pattern: '[^\t\n\v\f\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]'
+          patternDescription: not blank
           type: string
       required:
         - reason
@@ -6841,7 +6844,8 @@ components:
           description: Why it is made; more than spaces.
           maxLength: 500
           minLength: 1
-          pattern: \S
+          pattern: '[^\t\n\v\f\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]'
+          patternDescription: not blank
           type: string
         subject:
           $ref: '#/components/schemas/LimitSubject'
