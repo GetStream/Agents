@@ -805,17 +805,40 @@ func (s *OAuth2CodeSuite) TestADiscoveryFailureLogsTheHostsAndNotTheEndpointsPat
 	s.NotContains(core.LoggedError(err), segment)
 }
 
+// AI-4862: a discovery the caller's deadline ends is no DiscoveryError, and its log line still
+// keeps the well-known URL built from the endpoint's path to its host.
+func (s *OAuth2CodeSuite) TestADiscoveryTheCallersDeadlineEndsLogsTheHostsAndNotTheEndpointsPath() {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	s.T().Cleanup(srv.Close)
+	const segment = "path-segment-only-the-endpoint-holds"
+	ctx, cancel := context.WithTimeout(s.ctx, 100*time.Millisecond)
+	defer cancel()
+
+	_, err := s.scheme(srv.Client(), oauth2code.Config{Clients: operatorClient}).Begin(ctx,
+		core.BeginInput{Ref: s.ref, Manifest: s.custom(srv.URL+"/mcp/s/"+segment+"/mcp", ""), RedirectURI: fakeprovider.RedirectURI})
+
+	s.Require().ErrorIs(err, context.DeadlineExceeded)
+	_, discovery := errors.AsType[*oauth2code.DiscoveryError](err)
+	s.False(discovery, "a deadline is not the app's mistake")
+	s.Contains(core.LoggedError(err), srv.URL)
+	s.NotContains(core.LoggedError(err), segment)
+}
+
 // AI-4862: the resource a server's protected resource metadata names is the server's to write,
-// as long as the 1 MiB response, and the failure repeats it cut to quote.Limit bytes.
-func (s *OAuth2CodeSuite) TestAMismatchedResourceIsRepeatedCut() {
-	sent := "urn:" + strings.Repeat("r", 5000)
+// as long as the 1 MiB response, and its path can carry a token. The failure repeats its scheme
+// and host, cut to quote.Limit bytes.
+func (s *OAuth2CodeSuite) TestAMismatchedResourceIsRepeatedAsItsHostCut() {
+	host := strings.Repeat("r", 5000) + ".example"
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/.well-known/oauth-protected-resource/mcp" {
 			http.NotFound(w, r)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"resource": sent, "authorization_servers": []string{"https://issuer.example"}})
+		_ = json.NewEncoder(w).Encode(map[string]any{"resource": "https://" + host + "/mcp/s/path-segment-the-server-sent/mcp",
+			"authorization_servers": []string{"https://issuer.example"}})
 	}))
 	s.T().Cleanup(srv.Close)
 
@@ -824,20 +847,20 @@ func (s *OAuth2CodeSuite) TestAMismatchedResourceIsRepeatedCut() {
 
 	s.Require().Error(err)
 	s.Equal("oauth2code: no usable protected resource metadata for "+srv.URL+"\n"+
-		"oauth2code: protected resource metadata at "+srv.URL+" names resource "+strconv.Quote(sent[:quote.Limit])+
+		"oauth2code: protected resource metadata at "+srv.URL+" names resource "+strconv.Quote(("https://" + host)[:quote.Limit])+
 		", not "+strconv.Quote(srv.URL), core.LoggedError(err))
 }
 
-// AI-4862: the issuer an authorization server's metadata names is cut the same way.
-func (s *OAuth2CodeSuite) TestAMismatchedIssuerIsRepeatedCut() {
-	sent := "urn:" + strings.Repeat("i", 5000)
+// AI-4862: an issuer an authorization server's metadata names without a scheme is no URL
+// core.KeepHosts finds, so the failure says only that it is not one.
+func (s *OAuth2CodeSuite) TestAMismatchedIssuerWithoutASchemeIsNotRepeated() {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/.well-known/oauth-authorization-server" {
 			http.NotFound(w, r)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"issuer": sent})
+		_ = json.NewEncoder(w).Encode(map[string]any{"issuer": "issuer.example/s/path-segment-the-server-sent"})
 	}))
 	s.T().Cleanup(srv.Close)
 
@@ -846,8 +869,7 @@ func (s *OAuth2CodeSuite) TestAMismatchedIssuerIsRepeatedCut() {
 
 	s.Require().Error(err)
 	s.Equal("oauth2code: no usable authorization server metadata for "+srv.URL+"\n"+
-		"oauth2code: metadata at "+srv.URL+" names issuer "+strconv.Quote(sent[:quote.Limit])+
-		", not "+strconv.Quote(srv.URL), core.LoggedError(err))
+		"oauth2code: metadata at "+srv.URL+` names issuer "<not an absolute URL>", not `+strconv.Quote(srv.URL), core.LoggedError(err))
 }
 
 // resolve is a manifest file resolved for oauth2_code.
