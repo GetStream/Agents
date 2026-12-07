@@ -1971,6 +1971,7 @@ func (s *Server) getStats(ctx context.Context, request *getStatsRequest) (*getSt
 		stats = append(stats, StatsBucket{
 			Provider:               bucket.Provider,
 			Model:                  bucket.Model,
+			Label:                  checksLabelFor(string(request.Modality)),
 			Bucket:                 bucket.Bucket,
 			AudioMsTotal:           bucket.AudioMsTotal,
 			CharactersTotal:        bucket.CharactersTotal,
@@ -2958,6 +2959,7 @@ type StatsBucket struct {
 	ErrorCount             int64     `json:"error_count"`
 	ImagesTotal            int64     `json:"images_total" doc:"Pictures drawn. Zero outside image."`
 	InputTokensTotal       int64     `json:"input_tokens_total" doc:"Prompt tokens read, cached ones included. Zero outside llm."`
+	Label                  string    `json:"label,omitempty" doc:"The name to show in place of provider and model, for a model that the router selects for its own checks: guardrails, the prompt injection screen and turn-taking. Absent for a model that the agent uses."`
 	LatencyP50Ms           *float64  `json:"latency_p50_ms,omitempty" nullable:"true"`
 	LatencyP95Ms           *float64  `json:"latency_p95_ms,omitempty" nullable:"true"`
 	Model                  string    `json:"model"`

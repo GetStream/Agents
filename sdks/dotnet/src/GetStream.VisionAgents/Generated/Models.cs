@@ -8392,6 +8392,12 @@ namespace GetStream.VisionAgents.Models
         public string Kind { get; set; } = default!;
 
         /// <summary>
+        /// The name of the check, for a decision_model check, in place of its model. Absent for an llm or webhook check.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("label")]
+        public string? Label { get; set; } = default!;
+
+        /// <summary>
         /// How long the check took, from asking to the verdict or the failure.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("latency_ms")]
@@ -8406,7 +8412,7 @@ namespace GetStream.VisionAgents.Models
         public string Mode { get; set; } = default!;
 
         /// <summary>
-        /// The provider and model that answered, as provider/model. Absent for a webhook, and for a check that failed.
+        /// The provider and model that answered, as provider/model. Absent for a webhook, for a decision_model check, which has label instead, and for a check that failed.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("model")]
         public string? Model { get; set; } = default!;
@@ -15813,6 +15819,12 @@ namespace GetStream.VisionAgents.Models
         [System.Text.Json.Serialization.JsonPropertyName("input_tokens_total")]
         public long InputTokensTotal { get; set; } = default!;
 
+        /// <summary>
+        /// The name to show in place of provider and model, for a model that the router selects for its own checks: guardrails, the prompt injection screen and turn-taking. Absent for a model that the agent uses.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("label")]
+        public string? Label { get; set; } = default!;
+
         [System.Text.Json.Serialization.JsonPropertyName("latency_p50_ms")]
         public double? LatencyP50Ms { get; set; } = default!;
 
@@ -18249,6 +18261,12 @@ namespace GetStream.VisionAgents.Models
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("error_code")]
         public string? ErrorCode { get; set; } = default!;
+
+        /// <summary>
+        /// The name to show in place of provider and model, for a model that the router selects for its own checks: guardrails, the prompt injection screen and turn-taking. Absent for a model that the agent uses.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("label")]
+        public string? Label { get; set; } = default!;
 
         /// <summary>
         /// The kind of work: a modality such as llm, stt, tts, sts, search, image, detection, decision_model, memory, knowledge or phone, or runtime or sandbox. More may be added.

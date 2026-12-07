@@ -6763,11 +6763,14 @@ pub struct GuardrailCheck {
     pub held_ms: ::std::option::Option<f64>,
     ///How the turn was checked: the guardrail.md's type.
     pub kind: GuardrailCheckKind,
+    ///The name of the check, for a decision_model check, in place of its model. Absent for an llm or webhook check.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub label: ::std::option::Option<::std::string::String>,
     ///How long the check took, from asking to the verdict or the failure.
     pub latency_ms: f64,
     ///When the check ran: parallel, beside the model, or blocking, before the model was asked.
     pub mode: GuardrailCheckMode,
-    ///The provider and model that answered, as provider/model. Absent for a webhook, and for a check that failed.
+    ///The provider and model that answered, as provider/model. Absent for a webhook, for a decision_model check, which has label instead, and for a check that failed.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub model: ::std::option::Option<::std::string::String>,
     ///The probability the model put on the turn going against the policy. Absent for a webhook, which answers yes or no, and for a check that failed.
@@ -13456,6 +13459,9 @@ pub struct StatsBucket {
     pub images_total: i64,
     ///Prompt tokens read, cached ones included. Zero outside llm.
     pub input_tokens_total: i64,
+    ///The name to show in place of provider and model, for a model that the router selects for its own checks: guardrails, the prompt injection screen and turn-taking. Absent for a model that the agent uses.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub label: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub latency_p50_ms: ::std::option::Option<f64>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -15415,6 +15421,9 @@ pub struct UsageEvent {
     ///Why it failed, when it did. key_refused is the vendor refusing the key the app keeps for it (BYOK).
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub error_code: ::std::option::Option<::std::string::String>,
+    ///The name to show in place of provider and model, for a model that the router selects for its own checks: guardrails, the prompt injection screen and turn-taking. Absent for a model that the agent uses.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub label: ::std::option::Option<::std::string::String>,
     ///The kind of work: a modality such as llm, stt, tts, sts, search, image, detection, decision_model, memory, knowledge or phone, or runtime or sandbox. More may be added.
     pub meter: ::std::string::String,
     ///The model that did it.

@@ -81,6 +81,11 @@ A worker hosting tools says which ones it runs as it starts (`running tool dispa
 
 ## Bug Fixes
 
+### Router: the router's own checks are named for what they did, not by their model
+
+- **A decision model's guardrail check names the check, not the model.** On the session socket's `turn` frame and in a call's timeline, `guardrail` of `kind` `decision_model` carries `label` ("Guardrail and turn-taking checks") and no longer `model`. The socket reaches end users. An `llm` check keeps its `model`.
+- **Usage statistics by model and the usage log label the decision model's rows.** `GET /v1/decision_model/stats` and `GET /v1/usage/events` add `label` to a `decision_model` row and keep its `provider` and `model`, as a session's tokens do.
+
 ### JavaScript: a request, a Stream client or a guest goes only to the user it belongs to
 
 - **A 401 is retried only for the user the request was sent for.** Before, a request refused while `setUser` switched from Ada to Bob was sent again as Bob, with Ada's body. Now the 401 is final once another user is set, or none, on requests and on the session socket alike. The same user set again with a new token is still retried (Swift #2881).

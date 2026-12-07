@@ -7845,6 +7845,8 @@ export type components = {
              * @enum {string}
              */
             readonly kind: "decision_model" | "llm" | "webhook";
+            /** @description The name of the check, for a decision_model check, in place of its model. Absent for an llm or webhook check. */
+            readonly label?: string;
             /**
              * Format: double
              * @description How long the check took, from asking to the verdict or the failure.
@@ -7855,7 +7857,7 @@ export type components = {
              * @enum {string}
              */
             readonly mode: "parallel" | "blocking";
-            /** @description The provider and model that answered, as provider/model. Absent for a webhook, and for a check that failed. */
+            /** @description The provider and model that answered, as provider/model. Absent for a webhook, for a decision_model check, which has label instead, and for a check that failed. */
             readonly model?: string;
             /**
              * Format: double
@@ -10785,6 +10787,8 @@ export type components = {
              * @description Prompt tokens read, cached ones included. Zero outside llm.
              */
             readonly input_tokens_total: number;
+            /** @description The name to show in place of provider and model, for a model that the router selects for its own checks: guardrails, the prompt injection screen and turn-taking. Absent for a model that the agent uses. */
+            readonly label?: string;
             /** Format: double */
             readonly latency_p50_ms?: number | null;
             /** Format: double */
@@ -11829,6 +11833,8 @@ export type components = {
             readonly cost_micros: number;
             /** @description Why it failed, when it did. key_refused is the vendor refusing the key the app keeps for it (BYOK). */
             readonly error_code?: string;
+            /** @description The name to show in place of provider and model, for a model that the router selects for its own checks: guardrails, the prompt injection screen and turn-taking. Absent for a model that the agent uses. */
+            readonly label?: string;
             /** @description The kind of work: a modality such as llm, stt, tts, sts, search, image, detection, decision_model, memory, knowledge or phone, or runtime or sandbox. More may be added. */
             readonly meter: string;
             /** @description The model that did it. */

@@ -5651,6 +5651,9 @@ components:
             - llm
             - webhook
           type: string
+        label:
+          description: The name of the check, for a decision_model check, in place of its model. Absent for an llm or webhook check.
+          type: string
         latency_ms:
           description: How long the check took, from asking to the verdict or the failure.
           format: double
@@ -5662,7 +5665,7 @@ components:
             - blocking
           type: string
         model:
-          description: The provider and model that answered, as provider/model. Absent for a webhook, and for a check that failed.
+          description: The provider and model that answered, as provider/model. Absent for a webhook, for a decision_model check, which has label instead, and for a check that failed.
           type: string
         probability:
           description: The probability the model put on the turn going against the policy. Absent for a webhook, which answers yes or no, and for a check that failed.
@@ -10719,6 +10722,9 @@ components:
           description: Prompt tokens read, cached ones included. Zero outside llm.
           format: int64
           type: integer
+        label:
+          description: 'The name to show in place of provider and model, for a model that the router selects for its own checks: guardrails, the prompt injection screen and turn-taking. Absent for a model that the agent uses.'
+          type: string
         latency_p50_ms:
           format: double
           nullable: true
@@ -12393,6 +12399,9 @@ components:
           type: integer
         error_code:
           description: Why it failed, when it did. key_refused is the vendor refusing the key the app keeps for it (BYOK).
+          type: string
+        label:
+          description: 'The name to show in place of provider and model, for a model that the router selects for its own checks: guardrails, the prompt injection screen and turn-taking. Absent for a model that the agent uses.'
           type: string
         meter:
           description: 'The kind of work: a modality such as llm, stt, tts, sts, search, image, detection, decision_model, memory, knowledge or phone, or runtime or sandbox. More may be added.'
