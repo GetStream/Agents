@@ -999,7 +999,7 @@ func (s *AgentSuite) TestAReplyThatEndedWithNothingSaidIsNoReplyToDrop() {
 func (s *AgentSuite) TestAssentOfMoreThanOneWordLeavesTheReplyToPlay() {
 	for _, assent := range []string{
 		"okay okay", "yeah yeah", "uh huh", "uh-huh", "uh-huh okay", "got it", "thank you", "uh yeah",
-		"ok gotcha", "yes yes", "yep yep", "yup sure", "mhm right", "mm-hmm alright", "thanks thanks",
+		"ok gotcha", "yes yes", "yep yep", "yup sure", "mhm right", "mhmm okay", "mm-hmm alright", "thanks thanks",
 	} {
 		s.Run(assent, func() {
 			s.False(takesFloor(assent), "assent is somebody listening")

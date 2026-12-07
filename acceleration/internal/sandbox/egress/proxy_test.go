@@ -107,6 +107,7 @@ func (s *ProxySuite) SequentialTests() map[string]bool {
 		"TestACredentialThatIsNotASandboxsIsCountedAsDeniedAuth":                   true,
 		"TestAGrantThatEndedIsCountedAsDeniedHost":                                 true,
 		"TestAHostOrAPortWithoutAGrantIsCountedAsDeniedHost":                       true,
+		"TestAHostWithACertificateIsServedWhileAnotherHostIsSigned":                true,
 		"TestAMethodOverrideHeaderIsRefusedOnEveryRead":                            true,
 		"TestAMethodOverrideTrailerIsRefusedOnEveryRead":                           true,
 		"TestARefusedMethodIsCountedAndLoggedBounded":                              true,
@@ -205,6 +206,13 @@ func (s *ProxySuite) newProxy(store *egress.Store, change ...func(*egress.Option
 	}
 	proxy, err := egress.New(options)
 	s.Require().NoError(err)
+	// httptest.Server.Close does not wait for hijacked CONNECT tunnels. Waiting for every tunnel
+	// to close before the suite worker returns to RunParallelSuite's pool keeps a finishing
+	// tunnel from calling s.tokens or logging into the next test on the same worker.
+	s.T().Cleanup(func() {
+		s.Eventually(func() bool { return proxy.OpenTunnels() == 0 }, 5*time.Second, time.Millisecond,
+			"proxy tunnels still open at test end")
+	})
 	return proxy
 }
 
@@ -300,7 +308,7 @@ func (s *ProxySuite) sandbox(credential string) *http.Client {
 	proxyURL, err := url.Parse(s.proxy.URL)
 	s.Require().NoError(err)
 	proxyURL.User = url.UserPassword("sbx", credential)
-	return &http.Client{
+	client := &http.Client{
 		Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL), TLSClientConfig: &tls.Config{RootCAs: s.trusted}},
 		Timeout:   10 * time.Second,
 		CheckRedirect: func(request *http.Request, via []*http.Request) error {
@@ -308,6 +316,8 @@ func (s *ProxySuite) sandbox(credential string) *http.Client {
 			return nil
 		},
 	}
+	s.T().Cleanup(client.CloseIdleConnections)
+	return client
 }
 
 // send is one request of the sandbox's, its answer read whole.

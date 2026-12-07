@@ -1569,6 +1569,187 @@ func (s *FloorSuite) TestSteppingAsideCancelsPendingCutWithoutDuplicateFinal() {
 	}
 }
 
+func (s *FloorSuite) TestStandingStopRetriesWhenExternalSTTRevisesPartial() {
+	// Chorus rules Stop at a pause while streaming STT still holds a non-stop partial
+	// ("Start."). Overheard rejects "Start.", so the standing stop must stay pending and
+	// retry immediately when STT revises the partial to "Stop." — without spamming on
+	// duplicate partials or waiting out the 2.5 s policy cap.
+	var checked []Checked
+	var checkedMu sync.Mutex
+	s.agent.hearer.OnCheck(func(c Checked) {
+		checkedMu.Lock()
+		checked = append(checked, c)
+		checkedMu.Unlock()
+	})
+	var attempts []string
+	var attemptsMu sync.Mutex
+	s.agent.mu.Lock()
+	s.agent.speaking = true
+	s.agent.rejectOverheard = func(r Ruled) bool {
+		attemptsMu.Lock()
+		attempts = append(attempts, r.Words)
+		attemptsMu.Unlock()
+		return r.Words != "Stop."
+	}
+	s.agent.mu.Unlock()
+	s.server.mu.Lock()
+	s.server.speakingDecision = `{"answer":"stop","answer_probability":0.99,"options":[],"decide_ms":1,"ruling":{"disposition":"respond","floor":"stop"}}`
+	s.server.mu.Unlock()
+
+	s.writes(1, stt.ModeReplacement, "Start.")
+	s.say(200, true)
+	s.say(240, false)
+
+	s.Eventually(func() bool {
+		s.transcriber.mu.Lock()
+		defer s.transcriber.mu.Unlock()
+		return len(s.transcriber.stopping) > 0
+	}, 2*time.Second, 10*time.Millisecond, "rejected early partial must keep the standing stop retryable")
+
+	// Identical partial must not re-invoke Overheard.
+	s.writes(1, stt.ModeReplacement, "Start.")
+	attemptsMu.Lock()
+	s.Equal([]string{"Start."}, attempts)
+	attemptsMu.Unlock()
+
+	// Revised partial ("Stop.") must immediately trigger Overheard and report Acted=true once.
+	s.writes(1, stt.ModeReplacement, "Stop.")
+	s.Eventually(func() bool {
+		s.agent.mu.Lock()
+		defer s.agent.mu.Unlock()
+		return len(s.agent.overheard) == 1
+	}, 2*time.Second, 10*time.Millisecond, "revised partial must immediately deliver the standing stop")
+
+	s.agent.mu.Lock()
+	got := s.agent.overheard[0]
+	s.agent.mu.Unlock()
+	s.Equal("Stop.", got.Words)
+	s.Equal(harness.Stop, got.Ruling.Floor)
+
+	s.transcriber.mu.Lock()
+	s.Empty(s.transcriber.stopping)
+	s.Empty(s.transcriber.stoppingTried)
+	s.transcriber.mu.Unlock()
+
+	checkedMu.Lock()
+	s.Len(checked, 1, "check must be reported exactly once")
+	s.True(checked[0].Acted)
+	checkedMu.Unlock()
+}
+
+func (s *FloorSuite) TestCutOnResumeSettlesEndedTurnBeforeNextUtteranceWordsArrive() {
+	// Streaming STT keeps one run open across a brief pause without emitting ModeFinal.
+	// When Chorus ends utterance 1 and the caller resumes speaking for resumedCutFrames
+	// (160 ms) before STT emits words of utterance 2, utterance 1 must settle immediately on
+	// its own words so giveUp cannot later steal the first words of utterance 2.
+	s.settles = false
+	s.say(300, true)
+	s.writes(1, stt.ModeReplacement, "Wait, actually make it super short.")
+	s.say(240, false)
+
+	s.Eventually(func() bool {
+		s.transcriber.mu.Lock()
+		defer s.transcriber.mu.Unlock()
+		return s.transcriber.pause.state == pauseEndedAwaitingWords
+	}, 2*time.Second, 10*time.Millisecond, "utterance 1 should be awaiting external STT final")
+
+	// Caller resumes speaking for 160 ms (resumedCutFrames); utterance 1 settles without
+	// waiting out finalWait (1 s).
+	start := time.Now()
+	s.say(int(resumedCutFrames*20), true)
+	first := s.final()
+	s.Equal("Wait, actually make it super short.", first.Text)
+	s.Less(time.Since(start), 500*time.Millisecond, "cut should settle on resume instead of waiting out finalWait")
+
+	// Streaming STT now emits the continued run with the next clause; utterance 2 keeps it intact.
+	s.writes(1, stt.ModeFinal, "Wait, actually make it super short. Just one sentence.")
+	s.say(260, false)
+	second := s.final()
+	s.Equal("Just one sentence.", second.Text)
+}
+
+func (s *FloorSuite) TestRejectedStandingStopIsDroppedWhenSpeechResumes() {
+	// If Overheard rejects an early partial ("Start.") and the caller then resumes speaking
+	// (resetting the pause epoch), the stale rejected stop must be dropped and reported
+	// Acted=false rather than retried against later unrelated words.
+	var checked []Checked
+	var checkedMu sync.Mutex
+	s.agent.hearer.OnCheck(func(c Checked) {
+		checkedMu.Lock()
+		checked = append(checked, c)
+		checkedMu.Unlock()
+	})
+	s.agent.mu.Lock()
+	s.agent.speaking = true
+	s.agent.rejectOverheard = func(r Ruled) bool { return r.Words == "Start." }
+	s.agent.mu.Unlock()
+	s.server.mu.Lock()
+	s.server.speakingDecision = `{"answer":"stop","answer_probability":0.99,"options":[],"decide_ms":1,"ruling":{"disposition":"respond","floor":"stop"}}`
+	s.server.mu.Unlock()
+
+	s.writes(1, stt.ModeReplacement, "Start.")
+	s.say(200, true)
+	s.say(240, false)
+
+	s.Eventually(func() bool {
+		s.transcriber.mu.Lock()
+		defer s.transcriber.mu.Unlock()
+		return len(s.transcriber.stopping) > 0
+	}, 2*time.Second, 10*time.Millisecond, "rejected early partial should park the standing stop")
+
+	// Caller resumes speaking; pause epoch advances and stale rejected stop must be cleared.
+	s.server.mu.Lock()
+	s.server.speakingDecision = `{"answer":"continue","answer_probability":0.99,"options":[],"decide_ms":1,"ruling":{"disposition":"ignore","floor":"continue"}}`
+	s.server.mu.Unlock()
+	s.say(100, true)
+
+	s.transcriber.mu.Lock()
+	s.Empty(s.transcriber.stopping, "resuming speech must drop previously rejected standing stop")
+	s.Empty(s.transcriber.stoppingTried)
+	s.transcriber.mu.Unlock()
+
+	// Later unrelated words must not trigger the stale rejected stop ruling.
+	s.writes(1, stt.ModeReplacement, "Start. actually never mind")
+	s.agent.mu.Lock()
+	s.Empty(s.agent.overheard, "later words after resume must not be judged by a stale rejected stop")
+	s.agent.mu.Unlock()
+
+	checkedMu.Lock()
+	s.Require().Len(checked, 1)
+	s.False(checked[0].Acted, "dropped rejected stop must report Acted=false once")
+	checkedMu.Unlock()
+}
+
+func (s *FloorSuite) TestCutOnResumeWithDelayedWordsPreservesWordsForNextUtterance() {
+	// If slow external STT has not emitted any words yet when cutOnResume settles utterance 1,
+	// utterance 1 closes empty without setting w.spent, so delayed words attach intact to
+	// utterance 2 instead of being dropped.
+	s.settles = false
+	s.say(300, true)
+	s.say(240, false)
+
+	s.Eventually(func() bool {
+		s.transcriber.mu.Lock()
+		defer s.transcriber.mu.Unlock()
+		return s.transcriber.pause.state == pauseEndedAwaitingWords
+	}, 2*time.Second, 10*time.Millisecond)
+
+	// Caller resumes speaking before STT has written anything.
+	s.say(int(resumedCutFrames*20), true)
+
+	// Wait until utterance 1 finishes empty and the resumed frames carry into utterance 2.
+	s.Eventually(func() bool {
+		s.transcriber.mu.Lock()
+		defer s.transcriber.mu.Unlock()
+		return s.transcriber.pause.state != pauseEndedAwaitingWords
+	}, 2*time.Second, 10*time.Millisecond)
+
+	s.writes(1, stt.ModeFinal, "delayed words plus follow up")
+	s.say(260, false)
+	got := s.final()
+	s.Equal("delayed words plus follow up", got.Text)
+}
+
 func TestPastWords(t *testing.T) {
 	cases := []struct{ text, said, want string }{
 		{"A table for two.", "a table for two", ""},

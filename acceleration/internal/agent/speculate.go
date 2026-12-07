@@ -93,7 +93,8 @@ func (a *Agent) secondOpinion(current *harness.Harness, ruling harness.Decided) 
 		return false
 	}
 	ready, ok := a.converse.settled(ruling.CandidateID)
-	if !ok || words(ready.Text) == "" || overlapNoise(ready.Text) {
+	if !ok || words(ready.Text) == "" || overlapNoise(ready.Text) ||
+		a.isShortEchoPrefix(stt.Transcript{AudioDurationMs: 1000}, ready.Text) {
 		return false
 	}
 	asking := onQuietFloor

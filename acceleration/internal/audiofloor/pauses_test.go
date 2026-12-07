@@ -37,6 +37,9 @@ type asking struct {
 	reply string
 	// onSpeaking, when set, runs once when Speaking() is polled.
 	onSpeaking func()
+	// rejectOverheard, when set, decides whether Overheard rejects a ruling (e.g. an early
+	// streaming partial not yet taking the floor) and returns false.
+	rejectOverheard func(Ruled) bool
 	// preSpeculated records pre-EOT texts handed to PreSpeculate, and preCancelled counts
 	// CancelPreSpeculate calls.
 	preSpeculated []string
@@ -114,11 +117,15 @@ func (a *asking) Speaking() bool {
 	return speaking
 }
 
-func (a *asking) Overheard(_ stt.Participant, ruled Ruled) {
+func (a *asking) Overheard(_ stt.Participant, ruled Ruled) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.rejectOverheard != nil && a.rejectOverheard(ruled) {
+		return false
+	}
 	a.overheard = append(a.overheard, ruled)
 	a.reply = ""
+	return true
 }
 
 func (a *asking) GivenWay() bool {
