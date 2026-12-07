@@ -3,9 +3,11 @@ package mem0
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -32,6 +34,8 @@ type extracting struct {
 	polls    int
 	// lost are events it answers 404 for, as for an event mem0 no longer keeps.
 	lost map[string]bool
+	// addTakes and readTakes are how long an add and a read of an event take to be answered.
+	addTakes, readTakes time.Duration
 }
 
 type queuedAdd struct {
@@ -49,6 +53,15 @@ func newExtracting(extractFor time.Duration) *extracting {
 }
 
 func (e *extracting) serve(w http.ResponseWriter, r *http.Request) {
+	e.mu.Lock()
+	addTakes, readTakes := e.addTakes, e.readTakes
+	e.mu.Unlock()
+	switch {
+	case r.URL.Path == "/v3/memories/add/":
+		time.Sleep(addTakes)
+	case strings.HasPrefix(r.URL.Path, "/v1/event/"):
+		time.Sleep(readTakes)
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.extract()
@@ -123,49 +136,79 @@ func (e *extracting) kept(runID string) int {
 
 // queued is a Pending kept in this process, as the store's is kept in Redis.
 type queued struct {
-	mu     sync.Mutex
-	events map[string][]string
+	mu    sync.Mutex
+	notes map[string]map[string]time.Time
+	// failing is what every call answers with, and slow makes every call wait for its context.
+	failing error
+	slow    bool
 }
 
-func (q *queued) Queued(_ context.Context, appID, runID, eventID string) error {
+func (q *queued) answer(ctx context.Context) error {
+	if q.slow {
+		// A Redis that never answers, bounded so that a call nothing bounds fails the test
+		// rather than hanging it.
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(2 * time.Second):
+			return errors.New("redis: i/o timeout")
+		}
+	}
+	return q.failing
+}
+
+func (q *queued) Adding(ctx context.Context, appID, runID, marker string) error {
+	if err := q.answer(ctx); err != nil {
+		return err
+	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	q.events[appID+"/"+runID] = append(q.events[appID+"/"+runID], eventID)
+	if q.notes[appID+"/"+runID] == nil {
+		q.notes[appID+"/"+runID] = map[string]time.Time{}
+	}
+	q.notes[appID+"/"+runID][marker] = time.Now()
 	return nil
 }
 
-func (q *queued) Of(_ context.Context, appID, runID string) ([]string, error) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	return append([]string(nil), q.events[appID+"/"+runID]...), nil
-}
-
-func (q *queued) Settled(_ context.Context, appID, runID string, eventIDs []string) error {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	var left []string
-	for _, id := range q.events[appID+"/"+runID] {
-		if !contains(eventIDs, id) {
-			left = append(left, id)
-		}
+func (q *queued) Queued(ctx context.Context, appID, runID, marker, eventID string) error {
+	if err := q.answer(ctx); err != nil {
+		return err
 	}
-	q.events[appID+"/"+runID] = left
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	delete(q.notes[appID+"/"+runID], marker)
+	if eventID != "" {
+		q.notes[appID+"/"+runID][eventID] = time.Now()
+	}
 	return nil
 }
 
-func contains(ids []string, id string) bool {
-	for _, each := range ids {
-		if each == id {
-			return true
-		}
+func (q *queued) Of(ctx context.Context, appID, runID string) (map[string]time.Time, error) {
+	if err := q.answer(ctx); err != nil {
+		return nil, err
 	}
-	return false
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return maps.Clone(q.notes[appID+"/"+runID]), nil
+}
+
+func (q *queued) Settled(ctx context.Context, appID, runID string, notes []string) error {
+	if err := q.answer(ctx); err != nil {
+		return err
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for _, note := range notes {
+		delete(q.notes[appID+"/"+runID], note)
+	}
+	return nil
 }
 
 type ForgetRunSuite struct {
 	suite.Suite
 	ctx      context.Context
 	platform *extracting
+	pending  *queued
 	store    *Store
 	scope    memory.Scope
 }
@@ -177,10 +220,11 @@ func TestForgetRunSuite(t *testing.T) {
 func (s *ForgetRunSuite) SetupTest() {
 	s.ctx = context.Background()
 	s.platform = newExtracting(300 * time.Millisecond)
+	s.pending = &queued{notes: map[string]map[string]time.Time{}}
 	s.T().Cleanup(s.platform.server.Close)
 	store, err := New(Options{
 		APIKey: "test-key", BaseURL: s.platform.server.URL, Logger: slog.New(slog.DiscardHandler),
-		Pending: &queued{events: map[string][]string{}},
+		Pending: s.pending,
 	})
 	s.Require().NoError(err)
 	store.settlePoll = 20 * time.Millisecond
@@ -282,4 +326,94 @@ func (s *ForgetRunSuite) TestALookMem0DoesNotAnswerIsTriedAgain() {
 	s.Require().NoError(err)
 	s.True(failed)
 	s.Zero(s.platform.kept("session-1"))
+}
+
+// Concern 1 of the pre-merge review: a long session leaves an event per exchange, and read one
+// after another they outlasted the wait. They are read settleReads at a time.
+func (s *ForgetRunSuite) TestALongSessionsEventsAreReadTogetherWithinTheWait() {
+	s.store.settleWithin = 1500 * time.Millisecond
+	for range 24 {
+		s.remember()
+	}
+	s.platform.mu.Lock()
+	s.platform.readTakes = 150 * time.Millisecond
+	s.platform.mu.Unlock()
+
+	_, err := s.store.ForgetRun(s.ctx, "acme", "session-1")
+
+	s.Require().NoError(err, "24 reads of 150 ms one after another take 3.6 s")
+	s.Zero(s.platform.kept("session-1"))
+}
+
+// Concern 2: with the notes unreadable, a deletion forgets at once, as before the notes, rather
+// than refusing every deletion while Redis is down.
+func (s *ForgetRunSuite) TestNotesThatCannotBeReadDoNotStopTheDeletion() {
+	s.remember()
+	time.Sleep(s.platform.extractFor)
+	s.pending.failing = errors.New("redis: connection refused")
+
+	_, err := s.store.ForgetRun(s.ctx, "acme", "session-1")
+
+	s.Require().NoError(err)
+	s.Zero(s.platform.kept("session-1"), "what was extracted by then is deleted")
+}
+
+// Concern 2: a Redis that does not answer holds neither an add nor a deletion past noteWait.
+func (s *ForgetRunSuite) TestNotesThatDoNotAnswerHoldNothingLong() {
+	s.store.noteWait = 50 * time.Millisecond
+	s.pending.slow = true
+
+	started := time.Now()
+	s.remember()
+	_, err := s.store.ForgetRun(s.ctx, "acme", "session-1")
+
+	s.Require().NoError(err)
+	s.Less(time.Since(started), time.Second, "the add, its two notes and the read of the notes wait 50 ms each")
+}
+
+// Concern 3: a session that ends on its own is let go of before its writer has sent its last
+// exchange. A deletion while that add is in flight waits for it, as its note is written before
+// it is sent.
+func (s *ForgetRunSuite) TestAnAddInFlightIsWaitedFor() {
+	s.platform.mu.Lock()
+	s.platform.addTakes = 300 * time.Millisecond
+	s.platform.mu.Unlock()
+	sent := make(chan struct{})
+	go func() {
+		defer close(sent)
+		s.remember()
+	}()
+	time.Sleep(100 * time.Millisecond)
+
+	_, err := s.store.ForgetRun(s.ctx, "acme", "session-1")
+
+	s.Require().NoError(err)
+	<-sent
+	s.Zero(s.platform.kept("session-1"))
+}
+
+// An add whose router stopped before it named its event is not waited for past addingFor.
+func (s *ForgetRunSuite) TestAnAddThatNeverNamedItsEventIsNotWaitedFor() {
+	s.Require().NoError(s.pending.Adding(s.ctx, "acme", "session-1", addingPrefix+"lost"))
+	s.pending.notes["acme/session-1"][addingPrefix+"lost"] = time.Now().Add(-addingFor)
+
+	_, err := s.store.ForgetRun(s.ctx, "acme", "session-1")
+
+	s.Require().NoError(err)
+	s.Empty(s.pending.notes["acme/session-1"], "its note is dropped")
+}
+
+// Concern 4: a deadline on the deletion leaves forgetReserve for listing and deleting, so the
+// wait gives up in time to answer.
+func (s *ForgetRunSuite) TestADeadlineLeavesRoomToAnswer() {
+	s.platform.extractFor = 5 * time.Second
+	s.store.forgetReserve = 300 * time.Millisecond
+	s.remember()
+	ctx, cancel := context.WithTimeout(s.ctx, 500*time.Millisecond)
+	defer cancel()
+
+	_, err := s.store.ForgetRun(ctx, "acme", "session-1")
+
+	s.Require().ErrorIs(err, ErrStillExtracting)
+	s.NoError(ctx.Err(), "the wait ended with time left to answer")
 }

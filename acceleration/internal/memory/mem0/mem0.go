@@ -9,6 +9,8 @@ package mem0
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,11 +23,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/memory"
@@ -60,28 +64,54 @@ const addSucceeded = "SUCCEEDED"
 // addFailed is the status of an add mem0 gave up on, which writes nothing.
 const addFailed = "FAILED"
 
-// settleWithin bounds how long forgetting a run waits for its queued adds to be extracted. A
-// deletion is an API call whose caller and forwarder give it 30 s, and closing the session takes
-// some of that first. An extraction usually ends within seconds.
-const settleWithin = 15 * time.Second
+// settleWithin bounds how long forgetting a run waits for its adds to be extracted. An
+// extraction usually ends within seconds: the session deleted about 15 s after its last
+// exchange in AI-4845 had none left. A run forgotten on a context with a deadline waits less, so
+// the listing and the deletion after it still fit (forgetReserve).
+const settleWithin = 10 * time.Second
+
+// forgetReserve is what a deadline keeps for listing and deleting a run's memories once the
+// wait for its adds is over.
+const forgetReserve = 5 * time.Second
 
 // settlePoll is how often a queued add's event is read while forgetting waits for it.
 const settlePoll = time.Second
+
+// settleReads bounds how many events are read at once. A long session can leave many: each is
+// one request, and read one after another they would outlast the wait.
+const settleReads = 8
+
+// noteWait bounds each call to Pending. The notes are shared Redis, which answers in a
+// millisecond or two; one that takes this long is down or cut off, and neither an add nor a
+// deletion waits on it longer.
+const noteWait = time.Second
+
+// addingFor is how long a note of an add mem0 has not answered yet is waited for. The add
+// itself is bounded by the client's timeout (defaultTimeout); a note older than this is of a
+// router that stopped before it could swap the note for the event.
+const addingFor = 3 * defaultTimeout
+
+// addingPrefix marks the note of an add in flight, which names no event yet.
+const addingPrefix = "adding:"
 
 // ErrStillExtracting is a run forgotten while mem0 was still extracting an exchange of it, which
 // would be written after the deletion: nothing is deleted, and forgetting it again later does.
 var ErrStillExtracting = errors.New("mem0: an exchange of the session is still being extracted")
 
-// Pending keeps the adds of each run that mem0 queued and has not said it extracted, where every
-// router reads them: the router that ran a session made its adds, and the deletion of the
-// session may reach another.
+// Pending keeps the adds of each run that mem0 has not said it extracted, where every router
+// reads them: the router that ran a session made its adds, and the deletion of the session may
+// reach another. Each note is kept with when it was written, and a note is of no use once mem0
+// would have started its add (store.MemoryExtractions keeps them for that long).
 type Pending interface {
-	// Queued notes an add of a run queued under its event.
-	Queued(ctx context.Context, appID, runID, eventID string) error
-	// Of are the events of a run's adds still noted.
-	Of(ctx context.Context, appID, runID string) ([]string, error)
-	// Settled forgets the events of a run's adds that mem0 finished.
-	Settled(ctx context.Context, appID, runID string, eventIDs []string) error
+	// Adding notes an add of a run about to be sent, under marker, before mem0 names its event.
+	Adding(ctx context.Context, appID, runID, marker string) error
+	// Queued swaps the note marker for the add's event, or drops it when eventID is empty: an
+	// add that failed, or that mem0 already finished.
+	Queued(ctx context.Context, appID, runID, marker, eventID string) error
+	// Of are a run's notes, events and markers, with when each was written.
+	Of(ctx context.Context, appID, runID string) (map[string]time.Time, error)
+	// Settled drops notes of a run: events mem0 finished, and markers of adds that never answered.
+	Settled(ctx context.Context, appID, runID string, notes []string) error
 }
 
 // The calls this store makes, as its metrics, spans and log name them.
@@ -131,8 +161,8 @@ type Store struct {
 	client  *http.Client
 	logger  *slog.Logger
 	pending Pending
-	// settleWithin and settlePoll are the constants, shortened by tests.
-	settleWithin, settlePoll time.Duration
+	// settleWithin, settlePoll, forgetReserve and noteWait are the constants, shortened by tests.
+	settleWithin, settlePoll, forgetReserve, noteWait time.Duration
 }
 
 // New validates the options and returns a Store.
@@ -163,8 +193,10 @@ func New(options Options) (*Store, error) {
 		logger:  options.Logger,
 		pending: options.Pending,
 
-		settleWithin: settleWithin,
-		settlePoll:   settlePoll,
+		settleWithin:  settleWithin,
+		settlePoll:    settlePoll,
+		forgetReserve: forgetReserve,
+		noteWait:      noteWait,
 	}, nil
 }
 
@@ -236,22 +268,60 @@ func (s *Store) Remember(ctx context.Context, scope memory.Scope, messages []llm
 		return memory.Billed{}, nil
 	}
 
+	// The add is noted before it is sent: a session that ends on its own is let go of before its
+	// writer has sent its last exchange, and a deletion that reached another router meanwhile
+	// waits for the add rather than missing it.
+	marker := s.noteAdding(ctx, scope)
 	var response addResponse
-	if err := s.call(ctx, opAdd, scope, http.MethodPost, "/v3/memories/add/", body, &response); err != nil {
+	err := s.call(ctx, opAdd, scope, http.MethodPost, "/v3/memories/add/", body, &response)
+	queued := ""
+	if err == nil && response.EventID != "" && response.Status != addSucceeded && response.Status != addFailed {
+		queued = response.EventID
+	}
+	s.noteQueued(ctx, scope, marker, queued)
+	if err != nil {
 		return memory.Billed{}, err
 	}
 	// The run names the session whose exchange the event holds: mem0 may start an event long
 	// after queueing it, and the event is how to ask it what became of the exchange.
 	s.logger.Debug("queued a conversation to remember", "event", response.EventID, "status", response.Status, "run_id", scope.RunID)
-	if s.pending != nil && response.EventID != "" && response.Status != addSucceeded && response.Status != addFailed {
-		// The add is queued and billed whatever happens here, so a failure to note it is not
-		// the add's: a deletion of the session right after it may then keep what it extracts.
-		if err := s.pending.Queued(ctx, scope.AppID, scope.RunID, response.EventID); err != nil {
-			s.logger.Warn("could not note a queued add; deleting its session while it is extracted keeps what it extracts",
-				"event", response.EventID, "run_id", scope.RunID, "error", err)
-		}
-	}
 	return memory.Billed{Requests: 1}, nil
+}
+
+// noteAdding notes an add of scope's run about to be sent, and returns its marker, empty when
+// there is no Pending or the note was not written. A failure is not the add's, which goes ahead:
+// a deletion of the session meanwhile may then keep what it extracts.
+func (s *Store) noteAdding(ctx context.Context, scope memory.Scope) string {
+	if s.pending == nil {
+		return ""
+	}
+	raw := make([]byte, 8)
+	// crypto/rand's Read never returns an error.
+	_, _ = rand.Read(raw)
+	marker := addingPrefix + hex.EncodeToString(raw)
+	ctx, cancel := context.WithTimeout(ctx, s.noteWait)
+	defer cancel()
+	if err := s.pending.Adding(ctx, scope.AppID, scope.RunID, marker); err != nil {
+		s.logger.Warn("could not note an add; deleting its session while it is extracted keeps what it extracts",
+			"run_id", scope.RunID, "error", err)
+		return ""
+	}
+	return marker
+}
+
+// noteQueued swaps an add's marker for the event mem0 is still working on, or drops it.
+func (s *Store) noteQueued(ctx context.Context, scope memory.Scope, marker, eventID string) {
+	if marker == "" {
+		return
+	}
+	// The add was sent and maybe billed whatever happens here, so the note is written even if
+	// the writer's context ended with the add.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.noteWait)
+	defer cancel()
+	if err := s.pending.Queued(ctx, scope.AppID, scope.RunID, marker, eventID); err != nil {
+		s.logger.Warn("could not note a queued add; deleting its session while it is extracted keeps what it extracts",
+			"event", eventID, "run_id", scope.RunID, "error", err)
+	}
 }
 
 // Truncate deletes everything mem0 knows about one user of one app.
@@ -282,64 +352,136 @@ func (s *Store) ForgetRun(ctx context.Context, appID, runID string) (memory.Bill
 	return memory.Billed{Requests: settling.Requests + deleting.Requests}, err
 }
 
-// settle waits, within settleWithin, until mem0 has finished every add of who's run that Pending
-// notes, reading each one's event every settlePoll, and forgets those it finished. An event that
-// succeeded, failed or that mem0 no longer knows (404) writes nothing more. One still pending or
-// running when the wait ends, or that mem0 did not answer for, is ErrStillExtracting: a read that
-// failed is read again, as mem0 may answer the next. Each answered read is billed.
+// settle waits until mem0 has finished every add of who's run that Pending notes, and drops the
+// notes of those it finished. It waits settleWithin at most, less on a ctx whose deadline must
+// leave forgetReserve for the deletion. Every settlePoll it reads the notes again, so an add sent
+// meanwhile is waited for too, and the event of each, settleReads at a time. An event that
+// succeeded, failed or that mem0 no longer knows (404) writes nothing more, nor does an add whose
+// note is older than addingFor and still names no event. One still pending or running when the
+// wait ends, or that mem0 did not answer for, is ErrStillExtracting: a read that failed is read
+// again, as mem0 may answer the next. Each answered read is billed.
 func (s *Store) settle(ctx context.Context, who memory.Scope) (memory.Billed, error) {
 	var billed memory.Billed
 	if s.pending == nil {
 		return billed, nil
 	}
-	waiting, err := s.pending.Of(ctx, who.AppID, who.RunID)
-	if err != nil || len(waiting) == 0 {
-		return billed, err
+	within := s.settleWithin
+	if deadline, ok := ctx.Deadline(); ok {
+		within = min(within, time.Until(deadline)-s.forgetReserve)
 	}
-	// The events are forgotten on ctx, not within the wait: one found finished as the wait ends
-	// is still forgotten, and not read and billed again by the next deletion.
-	reading, cancel := context.WithTimeout(ctx, s.settleWithin)
+	// The events are dropped on ctx, not within the wait: one found finished as the wait ends
+	// is still dropped, and not read and billed again by the next deletion.
+	reading, cancel := context.WithTimeout(ctx, max(within, 0))
 	defer cancel()
 	poll := time.NewTicker(s.settlePoll)
 	defer poll.Stop()
 	var unanswered error
 	for {
-		var settled []string
-		for _, id := range waiting {
-			var event eventResponse
-			err := s.call(reading, opEvent, who, http.MethodGet, "/v1/event/"+url.PathEscape(id)+"/", nil, &event)
-			var refused *statusError
+		notes, err := s.notesOf(ctx, who)
+		if err != nil {
+			// Why: the notes are a shared Redis, and one that is down would otherwise refuse
+			// every deletion of a session with memories. Forgetting at once is what deleting
+			// did before the notes, and keeps only what mem0 writes after the deletion.
+			s.logger.Warn("could not read the adds of a session to wait for; forgetting it at once, and what mem0 extracts of it later is kept",
+				"run_id", who.RunID, "error", err)
+			return billed, nil
+		}
+		waiting, settled := 0, []string{}
+		var events []string
+		for note, at := range notes {
 			switch {
-			case errors.As(err, &refused) && refused.status == http.StatusNotFound:
-				settled = append(settled, id)
-			case err != nil:
-				unanswered = err
+			case !strings.HasPrefix(note, addingPrefix):
+				events = append(events, note)
+			case time.Since(at) < addingFor:
+				waiting++
 			default:
-				billed.Requests++
-				if event.Status == addSucceeded || event.Status == addFailed {
-					settled = append(settled, id)
-				}
+				settled = append(settled, note)
 			}
+		}
+		read := s.readEvents(reading, who, events)
+		billed.Requests += read.answered
+		settled = append(settled, read.finished...)
+		waiting += len(events) - len(read.finished)
+		if read.unanswered != nil {
+			unanswered = read.unanswered
 		}
 		if len(settled) > 0 {
-			if err := s.pending.Settled(ctx, who.AppID, who.RunID, settled); err != nil {
-				return billed, err
+			if err := s.dropNotes(ctx, who, settled); err != nil {
+				s.logger.Warn("could not drop the notes of finished adds; the next deletion reads them again",
+					"run_id", who.RunID, "error", err)
 			}
-			waiting = slices.DeleteFunc(waiting, func(id string) bool { return slices.Contains(settled, id) })
 		}
-		if len(waiting) == 0 {
+		if waiting == 0 {
 			return billed, nil
 		}
 		select {
 		case <-poll.C:
 		case <-reading.Done():
-			still := fmt.Errorf("%w: %d of its adds", ErrStillExtracting, len(waiting))
+			still := fmt.Errorf("%w: %d of its adds", ErrStillExtracting, waiting)
 			if unanswered != nil {
 				return billed, stack.Wrap(fmt.Errorf("%w, the last read failing: %w", still, unanswered))
 			}
 			return billed, stack.Wrap(still)
 		}
 	}
+}
+
+// notesOf is Pending.Of within noteWait.
+func (s *Store) notesOf(ctx context.Context, who memory.Scope) (map[string]time.Time, error) {
+	ctx, cancel := context.WithTimeout(ctx, s.noteWait)
+	defer cancel()
+	return s.pending.Of(ctx, who.AppID, who.RunID)
+}
+
+// dropNotes is Pending.Settled within noteWait.
+func (s *Store) dropNotes(ctx context.Context, who memory.Scope, notes []string) error {
+	ctx, cancel := context.WithTimeout(ctx, s.noteWait)
+	defer cancel()
+	return s.pending.Settled(ctx, who.AppID, who.RunID, notes)
+}
+
+// eventsRead is what one pass over a run's events found.
+type eventsRead struct {
+	// finished are the events that write nothing more.
+	finished []string
+	// answered is how many reads mem0 answered, which are billed.
+	answered int64
+	// unanswered is the last read that failed.
+	unanswered error
+}
+
+// readEvents reads each event once, settleReads at a time.
+func (s *Store) readEvents(ctx context.Context, who memory.Scope, events []string) eventsRead {
+	var (
+		mu   sync.Mutex
+		read eventsRead
+		pass errgroup.Group
+	)
+	pass.SetLimit(settleReads)
+	for _, id := range events {
+		pass.Go(func() error {
+			var event eventResponse
+			err := s.call(ctx, opEvent, who, http.MethodGet, "/v1/event/"+url.PathEscape(id)+"/", nil, &event)
+			var refused *statusError
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case errors.As(err, &refused) && refused.status == http.StatusNotFound:
+				read.finished = append(read.finished, id)
+			case err != nil:
+				read.unanswered = err
+			default:
+				read.answered++
+				if event.Status == addSucceeded || event.Status == addFailed {
+					read.finished = append(read.finished, id)
+				}
+			}
+			return nil
+		})
+	}
+	// Every read reports into read, and none returns an error.
+	_ = pass.Wait()
+	return read
 }
 
 // ForgetTurns deletes what some turns of one session of one app taught mem0. The session's

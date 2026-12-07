@@ -229,16 +229,20 @@ func (s *MemorySuite) TestAClaimedGuestsMemoriesMoveToTheUserWhoClaimedThem() {
 // the mem0 client sessions use is built before it.
 type suiteExtractions struct{ suite *RouterSuite }
 
-func (e suiteExtractions) Queued(ctx context.Context, appID, runID, eventID string) error {
-	return e.suite.store.MemoryExtractions.Queued(ctx, appID, runID, eventID)
+func (e suiteExtractions) Adding(ctx context.Context, appID, runID, marker string) error {
+	return e.suite.store.MemoryExtractions.Adding(ctx, appID, runID, marker)
 }
 
-func (e suiteExtractions) Of(ctx context.Context, appID, runID string) ([]string, error) {
+func (e suiteExtractions) Queued(ctx context.Context, appID, runID, marker, eventID string) error {
+	return e.suite.store.MemoryExtractions.Queued(ctx, appID, runID, marker, eventID)
+}
+
+func (e suiteExtractions) Of(ctx context.Context, appID, runID string) (map[string]time.Time, error) {
 	return e.suite.store.MemoryExtractions.Of(ctx, appID, runID)
 }
 
-func (e suiteExtractions) Settled(ctx context.Context, appID, runID string, eventIDs []string) error {
-	return e.suite.store.MemoryExtractions.Settled(ctx, appID, runID, eventIDs)
+func (e suiteExtractions) Settled(ctx context.Context, appID, runID string, notes []string) error {
+	return e.suite.store.MemoryExtractions.Settled(ctx, appID, runID, notes)
 }
 
 // listed is how many memories mem0 lists under a user of the suite's app, by listing rather than
