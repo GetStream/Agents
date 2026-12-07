@@ -17,6 +17,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/actingfor"
 	sessionpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 )
 
@@ -97,6 +98,17 @@ func (s *SocketSessionSuite) TestTheCallersAudioIsTakenWhileTheSessionLasts() {
 	}
 
 	s.Equal(Live, s.serverClient.getSession(id).State)
+}
+
+// A browser offers the subprotocols it sends the token in and drops the connection unless the
+// server picks one of them. The router picks the protocol's name and never the token.
+func (s *SocketSessionSuite) TestTheHandshakeAnswersWithTheProtocolAndNotTheToken() {
+	connection, response, err := s.client.dial("/v1/agents/socket")
+	s.Require().NoError(err)
+	defer func() { _ = connection.Close() }()
+
+	s.Equal(auth.WSProtocol, response.Header.Get("Sec-Websocket-Protocol"))
+	s.NotContains(response.Header.Get("Sec-Websocket-Protocol"), s.client.token)
 }
 
 func (s *SocketSessionSuite) TestClosingTheSocketEndsTheSession() {
