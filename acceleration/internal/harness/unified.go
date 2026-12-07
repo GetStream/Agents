@@ -61,10 +61,14 @@ const TalkedThroughNote = "You are still in the middle of speaking your previous
 	"talking now. Otherwise—including brief acknowledgements, agreements, or reactions while " +
 	"listening—open with [ignore] so you carry on, and write nothing else."
 
-// StoppedNote is added when the reply rules on the words the agent stopped talking for.
-const StoppedNote = "The caller said their last words over you, and you stopped talking for " +
-	"them. If they only told you to stop or to be quiet, open with [ignore] and say nothing. " +
-	"If they ask or tell you anything else, open with [respond] and answer it."
+// StoppedNote is sent when the reply model rules on the words the agent stopped talking
+// for. It replaces UnifiedNote and UnifiedReminder so the model is not pulled towards
+// [respond] on a bare stop command.
+const StoppedNote = "Before anything else, even a direction such as [short pause], open " +
+	"your reply with [ignore] or [respond] (never spoken). The caller said their last words " +
+	"over you, and you stopped talking for them. If they only told you to stop or to be " +
+	"quiet, open with [ignore] and write nothing else. If they ask or tell you anything " +
+	"else, open with [respond] and answer it."
 
 // unifiedTags maps the tags a unified reply opens with to the ruling each stands for.
 var unifiedTags = map[string]Disposition{

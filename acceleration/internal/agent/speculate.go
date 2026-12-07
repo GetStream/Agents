@@ -149,36 +149,32 @@ func (a *Agent) speculate(current *harness.Harness, ready candidate, speaking, a
 	note := a.duplex.Note(ready.Confidence)
 	if unified {
 		var parts []string
-		if asking == overAgent {
+		switch asking {
+		case overAgent:
 			// Over the agent the model only decides whether to stop its still-playing reply;
 			// UnifiedNote and UnifiedReminder instruct it to [respond] to short finished
 			// replies addressed to it, which contradicts TalkedThroughNote.
 			parts = append(parts, harness.TalkedThroughNote)
-			if anotherVoice {
-				parts = append(parts, harness.AnotherVoiceNote)
-			}
-			if note != "" {
-				parts = append(parts, note)
-			}
-		} else {
+		case afterStop:
+			// StoppedNote states its own [ignore]/[respond] contract without UnifiedNote's
+			// bias towards [respond] on short utterances such as a bare "Stop.".
+			parts = append(parts, harness.StoppedNote)
+		default:
 			parts = append(parts, harness.UnifiedNote)
-			if anotherVoice {
-				parts = append(parts, harness.AnotherVoiceNote)
-			}
-			switch asking {
-			case onQuietFloor:
-				parts = append(parts, harness.HeardIgnoredNote)
-			case afterStop:
-				parts = append(parts, harness.StoppedNote)
-			}
-			if note != "" {
-				parts = append(parts, note)
-			}
+		}
+		if anotherVoice {
+			parts = append(parts, harness.AnotherVoiceNote)
+		}
+		if asking == onQuietFloor {
+			parts = append(parts, harness.HeardIgnoredNote)
+		}
+		if note != "" {
+			parts = append(parts, note)
+		}
+		if asking != overAgent && asking != afterStop {
 			// The reminder to rule first goes with this reply alone, after the caller's words,
-			// which are kept as they were said. StoppedNote already states its own two tags.
-			if asking != afterStop {
-				parts = append(parts, harness.UnifiedReminder)
-			}
+			// which are kept as they were said.
+			parts = append(parts, harness.UnifiedReminder)
 		}
 		note = strings.Join(parts, "\n\n")
 	} else {

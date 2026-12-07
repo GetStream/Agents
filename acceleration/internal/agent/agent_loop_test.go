@@ -483,17 +483,65 @@ func (s *AgentSuite) TestOverAgentSecondOpinionPromptToolChoiceAndCleanup() {
 	s.NotEmpty(req.Tools, "tools must remain in request prefix for prompt caching")
 	s.Equal("none", req.ToolChoice, "over-agent second opinion must disable tool calls via tool_choice")
 	s.False(req.Store, "over-agent second opinion must stay read-only")
-
-	s.eventually(func() bool {
-		s.agent.mu.Lock()
-		defer s.agent.mu.Unlock()
-		return len(s.agent.speculations) == 0
-	}, "over-agent second opinion must clean up its speculation immediately after ruling")
 }
 
-func (s *AgentSuite) TestAfterStopSecondOpinionOmitsUnifiedReminder() {
+func (s *AgentSuite) TestOverAgentRunSpeculationCancelsAndCleansUpWithoutRelease() {
+	// Direct regression check for the early return in runSpeculation: even when nothing sends
+	// on spec.release (no consumeHarness/dropSpeculation), an over-agent runSpeculation must
+	// cancel its context, close its stream, remove itself from a.speculations, and return.
+	s.join(true)
+	s.model.mu.Lock()
+	s.model.reply = []string{"[ignore] extra tail"}
+	s.model.mu.Unlock()
+
+	ctx, cancel := context.WithCancel(s.ctx)
+	defer cancel()
+	s.agent.mu.Lock()
+	h, m := s.agent.harness, s.agent.llm
+	spec := &speculation{
+		id:      "spec-over-agent",
+		ready:   candidate{ID: "cand-over-agent", Participant: stt.Participant{ID: "alice"}, Text: "That makes sense."},
+		harness: h,
+		model:   m,
+		turn: harness.Turn{
+			ID:       "cand-over-agent",
+			History:  []llm.Message{{Role: llm.User, Content: "That makes sense."}},
+			Note:     harness.TalkedThroughNote,
+			NoTools:  true,
+			ReadOnly: true,
+		},
+		startedAt: time.Now(),
+		ctx:       ctx,
+		cancel:    cancel,
+		release:   make(chan bool, 1),
+		unified:   true,
+		opinion:   overAgent,
+	}
+	s.agent.speculations[spec.ready.ID] = spec
+	s.agent.pumps.Add(1)
+	s.agent.mu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.agent.runSpeculation(spec)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		s.Require().Fail("over-agent runSpeculation blocked waiting on spec.release instead of closing immediately")
+	}
+	s.Error(ctx.Err(), "over-agent runSpeculation must cancel its context immediately after ruleFromLead")
+	s.agent.mu.Lock()
+	_, stillStored := s.agent.speculations[spec.ready.ID]
+	s.agent.mu.Unlock()
+	s.False(stillStored, "over-agent runSpeculation must remove itself from a.speculations without waiting for dropSpeculation")
+}
+
+func (s *AgentSuite) TestAfterStopSecondOpinionUsesStoppedNoteWithoutUnifiedBias() {
 	// After a stop over the agent, StoppedNote states its own [ignore]/[respond] contract and
-	// must not be followed by UnifiedReminder telling the model to [respond] to finished speech.
+	// must not be paired with UnifiedNote or UnifiedReminder pulling a bare "Stop." towards [respond].
 	s.onFakeClock(func() {
 		participant := stt.Participant{ID: "alice"}
 		s.stoppedOver(participant, "Stop.", "Stop.", "[ignore]")
@@ -506,6 +554,7 @@ func (s *AgentSuite) TestAfterStopSecondOpinionOmitsUnifiedReminder() {
 			})
 		}
 		s.True(hasText(harness.StoppedNote), "after-stop request must include StoppedNote")
+		s.False(hasText(harness.UnifiedNote), "after-stop request must not prepend UnifiedNote")
 		s.False(hasText(harness.UnifiedReminder), "after-stop request must not append UnifiedReminder")
 	})
 }
