@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/routes"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channels"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
@@ -33,7 +34,7 @@ import (
 // its conversation. It is served by hand and named in no spec: only a peer
 // calls it, and only through the peer forwarder, which is what
 // node.Forwarded(ctx) attests.
-const scheduledPeerPath = "/internal/scheduled-tasks/deliver"
+const scheduledPeerPath = routes.ScheduledPeerPath
 
 // Custom fields marking a session a scheduled occurrence opened or carried on,
 // so it can be told from one the user opened.
