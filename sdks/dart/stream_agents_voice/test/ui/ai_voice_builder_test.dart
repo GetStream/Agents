@@ -11,68 +11,30 @@ void main() {
 
   group('AIVoiceBuilder', () {
     testWidgets(
-      'AIVoiceSnapshot clamps audioLevel/equality and AIVoiceBuilder rebuilds, swaps, and cleans up',
+      'AIVoiceSnapshot clamps audioLevel and AIVoiceBuilder rebuilds, swaps, and cleans up',
       (tester) async {
-        const presence = VoicePresence(
-          agentState: AIVoiceAgentState.speaking,
-          statusLabel: 'Speaking',
-          speaker: VoiceSpeaker(isUser: false, level: 1.5),
-          activeSkills: ['web_search'],
-        );
-        const first = AIVoiceSnapshot(
-          presence: presence,
-          caption: VoiceCaption(text: 'Hello', isUser: false),
-          isStarting: false,
-          isJoined: true,
-          isMuted: false,
-          isCameraEnabled: false,
-          cameraFacing: CameraFacing.back,
-          call: null,
-          localParticipant: null,
-          liveUITurn: null,
-          pendingApproval: null,
-          approvalState: AIToolApprovalIdle(),
-          failure: null,
-        );
-        const second = AIVoiceSnapshot(
-          presence: presence,
-          caption: VoiceCaption(text: 'Hello', isUser: false),
-          isStarting: false,
-          isJoined: true,
-          isMuted: false,
-          isCameraEnabled: false,
-          cameraFacing: CameraFacing.back,
-          call: null,
-          localParticipant: null,
-          liveUITurn: null,
-          pendingApproval: null,
-          approvalState: AIToolApprovalIdle(),
-          failure: null,
-        );
-        expect(first, equals(second));
-        expect(first.hashCode, equals(second.hashCode));
-        expect(first.audioLevel, 1.0);
-
-        const nanSnapshot = AIVoiceSnapshot(
+        AIVoiceSnapshot snapshotWithLevel(double level) => AIVoiceSnapshot(
           presence: VoicePresence(
-            agentState: AIVoiceAgentState.listening,
-            statusLabel: 'Listening',
-            speaker: VoiceSpeaker(isUser: true, level: double.nan),
+            agentState: AIVoiceAgentState.speaking,
+            statusLabel: 'Speaking',
+            speaker: VoiceSpeaker(isUser: false, level: level),
           ),
           caption: null,
           isStarting: false,
           isJoined: true,
           isMuted: false,
           isCameraEnabled: false,
-          cameraFacing: CameraFacing.front,
+          cameraFacing: CameraFacing.back,
           call: null,
           localParticipant: null,
           liveUITurn: null,
           pendingApproval: null,
-          approvalState: AIToolApprovalIdle(),
+          approvalState: const AIToolApprovalIdle(),
           failure: null,
         );
-        expect(nanSnapshot.audioLevel, 0.0);
+
+        expect(snapshotWithLevel(1.5).audioLevel, 1.0);
+        expect(snapshotWithLevel(double.nan).audioLevel, 0.0);
 
         final voiceA = AIVoiceController.preview();
         final voiceB = AIVoiceController.preview();

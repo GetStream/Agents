@@ -219,7 +219,7 @@ void main() {
     expect(AIAudioNote.formatDuration(note.duration), '1:24');
 
     final attachment = note.toAttachment();
-    expect(attachment.kind, kAIAudioNoteAttachmentKind);
+    expect(attachment.kind, AIMessageAttachmentKind.audio);
     expect(AIAudioNote.tryFromAttachment(attachment), note);
     expect(
       AIAudioNote.tryFromAttachment(
@@ -525,6 +525,89 @@ void main() {
       session.dispose();
       composer.dispose();
       uiSession.dispose();
+    },
+  );
+
+  testWidgets(
+    'AIMarkdownBody caches highlighted code fences, StreamingMessageView honors reduce-motion, '
+    'and ChatComposer isolates keystroke rebuilds',
+    (tester) async {
+      // 1. AIMarkdownBody caches highlighted CodeBlockView across streaming updates.
+      var highlightCalls = 0;
+      TextSpan? highlighter(CodeHighlightRequest req) {
+        highlightCalls++;
+        return TextSpan(text: req.code, style: req.baseStyle);
+      }
+
+      const fence = '```dart\nfinal answer = 42;\n```\n\n';
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: AIMarkdownBody(data: '${fence}First sentence.', codeHighlighter: highlighter),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(highlightCalls, 1);
+
+      // Append streaming prose below the finished fence; fence must hit LRU cache without
+      // re-highlighting.
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: AIMarkdownBody(
+              data: '${fence}First sentence. Second sentence streaming in.',
+              codeHighlighter: highlighter,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(highlightCalls, 1);
+
+      // 2. StreamingMessageView respects MediaQuery.disableAnimations by revealing immediately.
+      await tester.pumpWidget(
+        const MediaQuery(
+          data: MediaQueryData(disableAnimations: true),
+          child: MaterialApp(
+            home: Scaffold(
+              body: StreamingMessageView(
+                text: 'Revealed immediately under reduce motion',
+                expectMoreText: true,
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(find.text('Revealed immediately under reduce motion'), findsOneWidget);
+
+      // 3. ChatComposer isolates keystrokes so typing does not rebuild leading/trailing slots.
+      final composerCtrl = ChatComposerController();
+      addTearDown(composerCtrl.dispose);
+      var slotBuilds = 0;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ChatComposer.standalone(
+              controller: composerCtrl,
+              trailing: Builder(
+                builder: (_) {
+                  slotBuilds++;
+                  return const Icon(Icons.bolt_rounded);
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(slotBuilds, 1);
+
+      composerCtrl.text = 'H';
+      await tester.pump();
+      composerCtrl.text = 'Hello world';
+      await tester.pump();
+      expect(slotBuilds, 1);
     },
   );
 }

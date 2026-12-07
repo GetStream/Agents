@@ -245,13 +245,16 @@ class AITheme extends ThemeExtension<AITheme> {
   /// Returns the registered [AITheme] on the nearest [Theme], or `null` if none was registered.
   static AITheme? maybeOf(BuildContext context) => Theme.of(context).extension<AITheme>();
 
+  static final AITheme _defaultLight = AITheme.light();
+  static final AITheme _defaultDark = AITheme.dark();
+
   /// Returns a fully resolved [AITheme], filling any unset fields from the nearest [ThemeData]
   /// and Stream defaults. Never throws in a plain [MaterialApp].
   static AITheme of(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final cs = theme.colorScheme;
-    final defaults = isDark ? AITheme.dark() : AITheme.light();
+    final defaults = isDark ? _defaultDark : _defaultLight;
     final override = theme.extension<AITheme>();
 
     final primary = override?.primaryColor ?? defaults.primaryColor!;

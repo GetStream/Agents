@@ -380,5 +380,38 @@ void main() {
         });
       },
     );
+
+    testWidgets(
+      'AIVoiceView isolates presence/caption updates so controls do not rebuild needlessly',
+      (tester) async {
+        final voice = AIVoiceController.preview(isJoined: true);
+        addTearDown(voice.dispose);
+        var captionBuilds = 0;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: AIVoiceView(
+                voice: voice,
+                captionBuilder: (_, caption) {
+                  captionBuilds++;
+                  return Text('Cap:${caption?.text ?? ''}');
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(captionBuilds, 1);
+
+        // Muting updates controls without rebuilding the caption slot.
+        await voice.toggleMute();
+        await tester.pump();
+        expect(captionBuilds, 1);
+        expect(find.byTooltip('Unmute'), findsOneWidget);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
   });
 }

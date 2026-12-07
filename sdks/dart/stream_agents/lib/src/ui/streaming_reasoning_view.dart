@@ -115,11 +115,13 @@ class _StreamingReasoningViewState extends State<StreamingReasoningView>
   late final AnimationController _fold;
   AnimationController? _activity;
   Timer? _clockTimer;
+  final _clockTick = ValueNotifier<int>(0);
   var _countedFrom = Duration.zero;
   late DateTime _countedSince;
   Duration? _thoughtFor;
   var _revealFromStart = true;
   bool _reduceMotion = false;
+  bool _tickerEnabled = true;
   bool _didInitDependencies = false;
   bool? _pendingExpanded;
 
@@ -151,8 +153,10 @@ class _StreamingReasoningViewState extends State<StreamingReasoningView>
   void didChangeDependencies() {
     super.didChangeDependencies();
     final reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    final tickerEnabled = TickerMode.valuesOf(context).enabled;
     final changed = reduceMotion != _reduceMotion;
     _reduceMotion = reduceMotion;
+    _tickerEnabled = tickerEnabled;
 
     if (!_didInitDependencies) {
       _didInitDependencies = true;
@@ -160,6 +164,7 @@ class _StreamingReasoningViewState extends State<StreamingReasoningView>
     } else if (changed && _reduceMotion) {
       _fold.value = _open && widget.text.isNotEmpty ? 1 : 0;
     }
+    _syncClock();
     _syncActivity();
   }
 
@@ -193,6 +198,7 @@ class _StreamingReasoningViewState extends State<StreamingReasoningView>
   @override
   void dispose() {
     _stopClock();
+    _clockTick.dispose();
     _fold.dispose();
     _activity?.dispose();
     super.dispose();
@@ -201,9 +207,17 @@ class _StreamingReasoningViewState extends State<StreamingReasoningView>
   void _startCount(Duration? from) {
     _countedFrom = from ?? Duration.zero;
     _countedSince = _now();
-    _clockTimer?.cancel();
-    _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted) setState(() {});
+    _syncClock(restart: true);
+  }
+
+  void _syncClock({bool restart = false}) {
+    if (!widget.isThinking || !_tickerEnabled) {
+      _stopClock();
+      return;
+    }
+    if (restart) _stopClock();
+    _clockTimer ??= Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) _clockTick.value++;
     });
   }
 
@@ -305,7 +319,6 @@ class _StreamingReasoningViewState extends State<StreamingReasoningView>
   @override
   Widget build(BuildContext context) {
     final aiTheme = AITheme.of(context);
-    final title = _title();
     final summary = widget.summary;
     final showsSummary = summary != null && summary.isNotEmpty && !widget.isThinking && !_open;
     final showsPanel = widget.text.isNotEmpty && (_open || !_fold.isDismissed);
@@ -339,66 +352,77 @@ class _StreamingReasoningViewState extends State<StreamingReasoningView>
     final linkStyle = bodyStyle.copyWith(color: accent, decoration: TextDecoration.underline);
     final rtl = Directionality.of(context) == TextDirection.rtl;
 
-    Widget titleWidget = Text.rich(
-      TextSpan(
-        text: title,
-        children: [
-          if (showsSummary)
-            TextSpan(
-              text: '  $summary',
-              style: bodyStyle.copyWith(color: textTertiary.withValues(alpha: 0.85)),
-            ),
-        ],
-      ),
-      style: titleStyle,
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-    );
-
-    Widget icon = Icon(Icons.psychology_outlined, size: 16, color: textSecondary);
-    if (widget.isThinking && !_reduceMotion && _activity != null) {
-      titleWidget = _ShimmerText(
-        animation: _activity!,
-        baseColor: textSecondary,
-        highlightColor: accent,
-        child: titleWidget,
+    Widget buildHeader(BuildContext context, int _, Widget? _) {
+      final title = _title();
+      Widget titleWidget = Text.rich(
+        TextSpan(
+          text: title,
+          children: [
+            if (showsSummary)
+              TextSpan(
+                text: '  $summary',
+                style: bodyStyle.copyWith(color: textTertiary.withValues(alpha: 0.85)),
+              ),
+          ],
+        ),
+        style: titleStyle,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
       );
-      icon = AnimatedBuilder(
-        animation: _activity!,
-        child: icon,
-        builder: (context, child) =>
-            Opacity(opacity: 0.65 + 0.35 * math.cos(2 * math.pi * _activity!.value), child: child),
+
+      Widget icon = Icon(Icons.psychology_outlined, size: 16, color: textSecondary);
+      if (widget.isThinking && !_reduceMotion && _activity != null) {
+        titleWidget = RepaintBoundary(
+          child: _ShimmerText(
+            animation: _activity!,
+            baseColor: textSecondary,
+            highlightColor: accent,
+            child: titleWidget,
+          ),
+        );
+        icon = AnimatedBuilder(
+          animation: _activity!,
+          child: icon,
+          builder: (context, child) => Opacity(
+            opacity: 0.65 + 0.35 * math.cos(2 * math.pi * _activity!.value),
+            child: child,
+          ),
+        );
+      }
+
+      return Semantics(
+        container: true,
+        button: true,
+        expanded: _open,
+        label: showsSummary ? '$title. $summary' : title,
+        onTap: _toggle,
+        excludeSemantics: true,
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: _toggle,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                icon,
+                const SizedBox(width: 6),
+                Flexible(child: titleWidget),
+                const SizedBox(width: 4),
+                RotationTransition(
+                  turns: Tween<double>(begin: 0, end: rtl ? -0.25 : 0.25).animate(_fold),
+                  child: Icon(Icons.chevron_right_rounded, size: 16, color: textSecondary),
+                ),
+              ],
+            ),
+          ),
+        ),
       );
     }
 
-    final header = Semantics(
-      container: true,
-      button: true,
-      expanded: _open,
-      label: showsSummary ? '$title. $summary' : title,
-      onTap: _toggle,
-      excludeSemantics: true,
-      child: MouseRegion(
-        cursor: SystemMouseCursors.click,
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: _toggle,
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              icon,
-              const SizedBox(width: 6),
-              Flexible(child: titleWidget),
-              const SizedBox(width: 4),
-              RotationTransition(
-                turns: Tween<double>(begin: 0, end: rtl ? -0.25 : 0.25).animate(_fold),
-                child: Icon(Icons.chevron_right_rounded, size: 16, color: textSecondary),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
+    final header = widget.isThinking
+        ? ValueListenableBuilder<int>(valueListenable: _clockTick, builder: buildHeader)
+        : buildHeader(context, 0, null);
 
     return Stack(
       children: [

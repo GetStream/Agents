@@ -26,7 +26,6 @@ export 'ai_user_message_view.dart';
 export 'ai_voice_theme.dart';
 export 'chat_composer.dart';
 export 'code_block_view.dart';
-export 'math_syntax.dart';
 export 'stream_agents_theme.dart';
 export 'streaming_message_view.dart';
 export 'streaming_reasoning_view.dart';

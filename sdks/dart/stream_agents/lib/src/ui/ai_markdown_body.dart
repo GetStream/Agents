@@ -23,7 +23,10 @@ typedef CodeFenceBuilder = Widget? Function(BuildContext context, String? langua
 
 const _kFenceCacheCapacity = 32;
 
-final _fenceCache = _LruCache<({String? language, String source}), Widget>(_kFenceCacheCapacity);
+final _fenceCache =
+    _LruCache<({String? language, String source, CodeHighlighter? highlighter}), Widget>(
+      _kFenceCacheCapacity,
+    );
 
 /// Clears the internal code-fence widget cache. Exposed for tests.
 @visibleForTesting
@@ -200,14 +203,9 @@ class _CodeFenceElementBuilder extends MarkdownElementBuilder {
       if (widget != null) return RepaintBoundary(child: widget);
     }
 
+    final normalizedLanguage = (language == null || language.isEmpty) ? null : language;
     final activeHighlighter = highlighter();
-    if (activeHighlighter != null) {
-      return RepaintBoundary(
-        child: CodeBlockView(code: source, language: language, highlighter: activeHighlighter),
-      );
-    }
-
-    final key = (language: language, source: source);
+    final key = (language: normalizedLanguage, source: source, highlighter: activeHighlighter);
     final cached = _fenceCache.get(key);
     if (cached != null) return cached;
 
@@ -216,7 +214,8 @@ class _CodeFenceElementBuilder extends MarkdownElementBuilder {
       RepaintBoundary(
         child: CodeBlockView(
           code: source,
-          language: (language == null || language.isEmpty) ? null : language,
+          language: normalizedLanguage,
+          highlighter: activeHighlighter,
         ),
       ),
     );

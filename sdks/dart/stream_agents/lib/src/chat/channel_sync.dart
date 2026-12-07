@@ -14,9 +14,8 @@ import 'session_chat.dart';
 /// Direct synchronizer between an [AgentSession] (plus its optional Stream Chat [stream.Channel])
 /// and reactive [AIMessage] snapshots owned by `AISessionController`.
 ///
-/// Replaces the old `AgentTransport` / `AIConversationTransport` / `AIConversationFeed` indirection
-/// with a single lightweight watcher that folds [LiveReasoning], [LiveUI], pagination, activity,
-/// and direct tool-approval decisions (`shownToolCall` -> `decideShown` / `decide`).
+/// Folds [LiveReasoning], [LiveUI], upward pagination, live agent activity, and direct tool
+/// approval decisions (`shownToolCall` -> `decideShown` / `decide`).
 @internal
 final class AIChannelSync {
   /// Creates an [AIChannelSync] bound to [session] and optional already-watched [_channel].
@@ -98,7 +97,9 @@ final class AIChannelSync {
       for (var i = messages.length - 1; i >= 0; i--) {
         final message = messages[i];
         if (message.deletedAt != null) continue;
-        if (_isAssistantReply(message) && message.extraData['generating'] == true) return true;
+        if (isAssistantStreamMessage(message) && message.extraData['generating'] == true) {
+          return true;
+        }
       }
       return false;
     }
@@ -291,10 +292,3 @@ final class AIChannelSync {
     _ => null,
   };
 }
-
-bool _isAssistantReply(stream.Message message) =>
-    message.extraData['ai_generated'] == true ||
-    switch (message.extraData['support_runtime']) {
-      {'role': 'assistant'} => true,
-      _ => false,
-    };

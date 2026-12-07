@@ -12,6 +12,6 @@ package so text-only Flutter apps carry zero WebRTC / Stream Video dependencies.
 - `AIVoiceController` (`.standalone`, `.preview`), `VoiceSession`, `VideoClients`
   (`agents.useVideo`), `CameraFacing`, `VoicePresence`, `VoiceCaption`, `VoiceCaptionTracker`,
   `VoiceSpeaker`, `VoiceSpeakerTracker`, and `describeAgentWork`.
-- Voice UI widgets: `AgentVoiceView`, `AgentVoiceIndicator`, `AgentVoiceControls`,
-  `AgentVoiceBuilder`, `AIVoiceSnapshot`, `AgentCameraPreview`, `AgentCaptionView`, and
-  `AgentVoiceApprovalBanner`.
+- Self-contained voice UI widgets and GLSL visualizers: `AIVoiceView`, `AIVoiceIndicator`,
+  `AIVoiceControls`, `AIVoiceBuilder`, `AIVoiceSnapshot`, `AIVoiceGlowView`, `AIVoiceWaveView`,
+  `AICameraPreview`, `AICaptionView`, and `AIVoiceApprovalBanner`.

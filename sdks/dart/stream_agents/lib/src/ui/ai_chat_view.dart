@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:stream_agents/src/chat/chat.dart';
@@ -26,6 +27,9 @@ import 'code_block_view.dart';
 /// [AIToolCallsPanel] and [AITypingIndicatorView] footers, optional generative UI via [uiBuilder],
 /// custom code fences via [fenceBuilder], pluggable attachment/dictation hooks, and an optional
 /// voice handoff button — working out of the box inside any plain [MaterialApp].
+///
+/// Each region subscribes narrowly to the slice of [controller] state it renders, so streaming
+/// tokens never rebuild banners, starters, or [ChatComposer].
 class AIChatView extends StatelessWidget {
   /// Creates an [AIChatView] driven by [controller].
   const AIChatView({
@@ -179,193 +183,334 @@ class AIChatView extends StatelessWidget {
 
   void _retry() => unawaited(controller.retry());
 
-  List<AIToolCallUIState> _pendingFooterToolCalls(AISessionSnapshot snapshot) {
-    if (!showToolCalls || snapshot.activeToolCalls.isEmpty) return const [];
-    final latestMessage = snapshot.messages.lastOrNull;
-    if (latestMessage == null || latestMessage.parts.isEmpty) {
-      return snapshot.activeToolCalls;
-    }
-    final renderedIds = <String>{
-      for (final part in latestMessage.parts)
-        if (part.toolCall case final call?) call.id,
-    };
-    if (renderedIds.isEmpty) return snapshot.activeToolCalls;
-    return [
-      for (final call in snapshot.activeToolCalls)
-        if (!renderedIds.contains(call.id)) call,
-    ];
+  bool _isConnectionFailed(AISessionController ctrl) {
+    final activeError = ctrl.error.value;
+    final canShowConnectionFailed =
+        showErrorBanner &&
+        activeError != null &&
+        ctrl.messages.value.isEmpty &&
+        ctrl.pendingMessage.value == null &&
+        !ctrl.isOpening.value;
+    return canShowConnectionFailed &&
+        (connectionFailedBuilder != null ||
+            (errorBuilder == null &&
+                (!ctrl.canSend ||
+                    !ctrl.isConnected.value ||
+                    ctrl.isOffline.value ||
+                    ctrl.status.value != AIConversationStatus.error)));
   }
 
   @override
   Widget build(BuildContext context) {
-    return AISessionBuilder(
+    final aiTheme = AITheme.of(context);
+    final effectiveStarters = starters;
+    final effectiveStarterCards = starterCards;
+
+    final Widget? emptyContent;
+    if (emptyBuilder case final buildEmpty?) {
+      emptyContent = buildEmpty(context);
+    } else if (effectiveStarterCards != null && effectiveStarterCards.isNotEmpty) {
+      emptyContent = Center(
+        child: SingleChildScrollView(
+          child: AIStarterGrid(
+            starters: effectiveStarterCards,
+            onSelected: (starter) => unawaited(controller.send(starter.prompt)),
+          ),
+        ),
+      );
+    } else {
+      emptyContent = null;
+    }
+
+    final Widget conversationFooter = footerBuilder != null
+        ? AISessionBuilder(
+            controller: controller,
+            builder: (context, snapshot, _) => footerBuilder!(context, snapshot),
+          )
+        : _DefaultConversationFooter(controller: controller, showToolCalls: showToolCalls);
+
+    final conversationView = AIConversationView(
       controller: controller,
-      builder: (context, snapshot, _) {
-        final aiTheme = AITheme.of(context);
-        final activeError = snapshot.error;
-        final activity = snapshot.activity;
-        final effectiveStarters = starters;
-        final effectiveStarterCards = starterCards;
+      uiBuilder: uiBuilder,
+      fenceBuilder: fenceBuilder,
+      mathBuilder: mathBuilder,
+      codeHighlighter: codeHighlighter,
+      useDollarDelimitersForMath: useDollarDelimitersForMath,
+      userMessageBuilder: userMessageBuilder,
+      assistantMessageBuilder: assistantMessageBuilder,
+      replyActionsBuilder: replyActionsBuilder,
+      onShare: onShare,
+      showToolCalls: showToolCalls,
+      showReplyActions: showReplyActions,
+      footer: conversationFooter,
+      emptyContent: emptyContent,
+      padding: padding,
+      onAttachmentTap: onAttachmentTap,
+      onTapLink: onTapLink,
+    );
 
-        final showStarters =
-            effectiveStarters != null &&
-            effectiveStarters.isNotEmpty &&
-            !snapshot.hasMessages &&
-            snapshot.pendingMessage == null &&
-            !snapshot.isOpening &&
-            snapshot.canSend;
+    final body =
+        _SessionSelector<({bool loading, bool failed, AgentsException? error, bool offline})>(
+          controller: controller,
+          select: (ctrl) {
+            final hasMessages = ctrl.messages.value.isNotEmpty;
+            final loading = ctrl.isOpening.value && !hasMessages && !ctrl.canSend;
+            final failed = !loading && _isConnectionFailed(ctrl);
+            return (
+              loading: loading,
+              failed: failed,
+              error: failed ? ctrl.error.value : null,
+              offline: failed && ctrl.isOffline.value,
+            );
+          },
+          child: conversationView,
+          builder: (context, state, conversationChild) {
+            if (state.loading) {
+              return connectingBuilder?.call(context) ??
+                  const Center(child: CircularProgressIndicator.adaptive());
+            }
+            if (state.failed && state.error != null) {
+              return connectionFailedBuilder?.call(context, state.error!, _retry) ??
+                  AIErrorView(
+                    error: state.error!,
+                    isOffline: state.offline ? true : null,
+                    onRetry: _retry,
+                  );
+            }
+            return conversationChild!;
+          },
+        );
 
-        final footerToolCalls = _pendingFooterToolCalls(snapshot);
-        final showTyping = snapshot.status.isAnswering && activity?.text != null;
+    final layout = Column(
+      children: [
+        if (topBarBuilder case final buildTopBar?)
+          AISessionBuilder(
+            controller: controller,
+            builder: (context, snapshot, _) => buildTopBar(context, snapshot),
+          ),
+        if (headerBuilder case final buildHeader?)
+          AISessionBuilder(
+            controller: controller,
+            builder: (context, snapshot, _) => buildHeader(context, snapshot),
+          ),
+        if (showReconnectingBanner)
+          ValueListenableBuilder<bool>(
+            valueListenable: controller.isReconnecting,
+            builder: (context, reconnecting, _) {
+              if (!reconnecting) return const SizedBox.shrink();
+              if (reconnectingBuilder case final buildReconnecting?) {
+                return AISessionBuilder(
+                  controller: controller,
+                  builder: (context, snapshot, _) => buildReconnecting(context, snapshot),
+                );
+              }
+              return const _DefaultReconnectingBanner();
+            },
+          ),
+        Expanded(child: body),
+        if (effectiveStarters != null && effectiveStarters.isNotEmpty)
+          _SessionSelector<bool>(
+            controller: controller,
+            select: (ctrl) =>
+                ctrl.messages.value.isEmpty &&
+                ctrl.pendingMessage.value == null &&
+                !ctrl.isOpening.value &&
+                ctrl.canSend &&
+                !_isConnectionFailed(ctrl),
+            builder: (context, show, _) {
+              if (!show) return const SizedBox.shrink();
+              if (startersBuilder case final buildStarters?) {
+                return buildStarters(context, effectiveStarters, _sendStarter);
+              }
+              return AISuggestionsView(
+                suggestions: effectiveStarters,
+                onSuggestionSelected: _sendStarter,
+              );
+            },
+          ),
+        if (showErrorBanner)
+          _SessionSelector<({bool suppressed, AgentsException? error, bool offline})>(
+            controller: controller,
+            select: (ctrl) {
+              final suppressed = _isConnectionFailed(ctrl);
+              final err = ctrl.error.value;
+              final offline = ctrl.isOffline.value || (err != null && isOfflineError(err));
+              return (
+                suppressed: suppressed,
+                error: suppressed ? null : err,
+                offline: !suppressed && offline,
+              );
+            },
+            builder: (context, state, _) {
+              if (state.suppressed) return const SizedBox.shrink();
+              final activeError = state.error;
+              if (activeError != null && errorBuilder != null) {
+                return errorBuilder!(context, activeError, _retry);
+              }
+              if (errorBuilder == null && state.offline) {
+                return AIOfflineBanner(onRetry: _retry);
+              }
+              if (activeError != null) {
+                return AIStatusBanner(
+                  icon: Icons.error_outline_rounded,
+                  message: activeError.message,
+                  onAction: _retry,
+                );
+              }
+              return const SizedBox.shrink();
+            },
+          ),
+        if (composerBuilder case final buildComposer?)
+          AISessionBuilder(
+            controller: controller,
+            builder: (context, snapshot, _) => buildComposer(context, snapshot),
+          )
+        else
+          ChatComposer(
+            session: controller,
+            onVoicePressed: onVoicePressed,
+            onPickAttachments: onPickAttachments,
+            onDictate: onDictate,
+            isDictating: isDictating,
+          ),
+      ],
+    );
 
-        final Widget? conversationFooter;
-        if (footerBuilder case final buildFooter?) {
-          conversationFooter = buildFooter(context, snapshot);
-        } else if (footerToolCalls.isNotEmpty && showTyping) {
-          conversationFooter = Column(
+    final effectiveBg =
+        backgroundColor ?? aiTheme.backgroundColor ?? Theme.of(context).scaffoldBackgroundColor;
+    return ColoredBox(color: effectiveBg, child: layout);
+  }
+}
+
+class _DefaultConversationFooter extends StatelessWidget {
+  const _DefaultConversationFooter({required this.controller, required this.showToolCalls});
+
+  final AISessionController controller;
+  final bool showToolCalls;
+
+  @override
+  Widget build(BuildContext context) {
+    return _SessionSelector<({List<AIToolCallUIState> calls, String? typingText})>(
+      controller: controller,
+      equals: (a, b) => a.typingText == b.typingText && listEquals(a.calls, b.calls),
+      select: (ctrl) {
+        final calls = _pendingFooterToolCalls(ctrl);
+        String? activityText;
+        if (ctrl.status.value.isAnswering) {
+          activityText = ctrl.activity.value?.text;
+          if (activityText == null && calls.isEmpty && !_latestTurnHasVisibleAssistant(ctrl)) {
+            activityText = 'Thinking…';
+          }
+        }
+        return (calls: calls, typingText: activityText);
+      },
+      builder: (context, state, _) {
+        final hasCalls = state.calls.isNotEmpty;
+        final typingText = state.typingText;
+        if (hasCalls && typingText != null) {
+          return Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              AIToolCallsPanel(
-                toolCalls: footerToolCalls,
-                padding: const EdgeInsets.only(bottom: 8),
-              ),
-              AITypingIndicatorView(text: activity!.text!),
+              AIToolCallsPanel(toolCalls: state.calls, padding: const EdgeInsets.only(bottom: 8)),
+              AITypingIndicatorView(text: typingText),
             ],
           );
-        } else if (footerToolCalls.isNotEmpty) {
-          conversationFooter = AIToolCallsPanel(
-            toolCalls: footerToolCalls,
-            padding: EdgeInsets.zero,
-          );
-        } else if (showTyping) {
-          conversationFooter = AITypingIndicatorView(text: activity!.text!);
-        } else {
-          conversationFooter = null;
         }
-
-        final showInitialLoader = snapshot.isOpening && !snapshot.hasMessages && !snapshot.canSend;
-
-        final canShowConnectionFailed =
-            showErrorBanner &&
-            activeError != null &&
-            !snapshot.hasMessages &&
-            snapshot.pendingMessage == null &&
-            !snapshot.isOpening;
-        final showConnectionFailed =
-            canShowConnectionFailed &&
-            (connectionFailedBuilder != null ||
-                (errorBuilder == null &&
-                    (!snapshot.canSend ||
-                        !snapshot.isConnected ||
-                        snapshot.isOffline ||
-                        snapshot.status != AIConversationStatus.error)));
-
-        final Widget? emptyContent;
-        if (emptyBuilder case final buildEmpty?) {
-          emptyContent = buildEmpty(context);
-        } else if (effectiveStarterCards != null && effectiveStarterCards.isNotEmpty) {
-          emptyContent = Center(
-            child: SingleChildScrollView(
-              child: AIStarterGrid(
-                starters: effectiveStarterCards,
-                onSelected: (starter) => unawaited(controller.send(starter.prompt)),
-              ),
-            ),
-          );
-        } else {
-          emptyContent = null;
+        if (hasCalls) {
+          return AIToolCallsPanel(toolCalls: state.calls, padding: EdgeInsets.zero);
         }
-
-        final Widget bodyContent;
-        if (showInitialLoader) {
-          bodyContent =
-              connectingBuilder?.call(context) ??
-              const Center(child: CircularProgressIndicator.adaptive());
-        } else if (showConnectionFailed) {
-          bodyContent =
-              connectionFailedBuilder?.call(context, activeError, _retry) ??
-              AIErrorView(
-                error: activeError,
-                isOffline: snapshot.isOffline ? true : null,
-                onRetry: _retry,
-              );
-        } else {
-          bodyContent = AIConversationView(
-            controller: controller,
-            uiBuilder: uiBuilder,
-            fenceBuilder: fenceBuilder,
-            mathBuilder: mathBuilder,
-            codeHighlighter: codeHighlighter,
-            useDollarDelimitersForMath: useDollarDelimitersForMath,
-            userMessageBuilder: userMessageBuilder,
-            assistantMessageBuilder: assistantMessageBuilder,
-            replyActionsBuilder: replyActionsBuilder,
-            onShare: onShare,
-            showToolCalls: showToolCalls,
-            showReplyActions: showReplyActions,
-            footer: conversationFooter,
-            emptyContent: emptyContent,
-            padding: padding,
-            onAttachmentTap: onAttachmentTap,
-            onTapLink: onTapLink,
-          );
+        if (typingText != null) {
+          return AITypingIndicatorView(text: typingText);
         }
-
-        final Widget? errorBanner;
-        if (!showErrorBanner || showConnectionFailed) {
-          errorBanner = null;
-        } else if (activeError != null && errorBuilder != null) {
-          errorBanner = errorBuilder!(context, activeError, _retry);
-        } else if (errorBuilder == null &&
-            (snapshot.isOffline || (activeError != null && isOfflineError(activeError)))) {
-          errorBanner = AIOfflineBanner(onRetry: _retry);
-        } else if (activeError != null) {
-          errorBanner = AIStatusBanner(
-            icon: Icons.error_outline_rounded,
-            message: activeError.message,
-            onAction: _retry,
-          );
-        } else {
-          errorBanner = null;
-        }
-
-        final layout = Column(
-          children: [
-            if (topBarBuilder case final buildTopBar?) buildTopBar(context, snapshot),
-            if (headerBuilder case final buildHeader?) buildHeader(context, snapshot),
-            if (showReconnectingBanner && snapshot.isReconnecting)
-              reconnectingBuilder?.call(context, snapshot) ?? const _DefaultReconnectingBanner(),
-            Expanded(child: bodyContent),
-            if (showStarters && !showConnectionFailed)
-              if (startersBuilder case final buildStarters?)
-                buildStarters(context, effectiveStarters, _sendStarter)
-              else
-                AISuggestionsView(
-                  suggestions: effectiveStarters,
-                  onSuggestionSelected: _sendStarter,
-                ),
-            ?errorBanner,
-            if (composerBuilder case final buildComposer?)
-              buildComposer(context, snapshot)
-            else
-              ChatComposer(
-                session: controller,
-                onVoicePressed: onVoicePressed,
-                onPickAttachments: onPickAttachments,
-                onDictate: onDictate,
-                isDictating: isDictating,
-                enabled: snapshot.canSend,
-              ),
-          ],
-        );
-
-        final effectiveBg =
-            backgroundColor ?? aiTheme.backgroundColor ?? Theme.of(context).scaffoldBackgroundColor;
-        return ColoredBox(color: effectiveBg, child: layout);
+        return const SizedBox.shrink();
       },
     );
   }
+
+  List<AIToolCallUIState> _pendingFooterToolCalls(AISessionController ctrl) {
+    final activeToolCalls = ctrl.activeToolCalls.value;
+    if (!showToolCalls || activeToolCalls.isEmpty) return const [];
+    final latestMessage = ctrl.messages.value.lastOrNull;
+    if (latestMessage == null || latestMessage.parts.isEmpty) return activeToolCalls;
+    final renderedIds = <String>{
+      for (final part in latestMessage.parts)
+        if (part.toolCall case final call?) call.id,
+    };
+    if (renderedIds.isEmpty) return activeToolCalls;
+    return [
+      for (final call in activeToolCalls)
+        if (!renderedIds.contains(call.id)) call,
+    ];
+  }
+
+  bool _latestTurnHasVisibleAssistant(AISessionController ctrl) {
+    if (ctrl.pendingMessage.value != null) return false;
+    final messages = ctrl.messages.value;
+    for (var i = messages.length - 1; i >= 0; i--) {
+      final msg = messages[i];
+      if (msg.role == AIMessageRole.user) return false;
+      if (msg.hasVisibleContent) return true;
+    }
+    return false;
+  }
+}
+
+class _SessionSelector<T> extends StatefulWidget {
+  const _SessionSelector({
+    required this.controller,
+    required this.select,
+    required this.builder,
+    this.equals,
+    this.child,
+  });
+
+  final AISessionController controller;
+  final T Function(AISessionController controller) select;
+  final bool Function(T a, T b)? equals;
+  final Widget Function(BuildContext context, T value, Widget? child) builder;
+  final Widget? child;
+
+  @override
+  State<_SessionSelector<T>> createState() => _SessionSelectorState<T>();
+}
+
+class _SessionSelectorState<T> extends State<_SessionSelector<T>> {
+  late T _value;
+
+  @override
+  void initState() {
+    super.initState();
+    _value = widget.select(widget.controller);
+    widget.controller.addListener(_onChanged);
+  }
+
+  @override
+  void didUpdateWidget(_SessionSelector<T> oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.controller, widget.controller)) {
+      oldWidget.controller.removeListener(_onChanged);
+      widget.controller.addListener(_onChanged);
+    }
+    _value = widget.select(widget.controller);
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_onChanged);
+    super.dispose();
+  }
+
+  void _onChanged() {
+    final next = widget.select(widget.controller);
+    final same = widget.equals?.call(_value, next) ?? (_value == next);
+    if (!same && mounted) {
+      setState(() => _value = next);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(context, _value, widget.child);
 }
 
 class _DefaultReconnectingBanner extends StatelessWidget {

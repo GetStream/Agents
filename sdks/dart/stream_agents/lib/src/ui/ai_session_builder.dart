@@ -30,7 +30,7 @@ final class AISessionSnapshot {
   /// Captures the current state of [controller].
   factory AISessionSnapshot.fromController(AISessionController controller) => AISessionSnapshot(
     status: controller.status.value,
-    messages: List<AIMessage>.unmodifiable(controller.messages.value),
+    messages: controller.messages.value,
     pendingMessage: controller.pendingMessage.value,
     activity: controller.activity.value,
     hasOlderMessages: controller.hasOlderMessages.value,
@@ -41,10 +41,10 @@ final class AISessionSnapshot {
     canSend: controller.canSend,
     activeSessionId: controller.activeSessionId.value,
     error: controller.error.value,
-    pendingApprovals: List<ToolApprovalRequest>.unmodifiable(controller.pendingApprovals.value),
+    pendingApprovals: controller.pendingApprovals.value,
     isOffline: controller.isOffline.value,
-    activeToolCalls: List<AIToolCallUIState>.unmodifiable(controller.activeToolCalls.value),
-    toolCallStartTimes: Map<String, DateTime>.unmodifiable(controller.toolCallStartTimes.value),
+    activeToolCalls: controller.activeToolCalls.value,
+    toolCallStartTimes: controller.toolCallStartTimes.value,
   );
 
   /// High-level conversation status (`ready`, `submitted`, `streaming`, `error`).

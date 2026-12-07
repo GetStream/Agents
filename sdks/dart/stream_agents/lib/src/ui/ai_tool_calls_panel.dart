@@ -57,14 +57,18 @@ class AIToolCallsPanel extends StatefulWidget {
 
 class _AIToolCallsPanelState extends State<AIToolCallsPanel> {
   Timer? _ticker;
+  final _tick = ValueNotifier<int>(0);
   bool _effectiveShow = true;
+  bool _tickerEnabled = true;
 
-  bool get _hasRunningCall => widget.toolCalls.any((call) => call.isRunning);
+  bool get _hasTickingCall =>
+      widget.toolCalls.any((call) => call.isRunning && call.startedAt != null);
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     _effectiveShow = widget.showToolCalls ?? AIShowToolCalls.of(context);
+    _tickerEnabled = TickerMode.valuesOf(context).enabled;
     _syncTicker();
   }
 
@@ -78,13 +82,14 @@ class _AIToolCallsPanelState extends State<AIToolCallsPanel> {
   @override
   void dispose() {
     _stopTicker();
+    _tick.dispose();
     super.dispose();
   }
 
   void _syncTicker() {
-    if (_effectiveShow && _hasRunningCall) {
+    if (_effectiveShow && _tickerEnabled && _hasTickingCall) {
       _ticker ??= Timer.periodic(const Duration(milliseconds: 100), (_) {
-        if (mounted) setState(() {});
+        if (mounted) _tick.value++;
       });
     } else {
       _stopTicker();
@@ -103,7 +108,7 @@ class _AIToolCallsPanelState extends State<AIToolCallsPanel> {
       return const SizedBox.shrink();
     }
 
-    final now = (widget.clock ?? DateTime.now)();
+    final clock = widget.clock ?? DateTime.now;
     final aiTheme = AITheme.of(context);
 
     return Padding(
@@ -122,7 +127,13 @@ class _AIToolCallsPanelState extends State<AIToolCallsPanel> {
             spacing: 8,
             children: [
               for (final call in widget.toolCalls)
-                _ToolCallRow(call: call, now: now, theme: aiTheme),
+                _ToolCallRow(
+                  key: ValueKey<String>(call.id),
+                  call: call,
+                  clock: clock,
+                  tick: call.isRunning && call.startedAt != null ? _tick : null,
+                  theme: aiTheme,
+                ),
             ],
           ),
         ),
@@ -132,10 +143,17 @@ class _AIToolCallsPanelState extends State<AIToolCallsPanel> {
 }
 
 class _ToolCallRow extends StatelessWidget {
-  const _ToolCallRow({required this.call, required this.now, required this.theme});
+  const _ToolCallRow({
+    super.key,
+    required this.call,
+    required this.clock,
+    required this.tick,
+    required this.theme,
+  });
 
   final AIToolCallUIState call;
-  final DateTime now;
+  final DateTime Function() clock;
+  final ValueNotifier<int>? tick;
   final AITheme theme;
 
   Widget _buildStatusIndicator() {
@@ -166,7 +184,16 @@ class _ToolCallRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final detail = call.detail?.trim();
-    final elapsedText = formatToolCallDuration(call.elapsedAt(now), isRunning: call.isRunning);
+    final elapsedStyle = TextStyle(
+      color: theme.textTertiaryColor,
+      fontSize: 12,
+      fontFamily: 'monospace',
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
+    Widget buildElapsed() => Text(
+      formatToolCallDuration(call.elapsedAt(clock()), isRunning: call.isRunning),
+      style: elapsedStyle,
+    );
 
     return Row(
       crossAxisAlignment: CrossAxisAlignment.center,
@@ -199,15 +226,13 @@ class _ToolCallRow extends StatelessWidget {
             ],
           ),
         ),
-        Text(
-          elapsedText,
-          style: TextStyle(
-            color: theme.textTertiaryColor,
-            fontSize: 12,
-            fontFamily: 'monospace',
-            fontFeatures: const [FontFeature.tabularFigures()],
-          ),
-        ),
+        if (tick case final notifier?)
+          ValueListenableBuilder<int>(
+            valueListenable: notifier,
+            builder: (_, _, _) => buildElapsed(),
+          )
+        else
+          buildElapsed(),
       ],
     );
   }

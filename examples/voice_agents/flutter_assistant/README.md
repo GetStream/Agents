@@ -61,8 +61,9 @@ backend's to choose, and the router refuses a device that names one. The agent n
 `INWORLD_API_KEY`. Web search needs one of `EXA_API_KEY`, `TAVILY_API_KEY` or
 `PERPLEXITY_API_KEY`.
 
-The AI components and the A2UI and OpenUI renderers are `stream_chat_flutter_ai`,
-`stream_chat_flutter_ai_a2ui` and `stream_chat_flutter_ai_openui` 0.3.0 from pub.dev.
+Chat and voice UI come directly from `stream_agents` and `stream_agents_voice`; the optional
+A2UI and OpenUI generative UI renderers are `stream_chat_flutter_ai_a2ui` and
+`stream_chat_flutter_ai_openui` 0.3.0 from pub.dev (bridged via `AIConversationView.uiBuilder`).
 
 ## Gmail and Linear
 
@@ -85,9 +86,9 @@ finished within ten minutes, ends it the same way, and stopping the reply ends i
 
 The credentials stay sealed in the router, and the app never sees them. Every connector signs in
 this way, Gmail included. The router writes the sign-in on the call's `ai_tool_call` step
-(`awaiting_authorization`, with an `authorization`), `stream_chat_flutter_ai`'s
-`AIToolAuthorizationView` shows it when the `AIToolApprover` has an `AIToolAuthorizer`
-(`chat_screen.dart`), and Not now calls `AgentSession.declineLogin`. On Android the page comes
+(`awaiting_authorization`, with an `authorization`), `stream_agents`'s `AIToolAuthorizationCard`
+shows it when `AISessionController` has an `onSignIn` handler (`agent_chat.dart`), and Not now
+calls `AgentSession.declineLogin`. On Android the page comes
 back from a Custom Tab through `flutter_web_auth_2`'s `CallbackActivity`, registered for the
 app's scheme in `AndroidManifest.xml`; iOS needs nothing registered.
 
@@ -121,7 +122,8 @@ swift_assistant's `go run ./configure` again, which binds both:
   as its first message is typed, since opening one takes seconds, and one left unsent is deleted
   again on leaving it. One that ended carries on when it is next asked something, with the
   phone's tools.
-- **Chat** is Stream's AI components (`stream_chat_flutter_ai`) over the session's channel.
+- **Chat** is rendered with `stream_agents`'s self-contained `AIConversationView` and
+  `ChatComposer` driven by `AISessionController` over the session's channel.
   `AIConversationView` lays it out in turns: a question moves to the top and shows at once, and
   its reply writes itself out below it, with the model's reasoning as it thinks (reassembled
   from the live updates by `LiveReasoning`), each tool call as it runs, and the answer streaming
@@ -130,13 +132,11 @@ swift_assistant's `go run ./configure` again, which binds both:
   takes none yet. The composer floats over the bottom of the conversation, which fades away
   under it, and its options sheet has **Think harder**, which asks with a higher
   `reasoning_effort`.
-- The app is drawn in Stream's design system (`stream_core_flutter`, which
-  `stream_chat_flutter_ai` is built on and re-exports): `StreamTheme` in light and dark,
-  `StreamAppBar`, `StreamButton`, `StreamListTile` and `StreamTextInput` in the drawer, and
-  `StreamIcons`. The composer's slots and the agent's messages are registered with
-  `streamAIComponentBuilders`.
+- The surrounding app chrome (drawer, settings, app bar) uses `stream_core_flutter` alongside
+  `StreamTheme` in light and dark, while chat/voice surfaces use `stream_agents` and
+  `stream_agents_voice`.
 - **Photos** from the composer's button go with the question, shrunk to 1280 pixels across,
-  turned the way the camera held them, and inline as JPEG data URIs (`AgentTransport.images`). The question
+  turned the way the camera held them, and inline as JPEG data URIs (`Photos.trySources`). The question
   shows them at once; the router uploads them to the conversation's channel and writes them on
   the person's message, where the chat shows them, and the model sees them with that question's
   reply.
@@ -207,7 +207,7 @@ also the app's own. Tapping a free table asks to reserve it.
   as `session` while it is given.
 - **The UI streams in over the socket.** The router sends a reply's UI on the session's socket
   as the model writes it (`ui_delta`, then `ui_completed`), and writes it on the reply's message
-  in Chat later, on a slower tick. The SDK's `AgentTransport` reads each turn's UI into its
+  in Chat later, on a slower tick. The SDK's `AISessionController` reads each turn's UI into its
   `LiveUI`, which shows it on the reply until the message's own `ai_ui` is complete. Each part
   of the card animates in as it arrives, and the reply's text gives way to it rather than
   jumping.

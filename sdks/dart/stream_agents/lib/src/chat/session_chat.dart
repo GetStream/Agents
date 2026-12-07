@@ -4,8 +4,10 @@
 import 'dart:convert';
 import 'dart:math';
 
-import 'package:stream_chat/stream_chat.dart' as stream;
 import 'package:stream_agents_core/stream_agents_core.dart';
+import 'package:stream_chat/stream_chat.dart' as stream;
+
+import 'ai_message.dart';
 
 const _kind = 'chat';
 
@@ -270,8 +272,8 @@ final class LiveUI {
     final overlaid = <String, Map<String, Object?>>{};
     for (var i = 0; i < messages.length; i++) {
       final message = messages[i];
-      if (!_isAssistant(message) || !_showsLiveUI(message)) continue;
-      final turnId = _turnIdOf(message);
+      if (!isAssistantStreamMessage(message) || !_showsLiveUI(message)) continue;
+      final turnId = extractStreamTurnId(message.extraData);
       final ui = turnId != null ? _byTurn[turnId] : (i == latestGenerating ? latest : null);
       if (ui == null || ui.content.isEmpty) continue;
       overlaid[message.id] = _customWith(message, ui);
@@ -293,15 +295,9 @@ final class LiveUI {
   static int _findLatestGenerating(List<stream.Message> messages) {
     for (var i = messages.length - 1; i >= 0; i--) {
       final m = messages[i];
-      if (_isAssistant(m) && m.extraData['generating'] == true) return i;
+      if (isAssistantStreamMessage(m) && m.extraData['generating'] == true) return i;
     }
     return -1;
-  }
-
-  static bool _isAssistant(stream.Message message) {
-    if (message.extraData['ai_generated'] == true) return true;
-    if (message.extraData['support_runtime'] case {'role': 'assistant'}) return true;
-    return false;
   }
 
   /// Whether a reply shows the socket's UI rather than what Chat stored: while Chat says it is
@@ -310,18 +306,6 @@ final class LiveUI {
     final stored = message.extraData['ai_ui'];
     return message.extraData['generating'] == true &&
         !(stored is Map<Object?, Object?> && stored['status'] == 'complete');
-  }
-
-  static String? _turnIdOf(stream.Message message) {
-    if (message.extraData['turn_id'] case final String turnId when turnId.isNotEmpty) {
-      return turnId;
-    }
-    if (message.extraData['support_runtime'] case {
-      'turn_id': final String turnId,
-    } when turnId.isNotEmpty) {
-      return turnId;
-    }
-    return null;
   }
 }
 

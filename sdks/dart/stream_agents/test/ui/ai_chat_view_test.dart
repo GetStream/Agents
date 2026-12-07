@@ -345,5 +345,87 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
       preview.dispose();
     });
+
+    testWidgets('AIConversationView does not rebuild completed sibling turns while streaming', (
+      tester,
+    ) async {
+      late FakeTestRouter router;
+      late StreamAgents agents;
+      late AISessionController controller;
+
+      await tester.runAsync(() async {
+        router = await FakeTestRouter.start();
+        agents = StreamAgents(url: router.url, customerId: 'acme')
+          ..setUser(const StreamUser(id: 'ada'), token: () async => 'token');
+        controller = AISessionController(agents: agents, lazy: false);
+        await controller.open();
+
+        await controller.send('First question');
+        router.latestSocket
+          ..send({'type': 'responding', 'turn_id': 't1'})
+          ..send({'type': 'responded', 'turn_id': 't1', 'text': 'First reply.'});
+        await waitUntil(() => controller.messages.value.any((m) => m.text == 'First reply.'));
+      });
+
+      final buildsById = <String, int>{};
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: AIConversationView(
+              controller: controller,
+              userMessageBuilder: (_, msg) {
+                buildsById[msg.id] = (buildsById[msg.id] ?? 0) + 1;
+                return Text('U:${msg.text}');
+              },
+              assistantMessageBuilder: (_, msg, defaultView) {
+                buildsById[msg.id] = (buildsById[msg.id] ?? 0) + 1;
+                return defaultView;
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final firstUserId = controller.messages.value.first.id;
+      final firstReplyId = controller.messages.value.last.id;
+      final userBuildsBefore = buildsById[firstUserId]!;
+      final replyBuildsBefore = buildsById[firstReplyId]!;
+
+      // Send a second prompt and stream multiple deltas on the new turn.
+      await tester.runAsync(() async {
+        await controller.send('Second question');
+        router.latestSocket
+          ..send({'type': 'responding', 'turn_id': 't2'})
+          ..send({'type': 'response_delta', 'turn_id': 't2', 'text': 'Streaming '});
+        await waitUntil(() => controller.messages.value.any((m) => m.text == 'Streaming '));
+      });
+      await tester.pump();
+
+      await tester.runAsync(() async {
+        router.latestSocket.send({
+          'type': 'response_delta',
+          'turn_id': 't2',
+          'text': 'second reply',
+        });
+        await waitUntil(
+          () => controller.messages.value.any((m) => m.text == 'Streaming second reply'),
+        );
+      });
+      await tester.pump();
+
+      // Completed turn 1 messages must not have rebuilt across the streaming deltas.
+      expect(buildsById[firstUserId], userBuildsBefore);
+      expect(buildsById[firstReplyId], replyBuildsBefore);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.runAsync(() async {
+        await controller.close();
+        controller.dispose();
+        agents.close();
+        await router.close();
+      });
+    });
   });
 }

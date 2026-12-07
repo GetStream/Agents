@@ -3,9 +3,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:stream_agents/src/chat/chat.dart';
 
-/// Attachment kind string used to identify audio-note [AIMessageAttachment] payloads.
-const String kAIAudioNoteAttachmentKind = 'audio';
-
 /// Typed representation of a recorded voice/audio note attachment.
 ///
 /// Serializes cleanly to and from [AIMessageAttachment] via [toAttachment] and

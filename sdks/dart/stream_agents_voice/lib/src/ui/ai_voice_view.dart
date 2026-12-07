@@ -12,6 +12,7 @@ import 'package:stream_agents_voice/src/state/state.dart';
 
 import 'ai_camera_preview.dart';
 import 'ai_caption_view.dart';
+import 'ai_voice_approval_banner.dart';
 import 'ai_voice_builder.dart';
 import 'ai_voice_visualizations.dart';
 
@@ -29,8 +30,11 @@ enum AIVoiceStyle {
 /// Displays an optional top bar, local camera preview, an animated audio-reactive voice visualizer
 /// ([AIVoiceIndicator] in [AIVoiceStyle.orb] or [AIVoiceStyle.wave]) with live status label,
 /// closed captions ([AICaptionView]), optional live generative UI card ([uiBuilder]), pending
-/// tool approval cards ([AIToolApprovalCard]), permission and error banners with retry, and a
+/// tool approval cards ([AIVoiceApprovalBanner]), permission and error banners with retry, and a
 /// voice call control bar ([AIVoiceControls]).
+///
+/// Each slot subscribes narrowly to the [AIVoiceController] listenables it renders, so high-rate
+/// audio-level updates never rebuild controls, camera preview, captions, or approval cards.
 class AIVoiceView extends StatefulWidget {
   /// Creates an [AIVoiceView] bound to [voice].
   const AIVoiceView({
@@ -185,121 +189,156 @@ class _AIVoiceViewState extends State<AIVoiceView> {
     );
   }
 
+  void _retry() => unawaited(
+    _handleStart(
+      camera: widget.voice.isCameraEnabled.value,
+      facing: widget.voice.cameraFacing.value,
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
-    return AIVoiceBuilder(
-      controller: widget.voice,
-      builder: (context, snapshot, _) {
-        final aiTheme = AITheme.of(context);
-        final voiceTheme = AIVoiceTheme.of(context);
-        final padding = voiceTheme.contentPadding ?? const EdgeInsets.all(16);
+    final voice = widget.voice;
+    final aiTheme = AITheme.of(context);
+    final voiceTheme = AIVoiceTheme.of(context);
+    final padding = voiceTheme.contentPadding ?? const EdgeInsets.all(16);
 
-        final hasActiveCameraFeed =
-            snapshot.isCameraEnabled && snapshot.call != null && snapshot.localParticipant != null;
-
-        final Widget? cameraWidget;
-        if (!widget.showCameraPreview) {
-          cameraWidget = null;
-        } else if (widget.cameraPreviewBuilder case final buildCamera?) {
-          cameraWidget = buildCamera(context, snapshot);
-        } else if (hasActiveCameraFeed) {
-          cameraWidget = SizedBox(
+    final Widget? cameraWidget;
+    if (!widget.showCameraPreview) {
+      cameraWidget = null;
+    } else if (widget.cameraPreviewBuilder case final buildCamera?) {
+      cameraWidget = AIVoiceBuilder(
+        controller: voice,
+        builder: (context, snapshot, _) => buildCamera(context, snapshot),
+      );
+    } else {
+      cameraWidget = ListenableBuilder(
+        listenable: Listenable.merge([voice.isCameraEnabled, voice.call, voice.localParticipant]),
+        builder: (context, _) {
+          final active =
+              voice.isCameraEnabled.value &&
+              voice.call.value != null &&
+              voice.localParticipant.value != null;
+          if (!active) return const SizedBox.shrink();
+          return SizedBox(
             height: 220,
             width: double.infinity,
-            child: AICameraPreview(voice: widget.voice),
+            child: AICameraPreview(voice: voice),
           );
-        } else {
-          cameraWidget = null;
-        }
+        },
+      );
+    }
 
-        final visualizer =
-            widget.visualizerBuilder?.call(context, snapshot) ??
-            AIVoiceIndicator.fromSnapshot(
-              snapshot,
+    final Widget visualizer = widget.visualizerBuilder != null
+        ? AIVoiceBuilder(
+            controller: voice,
+            builder: (context, snapshot, _) => widget.visualizerBuilder!(context, snapshot),
+          )
+        : ValueListenableBuilder<VoicePresence>(
+            valueListenable: voice.presence,
+            builder: (context, presence, _) => AIVoiceIndicator(
+              state: presence.agentState,
               style: widget.style,
+              audioLevel: presence.audioLevel,
+              statusLabel: presence.statusLabel,
+              isUserSpeaking: presence.isUserSpeaking,
               showStatusLabel: widget.showStatusLabel,
-            );
-
-        void retry() => unawaited(
-          _handleStart(camera: snapshot.isCameraEnabled, facing: snapshot.cameraFacing),
-        );
-
-        Widget? liveUIWidget;
-        if (widget.uiBuilder case final buildUI?) {
-          if (snapshot.liveUITurn case final turn? when turn.ui != null) {
-            liveUIWidget = buildUI(context, turn, AIUIDocument.fromTurnUI(turn.ui!));
-          }
-        }
-
-        final pendingApproval = snapshot.pendingApproval;
-        final failure = snapshot.failure;
-
-        final content = SafeArea(
-          child: Padding(
-            padding: padding,
-            child: Column(
-              spacing: 16,
-              children: [
-                if (widget.topBarBuilder case final buildTopBar?) buildTopBar(context, snapshot),
-                ?cameraWidget,
-                Expanded(child: Center(child: visualizer)),
-                if (widget.showCaptions)
-                  widget.captionBuilder?.call(context, snapshot.caption) ??
-                      AICaptionView(caption: snapshot.caption, style: widget.captionStyle),
-                if (liveUIWidget != null)
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(maxHeight: 280),
-                    child: SingleChildScrollView(child: liveUIWidget),
-                  ),
-                if (widget.showApprovalBanner && pendingApproval != null)
-                  widget.approvalBuilder?.call(context, pendingApproval, snapshot.approvalState) ??
-                      AIToolApprovalCard.fromRequest(
-                        request: pendingApproval,
-                        state: snapshot.approvalState,
-                        onApprove: (req) => unawaited(widget.voice.approve(req)),
-                        onDecline: (req) => unawaited(widget.voice.decline(req)),
-                      ),
-                if (_permissionDenied)
-                  AIStatusBanner(
-                    icon: Icons.mic_off_rounded,
-                    message: 'Microphone permission is required to start voice.',
-                    actionLabel: 'Try again',
-                    isError: false,
-                    padding: EdgeInsets.zero,
-                    onAction: retry,
-                  ),
-                if (failure != null)
-                  widget.errorBuilder?.call(context, failure, retry) ??
-                      AIStatusBanner(
-                        icon: Icons.error_outline_rounded,
-                        message: failure.message,
-                        padding: EdgeInsets.zero,
-                        onAction: retry,
-                      ),
-                widget.controlsBuilder?.call(context, snapshot) ??
-                    AIVoiceControls(
-                      voice: widget.voice,
-                      snapshot: snapshot,
-                      onStart: retry,
-                      onClose: widget.onClose ?? () => unawaited(widget.voice.leave()),
-                    ),
-              ],
             ),
-          ),
-        );
+          );
 
-        final effectiveBg =
-            widget.backgroundColor ??
-            aiTheme.backgroundColor ??
-            Theme.of(context).scaffoldBackgroundColor;
-        return ColoredBox(color: effectiveBg, child: content);
-      },
+    final content = SafeArea(
+      child: Padding(
+        padding: padding,
+        child: Column(
+          spacing: 16,
+          children: [
+            if (widget.topBarBuilder case final buildTopBar?)
+              AIVoiceBuilder(
+                controller: voice,
+                builder: (context, snapshot, _) => buildTopBar(context, snapshot),
+              ),
+            ?cameraWidget,
+            Expanded(child: Center(child: visualizer)),
+            if (widget.showCaptions)
+              if (widget.captionBuilder case final buildCaption?)
+                ValueListenableBuilder<VoiceCaption?>(
+                  valueListenable: voice.caption,
+                  builder: (context, caption, _) => buildCaption(context, caption),
+                )
+              else
+                AICaptionView.controller(voice, style: widget.captionStyle),
+            if (widget.uiBuilder case final buildUI?)
+              ValueListenableBuilder<Turn?>(
+                valueListenable: voice.liveUITurn,
+                builder: (context, turn, _) {
+                  if (turn == null || turn.ui == null) return const SizedBox.shrink();
+                  final uiWidget = buildUI(context, turn, AIUIDocument.fromTurnUI(turn.ui!));
+                  if (uiWidget == null) return const SizedBox.shrink();
+                  return ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 280),
+                    child: SingleChildScrollView(child: uiWidget),
+                  );
+                },
+              ),
+            if (widget.showApprovalBanner)
+              if (widget.approvalBuilder case final buildApproval?)
+                ListenableBuilder(
+                  listenable: Listenable.merge([voice.pendingApproval, voice.approvalState]),
+                  builder: (context, _) {
+                    final request = voice.pendingApproval.value;
+                    if (request == null) return const SizedBox.shrink();
+                    return buildApproval(context, request, voice.approvalState.value);
+                  },
+                )
+              else
+                AIVoiceApprovalBanner(voice: voice),
+            if (_permissionDenied)
+              AIStatusBanner(
+                icon: Icons.mic_off_rounded,
+                message: 'Microphone permission is required to start voice.',
+                actionLabel: 'Try again',
+                isError: false,
+                padding: EdgeInsets.zero,
+                onAction: _retry,
+              ),
+            ValueListenableBuilder<AgentsException?>(
+              valueListenable: voice.failure,
+              builder: (context, failure, _) {
+                if (failure == null) return const SizedBox.shrink();
+                return widget.errorBuilder?.call(context, failure, _retry) ??
+                    AIStatusBanner(
+                      icon: Icons.error_outline_rounded,
+                      message: failure.message,
+                      padding: EdgeInsets.zero,
+                      onAction: _retry,
+                    );
+              },
+            ),
+            if (widget.controlsBuilder case final buildControls?)
+              AIVoiceBuilder(
+                controller: voice,
+                builder: (context, snapshot, _) => buildControls(context, snapshot),
+              )
+            else
+              AIVoiceControls(
+                voice: voice,
+                onStart: _retry,
+                onClose: widget.onClose ?? () => unawaited(voice.leave()),
+              ),
+          ],
+        ),
+      ),
     );
+
+    final effectiveBg =
+        widget.backgroundColor ??
+        aiTheme.backgroundColor ??
+        Theme.of(context).scaffoldBackgroundColor;
+    return ColoredBox(color: effectiveBg, child: content);
   }
 }
 
-/// Standalone audio-reactive voice visualizer with smoothed audio-level interpolation and an
-/// animated status label.
+/// Standalone audio-reactive voice visualizer with an animated status label.
 class AIVoiceIndicator extends StatelessWidget {
   /// Creates an [AIVoiceIndicator].
   const AIVoiceIndicator({
@@ -354,8 +393,9 @@ class AIVoiceIndicator extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final rawLevel = audioLevel;
-    final hasAudioLevel = rawLevel != null && rawLevel.isFinite;
-    final targetLevel = hasAudioLevel ? rawLevel.clamp(0.0, 1.0).toDouble() : 0.0;
+    final effectiveLevel = rawLevel != null && rawLevel.isFinite
+        ? rawLevel.clamp(0.0, 1.0).toDouble()
+        : null;
     final label = statusLabel?.trim() ?? '';
 
     final aiTheme = AITheme.of(context);
@@ -364,26 +404,20 @@ class AIVoiceIndicator extends StatelessWidget {
     final resolvedColors =
         colors ?? (isUserSpeaking ? voiceTheme.userColors : voiceTheme.agentColors);
 
-    final indicatorCanvas = TweenAnimationBuilder<double>(
-      tween: Tween<double>(end: targetLevel),
-      duration: reduceMotion ? Duration.zero : const Duration(milliseconds: 140),
-      curve: Curves.easeOut,
-      builder: (context, smoothedLevel, _) {
-        final effectiveLevel = hasAudioLevel ? smoothedLevel : null;
-        return switch (style) {
-          AIVoiceStyle.orb => AIVoiceGlowView(
-            state: state,
-            colors: resolvedColors,
-            audioLevel: effectiveLevel,
-          ),
-          AIVoiceStyle.wave => AIVoiceWaveView(
-            state: state,
-            colors: resolvedColors,
-            audioLevel: effectiveLevel,
-          ),
-        };
-      },
-    );
+    // VoiceVisualizationDriver smooths audioLevel internally at 60 Hz; pass directly without
+    // spawning a redundant TweenAnimationBuilder.
+    final indicatorCanvas = switch (style) {
+      AIVoiceStyle.orb => AIVoiceGlowView(
+        state: state,
+        colors: resolvedColors,
+        audioLevel: effectiveLevel,
+      ),
+      AIVoiceStyle.wave => AIVoiceWaveView(
+        state: state,
+        colors: resolvedColors,
+        audioLevel: effectiveLevel,
+      ),
+    };
 
     final statusWidget = showStatusLabel && label.isNotEmpty
         ? AnimatedSwitcher(
@@ -457,7 +491,13 @@ class AIVoiceControls extends StatelessWidget {
   /// Label for the idle start button. Defaults to `'Talk'`.
   final String startLabel;
 
-  Widget _buildControls(BuildContext context, AIVoiceSnapshot current) {
+  Widget _buildControls(
+    BuildContext context, {
+    required bool isJoined,
+    required bool isStarting,
+    required bool isMuted,
+    required bool isCameraEnabled,
+  }) {
     final voiceTheme = AIVoiceTheme.of(context);
     final spacing = voiceTheme.controlSpacing ?? 24;
     final defaultBg = voiceTheme.controlBackgroundColor ?? Colors.grey.shade200;
@@ -468,7 +508,7 @@ class AIVoiceControls extends StatelessWidget {
     final endBg = voiceTheme.endCallBackgroundColor ?? Colors.red;
     final endFg = voiceTheme.endCallForegroundColor ?? Colors.white;
 
-    if (showStartWhenIdle && !current.isJoined && !current.isStarting) {
+    if (showStartWhenIdle && !isJoined && !isStarting) {
       final handleStart = onStart ?? () => unawaited(voice.start());
       return Row(
         mainAxisAlignment: MainAxisAlignment.center,
@@ -507,23 +547,23 @@ class AIVoiceControls extends StatelessWidget {
       spacing: spacing,
       children: [
         _ControlButton(
-          icon: current.isMuted ? Icons.mic_off_rounded : Icons.mic_rounded,
-          tooltip: current.isMuted ? 'Unmute' : 'Mute',
-          backgroundColor: current.isMuted ? endBg : defaultBg,
-          foregroundColor: current.isMuted ? endFg : defaultFg,
-          isSelected: current.isMuted,
+          icon: isMuted ? Icons.mic_off_rounded : Icons.mic_rounded,
+          tooltip: isMuted ? 'Unmute' : 'Mute',
+          backgroundColor: isMuted ? endBg : defaultBg,
+          foregroundColor: isMuted ? endFg : defaultFg,
+          isSelected: isMuted,
           onPressed: () => unawaited(voice.toggleMute()),
         ),
         if (showCamera)
           _ControlButton(
-            icon: current.isCameraEnabled ? Icons.videocam_rounded : Icons.videocam_off_rounded,
-            tooltip: current.isCameraEnabled ? 'Turn camera off' : 'Turn camera on',
-            backgroundColor: current.isCameraEnabled ? activeBg : defaultBg,
-            foregroundColor: current.isCameraEnabled ? activeFg : defaultFg,
-            isSelected: current.isCameraEnabled,
+            icon: isCameraEnabled ? Icons.videocam_rounded : Icons.videocam_off_rounded,
+            tooltip: isCameraEnabled ? 'Turn camera off' : 'Turn camera on',
+            backgroundColor: isCameraEnabled ? activeBg : defaultBg,
+            foregroundColor: isCameraEnabled ? activeFg : defaultFg,
+            isSelected: isCameraEnabled,
             onPressed: () => unawaited(voice.toggleCamera()),
           ),
-        if (showCamera && current.isCameraEnabled)
+        if (showCamera && isCameraEnabled)
           _ControlButton(
             icon: Icons.cameraswitch_rounded,
             tooltip: 'Switch camera',
@@ -544,12 +584,29 @@ class AIVoiceControls extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (snapshot != null) {
-      return _buildControls(context, snapshot!);
+    if (snapshot case final current?) {
+      return _buildControls(
+        context,
+        isJoined: current.isJoined,
+        isStarting: current.isStarting,
+        isMuted: current.isMuted,
+        isCameraEnabled: current.isCameraEnabled,
+      );
     }
-    return AIVoiceBuilder(
-      controller: voice,
-      builder: (context, current, _) => _buildControls(context, current),
+    return ListenableBuilder(
+      listenable: Listenable.merge([
+        voice.isJoined,
+        voice.isStarting,
+        voice.isMuted,
+        voice.isCameraEnabled,
+      ]),
+      builder: (context, _) => _buildControls(
+        context,
+        isJoined: voice.isJoined.value,
+        isStarting: voice.isStarting.value,
+        isMuted: voice.isMuted.value,
+        isCameraEnabled: voice.isCameraEnabled.value,
+      ),
     );
   }
 }

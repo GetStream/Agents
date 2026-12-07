@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 // ignore: deprecated_member_use
@@ -23,12 +22,6 @@ enum TypewriterState {
 
   /// Actively revealing text character by character.
   typing,
-
-  /// Paused mid-reveal.
-  paused,
-
-  /// Stopped and reset to empty text.
-  stopped,
 }
 
 /// Immutable snapshot of revealed [text] and [state] emitted by [TypewriterController].
@@ -43,10 +36,6 @@ final class TypewriterValue {
   /// Current reveal state.
   final TypewriterState state;
 
-  /// Returns a copy with the given fields replaced.
-  TypewriterValue copyWith({String? text, TypewriterState? state}) =>
-      TypewriterValue(text: text ?? this.text, state: state ?? this.state);
-
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -56,124 +45,104 @@ final class TypewriterValue {
   int get hashCode => Object.hash(text, state);
 }
 
-/// Drives grapheme-safe streaming text reveal with common-prefix diffing.
+/// Drives grapheme-safe streaming text reveal with O(1) incremental advancement and common-prefix
+/// diffing.
 class TypewriterController extends ValueNotifier<TypewriterValue> {
   /// Creates a [TypewriterController], starting fully revealed at [text].
   TypewriterController({String text = '', this.typingSpeed = const Duration(milliseconds: 5)})
-    : super(TypewriterValue(text: text)) {
-    _targetText = value.text.characters;
-    _currentCharIndex = _targetText.length;
-  }
+    : _targetString = text,
+      _range = CharacterRange.at(text, 0, text.length),
+      super(TypewriterValue(text: text));
 
   /// Delay per grapheme cluster revealed. Defaults to 5ms.
   final Duration typingSpeed;
 
   Timer? _timer;
-  late int _currentCharIndex;
-  late Characters _targetText;
-
-  void _reveal(int charIndex, {TypewriterState? state}) {
-    _currentCharIndex = charIndex;
-    value = value.copyWith(text: _targetText.take(charIndex).string, state: state);
-  }
+  String _targetString;
+  CharacterRange _range;
 
   /// Immediately displays [newText] without animation.
   set text(String newText) {
     _timer?.cancel();
-    _targetText = newText.characters;
-    _reveal(_targetText.length, state: TypewriterState.idle);
+    _timer = null;
+    _targetString = newText;
+    _range = CharacterRange.at(newText, 0, newText.length);
+    value = TypewriterValue(text: newText, state: TypewriterState.idle);
   }
 
   /// Updates the target text to [newText], preserving the shared grapheme prefix already on screen.
   void updateText(String newText, {bool autoStart = true}) {
-    _targetText = newText.characters;
-    final shared = _commonPrefixLength(value.text.characters, _targetText);
-    if (shared < _currentCharIndex) _reveal(shared);
+    final currentShown = value.text;
+    if (newText == _targetString) {
+      if (autoStart) startTyping();
+      return;
+    }
+
+    final int sharedUtf16Length;
+    if (newText.startsWith(currentShown)) {
+      sharedUtf16Length = currentShown.length;
+    } else {
+      sharedUtf16Length = _commonPrefixUtf16Length(currentShown, newText);
+    }
+
+    _targetString = newText;
+    _range = CharacterRange.at(newText, 0, sharedUtf16Length);
+    final shown = sharedUtf16Length == currentShown.length ? currentShown : _range.current;
+    if (shown != currentShown) {
+      value = TypewriterValue(text: shown, state: value.state);
+    }
     if (autoStart) startTyping();
   }
 
-  static int _commonPrefixLength(Characters a, Characters b) {
-    final ai = a.iterator;
-    final bi = b.iterator;
-    var length = 0;
+  static int _commonPrefixUtf16Length(String a, String b) {
+    final ai = a.characters.iterator;
+    final bi = b.characters.iterator;
+    var utf16Length = 0;
     while (ai.moveNext() && bi.moveNext() && ai.current == bi.current) {
-      length++;
+      utf16Length += ai.current.length;
     }
-    return length;
+    return utf16Length;
   }
 
   /// Starts revealing any unrevealed characters in the target text.
   void startTyping() {
     if (value.state == TypewriterState.typing) return;
-    if (_currentCharIndex >= _targetText.length) return;
-    value = value.copyWith(state: TypewriterState.typing);
+    if (_range.isEmpty && _targetString.isEmpty) return;
+    if (_range.current.length >= _targetString.length) return;
+    value = TypewriterValue(text: value.text, state: TypewriterState.typing);
     _timer?.cancel();
     _timer = Timer.periodic(typingSpeed, (timer) {
-      if (_currentCharIndex < _targetText.length) {
-        _reveal(min(_currentCharIndex + 1, _targetText.length));
+      if (_range.expandNext()) {
+        value = TypewriterValue(text: _range.current, state: TypewriterState.typing);
       } else {
         timer.cancel();
-        value = value.copyWith(state: TypewriterState.idle);
+        _timer = null;
+        value = TypewriterValue(text: _targetString, state: TypewriterState.idle);
       }
     });
-  }
-
-  /// Pauses typing at the current character index.
-  void pauseTyping() {
-    if (value.state != TypewriterState.typing) return;
-    _timer?.cancel();
-    value = value.copyWith(state: TypewriterState.paused);
-  }
-
-  /// Stops typing and clears the revealed text back to empty.
-  void stopTyping() {
-    _timer?.cancel();
-    _reveal(0, state: TypewriterState.stopped);
   }
 
   /// Stops typing and reveals the entire target text immediately.
   void finishTyping() {
     _timer?.cancel();
-    _reveal(_targetText.length, state: TypewriterState.idle);
+    _timer = null;
+    _range = CharacterRange.at(_targetString, 0, _targetString.length);
+    value = TypewriterValue(text: _targetString, state: TypewriterState.idle);
   }
 
   @override
   void dispose() {
     _timer?.cancel();
+    _timer = null;
     super.dispose();
   }
-}
-
-/// Builder signature for [TypewriterBuilder].
-typedef TypewriterWidgetBuilder =
-    Widget Function(BuildContext context, TypewriterValue value, Widget? child);
-
-/// Listens to a [TypewriterController] and rebuilds when its revealed text or state changes.
-class TypewriterBuilder extends StatelessWidget {
-  /// Creates a [TypewriterBuilder].
-  const TypewriterBuilder({super.key, required this.controller, required this.builder, this.child});
-
-  /// Controller providing revealed text updates.
-  final TypewriterController controller;
-
-  /// Builder invoked with the latest [TypewriterValue].
-  final TypewriterWidgetBuilder builder;
-
-  /// Optional static child passed through unchanged.
-  final Widget? child;
-
-  @override
-  Widget build(BuildContext context) => ValueListenableBuilder<TypewriterValue>(
-    valueListenable: controller,
-    builder: builder,
-    child: child,
-  );
 }
 
 /// Renders an AI message with smooth typewriter reveal while [expectMoreText] is `true`, and
 /// full markdown, code blocks, and LaTeX math via [AIMarkdownBody].
 ///
-/// Respects [MediaQueryData.disableAnimations] (reduced motion) by revealing text immediately.
+/// Respects [MediaQueryData.disableAnimations] (reduced motion) by revealing text immediately, and
+/// skips allocating timers or controllers for already-finished messages.
 class StreamingMessageView extends StatefulWidget {
   /// Creates a [StreamingMessageView].
   const StreamingMessageView({
@@ -230,22 +199,35 @@ class StreamingMessageView extends StatefulWidget {
 
 class _StreamingMessageViewState extends State<StreamingMessageView> {
   late String _displayText;
-  late final TypewriterController _controller;
+  TypewriterController? _controller;
   var _wasFinished = false;
+  var _didInitDependencies = false;
   TypewriterState? _pendingState;
 
+  TypewriterController _ensureController({required String initialText}) {
+    final existing = _controller;
+    if (existing != null) return existing;
+    final created = TypewriterController(text: initialText, typingSpeed: widget.typingSpeed)
+      ..addListener(_onTypewriterValueChanged);
+    _controller = created;
+    return created;
+  }
+
   void _onTypewriterValueChanged() {
-    final value = _controller.value;
+    final value = _controller!.value;
     _reportState(value.state);
-    setState(() => _displayText = value.text);
+    if (_displayText != value.text) {
+      setState(() => _displayText = value.text);
+    }
     _scheduleFinishCheck();
   }
 
-  bool get _isFinished =>
-      !widget.expectMoreText &&
-      widget.text.isNotEmpty &&
-      _controller.value.state != TypewriterState.typing &&
-      _controller.value.text == widget.text;
+  bool get _isFinished {
+    if (widget.expectMoreText || widget.text.isEmpty) return false;
+    final ctrl = _controller;
+    if (ctrl == null) return _displayText == widget.text;
+    return ctrl.value.state != TypewriterState.typing && ctrl.value.text == widget.text;
+  }
 
   void _scheduleFinishCheck() {
     final isFinished = _isFinished;
@@ -258,6 +240,7 @@ class _StreamingMessageViewState extends State<StreamingMessageView> {
   }
 
   void _reportState(TypewriterState state) {
+    if (widget.onTypewriterStateChanged == null) return;
     final inFrame = switch (SchedulerBinding.instance.schedulerPhase) {
       SchedulerPhase.persistentCallbacks || SchedulerPhase.midFrameMicrotasks => true,
       _ => false,
@@ -282,16 +265,11 @@ class _StreamingMessageViewState extends State<StreamingMessageView> {
   @override
   void initState() {
     super.initState();
-    _controller = TypewriterController(
-      text: widget.expectMoreText ? '' : widget.text,
-      typingSpeed: widget.typingSpeed,
-    );
-    if (widget.expectMoreText) _controller.updateText(widget.text);
-    _controller.addListener(_onTypewriterValueChanged);
-    _displayText = _controller.value.text;
-    _pendingState = _controller.value.state;
-    WidgetsBinding.instance.addPostFrameCallback((_) => _flushPendingState());
-    _scheduleFinishCheck();
+    _displayText = widget.expectMoreText ? '' : widget.text;
+    if (!widget.expectMoreText) {
+      _reportState(TypewriterState.idle);
+      _scheduleFinishCheck();
+    }
   }
 
   bool get _reduceMotion => MediaQuery.maybeDisableAnimationsOf(context) ?? false;
@@ -299,8 +277,25 @@ class _StreamingMessageViewState extends State<StreamingMessageView> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (_reduceMotion && _controller.value.state == TypewriterState.typing) {
-      _controller.finishTyping();
+    final reduceMotion = _reduceMotion;
+    if (!_didInitDependencies) {
+      _didInitDependencies = true;
+      if (widget.expectMoreText) {
+        if (reduceMotion) {
+          _displayText = widget.text;
+          _reportState(TypewriterState.idle);
+        } else {
+          final ctrl = _ensureController(initialText: '');
+          ctrl.updateText(widget.text);
+          _displayText = ctrl.value.text;
+          _reportState(ctrl.value.state);
+        }
+        _scheduleFinishCheck();
+      }
+      return;
+    }
+    if (reduceMotion && _controller?.value.state == TypewriterState.typing) {
+      _controller!.finishTyping();
     }
   }
 
@@ -310,9 +305,14 @@ class _StreamingMessageViewState extends State<StreamingMessageView> {
     if (widget.text != oldWidget.text) {
       final typesOut = widget.expectMoreText || oldWidget.expectMoreText;
       if (_reduceMotion || !typesOut) {
-        _controller.text = widget.text;
+        if (_controller case final ctrl?) {
+          ctrl.text = widget.text;
+        }
+        _displayText = widget.text;
       } else {
-        _controller.updateText(widget.text);
+        final ctrl = _ensureController(initialText: _displayText);
+        ctrl.updateText(widget.text);
+        _displayText = ctrl.value.text;
       }
     }
     _scheduleFinishCheck();
@@ -321,7 +321,7 @@ class _StreamingMessageViewState extends State<StreamingMessageView> {
   @override
   void dispose() {
     _controller
-      ..removeListener(_onTypewriterValueChanged)
+      ?..removeListener(_onTypewriterValueChanged)
       ..dispose();
     super.dispose();
   }

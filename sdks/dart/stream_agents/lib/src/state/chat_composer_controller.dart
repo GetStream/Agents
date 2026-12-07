@@ -14,6 +14,7 @@ class ChatComposerController extends ChangeNotifier {
        textEditingController = textEditingController ?? TextEditingController(),
        chatOptions = List<ChatOption>.unmodifiable(chatOptions),
        _selectedChatOption = initialChatOption {
+    _lastText = this.textEditingController.text;
     this.textEditingController.addListener(_onTextChanged);
   }
 
@@ -29,7 +30,9 @@ class ChatComposerController extends ChangeNotifier {
   final int maxAttachments;
 
   final List<ComposerAttachment> _attachments = [];
+  List<ComposerAttachment> _unmodifiableAttachments = const [];
   ChatOption? _selectedChatOption;
+  late String _lastText;
   bool _isGenerating = false;
   bool _disposed = false;
 
@@ -40,7 +43,7 @@ class ChatComposerController extends ChangeNotifier {
   set text(String value) => textEditingController.text = value;
 
   /// Queued attachments ready to send with the next message.
-  List<ComposerAttachment> get attachments => List<ComposerAttachment>.unmodifiable(_attachments);
+  List<ComposerAttachment> get attachments => _unmodifiableAttachments;
 
   /// Currently selected [ChatOption], or `null` if none is selected.
   ChatOption? get selectedChatOption => _selectedChatOption;
@@ -53,6 +56,12 @@ class ChatComposerController extends ChangeNotifier {
 
   /// Whether more attachments can still be added under [maxAttachments].
   bool get canAddMoreAttachments => _attachments.length < maxAttachments;
+
+  void _syncAttachmentsView() {
+    _unmodifiableAttachments = _attachments.isEmpty
+        ? const []
+        : List<ComposerAttachment>.unmodifiable(_attachments);
+  }
 
   /// Updates [isGenerating] and notifies listeners when it changes.
   void setGenerating(bool generating) {
@@ -70,13 +79,17 @@ class ChatComposerController extends ChangeNotifier {
       _attachments.add(item);
       changed = true;
     }
-    if (changed) notifyListeners();
+    if (changed) {
+      _syncAttachmentsView();
+      notifyListeners();
+    }
   }
 
   /// Removes a single [attachment] from the queued list.
   void removeAttachment(ComposerAttachment attachment) {
     if (_disposed) return;
     if (_attachments.remove(attachment)) {
+      _syncAttachmentsView();
       notifyListeners();
     }
   }
@@ -85,6 +98,7 @@ class ChatComposerController extends ChangeNotifier {
   void removeAttachmentAt(int index) {
     if (_disposed || index < 0 || index >= _attachments.length) return;
     _attachments.removeAt(index);
+    _syncAttachmentsView();
     notifyListeners();
   }
 
@@ -92,6 +106,7 @@ class ChatComposerController extends ChangeNotifier {
   void clearAttachments() {
     if (_disposed || _attachments.isEmpty) return;
     _attachments.clear();
+    _syncAttachmentsView();
     notifyListeners();
   }
 
@@ -112,7 +127,10 @@ class ChatComposerController extends ChangeNotifier {
     if (_disposed) return;
     final hadAttachments = _attachments.isNotEmpty;
     final hadOption = clearChatOption && _selectedChatOption != null;
-    _attachments.clear();
+    if (hadAttachments) {
+      _attachments.clear();
+      _syncAttachmentsView();
+    }
     if (clearChatOption) _selectedChatOption = null;
     if (textEditingController.text.isNotEmpty) {
       textEditingController.clear();
@@ -122,7 +140,11 @@ class ChatComposerController extends ChangeNotifier {
   }
 
   void _onTextChanged() {
-    if (!_disposed) notifyListeners();
+    if (_disposed) return;
+    final nextText = textEditingController.text;
+    if (nextText == _lastText) return;
+    _lastText = nextText;
+    notifyListeners();
   }
 
   @override

@@ -125,7 +125,6 @@ class AIAssistantMessageView extends StatelessWidget {
       );
     }
 
-    final effectiveRating = rating ?? controller?.ratingOf(message.id);
     final ValueChanged<AIMessageRating?>? effectiveOnRate =
         onRate ?? (controller != null ? (r) => unawaited(controller!.rate(message, r)) : null);
 
@@ -133,6 +132,31 @@ class AIAssistantMessageView extends StatelessWidget {
         showReplyActions &&
         !message.isGenerating &&
         (message.text.trim().isNotEmpty || generatedUI != null);
+
+    Widget buildActions() {
+      if (replyActionsBuilder case final custom?) {
+        return custom(context, message);
+      }
+      if (rating == null && controller != null) {
+        return ValueListenableBuilder<Map<String, AIMessageRating>>(
+          valueListenable: controller!.ratings,
+          builder: (context, ratings, _) => AIReplyActionsView(
+            text: message.text,
+            rating: ratings[message.id],
+            onRate: effectiveOnRate,
+            onShare: onShare,
+            onRegenerate: onRegenerate,
+          ),
+        );
+      }
+      return AIReplyActionsView(
+        text: message.text,
+        rating: rating,
+        onRate: effectiveOnRate,
+        onShare: onShare,
+        onRegenerate: onRegenerate,
+      );
+    }
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -168,15 +192,7 @@ class AIAssistantMessageView extends StatelessWidget {
                 ? null
                 : (source) => onTapLink!(source.title, source.url, source.citation ?? source.title),
           ),
-        if (showActions)
-          replyActionsBuilder?.call(context, message) ??
-              AIReplyActionsView(
-                text: message.text,
-                rating: effectiveRating,
-                onRate: effectiveOnRate,
-                onShare: onShare,
-                onRegenerate: onRegenerate,
-              ),
+        if (showActions) buildActions(),
       ],
     );
   }

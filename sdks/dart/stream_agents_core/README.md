@@ -6,9 +6,11 @@
 
 Use `stream_agents_core` directly in Dart CLI tools, backend/edge workers, background isolates,
 pure-Dart tests, and web apps. Building a Flutter app? Depend on
-[`stream_agents`](https://pub.dev/packages/stream_agents) instead — it automatically re-exports
-everything in `stream_agents_core` and adds Flutter lifecycle/connectivity hooks, `AISessionController`,
-`AIVoiceController`, `AIConversationListController`, Stream Chat, Stream Video, and drop-in UI widgets.
+[`stream_agents`](https://pub.dev/packages/stream_agents) (text/chat) or
+[`stream_agents_voice`](https://pub.dev/packages/stream_agents_voice) (chat + real-time voice/camera)
+instead — they re-export everything in `stream_agents_core` and add Flutter lifecycle/connectivity
+hooks, `AISessionController`, `AIVoiceController`, `AIConversationListController`, Stream Chat sync,
+Stream Video voice, and self-contained Material 3 `AI*` UI widgets.
 
 ---
 
@@ -164,15 +166,17 @@ await agents.sessions.delete(forked.id);
 ## Flutter UI, Chat & Voice
 
 For Flutter apps, switch your dependency to
-[`stream_agents`](../stream_agents/README.md) ([pub.dev](https://pub.dev/packages/stream_agents)).
-It re-exports `stream_agents_core` and provides:
+[`stream_agents`](../stream_agents/README.md) ([pub.dev](https://pub.dev/packages/stream_agents))
+for text/chat or [`stream_agents_voice`](../stream_agents_voice/README.md) for chat + real-time
+voice and camera vision. Together they re-export `stream_agents_core` and provide:
 
-- Drop-in Material widgets: `AgentChatView`, `AgentVoiceView`, `AgentCameraPreview`,
-  `AgentCaptionView`, `AgentApprovalBanner`, and `AgentVoiceTheme`
+- Drop-in self-contained Material 3 widgets: `AIChatView`, `AIConversationView`, `ChatComposer`,
+  `AIToolApprovalCard`, `AIVoiceView`, `AICameraPreview`, `AICaptionView`, `AITheme`, and
+  `AIVoiceTheme`
 - Flutter state controllers: `AISessionController`, `AIVoiceController`,
-  `AIConversationListController`, `LiveValueBuilder`, and `.toValueListenable()`
-- Stream Chat channel sync (`session.chat()`, `aiConversation(session)`) and Stream Video voice
-  calls (`VoiceSession`)
+  `AIConversationListController`, `ChatComposerController`, `LiveValueBuilder`, and
+  `.toValueListenable()`
+- Direct Stream Chat channel sync (`session.chat()`) and Stream Video voice calls (`VoiceSession`)
 - Automatic Flutter app-lifecycle and network-connectivity reconnection via
   `StreamAgentsFlutter.ensureInitialized()`
 

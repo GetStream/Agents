@@ -779,9 +779,9 @@ final class AISessionController extends ChangeNotifier {
       if (_setList(_messages, nextMessages)) changed = true;
       if (_set(_hasOlderMessages, hasOlder)) changed = true;
       if (_set(_pendingMessage, nextPending)) changed = true;
+      if (_applyDerivedState()) changed = true;
       return changed;
     });
-    _syncDerivedState();
   }
 
   void _onSyncActivity(AIAgentActivity? nextActivity) {
@@ -789,8 +789,12 @@ final class AISessionController extends ChangeNotifier {
     if (nextActivity?.state == AIAgentActivityState.error) {
       _awaitingReply = false;
     }
-    _batchUpdate(() => _set(_activity, nextActivity));
-    _syncDerivedState();
+    _batchUpdate(() {
+      var changed = false;
+      if (_set(_activity, nextActivity)) changed = true;
+      if (_applyDerivedState()) changed = true;
+      return changed;
+    });
   }
 
   Future<void> _discardSession(AgentSession session) async {
@@ -839,10 +843,12 @@ final class AISessionController extends ChangeNotifier {
   void _syncToolCalls(Conversation conversation, {List<ToolApprovalRequest>? approvals}) {
     if (_disposed || _isPreview) return;
     final turns = conversation.turns;
+    var startTimesAdded = false;
     for (final turn in turns) {
       for (final step in turn.steps) {
-        if (step is ToolCallStep) {
-          _startTimesByCallId.putIfAbsent(step.id, () => step.call.startedAt ?? step.at);
+        if (step is ToolCallStep && !_startTimesByCallId.containsKey(step.id)) {
+          _startTimesByCallId[step.id] = step.call.startedAt ?? step.at;
+          startTimesAdded = true;
         }
       }
     }
@@ -852,48 +858,66 @@ final class AISessionController extends ChangeNotifier {
       startIndex -= 1;
     }
 
+    var hasToolSteps = false;
+    for (var i = startIndex; i < turns.length; i++) {
+      for (final step in turns[i].steps) {
+        if (step is ToolCallStep) {
+          hasToolSteps = true;
+          break;
+        }
+      }
+      if (hasToolSteps) break;
+    }
+
+    if (!hasToolSteps && _activeToolCalls.value.isEmpty && !startTimesAdded) return;
+
     final activeApprovals = approvals ?? _session?.approvals.value ?? _pendingApprovals.value;
     final pendingApprovalIds = {for (final request in activeApprovals) request.id};
     final nextCalls = <AIToolCallUIState>[];
-    for (var i = startIndex; i < turns.length; i++) {
-      for (final step in turns[i].steps) {
-        if (step is! ToolCallStep) continue;
-        final call = step.call;
-        final status = _mapToolCallStatus(call, pendingApprovalIds: pendingApprovalIds);
-        final detail = !call.status.isFinished && call.progress.isNotEmpty
-            ? call.progress
-            : (call.status == ToolCallStatus.failed || call.status == ToolCallStatus.cancelled) &&
-                  call.error.isNotEmpty
-            ? call.error
-            : call.progress.isNotEmpty
-            ? call.progress
-            : null;
-        final duration = call.duration > Duration.zero
-            ? call.duration
-            : call.status.isFinished
-            ? Duration.zero
-            : null;
-        nextCalls.add(
-          AIToolCallUIState(
-            id: call.id,
-            name: call.tool,
-            title: call.displayTitle.isNotEmpty ? call.displayTitle : null,
-            status: status,
-            detail: detail,
-            startedAt: _startTimesByCallId[call.id],
-            duration: duration,
-          ),
-        );
+    if (hasToolSteps) {
+      for (var i = startIndex; i < turns.length; i++) {
+        for (final step in turns[i].steps) {
+          if (step is! ToolCallStep) continue;
+          final call = step.call;
+          final status = _mapToolCallStatus(call, pendingApprovalIds: pendingApprovalIds);
+          final detail = !call.status.isFinished && call.progress.isNotEmpty
+              ? call.progress
+              : (call.status == ToolCallStatus.failed || call.status == ToolCallStatus.cancelled) &&
+                    call.error.isNotEmpty
+              ? call.error
+              : call.progress.isNotEmpty
+              ? call.progress
+              : null;
+          final duration = call.duration > Duration.zero
+              ? call.duration
+              : call.status.isFinished
+              ? Duration.zero
+              : null;
+          nextCalls.add(
+            AIToolCallUIState(
+              id: call.id,
+              name: call.tool,
+              title: call.displayTitle.isNotEmpty ? call.displayTitle : null,
+              status: status,
+              detail: detail,
+              startedAt: _startTimesByCallId[call.id],
+              duration: duration,
+            ),
+          );
+        }
       }
     }
 
-    final nextStartTimes = Map<String, DateTime>.unmodifiable(_startTimesByCallId);
     _batchUpdate(() {
       var changed = false;
-      if (_setList(_activeToolCalls, List<AIToolCallUIState>.unmodifiable(nextCalls))) {
+      if (_setList(
+        _activeToolCalls,
+        nextCalls.isEmpty ? const [] : List<AIToolCallUIState>.unmodifiable(nextCalls),
+      )) {
         changed = true;
       }
-      if (_setMap(_toolCallStartTimes, nextStartTimes)) {
+      if (startTimesAdded &&
+          _setMap(_toolCallStartTimes, Map<String, DateTime>.unmodifiable(_startTimesByCallId))) {
         changed = true;
       }
       return changed;
@@ -978,10 +1002,13 @@ final class AISessionController extends ChangeNotifier {
   AgentsException? _computeError() => _actionError ?? _sendError ?? _openError ?? _sessionFailure;
 
   AIConversationStatus _computeStatus() {
-    final isStreamingReply = _messages.value.any(
-      (m) => m.role == AIMessageRole.assistant && m.isGenerating,
-    );
-    if (isStreamingReply) return AIConversationStatus.streaming;
+    final current = _messages.value;
+    for (var i = current.length - 1; i >= 0; i--) {
+      final m = current[i];
+      if (m.role == AIMessageRole.assistant && m.isGenerating) {
+        return AIConversationStatus.streaming;
+      }
+    }
     final act = _activity.value;
     if (act?.state == AIAgentActivityState.error || _sendError != null) {
       return AIConversationStatus.error;
@@ -995,8 +1022,7 @@ final class AISessionController extends ChangeNotifier {
     return AIConversationStatus.ready;
   }
 
-  void _syncDerivedState({bool forceNotify = false}) {
-    if (_disposed) return;
+  bool _applyDerivedState() {
     final mergedError = _computeError();
     final nextStatus = _computeStatus();
     final bool connected;
@@ -1020,15 +1046,18 @@ final class AISessionController extends ChangeNotifier {
       offline = isOfflineError(mergedError);
     }
     _composer.setGenerating(nextStatus.isAnswering);
-    _batchUpdate(() {
-      var changed = forceNotify;
-      if (_set(_status, nextStatus)) changed = true;
-      if (_set(_isConnected, connected)) changed = true;
-      if (_set(_isReconnecting, reconnecting)) changed = true;
-      if (_set(_error, mergedError)) changed = true;
-      if (_set(_isOffline, offline)) changed = true;
-      return changed;
-    });
+    var changed = false;
+    if (_set(_status, nextStatus)) changed = true;
+    if (_set(_isConnected, connected)) changed = true;
+    if (_set(_isReconnecting, reconnecting)) changed = true;
+    if (_set(_error, mergedError)) changed = true;
+    if (_set(_isOffline, offline)) changed = true;
+    return changed;
+  }
+
+  void _syncDerivedState({bool forceNotify = false}) {
+    if (_disposed) return;
+    _batchUpdate(() => _applyDerivedState() || forceNotify);
   }
 
   Future<void> _doClose({List<_LifecycleHook> extraHooks = const []}) async {

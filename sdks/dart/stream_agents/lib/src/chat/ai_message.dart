@@ -41,14 +41,6 @@ final class AISource {
   /// Optional citation marker or snippet associated with the source.
   final String? citation;
 
-  /// Returns a copy of this source with the given fields replaced.
-  AISource copyWith({String? id, String? title, String? url, String? citation}) => AISource(
-    id: id ?? this.id,
-    title: title ?? this.title,
-    url: url ?? this.url,
-    citation: citation ?? this.citation,
-  );
-
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -241,17 +233,6 @@ final class AIUIDocument {
     _ => null,
   };
 
-  /// Encodes this document back into the `ai_ui` custom-data map shape.
-  Map<String, Object?> toCustomData() => {
-    customDataKey: <String, Object?>{
-      'v': supportedVersion,
-      'format': format,
-      'version': ?version,
-      'status': isStreaming ? 'streaming' : 'complete',
-      'content': content,
-    },
-  };
-
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -307,9 +288,6 @@ final class AIUIAction {
     'name': name,
     'payload': deepCopyJson(payload),
   };
-
-  /// Wraps [toJson] under [customDataKey].
-  Map<String, Object?> toCustomData() => <String, Object?>{customDataKey: toJson()};
 
   @override
   bool operator ==(Object other) =>
@@ -377,7 +355,7 @@ final class AIMessage {
        _live = live,
        _directReasoning = const {},
        id = message.id,
-       role = message.isAgentReply ? AIMessageRole.assistant : AIMessageRole.user,
+       role = isAssistantStreamMessage(message) ? AIMessageRole.assistant : AIMessageRole.user,
        text = message.text ?? '',
        isGenerating = message.extraData['generating'] == true,
        customData = message.extraData,
@@ -391,7 +369,7 @@ final class AIMessage {
        attachments = List<AIMessageAttachment>.unmodifiable([
          for (final attachment in message.attachments) ?_shownAttachment(attachment),
        ]),
-       turnId = _extractTurnId(message.extraData);
+       turnId = extractStreamTurnId(message.extraData);
 
   /// Creates an [AIMessage] from an incognito session's [TurnMessage].
   @internal
@@ -520,13 +498,22 @@ String? _trimmedString(Object? value) {
   return trimmed.isEmpty ? null : trimmed;
 }
 
-String? _extractTurnId(Map<String, Object?> custom) {
+/// Extracts the router turn id written on a Stream Chat message's extra data, if present.
+String? extractStreamTurnId(Map<String, Object?> custom) {
   if (custom['turn_id'] case final String id when id.isNotEmpty) return id;
   if (custom['support_runtime'] case {'turn_id': final String id} when id.isNotEmpty) {
     return id;
   }
   return null;
 }
+
+/// Whether a Stream Chat [message] was written by an AI agent.
+bool isAssistantStreamMessage(stream.Message message) =>
+    message.extraData['ai_generated'] == true ||
+    switch (message.extraData['support_runtime']) {
+      {'role': 'assistant'} => true,
+      _ => false,
+    };
 
 AISource? _parseSourceFields(
   Map<Object?, Object?> fields, {
@@ -663,15 +650,6 @@ AIMessageAttachment? _shownAttachment(stream.Attachment attachment) {
 Uri? _parseUri(String? value) {
   final trimmed = _trimmedString(value);
   return trimmed == null ? null : Uri.tryParse(trimmed);
-}
-
-extension on stream.Message {
-  bool get isAgentReply =>
-      extraData['ai_generated'] == true ||
-      switch (extraData['support_runtime']) {
-        {'role': 'assistant'} => true,
-        _ => false,
-      };
 }
 
 bool _sameLive(Map<String, Object?>? a, Map<String, Object?>? b) =>

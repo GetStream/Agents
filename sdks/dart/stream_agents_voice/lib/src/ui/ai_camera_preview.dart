@@ -44,58 +44,79 @@ class AICameraPreview extends StatelessWidget {
     final resolvedRadius = borderRadius ?? BorderRadius.circular(16);
     final voiceTheme = AIVoiceTheme.of(context);
 
-    return AIVoiceBuilder(
-      controller: voice,
-      builder: (context, snapshot, _) {
-        final call = snapshot.call;
-        final participant = snapshot.localParticipant;
-        if (!snapshot.isCameraEnabled || call == null || participant == null) {
-          return placeholder ?? const SizedBox.shrink();
-        }
-
-        final overlay =
-            overlayBuilder?.call(context, snapshot) ??
-            (showFlipButton
-                ? Positioned(
-                    top: 8,
-                    right: 8,
-                    child: Material(
-                      color:
-                          voiceTheme.captionBackgroundColor ?? Colors.black.withValues(alpha: 0.6),
-                      shape: const CircleBorder(),
-                      clipBehavior: Clip.antiAlias,
-                      child: IconButton(
-                        tooltip: 'Switch camera',
-                        icon: const Icon(Icons.cameraswitch_rounded, color: Colors.white, size: 20),
-                        onPressed: () => unawaited(voice.switchCamera()),
-                      ),
-                    ),
-                  )
-                : null);
-
-        return Semantics(
-          label: 'Camera preview',
-          child: ClipRRect(
-            borderRadius: resolvedRadius,
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                video.StreamVideoRenderer(
-                  key: ValueKey(participant.uniqueParticipantKey),
-                  call: call,
-                  participant: participant,
-                  videoTrackType: video.SfuTrackType.video,
-                  videoFit: fit,
-                  placeholderBuilder: (_) =>
-                      placeholder ??
-                      ColoredBox(color: voiceTheme.controlBackgroundColor ?? Colors.black12),
-                ),
-                ?overlay,
-              ],
-            ),
+    Widget buildFeed(
+      BuildContext context, {
+      required bool isCameraEnabled,
+      required video.Call? call,
+      required video.CallParticipantState? participant,
+      required Widget? overlay,
+    }) {
+      if (!isCameraEnabled || call == null || participant == null) {
+        return placeholder ?? const SizedBox.shrink();
+      }
+      return Semantics(
+        label: 'Camera preview',
+        child: ClipRRect(
+          borderRadius: resolvedRadius,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              video.StreamVideoRenderer(
+                key: ValueKey(participant.uniqueParticipantKey),
+                call: call,
+                participant: participant,
+                videoTrackType: video.SfuTrackType.video,
+                videoFit: fit,
+                placeholderBuilder: (_) =>
+                    placeholder ??
+                    ColoredBox(color: voiceTheme.controlBackgroundColor ?? Colors.black12),
+              ),
+              ?overlay,
+            ],
           ),
-        );
-      },
+        ),
+      );
+    }
+
+    if (overlayBuilder case final buildOverlay?) {
+      return AIVoiceBuilder(
+        controller: voice,
+        builder: (context, snapshot, _) => buildFeed(
+          context,
+          isCameraEnabled: snapshot.isCameraEnabled,
+          call: snapshot.call,
+          participant: snapshot.localParticipant,
+          overlay: buildOverlay(context, snapshot),
+        ),
+      );
+    }
+
+    final defaultOverlay = showFlipButton
+        ? Positioned(
+            top: 8,
+            right: 8,
+            child: Material(
+              color: voiceTheme.captionBackgroundColor ?? Colors.black.withValues(alpha: 0.6),
+              shape: const CircleBorder(),
+              clipBehavior: Clip.antiAlias,
+              child: IconButton(
+                tooltip: 'Switch camera',
+                icon: const Icon(Icons.cameraswitch_rounded, color: Colors.white, size: 20),
+                onPressed: () => unawaited(voice.switchCamera()),
+              ),
+            ),
+          )
+        : null;
+
+    return ListenableBuilder(
+      listenable: Listenable.merge([voice.isCameraEnabled, voice.call, voice.localParticipant]),
+      builder: (context, _) => buildFeed(
+        context,
+        isCameraEnabled: voice.isCameraEnabled.value,
+        call: voice.call.value,
+        participant: voice.localParticipant.value,
+        overlay: defaultOverlay,
+      ),
     );
   }
 }

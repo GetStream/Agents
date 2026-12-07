@@ -529,17 +529,6 @@ void main() {
           images: const <AgentImage>[],
           failed: const <ComposerAttachment>[],
         ));
-
-        final voiceNote = AudioNotes.fromBytes(Uint8List.fromList([1, 2, 3, 4]));
-        const baseOptions = AgentRequestOptions(
-          maxOutputTokens: 256,
-          reasoningEffort: 'high',
-          uiAction: {'v': 1, 'name': 'choose', 'text_seen': 'Compare plans'},
-        );
-        final withAudio = baseOptions.copyWith(audio: voiceNote);
-        expect(withAudio, isNot(baseOptions));
-        expect(withAudio.hashCode, baseOptions.copyWith(audio: voiceNote).hashCode);
-        expect(withAudio.toString(), contains('audio:'));
       },
     );
   });

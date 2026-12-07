@@ -1,7 +1,7 @@
 /// Stream Chat persistence, direct [AIMessage] models, and request options for Stream Agents.
 library;
 
-export 'ai_message.dart';
+export 'ai_message.dart' hide extractStreamTurnId, isAssistantStreamMessage;
 export 'ai_message_parts.dart'
     hide deepCopyJson, deepJsonEquals, deepJsonHash, deepUnmodifiableJson;
 export 'ai_request_options.dart';

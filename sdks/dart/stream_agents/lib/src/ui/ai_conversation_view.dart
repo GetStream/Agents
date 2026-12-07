@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
@@ -20,8 +21,9 @@ import 'code_block_view.dart';
 /// Groups messages into turns (each user message + the assistant replies following it), pins the
 /// newest turn to the viewport height so newly sent prompts scroll cleanly to the top and replies
 /// stream below without layout jitter, anchors older turns above a center sliver key so upward
-/// pagination (`loadOlderMessages`) never shifts what is on screen, and displays a scroll-to-bottom
-/// FAB whenever the user scrolls away from the latest turn.
+/// pagination (`loadOlderMessages`) never shifts what is on screen, isolates completed turns and
+/// messages from streaming rebuilds, and displays a scroll-to-bottom FAB whenever the user scrolls
+/// away from the latest turn.
 class AIConversationView extends StatefulWidget {
   /// Creates an [AIConversationView] observing [controller].
   const AIConversationView({
@@ -110,13 +112,26 @@ class AIConversationView extends StatefulWidget {
 class _AIConversationViewState extends State<AIConversationView> {
   late ScrollController _scrollController;
   late bool _ownsScrollController;
+  late Listenable _transcriptListenable;
   final _centerKey = UniqueKey();
   final _turnKeys = <String, GlobalKey>{};
+  final _endInView = ValueNotifier<bool>(true);
+
+  /// Cached built widgets for completed turns and unchanged messages so streaming tokens only
+  /// rebuild the actively generating message.
+  final _turnCache = <String, ({AIMessage? user, List<AIMessage> replies, Widget widget})>{};
+  final _messageCache = <String, ({AIMessage message, Widget widget})>{};
 
   String? _anchorTurnId;
   String? _lastTurnId;
-  bool _endInView = true;
   int _scrollGeneration = 0;
+
+  Listenable _buildTranscriptListenable(AISessionController ctrl) => Listenable.merge([
+    ctrl.messages,
+    ctrl.pendingMessage,
+    ctrl.status,
+    ctrl.isLoadingOlderMessages,
+  ]);
 
   @override
   void initState() {
@@ -124,18 +139,29 @@ class _AIConversationViewState extends State<AIConversationView> {
     _ownsScrollController = widget.scrollController == null;
     _scrollController = widget.scrollController ?? ScrollController();
     _scrollController.addListener(_onScroll);
-    widget.controller.addListener(_onControllerChanged);
+    _transcriptListenable = _buildTranscriptListenable(widget.controller);
+    _transcriptListenable.addListener(_onTranscriptChanged);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _clearCaches();
   }
 
   @override
   void didUpdateWidget(AIConversationView oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.controller, widget.controller)) {
-      oldWidget.controller.removeListener(_onControllerChanged);
-      widget.controller.addListener(_onControllerChanged);
+      _transcriptListenable.removeListener(_onTranscriptChanged);
+      _transcriptListenable = _buildTranscriptListenable(widget.controller);
+      _transcriptListenable.addListener(_onTranscriptChanged);
       _anchorTurnId = null;
       _lastTurnId = null;
       _turnKeys.clear();
+      _clearCaches();
+    } else if (_configChanged(oldWidget)) {
+      _clearCaches();
     }
     if (!identical(oldWidget.scrollController, widget.scrollController)) {
       _scrollController.removeListener(_onScroll);
@@ -151,15 +177,36 @@ class _AIConversationViewState extends State<AIConversationView> {
     }
   }
 
+  bool _configChanged(AIConversationView oldWidget) =>
+      oldWidget.uiBuilder != widget.uiBuilder ||
+      oldWidget.fenceBuilder != widget.fenceBuilder ||
+      oldWidget.mathBuilder != widget.mathBuilder ||
+      oldWidget.codeHighlighter != widget.codeHighlighter ||
+      oldWidget.useDollarDelimitersForMath != widget.useDollarDelimitersForMath ||
+      oldWidget.userMessageBuilder != widget.userMessageBuilder ||
+      oldWidget.assistantMessageBuilder != widget.assistantMessageBuilder ||
+      oldWidget.replyActionsBuilder != widget.replyActionsBuilder ||
+      oldWidget.onShare != widget.onShare ||
+      oldWidget.onAttachmentTap != widget.onAttachmentTap ||
+      oldWidget.onTapLink != widget.onTapLink ||
+      oldWidget.showToolCalls != widget.showToolCalls ||
+      oldWidget.showReplyActions != widget.showReplyActions;
+
+  void _clearCaches() {
+    _turnCache.clear();
+    _messageCache.clear();
+  }
+
   @override
   void dispose() {
-    widget.controller.removeListener(_onControllerChanged);
+    _transcriptListenable.removeListener(_onTranscriptChanged);
     _scrollController.removeListener(_onScroll);
     if (_ownsScrollController) _scrollController.dispose();
+    _endInView.dispose();
     super.dispose();
   }
 
-  void _onControllerChanged() {
+  void _onTranscriptChanged() {
     if (mounted) setState(() {});
   }
 
@@ -167,8 +214,8 @@ class _AIConversationViewState extends State<AIConversationView> {
     if (!_scrollController.hasClients) return;
     final position = _scrollController.position;
     final inView = position.maxScrollExtent - position.pixels <= 28;
-    if (inView != _endInView) {
-      setState(() => _endInView = inView);
+    if (inView != _endInView.value) {
+      _endInView.value = inView;
     }
     // Trigger upward pagination when the user scrolls near the top edge.
     if (position.pixels <= position.minScrollExtent + 120 &&
@@ -268,54 +315,28 @@ class _AIConversationViewState extends State<AIConversationView> {
     return turns;
   }
 
-  Widget _buildTurnWidget(
-    BuildContext context,
-    _TurnGroup turn, {
-    required bool isLatest,
-    required double minLatestHeight,
-    required bool showThinkingIndicator,
-    required Widget? footer,
-  }) {
-    final ctrl = widget.controller;
-    final key = _turnKeys.putIfAbsent(turn.id, GlobalKey.new);
+  Widget _cachedUserMessage(BuildContext context, AIMessage userMsg) {
+    final cached = _messageCache[userMsg.id];
+    if (cached != null && cached.message == userMsg) return cached.widget;
 
-    final children = <Widget>[
-      if (turn.user case final userMsg?)
-        widget.userMessageBuilder?.call(context, userMsg) ??
-            AIUserMessageView(
-              text: userMsg.text,
-              attachments: userMsg.attachments,
-              onAttachmentTap: widget.onAttachmentTap,
-            ),
-      for (final reply in turn.replies)
-        if (reply.hasVisibleContent) _buildAssistantMessage(context, reply, ctrl),
-      if (isLatest && showThinkingIndicator) const AITypingIndicatorView(text: 'Thinking…'),
-      if (isLatest && footer != null) footer,
-    ];
-
-    Widget column = KeyedSubtree(
-      key: key,
-      child: Padding(
-        padding: EdgeInsets.only(bottom: isLatest ? 0 : 20),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          spacing: 12,
-          children: children,
-        ),
-      ),
+    final built = KeyedSubtree(
+      key: ValueKey<String>(userMsg.id),
+      child:
+          widget.userMessageBuilder?.call(context, userMsg) ??
+          AIUserMessageView(
+            text: userMsg.text,
+            attachments: userMsg.attachments,
+            onAttachmentTap: widget.onAttachmentTap,
+          ),
     );
-
-    if (isLatest && minLatestHeight > 0) {
-      column = ConstrainedBox(
-        constraints: BoxConstraints(minHeight: minLatestHeight),
-        child: column,
-      );
-    }
-    return column;
+    _messageCache[userMsg.id] = (message: userMsg, widget: built);
+    return built;
   }
 
-  Widget _buildAssistantMessage(BuildContext context, AIMessage reply, AISessionController ctrl) {
+  Widget _cachedAssistantMessage(BuildContext context, AIMessage reply, AISessionController ctrl) {
+    final cached = _messageCache[reply.id];
+    if (cached != null && cached.message == reply) return cached.widget;
+
     final defaultView = AIAssistantMessageView(
       message: reply,
       controller: ctrl,
@@ -331,10 +352,76 @@ class _AIConversationViewState extends State<AIConversationView> {
       onAttachmentTap: widget.onAttachmentTap,
       onTapLink: widget.onTapLink,
     );
-    if (widget.assistantMessageBuilder case final custom?) {
-      return custom(context, reply, defaultView);
+    final inner = widget.assistantMessageBuilder?.call(context, reply, defaultView) ?? defaultView;
+    final built = KeyedSubtree(key: ValueKey<String>(reply.id), child: inner);
+    _messageCache[reply.id] = (message: reply, widget: built);
+    return built;
+  }
+
+  Widget _buildTurnWidget(
+    BuildContext context,
+    _TurnGroup turn, {
+    required bool isLatest,
+    required double minLatestHeight,
+    required bool showThinkingIndicator,
+    required Widget? footer,
+  }) {
+    final ctrl = widget.controller;
+    final key = _turnKeys.putIfAbsent(turn.id, GlobalKey.new);
+
+    if (!isLatest) {
+      final cached = _turnCache[turn.id];
+      if (cached != null && cached.user == turn.user && listEquals(cached.replies, turn.replies)) {
+        return cached.widget;
+      }
+
+      final built = RepaintBoundary(
+        key: key,
+        child: Padding(
+          padding: const EdgeInsets.only(bottom: 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: 12,
+            children: [
+              if (turn.user case final userMsg?) _cachedUserMessage(context, userMsg),
+              for (final reply in turn.replies)
+                if (reply.hasVisibleContent) _cachedAssistantMessage(context, reply, ctrl),
+            ],
+          ),
+        ),
+      );
+      _turnCache[turn.id] = (
+        user: turn.user,
+        replies: List<AIMessage>.of(turn.replies),
+        widget: built,
+      );
+      return built;
     }
-    return defaultView;
+
+    Widget column = KeyedSubtree(
+      key: key,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 12,
+        children: [
+          if (turn.user case final userMsg?) _cachedUserMessage(context, userMsg),
+          for (final reply in turn.replies)
+            if (reply.hasVisibleContent) _cachedAssistantMessage(context, reply, ctrl),
+          if (showThinkingIndicator) const AITypingIndicatorView(text: 'Thinking…'),
+          ?footer,
+        ],
+      ),
+    );
+
+    if (minLatestHeight > 0) {
+      column = ConstrainedBox(
+        constraints: BoxConstraints(minHeight: minLatestHeight),
+        child: column,
+      );
+    }
+    return column;
   }
 
   @override
@@ -369,9 +456,15 @@ class _AIConversationViewState extends State<AIConversationView> {
       }
     }
 
-    // Prune stale GlobalKeys.
-    final activeIds = {for (final t in turns) t.id};
-    _turnKeys.removeWhere((id, _) => !activeIds.contains(id));
+    // Prune stale keys and caches.
+    final activeTurnIds = {for (final t in turns) t.id};
+    _turnKeys.removeWhere((id, _) => !activeTurnIds.contains(id));
+    _turnCache.removeWhere((id, _) => !activeTurnIds.contains(id));
+    final activeMessageIds = <String>{
+      for (final m in messages) m.id,
+      if (pending != null) pending.id,
+    };
+    _messageCache.removeWhere((id, _) => !activeMessageIds.contains(id));
 
     if (turns.isEmpty) {
       return AIShowToolCalls(
@@ -473,21 +566,27 @@ class _AIConversationViewState extends State<AIConversationView> {
           return Stack(
             children: [
               scrollView,
-              if (!_endInView)
-                Positioned(
-                  right: 16,
-                  bottom: math.max(12.0, widget.padding.bottom),
-                  child: FloatingActionButton.small(
-                    heroTag: null,
-                    tooltip: 'Scroll to bottom',
-                    backgroundColor: aiTheme.surfaceColor ?? Theme.of(context).colorScheme.surface,
-                    foregroundColor:
-                        aiTheme.textPrimaryColor ?? Theme.of(context).colorScheme.onSurface,
-                    elevation: 2,
-                    onPressed: _scrollToBottomAnimated,
-                    child: const Icon(Icons.keyboard_arrow_down_rounded),
-                  ),
-                ),
+              ValueListenableBuilder<bool>(
+                valueListenable: _endInView,
+                builder: (context, endInView, _) {
+                  if (endInView) return const SizedBox.shrink();
+                  return Positioned(
+                    right: 16,
+                    bottom: math.max(12.0, widget.padding.bottom),
+                    child: FloatingActionButton.small(
+                      heroTag: null,
+                      tooltip: 'Scroll to bottom',
+                      backgroundColor:
+                          aiTheme.surfaceColor ?? Theme.of(context).colorScheme.surface,
+                      foregroundColor:
+                          aiTheme.textPrimaryColor ?? Theme.of(context).colorScheme.onSurface,
+                      elevation: 2,
+                      onPressed: _scrollToBottomAnimated,
+                      child: const Icon(Icons.keyboard_arrow_down_rounded),
+                    ),
+                  );
+                },
+              ),
             ],
           );
         },

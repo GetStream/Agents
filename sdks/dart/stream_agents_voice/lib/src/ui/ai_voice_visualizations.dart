@@ -94,10 +94,23 @@ enum _VoiceShaderStyle {
   };
 
   static final _programs = <_VoiceShaderStyle, ui.FragmentProgram>{};
+  static final _loading = <_VoiceShaderStyle, Future<ui.FragmentProgram>>{};
 
   ui.FragmentProgram? get loaded => _programs[this];
 
-  Future<ui.FragmentProgram> load() async => _programs[this] ??= await _load();
+  Future<ui.FragmentProgram> load() {
+    if (_programs[this] case final program?) return Future<ui.FragmentProgram>.value(program);
+    return _loading[this] ??= _load()
+        .then((program) {
+          _programs[this] = program;
+          _loading.remove(this);
+          return program;
+        })
+        .catchError((Object error, StackTrace stack) {
+          _loading.remove(this);
+          Error.throwWithStackTrace(error, stack);
+        });
+  }
 
   Future<ui.FragmentProgram> _load() async {
     final manifest = await AssetManifest.loadFromAssetBundle(rootBundle);
@@ -136,28 +149,45 @@ class _VoiceVisualizationState extends State<_VoiceVisualization>
   @override
   void initState() {
     super.initState();
-    if (widget.style.loaded case final program?) {
-      _shader = program.fragmentShader();
-    } else {
-      unawaited(
-        widget.style
-            .load()
-            .then((program) {
-              if (mounted) setState(() => _shader = program.fragmentShader());
-            })
-            .catchError((Object error, StackTrace stack) {
-              FlutterError.reportError(
-                FlutterErrorDetails(
-                  exception: error,
-                  stack: stack,
-                  library: 'stream_agents_voice',
-                  context: ErrorDescription('while loading the voice visualization shader'),
-                ),
-              );
-            }),
-      );
-    }
+    _loadShader(widget.style);
     unawaited(_ticker.start());
+  }
+
+  @override
+  void didUpdateWidget(covariant _VoiceVisualization oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.style != widget.style) {
+      _shader?.dispose();
+      _shader = null;
+      _driver = null;
+      _loadShader(widget.style);
+    }
+  }
+
+  void _loadShader(_VoiceShaderStyle style) {
+    if (style.loaded case final program?) {
+      _shader = program.fragmentShader();
+      return;
+    }
+    unawaited(
+      style
+          .load()
+          .then((program) {
+            if (!mounted || widget.style != style) return;
+            _shader?.dispose();
+            setState(() => _shader = program.fragmentShader());
+          })
+          .catchError((Object error, StackTrace stack) {
+            FlutterError.reportError(
+              FlutterErrorDetails(
+                exception: error,
+                stack: stack,
+                library: 'stream_agents_voice',
+                context: ErrorDescription('while loading the voice visualization shader'),
+              ),
+            );
+          }),
+    );
   }
 
   @override

@@ -78,9 +78,6 @@ class ChatComposer extends StatefulWidget {
     this.borderColor,
   }) : session = null;
 
-  /// Sentinel hidden widget for suppressing optional slots.
-  static const Widget hidden = SizedBox.shrink();
-
   /// Session controller whose [AISessionController.composer], [AISessionController.send], and
   /// [AISessionController.stop] power this composer.
   final AISessionController? session;
@@ -158,6 +155,74 @@ class _ChatComposerState extends State<ChatComposer> {
   ChatComposerController get _composer => widget.session?.composer ?? widget.controller!;
 
   bool get _isEnabled => widget.enabled ?? widget.session?.canSend ?? true;
+
+  late final ValueNotifier<bool> _enabledNotifier;
+  late final ValueNotifier<bool> _hasContentNotifier;
+  late final ValueNotifier<bool> _isGeneratingNotifier;
+  late final ValueNotifier<List<ComposerAttachment>> _attachmentsNotifier;
+  late final ValueNotifier<ChatOption?> _selectedOptionNotifier;
+  late final Listenable _actionListenable;
+  late final Listenable _controlsEnabledListenable;
+
+  @override
+  void initState() {
+    super.initState();
+    final composer = _composer;
+    _enabledNotifier = ValueNotifier<bool>(_isEnabled);
+    _hasContentNotifier = ValueNotifier<bool>(composer.hasContent);
+    _isGeneratingNotifier = ValueNotifier<bool>(composer.isGenerating);
+    _attachmentsNotifier = ValueNotifier<List<ComposerAttachment>>(composer.attachments);
+    _selectedOptionNotifier = ValueNotifier<ChatOption?>(composer.selectedChatOption);
+    _actionListenable = Listenable.merge([
+      _hasContentNotifier,
+      _isGeneratingNotifier,
+      _enabledNotifier,
+    ]);
+    _controlsEnabledListenable = Listenable.merge([_isGeneratingNotifier, _enabledNotifier]);
+    composer.addListener(_syncComposerState);
+    widget.session?.addListener(_syncSessionState);
+  }
+
+  @override
+  void didUpdateWidget(ChatComposer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final oldComposer = oldWidget.session?.composer ?? oldWidget.controller!;
+    final newComposer = _composer;
+    if (!identical(oldComposer, newComposer)) {
+      oldComposer.removeListener(_syncComposerState);
+      newComposer.addListener(_syncComposerState);
+    }
+    if (!identical(oldWidget.session, widget.session)) {
+      oldWidget.session?.removeListener(_syncSessionState);
+      widget.session?.addListener(_syncSessionState);
+    }
+    _syncComposerState();
+    _syncSessionState();
+  }
+
+  @override
+  void dispose() {
+    _composer.removeListener(_syncComposerState);
+    widget.session?.removeListener(_syncSessionState);
+    _enabledNotifier.dispose();
+    _hasContentNotifier.dispose();
+    _isGeneratingNotifier.dispose();
+    _attachmentsNotifier.dispose();
+    _selectedOptionNotifier.dispose();
+    super.dispose();
+  }
+
+  void _syncComposerState() {
+    final composer = _composer;
+    _hasContentNotifier.value = composer.hasContent;
+    _isGeneratingNotifier.value = composer.isGenerating;
+    _attachmentsNotifier.value = composer.attachments;
+    _selectedOptionNotifier.value = composer.selectedChatOption;
+  }
+
+  void _syncSessionState() {
+    _enabledNotifier.value = _isEnabled;
+  }
 
   void _handleSend() {
     final composer = _composer;
@@ -269,187 +334,206 @@ class _ChatComposerState extends State<ChatComposer> {
 
   @override
   Widget build(BuildContext context) {
-    final listenable = widget.session != null
-        ? Listenable.merge([widget.session!, _composer])
-        : _composer;
+    final aiTheme = AITheme.of(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final composer = _composer;
+    final showAddButton =
+        widget.leading == null &&
+        (widget.onPickAttachments != null || composer.chatOptions.isNotEmpty);
 
-    return ListenableBuilder(
-      listenable: listenable,
-      builder: (context, _) {
-        final aiTheme = AITheme.of(context);
-        final isDark = Theme.of(context).brightness == Brightness.dark;
-        final isEnabled = _isEnabled;
-        final composer = _composer;
-        final isGenerating = composer.isGenerating;
-        final canSendNow =
-            composer.hasContent && (!isGenerating || widget.allowSendWhileGenerating);
-        final showAddButton =
-            widget.leading == null &&
-            (widget.onPickAttachments != null || composer.chatOptions.isNotEmpty);
+    final effectiveFill =
+        widget.fillColor ??
+        aiTheme.composerFillColor ??
+        (isDark ? const Color(0xFF1C1C1C) : const Color(0xFFFFFFFF));
+    final effectiveBorder =
+        widget.borderColor ??
+        aiTheme.composerBorderColor ??
+        (isDark ? const Color(0xFF323232) : const Color(0xFFD5DBE1));
+    final iconColor = aiTheme.composerIconColor ?? aiTheme.textPrimaryColor ?? Colors.black87;
+    final sendColor =
+        aiTheme.composerSendColor ?? aiTheme.primaryColor ?? Theme.of(context).colorScheme.primary;
+    final stopColor =
+        aiTheme.composerStopColor ?? aiTheme.errorColor ?? Theme.of(context).colorScheme.error;
+    final actionFg = aiTheme.composerActionForegroundColor ?? Colors.white;
 
-        final effectiveFill =
-            widget.fillColor ??
-            aiTheme.composerFillColor ??
-            (isDark ? const Color(0xFF1C1C1C) : const Color(0xFFFFFFFF));
-        final effectiveBorder =
-            widget.borderColor ??
-            aiTheme.composerBorderColor ??
-            (isDark ? const Color(0xFF323232) : const Color(0xFFD5DBE1));
-        final iconColor = aiTheme.composerIconColor ?? aiTheme.textPrimaryColor ?? Colors.black87;
-        final sendColor =
-            aiTheme.composerSendColor ??
-            aiTheme.primaryColor ??
-            Theme.of(context).colorScheme.primary;
-        final stopColor =
-            aiTheme.composerStopColor ?? aiTheme.errorColor ?? Theme.of(context).colorScheme.error;
-        final actionFg = aiTheme.composerActionForegroundColor ?? Colors.white;
-
-        Widget inputPill = DecoratedBox(
-          decoration: BoxDecoration(
-            color: effectiveFill,
-            borderRadius: BorderRadius.circular(26),
-            border: Border.all(color: effectiveBorder),
+    Widget inputPill = DecoratedBox(
+      decoration: BoxDecoration(
+        color: effectiveFill,
+        borderRadius: BorderRadius.circular(26),
+        border: Border.all(color: effectiveBorder),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ValueListenableBuilder<List<ComposerAttachment>>(
+            valueListenable: _attachmentsNotifier,
+            builder: (context, attachments, _) => attachments.isEmpty
+                ? const SizedBox.shrink()
+                : _AttachmentStrip(composer: composer, attachments: attachments),
           ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+          ValueListenableBuilder<ChatOption?>(
+            valueListenable: _selectedOptionNotifier,
+            builder: (context, option, _) => option == null
+                ? const SizedBox.shrink()
+                : Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                    child: Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: _SelectedOptionChip(
+                        option: option,
+                        onClear: () => composer.selectChatOption(null),
+                      ),
+                    ),
+                  ),
+          ),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
             children: [
-              if (composer.attachments.isNotEmpty) _AttachmentStrip(composer: composer),
-              if (composer.selectedChatOption case final option?)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-                  child: Align(
-                    alignment: AlignmentDirectional.centerStart,
-                    child: _SelectedOptionChip(
-                      option: option,
-                      onClear: () => composer.selectChatOption(null),
+              Expanded(
+                child: ValueListenableBuilder<bool>(
+                  valueListenable: _enabledNotifier,
+                  builder: (context, isEnabled, _) => Focus(
+                    onKeyEvent: _handleKeyEvent,
+                    child: TextField(
+                      controller: composer.textEditingController,
+                      focusNode: widget.focusNode,
+                      enabled: isEnabled,
+                      minLines: widget.minLines,
+                      maxLines: widget.maxLines,
+                      textInputAction: widget.textInputAction,
+                      textCapitalization: TextCapitalization.sentences,
+                      style: TextStyle(color: aiTheme.textPrimaryColor, fontSize: 15, height: 1.4),
+                      decoration: InputDecoration(
+                        hintText: widget.hintText ?? 'Ask anything…',
+                        hintStyle: TextStyle(color: aiTheme.textTertiaryColor),
+                        border: InputBorder.none,
+                        isDense: true,
+                        contentPadding: const EdgeInsets.fromLTRB(16, 12, 8, 12),
+                      ),
+                      onSubmitted: widget.textInputAction == TextInputAction.send
+                          ? (_) {
+                              final canSendNow =
+                                  composer.hasContent &&
+                                  (!composer.isGenerating || widget.allowSendWhileGenerating);
+                              if (canSendNow) _handleSend();
+                            }
+                          : null,
                     ),
                   ),
                 ),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Expanded(
-                    child: Focus(
-                      onKeyEvent: _handleKeyEvent,
-                      child: TextField(
-                        controller: composer.textEditingController,
-                        focusNode: widget.focusNode,
-                        enabled: isEnabled,
-                        minLines: widget.minLines,
-                        maxLines: widget.maxLines,
-                        textInputAction: widget.textInputAction,
-                        textCapitalization: TextCapitalization.sentences,
-                        style: TextStyle(
-                          color: aiTheme.textPrimaryColor,
-                          fontSize: 15,
-                          height: 1.4,
-                        ),
-                        decoration: InputDecoration(
-                          hintText: widget.hintText ?? 'Ask anything…',
-                          hintStyle: TextStyle(color: aiTheme.textTertiaryColor),
-                          border: InputBorder.none,
-                          isDense: true,
-                          contentPadding: const EdgeInsets.fromLTRB(16, 12, 8, 12),
-                        ),
-                        onSubmitted: widget.textInputAction == TextInputAction.send
-                            ? (_) {
-                                if (canSendNow) _handleSend();
-                              }
-                            : null,
+              ),
+              if (widget.onDictate case final dictate?)
+                ListenableBuilder(
+                  listenable: _controlsEnabledListenable,
+                  builder: (context, _) => Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: IconButton(
+                      tooltip: widget.isDictating ? 'Stop dictation' : 'Dictate',
+                      onPressed: _enabledNotifier.value && !_isGeneratingNotifier.value
+                          ? dictate
+                          : null,
+                      icon: Icon(
+                        widget.isDictating ? Icons.mic_rounded : Icons.mic_none_rounded,
+                        color: widget.isDictating ? stopColor : iconColor,
+                        size: 20,
                       ),
                     ),
                   ),
-                  if (widget.onDictate case final dictate?)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 4),
-                      child: IconButton(
-                        tooltip: widget.isDictating ? 'Stop dictation' : 'Dictate',
-                        onPressed: isEnabled && !isGenerating ? dictate : null,
-                        icon: Icon(
-                          widget.isDictating ? Icons.mic_rounded : Icons.mic_none_rounded,
-                          color: widget.isDictating ? stopColor : iconColor,
-                          size: 20,
-                        ),
-                      ),
-                    ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(0, 4, 5, 5),
-                    child: _ComposerActionButton(
+                ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(0, 4, 5, 5),
+                child: ListenableBuilder(
+                  listenable: _actionListenable,
+                  builder: (context, _) {
+                    final isGenerating = _isGeneratingNotifier.value;
+                    final canSendNow =
+                        _hasContentNotifier.value &&
+                        (!isGenerating || widget.allowSendWhileGenerating);
+                    return _ComposerActionButton(
                       isGenerating: isGenerating && !widget.allowSendWhileGenerating,
-                      canSend: canSendNow && isEnabled,
+                      canSend: canSendNow && _enabledNotifier.value,
                       sendColor: sendColor,
                       stopColor: stopColor,
                       foregroundColor: actionFg,
                       onSend: _handleSend,
                       onStop: _handleStop,
-                    ),
-                  ),
-                ],
+                    );
+                  },
+                ),
               ),
             ],
           ),
-        );
-
-        if (widget.inputWrapper case final wrap?) {
-          inputPill = wrap(context, inputPill);
-        }
-
-        final row = Row(
-          crossAxisAlignment: CrossAxisAlignment.end,
-          spacing: 8,
-          children: [
-            if (widget.leading case final customLeading?)
-              customLeading
-            else if (showAddButton)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 3),
-                child: Material(
-                  color: aiTheme.surfaceSubtleColor,
-                  shape: CircleBorder(side: BorderSide(color: effectiveBorder)),
-                  clipBehavior: Clip.antiAlias,
-                  child: IconButton(
-                    tooltip: composer.chatOptions.isNotEmpty ? 'Options' : 'Add attachment',
-                    onPressed: isEnabled && !isGenerating ? _showOptionsMenu : null,
-                    icon: Icon(Icons.add_rounded, color: iconColor, size: 22),
-                  ),
-                ),
-              ),
-            Expanded(child: inputPill),
-            ?widget.trailing,
-            if (widget.onVoicePressed case final voiceCallback?)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 3),
-                child: Material(
-                  color: isDark ? const Color(0xFFFFFFFF) : const Color(0xFF1A1B25),
-                  shape: const CircleBorder(),
-                  clipBehavior: Clip.antiAlias,
-                  child: IconButton(
-                    tooltip: 'Start voice',
-                    icon: Icon(
-                      Icons.graphic_eq_rounded,
-                      color: isDark ? const Color(0xFF000000) : const Color(0xFFFFFFFF),
-                    ),
-                    onPressed: voiceCallback,
-                  ),
-                ),
-              ),
-          ],
-        );
-
-        Widget content = Padding(
-          padding: widget.padding,
-          child: IgnorePointer(
-            ignoring: !isEnabled,
-            child: Opacity(opacity: isEnabled ? 1 : 0.5, child: row),
-          ),
-        );
-        if (widget.safeArea) {
-          content = SafeArea(top: false, child: content);
-        }
-        return content;
-      },
+        ],
+      ),
     );
+
+    if (widget.inputWrapper case final wrap?) {
+      inputPill = wrap(context, inputPill);
+    }
+
+    final row = Row(
+      crossAxisAlignment: CrossAxisAlignment.end,
+      spacing: 8,
+      children: [
+        if (widget.leading case final customLeading?)
+          customLeading
+        else if (showAddButton)
+          ListenableBuilder(
+            listenable: _controlsEnabledListenable,
+            builder: (context, _) => Padding(
+              padding: const EdgeInsets.only(bottom: 3),
+              child: Material(
+                color: aiTheme.surfaceSubtleColor,
+                shape: CircleBorder(side: BorderSide(color: effectiveBorder)),
+                clipBehavior: Clip.antiAlias,
+                child: IconButton(
+                  tooltip: composer.chatOptions.isNotEmpty ? 'Options' : 'Add attachment',
+                  onPressed: _enabledNotifier.value && !_isGeneratingNotifier.value
+                      ? _showOptionsMenu
+                      : null,
+                  icon: Icon(Icons.add_rounded, color: iconColor, size: 22),
+                ),
+              ),
+            ),
+          ),
+        Expanded(child: inputPill),
+        ?widget.trailing,
+        if (widget.onVoicePressed case final voiceCallback?)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 3),
+            child: Material(
+              color: isDark ? const Color(0xFFFFFFFF) : const Color(0xFF1A1B25),
+              shape: const CircleBorder(),
+              clipBehavior: Clip.antiAlias,
+              child: IconButton(
+                tooltip: 'Start voice',
+                icon: Icon(
+                  Icons.graphic_eq_rounded,
+                  color: isDark ? const Color(0xFF000000) : const Color(0xFFFFFFFF),
+                ),
+                onPressed: voiceCallback,
+              ),
+            ),
+          ),
+      ],
+    );
+
+    Widget content = Padding(
+      padding: widget.padding,
+      child: ValueListenableBuilder<bool>(
+        valueListenable: _enabledNotifier,
+        child: row,
+        builder: (context, isEnabled, child) => IgnorePointer(
+          ignoring: !isEnabled,
+          child: Opacity(opacity: isEnabled ? 1 : 0.5, child: child),
+        ),
+      ),
+    );
+    if (widget.safeArea) {
+      content = SafeArea(top: false, child: content);
+    }
+    return content;
   }
 }
 
@@ -551,9 +635,10 @@ class _SelectedOptionChip extends StatelessWidget {
 }
 
 class _AttachmentStrip extends StatelessWidget {
-  const _AttachmentStrip({required this.composer});
+  const _AttachmentStrip({required this.composer, required this.attachments});
 
   final ChatComposerController composer;
+  final List<ComposerAttachment> attachments;
 
   @override
   Widget build(BuildContext context) {
@@ -563,10 +648,10 @@ class _AttachmentStrip extends StatelessWidget {
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.fromLTRB(12, 10, 12, 2),
-        itemCount: composer.attachments.length,
+        itemCount: attachments.length,
         separatorBuilder: (_, _) => const SizedBox(width: 8),
         itemBuilder: (context, index) {
-          final item = composer.attachments[index];
+          final item = attachments[index];
           return Stack(
             clipBehavior: Clip.none,
             children: [

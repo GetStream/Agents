@@ -2,9 +2,6 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
-/// One attachment of a message as [AIMessagePart.parseAll] reads it: its `type` and custom fields.
-typedef AIMessagePartAttachment = ({String type, Map<String, Object?> payload});
-
 /// What kind of step an [AIMessagePart] is, such as `ai_reasoning` or `ai_tool_call`.
 extension type const AIMessagePartKind(String _) implements String {
   /// A round of the model's reasoning (`ai_reasoning`).
@@ -12,12 +9,6 @@ extension type const AIMessagePartKind(String _) implements String {
 
   /// A tool the agent called (`ai_tool_call`).
   static const toolCall = AIMessagePartKind('ai_tool_call');
-
-  /// The step kinds built into this package.
-  static const values = [reasoning, toolCall];
-
-  /// Whether this is one of [values].
-  bool get isKnown => values.contains(this);
 }
 
 /// Where a round of reasoning is — the `status` of an `ai_reasoning` step.
@@ -27,12 +18,6 @@ extension type const AIReasoningStatus(String _) implements String {
 
   /// The round of reasoning has finished.
   static const completed = AIReasoningStatus('completed');
-
-  /// The known reasoning statuses.
-  static const values = [streaming, completed];
-
-  /// Whether this is one of [values].
-  bool get isKnown => values.contains(this);
 }
 
 /// A round of the model's reasoning — the typed view of an `ai_reasoning` step.
@@ -83,31 +68,6 @@ final class AIReasoningPart {
   /// Whether the model is still thinking.
   bool get isStreaming => status == AIReasoningStatus.streaming;
 
-  /// Returns a copy of this part with the given fields replaced.
-  AIReasoningPart copyWith({
-    String? id,
-    AIReasoningStatus? status,
-    String? summary,
-    String? preview,
-    int? durationMs,
-  }) => AIReasoningPart(
-    id: id ?? this.id,
-    status: status ?? this.status,
-    summary: summary ?? this.summary,
-    preview: preview ?? this.preview,
-    durationMs: durationMs ?? this.durationMs,
-  );
-
-  /// Encodes this reasoning part back to its JSON payload shape.
-  Map<String, Object?> toJson() => {
-    'id': id,
-    'v': AIMessagePart.supportedVersion,
-    'status': status,
-    'summary': ?summary,
-    'preview': ?preview,
-    'duration_ms': ?durationMs,
-  };
-
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -148,38 +108,6 @@ extension type const AIToolCallStatus(String _) implements String {
 
   /// The call was stopped or declined before finishing.
   static const cancelled = AIToolCallStatus('cancelled');
-
-  /// The known tool-call statuses.
-  static const values = [
-    running,
-    awaitingApproval,
-    awaitingAuthorization,
-    awaitingClient,
-    completed,
-    failed,
-    cancelled,
-  ];
-
-  /// Whether this is one of [values].
-  bool get isKnown => values.contains(this);
-
-  /// Whether the call has settled ([completed], [failed], or [cancelled]).
-  bool get isFinished => this == completed || this == failed || this == cancelled;
-}
-
-/// Who executes an `ai_tool_call` step (`server` or `client`).
-extension type const AIToolExecutor(String _) implements String {
-  /// The agent's backend.
-  static const server = AIToolExecutor('server');
-
-  /// A person's device.
-  static const client = AIToolExecutor('client');
-
-  /// The known tool executors.
-  static const values = [server, client];
-
-  /// Whether this is one of [values].
-  bool get isKnown => values.contains(this);
 }
 
 /// How a person answered a tool approval request (`allowed` or `declined`).
@@ -189,12 +117,6 @@ extension type const AIToolApprovalDecision(String _) implements String {
 
   /// The user declined the tool call.
   static const declined = AIToolApprovalDecision('declined');
-
-  /// The known approval decisions.
-  static const values = [allowed, declined];
-
-  /// Whether this is one of [values].
-  bool get isKnown => values.contains(this);
 }
 
 /// Submission state of an interactive tool approval card.
@@ -324,33 +246,6 @@ final class AIToolApproval {
   /// Whether the user has already answered.
   bool get isAnswered => decision != null;
 
-  /// Returns a copy with the given fields replaced.
-  AIToolApproval copyWith({
-    String? title,
-    String? message,
-    String? reason,
-    String? allowTitle,
-    String? declineTitle,
-    AIToolApprovalDecision? decision,
-  }) => AIToolApproval(
-    title: title ?? this.title,
-    message: message ?? this.message,
-    reason: reason ?? this.reason,
-    allowTitle: allowTitle ?? this.allowTitle,
-    declineTitle: declineTitle ?? this.declineTitle,
-    decision: decision ?? this.decision,
-  );
-
-  /// Encodes this approval back to its JSON payload shape.
-  Map<String, Object?> toJson() => {
-    'title': ?title,
-    'message': ?message,
-    'reason': ?reason,
-    'allow_title': ?allowTitle,
-    'decline_title': ?declineTitle,
-    'decision': ?decision,
-  };
-
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -369,18 +264,6 @@ final class AIToolApproval {
   String toString() => 'AIToolApproval(title: $title, decision: $decision)';
 }
 
-/// How a user signs in for a connector tool (`oauth`).
-extension type const AIToolAuthorizationKind(String _) implements String {
-  /// Browser-based OAuth consent flow.
-  static const oauth = AIToolAuthorizationKind('oauth');
-
-  /// The known authorization kinds.
-  static const values = [oauth];
-
-  /// Whether this is one of [values].
-  bool get isKnown => values.contains(this);
-}
-
 /// How a connector sign-in ended, absent while still waiting.
 extension type const AIToolAuthorizationStatus(String _) implements String {
   /// The user connected their account.
@@ -394,12 +277,6 @@ extension type const AIToolAuthorizationStatus(String _) implements String {
 
   /// The sign-in flow failed without connecting.
   static const failed = AIToolAuthorizationStatus('failed');
-
-  /// The known authorization statuses.
-  static const values = [connected, declined, expired, failed];
-
-  /// Whether this is one of [values].
-  bool get isKnown => values.contains(this);
 }
 
 /// Submission state of an interactive tool authorization card.
@@ -490,7 +367,6 @@ final class AIToolAuthorizationFailed extends AIToolAuthorizationState {
 final class AIToolAuthorization {
   /// Creates an [AIToolAuthorization].
   const AIToolAuthorization({
-    this.kind = AIToolAuthorizationKind.oauth,
     this.provider = '',
     this.providerName,
     required this.title,
@@ -514,10 +390,6 @@ final class AIToolAuthorization {
       return null;
     }
     return AIToolAuthorization(
-      kind: switch (fields.string('type')) {
-        final kind? => AIToolAuthorizationKind(kind),
-        null => AIToolAuthorizationKind.oauth,
-      },
       provider: fields.string('provider') ?? '',
       providerName: fields.string('provider_name'),
       title: title,
@@ -532,6 +404,8 @@ final class AIToolAuthorization {
     );
   }
 
+  static final _loopbackIp = RegExp(r'^127(\.\d{1,3}){3}$');
+
   static bool _isWebPage(Uri url) => switch (url.scheme) {
     'https' => url.host.isNotEmpty,
     'http' => _isLoopback(url.host),
@@ -539,10 +413,7 @@ final class AIToolAuthorization {
   };
 
   static bool _isLoopback(String host) =>
-      host == 'localhost' || host == '::1' || RegExp(r'^127(\.\d{1,3}){3}$').hasMatch(host);
-
-  /// Authorization mechanism kind, defaulting to [AIToolAuthorizationKind.oauth].
-  final AIToolAuthorizationKind kind;
+      host == 'localhost' || host == '::1' || _loopbackIp.hasMatch(host);
 
   /// Machine identifier of the provider, e.g. `gmail`.
   final String provider;
@@ -593,47 +464,10 @@ final class AIToolAuthorization {
       (byte >= 0x61 && byte <= 0x7A) ||
       r"!$'()*,-./:;?@_~".codeUnits.contains(byte);
 
-  /// Returns a copy with the given fields replaced.
-  AIToolAuthorization copyWith({
-    AIToolAuthorizationKind? kind,
-    String? provider,
-    String? providerName,
-    String? title,
-    String? message,
-    Uri? url,
-    String? handoffToken,
-    DateTime? expiresAt,
-    AIToolAuthorizationStatus? status,
-  }) => AIToolAuthorization(
-    kind: kind ?? this.kind,
-    provider: provider ?? this.provider,
-    providerName: providerName ?? this.providerName,
-    title: title ?? this.title,
-    message: message ?? this.message,
-    url: url ?? this.url,
-    handoffToken: handoffToken ?? this.handoffToken,
-    expiresAt: expiresAt ?? this.expiresAt,
-    status: status ?? this.status,
-  );
-
-  /// Encodes this authorization back to its JSON payload shape.
-  Map<String, Object?> toJson() => {
-    'type': kind,
-    if (provider.isNotEmpty) 'provider': provider,
-    'provider_name': ?providerName,
-    'title': title,
-    'message': ?message,
-    'url': url.toString(),
-    'handoff_token': ?handoffToken,
-    'expires_at': ?expiresAt?.toUtc().toIso8601String(),
-    'status': ?status,
-  };
-
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       other is AIToolAuthorization &&
-          other.kind == kind &&
           other.provider == provider &&
           other.providerName == providerName &&
           other.title == title &&
@@ -644,17 +478,8 @@ final class AIToolAuthorization {
           other.status == status;
 
   @override
-  int get hashCode => Object.hash(
-    kind,
-    provider,
-    providerName,
-    title,
-    message,
-    url,
-    handoffToken,
-    expiresAt,
-    status,
-  );
+  int get hashCode =>
+      Object.hash(provider, providerName, title, message, url, handoffToken, expiresAt, status);
 
   @override
   String toString() => 'AIToolAuthorization(provider: $provider, title: $title, status: $status)';
@@ -669,10 +494,7 @@ final class AIToolCallPart {
     required this.name,
     this.displayTitle,
     this.status = AIToolCallStatus.running,
-    this.executor = AIToolExecutor.server,
     this.targetUserId,
-    this.targetClientId,
-    this.arguments,
     this.summary,
     this.durationMs,
     this.approval,
@@ -683,34 +505,25 @@ final class AIToolCallPart {
   /// Reads an `ai_tool_call` payload leniently without throwing on missing or wrong-typed fields.
   factory AIToolCallPart.fromJson(Map<String, Object?> json, {required String id}) {
     final fields = _PartFields(json);
-    final status = switch (fields.string('status')) {
-      final status? => AIToolCallStatus(status),
-      null => AIToolCallStatus.running,
-    };
-    final approval = switch (fields.object('approval')) {
-      final approval? => AIToolApproval.fromJson(approval),
-      null => null,
-    };
-    final authorization = switch (fields.object('authorization')) {
-      final authorization? => AIToolAuthorization.fromJson(authorization),
-      null => null,
-    };
     return AIToolCallPart(
       id: id,
       name: fields.string('name') ?? '',
       displayTitle: fields.string('display_title'),
-      status: status,
-      executor: switch (fields.string('executor')) {
-        final executor? => AIToolExecutor(executor),
-        null => AIToolExecutor.server,
+      status: switch (fields.string('status')) {
+        final status? => AIToolCallStatus(status),
+        null => AIToolCallStatus.running,
       },
       targetUserId: fields.string('target_user_id'),
-      targetClientId: fields.string('target_client_id'),
-      arguments: fields.object('arguments'),
       summary: fields.string('summary'),
       durationMs: fields.count('duration_ms'),
-      approval: approval,
-      authorization: authorization,
+      approval: switch (fields.object('approval')) {
+        final approval? => AIToolApproval.fromJson(approval),
+        null => null,
+      },
+      authorization: switch (fields.object('authorization')) {
+        final authorization? => AIToolAuthorization.fromJson(authorization),
+        null => null,
+      },
       hasPayloadId: fields.string('id') != null,
     );
   }
@@ -730,17 +543,8 @@ final class AIToolCallPart {
   /// Current lifecycle status.
   final AIToolCallStatus status;
 
-  /// Whether the call runs on the server or client.
-  final AIToolExecutor executor;
-
   /// User targeted by an approval, authorization, or client tool call.
   final String? targetUserId;
-
-  /// Optional client install targeted by a client tool call.
-  final String? targetClientId;
-
-  /// Tool arguments when present.
-  final Map<String, Object?>? arguments;
 
   /// Short outcome or progress summary.
   final String? summary;
@@ -791,56 +595,6 @@ final class AIToolCallPart {
       authorization!.status == null &&
       (targetUserId == null || targetUserId!.isEmpty || userId == null || targetUserId == userId);
 
-  /// Returns a copy with the given fields replaced.
-  AIToolCallPart copyWith({
-    String? id,
-    String? name,
-    String? displayTitle,
-    AIToolCallStatus? status,
-    AIToolExecutor? executor,
-    String? targetUserId,
-    String? targetClientId,
-    Map<String, Object?>? arguments,
-    String? summary,
-    int? durationMs,
-    AIToolApproval? approval,
-    AIToolAuthorization? authorization,
-    bool? hasPayloadId,
-  }) => AIToolCallPart(
-    id: id ?? this.id,
-    name: name ?? this.name,
-    displayTitle: displayTitle ?? this.displayTitle,
-    status: status ?? this.status,
-    executor: executor ?? this.executor,
-    targetUserId: targetUserId ?? this.targetUserId,
-    targetClientId: targetClientId ?? this.targetClientId,
-    arguments: arguments == null
-        ? this.arguments
-        : deepUnmodifiableJson(arguments)! as Map<String, Object?>,
-    summary: summary ?? this.summary,
-    durationMs: durationMs ?? this.durationMs,
-    approval: approval ?? this.approval,
-    authorization: authorization ?? this.authorization,
-    hasPayloadId: hasPayloadId ?? this.hasPayloadId,
-  );
-
-  /// Encodes this tool call back to its JSON payload shape.
-  Map<String, Object?> toJson() => {
-    if (hasPayloadId) 'id': id,
-    'v': AIMessagePart.supportedVersion,
-    'name': name,
-    'display_title': ?displayTitle,
-    'status': status,
-    'executor': executor,
-    'target_user_id': ?targetUserId,
-    'target_client_id': ?targetClientId,
-    'arguments': ?arguments,
-    'summary': ?summary,
-    'duration_ms': ?durationMs,
-    'approval': ?approval?.toJson(),
-    'authorization': ?authorization?.toJson(),
-  };
-
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -850,10 +604,7 @@ final class AIToolCallPart {
           other.name == name &&
           other.displayTitle == displayTitle &&
           other.status == status &&
-          other.executor == executor &&
           other.targetUserId == targetUserId &&
-          other.targetClientId == targetClientId &&
-          deepJsonEquals(other.arguments, arguments) &&
           other.summary == summary &&
           other.durationMs == durationMs &&
           other.approval == approval &&
@@ -866,10 +617,7 @@ final class AIToolCallPart {
     name,
     displayTitle,
     status,
-    executor,
     targetUserId,
-    targetClientId,
-    deepJsonHash(arguments),
     summary,
     durationMs,
     approval,
@@ -877,7 +625,7 @@ final class AIToolCallPart {
   );
 
   @override
-  String toString() => 'AIToolCallPart(id: $id, name: $name, status: $status, executor: $executor)';
+  String toString() => 'AIToolCallPart(id: $id, name: $name, status: $status)';
 }
 
 /// One step an agent took while replying, such as a round of reasoning or a tool call.
@@ -905,17 +653,6 @@ final class AIMessagePart {
           : null,
     );
   }
-
-  /// Creates a reasoning [AIMessagePart] from [reasoning].
-  factory AIMessagePart.fromReasoning(AIReasoningPart reasoning) => AIMessagePart(
-    id: reasoning.id,
-    kind: AIMessagePartKind.reasoning,
-    payload: reasoning.toJson(),
-  );
-
-  /// Creates a tool-call [AIMessagePart] from [toolCall].
-  factory AIMessagePart.fromToolCall(AIToolCallPart toolCall) =>
-      AIMessagePart(id: toolCall.id, kind: AIMessagePartKind.toolCall, payload: toolCall.toJson());
 
   const AIMessagePart._({
     required this.id,
@@ -945,22 +682,17 @@ final class AIMessagePart {
     );
   }
 
-  /// Decodes a part serialized by [toJson], or returns `null` if it is not an AI step.
-  static AIMessagePart? fromJson(Map<String, Object?> json, {int position = 0}) {
-    final type = json['type'];
-    if (type is! String) return null;
-    return tryParse(type, {...json}..remove('type'), position: position);
-  }
-
   /// Decodes all AI step attachments in order, skipping non-AI attachments.
-  static List<AIMessagePart> parseAll(Iterable<AIMessagePartAttachment> attachments) {
+  static List<AIMessagePart> parseAll(
+    Iterable<({String type, Map<String, Object?> payload})> attachments,
+  ) {
     final parts = <AIMessagePart>[];
     for (final attachment in attachments) {
       if (tryParse(attachment.type, attachment.payload, position: parts.length) case final part?) {
         parts.add(part);
       }
     }
-    return List<AIMessagePart>.unmodifiable(parts);
+    return parts.isEmpty ? const [] : List<AIMessagePart>.unmodifiable(parts);
   }
 
   static int _readVersion(Map<String, Object?> payload) {
@@ -992,60 +724,6 @@ final class AIMessagePart {
 
   /// Typed tool-call view when [kind] is [AIMessagePartKind.toolCall] and version is supported.
   final AIToolCallPart? toolCall;
-
-  /// Whether this part has a built-in typed view ([reasoning] or [toolCall]).
-  bool get isSupported => reasoning != null || toolCall != null;
-
-  /// Whether [id] came from [payload] rather than a positional fallback.
-  bool get hasPayloadId => switch (payload['id']) {
-    final String id => id.isNotEmpty,
-    _ => false,
-  };
-
-  /// Returns a copy with [reasoning] merged into [payload].
-  AIMessagePart withReasoning(AIReasoningPart reasoning) => _merged(reasoning.toJson());
-
-  /// Returns a copy with [toolCall] merged into [payload].
-  AIMessagePart withToolCall(AIToolCallPart toolCall) => _merged(toolCall.toJson());
-
-  AIMessagePart _merged(Map<String, Object?> typed) {
-    final merged = {...payload, ...typed};
-    if (payload.containsKey('id')) {
-      merged['id'] = payload['id'];
-    } else {
-      merged.remove('id');
-    }
-    if (payload.containsKey('v')) {
-      merged['v'] = payload['v'];
-    } else {
-      merged.remove('v');
-    }
-    return AIMessagePart(id: id, kind: kind, version: version, payload: merged);
-  }
-
-  /// Decodes [payload] with a custom [fromJson], returning `null` and reporting on error.
-  T? decode<T>(T Function(Map<String, Object?> json) fromJson) {
-    try {
-      return fromJson(payload);
-    } on Object catch (error, stack) {
-      FlutterError.reportError(
-        FlutterErrorDetails(
-          exception: error,
-          stack: stack,
-          library: 'stream_agents',
-          context: ErrorDescription('while decoding $kind message part "$id"'),
-        ),
-      );
-      return null;
-    }
-  }
-
-  /// Encodes this part back to its attachment JSON representation.
-  Map<String, Object?> toJson() => {
-    ...payload,
-    if (!payload.containsKey('v') && version != supportedVersion) 'v': version,
-    'type': kind,
-  };
 
   @override
   bool operator ==(Object other) =>

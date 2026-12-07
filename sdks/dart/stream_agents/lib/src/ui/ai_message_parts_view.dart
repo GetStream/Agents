@@ -29,9 +29,6 @@ class AIMessagePartsView extends StatelessWidget {
     this.onDeclineAuthorization,
   });
 
-  /// Sentinel empty widget.
-  static const Widget hidden = SizedBox.shrink();
-
   /// Ordered AI steps to render.
   final List<AIMessagePart> parts;
 
@@ -64,7 +61,7 @@ class AIMessagePartsView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (parts.isEmpty) return hidden;
+    if (parts.isEmpty) return const SizedBox.shrink();
 
     final effectiveShowToolCalls = showToolCalls ?? AIShowToolCalls.of(context);
     final userId = controller?.currentUserId;
@@ -90,61 +87,77 @@ class AIMessagePartsView extends StatelessWidget {
 
       if (part.toolCall case final call?) {
         if (call.isAwaitingApproval(userId: userId)) {
-          final state = controller?.approvalStateOf(call.id) ?? const AIToolApprovalIdle();
+          Widget buildApproval(AIToolApprovalState state) => AIToolApprovalCard(
+            approval: call.approval ?? const AIToolApproval(),
+            toolName: call.displayName.isEmpty ? null : call.displayName,
+            state: state,
+            onApprove: () {
+              if (onApproveTool case final cb?) {
+                cb(call);
+              } else if (controller case final ctrl?) {
+                unawaited(ctrl.decideTool(call.id, allowed: true));
+              }
+            },
+            onDecline: () {
+              if (onDeclineTool case final cb?) {
+                cb(call);
+              } else if (controller case final ctrl?) {
+                unawaited(ctrl.decideTool(call.id, allowed: false));
+              }
+            },
+          );
+
           children.add(
-            AIToolApprovalCard(
-              key: partKey,
-              approval: call.approval ?? const AIToolApproval(),
-              toolName: call.displayName.isEmpty ? null : call.displayName,
-              state: state,
-              onApprove: () {
-                if (onApproveTool case final cb?) {
-                  cb(call);
-                } else if (controller case final ctrl?) {
-                  unawaited(ctrl.decideTool(call.id, allowed: true));
-                }
-              },
-              onDecline: () {
-                if (onDeclineTool case final cb?) {
-                  cb(call);
-                } else if (controller case final ctrl?) {
-                  unawaited(ctrl.decideTool(call.id, allowed: false));
-                }
-              },
-            ),
+            controller != null
+                ? ValueListenableBuilder<Map<String, AIToolApprovalState>>(
+                    key: partKey,
+                    valueListenable: controller!.toolApprovalStates,
+                    builder: (_, states, _) =>
+                        buildApproval(states[call.id] ?? const AIToolApprovalIdle()),
+                  )
+                : KeyedSubtree(key: partKey, child: buildApproval(const AIToolApprovalIdle())),
           );
           continue;
         }
 
         if (call.isAwaitingAuthorization(userId: userId) && call.authorization != null) {
-          final state =
-              controller?.authorizationStateOf(call.id) ?? const AIToolAuthorizationIdle();
           final canConnect = onAuthorizeTool != null || (controller?.hasSignInHandler ?? false);
           final canDecline = onDeclineAuthorization != null || controller != null;
+          Widget buildAuthorization(AIToolAuthorizationState state) => AIToolAuthorizationCard(
+            authorization: call.authorization!,
+            state: state,
+            onConnect: !canConnect
+                ? null
+                : () {
+                    if (onAuthorizeTool case final cb?) {
+                      cb(call);
+                    } else if (controller case final ctrl?) {
+                      unawaited(ctrl.authorizeTool(call));
+                    }
+                  },
+            onDecline: !canDecline
+                ? null
+                : () {
+                    if (onDeclineAuthorization case final cb?) {
+                      cb(call);
+                    } else if (controller case final ctrl?) {
+                      unawaited(ctrl.declineToolAuthorization(call));
+                    }
+                  },
+          );
+
           children.add(
-            AIToolAuthorizationCard(
-              key: partKey,
-              authorization: call.authorization!,
-              state: state,
-              onConnect: !canConnect
-                  ? null
-                  : () {
-                      if (onAuthorizeTool case final cb?) {
-                        cb(call);
-                      } else if (controller case final ctrl?) {
-                        unawaited(ctrl.authorizeTool(call));
-                      }
-                    },
-              onDecline: !canDecline
-                  ? null
-                  : () {
-                      if (onDeclineAuthorization case final cb?) {
-                        cb(call);
-                      } else if (controller case final ctrl?) {
-                        unawaited(ctrl.declineToolAuthorization(call));
-                      }
-                    },
-            ),
+            controller != null
+                ? ValueListenableBuilder<Map<String, AIToolAuthorizationState>>(
+                    key: partKey,
+                    valueListenable: controller!.toolAuthorizationStates,
+                    builder: (_, states, _) =>
+                        buildAuthorization(states[call.id] ?? const AIToolAuthorizationIdle()),
+                  )
+                : KeyedSubtree(
+                    key: partKey,
+                    child: buildAuthorization(const AIToolAuthorizationIdle()),
+                  ),
           );
           continue;
         }
@@ -155,7 +168,7 @@ class AIMessagePartsView extends StatelessWidget {
       }
     }
 
-    if (children.isEmpty) return hidden;
+    if (children.isEmpty) return const SizedBox.shrink();
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
