@@ -55,7 +55,7 @@ type Connector struct {
 	RedirectURI string                      `json:"redirect_uri,omitempty" readOnly:"true" format:"uri" doc:"The redirect URI an OAuth client registered for this connector has to list: where every consent of this deployment sends the browser back to, ROUTER_PUBLIC_URL followed by /v1/agents/connectors/oauth/callback. Only on a connector that connects with oauth2_code, and absent when ROUTER_PUBLIC_URL is not set, since no consent can start then."`
 	Channel     bool                        `json:"channel" readOnly:"true" doc:"The connector is an inbound channel: its manifest reads messages a provider delivers to the router, which agents answer. A block that reads only signals, such as Slack with a user token, is not one. A dashboard warns on it before a delete that would end those replies."`
 	Sandbox     *ConnectorSandbox           `json:"sandbox,omitempty" readOnly:"true" doc:"How code in an agent's sandbox calls the provider's API with a connection's credential without holding it. Absent when the connector offers no such access."`
-	ProviderApp *ConnectorProviderAppFields `json:"provider_app,omitempty" readOnly:"true" doc:"The customer's own provider app the channel's events are verified with: its id and signing secret go on the connector's OAuth client record (provider_app_id and signing_secret), and the provider delivers to the app's events URL. Absent when the connector is no channel or its channel is verified with the operator's secret, as Slack's is."`
+	ProviderApp *ConnectorProviderAppFields `json:"provider_app,omitempty" readOnly:"true" doc:"The customer's own provider app, which signs this channel's events. Put its id and signing secret on the connector's OAuth client as provider_app_id and signing_secret, then point the provider at events_url_prefix followed by the id. Absent when the connector is not a channel, or when its events are signed with the operator's secret, as Slack's are."`
 	SyncHash    string                      `json:"sync_hash,omitempty" readOnly:"true" doc:"The fingerprint of the file the CLI last synced onto this connector. Absent on a built-in, and on a connector that was never synced or was written since by anything that is not a sync."`
 	CreatedAt   time.Time                   `json:"created_at" readOnly:"true" doc:"When this revision was stored."`
 }
@@ -99,16 +99,15 @@ func (*ConnectorSandbox) TransformSchema(_ huma.Registry, schema *huma.Schema) *
 	return schema
 }
 
-// ConnectorProviderAppFields is what a dashboard shows beside the provider app's two fields:
-// where the provider is to deliver, and how the manifest names the fields.
+// ConnectorProviderAppFields is what a dashboard shows beside the provider app's id and secret
+// fields: the events URL and the names of the fields.
 //
-// The events URL is given as a prefix rather than a template with a {provider_app_id}
-// placeholder: a client appends the id the person typed and needs no template grammar. The id
-// is one path segment of RFC 3986 unreserved characters (ConnectorOAuthClientRequest's
-// pattern), so it is appended as it is, with no escaping.
+// The events URL is a prefix and not a template with a {provider_app_id} placeholder, so a
+// client appends the id the person typed. The id needs no escaping, since it is one path
+// segment of RFC 3986 unreserved characters (the pattern of ConnectorOAuthClientRequest).
 type ConnectorProviderAppFields struct {
-	EventsURLPrefix   string `json:"events_url_prefix,omitempty" format:"uri" doc:"The app's events URL without the app's id at its end: ROUTER_PUBLIC_URL followed by /v1/connectors/events/{id}/. Followed by the provider_app_id, it is the URL the provider app delivers its events to, such as a Meta app's WhatsApp webhook Callback URL. Absent when ROUTER_PUBLIC_URL is not set."`
-	VerifyToken       bool   `json:"verify_token" doc:"The provider checks the events URL with a verify token before it delivers, as Meta does for a webhook: the token is the provider_app_id."`
+	EventsURLPrefix   string `json:"events_url_prefix,omitempty" format:"uri" doc:"The URL your provider app delivers events to, without the app's id: ROUTER_PUBLIC_URL followed by /v1/connectors/events/{id}/, where {id} is the connector id. Add your provider_app_id at the end. For a Meta app this is the webhook Callback URL. Absent when ROUTER_PUBLIC_URL is not set."`
+	VerifyToken       bool   `json:"verify_token" doc:"True when the provider checks the events URL with a verify token before it delivers events, as Meta does for a webhook. Enter your provider_app_id as the token."`
 	IDLabel           string `json:"id_label,omitempty" doc:"How the provider names the app's id, such as Meta App ID. Absent when the manifest says nothing."`
 	IDDescription     string `json:"id_description,omitempty" doc:"Where a person finds the app's id at the provider. Absent when the manifest says nothing."`
 	SecretLabel       string `json:"secret_label,omitempty" doc:"How the provider names the secret it signs the app's events with, such as Meta App Secret. Absent when the manifest says nothing."`
@@ -637,8 +636,8 @@ func toConnector(definition store.ConnectorDefinition, publicURL string) Connect
 			IDLabel:     text.IDLabel, IDDescription: text.IDDescription,
 			SecretLabel: text.SecretLabel, SecretDescription: text.SecretDescription,
 		}
-		if public := strings.TrimRight(publicURL, "/"); public != "" {
-			providerApp.EventsURLPrefix = public + providerAppEventsPath + definition.ID + "/"
+		if strings.TrimRight(publicURL, "/") != "" {
+			providerApp.EventsURLPrefix = providerAppEventsURLPrefix(publicURL, definition.ID)
 		}
 	}
 	return Connector{
