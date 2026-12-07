@@ -344,7 +344,7 @@ func (s *StoredSuite) TestTheGatewayMintsNoTokenThatSaysARole() {
 	bound, err := clients.For(s.ctx, s.customer)
 	s.Require().NoError(err)
 
-	_, _, err = clients.MintUserTokenAs(s.ctx, bound, "", "guest-1", "guest", time.Hour)
+	_, _, err = clients.MintUserTokenAs(s.ctx, bound, "", "guest-1", "guest", "", time.Hour)
 
 	s.ErrorIs(err, ErrCannotMint)
 }

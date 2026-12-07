@@ -325,10 +325,16 @@ func (s *Server) updateGuestProfile(ctx context.Context, bound streamapp.Bound, 
 }
 
 // mintGuestToken mints a guest's Stream token, saying role when it is not empty, and says when
-// it stops working.
+// it stops working. The token says the kind the router reads it as: a guest by role is a guest,
+// and one the router minted with no role is kept as an account's and known for a guest by its row
+// (guestUser), so its sessions stay where they were kept before the token said a kind.
 func (s *Server) mintGuestToken(ctx context.Context, bound streamapp.Bound, userID, role string) (string, time.Time, error) {
 	expiresAt := time.Now().UTC().Add(guestTokenValidity)
-	token, _, err := s.stream.MintUserTokenAs(ctx, bound, requestKeyFrom(ctx), userID, role, guestTokenValidity)
+	kind := auth.KindAuthenticated
+	if role != "" {
+		kind = auth.KindGuest
+	}
+	token, _, err := s.stream.MintUserTokenAs(ctx, bound, requestKeyFrom(ctx), userID, role, string(kind), guestTokenValidity)
 	if err != nil {
 		return "", time.Time{}, stack.Wrap(err)
 	}
