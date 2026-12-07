@@ -77,6 +77,19 @@ public struct AIUIRendererPair<First: AIUIRendererList, Second: AIUIRendererList
     }
 }
 
+/// No renderers, for a conversation without generated UI: every reply shows its text.
+@available(iOS 15.0, macOS 12.0, *)
+@MainActor
+public struct NoAIUIRenderers: AIUIRendererList {
+    public var all: [any AIUIRenderer] {
+        []
+    }
+
+    public func view(for document: MessagePart.UI, messageID: String, in context: AIUIRenderingContext) -> Never? {
+        nil
+    }
+}
+
 /// Puts the renderers of a conversation's formats together, the first one listed asked first.
 ///
 /// ```swift

@@ -5,7 +5,7 @@
 import StreamCore
 import SwiftUI
 
-// What a row of an ``AIConversationView`` of `AIMessage`s shows, made by its view factory: a
+// What a row of an ``AIConversationView`` shows, made by its view factory: a
 // person's message, or a reply and the actions under it. A reply with generated UI shows it, in
 // its type, after its steps in place of its text.
 @available(iOS 15.0, macOS 12.0, *)
@@ -14,7 +14,7 @@ struct AIConversationRow<Factory: AIConversationViewFactory, Generated: View>: V
     let factory: Factory
     // The conversation the list shows, which answers tool calls' questions and offers what the
     // person can do with the message.
-    let state: AgentSessionState?
+    let state: AgentSessionState
     let actions: AIConversationActions
     let generated: Generated?
 
@@ -87,7 +87,7 @@ struct AIConversationRow<Factory: AIConversationViewFactory, Generated: View>: V
     // What the person can do with a finished reply: rate it, and ask the latest one's question
     // again, which the agent answers after it: the router writes no reply in place of another.
     private func replyActions(for reply: AIMessage) -> AIReplyActions? {
-        guard let state, !actions.isEmpty else { return nil }
+        guard !actions.isEmpty else { return nil }
         var onRegenerate: (@MainActor () -> Void)?
         if actions.contains(.regenerate), entry.isLatestReply, !state.status.isBusy,
             let question = state.messages.last(where: { $0.role == .user })

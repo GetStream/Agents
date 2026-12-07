@@ -12,16 +12,14 @@ struct AIConversationAbove: Hashable {
     var loadsOlder: Bool
 }
 
-// The scrolling of an AIConversationView, which does not depend on the type of its messages:
-// it brings a message the person sent to the top, keeps what is in view in place as older
-// messages arrive above it, opens a conversation at its end, and offers a button back to the end.
+// The scrolling of an AIConversationView: it brings a message the person sent to the top, keeps
+// what is in view in place as older messages arrive above it, opens a conversation at its end,
+// and offers a button back to the end.
 @available(iOS 15.0, macOS 12.0, *)
 struct AIConversationScrollView<Content: View>: View {
     var turnIDs: [AnyHashable]
     var above: AIConversationAbove
     var positions: AITurnPositions
-    // Scrolls to a turn, by the id of its own type that the list knows it by.
-    var scrollTo: (AnyHashable, UnitPoint, ScrollViewProxy) -> Void
     // The turns, or what shows while there are none, in a list that tall.
     var content: (CGFloat) -> Content
 
@@ -71,7 +69,7 @@ struct AIConversationScrollView<Content: View>: View {
                         ScrollToLatestButton {
                             guard let last = turnIDs.last else { return }
                             withAnimation(animation) {
-                                scrollTo(last, .bottom, proxy)
+                                proxy.scrollTo(last, anchor: .bottom)
                             }
                         }
                         .padding(.bottom, layout.spacingXs)
@@ -97,7 +95,7 @@ struct AIConversationScrollView<Content: View>: View {
                     }
                     let anchor = held.anchor(in: height)
                     DispatchQueue.main.async {
-                        scrollTo(held.id, anchor, proxy)
+                        proxy.scrollTo(held.id, anchor: anchor)
                         positions.release()
                     }
                 })
@@ -109,7 +107,7 @@ struct AIConversationScrollView<Content: View>: View {
                         switch scroll {
                         case let .toTop(turnID):
                             withAnimation(animation) {
-                                scrollTo(turnID, .top, proxy)
+                                proxy.scrollTo(turnID, anchor: .top)
                             }
                         case .toEnd:
                             if let last = turnIDs.last {
@@ -127,9 +125,9 @@ struct AIConversationScrollView<Content: View>: View {
     // Shows the end of the latest turn. The turns above it may have only estimated heights until
     // it is laid out, which leaves it short of the end, so it scrolls there again once they are.
     private func scrollToEnd(at last: AnyHashable, with proxy: ScrollViewProxy) {
-        scrollTo(last, .bottom, proxy)
+        proxy.scrollTo(last, anchor: .bottom)
         DispatchQueue.main.async {
-            scrollTo(last, .bottom, proxy)
+            proxy.scrollTo(last, anchor: .bottom)
         }
     }
 }

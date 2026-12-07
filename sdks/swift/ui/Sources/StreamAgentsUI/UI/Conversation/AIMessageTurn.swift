@@ -7,20 +7,20 @@ import Foundation
 // A message the person sent, and the replies after it. Messages before the person's first
 // one, such as a greeting, make a turn of their own.
 @available(iOS 15.0, macOS 12.0, *)
-struct AIMessageTurn<Message: Identifiable>: Identifiable {
-    var messages: [Message]
+struct AIMessageTurn: Identifiable {
+    var entries: [AIConversationEntry]
 
-    var id: Message.ID {
-        messages[0].id
+    var id: AnyHashable {
+        entries[0].id
     }
 
-    static func turns(of messages: [Message], isSentByCurrentUser: (Message) -> Bool) -> [AIMessageTurn] {
+    static func turns(of entries: [AIConversationEntry]) -> [AIMessageTurn] {
         var turns: [AIMessageTurn] = []
-        for message in messages {
-            if turns.isEmpty || isSentByCurrentUser(message) {
-                turns.append(AIMessageTurn(messages: [message]))
+        for entry in entries {
+            if turns.isEmpty || entry.isFromUser {
+                turns.append(AIMessageTurn(entries: [entry]))
             } else {
-                turns[turns.count - 1].messages.append(message)
+                turns[turns.count - 1].entries.append(entry)
             }
         }
         return turns

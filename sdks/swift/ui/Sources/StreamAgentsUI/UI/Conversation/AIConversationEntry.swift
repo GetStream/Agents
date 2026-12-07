@@ -4,12 +4,11 @@
 
 import Foundation
 
-/// A row of an ``AIConversationView`` of an `AgentSessionState`: a message, or one the person
-/// sent that is on its way.
+// A row of an AIConversationView: a message, or one the person sent that is on its way.
 @available(iOS 15.0, macOS 12.0, *)
-public final class AIConversationEntry: Identifiable {
-    /// The message's id, or, for the copy of a message that was on its way, that message's.
-    public let id: AnyHashable
+final class AIConversationEntry: Identifiable {
+    // The message's id, or, for the copy of a message that was on its way, that message's.
+    let id: AnyHashable
     // The message, or nil for a message the person sent that is on its way.
     let message: AIMessage?
     // The message the person sent that is on its way, until its copy arrives.
