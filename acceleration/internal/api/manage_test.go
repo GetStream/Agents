@@ -15,6 +15,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -344,8 +345,12 @@ func (s *ManageSuite) TestAnUpsertDropsTheCachedTierAndTheCachedOrganizationOfAn
 	}
 	s.Require().Equal(http.StatusOK, s.staff.do(http.MethodPut, "/v1/manage/apps/"+appID,
 		UpsertAppRequest{OrganizationID: first, Name: "Prod App"}, nil))
+	// Admitting the app's work keeps its decision, with the organization it was read under.
+	_, err := s.enforcer.Admit(ctx, routing.Owner{CustomerID: appID})
+	s.Require().NoError(err)
 	admitted, err := s.enforcer.Attribute(ctx, appID)
 	s.Require().NoError(err)
+	s.Require().Equal(first, admitted.OrganizationID)
 	s.Require().Equal("tier-first", admitted.OrganizationTier)
 
 	s.Require().Equal(http.StatusOK, s.staff.do(http.MethodPut, "/v1/manage/organizations/"+first,
@@ -354,6 +359,10 @@ func (s *ManageSuite) TestAnUpsertDropsTheCachedTierAndTheCachedOrganizationOfAn
 	s.Require().NoError(err)
 	s.Equal("tier-changed", admitted.OrganizationTier, "the organization's upsert drops its cached tier")
 
+	// The organization's upsert cleared every decision, so the app's is kept again.
+	_, err = s.enforcer.Admit(ctx, routing.Owner{CustomerID: appID})
+	s.Require().NoError(err)
+	s.Require().Equal(first, s.attributedTo(appID))
 	s.Require().Equal(http.StatusOK, s.staff.do(http.MethodPut, "/v1/manage/apps/"+appID,
 		UpsertAppRequest{OrganizationID: second, Name: "Prod App"}, nil))
 	admitted, err = s.enforcer.Attribute(ctx, appID)
@@ -386,4 +395,11 @@ func (s *ManageSuite) TestARefusedActorLeavesNothingAudited() {
 
 	_, err := s.store.Organizations.Get(context.Background(), orgID)
 	s.ErrorIs(err, store.ErrNoOrganization)
+}
+
+// attributedTo is the organization the enforcer says an app's work is billed to.
+func (s *ManageSuite) attributedTo(appID string) string {
+	admitted, err := s.enforcer.Attribute(context.Background(), appID)
+	s.Require().NoError(err)
+	return admitted.OrganizationID
 }
