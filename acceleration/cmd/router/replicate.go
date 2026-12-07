@@ -29,8 +29,6 @@ const replicateUsage = `usage: router replicate --from <url> --api-key <key> --a
   --api-key     a server-side key there, vak_live_...
   --api-secret  its secret, vas_live_...
   --as          the app id the rows land under here. Defaults to the one they had
-  --source-auth jwt for a router behind the Stream gateway (the default), server for one
-                reached directly
   --poll        how often to ask for changes once the copy is done
   --once        stop as soon as there is nothing left to catch up on
   --full        copy everything again, over what was done here since the last run. A run for
@@ -479,9 +477,7 @@ type deployment struct {
 	url    string
 	key    string
 	secret string
-	// authType is the Stream-Auth-Type sent with the server token: AuthTypeJWT or AuthTypeServer.
-	authType string
-	client   *http.Client
+	client *http.Client
 }
 
 // get asks the source for something, as the backend it is.
