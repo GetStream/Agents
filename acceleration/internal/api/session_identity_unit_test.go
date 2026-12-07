@@ -113,7 +113,7 @@ func TestABackendActingForAReservedUserIdIsRefusedBeforeAWrongField(t *testing.T
 
 	failure := refusedAlike(t, actingFor("!anon"), `{"return_url":"ftp://example.com"}`)
 
-	require.Equal(t, "the user acted for (X-Stream-User-Id or ?user_id=) may not start with !: Stream keeps those user ids for itself",
+	require.Equal(t, "the user acted for (user_id claim) may not start with !: Stream keeps those user ids for itself",
 		failure.Message)
 }
 
