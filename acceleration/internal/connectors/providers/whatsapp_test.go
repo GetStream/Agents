@@ -327,6 +327,8 @@ func (s *WhatsAppSuite) TestTheSetupStepsNameTheFieldsTheyMean() {
 	s.Contains(steps[1].Description, "Add provider app")
 	s.Contains(steps[1].Description, "Verify token fields")
 	s.Contains(steps[1].Description, "The Verify token is the App ID")
+	s.Contains(steps[1].Description, "In the same dialog")
+	s.Contains(steps[1].Description, "once you have entered the App ID")
 	s.Contains(steps[5].Description, "Choose Connect on this page")
 	s.Contains(steps[5].Description, "Connect WhatsApp dialog")
 	s.Contains(steps[5].Description, "owner is fixed to App")
