@@ -656,7 +656,7 @@ func (s *AgentSuite) TestIdleAPIInterruptAndIdleVoiceLossDoNotEmitBogusInterrupt
 	})
 }
 
-func (s *AgentSuite) TestCancelledCancelsPolicyToolRecordsCancellationNotFailure() {
+func (s *AgentSuite) TestCancelledCancelsPolicyToolUnblocksQueuedCallerTurn() {
 	s.ownsTools("")
 	s.toolPolicy = func(string) ToolPolicy { return ToolPolicy{Cancels: true} }
 	s.join(true)
@@ -673,9 +673,15 @@ func (s *AgentSuite) TestCancelledCancelsPolicyToolRecordsCancellationNotFailure
 		s.FailNow("tool did not start")
 	}
 
-	s.flow.then = []string{`{"disposition":"wait","floor":"stop"}`}
+	// Interrupting with a new request cancels the Cancels-policy tool and queues the new turn
+	// while the tool call is still open; once the cancelled tool settles, respondQueued must
+	// dispatch the queued caller turn.
+	s.model.mu.Lock()
+	s.model.reply = []string{"Checking your refund instead."}
+	s.model.mu.Unlock()
+	s.flow.then = []string{`{"disposition":"respond","floor":"stop"}`}
 	s.replyWentOut()
-	s.mutters(alice, "hold on")
+	s.says(alice, "actually check my refund")
 	select {
 	case <-runner.stopped:
 	case <-time.After(settleFor):
@@ -683,14 +689,9 @@ func (s *AgentSuite) TestCancelledCancelsPolicyToolRecordsCancellationNotFailure
 	}
 	s.eventually(func() bool {
 		return slices.ContainsFunc(s.history(), func(m llm.Message) bool {
-			return m.Role == llm.ToolResult && strings.Contains(m.Content, "Cancelled")
+			return m.Role == llm.Assistant && strings.Contains(m.Content, "Checking your refund instead.")
 		})
-	}, "cancelled tool never recorded cancellation result")
-	for _, m := range s.history() {
-		if m.Role == llm.ToolResult {
-			s.False(strings.HasPrefix(m.Content, didNotWork), "cancelled tool must not tell the LLM the tool failed")
-		}
-	}
+	}, "queued caller turn was never answered after cancelled tool settled")
 }
 
 func (s *AgentSuite) TestDepartedParticipantExpiresOwnApprovalAndPreservesOtherSpeakerChorusState() {
