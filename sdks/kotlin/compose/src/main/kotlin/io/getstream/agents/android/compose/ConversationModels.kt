@@ -159,9 +159,16 @@ public data class ToolCall(
     }
 }
 
-/** Ordered structured part of an assistant [AIMessage] (reasoning round or tool call). */
+/** Ordered structured part of an [AIMessage]. */
 @Immutable
 public sealed interface MessagePart {
+    /** Prose or Markdown text segment of an [AIMessage]. */
+    @Immutable
+    public data class Text(
+        public val text: String,
+    ) : MessagePart
+
+    /** Model reasoning or thinking round. */
     @Immutable
     public data class Reasoning(
         public val id: String,
@@ -170,9 +177,28 @@ public sealed interface MessagePart {
         public val durationMs: Long? = null,
     ) : MessagePart
 
+    /** Running, waiting, or completed tool invocation. */
     @Immutable
     public data class Tool(
         public val call: ToolCall,
+    ) : MessagePart
+
+    /** Interactive Generative UI payload (such as `openui` or `a2ui`) streamed with a reply. */
+    @Immutable
+    public data class UI(
+        public val format: String,
+        public val content: String,
+        public val isStreaming: Boolean = false,
+        public val version: String? = null,
+    ) : MessagePart
+
+    /** Verified search or knowledge source cited by a reply. */
+    @Immutable
+    public data class Source(
+        public val id: String,
+        public val title: String,
+        public val url: String,
+        public val citation: String? = null,
     ) : MessagePart
 }
 
@@ -181,7 +207,7 @@ public sealed interface MessagePart {
 public data class AIMessage(
     public val id: String,
     public val role: MessageRole,
-    public val text: String,
+    public val text: String = "",
     public val isGenerating: Boolean = false,
     public val parts: List<MessagePart> = emptyList(),
     public val attachments: List<MessageAttachment> = emptyList(),

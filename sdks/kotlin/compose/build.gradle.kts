@@ -108,4 +108,6 @@ dependencies {
     testImplementation(libs.kotlin.test)
     testImplementation(libs.org.json)
     testImplementation(libs.coroutines.test)
+    testImplementation(libs.ktor.server.cio)
+    testImplementation(libs.ktor.server.websockets)
 }
