@@ -3,10 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:stream_agents/stream_agents.dart';
 import 'package:stream_chat/stream_chat.dart' as stream;
-import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
 
-/// Mirrors the text-only Quickstart in `stream_agents/README.md` using only the public
-/// `package:stream_agents/stream_agents.dart` entrypoint so README drift fails CI.
 class _QuickstartApp extends StatelessWidget {
   const _QuickstartApp({required this.session});
 
@@ -16,7 +13,7 @@ class _QuickstartApp extends StatelessWidget {
   Widget build(BuildContext context) => MaterialApp(
     home: Scaffold(
       appBar: AppBar(title: const Text('Support')),
-      body: AgentChatView(
+      body: AIChatView(
         controller: session,
         starters: const ['Where is order A-1042?', 'I need a refund'],
       ),
@@ -27,7 +24,7 @@ class _QuickstartApp extends StatelessWidget {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  testWidgets('text-only quickstart renders AgentChatView and disposes cleanly', (tester) async {
+  testWidgets('text-only quickstart renders AIChatView and disposes cleanly', (tester) async {
     StreamAgentsFlutter.ensureInitialized();
 
     final agents = StreamAgents(
@@ -41,12 +38,11 @@ void main() {
     await tester.pump();
 
     expect(tester.takeException(), isNull);
-    expect(find.byType(AgentChatView), findsOneWidget);
+    expect(find.byType(AIChatView), findsOneWidget);
     expect(find.text('Where is order A-1042?'), findsOneWidget);
     expect(find.text('I need a refund'), findsOneWidget);
     expect(find.byTooltip('Start voice'), findsNothing);
 
-    // Unmount and dispose cleanly without leaking listeners or timers.
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
     await session.close();
@@ -56,10 +52,11 @@ void main() {
   });
 
   testWidgets(
-    'AgentChatView and AgentMessageList render cited sources, allow assistantMessage overrides, '
-    'and round-trip voiceRecording attachments into AgentAudioNote',
+    'AIChatView and AIConversationView render cited sources, audio note bubbles, and custom '
+    'assistantMessage overrides',
     (tester) async {
-      final citedReply = AgentMessage.fromMessage(
+      // ignore: invalid_use_of_internal_member
+      final citedReply = AIMessage.fromMessage(
         stream.Message(
           id: 'm-cited',
           text: 'Here is what I found.',
@@ -92,7 +89,8 @@ void main() {
         ),
         LiveReasoning(),
       );
-      final plainReply = AgentMessage.fromMessage(
+      // ignore: invalid_use_of_internal_member
+      final plainReply = AIMessage.fromMessage(
         stream.Message(
           id: 'm-plain',
           text: 'No citations here.',
@@ -101,7 +99,7 @@ void main() {
         LiveReasoning(),
       );
 
-      final parsedNote = AgentAudioNote.tryFromAttachment(citedReply.attachments.single);
+      final parsedNote = AIAudioNote.tryFromAttachment(citedReply.attachments.single);
       expect(parsedNote?.duration, const Duration(seconds: 5));
       expect(parsedNote?.waveform, const [0.3, 0.7, 0.5]);
 
@@ -114,32 +112,32 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
-            body: AgentChatView(controller: controller, onTapLink: captureLink),
+            body: AIChatView(controller: controller, onTapLink: captureLink),
           ),
         ),
       );
       await tester.pump();
 
-      expect(find.byType(AIUnsupportedPartView), findsNothing);
-      // Only the cited reply renders AgentSourcesRow; plain replies render none.
-      expect(find.byType(AgentSourcesRow), findsOneWidget);
+      // Audio attachment auto-renders AIAudioNoteBubble!
+      expect(find.byType(AIAudioNoteBubble), findsOneWidget);
+      // Only the cited reply renders AISourcesRow.
+      expect(find.byType(AISourcesRow), findsOneWidget);
       await tester.tap(find.text('Stream Agents'));
       await tester.tap(find.text('Flutter Docs'));
       await tester.pump();
       expect(opened, ['https://getstream.io/agents', 'https://docs.flutter.dev']);
 
-      // Standalone AgentMessageList renders sources identically and honors custom assistantMessage
-      // componentBuilders overrides without double-wrapping.
+      // Standalone AIConversationView renders sources and respects assistantMessageBuilder.
       opened.clear();
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
-            body: AgentMessageList(controller: controller, onTapLink: captureLink),
+            body: AIConversationView(controller: controller, onTapLink: captureLink),
           ),
         ),
       );
       await tester.pump();
-      expect(find.byType(AgentSourcesRow), findsOneWidget);
+      expect(find.byType(AISourcesRow), findsOneWidget);
       await tester.tap(find.text('Flutter Docs'));
       await tester.pump();
       expect(opened, ['https://docs.flutter.dev']);
@@ -147,18 +145,16 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
-            body: AgentMessageList(
+            body: AIConversationView(
               controller: controller,
-              componentBuilders: streamAIComponentBuilders(
-                assistantMessage: (_, props) => Text('Custom:${props.message.id}'),
-              ),
+              assistantMessageBuilder: (_, message, _) => Text('Custom:${message.id}'),
             ),
           ),
         ),
       );
       await tester.pump();
       expect(find.text('Custom:m-cited'), findsOneWidget);
-      expect(find.byType(AgentSourcesRow), findsNothing);
+      expect(find.byType(AISourcesRow), findsNothing);
 
       await tester.pumpWidget(const SizedBox.shrink());
       controller.dispose();

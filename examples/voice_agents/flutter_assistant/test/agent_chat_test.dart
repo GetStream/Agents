@@ -6,7 +6,7 @@ import 'package:flutter_assistant/device_tools.dart';
 import 'package:flutter_assistant/trip_components.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:stream_agents_voice/stream_agents_voice.dart';
-import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
+import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart' as genui_ai;
 
 import 'support/fake_router.dart';
 import 'support/fake_sessions.dart';
@@ -28,11 +28,7 @@ void main() {
 
     test('requestOptionsFor maps Think harder to reasoningEffort high', () {
       final option = ChatOption(id: AgentChat.thinkHarder, text: 'Think harder');
-      final request = AIConversationRequest<AgentMessage>(
-        kind: AIConversationRequestKind.message,
-        text: 'Plan a trip',
-        chatOption: option,
-      );
+      final request = AIRequestContext(text: 'Plan a trip', chatOption: option);
 
       expect(AgentChat.requestOptionsFor(request).reasoningEffort, 'high');
     });
@@ -170,9 +166,9 @@ void main() {
         await until(() => sessions.routes.contains(tools));
 
         final sent = chat.ui.send(
-          AIUIAction(
+          genui_ai.AIUIAction(
             messageId: 'm1',
-            format: AIUIFormat.openUI,
+            format: genui_ai.AIUIFormat.openUI,
             name: 'select_table',
             label: 'Reserve table T4',
             payload: const {'id': 'T4'},
@@ -219,9 +215,9 @@ void main() {
           await until(() => sessions.routes.contains(removal));
           chat.offer('m2', [(id: 'K3', zone: 'Garden', seats: 4, available: true)]);
           final sent = chat.ui.send(
-            AIUIAction(
+            genui_ai.AIUIAction(
               messageId: 'm2',
-              format: AIUIFormat.openUI,
+              format: genui_ai.AIUIFormat.openUI,
               name: 'select_table',
               label: 'Reserve table K3',
               payload: const {'id': 'K3'},
@@ -265,7 +261,7 @@ void main() {
           ..add(jsonEncode({'type': 'responded', 'turn_id': 'm1', 'text': 'Terrace tonight'}))
           ..add(jsonEncode({'type': 'heard', 'text': 'Question 2'}))
           ..add(jsonEncode({'type': 'responded', 'turn_id': 'm2', 'text': 'Terrace again'}));
-        await until(() => chat.conversation.messages.any((m) => m.id == 'm2'));
+        await until(() => chat.messages.value.any((m) => m.id == 'm2'));
         chat
           // An opened conversation builds its newest replies first.
           ..offer('m2', terrace)

@@ -5,19 +5,17 @@ import 'dart:io' show Platform;
 import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:stream_agents_voice/stream_agents_voice.dart';
-import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
-import 'package:stream_core_flutter/core.dart';
 
 import 'demo.dart';
 
-/// A spoken conversation powered by [AIVoiceController] and [AgentVoiceView].
+/// A spoken conversation powered by [AIVoiceController] and [AIVoiceView].
 ///
-/// Tapping talk starts a voice session and joins it over Stream Video. [AgentVoiceView] drives
+/// Tapping talk starts a voice session and joins it over Stream Video. [AIVoiceView] drives
 /// the visualizer, status label, live closed captions, and inline tool approval cards.
 class VoiceView extends StatefulWidget {
   const VoiceView({super.key, required this.style, this.voice});
 
-  final AgentVoiceStyle style;
+  final AIVoiceStyle style;
   final AIVoiceController? voice;
 
   @override
@@ -48,9 +46,13 @@ class _VoiceViewState extends State<VoiceView> {
     if (_permissionFailure != null) {
       setState(() => _permissionFailure = null);
     }
-    if (Platform.isAndroid && !await Permission.microphone.request().isGranted) {
+    if (Platform.isAndroid &&
+        !await Permission.microphone.request().isGranted) {
       if (mounted) {
-        setState(() => _permissionFailure = 'Talking to the agent needs the microphone.');
+        setState(
+          () =>
+              _permissionFailure = 'Talking to the agent needs the microphone.',
+        );
       }
       return;
     }
@@ -59,7 +61,8 @@ class _VoiceViewState extends State<VoiceView> {
 
   @override
   Widget build(BuildContext context) {
-    return AgentVoiceView(
+    final theme = Theme.of(context);
+    return AIVoiceView(
       voice: _voice,
       style: widget.style,
       showCameraPreview: false,
@@ -67,8 +70,8 @@ class _VoiceViewState extends State<VoiceView> {
       errorBuilder: (context, error, _) => Text(
         error.message,
         textAlign: TextAlign.center,
-        style: context.streamTextTheme.captionDefault.copyWith(
-          color: context.streamColorScheme.accentError,
+        style: theme.textTheme.bodySmall?.copyWith(
+          color: theme.colorScheme.error,
         ),
       ),
       controlsBuilder: (context, snapshot) => _VoiceControls(
@@ -96,7 +99,8 @@ class _VoiceControls extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final icons = context.streamIcons;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
     final active = snapshot.isStarting || snapshot.isJoined;
     if (!active) {
       return Column(
@@ -107,15 +111,12 @@ class _VoiceControls extends StatelessWidget {
             Text(
               failure,
               textAlign: TextAlign.center,
-              style: context.streamTextTheme.captionDefault.copyWith(
-                color: context.streamColorScheme.accentError,
-              ),
+              style: theme.textTheme.bodySmall?.copyWith(color: colors.error),
             ),
-          StreamButton(
-            size: .large,
+          FilledButton.icon(
             onPressed: onStart,
-            iconLeft: Icon(icons.phoneFill),
-            child: const Text('Talk to the agent'),
+            icon: const Icon(Icons.phone_rounded),
+            label: const Text('Talk to the agent'),
           ),
         ],
       );
@@ -125,20 +126,26 @@ class _VoiceControls extends StatelessWidget {
       mainAxisAlignment: MainAxisAlignment.center,
       spacing: 24,
       children: [
-        StreamButton.icon(
-          style: .secondary,
-          size: .large,
+        IconButton.filledTonal(
+          iconSize: 28,
           isSelected: snapshot.isMuted,
           tooltip: snapshot.isMuted ? 'Unmute' : 'Mute',
-          onPressed: snapshot.isJoined ? () => unawaited(voice.toggleMute()) : null,
-          icon: Icon(snapshot.isMuted ? icons.voiceOffFill : icons.voiceFill),
+          onPressed: snapshot.isJoined
+              ? () => unawaited(voice.toggleMute())
+              : null,
+          icon: Icon(
+            snapshot.isMuted ? Icons.mic_off_rounded : Icons.mic_rounded,
+          ),
         ),
-        StreamButton.icon(
-          style: .destructive,
-          size: .large,
+        IconButton.filled(
+          iconSize: 28,
+          style: IconButton.styleFrom(
+            backgroundColor: colors.error,
+            foregroundColor: colors.onError,
+          ),
           tooltip: 'Hang up',
           onPressed: () => unawaited(voice.end()),
-          icon: Icon(icons.phoneDownFill),
+          icon: const Icon(Icons.call_end_rounded),
         ),
       ],
     );
@@ -147,34 +154,38 @@ class _VoiceControls extends StatelessWidget {
 
 /// The orb and the wave, each moving as it would on a call, to pick how the agent is shown.
 class VoiceStyleSheet extends StatelessWidget {
-  const VoiceStyleSheet({super.key, required this.style, required this.onChanged});
+  const VoiceStyleSheet({
+    super.key,
+    required this.style,
+    required this.onChanged,
+  });
 
-  final AgentVoiceStyle style;
-  final ValueChanged<AgentVoiceStyle> onChanged;
+  final AIVoiceStyle style;
+  final ValueChanged<AIVoiceStyle> onChanged;
 
-  static String _label(AgentVoiceStyle option) => switch (option) {
-    AgentVoiceStyle.orb => 'Orb',
-    AgentVoiceStyle.wave => 'Wave',
+  static String _label(AIVoiceStyle option) => switch (option) {
+    AIVoiceStyle.orb => 'Orb',
+    AIVoiceStyle.wave => 'Wave',
   };
 
   @override
   Widget build(BuildContext context) {
-    final colors = context.streamColorScheme;
-    final text = context.streamTextTheme;
-    final spacing = context.streamSpacing;
-    final radius = BorderRadius.all(context.streamRadius.lg);
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final radius = BorderRadius.circular(16);
     return SafeArea(
       top: false,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          StreamSheetHeader(title: const Text('Voice style')),
-          Padding(
-            padding: EdgeInsets.fromLTRB(spacing.md, 0, spacing.md, spacing.md),
-            child: Row(
-              spacing: spacing.md,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          spacing: 16,
+          children: [
+            Text('Voice style', style: theme.textTheme.titleMedium),
+            Row(
+              spacing: 16,
               children: [
-                for (final option in AgentVoiceStyle.values)
+                for (final option in AIVoiceStyle.values)
                   Expanded(
                     child: Semantics(
                       selected: option == style,
@@ -183,24 +194,26 @@ class VoiceStyleSheet extends StatelessWidget {
                         borderRadius: radius,
                         onTap: () => onChanged(option),
                         child: Container(
-                          padding: EdgeInsets.all(spacing.sm),
+                          padding: const EdgeInsets.all(10),
                           decoration: BoxDecoration(
                             borderRadius: radius,
                             border: Border.all(
-                              color: option == style ? colors.accentPrimary : colors.borderDefault,
+                              color: option == style
+                                  ? colors.primary
+                                  : colors.outlineVariant,
                               width: option == style ? 2 : 1,
                             ),
                           ),
                           child: Column(
-                            spacing: spacing.xs,
+                            spacing: 8,
                             children: [
                               AspectRatio(
                                 aspectRatio: 1,
                                 child: switch (option) {
-                                  AgentVoiceStyle.orb => const AIVoiceGlowView(
+                                  AIVoiceStyle.orb => const AIVoiceGlowView(
                                     state: AIVoiceAgentState.speaking,
                                   ),
-                                  AgentVoiceStyle.wave => const AIVoiceWaveView(
+                                  AIVoiceStyle.wave => const AIVoiceWaveView(
                                     state: AIVoiceAgentState.speaking,
                                   ),
                                 },
@@ -211,13 +224,15 @@ class VoiceStyleSheet extends StatelessWidget {
                                 children: [
                                   if (option == style)
                                     Icon(
-                                      context.streamIcons.checkmark,
+                                      Icons.check_rounded,
                                       size: 18,
-                                      color: colors.accentPrimary,
+                                      color: colors.primary,
                                     ),
                                   Text(
                                     _label(option),
-                                    style: text.bodyEmphasis.copyWith(color: colors.textPrimary),
+                                    style: theme.textTheme.labelLarge?.copyWith(
+                                      color: colors.onSurface,
+                                    ),
                                   ),
                                 ],
                               ),
@@ -229,8 +244,8 @@ class VoiceStyleSheet extends StatelessWidget {
                   ),
               ],
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

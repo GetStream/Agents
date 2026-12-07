@@ -1,17 +1,13 @@
-// Sibling Flutter package bridging internal UI helpers in stream_agents.
-// ignore_for_file: invalid_use_of_internal_member
-
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/widget_previews.dart';
-import 'package:stream_agents/internal.dart';
 import 'package:stream_agents/stream_agents.dart';
 import 'package:stream_agents_voice/src/rtc/rtc.dart';
 import 'package:stream_agents_voice/src/state/state.dart';
-import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
 
-import 'agent_caption_view.dart';
-import 'agent_voice_view.dart';
+import 'ai_caption_view.dart';
+import 'ai_voice_view.dart';
+import 'ai_voice_visualizations.dart';
 
 class _PreviewHost<T extends ChangeNotifier> extends StatefulWidget {
   const _PreviewHost({required this.create, required this.builder});
@@ -41,7 +37,8 @@ class _PreviewHostState<T extends ChangeNotifier> extends State<_PreviewHost<T>>
   }
 }
 
-Widget _previewFrame({required Widget child}) => EnsureStreamTheme(
+Widget _previewFrame({required Widget child}) => StreamAgentsTheme(
+  data: StreamAgentsThemeData.light(),
   child: Material(
     child: Padding(
       padding: const EdgeInsets.all(16),
@@ -53,13 +50,13 @@ Widget _previewFrame({required Widget child}) => EnsureStreamTheme(
 Widget _voiceStatePreview({
   required AIVoiceAgentState state,
   required String statusLabel,
-  AgentVoiceStyle style = AgentVoiceStyle.orb,
+  AIVoiceStyle style = AIVoiceStyle.orb,
   bool isUserSpeaking = false,
 }) {
   return _previewFrame(
     child: Builder(
       builder: (context) {
-        final voiceTheme = AgentVoiceTheme.of(context);
+        final voiceTheme = AIVoiceTheme.of(context);
         final colors = isUserSpeaking ? voiceTheme.userColors : voiceTheme.agentColors;
         return Column(
           mainAxisSize: MainAxisSize.min,
@@ -68,11 +65,11 @@ Widget _voiceStatePreview({
             SizedBox.square(
               dimension: 180,
               child: switch (style) {
-                AgentVoiceStyle.orb => AIVoiceGlowView(state: state, colors: colors),
-                AgentVoiceStyle.wave => AIVoiceWaveView(state: state, colors: colors),
+                AIVoiceStyle.orb => AIVoiceGlowView(state: state, colors: colors),
+                AIVoiceStyle.wave => AIVoiceWaveView(state: state, colors: colors),
               },
             ),
-            Text(statusLabel, style: context.streamTextTheme.bodyEmphasis),
+            Text(statusLabel, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w500)),
           ],
         );
       },
@@ -80,9 +77,9 @@ Widget _voiceStatePreview({
   );
 }
 
-/// Widget preview of a full [AgentVoiceView] in speaking state with fading captions.
+/// Widget preview of a full [AIVoiceView] in speaking state with fading captions.
 @Preview(group: 'Voice View', name: 'Speaking with Fading Captions', size: Size(390, 680))
-Widget agentVoiceViewSpeakingPreview() => _PreviewHost<AIVoiceController>(
+Widget aiVoiceViewSpeakingPreview() => _PreviewHost<AIVoiceController>(
   create: () => AIVoiceController.preview(
     isJoined: true,
     presence: const VoicePresence(
@@ -98,17 +95,17 @@ Widget agentVoiceViewSpeakingPreview() => _PreviewHost<AIVoiceController>(
     ),
   ),
   builder: (context, voice) =>
-      AgentVoiceView(voice: voice, captionStyle: AgentCaptionStyle.fading, onClose: () {}),
+      AIVoiceView(voice: voice, captionStyle: AICaptionStyle.fading, onClose: () {}),
 );
 
 /// Widget preview of the voice visualizer in the idle state.
 @Preview(group: 'Voice Visualizer', name: 'Orb - Idle', size: Size(260, 260))
-Widget agentVoiceIdlePreview() =>
+Widget aiVoiceIdlePreview() =>
     _voiceStatePreview(state: AIVoiceAgentState.idle, statusLabel: 'Ready');
 
 /// Widget preview of the voice visualizer in the listening state.
 @Preview(group: 'Voice Visualizer', name: 'Orb - Listening', size: Size(260, 260))
-Widget agentVoiceListeningPreview() => _voiceStatePreview(
+Widget aiVoiceListeningPreview() => _voiceStatePreview(
   state: AIVoiceAgentState.listening,
   statusLabel: 'Listening',
   isUserSpeaking: true,
@@ -116,26 +113,26 @@ Widget agentVoiceListeningPreview() => _voiceStatePreview(
 
 /// Widget preview of the voice visualizer in the thinking state.
 @Preview(group: 'Voice Visualizer', name: 'Orb - Thinking', size: Size(260, 260))
-Widget agentVoiceThinkingPreview() =>
+Widget aiVoiceThinkingPreview() =>
     _voiceStatePreview(state: AIVoiceAgentState.thinking, statusLabel: 'Thinking');
 
 /// Widget preview of the voice visualizer in the speaking state.
 @Preview(group: 'Voice Visualizer', name: 'Orb - Speaking', size: Size(260, 260))
-Widget agentVoiceSpeakingPreview() =>
+Widget aiVoiceSpeakingPreview() =>
     _voiceStatePreview(state: AIVoiceAgentState.speaking, statusLabel: 'Speaking');
 
 /// Widget preview of the wave voice visualizer in the speaking state.
 @Preview(group: 'Voice Visualizer', name: 'Wave - Speaking', size: Size(260, 260))
-Widget agentVoiceWaveSpeakingPreview() => _voiceStatePreview(
+Widget aiVoiceWaveSpeakingPreview() => _voiceStatePreview(
   state: AIVoiceAgentState.speaking,
   statusLabel: 'Speaking',
-  style: AgentVoiceStyle.wave,
+  style: AIVoiceStyle.wave,
 );
 
-/// Widget preview of [AgentCaptionView] for an agent transcript.
+/// Widget preview of [AICaptionView] for an agent transcript.
 @Preview(group: 'Caption View', name: 'Agent Caption', size: Size(360, 140))
-Widget agentCaptionAgentPreview() => _previewFrame(
-  child: const AgentCaptionView(
+Widget aiCaptionAgentPreview() => _previewFrame(
+  child: const AICaptionView(
     caption: VoiceCaption(
       text: 'Your order A-1042 is out for delivery and should arrive before 5 PM today.',
       isUser: false,
@@ -143,10 +140,10 @@ Widget agentCaptionAgentPreview() => _previewFrame(
   ),
 );
 
-/// Widget preview of [AgentCaptionView] for a long user transcript demonstrating 2-line tail fit.
+/// Widget preview of [AICaptionView] for a long user transcript demonstrating 2-line tail fit.
 @Preview(group: 'Caption View', name: 'User Caption (Long Tail-Fit)', size: Size(320, 140))
-Widget agentCaptionUserLongPreview() => _previewFrame(
-  child: const AgentCaptionView(
+Widget aiCaptionUserLongPreview() => _previewFrame(
+  child: const AICaptionView(
     caption: VoiceCaption(
       text:
           'I ordered two ceramic mugs last Tuesday and one of them arrived cracked in the box, '

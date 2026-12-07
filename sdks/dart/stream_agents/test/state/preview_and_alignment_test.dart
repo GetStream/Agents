@@ -5,30 +5,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:stream_agents/src/chat/chat.dart';
 import 'package:stream_agents/src/state/state.dart';
 import 'package:stream_agents_core/stream_agents_core.dart';
-import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
 
 import '../support/fake_router.dart';
 
-AgentMessage _makePreviewMessage({
-  required String id,
-  required bool isAgent,
-  required String text,
-}) {
-  final turn = Turn(
-    id: id,
-    speaker: isAgent ? Speaker.agent : const ParticipantSpeaker(),
-    text: text,
-    at: DateTime.utc(2026, 1, 1, 12, 0),
-    isDone: true,
-  );
-  final turnMessage = TurnMessage.messages(
-    Conversation(turns: [turn]),
-    userId: 'ada',
-    isConnected: false,
-  ).single;
-  // ignore: invalid_use_of_internal_member
-  return AgentMessage.fromTurn(turnMessage);
-}
+AIMessage _makePreviewMessage({required String id, required bool isAgent, required String text}) =>
+    AIMessage(id: id, role: isAgent ? AIMessageRole.assistant : AIMessageRole.user, text: text);
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -90,7 +71,7 @@ void main() {
     expect(userFacingErrorMessage(null), fallbackCopy);
   });
 
-  test('AgentToolCallUIState, humanizeToolName, and formatToolCallDuration', () {
+  test('AIToolCallUIState, humanizeToolName, and formatToolCallDuration', () {
     expect(humanizeToolName('get_weather'), 'Get weather');
     expect(humanizeToolName('searchPortfolio'), 'Search portfolio');
     expect(humanizeToolName('fetch-user-profile'), 'Fetch user profile');
@@ -114,10 +95,10 @@ void main() {
     expect(formatToolCallDuration(const Duration(milliseconds: -5)), '0ms');
 
     final startedAt = DateTime.utc(2026, 1, 1, 12, 0, 0);
-    final running = AgentToolCallUIState(
+    final running = AIToolCallUIState(
       id: 'tc-1',
       name: 'get_weather',
-      status: AgentToolCallUIStatus.running,
+      status: AIToolCallUIStatus.running,
       startedAt: startedAt,
       duration: const Duration(milliseconds: 500),
     );
@@ -132,13 +113,13 @@ void main() {
       const Duration(milliseconds: 1400),
     );
 
-    final awaiting = running.copyWith(status: AgentToolCallUIStatus.awaitingApproval);
+    final awaiting = running.copyWith(status: AIToolCallUIStatus.awaitingApproval);
     expect(awaiting.isRunning, isTrue);
-    expect(running.copyWith(status: AgentToolCallUIStatus.awaitingAuthorization).isRunning, isTrue);
+    expect(running.copyWith(status: AIToolCallUIStatus.awaitingAuthorization).isRunning, isTrue);
 
     final completed = running.copyWith(
       title: 'Checking forecast',
-      status: AgentToolCallUIStatus.completed,
+      status: AIToolCallUIStatus.completed,
       detail: 'Sunny, 22C',
       duration: const Duration(milliseconds: 650),
     );
@@ -160,10 +141,10 @@ void main() {
         _makePreviewMessage(id: 'm-1', isAgent: false, text: 'Hello agent'),
         _makePreviewMessage(id: 'm-2', isAgent: true, text: 'Hi! How can I help?'),
       ];
-      final previewTool = AgentToolCallUIState(
+      final previewTool = AIToolCallUIState(
         id: 'preview-tc-1',
         name: 'search_docs',
-        status: AgentToolCallUIStatus.running,
+        status: AIToolCallUIStatus.running,
         startedAt: t0,
       );
 
@@ -176,10 +157,7 @@ void main() {
       );
 
       // Seeded messages, tool calls, and offline state are ready synchronously on frame 1.
-      expect(preview.conversation.messages.map((m) => m.text), [
-        'Hello agent',
-        'Hi! How can I help?',
-      ]);
+      expect(preview.messages.value.map((m) => m.text), ['Hello agent', 'Hi! How can I help?']);
       expect(preview.activeToolCalls.value, [previewTool]);
       expect(preview.toolCallStartTimes.value['preview-tc-1'], t0);
       expect(preview.isOffline.value, isTrue);
@@ -197,13 +175,13 @@ void main() {
 
       // Interactive send appends user message + onSend assistant reply.
       await preview.send('Check weather');
-      expect(preview.conversation.messages.map((m) => m.text), [
+      expect(preview.messages.value.map((m) => m.text), [
         'Hello agent',
         'Hi! How can I help?',
         'Check weather',
         'Echo: Check weather',
       ]);
-      expect(preview.conversation.status, AIConversationStatus.ready);
+      expect(preview.status.value, AIConversationStatus.ready);
 
       // sendUIAction forwards cleanly in preview mode.
       await preview.sendUIAction(
@@ -215,7 +193,7 @@ void main() {
           payload: {'city': 'Tokyo'},
         ),
       );
-      expect(preview.conversation.messages.last.text, 'Echo: Select Tokyo');
+      expect(preview.messages.value.last.text, 'Echo: Select Tokyo');
 
       await preview.stop();
       await preview.close();
@@ -252,7 +230,7 @@ void main() {
       final startedCall = live.activeToolCalls.value.single;
       expect(startedCall.id, 'tc-live-1');
       expect(startedCall.title, 'Get weather');
-      expect(startedCall.status, AgentToolCallUIStatus.running);
+      expect(startedCall.status, AIToolCallUIStatus.running);
       final firstSeenStart = live.toolCallStartTimes.value['tc-live-1'];
       expect(firstSeenStart, DateTime.utc(2026, 1, 1, 12, 0, 0));
 
@@ -276,7 +254,7 @@ void main() {
         'duration_ms': 420,
       });
       await waitUntil(
-        () => live.activeToolCalls.value.single.status == AgentToolCallUIStatus.completed,
+        () => live.activeToolCalls.value.single.status == AIToolCallUIStatus.completed,
       );
       final finishedCall = live.activeToolCalls.value.single;
       expect(finishedCall.duration, const Duration(milliseconds: 420));

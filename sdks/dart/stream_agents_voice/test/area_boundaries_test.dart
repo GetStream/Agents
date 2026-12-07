@@ -1,41 +1,35 @@
 // rtc, state and ui are kept apart inside `stream_agents_voice`: each area is self-contained
 // under lib/src/<area> and test/<area>, and the only way in from another area is its barrel.
-// These tests also enforce strict cross-package encapsulation so `stream_agents_voice` only
-// reaches `stream_agents` and `stream_agents_core` through their public barrels or `internal.dart`.
+// These tests also enforce strict cross-package encapsulation and forbid `stream_chat_flutter_ai`
+// and `stream_core_flutter`.
 import 'dart:io';
 
 import 'package:test/test.dart';
+import 'package:yaml/yaml.dart';
 
 const _areas = ['rtc', 'state', 'ui'];
 
-/// What each area may import from another: rtc nothing from siblings; state coordinates rtc
-/// through its barrel; ui builds Flutter widgets on top of rtc and state.
 const _reaches = {
   'rtc': <String>[],
   'state': ['rtc'],
   'ui': ['rtc', 'state'],
 };
 
-/// The third-party packages only the areas listing them use. A package in no list is shared.
 const _owned = {
   'rtc': ['image'],
 };
 
-/// Packages `stream_agents_voice/lib/` must never import directly.
 const _forbiddenDirectLibPackages = {'stream_chat', 'connectivity_plus'};
 
-/// One directive, across lines, up to its semicolon: every quoted URI in it counts, so a
-/// conditional import's alternatives are read too.
+const _forbiddenExternalPackages = {'stream_chat_flutter_ai', 'stream_core_flutter'};
+
 final _directive = RegExp(r'^\s*(?:import|export|part)\b[^;]*;', multiLine: true);
 final _quoted = RegExp(r'''['"]([^'"]+)['"]''');
 final _areaUri = RegExp(r'^package:stream_agents_voice/src/(\w+)/');
 final _packageUri = RegExp(r'^package:([^/]+)/');
 
-/// The package's root, which flutter test runs from.
 final _root = Directory.current.absolute.uri;
 
-/// The import, export and part URIs of every Dart file under [directory], by its path from the
-/// package root with forward slashes.
 Map<String, List<String>> _directives(String directory) => {
   for (final file in Directory.fromUri(_root.resolve(directory)).listSync(recursive: true))
     if (file is File && file.path.endsWith('.dart'))
@@ -45,10 +39,8 @@ Map<String, List<String>> _directives(String directory) => {
       ],
 };
 
-/// The area a package:stream_agents_voice URI is in, or null for the public library.
 String? _areaOf(String uri) => _areaUri.firstMatch(uri)?[1];
 
-/// The package a package: URI is from.
 String? _packageOf(String uri) => _packageUri.firstMatch(uri)?[1];
 
 void main() {
@@ -78,7 +70,6 @@ void main() {
           }
           if (_areaOf(uri) == area ||
               uri.startsWith('package:stream_agents_voice/stream_agents_voice.dart') ||
-              // A relative path out of the area is another area without its barrel.
               _leavesArea(path, uri, area)) {
             violations.add('[lib/$area non-relative, public, or escaping import] $path: $uri');
           }
@@ -142,9 +133,38 @@ void main() {
     }
     expect(violations, isEmpty);
   });
+
+  test('has zero stream_chat_flutter_ai or stream_core_flutter dependencies in '
+      'pubspec.yaml, lib/, test/, and example/', () {
+    final pubspec =
+        loadYaml(File.fromUri(_root.resolve('pubspec.yaml')).readAsStringSync()) as YamlMap;
+    final violations = <String>[];
+
+    for (final section in ['dependencies', 'dev_dependencies']) {
+      final deps = pubspec[section] as YamlMap?;
+      if (deps == null) continue;
+      for (final dep in deps.keys.cast<String>()) {
+        if (_forbiddenExternalPackages.contains(dep)) {
+          violations.add('[pubspec.yaml $section] forbidden dependency: $dep');
+        }
+      }
+    }
+
+    for (final directory in ['lib/', 'test/', 'example/']) {
+      for (final MapEntry(key: path, value: uris) in _directives(directory).entries) {
+        for (final uri in uris) {
+          final pkg = _packageOf(uri);
+          if (pkg != null && _forbiddenExternalPackages.contains(pkg)) {
+            violations.add('[$path] forbidden import: $uri');
+          }
+        }
+      }
+    }
+
+    expect(violations, isEmpty);
+  });
 }
 
-/// The areas that own the package [uri] is from, empty when none does.
 Set<String> _ownersOf(String uri) {
   final package = _packageOf(uri);
   return {
@@ -153,14 +173,12 @@ Set<String> _ownersOf(String uri) {
   };
 }
 
-/// Whether a relative [uri] in a `lib/src/<area>/` file climbs out of [area]'s directory.
 bool _leavesArea(String path, String uri, String area) {
   if (uri.contains(':')) return false;
   final resolved = Uri.parse(path).resolve(uri).path;
   return !resolved.startsWith('lib/src/$area/');
 }
 
-/// Whether a relative [uri] in a `test/<area>/` file climbs outside [area] or `test/support/`.
 bool _leavesTestArea(String path, String uri, String area) {
   if (uri.contains(':')) return false;
   final resolved = Uri.parse(path).resolve(uri).path;

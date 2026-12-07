@@ -1,7 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:stream_agents_voice/src/rtc/voice_agent_state.dart';
 import 'package:stream_agents_core/stream_agents_core.dart';
-import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
+import 'package:stream_agents_voice/src/rtc/ai_voice_agent_state.dart';
+import 'package:stream_agents_voice/src/rtc/voice_agent_state.dart';
 
 void main() {
   group('voiceAgentState', () {

@@ -1,16 +1,12 @@
+import 'dart:typed_data';
+
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:stream_agents/src/chat/chat.dart';
 import 'package:stream_agents/src/state/state.dart';
-import 'package:stream_agents/src/ui/agent_audio_note_bubble.dart';
-import 'package:stream_agents/src/ui/agent_error_view.dart';
-import 'package:stream_agents/src/ui/agent_math_view.dart';
-import 'package:stream_agents/src/ui/agent_starter_grid.dart';
-import 'package:stream_agents/src/ui/agent_tool_calls_panel.dart';
-import 'package:stream_agents/src/ui/agent_voice_theme.dart';
-import 'package:stream_agents/src/ui/stream_agents_theme.dart';
+import 'package:stream_agents/src/ui/ui.dart';
 import 'package:stream_agents_core/stream_agents_core.dart';
-import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
 
 class _MarkerExtension extends ThemeExtension<_MarkerExtension> {
   const _MarkerExtension(this.tag);
@@ -26,7 +22,7 @@ class _MarkerExtension extends ThemeExtension<_MarkerExtension> {
 
 void main() {
   testWidgets(
-    'StreamAgentsTheme propagates light, dark, brand themes, component builders, and preserves extensions',
+    'StreamAgentsTheme propagates light, dark, and brand themes while preserving extensions',
     (tester) async {
       // toThemeData preserves unrelated extensions.
       const marker = _MarkerExtension('keep-me');
@@ -40,54 +36,40 @@ void main() {
         base: ThemeData(brightness: Brightness.dark, extensions: const [marker]),
       );
       expect(merged.extension<_MarkerExtension>()?.tag, 'keep-me');
-      expect(merged.extension<StreamTheme>()?.colorScheme.accentPrimary, const Color(0xFF6C5CE7));
-      expect(merged.extension<AITheme>(), isNotNull);
-      expect(merged.extension<AgentVoiceTheme>()?.agentColors, const [
+      expect(merged.extension<AITheme>()?.primaryColor, const Color(0xFF6C5CE7));
+      expect(merged.extension<AIVoiceTheme>()?.agentColors, const [
         Color(0xFF6C5CE7),
         Color(0xFF00CEC9),
       ]);
-      expect(merged.extension<AgentVoiceTheme>()?.userColors, const [Color(0xFFFF7675)]);
+      expect(merged.extension<AIVoiceTheme>()?.userColors, const [Color(0xFFFF7675)]);
       expect(merged.colorScheme.primary, const Color(0xFF6C5CE7));
       expect(merged.brightness, Brightness.dark);
 
       // light and dark factories expose Stream Monochrome + Blue Spark defaults cleanly.
       final light = StreamAgentsThemeData.light();
       final dark = StreamAgentsThemeData.dark();
-      expect(light.extensions.length, 3);
-      expect(light.resolvedStreamTheme.colorScheme.accentPrimary, const Color(0xFF005FFF));
-      expect(
-        light.resolvedAiTheme.conversationTheme.userMessageBackgroundColor,
-        const Color(0xFFF6F8FA),
-      );
-      expect(dark.resolvedStreamTheme.colorScheme.accentPrimary, const Color(0xFF4586FF));
-      expect(dark.resolvedStreamTheme.colorScheme.backgroundApp, const Color(0xFF000000));
-      expect(
-        dark.resolvedAiTheme.conversationTheme.userMessageBackgroundColor,
-        const Color(0xFF1C1C1C),
-      );
+      expect(light.extensions.length, 2);
+      expect(light.resolvedAiTheme.primaryColor, const Color(0xFF005FFF));
+      expect(light.resolvedAiTheme.userBubbleColor, const Color(0xFFF6F8FA));
+      expect(dark.resolvedAiTheme.primaryColor, const Color(0xFF4586FF));
+      expect(dark.resolvedAiTheme.backgroundColor, const Color(0xFF000000));
+      expect(dark.resolvedAiTheme.userBubbleColor, const Color(0xFF1C1C1C));
 
-      // StreamAgentsTheme widget merges onto ambient Theme and registers componentBuilders.
-      late StreamTheme readStreamTheme;
+      // StreamAgentsTheme widget merges onto ambient Theme without wiping unrelated extensions.
       late AITheme readAiTheme;
-      late AgentVoiceTheme readVoiceTheme;
+      late AIVoiceTheme readVoiceTheme;
       late Color readPrimary;
-      StreamComponentBuilder<AIMathProps>? mathBuilder;
 
       await tester.pumpWidget(
         MaterialApp(
           theme: ThemeData(extensions: const [marker]),
           home: StreamAgentsTheme(
             data: brand,
-            componentBuilders: streamAIComponentBuilders(
-              math: (context, props) => AgentMathView(tex: props.tex, isDisplay: !props.inline),
-            ),
             child: Builder(
               builder: (context) {
-                readStreamTheme = StreamTheme.of(context);
                 readAiTheme = AITheme.of(context);
-                readVoiceTheme = AgentVoiceTheme.of(context);
+                readVoiceTheme = AIVoiceTheme.of(context);
                 readPrimary = Theme.of(context).colorScheme.primary;
-                mathBuilder = StreamComponentFactory.of(context).extension<AIMathProps>();
                 expect(Theme.of(context).extension<_MarkerExtension>()?.tag, 'keep-me');
                 return const SizedBox.shrink();
               },
@@ -96,15 +78,13 @@ void main() {
         ),
       );
 
-      expect(readStreamTheme.colorScheme.accentPrimary, const Color(0xFF6C5CE7));
       expect(readAiTheme, brand.resolvedAiTheme);
       expect(readVoiceTheme.agentColors, const [Color(0xFF6C5CE7), Color(0xFF00CEC9)]);
       expect(readPrimary, const Color(0xFF6C5CE7));
-      expect(mathBuilder, isNotNull);
     },
   );
 
-  testWidgets('AgentOfflineBanner and AgentErrorView render offline vs generic errors and retry', (
+  testWidgets('AIOfflineBanner and AIErrorView render offline vs generic errors and retry', (
     tester,
   ) async {
     var bannerRetries = 0;
@@ -115,9 +95,9 @@ void main() {
         home: Scaffold(
           body: Column(
             children: [
-              AgentOfflineBanner(onRetry: () => bannerRetries++),
+              AIOfflineBanner(onRetry: () => bannerRetries++),
               Expanded(
-                child: AgentErrorView(
+                child: AIErrorView(
                   error: const TransportException('SocketException: failed host lookup'),
                   onRetry: () => viewRetries++,
                 ),
@@ -140,7 +120,7 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
-          body: AgentErrorView(
+          body: AIErrorView(
             error: const RouterException(503, 'service unavailable'),
             onRetry: () => viewRetries++,
           ),
@@ -156,34 +136,34 @@ void main() {
   });
 
   testWidgets(
-    'AgentToolCallsPanel renders statuses, ticks while running, and respects visibility',
+    'AIToolCallsPanel renders statuses, ticks while running, and respects AIShowToolCalls',
     (tester) async {
       var now = DateTime(2026, 1, 1, 12, 0, 0);
-      final runningCall = AgentToolCallUIState(
+      final runningCall = AIToolCallUIState(
         id: '1',
         name: 'search_docs',
         detail: 'Querying index',
-        status: AgentToolCallUIStatus.running,
+        status: AIToolCallUIStatus.running,
         startedAt: now,
       );
-      final completedCall = AgentToolCallUIState(
+      final completedCall = AIToolCallUIState(
         id: '2',
         name: 'fetch_profile',
-        status: AgentToolCallUIStatus.completed,
+        status: AIToolCallUIStatus.completed,
         duration: const Duration(milliseconds: 250),
       );
-      final failedCall = AgentToolCallUIState(
+      final failedCall = AIToolCallUIState(
         id: '3',
         name: 'send_webhook',
         detail: 'HTTP 500',
-        status: AgentToolCallUIStatus.failed,
+        status: AIToolCallUIStatus.failed,
         duration: const Duration(milliseconds: 42),
       );
 
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
-            body: AgentToolCallsPanel(
+            body: AIToolCallsPanel(
               toolCalls: [runningCall, completedCall, failedCall],
               clock: () => now,
             ),
@@ -208,13 +188,13 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
       expect(find.text('0.5s'), findsOneWidget);
 
-      // AgentShowToolCalls(showToolCalls: false) hides panel and cancels ticker cleanly.
+      // AIShowToolCalls(showToolCalls: false) hides panel and cancels ticker cleanly.
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
-            body: AgentShowToolCalls(
+            body: AIShowToolCalls(
               showToolCalls: false,
-              child: AgentToolCallsPanel(toolCalls: [runningCall, completedCall], clock: () => now),
+              child: AIToolCallsPanel(toolCalls: [runningCall, completedCall], clock: () => now),
             ),
           ),
         ),
@@ -224,10 +204,10 @@ void main() {
     },
   );
 
-  testWidgets('AgentAudioNote round-trips attachments and AgentAudioNoteBubble handles playback', (
+  testWidgets('AIAudioNote round-trips attachments and AIAudioNoteBubble handles playback', (
     tester,
   ) async {
-    const note = AgentAudioNote(
+    const note = AIAudioNote(
       duration: Duration(minutes: 1, seconds: 24),
       waveform: [0.2, 0.6, 1.0, 0.5, 0.8],
       url: 'https://cdn.example.com/note.m4a',
@@ -235,15 +215,15 @@ void main() {
       title: 'Voice memo',
     );
 
-    expect(AgentAudioNote.formatDuration(const Duration(seconds: 5)), '0:05');
-    expect(AgentAudioNote.formatDuration(note.duration), '1:24');
+    expect(AIAudioNote.formatDuration(const Duration(seconds: 5)), '0:05');
+    expect(AIAudioNote.formatDuration(note.duration), '1:24');
 
     final attachment = note.toAttachment();
-    expect(attachment.kind, kAgentAudioNoteAttachmentKind);
-    expect(AgentAudioNote.tryFromAttachment(attachment), note);
+    expect(attachment.kind, kAIAudioNoteAttachmentKind);
+    expect(AIAudioNote.tryFromAttachment(attachment), note);
     expect(
-      AgentAudioNote.tryFromAttachment(
-        AIMessageAttachment.image(Uri.parse('https://example.com/pic.png')),
+      AIAudioNote.tryFromAttachment(
+        AIMessageAttachment.image(url: Uri.parse('https://example.com/pic.png')),
       ),
       isNull,
     );
@@ -255,7 +235,7 @@ void main() {
       MaterialApp(
         home: Scaffold(
           body: StatefulBuilder(
-            builder: (context, setState) => AgentAudioNoteBubble(
+            builder: (context, setState) => AIAudioNoteBubble(
               note: note,
               isPlaying: playing,
               progress: playing ? 0.5 : 0.0,
@@ -280,27 +260,27 @@ void main() {
   });
 
   testWidgets(
-    'AgentStarterGrid renders 2x2 starter cards, invokes onSelected, and supports itemBuilder',
+    'AIStarterGrid renders 2x2 starter cards, invokes onSelected, and supports itemBuilder',
     (tester) async {
       const starters = [
-        AgentStarter(
+        AIStarter(
           title: 'Summarize',
           subtitle: 'TL;DR in 3 bullets',
           prompt: 'Summarize this thread',
           icon: Icons.summarize_rounded,
         ),
-        AgentStarter(
+        AIStarter(
           title: 'Analyze chart',
           subtitle: 'Spot key trends',
           prompt: 'Analyze the revenue chart',
           icon: Icons.show_chart_rounded,
         ),
-        AgentStarter(
+        AIStarter(
           title: 'Draft reply',
           prompt: 'Draft a concise follow-up',
           icon: Icons.edit_note_rounded,
         ),
-        AgentStarter(
+        AIStarter(
           title: 'Brainstorm',
           subtitle: 'Explore options',
           prompt: 'Brainstorm 5 ideas',
@@ -308,12 +288,12 @@ void main() {
         ),
       ];
 
-      AgentStarter? selected;
+      AIStarter? selected;
 
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
-            body: AgentStarterGrid(starters: starters, onSelected: (s) => selected = s),
+            body: AIStarterGrid(starters: starters, onSelected: (s) => selected = s),
           ),
         ),
       );
@@ -331,7 +311,7 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
-            body: AgentStarterGrid(
+            body: AIStarterGrid(
               starters: starters.take(2).toList(),
               onSelected: (s) => selected = s,
               itemBuilder: (context, starter, onTap) =>
@@ -346,30 +326,205 @@ void main() {
     },
   );
 
-  testWidgets('AgentMathView formats TeX expressions and renders inline and display modes', (
-    tester,
-  ) async {
-    expect(AgentMathView.formatTeX(r'\alpha + \beta \leq \infty'), 'α + β ≤ ∞');
-    expect(AgentMathView.formatTeX(r'\frac{a + b}{c}'), '(a + b)/c');
-    expect(AgentMathView.formatTeX(r'\sqrt{x^2 + y_0}'), '√(x² + y₀)');
-    expect(AgentMathView.formatTeX(r'\sum_{i=1}^{n} x_i \rightarrow \pi'), '∑ᵢ₌₁ⁿ xᵢ → π');
-    expect(AgentMathView.formatTeX(r'a \pm b \times c \neq d \approx e'), 'a ± b × c ≠ d ≈ e');
+  testWidgets(
+    'AIMathView, AIMarkdownBody (math + code + fenceBuilder), StreamingReasoningView, and ChatComposer',
+    (tester) async {
+      expect(AIMathView.formatTeX(r'\alpha + \beta \leq \infty'), 'α + β ≤ ∞');
+      expect(AIMathView.formatTeX(r'\frac{a + b}{c}'), '(a + b)/c');
+      expect(AIMathView.formatTeX(r'\sqrt{x^2 + y_0}'), '√(x² + y₀)');
+      expect(AIMathView.formatTeX(r'\sum_{i=1}^{n} x_i \rightarrow \pi'), '∑ᵢ₌₁ⁿ xᵢ → π');
+      expect(AIMathView.formatTeX(r'a \pm b \times c \neq d \approx e'), 'a ± b × c ≠ d ≈ e');
 
-    await tester.pumpWidget(
-      const MaterialApp(
-        home: Scaffold(
-          body: Column(
-            children: [
-              AgentMathView(tex: r'E = mc^2'),
-              AgentMathView(tex: r'\int_0^\infty e^{-x} dx = 1', isDisplay: true),
-            ],
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: Column(
+                children: [
+                  const AIMathView(tex: r'E = mc^2'),
+                  const AIMathView(tex: r'\int_0^\infty e^{-x} dx = 1', isDisplay: true),
+                  AIMarkdownBody(
+                    data:
+                        'Formula \$E = mc^2\$\n\n```dart\nfinal x = 1;\n```\n\n```chart\n{"v":1}\n```',
+                    useDollarDelimitersForMath: true,
+                    fenceBuilder: (context, language, code) =>
+                        language == 'chart' ? Text('ChartFence:$code') : null,
+                  ),
+                  const StreamingReasoningView(
+                    text: 'First step\nSecond step',
+                    isThinking: false,
+                    duration: Duration(seconds: 3),
+                  ),
+                ],
+              ),
+            ),
           ),
         ),
-      ),
-    );
+      );
+      await tester.pump();
 
-    expect(find.text('E = mc²'), findsOneWidget);
-    expect(find.text('∫₀^∞ e⁻ˣ dx = 1'), findsOneWidget);
-    expect(find.byType(SingleChildScrollView), findsOneWidget);
-  });
+      expect(find.text('E = mc²'), findsWidgets);
+      expect(find.text('∫₀^∞ e⁻ˣ dx = 1'), findsOneWidget);
+      expect(find.byType(CodeBlockView), findsOneWidget);
+      expect(find.text('ChartFence:{"v":1}'), findsOneWidget);
+      expect(find.text('Thought for 3s'), findsOneWidget);
+
+      // ChatComposer supports chatOptions, onPickAttachments, onDictate, and attachment chips.
+      final composer = ChatComposerController(
+        chatOptions: const [ChatOption(id: 'think', text: 'Think harder')],
+      );
+      final session = AISessionController.preview(
+        composer: composer,
+        onSend: (t) async => 'Echo:$t',
+      );
+      var dictated = false;
+      // Valid 1x1 transparent PNG so the composer thumbnail renders cleanly.
+      final png1x1 = Uint8List.fromList(const [
+        0x89,
+        0x50,
+        0x4E,
+        0x47,
+        0x0D,
+        0x0A,
+        0x1A,
+        0x0A,
+        0x00,
+        0x00,
+        0x00,
+        0x0D,
+        0x49,
+        0x48,
+        0x44,
+        0x52,
+        0x00,
+        0x00,
+        0x00,
+        0x01,
+        0x00,
+        0x00,
+        0x00,
+        0x01,
+        0x08,
+        0x06,
+        0x00,
+        0x00,
+        0x00,
+        0x1F,
+        0x15,
+        0xC4,
+        0x89,
+        0x00,
+        0x00,
+        0x00,
+        0x0A,
+        0x49,
+        0x44,
+        0x41,
+        0x54,
+        0x78,
+        0x9C,
+        0x63,
+        0x00,
+        0x01,
+        0x00,
+        0x00,
+        0x05,
+        0x00,
+        0x01,
+        0x0D,
+        0x0A,
+        0x2D,
+        0xB4,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x49,
+        0x45,
+        0x4E,
+        0x44,
+        0xAE,
+        0x42,
+        0x60,
+        0x82,
+      ]);
+      final pickedAttachment = ComposerAttachment.fromBytes(
+        bytes: png1x1,
+        name: 'receipt.png',
+        mimeType: 'image/png',
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ChatComposer(
+              session: session,
+              onPickAttachments: (_) async => [pickedAttachment],
+              onDictate: () => dictated = true,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      // Open options sheet -> select Think harder.
+      await tester.tap(find.byTooltip('Options'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Think harder'));
+      await tester.pumpAndSettle();
+      expect(session.composer.selectedChatOption?.id, 'think');
+      expect(find.text('Think harder'), findsOneWidget);
+
+      // Open options sheet -> tap Add photos.
+      await tester.tap(find.byTooltip('Options'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Add photos'));
+      await tester.pumpAndSettle();
+      expect(session.composer.attachments.map((a) => a.name), ['receipt.png']);
+
+      await tester.tap(find.byTooltip('Dictate'));
+      await tester.pump();
+      expect(dictated, isTrue);
+
+      // AIConversationView invokes uiBuilder for messages with uiDocument and onShare on replies.
+      String? sharedText;
+      final uiSession = AISessionController.preview(
+        messages: [
+          AIMessage(id: 'u1', role: AIMessageRole.user, text: 'Show flight card'),
+          AIMessage(
+            id: 'a1',
+            role: AIMessageRole.assistant,
+            text: 'Here is your flight.',
+            uiDocument: const AIUIDocument(
+              format: AIUIFormat.openUI,
+              content: 'root = Card("Flight")',
+            ),
+          ),
+        ],
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: AIConversationView(
+              controller: uiSession,
+              uiBuilder: (_, doc, messageId, _) => Text('GenUI:$messageId:${doc.format}'),
+              onShare: (message) => sharedText = message.text,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('GenUI:a1:openui'), findsOneWidget);
+      await tester.tap(find.byTooltip('Share'));
+      await tester.pump();
+      expect(sharedText, 'Here is your flight.');
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      session.dispose();
+      composer.dispose();
+      uiSession.dispose();
+    },
+  );
 }

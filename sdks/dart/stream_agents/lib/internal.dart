@@ -6,5 +6,4 @@
 library;
 
 export 'src/state/ai_session_controller.dart' show AISessionControllerInternal;
-export 'src/ui/_stream_theme_scope.dart' show EnsureStreamTheme;
-export 'src/ui/agent_error_view.dart' show AgentStatusBanner;
+export 'src/ui/ai_error_view.dart' show AIStatusBanner;

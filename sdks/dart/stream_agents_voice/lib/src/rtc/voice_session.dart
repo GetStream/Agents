@@ -6,9 +6,9 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:stream_agents_core/internal.dart';
 import 'package:stream_agents_core/stream_agents_core.dart';
-import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
 import 'package:stream_video_flutter/stream_video_flutter.dart' as video;
 
+import 'ai_voice_agent_state.dart';
 import 'call_phase.dart';
 import 'camera_jpeg.dart';
 import 'camera_shots.dart';

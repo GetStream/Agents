@@ -7,7 +7,6 @@ import 'package:flutter/foundation.dart';
 import 'package:stream_agents/internal.dart';
 import 'package:stream_agents/stream_agents.dart';
 import 'package:stream_agents_voice/src/rtc/rtc.dart';
-import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
 import 'package:stream_video_flutter/stream_video_flutter.dart' as video;
 
 final Expando<AIVoiceController> _sessionVoiceControllers = Expando<AIVoiceController>(
@@ -116,6 +115,7 @@ final class AIVoiceController extends ChangeNotifier {
     bool isCameraEnabled = false,
     CameraFacing cameraFacing = CameraFacing.back,
     AgentsException? failure,
+    Turn? liveUITurn,
     ToolApprovalRequest? pendingApproval,
     AIToolApprovalState approvalState = const AIToolApprovalIdle(),
   }) : _agents = null,
@@ -138,6 +138,7 @@ final class AIVoiceController extends ChangeNotifier {
     _isCameraEnabled.value = isCameraEnabled;
     _cameraFacing.value = cameraFacing;
     _failure.value = failure;
+    _liveUITurn.value = liveUITurn;
     _pendingApproval.value = pendingApproval;
     _approvalState.value = approvalState;
   }

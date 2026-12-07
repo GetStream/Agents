@@ -1,7 +1,7 @@
 // chat, flutter, state and ui are kept apart inside the package: each area is self-contained
 // under lib/src/<area> and test/<area>, and the only way in from another area is its barrel.
 // These tests keep that true and enforce that `stream_agents` stays completely free of WebRTC /
-// Stream Video dependencies.
+// Stream Video, `stream_chat_flutter_ai`, and `stream_core_flutter` dependencies.
 import 'dart:io';
 
 import 'package:test/test.dart';
@@ -23,30 +23,27 @@ const _reaches = {
 const _owned = {
   'chat': ['stream_chat', 'image'],
   'flutter': ['connectivity_plus'],
-  'ui': ['url_launcher'],
+  'ui': ['flutter_markdown_plus', 'markdown', 'url_launcher'],
 };
 
-/// Voice / WebRTC packages that must never enter `stream_agents`.
-const _forbiddenWebRtcPackages = {
+/// Packages that must never enter `stream_agents` (WebRTC/Video or legacy external AI/Core UI).
+const _forbiddenPackages = {
   'stream_video_flutter',
   'stream_video',
   'stream_webrtc_flutter',
   'flutter_webrtc',
   'stream_agents_voice',
+  'stream_chat_flutter_ai',
+  'stream_core_flutter',
 };
 
-/// One directive, across lines, up to its semicolon: every quoted URI in it counts, so a
-/// conditional import's alternatives are read too.
 final _directive = RegExp(r'^\s*(?:import|export|part)\b[^;]*;', multiLine: true);
 final _quoted = RegExp(r'''['"]([^'"]+)['"]''');
 final _areaUri = RegExp(r'^package:stream_agents/src/(\w+)/');
 final _packageUri = RegExp(r'^package:([^/]+)/');
 
-/// The package's root, which flutter test runs from.
 final _root = Directory.current.absolute.uri;
 
-/// The import, export and part URIs of every Dart file under [directory], by its path from the
-/// package root with forward slashes.
 Map<String, List<String>> _directives(String directory) => {
   for (final file in Directory.fromUri(_root.resolve(directory)).listSync(recursive: true))
     if (file is File && file.path.endsWith('.dart'))
@@ -56,10 +53,8 @@ Map<String, List<String>> _directives(String directory) => {
       ],
 };
 
-/// The area a package:stream_agents URI is in, or null for the public library.
 String? _areaOf(String uri) => _areaUri.firstMatch(uri)?[1];
 
-/// The package a package: URI is from.
 String? _packageOf(String uri) => _packageUri.firstMatch(uri)?[1];
 
 void main() {
@@ -80,8 +75,7 @@ void main() {
     ]);
     expect(topLevel['lib/internal.dart'], [
       'src/state/ai_session_controller.dart',
-      'src/ui/_stream_theme_scope.dart',
-      'src/ui/agent_error_view.dart',
+      'src/ui/ai_error_view.dart',
     ]);
 
     for (final area in _areas) {
@@ -100,7 +94,6 @@ void main() {
           if (_areaOf(uri) == area ||
               uri.startsWith('package:stream_agents/stream_agents.dart') ||
               uri.startsWith('package:stream_agents/internal.dart') ||
-              // A relative path out of the area is another area without its barrel.
               _leavesArea(path, uri, area)) {
             violations.add('[lib/$area non-relative, public, or escaping import] $path: $uri');
           }
@@ -150,40 +143,37 @@ void main() {
     expect(violations, isEmpty);
   });
 
-  test(
-    'has zero WebRTC or Stream Video dependencies in pubspec.yaml, lib/, test/, and example/',
-    () {
-      final pubspec =
-          loadYaml(File.fromUri(_root.resolve('pubspec.yaml')).readAsStringSync()) as YamlMap;
-      final violations = <String>[];
+  test('has zero WebRTC, stream_chat_flutter_ai, or stream_core_flutter dependencies in '
+      'pubspec.yaml, lib/, test/, and example/', () {
+    final pubspec =
+        loadYaml(File.fromUri(_root.resolve('pubspec.yaml')).readAsStringSync()) as YamlMap;
+    final violations = <String>[];
 
-      for (final section in ['dependencies', 'dev_dependencies']) {
-        final deps = pubspec[section] as YamlMap?;
-        if (deps == null) continue;
-        for (final dep in deps.keys.cast<String>()) {
-          if (_forbiddenWebRtcPackages.contains(dep)) {
-            violations.add('[pubspec.yaml $section] forbidden WebRTC dependency: $dep');
+    for (final section in ['dependencies', 'dev_dependencies']) {
+      final deps = pubspec[section] as YamlMap?;
+      if (deps == null) continue;
+      for (final dep in deps.keys.cast<String>()) {
+        if (_forbiddenPackages.contains(dep)) {
+          violations.add('[pubspec.yaml $section] forbidden dependency: $dep');
+        }
+      }
+    }
+
+    for (final directory in ['lib/', 'test/', 'example/']) {
+      for (final MapEntry(key: path, value: uris) in _directives(directory).entries) {
+        for (final uri in uris) {
+          final pkg = _packageOf(uri);
+          if (pkg != null && _forbiddenPackages.contains(pkg)) {
+            violations.add('[$path] forbidden import: $uri');
           }
         }
       }
+    }
 
-      for (final directory in ['lib/', 'test/', 'example/']) {
-        for (final MapEntry(key: path, value: uris) in _directives(directory).entries) {
-          for (final uri in uris) {
-            final pkg = _packageOf(uri);
-            if (pkg != null && _forbiddenWebRtcPackages.contains(pkg)) {
-              violations.add('[$path] forbidden WebRTC import: $uri');
-            }
-          }
-        }
-      }
-
-      expect(violations, isEmpty);
-    },
-  );
+    expect(violations, isEmpty);
+  });
 }
 
-/// The areas that own the package [uri] is from, empty when none does.
 Set<String> _ownersOf(String uri) {
   final package = _packageOf(uri);
   return {
@@ -192,14 +182,12 @@ Set<String> _ownersOf(String uri) {
   };
 }
 
-/// Whether a relative [uri] in a `lib/src/<area>/` file climbs out of [area]'s directory.
 bool _leavesArea(String path, String uri, String area) {
   if (uri.contains(':')) return false;
   final resolved = Uri.parse(path).resolve(uri).path;
   return !resolved.startsWith('lib/src/$area/');
 }
 
-/// Whether a relative [uri] in a `test/<area>/` file climbs outside [area] or `test/support/`.
 bool _leavesTestArea(String path, String uri, String area) {
   if (uri.contains(':')) return false;
   final resolved = Uri.parse(path).resolve(uri).path;

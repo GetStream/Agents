@@ -23,7 +23,7 @@ dependencies:
 ```
 
 Initialize the Flutter platform hooks, configure `StreamAgents`, create an `AISessionController`,
-and drop `AgentChatView` + `AgentVoiceView` straight into a plain `MaterialApp`:
+and drop `AIChatView` + `AIVoiceView` straight into a plain `MaterialApp`:
 
 ```dart
 import 'package:flutter/material.dart';
@@ -45,7 +45,7 @@ void main() {
       home: Builder(
         builder: (context) => Scaffold(
           appBar: AppBar(title: const Text('Support')),
-          body: AgentChatView(
+          body: AIChatView(
             controller: session,
             starters: const ['Where is order A-1042?', 'I need a refund'],
             onVoicePressed: () {
@@ -54,9 +54,9 @@ void main() {
                   .push<void>(
                     MaterialPageRoute(
                       builder: (route) => Scaffold(
-                        body: AgentVoiceView(
+                        body: AIVoiceView(
                           voice: session.voice,
-                          style: AgentVoiceStyle.orb,
+                          style: AIVoiceStyle.orb,
                           onClose: () => Navigator.pop(route),
                         ),
                       ),
@@ -117,17 +117,18 @@ await voice.end();
 
 ### Drop-in & Headless Voice Widgets
 
-- **`AgentVoiceView`**: Full voice call screen with orb (`AgentVoiceStyle.orb`) or waveform
-  (`AgentVoiceStyle.wave`) visualizer, live captions, camera preview, tool approvals, permission &
-  error banners, and slot overrides (`topBarBuilder`, `visualizerBuilder`, `captionBuilder`,
-  `controlsBuilder`, `cameraPreviewBuilder`, `approvalBuilder`, `errorBuilder`).
-- **`AgentVoiceBuilder` / `AIVoiceSnapshot`**: Headless builder exposing immutable voice snapshots
+- **`AIVoiceView`**: Full voice call screen with GLSL orb (`AIVoiceStyle.orb` / `AIVoiceGlowView`)
+  or waveform (`AIVoiceStyle.wave` / `AIVoiceWaveView`) visualizer, live captions, camera preview,
+  live generative UI slot (`uiBuilder`), tool approvals, permission & error banners, and slot
+  overrides (`topBarBuilder`, `visualizerBuilder`, `captionBuilder`, `controlsBuilder`,
+  `cameraPreviewBuilder`, `approvalBuilder`, `errorBuilder`).
+- **`AIVoiceBuilder` / `AIVoiceSnapshot`**: Headless builder exposing immutable voice snapshots
   for bespoke voice UIs.
-- **Building blocks**: `AgentVoiceIndicator`, `AgentVoiceControls`, `AgentCameraPreview`,
-  `AgentCaptionView`, and `AgentVoiceApprovalBanner`.
+- **Building blocks**: `AIVoiceGlowView`, `AIVoiceWaveView`, `AIVoiceIndicator`, `AIVoiceControls`,
+  `AICameraPreview`, `AICaptionView`, and `AIVoiceApprovalBanner`.
 - **Zero-network previews & tests**: instantiate `AIVoiceController.preview(...)` (or access
   `previewSession.voice` on `AISessionController.preview(...)`).
-- **Unified theming**: configure `AgentVoiceTheme` through `StreamAgentsThemeData` (re-exported
+- **Unified theming**: configure `AIVoiceTheme` through `StreamAgentsThemeData` (re-exported
   from `stream_agents`).
 
 ### Lower-Level RTC Primitives

@@ -4,7 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:stream_agents_voice/stream_agents_voice.dart';
-import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
+import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart' as genui_ai;
 import 'package:stream_chat_flutter_ai_a2ui/stream_chat_flutter_ai_a2ui.dart';
 import 'package:stream_chat_flutter_ai_openui/stream_chat_flutter_ai_openui.dart';
 
@@ -51,29 +51,51 @@ class AgentChat {
   static String? reasoningEffortOf(ChatOption? option) => option?.id == thinkHarder ? 'high' : null;
 
   /// Per-request options forwarded to [AISessionController] from the composer's selected option.
-  static AgentRequestOptions requestOptionsFor(AIConversationRequest<AgentMessage> request) =>
+  static AgentRequestOptions requestOptionsFor(AIRequestContext request) =>
       AgentRequestOptions(reasoningEffort: reasoningEffortOf(request.chatOption));
 
   static Future<bool> _signIn(String url) => SignIn.open(Uri.parse(url));
 
-  /// The SDK session controller managing the conversation, composer, approver, and voice handoff.
+  /// The SDK session controller managing messages, composer, tool approvals, and voice handoff.
   late final AISessionController controller;
 
-  AIUIHost? _ui;
+  genui_ai.AIUIHost? _ui;
 
   /// Shows the UI the agent writes for some replies, such as an interactive trip plan, with the
   /// phone's own components, and sends what the person does in it back.
-  AIUIHost get ui => _ui ??= AIUIHost(
+  genui_ai.AIUIHost get ui => _ui ??= genui_ai.AIUIHost(
     components: TripComponents.all,
     renderers: [
       A2UIRenderer(onError: (error, _) => debugPrint('A2UI: $error')),
       OpenUIRenderer(onError: (error, _) => debugPrint('OpenUI: $error')),
     ],
-    send: sendUIAction,
+    send: _sendGenUIAction,
   );
 
+  /// Format-agnostic [AIUIBuilder] bridging [AIUIDocument]s from `stream_agents` into the
+  /// OpenUI/A2UI [ui] host without symbol collisions.
+  Widget? buildUI(
+    BuildContext context,
+    AIUIDocument document,
+    String messageId,
+    Future<void> Function(AIUIAction action) _,
+  ) {
+    final adapted = genui_ai.AIUIDocument.fromCustomData({
+      'ai_ui': {
+        'v': 1,
+        'format': document.format,
+        if (document.version != null) 'version': document.version,
+        'status': document.isStreaming ? 'streaming' : 'complete',
+        'content': document.content,
+      },
+    });
+    if (adapted == null) return null;
+    ui.receive([_GenUIBridgeMessage(id: messageId, uiDocument: adapted)]);
+    return genui_ai.AIUIView(host: ui, document: adapted, messageId: messageId);
+  }
+
   /// Convenience accessors delegating to [controller].
-  AIConversation<AgentMessage> get conversation => controller.conversation;
+  ValueListenable<List<AIMessage>> get messages => controller.messages;
   ChatComposerController get composer => controller.composer;
   AIVoiceController get voice => controller.voice;
   AgentSession? get session => controller.session;
@@ -104,6 +126,16 @@ class AgentChat {
     if (current != null) _updateTool();
   }
 
+  Future<void> _sendGenUIAction(genui_ai.AIUIAction action) => sendUIAction(
+    AIUIAction(
+      messageId: action.messageId,
+      format: AIUIFormat(action.format),
+      name: action.name,
+      label: action.label,
+      payload: action.payload,
+    ),
+  );
+
   /// Sends a generated UI [action] once any pending `reserve_table` tool registration settles.
   Future<void> sendUIAction(AIUIAction action) async {
     await _tools;
@@ -133,7 +165,7 @@ class AgentChat {
         table.id == tableId && table.zone.trim().toLowerCase() == zone.trim().toLowerCase();
     // Newest reply first: a card is not offered in the order its reply was written, as an
     // opened conversation builds its newest replies first.
-    final written = [for (final message in controller.conversation.messages) message.id];
+    final written = [for (final message in controller.messages.value) message.id];
     final offered = _offers.keys.toList();
     int newer(String a, String b) {
       final byReply = written.indexOf(b).compareTo(written.indexOf(a));
@@ -209,6 +241,34 @@ class AgentChat {
     _reservations.dispose();
     _toolFailure.dispose();
   }
+}
+
+class _GenUIBridgeMessage with genui_ai.AIMessage {
+  _GenUIBridgeMessage({required this.id, required this.uiDocument});
+
+  @override
+  final String id;
+
+  @override
+  final genui_ai.AIUIDocument uiDocument;
+
+  @override
+  genui_ai.AIMessageRole get role => genui_ai.AIMessageRole.assistant;
+
+  @override
+  String get text => '';
+
+  @override
+  bool get isGenerating => uiDocument.isStreaming;
+
+  @override
+  List<genui_ai.AIMessagePart> get parts => const [];
+
+  @override
+  List<genui_ai.AIMessageAttachment> get attachments => const [];
+
+  @override
+  String? reasoningText(genui_ai.AIReasoningPart step) => null;
 }
 
 /// Makes [chat] the conversation the cards below it are shown in, which a card that brings its

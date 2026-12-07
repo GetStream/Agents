@@ -91,7 +91,10 @@ abstract final class Demo {
       // Not JSON at all, which is no token either.
     }
     if (answer case {'token': final String token}) return token;
-    throw http.ClientException('the backend answered without a Stream token', url);
+    throw http.ClientException(
+      'the backend answered without a Stream token',
+      url,
+    );
   }
 
   /// The tools the agent may call, which run on this phone.
@@ -102,12 +105,14 @@ abstract final class Demo {
   static const _orders = {
     'A-1042':
         '2 Larkspur wool throws, 78.00, paid by card ending 4242, delivered on 14 August, unopened',
-    'A-1043': '1 linen apron, 24.00, paid by card ending 4242, delivered on 2 September, worn',
+    'A-1043':
+        '1 linen apron, 24.00, paid by card ending 4242, delivered on 2 September, worn',
   };
 
   static final _lookupOrder = AgentTool(
     name: 'lookup_order',
-    description: "Look up one of the caller's orders by its order number, such as A-1042.",
+    description:
+        "Look up one of the caller's orders by its order number, such as A-1042.",
     parameters: AgentTool.strings(
       {'order_id': 'the order number, such as A-1042'},
       required: ['order_id'],
@@ -116,7 +121,9 @@ abstract final class Demo {
     run: (arguments) async {
       final id = '${arguments['order_id'] ?? ''}'.toUpperCase();
       final order = _orders[id];
-      return order == null ? 'There is no order $id on this account.' : 'Order $id: $order.';
+      return order == null
+          ? 'There is no order $id on this account.'
+          : 'Order $id: $order.';
     },
   );
 
@@ -131,7 +138,8 @@ abstract final class Demo {
       {
         'order_id': 'the order number, such as A-1042',
         'amount': 'how much to refund, such as 78.00',
-        'reason': 'why the caller is owed it, in a few words they would recognize',
+        'reason':
+            'why the caller is owed it, in a few words they would recognize',
       },
       required: ['order_id', 'amount', 'reason'],
     ),

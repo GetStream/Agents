@@ -4,7 +4,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:stream_agents_voice/stream_agents_voice.dart';
-import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
+import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart' as genui_ai;
 import 'package:stream_chat_flutter_ai_a2ui/stream_chat_flutter_ai_a2ui.dart';
 import 'package:stream_chat_flutter_ai_openui/stream_chat_flutter_ai_openui.dart';
 import 'package:stream_core_flutter/core.dart';
@@ -38,13 +38,21 @@ class _VoiceScreenState extends State<VoiceScreen> with WidgetsBindingObserver {
 
   AIVoiceController get _voice => widget.chat.voice;
 
-  late final AIUIHost _voiceUI = AIUIHost(
+  late final genui_ai.AIUIHost _voiceUI = genui_ai.AIUIHost(
     components: TripComponents.all,
     renderers: [
       A2UIRenderer(onError: (error, _) => debugPrint('Voice A2UI: $error')),
       OpenUIRenderer(onError: (error, _) => debugPrint('Voice OpenUI: $error')),
     ],
-    send: widget.chat.sendUIAction,
+    send: (action) => widget.chat.sendUIAction(
+      AIUIAction(
+        messageId: action.messageId,
+        format: AIUIFormat(action.format),
+        name: action.name,
+        label: action.label,
+        payload: action.payload,
+      ),
+    ),
   );
 
   @override
@@ -162,12 +170,12 @@ class _VoiceScreenState extends State<VoiceScreen> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final colors = context.streamColorScheme;
     final text = context.streamTextTheme;
-    final voiceTheme = AgentVoiceTheme.of(context);
+    final voiceTheme = AIVoiceTheme.of(context);
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
 
     return Scaffold(
       body: SafeArea(
-        child: AgentVoiceBuilder(
+        child: AIVoiceBuilder(
           controller: _voice,
           builder: (context, snapshot, _) {
             final failure = _failureText(snapshot.failure);
@@ -195,7 +203,7 @@ class _VoiceScreenState extends State<VoiceScreen> with WidgetsBindingObserver {
                     child: SizedBox(
                       height: 260,
                       width: double.infinity,
-                      child: AgentCameraPreview(
+                      child: AICameraPreview(
                         voice: _voice,
                         borderRadius: BorderRadius.all(context.streamRadius.xl),
                         placeholder: ColoredBox(color: colors.backgroundSurfaceSubtle),
@@ -249,10 +257,7 @@ class _VoiceScreenState extends State<VoiceScreen> with WidgetsBindingObserver {
                               alignment: Alignment.bottomCenter,
                               child: Padding(
                                 padding: const EdgeInsets.symmetric(horizontal: 16),
-                                child: AgentCaptionView(
-                                  caption: snapshot.caption,
-                                  showSpeaker: false,
-                                ),
+                                child: AICaptionView(caption: snapshot.caption, showSpeaker: false),
                               ),
                             ),
                           ),
@@ -306,7 +311,7 @@ class _VoiceScreenState extends State<VoiceScreen> with WidgetsBindingObserver {
                 if (snapshot.pendingApproval != null)
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 16),
-                    child: AgentVoiceApprovalBanner(voice: _voice),
+                    child: AIVoiceApprovalBanner(voice: _voice),
                   ),
                 if (failure != null)
                   Padding(
@@ -396,19 +401,19 @@ class _CallControls extends StatelessWidget {
   }
 }
 
-class _VoiceTurnMessage with AIMessage {
+class _VoiceTurnMessage with genui_ai.AIMessage {
   _VoiceTurnMessage(this.turn, this.uiDocument);
 
   final Turn turn;
 
   @override
-  final AIUIDocument uiDocument;
+  final genui_ai.AIUIDocument uiDocument;
 
   @override
   String get id => turn.id;
 
   @override
-  AIMessageRole get role => AIMessageRole.assistant;
+  genui_ai.AIMessageRole get role => genui_ai.AIMessageRole.assistant;
 
   @override
   String get text => turn.text;
@@ -417,28 +422,28 @@ class _VoiceTurnMessage with AIMessage {
   bool get isGenerating => turn.ui?.isStreaming ?? false;
 
   @override
-  List<AIMessagePart> get parts => const [];
+  List<genui_ai.AIMessagePart> get parts => const [];
 
   @override
-  List<AIMessageAttachment> get attachments => const [];
+  List<genui_ai.AIMessageAttachment> get attachments => const [];
 
   @override
-  String? reasoningText(AIReasoningPart step) => null;
+  String? reasoningText(genui_ai.AIReasoningPart step) => null;
 }
 
 class _VoiceLiveUI extends StatelessWidget {
   const _VoiceLiveUI({required this.host, required this.turn});
 
-  final AIUIHost host;
+  final genui_ai.AIUIHost host;
   final Turn turn;
 
   @override
   Widget build(BuildContext context) {
     final ui = turn.ui;
     if (ui == null) return const SizedBox.shrink();
-    final document = AIUIDocument.fromCustomData({'ai_ui': ui.customData});
+    final document = genui_ai.AIUIDocument.fromCustomData({'ai_ui': ui.customData});
     if (document == null) return const SizedBox.shrink();
     host.receive([_VoiceTurnMessage(turn, document)]);
-    return AIUIView(host: host, document: document, messageId: turn.id);
+    return genui_ai.AIUIView(host: host, document: document, messageId: turn.id);
   }
 }

@@ -44,6 +44,6 @@ class _ExampleState extends State<Example> {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('Stream Agents')),
-    body: AgentChatView(controller: _session, starters: const ['Where is order A-1042?']),
+    body: AIChatView(controller: _session, starters: const ['Where is order A-1042?']),
   );
 }

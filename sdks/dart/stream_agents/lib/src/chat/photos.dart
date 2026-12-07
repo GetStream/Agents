@@ -4,16 +4,15 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:image/image.dart' as img;
-import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
 import 'package:stream_agents_core/stream_agents_core.dart';
 
+import 'ai_request_options.dart';
 import 'transfer_stub.dart' if (dart.library.isolate) 'transfer_io.dart';
 
-/// Photos from the composer, as the router takes them.
+/// Photos from the composer, encoded as JPEG data URIs for [Responses.create].
 ///
-/// A question takes an image by URL, and a phone has nowhere public to put one. So each is
-/// shrunk and sent inline, as a data URI: a photo straight off the camera is several megabytes,
-/// which is more than a model needs to read it.
+/// Each photo is shrunk to at most [longestSide] pixels on its longest side so large camera
+/// captures fit comfortably inside router payloads.
 abstract final class Photos {
   /// The longest side a photo is sent at, in pixels.
   static const longestSide = 1280;
@@ -23,11 +22,11 @@ abstract final class Photos {
   /// How many photos are decoded and JPEG-encoded concurrently, capping peak RGBA memory.
   static const _concurrency = 3;
 
-  /// Each photo as a JPEG data URI at most [longestSide] across, in its original order.
+  /// Encodes each attachment in [photos] as a JPEG data URI at most [longestSide] across, in
+  /// original order.
   ///
-  /// Throws a [ConfigurationException] for a file that can't be read or isn't a photo, before anything is
-  /// asked.
-  static Future<List<AgentImage>> sources(List<XFile> photos) async {
+  /// Throws a [ConfigurationException] for any attachment that cannot be read or is not an image.
+  static Future<List<AgentImage>> sources(List<ComposerAttachment> photos) async {
     if (photos.isEmpty) return const [];
     final encoded = List<AgentImage?>.filled(photos.length, null);
     var next = 0;
@@ -54,15 +53,13 @@ abstract final class Photos {
     return [for (final image in encoded) image!];
   }
 
-  /// Each photo as a JPEG data URI at most [longestSide] across, separating unreadable or
-  /// non-image files into `failed` instead of aborting on the first bad file.
-  ///
-  /// Both `images` and `failed` preserve the original order of [photos].
-  static Future<({List<AgentImage> images, List<XFile> failed})> trySources(
-    List<XFile> photos,
+  /// Encodes each attachment in [photos] as a JPEG data URI, collecting unreadable or non-image
+  /// attachments in `failed` instead of aborting on the first failure.
+  static Future<({List<AgentImage> images, List<ComposerAttachment> failed})> trySources(
+    List<ComposerAttachment> photos,
   ) async {
     if (photos.isEmpty) {
-      return (images: const <AgentImage>[], failed: const <XFile>[]);
+      return (images: const <AgentImage>[], failed: const <ComposerAttachment>[]);
     }
     final encoded = List<AgentImage?>.filled(photos.length, null);
     var next = 0;
@@ -81,7 +78,7 @@ abstract final class Photos {
 
     await Future.wait([for (var i = 0; i < min(_concurrency, photos.length); i++) worker()]);
     final images = <AgentImage>[];
-    final failed = <XFile>[];
+    final failed = <ComposerAttachment>[];
     for (var i = 0; i < photos.length; i++) {
       final image = encoded[i];
       if (image != null) {
@@ -93,10 +90,10 @@ abstract final class Photos {
     return (images: images, failed: failed);
   }
 
-  /// [photo] as a JPEG at most [longestSide] across, turned the way the camera held it.
+  /// Decodes and re-encodes [photo] as a JPEG at most [longestSide] across.
   ///
-  /// Throws a [ConfigurationException] when it can't be read, or doesn't read as an image.
-  static Future<Uint8List> jpeg(XFile photo) async {
+  /// Throws a [ConfigurationException] when [photo] cannot be read or is not a valid image.
+  static Future<Uint8List> jpeg(ComposerAttachment photo) async {
     final Uint8List bytes;
     try {
       bytes = await photo.readAsBytes();
@@ -106,8 +103,6 @@ abstract final class Photos {
     final ui.Image image;
     ui.Codec? codec;
     try {
-      // `instantiateImageCodecWithSize` takes ownership of the `ImmutableBuffer` and disposes it
-      // internally once the descriptor is created.
       codec = await ui.instantiateImageCodecWithSize(
         await ui.ImmutableBuffer.fromUint8List(bytes),
         getTargetSize: (width, height) {
@@ -119,7 +114,6 @@ abstract final class Photos {
         },
       );
       image = (await codec.getNextFrame()).image;
-      // The platform's decoders throw an Exception for an unreadable file, or an Error on the web.
     } on Object {
       throw ConfigurationException('${photo.name} is not a photo: the agent takes only photos');
     } finally {
@@ -146,7 +140,7 @@ abstract final class Photos {
     return compute(_encode, (rgba: transferable, width: width, height: height));
   }
 
-  /// How much a photo [width] by [height] shrinks to fit, never growing one.
+  /// How much a photo [width] by [height] shrinks to fit [longestSide], never growing one.
   static double scale(int width, int height) =>
       width <= 0 || height <= 0 ? 1 : min(1, longestSide / max(width, height));
 

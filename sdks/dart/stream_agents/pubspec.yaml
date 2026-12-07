@@ -20,14 +20,16 @@ dependencies:
   stream_agents_core: ^0.8.0
   # Whether the device has a network, so a dropped socket is opened again once it does.
   connectivity_plus: ^7.0.0
+  # ui: renders GFM markdown and LaTeX math in pure Dart.
+  flutter_markdown_plus: ^1.0.7
   # Makes the photos a question is asked with (chat) into the JPEGs the agent is sent, in pure
   # Dart.
   image: ^4.12.0
+  # ui: custom LaTeX and code-fence AST parsing in pure Dart.
+  markdown: ^7.3.1
   meta: ^1.16.0
   # chat: the channel a conversation is kept in.
   stream_chat: ^10.4.0
-  # chat & ui: the transport and AI components Stream Chat provides for conversations.
-  stream_chat_flutter_ai: ^0.3.0
   # ui: opens cited http/https source links when no custom onSourceTap is provided.
   url_launcher: ^6.3.0
 

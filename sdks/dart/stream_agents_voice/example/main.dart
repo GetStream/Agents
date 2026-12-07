@@ -40,7 +40,7 @@ class _ExampleState extends State<Example> {
           .push<void>(
             MaterialPageRoute(
               builder: (route) => Scaffold(
-                body: AgentVoiceView(voice: _session.voice, onClose: () => Navigator.pop(route)),
+                body: AIVoiceView(voice: _session.voice, onClose: () => Navigator.pop(route)),
               ),
             ),
           )
@@ -58,7 +58,7 @@ class _ExampleState extends State<Example> {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('Stream Agents')),
-    body: AgentChatView(
+    body: AIChatView(
       controller: _session,
       starters: const ['Where is order A-1042?'],
       onVoicePressed: _openVoice,

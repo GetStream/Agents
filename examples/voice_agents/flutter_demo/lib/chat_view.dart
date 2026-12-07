@@ -1,12 +1,11 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:stream_agents_voice/stream_agents_voice.dart';
-import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
 
 import 'demo.dart';
 import 'notice.dart';
 
-/// A written conversation backed by [AISessionController] and [AgentChatView].
+/// A written conversation backed by [AISessionController] and [AIChatView].
 ///
 /// Nothing is transcribed and nothing is spoken, so no call is joined. Everything between
 /// hearing a question and answering it is the same as on a call: the same instructions, the
@@ -36,14 +35,11 @@ class _ChatViewState extends State<ChatView> {
       AISessionController(
         agents: Demo.agents,
         agent: Demo.agentName,
-        options: SessionOptions(tools: Demo.tools, incognito: widget.incognito ? true : null),
+        options: SessionOptions(
+          tools: Demo.tools,
+          incognito: widget.incognito ? true : null,
+        ),
       );
-
-  // Stream's components, with the composer without its attachment button: a question goes to
-  // the agent as text, and dictating one stays.
-  late final _components = StreamComponentBuilders(
-    extensions: streamAIComponentBuilders(composerLeading: (context, props) => ChatComposer.hidden),
-  );
 
   @override
   void dispose() {
@@ -55,24 +51,21 @@ class _ChatViewState extends State<ChatView> {
 
   @override
   Widget build(BuildContext context) {
-    return StreamComponentFactory(
-      builders: _components,
-      child: AgentChatView(
-        controller: _controller,
-        starters: _starters,
-        enableSpeechToText: true,
-        emptyBuilder: (context) => widget.incognito
-            ? Notice(
-                icon: context.streamIcons.lock,
-                title: 'Incognito chat',
-                message: 'This conversation is not kept. Ask about order A-1042 or A-1043.',
-              )
-            : Notice(
-                icon: context.streamIcons.archive,
-                title: 'Ask about an order',
-                message: 'Orders A-1042 and A-1043 are on this account.',
-              ),
-      ),
+    return AIChatView(
+      controller: _controller,
+      starters: _starters,
+      emptyBuilder: (context) => widget.incognito
+          ? const Notice(
+              icon: Icons.lock_outline_rounded,
+              title: 'Incognito chat',
+              message:
+                  'This conversation is not kept. Ask about order A-1042 or A-1043.',
+            )
+          : const Notice(
+              icon: Icons.inventory_2_outlined,
+              title: 'Ask about an order',
+              message: 'Orders A-1042 and A-1043 are on this account.',
+            ),
     );
   }
 }

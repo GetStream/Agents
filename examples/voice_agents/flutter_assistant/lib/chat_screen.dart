@@ -5,7 +5,6 @@ import 'dart:ui' show ImageFilter;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:stream_agents_voice/stream_agents_voice.dart';
-import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
 import 'package:stream_core_flutter/core.dart';
 
 import 'agent_chat.dart';
@@ -60,45 +59,6 @@ class _ChatScreenState extends State<ChatScreen> {
   /// conversation keeps its latest message clear of.
   var _barHeight = 0.0;
 
-  /// Stream's components: the composer with the way into voice mode beside the message box.
-  /// Its button and its field float over the conversation, so they are frosted rather than
-  /// filled.
-  ///
-  /// Made once, since new builders rebuild every component that reads them.
-  late final _components = StreamComponentBuilders(
-    extensions: streamAIComponentBuilders(
-      composerLeading: (context, props) => _AddButton(props: props),
-      composerInput: (context, props) => _Frosted(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.all(context.streamRadius.xxxl)),
-        child: ChatComposerInput(props: props),
-      ),
-      composerTrailing: (context, props) => StreamButton.icon(
-        tooltip: 'Talk to Juno',
-        onPressed: _talk,
-        // Core has no waveform glyph.
-        icon: const Icon(Icons.graphic_eq),
-      ),
-      // A reply's text gives way to its UI as the UI arrives, rather than jumping. Only then:
-      // a reply that is only text grows as it streams, which an animation would hold back. And
-      // only while it is written: a reply shown again, such as in a conversation from the list,
-      // holds still as its cards fill in.
-      assistantMessage: (context, props) => SmoothSize(
-        duration: const Duration(milliseconds: 350),
-        curve: Curves.easeInOut,
-        animates: props.message.uiDocument != null && props.isGenerating,
-        child: AIAssistantMessageView(
-          text: props.text,
-          isGenerating: props.isGenerating,
-          parts: props.parts,
-          attachments: props.attachments,
-          approver: props.approver,
-          reasoningText: props.message.reasoningText,
-          onAttachmentTap: props.onAttachmentTap,
-        ),
-      ),
-    ),
-  );
-
   @override
   void dispose() {
     _chat.dispose();
@@ -117,15 +77,13 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
-  String? _failureText(AISessionSnapshot snapshot, String? toolFailure) {
-    if (snapshot.conversation.error case final error?) {
-      return error is AIAgentError ? error.localizedMessage(AITranslations.of(context)) : '$error';
-    }
-    return snapshot.error?.message ?? toolFailure;
-  }
+  String? _failureText(AISessionSnapshot snapshot, String? toolFailure) =>
+      snapshot.error?.message ?? toolFailure;
 
   VoidCallback? _retryAction(AISessionSnapshot snapshot) {
-    if (snapshot.conversation.error != null) return snapshot.conversation.retry;
+    if (snapshot.status == AIConversationStatus.error) {
+      return () => unawaited(_chat.controller.retry());
+    }
     if (snapshot.error != null && !snapshot.canSend) {
       return () => unawaited(_chat.controller.retryOpen());
     }
@@ -134,73 +92,76 @@ class _ChatScreenState extends State<ChatScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return StreamComponentFactory(
-      builders: _components,
-      child: AgentSessionBuilder(
-        controller: _chat.controller,
-        builder: (context, snapshot, _) {
-          final conversation = snapshot.conversation;
-          final activity = conversation.activity;
-          final showInitialLoader =
-              snapshot.isOpening && snapshot.messages.isEmpty && !snapshot.canSend;
-          final isWelcoming =
-              snapshot.messages.isEmpty &&
-              conversation.pendingMessage == null &&
-              !showInitialLoader;
+    return AISessionBuilder(
+      controller: _chat.controller,
+      builder: (context, snapshot, _) {
+        final activity = snapshot.activity;
+        final showInitialLoader =
+            snapshot.isOpening && snapshot.messages.isEmpty && !snapshot.canSend;
+        final isWelcoming =
+            snapshot.messages.isEmpty && snapshot.pendingMessage == null && !showInitialLoader;
 
-          return Stack(
-            children: [
-              Positioned.fill(
-                child: showInitialLoader
-                    ? const Center(child: CircularProgressIndicator.adaptive())
-                    : NotificationListener<ScrollUpdateNotification>(
-                        onNotification: (notification) {
-                          if (notification.dragDetails != null) {
-                            FocusManager.instance.primaryFocus?.unfocus();
-                          }
-                          return false;
-                        },
-                        child: AgentChatScope(
-                          chat: _chat,
-                          child: BrandThemeScope(
-                            child: AIConversationView.conversation(
-                              conversation: conversation,
-                              ui: _chat.ui,
-                              footer: snapshot.status.isAnswering && activity?.text != null
-                                  ? AITypingIndicatorView(text: activity!.text!)
-                                  : null,
-                              emptyContent: Padding(
-                                padding: EdgeInsets.only(bottom: _barHeight),
-                                child: const _Welcome(),
-                              ),
-                              padding: EdgeInsets.fromLTRB(16, 0, 16, 16 + _barHeight),
+        return Stack(
+          children: [
+            Positioned.fill(
+              child: showInitialLoader
+                  ? const Center(child: CircularProgressIndicator.adaptive())
+                  : NotificationListener<ScrollUpdateNotification>(
+                      onNotification: (notification) {
+                        if (notification.dragDetails != null) {
+                          FocusManager.instance.primaryFocus?.unfocus();
+                        }
+                        return false;
+                      },
+                      child: AgentChatScope(
+                        chat: _chat,
+                        child: BrandThemeScope(
+                          child: AIConversationView(
+                            controller: _chat.controller,
+                            uiBuilder: _chat.buildUI,
+                            // A reply's text gives way to its UI as the UI arrives, rather than
+                            // jumping. Only then: a text-only reply streams smoothly without
+                            // animation lag, and reopened history renders immediately.
+                            assistantMessageBuilder: (_, message, defaultView) => SmoothSize(
+                              duration: const Duration(milliseconds: 350),
+                              curve: Curves.easeInOut,
+                              animates: message.uiDocument != null && message.isGenerating,
+                              child: defaultView,
                             ),
+                            footer: snapshot.status.isAnswering && activity?.text != null
+                                ? AITypingIndicatorView(text: activity!.text!)
+                                : null,
+                            emptyContent: Padding(
+                              padding: EdgeInsets.only(bottom: _barHeight),
+                              child: const _Welcome(),
+                            ),
+                            padding: EdgeInsets.fromLTRB(16, 0, 16, 16 + _barHeight),
                           ),
                         ),
                       ),
-              ),
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: 0,
-                child: _Measured(
-                  onHeight: (height) {
-                    if (mounted) setState(() => _barHeight = height);
-                  },
-                  child: ValueListenableBuilder<String?>(
-                    valueListenable: _chat.toolFailure,
-                    builder: (context, toolFailure, _) => _composerBar(
-                      snapshot: snapshot,
-                      isWelcoming: isWelcoming,
-                      toolFailure: toolFailure,
                     ),
+            ),
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: _Measured(
+                onHeight: (height) {
+                  if (mounted) setState(() => _barHeight = height);
+                },
+                child: ValueListenableBuilder<String?>(
+                  valueListenable: _chat.toolFailure,
+                  builder: (context, toolFailure, _) => _composerBar(
+                    snapshot: snapshot,
+                    isWelcoming: isWelcoming,
+                    toolFailure: toolFailure,
                   ),
                 ),
               ),
-            ],
-          );
-        },
-      ),
+            ),
+          ],
+        );
+      },
     );
   }
 
@@ -291,57 +252,32 @@ class _ChatScreenState extends State<ChatScreen> {
                   ),
                 ),
               ),
-            // The composer's button and field float over the conversation, so they are
-            // frosted rather than filled.
+            // The composer's field floats over the conversation, so it is frosted rather than
+            // opaque.
             IgnorePointer(
               ignoring: !snapshot.canSend,
               child: Opacity(
                 opacity: snapshot.canSend ? 1 : 0.5,
-                child: ComposerTheme(
-                  data: ComposerThemeData(
-                    fillColor: colors.backgroundSurfaceStrong.withValues(alpha: 0.6),
-                    borderColor: Colors.transparent,
+                child: ChatComposer(
+                  session: _chat.controller,
+                  safeArea: false,
+                  fillColor: colors.backgroundSurfaceStrong.withValues(alpha: 0.6),
+                  borderColor: Colors.transparent,
+                  inputWrapper: (context, child) => _Frosted(
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.all(context.streamRadius.xxxl),
+                    ),
+                    child: child,
                   ),
-                  child: ChatComposer.conversation(
-                    conversation: snapshot.conversation,
-                    enableSpeechToText: true,
+                  trailing: StreamButton.icon(
+                    tooltip: 'Talk to Juno',
+                    onPressed: _talk,
+                    icon: const Icon(Icons.graphic_eq),
                   ),
                 ),
               ),
             ),
           ],
-        ),
-      ),
-    );
-  }
-}
-
-/// The composer's way to add photos, frosted rather than filled.
-class _AddButton extends StatelessWidget {
-  const _AddButton({required this.props});
-
-  final ChatComposerLeadingProps props;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.streamColorScheme;
-    return _Frosted(
-      shape: const CircleBorder(),
-      child: ListenableBuilder(
-        listenable: props.controller,
-        builder: (context, _) => StreamButton.icon(
-          icon: Icon(context.streamIcons.plus),
-          style: .secondary,
-          type: .outline,
-          tooltip: AITranslations.of(context).addPhotos,
-          onPressed: props.controller.isGenerating ? null : props.openAttachmentSheet,
-          themeStyle: StreamButtonThemeStyle(
-            tapTargetSize: .shrinkWrap,
-            backgroundColor: WidgetStatePropertyAll(
-              colors.backgroundSurfaceStrong.withValues(alpha: 0.6),
-            ),
-            borderColor: const WidgetStatePropertyAll(Colors.transparent),
-          ),
         ),
       ),
     );

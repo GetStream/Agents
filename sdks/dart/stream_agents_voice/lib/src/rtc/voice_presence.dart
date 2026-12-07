@@ -1,6 +1,6 @@
 import 'package:stream_agents_core/stream_agents_core.dart';
-import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
 
+import 'ai_voice_agent_state.dart';
 import 'voice_speaker.dart';
 
 /// Combined voice call presence: what Stream Chat's voice indicator should show, a human-readable
