@@ -11,6 +11,7 @@ import (
 	"github.com/uptrace/bun"
 	"github.com/uptrace/bun/dialect/pgdialect"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
 
@@ -58,19 +59,18 @@ const maxScheduledTaskRunAttempts = 3
 
 // scheduledTaskRunWorkersLost is the reason a run failed at
 // maxScheduledTaskRunAttempts with no call placed is recorded under:
-// scheduling.ReasonFailed, one of the codes a device is shown, which this
-// package cannot import.
-const scheduledTaskRunWorkersLost = "delivery_failed"
+// scheduling.ReasonFailed, one of the codes a device is shown.
+const scheduledTaskRunWorkersLost = errcode.DeliveryFailed
 
 // scheduledTaskRunPaused is the reason the cut-over of a move settles the source's run of an
-// occurrence it skips under: scheduling.ReasonPaused, which this package cannot import.
-const scheduledTaskRunPaused = "task_paused"
+// occurrence it skips under: scheduling.ReasonPaused.
+const scheduledTaskRunPaused = errcode.TaskPaused
 
 // scheduledTaskRunRungAlready is the reason a run failed at
 // maxScheduledTaskRunAttempts is recorded under when a call was placed for it
 // and no end recorded: scheduling.ReasonRungAlready, which leaves the run out
 // of the task's failure streak.
-const scheduledTaskRunRungAlready = "already_called"
+const scheduledTaskRunRungAlready = errcode.AlreadyCalled
 
 // scheduledTaskLimitLockSeed is the second argument to hashtextextended for the lock a user's
 // creates on one config take turns under while they count the active limit. The value only has

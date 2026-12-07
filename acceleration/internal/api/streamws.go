@@ -26,6 +26,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/searchrouter"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sts"
@@ -188,7 +189,7 @@ func (s *Server) streamModality(w http.ResponseWriter, r *http.Request) {
 	// all, with the stack it entered on.
 	record := func(err error) {
 		trace := ""
-		if dependencyFailed(err) {
+		if session.DependencyFailed(err) {
 			trace = stack.Trace(err)
 		}
 		recordFailure(r.Context(), err, trace)
@@ -932,13 +933,11 @@ func writeSTS(out *socket, event sts.Event, cost *unitCost) error {
 	case sts.SessionExpiring:
 		return out.frame(frame{"type": "session_expiring", "time_left_ms": typed.TimeLeft.Milliseconds()})
 	case sts.Error:
-		return out.frame(frame{
-			"type":    "error",
+		return out.frame(errorFrame(socketFailure(typed.Err), frame{
 			"id":      typed.ResponseID,
-			"error":   errorText(typed.Err),
 			"context": typed.Context,
 			"fatal":   typed.Fatal,
-		})
+		}))
 	default:
 		return nil
 	}
@@ -1237,12 +1236,10 @@ func sttFrame(event stt.Event) (frame, bool) {
 			"audio_duration_ms":  typed.AudioDurationMs,
 		}, true
 	case stt.Error:
-		return frame{
-			"type":    "error",
-			"error":   errorText(typed.Err),
+		return errorFrame(socketFailure(typed.Err), frame{
 			"context": typed.Context,
 			"fatal":   typed.Fatal,
-		}, true
+		}), true
 	case stt.Failover:
 		// The next model took the socket over: the caller is told which one transcribes
 		// now the way it was told the first, and the refusal itself is not passed on.
@@ -1299,13 +1296,11 @@ func writeTTS(out *socket, event tts.Event, cost *unitCost) error {
 		cost.stamp(complete)
 		return out.frame(complete)
 	case tts.Error:
-		return out.frame(frame{
-			"type":    "error",
+		return out.frame(errorFrame(socketFailure(typed.Err), frame{
 			"id":      typed.SynthesisID,
-			"error":   errorText(typed.Err),
 			"context": typed.Context,
 			"fatal":   typed.Fatal,
-		})
+		}))
 	default:
 		return nil
 	}
@@ -1356,13 +1351,11 @@ func llmFrame(event llm.Event) (frame, bool) {
 		}
 		return complete, true
 	case llm.ResponseFailed:
-		return withRefusal(frame{
-			"type":    "error",
+		return errorFrame(socketFailure(typed.Err), frame{
 			"id":      typed.ResponseID,
-			"error":   errorText(typed.Err),
 			"context": typed.Context,
 			"fatal":   typed.Fatal,
-		}, typed.Err), true
+		}), true
 	default:
 		return nil, false
 	}
@@ -1437,36 +1430,30 @@ func (s *socket) ping() error {
 	return s.connection.WriteControl(websocket.PingMessage, nil, time.Now().Add(writeWait))
 }
 
-// failed reports a failure to the caller, which is all that can be done about one here. A
-// refusal about money also carries the code and type an HTTP request is refused with, so a
-// caller can send its user to top up.
+// failed sends a failure to the caller. This is all that the router can do about a failure
+// here. The frame has the code and type that an HTTP request is refused with, so a caller can,
+// for example, send its user to top up.
 func (s *socket) failed(err error) {
-	if answer, ok := moneyError(err); ok {
-		s.frame(frame{"type": "error", "error": answer.Message, "code": answer.Code, "error_type": answer.Type})
-		return
-	}
-	failed := frame{"type": "error", "error": store.RedactLogText(refusalText(err))}
-	if answer, ok := errors.AsType[APIError](err); ok && answer.Code == codeInvalidImage {
-		failed["code"] = codeInvalidImage
-	}
-	s.frame(failed)
+	s.frame(errorFrame(socketFailure(err), nil))
 }
 
-// end sends the close frame after the last frame: 1000, or a failure code with the failure,
-// redacted by errorText, as the reason. A request the router refused (routing.ErrRequest),
-// or refused for money, is the caller's to change, so it ends with 1008, policy violation;
-// any other failure, as often a provider's as a caller's, with 1011, an unexpected condition
-// (RFC 6455 section 7.4.1, https://www.rfc-editor.org/rfc/rfc6455#section-7.4.1). It says
-// why the socket closed (closedWith).
+// end sends the close frame after the last frame. The close code is 1000, or a failure code
+// with the code of the failure as the reason. The error frame before it contains the message.
+// A request the router
+// refused (routing.ErrRequest), or refused for money, is the caller's to change, so it ends
+// with 1008, policy violation; any other failure, as often a provider's as a caller's, with
+// 1011, an unexpected condition (RFC 6455 section 7.4.1,
+// https://www.rfc-editor.org/rfc/rfc6455#section-7.4.1). It returns why the socket closed
+// (closedWith).
 func (s *socket) end(failure error) socketEnd {
 	code, reason := websocket.CloseNormalClosure, ""
 	if failure != nil {
-		code, reason = websocket.CloseInternalServerErr, errorText(failure)
+		code, reason = websocket.CloseInternalServerErr, socketFailure(failure).Code
 		if errors.Is(failure, routing.ErrRequest) {
 			code = websocket.ClosePolicyViolation
 		}
-		if answer, refused := moneyError(failure); refused {
-			code, reason = websocket.ClosePolicyViolation, closeReason(answer.Message)
+		if _, refused := moneyError(failure); refused {
+			code = websocket.ClosePolicyViolation
 		}
 	}
 	closeSocket(s.connection, code, reason)

@@ -7,6 +7,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 )
 
 const somethingWentWrong = apierr.SomethingWentWrong
@@ -40,76 +41,76 @@ const (
 // Codes a failure is told apart by when its type alone does not say enough. Every other
 // failure has the code of its type.
 const (
-	codeValidationFailed         = apierr.CodeValidationFailed
-	codeMissingOrganization      = apierr.CodeMissingOrganization
-	codeServerSideOnly           = apierr.CodeServerSideOnly
-	codeNotConfigured            = apierr.CodeNotConfigured
-	codeContactDuplicate         = apierr.CodeContactDuplicate
-	codeCampaignLocked           = apierr.CodeCampaignLocked
-	codeCampaignNotReady         = apierr.CodeCampaignNotReady
-	codeConsentRequired          = apierr.CodeConsentRequired
-	codeKnowledgeBaseInUse       = apierr.CodeKnowledgeBaseInUse
-	codeProviderTakesNoKey       = apierr.CodeProviderTakesNoKey
-	codeCardedSessionToNative    = apierr.CodeCardedSessionToNative
-	codeUnsyncedChanges          = apierr.CodeUnsyncedChanges
-	codePhoneNumberNeedsAddress  = apierr.CodePhoneNumberNeedsAddress
-	codePhoneVendorFailed        = apierr.CodePhoneVendorFailed
-	codePhoneNumberSettling      = apierr.CodePhoneNumberSettling
-	codeTelephonySuspended       = apierr.CodeTelephonySuspended
-	codeVerificationRequired     = apierr.CodeVerificationRequired
-	codeNameTaken                = apierr.CodeNameTaken
-	codeImportRunning            = apierr.CodeImportRunning
-	codeShardUnavailable         = apierr.CodeShardUnavailable
-	codeInvalidTimezone          = apierr.CodeInvalidTimezone
-	codeTooManyTasks             = apierr.CodeTooManyTasks
-	codeTaskChanged              = apierr.CodeTaskChanged
-	codeRoleTaken                = apierr.CodeRoleTaken
-	codeChannelConnectionTaken   = apierr.CodeChannelConnectionTaken
-	codeNoOAuthClient            = apierr.CodeNoOAuthClient
-	codeInvalidConfig            = apierr.CodeInvalidConfig
-	codeConcurrencyLimited       = apierr.CodeConcurrencyLimited
-	codeModelFailed              = apierr.CodeModelFailed
-	codePromptInjection          = apierr.CodePromptInjection
-	codePromptInjectionUnchecked = apierr.CodePromptInjectionUnchecked
-	codeImageUnavailable         = apierr.CodeImageUnavailable
-	codeInvalidImage             = apierr.CodeInvalidImage
-	codeDocumentTooLarge         = apierr.CodeDocumentTooLarge
-	codeDocumentUnreadable       = apierr.CodeDocumentUnreadable
-	codeInvalidUsageCategories   = apierr.CodeInvalidUsageCategories
-	codeMemoryUnavailable        = apierr.CodeMemoryUnavailable
-	codePhoneTaken               = apierr.CodePhoneTaken
-	codeBranchLimitReached       = apierr.CodeBranchLimitReached
-	codeBranchUnavailable        = apierr.CodeBranchUnavailable
-	codeBranchTooLong            = apierr.CodeBranchTooLong
-	codeSwitchUnfinished         = apierr.CodeSwitchUnfinished
+	codeValidationFailed         = errcode.ValidationFailed
+	codeMissingOrganization      = errcode.MissingOrganization
+	codeServerSideOnly           = errcode.ServerSideOnly
+	codeNotConfigured            = errcode.NotConfigured
+	codeContactDuplicate         = errcode.ContactDuplicate
+	codeCampaignLocked           = errcode.CampaignLocked
+	codeCampaignNotReady         = errcode.CampaignNotReady
+	codeConsentRequired          = errcode.ConsentRequired
+	codeKnowledgeBaseInUse       = errcode.KnowledgeBaseInUse
+	codeProviderTakesNoKey       = errcode.ProviderTakesNoKey
+	codeCardedSessionToNative    = errcode.CardedSessionToNative
+	codeUnsyncedChanges          = errcode.UnsyncedChanges
+	codePhoneNumberNeedsAddress  = errcode.PhoneNumberNeedsAddress
+	codePhoneVendorFailed        = errcode.PhoneVendorFailed
+	codePhoneNumberSettling      = errcode.PhoneNumberSettling
+	codeTelephonySuspended       = errcode.TelephonySuspended
+	codeVerificationRequired     = errcode.VerificationRequired
+	codeNameTaken                = errcode.NameTaken
+	codeImportRunning            = errcode.ImportRunning
+	codeShardUnavailable         = errcode.ShardUnavailable
+	codeInvalidTimezone          = errcode.InvalidTimezone
+	codeTooManyTasks             = errcode.TooManyTasks
+	codeTaskChanged              = errcode.TaskChanged
+	codeRoleTaken                = errcode.RoleTaken
+	codeChannelConnectionTaken   = errcode.ChannelConnectionTaken
+	codeNoOAuthClient            = errcode.NoOAuthClient
+	codeInvalidConfig            = errcode.InvalidConfig
+	codeConcurrencyLimited       = errcode.ConcurrencyLimited
+	codeModelFailed              = errcode.ModelFailed
+	codePromptInjection          = errcode.PromptInjection
+	codePromptInjectionUnchecked = errcode.PromptInjectionUnchecked
+	codeImageUnavailable         = errcode.ImageUnavailable
+	codeInvalidImage             = errcode.InvalidImage
+	codeDocumentTooLarge         = errcode.DocumentTooLarge
+	codeDocumentUnreadable       = errcode.DocumentUnreadable
+	codeInvalidUsageCategories   = errcode.InvalidUsageCategories
+	codeMemoryUnavailable        = errcode.MemoryUnavailable
+	codePhoneTaken               = errcode.PhoneTaken
+	codeBranchLimitReached       = errcode.BranchLimitReached
+	codeBranchUnavailable        = errcode.BranchUnavailable
+	codeBranchTooLong            = errcode.BranchTooLong
+	codeSwitchUnfinished         = errcode.SwitchUnfinished
 	// The price list's management operations (price_lists.go).
-	codeInvalidPrice         = apierr.CodeInvalidPrice
-	codePriceMetersMismatch  = apierr.CodePriceMetersMismatch
-	codePriceTiersMismatch   = apierr.CodePriceTiersMismatch
-	codeSKUInUse             = apierr.CodeSKUInUse
-	codeSKUChanged           = apierr.CodeSKUChanged
-	codeConfirmationRequired = apierr.CodeConfirmationRequired
-	codeIdempotencyKeyReused = apierr.CodeIdempotencyKeyReused
-	codePriceChangeInForce   = apierr.CodePriceChangeInForce
-	codePriceChangeExists    = apierr.CodePriceChangeExists
-	codePriceListNotSeeded   = apierr.CodePriceListNotSeeded
-	codePriceListBusy        = apierr.CodePriceListBusy
+	codeInvalidPrice         = errcode.InvalidPrice
+	codePriceMetersMismatch  = errcode.PriceMetersMismatch
+	codePriceTiersMismatch   = errcode.PriceTiersMismatch
+	codeSKUInUse             = errcode.SKUInUse
+	codeSKUChanged           = errcode.SKUChanged
+	codeConfirmationRequired = errcode.ConfirmationRequired
+	codeIdempotencyKeyReused = errcode.IdempotencyKeyReused
+	codePriceChangeInForce   = errcode.PriceChangeInForce
+	codePriceChangeExists    = errcode.PriceChangeExists
+	codePriceListNotSeeded   = errcode.PriceListNotSeeded
+	codePriceListBusy        = errcode.PriceListBusy
 	// Admission's refusals about money (internal/api/refusal).
-	codeAccountSuspended    = apierr.CodeAccountSuspended
-	codeInsufficientCredits = apierr.CodeInsufficientCredits
-	codeTopUpRequired       = apierr.CodeTopUpRequired
-	codeSystemLimitReached  = apierr.CodeSystemLimitReached
-	codeSpendLimitReached   = apierr.CodeSpendLimitReached
-	codeUserLimitReached    = apierr.CodeUserLimitReached
+	codeAccountSuspended    = errcode.AccountSuspended
+	codeInsufficientCredits = errcode.InsufficientCredits
+	codeTopUpRequired       = errcode.TopUpRequired
+	codeSystemLimitReached  = errcode.SystemLimitReached
+	codeSpendLimitReached   = errcode.SpendLimitReached
+	codeUserLimitReached    = errcode.UserLimitReached
 	// Work the organization's tier limits refuse, with the limit in ErrorDetail.Limit.
-	codeTierLimitReached = apierr.CodeTierLimitReached
+	codeTierLimitReached = errcode.TierLimitReached
 	// codeSpendCheckUnavailable is billable work refused while this router cannot share what it
 	// holds with the others (internal/api/refusal).
-	codeSpendCheckUnavailable = apierr.CodeSpendCheckUnavailable
+	codeSpendCheckUnavailable = errcode.SpendCheckUnavailable
 	// A policy that still sends a budget, which spend limits replaced (policies.go).
-	codeBudgetMoved = apierr.CodeBudgetMoved
+	codeBudgetMoved = errcode.BudgetMoved
 	// A number another app holds where this one's lines are made (phone.go).
-	codePhoneNumberHeldElsewhere = apierr.CodePhoneNumberHeldElsewhere
+	codePhoneNumberHeldElsewhere = errcode.PhoneNumberHeldElsewhere
 )
 
 // The constructors live in apierr, so a controller can use them too. These delegates spare the call sites here.

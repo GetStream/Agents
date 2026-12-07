@@ -90,7 +90,7 @@ func (s *EpisodeReadingSuite) record(e exchange) {
 		items[i].ResponseID, items[i].SessionID, items[i].Ordinal, items[i].At = responseID, sessionID, i, at.Add(time.Duration(i)*time.Second)
 	}
 	s.Require().NoError(s.store.ResponseItems.InsertMany(s.ctx, items))
-	s.Require().NoError(s.store.Responses.Finish(s.ctx, s.customerID, responseID, store.ResponseCompleted, "", at.Add(time.Minute)))
+	s.Require().NoError(s.store.Responses.Finish(s.ctx, s.customerID, responseID, store.ResponseCompleted, "", "", at.Add(time.Minute)))
 }
 
 // resumedBy opens a session of user's, signed in, on cid with tool calls replayed, and returns

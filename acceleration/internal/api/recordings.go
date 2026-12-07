@@ -16,8 +16,10 @@ import (
 
 	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
@@ -339,12 +341,12 @@ func (s *Server) record(ctx context.Context, job store.Recording, recording ttsr
 // finished writes the result down and, if the caller asked to be told rather than to
 // poll, tells them.
 func (s *Server) finished(ctx context.Context, job store.Recording, provider, model string, result json.RawMessage, failure error) {
-	reason := ""
+	reason, code := "", ""
 	if failure != nil {
 		s.logger.Error("a recording failed", "recording", job.ID, "modality", job.Modality, "error", failure)
-		reason = recordingReason(failure)
+		reason, code = recordingReason(failure)
 	}
-	if err := s.store.Recordings.Finish(ctx, job.CustomerID, job.ID, provider, model, result, reason); err != nil {
+	if err := s.store.Recordings.Finish(ctx, job.CustomerID, job.ID, provider, model, result, reason, code); err != nil {
 		s.logger.Error("could not write down a finished recording", "recording", job.ID, "error", err)
 		return
 	}
@@ -473,6 +475,7 @@ func transcriptionOf(job store.Recording) Transcription {
 		Provider:  optional(job.Provider),
 		Model:     optional(job.Model),
 		Error:     optional(job.Error),
+		ErrorCode: optional(job.ErrorCode),
 		CreatedAt: job.CreatedAt,
 		UpdatedAt: job.UpdatedAt,
 	}
@@ -504,6 +507,7 @@ func speechOf(job store.Recording) Speech {
 		Provider:  optional(job.Provider),
 		Model:     optional(job.Model),
 		Error:     optional(job.Error),
+		ErrorCode: optional(job.ErrorCode),
 		CreatedAt: job.CreatedAt,
 		UpdatedAt: job.UpdatedAt,
 	}
@@ -592,18 +596,20 @@ func inlineResult(ctx context.Context, job store.Recording, provider, model stri
 	if failure != nil {
 		recordFailure(ctx, failure, stack.Trace(failure))
 		job.Status = "failed"
-		job.Error = recordingReason(failure)
+		job.Error, job.ErrorCode = recordingReason(failure)
 	}
 	return job
 }
 
-// recordingReason is what a job that failed tells its caller: the refusal when it is theirs
-// to correct (an unknown voice, target or region), otherwise store.RecordingFailure.
-func recordingReason(failure error) string {
+// recordingReason returns the text and the code that a failed job gives its caller. It returns
+// the refusal when the caller can correct it (an unknown voice, target or region). Otherwise it
+// returns store.RecordingFailure. The code is the code of the error frame for the same failure.
+// The batch adapters mark the failures of a vendor, so these are model_failed.
+func recordingReason(failure error) (reason, code string) {
 	if errors.Is(failure, routing.ErrRequest) {
-		return store.SafeLogText(failure.Error())
+		return store.SafeLogText(failure.Error()), errcode.InvalidRequest
 	}
-	return store.RecordingFailure
+	return store.RecordingFailure, session.FailureCode(failure)
 }
 
 // registerRecordings declares the operations served in recordings.go.
@@ -763,6 +769,7 @@ type Transcription struct {
 	CreatedAt       time.Time           `json:"created_at"`
 	Entities        *[]TranscriptEntity `json:"entities,omitempty"`
 	Error           *string             `json:"error,omitempty" doc:"Why the job failed, if it did."`
+	ErrorCode       *string             `json:"error_code,omitempty" doc:"The code of the error. A caller can use it to select an action. It is a code of the error envelope, for example invalid_request, model_failed or insufficient_credits. invalid_request means that the request has an error. The caller can correct the request. The field is absent when error is absent. An older job can have error and no error_code."`
 	Id              string              `json:"id"`
 	Language        *string             `json:"language,omitempty" doc:"What was spoken, whether it was asked for or detected."`
 	Model           *string             `json:"model,omitempty"`

@@ -98,10 +98,11 @@ type recordWrite struct {
 	// response is a turn that began, nil otherwise.
 	response *store.AgentResponse
 	// finished is the response that ended, with how it ended.
-	finished   string
-	status     string
-	failure    string
-	finishedAt time.Time
+	finished    string
+	status      string
+	failure     string
+	failureCode string
+	finishedAt  time.Time
 	// items are things that happened during a turn.
 	items []store.AgentResponseItem
 	// described is a session given a new title and description, nil otherwise.
@@ -130,7 +131,7 @@ type recorder interface {
 	// Responding says a turn began.
 	Responding(row store.AgentResponse)
 	// Responded says how it ended.
-	Responded(customerID, id, status, failure string, at time.Time)
+	Responded(customerID, id, status, failure, failureCode string, at time.Time)
 	// Item says one thing that happened during it.
 	Item(item store.AgentResponseItem)
 	// Described says the session was renamed. A nil custom leaves the labels as they were.
@@ -296,8 +297,9 @@ func (r *sessionRecorder) Responding(row store.AgentResponse) {
 }
 
 // Responded queues how a turn ended.
-func (r *sessionRecorder) Responded(customerID, id, status, failure string, at time.Time) {
-	r.queueWrite(recordWrite{customerID: customerID, finished: id, status: status, failure: failure, finishedAt: at})
+func (r *sessionRecorder) Responded(customerID, id, status, failure, failureCode string, at time.Time) {
+	r.queueWrite(recordWrite{customerID: customerID, finished: id, status: status, failure: failure,
+		failureCode: failureCode, finishedAt: at})
 }
 
 // Item queues one thing that happened during a turn.
@@ -530,7 +532,7 @@ func (r *sessionRecorder) write(write recordWrite) {
 		delete(r.refused, write.finished)
 		delete(r.missing, write.finished)
 		if err := r.attempt(func(ctx context.Context) error {
-			return r.store.Responses.Finish(ctx, write.customerID, write.finished, write.status, write.failure, write.finishedAt)
+			return r.store.Responses.Finish(ctx, write.customerID, write.finished, write.status, write.failure, write.failureCode, write.finishedAt)
 		}); err != nil {
 			r.logger.Error("could not record the turn ending", "error", err)
 		}

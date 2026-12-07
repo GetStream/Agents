@@ -851,6 +851,25 @@ func (s *DataMoveSuite) TestAnImportCannotOverwriteAnotherCustomersRow() {
 	s.Equal("resident", owner)
 }
 
+// Defect: a row from a release before error codes, with an error and no error_code, refused, or
+// read back with a code it never had.
+func (s *DataMoveSuite) TestAnImportedRowWithoutAnErrorCodeKeepsNone() {
+	page := KnowledgeURL{CustomerID: "acme", Namespace: "docs", URL: "https://acme.example/faq", RefreshHours: 24}
+	s.Require().NoError(s.source.KnowledgeURLs.Insert(s.ctx, &page))
+	exported := s.export("acme").of("knowledge_urls")[0]
+	delete(exported, "error_code")
+	exported["state"], exported["error"] = KnowledgeURLFailed, "urls: the page could not be read"
+	row, err := json.Marshal(exported)
+	s.Require().NoError(err)
+
+	s.Require().NoError(s.destination.ImportRow(s.ctx, "acme", "knowledge_urls", row))
+
+	imported, err := s.destination.KnowledgeURLs.Get(s.ctx, "acme", page.ID)
+	s.Require().NoError(err)
+	s.Equal("urls: the page could not be read", imported.Error)
+	s.Empty(imported.ErrorCode)
+}
+
 // A refused import reads the row it would replace only among the importer's own rows: another
 // customer's row of that id is not forgotten under the importer's cached names.
 func (s *DataMoveSuite) TestAnImportOverAnotherCustomersIdKeepsTheImportersCachedConfig() {

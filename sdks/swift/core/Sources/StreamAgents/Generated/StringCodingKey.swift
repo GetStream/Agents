@@ -68,6 +68,7 @@ extension StringCodingKey {
     static let endReason: StringCodingKey = "end_reason"
     static let endStage: StringCodingKey = "end_stage"
     static let error: StringCodingKey = "error"
+    static let errorCode: StringCodingKey = "error_code"
     static let excludeDomains: StringCodingKey = "exclude_domains"
     static let executor: StringCodingKey = "executor"
     static let expiresAt: StringCodingKey = "expires_at"

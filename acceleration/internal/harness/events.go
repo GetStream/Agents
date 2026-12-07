@@ -78,6 +78,9 @@ type Decided struct {
 	// Again is how long a Hearer that waited would have the caller given before it is asked
 	// again: its model is fitted to be asked that often. Zero keeps the cadence's own.
 	Again time.Duration
+	// SecondOpinion reports that this ruling came from the reply model's second opinion on a
+	// Hearer ignore, so the agent does not run a second opinion on it again.
+	SecondOpinion bool
 }
 
 // Ruler is which model a decision came from.

@@ -13,6 +13,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 )
 
 // Tag marks a request field only a server-side caller may send:
@@ -70,7 +71,7 @@ func Refuse(ctx context.Context, request any) (apierr.APIError, bool) {
 	}
 	return apierr.APIError{
 		Type:    apierr.ErrorTypePermission,
-		Code:    apierr.CodeServerSideOnly,
+		Code:    errcode.ServerSideOnly,
 		Message: strings.Join(messages, "; "),
 	}, true
 }

@@ -32,6 +32,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/live"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
@@ -1201,7 +1202,7 @@ func (r *Router[P]) startCandidate(ctx context.Context, request Request, candida
 			Owner:        request.Owner(),
 			StartedAt:    time.Now().UTC(),
 			Success:      false,
-			ErrorCode:    "build_failed",
+			ErrorCode:    errcode.BuildFailed,
 			ErrorMessage: err.Error(),
 		})
 		return zero, err
@@ -1228,7 +1229,7 @@ func (r *Router[P]) startCandidate(ctx context.Context, request Request, candida
 			StartedAt:    startedAt.UTC(),
 			LatencyMs:    MsSince(startedAt),
 			Success:      false,
-			ErrorCode:    "start_failed",
+			ErrorCode:    errcode.StartFailed,
 			ErrorMessage: err.Error(),
 		})
 		return zero, err

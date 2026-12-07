@@ -1,7 +1,9 @@
 package apierr
 
+import "github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
+
 var ErrMissingCustomer = APIError{
-	Type: ErrorTypeAuthentication, Code: codeMissingCustomer,
+	Type: ErrorTypeAuthentication, Code: errcode.MissingCustomer,
 	Message: "This request is not authenticated. Send your key ID as ?api_key=<key_id> and a JWT signed with its secret in the Authorization header: Authorization: Bearer <jwt>.",
 }
 

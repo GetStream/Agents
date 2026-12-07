@@ -285,9 +285,9 @@ func (v *audioFloor) keep(participant string, ruled audiofloor.Ruled) {
 // pause, and its ruling stands once the agent has gone quiet, as asking again with the floor
 // free would wait for the turn's end a second time; a check with the floor free heard nothing
 // of the agent's speech, so with the agent talking since there is none.
-func (v *audioFloor) findRuled(said, participant string, speaking bool, turnID string) {
+func (v *audioFloor) findRuled(said, participant string, utterance int64, speaking bool, turnID string) {
 	v.mu.Lock()
-	claimed, record := v.findRuledLocked(said, participant, speaking, turnID), v.record
+	claimed, record := v.findRuledLocked(said, participant, utterance, speaking, turnID), v.record
 	v.mu.Unlock()
 	if record != nil {
 		for _, check := range claimed {
@@ -324,13 +324,21 @@ func (v *audioFloor) claimWords(participant string, utterance int64, turn *harne
 
 // findRuledLocked finds the ruling for findRuled, and returns the checks of the utterance it
 // ruled on, which have joined the turn.
-func (v *audioFloor) findRuledLocked(said, participant string, speaking bool, turnID string) []store.FloorCheck {
-	said = strings.ToLower(words(said))
-	for i, r := range v.checked {
+func (v *audioFloor) findRuledLocked(said, participant string, utterance int64, speaking bool, turnID string) []store.FloorCheck {
+	normUtterance := max(utterance, -utterance)
+	// A floor ruling beside another transcriber (v.floors[participant] != nil) numbers its
+	// utterances apart from that transcriber's words (claimWords), so compare utterance IDs
+	// only when chorus-asr itself numbered both.
+	sameNumbering := v.floors[participant] == nil
+	for i := len(v.checked) - 1; i >= 0; i-- {
+		r := v.checked[i]
 		if r.participant != participant || (speaking && !r.ruled.Speaking) || time.Since(r.at) > ruledFor {
 			continue
 		}
-		if heard := strings.ToLower(words(r.ruled.Words)); heard == "" || !strings.HasSuffix(said, heard) {
+		if sameNumbering && normUtterance != 0 && r.ruled.Utterance != 0 && normUtterance != r.ruled.Utterance {
+			continue
+		}
+		if words(r.ruled.Words) == "" || !endsWith(said, r.ruled.Words) {
 			continue
 		}
 		v.checked = slices.Delete(v.checked, i, i+1)
@@ -443,7 +451,7 @@ func (v *audioFloor) listen(turn *harness.FlowTurn, participant, said string, ut
 	}
 	turn.ParticipantID = participant
 	turn.Tools = customerTools(tools)
-	v.findRuled(said, participant, turn.Speaking, turn.ID)
+	v.findRuled(said, participant, utterance, turn.Speaking, turn.ID)
 	v.claimWords(participant, utterance, turn)
 	if stream := v.stream(participant); stream != nil {
 		turn.Audio = stream.Last(audiofloor.Window)
@@ -550,7 +558,7 @@ func (p pauseAsker) Overheard(participant stt.Participant, ruled audiofloor.Rule
 		return false
 	}
 	state := a.floor()
-	if state.Quiet && state.Speaking != "" && a.speechPending() {
+	if state.Quiet && state.PlayoutPending {
 		state.Quiet = false
 	}
 	// The reply held for the caller's lone greeting answers it, and a stop on it would cut
@@ -626,8 +634,11 @@ func (a *Agent) pausePlayout() {
 }
 
 func (a *Agent) canSoftPauseLocked(turnID string) bool {
+	if _, abandoned := a.abandoned[turnID]; abandoned {
+		return false
+	}
 	return !a.closed && !a.switching.Load() && !a.interrupting && !a.playoutPaused &&
-		turnID != "" && !strings.HasPrefix(turnID, backchannelPrefix) && a.unheard.turnID != turnID
+		turnID != "" && a.speakingTurn == turnID && !strings.HasPrefix(turnID, backchannelPrefix) && a.unheard.turnID != turnID
 }
 
 func (a *Agent) resumePlayout() { a.resumePlayoutAt(time.Time{}) }

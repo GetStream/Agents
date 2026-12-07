@@ -22,6 +22,7 @@ import (
 	"github.com/hibiken/asynq"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -123,6 +124,8 @@ func (s *KnowledgeFilesSuite) TestAFileWithAPasswordFailsSayingSo() {
 	s.Equal(KnowledgeDocumentStateFailed, read.State)
 	s.Require().NotNil(read.Error)
 	s.Contains(*read.Error, "protected with a password")
+	s.Require().NotNil(read.ErrorCode, "a client uses the code to identify the failure")
+	s.Equal(errcode.DocumentUnreadable, *read.ErrorCode)
 	s.Zero(read.Passages)
 }
 
@@ -310,6 +313,8 @@ func (s *KnowledgeFilesSuite) TestARemovalThatFailsIsListedAndCanBeAskedAgain() 
 	s.Equal(KnowledgeDocumentStateFailed, listed[0].State)
 	s.Require().NotNil(listed[0].Error)
 	s.Equal("Its removal did not finish. Delete it again.", *listed[0].Error)
+	s.Require().NotNil(listed[0].ErrorCode)
+	s.Equal(errcode.InternalError, *listed[0].ErrorCode)
 	s.Zero(s.removals(sent.Id), "what was not removed is not recorded as removed")
 
 	s.Require().Equal(http.StatusNoContent, s.remove(sent.Id))

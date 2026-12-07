@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/ingest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/metered"
@@ -501,6 +502,7 @@ func (s *URLsSuite) TestAPageThatCouldNotBeReadIsKeptWithTheReason() {
 	s.Equal(store.KnowledgeURLFailed, page.State, "every retry failed")
 	s.Equal("urls: the page could not be read", page.Error,
 		"the crawler's answer names its host and body, so the caller reads a reason of ours")
+	s.Equal(errcode.Unavailable, page.ErrorCode, "the page is read again at its next refresh")
 	s.Nil(page.LastIndexedAt, "nothing was ever read, which is not the same as broken since")
 	s.Zero(page.Passages)
 	s.Empty(s.base.ids(), "a page that could not be read writes nothing")
@@ -518,6 +520,7 @@ func (s *URLsSuite) TestAPageOfACustomerWhoMayNotPayIsNeverRead() {
 
 	s.Equal(store.KnowledgeURLFailed, page.State, "every retry was refused")
 	s.Contains(page.Error, policy.ErrNoCredits.Error())
+	s.Equal(errcode.InsufficientCredits, page.ErrorCode, "the customer adds credit")
 	s.Zero(s.readsMade(), "a read nobody can be billed for is never made")
 	s.Empty(s.base.ids())
 }
@@ -529,6 +532,7 @@ func (s *URLsSuite) TestAPageWithNoTextIsKeptWithThatReason() {
 
 	s.Equal(store.KnowledgeURLFailed, page.State)
 	s.Equal(errEmpty.Error(), page.Error, "a reason the caller can act on is still theirs to read")
+	s.Equal(errcode.DocumentUnreadable, page.ErrorCode)
 }
 
 func (s *URLsSuite) TestAPageThatFailedCanBeReadAgainOnceItIsBack() {
@@ -541,6 +545,7 @@ func (s *URLsSuite) TestAPageThatFailedCanBeReadAgainOnceItIsBack() {
 
 	s.Equal(store.KnowledgeURLIndexed, again.State, "a page that failed is not stuck failed")
 	s.Empty(again.Error)
+	s.Empty(again.ErrorCode)
 }
 
 func (s *URLsSuite) TestRemovingAPageTakesItsPassagesWithIt() {
@@ -701,7 +706,8 @@ func (s *URLsSuite) TestAPageThatIsNotPublicIsRefusedAndNotStored() {
 }
 
 // A page is checked again when it is read, so one stored before the check, or whose name has
-// since moved to a private address, fails without the crawler being asked.
+// since moved to a private address, fails without the crawler being asked. Defect: the page
+// said unavailable, so the caller waited for a read that can never succeed.
 func (s *URLsSuite) TestAStoredPageThatIsNotPublicIsNeverRead() {
 	page := store.KnowledgeURL{CustomerID: "acme", Namespace: "docs",
 		URL: "http://169.254.169.254/latest/meta-data/", State: store.KnowledgeURLPending}
@@ -710,7 +716,8 @@ func (s *URLsSuite) TestAStoredPageThatIsNotPublicIsNeverRead() {
 	read := s.reindexed(page)
 
 	s.Equal(store.KnowledgeURLFailed, read.State)
-	s.Equal("urls: the page could not be read", read.Error)
+	s.Equal("urls: could not reach the page", read.Error, "the text does not say the address or why it was refused")
+	s.Equal(errcode.InvalidRequest, read.ErrorCode)
 	s.Zero(s.readsMade(), "the crawler was never asked for it")
 	s.Empty(s.base.ids())
 }

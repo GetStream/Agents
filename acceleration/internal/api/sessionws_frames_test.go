@@ -1,10 +1,13 @@
 package api
 
 import (
+	"context"
 	"crypto/rand"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"strconv"
 	"testing"
 	"time"
@@ -16,12 +19,16 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/providerfailure"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 )
 
 func TestAnAgentOnACallJoinsOnTheCall(t *testing.T) {
@@ -487,6 +494,7 @@ func TestAnErrorFrameForATurnTheScreenRefusedNamesTheRefusal(t *testing.T) {
 		sent, ok := frameOf(agent.Error{Err: err, Context: "llm"})
 		raw := marshalled(t, sent, ok)
 		require.JSONEq(t, `"prompt_injection"`, string(mustField(t, raw, "code")), name)
+		require.JSONEq(t, `"invalid_request"`, string(mustField(t, raw, "error_type")), name)
 		require.JSONEq(t, `"llm"`, string(mustField(t, raw, "context")), name)
 		require.JSONEq(t, `"policy: the input reads as a prompt injection"`, string(mustField(t, raw, "error")), name)
 	}
@@ -501,6 +509,7 @@ func TestAnErrorFrameForAnImageTheScreenCannotReadSaysSo(t *testing.T) {
 		sent, ok := frameOf(agent.Error{Err: err, Context: "llm"})
 		raw := marshalled(t, sent, ok)
 		require.JSONEq(t, `"prompt_injection"`, string(mustField(t, raw, "code")), name)
+		require.JSONEq(t, `"invalid_request"`, string(mustField(t, raw, "error_type")), name)
 		require.JSONEq(t, `"policy: the prompt injection screen can't read images, so input with an image is refused. `+
 			`Send the input without images, or turn off prompt_injection in your policy"`, string(mustField(t, raw, "error")), name)
 	}
@@ -519,25 +528,132 @@ func TestAnErrorFrameForATurnTheScreenCouldNotCheckNamesNoInjection(t *testing.T
 		sent, ok := frameOf(agent.Error{Err: err, Context: "llm"})
 		raw := marshalled(t, sent, ok)
 		require.JSONEq(t, `"prompt_injection_unchecked"`, string(mustField(t, raw, "code")), name)
+		require.JSONEq(t, `"unavailable"`, string(mustField(t, raw, "error_type")), name)
 		require.JSONEq(t, strconv.Quote(screenUncheckedMessage), string(mustField(t, raw, "error")), name)
 	}
 }
 
 func TestAnErrorFrameForAFailureTheCallerCannotCorrectSaysOnlySomethingWentWrong(t *testing.T) {
-	for err, want := range map[error]string{
-		errors.New(`gemini: http 503: {"error":"backend unavailable"}`):                            `{"context":"llm","error":"something went wrong","type":"error"}`,
-		errors.New("store: custom model: FATAL: sorry, too many clients already (SQLSTATE=53300)"): `{"context":"llm","error":"something went wrong","type":"error"}`,
-		nil: `{"context":"llm","error":"","type":"error"}`,
+	const internal = `{"code":"internal_error","context":"llm","doc_url":"https://getstream.io/agents/docs/api/errors/#internal_error",` +
+		`"error":"something went wrong","error_type":"internal","type":"error"}`
+	for _, err := range []error{
+		errors.New(`gemini: http 503: {"error":"backend unavailable"}`),
+		errors.New("store: custom model: FATAL: sorry, too many clients already (SQLSTATE=53300)"),
+		nil,
 	} {
 		sent, ok := frameOf(agent.Error{Err: err, Context: "llm"})
-		require.Equal(t, want, string(marshalled(t, sent, ok)))
+		require.Equal(t, internal, string(marshalled(t, sent, ok)))
 	}
 }
 
 func TestAnErrorFrameForARefusalTheCallerCanCorrectSaysIt(t *testing.T) {
 	sent, ok := frameOf(agent.Error{Err: routing.Refused(errors.New("routing: down/news does not take category")), Context: "llm"})
 
-	require.Equal(t, `{"context":"llm","error":"routing: down/news does not take category","type":"error"}`, string(marshalled(t, sent, ok)))
+	require.Equal(t, `{"code":"invalid_request","context":"llm","doc_url":"https://getstream.io/agents/docs/api/errors/#invalid_request",`+
+		`"error":"routing: down/news does not take category","error_type":"invalid_request","type":"error"}`, string(marshalled(t, sent, ok)))
+}
+
+func TestAnErrorFrameForAModelThatFailedIsModelFailed(t *testing.T) {
+	failed := &llm.ProviderFailure{Err: errors.New(`gemini: http 503: {"error":"backend unavailable"}`), Transient: true}
+	sent, ok := frameOf(agent.Error{Err: fmt.Errorf("agent: %w", failed), Context: "llm"})
+
+	require.Equal(t, `{"code":"model_failed","context":"llm","doc_url":"https://getstream.io/agents/docs/api/errors/#model_failed",`+
+		`"error":"something went wrong","error_type":"unavailable","type":"error"}`, string(marshalled(t, sent, ok)))
+}
+
+// Defect: an STT or a TTS provider that sends an error is reported as internal_error, a failure
+// of the router.
+func TestAnErrorFrameForASpeechProviderThatFailedIsModelFailed(t *testing.T) {
+	failed := providerfailure.Wrap(errors.New("deepgram: NET-0001: no audio in 10 seconds"))
+	for name, sent := range map[string]frame{
+		"stt":     rendered(sttFrame(stt.Error{Err: failed, Context: "stream", Fatal: true})),
+		"session": rendered(frameOf(agent.Error{Err: fmt.Errorf("tts: %w", failed), Context: "tts"})),
+	} {
+		raw, err := json.Marshal(sent)
+		require.NoError(t, err)
+		require.JSONEq(t, `"model_failed"`, string(mustField(t, raw, "code")), name)
+		require.JSONEq(t, `"unavailable"`, string(mustField(t, raw, "error_type")), name)
+		require.JSONEq(t, `"something went wrong"`, string(mustField(t, raw, "error")), name)
+	}
+}
+
+func TestAnErrorFrameForATurnStoppedForMoneyNamesTheMoneyCode(t *testing.T) {
+	sent, ok := frameOf(agent.Error{Err: fmt.Errorf("agent: %w", policy.Refusal(errcode.InsufficientCredits, false)), Context: "llm"})
+	raw := marshalled(t, sent, ok)
+
+	require.JSONEq(t, `"insufficient_credits"`, string(mustField(t, raw, "code")))
+	require.JSONEq(t, `"payment_required"`, string(mustField(t, raw, "error_type")))
+	require.JSONEq(t, `"https://getstream.io/agents/docs/api/errors/#insufficient_credits"`, string(mustField(t, raw, "doc_url")))
+}
+
+// Defect: a failed turn stores a code that is not the code of the error frame for the same
+// failure, so a client that reads the turn later is told a different thing.
+func TestAFailedTurnStoresTheCodeOfItsErrorFrame(t *testing.T) {
+	for name, failure := range map[string]struct {
+		err  error
+		code string
+	}{
+		"screen unchecked": {fmt.Errorf("%w: %w: %w", policy.ErrPromptInjection, policy.ErrScreenUnchecked, policy.ErrScreenUnavailable),
+			errcode.PromptInjectionUnchecked},
+		"correctable tool call":    {harness.Correctable(errors.New("lookup: no order with ID \"o_1\"")), errcode.InvalidRequest},
+		"money":                    {policy.Refusal(errcode.InsufficientCredits, false), errcode.InsufficientCredits},
+		"customer key unavailable": {routing.ErrCustomerKeyUnavailable, errcode.Unavailable},
+		"call unchecked":           {store.ErrCallUnchecked, errcode.Unavailable},
+		"tool not configured":      {session.ErrToolNotConfigured, errcode.ToolNotConfigured},
+		"no memory":                {session.ErrNoMemory, errcode.NotConfigured},
+		"session not configured":   {session.ErrNotConfigured, errcode.NotConfigured},
+		"conversation not yours":   {conversation.ErrNotYours, errcode.NotFound},
+		"conversation open":        {conversation.ErrAlreadyOpen, errcode.Conflict},
+		"no video":                 {agent.ErrNoVideo, errcode.InvalidRequest},
+		"unkept":                   {session.ErrNoStreamKeys, errcode.NotConfigured},
+		"caller mistake":           {routing.Refused(errors.New("routing: down/news does not take category")), errcode.InvalidRequest},
+		"prompt injection":         {injection, errcode.PromptInjection},
+		"screen images":            {fmt.Errorf("%w: %w", policy.ErrPromptInjection, policy.ErrScreenImages), errcode.PromptInjection},
+		"model":                    {&llm.ProviderFailure{Err: errors.New("gemini: http 503"), Transient: true}, errcode.ModelFailed},
+		"speech provider":          {providerfailure.Wrap(errors.New("deepgram: NET-0001")), errcode.ModelFailed},
+		"vendors":                  {routing.ErrVendorsFailed, errcode.ModelFailed},
+		"deadline":                 {context.DeadlineExceeded, errcode.ModelFailed},
+		"network":                  {&net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}, errcode.Unavailable},
+		"database":                 {fmt.Errorf("store: save turn: %w", driver.ErrBadConn), errcode.Unavailable},
+		"other":                    {errors.New("agent: a broken invariant"), errcode.InternalError},
+	} {
+		turn := agent.Error{Err: fmt.Errorf("agent: %w", failure.err), Context: "llm"}
+
+		require.Equal(t, failure.code, socketFailure(turn.Err).Code, name)
+		require.Equal(t, failure.code, session.FailureCode(turn.Err), name)
+	}
+}
+
+func TestEveryErrorFrameCarriesACodeATypeAndADocURL(t *testing.T) {
+	failed := errors.New("vendor: connection reset")
+	for name, sent := range map[string]frame{
+		"session": rendered(frameOf(agent.Error{Err: failed, Context: "llm"})),
+		"stt":     rendered(sttFrame(stt.Error{Err: failed, Context: "stream", Fatal: true})),
+		"llm":     rendered(llmFrame(llm.ResponseFailed{ResponseID: "r1", Err: failed, Context: "stream", Fatal: true})),
+	} {
+		raw, err := json.Marshal(sent)
+		require.NoError(t, err)
+		require.JSONEq(t, `"internal_error"`, string(mustField(t, raw, "code")), name)
+		require.JSONEq(t, `"internal"`, string(mustField(t, raw, "error_type")), name)
+		require.JSONEq(t, `"https://getstream.io/agents/docs/api/errors/#internal_error"`, string(mustField(t, raw, "doc_url")), name)
+		require.NotEmpty(t, mustField(t, raw, "context"), name)
+	}
+}
+
+func TestAToolThatRanWithoutAnErrorSaysNoError(t *testing.T) {
+	sent, ok := frameOf(agent.ToolRan{ID: "call-1", Tool: "lookup", Result: "found"})
+	raw := marshalled(t, sent, ok)
+
+	require.JSONEq(t, `""`, string(mustField(t, raw, "error")))
+}
+
+// rendered returns the frame that a frame function makes of an event. It panics when the
+// function makes no frame.
+func rendered(sent frame, ok bool) frame {
+	if !ok {
+		panic("the event renders no frame")
+	}
+	return sent
 }
 
 func TestAFailureFrameNeverCarriesACredentialARefusalEchoed(t *testing.T) {
@@ -567,7 +683,8 @@ func TestAnLLMSocketErrorForARefusedResponseNamesTheRefusal(t *testing.T) {
 func TestAnLLMSocketErrorForAProviderFailureSaysNothingOfIt(t *testing.T) {
 	sent, ok := llmFrame(llm.ResponseFailed{ResponseID: "r1", Err: errors.New("unauthorized"), Context: "stream"})
 
-	require.Equal(t, `{"context":"stream","error":"something went wrong","fatal":false,"id":"r1","type":"error"}`,
+	require.Equal(t, `{"code":"internal_error","context":"stream","doc_url":"https://getstream.io/agents/docs/api/errors/#internal_error",`+
+		`"error":"something went wrong","error_type":"internal","fatal":false,"id":"r1","type":"error"}`,
 		string(marshalled(t, sent, ok)))
 }
 
@@ -787,4 +904,3 @@ func TestOptionalTranscriptAnchoringAndReplaceFieldsAreOmittedWhenUnset(t *testi
 	require.Equal(t, true, replaceDelta["replace"])
 	require.Equal(t, 3, replaceDelta["revision"])
 }
-

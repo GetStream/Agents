@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -203,6 +204,7 @@ func (s *RecordingsSuite) TestAnInlineTranscriptionTheProviderFailedSaysSoInNone
 
 	s.Equal(RecordingStatusFailed, transcript.Status)
 	s.Equal(store.RecordingFailure, value(transcript.Error))
+	s.Equal(errcode.ModelFailed, value(transcript.ErrorCode), "a client uses the code to identify the failure")
 }
 
 func (s *RecordingsSuite) TestARecordingWithANullModelIsServedAsOneWithNone() {

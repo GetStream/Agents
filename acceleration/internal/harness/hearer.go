@@ -45,8 +45,8 @@ func HearDeadline(turn FlowTurn) time.Duration {
 
 // runHearer asks the hearer about one candidate and reports its ruling, or false when it
 // did not rule in time.
-func (f *flow) runHearer(asked *candidate) bool {
-	ctx, cancel := context.WithTimeout(asked.ctx, f.hearer.HearDeadline(asked.turn))
+func (f *flow) runHearer(rctx context.Context, asked *candidate) bool {
+	ctx, cancel := context.WithTimeout(rctx, f.hearer.HearDeadline(asked.turn))
 	defer cancel()
 	ruling, err := f.hearer.Hear(ctx, asked.turn)
 	applied := func(acted bool) {
@@ -54,7 +54,7 @@ func (f *flow) runHearer(asked *candidate) bool {
 			applier.Applied(asked.turn.ID, acted)
 		}
 	}
-	if errors.Is(asked.ctx.Err(), context.Canceled) {
+	if errors.Is(rctx.Err(), context.Canceled) {
 		// Newer words replaced these, or the conversation is over.
 		applied(false)
 		return true

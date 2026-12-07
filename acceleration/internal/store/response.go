@@ -43,6 +43,7 @@ type AgentResponse struct {
 	Said       string     `bun:"said,notnull"`
 	Status     string     `bun:"status,notnull"`
 	Error      string     `bun:"error,notnull"`
+	ErrorCode  string     `bun:"error_code,nullzero"`
 	CreatedAt  time.Time  `bun:"created_at,notnull"`
 	FinishedAt *time.Time `bun:"finished_at"`
 	// RewoundAt is when a rewind went back past this turn, which takes it out of the
@@ -172,9 +173,9 @@ func (r *Responses) Insert(ctx context.Context, response *AgentResponse) error {
 	return nil
 }
 
-// Finish records how a turn ended and stamps the session's last activity, which is what a
-// most-recently-used ordering of conversations reads.
-func (r *Responses) Finish(ctx context.Context, customerID, id, status, failure string, at time.Time) error {
+// Finish records how a turn ended and stores failureCode, the code of failure. It also sets the
+// last activity time of the session. A most-recently-used order of conversations reads this time.
+func (r *Responses) Finish(ctx context.Context, customerID, id, status, failure, failureCode string, at time.Time) error {
 	if customerID == "" || id == "" {
 		return stack.Wrap(errors.New("store: a customer and a response id are required"))
 	}
@@ -188,6 +189,7 @@ func (r *Responses) Finish(ctx context.Context, customerID, id, status, failure 
 	_, err := r.store.shard.NewUpdate().Model((*AgentResponse)(nil)).
 		Set("status = ?", status).
 		Set("error = ?", SafeLogText(failure)).
+		Set("error_code = NULLIF(?, '')", failureCode).
 		Set("finished_at = ?", at).
 		Where("id = ?", id).
 		Where("customer_id = ?", customerID).

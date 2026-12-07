@@ -48,7 +48,7 @@ Codes:
 - An incorrect field, or an ID in the request body that refers to nothing: a 400 `validation_failed`. Do not make a code for each field. The envelope has no field for each detail: Huma adds the location and the value of each field to the message (`validation failed: must be after start_at (body.end_at: ...)`). So the message of `field.Invalid("field", "message", value)` tells only what is wrong with the value, for example `must be after start_at`.
 - A resource in the path that does not exist: a 404 `not_found`, for each resource. The message gives the resource and its ID. A 404 has no other code.
 - A function that this deployment does not have: a 400 `not_configured`. A wrong state: a 409 `conflict`, or a 409 code of its own when the caller must do a specific action first (`campaign_locked`, `import_running`).
-- Declare each code in `internal/api/apierr/codes.go`. `TestA404HasOnlyTheCodeNotFound`, `TestACodeHasOneType` and `TestACodeIsDeclaredInCodesGo` check the rules above.
+- Declare each code in `internal/errcode`: the code of an `APIError`, of a socket error frame and of a stored `error_code`. `TestA404HasOnlyTheCodeNotFound`, `TestACodeHasOneType` and `TestACodeIsDeclaredInErrcode` check the rules above.
 - A value that is the same as the value of an existing object keeps its own 409 code (`name_taken`, `limit_exists`).
 - A short failure of a dependency, after which the same request can succeed: `unavailable`. Use a different code only if the client must try again in a different way.
 - The envelope is `{"error": {"message", "type", "code", "doc_url"}}`, with string codes. It is different from the error of Stream Chat on purpose. Do not change it to match Chat.

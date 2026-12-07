@@ -8,8 +8,11 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	simulationpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/simulations/payload"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks/taskstest"
 )
 
@@ -372,6 +375,32 @@ func (s *SimulationsSuite) TestARunIsReadBackWithTheConversationsItHad() {
 
 	s.Equal(started.Id, read.Id)
 	s.NotNil(read.Conversations, "one run asked for by itself carries its transcripts")
+}
+
+// Defect: the router returned a failed run and conversation with only their error. A client then
+// had only the text to identify the failure.
+func (s *SimulationsSuite) TestARunAndItsConversationsAreReadBackWithTheirErrorCodes() {
+	created := s.createSimulation(s.against(s.data.createAgentConfig()))
+	ctx := s.T().Context()
+	run := store.SimulationRun{CustomerID: s.customerID(), SimulationID: created.Id, Mode: store.SimulationText}
+	s.Require().NoError(s.store.SimulationRuns.Start(ctx, &run, []store.SimulationCase{{Scenario: "Ask for a refund."}}, time.Minute))
+	cases, err := s.store.SimulationCases.Select(ctx, run.ID)
+	s.Require().NoError(err)
+	kase := cases[0]
+	kase.State, kase.Error, kase.ErrorCode = store.SimulationErrored, "simulation: the agent did not answer", errcode.ModelFailed
+	s.Require().NoError(s.store.SimulationCases.Finish(ctx, kase))
+	run.State, run.Error, run.ErrorCode = store.SimulationErrored, "could not queue simulation run", errcode.InternalError
+	s.Require().NoError(s.store.SimulationRuns.Finish(ctx, run))
+
+	var read simulationpayload.SimulationRun
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/simulation-runs/"+run.ID, nil, &read))
+
+	s.Require().NotNil(read.ErrorCode)
+	s.Equal(errcode.InternalError, *read.ErrorCode)
+	s.Require().NotNil(read.Conversations)
+	s.Require().Len(*read.Conversations, 1)
+	s.Require().NotNil((*read.Conversations)[0].ErrorCode)
+	s.Equal(errcode.ModelFailed, *(*read.Conversations)[0].ErrorCode)
 }
 
 func (s *SimulationsSuite) TestTheLogOfRunsIsNotOneOfTheRuns() {

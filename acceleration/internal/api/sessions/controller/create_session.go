@@ -14,6 +14,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/outcome"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -142,7 +143,7 @@ func (c CreateSession) createFailure(ctx context.Context, appID string, err erro
 // callUnanswered refuses a phone session whose placed call already ended, nobody having
 // answered; ended is how.
 func callUnanswered(ended outcome.Outcome) apierr.APIError {
-	return apierr.APIError{Type: apierr.ErrorTypeConflict, Code: apierr.CodeCallUnanswered,
+	return apierr.APIError{Type: apierr.ErrorTypeConflict, Code: errcode.CallUnanswered,
 		Message: "the call ended without an answer: " + string(ended)}
 }
 

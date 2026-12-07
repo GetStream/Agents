@@ -11,9 +11,9 @@ function calling — because the functions are here.
 npm install @stream-io/stream-agents
 ```
 
-Node 22 or newer, or any browser. One runtime dependency, `@stream-io/state-store`, the store
-Stream Chat keeps its state in: `fetch`, `WebSocket` and Web Crypto are all taken from the
-runtime. `session.chat()` works with `stream-chat` 9 or 10
+Node 22 or newer, or any browser. Two runtime dependencies, `@stream-io/state-store`, the store
+Stream Chat keeps its state in, and `@stream-io/logger`, the logging Stream Chat and Video share:
+`fetch`, `WebSocket` and Web Crypto are all taken from the runtime. `session.chat()` works with `stream-chat` 9 or 10
 (10 needs Node 22.18 or newer), once `import "@stream-io/stream-agents/chat"` has run, which
 loads stream-chat; an app that hands its own `StreamChat` to `client.use({ chat })` needs no
 such import.
@@ -628,9 +628,8 @@ them. A worker that also answers calls or messages hosts them with `dispatch.hos
 before `run`.
 
 The worker logs the tools it runs as it starts, a tool that throws, and every minute that saw
-calls, how many it has handled, their average and p99 time, and how many failed.
-`new Client({ logging: false })` keeps it quiet, and `logging` also takes a `Logger` (anything
-with `info` and `warn`, such as `console`) to send the lines elsewhere.
+calls, how many it has handled, their average and p99 time, and how many failed, under the
+`agents:dispatch` scope: [Logging](#logging) says how to quiet it or send it elsewhere.
 
 Tool names must be unique across the clients hosted by one worker. `stop` also cancels a
 socket upgrade still in progress; work already running is drained. A hosted call still running
@@ -1372,6 +1371,59 @@ them. A socket never says it is a backend: `Stream-Auth-Type: server` has no que
 counterpart on purpose, and the proxy is only ever told `stream-auth-type=jwt`, which is how
 it reads a user's token.
 
+## Logging
+
+The SDK logs through `@stream-io/logger`, as Stream Chat 10 and Stream Video do: at `info` and
+above, to the console, until it is told otherwise. Each line names the scope it came from, and a
+session's lines its id:
+
+```
+[agents:dispatch]: running tool dispatch for tools: [weather_lookup]
+[agents:session](sess_1): socket dropped: the router closed the socket (1012: restarting)
+[agents:session](sess_1): resumed, complete=true
+```
+
+| Scope | What it logs |
+| --- | --- |
+| `agents:dispatch` | the tools a worker runs, a tool that throws, and every minute that saw calls, how they went |
+| `agents:session` | a socket dropping, each attempt to dial it again (`debug`), resuming and giving up; a socket let go of; a listener of the app's that threw (`error`) |
+| `agents:stream` | a token the Stream Chat or Video client could not be given, and a client that could not be disconnected |
+
+A level and a sink can be set for every scope at once, through `default`, or for one scope:
+
+```ts
+import { Client, agentsLoggerSystem } from "@stream-io/stream-agents";
+
+new Client({ logOptions: { default: { level: "warn" }, "agents:dispatch": { level: "info" } } });
+// or, for a client built from a Backend:
+agentsLoggerSystem.configureLoggers({ default: { level: "warn" } });
+```
+
+The configuration belongs to the SDK, not to one client: every client logs the same way, and a
+client given no `logOptions` leaves it as it is. There is no level that turns logging off; a sink
+that does nothing does. A sink is a function of the level, the line and what came with it, such as
+the error a tool threw, so the one an app hands Stream Chat and Video takes this SDK's lines too:
+
+```ts
+import { chatLoggerSystem } from "stream-chat";
+import { videoLoggerSystem } from "@stream-io/video-client";
+import { agentsLoggerSystem, type Sink } from "@stream-io/stream-agents";
+
+const sink: Sink = (level, message, ...data) => myLogger[level](message, ...data);
+for (const system of [chatLoggerSystem, videoLoggerSystem, agentsLoggerSystem]) {
+  system.configureLoggers({ default: { level: "info", sink } });
+}
+```
+
+Stream Chat 9 has no `chatLoggerSystem`: it takes a `logger` function of its own. A line never
+carries a token, a URL or what was said: a request that got no answer is named, not described,
+since what the network says of it names the router's host.
+
+A listener of the app's that throws, on a session or its speech, is logged at `error` and also
+reported through `reportError` as a browser reports a DOM event listener's error, or, where there
+is no `reportError` (Node, React Native), printed with `console.error`. A sink that keeps the SDK
+quiet does not hide the app's own bug, and with the default sink the console can show it twice.
+
 ## Working on this package
 
 ```bash
@@ -1393,10 +1445,11 @@ client — see [acceleration/README.md](../../acceleration/README.md).
 The tests run against a real HTTP server and a real WebSocket upgrade rather than a stubbed
 `fetch`, so what they exercise is the request this SDK actually puts on the wire.
 
-`npm test` is hermetic and is what CI runs, once with the `stream-chat` 9 the lockfile has
-and once with 10. To run it against 10 here: `npm install --no-save stream-chat@^10.0.2`,
-then `npm test`, then `npm ci` to go back. The two live suites are not part of it and are
-not in CI: they talk to a deployment, and they skip rather than fail when there is none to
+`npm test` is hermetic and is what CI runs, once with the `stream-chat` 10 the lockfile has,
+once with the newest 9 and once with the newest 10. To run it against 9 here:
+`npm install --no-save stream-chat@^9`, then `npm test`, then `npm ci` to go back. The two
+live suites are not part of it and are not in CI: they talk to a deployment, and they skip
+rather than fail when there is none to
 talk to — a laptop with no router up, or a checkout with no credentials, is not a broken
 build. `test:local` wants a router on `LOCAL_ACCELERATION_URL`, default
 `http://127.0.0.1:8098`. `test:qa` wants `STREAM_API_KEY` and `STREAM_API_SECRET`, and

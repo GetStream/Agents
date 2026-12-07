@@ -4,6 +4,8 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 )
 
 // New is a failure of errorType with the code of its type. A failure a client
@@ -71,24 +73,24 @@ func Unavailable(message string) APIError {
 // NotConfigured is a feature this deployment does not offer: the caller asked for it, so
 // it is the request that cannot be served, whatever it says.
 func NotConfigured(message string) APIError {
-	return APIError{Type: ErrorTypeInvalidRequest, Code: CodeNotConfigured, Message: message}
+	return APIError{Type: ErrorTypeInvalidRequest, Code: errcode.NotConfigured, Message: message}
 }
 
 // ToolNotConfigured is a function a session under an agent config was asked to offer that
 // none of the config's tool groups names.
 func ToolNotConfigured(err error) APIError {
-	return APIError{Type: ErrorTypeInvalidRequest, Code: codeToolNotConfigured,
+	return APIError{Type: ErrorTypeInvalidRequest, Code: errcode.ToolNotConfigured,
 		Message: strings.TrimPrefix(err.Error(), "session: ") + ": name it in a tool group under tools in agent.yaml or the agent config"}
 }
 
 // InvalidTimezone is a zone a request named that nobody knows.
 func InvalidTimezone(message string) APIError {
-	return APIError{Type: ErrorTypeInvalidRequest, Code: CodeInvalidTimezone, Message: message}
+	return APIError{Type: ErrorTypeInvalidRequest, Code: errcode.InvalidTimezone, Message: message}
 }
 
 // ValidationFailed is a request whose fields broke a rule checked before the handler runs.
 func ValidationFailed(message string) APIError {
-	return APIError{Type: ErrorTypeInvalidRequest, Code: CodeValidationFailed, Message: message}
+	return APIError{Type: ErrorTypeInvalidRequest, Code: errcode.ValidationFailed, Message: message}
 }
 
 // Internal is the answer to a failure that is not the caller's.

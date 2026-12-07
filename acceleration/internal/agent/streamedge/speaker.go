@@ -149,6 +149,8 @@ func newSpeaker(logger *slog.Logger, echo *echocancel.Call) *speaker {
 	}
 	talker := &speaker{logger: logger, now: time.Now, echo: echo}
 	if echo != nil {
+		// Measure standard resampler leads here rather than under s.mu on the first utterance.
+		resamplerLeads()
 		talker.toEcho = webrtcaudio.NewStreamResampler(webrtcaudio.FormatS16, echocancel.SampleRate, 1, 0)
 	}
 	talker.drained = sync.NewCond(&talker.mu)
@@ -281,9 +283,11 @@ func (s *speaker) queueVoice(pcm audio.PcmData, starting bool) {
 	s.appendVoice(resampled)
 }
 
-// appendVoice adds resampled speech to the voice queued. The caller must hold the lock.
+// appendVoice adds resampled speech to the voice queued. Compacting only once the read
+// cursor reaches half the buffer keeps each write amortized O(1) under s.mu instead of
+// copying the whole unread backlog on every chunk. The caller must hold the lock.
 func (s *speaker) appendVoice(resampled []webrtcaudio.PCM) {
-	if s.voiceAt > 0 {
+	if s.voiceAt > 0 && s.voiceAt >= len(s.voice)/2 {
 		s.voice = s.voice[:copy(s.voice, s.voice[s.voiceAt:])]
 		s.voiceAt = 0
 	}

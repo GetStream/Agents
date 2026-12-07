@@ -180,7 +180,7 @@ func (t *Transcriber) checksHeld(participant stt.Participant, heard int64) {
 	t.mu.Lock()
 	s, p := &t.still, &t.pause
 	_, own := t.asker.(neutralAgent)
-	if t.asker == nil || own || s.inFlight || p.state == pauseChecking || p.state == pauseStandingOverAgent || p.isEnded() {
+	if t.asker == nil || t.floorMode != floorActive || own || s.inFlight || p.state == pauseChecking || p.state == pauseStandingOverAgent || p.isEnded() {
 		t.mu.Unlock()
 		return
 	}
@@ -192,7 +192,7 @@ func (t *Transcriber) checksHeld(participant stt.Participant, heard int64) {
 			t.mu.Lock()
 			s.polled, s.speaking = heard, speaking
 			_, own = t.asker.(neutralAgent)
-			if t.asker == nil || own || s.inFlight || p.state == pauseChecking || p.state == pauseStandingOverAgent || p.isEnded() {
+			if t.asker == nil || t.floorMode != floorActive || own || s.inFlight || p.state == pauseChecking || p.state == pauseStandingOverAgent || p.isEnded() {
 				t.mu.Unlock()
 				return
 			}
@@ -220,7 +220,7 @@ func (t *Transcriber) checksHeld(participant stt.Participant, heard int64) {
 		s.polled, s.speaking = heard, speaking
 		_, own = t.asker.(neutralAgent)
 	}
-	if s.speaking || t.asker == nil || own || p.state == pauseChecking || p.state == pauseStandingOverAgent || p.isEnded() {
+	if s.speaking || t.asker == nil || t.floorMode != floorActive || own || p.state == pauseChecking || p.state == pauseStandingOverAgent || p.isEnded() {
 		t.mu.Unlock()
 		return
 	}

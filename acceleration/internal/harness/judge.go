@@ -203,9 +203,9 @@ func judged(turn FlowTurn, answers map[string]decisionmodel.Answer) (flowAnswer,
 }
 
 // runJudge asks the decision model about one candidate and reports the ruling.
-func (f *flow) runJudge(asked *candidate) {
+func (f *flow) runJudge(ctx context.Context, asked *candidate) {
 	turn := asked.turn
-	answered, err := f.judge.Classify(asked.ctx, decisionmodel.Request{
+	answered, err := f.judge.Classify(ctx, decisionmodel.Request{
 		State:     judgeState(turn),
 		Questions: judgeQuestions(),
 	})
@@ -213,7 +213,7 @@ func (f *flow) runJudge(asked *candidate) {
 		return
 	}
 	took := millis(time.Since(asked.askedAt))
-	if f.yieldExpiredOverlap(asked) {
+	if f.yieldExpiredOverlap(ctx, asked) {
 		return
 	}
 	if err != nil {

@@ -25,6 +25,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/providerfailure"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 )
@@ -493,7 +494,7 @@ func (t *TTS) handleReadError(err error) {
 	t.emitter.Send(tts.Error{
 		Provider: ProviderName,
 		Model:    t.options.Model,
-		Err:      err,
+		Err:      providerfailure.Wrap(err),
 		Context:  "read",
 		Fatal:    true,
 	})
@@ -525,7 +526,7 @@ func (t *TTS) handleMessage(message serverMessage) {
 			Provider:    ProviderName,
 			Model:       t.options.Model,
 			SynthesisID: message.ID,
-			Err:         errors.New(message.Error),
+			Err:         providerfailure.Wrap(errors.New(message.Error)),
 			Context:     "server",
 			Fatal:       message.ID == "",
 		})

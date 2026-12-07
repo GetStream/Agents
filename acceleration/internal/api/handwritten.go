@@ -71,6 +71,10 @@ func documentHandWritten(api huma.API) {
 			"and where all it had been sent is in the reply's message, when any of it had), " +
 			"`overlap_decided`, `conversation_compacted`, " +
 			"`models_changed`, `error` and `left`.\n" +
+			"Every `error` frame contains `error` (the message), `code`, `error_type` and `doc_url`. " +
+			"They have the values of the HTTP answer to the same failure. A failed model is " +
+			"`model_failed`. A failed database or network is `unavailable`. " +
+			"Any other failure of the router is `internal_error`. " +
 			"An `error` frame for a turn the prompt injection screen refused carries `code` " +
 			"`prompt_injection`, and the turn's `responded` has empty text: what streamed before " +
 			"the verdict is not the answer.\n" +
@@ -309,20 +313,18 @@ func documentHandWritten(api huma.API) {
 			"one up for the records. A `text` session is refused, because the socket carries audio. " +
 			"A field that `createSession` refuses from an end user's device is refused here too: " +
 			"`history`, `instructions`, `call`, `phone`, the models and limits, `greeting` and `tags` are " +
-			"server-side only. A `call` is refused from a backend too, " +
-			"with an `error` frame carrying `code` and `error_type`: the socket carries the audio, " +
+			"server-side only. A `call` is refused from a backend too. The socket sends the audio, " +
 			"so the session joins no Stream call.\n" +
 			"The server answers `session`, with the `Session` and the `sample_rate` in use. Then " +
 			"binary frames are PCM16 mono at that rate in both directions: the caller's audio in, " +
 			"and the agent's speech out at the pace it would be heard on a call. A `cleared` frame " +
 			"says speech already sent was thrown away because the caller cut in. Tool calls and " +
 			"every other event go over the session's events socket, as they do for a call.\n" +
-			"A refused start is an `error` frame with `error`, the message, and the socket closes. " +
-			"An `error` frame for a field refused from a device also carries `code` and " +
-			"`error_type`, the `code` and `type` that `createSession` answers the same field with, " +
-			"and so does a session refused for money: `account_suspended` (`permission`), or " +
-			"`insufficient_credits`, `system_limit_reached` or `spend_limit_reached` " +
-			"(`payment_required`).\n" +
+			"A refused start is an `error` frame, and the socket closes. The frame contains `error` " +
+			"(the message), `code`, `error_type` and `doc_url`. `code` and `error_type` are the `code` " +
+			"and `type` that `createSession` answers the same refusal with. A session refused for " +
+			"money is `account_suspended` (`permission`), or `insufficient_credits`, " +
+			"`system_limit_reached` or `spend_limit_reached` (`payment_required`).\n" +
 			"A caller who has spent their daily quota is refused the handshake with 429 and " +
 			"`Retry-After`, and a speech-to-speech conversation that spends it closes.\n" +
 			"The session lasts as long as the socket. Closing the socket, or sending `stop`, ends " +
@@ -408,11 +410,16 @@ func documentHandWritten(api huma.API) {
 			"`tool_result` with `tool_call_id` and `output` or `error`, and `interrupt` with an " +
 			"optional `played_ms` saying how much of the reply the listener heard. What the routed " +
 			"model cannot do is refused with an `error` frame rather than dropped. All four report " +
-			"failures as `error` frames and end with `closed`. A refusal about money also carries " +
-			"`code` and `error_type`, as an HTTP request is refused: `account_suspended` " +
-			"(`permission`) for any model, and `insufficient_credits`, `system_limit_reached` or " +
-			"`spend_limit_reached` (`payment_required`) for a model that costs money, while one that " +
-			"costs nothing is still served; the socket then closes with 1008.\n" +
+			"failures as `error` frames and end with `closed`. Every `error` frame contains `error` " +
+			"(the message), `code`, `error_type` and `doc_url`, as an HTTP request is refused. A " +
+			"failed model is `model_failed` (`unavailable`). A failed database or network is " +
+			"`unavailable` (`unavailable`). Any other failure of the router is " +
+			"`internal_error` (`internal`). A refusal about money is `account_suspended` " +
+			"(`permission`) for any model. It is `insufficient_credits`, `system_limit_reached` or " +
+			"`spend_limit_reached` (`payment_required`) for a model that costs money. The router " +
+			"still serves a model that costs nothing. After a refusal about money, the socket " +
+			"closes with 1008. A socket that closes on a failure sends the code of the failure as " +
+			"the close reason.\n" +
 			"A server-side caller is told what each unit cost and when its organization's credit " +
 			"runs low; an end user's device is told neither. A settled `transcript`, a " +
 			"`synthesis_complete` and a `complete` carry `cost_micros`, what that turn, utterance " +

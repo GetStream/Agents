@@ -8,6 +8,7 @@ import (
 	"time"
 
 	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/ingest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/metered"
@@ -452,7 +453,7 @@ func (s *Server) failKnowledge(ctx context.Context, documents []postedDocument) 
 	ctx, cancel := detachedWrite(ctx)
 	defer cancel()
 	for _, document := range documents {
-		document.State, document.Error = store.KnowledgeDocumentFailed, knowledgeWriteFailed
+		document.State, document.Error, document.ErrorCode = store.KnowledgeDocumentFailed, knowledgeWriteFailed, errcode.InternalError
 		if err := s.store.KnowledgeDocuments.Upsert(ctx, &document.KnowledgeDocument); err != nil {
 			s.logger.Warn("could not mark a knowledge document failed", "source", document.Source, "error", err)
 			return
@@ -617,6 +618,7 @@ func indexedKnowledgeDocumentOf(document store.KnowledgeDocument) IndexedKnowled
 		Passages:    document.Passages,
 		State:       state,
 		Error:       optional(document.Error),
+		ErrorCode:   optional(document.ErrorCode),
 		Pages:       document.Pages,
 		ContentType: document.ContentType,
 		Bytes:       document.Bytes,
@@ -759,6 +761,7 @@ type IndexedKnowledgeDocument struct {
 	ContentType string                 `json:"content_type" doc:"The type the file was uploaded as, or text/markdown for text posted. Empty for a document written before types were kept." example:"application/pdf"`
 	CreatedAt   time.Time              `json:"created_at"`
 	Error       *string                `json:"error,omitempty" doc:"Why the uploaded file could not be read, why the passages of posted text could not all be written, that the document's removal did not finish, or that a read of a removed document of its source may have written over its passages, written for whoever sent it. Set while a read that failed is tried again or the file's passages are written again because another write or a removal met them, and once it has failed for good."`
+	ErrorCode   *string                `json:"error_code,omitempty" doc:"The code of the error. A caller can use it to select an action. It is a code of the error envelope, for example document_unreadable, document_too_large, insufficient_credits or unavailable. unavailable means that the router could not read the document. The router reads it again. The field is absent when error is absent. An older document can have error and no error_code."`
 	Id          string                 `json:"id"`
 	Namespace   string                 `json:"namespace"`
 	Pages       int                    `json:"pages" doc:"How many pages the uploaded file has. 0 for text, and for a file without pages, such as a spreadsheet."`

@@ -883,7 +883,9 @@ func (s *AgentSuite) TestASpeculatedYesWhileTheQuestionIsOnTheEdgeRunsNothing() 
 
 		s.says(stt.Participant{ID: "alice"}, "yes please")
 
-		s.confirmationSays("call-2", "has not heard the question")
+		// Talking over a question still queued at the edge with Floor: Stop cuts the
+		// playout tail, closing the interrupted approval question.
+		s.confirmationSays("call-2", "did not hear the question to its end")
 		s.Empty(s.runner.asked(), "a yes spoken over the question ran the call")
 	})
 }

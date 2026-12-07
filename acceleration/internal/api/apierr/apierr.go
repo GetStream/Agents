@@ -10,6 +10,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 )
 
 // errorDocs is where every code is explained, under an anchor of its own name.
@@ -47,21 +48,21 @@ var errorTypes = []struct {
 	status    int
 	code      string
 }{
-	{ErrorTypeInvalidRequest, http.StatusBadRequest, "invalid_request"},
-	{ErrorTypeAuthentication, http.StatusUnauthorized, "unauthenticated"},
-	{ErrorTypePermission, http.StatusForbidden, "forbidden"},
-	{ErrorTypePaymentRequired, http.StatusPaymentRequired, "payment_required"},
-	{ErrorTypeNotFound, http.StatusNotFound, "not_found"},
-	{ErrorTypeMethodNotAllowed, http.StatusMethodNotAllowed, "method_not_allowed"},
-	{ErrorTypeNotAcceptable, http.StatusNotAcceptable, "not_acceptable"},
-	{ErrorTypeConflict, http.StatusConflict, "conflict"},
-	{ErrorTypeGone, http.StatusGone, "gone"},
-	{ErrorTypePayloadTooLarge, http.StatusRequestEntityTooLarge, "payload_too_large"},
-	{ErrorTypeUnsupportedMediaType, http.StatusUnsupportedMediaType, "unsupported_media_type"},
-	{ErrorTypeRateLimited, http.StatusTooManyRequests, "rate_limited"},
-	{ErrorTypeInternal, http.StatusInternalServerError, "internal_error"},
-	{ErrorTypeUnavailable, http.StatusServiceUnavailable, "unavailable"},
-	{ErrorTypeTimeout, http.StatusGatewayTimeout, "timeout"},
+	{ErrorTypeInvalidRequest, http.StatusBadRequest, errcode.InvalidRequest},
+	{ErrorTypeAuthentication, http.StatusUnauthorized, errcode.Unauthenticated},
+	{ErrorTypePermission, http.StatusForbidden, errcode.Forbidden},
+	{ErrorTypePaymentRequired, http.StatusPaymentRequired, errcode.PaymentRequired},
+	{ErrorTypeNotFound, http.StatusNotFound, errcode.NotFound},
+	{ErrorTypeMethodNotAllowed, http.StatusMethodNotAllowed, errcode.MethodNotAllowed},
+	{ErrorTypeNotAcceptable, http.StatusNotAcceptable, errcode.NotAcceptable},
+	{ErrorTypeConflict, http.StatusConflict, errcode.Conflict},
+	{ErrorTypeGone, http.StatusGone, errcode.Gone},
+	{ErrorTypePayloadTooLarge, http.StatusRequestEntityTooLarge, errcode.PayloadTooLarge},
+	{ErrorTypeUnsupportedMediaType, http.StatusUnsupportedMediaType, errcode.UnsupportedMediaType},
+	{ErrorTypeRateLimited, http.StatusTooManyRequests, errcode.RateLimited},
+	{ErrorTypeInternal, http.StatusInternalServerError, errcode.InternalError},
+	{ErrorTypeUnavailable, http.StatusServiceUnavailable, errcode.Unavailable},
+	{ErrorTypeTimeout, http.StatusGatewayTimeout, errcode.Timeout},
 }
 
 func (ErrorType) Schema(registry huma.Registry) *huma.Schema {
