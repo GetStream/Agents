@@ -4,9 +4,9 @@
 
 import SwiftUI
 
-/// A factory protocol that controls which views are rendered inside ``AIComposerView``.
+/// A factory protocol that controls which views are rendered inside ``MessageComposer``.
 ///
-/// `AIComposerViewFactory` gives you five independent extension points, each backed by
+/// `MessageComposerFactory` gives you five independent extension points, each backed by
 /// a default implementation so you only need to override the slots you want to change:
 ///
 /// | Slot | Default |
@@ -19,13 +19,13 @@ import SwiftUI
 ///
 /// ## Creating a custom factory
 ///
-/// Subclass or conform to `AIComposerViewFactory`, override only the methods you need,
-/// and pass your factory to ``AIComposerView``:
+/// Subclass or conform to `MessageComposerFactory`, override only the methods you need,
+/// and pass your factory to ``MessageComposer``:
 ///
 /// ```swift
-/// class MyFactory: AIComposerViewFactory {
+/// final class MyComposerFactory: MessageComposerFactory {
 ///     // Override just the leading button — everything else stays at its default.
-///     func makeLeadingComposerView(options: AIComposerLeadingViewOptions) -> some View {
+///     func makeLeadingComposerView(options: MessageComposerLeadingViewOptions) -> some View {
 ///         Button {
 ///             options.onTap()
 ///         } label: {
@@ -36,24 +36,22 @@ import SwiftUI
 ///     }
 /// }
 ///
-/// AIComposerView(viewFactory: MyFactory()) { message in
-///     send(message)
-/// }
+/// MessageComposer(state: state, viewFactory: MyComposerFactory())
 /// ```
 ///
 /// All five `make*` methods have default implementations provided by the protocol
-/// extension on `AIComposerViewFactory`, so conforming types are free to override none,
+/// extension on `MessageComposerFactory`, so conforming types are free to override none,
 /// some, or all of them.
 @available(iOS 15.0, macOS 12.0, *)
 @MainActor
-public protocol AIComposerViewFactory {
+public protocol MessageComposerFactory {
     /// The view type returned by ``makeLeadingComposerView(options:)``.
     associatedtype LeadingComposerViewType: View
     /// Returns the view rendered to the left of the input field.
     ///
     /// The default implementation renders ``AddAttachmentsButton``.
     /// - Parameter options: The tap handler that opens the attachment picker.
-    func makeLeadingComposerView(options: AIComposerLeadingViewOptions) -> LeadingComposerViewType
+    func makeLeadingComposerView(options: MessageComposerLeadingViewOptions) -> LeadingComposerViewType
 
     /// The view type returned by ``makeTrailingComposerView(options:)``.
     associatedtype TrailingComposerViewType: View
@@ -62,7 +60,7 @@ public protocol AIComposerViewFactory {
     /// The default implementation returns `EmptyView`. Override to add a custom action
     /// button, a mode toggle, or any other control.
     /// - Parameter options: Reserved for future configuration; currently empty.
-    func makeTrailingComposerView(options: AIComposerTrailingViewOptions) -> TrailingComposerViewType
+    func makeTrailingComposerView(options: MessageComposerTrailingViewOptions) -> TrailingComposerViewType
 
     /// The view type returned by ``makeComposerInputView(options:)``.
     associatedtype ComposerInputViewType: View
@@ -73,7 +71,7 @@ public protocol AIComposerViewFactory {
     /// Replace this to take full control of the text-entry surface, while keeping
     /// the rest of the composer chrome intact.
     /// - Parameter options: View model, generating state, send and stop callbacks.
-    func makeComposerInputView(options: AIComposerInputViewOptions) -> ComposerInputViewType
+    func makeComposerInputView(options: MessageComposerInputViewOptions) -> ComposerInputViewType
 
     /// The view type returned by ``makeComposerInputTrailingView(options:)``.
     associatedtype ComposerInputTrailingViewType: View
@@ -84,7 +82,7 @@ public protocol AIComposerViewFactory {
     /// The default implementation renders ``SpeechToTextButton``, which dictates into the
     /// field. Return `EmptyView` to leave dictation out.
     /// - Parameter options: View model and speech handler.
-    func makeComposerInputTrailingView(options: AIComposerInputTrailingViewOptions) -> ComposerInputTrailingViewType
+    func makeComposerInputTrailingView(options: MessageComposerInputTrailingViewOptions) -> ComposerInputTrailingViewType
 
     /// The view type returned by ``makeComposerPickerView(options:)``.
     associatedtype ComposerPickerViewType: View
@@ -93,22 +91,22 @@ public protocol AIComposerViewFactory {
     /// The default implementation renders the built-in `ComposerPickerView` which
     /// shows recent photos, a camera option, and the chat-option chips.
     /// - Parameter options: The shared ``AIComposerViewModel``.
-    func makeComposerPickerView(options: AIComposerPickerViewOptions) -> ComposerPickerViewType
+    func makeComposerPickerView(options: MessageComposerPickerViewOptions) -> ComposerPickerViewType
 }
 
 @available(iOS 15.0, macOS 12.0, *)
-public extension AIComposerViewFactory {
-    func makeLeadingComposerView(options: AIComposerLeadingViewOptions) -> some View {
+public extension MessageComposerFactory {
+    func makeLeadingComposerView(options: MessageComposerLeadingViewOptions) -> some View {
         AddAttachmentsButton {
             options.onTap()
         }
     }
 
-    func makeTrailingComposerView(options: AIComposerTrailingViewOptions) -> some View {
+    func makeTrailingComposerView(options: MessageComposerTrailingViewOptions) -> some View {
         EmptyView()
     }
 
-    func makeComposerInputView(options: AIComposerInputViewOptions) -> some View {
+    func makeComposerInputView(options: MessageComposerInputViewOptions) -> some View {
         AIComposerInputView(
             viewModel: options.viewModel,
             speechHandler: options.speechHandler,
@@ -123,7 +121,7 @@ public extension AIComposerViewFactory {
         )
     }
 
-    func makeComposerInputTrailingView(options: AIComposerInputTrailingViewOptions) -> some View {
+    func makeComposerInputTrailingView(options: MessageComposerInputTrailingViewOptions) -> some View {
         SpeechToTextButton(
             speechHandler: options.speechHandler
         ) { newText in
@@ -131,18 +129,18 @@ public extension AIComposerViewFactory {
         }
     }
 
-    func makeComposerPickerView(options: AIComposerPickerViewOptions) -> some View {
+    func makeComposerPickerView(options: MessageComposerPickerViewOptions) -> some View {
         ComposerPickerView(viewModel: options.viewModel)
     }
 }
 
-/// The default ``AIComposerViewFactory`` used when no custom factory is provided.
+/// The default ``MessageComposerFactory`` used when no custom factory is provided.
 ///
 /// All five factory methods fall through to the protocol-extension defaults,
-/// producing the standard Stream AI composer appearance. Pass `DefaultAIComposerViewFactory.shared`
-/// explicitly or omit the `viewFactory` argument on ``AIComposerView`` — both are
+/// producing the standard Stream AI composer appearance. Pass `DefaultMessageComposerFactory.shared`
+/// explicitly or omit the `viewFactory` argument on ``MessageComposer`` — both are
 /// equivalent.
 @available(iOS 15.0, macOS 12.0, *)
-public final class DefaultAIComposerViewFactory: AIComposerViewFactory {
-    public static let shared = DefaultAIComposerViewFactory()
+public final class DefaultMessageComposerFactory: MessageComposerFactory {
+    public static let shared = DefaultMessageComposerFactory()
 }

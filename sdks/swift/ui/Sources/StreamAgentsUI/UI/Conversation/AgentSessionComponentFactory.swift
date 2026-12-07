@@ -201,7 +201,7 @@ public extension AgentSessionComponentFactory {
     }
 
     func makeFooter(state: AgentSessionState, showToolCalls: Bool?) -> some View {
-        DefaultConversationFooter(state: state, showToolCalls: showToolCalls)
+        DefaultSessionFooter(state: state, showToolCalls: showToolCalls)
     }
 
     func makeSuggestionsView(

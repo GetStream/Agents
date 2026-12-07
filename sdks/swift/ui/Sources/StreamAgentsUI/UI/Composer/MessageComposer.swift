@@ -7,7 +7,7 @@ import StreamCore
 import SwiftUI
 
 /// Multi-line prompt composer with optional photo attachments, voice dictation, and send/stop
-/// controls, customizable via ``AIComposerViewFactory``.
+/// controls, customizable via ``MessageComposerFactory``.
 ///
 /// ## Basic usage
 ///
@@ -18,14 +18,14 @@ import SwiftUI
 /// ## Custom factory
 ///
 /// ```swift
-/// MessageComposer(state: state, viewModel: composer, viewFactory: MyFactory())
+/// MessageComposer(state: state, viewModel: composer, viewFactory: MyComposerFactory())
 /// ```
 ///
 /// - Note: Before iOS 16 the text field is a single line, the attachment sheet opens at full
 ///   height, and the sheet has no button that browses the whole photo library.
 @available(iOS 15.0, macOS 12.0, *)
-public struct MessageComposer<ComposerFactory: AIComposerViewFactory>: View {
-    private let viewFactory: ComposerFactory
+public struct MessageComposer<Factory: MessageComposerFactory>: View {
+    private let viewFactory: Factory
 
     // The view model the composer keeps when it is given none.
     @StateObject var viewModel = AIComposerViewModel()
@@ -47,7 +47,7 @@ public struct MessageComposer<ComposerFactory: AIComposerViewFactory>: View {
     public init(
         state: AgentSessionState,
         viewModel: AIComposerViewModel? = nil,
-        viewFactory: ComposerFactory = DefaultAIComposerViewFactory.shared
+        viewFactory: Factory = DefaultMessageComposerFactory.shared
     ) {
         self.viewFactory = viewFactory
         followedViewModel = viewModel
@@ -78,10 +78,10 @@ public struct MessageComposer<ComposerFactory: AIComposerViewFactory>: View {
     }
 }
 
-/// Configurable ``AIComposerViewFactory`` used by ``MessageComposer``'s convenience initializer.
+/// Configurable ``MessageComposerFactory`` used by ``MessageComposer``'s convenience initializer.
 @available(iOS 15.0, macOS 12.0, *)
 @MainActor
-public struct ConfigurableMessageComposerFactory: AIComposerViewFactory {
+public struct ConfigurableMessageComposerFactory: MessageComposerFactory {
     public let placeholder: String?
     public let enableAttachments: Bool
     public let enableVoiceDictation: Bool
@@ -97,13 +97,13 @@ public struct ConfigurableMessageComposerFactory: AIComposerViewFactory {
     }
 
     @ViewBuilder
-    public func makeLeadingComposerView(options: AIComposerLeadingViewOptions) -> some View {
+    public func makeLeadingComposerView(options: MessageComposerLeadingViewOptions) -> some View {
         if enableAttachments {
             AddAttachmentsButton(onTap: options.onTap)
         }
     }
 
-    public func makeComposerInputView(options: AIComposerInputViewOptions) -> some View {
+    public func makeComposerInputView(options: MessageComposerInputViewOptions) -> some View {
         AIComposerInputView(
             viewModel: options.viewModel,
             speechHandler: options.speechHandler,
@@ -120,7 +120,7 @@ public struct ConfigurableMessageComposerFactory: AIComposerViewFactory {
     }
 
     @ViewBuilder
-    public func makeComposerInputTrailingView(options: AIComposerInputTrailingViewOptions) -> some View {
+    public func makeComposerInputTrailingView(options: MessageComposerInputTrailingViewOptions) -> some View {
         if enableVoiceDictation {
             SpeechToTextButton(speechHandler: options.speechHandler) { newText in
                 options.viewModel.text = newText
@@ -130,7 +130,7 @@ public struct ConfigurableMessageComposerFactory: AIComposerViewFactory {
 }
 
 @available(iOS 15.0, macOS 12.0, *)
-public extension MessageComposer where ComposerFactory == ConfigurableMessageComposerFactory {
+public extension MessageComposer where Factory == ConfigurableMessageComposerFactory {
     /// Creates a composer with optional placeholder and attachment/dictation toggles.
     init(
         state: AgentSessionState,

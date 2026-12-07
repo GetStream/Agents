@@ -227,7 +227,7 @@ public struct DefaultSessionConnectingState: View {
 /// displays live ``AgentSessionState/activeToolCalls`` (and any retryable sign-in failures even
 /// when passive tool calls are hidden) plus turn-level errors with Retry / Dismiss actions.
 @available(iOS 15.0, macOS 12.0, *)
-public struct DefaultConversationFooter: View {
+public struct DefaultSessionFooter: View {
     @ObservedObject public var state: AgentSessionState
     public let showToolCalls: Bool?
 

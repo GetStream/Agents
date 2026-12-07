@@ -5,10 +5,10 @@
 import StreamCore
 import SwiftUI
 
-// What an AIComposerView shows, which follows the view model it is given.
+// What a MessageComposer shows, which follows the view model it is given.
 @available(iOS 15.0, macOS 12.0, *)
-struct AIComposerContentView<ComposerFactory: AIComposerViewFactory>: View {
-    let viewFactory: ComposerFactory
+struct AIComposerContentView<Factory: MessageComposerFactory>: View {
+    let viewFactory: Factory
     @ObservedObject var viewModel: AIComposerViewModel
     let speechHandler: SpeechHandler
     let onMessageSend: (MessageData) -> Void

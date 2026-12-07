@@ -5,7 +5,7 @@
 import StreamCore
 import SwiftUI
 
-/// The default central input area rendered by ``AIComposerView``.
+/// The default central input area rendered by ``MessageComposer``.
 ///
 /// Contains a multi-line `TextField` (a single line before iOS 16), an inline
 /// ``SpeechToTextButton``, a send button, and a stop-generating button. It also shows
@@ -15,7 +15,7 @@ import SwiftUI
 /// the keyboard in sync: set `isTextFieldFocused = true` to programmatically focus
 /// the field and `false` to dismiss the keyboard.
 ///
-/// Override ``AIComposerViewFactory/makeComposerInputView(options:)`` to replace this
+/// Override ``MessageComposerFactory/makeComposerInputView(options:)`` to replace this
 /// view with your own implementation while keeping the rest of the composer intact.
 @available(iOS 15.0, macOS 12.0, *)
 public struct AIComposerInputView<TrailingView: View>: View {

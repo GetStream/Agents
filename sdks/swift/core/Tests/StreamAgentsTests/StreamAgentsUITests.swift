@@ -37,10 +37,12 @@ import Testing
             let _: MessageList<CustomSessionFactory, NoAIUIRenderers> =
                 MessageList(state: sessionState, componentFactory: CustomSessionFactory())
 
-            let _: MessageComposer<DefaultAIComposerViewFactory> =
+            let _: MessageComposer<DefaultMessageComposerFactory> =
                 MessageComposer(state: sessionState)
             let _: MessageComposer<ConfigurableMessageComposerFactory> =
                 MessageComposer(state: sessionState, placeholder: "Ask...", enableAttachments: false)
+            let _: MessageComposer<CustomMessageComposerFactory> =
+                MessageComposer(state: sessionState, viewFactory: CustomMessageComposerFactory())
 
             let _: SuggestionsView = SuggestionsView(suggestions: ["One", "Two"]) { _ in }
 
@@ -51,6 +53,7 @@ import Testing
         // Verify the function reference compiles and the factory singletons exist.
         _ = checkViews
         #expect(DefaultAgentSessionComponentFactory.shared === DefaultAgentSessionComponentFactory.shared)
+        #expect(DefaultMessageComposerFactory.shared === DefaultMessageComposerFactory.shared)
         #expect(DefaultVoiceViewFactory.shared === DefaultVoiceViewFactory.shared)
     }
 }
@@ -63,6 +66,13 @@ private final class CustomSessionFactory: AgentSessionComponentFactory {
 
     func makeEmptyView() -> some View {
         Text("Empty")
+    }
+}
+
+@MainActor
+private final class CustomMessageComposerFactory: MessageComposerFactory {
+    func makeTrailingComposerView(options: MessageComposerTrailingViewOptions) -> some View {
+        Image(systemName: "waveform")
     }
 }
 

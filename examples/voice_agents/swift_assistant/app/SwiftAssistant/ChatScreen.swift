@@ -66,7 +66,7 @@ struct ChatScreen: View {
                 MessageList(
                     state: state,
                     ui: chat.ui,
-                    componentFactory: ConversationFactory(isIncognito: isIncognito))
+                    componentFactory: AgentSessionFactory(isIncognito: isIncognito))
             }
         }
         .environment(\.brand, brand)
@@ -127,7 +127,7 @@ struct ChatScreen: View {
                 .modifier(Floating(shape: .capsule))
                 .padding(.horizontal)
             }
-            MessageComposer(state: state, viewModel: composer, viewFactory: Composer(onTalk: talk))
+            MessageComposer(state: state, viewModel: composer, viewFactory: ChatMessageComposerFactory(onTalk: talk))
         }
     }
 
@@ -198,7 +198,7 @@ struct ChatScreen: View {
 }
 
 /// Custom empty state and thinking footer for `ChatScreen`'s `MessageList`.
-private final class ConversationFactory: AgentSessionComponentFactory {
+private final class AgentSessionFactory: AgentSessionComponentFactory {
     let isIncognito: Bool
 
     init(isIncognito: Bool) {
@@ -219,19 +219,19 @@ private final class ConversationFactory: AgentSessionComponentFactory {
 
 /// The composer with the way into voice mode beside the message box. Its button and its
 /// field float over the conversation, so they are glass rather than filled.
-private final class Composer: AIComposerViewFactory {
+private final class ChatMessageComposerFactory: MessageComposerFactory {
     let onTalk: () -> Void
 
     init(onTalk: @escaping () -> Void) {
         self.onTalk = onTalk
     }
 
-    func makeLeadingComposerView(options: AIComposerLeadingViewOptions) -> some View {
+    func makeLeadingComposerView(options: MessageComposerLeadingViewOptions) -> some View {
         AddAttachmentsButton(onTap: options.onTap)
             .modifier(Floating(shape: .circle, isInteractive: true))
     }
 
-    func makeComposerInputView(options: AIComposerInputViewOptions) -> some View {
+    func makeComposerInputView(options: MessageComposerInputViewOptions) -> some View {
         AIComposerInputView(
             viewModel: options.viewModel, speechHandler: options.speechHandler,
             onMessageSend: options.onMessageSend, onStopGenerating: options.onStopGenerating
@@ -240,7 +240,7 @@ private final class Composer: AIComposerViewFactory {
     }
 
     // In the send button's colors rather than the system tint, so the two blues match.
-    func makeTrailingComposerView(options: AIComposerTrailingViewOptions) -> some View {
+    func makeTrailingComposerView(options: MessageComposerTrailingViewOptions) -> some View {
         let colors = AIAppearance.shared.colors
         return Button(action: onTalk) {
             Image(systemName: "waveform")

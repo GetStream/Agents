@@ -4,9 +4,9 @@
 
 import Foundation
 
-/// Configuration passed to ``AIComposerViewFactory/makeLeadingComposerView(options:)``.
+/// Configuration passed to ``MessageComposerFactory/makeLeadingComposerView(options:)``.
 @available(iOS 15.0, macOS 12.0, *)
-public struct AIComposerLeadingViewOptions {
+public struct MessageComposerLeadingViewOptions {
     /// Called when the user taps the leading button to open the attachment picker.
     public var onTap: () -> Void
 
@@ -15,20 +15,20 @@ public struct AIComposerLeadingViewOptions {
     }
 }
 
-/// Configuration passed to ``AIComposerViewFactory/makeTrailingComposerView(options:)``.
+/// Configuration passed to ``MessageComposerFactory/makeTrailingComposerView(options:)``.
 ///
 /// Currently empty; reserved for future additions.
 @available(iOS 15.0, macOS 12.0, *)
-public struct AIComposerTrailingViewOptions {
+public struct MessageComposerTrailingViewOptions {
     public init() {}
 }
 
-/// Configuration passed to ``AIComposerViewFactory/makeComposerInputView(options:)``.
+/// Configuration passed to ``MessageComposerFactory/makeComposerInputView(options:)``.
 @available(iOS 15.0, macOS 12.0, *)
-public struct AIComposerInputViewOptions {
+public struct MessageComposerInputViewOptions {
     /// The shared view model that holds text, attachments, and chat-option state.
     public var viewModel: AIComposerViewModel
-    /// The shared speech handler owned by ``AIComposerView``. Passing it through options
+    /// The shared speech handler owned by ``MessageComposer``. Passing it through options
     /// rather than letting ``AIComposerInputView`` own it keeps the handler alive at the
     /// outermost view level, preventing identity resets when the input area is recreated.
     public var speechHandler: SpeechHandler
@@ -51,12 +51,12 @@ public struct AIComposerInputViewOptions {
     }
 }
 
-/// Configuration passed to ``AIComposerViewFactory/makeComposerInputTrailingView(options:)``.
+/// Configuration passed to ``MessageComposerFactory/makeComposerInputTrailingView(options:)``.
 @available(iOS 15.0, macOS 12.0, *)
-public struct AIComposerInputTrailingViewOptions {
+public struct MessageComposerInputTrailingViewOptions {
     /// The shared view model; the default dictation button writes its transcript to `text`.
     public var viewModel: AIComposerViewModel
-    /// The shared speech handler owned by ``AIComposerView``.
+    /// The shared speech handler owned by ``MessageComposer``.
     public var speechHandler: SpeechHandler
 
     public init(viewModel: AIComposerViewModel, speechHandler: SpeechHandler) {
@@ -65,9 +65,9 @@ public struct AIComposerInputTrailingViewOptions {
     }
 }
 
-/// Configuration passed to ``AIComposerViewFactory/makeComposerPickerView(options:)``.
+/// Configuration passed to ``MessageComposerFactory/makeComposerPickerView(options:)``.
 @available(iOS 15.0, macOS 12.0, *)
-public struct AIComposerPickerViewOptions {
+public struct MessageComposerPickerViewOptions {
     /// The shared view model used to read and write attachment and chat-option state.
     public var viewModel: AIComposerViewModel
 

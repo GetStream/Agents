@@ -122,7 +122,7 @@ a change), and `go run ./configure` again, which binds both:
   until its first message. One that ended carries on when it is next asked something.
 - **Chat** is Stream's AI components over the session's channel: the reply streaming in, its
   reasoning, each tool call and the approval a tool asks for. StreamAgentsUI's
-  `AIConversationView` shows the `AgentSessionState` that `AgentChat` holds, which asks through
+  `MessageList` shows the `AgentSessionState` that `AgentChat` holds, which asks through
   the session and follows the channel: what the person asks shows at once, Stop interrupts the reply, a question that failed can be
   tried again, and replies are rated on the phone, since the router takes no ratings yet. A reply
   is not written again and a message is not edited: the router cannot rewind a conversation kept

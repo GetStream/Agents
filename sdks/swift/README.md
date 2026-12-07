@@ -139,7 +139,7 @@ Drop-in UI components in `StreamAgentsUI` include `AgentSessionView`, `MessageLi
 `SessionErrorState`, `OfflineBanner`, and `SourcesRow` (`ToolApprovalCard` and `AIAppearance` live
 in `StreamAgentsCore`; `VoiceView`, `VoiceViewFactory`, `VoiceIndicator`, `VoiceCaptions`,
 `VoiceControls`, `VoiceGlow`, and `VoiceWave` live in `StreamAgentsVoice`). Customize chat rendering with
-`AgentSessionComponentFactory`. Ones that read the channel themselves do it the same way. A step keeps only the opening of its
+`AgentSessionComponentFactory` and composer slots with `MessageComposerFactory`. Ones that read the channel themselves do it the same way. A step keeps only the opening of its
 reasoning. The whole of it comes with the reply's live updates, a window at a time, and
 `LiveReasoning` puts it back together: read every `MessageUpdatedEvent` into it, from
 `chatClient.eventsController()`, and look a step up by its reply and its id: every reply numbers
