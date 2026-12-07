@@ -169,14 +169,16 @@ func (s *ThreadChannelIntegrationSuite) TestACallNamingNoAppDoesNotOwnAThreadWit
 	s.leftAsItIs(backend)
 }
 
-// A session the router opens itself (an inbound call, a campaign, a simulation) names no caller kind.
-// Nobody asked for it under an agent id, so an inbound call under a thread channel's agent id keeps
-// writing its transcript there, as it did before the check moved into Create.
-func (s *ThreadChannelIntegrationSuite) TestASessionTheRouterOpensItselfIsLeftAsItIs() {
+// A session with no caller kind is kept out of the thread like a device, so a caller that forgets the kind fails closed.
+func (s *ThreadChannelIntegrationSuite) TestASessionWithNoCallerKindIsBarredLikeADevice() {
 	call := s.asked(s.customerID, "")
 	call.Text = false
 	text := s.asked(s.customerID, "")
 
-	s.leftAsItIs(call)
-	s.leftAsItIs(text)
+	_, barredCall := s.manager.resolveThreadChannel(s.T().Context(), &call)
+	_, barredText := s.manager.resolveThreadChannel(s.T().Context(), &text)
+
+	s.Equal("agent:"+s.channel, barredCall)
+	s.Equal("agent:"+s.channel, barredText)
+	s.Empty(text.ConversationID)
 }
