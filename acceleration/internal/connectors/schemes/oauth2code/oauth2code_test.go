@@ -483,7 +483,7 @@ func (s *OAuth2CodeSuite) TestTheClientMetadataDocumentNamesItsOwnURLAndNoSecret
 	s.Require().NoError(err)
 	s.JSONEq(`{
 		"client_id": "https://router.example/oauth/client-metadata.json",
-		"client_name": "Vision Agents",
+		"client_name": "Stream Agents",
 		"redirect_uris": ["https://router.example/callback"],
 		"grant_types": ["authorization_code", "refresh_token"],
 		"response_types": ["code"],

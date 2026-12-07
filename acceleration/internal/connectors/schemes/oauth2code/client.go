@@ -16,9 +16,9 @@ import (
 )
 
 // clientName is how the router names itself to an authorization server, in a registration
-// and in its client metadata document, as the prototype did (internal/mcp/oauth.go:661,740
-// on codex/connector-support at cf62af0d).
-const clientName = "Vision Agents"
+// and in its client metadata document: the product's name, which a consent screen shows the
+// person who signs in (README.md, «Stream Agents is a Go backend»).
+const clientName = "Stream Agents"
 
 // grantTypes and responseTypes are what a registered client asks for: the code grant and
 // its refresh (RFC 7591 section 2, grant_types and response_types).
