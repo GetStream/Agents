@@ -100,18 +100,3 @@ func (c Container) Logger() *slog.Logger {
 	}
 	return c.logger
 }
-
-// Auth is the Router API authenticator built from config, or nil when none was wired.
-func (c Container) Auth() auth.Authenticator {
-	return c.auth
-}
-
-// ManageAuth is the Management API authenticator built from config, or nil when management is off.
-func (c Container) ManageAuth() auth.ManageAuthenticator {
-	return c.manageAuth
-}
-
-// AuthMode is the active Router API authentication mode (api_key, proxy, or noauth).
-func (c Container) AuthMode() auth.Mode {
-	return c.authMode
-}

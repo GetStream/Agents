@@ -629,9 +629,6 @@ func TestKindHelpers(t *testing.T) {
 	require.True(t, KindGuest.IsGuest())
 	require.False(t, KindAuthenticated.IsGuest())
 
-	require.True(t, KindAnonymous.IsAnonymous())
-	require.False(t, KindGuest.IsAnonymous())
-
 	require.True(t, KindAuthenticated.IsEndUser())
 	require.True(t, KindGuest.IsEndUser())
 	require.False(t, KindServer.IsEndUser())

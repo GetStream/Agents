@@ -135,9 +135,6 @@ func (k Kind) IsServer() bool { return k == KindServer }
 // IsGuest reports whether the caller is a temporary guest account.
 func (k Kind) IsGuest() bool { return k == KindGuest }
 
-// IsAnonymous reports whether the caller is anonymous.
-func (k Kind) IsAnonymous() bool { return k == KindAnonymous }
-
 // IsEndUser reports whether the caller is a verified end-user device (authenticated or guest).
 func (k Kind) IsEndUser() bool { return k == KindAuthenticated || k == KindGuest }
 
