@@ -520,3 +520,59 @@ func (s *CallSuite) TestAGapIsCountedFrameByFrame() {
 
 	s.Equal(50.0, testutil.ToFloat64(gapFrames)-frames)
 }
+
+// A partial frame held from before a gap must not drain the render queued during the gap ahead
+// of the gap's silent frames, which would overflow AEC3's render buffer and force a restart.
+func (s *CallSuite) TestTheEchoStaysCancelledAfterAGapWithAHeldPartialFrame() {
+	const (
+		delay = 900 * time.Millisecond
+		gap   = 800 * time.Millisecond
+		end   = gapAt + gap + 1500*time.Millisecond
+	)
+	length := int(end.Seconds()*SampleRate) / chunk * chunk
+	sent := make([]int16, length)
+	for _, start := range s.replies(end) {
+		copy(sent[int(start.Seconds()*SampleRate):], s.agent)
+	}
+	phone := newLine(delay, 10)
+	call, err := NewCall(Config{})
+	s.Require().NoError(err)
+	listening, err := call.Listen()
+	s.Require().NoError(err)
+	defer listening.Close()
+
+	var t talk
+	var missing time.Duration
+	gapStart, gapEnd := int(gapAt/(2*FrameDuration)), int((gapAt+gap)/(2*FrameDuration))
+	for at := 0; at < length; at += chunk {
+		call.Played(sent[at : at+chunk])
+		back, echo, said := phone.carry(sent[at:at+chunk], make([]int16, chunk))
+		t.back, t.echo, t.voice = append(t.back, back...), append(t.echo, echo...), append(t.voice, said...)
+		idx := at / chunk
+		if idx == gapStart {
+			// Leave half a frame buffered in the line when the gap begins.
+			half := FrameSamples / 2
+			t.cleaned = append(t.cleaned, listening.Clean(back[:half])...)
+			t.lost = append(t.lost, true, true)
+			missing += time.Duration(len(back)-half) * time.Second / SampleRate
+			t.cleaned = append(t.cleaned, make([]int16, len(back)-FrameSamples)...)
+			continue
+		}
+		if idx > gapStart && idx < gapEnd {
+			t.lost = append(t.lost, true, true)
+			missing += 2 * FrameDuration
+			t.cleaned = append(t.cleaned, make([]int16, len(back))...)
+			continue
+		}
+		t.lost = append(t.lost, false, false)
+		listening.Missed(missing)
+		missing = 0
+		t.cleaned = append(t.cleaned, listening.Clean(back)...)
+	}
+
+	after := (gapAt + gap).Seconds()
+	quieter := echoGone(t, after, after+1)
+	s.T().Logf("echo %s late, %s lost with a partial frame held: %.1f dB quieter in the second after",
+		delay, gap, quieter)
+	s.Greater(quieter, 30.0)
+}

@@ -250,9 +250,8 @@ type Line struct {
 	// voiced is whether any of the voice played was audible, and detached whether the line
 	// is no longer played any.
 	voiced, detached bool
-	// rendered is whether AEC3 has been handed audible voice, and measured whether it has
-	// cleaned the line since, without which it has estimated nothing of the echo.
-	rendered, measured bool
+	// rendered is whether the current canceller has been handed audible voice.
+	rendered bool
 	// ready is what was cleaned of the line before a gap, with the gap's start as silence,
 	// and is handed back ahead of what comes after it.
 	ready []int16
@@ -270,8 +269,8 @@ type Line struct {
 	// stale is whether the canceller no longer lines the voice up with the line, after a gap
 	// longer than the voice a line holds, and is to be replaced before the next frame.
 	stale bool
-	// settled is how many frames the canceller has cleaned since it was made, and before what
-	// the one it replaced last estimated.
+	// settled is how many frames the current canceller has cleaned since it was handed audible
+	// voice, and before what the last measured canceller it replaced estimated.
 	settled int
 	before  *Metrics
 }
@@ -370,8 +369,9 @@ func (l *Line) analyze(frame *[FrameSamples]int16) {
 func (l *Line) process(frame []int16) {
 	toFloat(l.capture[0], frame)
 	_ = l.canceller.ProcessCapture(l.capture)
-	l.settled++
-	l.measured = l.measured || l.rendered
+	if l.rendered {
+		l.settled++
+	}
 }
 
 // takeFresh takes the voice queued since the frame before, replacing the canceller first
@@ -395,20 +395,30 @@ func (l *Line) Missed(d time.Duration) {
 	if d <= 0 {
 		return
 	}
-	if l.buffered > 0 {
+	hasPartial := l.buffered > 0
+	if hasPartial {
 		// The start of a frame held from before the gap is finished with the gap's first
 		// silence, so nothing from after it joins a frame from before it.
 		clear(l.pending[l.buffered:])
 		d -= time.Duration(FrameSamples-l.buffered) * time.Second / SampleRate
 		l.buffered = 0
-		l.cleanFrame(l.pending[:])
-		l.ready = append(l.ready, l.pending[:]...)
 	}
 	frames := int((d + FrameDuration/2) / FrameDuration)
 	if frames <= 0 {
+		if hasPartial {
+			l.cleanFrame(l.pending[:])
+			l.ready = append(l.ready, l.pending[:]...)
+		}
 		return
 	}
 	if frames >= playedFrames {
+		if hasPartial {
+			// Finish the pre-gap frame on the existing canceller before marking it stale,
+			// so the post-gap render queue is left for the replacement.
+			l.process(l.pending[:])
+			fromFloat(l.pending[:], l.capture[0])
+			l.ready = append(l.ready, l.pending[:]...)
+		}
 		l.stale = true
 		return
 	}
@@ -418,10 +428,20 @@ func (l *Line) Missed(d time.Duration) {
 	// first, is more than AEC3's render buffer holds once an echo's delay is added, and it
 	// starts over.
 	n := l.takeFresh()
+	total := frames
+	if hasPartial {
+		total++
+	}
 	fed := 0
-	for i := range frames {
-		for due := n - (frames - 1 - i); fed < due; fed++ {
+	for i := range total {
+		for due := n - (total - 1 - i); fed < due; fed++ {
 			l.analyze(&l.taking[fed])
+		}
+		if hasPartial && i == 0 {
+			l.process(l.pending[:])
+			fromFloat(l.pending[:], l.capture[0])
+			l.ready = append(l.ready, l.pending[:]...)
+			continue
 		}
 		l.process(l.silence[:])
 	}
@@ -434,11 +454,11 @@ func (l *Line) reset() {
 		// The router checked the config with Check at start.
 		return
 	}
-	if l.settled >= settledFrames || l.before == nil {
+	if l.settled >= settledFrames || (l.settled > 0 && l.before == nil) {
 		estimated := l.Metrics()
 		l.before = &estimated
 	}
-	l.canceller, l.settled = canceller, 0
+	l.canceller, l.rendered, l.settled = canceller, false, 0
 	cancellerResets.Inc()
 }
 
@@ -487,7 +507,8 @@ func (l *Line) Close() Metrics {
 
 	metrics := l.Metrics()
 	if l.before != nil && l.settled < settledFrames {
-		// A canceller replaced shortly before the line closed has estimated nothing yet.
+		// A canceller replaced shortly before the line closed, or handed no voice since,
+		// has estimated nothing yet.
 		metrics = *l.before
 	}
 	l.mu.Lock()
@@ -500,7 +521,7 @@ func (l *Line) Close() Metrics {
 	linesCancelled.WithLabelValues(strconv.FormatBool(voiced)).Inc()
 	// Only a canceller that was handed the agent's voice and then cleaned the line has
 	// estimated anything of the echo.
-	if l.measured {
+	if l.settled > 0 || l.before != nil {
 		lineERLE.Observe(metrics.ERLE)
 		lineERL.Observe(metrics.ERL)
 		lineDelay.Observe(metrics.Delay.Seconds())

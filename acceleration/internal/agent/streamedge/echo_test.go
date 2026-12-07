@@ -277,6 +277,32 @@ func (s *EchoSuite) TestTheVoiceSentStopsWithTheUtterance() {
 	s.Equal(make([]int16, echoFrameSamples), talker.sent[:])
 }
 
+// Pausing sends silence as the echo reference while keeping the queued voice for resume.
+func (s *EchoSuite) TestTheVoiceSentStopsWhenPausedAndResumesAligned() {
+	echo, err := echocancel.NewCall(echocancel.Config{})
+	s.Require().NoError(err)
+	echo.Expect(1)
+	talker := newSpeaker(slog.New(slog.DiscardHandler), echo)
+	s.T().Cleanup(func() { _ = talker.Close() })
+
+	s.Require().NoError(talker.Write(audio.PcmData{Samples: s.reply.Samples[s.reply.SampleRate : s.reply.SampleRate*6/5],
+		SampleRate: s.reply.SampleRate, Channels: 1}))
+	_, err = talker.NextSample(s.ctx)
+	s.Require().NoError(err)
+	s.Require().NotEqual(make([]int16, echoFrameSamples), talker.sent[:], "the first frame sent no voice")
+
+	talker.pause()
+	_, err = talker.NextSample(s.ctx)
+	s.Require().NoError(err)
+	s.Equal(make([]int16, echoFrameSamples), talker.sent[:], "a paused frame must report silence")
+	s.NotEmpty(talker.voice[talker.voiceAt:], "pausing must keep the remaining voice")
+
+	talker.resume()
+	_, err = talker.NextSample(s.ctx)
+	s.Require().NoError(err)
+	s.NotEqual(make([]int16, echoFrameSamples), talker.sent[:], "resuming must report voice again")
+}
+
 // The voice kept for an utterance, once the encoder is flushed, is the whole utterance
 // resampled, the resampler's end included, behind the resampler's lead.
 func (s *EchoSuite) TestTheVoiceKeptOnceFlushedIsTheWholeUtterance() {

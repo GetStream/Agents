@@ -230,6 +230,58 @@ func (s *LineSuite) TestALineClosedJustAfterItsCancellerWasReplacedReportsWhatTh
 	s.Equal(found, s.line.Close())
 }
 
+// A replacement canceller that cleaned silence for longer than settledFrames without hearing
+// the agent's voice has estimated nothing of the echo, so Close keeps its predecessor's snapshot.
+func (s *LineSuite) TestAReplacementCancellerHandedNoVoiceKeepsTheOldOnesEstimates() {
+	voice := speech(10*SampleRate, 14)
+	echo := make([]int16, len(voice))
+	for i := 1600; i < len(voice); i++ {
+		echo[i] = voice[i-1600] / 3
+	}
+	for at := 0; at < len(voice); at += chunk {
+		s.call.Played(voice[at : at+chunk])
+		s.line.Clean(append([]int16(nil), echo[at:at+chunk]...))
+	}
+	found := s.line.Metrics()
+	s.Require().Greater(found.ERLE, 3.0, "the canceller found no echo to report")
+
+	s.line.Missed(3 * time.Second)
+	for range (settledFrames + 50) / 2 {
+		s.call.Played(make([]int16, chunk))
+		s.line.Clean(make([]int16, chunk))
+	}
+
+	s.NotEqual(found, s.line.Metrics(), "the canceller was not replaced")
+	s.Equal(found, s.line.Close())
+}
+
+// A canceller replaced before it ever heard the agent's voice leaves no snapshot to hide what
+// its replacement finds.
+func (s *LineSuite) TestAnUnmeasuredCancellerReplacedDoesNotHideWhatTheNextOneFinds() {
+	for range (settledFrames + 50) / 2 {
+		s.call.Played(make([]int16, chunk))
+		s.line.Clean(make([]int16, chunk))
+	}
+	s.line.Missed(3 * time.Second)
+
+	// 2.5 s is under settledFrames, so an unmeasured predecessor's snapshot would have won.
+	voice := speech(25*SampleRate/10, 15)
+	echo := make([]int16, len(voice))
+	for i := 1600; i < len(voice); i++ {
+		echo[i] = voice[i-1600] / 3
+	}
+	for at := 0; at < len(voice); at += chunk {
+		s.call.Played(voice[at : at+chunk])
+		s.line.Clean(append([]int16(nil), echo[at:at+chunk]...))
+	}
+	want := s.line.Metrics()
+	s.Require().Greater(want.ERLE, 3.0, "the replacement found no echo to report")
+
+	observed := measured()
+	s.Equal(want, s.line.Close())
+	s.Equal(uint64(1), measured()-observed)
+}
+
 // measured is how many lines have had their echo return loss enhancement observed.
 func measured() uint64 {
 	var metric dto.Metric
