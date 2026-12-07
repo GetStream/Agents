@@ -25,11 +25,11 @@
 		B2000112 /* UIComponents.json in Resources */ = {isa = PBXBuildFile; fileRef = B2000012 /* UIComponents.json */; };
 		B2000201 /* StreamAgents in Frameworks */ = {isa = PBXBuildFile; productRef = B2000301 /* StreamAgents */; };
 		B2000202 /* StreamChat in Frameworks */ = {isa = PBXBuildFile; productRef = B2000302 /* StreamChat */; };
-		B2000203 /* StreamChatAI in Frameworks */ = {isa = PBXBuildFile; productRef = B2000303 /* StreamChatAI */; };
+		B2000203 /* StreamAgentsUI in Frameworks */ = {isa = PBXBuildFile; productRef = B2000303 /* StreamAgentsUI */; };
 		B2000204 /* StreamVideo in Frameworks */ = {isa = PBXBuildFile; productRef = B2000304 /* StreamVideo */; };
 		B2000205 /* StreamVideoSwiftUI in Frameworks */ = {isa = PBXBuildFile; productRef = B2000305 /* StreamVideoSwiftUI */; };
-		B2000206 /* StreamChatOpenUI in Frameworks */ = {isa = PBXBuildFile; productRef = B2000306 /* StreamChatOpenUI */; };
-		B2000207 /* StreamChatA2UI in Frameworks */ = {isa = PBXBuildFile; productRef = B2000307 /* StreamChatA2UI */; };
+		B2000206 /* StreamAgentsOpenUI in Frameworks */ = {isa = PBXBuildFile; productRef = B2000306 /* StreamAgentsOpenUI */; };
+		B2000207 /* StreamAgentsA2UI in Frameworks */ = {isa = PBXBuildFile; productRef = B2000307 /* StreamAgentsA2UI */; };
 		B2000208 /* StreamAgentsVoice in Frameworks */ = {isa = PBXBuildFile; productRef = B2000308 /* StreamAgentsVoice */; };
 /* End PBXBuildFile section */
 
@@ -61,11 +61,11 @@
 			files = (
 				B2000201 /* StreamAgents in Frameworks */,
 				B2000202 /* StreamChat in Frameworks */,
-				B2000203 /* StreamChatAI in Frameworks */,
+				B2000203 /* StreamAgentsUI in Frameworks */,
 				B2000204 /* StreamVideo in Frameworks */,
 				B2000205 /* StreamVideoSwiftUI in Frameworks */,
-				B2000206 /* StreamChatOpenUI in Frameworks */,
-				B2000207 /* StreamChatA2UI in Frameworks */,
+				B2000206 /* StreamAgentsOpenUI in Frameworks */,
+				B2000207 /* StreamAgentsA2UI in Frameworks */,
 				B2000208 /* StreamAgentsVoice in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -132,11 +132,11 @@
 			packageProductDependencies = (
 				B2000301 /* StreamAgents */,
 				B2000302 /* StreamChat */,
-				B2000303 /* StreamChatAI */,
+				B2000303 /* StreamAgentsUI */,
 				B2000304 /* StreamVideo */,
 				B2000305 /* StreamVideoSwiftUI */,
-				B2000306 /* StreamChatOpenUI */,
-				B2000307 /* StreamChatA2UI */,
+				B2000306 /* StreamAgentsOpenUI */,
+				B2000307 /* StreamAgentsA2UI */,
 				B2000308 /* StreamAgentsVoice */,
 			);
 			productName = SwiftAssistant;
@@ -368,25 +368,22 @@
 			package = B2000B02 /* XCRemoteSwiftPackageReference "stream-chat-swift" */;
 			productName = StreamChat;
 		};
-		B2000303 /* StreamChatAI */ = {
+		B2000303 /* StreamAgentsUI */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = B2000B02 /* XCRemoteSwiftPackageReference "stream-chat-swift" */;
-			productName = StreamChatAI;
+			productName = StreamAgentsUI;
 		};
 		B2000304 /* StreamVideo */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = B2000B03 /* XCRemoteSwiftPackageReference "stream-video-swift" */;
 			productName = StreamVideo;
 		};
-		B2000306 /* StreamChatOpenUI */ = {
+		B2000306 /* StreamAgentsOpenUI */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = B2000B02 /* XCRemoteSwiftPackageReference "stream-chat-swift" */;
-			productName = StreamChatOpenUI;
+			productName = StreamAgentsOpenUI;
 		};
-		B2000307 /* StreamChatA2UI */ = {
+		B2000307 /* StreamAgentsA2UI */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = B2000B02 /* XCRemoteSwiftPackageReference "stream-chat-swift" */;
-			productName = StreamChatA2UI;
+			productName = StreamAgentsA2UI;
 		};
 		B2000305 /* StreamVideoSwiftUI */ = {
 			isa = XCSwiftPackageProductDependency;

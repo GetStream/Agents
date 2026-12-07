@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"time"
@@ -43,7 +44,7 @@ const judgeHistory = 2
 // judgeState is the turn with its parts named, so a question can point at one in backticks
 // rather than describing it again.
 func judgeState(turn FlowTurn) map[string]any {
-	history := turn.History
+	history := WithoutNotes(turn.History)
 	if len(history) > judgeHistory {
 		history = history[len(history)-judgeHistory:]
 	}
@@ -53,7 +54,10 @@ func judgeState(turn FlowTurn) map[string]any {
 		if message.Role == llm.Assistant {
 			speaker = "agent"
 		}
-		conversation = append(conversation, map[string]string{"speaker": speaker, "text": message.Content})
+		conversation = append(conversation, map[string]string{
+			"speaker": speaker,
+			"text":    cmp.Or(message.Content, llm.TextOf(message.Parts)),
+		})
 	}
 	state := map[string]any{
 		"agent_was_told":       turn.Instructions,
@@ -187,9 +191,9 @@ func judged(turn FlowTurn, answers map[string]decisionmodel.Answer) (flowAnswer,
 		thought = Wait
 	}
 	switch {
-	case yes("non_speech"):
+	case yes("non_speech"), yes("echo"):
 		return flowAnswer{Disposition: Ignore, Floor: Continue}, nil
-	case yes("echo"), yes("acknowledgement"):
+	case yes("acknowledgement"):
 		return flowAnswer{Disposition: settled, Floor: Continue}, nil
 	case answers["addressed_to_agent"].Yes < judgeAddressed:
 		return flowAnswer{Disposition: Ignore, Floor: Continue}, nil

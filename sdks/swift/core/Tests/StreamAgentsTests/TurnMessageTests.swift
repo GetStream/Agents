@@ -8,11 +8,6 @@ private func event(_ json: String) throws -> AgentEvent {
     try JSONDecoder().decode(AgentEvent.self, from: Data(json.utf8))
 }
 
-/// A step's payload as StreamChatAI reads it.
-private func fields(_ step: TurnMessage.Step) throws -> [String: RawJSON] {
-    try JSONDecoder().decode([String: RawJSON].self, from: step.payload)
-}
-
 /// A question that needs a search, asked in an incognito session: the model thinks, calls the
 /// search, and takes its result up in a turn of its own.
 private func searched() throws -> Conversation {
@@ -64,14 +59,13 @@ private func searched() throws -> Conversation {
         #expect(reply.id == "t1")
         #expect(reply.text == "Yes, from 10:00.")
         #expect(reply.isGenerating == false)
-        #expect(reply.steps.map(\.type) == ["ai_reasoning", "ai_tool_call", "ai_reasoning"])
-        let thinking = try reply.steps.map { try fields($0)["id"]?.stringValue }
+        #expect(reply.steps.map { $0.reasoning != nil } == [true, false, true])
         // Numbered across the reply, as Stream Chat's copy of a kept one is.
-        #expect(thinking == ["r1", "call_1", "r2"])
-        #expect(try fields(reply.steps[0])["duration_ms"] == .number(3000))
-        #expect(try fields(reply.steps[1])["status"] == .string("completed"))
-        #expect(try fields(reply.steps[1])["display_title"] == .string("Searching the web"))
-        #expect(try fields(reply.steps[1])["duration_ms"] == .number(500))
+        #expect(reply.steps.map { $0.reasoning?.id ?? $0.toolCall?.id } == ["r1", "call_1", "r2"])
+        #expect(reply.steps[0].reasoning?.durationMS == 3000)
+        #expect(reply.steps[1].toolCall?.status == "completed")
+        #expect(reply.steps[1].toolCall?.displayTitle == "Searching the web")
+        #expect(reply.steps[1].toolCall?.durationMS == 500)
         #expect(reply.reasoning == ["r1": "Look up its hours.", "r2": "Sundays are open."])
     }
 
@@ -82,7 +76,7 @@ private func searched() throws -> Conversation {
         let disconnected = TurnMessage.messages(of: conversation, userID: "jlahey", isConnected: false)
 
         #expect(connected.last?.isGenerating == true)
-        #expect(try fields(try #require(connected.last?.steps.last))["status"] == .string("completed"))
+        #expect(connected.last?.steps.last?.reasoning?.isStreaming == false, "a round the turn wrote text after is over")
         #expect(disconnected.last?.isGenerating == false)
 
         var askedAgain = conversation
@@ -112,50 +106,49 @@ private func searched() throws -> Conversation {
 
         let messages = TurnMessage.messages(
             of: conversation, approvals: [waiting], userID: "jlahey", isConnected: true)
-        let step = try fields(try #require(messages.last?.steps.first))
+        let step = try #require(messages.last?.steps.first?.toolCall)
 
-        #expect(step["status"] == .string("awaiting_approval"))
-        #expect(step["target_user_id"] == .string("jlahey"))
+        #expect(step.status == "awaiting_approval")
+        #expect(step.targetUserID == "jlahey")
         #expect(
-            step["approval"]
-                == .dictionary([
-                    "title": .string("Add a reminder?"), "message": .string("Juno wants to add one."),
-                    "reason": .string("You asked to call Bob."), "allow_title": .string("Add"),
-                    "decline_title": .string("Not now"),
-                ]))
+            step.approval
+                == ReplyStep.Approval(
+                    title: "Add a reminder?", message: "Juno wants to add one.", reason: "You asked to call Bob.",
+                    allowTitle: "Add", declineTitle: "Not now"))
 
         // Once answered, it is a call like any other.
         let answered = TurnMessage.messages(of: conversation, userID: "jlahey", isConnected: true)
-        let after = try fields(try #require(answered.last?.steps.first))
-        #expect(after["status"] == .string("running"))
-        #expect(after["approval"] == nil)
+        let after = try #require(answered.last?.steps.first?.toolCall)
+        #expect(after.status == "running")
+        #expect(after.approval == nil)
+        #expect(after.targetUserID == nil)
     }
 
     /// A call's step is written as the router keeps one in Chat: the title its tool was declared
     /// with and none otherwise, how it is going while it runs, nothing once it ran, and what a
     /// declined one shows.
     @Test func aCallsStepCarriesWhatAKeptOneWould() throws {
-        func step(_ frames: [String]) throws -> [String: RawJSON] {
+        func step(_ frames: [String]) throws -> ReplyStep.Tool {
             var conversation = Conversation()
             conversation.apply(try event(#"{"type":"responding","turn_id":"t1"}"#))
             for frame in frames { conversation.apply(try event(frame)) }
             let reply = try #require(TurnMessage.messages(of: conversation, userID: "jlahey", isConnected: true).last)
-            return try fields(try #require(reply.steps.first))
+            return try #require(reply.steps.first?.toolCall)
         }
         let running = try step([#"{"type":"tool_call.progress","tool_call_id":"c1","tool":"search","turn_id":"t1","status":"in_progress","started_at":"2026-11-19T10:00:03Z","duration_ms":900,"progress":"Reading 3 pages"}"#])
         let ran = try step([#"{"type":"tool_call.finished","tool_call_id":"c1","tool":"search","turn_id":"t1","status":"success","started_at":"2026-11-19T10:00:03Z","duration_ms":1200,"display_title":"Searching the web","progress":"Reading 3 pages"}"#])
         let declined = try step([#"{"type":"tool_call.finished","tool_call_id":"c1","tool":"add_reminder","turn_id":"t1","status":"cancelled","started_at":"2026-11-19T10:00:03Z","duration_ms":30000,"rejected_at":"2026-11-19T10:00:33Z","error":"Not allowed in time"}"#])
 
-        #expect(running["status"] == .string("running"))
-        #expect(running["display_title"] == nil, "no title was declared, so Stream's view names the tool")
-        #expect(running["summary"] == .string("Reading 3 pages"))
-        #expect(running["duration_ms"] == nil)
-        #expect(ran["status"] == .string("completed"))
-        #expect(ran["display_title"] == .string("Searching the web"))
-        #expect(ran["summary"] == nil, "a server call that ran keeps no progress")
-        #expect(ran["duration_ms"] == .number(1200))
-        #expect(declined["status"] == .string("cancelled"))
-        #expect(declined["summary"] == .string("Not allowed in time"))
+        #expect(running.status == "running")
+        #expect(running.displayTitle == nil, "no title was declared, so the view names the tool")
+        #expect(running.summary == "Reading 3 pages")
+        #expect(running.durationMS == nil)
+        #expect(ran.status == "completed")
+        #expect(ran.displayTitle == "Searching the web")
+        #expect(ran.summary == nil, "a server call that ran keeps no progress")
+        #expect(ran.durationMS == 1200)
+        #expect(declined.status == "cancelled")
+        #expect(declined.summary == "Not allowed in time")
     }
 
     @Test func aRepliesUIIsItsLatestTurnsAsAKeptReplyHoldsIt() throws {

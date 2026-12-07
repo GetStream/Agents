@@ -206,3 +206,47 @@ func (s *DirectiveSuite) TestASkillIsNotRequiredToBeQuoted() {
 	s.Require().Len(directives, 1)
 	s.Empty(directives[0].skill)
 }
+
+func (s *DirectiveSuite) TestQuotedGreaterThanEscapedQuotesAndAttributeBoundaries() {
+	// '>' inside a quoted attribute value must not close the tag early and swallow speech.
+	speech, directives := scan(
+		`Checking now. <call tool="search" query="price > 100" note="say \"hi\""/> Done.`,
+	)
+	s.Equal("Checking now.  Done.", speech)
+	s.Require().Len(directives, 1)
+	s.Equal(kindCall, directives[0].kind)
+	s.Equal("search", directives[0].skill)
+	s.Equal(map[string]any{"query": "price > 100", "note": `say "hi"`}, directives[0].arguments)
+
+	// Suffix-matching or quoted spoof attributes must not shadow the real skill attribute.
+	speech, directives = scan(
+		`Wait. <ask my_skill="wrong" desc="use skill=\"fake\"" skill="think">work it out</ask> Okay.`,
+	)
+	s.Equal("Wait.  Okay.", speech)
+	s.Require().Len(directives, 1)
+	s.Equal("think", directives[0].skill)
+	s.Equal("work it out", directives[0].body)
+
+	// Whitespace other than ASCII space after the tag name must still be recognized as a tag.
+	speech, directives = scan("Hold on. <call\n\ttool=\"book_room\" nights=2/> Ready.")
+	s.Equal("Hold on.  Ready.", speech)
+	s.Require().Len(directives, 1)
+	s.Equal("book_room", directives[0].skill)
+	s.Equal(map[string]any{"nights": json.Number("2")}, directives[0].arguments)
+
+	// A quote inside a bare value (such as size=5") must not desynchronise splitTagEnd.
+	speech, directives = scan(`Checking. <call tool="search" size=5" query="price > 100"/> Done.`)
+	s.Equal("Checking.  Done.", speech)
+	s.Require().Len(directives, 1)
+	s.Equal("search", directives[0].skill)
+	s.Equal(map[string]any{"size": `5"`, "query": "price > 100"}, directives[0].arguments)
+
+	// A valueless flag token before skill= or tool= must not abort attribute parsing.
+	speech, directives = scan(`One sec. <ask async skill="think">work it out</ask> <call async tool="search" query="x"/> Done.`)
+	s.Equal("One sec.   Done.", speech)
+	s.Require().Len(directives, 2)
+	s.Equal("think", directives[0].skill)
+	s.Equal("work it out", directives[0].body)
+	s.Equal("search", directives[1].skill)
+	s.Equal(map[string]any{"query": "x"}, directives[1].arguments)
+}

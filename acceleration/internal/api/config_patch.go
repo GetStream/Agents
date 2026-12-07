@@ -190,7 +190,11 @@ func (s *Server) tryPatchAgentConfig(ctx context.Context, request *patchAgentCon
 	if message, ok := s.residencyComplaint(patch.RoutingPolicy); !ok {
 		return nil, invalidRequest(message)
 	}
-	if message, ok, err := s.unboundConnectors(ctx, customerID, patch.Connectors); err != nil {
+	groups := patch.Tools
+	if groups == nil {
+		groups = existing.Tools
+	}
+	if message, ok, err := s.unboundConnectors(ctx, customerID, patch.Connectors, groups); err != nil {
 		return nil, err
 	} else if !ok {
 		return nil, invalidRequest(message)

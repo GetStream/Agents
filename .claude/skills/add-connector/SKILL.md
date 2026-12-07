@@ -77,7 +77,7 @@ Start from the closest existing file:
    What a dashboard shows a person: `setup` (a provider page and the steps taken there), each
    input's `label` and `description`, and, for a channel verified with the customer's own app
    (`channel.verifier.secret: provider_app`), `provider_app` with `id_label`, `id_description`,
-   `secret_label` and `secret_description` (`whatsapp.yaml` revision 6).
+   `secret_label` and `secret_description` (`whatsapp.yaml` revision 7).
 2. **Cite every vendor fact.** Put a comment beside each value with the vendor page and the
    date you opened it. A value with no source gets `# unverified`, and the PR lists it.
 3. **Stream's own OAuth client** (only if `client.registration` lists `operator`): set

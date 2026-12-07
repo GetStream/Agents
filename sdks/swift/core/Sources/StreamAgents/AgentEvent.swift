@@ -124,7 +124,7 @@ public struct AgentEvent: Sendable, Hashable {
     ///
     /// Absent and empty are one case on purpose: the router writes `""` for a field that does
     /// not apply, so a caller that told them apart would be distinguishing nothing.
-    func string(_ key: String) -> String {
+    package func string(_ key: String) -> String {
         self[key].stringValue ?? ""
     }
 }

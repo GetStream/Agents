@@ -8,7 +8,15 @@ class TestRouter {
   TestRouter._(this._server) {
     _server.listen((request) async {
       if (WebSocketTransformer.isUpgradeRequest(request)) {
-        _socket.complete(TestSocket(await WebSocketTransformer.upgrade(request)));
+        _socket.complete(
+          TestSocket(
+            await WebSocketTransformer.upgrade(
+              request,
+              protocolSelector: (protocols) =>
+                  protocols.contains('stream-agents.v1') ? 'stream-agents.v1' : null,
+            ),
+          ),
+        );
         return;
       }
       final body = await utf8.decodeStream(request);

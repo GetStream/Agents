@@ -1,0 +1,10 @@
+name: _
+publish_to: none
+
+environment:
+  sdk: ^3.12.0
+
+workspace:
+  - stream_agents_core
+  - stream_agents
+  - stream_agents_voice

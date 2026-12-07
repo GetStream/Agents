@@ -30,6 +30,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -452,6 +453,24 @@ func (c consents) begin(ctx context.Context, connection store.ConnectorConnectio
 		return Authorization{}, invalidRequest("the provider's consent could not be started: " + refused.Reason).
 			Because("the connector's endpoints or its authorization server cannot start a consent")
 	}
+	// A server the app named, by a custom connector or by an input such as Metabase's host, is
+	// the app's to fix: a wrong host, or an MCP server that is off. A built-in's fixed server
+	// that does not answer is no such mistake, so it stays a 500, and so does an issuer the
+	// app's host names that does not answer, which the app never typed. A named server that is
+	// down or out of reach is refused the same way: a host that does not resolve or answers 5xx
+	// is most often a wrong one, and the answer names it. The cause names hosts and addresses,
+	// and goes only to the log.
+	if discovery, ok := errors.AsType[*oauth2code.DiscoveryError](err); ok && (latest.CustomerID != store.BuiltinCustomer ||
+		typedEndpoint(latest.Manifest, manifest, "mcp", discovery.URL) || typedEndpoint(latest.Manifest, manifest, "issuer", discovery.URL)) {
+		recordFailure(ctx, err, "")
+		what, check := "an OAuth authorization server", "check the host"
+		if discovery.URL == manifest.Endpoints["mcp"] {
+			what, check = "an MCP server", "check the host, and that its MCP server is on"
+		}
+		return Authorization{}, invalidRequest(fmt.Sprintf("the provider's consent could not be started: %q did not answer "+
+			"with the sign-in metadata of %s: %s", quote.Value(hostOf(discovery.URL)), what, check)).
+			Because("the server the app named answered with no usable OAuth metadata")
+	}
 	if err != nil {
 		return Authorization{}, err
 	}
@@ -514,6 +533,21 @@ func (c consents) begin(ctx context.Context, connection store.ConnectorConnectio
 		HandoffToken: handoff,
 		ExpiresAt:    expires,
 	}, nil
+}
+
+// typedEndpoint says whether url is the endpoint of role, built from an input of the connection.
+func typedEndpoint(m core.Manifest, resolved core.ResolvedManifest, role, url string) bool {
+	return m.EndpointTakesInput(role) && resolved.Endpoints[role] == url
+}
+
+// hostOf is the host of a URL the router built from a manifest, or the URL itself when it does
+// not parse.
+func hostOf(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return raw
+	}
+	return u.Host
 }
 
 // steppedUp is manifest asking for what a step-up needs (AI-854):

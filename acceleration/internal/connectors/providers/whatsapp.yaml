@@ -31,6 +31,7 @@
 #   [permissions] https://developers.facebook.com/docs/permissions
 #   [errors]   https://developers.facebook.com/documentation/business-messaging/whatsapp/support/error-codes
 # Opened December 7, 2026:
+#   [profile]  https://developers.facebook.com/docs/whatsapp/cloud-api/reference/business-profiles
 #   [accounts] https://developers.facebook.com/documentation/business-messaging/whatsapp/whatsapp-business-accounts.md
 id: whatsapp
 # A new revision for any change to what this file says; see AGENTS.md.
@@ -38,14 +39,15 @@ id: whatsapp
 # caption as their text (also).
 # Revision 3 (AI-2740): a photo's file is read too, by its id (also[0].media, media_lookup), so
 # a photo without a caption is read as well.
-# Revision 4 is not on main. A branch with the labels, descriptions and setup steps of
-# revision 6 stored it in the shared staging database, and the seeder refuses a revision that
-# is stored with other content, so main skipped the number.
 # Revision 5 (AI-4559): an optional waba_id input, and a tap on a quick-reply button is read,
-# with the button's text as its text (AI-4589).
-# Revision 6: revision 5 with labels and descriptions for the inputs and the provider app, and
-# the setup steps. Only the catalog shows them, so a connection on revision 5 stays current.
-revision: 6
+# with the button's text as its text (AI-4589). There is no revision 4 of this file: another
+# branch had already stored a different revision 4 in the shared database, and the seeder refuses
+# a revision that is stored with other content.
+# Revision 6 (AI-4837): a validate reads the number's business profile with the token
+# (endpoints.credential_check), so a token Meta refuses is caught before the first reply.
+# Revision 7: revision 6 with labels and descriptions for the inputs and the provider app, and
+# the setup steps. Only the catalog shows them, so a connection on revision 6 stays current.
+revision: 7
 name: WhatsApp
 category: Communication
 description: Answer people on WhatsApp from the customer's own business number.
@@ -140,6 +142,16 @@ inputs:
     pattern: "[0-9]{1,32}"
     optional: true
 identity: [phone_number_id]
+endpoints:
+  # [profile]: «GET /<PHONE_NUMBER_ID>/whatsapp_business_profile», a read of the number's own
+  # profile. [permissions]: whatsapp_business_messaging, which every token that replies has,
+  # allows «Manage and get WhatsApp business profile information», so a token that can reply
+  # can read it. # unverified: that it answers 200 without the fields parameter (a template
+  # takes no query string). A made-up token got 401, an OAuthException with code 190 and
+  # «WWW-Authenticate» naming invalid_token, on v25.0 (probe, December 7, 2026). A validate
+  # reads a 401, or invalid_token at any status, as a refused token; any other refusal, as for a
+  # phone_number_id the token cannot reach, fails the validate and moves nothing.
+  credential_check: https://graph.facebook.com/v25.0/{phone_number_id}/whatsapp_business_profile
 client:
   # The customer's own Meta app is the provider app: its App Secret signs the webhooks
   # ([hooks]), so it is the signing secret. The record holds the app alone: no OAuth client.

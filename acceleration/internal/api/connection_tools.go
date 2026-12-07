@@ -499,6 +499,13 @@ func (s *Server) checkConnection(ctx context.Context, connection store.Connector
 	// What a custom connector's server says about its tools goes into the agent's instructions
 	// (session.instructionsPinned), so it is stored beside the tools and checked against its pin.
 	var said []store.ConnectorTool
+	// A connector whose sources send nothing with the credential, such as a channel's, is
+	// checked by the read it names, so a token the provider refuses is caught now rather than at
+	// the first reply.
+	if refused, err := checkCredential(observed, &client, manifest, scheme); err != nil {
+		refused = refused && core.IsStatic(s.connectors.Schemes, connection.AuthScheme)
+		return s.afterRefusal(ctx, connection, credential, err, answered, exchange, refused)
+	}
 	for _, kind := range sourceKinds(manifest) {
 		source, found := s.connectors.ToolSources[kind]
 		if !found {
@@ -514,21 +521,8 @@ func (s *Server) checkConnection(ctx context.Context, connection store.Connector
 			listed, err = source.Discover(observed, binding)
 		}
 		if err != nil {
-			if refusedStatic(s.connectors.Schemes, connection.AuthScheme, answered.status()) {
-				// validationAfter answers a fixed sentence with none of the provider's words, so this line keeps them.
-				s.logger.Warn("a validate's credential was refused by the provider", "connection", connection.ID,
-					"connector", connection.ConnectorID, "provider_status", answered.status(),
-					"provider_message", core.LoggedMessage(err, exchange.Redact),
-					"provider_body", core.LoggedBody(exchange.ErrorBody()))
-				// The 401 path's move (core.Transports invalidates a refused credential nothing
-				// renews), so the row and the validate say the same: replace the token or key.
-				// Invalidate leaves a connection whose credentials changed since Resolve alone.
-				moveErr := s.connectorResolver.Invalidate(ctx, ref, credential, core.Outcome{Kind: core.OutcomeInvalidGrant})
-				if moveErr != nil {
-					return nil, moveErr
-				}
-			}
-			return s.validationAfter(ctx, connection, err, answered)
+			refused := refusedStatic(s.connectors.Schemes, connection.AuthScheme, answered.status())
+			return s.afterRefusal(ctx, connection, credential, err, answered, exchange, refused)
 		}
 		specs = append(specs, listed...)
 		if says {
@@ -607,6 +601,67 @@ func (s *Server) checkConnection(ctx context.Context, connection store.Connector
 			strings.Join(changed, ", ") + "; approve them with POST /v1/agents/connections/{id}/tools/approve"
 	}
 	return &validationResponse{Body: validation}, nil
+}
+
+// afterRefusal is what a validate reports after a request it sent with credential failed with
+// err: when refused, the provider refused a static credential, which is moved to
+// needs_reauthorization first.
+func (s *Server) afterRefusal(ctx context.Context, connection store.ConnectorConnection, credential core.AccessCredential,
+	err error, answered *lastAnswer, exchange *core.Exchange, refused bool) (*validationResponse, error) {
+	if refused {
+		// validationAfter answers a fixed sentence with none of the provider's words, so this line keeps them.
+		s.logger.Warn("a validate's credential was refused by the provider", "connection", connection.ID,
+			"connector", connection.ConnectorID, "provider_status", answered.status(),
+			"provider_message", core.LoggedMessage(err, exchange.Redact),
+			"provider_body", core.LoggedBody(exchange.ErrorBody()))
+		// The 401 path's move (core.Transports invalidates a refused credential nothing
+		// renews), so the row and the validate say the same: replace the token or key.
+		// Invalidate leaves a connection whose credentials changed since Resolve alone.
+		ref := core.ConnectionRef{CustomerID: connection.CustomerID, ConnectionID: connection.ID}
+		moveErr := s.connectorResolver.Invalidate(ctx, ref, credential, core.Outcome{Kind: core.OutcomeInvalidGrant})
+		if moveErr != nil {
+			return nil, moveErr
+		}
+	}
+	return s.validationAfter(ctx, connection, err, answered)
+}
+
+// maxCheckedBytes is how much of the credential check's answer is read before the connection
+// is closed: only a refusal's is classified, and draining a small one lets its connection be
+// reused.
+const maxCheckedBytes = 64 << 10
+
+// checkCredential sends a GET to the manifest's credential_check endpoint with the connection's
+// client, when it names one, and fails unless the provider answers 2xx. Its answer says only
+// whether the provider took the credential. refused says it did not: a 401 (RFC 9110 section
+// 15.5.2, the request «lacks valid authentication credentials»), or any answer scheme's
+// Classify reads as a refused grant, such as a Bearer challenge naming invalid_token (RFC 6750
+// section 3.1) on a 400. Narrower than refusedStatic: the check's read is one the manifest
+// names, not the server the tools come from, so a bare 403 (an edge in front of the provider,
+// such as Cloudflare's), a 400 or a 404 may be the read's fault or the network's rather than
+// the token's. It fails the validate without moving a connection that sends fine.
+func checkCredential(ctx context.Context, client *http.Client, manifest core.ResolvedManifest,
+	scheme core.Scheme) (refused bool, err error) {
+	endpoint, found := manifest.Endpoints[core.CredentialCheck]
+	if !found {
+		return false, nil
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return false, stack.Wrap(err)
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return false, stack.Wrap(err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	body, read := io.ReadAll(io.LimitReader(response.Body, maxCheckedBytes))
+	if response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices {
+		return false, nil
+	}
+	refused = response.StatusCode == http.StatusUnauthorized ||
+		scheme.Classify(response, body, read).Kind == core.OutcomeInvalidGrant
+	return refused, stack.Wrap(fmt.Errorf("the provider answered %d to the read that checks the credential", response.StatusCode))
 }
 
 // changedTools is the listed tools pinned at another schema digest than the one listed now, by

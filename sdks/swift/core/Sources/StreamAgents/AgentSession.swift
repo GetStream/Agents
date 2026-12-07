@@ -690,8 +690,8 @@ public final class AgentSession: ObservableObject {
     ///
     /// Only the agent's own reply asks for a tool, as the router reads a turn of the agent's: a
     /// call shown on a message somebody else wrote, whose arguments they chose, is refused with
-    /// `AgentsError.configuration`, and so is one that waits for another person than the one the
-    /// conversation is with.
+    /// `AgentsError.configuration`, and so is one that waits for another person than the user
+    /// `Backend.setUser` named.
     public func decide(_ call: ShownToolCall, allowed: Bool, summary: String = "") async throws {
         let socket = try held()
         guard call.writtenBy == session.agentID else {
@@ -699,9 +699,10 @@ public final class AgentSession: ObservableObject {
                 "tool call \(call.id) is shown on a message \(call.writtenBy) wrote, not on the agent's reply: "
                     + "only the agent asks for a tool")
         }
-        guard call.targetUserID.isEmpty || call.targetUserID == session.userID else {
+        let userID = backend.user?.id ?? ""
+        guard call.targetUserID.isEmpty || call.targetUserID == userID else {
             throw AgentsError.configuration(
-                "tool call \(call.id) waits for \(call.targetUserID), whose it is to answer, not \(session.userID)")
+                "tool call \(call.id) waits for \(call.targetUserID), whose it is to answer, not \(userID.isEmpty ? "a user not set" : userID)")
         }
         guard !cancelled.contains(call.id), !answered.contains(call.id) else { return }
         if try await decideHeld(call.id, allowed: allowed, summary: summary, on: socket) { return }
@@ -1108,7 +1109,7 @@ public struct ShownToolCall: Sendable, Hashable, Identifiable {
     /// arguments they chose, so only a call on the agent's own reply, `Session.agentID`, is
     /// answered.
     public let writtenBy: String
-    /// Whom the call waits for, the step's `target_user_id` (`AIToolCallPart.targetUserID`). Empty
+    /// Whom the call waits for, the step's `target_user_id`. Empty
     /// when the step names nobody, which is the person the conversation is with.
     public let targetUserID: String
     /// The request the call is part of, `support_runtime.command_id`. Empty when the reply has

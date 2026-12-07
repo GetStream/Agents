@@ -1,349 +1,360 @@
-# Official Flutter client for Stream Agents
+# Official Flutter SDK for Stream Agents
 
-> Talk to a Stream agent from Flutter: open a conversation, follow it as it happens, answer the
-> agent's tool calls on the device, keep the conversation in Stream Chat, and talk to the agent
-> out loud over Stream Video.
+> Add AI chat agents to your Flutter app in minutes — powered by unified Flutter state
+> controllers, drop-in Material widgets, headless builders, and Stream Chat persistence, with zero
+> WebRTC native dependencies.
 
 [![Pub](https://img.shields.io/pub/v/stream_agents.svg)](https://pub.dev/packages/stream_agents)
 
 **Quick Links**
 
-- [Register](https://dashboard.getstream.io/signup/) to get an API key for Stream
+- [Register](https://dashboard.getstream.io/signup/) to get a Stream API key
 - [Agent Skills](https://getstream.io/agent-skills/) to build with Stream from your AI coding agent
+- [`stream_agents_voice`](https://pub.dev/packages/stream_agents_voice) for real-time voice calls and camera vision over Stream Video
+- [`stream_agents_core`](https://pub.dev/packages/stream_agents_core) for pure-Dart CLI, server, and headless apps
 
-## Overview
+---
 
-Stream Agents runs AI agents in Stream's backend. An agent is set up there, with its
-instructions, tools and knowledge, and the backend does the rest: it runs the model, and on a
-call it joins, listens, answers and speaks. An app opens a conversation with an agent, in
-writing or out loud, and shows it to the person. This package is the app's side, for Flutter:
-it connects the app to the agent and keeps the conversation in sync. The model and the audio and
-video processing run in Stream's backend, not on the device.
+## Quickstart
 
-It has three parts, all behind one import:
-
-| Part | What it adds |
-| --- | --- |
-| core | The API client, the session socket, and the conversation as state an app can render. |
-| chat | The Stream Chat channel a conversation is kept in, on one shared client, and the transport that shows it with Stream Chat's AI components in one call. |
-| rtc | Joining the agent's call over Stream Video, so the conversation can be spoken. |
-
-It ships no conversation views. A conversation shows with Stream Chat's AI components,
-[`stream_chat_flutter_ai`](https://pub.dev/packages/stream_chat_flutter_ai), and
-`aiConversation(session)` connects them to a session.
-
-## Getting Started
-
-### Add dependency
-
-Add this to your `pubspec.yaml`, using the latest version
-[![Pub](https://img.shields.io/pub/v/stream_agents.svg)](https://pub.dev/packages/stream_agents):
+Add `stream_agents` to your `pubspec.yaml`:
 
 ```yaml
 dependencies:
   stream_agents: ^0.8.0
-  stream_chat: ^10.4.0 # for the Channel, Message and client types
-  stream_chat_flutter_ai: ^0.3.0 # the conversation's UI
 ```
 
-Then run:
+> [!TIP]
+> Need real-time voice or camera calls? Depend on `stream_agents_voice` instead — it re-exports
+> everything from `stream_agents` and adds `session.voice`, `AIVoiceController`, `AIVoiceView`,
+> `AIVoiceGlowView`, `AIVoiceWaveView`, and `VoiceSession`.
 
-```shell
-flutter pub get
+Initialize the Flutter platform hooks, configure `StreamAgents`, create an `AISessionController`,
+and drop `AIChatView` straight into a plain `MaterialApp`:
+
+```dart
+import 'package:flutter/material.dart';
+import 'package:stream_agents/stream_agents.dart';
+
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  StreamAgentsFlutter.ensureInitialized();
+
+  final agents = StreamAgents(
+    apiKey: 'your_api_key',
+    user: const StreamUser(id: 'jlahey', name: 'Jim Lahey'),
+    token: () => yourBackend.agentToken(),
+  );
+  final session = AISessionController(agents: agents, agent: 'support');
+
+  runApp(
+    MaterialApp(
+      home: Scaffold(
+        appBar: AppBar(title: const Text('Support')),
+        body: AIChatView(
+          controller: session,
+          starters: const ['Where is order A-1042?', 'I need a refund'],
+        ),
+      ),
+    ),
+  );
+}
 ```
+
+> [!TIP]
+> Omit `agent:` on `AISessionController(agents: agents)` to use your app's default agent. When
+> disposing a screen-owned controller, call `session.dispose()` and `await agents.dispose()` on
+> teardown (see [`example/main.dart`](example/main.dart) for a complete `StatefulWidget` example).
 
 ### Platform setup
 
-A written conversation needs none. For a call, the app declares the microphone, and the camera
-if it lets the agent see.
+A text-only conversation requires no extra permissions and pulls in no WebRTC binaries or Android
+foreground-service permissions. For voice calls and camera vision, install `stream_agents_voice`
+and see its README for microphone/camera permissions.
 
-**Android** (`AndroidManifest.xml`): `RECORD_AUDIO`, `MODIFY_AUDIO_SETTINGS`, `CAMERA`,
-`BLUETOOTH_CONNECT`, `INTERNET` and `ACCESS_NETWORK_STATE`.
+---
 
-**iOS** (`Info.plist`): `NSMicrophoneUsageDescription` and `NSCameraUsageDescription`.
+## Custom UI & State Layer
 
-See [Stream Video's Flutter setup](https://getstream.io/video/docs/flutter/) for the rest of
-what a Stream Video app needs.
+Every drop-in widget in `stream_agents` is a thin layer over Flutter `ChangeNotifier` /
+`ValueListenable` state holders. You can customize individual slots, theme the built-in views, or
+build a completely bespoke UI without ever wiring raw WebSockets, Stream Chat channels, or timers.
 
-### Create the client
+### `AISessionController`
 
-Create one `StreamAgents` for the app and reuse it, then say who is signed in with `setUser`.
-The token is a Stream user token from your backend, signed with your Stream secret. It is asked
-once, then again after a 401 or when Stream Chat or Stream Video say the token expired. The name
-and image are what chat and the call show.
+`AISessionController` owns the full lifecycle of a conversation and exposes reactive
+`ValueListenable`s (`messages`, `pendingMessage`, `status`, `activity`, `hasOlderMessages`,
+`isLoadingOlderMessages`, `ratings`, `toolApprovalStates`, `toolAuthorizationStates`) and `composer`
+(`ChatComposerController`) synchronously on frame 1 — with zero external UI kit dependencies:
+
+- **Eager mode** (`lazy: false`, default): opens the session on construction (set `autoOpen: false`
+  to defer until `open()` is called explicitly).
+- **Lazy mode** (`lazy: true`): waits until the user starts drafting in `composer`, sends a
+  message, triggers `sendUIAction`, or starts `voice`. If closed/disposed unused, any pre-opened
+  session is automatically deleted so empty chats never pollute history.
+- **Progressive attach** (`sessionId: existingId`): attaches with `start: false` so Stream Chat
+  message history renders immediately while the live session socket opens in parallel.
+- **Chat → Voice handoff**: add `stream_agents_voice` to get `session.voice` (`AIVoiceController`)
+  attached to the same session, keeping one socket, one transcript, and one tool approval flow
+  across modes.
 
 ```dart
-import 'package:stream_agents/stream_agents.dart';
+final session = AISessionController(
+  agents: agents,
+  agent: 'support',
+  lazy: true,
+  options: SessionOptions(
+    tools: [lookupOrder],
+    returnUrl: 'com.example.app:/connected',
+  ),
+  onSignIn: (url) => launchOAuthBrowser(url),
+  onRate: (reply, rating) => analytics.trackRating(reply.id, rating),
+  requestBuilder: (request) => AgentRequestOptions(
+    reasoningEffort: request.chatOption?.id == 'deep' ? 'high' : null,
+  ),
+);
 
-final agents = StreamAgents(apiKey: 'your_api_key');
-agents.setUser(
-  const StreamUser(id: 'jlahey', name: 'Jim Lahey'),
+// Trigger an interactive generated UI action once the agent is idle:
+await session.sendUIAction(action);
+```
+
+Granular `ValueListenable`s on `AISessionController`:
+`activeSessionId`, `isOpening`, `isConnected`, `isReconnecting`, `error`, and `pendingApprovals`
+(plus `canSend`, `open()`, `retryOpen()`, `send(...)`, `stop()`, `close()`, and `dispose()`).
+
+### Voice Calls (`stream_agents_voice`)
+
+Real-time WebRTC voice calls and camera vision live in the companion
+[`stream_agents_voice`](https://pub.dev/packages/stream_agents_voice) package (which re-exports
+`stream_agents`), providing `session.voice`, `AIVoiceController`, `AIVoiceView`, `AIVoiceGlowView`,
+`AIVoiceWaveView`, `AIVoiceBuilder`, `AICameraPreview`, `AICaptionView`, `AIVoiceApprovalBanner`,
+and `VoiceSession`.
+
+### `AIConversationListController`
+
+Build conversation history drawers and search screens with race-safe debounced search, cursor
+pagination, optimistic delete with automatic rollback on failure, and pin/rename mutations:
+
+```dart
+final history = AIConversationListController(
+  sessions: agents.agent('support').sessions,
+  sort: const [SessionSort.pinned, SessionSort.lastMessageAt()],
+  pageSize: 25,
+);
+
+await history.reload();
+history.setQuery('refund'); // debounced; reloads immediately when cleared
+if (history.hasMore) await history.loadMore();
+
+await history.pin(sessionRecord);
+await history.unpin(sessionRecord);
+await history.rename(sessionRecord, 'Order A-1042 Refund');
+await history.delete(sessionRecord); // optimistic removal with automatic rollback on error
+```
+
+### Headless Builders & `LiveValue` Adapters
+
+Build completely custom UIs with immutable snapshots (`AISessionSnapshot`) or bind any core
+`LiveValue<T>` directly into Flutter's `ValueListenable` ecosystem:
+
+```dart
+AISessionBuilder(
+  controller: session,
+  builder: (context, snapshot, _) => Text('${snapshot.messages.length} messages'),
+);
+
+// Adapt any core LiveValue<T> to Flutter without manual StreamBuilder boilerplate:
+LiveValueBuilder<bool>(
+  value: rawSession.isConnected,
+  builder: (context, connected, _) => Icon(connected ? Icons.cloud_done : Icons.cloud_off),
+);
+
+// Or convert to a self-cleaning ValueListenable<T> (auto-cancels when listeners detach):
+final ValueListenable<Conversation> listenable = rawSession.conversation.toValueListenable();
+```
+
+### Slot Overrides, Building Blocks & Theming
+
+`AIChatView` is 100% self-contained Material 3 — it works inside any plain `MaterialApp` with zero
+theme wrappers or forced native plugins, and lets you override individual regions without rewriting
+the screen:
+
+- **`AIChatView` slots**: `topBarBuilder`, `emptyBuilder`, `connectingBuilder`,
+  `connectionFailedBuilder`, `headerBuilder`, `footerBuilder`, `errorBuilder`, `composerBuilder`,
+  `reconnectingBuilder`, `uiBuilder`, `fenceBuilder`, `mathBuilder`, `onPickAttachments`,
+  `onDictate`, `onShare`, plus `starters`, `starterCards` (`AIStarter`), `showToolCalls`,
+  `backgroundColor`, `onAttachmentTap`, and `onTapLink`.
+- **Composable widgets**: assemble custom screens from `AIConversationView`, `ChatComposer`,
+  `AIUserMessageView`, `AIAssistantMessageView`, `AIMarkdownBody`, `CodeBlockView`, `AIMathView`,
+  `StreamingMessageView`, `StreamingReasoningView`, `AIToolApprovalCard`, `AIToolAuthorizationCard`,
+  `AIToolCallsPanel`, `AIReplyActionsView`, `AISourcesRow`, `AIAudioNoteBubble`, `AISuggestionsView`,
+  `AIStarterGrid`, `AITypingIndicatorView`, `AIOfflineBanner`, and `AIErrorView`.
+- **Zero-network previews & tests**: instantiate `AISessionController.preview(...)` to drive any
+  chat widget in Flutter `@Preview` entries and widget tests without a backend.
+- **Unified theming (`StreamAgentsTheme`, `AITheme`, & `AIVoiceTheme`)**: wrap your app (or pass
+  `StreamAgentsThemeData.light()` / `.dark()` / `.brand(primary: ...)` to `MaterialApp.theme`) to
+  configure Material 3, `AITheme`, and `AIVoiceTheme` in one place:
+
+```dart
+MaterialApp(
+  theme: StreamAgentsThemeData.brand(
+    primary: const Color(0xFF005FFF),
+  ).toThemeData(),
+  darkTheme: StreamAgentsThemeData.brand(
+    primary: const Color(0xFF4586FF),
+    brightness: Brightness.dark,
+  ).toThemeData(),
+  home: myHome,
+);
+```
+
+---
+
+## Client Tools & Approvals
+
+Declare device-side tools with strongly typed JSON decoding (`AgentTool.typed<T>` and
+`AgentTool.typedWithPictures<T>`), optional user confirmation prompts (`ToolApproval`), error
+redaction (`onToolError`), and automatic IANA timezone resolution (`defaultTimezone`):
+
+```dart
+class OrderLookup {
+  OrderLookup.fromJson(Map<String, Object?> json) : orderId = json['order_id']! as String;
+  final String orderId;
+}
+
+final lookupOrder = AgentTool.typed<OrderLookup>(
+  name: 'lookup_order',
+  description: "Look up one of the caller's orders by order number.",
+  parameters: AgentTool.strings({'order_id': 'The order number'}, required: ['order_id']),
+  displayTitle: 'Checking order status',
+  executor: ToolExecutor.client,
+  approval: const ToolApproval(
+    title: 'Look up your order?',
+    message: 'Shares order details from this device with the assistant.',
+    allowTitle: 'Allow',
+    declineTitle: 'Not now',
+  ),
+  fromJson: OrderLookup.fromJson,
+  run: (args) async => orders.find(args.orderId),
+);
+
+final inspectReceipt = AgentTool.typedWithPictures<OrderLookup>(
+  name: 'inspect_receipt',
+  description: 'Capture and send a photo of the paper receipt.',
+  parameters: AgentTool.strings({'order_id': 'The order number'}, required: ['order_id']),
+  fromJson: OrderLookup.fromJson,
+  run: (args) async => ToolOutput(
+    text: 'Receipt for ${args.orderId}',
+    images: [AgentImage(await camera.captureJpegDataUri())],
+  ),
+);
+
+final agents = StreamAgents(
+  apiKey: 'your_api_key',
+  user: const StreamUser(id: 'jlahey', name: 'Jim Lahey'),
+  token: () => yourBackend.agentToken(),
+  // Redact internal exceptions before they reach the LLM or transcript:
+  onToolError: (call, error) => 'Could not run ${call.name}. Please try again.',
+  // Automatically attach the device's IANA timezone (e.g., via flutter_timezone):
+  defaultTimezone: () => FlutterTimezone.getLocalTimezone(),
+);
+```
+
+Inside a tool's `run` callback, check `AgentTool.isCancelled` or pass `AgentTool.cancelled` to an
+abortable HTTP request to stop work early if the user interrupts or the call times out.
+
+---
+
+## Guest Sessions & Persistence
+
+Let unauthenticated users start talking immediately and keep the same guest identity (and history)
+across launches with `GuestStore`:
+
+```dart
+final store = FileGuestStore('${appDocsDir.path}/stream_guest.json');
+final guest = await agents.guestUser(
+  options: const GuestOptions(name: 'Ada'),
+  store: store,
+);
+agents.setGuest(guest);
+
+// Sign the guest out and clear stored credentials:
+await agents.forgetGuest(store);
+```
+
+- `FileGuestStore` performs atomic UTF-8 file writes on `dart:io` platforms (and is safely stubbed
+  on web). Use `MemoryGuestStore` for ephemeral or in-memory sessions.
+- **Production mobile security:** a `GuestStore` persists both the guest token and its one-time
+  refresh secret. For production iOS/Android apps, back `GuestStore` with a platform keystore such
+  as `flutter_secure_storage` using `guestStorageKey`:
+
+```dart
+final class SecureGuestStore implements GuestStore {
+  SecureGuestStore(this.storage);
+  final FlutterSecureStorage storage;
+
+  @override
+  Future<String?> read() => storage.read(key: guestStorageKey);
+
+  @override
+  Future<void> write(String value) => storage.write(key: guestStorageKey, value: value);
+
+  @override
+  Future<void> clear() => storage.delete(key: guestStorageKey);
+}
+```
+
+---
+
+## Sharing Existing Stream Clients & Lower-Level Integration
+
+`StreamAgents` lazily creates and shares one `StreamChatClient` per signed-in user across all
+sessions. If your app already manages its own client, hand it over:
+
+```dart
+agents.useChat(yourStreamChatClient);
+```
+
+Host-owned clients are never disconnected by the SDK. Call `await agents.dispose()` when tearing
+down `StreamAgents` to disconnect SDK-managed Stream clients and close its HTTP client.
+
+If you are integrating directly with `stream_chat` without `AISessionController`, lower-level
+primitives remain exported: `session.chat()`, `LiveReasoning`, and `LiveUI`. For Stream Video
+(`agents.useVideo` and `VoiceSession`), install `stream_agents_voice`.
+
+---
+
+## Headless / Pure-Dart Core
+
+`package:stream_agents/stream_agents.dart` re-exports everything from
+[`stream_agents_core`](https://pub.dev/packages/stream_agents_core). For CLI tools, Dart servers,
+background isolates, or non-UI workflows, depend directly on `stream_agents_core` (zero Flutter
+dependencies) and drive sessions via `responses.create(...)`:
+
+```dart
+import 'package:stream_agents_core/stream_agents_core.dart';
+
+final agents = StreamAgents(
+  apiKey: 'your_api_key',
+  user: const StreamUser(id: 'cli-user'),
   token: () => yourBackend.agentToken(),
 );
-```
 
-Call `setUser` again when somebody else signs in, `setGuest(guest)` to act as a guest, and
-`clearUser()` to sign out.
-
-### Start a conversation
-
-```dart
-final session = await agents.agent('support').sessions.create();
+final session = await agents.agent('support').chat();
 await session.responses.create('What are your opening hours?');
-```
 
-`sessions.create` opens the session and follows it: it returns once the socket is open, so the
-device's tools are answered from the first turn. `SessionOptions(startVoice: true)` puts the agent
-on the session's call instead of holding it in writing. `chat()` and `voice()` are the same call
-with `startVoice` false and true, and `voice()` always follows the session, since the call's
-transcript and tools are what it is for.
-
-`SessionOptions(watch: false)` opens it without a socket, for a caller reading and writing turns
-over HTTP alone: no tool is declared, turns go in through `responses.create` and are read back
-from `responses.items`, and `interrupt`, `events` and `addTools` throw a `StateError`.
-
-`session.conversation` is a `LiveValue<Conversation>`: the current transcript and what the
-agent is doing, plus a stream of every change. A widget renders it with a `StreamBuilder`:
-
-```dart
-StreamBuilder<Conversation>(
-  stream: session.conversation.stream,
-  initialData: session.conversation.value,
-  builder: (context, snapshot) {
-    final turns = snapshot.requireData.turns;
-    return ListView(children: [for (final turn in turns) Text(turn.text)]);
-  },
-);
-```
-
-A socket that drops is opened again by itself, carrying on after the last event it read, and so
-is one gone quiet, a phone that lost or changed its network, and one let go after 10 seconds in
-the background. Meanwhile `session.isConnected` is false and `session.failure` null, and the
-transcript, `events()` and the tools carry on once it is back. Both are `LiveValue`s: show
-"reconnecting" while `isConnected` is false with no failure, and why it stopped when `failure`
-is set, which happens only when the router refuses the socket for good.
-
-### Give the agent a tool that runs on the device
-
-```dart
-final lookup = AgentTool(
-  name: 'lookup_order',
-  description: "Look up one of the caller's orders by its order number.",
-  parameters: AgentTool.strings({'order_id': 'the order number'}, required: ['order_id']),
-  run: (arguments) async => orders.find('${arguments['order_id']}'),
-);
-
-final session = await agents.agent('support').sessions.create(SessionOptions(tools: [lookup]));
-```
-
-The agent only sees what the tool returns. A tool that throws tells the model it failed, in the
-error's message (a `StateError`'s without "Bad state:"), cut to 1,024 characters.
-
-A call the router stops waiting for, because its timeout passed or the person interrupted it, is
-cancelled, as is every call still running when the session closes, detaches, is deleted or loses
-its socket. What the tool returns after that is not sent. `AgentTool.isCancelled` says so, and
-`AgentTool.cancelled` completes then, for the tool to end what it waits on:
-
-```dart
-run: (arguments) async {
-  final response = await client.send(
-    http.AbortableRequest('GET', uri, abortTrigger: AgentTool.cancelled),
-  );
-  return response.stream.bytesToString();
-},
-```
-
-Dart has no reflection, so to read the arguments into a class of your own, give the tool its
-`fromJson`. The model is still shown `parameters`; arguments that do not read, such as a missing
-one, tell the model the tool failed, as a `run` that throws does:
-
-```dart
-class WeatherLookup {
-  WeatherLookup.fromJson(Map<String, Object?> json) : location = json['location']! as String;
-  final String location;
+await for (final conversation in session.conversation.stream) {
+  if (conversation.turns.isNotEmpty) {
+    print(conversation.turns.last.text);
+  }
+  if (conversation.state is Idle && conversation.turns.length >= 2) break;
 }
 
-final weatherLookup = AgentTool.typed<WeatherLookup>(
-  name: 'weather_lookup',
-  description: 'Look up the current weather for a location',
-  parameters: AgentTool.strings({'location': 'a city or region'}, required: ['location']),
-  fromJson: WeatherLookup.fromJson,
-  run: (lookup) => weather.today(lookup.location),
-);
+await session.close();
+await agents.dispose();
 ```
 
-A running session takes more tools, such as the ones a card shown in it brings, and gives them
-back. The model is offered the change from the next turn, once the reply in progress and its tool
-calls have finished, so never wait for either from inside one of the session's own tools:
-
-```dart
-await session.addTools([reserveTable]);
-await session.removeTool('reserve_table');
-```
-
-A name the session already has is refused: remove it first, then add the new tool.
-
-## Showing the conversation
-
-`aiConversation(session)` makes the `AIConversation` of a session for Stream Chat's AI
-components: the messages as the router keeps them, each reply with its steps and the whole of
-its thinking, what the agent is doing while it works, and what the person asks sent to the
-session, photos included. It opens the session's channel first, and throws if it can't.
-
-```dart
-final conversation = await aiConversation(session);
-
-Column(
-  children: [
-    Expanded(child: AIConversationView.conversation(conversation: conversation)),
-    ChatComposer.conversation(conversation: conversation),
-  ],
-);
-```
-
-Dispose of the conversation when the screen goes; closing the session stays yours. Replies are
-rated, not written again or edited, since the router can't rewind a conversation. `signIn:` opens
-a connector's sign-in page and says whether the person connected their account; without it, the
-person is not offered to sign in.
-
-An incognito session shows from its socket, gone once it closes. To set the conversation up
-further, make it from `AgentTransport.open(session)` yourself, with `transport.approver()` as its
-approver. `AgentTransport.images(files)` makes the photos a question is asked with, for an app
-that asks the session itself.
-
-## Keeping the conversation in Stream Chat
-
-A text or voice session is kept in a Stream Chat channel unless it is incognito.
-`session.chat()` returns that channel, so an app can render the conversation with
-`stream_chat_flutter_ai` or read it with `stream_chat`. It is not watched yet.
-
-```dart
-import 'package:stream_chat/stream_chat.dart' as stream;
-
-final stream.Channel channel = await session.chat();
-await channel.watch();
-```
-
-The channel opens on the app's own client when it hands one over, connected as the same user:
-
-```dart
-agents.useChat(yourChatClient);
-```
-
-Otherwise the SDK connects a `StreamChatClient` with the agents' API key, user and token the
-first time a session asks, and reuses it for that user's sessions on the same `StreamAgents`.
-Signing out (`clearUser` or `forgetGuest`), or `setUser` with another user, disconnects the
-client the SDK connected for the last user, and so does `agents.disconnect()`; the same user with
-a new token keeps it. The app's own is left alone.
-
-An approval card tapped in that channel is answered with
-`session.decideShown(shown, allowed: allowed)`, where `shown` is
-`session.shownToolCall(channel.state!.messages, toolCallId)`. `shownToolCall` reads the call
-only from a reply the agent wrote, still waiting and asking this user, since anybody in the
-channel can post a card, and an allowed call runs with the arguments it shows.
-
-Asking an incognito session for its channel throws a `ConfigurationException`, since it keeps
-none.
-
-Show an incognito session from its socket instead: `session.turnMessages` is the conversation in
-the channel's shape. Read it again whenever `conversation`, `approvals` or `isConnected` changes:
-
-```dart
-final session = await agents.agent('support').chat(const SessionOptions(incognito: true));
-
-for (final message in session.turnMessages) {
-  final parts = AIMessagePart.parseAll(message.steps); // stream_chat_flutter_ai
-  // For each part with a reasoning step, message.reasoning[part.id] is its whole thinking.
-}
-```
-
-### Following the agent's reasoning
-
-The router stores only the start of each reasoning step. `LiveReasoning` puts the whole of it
-back together from the live `message.updated` events:
-
-```dart
-final reasoning = LiveReasoning();
-channel.client.on(stream.EventType.messageUpdated).listen((event) {
-  if (event.message case final message?) reasoning.read(message);
-});
-
-// The thinking of reasoning step r1 of a reply, so far:
-final text = reasoning[(message: replyId, step: 'r1')];
-```
-
-## Talking out loud
-
-A voice session puts the agent on a Stream Video call. `VoiceSession` joins this device to the
-same call, so the conversation is spoken.
-
-```dart
-final voice = await VoiceSession.start(agents, agent: 'support');
-await voice.join();
-```
-
-`voice.call`, `voice.isMuted`, `voice.isCameraEnabled` and `voice.failure` are `LiveValue`s: the
-call once joined, whether the device is muted, whether the camera is on, and why joining or a
-change failed. The app draws the call's controls over them, with `setMuted`, `setCameraEnabled`
-and `end`.
-`voice.session` is the `AgentSession`, with the same transcript as a written conversation. To show
-the agent while it talks, use `AIVoiceGlowView` or `AIVoiceWaveView` from `stream_chat_flutter_ai`,
-with `voice.agentState`: connecting until this device has joined, then speaking, listening or
-thinking.
-
-A chat moved onto its call with `session.startVoice()` joins it on the chat's own session, so
-its tools and approvals stay on one socket:
-
-```dart
-await session.startVoice();
-final voice = VoiceSession.of(session);
-await voice.join();
-```
-
-`voice.leave()` leaves the call. It ends a session this device started with `start`, lets go of
-one it attached to with `attach`, and leaves one handed over with `of` as it was, still
-followed. `voice.end()` leaves the call and ends the session, however it came.
-
-### Let the agent look through the camera
-
-```dart
-await voice.join(camera: true); // or later: await voice.setCameraEnabled(true);
-```
-
-With the camera on, when the agent's vision skill asks what the camera shows, the session
-answers with pictures of the call's own video, taken then, as JPEGs. Nothing is taken until the
-agent asks. To show the video, render the participants of `voice.call.value` with
-`stream_video_flutter`.
-
-### The Stream Video client
-
-The call is joined on the app's own client when it hands one over, connected as the same user:
-
-```dart
-agents.useVideo(yourStreamVideo);
-```
-
-Otherwise the SDK connects a `StreamVideo` with the agents' API key, user and token the first
-time a session joins, and reuses it for that user's calls on the same `StreamAgents`.
-Signing out (`clearUser` or `forgetGuest`), or `setUser` with another user, disconnects the
-client the SDK connected for the last user, and so does `agents.disconnect()`; the same user with
-a new token keeps it. The app's own is left alone.
-
-## Main types
-
-- `StreamAgents` - the client: `agent(name)`, `sessions`, `guestUser`, `setUser`, `setGuest`,
-  `clearUser`, `useChat`, `useVideo`, `disconnect`
-- `AgentSession` - one conversation: `responses`, `conversation`, `events()`, `decide`,
-  `addTools`, `removeTool`, `fork`, `update`, `chat`, `close`, `delete`
-- `Conversation`, `Turn`, `ConversationState` - the transcript and what the agent is doing
-- `LiveValue<T>` - a current value and a stream of its changes, with no state-management package
-- `AgentTool`, `ToolOutput` - tools the agent can call on the device
-- `Sessions`, `Responses` - past conversations and their turns
-- `SessionOptions` - tools, memory, time zone, incognito and the other settings for a session
-- `LiveReasoning` - an agent's reasoning, put back together from the channel's live updates
-- `VoiceSession` - the call, and its state as `LiveValue`s
-- `AgentsException` - what a failed call throws: `RouterException`, `TransportException` and
-  the others, and the `FellBehindException` a listener of `events()` gets when it falls behind
+---
 
 ## License
 

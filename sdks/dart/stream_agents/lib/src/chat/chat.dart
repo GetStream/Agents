@@ -1,8 +1,10 @@
-/// A Stream Agents conversation in Stream Chat: the channel a session is kept in, on one Stream
-/// Chat client shared by every session, or on the app's own, and the transport Stream Chat's AI
-/// components show the conversation through, which [aiConversation] makes in one call.
+/// Stream Chat persistence, direct [AIMessage] models, and request options for Stream Agents.
 library;
 
-export 'agent_message.dart';
-export 'agent_transport.dart';
+export 'ai_message.dart' hide extractStreamTurnId, isAssistantStreamMessage;
+export 'ai_message_parts.dart'
+    hide deepCopyJson, deepJsonEquals, deepJsonHash, deepUnmodifiableJson;
+export 'ai_request_options.dart';
+export 'channel_sync.dart';
+export 'photos.dart';
 export 'session_chat.dart';

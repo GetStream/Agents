@@ -336,13 +336,14 @@ func (s *StoreSuite) TestShopifyRevisionTwoSeedsOverTheRevisionOneTheBuildBefore
 	s.False(broken)
 }
 
-// TestWhatsAppRevisionSixSeedsOverTheRevisionsFourAndFiveTheDatabaseHolds: the shared staging
+// TestWhatsAppRevisionSevenSeedsOverTheRevisionsFourToSixTheDatabaseHolds: the shared staging
 // database holds a branch's whatsapp.yaml as revision 4 (testdata/whatsapp-revision-4.yaml) and
-// main's revision 5 (testdata/whatsapp-revision-5.yaml), and the seeder refuses a revision that
-// is stored with other content. The shipped file is revision 6, which is stored beside them and
-// becomes the latest; 4 and 5 stay as they were for the connections pinned to them, and every
-// other built-in stays too. The shipped file named revision 4 would have stopped the router.
-func (s *StoreSuite) TestWhatsAppRevisionSixSeedsOverTheRevisionsFourAndFiveTheDatabaseHolds() {
+// main's revisions 5 and 6 (testdata/whatsapp-revision-5.yaml, whatsapp-revision-6.yaml), and
+// the seeder refuses a revision that is stored with other content. The shipped file is revision
+// 7, which is stored beside them and becomes the latest; 4 to 6 stay as they were for the
+// connections pinned to them, and every other built-in stays too. The shipped file named
+// revision 4 would have stopped the router.
+func (s *StoreSuite) TestWhatsAppRevisionSevenSeedsOverTheRevisionsFourToSixTheDatabaseHolds() {
 	before := fstest.MapFS{}
 	files, err := fs.ReadDir(providers.FS, ".")
 	s.Require().NoError(err)
@@ -352,7 +353,7 @@ func (s *StoreSuite) TestWhatsAppRevisionSixSeedsOverTheRevisionsFourAndFiveTheD
 		before[file.Name()] = &fstest.MapFile{Data: raw}
 	}
 	stored := map[int]core.Manifest{}
-	for _, revision := range []int{4, 5} {
+	for _, revision := range []int{4, 5, 6} {
 		raw, err := os.ReadFile(fmt.Sprintf("testdata/whatsapp-revision-%d.yaml", revision))
 		s.Require().NoError(err)
 		stored[revision], err = core.ParseManifest(raw)
@@ -370,18 +371,18 @@ func (s *StoreSuite) TestWhatsAppRevisionSixSeedsOverTheRevisionsFourAndFiveTheD
 		return revisions
 	}
 	was := latest()
-	s.Require().Equal(5, was["whatsapp"])
+	s.Require().Equal(6, was["whatsapp"])
 	shipped, err := fs.ReadFile(providers.FS, "whatsapp.yaml")
 	s.Require().NoError(err)
-	asFour := strings.Replace(string(shipped), "\nrevision: 6\n", "\nrevision: 4\n", 1)
+	asFour := strings.Replace(string(shipped), "\nrevision: 7\n", "\nrevision: 4\n", 1)
 	s.Require().Contains(asFour, "\nrevision: 4\n")
 	s.ErrorContains(s.store.ConnectorDefinitions.Seed(s.ctx, fstest.MapFS{"whatsapp.yaml": {Data: []byte(asFour)}}),
 		"whatsapp.yaml says revision 4, which is already stored with other content")
 
-	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, providers.FS), "revision 6 is new, not an edit of 4 or 5")
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, providers.FS), "revision 7 is new, not an edit of 4 to 6")
 
 	now := latest()
-	s.Equal(6, now["whatsapp"])
+	s.Equal(7, now["whatsapp"])
 	delete(was, "whatsapp")
 	delete(now, "whatsapp")
 	s.Equal(was, now)
@@ -392,7 +393,7 @@ func (s *StoreSuite) TestWhatsAppRevisionSixSeedsOverTheRevisionsFourAndFiveTheD
 			s.Equal(want, definition.Manifest, "revision %d stays as it was stored", definition.Revision)
 		}
 	}
-	s.Equal([]int{4, 5, 6}, revisions)
+	s.Equal([]int{4, 5, 6, 7}, revisions)
 }
 
 // acmeMarking is acme at revision 3, marking revisions 1 and 2 broken.
@@ -645,31 +646,31 @@ func (s *StoreSuite) TestBigQueryRevisionThreeLeavesAConnectionOnRevisionTwoCurr
 	s.Equal(map[string]DefinitionStatus{"bigquery 2": {Status: DefinitionCurrent}}, statuses)
 }
 
-// whatsapp.yaml revision 6 is revision 5 (testdata/whatsapp-revision-5.yaml, main at
-// 4f786cfe9) with the inputs' labels and descriptions, the provider app's text and the setup
-// steps, which only the catalog shows. A router that ships it, on a database the build before
-// it seeded with revision 5, stores 6 as the latest and leaves a connection pinned to 5
-// current. A connection pinned to 3, which has no waba_id input, is outdated before and after:
-// the statuses still see a change a connection reads.
-func (s *StoreSuite) TestWhatsAppRevisionSixLeavesAConnectionOnRevisionFiveCurrent() {
-	for _, revision := range []int{3, 5} {
+// whatsapp.yaml revision 7 is revision 6 (testdata/whatsapp-revision-6.yaml) with the inputs'
+// labels and descriptions, the provider app's text and the setup steps, which only the catalog
+// shows. A router that ships it, on a database the build before it seeded with revision 6,
+// stores 7 as the latest and leaves a connection pinned to 6 current. A connection pinned to 3,
+// which has no waba_id input, is outdated before and after: the statuses still see a change a
+// connection reads.
+func (s *StoreSuite) TestWhatsAppRevisionSevenLeavesAConnectionOnRevisionSixCurrent() {
+	for _, revision := range []int{3, 6} {
 		raw, err := os.ReadFile(fmt.Sprintf("testdata/whatsapp-revision-%d.yaml", revision))
 		s.Require().NoError(err)
 		s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, fstest.MapFS{"whatsapp.yaml": {Data: raw}}))
 	}
-	pinned := []ConnectorConnection{pinnedTo("whatsapp 3", "whatsapp", 3), pinnedTo("whatsapp 5", "whatsapp", 5)}
-	want := map[string]DefinitionStatus{"whatsapp 3": {Status: DefinitionOutdated}, "whatsapp 5": {Status: DefinitionCurrent}}
+	pinned := []ConnectorConnection{pinnedTo("whatsapp 3", "whatsapp", 3), pinnedTo("whatsapp 6", "whatsapp", 6)}
+	want := map[string]DefinitionStatus{"whatsapp 3": {Status: DefinitionOutdated}, "whatsapp 6": {Status: DefinitionCurrent}}
 	statuses, err := s.store.ConnectorDefinitions.Statuses(s.ctx, "acme-app", pinned)
 	s.Require().NoError(err)
 	s.Require().Equal(want, statuses)
-	six, err := fs.ReadFile(providers.FS, "whatsapp.yaml")
+	seven, err := fs.ReadFile(providers.FS, "whatsapp.yaml")
 	s.Require().NoError(err)
 
-	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, fstest.MapFS{"whatsapp.yaml": {Data: six}}))
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, fstest.MapFS{"whatsapp.yaml": {Data: seven}}))
 
 	latest, err := s.store.ConnectorDefinitions.LatestBuiltin(s.ctx, "whatsapp")
 	s.Require().NoError(err)
-	s.Equal(6, latest.Revision)
+	s.Equal(7, latest.Revision)
 	s.Equal("Phone number ID", latest.Manifest.Inputs[0].Label)
 	statuses, err = s.store.ConnectorDefinitions.Statuses(s.ctx, "acme-app", pinned)
 	s.Require().NoError(err)

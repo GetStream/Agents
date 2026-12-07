@@ -2,6 +2,7 @@
 
 ## Breaking Changes
 
+- Swift SDK: `StreamAgents` no longer depends on `StreamChatAI`. The views are the new `StreamAgentsUI` product, Stream Chat's AI components on the SDK's own types, showing the new `AgentSessionState` (`AIConversationView(state:)`, `AIComposerView(state:)`), with `StreamAgentsOpenUI` and `StreamAgentsA2UI` for generated UI. `AIConversation(session:)`, `AgentTransport`, `AgentMessage`, `TurnMessage` and `session.turnMessages` are removed. `StreamAgents` has an `AIMessage` of its own, so a file that imports `StreamChatAI` too and names its `AIMessage` protocol writes `StreamChatAI.AIMessage`.
 - Swift SDK: voice is its own product, `StreamAgentsVoice`, the only one that depends on Stream Video. An app on a call adds it beside `StreamAgents` and imports it where it uses `VoiceSession`, `agents.voice(...)` or `agents.use(_:)` with a `StreamVideo`; an app that only writes no longer links Stream Video.
 - Router: every Router API request carries one JWT, in `Authorization: Bearer <jwt>` on HTTP and as `stream-auth.<jwt>` in `Sec-WebSocket-Protocol` on a socket, with the key id in `?api_key=` (#2950).
 - Router: the headers `Stream-Auth-Type`, `X-Stream-User-Id`, `X-Customer-Id`, `X-Stream-Server-Token`, `X-Stream-Server-Token-Key` and `X-Stream-User-Email` are no longer read. A backend names the user it acts for in the `user_id` claim, and sends a user's email as `email` in the body of `POST /v1/agents/connections/{id}/authorizations` (#2950).

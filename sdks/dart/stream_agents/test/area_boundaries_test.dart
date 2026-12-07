@@ -1,71 +1,49 @@
-// core, chat and rtc are kept apart inside the package: each area is self-contained under
-// lib/src/<area> and test/<area>, core uses Flutter only to watch the app and the network, and
-// the only way in from another area is its barrel. These tests keep that true: they read the
-// directives of every file under lib/ and test/ and fail on one that reaches where it should not.
+// chat, flutter, state and ui are kept apart inside the package: each area is self-contained
+// under lib/src/<area> and test/<area>, and the only way in from another area is its barrel.
+// These tests keep that true and enforce that `stream_agents` stays completely free of WebRTC /
+// Stream Video, `stream_chat_flutter_ai`, and `stream_core_flutter` dependencies.
 import 'dart:io';
 
 import 'package:test/test.dart';
+import 'package:yaml/yaml.dart';
 
-const _areas = ['core', 'chat', 'rtc'];
+const _areas = ['chat', 'flutter', 'state', 'ui'];
 
-/// What each area may import from another: core nothing, chat and rtc core's barrel.
+/// What each area may import from another: chat and flutter nothing from siblings; state
+/// coordinates chat and flutter through their barrels; ui builds Flutter widgets on top of
+/// chat, flutter and state. All areas may import `package:stream_agents_core`.
 const _reaches = {
-  'core': <String>[],
-  'chat': ['core'],
-  'rtc': ['core'],
+  'chat': <String>[],
+  'flutter': <String>[],
+  'state': ['chat', 'flutter'],
+  'ui': ['chat', 'flutter', 'state'],
 };
 
 /// The third-party packages only the areas listing them use. A package in no list is shared.
 const _owned = {
   'chat': ['stream_chat', 'image'],
-  'rtc': ['stream_video_flutter', 'image'],
+  'flutter': ['connectivity_plus'],
+  'ui': ['flutter_markdown_plus', 'markdown', 'url_launcher'],
 };
 
-/// What a pure-Dart area may import besides its own files: the libraries every platform has, a
-/// browser included, and the packages that pick the platform themselves. A list of what is
-/// allowed rather than of what is not, so a dependency added for rtc, or a Flutter plugin,
-/// cannot slip in.
-const _portable = [
-  'dart:async',
-  'dart:collection',
-  'dart:convert',
-  'dart:math',
-  'dart:typed_data',
-  'package:http/',
-  'package:meta/',
-  'package:web_socket/',
-];
-
-/// What each area kept to a list may import besides its own files.
-const _pureDart = {'core': _portable};
-
-/// What single files may import besides their area's list: the device watch reads Flutter and
-/// its connectivity plugin, which tell core when the app is in the background or the device
-/// offline. No other file of core imports Flutter.
-const _perFile = {
-  'lib/src/core/device_watch.dart': ['package:flutter/', 'package:connectivity_plus/'],
+/// Packages that must never enter `stream_agents` (WebRTC/Video or legacy external AI/Core UI).
+const _forbiddenPackages = {
+  'stream_video_flutter',
+  'stream_video',
+  'stream_webrtc_flutter',
+  'flutter_webrtc',
+  'stream_agents_voice',
+  'stream_chat_flutter_ai',
+  'stream_core_flutter',
 };
 
-/// What a pure-Dart area's tests keep out, so they would run without Flutter: Flutter itself,
-/// and the public library, which brings rtc and Stream Video with it.
-const _notInPureTests = [
-  'package:flutter/',
-  'package:flutter_test/',
-  'package:stream_agents/stream_agents.dart',
-];
-
-/// One directive, across lines, up to its semicolon: every quoted URI in it counts, so a
-/// conditional import's alternatives are read too.
 final _directive = RegExp(r'^\s*(?:import|export|part)\b[^;]*;', multiLine: true);
 final _quoted = RegExp(r'''['"]([^'"]+)['"]''');
 final _areaUri = RegExp(r'^package:stream_agents/src/(\w+)/');
 final _packageUri = RegExp(r'^package:([^/]+)/');
 
-/// The package's root, which flutter test runs from.
 final _root = Directory.current.absolute.uri;
 
-/// The import, export and part URIs of every Dart file under [directory], by its path from the
-/// package root with forward slashes.
 Map<String, List<String>> _directives(String directory) => {
   for (final file in Directory.fromUri(_root.resolve(directory)).listSync(recursive: true))
     if (file is File && file.path.endsWith('.dart'))
@@ -75,138 +53,127 @@ Map<String, List<String>> _directives(String directory) => {
       ],
 };
 
-/// The area a package:stream_agents URI is in, or null for the public library.
 String? _areaOf(String uri) => _areaUri.firstMatch(uri)?[1];
 
-/// The package a package: URI is from.
 String? _packageOf(String uri) => _packageUri.firstMatch(uri)?[1];
 
 void main() {
-  test('every file under lib/src is in an area', () {
-    final stray = [
+  test('lib/ enforces area membership, public & internal exports, barrel boundaries, and '
+      'third-party ownership', () {
+    final violations = <String>[
       for (final path in _directives('lib/src/').keys)
-        if (!_areas.any((area) => path.startsWith('lib/src/$area/'))) path,
+        if (!_areas.any((area) => path.startsWith('lib/src/$area/'))) '[stray lib/src file] $path',
     ];
-    expect(stray, isEmpty);
-  });
 
-  test('every test is in an area, but this one', () {
-    final stray = [
-      for (final path in _directives('test/').keys)
-        if (path != 'test/area_boundaries_test.dart' &&
-            !_areas.any((area) => path.startsWith('test/$area/')))
-          path,
-    ];
-    expect(stray, isEmpty);
-  });
-
-  test('the public library exports the three area barrels and nothing else', () {
-    expect(_directives('lib/')['lib/stream_agents.dart'], [
+    final topLevel = _directives('lib/');
+    expect(topLevel['lib/stream_agents.dart'], [
+      'package:stream_agents_core/stream_agents_core.dart',
       'src/chat/chat.dart',
-      'src/core/core.dart',
-      'src/rtc/rtc.dart',
+      'src/flutter/flutter.dart',
+      'src/state/state.dart',
+      'src/ui/ui.dart',
     ]);
+    expect(topLevel['lib/internal.dart'], [
+      'src/state/ai_session_controller.dart',
+      'src/ui/ai_error_view.dart',
+    ]);
+
+    for (final area in _areas) {
+      final files = _directives('lib/src/$area/');
+      for (final MapEntry(key: path, value: uris) in files.entries) {
+        for (final uri in uris) {
+          if (uri.startsWith('package:stream_agents_core/src/')) {
+            violations.add('[lib/$area reaches into stream_agents_core/src] $path: $uri');
+          }
+          if (_areaOf(uri) case final other? when other != area) {
+            if (!_reaches[area]!.contains(other) ||
+                uri != 'package:stream_agents/src/$other/$other.dart') {
+              violations.add('[lib/$area forbidden cross-area import] $path: $uri');
+            }
+          }
+          if (_areaOf(uri) == area ||
+              uri.startsWith('package:stream_agents/stream_agents.dart') ||
+              uri.startsWith('package:stream_agents/internal.dart') ||
+              _leavesArea(path, uri, area)) {
+            violations.add('[lib/$area non-relative, public, or escaping import] $path: $uri');
+          }
+          if (_ownersOf(uri) case final owners when owners.isNotEmpty && !owners.contains(area)) {
+            violations.add('[lib/$area foreign third-party package] $path: $uri');
+          }
+        }
+      }
+    }
+
+    expect(violations, isEmpty);
   });
 
-  for (final area in _areas) {
-    group(area, () {
-      final files = _directives('lib/src/$area/');
+  test('test/ enforces area membership, allowed imports, and third-party ownership', () {
+    const allowedTopLevel = {'test/area_boundaries_test.dart', 'test/quickstart_test.dart'};
+    final violations = <String>[
+      for (final path in _directives('test/').keys)
+        if (!allowedTopLevel.contains(path) &&
+            !path.startsWith('test/support/') &&
+            !_areas.any((area) => path.startsWith('test/$area/')))
+          '[stray test file] $path',
+    ];
 
-      test('reaches another area only through its barrel, and only the areas it may', () {
-        final wrong = [
-          for (final MapEntry(key: path, value: uris) in files.entries)
-            for (final uri in uris)
-              if (_areaOf(uri) case final other? when other != area)
-                if (!_reaches[area]!.contains(other) ||
-                    uri != 'package:stream_agents/src/$other/$other.dart')
-                  '$path: $uri',
-        ];
-        expect(wrong, isEmpty);
-      });
-
-      test('imports its own files relatively, and never the public library', () {
-        final wrong = [
-          for (final MapEntry(key: path, value: uris) in files.entries)
-            for (final uri in uris)
-              if (_areaOf(uri) == area ||
-                  uri.startsWith('package:stream_agents/stream_agents.dart') ||
-                  // A relative path out of the area is another area without its barrel.
-                  _leavesArea(path, uri, area))
-                '$path: $uri',
-        ];
-        expect(wrong, isEmpty);
-      });
-
-      test('uses no third-party package another area owns', () {
-        final wrong = [
-          for (final MapEntry(key: path, value: uris) in files.entries)
-            for (final uri in uris)
-              if (_ownersOf(uri) case final owners when owners.isNotEmpty && !owners.contains(area))
-                '$path: $uri',
-        ];
-        expect(wrong, isEmpty);
-      });
-
-      if (_pureDart[area] case final allowed?) {
-        test('imports only what it is allowed', () {
-          final wrong = [
-            for (final MapEntry(key: path, value: uris) in files.entries)
-              for (final uri in uris)
-                if (uri.contains(':') &&
-                    !allowed.any(uri.startsWith) &&
-                    !(_perFile[path] ?? const []).any(uri.startsWith))
-                  '$path: $uri',
-          ];
-          expect(wrong, isEmpty);
-        });
-      }
-    });
-
-    group('test/$area', () {
+    for (final area in _areas) {
       final files = _directives('test/$area/');
-
-      test('imports its own area, the barrels it reaches or the public library, and nothing else '
-          'of the package', () {
-        final wrong = [
-          for (final MapEntry(key: path, value: uris) in files.entries)
-            for (final uri in uris)
-              if ((_packageOf(uri) == 'stream_agents' &&
-                      uri != 'package:stream_agents/stream_agents.dart' &&
-                      _areaOf(uri) != area &&
-                      !_reaches[area]!.any(
-                        (other) => uri == 'package:stream_agents/src/$other/$other.dart',
-                      )) ||
-                  _leavesArea(path, uri, area))
-                '$path: $uri',
-        ];
-        expect(wrong, isEmpty);
-      });
-
-      test('uses no third-party package another area owns', () {
-        final wrong = [
-          for (final MapEntry(key: path, value: uris) in files.entries)
-            for (final uri in uris)
-              if (_ownersOf(uri) case final owners when owners.isNotEmpty && !owners.contains(area))
-                '$path: $uri',
-        ];
-        expect(wrong, isEmpty);
-      });
-
-      if (_pureDart.containsKey(area)) {
-        test('runs without Flutter', () {
-          final wrong = [
-            for (final MapEntry(key: path, value: uris) in files.entries)
-              for (final uri in uris)
-                if (_notInPureTests.any(uri.startsWith)) '$path: $uri',
-          ];
-          expect(wrong, isEmpty);
-        });
+      for (final MapEntry(key: path, value: uris) in files.entries) {
+        for (final uri in uris) {
+          if (uri.startsWith('package:stream_agents_core/src/')) {
+            violations.add('[test/$area reaches into stream_agents_core/src] $path: $uri');
+          }
+          if ((_packageOf(uri) == 'stream_agents' &&
+                  uri != 'package:stream_agents/stream_agents.dart' &&
+                  _areaOf(uri) != area &&
+                  !_reaches[area]!.any(
+                    (other) => uri == 'package:stream_agents/src/$other/$other.dart',
+                  )) ||
+              _leavesTestArea(path, uri, area)) {
+            violations.add('[test/$area forbidden import] $path: $uri');
+          }
+          if (_ownersOf(uri) case final owners when owners.isNotEmpty && !owners.contains(area)) {
+            violations.add('[test/$area foreign third-party package] $path: $uri');
+          }
+        }
       }
-    });
-  }
+    }
+
+    expect(violations, isEmpty);
+  });
+
+  test('has zero WebRTC, stream_chat_flutter_ai, or stream_core_flutter dependencies in '
+      'pubspec.yaml, lib/, test/, and example/', () {
+    final pubspec =
+        loadYaml(File.fromUri(_root.resolve('pubspec.yaml')).readAsStringSync()) as YamlMap;
+    final violations = <String>[];
+
+    for (final section in ['dependencies', 'dev_dependencies']) {
+      final deps = pubspec[section] as YamlMap?;
+      if (deps == null) continue;
+      for (final dep in deps.keys.cast<String>()) {
+        if (_forbiddenPackages.contains(dep)) {
+          violations.add('[pubspec.yaml $section] forbidden dependency: $dep');
+        }
+      }
+    }
+
+    for (final directory in ['lib/', 'test/', 'example/']) {
+      for (final MapEntry(key: path, value: uris) in _directives(directory).entries) {
+        for (final uri in uris) {
+          final pkg = _packageOf(uri);
+          if (pkg != null && _forbiddenPackages.contains(pkg)) {
+            violations.add('[$path] forbidden import: $uri');
+          }
+        }
+      }
+    }
+
+    expect(violations, isEmpty);
+  });
 }
 
-/// The areas that own the package [uri] is from, empty when none does.
 Set<String> _ownersOf(String uri) {
   final package = _packageOf(uri);
   return {
@@ -215,10 +182,14 @@ Set<String> _ownersOf(String uri) {
   };
 }
 
-/// Whether a relative [uri] in the file at [path] climbs out of [area]'s directory.
 bool _leavesArea(String path, String uri, String area) {
   if (uri.contains(':')) return false;
-  final root = path.startsWith('lib/') ? 'lib/src/$area' : 'test/$area';
   final resolved = Uri.parse(path).resolve(uri).path;
-  return !resolved.startsWith('$root/');
+  return !resolved.startsWith('lib/src/$area/');
+}
+
+bool _leavesTestArea(String path, String uri, String area) {
+  if (uri.contains(':')) return false;
+  final resolved = Uri.parse(path).resolve(uri).path;
+  return !resolved.startsWith('test/$area/') && !resolved.startsWith('test/support/');
 }

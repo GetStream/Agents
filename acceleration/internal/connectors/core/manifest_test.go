@@ -74,6 +74,21 @@ func (s *ManifestSuite) TestASetupPageIsHTTPSAndEveryStepHasATitleAndADescriptio
 	s.ErrorContains(err, "setup.steps[0]: a step needs a title and a description")
 }
 
+// An endpoint whose template names an input points where the connection's value says, as
+// Metabase's {host}; a fixed one, or one that names only a vars entry, does not.
+func (s *ManifestSuite) TestAnEndpointTakesAnInputOnlyWhenItsTemplateNamesOne() {
+	parsed, err := ParseManifest([]byte("id: example\nrevision: 1\nname: Example\nschemes: [oauth2_code]\n" +
+		"inputs:\n  - name: host\n    pattern: \"[a-z.]+\"\n  - name: region\n    enum: [eu, us]\n" +
+		"vars:\n  login:\n    from: region\n    values: {eu: login.eu.example.com, us: login.us.example.com}\n" +
+		"endpoints:\n  mcp: https://{host}/mcp\n  issuer: https://{login}/oauth\n  token: https://example.com/token\n"))
+	s.Require().NoError(err)
+
+	s.True(parsed.EndpointTakesInput("mcp"))
+	s.False(parsed.EndpointTakesInput("issuer"), "a vars entry is the manifest's, whatever input picks it")
+	s.False(parsed.EndpointTakesInput("token"))
+	s.False(parsed.EndpointTakesInput("revoke"), "no such endpoint")
+}
+
 // A manifest without setup marshals as it did before the field existed, so the seeder finds
 // a stored built-in unchanged (store.sameManifest).
 func (s *ManifestSuite) TestAManifestWithoutSetupMarshalsWithoutIt() {

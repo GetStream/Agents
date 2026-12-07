@@ -1,8 +1,13 @@
+// Sibling Flutter package bridging internal hooks in stream_agents_core.
+// ignore_for_file: invalid_use_of_internal_member
+
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:stream_agents_core/stream_agents_core.dart';
 import 'package:stream_chat/stream_chat.dart' as stream;
-import 'package:stream_agents/src/core/core.dart';
+
+import 'ai_message.dart';
 
 const _kind = 'chat';
 
@@ -45,7 +50,6 @@ extension SessionChat on AgentSession {
       disconnect: (client) => client.dispose(),
     );
     if (client.state.currentUser?.id case final connected?) {
-      // ignore: invalid_use_of_internal_member
       backend.checkConnectedAs('chat', connected, 'conversation');
     }
     return client.channel(cid.substring(0, colon), id: cid.substring(colon + 1));
@@ -129,11 +133,19 @@ extension SessionChat on AgentSession {
 /// id, as `reasoning[(message: message.id, step: step.id)]`: every reply numbers its steps
 /// from `r1`.
 final class LiveReasoning {
-  final _steps = <({String message, String step}), ({String text, int end})>{};
+  final _steps = <({String message, String step}), ({StringBuffer buffer, int end})>{};
+  final _revisions = <String, int>{};
 
   /// The thinking of reasoning step `step` of reply `message` so far, or null before any of it
   /// arrived.
-  String? operator [](({String message, String step}) key) => _steps[key]?.text;
+  String? operator [](({String message, String step}) key) => _steps[key]?.buffer.toString();
+
+  /// How many times new thinking has been appended to any step of [messageId].
+  ///
+  /// Starts at 0 and increases whenever [read] appends fresh text to [messageId], so caches and
+  /// equality checks can tell when a reply's live reasoning grew even if its channel message did
+  /// not change.
+  int revisionOf(String messageId) => _revisions[messageId] ?? 0;
 
   /// Reads the window a live update carries, if it carries one.
   ///
@@ -154,21 +166,41 @@ final class LiveReasoning {
   /// joined midway, overlaps what is held; one that starts past it means updates were missed,
   /// and is kept after a paragraph break rather than run on.
   void _add(String text, int offset, ({String message, String step}) key) {
-    final held = _steps[key] ?? (text: '', end: 0);
-    final heldRunes = max(0, held.end - offset);
+    final held = _steps[key];
+    final heldEnd = held?.end ?? 0;
+    final length = text.length;
+    // Every rune is at least one UTF-16 code unit, so an empty window or one that cannot reach
+    // past [heldEnd] carries nothing new.
+    if (length == 0 || offset + length <= heldEnd) {
+      return;
+    }
+    final heldRunes = max(0, heldEnd - offset);
     var runes = 0;
-    var fresh = text.length;
-    for (final iterator = text.runes.iterator; iterator.moveNext(); runes++) {
+    var fresh = length;
+    for (var i = 0; i < length; runes++) {
       if (runes == heldRunes) {
-        fresh = iterator.rawIndex;
+        fresh = i;
+      }
+      final cu = text.codeUnitAt(i);
+      if ((cu & 0xFC00) == 0xD800 &&
+          i + 1 < length &&
+          (text.codeUnitAt(i + 1) & 0xFC00) == 0xDC00) {
+        i += 2;
+      } else {
+        i += 1;
       }
     }
     final end = offset + runes;
-    if (end <= held.end) {
+    if (fresh >= length || end <= heldEnd) {
       return;
     }
-    final gap = offset > held.end && held.text.isNotEmpty ? '\n\n' : '';
-    _steps[key] = (text: '${held.text}$gap${text.substring(fresh)}', end: end);
+    final buffer = held?.buffer ?? StringBuffer();
+    if (offset > heldEnd && buffer.isNotEmpty) {
+      buffer.write('\n\n');
+    }
+    buffer.write(fresh == 0 ? text : text.substring(fresh));
+    _steps[key] = (buffer: buffer, end: end);
+    _revisions[key.message] = (_revisions[key.message] ?? 0) + 1;
   }
 }
 
@@ -240,8 +272,8 @@ final class LiveUI {
     final overlaid = <String, Map<String, Object?>>{};
     for (var i = 0; i < messages.length; i++) {
       final message = messages[i];
-      if (!_isAssistant(message) || !_showsLiveUI(message)) continue;
-      final turnId = _turnIdOf(message);
+      if (!isAssistantStreamMessage(message) || !_showsLiveUI(message)) continue;
+      final turnId = extractStreamTurnId(message.extraData);
       final ui = turnId != null ? _byTurn[turnId] : (i == latestGenerating ? latest : null);
       if (ui == null || ui.content.isEmpty) continue;
       overlaid[message.id] = _customWith(message, ui);
@@ -263,15 +295,9 @@ final class LiveUI {
   static int _findLatestGenerating(List<stream.Message> messages) {
     for (var i = messages.length - 1; i >= 0; i--) {
       final m = messages[i];
-      if (_isAssistant(m) && m.extraData['generating'] == true) return i;
+      if (isAssistantStreamMessage(m) && m.extraData['generating'] == true) return i;
     }
     return -1;
-  }
-
-  static bool _isAssistant(stream.Message message) {
-    if (message.extraData['ai_generated'] == true) return true;
-    if (message.extraData['support_runtime'] case {'role': 'assistant'}) return true;
-    return false;
   }
 
   /// Whether a reply shows the socket's UI rather than what Chat stored: while Chat says it is
@@ -280,18 +306,6 @@ final class LiveUI {
     final stored = message.extraData['ai_ui'];
     return message.extraData['generating'] == true &&
         !(stored is Map<Object?, Object?> && stored['status'] == 'complete');
-  }
-
-  static String? _turnIdOf(stream.Message message) {
-    if (message.extraData['turn_id'] case final String turnId when turnId.isNotEmpty) {
-      return turnId;
-    }
-    if (message.extraData['support_runtime'] case {
-      'turn_id': final String turnId,
-    } when turnId.isNotEmpty) {
-      return turnId;
-    }
-    return null;
   }
 }
 

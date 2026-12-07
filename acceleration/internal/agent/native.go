@@ -312,8 +312,12 @@ func (a *Agent) receiveSTS(p *pipeline, source <-chan sts.Event, events chan<- s
 			a.mu.Unlock()
 		}
 		if complete, ok := event.(sts.ResponseComplete); ok && complete.Interrupted {
+			now := time.Now()
 			a.mu.Lock()
-			cut := a.cutShortLocked(complete.ResponseID, time.Now())
+			cut := a.cutShortLocked(complete.ResponseID, now)
+			if u := a.heard[complete.ResponseID]; u != nil && u.cutAt.IsZero() {
+				u.cutAt = now
+			}
 			_, abandoned := a.abandoned[complete.ResponseID]
 			a.markAbandonedLocked(complete.ResponseID)
 			playing := a.speakingTurn == complete.ResponseID
@@ -912,12 +916,38 @@ func (a *Agent) replyComplete(complete sts.ResponseComplete) {
 	// A goodbye cut short is either the caller talking, which SpeechStarted cancels, or a
 	// lost session, which recoverNative finishes: providers report both as interrupted.
 	if bye := a.goodbye; bye != nil && bye.reply == complete.ResponseID && !complete.Interrupted {
+		// Same-turn providers (such as Gemini Live) continue the turn without a second
+		// ResponseStarted, so clear nativeAwaiting here so Finish does not block after bye.done.
+		a.nativeAwaiting = false
 		bye.finishLocked()
 	}
 	replyLine := a.nativeReplyLine[complete.ResponseID]
 	delete(a.nativeReplyLine, complete.ResponseID)
-	if said != "" {
-		a.history = append(a.history, llm.Message{Role: llm.Assistant, Content: said})
+	historySaid := said
+	if complete.Interrupted && said != "" {
+		cutAt := time.Now()
+		if heard != nil && !heard.cutAt.IsZero() {
+			cutAt = heard.cutAt
+		}
+		heardMs, pulled := heard.heardBy(cutAt)
+		var publishedMs float64
+		if heard != nil {
+			publishedMs = float64(heard.publishedUs.Load()) / 1000
+		}
+		switch {
+		case complete.AudioDurationMs <= 0 || !pulled || heardMs <= 0:
+			historySaid = ""
+		case heardMs >= publishedMs && publishedMs+1 >= complete.AudioDurationMs:
+			// All published audio already played out (within integer-microsecond rounding),
+			// so keep the full transcript including its trailing punctuation.
+		case heardMs < complete.AudioDurationMs:
+			runes := []rune(said)
+			end := int(float64(len(runes)) * (heardMs / complete.AudioDurationMs))
+			historySaid = wholeWords(runes, max(0, min(end, len(runes))))
+		}
+	}
+	if historySaid != "" {
+		a.history = append(a.history, llm.Message{Role: llm.Assistant, Content: historySaid})
 		a.keptReply = complete.ResponseID
 		a.nativeKeptLineID = replyLine
 	}
@@ -1063,14 +1093,14 @@ func (a *Agent) followNative() error {
 		a.mu.Unlock()
 		return nil
 	}
-	a.generating = true
+	a.nativeAwaiting = true
 	prompt := a.instructions() + "\n\nThis reply must deliver the following background task update to the caller. " +
 		"The update supersedes the earlier running acknowledgement. Do not delegate again or say you are still waiting.\n" + a.harness.TakeNotes()
 	model := a.sts
 	a.mu.Unlock()
 	if err := model.Prompt(prompt); err != nil {
 		a.mu.Lock()
-		a.generating = false
+		a.nativeAwaiting = false
 		a.mu.Unlock()
 		return err
 	}

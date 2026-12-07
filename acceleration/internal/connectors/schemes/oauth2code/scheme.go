@@ -84,6 +84,19 @@ type ManifestError struct {
 
 func (e *ManifestError) Error() string { return "oauth2code: " + e.Reason }
 
+// DiscoveryError is a consent that found no usable metadata at URL: the protected resource
+// metadata of an MCP endpoint (RFC 9728) or the authorization server metadata of an issuer
+// (RFC 8414). The server did not answer, answered with no document, or with one this scheme
+// cannot use. Err says which for each URL tried, and names hosts and addresses.
+type DiscoveryError struct {
+	URL string
+	Err error
+}
+
+func (e *DiscoveryError) Error() string { return e.Err.Error() }
+
+func (e *DiscoveryError) Unwrap() error { return e.Err }
+
 // AuthorizationError is the error a provider sent back to the callback (RFC 6749 section
 // 4.1.2.1), such as access_denied when the user declined.
 type AuthorizationError struct {

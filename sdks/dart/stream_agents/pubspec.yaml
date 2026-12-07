@@ -1,12 +1,14 @@
 name: stream_agents
 description: >-
-  The client for Stream Agents: open a conversation with an agent and follow it as it
-  happens, keep it in Stream Chat, and talk to the agent out loud over Stream Video.
+  The Flutter SDK for Stream Agents: open a conversation with an agent, stream replies and tool
+  calls, persist history in Stream Chat, and drop in chat UI widgets — with zero WebRTC
+  dependencies.
 version: 0.8.0
 repository: https://github.com/GetStream/Agents/tree/main/sdks/dart/stream_agents
-topics: [ai, agents, chat, voice, stream]
+topics: [ai, agents, chat, flutter, stream]
+resolution: workspace
 
-# Stream Chat 10.4's floors, which are higher than Stream Video 1.6's.
+# Stream Chat 10.4's floors.
 environment:
   sdk: ^3.12.0
   flutter: ">=3.44.0"
@@ -14,36 +16,34 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  # core
-  # Whether the device has a network, so a dropped socket is opened again once it does. Stream
-  # Video 1.6 already brings it.
+  # Pure-Dart client, socket, and conversation state layer.
+  stream_agents_core: ^0.8.0
+  # Whether the device has a network, so a dropped socket is opened again once it does.
   connectivity_plus: ^7.0.0
-  http: ^1.6.0
-  # Marks `AgentSession.camera` as rtc's, not an app's.
+  # ui: renders GFM markdown and LaTeX math in pure Dart.
+  flutter_markdown_plus: ^1.0.7
+  # Makes the photos a question is asked with (chat) into the JPEGs the agent is sent, in pure
+  # Dart.
+  image: ^4.12.0
+  # ui: custom LaTeX and code-fence AST parsing in pure Dart.
+  markdown: ^7.3.1
   meta: ^1.16.0
-  web_socket: ^1.0.1
   # chat: the channel a conversation is kept in.
   stream_chat: ^10.4.0
-  # chat: the transport Stream Chat's AI components reach a session through, and rtc: the agent's
-  # state on a call, as they show it.
-  stream_chat_flutter_ai: ^0.3.0
-  # rtc
-  stream_video_flutter: ^1.6.0
-  # Makes the camera's pictures (rtc), and the photos a question is asked with (chat), into the JPEGs the
-  # agent is sent, in pure Dart.
-  image: ^4.12.0
+  # ui: opens cited http/https source links when no custom onSourceTap is provided.
+  url_launcher: ^6.3.0
 
 dev_dependencies:
-  # Signs the device token the keyed-router posture test presents, as an app's backend would.
   crypto: ^3.0.6
-  # Runs the half second between the camera's pictures in a test without waiting for it.
+  # Drives search debounce timers deterministically in state controller tests.
   fake_async: ^1.3.0
   flutter_lints: ^6.0.0
   flutter_test:
     sdk: flutter
-  # core's and chat's tests are plain package:test, so they would run outside Flutter too.
+  http: ^1.6.0
   # 1.31 is the one that resolves beside Flutter 3.44's flutter_test, which pins test_api.
   test: ^1.31.0
+  # Parses pubspec.yaml in area_boundaries_test.dart to enforce zero WebRTC dependencies.
   yaml: ^3.1.3
 
 flutter:

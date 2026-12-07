@@ -145,6 +145,58 @@ func (s *ConfigsSuite) TestEveryOtherRefusalOfABindingKeepsItsCode() {
 	}
 }
 
+// workerToolBinding is a connector binding naming a function a worker hosts, the mistake of
+// putting it under connectors rather than in a tool group.
+func workerToolBinding() map[string]any {
+	return map[string]any{"name": "weather_lookup", "connector_id": "weather_lookup",
+		"connection": map[string]any{"type": "session"}, "tools": []map[string]any{}, "required": false}
+}
+
+// weatherGroup is a tool group granting the worker's weather_lookup.
+var weatherGroup = []any{map[string]any{"name": "weather", "tools": []any{"weather_lookup"}}}
+
+// TestABindingNamingAToolOfAToolGroupSaysItIsATool: a config whose tool group names
+// weather_lookup and whose connectors name it too is refused with the code it had, saying the
+// function is a tool to grant under tools.
+func (s *ConfigsSuite) TestABindingNamingAToolOfAToolGroupSaysItIsATool() {
+	status, answered := s.refusalOf(http.MethodPost, "/v1/agents/configs", map[string]any{"name": "weather-" + s.utils.uuid(),
+		"tools": weatherGroup, "connectors": []map[string]any{workerToolBinding()}})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal("invalid_request", answered.Code)
+	s.Equal(`connector binding "weather_lookup" names connector "weather_lookup", and there is no such connector: `+
+		`"weather_lookup" is a tool of tool group "weather", so grant it under tools, not connectors`, answered.Message)
+}
+
+// TestABindingNamingNoConnectorSaysWhereAWorkersFunctionGoes: with no tool group naming it, the
+// refusal says where a function an SDK or a worker hosts is granted, since that is the usual
+// mistake behind a name that is no connector.
+func (s *ConfigsSuite) TestABindingNamingNoConnectorSaysWhereAWorkersFunctionGoes() {
+	status, answered := s.refusalOf(http.MethodPost, "/v1/agents/configs", map[string]any{"name": "weather-" + s.utils.uuid(),
+		"connectors": []map[string]any{workerToolBinding()}})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal("invalid_request", answered.Code)
+	s.Equal(`connector binding "weather_lookup" names connector "weather_lookup", and there is no such connector: `+
+		`a function an SDK or a worker hosts is granted in a tool group under tools, not under connectors`, answered.Message)
+}
+
+// TestAPatchAddingTheBindingReadsTheStoredToolGroups: a patch that sends connectors and no tools
+// keeps the stored groups, so the refusal reads those, as an update leaving tools out does.
+func (s *ConfigsSuite) TestAPatchAddingTheBindingReadsTheStoredToolGroups() {
+	created := s.createConfig(map[string]any{"name": "weather-" + s.utils.uuid(), "tools": weatherGroup})
+
+	patched, byPatch := s.refusalOf(http.MethodPatch, "/v1/agents/configs/"+created.Id,
+		map[string]any{"connectors": []map[string]any{workerToolBinding()}})
+	updated, byUpdate := s.refusalOf(http.MethodPut, "/v1/agents/configs/"+created.Id,
+		map[string]any{"name": created.Name, "connectors": []map[string]any{workerToolBinding()}})
+
+	s.Equal(http.StatusBadRequest, patched)
+	s.Contains(byPatch.Message, `"weather_lookup" is a tool of tool group "weather"`)
+	s.Equal(http.StatusBadRequest, updated)
+	s.Contains(byUpdate.Message, `"weather_lookup" is a tool of tool group "weather"`)
+}
+
 // TestALineWithoutAWABAIsBoundWithoutTemplates is the control for the rule above: a fixed binding
 // that lists no templates, or an empty list, is stored as before whatever the connection holds.
 func (s *ConfigsSuite) TestALineWithoutAWABAIsBoundWithoutTemplates() {

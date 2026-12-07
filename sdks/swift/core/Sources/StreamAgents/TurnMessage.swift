@@ -2,47 +2,31 @@ import Foundation
 import StreamCore
 
 /// A message of a conversation kept in no channel, an incognito session's, in the shape a kept
-/// one has in Stream Chat, so an app shows both alike with Stream's AI components.
+/// one has in Stream Chat, so `MessageFeed` reads both alike.
 ///
 /// Each of the person's turns is a message, and the agent's turns between two of them are one
 /// reply, as the router writes a reply whose tools it waited on: their text, the latest UI, and
 /// each round of thinking and each tool call as a step, generating until the agent is done
 /// with it. A call waiting in the session's `approvals` asks its user on its step, as a kept
 /// reply's does.
-public struct TurnMessage: Sendable, Hashable, Identifiable {
+struct TurnMessage: Sendable, Equatable, Identifiable {
     /// Its first turn's id.
-    public let id: String
+    let id: String
     /// Whether the agent wrote it, rather than the person.
-    public let isAgentReply: Bool
-    public let text: String
+    let isAgentReply: Bool
+    let text: String
     /// When its first turn began.
-    public let at: Date
+    let at: Date
     /// Whether the agent is still writing it.
-    public let isGenerating: Bool
-    /// The reply's steps, in order, as a kept reply's attachments hold them: an `ai_reasoning`
-    /// for each round of thinking, numbered from `r1` across the reply, and an `ai_tool_call`
-    /// for each call. StreamChatAI's `AIMessagePart.parts(from:)` reads them.
-    public let steps: [Step]
+    let isGenerating: Bool
+    /// The reply's steps, in order, as a kept reply's attachments are read into them: a round of
+    /// thinking, numbered from `r1` across the reply, and each call.
+    let steps: [ReplyStep]
     /// The whole of each round of thinking, by its step's id.
-    public let reasoning: [String: String]
+    let reasoning: [String: String]
     /// The reply's custom data as a kept one holds it: its UI under `ai_ui`, which
-    /// `AIUIDocument(customData:)` reads, or nothing.
-    public let customData: [String: RawJSON]
-
-    /// A step of a reply, as an attachment's type and its JSON payload.
-    public struct Step: Sendable, Hashable {
-        public let type: String
-        public let payload: Data
-
-        init(type: String, fields: [String: RawJSON]) {
-            self.type = type
-            // Sorted, so a step that did not change is the same bytes and a view leaves it be.
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = .sortedKeys
-            // A dictionary of strings, numbers and dictionaries of them always encodes.
-            payload = (try? encoder.encode(RawJSON.dictionary(fields))) ?? Data()
-        }
-    }
+    /// `MessagePart.UI(customData:)` reads, or nothing.
+    let customData: [String: RawJSON]
 
     /// The messages of `conversation`, oldest first.
     ///
@@ -51,7 +35,7 @@ public struct TurnMessage: Sendable, Hashable, Identifiable {
     ///   - userID: The person the session is with, whom a waiting call asks.
     ///   - isConnected: Whether the session's socket still carries the conversation. The latest
     ///     reply is written only while it does.
-    public static func messages(
+    static func messages(
         of conversation: Conversation,
         approvals: [ToolApprovalRequest] = [],
         userID: String,
@@ -90,7 +74,7 @@ public struct TurnMessage: Sendable, Hashable, Identifiable {
         }
         self.isGenerating = isGenerating
         text = turns.map(\.text).filter { !$0.isEmpty }.joined(separator: "\n\n")
-        var steps: [Step] = []
+        var steps: [ReplyStep] = []
         var reasoning: [String: String] = [:]
         for step in turns.flatMap(\.steps) {
             switch step {
@@ -98,35 +82,13 @@ public struct TurnMessage: Sendable, Hashable, Identifiable {
                 // Numbered across the reply, which a tool's result carries on in a turn of its own.
                 let id = "r\(reasoning.count + 1)"
                 reasoning[id] = round.text
-                var fields: [String: RawJSON] = [
-                    "id": .string(id), "status": .string(round.isStreaming ? "streaming" : "completed"),
-                ]
-                fields["duration_ms"] = round.duration.map(Self.milliseconds)
-                steps.append(Step(type: "ai_reasoning", fields: fields))
+                steps.append(
+                    .reasoning(
+                        ReplyStep.Reasoning(
+                            id: id, isStreaming: round.isStreaming, summary: nil, preview: nil,
+                            durationMS: round.duration.map { Int(($0 * 1000).rounded()) })))
             case .toolCall(let call):
-                // As the router keeps a call's step in Chat (conversation/parts.go): the title its
-                // tool was declared with, where it is, how it is going while it runs, how long it
-                // took once it ended, and what a declined one shows.
-                var fields: [String: RawJSON] = [
-                    "id": .string(call.id), "name": .string(call.tool), "status": .string(Self.status(of: call)),
-                ]
-                if !call.displayTitle.isEmpty {
-                    fields["display_title"] = .string(call.displayTitle)
-                }
-                if !call.status.isFinished, !call.progress.isEmpty {
-                    fields["summary"] = .string(call.progress)
-                } else if call.status == .cancelled, call.rejectedAt != nil, !call.error.isEmpty {
-                    fields["summary"] = .string(call.error)
-                }
-                if call.status.isFinished {
-                    fields["duration_ms"] = .number(Double(call.durationMS))
-                }
-                if !call.status.isFinished, let waiting = approvals.first(where: { $0.id == call.id }) {
-                    fields["status"] = .string("awaiting_approval")
-                    fields["target_user_id"] = .string(userID)
-                    fields["approval"] = .dictionary(Self.approval(waiting))
-                }
-                steps.append(Step(type: "ai_tool_call", fields: fields))
+                steps.append(.toolCall(Self.step(of: call, waiting: approvals.first { $0.id == call.id }, userID: userID)))
             }
         }
         self.steps = steps
@@ -134,8 +96,26 @@ public struct TurnMessage: Sendable, Hashable, Identifiable {
         customData = turns.last(where: { $0.ui != nil })?.ui.map { ["ai_ui": $0.customData] } ?? [:]
     }
 
+    /// A call's step as the router keeps it in Chat (conversation/parts.go): the title its tool
+    /// was declared with, where it is, how it is going while it runs, how long it took once it
+    /// ended, and what a declined one shows. One still waiting for the person asks `userID`.
+    private static func step(of call: ToolCallState, waiting: ToolApprovalRequest?, userID: String) -> ReplyStep.Tool {
+        var summary: String?
+        if !call.status.isFinished, !call.progress.isEmpty {
+            summary = call.progress
+        } else if call.status == .cancelled, call.rejectedAt != nil, !call.error.isEmpty {
+            summary = call.error
+        }
+        let asking = call.status.isFinished ? nil : waiting
+        return ReplyStep.Tool(
+            id: call.id, name: call.tool, displayTitle: call.displayTitle.isEmpty ? nil : call.displayTitle,
+            status: asking == nil ? status(of: call) : "awaiting_approval", targetUserID: asking == nil ? nil : userID,
+            arguments: nil, summary: summary, durationMS: call.status.isFinished ? call.durationMS : nil,
+            approval: asking.flatMap(approval), authorization: nil)
+    }
+
     /// A call's status as a kept step's: `running` until it ends, then how it ended. A status the
-    /// router added later is passed on, which Stream's views read as still in progress.
+    /// router added later is passed on, which reads as still in progress.
     private static func status(of call: ToolCallState) -> String {
         switch call.status {
         case .inProgress, .waiting: "running"
@@ -146,25 +126,13 @@ public struct TurnMessage: Sendable, Hashable, Identifiable {
         }
     }
 
-    private static func milliseconds(_ interval: TimeInterval) -> RawJSON {
-        .number((interval * 1000).rounded())
-    }
-
-    /// The question a waiting call asks, as its step in Stream Chat holds it.
-    private static func approval(_ waiting: ToolApprovalRequest) -> [String: RawJSON] {
-        var fields: [String: RawJSON] = ["title": .string(waiting.approval.title)]
-        fields["message"] = waiting.approval.message.map(RawJSON.string)
-        fields["reason"] = waiting.reason.isEmpty ? nil : .string(waiting.reason)
-        fields["allow_title"] = waiting.approval.allowTitle.map(RawJSON.string)
-        fields["decline_title"] = waiting.approval.declineTitle.map(RawJSON.string)
-        return fields
-    }
-}
-
-extension AgentSession {
-    /// The conversation as messages, for a session kept in no channel, an incognito one, to show
-    /// with Stream's AI components. A kept session's messages are its channel's (`chat()`).
-    public var turnMessages: [TurnMessage] {
-        TurnMessage.messages(of: conversation, approvals: approvals, userID: session.userID, isConnected: isConnected)
+    /// The question a waiting call asks, as its step in Stream Chat holds it. One with no title
+    /// asks nothing of its own.
+    private static func approval(_ waiting: ToolApprovalRequest) -> ReplyStep.Approval? {
+        guard !waiting.approval.title.isEmpty else { return nil }
+        return ReplyStep.Approval(
+            title: waiting.approval.title, message: waiting.approval.message.nonEmpty,
+            reason: Optional(waiting.reason).nonEmpty, allowTitle: waiting.approval.allowTitle.nonEmpty,
+            declineTitle: waiting.approval.declineTitle.nonEmpty)
     }
 }

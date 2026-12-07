@@ -579,8 +579,8 @@ public struct TurnUI: Sendable, Hashable {
     /// only some statements of the turn before's OpenUI, is already merged onto it here.
     public var content: String
 
-    /// The UI as a message's `ai_ui` custom field holds it, the shape StreamChatAI's
-    /// `AIUIDocument(customData:)` reads under that key.
+    /// The UI as a message's `ai_ui` custom field holds it, the shape
+    /// `MessagePart.UI(customData:)` reads under that key.
     public var customData: RawJSON {
         var fields: [String: RawJSON] = [
             "v": .number(1),

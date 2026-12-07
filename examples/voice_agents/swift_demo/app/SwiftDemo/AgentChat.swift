@@ -238,7 +238,7 @@ extension ChatMessage {
 }
 
 /// A message of the conversation as Stream's AI components show it.
-struct AgentMessage: AIMessage {
+struct AgentMessage: StreamChatAI.AIMessage {
     let message: ChatMessage
     let parts: [AIMessagePart]
     private let reasoning: LiveReasoning

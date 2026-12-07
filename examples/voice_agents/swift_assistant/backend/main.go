@@ -195,7 +195,7 @@ func connectedOne(connections []acceleration.Connection) *acceleration.Connectio
 
 // proxy posts body to path under the connection's api_base, as the user's backend.
 func proxy(ctx context.Context, user, connection, path string, body any) ([]byte, error) {
-	resolved, err := stream.Backend{}.Resolve()
+	resolved, err := stream.Backend{ActingFor: user}.Resolve()
 	if err != nil {
 		return nil, err
 	}
@@ -203,7 +203,6 @@ func proxy(ctx context.Context, user, connection, path string, body any) ([]byte
 	if err != nil {
 		return nil, err
 	}
-	credentials.Set(stream.UserHeader, user)
 	encoded, err := json.Marshal(body)
 	if err != nil {
 		return nil, err

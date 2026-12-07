@@ -1,4 +1,4 @@
-import StreamChatAI
+import StreamAgentsUI
 import SwiftUI
 import StreamAgents
 
@@ -17,15 +17,19 @@ struct ChatScreen: View {
 
     /// The conversation's session and channel, opened when the conversation first needs them.
     @State private var chat: AgentChat
-    /// What the conversation shows and what the person does in it. Replies are rated on this
-    /// phone only, since the router takes no ratings yet, and are not written again or edited:
-    /// the router keeps the conversation in Chat and cannot rewind it.
-    @StateObject private var conversation: AIConversation<AgentMessage>
+    /// What the conversation shows and what the person does in it, the chat's, which this
+    /// follows. Replies are rated on this phone only, since the router takes no ratings yet.
+    @StateObject private var state: AgentSessionState
+    /// The composer's draft and its options.
+    @StateObject private var composer: AIComposerViewModel
     /// Why the conversation could not be opened, or nil.
     @State private var failure: String?
     @State private var isVoiceShown = false
     /// The brand Settings chose, which the agent's UI wears.
     @AppStorage(Brand.storageKey) private var brand = Brand.stream
+
+    /// The composer option that asks with a higher reasoning effort.
+    private static let thinkHarder = "think_harder"
 
     private static let starters = [
         "What's on my calendar today?",
@@ -42,10 +46,8 @@ struct ChatScreen: View {
         // kept goes through the chat kept.
         let chat = AgentChat(sessionID: sessionID, isIncognito: isIncognito)
         _chat = State(initialValue: chat)
-        _conversation = StateObject(
-            wrappedValue: AIConversation(
-                transport: chat, composerViewModel: Self.composer(), approver: chat.approver,
-                actions: [.rate]))
+        _state = StateObject(wrappedValue: chat.state)
+        _composer = StateObject(wrappedValue: Self.composer())
     }
 
     var body: some View {
@@ -57,16 +59,16 @@ struct ChatScreen: View {
         // A conversation from the list shows once its messages are read, so the list opens at
         // its end rather than scrolling there from the top.
         ZStack {
-            if chat.isReading {
+            if isReading {
                 ProgressView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 AIConversationView(
-                    conversation: conversation,
+                    state: state,
                     ui: chat.ui,
                     footer: {
-                        if conversation.status.isAnswering, let text = conversation.activity?.text {
-                            AITypingIndicatorView(text: text)
+                        if case .thinking(let label?) = state.status {
+                            AITypingIndicatorView(text: label)
                         }
                     },
                     emptyContent: {
@@ -81,19 +83,19 @@ struct ChatScreen: View {
         .scrollDismissesKeyboard(.interactively)
         .modifier(ComposerBar(bar: composerBar))
         .fullScreenCover(isPresented: $isVoiceShown) {
-            if let session = chat.session {
+            if let session = state.session {
                 VoiceMode(chat: chat, session: session)
             }
         }
         .task {
             guard sessionID != nil else { return }
-            await open()
+            state.open()
         }
-        .onReceive(conversation.composerViewModel.$text) { text in
+        .onReceive(composer.$text) { text in
             // Opening a session takes seconds, so a new conversation's opens as its first
             // message is written rather than once it is sent.
-            guard sessionID == nil, chat.session == nil, !text.isEmpty else { return }
-            Task { await open() }
+            guard sessionID == nil, state.session == nil, !text.isEmpty else { return }
+            state.open()
         }
         .onChange(of: chat.usedSessionID) { _, used in
             // A new conversation joins the list once it is written or talked to, unless it is
@@ -110,17 +112,20 @@ struct ChatScreen: View {
     private var composerBar: some View {
         VStack(spacing: 0) {
             if isWelcoming {
-                SuggestionsView(suggestions: Self.starters) { conversation.send($0) }
+                SuggestionsView(suggestions: Self.starters) { state.createResponse($0.text) }
             }
-            if let failure = failure ?? chat.failure ?? conversation.error?.localizedDescription
-                ?? chat.sessionFailure
-            {
+            if let failure = failure ?? chat.failure ?? stateFailure ?? chat.sessionFailure {
                 HStack(spacing: 8) {
                     Text(failure)
                         .foregroundStyle(.red)
-                    if conversation.error != nil {
-                        Button("Try again") { conversation.retry() }
-                            .fontWeight(.semibold)
+                    if stateFailure != nil || chat.sessionFailure != nil {
+                        if canRetry {
+                            Button("Try again") { state.retry() }
+                                .fontWeight(.semibold)
+                        } else {
+                            Button("Dismiss") { state.clearError() }
+                                .fontWeight(.semibold)
+                        }
                     }
                 }
                 .font(.caption)
@@ -129,12 +134,33 @@ struct ChatScreen: View {
                 .modifier(Floating(shape: .capsule))
                 .padding(.horizontal)
             }
-            AIComposerView(conversation: conversation, viewFactory: Composer(onTalk: talk))
+            AIComposerView(state: state, viewModel: composer, viewFactory: Composer(onTalk: talk))
         }
     }
 
     private var isWelcoming: Bool {
-        conversation.messages.isEmpty && conversation.pendingMessage == nil && !chat.isReading
+        !state.hasMessages && !isReading
+    }
+
+    /// Whether a carried-on conversation's messages are still being read, so the screen waits
+    /// for them rather than greeting a new conversation.
+    private var isReading: Bool {
+        guard sessionID != nil, !state.hasMessages else { return false }
+        return state.connection == .idle || state.connection == .connecting
+    }
+
+    /// Why the session could not be opened, or the question could not be asked or answered.
+    private var stateFailure: String? {
+        if case .failed(let message, _, _) = state.connection { return message }
+        if case .error(let message, _, _) = state.status { return message }
+        return nil
+    }
+
+    /// Whether trying again can help, rather than only dismissing what failed: a model that
+    /// failed answering is only dismissed.
+    private var canRetry: Bool {
+        if case .error(_, _, false) = state.status { return false }
+        return true
     }
 
     /// The composer, whose options sheet has Think harder, which asks with a higher
@@ -143,11 +169,11 @@ struct ChatScreen: View {
         let model = AIComposerViewModel()
         model.chatOptions = [
             ChatOption(
-                id: AgentChat.thinkHarder, title: "Think harder",
+                id: thinkHarder, title: "Think harder",
                 description: "More time to reason before answering", icon: "brain",
-                shortTitle: "Think"
+                shortTitle: "Think", reasoningEffort: "high"
             ) { [weak model] in
-                model?.selectedChatOption = model?.chatOptions.first { $0.id == AgentChat.thinkHarder }
+                model?.selectedChatOption = model?.chatOptions.first { $0.id == thinkHarder }
                 model?.sheetShown = false
             }
         ]
@@ -157,19 +183,18 @@ struct ChatScreen: View {
     /// Switches to voice mode on this conversation, starting a session for a new one.
     private func talk() {
         Task {
-            if await open(use: true) != nil {
+            if await use() != nil {
                 isVoiceShown = true
             }
         }
     }
 
-    /// The conversation's session, opened if it is not yet, and marked used when `use`. Says
-    /// why when it cannot be opened.
-    @discardableResult
-    private func open(use: Bool = false) async -> AgentSession? {
+    /// The conversation's session, opened if it is not yet, and marked used. Says why when it
+    /// cannot be opened.
+    private func use() async -> AgentSession? {
         failure = nil
         do {
-            return use ? try await chat.use() : try await chat.open()
+            return try await chat.use()
         } catch is CancellationError {
             return nil
         } catch {

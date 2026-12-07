@@ -144,8 +144,9 @@ func (s *WhatsAppSuite) tap(button any) []byte {
 // this rule without kind media and without media_lookup.
 func (s *WhatsAppSuite) TestABuildWithoutKindMediaReadsRevision3AsRevision2() {
 	// Revision 5 added the button kind, the last also entry; without it the channel block is
-	// revision 3's. Revision 6 changes only what the catalog shows.
-	s.Require().Equal(6, s.manifest.Revision)
+	// revision 3's. Revision 6 changed no channel rule, and revision 7 changes only what the
+	// catalog shows.
+	s.Require().Equal(7, s.manifest.Revision)
 	older := *s.manifest.Channel
 	last := older.Messages.Also[len(older.Messages.Also)-1]
 	s.Require().Equal(map[string]string{"$.entry[*].changes[*].value.messages[*].type": "button"}, last.Match)
@@ -276,17 +277,18 @@ func (s *WhatsAppSuite) TestAWABAIDThatIsNotDigitsIsRefused() {
 	}
 }
 
-// Revision 6 is revision 5 as main shipped it (internal/store/testdata/whatsapp-revision-5.yaml)
+// Revision 7 is revision 6 as main shipped it (internal/store/testdata/whatsapp-revision-6.yaml)
 // with only the text a form shows added: a label and a description for each input, the provider
-// app's labels and descriptions, and the setup steps. Defects caught: a revision-5 field lost in
-// the merge (waba_id's optional, the button kind, its requires), or a change a connection reads.
-func (s *WhatsAppSuite) TestRevision6IsRevision5WithTheFormText() {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "store", "testdata", "whatsapp-revision-5.yaml"))
+// app's labels and descriptions, and the setup steps. Defects caught: a revision-6 field lost in
+// the merge (waba_id's optional, the button kind, its requires, the credential check), or a
+// change a connection reads.
+func (s *WhatsAppSuite) TestRevision7IsRevision6WithTheFormText() {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "store", "testdata", "whatsapp-revision-6.yaml"))
 	s.Require().NoError(err)
-	five, err := core.ParseManifest(raw)
+	six, err := core.ParseManifest(raw)
 	s.Require().NoError(err)
-	s.Require().Equal(5, five.Revision)
-	s.Require().Equal(6, s.manifest.Revision)
+	s.Require().Equal(6, six.Revision)
+	s.Require().Equal(7, s.manifest.Revision)
 
 	for _, input := range s.manifest.Inputs {
 		s.NotEmpty(input.Label, input.Name)
@@ -297,16 +299,16 @@ func (s *WhatsAppSuite) TestRevision6IsRevision5WithTheFormText() {
 	s.NotEmpty(s.manifest.ProviderApp.SecretLabel)
 	s.NotEmpty(s.manifest.ProviderApp.SecretDescription)
 	s.Len(s.manifest.Setup.Steps, 6)
-	s.True(s.manifest.ReadsAsConnection(five))
+	s.True(s.manifest.ReadsAsConnection(six))
 
 	withoutText := s.manifest
-	withoutText.Revision, withoutText.Setup, withoutText.ProviderApp = five.Revision, five.Setup, five.ProviderApp
+	withoutText.Revision, withoutText.Setup, withoutText.ProviderApp = six.Revision, six.Setup, six.ProviderApp
 	withoutText.Inputs = nil
 	for _, input := range s.manifest.Inputs {
 		input.Label, input.Description = "", ""
 		withoutText.Inputs = append(withoutText.Inputs, input)
 	}
-	s.Equal(five, withoutText)
+	s.Equal(six, withoutText)
 }
 
 // A customer reads each setup step beside Meta's App Dashboard and the router's dashboard, so a

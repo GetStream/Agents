@@ -9,6 +9,28 @@
   only in `noauth` mode with `DEVELOPMENT=true`; a `proxy`-mode router now refuses it.
 💥 Breaking
 
+- **Self-contained Material 3 UI (zero external AI/Core UI dependencies)**: `stream_agents` no
+  longer depends on `stream_chat_flutter_ai` or `stream_core_flutter`. All chat UI widgets,
+  message models, streaming markdown/math/code blocks, reasoning panels, tool approval & OAuth
+  cards, and theming now live directly in `stream_agents`: `AIChatView`, `AIConversationView`,
+  `ChatComposer`, `ChatComposerController`, `AISessionBuilder`, `AIMessage`, `AISource`,
+  `AIUIDocument`, `AIUIAction`, `AIToolApprovalCard`, `AIToolAuthorizationCard`,
+  `AIToolCallsPanel`, `AIToolCallView`, `AIShowToolCalls`, `AIMathView`, `AISourcesRow`,
+  `AISuggestionsView`, `AIStarter`, `AIStarterGrid`, `AIAudioNote`, `AIAudioNoteBubble`,
+  `AIErrorView`, `AIOfflineBanner`, `AITheme`, `AIVoiceTheme`, and `StreamAgentsTheme`.
+  `AgentTransport`, `aiConversation(session)`, and `AgentMessage` are removed in favor of
+  `AISessionController`'s direct Stream Chat channel sync.
+- **WebRTC / Voice split into `stream_agents_voice`**: `stream_agents` no longer depends on
+  `stream_video_flutter` or `stream_webrtc_flutter`. `VoiceSession`, `VideoClients` (`useVideo`),
+  `AIVoiceController`, `session.voice` (via `AISessionVoice`), `AIVoiceView`,
+  `AIVoiceIndicator`, `AIVoiceControls`, `AIVoiceBuilder`, `AIVoiceSnapshot`,
+  `AIVoiceGlowView`, `AIVoiceWaveView`, `AICameraPreview`, `AICaptionView`, and
+  `AIVoiceApprovalBanner` now live in `package:stream_agents_voice/stream_agents_voice.dart`,
+  which re-exports `stream_agents`. Text-only apps keep depending on `stream_agents` with zero
+  WebRTC native binaries; voice apps switch their dependency and import to `stream_agents_voice`.
+- `AISessionController.preview` no longer accepts a `voice:` parameter; pass
+  `AIVoiceController.preview(...)` directly to `AIVoiceView(voice: ...)` or access
+  `previewSession.voice` from `stream_agents_voice`.
 - `VoiceState` and `VoiceSession.state` are removed: `VoiceSession` has `call`, `isMuted`,
   `isCameraEnabled` and `failure`, each a `LiveValue` of its own. `voice.call` was the call and
   is now a `LiveValue`: read `voice.call.value`, and `voice.call.value != null` for `isJoined`.

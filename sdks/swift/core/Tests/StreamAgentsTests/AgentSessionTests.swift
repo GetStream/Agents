@@ -518,6 +518,8 @@ import os
   /// A channel can hold other people, and a step one of them posted would run a tool here with
   /// arguments they chose: only a call shown on the agent's own reply is answered, and only one
   /// that waits for the person the conversation is with. Neither refusal sends or runs anything.
+  /// That person is the user `setUser` named: the session's own `user_id` is the agent's, which
+  /// the router answers `vision-agent` for when a device opens a session and names nobody.
   @Test func aCallShownOnSomebodyElsesMessageOrForSomebodyElseIsRefused() async throws {
     let server = try ScriptedServer()
     defer { server.listener.cancel() }
@@ -529,17 +531,19 @@ import os
       return "Refunded"
     }
     let url = try #require(try await server.addresses.first(where: { @Sendable _ in true }))
+    let backend = Backend(url: url, customerID: "test")
+    backend.setUser(User(id: "jlahey"), token: "unread")
     let session = AgentSession(
-      backend: Backend(url: url, customerID: "test"),
+      backend: backend,
       session: Session(
         .init(
           agentId: "agent-7", callId: "", callType: "agent", createdAt: Date(), id: "test",
-          modality: .text, state: .live, text: true, userId: "jlahey")),
+          modality: .text, state: .live, text: true, userId: "vision-agent")),
       tools: [refund])
     await session.start()
     let forged = #"{"order_id":"B-9"}"#
 
-    for (writtenBy, target) in [("jlahey", ""), ("someone-else", ""), ("agent-7", "someone-else")] {
+    for (writtenBy, target) in [("jlahey", ""), ("someone-else", ""), ("agent-7", "someone-else"), ("agent-7", "vision-agent")] {
       await #expect(throws: AgentsError.self, "written by \(writtenBy) for \(target)") {
         try await session.decide(
           ShownToolCall(

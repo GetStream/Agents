@@ -147,14 +147,14 @@ func (s *ConnectorsSuite) TestAMovedPluginShowsItsSetupSteps() {
 	s.Nil(calcom.Setup)
 }
 
-// TestWhatsAppShowsItsFieldsLabelsAndSetupSteps (AI-2915): whatsapp.yaml revision 6 names its
+// TestWhatsAppShowsItsFieldsLabelsAndSetupSteps (AI-2915): whatsapp.yaml revision 7 names its
 // two inputs and its Meta app's two fields, and gives the six steps a person takes at Meta; its
 // channel is verified with the Meta app's App Secret and Meta checks the URL with the app id as
 // the Verify token. This suite's router has no ROUTER_PUBLIC_URL, so no events URL is shown.
 func (s *ConnectorsSuite) TestWhatsAppShowsItsFieldsLabelsAndSetupSteps() {
 	whatsapp := s.get("whatsapp")
 
-	s.Equal(6, whatsapp.Revision)
+	s.Equal(7, whatsapp.Revision)
 	s.Require().Len(whatsapp.Inputs, 2)
 	s.Equal("phone_number_id", whatsapp.Inputs[0].Name)
 	s.Equal("Phone number ID", whatsapp.Inputs[0].Label)
