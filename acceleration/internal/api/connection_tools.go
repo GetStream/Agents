@@ -499,6 +499,12 @@ func (s *Server) checkConnection(ctx context.Context, connection store.Connector
 	// What a custom connector's server says about its tools goes into the agent's instructions
 	// (session.instructionsPinned), so it is stored beside the tools and checked against its pin.
 	var said []store.ConnectorTool
+	// A connector whose sources send nothing with the credential, such as a channel's, is
+	// checked by the read it names, so a token the provider refuses is caught now rather than at
+	// the first reply.
+	if err := checkCredential(observed, &client, manifest); err != nil {
+		return s.afterRefusal(ctx, connection, credential, err, answered, exchange)
+	}
 	for _, kind := range sourceKinds(manifest) {
 		source, found := s.connectors.ToolSources[kind]
 		if !found {
@@ -514,21 +520,7 @@ func (s *Server) checkConnection(ctx context.Context, connection store.Connector
 			listed, err = source.Discover(observed, binding)
 		}
 		if err != nil {
-			if refusedStatic(s.connectors.Schemes, connection.AuthScheme, answered.status()) {
-				// validationAfter answers a fixed sentence with none of the provider's words, so this line keeps them.
-				s.logger.Warn("a validate's credential was refused by the provider", "connection", connection.ID,
-					"connector", connection.ConnectorID, "provider_status", answered.status(),
-					"provider_message", core.LoggedMessage(err, exchange.Redact),
-					"provider_body", core.LoggedBody(exchange.ErrorBody()))
-				// The 401 path's move (core.Transports invalidates a refused credential nothing
-				// renews), so the row and the validate say the same: replace the token or key.
-				// Invalidate leaves a connection whose credentials changed since Resolve alone.
-				moveErr := s.connectorResolver.Invalidate(ctx, ref, credential, core.Outcome{Kind: core.OutcomeInvalidGrant})
-				if moveErr != nil {
-					return nil, moveErr
-				}
-			}
-			return s.validationAfter(ctx, connection, err, answered)
+			return s.afterRefusal(ctx, connection, credential, err, answered, exchange)
 		}
 		specs = append(specs, listed...)
 		if says {
@@ -607,6 +599,56 @@ func (s *Server) checkConnection(ctx context.Context, connection store.Connector
 			strings.Join(changed, ", ") + "; approve them with POST /v1/agents/connections/{id}/tools/approve"
 	}
 	return &validationResponse{Body: validation}, nil
+}
+
+// afterRefusal is what a validate reports after a request it sent with credential failed with
+// err: a static credential the provider refused is moved to needs_reauthorization first.
+func (s *Server) afterRefusal(ctx context.Context, connection store.ConnectorConnection, credential core.AccessCredential,
+	err error, answered *lastAnswer, exchange *core.Exchange) (*validationResponse, error) {
+	if refusedStatic(s.connectors.Schemes, connection.AuthScheme, answered.status()) {
+		// validationAfter answers a fixed sentence with none of the provider's words, so this line keeps them.
+		s.logger.Warn("a validate's credential was refused by the provider", "connection", connection.ID,
+			"connector", connection.ConnectorID, "provider_status", answered.status(),
+			"provider_message", core.LoggedMessage(err, exchange.Redact),
+			"provider_body", core.LoggedBody(exchange.ErrorBody()))
+		// The 401 path's move (core.Transports invalidates a refused credential nothing
+		// renews), so the row and the validate say the same: replace the token or key.
+		// Invalidate leaves a connection whose credentials changed since Resolve alone.
+		ref := core.ConnectionRef{CustomerID: connection.CustomerID, ConnectionID: connection.ID}
+		moveErr := s.connectorResolver.Invalidate(ctx, ref, credential, core.Outcome{Kind: core.OutcomeInvalidGrant})
+		if moveErr != nil {
+			return nil, moveErr
+		}
+	}
+	return s.validationAfter(ctx, connection, err, answered)
+}
+
+// maxCheckedBytes is how much of the credential check's answer is read before the connection
+// is closed: the answer is not used, and draining a small one lets its connection be reused.
+const maxCheckedBytes = 64 << 10
+
+// checkCredential sends a GET to the manifest's credential_check endpoint with the connection's
+// client, when it names one, and fails unless the provider answers 2xx. The answer is not
+// read: whether the provider took the credential is all it says.
+func checkCredential(ctx context.Context, client *http.Client, manifest core.ResolvedManifest) error {
+	endpoint, found := manifest.Endpoints[core.CredentialCheck]
+	if !found {
+		return nil
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return stack.Wrap(err)
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return stack.Wrap(err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, maxCheckedBytes))
+	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+		return stack.Wrap(fmt.Errorf("the provider answered %d to the read that checks the credential", response.StatusCode))
+	}
+	return nil
 }
 
 // changedTools is the listed tools pinned at another schema digest than the one listed now, by

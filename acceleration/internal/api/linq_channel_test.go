@@ -239,9 +239,11 @@ func (s *LinqChannelSuite) TestAConnectionStillOnRevision2PassesNoPhotoOn() {
 	ctx := context.Background()
 	raw, err := fs.ReadFile(providers.FS, "linq.yaml")
 	s.Require().NoError(err)
-	revision2 := strings.NewReplacer("\nrevision: 3\n", "\nrevision: 2\n",
+	revision2 := strings.NewReplacer("\nrevision: 4\n", "\nrevision: 2\n", credentialCheckBlock(s.T(), string(raw)), "",
 		"    media:\n      url: $.data.parts[*].url\n      mime_type: $.data.parts[*].mime_type\n", "").Replace(string(raw))
 	s.Require().NotContains(revision2, "mime_type: $")
+	s.Require().NotContains(revision2, "\n  credential_check: ")
+	s.Require().Contains(revision2, "\nrevision: 2\n")
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(ctx, fstest.MapFS{"linq.yaml": {Data: []byte(revision2)}}))
 	// Its credentials are sealed for its revision, so that stays.
 	s.Require().NoError(s.store.ConnectorConnections.WithLocked(ctx, s.customerID(), s.connection.ID,

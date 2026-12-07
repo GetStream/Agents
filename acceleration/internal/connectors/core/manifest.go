@@ -66,9 +66,10 @@ type Manifest struct {
 	// environment.
 	Vars map[string]Var `yaml:"vars,omitempty" json:"vars,omitempty"`
 	// Endpoints are URL templates by role (authorize, token, revoke, issuer, api_base, mcp,
-	// resource). A placeholder is an input, a vars entry, or metadata.<name> for a captured
-	// value. resource is the RFC 8707 resource indicator an OAuth scheme sends when the
-	// manifest pins its endpoints and so discovers no RFC 9728 resource.
+	// resource, credential_check). A placeholder is an input, a vars entry, or metadata.<name>
+	// for a captured value. resource is the RFC 8707 resource indicator an OAuth scheme sends
+	// when the manifest pins its endpoints and so discovers no RFC 9728 resource.
+	// credential_check (CredentialCheck) is a read a validate sends with the credential.
 	Endpoints map[string]string `yaml:"endpoints,omitempty" json:"endpoints,omitempty"`
 	// Schemes are the registered scheme names a connection may use.
 	Schemes []string     `yaml:"schemes" json:"schemes"`
@@ -342,6 +343,12 @@ type ToolRule struct {
 
 // SourceKindMCP is the tool_sources[].kind of the mcp source.
 const SourceKindMCP = "mcp"
+
+// CredentialCheck is the endpoint role of a GET that a validate sends with the connection's
+// credential, for a connector whose sources send nothing with it (a channel). The provider
+// answers it 2xx only for a credential it takes, so a 4xx refuses a token or key as a tool
+// source's refusal does. It must only read: it is sent on every validate.
+const CredentialCheck = "credential_check"
 
 // MCPSource is the first mcp source of sources, or nil. The mcp source and a config save pick
 // the source whose tool rules leave a tool out through it, so they never pick different ones.

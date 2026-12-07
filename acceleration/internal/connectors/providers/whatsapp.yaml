@@ -25,6 +25,8 @@
 # Opened December 4, 2026:
 #   [permissions] https://developers.facebook.com/docs/permissions
 #   [errors]   https://developers.facebook.com/documentation/business-messaging/whatsapp/support/error-codes
+# Opened December 7, 2026:
+#   [profile]  https://developers.facebook.com/docs/whatsapp/cloud-api/reference/business-profiles
 id: whatsapp
 # A new revision for any change to what this file says; see AGENTS.md.
 # Revision 2 (AI-2133): a photo, a video and a document with a caption are read, with the
@@ -35,7 +37,9 @@ id: whatsapp
 # with the button's text as its text (AI-4589). There is no revision 4 of this file: another
 # branch had already stored a different revision 4 in the shared database, and the seeder refuses
 # a revision that is stored with other content.
-revision: 5
+# Revision 6 (AI-4837): a validate reads the number's business profile with the token
+# (endpoints.credential_check), so a token Meta refuses is caught before the first reply.
+revision: 6
 name: WhatsApp
 category: Communication
 description: Answer people on WhatsApp from the customer's own business number.
@@ -63,6 +67,14 @@ inputs:
     pattern: "[0-9]{1,32}"
     optional: true
 identity: [phone_number_id]
+endpoints:
+  # [profile]: «GET /<PHONE_NUMBER_ID>/whatsapp_business_profile», a read of the number's own
+  # profile. [permissions]: whatsapp_business_messaging, which every token that replies has,
+  # allows «Manage and get WhatsApp business profile information», so a token that can reply
+  # can read it. # unverified: that it answers 200 without the fields parameter (a template
+  # takes no query string), and that a phone_number_id the token cannot reach answers a 4xx,
+  # which a validate reads as a refused token.
+  credential_check: https://graph.facebook.com/v25.0/{phone_number_id}/whatsapp_business_profile
 client:
   # The customer's own Meta app is the provider app: its App Secret signs the webhooks
   # ([hooks]), so it is the signing secret. The record holds the app alone: no OAuth client.

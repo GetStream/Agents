@@ -144,8 +144,8 @@ func (s *WhatsAppSuite) tap(button any) []byte {
 // this rule without kind media and without media_lookup.
 func (s *WhatsAppSuite) TestABuildWithoutKindMediaReadsRevision3AsRevision2() {
 	// Revision 5 added the button kind, the last also entry; without it the channel block is
-	// revision 3's.
-	s.Require().Equal(5, s.manifest.Revision)
+	// revision 3's. Revision 6 changed no channel rule.
+	s.Require().Equal(6, s.manifest.Revision)
 	older := *s.manifest.Channel
 	last := older.Messages.Also[len(older.Messages.Also)-1]
 	s.Require().Equal(map[string]string{"$.entry[*].changes[*].value.messages[*].type": "button"}, last.Match)
@@ -248,9 +248,9 @@ func (s *WhatsAppSuite) TestTheEventsURLAnswersMetasHandshake() {
 
 // Revision 5 takes the WhatsApp Business Account's id beside the number, or no id at all. The
 // account id stays the number either way, so the bridge finds the same connection for an
-// event to that number.
+// event to that number. Revision 6 keeps both inputs as they were.
 func (s *WhatsAppSuite) TestRevision5TakesAWABAIDOrNone() {
-	s.Equal(5, s.manifest.Revision)
+	s.Equal(6, s.manifest.Revision)
 
 	without, err := s.manifest.Resolve("bearer", map[string]string{"phone_number_id": "200000000000001"}, nil)
 	s.Require().NoError(err)
