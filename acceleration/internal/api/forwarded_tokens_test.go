@@ -114,6 +114,13 @@ func (s *ForwardedTokensSuite) TestAHookTheGatewayVouchedForIsTakenWithoutTheApp
 	s.Equal(http.StatusOK, status)
 }
 
+func (s *ForwardedTokensSuite) TestAHookNobodyVouchedForIsRefused() {
+	status := s.send(s.router(auth.Proxy), http.MethodPost, "/v1/chat/hooks/stream/"+s.customer, s.hook(),
+		map[string]string{signatureHeader: "not-a-signature"})
+
+	s.Equal(http.StatusUnauthorized, status)
+}
+
 func (s *ForwardedTokensSuite) TestAHookVouchedForAnotherAppIsRefused() {
 	headers := map[string]string{auth.HookAppHeader: strconv.FormatInt(s.app+1, 10)}
 
