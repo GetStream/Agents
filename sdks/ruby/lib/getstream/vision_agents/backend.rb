@@ -154,10 +154,8 @@ module GetStream
 
       # The JWT sent in Authorization: Bearer <jwt> (HTTP) and Sec-WebSocket-Protocol (WS).
       def request_token(acting = "")
-        effective_user = acting.empty? ? @user_id : acting
         if @api_key.empty?
-          claims = { kind: "server", app_id: @customer_id }
-          claims[:user_id] = effective_user unless effective_user.empty?
+          claims = user_claims(acting).merge(app_id: @customer_id)
           claims[:team] = @team if @team
           claims[:usage_categories] = @usage_categories unless @usage_categories.empty?
           return Backend.unsigned(claims)
@@ -165,10 +163,19 @@ module GetStream
 
         return @token unless @token.empty?
 
-        claims = { kind: "server" }
-        claims[:user_id] = effective_user unless effective_user.empty?
-        sign(claims)
+        sign(user_claims(acting))
       end
+
+      # The kind and user a request is made as: the app acting for a user is a server naming the
+      # user, a backend built for a user is that user, and neither is the app. The router hands an
+      # end user's message to the app's dispatch worker and answers a server's with the model.
+      def user_claims(acting)
+        return { kind: "server", user_id: acting } unless acting.empty?
+        return { kind: "authenticated", user_id: @user_id } unless @user_id.empty?
+
+        { kind: "server" }
+      end
+      private :user_claims
 
       # The team, or ConfigurationError naming why the router would refuse it.
       def self.check_team(team)
