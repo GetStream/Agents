@@ -178,9 +178,11 @@ type candidate struct {
 	// ctx and cancel abandon Create itself, not only a stream that has already started. A
 	// revision that moved on while the HTTP request was still waiting for headers used to
 	// leave that round trip occupying the model, which is how a barge-in sat for seconds
-	// behind a decision nobody needed.
-	ctx    context.Context
-	cancel context.CancelFunc
+	// behind a decision nobody needed. deadline is applied once run() starts, so time spent
+	// waiting in the queue does not expire an overlap decision before it is evaluated.
+	ctx      context.Context
+	cancel   context.CancelFunc
+	deadline time.Duration
 }
 
 type flowAnswer struct {
@@ -260,8 +262,8 @@ func (f *flow) Decide(ctx context.Context, turn FlowTurn) error {
 		f.mu.Unlock()
 		return nil
 	}
-	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), deadline)
-	asked := &candidate{turn: turn, askedAt: time.Now(), ctx: cctx, cancel: cancel}
+	cctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	asked := &candidate{turn: turn, askedAt: time.Now(), ctx: cctx, cancel: cancel, deadline: deadline}
 
 	var dropped *candidate
 	switch f.state {
@@ -295,11 +297,14 @@ func (f *flow) run(asked *candidate) {
 	defer f.advance(asked)
 	defer asked.cancel()
 
-	if f.hearer != nil && f.runHearer(asked) {
+	rctx, rcancel := context.WithTimeout(asked.ctx, asked.deadline)
+	defer rcancel()
+
+	if f.hearer != nil && f.runHearer(rctx, asked) {
 		return
 	}
 	if f.judge != nil {
-		f.runJudge(asked)
+		f.runJudge(rctx, asked)
 		return
 	}
 
@@ -310,7 +315,7 @@ func (f *flow) run(asked *candidate) {
 	}
 	model := f.model
 	f.mu.Unlock()
-	stream, err := model.Create(asked.ctx, llm.ResponseParams{
+	stream, err := model.Create(rctx, llm.ResponseParams{
 		ID:           turn.ID,
 		Purpose:      "flow",
 		TurnID:       turn.ID,
@@ -327,7 +332,7 @@ func (f *flow) run(asked *candidate) {
 		if !f.claim(asked) {
 			return
 		}
-		if f.yieldExpiredOverlap(asked) {
+		if f.yieldExpiredOverlap(rctx, asked) {
 			return
 		}
 		f.logger.Error("flow controller failed", "provider", model.Provider(), "model", model.Model(), "error", err)
@@ -348,9 +353,9 @@ func (f *flow) run(asked *candidate) {
 		return
 	}
 
-	stopExpiry := context.AfterFunc(asked.ctx, func() { _ = stream.Close() })
+	stopExpiry := context.AfterFunc(rctx, func() { _ = stream.Close() })
 	defer stopExpiry()
-	f.consume(asked, stream, model)
+	f.consume(rctx, asked, stream, model)
 }
 
 // advance starts the newest queued turn, or marks the controller idle.
@@ -546,7 +551,7 @@ func (f *flow) setModel(model *llmrouter.Session) {
 }
 
 // consume waits for one decision and reports it.
-func (f *flow) consume(asked *candidate, stream *llm.Stream, primary *llmrouter.Session) {
+func (f *flow) consume(ctx context.Context, asked *candidate, stream *llm.Stream, primary *llmrouter.Session) {
 	candidateID := asked.turn.ID
 	response, err := llm.Collect(stream)
 	if !f.claim(asked) {
@@ -554,18 +559,18 @@ func (f *flow) consume(asked *candidate, stream *llm.Stream, primary *llmrouter.
 		return
 	}
 	took := millis(time.Since(asked.askedAt))
-	if f.yieldExpiredOverlap(asked) {
+	if f.yieldExpiredOverlap(ctx, asked) {
 		return
 	}
 	if err != nil {
 		if response.Status == llm.StatusCancelled {
-			if !errors.Is(asked.ctx.Err(), context.DeadlineExceeded) {
+			if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				return
 			}
 			// The deadline closed a stream that had started but sent no decision. Returning
 			// here left the caller's finished question with no ruling, so it was never
 			// answered: the ruling carries the timeout, as one for a Create that timed out does.
-			err = fmt.Errorf("harness: decide flow: %w", asked.ctx.Err())
+			err = fmt.Errorf("harness: decide flow: %w", ctx.Err())
 		}
 		// The failing stream may come from a hedge or a failover, another provider behind the session.
 		f.logger.Error("flow controller failed", "provider", cmp.Or(response.Provider, primary.Provider()),
@@ -612,8 +617,8 @@ func (f *flow) consume(asked *candidate, stream *llm.Stream, primary *llmrouter.
 
 // The caller has already claimed this candidate, so a superseded or closed
 // request cannot produce a late interruption here.
-func (f *flow) yieldExpiredOverlap(asked *candidate) bool {
-	if !asked.turn.Unfinished || !asked.turn.Speaking || !errors.Is(asked.ctx.Err(), context.DeadlineExceeded) {
+func (f *flow) yieldExpiredOverlap(ctx context.Context, asked *candidate) bool {
+	if !asked.turn.Unfinished || !asked.turn.Speaking || !errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return false
 	}
 	f.emitter.Send(Decided{

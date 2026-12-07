@@ -189,6 +189,24 @@ func (s *ChannelSuite) TestAReplyMayNameAnInput() {
 	s.Require().NoError(err)
 }
 
+func (s *ChannelSuite) TestAReplyURLCannotNameAnOptionalInput() {
+	_, err := ParseManifest(minimal("inputs:\n  - name: workspace\n    pattern: \"[a-z]+\"\n    optional: true\n" +
+		strings.Replace(baseChannel, "/messages", "/{workspace}/messages", 1)))
+	s.ErrorContains(err, "channel.reply.url: {workspace} is an optional input, and a connection made without it has no value here: remove optional or the placeholder")
+}
+
+func (s *ChannelSuite) TestAReplyBodyCannotNameAnOptionalInput() {
+	_, err := ParseManifest(minimal("inputs:\n  - name: workspace\n    pattern: \"[a-z]+\"\n    optional: true\n" +
+		strings.Replace(baseChannel, `      text: "{text}"`, `      text: "{text} {workspace}"`, 1)))
+	s.ErrorContains(err, "channel.reply.body.text: {workspace} is an optional input, and a connection made without it has no value here: remove optional or the placeholder")
+}
+
+func (s *ChannelSuite) TestAReplyBodyMayNameARequiredInput() {
+	_, err := ParseManifest(minimal("inputs:\n  - name: workspace\n    pattern: \"[a-z]+\"\n" +
+		strings.Replace(baseChannel, `      text: "{text}"`, `      text: "{text} {workspace}"`, 1)))
+	s.NoError(err)
+}
+
 func (s *ChannelSuite) TestTheReplyTextIsNotInTheURL() {
 	err := s.variant("/messages", "/{text}")
 	s.ErrorContains(err, "channel.reply.url: {text} goes in the body, not the URL")
@@ -639,6 +657,29 @@ func (s *ChannelSuite) TestAlsoReadsAnotherKindByItsOwnText() {
 	}
 }
 
+// A message skipped only for its kind, such as a voice note or a photo with no caption, is in
+// Unread with who wrote it and where, since the bridge moves the reply window on it. Defects
+// caught: such a message lost, so the window stays closed; one with no author, one skip_if_present
+// leaves out, or one whose author cannot be read counted as the person writing; and an author
+// that cannot be read failing the delivery.
+func (s *ChannelSuite) TestAMessageSkippedForItsKindIsUnreadWithWhoWroteIt() {
+	m, err := ParseManifest(minimal(strings.Replace(baseChannel, "text: $.text", captioned+"\n    skip_if_present:\n      - $.echo", 1)))
+	s.Require().NoError(err)
+	person := InboundMessage{ConnectorID: m.ID, ThreadKey: "c", AuthorID: "u", ProviderMessageID: "1"}
+	for message, unread := range map[string][]InboundMessage{
+		`"from":"u","type":"audio","audio":{"id":"9"}`:            {person},
+		`"from":"u","type":"image","image":{"id":"9"}`:            {person},
+		`"from":"u","type":"text","text":"hi"`:                    nil,
+		`"type":"audio"`:                                          nil,
+		`"from":"u","type":"audio","echo":true`:                   nil,
+		`"from":{"number":"u"},"type":"audio","audio":{"id":"9"}`: nil,
+	} {
+		read, err := m.Channel.Read(m.ID, []byte(`{"chat":"c","id":"1",`+message+`}`))
+		s.Require().NoError(err, message)
+		s.Equal(unread, read.Unread, message)
+	}
+}
+
 // The first also entry whose match a message has reads it; one after it is not tried, even
 // when the first finds no text.
 func (s *ChannelSuite) TestTheFirstAlsoEntryThatMatchesReadsTheMessage() {
@@ -737,6 +778,33 @@ func (s *ChannelSuite) TestAlsoIsCheckedWhenTheManifestIsParsed() {
 	s.ErrorContains(err, `channel.messages.also[0].text: "$.other[*].image.caption"`, "a text outside the message each binds")
 	_, err = ParseManifest(minimal(in("$.messages[*].image.caption")))
 	s.NoError(err)
+}
+
+// A kind that requires an input is read on every connection, and says which input it requires,
+// so only a connection with a value for it takes the message; a text message, read by match,
+// requires none. A requires that names no input of the manifest is refused when it is parsed.
+// Defect caught: a tap on a template's button taken on a line that sends no templates.
+func (s *ChannelSuite) TestAnAlsoKindThatRequiresAnInputIsTakenOnlyByAConnectionWithIt() {
+	inputs := "inputs:\n  - name: account\n    pattern: \"[0-9]+\"\n    optional: true\n"
+	m, err := ParseManifest(minimal(inputs + strings.Replace(baseChannel, "text: $.text", captioned+"\n        requires: account", 1)))
+	s.Require().NoError(err)
+
+	read, err := m.Channel.Read(m.ID, []byte(`{"chat":"c","from":"u","id":"1","type":"image","image":{"caption":"Is this chipped?"}}`))
+	s.Require().NoError(err)
+	s.Require().Len(read.Messages, 1)
+	photo := read.Messages[0]
+	s.Equal("Is this chipped?", photo.Text)
+	s.True(photo.TakenBy(map[string]string{"account": "1"}))
+	s.False(photo.TakenBy(map[string]string{}))
+	s.False(photo.TakenBy(map[string]string{"account": ""}))
+
+	read, err = m.Channel.Read(m.ID, []byte(`{"chat":"c","from":"u","id":"2","type":"text","text":"hi"}`))
+	s.Require().NoError(err)
+	s.Require().Len(read.Messages, 1)
+	s.True(read.Messages[0].TakenBy(map[string]string{}))
+
+	_, err = ParseManifest(minimal(inputs + strings.Replace(baseChannel, "text: $.text", captioned+"\n        requires: other", 1)))
+	s.ErrorContains(err, `channel.messages.also[0].requires: "other" is not one of the manifest's inputs`)
 }
 
 func (s *ChannelSuite) TestABlockWithOnlyAlsoIsNotZero() {

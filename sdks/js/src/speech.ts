@@ -1,4 +1,5 @@
 import { reportListenerError } from "./errors/index.js";
+import { agentsLoggerSystem } from "./logger.js";
 import { messageField } from "./message-field.js";
 import { flag, number, text, type Frame } from "./socket.js";
 
@@ -15,6 +16,8 @@ export const DEFAULT_CHARS_PER_MS = 0.015;
  * text as it is.
  */
 export const SPEECH_GRACE_MS = 5_000;
+
+const logger = agentsLoggerSystem.getLogger("agents:session");
 
 /** How many turns are remembered. A page reveals the last few replies, not the whole call. */
 const KEPT_TURNS = 20;
@@ -673,7 +676,7 @@ export class Speech {
       } catch (cause) {
         // The session's socket is read on this call, and one listener's mistake must not
         // stop it. Reported the way a DOM event listener's is, without the others missing out.
-        reportListenerError(cause);
+        reportListenerError(cause, logger, "speech changes");
       }
     }
   }

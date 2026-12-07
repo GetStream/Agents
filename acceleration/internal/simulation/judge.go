@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
 )
@@ -90,8 +91,9 @@ func rule(
 	read, err := parseVerdict(response.OutputText)
 	// An answer the cap cut off reads as broken JSON, which hides what broke it.
 	if err != nil && response.Status == llm.StatusIncomplete {
-		return verdict{}, &told{fmt.Sprintf("simulation: the ruling stopped early (%s) after %d output tokens, %d of them thinking",
-			response.IncompleteReason, response.Usage.OutputTokens, response.Usage.OutputTokensDetails.ReasoningTokens)}
+		return verdict{}, &told{reason: fmt.Sprintf("simulation: the ruling stopped early (%s) after %d output tokens, %d of them thinking",
+			response.IncompleteReason, response.Usage.OutputTokens, response.Usage.OutputTokensDetails.ReasoningTokens),
+			code: errcode.ModelFailed}
 	}
 	return read, err
 }
@@ -136,7 +138,7 @@ func parseVerdict(answer string) (verdict, error) {
 		return verdict{}, fmt.Errorf("simulation: decode the ruling: %w", err)
 	}
 	if strings.TrimSpace(ruled.Reason) == "" {
-		return verdict{}, &told{"simulation: the judge ruled without saying why"}
+		return verdict{}, &told{reason: "simulation: the judge ruled without saying why", code: errcode.ModelFailed}
 	}
 	return ruled, nil
 }

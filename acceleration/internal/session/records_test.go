@@ -16,6 +16,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
@@ -35,9 +36,10 @@ type heldRecorder struct {
 }
 
 type finishedTurn struct {
-	id      string
-	status  string
-	failure string
+	id          string
+	status      string
+	failure     string
+	failureCode string
 }
 
 func (r *heldRecorder) Responding(row store.AgentResponse) {
@@ -46,10 +48,10 @@ func (r *heldRecorder) Responding(row store.AgentResponse) {
 	r.responses = append(r.responses, row)
 }
 
-func (r *heldRecorder) Responded(_, id, status, failure string, _ time.Time) {
+func (r *heldRecorder) Responded(_, id, status, failure, failureCode string, _ time.Time) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.finished = append(r.finished, finishedTurn{id: id, status: status, failure: failure})
+	r.finished = append(r.finished, finishedTurn{id: id, status: status, failure: failure, failureCode: failureCode})
 }
 
 func (r *heldRecorder) Item(item store.AgentResponseItem) {
@@ -356,8 +358,48 @@ func (s *RecordSuite) TestAFailedTurnKeepsWhichPartFailedAndNothingOfTheCause() 
 	s.Require().Len(s.held.finished, 1)
 	s.Equal(store.ResponseFailed, s.held.finished[0].status)
 	s.Equal("llm failed", s.held.finished[0].failure)
+	s.Equal(errcode.InternalError, s.held.finished[0].failureCode)
 	s.Equal([]string{store.ItemSaid, store.ItemError}, s.held.kinds())
 	s.Equal("llm failed", s.held.items[1].Text)
+}
+
+// Defect: the session stored a turn whose model failed with a code different from the code of
+// its error frame. A client then read two answers for one failure.
+func (s *RecordSuite) TestATurnWhoseModelFailedKeepsModelFailed() {
+	s.took(
+		agent.Responding{TurnID: "turn-1", Prompt: "Hello"},
+		agent.Error{Context: "llm", Err: &llm.ProviderFailure{Err: errors.New("openai: http 503"), Transient: true}},
+		agent.Responding{TurnID: "turn-2", Prompt: "Hello again"},
+		agent.Error{Context: "llm", Err: fmt.Errorf("llm: %w", context.DeadlineExceeded)},
+	)
+
+	s.Require().Len(s.held.finished, 2)
+	s.Equal(errcode.ModelFailed, s.held.finished[0].failureCode, "the vendor failed")
+	s.Equal(errcode.ModelFailed, s.held.finished[1].failureCode, "time ran out")
+}
+
+// Defect: the session stored a turn refused for a mistake of the caller as a failure of the
+// router. Its error frame has invalid_request.
+func (s *RecordSuite) TestATurnRefusedForTheCallersMistakeKeepsInvalidRequest() {
+	s.took(
+		agent.Responding{TurnID: "turn-1", Prompt: "Hello"},
+		agent.Error{Context: "llm", Err: routing.Refused(errors.New("routing: down/news does not take category"))},
+	)
+
+	s.Require().Len(s.held.finished, 1)
+	s.Equal(errcode.InvalidRequest, s.held.finished[0].failureCode)
+}
+
+// Defect: the session stored a turn that stopped for no credit as a failed model. The client
+// then did not know that it must top up.
+func (s *RecordSuite) TestATurnStoppedForMoneyKeepsTheMoneyCode() {
+	s.took(
+		agent.Responding{TurnID: "turn-1", Prompt: "Hello"},
+		agent.Error{Context: "llm", Err: fmt.Errorf("llm: %w", policy.Refusal(errcode.InsufficientCredits, false))},
+	)
+
+	s.Require().Len(s.held.finished, 1)
+	s.Equal(errcode.InsufficientCredits, s.held.finished[0].failureCode)
 }
 
 func (s *RecordSuite) TestARefusedTurnKeepsWhatTheScreenRefusedItFor() {
@@ -368,6 +410,7 @@ func (s *RecordSuite) TestARefusedTurnKeepsWhatTheScreenRefusedItFor() {
 
 	s.Require().Len(s.held.finished, 1)
 	s.Equal(policy.ErrPromptInjection.Error(), s.held.finished[0].failure)
+	s.Equal(errcode.PromptInjection, s.held.finished[0].failureCode)
 }
 
 func (s *RecordSuite) TestARefusedTurnTheScreenCouldNotCheckIsNotRecordedAsAnInjection() {
@@ -379,6 +422,7 @@ func (s *RecordSuite) TestARefusedTurnTheScreenCouldNotCheckIsNotRecordedAsAnInj
 	s.Require().Len(s.held.finished, 1)
 	s.Equal(store.ResponseRefused, s.held.finished[0].status)
 	s.Equal(policy.ErrScreenUnchecked.Error(), s.held.finished[0].failure)
+	s.Equal(errcode.PromptInjectionUnchecked, s.held.finished[0].failureCode)
 	s.Equal([]string{store.ItemSaid, store.ItemError}, s.held.kinds())
 	s.Equal(policy.ErrScreenUnchecked.Error(), s.held.items[1].Text)
 }

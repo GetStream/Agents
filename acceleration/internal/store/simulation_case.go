@@ -49,6 +49,7 @@ type SimulationCase struct {
 	// Ended is why the conversation stopped.
 	Ended      string     `bun:"ended,notnull"`
 	Error      string     `bun:"error,nullzero"`
+	ErrorCode  string     `bun:"error_code,nullzero"`
 	StartedAt  time.Time  `bun:"started_at,notnull"`
 	FinishedAt *time.Time `bun:"finished_at"`
 }
@@ -125,7 +126,7 @@ func (r *SimulationCases) Finish(ctx context.Context, kase SimulationCase) error
 
 	_, err := r.store.global.NewUpdate().Model(&kase).
 		Column("state", "call_id", "transcript", "turns", "passed", "verdict", "score",
-			"ended", "error", "finished_at").
+			"ended", "error", "error_code", "finished_at").
 		Where("id = ?", kase.ID).
 		Exec(ctx)
 	if err != nil {

@@ -507,7 +507,7 @@ func (s *Server) answeringNode(ctx context.Context, origin hookOrigin, event mes
 		customer, _ := owner.(string)
 		return customer, nodes[customer], nil
 	}
-	owner, known, err := s.storedOwnerOf(ctx, origin, event)
+	owner, known, err := s.resolveStoredOwner(ctx, origin, event)
 	if err != nil {
 		return "", "", err
 	}

@@ -22,6 +22,7 @@ import {
   type ToolDecision,
 } from "../src/index.js";
 import { messageField } from "../src/message-field.js";
+import { captureLogs, quiet } from "./logs.js";
 import { TestRouter } from "./router.js";
 import { until } from "./stream-chat.js";
 
@@ -36,6 +37,8 @@ class FakeSession {
   interrupts = 0;
   failCreate: Error | undefined;
   failChat: Error | undefined;
+  /** What `delete` fails with, if anything. */
+  failDelete: Error | undefined;
   readonly asked: { text: string; options: CreateResponseOptions }[] = [];
   readonly decided: { id: string; answer: ToolDecision }[] = [];
   /** Whether the agent is on the call by this client's doing, as a real session's voice says. */
@@ -114,6 +117,7 @@ class FakeSession {
   }
   async delete() {
     this.deleted += 1;
+    if (this.failDelete) throw this.failDelete;
   }
 }
 
@@ -410,6 +414,32 @@ describe("AgentChat", () => {
 
     assert.equal(sessions[0]?.deleted, 1);
     assert.equal(sessions[0]?.closed, 0);
+  });
+
+  it("logs a session it could not delete on close, without throwing, and nothing of one already gone", async () => {
+    const logged = captureLogs();
+    try {
+      for (const status of [503, 404]) {
+        const { open, sessions } = opener(new ChannelV9());
+        const chat = new AgentChat<Message>({ open });
+        await chat.prepare();
+        const session = sessions[0];
+        assert.ok(session);
+        session.failDelete = new RouterError(status, "DELETE /v1/agents/sessions/{id}", "the router at https://router.internal said no", {
+          requestId: `req_${status}`,
+        });
+
+        await chat.close();
+        assert.equal(session.deleted, 1);
+      }
+
+      assert.deepEqual(
+        logged.map(({ level, message }) => `${level} ${message}`),
+        ["warn [agents:session](new-1): the session was let go of, but the router could not be told to stop it (HTTP 503, request req_503)"],
+      );
+    } finally {
+      quiet();
+    }
   });
 
   it("lets go of a kept session that was asked something or carried on, which goes on for the person's other devices", async () => {

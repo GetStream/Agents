@@ -5,6 +5,8 @@ package store
 import (
 	"fmt"
 	"time"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 )
 
 // branchAnswered starts a finished response of session "one" on into, after parent and answering
@@ -14,7 +16,25 @@ func (s *StoreSuite) branchAnswered(into *Store, id, parent, question string, at
 		ID: id, SessionID: "one", CustomerID: "app", Said: id, CreatedAt: at,
 		ParentResponseID: parent, QuestionResponseID: question,
 	}))
-	s.Require().NoError(into.Responses.Finish(s.ctx, "app", id, ResponseCompleted, "", at.Add(time.Second)))
+	s.Require().NoError(into.Responses.Finish(s.ctx, "app", id, ResponseCompleted, "", "", at.Add(time.Second)))
+}
+
+// Defect: the store stored the error of a failed turn without its code. A client then had only
+// the text to identify the failure.
+func (s *StoreSuite) TestAFinishedResponseKeepsItsFailureCode() {
+	s.opened("one", "app", s.base, nil)
+	s.Require().NoError(s.store.Responses.Insert(s.ctx, &AgentResponse{ID: "failed", SessionID: "one", CustomerID: "app"}))
+	s.Require().NoError(s.store.Responses.Insert(s.ctx, &AgentResponse{ID: "answered", SessionID: "one", CustomerID: "app"}))
+
+	s.Require().NoError(s.store.Responses.Finish(s.ctx, "app", "failed", ResponseFailed, "llm failed", errcode.ModelFailed, time.Now()))
+	s.Require().NoError(s.store.Responses.Finish(s.ctx, "app", "answered", ResponseCompleted, "", "", time.Now()))
+
+	failed, err := s.store.Responses.Get(s.ctx, "app", "one", "failed")
+	s.Require().NoError(err)
+	s.Equal(errcode.ModelFailed, failed.ErrorCode)
+	answered, err := s.store.Responses.Get(s.ctx, "app", "one", "answered")
+	s.Require().NoError(err)
+	s.Empty(answered.ErrorCode)
 }
 
 // conversation is the ids of session "one"'s responses still in its conversation, oldest first.
@@ -260,7 +280,7 @@ func (s *StoreSuite) TestResponseQueryBudgets() {
 	s.withinQueryBudgets([]queryBudget{
 		{"Insert", 1, 0, func() error { return s.store.Responses.Insert(s.ctx, retry) }},
 		{"Finish", 2, 0, func() error {
-			return s.store.Responses.Finish(s.ctx, retry.CustomerID, retry.ID, ResponseCompleted, "", at.Add(time.Hour))
+			return s.store.Responses.Finish(s.ctx, retry.CustomerID, retry.ID, ResponseCompleted, "", "", at.Add(time.Hour))
 		}},
 		{"Select", 1, 0, func() error {
 			listed, err := s.store.Responses.Select(s.ctx, "app", "conversed", ResponseFilter{Limit: 10})
@@ -277,7 +297,7 @@ func (s *StoreSuite) TestResponseQueryBudgets() {
 			_, err := s.store.Responses.Replies(s.ctx, "app", "conversation", []string{"turn-1"}, nil)
 			return err
 		}},
-		{"Opening", 1, 0, func() error { _, err := s.store.Responses.Opening(s.ctx, "app", "conversation"); return err }},
+		{"Opening", 1, 0, func() error { _, err := s.store.Responses.Opening(s.ctx, "app", "conversation", nil); return err }},
 		{"Siblings", 2, 0, func() error {
 			_, err := s.store.Responses.Siblings(s.ctx, "app", "conversed", retry.ID, SiblingsOfReply)
 			return err
@@ -324,7 +344,7 @@ func (s *StoreSuite) TestAnotherCustomersWriteToAResponseIdChangesNothing() {
 			return s.store.Responses.Insert(s.ctx, &AgentResponse{ID: "one", SessionID: "theirs", CustomerID: "somebody-else", Said: "not app's"})
 		}, ErrIDTaken},
 		{"Finish", func() error {
-			return s.store.Responses.Finish(s.ctx, "somebody-else", "one", ResponseFailed, "not app's", s.base.Add(time.Hour))
+			return s.store.Responses.Finish(s.ctx, "somebody-else", "one", ResponseFailed, "not app's", "", s.base.Add(time.Hour))
 		}, nil},
 	}
 	for _, c := range writes {
@@ -357,7 +377,7 @@ func (s *StoreSuite) TestAnotherCustomersFinishedTurnDoesNotMoveASessionsClock()
 	// The foreign key is the session id alone, so another customer's turn can name it.
 	s.Require().NoError(s.store.Responses.Insert(s.ctx, &AgentResponse{ID: "theirs", SessionID: "one", CustomerID: "somebody-else", CreatedAt: s.base}))
 
-	s.Require().NoError(s.store.Responses.Finish(s.ctx, "somebody-else", "theirs", ResponseCompleted, "", s.base.Add(time.Hour)))
+	s.Require().NoError(s.store.Responses.Finish(s.ctx, "somebody-else", "theirs", ResponseCompleted, "", "", s.base.Add(time.Hour)))
 
 	after, err := s.store.Sessions.Get(s.ctx, "app", "one")
 	s.Require().NoError(err)
@@ -371,7 +391,7 @@ func (s *StoreSuite) TestAnotherCustomersFinishOfAnAppsResponseDoesNotMoveItsSes
 	before, err := s.store.Sessions.Get(s.ctx, "app", "one")
 	s.Require().NoError(err)
 
-	s.Require().NoError(s.store.Responses.Finish(s.ctx, "somebody-else", "mine", ResponseCompleted, "", s.base.Add(time.Hour)))
+	s.Require().NoError(s.store.Responses.Finish(s.ctx, "somebody-else", "mine", ResponseCompleted, "", "", s.base.Add(time.Hour)))
 
 	after, err := s.store.Sessions.Get(s.ctx, "app", "one")
 	s.Require().NoError(err)
@@ -414,12 +434,12 @@ func (s *StoreSuite) TestAnOwnerScopedWriteWithoutACustomerIsRefused() {
 		"Sessions.SawVideo":       func() error { return s.store.Sessions.SawVideo(s.ctx, "", "one") },
 		"Sessions.Voiced":         func() error { return s.store.Sessions.Voiced(s.ctx, "", "one") },
 		"Responses.Finish": func() error {
-			return s.store.Responses.Finish(s.ctx, "", "one", ResponseCompleted, "", at)
+			return s.store.Responses.Finish(s.ctx, "", "one", ResponseCompleted, "", "", at)
 		},
 		"Calls.Finish":       func() error { return s.store.Calls.Finish(s.ctx, "", "one", at) },
 		"Calls.ChangeModels": func() error { return s.store.Calls.ChangeModels(s.ctx, &Call{ID: "one", LLM: "openai/gpt-5"}) },
 		"Recordings.Finish": func() error {
-			return s.store.Recordings.Finish(s.ctx, "", "one", "deepgram", "nova-3", nil, "")
+			return s.store.Recordings.Finish(s.ctx, "", "one", "deepgram", "nova-3", nil, "", "")
 		},
 		"ScheduledTaskRuns.FinishManual": func() error {
 			return s.store.ScheduledTaskRuns.FinishManual(s.ctx, "", "one", "delivered", "", "", "")

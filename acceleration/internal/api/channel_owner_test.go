@@ -201,14 +201,18 @@ func (s *SlackChannelSuite) TestAThirdAgentIsRefusedNamingTheOldestOfTwoThatShar
 func (s *LinqChannelSuite) TestAReplyAfterAStopOnALineTwoAgentsSharedIsNotSent() {
 	s.sharedAsBefore()
 	chat, person := s.utils.uuid(), "+12025550198"
+	handOver := s.holdHandOffs()
 	s.deliver(s.received(chat, s.line, person, "Hi"), time.Now())
 	channel := s.threadChannel(chat)
 	s.written(channel, 1)
+	write := s.replyHeld(channel, handOver)
 	s.deliver(s.received(chat, s.line, person, "STOP"), time.Now())
 	s.took(1)
+	write()
 
 	s.Require().Equal(http.StatusOK, s.streamDelivers(channel, 0))
 
+	s.answeredAfter(channel, 0)
 	s.Never(func() bool { return len(s.linq.sent()) > 1 }, dropped, 20*time.Millisecond)
 	s.Equal(telnyxStopped, s.linq.sent()[0].text)
 }

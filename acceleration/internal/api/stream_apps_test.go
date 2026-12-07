@@ -9,12 +9,12 @@ import (
 	"testing"
 	"time"
 
-	getstream "github.com/GetStream/getstream-go/v5"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation/chattest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	getstream "github.com/GetStream/getstream-go/v5"
 )
 
 // StreamAppsSuite gives the suite's customer a Stream app of its own and checks that what

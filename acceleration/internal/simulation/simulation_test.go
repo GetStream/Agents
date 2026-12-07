@@ -11,9 +11,11 @@ import (
 
 	"github.com/stretchr/testify/suite"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/llmtest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -465,10 +467,59 @@ func (s *SimulationSuite) TestACaseThatErroredKeepsNothingOfAVendorsAnswer() {
 
 	s.Equal(store.SimulationErrored, kase.State)
 	s.Equal("simulation: could not get a ruling", kase.Error)
+	s.Equal(errcode.InternalError, kase.ErrorCode)
 
 	silent := runner.errored(store.SimulationCase{ID: "case-2"}, "finish the conversation", fmt.Errorf("%w: %w", errNoAnswer, vendor))
 	s.Equal("simulation: the agent did not answer", silent.Error,
 		"the agent's turn failed with the vendor's answer, which stays in the log")
+	s.Equal(errcode.ModelFailed, silent.ErrorCode, "the agent gave no answer, and a run without an answer has the same code")
+}
+
+// Defect: the runner stored a case that stopped for no credit as a failure of the router. The
+// customer then did not know that it must top up.
+func (s *SimulationSuite) TestACaseStoppedForMoneyKeepsTheMoneyCode() {
+	runner := &Runner{logger: slog.New(slog.DiscardHandler)}
+
+	kase := runner.errored(store.SimulationCase{ID: "case-1"}, "start the caller",
+		fmt.Errorf("simulation: %w", policy.Refusal(errcode.InsufficientCredits, false)))
+
+	s.Equal("simulation: could not start the caller", kase.Error)
+	s.Equal(errcode.InsufficientCredits, kase.ErrorCode)
+}
+
+// Defect: the runner stored an agent whose turn stopped for no credit with a text different from
+// an agent that did not answer. Or the runner stored it with model_failed.
+func (s *SimulationSuite) TestAnAgentThatDidNotAnswerForMoneySaysSoWithTheMoneyCode() {
+	runner := &Runner{logger: slog.New(slog.DiscardHandler)}
+
+	kase := runner.errored(store.SimulationCase{ID: "case-1"}, "finish the conversation",
+		fmt.Errorf("%w: %w", errNoAnswer, policy.Refusal(errcode.InsufficientCredits, false)))
+
+	s.Equal("simulation: the agent did not answer", kase.Error)
+	s.Equal(errcode.InsufficientCredits, kase.ErrorCode)
+}
+
+// Defect: a case whose judge or agent model failed is stored as a failure of the router.
+func (s *SimulationSuite) TestACaseWhoseModelFailedIsModelFailed() {
+	runner := &Runner{logger: slog.New(slog.DiscardHandler)}
+	failed := &llm.ProviderFailure{Err: errors.New(`openai: http 503: {"error":"upstream 10.0.3.7:443 reset"}`), Transient: true}
+
+	kase := runner.errored(store.SimulationCase{ID: "case-1"}, "get a ruling", fmt.Errorf("simulation: judge: %w", failed))
+
+	s.Equal("simulation: could not get a ruling", kase.Error)
+	s.Equal(errcode.ModelFailed, kase.ErrorCode)
+}
+
+// Defect: a case whose request routing refused is stored as a failure of the router, so the
+// customer does not know that the agent config must change.
+func (s *SimulationSuite) TestACaseThatRoutingRefusedIsInvalidRequest() {
+	runner := &Runner{logger: slog.New(slog.DiscardHandler)}
+
+	kase := runner.errored(store.SimulationCase{ID: "case-1"}, "start the caller",
+		fmt.Errorf("simulation: %w", routing.Refused(errors.New("routing: down/news does not take category"))))
+
+	s.Equal("simulation: could not start the caller", kase.Error)
+	s.Equal(errcode.InvalidRequest, kase.ErrorCode)
 }
 
 func (s *SimulationSuite) TestACaseThatErroredForAReasonOfOursSaysIt() {

@@ -2,7 +2,51 @@
 
 package store
 
-import "time"
+import (
+	"time"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
+)
+
+// Defect: the store stored the error of a failed file without its code. Or the file still had
+// the code after a new read of it started and finished.
+func (s *StoreSuite) TestAFailedDocumentKeepsItsCodeAndAReadThatFinishesClearsIt() {
+	document := KnowledgeDocument{CustomerID: "acme-app", Namespace: "docs", Source: "faq.pdf", ObjectKey: "one"}
+	s.Require().NoError(s.store.KnowledgeDocuments.Pend(s.ctx, &document))
+
+	failed, err := s.store.KnowledgeDocuments.Fail(s.ctx, "acme-app", document.ID, "one",
+		"The file is protected with a password.", errcode.DocumentUnreadable, false)
+	s.Require().NoError(err)
+	s.True(failed)
+	read, err := s.store.KnowledgeDocuments.Get(s.ctx, "acme-app", document.ID)
+	s.Require().NoError(err)
+	s.Equal(errcode.DocumentUnreadable, read.ErrorCode)
+
+	covered, err := s.store.KnowledgeDocuments.Cover(s.ctx, "acme-app", document.ID, "one", 2)
+	s.Require().NoError(err)
+	s.True(covered)
+	read, err = s.store.KnowledgeDocuments.Get(s.ctx, "acme-app", document.ID)
+	s.Require().NoError(err)
+	s.Empty(read.ErrorCode, "the read begins again")
+	finished, err := s.store.KnowledgeDocuments.Finish(s.ctx, &KnowledgeDocument{ID: document.ID, CustomerID: "acme-app", Passages: 2}, "one")
+	s.Require().NoError(err)
+	s.True(finished)
+	read, err = s.store.KnowledgeDocuments.Get(s.ctx, "acme-app", document.ID)
+	s.Require().NoError(err)
+	s.Empty(read.ErrorCode)
+}
+
+// Defect: the store recorded a removal that did not finish without a code.
+func (s *StoreSuite) TestADocumentWhoseRemovalDidNotFinishHasInternalError() {
+	document := s.knowledgeDocument("acme-app", "docs", "faq.md")
+
+	_, _, err := s.store.KnowledgeDocuments.Take(s.ctx, "acme-app", document.ID)
+	s.Require().NoError(err)
+
+	taken, err := s.store.KnowledgeDocuments.Get(s.ctx, "acme-app", document.ID)
+	s.Require().NoError(err)
+	s.Equal(errcode.InternalError, taken.ErrorCode)
+}
 
 // knowledgeDocument records text posted to a customer's knowledge base.
 func (s *StoreSuite) knowledgeDocument(customerID, namespace, source string) KnowledgeDocument {
@@ -92,7 +136,7 @@ func (s *StoreSuite) TestAFileReadOvertakenByANewerUploadLeavesTheRowAlone() {
 	covered, err := s.store.KnowledgeDocuments.Cover(s.ctx, "acme-app", first.ID, "one", 9)
 	s.Require().NoError(err)
 	s.False(covered)
-	failed, err := s.store.KnowledgeDocuments.Fail(s.ctx, "acme-app", first.ID, "one", "unreadable", true)
+	failed, err := s.store.KnowledgeDocuments.Fail(s.ctx, "acme-app", first.ID, "one", "unreadable", errcode.DocumentUnreadable, true)
 	s.Require().NoError(err)
 	s.False(failed)
 	finished, err := s.store.KnowledgeDocuments.Finish(s.ctx, &KnowledgeDocument{ID: first.ID, CustomerID: "acme-app", Passages: 4}, "two")
@@ -188,9 +232,9 @@ func (s *StoreSuite) TestDeletingAKnowledgeBaseLeavesTheDocumentsItNoLongerHolds
 	s.True(left)
 	kept, err := s.store.KnowledgeDocuments.Select(s.ctx, "acme-app", KnowledgeDocumentFilter{Namespace: "docs"})
 	s.Require().NoError(err)
-	states, errs := map[string]string{}, map[string]string{}
+	states, errs, codes := map[string]string{}, map[string]string{}, map[string]string{}
 	for _, document := range kept {
-		states[document.Source], errs[document.Source] = document.State, document.Error
+		states[document.Source], errs[document.Source], codes[document.Source] = document.State, document.Error, document.ErrorCode
 	}
 	s.Equal(map[string]string{"posted.md": "failed", "uploaded.md": "pending", "read.md": "failed", "posting.md": "pending",
 		"later.md": "failed", "failing.md": "failed", "waiting.md": "failed"}, states)
@@ -206,6 +250,11 @@ func (s *StoreSuite) TestDeletingAKnowledgeBaseLeavesTheDocumentsItNoLongerHolds
 		"waiting.md":  "Its removal did not finish. Delete it again.",
 		"uploaded.md": "The file could not be read yet, and is tried again.", "posting.md": "",
 	}, errs)
+	s.Equal(map[string]string{
+		"posted.md": errcode.InternalError, "read.md": errcode.InternalError, "later.md": errcode.InternalError,
+		"failing.md": errcode.InternalError, "waiting.md": errcode.InternalError,
+		"uploaded.md": errcode.Unavailable, "posting.md": "",
+	}, codes)
 	finished, err := s.store.KnowledgeDocuments.Finish(s.ctx, &posting, posting.ObjectKey)
 	s.Require().NoError(err)
 	s.False(finished, "its passages may have gone, so it is written again")
@@ -350,6 +399,7 @@ func (s *StoreSuite) TestOnlyADocumentMadeSinceAReadsWasRemovedIsFailedByTheRead
 	s.Require().NoError(err)
 	s.Equal("failed", failed.State)
 	s.Equal("The passages may not all be its own: send the document again or delete it.", failed.Error)
+	s.Equal(errcode.Conflict, failed.ErrorCode)
 	untouched, err := s.store.KnowledgeDocuments.Get(s.ctx, "acme-app", other.ID)
 	s.Require().NoError(err)
 	s.Equal("indexed", untouched.State)
@@ -433,7 +483,7 @@ func (s *StoreSuite) TestKnowledgeDocumentQueryBudgets() {
 		s.Require().NoError(err)
 	}))
 	s.Equal(1, s.countQueries(func() {
-		_, err := s.store.KnowledgeDocuments.Fail(s.ctx, "acme-app", file.ID, "one", "slow", false)
+		_, err := s.store.KnowledgeDocuments.Fail(s.ctx, "acme-app", file.ID, "one", "slow", errcode.Unavailable, false)
 		s.Require().NoError(err)
 	}))
 	s.Equal(1, s.countQueries(func() {

@@ -34,6 +34,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/memory"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/providerfailure"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/search"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/searchrouter"
@@ -623,7 +624,7 @@ func (t *recordedTranscriber) Transcribe(_ context.Context, recording stt.Record
 		case refuseForMoney:
 			return stt.Transcription{}, fmt.Errorf("stub: %w", policy.ErrBudgetSpent)
 		case failToTranscribe:
-			return stt.Transcription{}, errors.New("stub: the provider answered 500")
+			return stt.Transcription{}, providerfailure.Wrap(errors.New("stub: the provider answered 500"))
 		}
 		transcription.Text = string(said)
 	}

@@ -2,24 +2,14 @@ import 'models.dart';
 
 /// One thing a client can do to a running conversation over its socket.
 ///
-/// These are the commands `readCommands` in the router accepts, less `respond`: asking goes
-/// through `responses.create`. Everything else a caller might want is a request rather than
-/// a frame. A separate type from [AgentEvent], because a
-/// frame going in and one coming out have nothing to share.
+/// These are the commands `readCommands` in the router accepts, less `respond`, since asking
+/// goes through `responses.create`, and `say`, which the router takes only from a backend.
+/// Everything else a caller might want is a request rather than a frame. A separate type from
+/// [AgentEvent], because a frame going in and one coming out have nothing to share.
 sealed class Command {
   const Command();
 
   Map<String, Object?> toJson();
-}
-
-/// Speak this without going through the model.
-final class SayCommand extends Command {
-  const SayCommand(this.text);
-
-  final String text;
-
-  @override
-  Map<String, Object?> toJson() => {'type': 'say', 'text': text};
 }
 
 /// Abandon the reply in flight, or only the one answering [requestId].

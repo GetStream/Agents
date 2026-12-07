@@ -1952,7 +1952,7 @@ module GetStream
           required: %w[name].freeze, open: false
         }.freeze,
         "AgentConnectorBinding" => {
-          properties: %w[connection connector_id events loading name output_retention policy require_approval required sandbox timeout_ms tool_patterns tools].freeze,
+          properties: %w[connection connector_id events loading name output_retention policy require_approval required sandbox templates timeout_ms tool_patterns tools].freeze,
           required: %w[name connector_id connection tools].freeze, open: false
         }.freeze,
         "AgentConnectorSelection" => {
@@ -1976,7 +1976,7 @@ module GetStream
           required: %w[coverage dropped_logs has_more items next_cursor resume_cursor].freeze, open: false
         }.freeze,
         "AgentResponse" => {
-          properties: %w[branch created_at error finished_at id parent_response_id rewound_to said session_id status].freeze,
+          properties: %w[branch created_at error error_code finished_at id parent_response_id rewound_to said session_id status].freeze,
           required: %w[created_at id session_id status].freeze, open: false
         }.freeze,
         "AgentResponseItem" => {
@@ -2364,7 +2364,7 @@ module GetStream
           required: %w[destination secret].freeze, open: false
         }.freeze,
         "ConnectorInput" => {
-          properties: %w[default enum name pattern].freeze,
+          properties: %w[default enum name optional pattern].freeze,
           required: %w[name].freeze, open: false
         }.freeze,
         "ConnectorOAuthClient" => {
@@ -2628,7 +2628,7 @@ module GetStream
           required: %w[url].freeze, open: false
         }.freeze,
         "IndexedKnowledgeDocument" => {
-          properties: %w[bytes content_type created_at error id namespace pages passages source state text updated_at].freeze,
+          properties: %w[bytes content_type created_at error error_code id namespace pages passages source state text updated_at].freeze,
           required: %w[bytes content_type created_at id namespace pages passages source state updated_at].freeze, open: false
         }.freeze,
         "IngestKnowledgeRequest" => {
@@ -2656,7 +2656,7 @@ module GetStream
           required: %w[id source text].freeze, open: false
         }.freeze,
         "KnowledgeUrl" => {
-          properties: %w[created_at description error id last_indexed_at namespace passages refresh_hours state title updated_at url].freeze,
+          properties: %w[created_at description error error_code id last_indexed_at namespace passages refresh_hours state title updated_at url].freeze,
           required: %w[created_at id namespace passages state updated_at url].freeze, open: false
         }.freeze,
         "KnowledgeUrlDeclaration" => {
@@ -3124,8 +3124,8 @@ module GetStream
           required: [].freeze, open: false
         }.freeze,
         "SessionMemory" => {
-          properties: %w[app_id filter user_id].freeze,
-          required: [].freeze, open: false
+          properties: %w[app_id enabled filter user_id].freeze,
+          required: %w[enabled].freeze, open: false
         }.freeze,
         "SessionPage" => {
           properties: %w[has_more items next_cursor].freeze,
@@ -3180,7 +3180,7 @@ module GetStream
           required: %w[assertion config_id created_at id max_turns mode name scenario variations].freeze, open: false
         }.freeze,
         "SimulationCase" => {
-          properties: %w[call_id ended error finished_at id passed scenario score started_at state transcript turns variation verdict].freeze,
+          properties: %w[call_id ended error error_code finished_at id passed scenario score started_at state transcript turns variation verdict].freeze,
           required: %w[id scenario started_at state turns variation].freeze, open: false
         }.freeze,
         "SimulationDeclaration" => {
@@ -3196,7 +3196,7 @@ module GetStream
           required: %w[assertion config_id name scenario].freeze, open: false
         }.freeze,
         "SimulationRun" => {
-          properties: %w[assertion cases config_id conversations error failed finished_at id judge_target mode passed scenario simulation_id started_at state].freeze,
+          properties: %w[assertion cases config_id conversations error error_code failed finished_at id judge_target mode passed scenario simulation_id started_at state].freeze,
           required: %w[cases failed id passed simulation_id started_at state].freeze, open: false
         }.freeze,
         "SipTrunk" => {
@@ -3216,7 +3216,7 @@ module GetStream
           required: %w[reason vendor].freeze, open: false
         }.freeze,
         "Speech" => {
-          properties: %w[audio audio_duration_ms characters completed_at created_at error format id model provider status updated_at url voice].freeze,
+          properties: %w[audio audio_duration_ms characters completed_at created_at error error_code format id model provider status updated_at url voice].freeze,
           required: %w[created_at id status updated_at].freeze, open: false
         }.freeze,
         "SpeechRequest" => {
@@ -3356,7 +3356,7 @@ module GetStream
           required: %w[end_ms start_ms text].freeze, open: false
         }.freeze,
         "Transcription" => {
-          properties: %w[audio_duration_ms completed_at created_at entities error id language model provider speakers status subtitles summary text updated_at words].freeze,
+          properties: %w[audio_duration_ms completed_at created_at entities error error_code id language model provider speakers status subtitles summary text updated_at words].freeze,
           required: %w[created_at id status updated_at].freeze, open: false
         }.freeze,
         "TranscriptionRequest" => {
@@ -3468,7 +3468,7 @@ module GetStream
           required: %w[created_at id name updated_at].freeze, open: false
         }.freeze,
         "VoiceBinding" => {
-          properties: %w[error external_id provider state synced_at updated_at].freeze,
+          properties: %w[error error_code external_id provider state synced_at updated_at].freeze,
           required: %w[provider state].freeze, open: false
         }.freeze,
         "VoicePreview" => {
@@ -3502,6 +3502,10 @@ module GetStream
         "WhatsAppProfile" => {
           properties: %w[business_account business_portfolio display_name phone_number verification_method].freeze,
           required: [].freeze, open: false
+        }.freeze,
+        "WhatsAppTemplate" => {
+          properties: %w[language name].freeze,
+          required: %w[name language].freeze, open: false
         }.freeze,
         "WindowSpend" => {
           properties: %w[interval spent_micros window_end window_start].freeze,

@@ -304,8 +304,8 @@ class _ChatScreenState extends State<ChatScreen> {
     return _failure ??
         _chat.failure.value ??
         (error == null ? null : _describe(error)) ??
-        // The socket dropped, such as when the phone changed networks: the tools and the
-        // questions they ask stop until the conversation is opened again.
+        // The socket stopped for good, such as when the router refused it back: the tools and
+        // the questions they ask stop until the conversation is opened again.
         _chat.sessionFailure.value;
   }
 

@@ -64,5 +64,5 @@ func (c RunSimulation) Handle(ctx context.Context, in *payload.RunSimulationInpu
 	case err != nil:
 		return nil, apierr.UnknownOr(err, store.ErrNoSimulation, ErrUnknownSimulation)
 	}
-	return &payload.RunSimulationOutput{Body: payload.RunOf(run, nil)}, nil
+	return &payload.RunSimulationOutput{Body: payload.SimulationRunFromStore(run, nil)}, nil
 }

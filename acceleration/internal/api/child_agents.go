@@ -25,7 +25,7 @@ type ChildAgent struct {
 }
 
 // childAgentsOf is agents as stored: nil when there are none.
-func childAgentsOf(sent *[]ChildAgent) []store.ChildAgent {
+func toStoreChildAgents(sent *[]ChildAgent) []store.ChildAgent {
 	if sent == nil || len(*sent) == 0 {
 		return nil
 	}
@@ -104,7 +104,7 @@ func (s *Server) childAgentsComplaint(ctx context.Context, customerID string, co
 		}
 	}
 	if existing != nil && existing.Name != config.Name {
-		if parent, err := s.parentOf(ctx, customerID, existing.Name, config.ID); err != nil {
+		if parent, err := s.findParentAgent(ctx, customerID, existing.Name, config.ID); err != nil {
 			return "", false, err
 		} else if parent != "" {
 			return fmt.Sprintf("%q hands work to this agent by its name, so it keeps it: take it out of %q's agents first", parent, parent), false, nil
@@ -189,7 +189,7 @@ func (s *Server) childConfig(ctx context.Context, customerID, named string) (sto
 
 // parentOf is the name of a config of the app, other than self, that hands work to the
 // config called name, and empty when none does.
-func (s *Server) parentOf(ctx context.Context, customerID, name, self string) (string, error) {
+func (s *Server) findParentAgent(ctx context.Context, customerID, name, self string) (string, error) {
 	parents, err := s.store.AgentConfigs.Calling(ctx, customerID, name, self)
 	if err != nil || len(parents) == 0 {
 		return "", err

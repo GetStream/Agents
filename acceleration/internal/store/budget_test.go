@@ -22,16 +22,38 @@ var redisFamilies = []string{"appcfg:", "turns:", "call_events:", "floor_checks:
 
 // redis is the Redis the suite's store caches in, or none when the tests have none.
 func (s *StoreSuite) redis() Redis {
-	return Redis{Address: os.Getenv(redisAddressVar)}
+	return s.redisAt(os.Getenv(redisAddressVar))
+}
+
+// redisAt points at address under the suite's own Redis key prefix.
+func (s *StoreSuite) redisAt(address string) Redis {
+	return Redis{Address: address, KeyPrefix: s.redisPrefix}
 }
 
 // forgetRedis deletes every key the store keeps, so a row cached by one test is not read by
-// the next after SetupTest deleted it.
+// the next after SetupTest deleted it. When the suite has its own key prefix, one Lua script
+// clears only keys under that prefix, leaving other parallel suites, packages, and
+// rueidisaside's own client marker untouched.
+const forgetPrefixKeysScript = `
+local keys = redis.call('KEYS', ARGV[1])
+for i = 1, #keys, 500 do
+  redis.call('UNLINK', unpack(keys, i, math.min(i + 499, #keys)))
+end
+return #keys
+`
+
 func (s *StoreSuite) forgetRedis() {
 	if s.store.cache == nil {
 		return
 	}
 	client := s.store.cache.Client()
+	if s.redisPrefix != "" {
+		s.Require().NoError(client.Do(s.ctx, client.B().Eval().Script(forgetPrefixKeysScript).Numkeys(0).Arg(s.redisPrefix+"*").Build()).Error())
+		if s.store.Users != nil {
+			s.store.Users.seen.Clear()
+		}
+		return
+	}
 	for _, family := range redisFamilies {
 		var cursor uint64
 		for {

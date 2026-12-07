@@ -158,8 +158,8 @@ func (s *Server) newRelayed(ctx context.Context, bus *relay.Bus) (*relayed, erro
 // trusted to have checked, so the caller is named on the bus and checked there.
 func (s *Server) watchRemoteSession(w http.ResponseWriter, r *http.Request, id string, owner session.Owner) bool {
 	state := s.relayed
-	seat := seatOf(r, owner)
-	asked := resumingOf(r)
+	seat := buildSeat(r, owner)
+	asked := parseResuming(r)
 	watcher := uuid.NewString()
 	socket := &remoteSocket{
 		attached:    make(chan string, 1),
@@ -229,7 +229,7 @@ func (s *Server) watchRemoteSession(w http.ResponseWriter, r *http.Request, id s
 	go func() {
 		gone <- s.readRelayedCommands(r.Context(), connection, state, watcher, id)
 	}()
-	recordClose(r.Context(), s.writeRelayedEvents(r.Context(), connection, state, socket, watcher, id, watching(r), gone, endingOf(asked, socket.halted.Load)))
+	recordClose(r.Context(), s.writeRelayedEvents(r.Context(), connection, state, socket, watcher, id, watching(r), gone, resolveEnding(asked, socket.halted.Load)))
 	return true
 }
 
@@ -524,7 +524,7 @@ func (s *Server) publishSessionEvents(
 	ctx = context.WithoutCancel(ctx)
 
 	for event := range events {
-		rendered, ok := frameOf(event)
+		rendered, ok := toSessionFrame(event)
 		if !ok {
 			continue
 		}

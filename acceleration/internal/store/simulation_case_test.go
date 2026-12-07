@@ -6,7 +6,24 @@ import (
 	"crypto/rand"
 	"strings"
 	"time"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 )
+
+// Defect: the store stored the error of a case without its code.
+func (s *StoreSuite) TestACasesErrorCodeIsKept() {
+	run := s.startedRun("app", time.Minute)
+	cases, err := s.store.SimulationCases.Select(s.ctx, run.ID)
+	s.Require().NoError(err)
+	kase := cases[0]
+	kase.State, kase.Error, kase.ErrorCode = SimulationErrored, "simulation: the agent did not answer", errcode.ModelFailed
+
+	s.Require().NoError(s.store.SimulationCases.Finish(s.ctx, kase))
+
+	cases, err = s.store.SimulationCases.Select(s.ctx, run.ID)
+	s.Require().NoError(err)
+	s.Equal(errcode.ModelFailed, cases[0].ErrorCode)
+}
 
 // A case's error is the agent's when it stopped answering, which can be a provider's text
 // echoing the key it was sent: it is kept without the key, and cut as the requests table cuts

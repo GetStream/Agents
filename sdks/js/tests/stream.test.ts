@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { Client, supportBranchOf } from "../src/index.js";
+import { Client, ConfigurationError, supportBranchOf } from "../src/index.js";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { registerChat, registerVideo, type ChatClient, type ChatVersion, type VideoConstructor } from "../src/stream.js";
+import { registerChat, registerVideo, streamTokens, type ChatClient, type ChatVersion, type VideoConstructor } from "../src/stream.js";
+import { captureLogs, messages, quiet } from "./logs.js";
 
 /** The user each chat client built here was connected as. */
 const connectedAs: unknown[] = [];
@@ -437,5 +438,41 @@ describe("signing out", () => {
 
     assert.equal(jane.userID, "jane");
     assert.deepEqual([...chat.users], ["jane"]);
+  });
+
+  it("logs a goodbye that failed, which nobody else waits to hear of", async () => {
+    counted({ ms: 0, fails: true });
+    const api = await signedIn("john");
+    await api.peers.chat();
+    const logged = captureLogs();
+    try {
+      api.clearUser();
+      await eventually(() => logged.length > 0, "the failed goodbye was never logged");
+
+      assert.deepEqual(
+        logged.map(({ level, message }) => `${level} ${message}`),
+        ["warn [agents:stream]: the Stream chat client could not be disconnected (Error: the network went away)"],
+      );
+    } finally {
+      quiet();
+    }
+  });
+});
+
+describe("the token a Stream client is handed", () => {
+  it("is refused, and logged, for a connection that belongs to somebody who signed out", async () => {
+    const api = await signedIn("john");
+    const tokens = streamTokens(api.backend, { apiKey: "key", user: { id: "jane" }, token: "token-for-jane" }, "video");
+    const logged = captureLogs();
+    try {
+      await assert.rejects(tokens(), ConfigurationError);
+
+      assert.deepEqual(messages(logged), [
+        "[agents:stream]: a token for the Stream video connection could not be had (ConfigurationError: the video connection belongs to jane; disconnect it after changing users)",
+      ]);
+      assert.ok(messages(logged).every((line) => !line.includes("token-for")), "never the token itself");
+    } finally {
+      quiet();
+    }
   });
 });

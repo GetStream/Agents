@@ -3,6 +3,7 @@ import { StateStore } from "@stream-io/state-store";
 import { ConversationClosedError, RouterError, ToolCallNotShownError } from "./errors/index.js";
 import { onPruned } from "./branches.js";
 import { LiveUI } from "./live-ui.js";
+import { agentsLoggerSystem, described } from "./logger.js";
 import { publishChanged } from "./publish.js";
 import { mergeReasoning, reasoningWindowOf } from "./reasoning.js";
 import type { CreateResponseOptions, ImageSource, UIAction } from "./responses.js";
@@ -411,7 +412,7 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
     // device started is that device's to end: this one only lets go.
     const onOurCall = opened.voice.startedHere && opened.state.getLatestValue().isOnCall;
     const letGo = opened.conversationId && !onOurCall;
-    await (unused ? opened.delete() : letGo ? opened.detach() : opened.close()).catch(() => undefined);
+    await letGoQuietly(opened, unused ? opened.delete() : letGo ? opened.detach() : opened.close());
   }
 
   /**
@@ -440,7 +441,7 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
       messages: [],
       hasOlderMessages: false,
     });
-    await session.delete().catch(() => undefined);
+    await letGoQuietly(session, session.delete());
   }
 
   /**
@@ -476,7 +477,7 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
     if (this.closed) {
       // The person moved on while it opened. A conversation created for them was never used,
       // and one carried on goes on for whoever else is in it.
-      await (opened === undefined ? session.delete() : session.detach()).catch(() => undefined);
+      await letGoQuietly(session, opened === undefined ? session.delete() : session.detach());
       throw new ConversationClosedError();
     }
     // An incognito session keeps no channel: its messages are made from its socket instead.
@@ -487,7 +488,7 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
         this.chatOpened = true;
       } catch (error) {
         // A session whose conversation can't be read is no use here; let go of it, to open again.
-        await (opened === undefined ? session.delete() : session.detach()).catch(() => undefined);
+        await letGoQuietly(session, opened === undefined ? session.delete() : session.detach());
         throw error;
       }
     } else if (session.conversationId && this.chatOpened) {
@@ -506,14 +507,14 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
         try {
           await this.follow(reopened.channel);
         } catch (error) {
-          await (opened === undefined ? session.delete() : session.detach()).catch(() => undefined);
+          await letGoQuietly(session, opened === undefined ? session.delete() : session.detach());
           throw error;
         }
       }
     }
     if (this.closed) {
       // Closed while its channel opened: nothing more is asked of it here.
-      await (opened === undefined ? session.delete() : session.detach()).catch(() => undefined);
+      await letGoQuietly(session, opened === undefined ? session.delete() : session.detach());
       throw new ConversationClosedError();
     }
     // What a regenerate, an edit or an activation hides leaves the channel shown here as the
@@ -897,3 +898,22 @@ function mayHaveReachedRouter(error: unknown): boolean {
   return error instanceof RouterError && (error.status === 0 || error.status >= 500);
 }
 
+
+const logger = agentsLoggerSystem.getLogger("agents:session");
+
+/**
+ * Waits for `session` to be let go of, as `letGo` does it, writing what failed to the log rather
+ * than throwing it: nobody waits to hear of it, and the router's own timeout ends a session left
+ * running. A 404 is a session already gone, which is what letting go of it wanted.
+ */
+async function letGoQuietly(session: Session, letGo: Promise<void>): Promise<void> {
+  try {
+    await letGo;
+  } catch (cause) {
+    if (!(cause instanceof RouterError && cause.status === 404)) {
+      logger
+        .withExtraTags(session.id)
+        .warn(`the session was let go of, but the router could not be told to stop it (${described(cause)})`);
+    }
+  }
+}

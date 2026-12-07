@@ -11,6 +11,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
@@ -27,8 +28,7 @@ const (
 const defaultCredits = 50
 
 var (
-	errBillingNotEnabled = APIError{Type: ErrorTypeNotFound, Code: codeBillingNotEnabled,
-		Message: "billing is not enabled here: this deployment has no usage service, or the app is in no organization it bills"}
+	errBillingNotEnabled    = notConfigured("billing is not enabled here: this deployment has no usage service, or the app is in no organization it bills")
 	errUsageUnavailable     = unavailable("the usage service did not answer; try again shortly")
 	errPageCursor           = invalidRequest("cursor is not one this list answered")
 	errOtherApp             = invalidRequest("app_id names another app: with scope=app the app is the caller's; read another app of the organization with scope=organization")
@@ -189,40 +189,43 @@ type teamsResponse struct {
 	Body []Team `nullable:"false"`
 }
 
-func (s *Server) registerAccount(appAPI, manageAPI huma.API) {
+func (s *Server) registerAccount(app, manage *apirouting.Router) {
 	serverSide := "\n\nServer-side only: a request that is not server-side answers 403 server_side_only."
-	notEnabled := " With no usage service, or for an app in no organization, it answers 404 billing_not_enabled. " +
-		"A suspended organization reads it all the same."
-	errs := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusServiceUnavailable}
-	register(appAPI, huma.Operation{
-		OperationID: "getAccount", Method: http.MethodGet, Path: "/v1/account",
-		Summary: "Read the organization's account",
-		Description: "The caller's organization's balance, credit, spend, status, tier, the threshold it is warned " +
-			"at and where that comes from, what Stream allows it, and Stream's spend hard limit on it with this " +
-			"window's spend. The balance is what admission counts, less the work in flight, so it agrees with " +
-			"X-Stream-Balance-Micros." + notEnabled + serverSide,
+	notEnabled := "\n\nIf the deployment has no usage service, the router answers 400 not_configured. " +
+		"It gives the same answer for an app in no organization. A suspended organization can also use " +
+		"this operation."
+	errs := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusServiceUnavailable}
+	app.Get("/v1/account", apirouting.LegacyHumaController(huma.Operation{
+		OperationID: "getAccount",
+		Summary:     "Read the organization's account",
+		Description: "The balance, credit, spend, status and tier of the organization of the caller. It also gives " +
+			"the warning threshold and the source of that threshold. It gives the limits that Stream sets for the " +
+			"organization. It gives the spend hard limit of Stream on the organization, with the spend of this " +
+			"window. The balance is the value that admission counts, less the work in progress. The balance " +
+			"agrees with X-Stream-Balance-Micros." + notEnabled + serverSide,
 		Errors: errs,
-	}, s.getAccount)
-	register(appAPI, huma.Operation{
-		OperationID: "listCredits", Method: http.MethodGet, Path: "/v1/account/credits",
+	}, s.getAccount))
+	app.Get("/v1/account/credits", apirouting.LegacyHumaController(huma.Operation{
+		OperationID: "listCredits",
 		Summary:     "List the organization's credit entries",
-		Description: "Newest first: top-ups, grants, refunds, disputes and adjustments." + notEnabled + serverSide,
+		Description: "The credit entries, newest first: top-ups, grants, refunds, disputes and adjustments." + notEnabled + serverSide,
 		Errors:      errs,
-	}, s.listCredits)
-	register(appAPI, huma.Operation{
-		OperationID: "listUsageEvents", Method: http.MethodGet, Path: "/v1/usage/events",
-		Summary: "List the usage events",
-		Description: "Every unit of work recorded for the calling app, or with scope=organization for every app of " +
-			"its organization (app_id narrows that to one), newest first: by when it happened, then by usage_id. Each " +
-			"names who it was for, what it was, how much of it there was and what the organization is charged. " +
-			"Narrow it by from and to, meter, origin, user_id, and team or category; send the filters again with " +
-			"cursor for the next page. Work reaches the list once the router has shipped it to the usage service, so " +
-			"the newest may take a moment to appear." + notEnabled + serverSide,
+	}, s.listCredits))
+	app.Get("/v1/usage/events", apirouting.LegacyHumaController(huma.Operation{
+		OperationID: "listUsageEvents",
+		Summary:     "List the usage events",
+		Description: "Each unit of work that the router recorded for the calling app, newest first. With " +
+			"scope=organization, the list has the work of each app of the organization. Use app_id to narrow " +
+			"the list to one app. The order is by the time of the work, then by usage_id. Each event gives the " +
+			"user, the work, the quantity and the charge to the organization.\n\n" +
+			"Narrow the list by from and to, meter, origin, user_id, and team or category. For the next page, " +
+			"send the filters again with cursor. Work gets to the list after the router sends it to the usage " +
+			"service. The newest work can appear after a short delay." + notEnabled + serverSide,
 		Errors: errs,
-	}, s.listUsageEvents)
+	}, s.listUsageEvents))
 	list := huma.Operation{
-		OperationID: "listTeams", Method: http.MethodGet, Path: "/v1/teams",
-		Summary: "List the organization's teams",
+		OperationID: "listTeams",
+		Summary:     "List the organization's teams",
 		Description: "Every team a spend limit names or this month's work carried, by name, with the apps that " +
 			"carried it this month, what it spent in each current window and its limits, each with what it can " +
 			"spend once its parents are counted. A team has no members: a user's token names its team. With " +
@@ -230,23 +233,23 @@ func (s *Server) registerAccount(appAPI, manageAPI huma.API) {
 			"rows summed." + serverSide,
 		Errors: errs,
 	}
-	register(appAPI, list, func(ctx context.Context, request *ListTeamsParams) (*teamsResponse, error) {
+	app.Get("/v1/teams", apirouting.LegacyHumaController(list, func(ctx context.Context, request *ListTeamsParams) (*teamsResponse, error) {
 		organization, _, err := s.limitsCaller(ctx)
 		if err != nil {
 			return nil, err
 		}
 		return s.listTeams(ctx, organization, s.billedOrganization(ctx), request.AppId)
-	})
-	list.OperationID, list.Path = "manageListTeams", "/v1/manage/teams"
+	}))
+	list.OperationID = "manageListTeams"
 	list.Description = strings.TrimSuffix(list.Description, serverSide) + " The organization is the one named." +
 		"\n\nStream staff only, for support: requires a management JWT with scope `manage`."
 	list.Tags, list.Security = []string{staffTag}, manageSecurity
-	register(manageAPI, list, func(ctx context.Context, request *manageListTeamsRequest) (*teamsResponse, error) {
+	manage.Get("/teams", apirouting.LegacyHumaController(list, func(ctx context.Context, request *manageListTeamsRequest) (*teamsResponse, error) {
 		if s.store == nil {
 			return nil, errNoLimits
 		}
 		return s.listTeams(ctx, request.OrganizationId, true, request.AppId)
-	})
+	}))
 }
 
 // accountCaller is the organization a customer's account read is about, refused when nothing
@@ -380,7 +383,7 @@ func (s *Server) listUsageEvents(ctx context.Context, request *listUsageEventsRe
 	}
 	page := UsageEventPage{Items: make([]UsageEvent, 0, len(read.Items)), HasMore: read.HasMore}
 	for _, event := range read.Items {
-		page.Items = append(page.Items, usageEventOf(event))
+		page.Items = append(page.Items, toUsageEvent(event))
 	}
 	if read.NextCursor != "" {
 		page.NextCursor = &read.NextCursor
@@ -390,7 +393,7 @@ func (s *Server) listUsageEvents(ctx context.Context, request *listUsageEventsRe
 
 // usageEventOf is the event as the organization's dashboard lists it, its team read off its
 // categories.
-func usageEventOf(event usage.CustomerUsageEvent) UsageEvent {
+func toUsageEvent(event usage.CustomerUsageEvent) UsageEvent {
 	listed := UsageEvent{
 		UsageId: event.UsageID.String(), OccurredAt: event.OccurredAt, AppId: event.AppID, Origin: event.Origin,
 		UserId: event.UserID, UsageCategories: event.UsageCategories, AgentId: event.AgentID, CallId: event.CallID,
@@ -414,8 +417,8 @@ func usageEventOf(event usage.CustomerUsageEvent) UsageEvent {
 	return listed
 }
 
-// usageFailure is the answer to a read of the usage service that did not answer, logged with
-// what was read: 404 billing_not_enabled with no usage service, else 503.
+// usageFailure returns the error for a failed request to the usage service. With no usage
+// service, it returns 400 not_configured. Otherwise it logs the request and returns 503.
 func (s *Server) usageFailure(err error, read, organization string) error {
 	if err == nil {
 		return errBillingNotEnabled
@@ -495,7 +498,7 @@ func (s *Server) listTeams(ctx context.Context, organization string, billed bool
 		rows := limited[name]
 		slices.SortFunc(rows, func(a, b store.Limit) int { return cmp.Compare(a.ID, b.ID) })
 		for _, row := range rows {
-			team.Limits = append(team.Limits, limitOf(row, limits))
+			team.Limits = append(team.Limits, toLimit(row, limits))
 		}
 		teams = append(teams, team)
 	}

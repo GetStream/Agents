@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -22,6 +23,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool/keypooltest"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/providerfailure"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/voiceid"
 )
@@ -521,6 +523,27 @@ func (s *ElevenLabsSuite) TestAServerErrorIsReportedWithoutKillingTheSession() {
 	s.ErrorContains(failure.Err, "voice not found")
 	s.Equal("u1", failure.SynthesisID)
 	s.False(failure.Fatal, "one bad utterance should not close the connection")
+}
+
+func (s *ElevenLabsSuite) TestAServerErrorIsAFailureOfTheProvider() {
+	fake := newFakeElevenLabs()
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{})
+	defer provider.Close()
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "hello", Final: true}))
+	s.Require().NoError(conn.WriteMessage(websocket.TextMessage,
+		[]byte(`{"contextId":"u1","error":"voice not found"}`)))
+
+	events := s.collect(provider, func(event tts.Event) bool {
+		_, failed := event.(tts.Error)
+		return failed
+	})
+	failure := events[len(events)-1].(tts.Error)
+
+	s.EqualError(failure.Err, "voice not found")
+	_, fromProvider := errors.AsType[*providerfailure.Error](failure.Err)
+	s.True(fromProvider, "an error frame that ElevenLabs sent is the provider's, not the router's")
 }
 
 func (s *ElevenLabsSuite) TestCloseSettlesAnUtteranceThatNeverFinished() {

@@ -8,6 +8,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -241,19 +242,19 @@ func activitySessions(endings []store.SessionEnding, latest []store.AgentSession
 			sessions.Running += ending.Sessions
 			continue
 		}
-		sessions.Ended = append(sessions.Ended, ActivityEnding{EndReason: endReasonOf(ending.EndReason), Sessions: ending.Sessions})
+		sessions.Ended = append(sessions.Ended, ActivityEnding{EndReason: toEndReason(ending.EndReason), Sessions: ending.Sessions})
 	}
 	for _, row := range latest {
 		sessions.Latest = append(sessions.Latest, ActivitySession{
 			ID: row.ID, AppID: row.CustomerID, AgentName: row.AgentName, Modality: row.Modality,
-			CreatedAt: row.CreatedAt, ClosedAt: row.ClosedAt, EndReason: endReasonOf(row.EndReason),
+			CreatedAt: row.CreatedAt, ClosedAt: row.ClosedAt, EndReason: toEndReason(row.EndReason),
 		})
 	}
 	return sessions
 }
 
 // endReasonOf is a row's end reason, nil for the empty one a row keeps when none was.
-func endReasonOf(reason string) *SessionEndReason {
+func toEndReason(reason string) *SessionEndReason {
 	if reason == "" {
 		return nil
 	}
@@ -284,11 +285,9 @@ func reachedSteps(first []store.ActivityAreaDay) []ActivityStepDay {
 }
 
 // registerOrganizationActivity declares Stream staff's read of an organization's activity.
-func (s *Server) registerOrganizationActivity(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerOrganizationActivity(route *apirouting.Router) {
+	route.Get("/orgs/{org_id}/activity", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getOrganizationActivity",
-		Method:      http.MethodGet,
-		Path:        "/v1/manage/orgs/{org_id}/activity",
 		Summary:     "Get an organization's Agents activity",
 		Description: "Whether an organization tried Agents, how far it got and how much it used: what " +
 			"its apps did in each area of the API, from each client, and what their work came to by " +
@@ -306,5 +305,5 @@ func (s *Server) registerOrganizationActivity(api huma.API) {
 		Security:  activitySecurity,
 		Responses: map[string]*huma.Response{"200": {Description: "The organization's activity"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getOrganizationActivity)
+	}, s.getOrganizationActivity))
 }

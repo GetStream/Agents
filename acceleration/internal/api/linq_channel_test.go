@@ -1018,7 +1018,8 @@ func (s *LinqChannelSuite) TestAKeywordAnswerThatFailsOtherwiseIsAnError() {
 func (s *linqLine) reachable(channel string) error {
 	thread, err := s.store.ChannelThreads.Get(context.Background(), channel)
 	s.Require().NoError(err)
-	return s.bridge.(*channelbridge.Bridge).Reachable(context.Background(), thread)
+	_, err = s.bridge.(*channelbridge.Bridge).Reachable(context.Background(), thread, nil)
+	return err
 }
 
 // holds is whether a channel holds a message with text.

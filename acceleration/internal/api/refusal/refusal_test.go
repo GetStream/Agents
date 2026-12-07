@@ -3,7 +3,13 @@ package refusal
 import (
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"net/http"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
@@ -139,7 +145,7 @@ func (s *RefusalSuite) TestARefusedRequestKeepsItsAnswer() {
 				"name it in a tool group under tools in agent.yaml or the agent config"},
 		{session.ErrNoMemory, 400, "invalid_request", "not_configured", "memory is not available: no memory provider configured"},
 		{session.ErrNotConfigured, 400, "invalid_request", "not_configured", "this deployment is not set up for this session"},
-		{conversation.ErrNotYours, 404, "not_found", "session_not_found", "no such session"},
+		{conversation.ErrNotYours, 404, "not_found", "not_found", "no such session"},
 		{conversation.ErrAlreadyOpen, 409, "conflict", "conflict", "outer: conversation is already open"},
 	} {
 		s.answers(RefusedRequest(fmt.Errorf("outer: %w", row.err)), row.status, row.errorType, row.code, row.message, "")
@@ -231,9 +237,9 @@ func (s *RefusalSuite) TestTheFirstOfTwoRefusalsIsAnswered() {
 				"name it in a tool group under tools in agent.yaml or the agent config"},
 		{session.ErrNoMemory, session.ErrNotConfigured, "not_configured", "memory is not available: no memory provider configured"},
 		{session.ErrNotConfigured, conversation.ErrNotYours, "not_configured", "this deployment is not set up for this session"},
-		{conversation.ErrNotYours, conversation.ErrAlreadyOpen, "session_not_found", "no such session"},
+		{conversation.ErrNotYours, conversation.ErrAlreadyOpen, "not_found", "no such session"},
 		{conversation.ErrAlreadyOpen, session.ErrInvalid, "conflict", "session: invalid request\nconversation is already open"},
-		{conversation.ErrNotYours, conversation.RefusedRead("conversation belongs to another"), "session_not_found", "no such session"},
+		{conversation.ErrNotYours, conversation.RefusedRead("conversation belongs to another"), "not_found", "no such session"},
 	} {
 		answer, refused := apierr.Of(RefusedRequest(errors.Join(row.second, row.first)))
 		s.Require().True(refused)
@@ -277,4 +283,86 @@ func (s *RefusalSuite) TestTheSharedAnswersKeepTheirWords() {
 	s.answers(ErrNoAgentCallType, 400, "invalid_request", "not_configured",
 		"this app's Stream app has no agent call type, so the agent has no call to join: create it with "+
 			`getstream api CreateCallType --request '{"name":"agent"}'`, "")
+}
+
+// Defect: RefusedRequest gets a new refusal and session.FailureCode does not. The error frame
+// then has the code of the refusal, and the stored turn has internal_error.
+func (s *RefusalSuite) TestFailureCodeKnowsEachErrorThatRefusedRequestRefuses() {
+	files := token.NewFileSet()
+	parse := func(name string) *ast.File {
+		file, err := parser.ParseFile(files, name, nil, parser.SkipObjectResolution)
+		s.Require().NoError(err)
+		return file
+	}
+	refusals := refusedErrors(parse("refusal.go"), "RefusedRequest", "unkeptAnswer")
+	stored := parse(filepath.Join("..", "..", "session", "caller_mistake.go"))
+	known := refusedErrors(stored, "FailureCode")
+	for name := range refusedErrors(stored, "callerMistakes") {
+		known[name] = true
+	}
+	s.Require().NotEmpty(refusals)
+	for name := range refusals {
+		s.True(known[name], "session.FailureCode gives no code for %s, which RefusedRequest refuses", name)
+	}
+}
+
+// refusedErrors returns the names of the errors that the named functions or variables of file
+// compare an error with: the second argument of errors.Is and each element of an []error.
+func refusedErrors(file *ast.File, names ...string) map[string]bool {
+	found := map[string]bool{}
+	add := func(expr ast.Expr) {
+		name := ""
+		switch typed := expr.(type) {
+		case *ast.Ident:
+			name = typed.Name
+		case *ast.SelectorExpr:
+			name = typed.Sel.Name
+		}
+		// A local variable, such as the loop variable of unkeptAnswer, is not the name of an error.
+		if strings.HasPrefix(name, "Err") {
+			found[name] = true
+		}
+	}
+	for _, declaration := range file.Decls {
+		var body ast.Node
+		switch typed := declaration.(type) {
+		case *ast.FuncDecl:
+			if slices.Contains(names, typed.Name.Name) {
+				body = typed.Body
+			}
+		case *ast.GenDecl:
+			for _, spec := range typed.Specs {
+				if value, ok := spec.(*ast.ValueSpec); ok && slices.Contains(names, value.Names[0].Name) {
+					body = value
+				}
+			}
+		}
+		if body == nil {
+			continue
+		}
+		ast.Inspect(body, func(node ast.Node) bool {
+			switch typed := node.(type) {
+			case *ast.CallExpr:
+				if call, ok := typed.Fun.(*ast.SelectorExpr); ok && call.Sel.Name == "Is" && len(typed.Args) == 2 {
+					add(typed.Args[1])
+				}
+				if call, ok := typed.Fun.(*ast.SelectorExpr); ok && call.Sel.Name == "CallerMistake" {
+					found["CallerMistake"] = true
+				}
+				if call, ok := typed.Fun.(*ast.Ident); ok && call.Name == "CallerMistake" {
+					found["CallerMistake"] = true
+				}
+			case *ast.CompositeLit:
+				if array, ok := typed.Type.(*ast.ArrayType); ok {
+					if element, ok := array.Elt.(*ast.Ident); ok && element.Name == "error" {
+						for _, value := range typed.Elts {
+							add(value)
+						}
+					}
+				}
+			}
+			return true
+		})
+	}
+	return found
 }

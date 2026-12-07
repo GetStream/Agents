@@ -518,3 +518,30 @@ func (s *SpecSuite) TestLLMOverwritesCarryOnlyTheSafeKnobs() {
 	s.Empty(over.Instructions)
 	s.Empty(over.Target)
 }
+
+func (s *SpecSuite) TestAReopenKeepsTheRowsTagsAndFillsTheLimitWithTheConfigsInKeyOrder() {
+	row := store.AgentSession{Tags: map[string]string{"shared": "row"}}
+	config := routing.Tags{"shared": "config"}
+	for i := range routing.TagLimit - 1 {
+		row.Tags[fmt.Sprintf("row%02d", i)] = "r"
+		config[fmt.Sprintf("config%02d", i)] = "c"
+	}
+	spec := Spec{Tags: config}
+
+	spec.KeepTags(row)
+
+	s.Len(spec.Tags, routing.TagLimit)
+	s.Equal("row", spec.Tags["shared"])
+	s.Equal("r", spec.Tags["row14"])
+	s.NoError(spec.Tags.Validate())
+
+	spec = Spec{Tags: routing.Tags{"config00": "c", "config01": "c"}}
+	spec.KeepTags(store.AgentSession{Tags: map[string]string{"row": "r"}})
+	s.Equal(routing.Tags{"config00": "c", "config01": "c", "row": "r"}, spec.Tags)
+
+	// A project the row keeps is merged into the tags later, so its slot stays free.
+	spec = Spec{Tags: config, ProjectTag: "support"}
+	spec.KeepTags(store.AgentSession{Tags: map[string]string{"row": "r"}})
+	s.Len(spec.Tags, routing.TagLimit-1)
+	s.NotContains(spec.Tags, projectTag)
+}

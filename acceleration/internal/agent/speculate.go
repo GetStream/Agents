@@ -89,15 +89,16 @@ const (
 // (takesFloor), and not while the reply is still being written: its [respond] stops the
 // agent, and the answer is asked for as after any interruption.
 func (a *Agent) secondOpinion(current *harness.Harness, ruling harness.Decided) bool {
-	if ruling.Ruler != harness.Heard || ruling.Disposition != harness.Ignore || ruling.Err != nil {
+	if ruling.Ruler != harness.Heard || ruling.Disposition != harness.Ignore || ruling.Err != nil || ruling.SecondOpinion {
 		return false
 	}
 	ready, ok := a.converse.settled(ruling.CandidateID)
-	if !ok || words(ready.Text) == "" || overlapNoise(ready.Text) {
+	if !ok || words(ready.Text) == "" || overlapNoise(ready.Text) ||
+		a.isShortEchoPrefix(stt.Transcript{AudioDurationMs: 1000}, ready.Text) {
 		return false
 	}
 	asking := onQuietFloor
-	if !a.floor().Quiet {
+	if state := a.floor(); !state.Quiet || state.PlayoutPending {
 		if !takesFloor(ready.Text) {
 			return false
 		}
@@ -140,7 +141,7 @@ func (a *Agent) speculate(current *harness.Harness, ready candidate, speaking, a
 	}
 
 	a.mu.Lock()
-	if a.closed || a.harness != current || a.replies == nil || a.generating || a.switching.Load() {
+	if a.closed || a.harness != current || a.replies == nil || a.generating || a.switching.Load() || callsOpen(a.history) {
 		a.mu.Unlock()
 		a.cancelPreSpeculation(ready.Participant.ID)
 		return false
@@ -382,7 +383,7 @@ func (a *Agent) preSpeculate(participant stt.Participant, text string) {
 		return
 	}
 	a.mu.Lock()
-	if a.closed || a.harness == nil || a.replies == nil || a.generating || a.switching.Load() || a.talkingLocked() {
+	if a.closed || a.harness == nil || a.replies == nil || a.generating || a.switching.Load() || a.talkingLocked() || callsOpen(a.history) {
 		a.mu.Unlock()
 		return
 	}
@@ -524,9 +525,27 @@ func (s *speculation) drop() {
 func (a *Agent) ruleFromLead(spec *speculation, stream *llm.Stream, err error) {
 	if err != nil {
 		if spec.ctx.Err() == nil {
+			took := float64(time.Since(spec.startedAt).Microseconds()) / 1000
+			if spec.opinion == onQuietFloor || spec.opinion == overAgent {
+				// Chorus-asr already ruled Ignore; do not fail open into a false barge-in or
+				// reply to background noise on a transient LLM error.
+				a.logger.Warn("second opinion failed, keeping chorus-asr ignore",
+					"candidate", spec.ready.ID, "took_ms", took)
+				spec.harness.Rule(harness.Decided{
+					CandidateID:   spec.ready.ID,
+					Disposition:   harness.Ignore,
+					Floor:         harness.Continue,
+					Ruler:         harness.Heard,
+					SecondOpinion: true,
+					TookMs:        took,
+				})
+				return
+			}
 			spec.harness.Rule(harness.Decided{
-				CandidateID: spec.ready.ID, Err: err,
-				TookMs: float64(time.Since(spec.startedAt).Microseconds()) / 1000,
+				CandidateID:   spec.ready.ID,
+				Err:           err,
+				SecondOpinion: spec.opinion != noOpinion,
+				TookMs:        took,
 			})
 		}
 		return
@@ -541,10 +560,11 @@ func (a *Agent) ruleFromLead(spec *speculation, stream *llm.Stream, err error) {
 	a.logger.Debug("the reply ruled on its own turn",
 		"candidate", spec.ready.ID, "disposition", disposition, "lead", lead, "took_ms", took)
 	ruling := harness.Decided{
-		CandidateID: spec.ready.ID,
-		Disposition: disposition,
-		Floor:       harness.Continue,
-		TookMs:      took,
+		CandidateID:   spec.ready.ID,
+		Disposition:   disposition,
+		Floor:         harness.Continue,
+		SecondOpinion: spec.opinion != noOpinion,
+		TookMs:        took,
 	}
 	if spec.opinion == overAgent {
 		// Words still coming are no reason to stop either: over the agent it is stop or go on.

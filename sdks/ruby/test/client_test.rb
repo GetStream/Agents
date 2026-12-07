@@ -243,6 +243,24 @@ class TestClient < LocalRouterTest
     assert_equal 1, @router.seen(:delete, "/v1/agents/users/ada/memories").size
     assert_raises(VA::ConfigurationError) { client.memories.truncate("") }
   end
+
+  def test_socket_offers_jwt_in_sec_websocket_protocol
+    @router.on_socket("/v1/dispatch") { |_peer| nil }
+    keyed = VA::Client.new(url: @router.url, api_key: "key", api_secret: "secret")
+
+    socket = keyed.socket("/v1/dispatch")
+    socket.close
+
+    req = @router.last(:get, "/v1/dispatch")
+    assert_equal "key", req.query["api_key"]
+    protocols = req.headers["sec-websocket-protocol"].to_s.split(",").map(&:strip)
+    assert_includes protocols, "stream-agents.v1"
+    auth_proto = protocols.find { |p| p.start_with?("stream-auth.") }
+    refute_nil auth_proto, "expected stream-auth.<jwt> subprotocol in Sec-WebSocket-Protocol"
+    jwt = auth_proto.delete_prefix("stream-auth.")
+    claims = JSON.parse(jwt.split(".")[1].tr("-_", "+/").unpack1("m"))
+    assert_equal "server", claims["kind"]
+  end
 end
 
 class TestBackend < Minitest::Test
@@ -415,24 +433,6 @@ class TestBackend < Minitest::Test
 
     assert_equal "wss://router.example/v1/dispatch", backend.socket_url("/v1/dispatch")
     assert backend.server_side?
-  end
-
-  def test_socket_offers_jwt_in_sec_websocket_protocol
-    @router.on_socket("/v1/dispatch") { |_peer| nil }
-    keyed = VA::Client.new(url: @router.url, api_key: "key", api_secret: "secret")
-
-    socket = keyed.socket("/v1/dispatch")
-    socket.close
-
-    req = @router.last(:get, "/v1/dispatch")
-    assert_equal "key", req.query["api_key"]
-    protocols = req.headers["sec-websocket-protocol"].to_s.split(",").map(&:strip)
-    assert_includes protocols, "stream-agents.v1"
-    auth_proto = protocols.find { |p| p.start_with?("stream-auth.") }
-    refute_nil auth_proto, "expected stream-auth.<jwt> subprotocol in Sec-WebSocket-Protocol"
-    jwt = auth_proto.delete_prefix("stream-auth.")
-    claims = JSON.parse(jwt.split(".")[1].tr("-_", "+/").unpack1("m"))
-    assert_equal "server", claims["kind"]
   end
 
   private

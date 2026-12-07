@@ -133,9 +133,16 @@ public class StreamAgents(
      * secret the store keeps beside it, which works once; a store that lost it, or holds one
      * already spent, gets a new guest. Pass it to [setUser] to act as them. With no user set it
      * is asked for anonymously, which a router must admit; one that does not is answered with a
-     * guest your backend mints instead. Moving a guest's
-     * conversations onto the account they turn out to be is server-side only: it is the backend
-     * that just authenticated them that knows which guest they were.
+     * guest your backend mints instead.
+     *
+     * Stream's hosted router does not: its gateway refuses a caller with no token with a 401, so
+     * a device cannot mint its own guest there. Your backend calls `POST /v1/agents/guests` with
+     * the app's secret and hands the device the guest's token, which it passes to [setUser]. A
+     * router reached without that gateway admits an anonymous caller unless the app has turned
+     * them off.
+     *
+     * Moving a guest's conversations onto the account they turn out to be is server-side only: it
+     * is the backend that just authenticated them that knows which guest they were.
      */
     public suspend fun guestUser(options: GuestOptions = GuestOptions(), store: GuestStore? = null): Guest =
         backend.guest(options, store)

@@ -21,6 +21,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool/keypooltest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv/parallel"
 	"github.com/GetStream/Vision-Agents/acceleration/prices"
 )
 
@@ -61,7 +62,15 @@ type OpenAICompatSuite struct {
 }
 
 func TestOpenAICompatSuite(t *testing.T) {
-	suite.Run(t, new(OpenAICompatSuite))
+	parallel.RunParallelSuite(t, 4, func(int) *OpenAICompatSuite { return new(OpenAICompatSuite) })
+}
+
+func (s *OpenAICompatSuite) SequentialTests() map[string]bool {
+	return map[string]bool{
+		"TestAKeylessEndpointIsSentNoAuthorization":               true,
+		"TestARateLimitSentMidStreamIsCountedOnTheKeyItWasSentOn": true,
+		"TestWhatTheResponseHoldsStaysNearTheLimit":               true,
+	}
 }
 
 func (s *OpenAICompatSuite) SetupTest() {

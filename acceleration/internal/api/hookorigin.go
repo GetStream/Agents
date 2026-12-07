@@ -148,7 +148,7 @@ func (s *Server) verifyHook(w http.ResponseWriter, r *http.Request, payload []by
 // chatInboundOrigin has checked it. A hook signed with the deployment's own secret in
 // deployment mode is no one customer's until what it names is read.
 func (s *Server) noteHook(ctx context.Context, origin hookOrigin) {
-	if customer, scoped := s.configOwnerOf(origin); scoped {
+	if customer, scoped := s.resolveConfigOwner(origin); scoped {
 		activity.NoteCustomer(ctx, customer, activity.AreaHooksIn)
 	}
 }
@@ -157,7 +157,7 @@ func (s *Server) noteHook(ctx context.Context, origin hookOrigin) {
 // when noteHook could not. In shared deployment mode every customer writes in the deployment's
 // app, so only the message's thread, session or channel owner says whose message it is.
 func (s *Server) noteMessageCustomer(ctx context.Context, origin hookOrigin, customerID string) {
-	if _, scoped := s.configOwnerOf(origin); !scoped {
+	if _, scoped := s.resolveConfigOwner(origin); !scoped {
 		activity.NoteCustomer(ctx, customerID, activity.AreaHooksIn)
 	}
 }

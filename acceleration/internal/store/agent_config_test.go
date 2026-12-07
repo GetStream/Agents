@@ -277,7 +277,7 @@ func (s *StoreSuite) TestANameNoConfigHoldsIsCachedForAMinuteOnly() {
 // expiryOf is how long a key has left in Redis.
 func (s *StoreSuite) expiryOf(key string) time.Duration {
 	redis := s.store.sharedRedis()
-	ttl, err := redis.Do(s.ctx, redis.B().Pttl().Key(key).Build()).AsInt64()
+	ttl, err := redis.Do(s.ctx, redis.B().Pttl().Key(s.store.redisKey(key)).Build()).AsInt64()
 	s.Require().NoError(err)
 	return time.Duration(ttl) * time.Millisecond
 }

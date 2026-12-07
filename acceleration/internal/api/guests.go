@@ -13,6 +13,8 @@ import (
 	getstream "github.com/GetStream/getstream-go/v5"
 	"github.com/danielgtaylor/huma/v2"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/validation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -110,7 +112,7 @@ func (s *Server) createGuestUser(ctx context.Context, request *createGuestUserRe
 
 	// A reserved id is never a guest's, so it is taken as naming none, and a new guest is
 	// minted, as for any id the caller cannot prove is theirs.
-	if requested := strings.TrimSpace(value(body.Id)); requested != "" && !strings.HasPrefix(requested, reservedUserIDPrefix) {
+	if requested := strings.TrimSpace(value(body.Id)); requested != "" && !validation.ReservedUserID(requested) {
 		returning, err := s.returningGuest(ctx, customerID, bound, requested, body)
 		if err != nil || returning != nil {
 			return returning, err
@@ -182,8 +184,8 @@ func (s *Server) newGuest(ctx context.Context, customerID string, bound streamap
 //   - the refresh secret the guest was last handed, which is spent by being used.
 func (s *Server) returningGuest(ctx context.Context, customerID string, bound streamapp.Bound, requested string, body GuestUserRequest) (*createGuestUserResponse, error) {
 	kind := KindFrom(ctx)
-	server := kind == auth.KindServer
-	self := (kind == auth.KindAuthenticated || kind == auth.KindGuest) && CallerFrom(ctx).UserID == requested
+	server := kind.IsServer()
+	self := kind.IsEndUser() && CallerFrom(ctx).UserID == requested
 	if s.store == nil {
 		// Nothing records which ids are guests, so nothing can say this one is not
 		// somebody's real account.
@@ -229,7 +231,7 @@ func (s *Server) returningGuest(ctx context.Context, customerID string, bound st
 	// What a guest keeps is kept for the kind their token proves (auth.Kind.Reaches), so the
 	// next token proves the same one. The backend's says nothing of the guest's.
 	var role string
-	if kind == auth.KindGuest || (server && s.seenAsGuest(customerID, bound, held)) {
+	if kind.IsGuest() || (server && s.seenAsGuest(customerID, bound, held)) {
 		role = guestRole
 	}
 	token, expiresAt, err := s.mintGuestToken(ctx, bound, requested, role)
@@ -366,7 +368,7 @@ func (s *Server) claimGuestUser(ctx context.Context, request *claimGuestUserRequ
 		return nil, errMissingCustomer
 	}
 	if s.store == nil {
-		return nil, notFound("this deployment records no guests, so there is nothing to claim")
+		return nil, notConfigured("this deployment records no guests, so there is nothing to claim")
 	}
 	guestID := strings.TrimSpace(request.Body.GuestId)
 	userID := strings.TrimSpace(request.Body.UserId)
@@ -511,12 +513,10 @@ func conversationChannel(cid string) string {
 	return id
 }
 
-// registerCreateGuest declares POST /v1/agents/guests (allows unauthenticated callers).
-func (s *Server) registerCreateGuest(api huma.API) {
-	register(api, huma.Operation{
+// createGuestController declares POST /v1/agents/guests (allows unauthenticated callers).
+func (s *Server) createGuestController() apirouting.Handler {
+	return apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "createGuestUser",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/guests",
 		Summary:     "Mint a guest so somebody can talk to an agent before signing up",
 		Description: "Returns a user id and a Stream token with role guest, which is what the chat and video " +
 			"SDKs connect with, and a refresh_secret to come back with once it has expired. From the " +
@@ -543,11 +543,9 @@ func (s *Server) registerCreateGuest(api huma.API) {
 }
 
 // registerClaimGuest declares POST /v1/agents/guests/claim (server-side only).
-func (s *Server) registerClaimGuest(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerClaimGuest(route *apirouting.Router) {
+	route.Post("/v1/agents/guests/claim", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "claimGuestUser",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/guests/claim",
 		Summary:     "Move a guest's conversations onto the account they turned out to be",
 		Description: "For somebody who talked to an agent and then signed up. Their sessions are rewritten to " +
 			"the real user and the guest is marked claimed, in one transaction: a guest marked " +
@@ -565,7 +563,7 @@ func (s *Server) registerClaimGuest(api huma.API) {
 			"409": errorResponse("That guest was already claimed"),
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.claimGuestUser)
+	}, s.claimGuestUser))
 }
 
 type createGuestUserRequest struct {

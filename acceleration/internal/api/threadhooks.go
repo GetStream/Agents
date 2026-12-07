@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/controller"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
@@ -92,7 +93,7 @@ func (s *Server) linkedThread(ctx context.Context, origin hookOrigin, channelID 
 // turn, on whichever router, opens the conversation again from the channel, with every reply
 // in it.
 func (s *Server) answerThread(ctx context.Context, origin hookOrigin, thread store.ChannelThread, event messageEvent) {
-	ctx, cancel := context.WithTimeout(ctx, askTimeout)
+	ctx, cancel := context.WithTimeout(ctx, s.askTimeout)
 	defer cancel()
 
 	// Stream may deliver one message.new more than once, and each would be another reply.
@@ -154,7 +155,7 @@ func (s *Server) AnswerQueued(ctx context.Context, thread store.ChannelThread, w
 	}
 	origin := hookOrigin{customer: thread.CustomerID, app: thread.StreamAppPK}
 	return func() {
-		turn, cancel := context.WithTimeout(context.WithoutCancel(ctx), askTimeout)
+		turn, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.askTimeout)
 		defer cancel()
 		s.answerClaimed(turn, origin, thread, event)
 	}, nil
@@ -196,7 +197,7 @@ func (s *Server) answerHosted(ctx context.Context, origin hookOrigin, cid, custo
 	if event.ChannelType != chatlog.ChannelType {
 		written = agent.WithWriter(attributed, event.Message.User.ID, conversation.AuthorName(event.Message.User.Name))
 	}
-	turn, cancelTurn := context.WithTimeout(written, askTimeout)
+	turn, cancelTurn := context.WithTimeout(written, s.askTimeout)
 	defer cancelTurn()
 
 	// A session a caller opened on the channel through the API answers there; otherwise this
@@ -281,13 +282,13 @@ func (s *Server) messagePhotos(ctx context.Context, sees bool, text string, even
 			continue
 		}
 		// The host alone: a photo's URL may carry the signature that lets anyone fetch it.
-		s.logger.Warn("could not fetch a photo of a message", "channel", event.ChannelID, "photo", index, "host", hostOf(photo.URL))
+		s.logger.Warn("could not fetch a photo of a message", "channel", event.ChannelID, "photo", index, "host", parseHost(photo.URL))
 	}
 	return withPhotoNote(text, images, unfetchedPhoto, unfetchedPhotoWithMore), images
 }
 
 // hostOf is the host of the URL raw, or nothing for one that does not parse.
-func hostOf(raw string) string {
+func parseHost(raw string) string {
 	if parsed, err := url.Parse(raw); err == nil {
 		return parsed.Host
 	}
@@ -541,5 +542,5 @@ func (s *Server) heldOnThread(ctx context.Context, found session.Found) (bool, e
 // threadConversation is in package controller, so that a controller can call it. This method calls it with the
 // server's own store and logger, so the callers in this package do not pass those.
 func (s *Server) threadConversation(ctx context.Context, customerID string, spec *session.Spec) context.Context {
-	return controller.ThreadConversation(ctx, s.store, s.logger, customerID, spec)
+	return controller.ThreadConversation(ctx, s.store, s.logger, reqctx.Identity{AppID: customerID, ServerSide: ServerSideFrom(ctx)}, spec)
 }

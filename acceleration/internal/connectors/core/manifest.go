@@ -198,8 +198,12 @@ type Input struct {
 	// Pattern is a Go regexp the whole value must match.
 	Pattern string `yaml:"pattern,omitempty" json:"pattern,omitempty"`
 	// Default is used when the connection gives no value. An input without one is
-	// required.
+	// required, unless it is optional.
 	Default string `yaml:"default,omitempty" json:"default,omitempty"`
+	// Optional lets a connection be created without the value, such as an id that only some
+	// features need. A connection without it has no such input, so no template, identity or
+	// vars entry may name one: each of them needs a value on every connection.
+	Optional bool `yaml:"optional,omitempty" json:"optional,omitempty"`
 }
 
 // Var is a fixed string per value of one enum input. Its values are written by the
@@ -704,6 +708,9 @@ func (m Manifest) Validate() error {
 			if err := in.check(in.Default); err != nil {
 				fail(field+".default", "%v", err)
 			}
+			if in.Optional {
+				fail(field+".optional", "input %q has a default, so it is never absent: remove optional or the default", in.Name)
+			}
 		}
 	}
 
@@ -720,6 +727,9 @@ func (m Manifest) Validate() error {
 		if !ok || len(from.Enum) == 0 {
 			fail(field+".from", "%q is not a declared enum input", v.From)
 			continue
+		}
+		if from.Optional {
+			fail(field+".from", "%q is optional, and a connection made without it has no value for this entry: remove optional or the entry", v.From)
 		}
 		for _, value := range from.Enum {
 			if _, ok := v.Values[value]; !ok {
@@ -787,9 +797,10 @@ func (m Manifest) Validate() error {
 	for i, name := range m.Identity {
 		field := fmt.Sprintf("identity[%d]", i)
 		rule, ok := captures[name]
-		if _, input := inputs[name]; !ok && !input {
+		in, input := inputs[name]
+		if !ok && !input {
 			fail(field, "%q is not an input or a captured name", name)
-		} else if rule.Optional {
+		} else if rule.Optional || in.Optional {
 			fail(field, "%q is optional, and an account id cannot be", name)
 		}
 		if slices.Index(m.Identity, name) != i {
@@ -963,9 +974,9 @@ func (m Manifest) Validate() error {
 }
 
 // Resolve is the manifest for one connection: the scheme it uses, its inputs with defaults
-// applied, and the values captured when it was connected. An endpoint that needs a value
-// not captured yet, such as an API base read from the token response, is left out until
-// it is.
+// applied, and the values captured when it was connected. An optional input the connection
+// does not give is left out of its inputs. An endpoint that needs a value not captured yet,
+// such as an API base read from the token response, is left out until it is.
 func (m Manifest) Resolve(scheme string, inputs, metadata map[string]string) (ResolvedManifest, error) {
 	if !slices.Contains(m.Schemes, scheme) {
 		return ResolvedManifest{}, stack.Wrap(fmt.Errorf("manifest %q: scheme %q is not one of %v", m.ID, scheme, m.Schemes))
@@ -978,10 +989,14 @@ func (m Manifest) Resolve(scheme string, inputs, metadata map[string]string) (Re
 	}
 	for _, in := range m.Inputs {
 		value, ok := inputs[in.Name]
+		if !ok && in.Optional {
+			continue
+		}
 		if !ok {
 			value = in.Default
 		}
-		if value == "" {
+		// An optional input sent empty is still a value, so it is checked against its pattern or enum.
+		if value == "" && !in.Optional {
 			return ResolvedManifest{}, stack.Wrap(fmt.Errorf("manifest %q: input %q is required", m.ID, in.Name))
 		}
 		if err := in.check(value); err != nil {
@@ -1182,10 +1197,13 @@ func (m Manifest) checkTemplate(template string, inputs map[string]Input, captur
 		if extra != nil && (strings.HasPrefix(name, threadPrefix) || name == replyProviderUnitID) {
 			return stack.Wrap(fmt.Errorf("{%s} is not a declared thread key part or provider_unit_id", name))
 		}
-		_, input := inputs[name]
+		in, input := inputs[name]
 		_, isVar := m.Vars[name]
 		if !input && !isVar {
 			return stack.Wrap(fmt.Errorf("{%s} is not a declared input, a vars entry or a captured name", name))
+		}
+		if in.Optional {
+			return stack.Wrap(fmt.Errorf("{%s} is an optional input, and a connection made without it has no value here: remove optional or the placeholder", name))
 		}
 		if match[0] == 0 {
 			return stack.Wrap(fmt.Errorf("{%s}: only a captured value with host_suffixes can be the whole origin; write https://{%s}", name, name))

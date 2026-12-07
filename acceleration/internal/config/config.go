@@ -34,6 +34,7 @@ import (
 	"github.com/knadh/koanf/v2"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/echocancel/echodelay"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/ingest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/shardmap"
@@ -421,7 +422,7 @@ type Auth struct {
 	// SigningKeys are the HS256 keys accepted in proxy mode ("kid1:secret1,kid2:secret2").
 	SigningKeys string `koanf:"signing_keys"`
 	// ManageKeys are the HS256 keys accepted by the /v1/manage/* API ("kid1:secret1,kid2:secret2").
-	// Empty disables the management API (404 not_configured).
+	// Empty disables the management API (400 not_configured).
 	ManageKeys string `koanf:"manage_keys"`
 }
 
@@ -592,6 +593,17 @@ type Phone struct {
 	// call with only the person in it is ended. Zero turns the check off. One setting for the
 	// whole router.
 	AgentJoinTimeout time.Duration `koanf:"agent_join_timeout"`
+	// EchoCancellation takes the agent's voice out of what a phone caller's line sends back
+	// (internal/echocancel), before anything of the agent's hears it: a phone with no echo
+	// cancellation of its own sends it back, and the agent hears its own words as the
+	// caller's. Off by default: a router built without GOEXPERIMENT=simd runs AEC3 in pure Go,
+	// which took 0.46 ms of a core per 10 ms of every phone caller on an Apple M4 Max (not
+	// measured on production hardware), so each environment turns it on for itself.
+	EchoCancellation bool `koanf:"echo_cancellation"`
+	// EchoMaxDelay is the longest an echo is looked for after the agent's voice went out, from
+	// echodelay.Min to echodelay.Max. 1s by default. Each 96 ms more is another
+	// of AEC3's matched filters, the costliest part of cancelling a line.
+	EchoMaxDelay time.Duration `koanf:"echo_max_delay"`
 }
 
 // maxEpisodeIdle bounds IdleAfter from above. It is the only external bound: WhatsApp's
@@ -722,31 +734,31 @@ var variables = map[string]string{
 	"postgres.migrate_dsn":       "ROUTER_POSTGRES_MIGRATE_DSN",
 	"postgres.shard_migrate_dsn": "ROUTER_POSTGRES_SHARD_MIGRATE_DSN",
 
-	"redis.shard.addr":           "ROUTER_REDIS_SHARD_ADDR",
-	"redis.shard.username":       "ROUTER_REDIS_SHARD_USERNAME",
-	"redis.shard.password":       "ROUTER_REDIS_SHARD_PASSWORD",
-	"node.advertise":             "ROUTER_NODE_ADVERTISE",
-	"node.listen":                "ROUTER_NODE_LISTEN",
-	"listen_fd":                  "ROUTER_LISTEN_FD",
-	"shutdown.drain":             "ROUTER_SHUTDOWN_DRAIN",
-	"auth.mode":                  "ROUTER_AUTH_MODE",
-	"auth.kms_key":               "ROUTER_AUTH_KMS_KEY",
-	"auth.app_keys_kms_key":      "ROUTER_AUTH_APP_KEYS_KMS_KEY",
-	"auth.app_keys_seal":         "ROUTER_AUTH_APP_KEYS_SEAL",
-	"auth.app_keys_ttl":          "ROUTER_AUTH_APP_KEYS_TTL",
-	"auth.app_keys_stale_limit":  "ROUTER_AUTH_APP_KEYS_STALE_LIMIT",
-	"auth.app_keys_kms_timeout":  "ROUTER_AUTH_APP_KEYS_KMS_TIMEOUT",
-	"auth.signing_keys":          "ROUTER_AUTH_SIGNING_KEYS",
-	"auth.manage_keys":           "ROUTER_AUTH_MANAGE_KEYS",
-	"development":                "DEVELOPMENT",
-	"data_move.retention":        "ROUTER_DATA_MOVE_RETENTION",
-	"stream.api_key":             "STREAM_API_KEY",
-	"stream.api_secret":          "STREAM_API_SECRET",
-	"stream.base_url":            "STREAM_BASE_URL",
-	"stream.user_token":          "STREAM_USER_TOKEN",
-	"stream.tenancy":             "ROUTER_STREAM_TENANCY",
-	"stream.fallback":            "ROUTER_STREAM_FALLBACK",
-	"stream.app_id":              "ROUTER_STREAM_APP_ID",
+	"redis.shard.addr":          "ROUTER_REDIS_SHARD_ADDR",
+	"redis.shard.username":      "ROUTER_REDIS_SHARD_USERNAME",
+	"redis.shard.password":      "ROUTER_REDIS_SHARD_PASSWORD",
+	"node.advertise":            "ROUTER_NODE_ADVERTISE",
+	"node.listen":               "ROUTER_NODE_LISTEN",
+	"listen_fd":                 "ROUTER_LISTEN_FD",
+	"shutdown.drain":            "ROUTER_SHUTDOWN_DRAIN",
+	"auth.mode":                 "ROUTER_AUTH_MODE",
+	"auth.kms_key":              "ROUTER_AUTH_KMS_KEY",
+	"auth.app_keys_kms_key":     "ROUTER_AUTH_APP_KEYS_KMS_KEY",
+	"auth.app_keys_seal":        "ROUTER_AUTH_APP_KEYS_SEAL",
+	"auth.app_keys_ttl":         "ROUTER_AUTH_APP_KEYS_TTL",
+	"auth.app_keys_stale_limit": "ROUTER_AUTH_APP_KEYS_STALE_LIMIT",
+	"auth.app_keys_kms_timeout": "ROUTER_AUTH_APP_KEYS_KMS_TIMEOUT",
+	"auth.signing_keys":         "ROUTER_AUTH_SIGNING_KEYS",
+	"auth.manage_keys":          "ROUTER_AUTH_MANAGE_KEYS",
+	"development":               "DEVELOPMENT",
+	"data_move.retention":       "ROUTER_DATA_MOVE_RETENTION",
+	"stream.api_key":            "STREAM_API_KEY",
+	"stream.api_secret":         "STREAM_API_SECRET",
+	"stream.base_url":           "STREAM_BASE_URL",
+	"stream.user_token":         "STREAM_USER_TOKEN",
+	"stream.tenancy":            "ROUTER_STREAM_TENANCY",
+	"stream.fallback":           "ROUTER_STREAM_FALLBACK",
+	"stream.app_id":             "ROUTER_STREAM_APP_ID",
 
 	"stream.mint_url":   "ROUTER_STREAM_MINT_URL",
 	"stream.mint_token": "ROUTER_STREAM_MINT_TOKEN",
@@ -769,6 +781,8 @@ var variables = map[string]string{
 	"connectors.enabled":        "ROUTER_CONNECTORS_ENABLED",
 	"episodes.idle_after":       "ROUTER_EPISODES_IDLE_AFTER",
 	"phone.agent_join_timeout":  "ROUTER_PHONE_AGENT_JOIN_TIMEOUT",
+	"phone.echo_cancellation":   "ROUTER_PHONE_ECHO_CANCELLATION",
+	"phone.echo_max_delay":      "ROUTER_PHONE_ECHO_MAX_DELAY",
 	"models.private_endpoints":  "ROUTER_MODELS_PRIVATE_ENDPOINTS",
 
 	"agent.chorus_asr_overlap_timeout":  "ROUTER_CHORUS_ASR_OVERLAP_TIMEOUT",
@@ -883,7 +897,7 @@ func Defaults() Config {
 		Episodes: Episodes{IdleAfter: time.Hour},
 		// Provisional, not a measurement: staging measures how long sessions.Create takes for
 		// campaign and scheduled calls, and this is set above the longest (AI-800).
-		Phone:       Phone{AgentJoinTimeout: 10 * time.Second},
+		Phone:       Phone{AgentJoinTimeout: 10 * time.Second, EchoMaxDelay: echodelay.Default},
 		Sandbox:     Sandbox{Recipients: 2, MessagesPerDay: 30, AudioMinutesPerDay: 30},
 		CodeSandbox: CodeSandbox{Broker: CodeSandboxBrokerDaytona, IdleStop: 15 * time.Minute, StoppedDelete: time.Hour},
 		// Slack's rate limits page (https://docs.slack.dev/apis/web-api/rate-limits, opened
@@ -989,6 +1003,11 @@ func Load(path string) (Config, string, error) {
 	if err := k.Unmarshal("", &config); err != nil {
 		return Config{}, "", fmt.Errorf("config: %s: %w", name, err)
 	}
+	if name == Testing {
+		if err := applyTestPorts(&config); err != nil {
+			return Config{}, "", err
+		}
+	}
 	// A file that still holds a plain key would otherwise start a router that silently
 	// lacks it. The router refuses the variable that once carried it at its own start.
 	if k.Exists("auth.kek") {
@@ -1022,6 +1041,36 @@ func Load(path string) (Config, string, error) {
 		return Config{}, "", err
 	}
 	return config, name, nil
+}
+
+// applyTestPorts redirects the testing file's Postgres and Redis ports to the ephemeral ports
+// CI or a local runner bound them to, without editing testing.yaml (which is embedded and would
+// invalidate the Go build cache) and without allowing the database name or host to change.
+func applyTestPorts(cfg *Config) error {
+	if raw := strings.TrimSpace(os.Getenv("ROUTER_TEST_POSTGRES_PORT")); raw != "" {
+		port, err := strconv.Atoi(raw)
+		if err != nil || port < 1 || port > 65535 {
+			return fmt.Errorf("config: ROUTER_TEST_POSTGRES_PORT must be a TCP port, got %q", raw)
+		}
+		parsed, err := url.Parse(cfg.Postgres.DSN)
+		if err != nil {
+			return fmt.Errorf("config: parse testing postgres.dsn: %w", err)
+		}
+		parsed.Host = fmt.Sprintf("%s:%d", parsed.Hostname(), port)
+		cfg.Postgres.DSN = parsed.String()
+	}
+	if raw := strings.TrimSpace(os.Getenv("ROUTER_TEST_REDIS_PORT")); raw != "" {
+		port, err := strconv.Atoi(raw)
+		if err != nil || port < 1 || port > 65535 {
+			return fmt.Errorf("config: ROUTER_TEST_REDIS_PORT must be a TCP port, got %q", raw)
+		}
+		host := strings.Split(cfg.Redis.Addr, ":")[0]
+		if host == "" {
+			host = "localhost"
+		}
+		cfg.Redis.Addr = fmt.Sprintf("%s:%d", host, port)
+	}
+	return nil
 }
 
 // environment reads the ROUTER_ variables this package knows, and nothing else: a
@@ -1161,6 +1210,9 @@ func (c Config) validate() error {
 	}
 	if c.Phone.AgentJoinTimeout < 0 {
 		return fmt.Errorf("config: phone.agent_join_timeout cannot be negative, got %s", c.Phone.AgentJoinTimeout)
+	}
+	if err := echodelay.Check(c.Phone.EchoMaxDelay); err != nil {
+		return fmt.Errorf("config: phone.echo_max_delay %s: %w", c.Phone.EchoMaxDelay, err)
 	}
 	if c.Agent.ReplyHedge < 0 {
 		return fmt.Errorf("config: agent.reply_hedge cannot be negative, got %s", c.Agent.ReplyHedge)
@@ -1635,6 +1687,8 @@ func (c Config) export() error {
 		"connectors.enabled":            fmt.Sprint(c.Connectors.Enabled),
 		"episodes.idle_after":           c.Episodes.IdleAfter.String(),
 		"phone.agent_join_timeout":      c.Phone.AgentJoinTimeout.String(),
+		"phone.echo_cancellation":       fmt.Sprint(c.Phone.EchoCancellation),
+		"phone.echo_max_delay":          c.Phone.EchoMaxDelay.String(),
 		"sandbox.enabled":               fmt.Sprint(c.Sandbox.Enabled),
 		"sandbox.recipients":            fmt.Sprint(c.Sandbox.Recipients),
 		"sandbox.messages_per_day":      fmt.Sprint(c.Sandbox.MessagesPerDay),

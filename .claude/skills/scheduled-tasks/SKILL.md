@@ -62,6 +62,23 @@ final (`internal/api/scheduled_thread_delivery.go`); a Linq chat that became a g
 `thread_gone`, final, too. Such a task's `deliver_to` reads `sms`, `whatsapp` or `imessage`
 and cannot be changed.
 
+On WhatsApp, a task that comes due more than 24 hours after the person last wrote runs only when
+the line can send a template: the config's `whatsapp` binding of the thread's connection lists
+`templates`, and the connection has a `waba_id`. The turn is told that the window is closed and
+that only `send_whatsapp_template` reaches the person. Its text is not sent, since Meta refuses
+free text past the window. The run is `delivered_to` `whatsapp` when the turn sent a template.
+A turn that sent none fails with `outside_window`. The reply's message is marked in Stream before
+each template send (`support_template_unconfirmed`) and again once Meta took it
+(`support_template_sent`). So a turn cut off by a router that stopped, or by a delivery that gave
+up, is never run again once it started a send, inside the window too. A retried attempt reads the
+marks back, and the run is delivered when Meta took the template. When the outcome of the send is
+not known, the run fails for good, since Meta may have sent and billed the template: with
+`outside_window` past the window, and with `reply_failed` inside it. A line that cannot
+send a template is refused with `outside_window` before the turn, so nothing is paid for. So is a
+task whose turn would run in a session your backend keeps open on the thread, since that session
+is not offered `send_whatsapp_template`. A tool your backend declares under that name does not
+count, because the router cannot see whether it reached the person.
+
 The REST create does not need `scheduling.enabled` (`internal/api/scheduled_tasks.go:752`).
 
 A follow-up needs a kept conversation, and a conversation is kept only in Stream Chat. A
@@ -181,6 +198,7 @@ Read the task, then its runs, then the logs, in that order.
 | Limit | create or resume answers 409 `too_many_tasks` | The user holds `max_tasks_per_user` active tasks on this config |
 | Edit refused | update, pause or resume answers 409 `task_changed` | The task changed between the request's read and its save (another edit or pause, or a worker's claim, hold, finish or session write; a lease renewal is not a change): nothing was saved, so read it again and retry. The agent's `update_scheduled_task` is refused the same way |
 | The tools | the model never calls `schedule_task` | `scheduling.enabled` off, incognito, a guest or anonymous caller, or a `noauth` router |
+| Said, not made | the agent says a task is scheduled, and no task exists | The model copied an earlier confirmation instead of calling `schedule_task`. A thread session gets its earlier replies back with their tool calls (`Manager.restoring`), unless a level sets `resume_history.include_tools: false`: then each earlier confirmation reads as text with no call before it. Check `resume_history` on the config and on the app's and organization's policies |
 | Device PATCH refused | `PATCH /v1/agents/scheduled-tasks/{id}` answers 400 `interval_too_short` | A device moves `next` only to or past the run still pending (`scheduling.CheckLater`), and a `schedule` whose first run is earlier than a pending one. While that run is due or in flight, the `schedule` starts no earlier than the stored schedule's next occurrence after it (`owedRun`); with none after it, an active task is refused, and so is a paused one whose due run already ran (a pause over a run in flight settles it). A paused task that slept through its time, or a failed one, keeps the floor. With no run pending, `next` has nothing to move. A backend key keeps the 15 min floor (`scheduling.CheckMove`) |
 | Tool refused | `schedule_task` answers `interval_too_short` or `scheduled_turn` | The agent's first run is 15 min from now at the soonest (`scheduling.MinMove`). A turn a task fired cannot schedule a task, nor reschedule, snooze or resume one; it may list, pause, skip and cancel |
 | Old history gone | a completed or failed task 404, or old runs missing | A daily job deletes runs finished over 90 days ago, and completed or failed tasks over 90 days old (`ScheduledTasksKept`); active and paused tasks stay. It redacts the changes recorded of what it deletes (`ScheduledTasks.Prune`), and deleting a task redacts those of it and its runs (`ScheduledTasks.Delete`) |
@@ -197,12 +215,12 @@ Run `error` codes (`internal/scheduling/scheduler.go:105`):
 | `schedule_unreadable` | The stored schedule no longer parses; the task is paused | no |
 | `user_on_call` | The user stayed on a call through the 10 min window | yes |
 | `channel_unreachable` | SMS, WhatsApp or iMessage would refuse: never wrote on it, opted out, outside WhatsApp's 24 h window, no line. On a thread task: opted out (before the turn or by the time the reply is sent), or the sandbox gate holds it back (a thread task's text refused for money is not this: it has the money codes below) | yes; not for a thread task's opted-out person |
-| `outside_window` | A WhatsApp thread task whose person last wrote over 24 h ago, with no template to send after the window | no |
+| `outside_window` | A WhatsApp thread task whose person last wrote over 24 h ago: the line cannot send a template, or the session on the thread is not offered the tool (both refused before the turn), or the turn sent none, or a turn that was cut off may have sent one | no |
 | `thread_gone` | A thread task's thread no longer exists, or is not its user's thread of its customer | no |
 | `connection_removed` | A thread task's line (its connection) was removed | no |
 | `not_in_team` | In an app that keeps each team's agent configs to its own users (`agent_teams`), the end user the task is for is no longer in its config's team: one they made (`caller_kind` not `server`), or one the agent made talking with them (`created_by` `agent`, outside a thread), whoever opened that chat. The agent is not run and no session is opened. A task the backend made through the API, or the agent made on an SMS, WhatsApp or iMessage thread, is not checked; teams Stream could not read fail the attempt as `delivery_failed`, retried | no |
 | `no_reply` | The agent said nothing and made no file to carry | yes |
-| `reply_failed` | The reply failed, or was cancelled or interrupted and, when run once more under `st_<run>_r1`, was cut off again (a text channel's or a thread task's first cut-off also gives it, and the retry runs it again) | yes |
+| `reply_failed` | The reply failed, or was cancelled or interrupted and, when run once more under `st_<run>_r1`, was cut off again (a text channel's or a thread task's first cut-off also gives it, and the retry runs it again). Inside WhatsApp's window, a thread task whose cut-off turn may have sent a template also gives it, final | yes, except that WhatsApp case |
 | `no_phone_number` | The user never texted this agent by SMS; a number used only on WhatsApp is not rung | yes |
 | `no_agent_number` | The config has no SMS line to ring from | yes |
 | `not_answered` | Nobody picked up within the 90 s ring | no |

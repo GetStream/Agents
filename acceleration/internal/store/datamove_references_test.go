@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/uptrace/bun"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
 )
 
 // namingRow is a row of a moved table and the row of another table it names.
@@ -37,6 +39,10 @@ func (s *DataMoveSuite) layouts(check func(destination *Store, rows []namingRow)
 }
 
 func (s *DataMoveSuite) shardedDestination() *Store {
+	if s.shardedDest != nil {
+		s.Require().NoError(testenv.CleanDirtyTables(s.ctx, s.shardedDest.ShardDB().DB))
+		return s.shardedDest
+	}
 	dsn := os.Getenv(DSNEnvVar)
 	shard := s.open(elsewhere(dsn, "moved_shard"))
 	var sharded []string
@@ -467,7 +473,7 @@ var bareColumns = map[string][]string{
 	"scheduled_tasks":        {"channels", "config_id", "conversation_id", "custom", "origin_session_id", "quiet_hours", "session_id", "usage_categories", "user_id"},
 	"scheduled_task_runs":    {"session_id", "texted"},
 	"recordings":             {"result", "stt", "tags", "tts"},
-	"agent_sessions":         {"agent_id", "caller_tools", "config_id", "connector_selections", "conversation_id", "custom", "floor_control", "fork_point", "model_overwrites", "resume_history", "stream_app_pk", "usage_categories", "user_id"},
+	"agent_sessions":         {"agent_id", "caller_tools", "config_id", "connector_selections", "conversation_id", "custom", "floor_control", "fork_point", "model_overwrites", "resume_history", "stream_app_pk", "tags", "usage_categories", "user_id"},
 	"agent_session_tools":    {"tools"},
 	"calls":                  {"agent_id", "agent_user_id", "call_id", "campaign_id", "contact_id", "conversation_id", "skills", "stream_app_pk", "tags"},
 	"agent_responses":        {"parent_response_id", "question_response_id"},
@@ -509,22 +515,22 @@ var words = map[string]string{
 	"voices":                 "description name",
 	"sip_trunks":             "host name transport username",
 	"phone_numbers":          "country e164 stream_call_type vendor",
-	"knowledge_urls":         "declared_title description error namespace state title url",
-	"knowledge_documents":    "content_type error namespace object_key source state text",
+	"knowledge_urls":         "declared_title description error error_code namespace state title url",
+	"knowledge_documents":    "content_type error error_code namespace object_key source state text",
 	"campaigns":              "default_country from_number name paused_reason state type",
 	"campaign_contacts":      "instructions leased_by outcome reason stage time_zone to_number",
 	"campaign_attempts":      "call_outcome classify_state outcome result",
 	"simulations":            "assertion caller_stt caller_target caller_tts caller_voice judge_target mode name scenario",
-	"simulation_runs":        "assertion error judge_target mode scenario state",
-	"simulation_cases":       "ended error scenario state verdict",
+	"simulation_runs":        "assertion error error_code judge_target mode scenario state",
+	"simulation_cases":       "ended error error_code scenario state verdict",
 	"users":                  "email kind name timezone",
 	"scheduled_tasks":        "caller_kind created_by instructions leased_by rrule state timezone title",
 	"scheduled_task_runs":    "delivered_to error prompt state trigger",
 	"opt_outs":               "channel recipient source",
-	"recordings":             "callback error modality model provider source status text",
+	"recordings":             "callback error error_code modality model provider source status text",
 	"agent_sessions":         "agent_name caller_kind description end_reason modality project project_tag return_url state team title",
 	"calls":                  "call_type direction from_number instructions llm review_notes sts stt subagent summary to_number tts voice",
-	"agent_responses":        "error said status",
+	"agent_responses":        "error error_code said status",
 	"agent_response_items":   "kind text tool_name",
 	"conversation_documents": "markdown name sha256",
 	"agent_branch_switches":  "kind state",

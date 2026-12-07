@@ -160,7 +160,7 @@ func (s *ServerSuite) TestAnAnswerThatIsNotOneDocumentIsOnlyStamped() {
 // timed makes one request and reports how long the caller waited for it, alongside the
 // answer.
 func (s *ServerSuite) timed(method, path string) (time.Duration, *http.Response, []byte) {
-	request, err := http.NewRequest(method, s.server.URL+path, nil)
+	request, err := http.NewRequest(method, s.serverClient.requestURL(s.server.URL, path), nil)
 	s.Require().NoError(err)
 	request.Header = s.serverClient.header.Clone()
 

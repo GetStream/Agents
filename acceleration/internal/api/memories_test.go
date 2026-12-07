@@ -88,7 +88,7 @@ func (s *MemoriesSuite) TestStoppingASessionKeepsWhatItRemembered() {
 
 func (s *MemoriesSuite) TestDeletingASessionForgetsOnlyWhatItRemembered() {
 	remembering := textSession(nil)
-	remembering.Memory = &SessionMemory{UserId: new(s.client.userID)}
+	remembering.Memory = &SessionMemory{Enabled: true}
 	opened := s.client.createSession(remembering)
 	learned := memory.Scope{AppID: s.customerID(), UserID: s.client.userID, RunID: opened.Id}
 	earlier := memory.Scope{AppID: s.customerID(), UserID: s.client.userID, RunID: s.utils.uuid()}
