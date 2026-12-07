@@ -95,6 +95,34 @@ func TestABlankTextIsRefusedInTheSameAnswerAsHumasOwnTags(t *testing.T) {
 		refusals(t, api, `{"name": ""}`), "an empty text is blank too")
 }
 
+// everySpaceTrimSpaceRemoves is a text of each space strings.TrimSpace would empty, as the store does.
+var everySpaceTrimSpaceRemoves = map[string]string{
+	"no-break space": "\u00a0", "em space": "\u2003", "vertical tab": "\v", "next line": "\u0085",
+	"form feed": "\f", "line separator": "\u2028", "ideographic space": "\u3000", "mixed": " \u00a0\v\u2003 ",
+}
+
+func TestATextOfOnlyAnyKindOfSpaceIsRefused(t *testing.T) {
+	api := serve[probeBody](t)
+
+	for kind, text := range everySpaceTrimSpaceRemoves {
+		require.Equal(t, strings.TrimSpace(text), "", kind)
+		body, err := json.Marshal(map[string]string{"name": text})
+		require.NoError(t, err)
+		require.Equal(t, map[string]string{"body.name": "expected string to be not blank"},
+			refusals(t, api, string(body)), kind)
+	}
+}
+
+func TestATextWithALetterBetweenAnyKindOfSpacePasses(t *testing.T) {
+	api := serve[probeBody](t)
+
+	for kind, text := range everySpaceTrimSpaceRemoves {
+		body, err := json.Marshal(map[string]string{"name": text + "a" + text})
+		require.NoError(t, err)
+		require.Empty(t, refusals(t, api, string(body)), kind)
+	}
+}
+
 func TestATextWithOneCharacterThatIsNotASpacePasses(t *testing.T) {
 	api := serve[probeBody](t)
 
@@ -122,7 +150,7 @@ func TestTheRuleIsWrittenIntoTheSpec(t *testing.T) {
 	api := serve[probeBody](t)
 
 	name := api.OpenAPI().Components.Schemas.Map()["ProbeBody"].Properties["name"]
-	require.Equal(t, `\S`, name.Pattern)
+	require.Equal(t, `[^\s\v\x85\p{Z}]`, name.Pattern)
 	require.Equal(t, "not blank", name.PatternDescription)
 }
 

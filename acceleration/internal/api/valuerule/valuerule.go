@@ -19,9 +19,11 @@ const Tag = "validate"
 // it adds, so a refusal comes in the same 400 validation_failed as Huma's own tags.
 var rules = map[string]func(*huma.Schema){
 	// minLength:"1" lets "   " through, so a text that must say something needs a character
-	// that is not a space.
+	// that is not a space. Go's \s knows only ASCII spaces, so the class adds the rest of what
+	// strings.TrimSpace removes (the vertical tab, U+0085 and every Unicode space), which is
+	// what the store trims a text to.
 	"notblank": func(s *huma.Schema) {
-		s.Pattern = `\S`
+		s.Pattern = `[^\s\v\x85\p{Z}]`
 		s.PatternDescription = "not blank"
 	},
 }

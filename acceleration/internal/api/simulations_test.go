@@ -196,6 +196,17 @@ func (s *SimulationsSuite) TestBlankFieldsAndANumberOutOfRangeAreNamedInOneAnswe
 	s.NotContains(string(body), "body.scenario", "a field that says something is not named")
 }
 
+func (s *SimulationsSuite) TestASpaceAroundALetterIsAcceptedInAnyTextField() {
+	for _, space := range []string{"\u00a0", "\u2003", "\v", "\u0085"} {
+		request := s.against(s.data.createAgentConfig())
+		request.Name, request.Scenario, request.Assertion = space+"a"+space, space+"b"+space, space+"c"+space
+
+		status, body := s.serverClient.call(http.MethodPost, "/v1/agents/simulations", request)
+
+		s.Equal(http.StatusCreated, status, "%q: %s", space, body)
+	}
+}
+
 func (s *SimulationsSuite) TestOneCharacterIsEnoughForATextField() {
 	request := s.against(s.data.createAgentConfig())
 	request.Name, request.Scenario, request.Assertion = "a", "b", "c"
@@ -502,7 +513,7 @@ func (s *SimulationsSuite) TestANegativeOrTooLargeVariationsIsRefusedSayingHowMa
 func (s *SimulationsSuite) refusesBlank(field string, blank func(*simulationpayload.SimulationRequest, string)) {
 	agent := s.data.createAgentConfig()
 	created := s.createSimulation(s.against(agent))
-	for _, text := range []string{"", "   ", "\t\n"} {
+	for _, text := range []string{"", "   ", "\t\n", "\u00a0", "\u2003", "\v", "\u0085"} {
 		request := s.against(agent)
 		blank(&request, text)
 		for method, path := range map[string]string{
