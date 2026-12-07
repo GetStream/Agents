@@ -170,11 +170,11 @@ pub struct ClientOptions {
     pub api_secret: Option<String>,
     /// A token minted for `user_id` to hold, in place of the secret.
     pub token: Option<String>,
-    /// The end user this client acts for. With a secret it is sent as `X-Stream-User-Id`, so
+    /// The end user this client acts for. With a secret the token names this user, so
     /// the sessions opened belong to that user and their own device can reach them.
     pub user_id: Option<String>,
-    /// Whether the router is reached through Stream's authenticating proxy, which wants the
-    /// credential spelled its own way. On for the hosted router, in any region; anywhere else
+    /// Whether the router is reached through Stream's authenticating proxy, which wants the key
+    /// as `?api_key=` and a signed token. On for the hosted router, in any region; anywhere else
     /// it falls back to `STREAM_ACCELERATION_AUTHENTICATE`.
     pub authenticate: Option<bool>,
     /// The customer's team this client's work is counted against, its spend limits included,
@@ -184,8 +184,7 @@ pub struct ClientOptions {
     /// `project:onboarding`: at most 10 together with the team, each 1 to 64 characters of
     /// A-Z, a-z, 0-9, `_`, `.`, `:` and `-`, and none starting `team:`. Kept sorted, each once.
     ///
-    /// The team and the categories are signed into every token minted here, and sent in
-    /// `X-Stream-Usage-Categories` to a router with no proxy in front of it. A token handed in
+    /// The team and the categories are signed into every token minted here. A token handed in
     /// carries whatever it was signed with, so neither can be set beside one.
     pub usage_categories: Vec<String>,
     /// The HTTP client to send with, for a caller that wants its own proxy or timeouts.
