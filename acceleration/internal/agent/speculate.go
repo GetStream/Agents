@@ -148,24 +148,34 @@ func (a *Agent) speculate(current *harness.Harness, ready candidate, speaking, a
 	}
 	note := a.duplex.Note(ready.Confidence)
 	if unified {
-		parts := []string{harness.UnifiedNote}
+		var parts []string
+		switch asking {
+		case overAgent:
+			// Over the agent the model only decides whether to stop its still-playing reply;
+			// UnifiedNote and UnifiedReminder instruct it to [respond] to short finished
+			// replies addressed to it, which contradicts TalkedThroughNote.
+			parts = append(parts, harness.TalkedThroughNote)
+		case afterStop:
+			// StoppedNote states its own [ignore]/[respond] contract without UnifiedNote's
+			// bias towards [respond] on short utterances such as a bare "Stop.".
+			parts = append(parts, harness.StoppedNote)
+		default:
+			parts = append(parts, harness.UnifiedNote)
+		}
 		if anotherVoice {
 			parts = append(parts, harness.AnotherVoiceNote)
 		}
-		switch asking {
-		case onQuietFloor:
+		if asking == onQuietFloor {
 			parts = append(parts, harness.HeardIgnoredNote)
-		case overAgent:
-			parts = append(parts, harness.TalkedThroughNote)
-		case afterStop:
-			parts = append(parts, harness.StoppedNote)
 		}
 		if note != "" {
 			parts = append(parts, note)
 		}
-		// The reminder to rule first goes with this reply alone, after the caller's words,
-		// which are kept as they were said.
-		parts = append(parts, harness.UnifiedReminder)
+		if asking != overAgent && asking != afterStop {
+			// The reminder to rule first goes with this reply alone, after the caller's words,
+			// which are kept as they were said.
+			parts = append(parts, harness.UnifiedReminder)
+		}
 		note = strings.Join(parts, "\n\n")
 	} else {
 		// Reuse a pre-EOT speculation already running for these exact words rather than
@@ -215,6 +225,7 @@ func (a *Agent) speculate(current *harness.Harness, ready candidate, speaking, a
 			Documents:    a.pinnedLocked(),
 			Note:         note,
 			Generation:   a.speculated,
+			NoTools:      asking == overAgent,
 			ReadOnly:     asking == overAgent,
 		},
 		startedAt: time.Now(),
@@ -244,6 +255,22 @@ func (a *Agent) runSpeculation(spec *speculation) {
 	stream, err := spec.harness.Respond(spec.ctx, spec.turn)
 	if spec.unified {
 		a.ruleFromLead(spec, stream, err)
+	}
+	if spec.opinion == overAgent {
+		// An over-agent second opinion is never spoken as a reply; cancel and close the
+		// stream immediately after reading the opening tag rather than waiting for drop.
+		spec.cancel()
+		if stream != nil {
+			stream.Close()
+			for stream.Next() {
+			}
+		}
+		a.mu.Lock()
+		if a.speculations[spec.ready.ID] == spec {
+			delete(a.speculations, spec.ready.ID)
+		}
+		a.mu.Unlock()
+		return
 	}
 
 	var speak bool

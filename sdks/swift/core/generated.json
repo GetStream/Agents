@@ -1,11 +1,11 @@
 {
-  "spec_sha256": "6ead44100d7a238e51d8e1f851054420cd58fbbea134a947f470451c5e1cd3d7",
-  "client_sha256": "041813608678ea59c6fa0a51592b8535457032a98e907b95ac758948867fe8ff",
+  "spec_sha256": "8245dfb049c96acc9aa2fe4b5d2724c3b7c6b63fc2bbab7a7c8f00f91971a29d",
+  "client_sha256": "10fde1b7c50a39edf46da987f51a23c3e20bf4cf3a5a015d5799fa493a2a3487",
   "options": [
     "access_modifier=internal",
     "immutable_models=true",
     "raw_representable_over_enum=true",
     "string_coding_keys=true"
   ],
-  "generator": "a73c9124e850cd25220bc74e2e81af8bea2cf113"
+  "generator": "775543ed840ff366c43defe9e52665a4c2e39bcb"
 }

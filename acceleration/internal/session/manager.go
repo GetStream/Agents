@@ -425,6 +425,51 @@ func (m *Manager) channelTeam(ctx context.Context, spec Spec) (string, error) {
 	return spec.ConfigTeam, nil
 }
 
+// resolveThreadChannel resolves a session whose keyed agent id names one of the customer's
+// thread channels (internal/channelbridge).
+//
+// For a server-side text session that keeps its conversation and matches the thread
+// channel's exact id, it binds spec onto that thread channel (setting ConversationID and
+// Thread, and clearing AgentID so Spec.Normalize accepts the resumed conversation) and
+// returns ctx authorized to open it (persistent.RouterOpensThread).
+//
+// For a non-server-side caller naming a thread channel (compared trimmed and case-folded, or
+// when channel_threads cannot be read: fail closed), it leaves spec untouched and returns
+// the barred channel cid so Manager.Create writes no transcript there.
+func (m *Manager) resolveThreadChannel(ctx context.Context, spec *Spec) (_ context.Context, barredChannel string) {
+	keyed := spec.KeyedAgentID()
+	folded := strings.ToLower(strings.TrimSpace(keyed))
+	if m.options.Store == nil || spec.ConversationID != "" || !strings.HasPrefix(folded, persistent.ThreadChannelPrefix) {
+		return ctx, ""
+	}
+	cid := streamapp.AgentChannelType + ":" + keyed
+	serverSide := spec.CallerKind.IsServer()
+	thread, err := m.options.Store.ChannelThreads.Get(ctx, folded)
+	if err != nil && !errors.Is(err, store.ErrNoChannelThread) {
+		// Whether it is a thread channel is not known, so a device is kept out of it.
+		m.logger.Error("could not tell whether an agent id names a thread channel", "channel", keyed, "error", err)
+		if !serverSide {
+			return ctx, cid
+		}
+		return ctx, ""
+	}
+	if err != nil || thread.CustomerID != spec.CustomerID {
+		return ctx, ""
+	}
+	if !serverSide {
+		return ctx, cid
+	}
+	// The backend opens the thread channel by its exact id, as at base.
+	if !spec.Text || !spec.PersistConversation || keyed != thread.ChannelID {
+		return ctx, ""
+	}
+	spec.ConversationID = cid
+	spec.Thread = true
+	// A resumed conversation names its own agent (Spec.Normalize).
+	spec.AgentID = ""
+	return persistent.RouterOpensThread(ctx, spec.ConversationID), ""
+}
+
 // Create joins a call and returns the session running it.
 //
 // The agent is joined before this returns, so a caller that gets a session back has one
@@ -433,6 +478,7 @@ func (m *Manager) channelTeam(ctx context.Context, spec Spec) (string, error) {
 func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure error) {
 	began := time.Now()
 	generated := spec.ID == ""
+	ctx, barredChannel := m.resolveThreadChannel(ctx, &spec)
 	if err := spec.Normalize(); err != nil {
 		return nil, stack.Wrap(err)
 	}
@@ -490,7 +536,7 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 			return nil, stack.Wrap(err)
 		}
 		// A session's channel is named after it, and a thread channel's id is taken by the
-		// external thread it holds. Compared case-folded, as threadConversation does.
+		// external thread it holds. Compared case-folded, as resolveThreadChannel does.
 		if folded := strings.ToLower(spec.ID); !taken && strings.HasPrefix(folded, persistent.ThreadChannelPrefix) {
 			// Why: to an end user's device every id shaped like a thread channel's is taken, so
 			// the answer does not tell it whether a thread channel has the id. Counted only
@@ -1067,16 +1113,17 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 
 	// A transcript is written into the conversation's channel, else the agent id's
 	// (chatlog.Options.Channel). One a device asked for under a thread channel's agent id is
-	// not written there (persistent.BarThread).
+	// not written there (resolveThreadChannel).
 	written := spec.ConversationID
 	if written == "" {
 		written = streamapp.AgentChannelType + ":" + spec.AgentID
 	}
+	barred := barredChannel != "" && barredChannel == written
 	// Where the transcript actually goes, as the transcript factory picks it.
-	if !persistent.Barred(ctx, written) {
+	if !barred {
 		created.transcribedInto = spec.TranscriptChannel()
 	}
-	if m.options.Transcript != nil && !spec.Incognito && !persistent.Barred(ctx, written) {
+	if m.options.Transcript != nil && !spec.Incognito && !barred {
 		// A transcript that cannot be opened is not a reason to refuse the call. What was
 		// said is worth keeping; it is not worth not having the conversation for.
 		created.transcribe = func(ctx context.Context, spec Spec) Transcript {

@@ -22,6 +22,8 @@ pub struct NewConnection {
 pub struct AuthorizeOptions {
     /// Where the browser goes back to when the consent ends. `None` goes back to the dashboard.
     pub return_url: Option<String>,
+    /// The end user's email address for connectors that verify owner_email.
+    pub email: Option<String>,
     /// The user the connection belongs to. `None` or empty is the app's own.
     pub user_id: Option<String>,
 }
@@ -39,8 +41,8 @@ pub struct ConnectionFilter {
 /// agent's tools reach that account through. Server side only: a client holding a user's token
 /// is refused naming a user, before anything is sent.
 ///
-/// Every call names its user once, as `user_id`. A user goes to the router as the owner and as
-/// `X-Stream-User-Id` alike, so the two never differ. A user's connection is reached only
+/// Every call names its user once, as `user_id`. A user goes to the router as the owner and in the
+/// token alike, so the two never differ. A user's connection is reached only
 /// naming that user; the app's is reached by every call, one naming a user included. `None` or
 /// an empty id is the app's own connection, and then the client keeps acting for whoever it was
 /// built for with `ClientOptions::user_id`, if anyone.
@@ -58,6 +60,7 @@ pub struct ConnectionFilter {
 ///     .authorize(&connection.id, &AuthorizeOptions {
 ///         return_url: Some("https://app.example.com/connected".into()),
 ///         user_id: user_id.clone(),
+///         ..Default::default()
 ///     })
 ///     .await?;
 /// // Open consent.launch_url in a popup and post it consent.handoff_token.
@@ -116,6 +119,7 @@ impl Connections {
             .create_authorization(
                 id,
                 Some(&types::AuthorizationRequest {
+                    email: options.email.clone(),
                     return_url: options.return_url.clone(),
                 }),
             )
@@ -177,7 +181,7 @@ impl Connections {
                  device holds its user's token (as_user) and acts only as that user, so leave \
                  user_id off",
             )),
-            Some(user_id) => Ok(self.client.acting_for(user_id)),
+            Some(user_id) => self.client.acting_for(user_id),
             None => Ok(self.client.clone()),
         }
     }

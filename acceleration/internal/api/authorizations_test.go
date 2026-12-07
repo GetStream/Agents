@@ -729,12 +729,13 @@ func (s *AuthorizationsSuite) TestAReconnectForAnotherAccountKeepsTheOldGrantAnd
 }
 
 // TestAnOwnersOwnConsentConnectsWhereTheManifestChecksTheEmail is AI-1543's Done when, first
-// half: the owner's backend said their email, and the account that consents has it.
+// half: the owner's backend said their email in the authorization request, and the account that
+// consents has it.
 func (s *AuthorizationsSuite) TestAnOwnersOwnConsentConnectsWhereTheManifestChecksTheEmail() {
 	alice := s.data.createUser()
-	id := s.ownersConnection(s.ownerChecked("owner_email: true\n"), alice, strings.ToUpper(s.provider.Email()))
+	id := s.ownersConnection(s.ownerChecked("owner_email: true\n"), alice)
 
-	s.Equal(s.landing(id, consentConnected), s.finishAs(alice, id))
+	s.Equal(s.landing(id, consentConnected), s.finishAsWithEmail(alice, id, strings.ToUpper(s.provider.Email())))
 	stored, err := s.store.ConnectorConnections.Get(context.Background(), s.customerID(), id)
 	s.Require().NoError(err)
 	s.Equal(store.ConnectionConnected, stored.Status)
@@ -747,38 +748,108 @@ func (s *AuthorizationsSuite) TestAnOwnersOwnConsentConnectsWhereTheManifestChec
 // provider there. The fake's account stays put (no SwitchAccount), since it outlives the test.
 func (s *AuthorizationsSuite) TestAnotherPersonFinishingAnOwnersConsentIsRefusedAndStoresNothing() {
 	alice := s.data.createUser()
-	id := s.ownersConnection(s.ownerChecked("owner_email: true\n"), alice, "alice@fake.example")
+	id := s.ownersConnection(s.ownerChecked("owner_email: true\n"), alice)
 
-	s.Equal(s.landing(id, consentAccountMismatch), s.finishAs(alice, id))
+	s.Equal(s.landing(id, consentAccountMismatch), s.finishAsWithEmail(alice, id, "alice@fake.example"))
 	s.assertNothingStored(id)
 	s.Contains(s.logged.String(), "the account that consented is not the one the app's user signs in with")
 }
 
 func (s *AuthorizationsSuite) TestAConsentIsRefusedWhenTheAppSaidNoEmailForTheOwner() {
 	alice := s.data.createUser()
-	id := s.ownersConnection(s.ownerChecked("owner_email: true\n"), alice, "")
+	id := s.ownersConnection(s.ownerChecked("owner_email: true\n"), alice)
 
 	s.Equal(s.landing(id, consentAccountMismatch), s.finishAs(alice, id))
 	s.assertNothingStored(id)
-	s.Contains(s.logged.String(), "the app has not said which email its user signs in with (X-Stream-User-Email)")
+	s.Contains(s.logged.String(), "the app has not said which email its user signs in with (email)")
 }
 
-// TestAChatConsentIsCheckedAgainstTheSameEmail: a consent a session's tool call begins for its
-// caller (ConnectorConsents) finishes at the same callback, against the email the backend said.
-func (s *AuthorizationsSuite) TestAChatConsentIsCheckedAgainstTheSameEmail() {
+// TestAChatConsentIsCheckedAgainstTheEmailTheBackendsTokenNamed: a consent a session's tool call
+// begins for its caller (ConnectorConsents) finishes at the same callback, against the email the
+// app's backend said in the token of any request it made for that user. The test makes no
+// authorization request, and writes nothing to the store.
+func (s *AuthorizationsSuite) TestAChatConsentIsCheckedAgainstTheEmailTheBackendsTokenNamed() {
 	alice := s.data.createUser()
 	connector := s.ownerChecked("owner_email: true\n")
-	s.Require().Equal(http.StatusOK, s.serverClient.actingFor(alice).withEmail("alice@fake.example").do(http.MethodGet,
-		"/v1/agents/connections?owner_type=user", nil, nil))
+	s.backendActsFor(alice, s.provider.Email())
 
+	finished := s.finishChatConsent(alice, connector)
+
+	s.Equal(consentConnected, finished.status)
+}
+
+// TestAChatConsentIsRefusedWhenTheBackendNamedAnotherEmail: the token's email is what the consent
+// is checked against, so an account with another one does not connect.
+func (s *AuthorizationsSuite) TestAChatConsentIsRefusedWhenTheBackendNamedAnotherEmail() {
+	alice := s.data.createUser()
+	connector := s.ownerChecked("owner_email: true\n")
+	s.backendActsFor(alice, "alice@fake.example")
+
+	finished := s.finishChatConsent(alice, connector)
+
+	s.Equal(consentAccountMismatch, finished.status)
+	s.assertNothingStored(finished.connection)
+}
+
+// TestAnEmailInAnEndUsersOwnTokenIsNotKept: a device can write what it likes into its token's
+// claims, so only a server token's email is believed.
+func (s *AuthorizationsSuite) TestAnEmailInAnEndUsersOwnTokenIsNotKept() {
+	alice := s.data.createUser()
+	connector := s.ownerChecked("owner_email: true\n")
+	device := s.signedInClaims(auth.TokenClaims{Kind: auth.KindAuthenticated, UserID: alice.userID, Email: s.provider.Email()}, user)
+	device.querySessions(SessionQuery{})
+
+	finished := s.finishChatConsent(alice, connector)
+
+	s.Equal(consentAccountMismatch, finished.status)
+	s.assertNothingStored(finished.connection)
+}
+
+// backendActsFor is the app's backend making a request for user, its token saying the email
+// the user signs in with.
+func (s *AuthorizationsSuite) backendActsFor(user *testClient, email string) {
+	backend := s.signedInClaims(auth.TokenClaims{Kind: auth.KindServer, UserID: user.userID, Email: email}, server)
+	s.Require().Equal(http.StatusOK, backend.do(http.MethodGet, "/v1/agents/connections", nil, nil))
+}
+
+type chatConsent struct {
+	connection string
+	status     string
+}
+
+// finishChatConsent is a session's tool call beginning a consent for owner, and whoever is signed
+// in at the provider finishing it: the connection and the status the callback landed on.
+func (s *AuthorizationsSuite) finishChatConsent(owner *testClient, connector string) chatConsent {
 	consent, err := ConnectorConsents(s.store, s.connectors, s.sealer, nil, s.publicURL)(context.Background(),
-		session.ConsentRequest{CustomerID: s.customerID(), ConnectorID: connector, UserID: alice.userID})
+		session.ConsentRequest{CustomerID: s.customerID(), ConnectorID: connector, UserID: owner.userID})
 	s.Require().NoError(err)
 	b := s.browser()
 	finished := b.finish(s.consent(b.handOff(Authorization{ID: consent.AuthorizationID, LaunchURL: consent.LaunchURL, HandoffToken: consent.HandoffToken})))
+	location := finished.Header.Get("Location")
+	for _, status := range []string{consentConnected, consentAccountMismatch} {
+		if location == s.landing(consent.ConnectionID, status) {
+			return chatConsent{connection: consent.ConnectionID, status: status}
+		}
+	}
+	s.FailNow("the callback landed somewhere else", location)
+	return chatConsent{}
+}
 
-	s.Equal(s.landing(consent.ConnectionID, consentAccountMismatch), finished.Header.Get("Location"))
-	s.assertNothingStored(consent.ConnectionID)
+// TestTheEmailAnAuthorizationRequestNamedIsTheOneTheConsentIsCheckedAgainst: the consent keeps the
+// email its request named, so an address recorded for the user while the consent is open does not
+// replace it.
+func (s *AuthorizationsSuite) TestTheEmailAnAuthorizationRequestNamedIsTheOneTheConsentIsCheckedAgainst() {
+	alice := s.data.createUser()
+	id := s.ownersConnection(s.ownerChecked("owner_email: true\n"), alice)
+	var started Authorization
+	s.Require().Equal(http.StatusCreated, s.serverClient.actingFor(alice).do(http.MethodPost,
+		"/v1/agents/connections/"+id+"/authorizations", AuthorizationRequest{Email: s.provider.Email()}, &started))
+	s.backendActsFor(alice, "changed-meanwhile@fake.example")
+
+	b := s.browser()
+	finished := b.finish(s.consent(b.handOff(started)))
+
+	s.Equal(s.landing(id, consentConnected), finished.Header.Get("Location"))
 }
 
 // TestAReconnectIsCheckedByItsAccountNotTheEmail: the email is checked on the first consent
@@ -786,12 +857,10 @@ func (s *AuthorizationsSuite) TestAChatConsentIsCheckedAgainstTheSameEmail() {
 // (TestAReconnectForAnotherAccountKeepsTheOldGrantAndSaysSo), whatever email is said since.
 func (s *AuthorizationsSuite) TestAReconnectIsCheckedByItsAccountNotTheEmail() {
 	alice := s.data.createUser()
-	id := s.ownersConnection(s.ownerChecked("owner_email: true\n"), alice, s.provider.Email())
-	s.Require().Equal(s.landing(id, consentConnected), s.finishAs(alice, id))
-	s.Require().Equal(http.StatusOK, s.serverClient.actingFor(alice).withEmail("alice.new@fake.example").do(http.MethodGet,
-		"/v1/agents/connections?owner_type=user", nil, nil))
+	id := s.ownersConnection(s.ownerChecked("owner_email: true\n"), alice)
+	s.Require().Equal(s.landing(id, consentConnected), s.finishAsWithEmail(alice, id, s.provider.Email()))
 
-	s.Equal(s.landing(id, consentConnected), s.finishAs(alice, id))
+	s.Equal(s.landing(id, consentConnected), s.finishAsWithEmail(alice, id, "alice.new@fake.example"))
 }
 
 // TestAnAppOwnedConnectionIsNotCheckedAgainstAnyonesEmail: an app's own connection has no
@@ -810,73 +879,9 @@ func (s *AuthorizationsSuite) TestAnAppOwnedConnectionIsNotCheckedAgainstAnyones
 // email said. Its expected answer is base's (a103c19ab), probed on the base build.
 func (s *AuthorizationsSuite) TestAConnectorThatDoesNotCheckTheEmailConnectsAnyAccount() {
 	alice := s.data.createUser()
-	id := s.ownersConnection(s.connector(""), alice, "")
+	id := s.ownersConnection(s.connector(""), alice)
 
 	s.Equal(s.landing(id, consentConnected), s.finishAs(alice, id))
-}
-
-func (s *AuthorizationsSuite) TestOnlyTheBackendSaysTheEmailItsUserSignsInWith() {
-	alice := s.data.createUser()
-	device := *alice
-	device.header = alice.header.Clone()
-	device.header.Set(auth.EmailHeader, "alice@fake.example")
-	device.querySessions(SessionQuery{})
-	s.Equal("", s.userEmail(alice), "an end user's device says nothing")
-
-	backend := s.serverClient.actingFor(alice)
-	s.Require().Equal(http.StatusOK, backend.withEmail(" alice@fake.example ").do(http.MethodGet, "/v1/agents/connections?owner_type=user", nil, nil))
-	s.Equal("alice@fake.example", s.userEmail(alice))
-	s.Require().Equal(http.StatusOK, backend.withEmail("alice@other.example").do(http.MethodGet, "/v1/agents/connections?owner_type=user", nil, nil))
-	s.Equal("alice@other.example", s.userEmail(alice), "the latest")
-	s.Require().Equal(http.StatusOK, backend.do(http.MethodGet, "/v1/agents/connections?owner_type=user", nil, nil))
-	s.Equal("alice@other.example", s.userEmail(alice), "a request saying none keeps it")
-}
-
-// TestABackendSayingTheSameEmailAgainCostsNoWrite counts writes through the row: after the
-// first request the row is changed behind the router's back, so a later request that writes
-// puts the backend's address back.
-func (s *AuthorizationsSuite) TestABackendSayingTheSameEmailAgainCostsNoWrite() {
-	alice := s.data.createUser()
-	backend := s.serverClient.actingFor(alice).withEmail("alice@fake.example")
-	s.Require().Equal(http.StatusOK, backend.do(http.MethodGet, "/v1/agents/connections?owner_type=user", nil, nil))
-	s.Require().Equal("alice@fake.example", s.userEmail(alice))
-	s.Require().NoError(s.store.Users.SetEmail(context.Background(), s.customerID(), alice.userID, "behind@fake.example"))
-
-	for range 3 {
-		s.Require().Equal(http.StatusOK, backend.do(http.MethodGet, "/v1/agents/connections?owner_type=user", nil, nil))
-	}
-	// A request saying no email between them is not a change of address.
-	s.Require().Equal(http.StatusOK, backend.withEmail("").do(http.MethodGet, "/v1/agents/connections?owner_type=user", nil, nil))
-	s.Require().Equal(http.StatusOK, backend.do(http.MethodGet, "/v1/agents/connections?owner_type=user", nil, nil))
-
-	s.Equal("behind@fake.example", s.userEmail(alice), "no request after the first wrote")
-}
-
-func (s *AuthorizationsSuite) TestAnEmailChangedBackIsWrittenAgain() {
-	alice := s.data.createUser()
-	backend := s.serverClient.actingFor(alice)
-	for _, email := range []string{"alice@fake.example", "alice@other.example", "alice@fake.example"} {
-		s.Require().Equal(http.StatusOK, backend.withEmail(email).do(http.MethodGet, "/v1/agents/connections?owner_type=user", nil, nil))
-		s.Equal(email, s.userEmail(alice))
-	}
-}
-
-func (s *AuthorizationsSuite) TestTheSameEmailForTwoUsersIsWrittenForEach() {
-	alice, bob := s.data.createUser(), s.data.createUser()
-	for _, user := range []*testClient{alice, bob} {
-		s.Require().Equal(http.StatusOK, s.serverClient.actingFor(user).withEmail("shared@fake.example").do(http.MethodGet, "/v1/agents/connections?owner_type=user", nil, nil))
-		s.Equal("shared@fake.example", s.userEmail(user))
-	}
-}
-
-// TestABackendSayingNoEmailWritesNone is the control: its expected answer is base's
-// (2c083b25), probed on the base build.
-func (s *AuthorizationsSuite) TestABackendSayingNoEmailWritesNone() {
-	alice := s.data.createUser()
-	for _, email := range []string{"", "   "} {
-		s.Require().Equal(http.StatusOK, s.serverClient.actingFor(alice).withEmail(email).do(http.MethodGet, "/v1/agents/connections?owner_type=user", nil, nil))
-		s.Equal("", s.userEmail(alice))
-	}
 }
 
 // TestAPendingConnectionMadeBeforeAFixConnectsOnTheFixedRevision is Slack's revisions 4 and 5
@@ -1704,7 +1709,7 @@ func (s *AuthorizationsSuite) TestAConsentAndARefreshSendTheAppsClientSecretSeal
 	record := &store.ConnectorOAuthClient{CustomerID: s.customerID(), ConnectorID: connector, Registration: core.ClientCustomer,
 		ClientID: s.provider.ClientID}
 	record.SecretSealed, record.KEKVersion, record.SecretDataKeyVersion, err = sealOAuthSecret(ctx, s.sealer, keys,
-		clientSecretOf(*record), s.provider.ClientSecret, oauthClientAAD(s.customerID(), connector))
+		newClientSecretRecord(*record), s.provider.ClientSecret, oauthClientAAD(s.customerID(), connector))
 	s.Require().NoError(err)
 	s.Require().NotNil(record.SecretDataKeyVersion, "the secret went under the router's key")
 	_, err = s.store.ConnectorOAuthClients.Upsert(ctx, record)
@@ -1953,13 +1958,9 @@ tool_sources:
 	return s.withFakeClient(id)
 }
 
-// ownersConnection is owner's connection to connector, made by the app's backend acting for
-// them, which says email is the one they sign in with unless it is empty.
-func (s *AuthorizationsSuite) ownersConnection(connector string, owner *testClient, email string) string {
+// ownersConnection is owner's connection to connector, made by the app's backend acting for them.
+func (s *AuthorizationsSuite) ownersConnection(connector string, owner *testClient) string {
 	backend := s.serverClient.actingFor(owner)
-	if email != "" {
-		backend = backend.withEmail(email)
-	}
 	var created Connection
 	s.Require().Equal(http.StatusCreated, backend.do(http.MethodPost, "/v1/agents/connections", userOwned(connector, owner), &created))
 	return created.ID
@@ -1968,9 +1969,18 @@ func (s *AuthorizationsSuite) ownersConnection(connector string, owner *testClie
 // finishAs is owner's backend starting a consent for their connection, and whoever is signed
 // in at the provider finishing it in a browser: where the callback sent the browser.
 func (s *AuthorizationsSuite) finishAs(owner *testClient, id string) string {
+	return s.finishAsWithEmail(owner, id, "")
+}
+
+// finishAsWithEmail is finishAs passing email in the AuthorizationRequest body when non-empty.
+func (s *AuthorizationsSuite) finishAsWithEmail(owner *testClient, id, email string) string {
+	var body any
+	if email != "" {
+		body = AuthorizationRequest{Email: email}
+	}
 	var started Authorization
 	s.Require().Equal(http.StatusCreated, s.serverClient.actingFor(owner).do(http.MethodPost,
-		"/v1/agents/connections/"+id+"/authorizations", nil, &started))
+		"/v1/agents/connections/"+id+"/authorizations", body, &started))
 	b := s.browser()
 	return b.finish(s.consent(b.handOff(started))).Header.Get("Location")
 }
@@ -1985,20 +1995,6 @@ func (s *AuthorizationsSuite) assertNothingStored(id string) {
 	s.Empty(stored.AccountID)
 	s.Empty(stored.Metadata)
 	s.Empty(s.connectorAudit(id))
-}
-
-func (s *AuthorizationsSuite) userEmail(user *testClient) string {
-	email, err := s.store.Users.GetEmail(context.Background(), s.customerID(), user.userID)
-	s.Require().NoError(err)
-	return email
-}
-
-// withEmail is c saying the user it acts for signs in with email (auth.EmailHeader).
-func (c *testClient) withEmail(email string) *testClient {
-	named := *c
-	named.header = c.header.Clone()
-	named.header.Set(auth.EmailHeader, email)
-	return &named
 }
 
 // start is the app's backend starting a consent.

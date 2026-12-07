@@ -19,6 +19,16 @@ final class Arrived {
   Map<String, String> get query => uri.queryParameters;
   Object? get json => body.isEmpty ? null : jsonDecode(body);
   String? header(String name) => headers.value(name);
+  String? get wsToken {
+    final proto = headers.value('Sec-WebSocket-Protocol') ?? '';
+    for (final part in proto.split(',')) {
+      final trimmed = part.trim();
+      if (trimmed.startsWith('stream-auth.')) {
+        return trimmed.substring('stream-auth.'.length);
+      }
+    }
+    return null;
+  }
 }
 
 /// An answer to script for a route.
@@ -164,6 +174,12 @@ Future<TestSocket> _upgrade(HttpRequest request) async {
     ..headers.set('connection', 'Upgrade')
     ..headers.set('upgrade', 'websocket')
     ..headers.set('sec-websocket-accept', accept);
+  final protocols = (request.headers['sec-websocket-protocol'] ?? const <String>[])
+      .expand((h) => h.split(','))
+      .map((s) => s.trim());
+  if (protocols.contains('stream-agents.v1')) {
+    request.response.headers.set('sec-websocket-protocol', 'stream-agents.v1');
+  }
   final connection = await request.response.detachSocket();
   return TestSocket(WebSocket.fromUpgradedSocket(connection, serverSide: true), connection);
 }

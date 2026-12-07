@@ -40,15 +40,24 @@ const proxyBase = "api_base"
 // API reads a body with unless it raises its own. A choice, not a provider limit.
 const maxProxyBody = 1 << 20
 
-// routerHeaders are what the router reads to authenticate and name the caller (internal/auth).
-// They are the caller's to the router, never the provider's, so none is forwarded. The
-// scheme's Wrap then sets the provider's own credential.
-// The gateway's server token for the app and its key, and the app it checked a webhook's
-// signature for (auth.ServerTokenHeader, auth.ServerTokenKeyHeader, auth.HookAppHeader), are the
-// router's as well: the token acts in the customer's Stream app (docs/stream-tenancy.md).
-var routerHeaders = []string{"Authorization", auth.APIKeyHeader, auth.AuthTypeHeader, auth.OrganizationHeader,
-	auth.AppHeader, auth.CustomerHeader, auth.UserHeader, auth.EmailHeader, auth.ServerTokenHeader, auth.ServerTokenKeyHeader,
-	auth.HookAppHeader}
+// routerHeaders are every header the router reads (or previously read) to authenticate and name
+// the caller. They belong to the router, never to a third-party provider, so none is forwarded.
+// Keep legacy header names here so gateways or older clients still sending them never leak them
+// to external providers.
+var routerHeaders = []string{
+	"Authorization",
+	auth.HookAppHeader,
+	"X-Stream-Server-Token",
+	"X-Stream-Server-Token-Key",
+	"X-Api-Key",
+	"Stream-Auth-Type",
+	"X-Stream-User-Id",
+	"X-Stream-User-Email",
+	"X-Customer-Id",
+	"X-Stream-Organization-Id",
+	"X-Stream-App-Id",
+	"Sec-WebSocket-Protocol",
+}
 
 // plainHeaders are the caller's headers a direct call may forward and still have its error
 // answer's start logged: each names a format, a coding, a language or the client's software,
@@ -60,9 +69,9 @@ var routerHeaders = []string{"Authorization", auth.APIKeyHeader, auth.AuthTypeHe
 // X-Provider-Secret, may carry a secret in any form, so the line keeps no excerpt.
 var plainHeaders = []string{"Accept", "Accept-Encoding", "Accept-Language", "User-Agent"}
 
-// routerParams are the query parameters the router reads a credential and a caller from
-// (auth.credentials, auth.go:457-470, and the customer and user it names).
-var routerParams = []string{auth.APIKeyParam, auth.TokenParam, auth.CustomerParam, auth.UserParam}
+// routerParams are the query parameters the router reads (or previously read) a credential or
+// caller from. None is forwarded to third-party providers.
+var routerParams = []string{auth.APIKeyParam, "token", "customer_id", "user_id"}
 
 // hopHeaders are the hop-by-hop headers, which a proxy does not forward (RFC 9110 section
 // 7.6.1; the list is net/http/httputil's hopHeaders in go1.27, reverseproxy.go), and the

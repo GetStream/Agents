@@ -12,6 +12,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
@@ -313,11 +314,9 @@ type connectorResponse struct {
 // server-side only: the catalog is what an app's backend and dashboard choose from when
 // they set connectors up, and an end user is sent to a consent by that backend rather
 // than picking a connector themselves.
-func (s *Server) registerConnectors(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerConnectors(route *apirouting.Router) {
+	route.Get("/agents/connectors", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listConnectors",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/connectors",
 		Summary:     "List or search connectors",
 		Description: "The built-ins first, then the app's own, each by id and at its newest " +
 			"revision. `q` keeps the ones whose id, name, category or description holds it.\n\n" +
@@ -325,11 +324,9 @@ func (s *Server) registerConnectors(api huma.API) {
 			"end user's device.",
 		Responses: map[string]*huma.Response{"200": {Description: "A page of connectors"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.listConnectors)
-	register(api, huma.Operation{
+	}, s.listConnectors))
+	route.Get("/agents/connectors/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getConnector",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/connectors/{id}",
 		Summary:     "Read a connector",
 		Description: "A built-in or one of the app's own, at its newest revision. Another " +
 			"app's custom connector is not found.\n\n" +
@@ -337,11 +334,9 @@ func (s *Server) registerConnectors(api huma.API) {
 			"end user's device.",
 		Responses: map[string]*huma.Response{"200": {Description: "The connector"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getConnector)
-	register(api, huma.Operation{
+	}, s.getConnector))
+	route.Post("/agents/connectors", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "createConnector",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/connectors",
 		Summary:     "Add a custom connector",
 		Description: "Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an " +
 			"id the app already has stores its next revision, which connections pick up when " +
@@ -351,11 +346,9 @@ func (s *Server) registerConnectors(api huma.API) {
 			"end user's device.",
 		Responses: map[string]*huma.Response{"200": {Description: "The connector as stored"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.createConnector)
-	register(api, huma.Operation{
+	}, s.createConnector))
+	route.Delete("/agents/connectors/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "deleteConnector",
-		Method:        http.MethodDelete,
-		Path:          "/v1/agents/connectors/{id}",
 		Summary:       "Delete a custom connector",
 		DefaultStatus: http.StatusNoContent,
 		Description: "Deletes one of the app's own connectors, every revision of it, with the " +
@@ -369,7 +362,7 @@ func (s *Server) registerConnectors(api huma.API) {
 		Responses: map[string]*huma.Response{"204": {Description: "The connector is deleted"}},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict},
-	}, s.deleteConnector)
+	}, s.deleteConnector))
 }
 
 // listConnectors lists the built-ins and the caller's own, a page at a time.
@@ -398,7 +391,7 @@ func (s *Server) listConnectors(ctx context.Context, request *listConnectorsRequ
 	kept, more := page(found, store.ConnectorDefinitionLimit(request.Limit))
 	listed := ConnectorPage{Items: make([]Connector, 0, len(kept)), HasMore: more}
 	for _, definition := range kept {
-		listed.Items = append(listed.Items, connectorOf(definition, s.publicURL))
+		listed.Items = append(listed.Items, toConnector(definition, s.publicURL))
 	}
 	if more {
 		last := kept[len(kept)-1]
@@ -426,7 +419,7 @@ func (s *Server) getConnector(ctx context.Context, request *getConnectorRequest)
 	if err != nil {
 		return nil, err
 	}
-	return &connectorResponse{Body: connectorOf(definition, s.publicURL)}, nil
+	return &connectorResponse{Body: toConnector(definition, s.publicURL)}, nil
 }
 
 // createConnector stores a custom MCP or http definition as the caller's own.
@@ -454,7 +447,7 @@ func (s *Server) createConnector(ctx context.Context, request *createConnectorRe
 	if err != nil {
 		return nil, err
 	}
-	return &connectorResponse{Body: connectorOf(definition, s.publicURL)}, nil
+	return &connectorResponse{Body: toConnector(definition, s.publicURL)}, nil
 }
 
 // deleteConnector deletes one of the caller's own definitions, refused while something uses
@@ -576,11 +569,11 @@ func httpTools(sent []CustomHTTPTool) []core.HTTPTool {
 	return tools
 }
 
-// connectorOf is the part of a stored definition a caller is shown. Each field is
+// toConnector is the part of a stored definition a caller is shown. Each field is
 // copied by name, so a field added to the manifest stays hidden until it is added here.
 // publicURL is the router's, which an oauth2_code connector's redirect URI is built from as a
 // consent builds it (connectorCallbackURL).
-func connectorOf(definition store.ConnectorDefinition, publicURL string) Connector {
+func toConnector(definition store.ConnectorDefinition, publicURL string) Connector {
 	manifest := definition.Manifest
 	inputs := make([]ConnectorInput, 0, len(manifest.Inputs))
 	for _, in := range manifest.Inputs {

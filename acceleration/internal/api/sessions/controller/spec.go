@@ -1,10 +1,10 @@
 package controller
 
 import (
-	"context"
 	"strings"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/agentconfig"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
@@ -17,20 +17,39 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
-// SpecOf turns a request into what the session package needs, over whatever config it
-// named. The customer comes from the trusted header rather than the body: a caller naming
-// its own would be billing somebody else.
+// SessionSpecOption customizes NewSessionSpec for non-HTTP transports (such as the
+// direct audio WebSocket) before device-identity security rules are applied.
+type SessionSpecOption func(*session.Spec)
+
+// WithAudioEdge marks the session as carrying audio over edge (always voice, whatever
+// the request says about start_voice) before device agent-id rules run.
+func WithAudioEdge(edge agent.Edge) SessionSpecOption {
+	return func(spec *session.Spec) {
+		spec.Text = false
+		spec.Edge = edge
+	}
+}
+
+// NewSessionSpec turns a create-session request, verified caller identity, and optional
+// agent config into a complete, security-enforced session.Spec.
 //
-// The request wins wherever it says anything, so a caller can reuse a configuration and
-// still change one thing about this call. A field the request omits is one the config
-// decides, and a field neither mentions falls to the session defaults.
-func SpecOf(request payload.CreateSessionRequest, appID string, config *store.AgentConfig) session.Spec {
+// The customer and caller ownership come from identity rather than the body. The request
+// wins wherever it says anything over config; a field neither mentions falls to session
+// defaults. Device security invariants — scoping memory to a verified device's token user
+// and assigning a fresh agent id to a device's voice session — are always applied here so
+// no caller can omit or reorder them.
+func NewSessionSpec(
+	request payload.CreateSessionRequest,
+	identity reqctx.Identity,
+	config *store.AgentConfig,
+	opts ...SessionSpecOption,
+) session.Spec {
 	var spec session.Spec
 	if config != nil {
 		spec = session.FromConfig(*config)
 	}
 	spec.ID = schema.Value(request.Id)
-	spec.CustomerID = appID
+	spec.CustomerID = identity.AppID
 	// A phone call is a call from the start. Anything else is held in writing until voice
 	// is started, which start_voice does as the session opens.
 	spec.Text = !schema.Value(request.StartVoice) && request.Phone == nil
@@ -64,7 +83,7 @@ func SpecOf(request payload.CreateSessionRequest, appID string, config *store.Ag
 	spec.ResumeHistory = agentconfig.ResumeHistoryOr(spec.ResumeHistory, request.ResumeHistory)
 	spec.FloorControl = agentconfig.FloorControlOr(spec.FloorControl, request.FloorControl)
 	if request.ModelOverwrites != nil {
-		spec.ModelOverwrites = ModelOverwritesOf(*request.ModelOverwrites)
+		spec.ModelOverwrites = ToStoreModelOverwrites(*request.ModelOverwrites)
 	}
 
 	spec.Timezone = strings.TrimSpace(schema.Value(request.Timezone))
@@ -76,7 +95,7 @@ func SpecOf(request payload.CreateSessionRequest, appID string, config *store.Ag
 	}
 	if request.Greeting != nil {
 		var mode string
-		spec.Greeting, mode = agentconfig.GreetingOf(request.Greeting)
+		spec.Greeting, mode = agentconfig.ParseGreeting(request.Greeting)
 		spec.VaryGreeting = mode == store.GreetingVariation
 	}
 	spec.Navigating = schema.Override(spec.Navigating, request.Navigating)
@@ -141,37 +160,38 @@ func SpecOf(request payload.CreateSessionRequest, appID string, config *store.Ag
 	}
 	if request.Tools != nil {
 		for _, tool := range *request.Tools {
-			spec.Tools = append(spec.Tools, ToolOf(tool))
+			spec.Tools = append(spec.Tools, ToHarnessTool(tool))
 		}
 	}
+
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&spec)
+		}
+	}
+
+	// Ownership comes from the verified credential. Both Caller and CallerKind are
+	// recorded because the name is only worth what the kind says it is.
+	spec.Caller = identity.Caller
+	spec.CallerKind = identity.Kind
+	spec.NameProject(request.ProjectId, identity.Kind)
+
+	// A device may not send memory.user_id: its memories belong to the verified user in its
+	// token (never anonymous, never a Stream-reserved id). A backend keeps what it sent.
+	if request.Memory != nil && request.Memory.Enabled && identity.IsEndUser() {
+		if !validation.ReservedUserID(identity.Caller.UserID) {
+			spec.Memory.UserID = identity.Caller.UserID
+		}
+	}
+
+	// A device's voice session without an agent id would otherwise be keyed by its call id
+	// (which the device chooses). Give it a fresh id unless it carries on a conversation or
+	// already took one from its config.
+	if !identity.ServerSide && !spec.Text && spec.AgentID == "" && spec.ConversationID == "" {
+		spec.AgentID = session.NewAgentID()
+	}
+
 	return spec
-}
-
-// KeyDeviceMemory makes the user in a device's token the owner of its memories, because a device may not send
-// memory.user_id. A backend's session keeps the user id the backend sent.
-//
-// The session gets no memory when the caller is anonymous (nobody checked its user id) or when the user id is
-// one Stream keeps for itself. A backend that sends such an id in memory.user_id is refused.
-func KeyDeviceMemory(ctx context.Context, request payload.CreateSessionRequest, spec *session.Spec) {
-	if request.Memory == nil || !request.Memory.Enabled || reqctx.ServerSideFrom(ctx) || !reqctx.KindFrom(ctx).Verified() {
-		return
-	}
-	if caller := reqctx.CallerFrom(ctx).UserID; !validation.ReservedUserID(caller) {
-		spec.Memory.UserID = caller
-	}
-}
-
-// KeyDeviceAgent gives a device's voice session a fresh agent id.
-//
-// Why: a voice session without an agent id is keyed by its call id, which is its session id, and
-// a device picks that. The agent id is the Chat user that creates and writes the conversation, so
-// only a backend may choose it. A text session already gets a fresh id. A session that carries on
-// a conversation keeps the id the conversation was opened with, since opening it refuses any other.
-func KeyDeviceAgent(serverSide bool, spec *session.Spec) {
-	if serverSide || spec.Text || spec.AgentID != "" || spec.ConversationID != "" {
-		return
-	}
-	spec.AgentID = session.NewAgentID()
 }
 
 // identifyAs gives a new session the user, user name and agent id from its config when the request
@@ -204,8 +224,8 @@ func ActAs(spec *session.Spec, identity store.AgentIdentity) {
 	}
 }
 
-// ToolOf is one of the caller's tools as the session offers it.
-func ToolOf(tool payload.SessionTool) harness.Tool {
+// ToHarnessTool converts a caller-declared session tool to the harness representation.
+func ToHarnessTool(tool payload.SessionTool) harness.Tool {
 	declared := harness.Tool{
 		Name: tool.Name, Description: tool.Description, DisplayTitle: schema.Value(tool.DisplayTitle),
 		Interruptible: schema.Value(tool.Interruptible), Timeout: time.Duration(schema.Value(tool.TimeoutMs)) * time.Millisecond,
@@ -225,10 +245,8 @@ func ToolOf(tool payload.SessionTool) harness.Tool {
 	return declared
 }
 
-// ModelOverwritesOf reads what the caller asked to change about the models. The name is
-// longer than it wants to be because overwritesOf already means the per-provider option
-// blocks a router config carries, which are a different thing entirely.
-func ModelOverwritesOf(sent schema.ModelOverwrites) store.ModelOverwrites {
+// ToStoreModelOverwrites converts wire model overwrites to the store representation.
+func ToStoreModelOverwrites(sent schema.ModelOverwrites) store.ModelOverwrites {
 	return store.ModelOverwrites{
 		LLM: schema.Value(sent.Llm), STT: schema.Value(sent.Stt), TTS: schema.Value(sent.Tts),
 		STS: schema.Value(sent.Sts), Search: schema.Value(sent.Search),

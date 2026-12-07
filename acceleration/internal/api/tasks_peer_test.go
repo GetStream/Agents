@@ -9,10 +9,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/node"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -29,9 +31,11 @@ func TestOnlyAPeerCanSendATaskToThisRouter(t *testing.T) {
 		return nil
 	})
 
+	manageKeys, err := auth.ParseKeySet("m1:secret-manage-key-32-bytes-long!!")
+	require.NoError(t, err)
 	srv, err := NewServer(Options{
 		Routers:      map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
-		ManageKey:    "secret-manage-key",
+		ManageKeys:   manageKeys,
 		Tasks:        tasks.NewManager(tr),
 		TaskReceiver: shardroute.NewReceiver(tr),
 	})
@@ -59,9 +63,17 @@ func TestOnlyAPeerCanSendATaskToThisRouter(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusNotFound, rec.Code)
 
-	// Staff X-Manage-Key (even valid) -> 404 (peer-only route)
+	// Valid Manage JWT -> 404 (peer-only route)
+	manageTok, err := auth.SignManageToken("m1", "secret-manage-key-32-bytes-long!!", auth.ManageClaims{
+		Scope:     auth.ScopeManage,
+		ActorID:   "staff-1",
+		ActorName: "Staff",
+		IssuedAt:  time.Now(),
+		ExpiresAt: time.Now().Add(time.Minute),
+	})
+	require.NoError(t, err)
 	req = httptest.NewRequest(http.MethodPost, shardroute.TaskEnqueuePath, bytes.NewReader(body))
-	req.Header.Set(manageKeyHeader, "secret-manage-key")
+	req.Header.Set("Authorization", "Bearer "+manageTok)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusNotFound, rec.Code)

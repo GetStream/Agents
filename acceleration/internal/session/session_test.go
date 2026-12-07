@@ -497,6 +497,8 @@ type SessionSuite struct {
 	speculates bool
 	// conversations persists text commands, for a test that submits one.
 	conversations *persistent.Service
+	// store is the database the manager reads, when a test wants one (e.g. a closed store for fail-closed tests).
+	store *store.Store
 	// grace is how long a persistent text session outlives its last watcher. Zero is the
 	// manager's default, which no test waits out.
 	grace time.Duration
@@ -604,6 +606,7 @@ func (s *SessionSuite) SetupTest() {
 	s.flowGated = nil
 	s.speculates = false
 	s.conversations = nil
+	s.store = nil
 	s.apps = nil
 	s.edgeApps = nil
 	s.directory = nil
@@ -710,6 +713,7 @@ func (s *SessionSuite) manages() {
 		Memory:             remembering,
 		Transcript:         storing,
 		Conversations:      s.conversations,
+		Store:              s.store,
 		Stream:             s.apps,
 		DetachedGrace:      s.grace,
 		Directory:          s.directory,
@@ -1068,14 +1072,22 @@ func (s *SessionSuite) TestAWrittenAnswerIsStoredInTheConversation() {
 	s.Equal([]string{"Hello."}, s.records.replies())
 }
 
+// closedStore is a store whose database is closed, so every query fails.
+func (s *SessionSuite) closedStore() *store.Store {
+	closed, err := store.Open("postgres://nobody@127.0.0.1:1/none?sslmode=disable")
+	s.Require().NoError(err)
+	s.Require().NoError(closed.Close())
+	return closed
+}
+
 // TestACallBarredFromAThreadChannelWritesNoTranscriptThere: a device that named a thread
-// channel's agent id (persistent.BarThread) keeps no transcript in that channel.
+// channel's agent id whose channel_threads row cannot be checked keeps no transcript in that channel.
 func (s *SessionSuite) TestACallBarredFromAThreadChannelWritesNoTranscriptThere() {
 	s.records = &stubTranscript{}
+	s.store = s.closedStore()
 	s.manages()
 	channel := persistent.ThreadChannelPrefix + "0b6a2f3e-7d4c-4e1a-9f58-2c3d4e5f6a7b"
-	s.ctx = persistent.BarThread(s.ctx, "agent:"+channel)
-	created := s.joins(Spec{CallID: "call-1", AgentID: channel})
+	created := s.joins(Spec{CallID: "call-1", AgentID: channel, CallerKind: auth.KindAuthenticated})
 
 	_, err := created.Ask(s.ctx, "is my invoice reissuable?")
 
@@ -1083,13 +1095,17 @@ func (s *SessionSuite) TestACallBarredFromAThreadChannelWritesNoTranscriptThere(
 	s.Empty(s.records.replies())
 }
 
-// TestACallBarredFromAnotherChannelWritesItsTranscript: the bar is for the one channel it
-// names.
-func (s *SessionSuite) TestACallBarredFromAnotherChannelWritesItsTranscript() {
+// TestABackendsCallOnAnUncheckedThreadChannelWritesItsTranscript: a server-side caller is
+// not barred from writing its transcript when channel_threads cannot be checked.
+func (s *SessionSuite) TestABackendsCallOnAnUncheckedThreadChannelWritesItsTranscript() {
 	s.records = &stubTranscript{}
+	s.store = s.closedStore()
 	s.manages()
-	s.ctx = persistent.BarThread(s.ctx, "agent:"+persistent.ThreadChannelPrefix+"0b6a2f3e-7d4c-4e1a-9f58-2c3d4e5f6a7b")
-	created := s.joins(Spec{CallID: "call-1", AgentID: persistent.ThreadChannelPrefix + "5e8d1c2b-3a4f-4b6c-8d7e-9f0a1b2c3d4e"})
+	created := s.joins(Spec{
+		CallID:     "call-1",
+		AgentID:    persistent.ThreadChannelPrefix + "5e8d1c2b-3a4f-4b6c-8d7e-9f0a1b2c3d4e",
+		CallerKind: auth.KindServer,
+	})
 
 	_, err := created.Ask(s.ctx, "is my invoice reissuable?")
 

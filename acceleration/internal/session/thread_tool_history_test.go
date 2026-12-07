@@ -117,7 +117,7 @@ func (s *EpisodeReadingSuite) TestASessionOutsideAThreadIsStillHandedTextOnlyWhe
 
 // Defect: the thread default replays tool calls past the rule that a conversation open to its
 // members replays only the reader's own. A backend may open a thread channel for one of its users
-// (controller.ThreadConversation); on a thread open to its members, that session gets the calls
+// (Manager.resolveThreadChannel); on a thread open to its members, that session gets the calls
 // of that user's sessions and not another member's.
 func (s *EpisodeReadingSuite) TestAThreadOpenToItsMembersIsNotHandedAnotherMembersToolCalls() {
 	id := persistent.ThreadChannelPrefix + uuid.NewString()
@@ -155,7 +155,7 @@ func (s *EpisodeReadingSuite) TestAThreadOpenToItsMembersIsNotHandedAnotherMembe
 }
 
 // Defect: a thread session read back the tool results of every session on the thread. A backend
-// may open a session on a thread for one of its users (controller.ThreadConversation), whose tools
+// may open a session on a thread for one of its users (Manager.resolveThreadChannel), whose tools
 // run with that user's own connections; the next message's session, the router's own, was then
 // handed that user's results.
 func (s *EpisodeReadingSuite) TestAThreadSessionIsNotHandedToolResultsOfAnotherOwnersSession() {

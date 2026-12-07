@@ -57,7 +57,7 @@ func (c ListSimulationRuns) Handle(ctx context.Context, in *payload.ListSimulati
 	// transcripts, and the one being read is asked for by itself.
 	listed := make([]payload.SimulationRun, 0, len(stored))
 	for _, run := range stored {
-		listed = append(listed, payload.RunOf(run, nil))
+		listed = append(listed, payload.SimulationRunFromStore(run, nil))
 	}
 	return &payload.ListSimulationRunsOutput{Body: listed}, nil
 }

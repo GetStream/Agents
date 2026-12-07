@@ -10,6 +10,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/actingfor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/controller"
 	sessionpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
@@ -114,7 +115,7 @@ func TestABackendActingForAReservedUserIdIsRefusedBeforeAWrongField(t *testing.T
 
 	failure := refusedAlike(t, actingFor("!anon"), `{"return_url":"ftp://example.com"}`)
 
-	require.Equal(t, "the user acted for (X-Stream-User-Id or ?user_id=) may not start with !: Stream keeps those user ids for itself",
+	require.Equal(t, actingForRefusal,
 		failure.Message)
 }
 
@@ -203,8 +204,11 @@ func TestABackendMayTurnMemoryOnForAUserOrLeaveItOff(t *testing.T) {
 // is given an agent id nobody chose instead.
 func TestADevicesVoiceSessionIsNotKeyedUnderTheIdItChose(t *testing.T) {
 	for _, kind := range []auth.Kind{auth.KindAuthenticated, auth.KindGuest, auth.KindAnonymous} {
-		spec := session.Spec{ID: "bob"}
-		keyDeviceAgent(deviceAsking(kind, "alice"), &spec)
+		spec := controller.NewSessionSpec(
+			CreateSessionRequest{Id: new("bob"), StartVoice: new(true)},
+			reqctx.Identity{AppID: "app", Caller: routing.Caller{UserID: "alice"}, Kind: kind},
+			nil,
+		)
 
 		require.NotEmpty(t, spec.AgentID, string(kind))
 		require.NotEqual(t, "bob", spec.AgentID, string(kind))
@@ -213,29 +217,31 @@ func TestADevicesVoiceSessionIsNotKeyedUnderTheIdItChose(t *testing.T) {
 
 // Two sessions under one agent id would write to one Chat channel.
 func TestADevicesVoiceSessionsAreEachGivenAnAgentIdOfTheirOwn(t *testing.T) {
-	first, second := session.Spec{ID: "bob"}, session.Spec{ID: "bob"}
-	keyDeviceAgent(deviceAsking(auth.KindAuthenticated, "alice"), &first)
-	keyDeviceAgent(deviceAsking(auth.KindAuthenticated, "alice"), &second)
+	id := reqctx.Identity{AppID: "app", Caller: routing.Caller{UserID: "alice"}, Kind: auth.KindAuthenticated}
+	first := controller.NewSessionSpec(CreateSessionRequest{Id: new("bob"), StartVoice: new(true)}, id, nil)
+	second := controller.NewSessionSpec(CreateSessionRequest{Id: new("bob"), StartVoice: new(true)}, id, nil)
 
 	require.NotEqual(t, first.AgentID, second.AgentID)
 }
 
 // A device that names no user is still a device, so the user id does not tell one from a backend.
 func TestADeviceThatNamesNoUserIsGivenAnAgentIdToo(t *testing.T) {
-	spec := session.Spec{ID: "bob"}
-	keyDeviceAgent(deviceAsking(auth.KindAnonymous, ""), &spec)
+	spec := controller.NewSessionSpec(
+		CreateSessionRequest{Id: new("bob"), StartVoice: new(true)},
+		reqctx.Identity{AppID: "app", Kind: auth.KindAnonymous},
+		nil,
+	)
 
 	require.NotEmpty(t, spec.AgentID)
 	require.NotEqual(t, "bob", spec.AgentID)
 }
 
 func TestABackendsVoiceSessionIsStillKeyedUnderItsCall(t *testing.T) {
-	for name, ctx := range map[string]context.Context{
-		"for itself": backendAsking(),
-		"for a user": routing.WithCaller(backendAsking(), routing.Caller{UserID: "alice"}),
+	for name, id := range map[string]reqctx.Identity{
+		"for itself": {AppID: "app", Kind: auth.KindServer, ServerSide: true},
+		"for a user": {AppID: "app", Caller: routing.Caller{UserID: "alice"}, Kind: auth.KindServer, ServerSide: true},
 	} {
-		spec := session.Spec{ID: "bob"}
-		keyDeviceAgent(ctx, &spec)
+		spec := controller.NewSessionSpec(CreateSessionRequest{Id: new("bob"), StartVoice: new(true)}, id, nil)
 
 		require.Empty(t, spec.AgentID, name+": Normalize keys it under its call id")
 	}
@@ -243,11 +249,12 @@ func TestABackendsVoiceSessionIsStillKeyedUnderItsCall(t *testing.T) {
 
 // A text session gets a fresh agent id from Normalize, and a resumed one its conversation's.
 func TestADevicesTextOrResumedSessionKeepsItsAgentIDUnset(t *testing.T) {
-	for name, spec := range map[string]session.Spec{
-		"text":    {ID: "bob", Text: true},
-		"resumed": {ID: "bob", ConversationID: "agent:mine"},
+	id := reqctx.Identity{AppID: "app", Caller: routing.Caller{UserID: "alice"}, Kind: auth.KindAuthenticated}
+	for name, req := range map[string]CreateSessionRequest{
+		"text":    {Id: new("bob")},
+		"resumed": {Id: new("bob"), StartVoice: new(true), LegacyConversationId: new("agent:mine")},
 	} {
-		keyDeviceAgent(deviceAsking(auth.KindAuthenticated, "alice"), &spec)
+		spec := controller.NewSessionSpec(req, id, nil)
 
 		require.Empty(t, spec.AgentID, name)
 	}

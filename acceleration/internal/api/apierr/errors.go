@@ -1,13 +1,10 @@
 package apierr
 
-import (
-	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
-)
+import "github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 
 var ErrMissingCustomer = APIError{
 	Type: ErrorTypeAuthentication, Code: errcode.MissingCustomer,
-	Message: "the " + auth.CustomerHeader + " header is required",
+	Message: "This request is not authenticated. Send your key ID as ?api_key=<key_id> and a JWT signed with its secret in the Authorization header: Authorization: Bearer <jwt>.",
 }
 
 // ErrNoConfigs is what the config and skill paths say on a deployment without a database.
@@ -20,6 +17,10 @@ var ErrUnknownConfig = NotFound("no such agent config")
 
 // ErrNoSessions is what every session path says on a deployment that only inspects routing.
 var ErrNoSessions = NotConfigured("this deployment does not run sessions")
+
+// ErrNoManagement is what every management path says on a deployment with no manage keys. It names
+// no setting, since any caller reads it, an unauthenticated one included.
+var ErrNoManagement = NotConfigured("this deployment does not run the management API")
 
 // ErrUnknownSession is what a caller is told about a session that is not theirs, which is the
 // same thing they are told about one that never existed.

@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -1291,6 +1290,17 @@ func (s *SessionOwnershipSuite) TestAnAnonymousCallerReachesTheSessionItOpenedAn
 	s.assertDoesNotReach(s.data.createAnonymous(), opened.Id)
 }
 
+func (s *SessionOwnershipSuite) TestAnotherAnonymousDeviceNeitherWatchesNorEndsTheSession() {
+	someone := s.data.createAnonymous()
+	opened := someone.createSession(textSession(nil))
+	stranger := s.data.createAnonymous()
+
+	_, status := stranger.watch("/v1/agents/sessions/" + opened.Id + "/events")
+	s.Equal(http.StatusNotFound, status, "the stranger's socket")
+	s.Equal(http.StatusNotFound, stranger.do(http.MethodDelete, "/v1/agents/sessions/"+opened.Id, nil, nil), "the stranger's delete")
+	s.assertReaches(someone, opened.Id)
+}
+
 func (s *SessionOwnershipSuite) TestAnAnonymousCallerThatNamesNobodyIsListedNothing() {
 	// It has the session id, so it can go on with the conversation it opened. What it
 	// cannot have is a listing, because every caller naming nobody is the same owner and
@@ -1380,38 +1390,23 @@ func (s *SessionOwnershipSuite) TestAnAnonymousCallersPagesAreFullAmongANamesake
 	s.Equal(own, listed)
 }
 
-func (s *SessionOwnershipSuite) TestAServerTokenInASocketsQueryStringIsNotABackend() {
-	// A socket's credentials travel in the query string, where a URL is copied into places
-	// a header never goes. If that were enough to be server-side, a leaked server token
-	// would be every session the customer has; without the header it is a caller naming
-	// nobody, which reaches nothing it did not open.
-	opened := s.data.createUser().createSession(textSession(nil))
-	quiet := *s.serverClient
-	quiet.header = s.serverClient.header.Clone()
-	quiet.header.Del(auth.AuthTypeHeader)
-
-	_, status := quiet.watch("/v1/agents/sessions/" + opened.Id + "/events")
-
-	s.Equal(http.StatusNotFound, status)
-}
-
-func (s *SessionOwnershipSuite) TestABackendOpensASessionForAUserWithTheQueryAndNotTheBody() {
+func (s *SessionOwnershipSuite) TestABackendOpensASessionForAUserWithItsJWTAndNotTheBody() {
 	// The body's user_id is the name the agent joins the call as. The owner comes from the
-	// caller's auth, and a backend names the user it acts for in the query, so the user's own
-	// device reaches the session and a body-only user_id leaves it with nobody's device.
+	// caller's auth, and a backend names the user it acts for in its JWT's user_id claim, so the
+	// user's own device reaches the session and a body-only user_id leaves it with nobody's device.
 	named := s.data.createUser()
 	bodyOnly := s.data.createUser()
 	request := textSession(nil)
 
-	var forQuery, forBody Session
-	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost,
-		"/v1/agents/sessions?"+url.Values{auth.UserParam: {named.userID}}.Encode(), request, &forQuery))
+	var forToken, forBody Session
+	s.Require().Equal(http.StatusCreated, s.serverClient.actingFor(named).do(http.MethodPost,
+		"/v1/agents/sessions", request, &forToken))
 	request.UserId = &bodyOnly.userID
 	s.Require().Equal(http.StatusCreated,
 		s.serverClient.do(http.MethodPost, "/v1/agents/sessions", request, &forBody))
 
-	_, status := named.watch("/v1/agents/sessions/" + forQuery.Id + "/events")
-	s.Equal(http.StatusSwitchingProtocols, status, "the user the query named reaches its socket")
+	_, status := named.watch("/v1/agents/sessions/" + forToken.Id + "/events")
+	s.Equal(http.StatusSwitchingProtocols, status, "the user the JWT named reaches its socket")
 	_, status = bodyOnly.watch("/v1/agents/sessions/" + forBody.Id + "/events")
 	s.Equal(http.StatusNotFound, status, "a user only the body named is a stranger to it")
 	s.Equal(bodyOnly.userID, forBody.UserId, "the body's user_id is echoed as the agent's name")
@@ -1481,7 +1476,7 @@ func (s *SessionOwnershipSuite) onACall() CreateSessionRequest {
 // guestNamed is a client holding a guest token that goes by name, for the collisions
 // between a guest id and one of the customer's own user ids.
 func (s *SessionOwnershipSuite) guestNamed(name string) *testClient {
-	return s.signedIn(jwt.MapClaims{"user_id": name, "role": "guest"}, auth.AuthTypeJWT, guest, name)
+	return s.signedIn(auth.KindGuest, name, guest)
 }
 
 // ended is a written session caller opened, over now.
@@ -1513,9 +1508,7 @@ func (s *SessionOwnershipSuite) assertSharedAgentKeepsGuestsApart(guest *testCli
 
 // backendFor is the app's backend, acting for the user.
 func (s *SessionOwnershipSuite) backendFor(userID string) *testClient {
-	backend := s.signedIn(jwt.MapClaims{"server": true}, auth.AuthTypeServer, server, "")
-	backend.header.Set(auth.UserHeader, userID)
-	return backend
+	return s.signedIn(auth.KindServer, userID, server)
 }
 
 // resuming is a written session on the conversation opened was held on.
@@ -1586,7 +1579,10 @@ func (s *SessionOwnershipSuite) refreshedByItsBackend(id string) *testClient {
 	claims := jwt.MapClaims{}
 	_, _, err := jwt.NewParser().ParseUnverified(refreshed.Token, claims)
 	s.Require().NoError(err)
-	return s.signedIn(claims, auth.AuthTypeJWT, guest, id)
+	if role, _ := claims["role"].(string); role == "guest" {
+		return s.signedIn(auth.KindGuest, id, guest)
+	}
+	return s.signedIn(auth.KindAuthenticated, id, user)
 }
 
 // mintedGuest is the id of a guest the router minted.

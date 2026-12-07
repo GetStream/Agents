@@ -66,7 +66,7 @@ const activityBatch = 1000
 
 // Add adds deltas to the rows they name, making the ones that are not there yet.
 // A delta naming no organization, such as a hook's or a forward's, which name only the app, is
-// the organization app_organizations holds for its app, when it holds one. Counts are added,
+// the organization its app belongs to (apps.organization_id), when the app has a row. Counts are added,
 // the first and last times widen, and a refusal later than the one the row holds replaces it.
 // Deltas naming the same row are summed first: one statement cannot update a row twice.
 func (r *Activities) Add(ctx context.Context, deltas []ActivityDelta) error {
@@ -153,14 +153,14 @@ type activityUpsert struct {
 }
 
 // activityOrganization is the organization a row is written with: the one its delta names, or,
-// when it names none, the one app_organizations holds for its app, or none.
+// when it names none, the one its app belongs to (apps.organization_id), or none.
 type activityOrganization struct {
 	named, appID string
 }
 
 // AppendQuery writes o as the SQL expression that picks it, so bun puts it in the row's VALUES.
 func (o activityOrganization) AppendQuery(gen schema.QueryGen, b []byte) ([]byte, error) {
-	return gen.AppendQuery(b, "COALESCE(NULLIF(?, ''), (SELECT organization_id FROM app_organizations WHERE app_id = ?), '')",
+	return gen.AppendQuery(b, "COALESCE(NULLIF(?, ''), (SELECT organization_id FROM apps WHERE id = ?), '')",
 		o.named, o.appID), nil
 }
 
@@ -295,7 +295,7 @@ type OrganizationDayArea struct {
 
 // Day is what every organization's apps did on day, a UTC day, by organization, area
 // and client in that order. Rows that name no organization are left out: they are an app's
-// whose organization app_organizations did not hold when the row was written.
+// whose organization apps did not hold when the row was written.
 func (r *Activities) Day(ctx context.Context, day time.Time) ([]OrganizationDayArea, error) {
 	date := day.UTC().Format(time.DateOnly)
 	var areas []OrganizationDayArea
@@ -345,11 +345,11 @@ type ActivityFilter struct {
 	AppID          string
 }
 
-// List is up to limit rows filter keeps, after the position after when it is not nil, by
+// Select is up to limit rows filter keeps, after the position after when it is not nil, by
 // organization, day, app, area and client. Rows that name no organization are left out, as in
 // Day. An organization's rows are read by its (organization_id, day) index, an app's by the
 // primary key.
-func (r *Activities) List(ctx context.Context, filter ActivityFilter, after *ActivityPosition, limit int) ([]ActivityRow, error) {
+func (r *Activities) Select(ctx context.Context, filter ActivityFilter, after *ActivityPosition, limit int) ([]ActivityRow, error) {
 	query := r.store.global.NewSelect().
 		TableExpr("customer_activity").
 		ColumnExpr("organization_id, app_id, day, area, client, first_at, last_at, requests, refused").

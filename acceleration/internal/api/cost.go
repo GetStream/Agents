@@ -128,8 +128,8 @@ type unitCost struct {
 	told  int64
 }
 
-// unitCostOf is the socket's unitCost, nil when its caller is told nothing of money.
-func unitCostOf(ctx context.Context) *unitCost {
+// unitCostFrom is the socket's unitCost, nil when its caller is told nothing of money.
+func unitCostFrom(ctx context.Context) *unitCost {
 	if _, ok := ctx.Value(costedKey{}).(*costed); !ok {
 		return nil
 	}
@@ -168,7 +168,7 @@ const balanceEvery = time.Second
 // up and down. One already low when the socket opens is told at once. An end user's device is
 // told nothing. The returned func stops it and waits.
 func (s *Server) watchBalance(ctx context.Context, out *socket, appID, organizationID string) func() {
-	if unitCostOf(ctx) == nil {
+	if unitCostFrom(ctx) == nil {
 		return func() {}
 	}
 	ctx, cancel := context.WithCancel(ctx)

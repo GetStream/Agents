@@ -1,8 +1,10 @@
 import Foundation
 import StreamCore
 
-final class SessionToolExecutor: RawRepresentable, Codable, Hashable, Sendable {
+final class SessionToolExecutor: RawRepresentable, Codable, CustomStringConvertible, Hashable, Sendable {
     let rawValue: String
+
+    var description: String { rawValue }
 
     init(rawValue: String) {
         self.rawValue = rawValue

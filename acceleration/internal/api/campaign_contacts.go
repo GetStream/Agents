@@ -14,6 +14,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/nyaruka/phonenumbers"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/campaign"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -65,7 +66,7 @@ func (s *Server) listCampaignContacts(ctx context.Context, request *listCampaign
 		return nil, err
 	}
 	kept, more := page(found, limit)
-	items, err := s.contactsOf(ctx, current, kept)
+	items, err := s.loadCampaignContacts(ctx, current, kept)
 	if err != nil {
 		return nil, err
 	}
@@ -282,7 +283,7 @@ func (s *Server) contactAnswer(ctx context.Context, current store.Campaign, cont
 	if err != nil {
 		return nil, err
 	}
-	rendered, err := s.contactsOf(ctx, current, []store.Contact{contact})
+	rendered, err := s.loadCampaignContacts(ctx, current, []store.Contact{contact})
 	if err != nil {
 		return nil, err
 	}
@@ -307,9 +308,9 @@ func (s *Server) contactAnswer(ctx context.Context, current store.Campaign, cont
 	return &campaignContactResponse{Body: answer}, nil
 }
 
-// contactsOf renders a campaign's contacts for the wire, counting the attempts of all of them
+// loadCampaignContacts renders a campaign's contacts for the wire, counting the attempts of all of them
 // at once.
-func (s *Server) contactsOf(ctx context.Context, current store.Campaign, contacts []store.Contact) ([]Contact, error) {
+func (s *Server) loadCampaignContacts(ctx context.Context, current store.Campaign, contacts []store.Contact) ([]Contact, error) {
 	hours, err := campaign.ParseCallingHours(current.CallingHours)
 	if err != nil {
 		return nil, stack.Wrap(fmt.Errorf("api: campaign %s calling hours: %w", current.ID, err))
@@ -364,23 +365,19 @@ func (s *Server) contactsOf(ctx context.Context, current store.Campaign, contact
 }
 
 // registerCampaignContacts declares the operations served in campaign_contacts.go.
-func (s *Server) registerCampaignContacts(api huma.API) {
+func (s *Server) registerCampaignContacts(route *apirouting.Router) {
 	failures := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound}
-	register(api, huma.Operation{
+	route.Get("/agents/campaigns/{id}/contacts", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listCampaignContacts",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/campaigns/{id}/contacts",
 		Summary:     "Who a campaign rings, and how far it has got",
 		Description: "In the order they are rung.\n" + serverSideOnly,
 		Responses: map[string]*huma.Response{
 			"200": {Description: "A page of the campaign's contacts"},
 		},
 		Errors: failures,
-	}, s.listCampaignContacts)
-	register(api, huma.Operation{
+	}, s.listCampaignContacts))
+	route.Post("/agents/campaigns/{id}/contacts", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "addCampaignContacts",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/campaigns/{id}/contacts",
 		Summary:     "Add people to ring",
 		Description: "A draft, or an auto_enroll campaign that is scheduled, running or paused: there they " +
 			"start on the first step at the next calling hours, or at start_at when it has not come. Any " +
@@ -394,11 +391,9 @@ func (s *Server) registerCampaignContacts(api huma.API) {
 			"201": {Description: "How many were added, and which were refused"},
 		},
 		Errors: append(failures, http.StatusConflict),
-	}, s.addCampaignContacts)
-	register(api, huma.Operation{
+	}, s.addCampaignContacts))
+	route.Delete("/agents/campaigns/{id}/contacts", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "deleteCampaignContacts",
-		Method:        http.MethodDelete,
-		Path:          "/v1/agents/campaigns/{id}/contacts",
 		Summary:       "Remove every contact of a draft",
 		Description:   "A draft only: once launched, the list is fixed (409 campaign_locked).\n" + serverSideOnly,
 		DefaultStatus: http.StatusNoContent,
@@ -406,22 +401,18 @@ func (s *Server) registerCampaignContacts(api huma.API) {
 			"204": {Description: "The campaign has no contacts"},
 		},
 		Errors: append(failures, http.StatusConflict),
-	}, s.deleteCampaignContacts)
-	register(api, huma.Operation{
+	}, s.deleteCampaignContacts))
+	route.Get("/agents/campaigns/{id}/contacts/{contact_id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getCampaignContact",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/campaigns/{id}/contacts/{contact_id}",
 		Summary:     "One contact, with every dial made to them",
 		Description: serverSideOnly,
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The contact"},
 		},
 		Errors: failures,
-	}, s.getCampaignContact)
-	register(api, huma.Operation{
+	}, s.getCampaignContact))
+	route.Patch("/agents/campaigns/{id}/contacts/{contact_id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "updateCampaignContact",
-		Method:      http.MethodPatch,
-		Path:        "/v1/agents/campaigns/{id}/contacts/{contact_id}",
 		Summary:     "Change one contact of a draft",
 		Description: "A field left out keeps its value; variables, when sent, replace them all, and an empty " +
 			"time_zone or instructions clears it. A number without a country code is read in the campaign's " +
@@ -432,11 +423,9 @@ func (s *Server) registerCampaignContacts(api huma.API) {
 			"200": {Description: "The contact"},
 		},
 		Errors: append(failures, http.StatusConflict),
-	}, s.updateCampaignContact)
-	register(api, huma.Operation{
+	}, s.updateCampaignContact))
+	route.Delete("/agents/campaigns/{id}/contacts/{contact_id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "deleteCampaignContact",
-		Method:        http.MethodDelete,
-		Path:          "/v1/agents/campaigns/{id}/contacts/{contact_id}",
 		Summary:       "Remove one contact of a draft",
 		Description:   "Once the campaign has launched, 409 campaign_locked: stop the contact instead.\n" + serverSideOnly,
 		DefaultStatus: http.StatusNoContent,
@@ -444,11 +433,9 @@ func (s *Server) registerCampaignContacts(api huma.API) {
 			"204": {Description: "The contact is gone"},
 		},
 		Errors: append(failures, http.StatusConflict),
-	}, s.deleteCampaignContact)
-	register(api, huma.Operation{
+	}, s.deleteCampaignContact))
+	route.Post("/agents/campaigns/{id}/contacts/{contact_id}/stop", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "stopCampaignContact",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/campaigns/{id}/contacts/{contact_id}/stop",
 		Summary:     "Ring a contact no more",
 		Description: "One waiting for their next attempt is stopped now. One on a call is not cut off: they " +
 			"are stopped when the call ends. One the sequence is done with is left as it is.\n" + serverSideOnly,
@@ -456,7 +443,7 @@ func (s *Server) registerCampaignContacts(api huma.API) {
 			"200": {Description: "The contact"},
 		},
 		Errors: failures,
-	}, s.stopCampaignContact)
+	}, s.stopCampaignContact))
 }
 
 type listCampaignContactsRequest struct {

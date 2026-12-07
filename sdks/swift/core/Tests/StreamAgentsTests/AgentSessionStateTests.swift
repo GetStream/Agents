@@ -3,6 +3,7 @@ import StreamCore
 import Testing
 
 @testable import StreamAgents
+import StreamAgentsVoice
 
 /// The conversation as `AgentSessionState` shows it: each message's parts read from what the
 /// router keeps in Chat, what the agent is doing, the question being sent, and the answers to

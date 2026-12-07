@@ -33,8 +33,10 @@ async fn a_router_with_nothing_in_front_is_told_the_customer() {
     server.client().get_health().await.unwrap();
 
     let seen = server.request(Method::GET, "/health");
-    assert_eq!(seen.header("x-customer-id"), "examples");
-    assert_eq!(seen.header("authorization"), "");
+    assert_eq!(seen.header("x-customer-id"), "");
+    let c = claims(seen.header("authorization"));
+    assert_eq!(c["kind"], "server");
+    assert_eq!(c["app_id"], "examples");
 }
 
 #[tokio::test]
@@ -52,10 +54,11 @@ async fn a_backend_signs_a_server_token_per_request() {
     client.get_health().await.unwrap();
 
     let seen = server.request(Method::GET, "/health");
-    assert_eq!(seen.header("x-api-key"), "key");
-    assert_eq!(seen.header("stream-auth-type"), "server");
+    assert_eq!(seen.query, "api_key=key");
+    assert_eq!(seen.header("x-api-key"), "");
+    assert_eq!(seen.header("stream-auth-type"), "");
     let claims = claims(seen.header("authorization"));
-    assert_eq!(claims["server"], true);
+    assert_eq!(claims["kind"], "server");
     assert!(claims["exp"].as_u64().unwrap() > claims["iat"].as_u64().unwrap());
 }
 
@@ -75,7 +78,8 @@ async fn a_user_holds_their_own_token_and_is_not_a_backend() {
 
     let seen = server.request(Method::GET, "/health");
     assert_eq!(seen.header("authorization"), "Bearer ada-token");
-    assert_eq!(seen.header("stream-auth-type"), "jwt");
+    assert_eq!(seen.query, "api_key=key");
+    assert_eq!(seen.header("stream-auth-type"), "");
 }
 
 #[tokio::test]
@@ -98,12 +102,70 @@ async fn a_backend_acting_for_a_user_names_them() {
     .unwrap();
     client.get_health().await.unwrap();
 
-    assert_eq!(
-        server
-            .request(Method::GET, "/health")
-            .header("x-stream-user-id"),
-        "ada"
+    let seen = server.request(Method::GET, "/health");
+    assert_eq!(seen.header("x-stream-user-id"), "");
+    let c = claims(seen.header("authorization"));
+    assert_eq!(c["kind"], "authenticated");
+    assert_eq!(c["user_id"], "ada");
+}
+
+#[tokio::test]
+async fn a_token_handed_in_cannot_act_for_another_user() {
+    let server = Server::start().await;
+    let holder = Client::new(ClientOptions {
+        url: Some(server.url.clone()),
+        api_key: Some("key".into()),
+        api_secret: Some(SECRET.into()),
+        token: Some("minted-elsewhere".into()),
+        ..Default::default()
+    })
+    .unwrap();
+
+    let refused = holder.connections().get("conn_1", Some("bob")).await;
+
+    assert!(
+        matches!(&refused, Err(Error::Configuration(message)) if message.contains("cannot act for another user")),
+        "{refused:?}"
     );
+}
+
+#[test]
+fn a_user_token_has_the_kind_of_an_end_user() {
+    let backend = Client::new(ClientOptions {
+        url: Some("http://localhost:1".into()),
+        api_key: Some("key".into()),
+        api_secret: Some(SECRET.into()),
+        ..Default::default()
+    })
+    .unwrap();
+
+    let token = backend.user_token("user-42", None, &[], 600).unwrap();
+
+    assert_eq!(claims(&token)["kind"], "authenticated");
+}
+
+#[tokio::test]
+async fn a_noauth_token_has_no_alg_and_no_signature() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+    let server = Server::start().await;
+    server.route(
+        Method::GET,
+        "/health",
+        200,
+        json!({"status": "ok", "dependencies": {}}),
+    );
+    server.client().get_health().await.unwrap();
+
+    let seen = server.request(Method::GET, "/health");
+    let token = seen.header("authorization").trim_start_matches("Bearer ");
+    let mut parts = token.split('.');
+    let header: serde_json::Value =
+        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts.next().unwrap()).unwrap()).unwrap();
+    assert_eq!(header, json!({"typ": "JWT"}));
+    assert_eq!(parts.nth(1), Some(""));
+    assert_eq!(claims(token)["app_id"], "examples");
 }
 
 #[tokio::test]
@@ -127,9 +189,10 @@ async fn the_proxy_is_given_the_credential_its_own_way() {
     client.get_health().await.unwrap();
 
     let seen = server.request(Method::GET, "/health");
-    assert_eq!(seen.header("api_key"), "key");
-    assert_eq!(seen.header("stream-auth-type"), "jwt");
-    assert_eq!(claims(seen.header("authorization"))["server"], true);
+    assert_eq!(seen.query, "api_key=key");
+    assert_eq!(seen.header("api_key"), "");
+    assert_eq!(seen.header("stream-auth-type"), "");
+    assert_eq!(claims(seen.header("authorization"))["kind"], "server");
 }
 
 #[test]
@@ -779,16 +842,13 @@ async fn a_backends_team_and_categories_are_signed_into_its_token() {
 
     let seen = server.request(Method::GET, "/health");
     let claims = claims(seen.header("authorization"));
-    assert_eq!(claims["server"], true);
+    assert_eq!(claims["kind"], "server");
     assert_eq!(claims["team"], "finance");
     assert_eq!(
         claims["usage_categories"],
         json!(["batch", "project:onboarding"])
     );
-    assert_eq!(
-        seen.header("x-stream-usage-categories"),
-        "batch,project:onboarding,team:finance"
-    );
+    assert_eq!(seen.header("x-stream-usage-categories"), "");
 }
 
 #[tokio::test]
@@ -828,8 +888,11 @@ async fn a_router_with_nothing_in_front_is_told_the_team_in_a_header() {
     client.get_health().await.unwrap();
 
     let seen = server.request(Method::GET, "/health");
-    assert_eq!(seen.header("x-stream-usage-categories"), "team:finance");
-    assert_eq!(seen.header("authorization"), "");
+    assert_eq!(seen.header("x-stream-usage-categories"), "");
+    let c = claims(seen.header("authorization"));
+    assert_eq!(c["kind"], "server");
+    assert_eq!(c["app_id"], "examples");
+    assert_eq!(c["team"], "finance");
 }
 
 #[tokio::test]

@@ -444,11 +444,11 @@ func (s *StoreSuite) TestAnOwnerScopedWriteWithoutACustomerIsRefused() {
 		"ScheduledTaskRuns.FinishManual": func() error {
 			return s.store.ScheduledTaskRuns.FinishManual(s.ctx, "", "one", "delivered", "", "", "")
 		},
-		"ConnectorConnections.PutClient": func() error {
-			return s.store.ConnectorConnections.PutClient(s.ctx, "", "one", ConnectorConnectionClient{ClientID: "client"})
+		"ConnectorConnections.SetClient": func() error {
+			return s.store.ConnectorConnections.SetClient(s.ctx, "", "one", ConnectorConnectionClient{ClientID: "client"})
 		},
-		"ConnectorConnections.PutValidation": func() error {
-			return s.store.ConnectorConnections.PutValidation(s.ctx, "", "one",
+		"ConnectorConnections.SetValidation": func() error {
+			return s.store.ConnectorConnections.SetValidation(s.ctx, "", "one",
 				ConnectorConnectionValidation{Status: "ok", CheckedAt: at})
 		},
 		"SimulationRuns.Finish": func() error { return s.store.SimulationRuns.Finish(s.ctx, SimulationRun{ID: "one"}) },

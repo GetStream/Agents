@@ -563,7 +563,7 @@ extension MessagePart {
 
 extension Optional where Wrapped == String {
     /// The text, or nil for none or only spaces.
-    var nonBlank: String? {
+    package var nonBlank: String? {
         guard let self, !self.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         return self
     }
@@ -577,5 +577,5 @@ extension Optional where Wrapped == String {
 
 extension String {
     /// The text, or nil for only spaces.
-    var nonBlank: String? { Optional(self).nonBlank }
+    package var nonBlank: String? { Optional(self).nonBlank }
 }

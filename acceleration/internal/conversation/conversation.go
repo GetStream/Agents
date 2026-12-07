@@ -433,28 +433,11 @@ type threadOpen struct{}
 
 // RouterOpensThread is ctx carrying the Router's word that it opens the conversation on the
 // thread channel cid itself, having found the channel's channel_threads row
-// (internal/api/threadhooks.go and internal/api/sessions/controller/thread.go). A conversation id a request names is a session command
+// (internal/api/threadhooks.go and internal/session/manager.go). A conversation id a request names is a session command
 // channel, as it always was: only a ctx from here opens one on a thread channel, and only on
 // the one channel it names.
 func RouterOpensThread(ctx context.Context, cid string) context.Context {
 	return context.WithValue(ctx, threadOpen{}, cid)
-}
-
-// threadBarred is the context key BarThread keeps its channel under.
-type threadBarred struct{}
-
-// BarThread is ctx carrying the Router's word that cid is a thread channel the caller may not
-// write in: an end user's device named it by its agent id
-// (internal/api/sessions/controller/thread.go). A session it opens writes no transcript there
-// (Barred), as a request naming it opens no conversation there (Openable).
-func BarThread(ctx context.Context, cid string) context.Context {
-	return context.WithValue(ctx, threadBarred{}, cid)
-}
-
-// Barred is whether ctx bars the caller from writing in the channel cid (BarThread).
-func Barred(ctx context.Context, cid string) bool {
-	barred, _ := ctx.Value(threadBarred{}).(string)
-	return barred != "" && barred == cid
 }
 
 // Openable is whether cid names a channel a conversation can be held on: an agent channel,

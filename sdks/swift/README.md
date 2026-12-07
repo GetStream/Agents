@@ -1,11 +1,12 @@
 # Swift SDK
 
-One iOS package for talking to an agent from a phone, `core/`, whose module is
-`StreamAgents`: the generated client, the session socket and the conversation state, the
-Stream Chat channel a text conversation is kept in, and `VoiceSession`, which joins the agent's
-call over Stream Video. It depends on `stream-chat-swift` 5.17+ (`StreamChat` and
-`StreamChatAI`), `stream-video-swift` (`StreamVideo`) and the `StreamCore` both of them stand on.
-`User` and `RawJSON` are StreamCore's, and `import StreamAgents` brings them in.
+One iOS package for talking to an agent from a phone, with two modules. `StreamAgents`
+(`core/`) is the generated client, the session socket and the conversation state, and the
+Stream Chat channel a text conversation is kept in. It depends on `stream-chat-swift` 5.17+
+(`StreamChat` and `StreamChatAI`) and the `StreamCore` it stands on. `StreamAgentsVoice`
+(`voice/`) is `VoiceSession`, which joins the agent's call over Stream Video, and is the only
+module that depends on `stream-video-swift` (`StreamVideo`). `User` and `RawJSON` are
+StreamCore's, and `import StreamAgents` brings them in.
 
 It has no views. The views are Stream Chat's AI components, the `StreamChatAI` library of the
 same `stream-chat-swift` package, which render what the router writes into a conversation's
@@ -20,7 +21,9 @@ conversation too. It is iOS only, because Stream Video is and Stream Chat's macO
 not compile under Swift 6.
 
 An app adds it with Swift Package Manager from this repository,
-`https://github.com/GetStream/Vision-Agents.git`, and takes the `StreamAgents` product. Its
+`https://github.com/GetStream/Vision-Agents.git`, and takes the `StreamAgents` product, and
+`StreamAgentsVoice` too if it talks to an agent on a call. An app that only writes to an agent
+takes `StreamAgents` alone, and does not link Stream Video. Its
 manifest is the `Package.swift` at the root of the repository, the only place SwiftPM looks, and
 its versions are the repository's `v` tags, which release the Python packages too. The tags from
 before the first one with Swift in it (0.7.0 or later) have no manifest, so keep them out of the
@@ -56,7 +59,7 @@ let quiet = try await agents.agent("myagent").sessions.create(unwatched)
 let asked = try await quiet.responses.create("And on Sundays?")
 // quiet.say(...) and the rest of what needs the socket throw AgentsError.configuration.
 
-// Out loud. The agent joins a call and so does this device.
+// Out loud, with `import StreamAgentsVoice`. The agent joins a call and so does this device.
 let voice = try await VoiceSession.start(agents: agents, agent: "myagent")
 await voice.join()
 
@@ -86,7 +89,7 @@ hands it over instead, and it is used rather than a second one, and never discon
 
 ```swift
 agents.use(chatClient)
-agents.use(streamVideo)
+agents.use(streamVideo)   // from StreamAgentsVoice
 ```
 
 One connected as somebody other than the user `setUser` named is refused, and so is one still
@@ -392,9 +395,10 @@ What that leaves out, and where it went instead:
 [`examples/voice_agents/swift_demo`](../../examples/voice_agents/swift_demo) shows both halves:
 `configure/` writes the agent and `backend/` signs the user's Stream token.
 
-Every request and socket handshake sends `Stream-Auth-Type: jwt`, which is what declares this
-caller a device. It is sent even against a local router with no proxy in front, where the
-router would otherwise assume a caller is a backend.
+Every request and socket handshake sends `Authorization: Bearer <jwt>`: the user's own token, or,
+against a local router with no proxy in front, an unsigned token naming the app and the user
+(kind `authenticated`, or `anonymous` with no user). A socket also offers the token as a
+subprotocol.
 
 **Somebody else's conversation.** A session belongs to whoever opened it, so `sessions.query()`
 only ever lists this caller's own and `sessions.attach(_:)` does not find one opened elsewhere. On a
@@ -439,10 +443,11 @@ hand-written against the contract in
 ## Tests
 
 The package is iOS only, so the tests run on a simulator rather than with `swift test`, from
-the root of the repository:
+the root of the repository. One test target covers both modules, through the scheme Xcode makes
+for the whole package:
 
 ```bash
-xcodebuild test -scheme stream-agents -destination 'platform=iOS Simulator,name=iPhone 17 Pro'
+xcodebuild test -scheme stream-agents-Package -destination 'platform=iOS Simulator,name=iPhone 17 Pro'
 ```
 
 `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` is needed whenever
@@ -456,7 +461,7 @@ Against a running router:
 
 ```bash
 TEST_RUNNER_VISION_AGENTS_URL=http://localhost:8080 TEST_RUNNER_VISION_AGENTS_CUSTOMER_ID=examples \
-  xcodebuild test -scheme stream-agents -destination 'platform=iOS Simulator,name=iPhone 17 Pro'
+  xcodebuild test -scheme stream-agents-Package -destination 'platform=iOS Simulator,name=iPhone 17 Pro'
 ```
 
 That enables `LiveTests`, which creates a real session, asks the model something and waits for

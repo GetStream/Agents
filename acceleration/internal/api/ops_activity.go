@@ -12,6 +12,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -126,7 +127,7 @@ func (s *Server) listActivity(ctx context.Context, request *listActivityRequest)
 	}
 
 	limit := cmp.Or(request.Limit, defaultActivityPage)
-	rows, err := s.store.Activities.List(ctx, store.ActivityFilter{
+	rows, err := s.store.Activities.Select(ctx, store.ActivityFilter{
 		From: request.From, To: request.To, OrganizationID: filters.OrganizationID, AppID: filters.AppID,
 	}, after, limit+1)
 	if err != nil {
@@ -202,13 +203,10 @@ func (s *Server) markFunded(ctx context.Context, progress []OrganizationProgress
 	}
 }
 
-// registerActivity declares Stream staff's read of every organization's activity, which takes
-// the ops key.
-func (s *Server) registerActivity(api huma.API) {
-	register(api, huma.Operation{
+// registerActivity declares Stream staff's read of every organization's activity.
+func (s *Server) registerActivity(route *apirouting.Router) {
+	route.Get("/activity", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listActivity",
-		Method:      http.MethodGet,
-		Path:        "/v1/ops/activity",
 		Summary:     "List every organization's Agents activity by day",
 		Description: "What every organization's apps did in each area of the API, from each client, on each UTC " +
 			"day from from to to, one item per organization, day, app, area and client, with how far each " +
@@ -233,10 +231,10 @@ func (s *Server) registerActivity(api huma.API) {
 			"not a measurement.\n" +
 			"- Churned: was in production, then had no request answered in conversations or model_api for 30 " +
 			"days.\n\n" +
-			"Stream staff only: it needs the ops key or the activity key.",
+			"Stream staff only: requires a management JWT with scope `manage` or `activity:read`.",
 		Tags:      []string{staffTag},
 		Security:  activitySecurity,
 		Responses: map[string]*huma.Response{"200": {Description: "A page of every organization's activity"}},
-		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized},
-	}, s.listActivity)
+		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
+	}, s.listActivity))
 }

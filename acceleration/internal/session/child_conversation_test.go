@@ -176,7 +176,7 @@ func (s *ChildConversationSuite) handsOff(shape func(*Spec)) probed {
 }
 
 // TestAChildOfABackendOpenedThreadUsesNoOnesConnection: a backend opens a thread for one of its
-// users (controller.ThreadConversation): Thread with a server-side caller naming alice. The child gets none
+// users (Manager.resolveThreadChannel): Thread with a server-side caller naming alice. The child gets none
 // of alice's connection either.
 func (s *ChildConversationSuite) TestAChildOfABackendOpenedThreadUsesNoOnesConnection() {
 	s.connection("alice", "primary")

@@ -126,10 +126,10 @@ func inHandle(r rune) bool {
 // chatChannelConfig is the agent config that answers in the channel of a message of a type
 // other than agent: the one of the hook's app's own customer naming the type. The channel's
 // custom data is not read: whoever makes a channel decides what is on it. An app every customer
-// shares, the deployment's in deployment mode, has no customer of its own (configOwnerOf), so
+// shares, the deployment's in deployment mode, has no customer of its own (resolveConfigOwner), so
 // none of them answers there.
 func (s *Server) chatChannelConfig(ctx context.Context, origin hookOrigin, event messageEvent) (store.AgentConfig, bool, error) {
-	owner, scoped := s.configOwnerOf(origin)
+	owner, scoped := s.resolveConfigOwner(origin)
 	if s.store == nil || !scoped {
 		return store.AgentConfig{}, false, nil
 	}

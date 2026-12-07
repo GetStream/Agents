@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/routes"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/eventforward"
@@ -19,7 +20,7 @@ import (
 // followed by its id: the per-connector route the architecture doc decided on October 5
 // («AI-816: keep, change, add» → Add, item 4 on connectors/planning). The per-provider-app
 // route (T38) is a second route into the same handling, receiveEvent.
-const connectorEventsPath = "/v1/agents/connectors/events/"
+const connectorEventsPath = routes.Version + routes.ConnectorEventsPath
 
 // providerAppEventsPath is where a provider delivers the events of one customer's provider app,
 // followed by the connector id and the app's id, such as a customer's Slack app's Request URL
@@ -27,7 +28,7 @@ const connectorEventsPath = "/v1/agents/connectors/events/"
 // customer»). The URL names the app, and with it the customer and the signing secret, so no
 // lookup by account picks the customer. It names the connector too, because an app id is
 // unique only among one connector's records (connector_oauth_clients_provider_app).
-const providerAppEventsPath = "/v1/connectors/events/"
+const providerAppEventsPath = routes.Version + routes.ProviderAppEventsPath
 
 // maxConnectorEventBytes caps the body read before it is verified. Slack's pages name no
 // largest event (the Events API and request verification pages, opened October 6, 2026), so

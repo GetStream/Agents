@@ -11,11 +11,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/go-chi/chi/v5"
-	"github.com/golang-jwt/jwt/v5"
-
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/go-chi/chi/v5"
 )
 
 // PostureSuite is about who may reach what, asked of the whole surface rather than of one
@@ -62,8 +60,12 @@ func (s *PostureSuite) TestEveryOperationTheSpecDoesNotOpenIsRefusedToEveryDevic
 		}
 		refused++
 
+		want := http.StatusForbidden
+		if strings.HasPrefix(operation.path, "/v1/manage/") {
+			want = http.StatusUnauthorized
+		}
 		for name, status := range s.answersOf(operation, devices) {
-			s.Equal(http.StatusForbidden, status, "%s %s by %s", operation.method, operation.path, name)
+			s.Equal(want, status, "%s %s by %s", operation.method, operation.path, name)
 		}
 	}
 	s.NotZero(refused, "the spec leaves nothing server-side only")
@@ -90,9 +92,13 @@ func (s *PostureSuite) TestEveryOperationTheSpecOpensIsReachableByEveryDevice() 
 func (s *PostureSuite) TestEveryOperationTellsACallerWithoutBothCredentialsToAuthenticateFirst() {
 	// Opened operations and the routes served by hand, sockets among them, as well as the
 	// server-side ones: withServerSide leaves this caller to each handler's own 401.
-	tokenOnly, keyOnly := s.serverClient.without(auth.APIKeyHeader), s.serverClient.without("Authorization")
+	tokenOnly := *s.serverClient
+	tokenOnly.apiKey = ""
+	keyOnly := s.serverClient.without("Authorization")
+	badTokenWithKey := s.serverClient.with("Authorization", "Bearer invalid-token")
 	callers := map[string]*testClient{
-		"nobody": s.unauthenticatedClient, "a token alone": tokenOnly, "a key alone": keyOnly,
+		"nobody": s.unauthenticatedClient, "a token alone": &tokenOnly,
+		"a key alone": keyOnly, "a bad token with a key": badTokenWithKey,
 	}
 	asked := 0
 	for _, operation := range s.operations() {
@@ -102,6 +108,12 @@ func (s *PostureSuite) TestEveryOperationTellsACallerWithoutBothCredentialsToAut
 		asked++
 
 		for name, status := range s.answersOf(operation, callers) {
+			// POST /v1/agents/guests allows anonymous creation when an app api_key is provided
+			// with no Authorization header; a bad token must still be 401.
+			if operation.method == http.MethodPost && operation.path == "/v1/agents/guests" && name == "a key alone" {
+				s.NotEqual(http.StatusUnauthorized, status, "%s %s by %s", operation.method, operation.path, name)
+				continue
+			}
 			s.Equal(http.StatusUnauthorized, status, "%s %s by %s", operation.method, operation.path, name)
 		}
 	}
@@ -122,18 +134,18 @@ func (s *PostureSuite) TestAnUnknownKeyIsRefusedLikeNoCredentialAtAll() {
 	stranger, _, err := auth.NewCredential(auth.Test)
 	s.Require().NoError(err)
 
-	s.assertRefusedAlike(func(header http.Header) { header.Set(auth.APIKeyHeader, stranger) })
+	s.assertRefusedAlike(func(c *testClient) { c.apiKey = stranger })
 }
 
 func (s *PostureSuite) TestAKeyThatIsNotAKeyIsRefusedLikeNoCredentialAtAll() {
-	s.assertRefusedAlike(func(header http.Header) { header.Set(auth.APIKeyHeader, "nonsense") })
+	s.assertRefusedAlike(func(c *testClient) { c.apiKey = "nonsense" })
 }
 
 func (s *PostureSuite) TestATokenSignedWithTheWrongSecretIsRefusedLikeNoCredentialAtAll() {
 	elsewhere := s.data.createApp()
 
-	s.assertRefusedAlike(func(header http.Header) {
-		header.Set("Authorization", "Bearer "+s.signedFor(elsewhere.secret))
+	s.assertRefusedAlike(func(c *testClient) {
+		c.header.Set("Authorization", "Bearer "+s.signedFor(elsewhere.secret))
 	})
 }
 
@@ -160,10 +172,10 @@ func (s *PostureSuite) TestAnAppTakesTheLevelsItHasNotTurnedAway() {
 
 // assertRefusedAlike checks a credential wrong in one way is refused the same way as one
 // that is missing altogether, body and all.
-func (s *PostureSuite) assertRefusedAlike(wrongly func(http.Header)) {
+func (s *PostureSuite) assertRefusedAlike(wrongly func(*testClient)) {
 	presenting := *s.client
 	presenting.header = s.client.header.Clone()
-	wrongly(presenting.header)
+	wrongly(&presenting)
 
 	status, refusal := presenting.call(http.MethodGet, "/v1/stt/providers", nil)
 	s.Equal(http.StatusUnauthorized, status)
@@ -187,19 +199,12 @@ func withoutDuration(body []byte) string {
 	return string(rendered)
 }
 
-// devices are every caller the router takes for an end user's device. A server token is one
-// unless the server header comes with it, and that header makes no user's token a server's.
+// devices are every caller the router takes for an end user's device.
 func (s *PostureSuite) devices() map[string]*testClient {
-	serverToken := jwt.MapClaims{"server": true}
 	return map[string]*testClient{
-		"a user":                             s.client,
-		"a guest":                            s.guestClient,
-		"an anonymous caller":                s.anonymousClient,
-		"a server token with the jwt header": s.signedIn(serverToken, auth.AuthTypeJWT, anonymous, ""),
-		"a server token with the anonymous header": s.signedIn(serverToken, auth.AuthTypeAnonymous, anonymous, ""),
-		"a server token with no header":            s.signedIn(serverToken, "", anonymous, "").without(auth.AuthTypeHeader),
-		"a user's token with the server header":    s.signedIn(jwt.MapClaims{"user_id": s.client.userID}, auth.AuthTypeServer, user, s.client.userID),
-		"a user's server token, with both":         s.signedIn(jwt.MapClaims{"user_id": s.client.userID, "server": true}, auth.AuthTypeServer, user, s.client.userID),
+		"a user":              s.client,
+		"a guest":             s.guestClient,
+		"an anonymous caller": s.anonymousClient,
 	}
 }
 
@@ -211,7 +216,7 @@ func (s *PostureSuite) answersOf(operation operationSummary, callers map[string]
 	statuses := map[string]int{}
 	failed := map[string]error{}
 	for name, caller := range callers {
-		request, err := http.NewRequest(operation.method, caller.base()+fill(operation.path), strings.NewReader("{}"))
+		request, err := http.NewRequest(operation.method, caller.requestURL(caller.base(), fill(operation.path)), strings.NewReader("{}"))
 		s.Require().NoError(err)
 		request.Header = caller.header.Clone()
 		request.Header.Set("Content-Type", "application/json")

@@ -1266,3 +1266,102 @@ func (s *InworldSocketSuite) TestARedialAfterTheVoiceReconnectedDoesNotDialAgain
 	time.Sleep(300 * time.Millisecond)
 	s.Equal(int32(2), dials.Load(), "background redial must not dial after send already reconnected")
 }
+
+func (s *InworldSocketSuite) TestServerStatusErrorForCancelledContextIsIgnored() {
+	fake := newFakeInworld()
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{})
+	defer provider.Close()
+	s.collect(provider, func(event tts.Event) bool { _, ok := event.(tts.Connected); return ok })
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "interrupted", Final: true}))
+	s.frames(conn, 3)
+	s.Require().NoError(provider.Interrupt())
+	s.frames(conn, 1)
+	s.collect(provider, func(event tts.Event) bool {
+		done, ok := event.(tts.SynthesisComplete)
+		return ok && done.SynthesisID == "u1"
+	})
+
+	// Late status error for the cancelled context must not emit tts.Error.
+	s.Require().NoError(conn.WriteJSON(map[string]any{
+		"result": map[string]any{
+			"contextId": "u1",
+			"status":    map[string]any{"code": 5, "message": "context not found"},
+		},
+	}))
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u2", Text: "next", Final: true}))
+	s.frames(conn, 3)
+	s.Require().NoError(flushed(conn, "u2"))
+	events := s.collect(provider, func(event tts.Event) bool {
+		done, ok := event.(tts.SynthesisComplete)
+		return ok && done.SynthesisID == "u2"
+	})
+	for _, ev := range events {
+		_, isErr := ev.(tts.Error)
+		s.False(isErr, "late status error for cancelled context u1 must not emit tts.Error")
+	}
+
+	// Reusing "u1" on a fresh utterance clears its cancelled mark so real status errors report.
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "reused", Final: true}))
+	s.frames(conn, 3)
+	s.Require().NoError(conn.WriteJSON(map[string]any{
+		"result": map[string]any{
+			"contextId": "u1",
+			"status":    map[string]any{"code": 3, "message": "invalid text"},
+		},
+	}))
+	reused := s.collect(provider, func(event tts.Event) bool {
+		done, ok := event.(tts.SynthesisComplete)
+		return ok && done.SynthesisID == "u1"
+	})
+	var sawReusedErr bool
+	for _, ev := range reused {
+		if typed, ok := ev.(tts.Error); ok && typed.SynthesisID == "u1" {
+			sawReusedErr = true
+		}
+	}
+	s.True(sawReusedErr, "errors on a freshly reopened context ID must still be reported")
+}
+
+func (s *InworldSocketSuite) TestMaxContextsStatusOnCancelledContextStillResetsConnection() {
+	fake := newFakeInworld()
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{})
+	defer provider.Close()
+	s.collect(provider, func(event tts.Event) bool { _, ok := event.(tts.Connected); return ok })
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "interrupted", Final: true}))
+	s.frames(conn, 3)
+	s.Require().NoError(provider.Interrupt())
+	s.frames(conn, 1)
+	s.collect(provider, func(event tts.Event) bool {
+		done, ok := event.(tts.SynthesisComplete)
+		return ok && done.SynthesisID == "u1"
+	})
+
+	// "max contexts limit reached" on an interrupted context must suppress tts.Error
+	// yet still reset the socket so a fresh connection is dialed.
+	s.Require().NoError(conn.WriteJSON(map[string]any{
+		"result": map[string]any{
+			"contextId": "u1",
+			"status":    map[string]any{"code": 8, "message": "Max contexts limit reached"},
+		},
+	}))
+
+	second := fake.accept()
+	s.collect(provider, func(event tts.Event) bool { _, ok := event.(tts.Connected); return ok })
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u2", Text: "fresh socket", Final: true}))
+	s.frames(second, 3)
+	s.Require().NoError(flushed(second, "u2"))
+	events := s.collect(provider, func(event tts.Event) bool {
+		done, ok := event.(tts.SynthesisComplete)
+		return ok && done.SynthesisID == "u2"
+	})
+	for _, ev := range events {
+		_, isErr := ev.(tts.Error)
+		s.False(isErr, "cancelled max-contexts status must not emit tts.Error")
+	}
+}

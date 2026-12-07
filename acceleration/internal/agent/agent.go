@@ -654,6 +654,7 @@ type Agent struct {
 	playoutPaused     bool
 	playoutPausedTurn string
 	playoutPausedFrom time.Time
+	playoutHolds      map[string]struct{}
 	pausedTotal       time.Duration
 	voicedPausedAt    time.Duration
 	playoutPauseTimer *time.Timer
@@ -1899,6 +1900,7 @@ func (a *Agent) attend(attendance Attendance) {
 	}
 	a.unbind(attendance.Participant)
 	a.audioFloor.forget(attendance.Participant.ID)
+	a.resumePlayoutFor(attendance.Participant.ID)
 	a.mu.Lock()
 	a.departed[attendance.Participant.ID] = time.Time{}
 	listener := a.listeners[attendance.Participant.ID]

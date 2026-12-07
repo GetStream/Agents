@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import json
 import pickle
 from datetime import datetime, timezone
@@ -13,6 +14,12 @@ from vision_agents.plugins import stream
 
 WHEN = "2026-01-01T00:00:00Z"
 QUERY = "/v1/agents/sessions/query"
+
+
+def _jwt_claims(authorization: str) -> dict[str, Any]:
+    token = authorization.removeprefix("Bearer ")
+    payload = token.split(".")[1]
+    return json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
 
 
 class Router:
@@ -428,7 +435,7 @@ class Router:
         self.headers[line] = {
             name: value
             for name, value in request.headers.items()
-            if name.lower().startswith("x-")
+            if name.lower().startswith("x-") or name.lower() == "authorization"
         }
         if request.can_read_body:
             self.bodies[line] = await request.json()
@@ -1755,9 +1762,14 @@ class TestActingForAUser:
         await docs.sessions.get(session.id)
         await session.close()
 
-        assert router.headers["POST /v1/agents/sessions"]["X-Stream-User-Id"] == "alice"
+        assert (
+            _jwt_claims(router.headers["POST /v1/agents/sessions"]["Authorization"])[
+                "user_id"
+            ]
+            == "alice"
+        )
         get = f"GET /v1/agents/sessions/{session.id}"
-        assert router.headers[get]["X-Stream-User-Id"] == "alice"
+        assert _jwt_claims(router.headers[get]["Authorization"])["user_id"] == "alice"
         # The client's own agent stays the client's.
         assert api.backend.acting_for == ""
 
@@ -1787,16 +1799,14 @@ class TestActingForAUser:
                 "title": "Pricing",
             }
         }
-        assert router.headers == {
-            "POST /v1/agents/sessions": {
-                "X-Customer-Id": "acme",
-                "X-Stream-Client": "sdk",
-            },
-            "GET /v1/agents/sessions/session-1": {
-                "X-Customer-Id": "acme",
-                "X-Stream-Client": "sdk",
-            },
-        }
+        for line in ("POST /v1/agents/sessions", "GET /v1/agents/sessions/session-1"):
+            sent = router.headers[line]
+            assert sent["X-Stream-Client"] == "sdk"
+            assert "X-Customer-Id" not in sent
+            assert _jwt_claims(sent["Authorization"]) == {
+                "kind": "server",
+                "app_id": "acme",
+            }
 
     async def test_an_agent_without_a_user_keeps_the_user_the_client_was_built_for(
         self, router: Router
@@ -1816,8 +1826,8 @@ class TestActingForAUser:
 
         assert len(router.headers) == 2
         for line, sent in router.headers.items():
-            assert sent["X-Stream-User-Id"] == "jean", line
-            assert sent["X-Api-Key"] == "key", line
+            assert _jwt_claims(sent["Authorization"])["user_id"] == "jean", line
+            assert router.queries[line]["api_key"] == "key", line
 
     def test_a_device_cannot_name_a_user(self, router: Router):
         device = stream.Client(url=router.url, api_key="key", token="jean-token")
@@ -2335,10 +2345,14 @@ class TestBackendCredentials:
     def test_a_customer_id_is_the_whole_credential_for_a_router_that_trusts_one(self):
         backend = stream.Backend(url="http://router", customer_id="acme")
 
-        assert backend.headers == {"X-Customer-Id": "acme", "X-Stream-Client": "sdk"}
+        headers = backend.headers
+        assert headers["X-Stream-Client"] == "sdk"
+        assert "X-Customer-Id" not in headers
+        assert _jwt_claims(headers["Authorization"]) == {
+            "kind": "server",
+            "app_id": "acme",
+        }
         assert backend.server_side
-        # Stream's own chat and video mean nothing to a router reached this way, so there is
-        # no credential to pass on to them.
         assert backend.stream_credentials() is None
 
     def test_a_key_and_secret_speak_for_the_app_itself(self):
@@ -2347,9 +2361,11 @@ class TestBackendCredentials:
         )
 
         headers = backend.headers
-        assert headers["X-Api-Key"] == "key"
-        assert headers["Stream-Auth-Type"] == "server"
+        assert backend.params == {"api_key": "key"}
+        assert "X-Api-Key" not in headers
+        assert "Stream-Auth-Type" not in headers
         assert headers["Authorization"].startswith("Bearer ")
+        assert _jwt_claims(headers["Authorization"])["kind"] == "server"
         assert backend.server_side
 
     def test_a_backend_acting_for_a_user_says_which_one(self):
@@ -2357,31 +2373,30 @@ class TestBackendCredentials:
             url="http://router", api_key="key", api_secret="secret", user_id="jean"
         )
 
-        assert backend.headers["X-Stream-User-Id"] == "jean"
-        # It still speaks for the app: the header is which of its users it is acting for,
-        # not a demotion to being that user.
+        assert "X-Stream-User-Id" not in backend.headers
+        assert _jwt_claims(backend.headers["Authorization"])["user_id"] == "jean"
         assert backend.server_side
 
     def test_a_token_is_the_whole_credential_and_not_a_backend(self):
         backend = stream.Backend(url="http://router", api_key="key", token="jean-token")
 
         headers = backend.headers
+        assert backend.params == {"api_key": "key"}
         assert headers["Authorization"] == "Bearer jean-token"
-        assert headers["Stream-Auth-Type"] == "jwt"
+        assert "Stream-Auth-Type" not in headers
         assert not backend.server_side
 
-    def test_the_proxy_gets_the_credential_spelled_streams_way(self):
+    def test_the_proxy_gets_the_credential_with_api_key_in_query(self):
         backend = stream.Backend(
             url="http://router", api_key="key", api_secret="secret", authenticate=True
         )
 
         headers = backend.headers
-        assert headers["api_key"] == "key"
-        # jwt whoever the token is for: the proxy decides who the caller is from the token
-        # it verified, so claiming "server" here would be claiming what it is there to
-        # decide, and it refuses that.
-        assert headers["stream-auth-type"] == "jwt"
+        assert backend.params == {"api_key": "key"}
+        assert "api_key" not in headers
+        assert "stream-auth-type" not in headers
         assert "Stream-Auth-Type" not in headers
+        assert headers["Authorization"].startswith("Bearer ")
 
     def test_acting_for_a_user_gives_chat_and_video_their_token(self):
         backend = stream.Backend(

@@ -23,7 +23,7 @@ import {
 import { Responses } from "../src/responses.js";
 import { Folded } from "./folded.js";
 import { captureLogs, messages, quiet } from "./logs.js";
-import { TestRouter, type Connection } from "./router.js";
+import { TestRouter, claimsOf, wsTokenOf, type Connection } from "./router.js";
 import { registerChat, registerVideo, type VideoConstructor } from "../src/stream.js";
 import { EVENT_PATH, QUERY_PATH, arrive, channelPage, chatClient, chatMessage, heldIds, rewind, until, watch } from "./stream-chat.js";
 
@@ -222,7 +222,7 @@ describe("Session", () => {
 
     assert.equal(session.id, "sess_1");
     assert.equal(connection.path, "/v1/agents/sessions/sess_1/events");
-    assert.equal(connection.query.get("customer_id"), "local");
+    assert.equal(claimsOf(wsTokenOf(connection.headers) ?? "")["app_id"], "local");
     await session.close();
   });
 

@@ -20,7 +20,9 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/humabind"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/serverside"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/validation/field"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/valuerule"
@@ -71,12 +73,14 @@ func probeAPI(t *testing.T) humatest.TestAPI {
 		}
 		next(ctx)
 	})
-	register(api, huma.Operation{OperationID: "probe", Method: http.MethodPost, Path: "/probe"},
+	route := apirouting.New(apirouting.WithAPI(humabind.New(api, validators...)))
+	route.Post("/probe", apirouting.LegacyHumaController(huma.Operation{OperationID: "probe"},
 		func(context.Context, *probeRequest) (*probeResponse, error) {
 			response := &probeResponse{}
 			response.Body.OK = true
 			return response, nil
-		})
+		}))
+	route.Mount()
 	return api
 }
 
@@ -154,7 +158,9 @@ func TestARefusalThatNeedsItsOwnCodeIsAnsweredAsItIs(t *testing.T) {
 
 func TestAQueryIsRefusedForAKeyOrALimitItDoesNotTake(t *testing.T) {
 	_, api := humatest.New(t, huma.DefaultConfig("query", "1"))
-	(&Server{}).registerSessionQuery(api)
+	route := apirouting.New(apirouting.WithAPI(humabind.New(api, validators...)))
+	(&Server{}).registerSessionQuery(route.Prefix("/v1"))
+	route.Mount()
 
 	for body, says := range map[string]string{
 		`{"filters": {"project_id": "a"}}`:      "filters",
@@ -194,7 +200,7 @@ func TestRequestsFollowTheValidationRules(t *testing.T) {
 					continue
 				}
 				checked++
-				for _, entry := range serverside.FieldsOf(body) {
+				for _, entry := range serverside.Fields(body) {
 					switch entry.Kind {
 					case reflect.Pointer, reflect.Slice, reflect.Map, reflect.Interface:
 					default:
@@ -423,16 +429,18 @@ type probeAnswer struct {
 	}
 }
 
-// serveInput serves a request type on /probe through register, so the standard validators run.
+// serveInput serves a request type on /probe through routing, so the standard validators run.
 func serveInput[I any](t *testing.T) humatest.TestAPI {
 	t.Helper()
 	_, api := humatest.New(t, huma.DefaultConfig("probe", "1"))
-	register(api, huma.Operation{OperationID: "probe", Method: http.MethodPost, Path: "/probe"},
+	route := apirouting.New(apirouting.WithAPI(humabind.New(api, validators...)))
+	route.Post("/probe", apirouting.LegacyHumaController(huma.Operation{OperationID: "probe"},
 		func(context.Context, *I) (*probeAnswer, error) {
 			answer := &probeAnswer{}
 			answer.Body.OK = true
 			return answer, nil
-		})
+		}))
+	route.Mount()
 	return api
 }
 

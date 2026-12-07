@@ -43,7 +43,7 @@ The tools also need (`Manager.schedulingRunner`, `internal/session/schedule_tool
 
 - a router with a database;
 - a session that is not incognito, opened on a config;
-- a caller that is a verified user or a backend acting for one (`X-Stream-User-Id`), or the
+- a caller that is a verified user or a backend acting for one (`user_id` claim in the server JWT), or the
   person who wrote in an SMS (Telnyx) or WhatsApp thread or a 1:1 iMessage (Linq) chat, and
   only when that person writes, not someone else in the thread (the task is theirs and keeps
   the thread). A Linq chat is 1:1 only while its latest message says `data.chat.is_group`
@@ -88,19 +88,19 @@ router without a usable Stream app refuses every session that is not incognito w
 
 ## Schedule one locally
 
-1. Run the router per the repo-root `AGENTS.md` (Local dev) with `ROUTER_AUTH_MODE=proxy`
-   (the Volt override sets it, `.claude/skills/dashboard/SKILL.md`). The commands below name
-   the app with `X-Customer-Id`, which only `proxy` mode reads; in `api_key` mode send the
-   credentials of "Schedule one on staging" instead. In `noauth` mode the router reads no `X-Stream-User-Id`
-   (`internal/auth/auth.go:89`), so a create is refused ("name the user the task is for
-   with X-Stream-User-Id") and no session gets the tools.
-2. Make a config with scheduling on. In `proxy` mode without `proxy_declares_kind`, a request
-   naming its app with `X-Customer-Id` and no `Stream-Auth-Type` is a backend
-   (`internal/auth/auth.go:291`):
+1. Run the router per the repo-root `AGENTS.md` (Local dev) with `ROUTER_AUTH_MODE=noauth` and
+   `DEVELOPMENT=true` (or `ROUTER_AUTH_MODE=api_key` using the credentials in "Schedule one on
+   staging"). In `noauth` mode, pass an unsigned JWT (`{"typ":"JWT"}`, `alg` unset, trailing `.`)
+   with `kind: "server"`, `app_id`, and `organization_id` (plus `user_id` when acting for a user).
+2. Make a config with scheduling on:
 
    ```bash
    R=http://localhost:8080
-   H=(-H 'X-Customer-Id: examples' -H 'Content-Type: application/json')
+   b64u() { printf '%s' "$1" | openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+   HDR=$(b64u '{"typ":"JWT"}')
+   SRV_TOK="${HDR}.$(b64u '{"kind":"server","app_id":"examples","organization_id":"local-org"}')."
+   ALICE_TOK="${HDR}.$(b64u '{"kind":"server","app_id":"examples","organization_id":"local-org","user_id":"alice"}')."
+   H=(-H "Authorization: Bearer $SRV_TOK" -H 'Content-Type: application/json')
    curl -s "$R/v1/agents/configs" "${H[@]}" -d '{
      "name": "reminders",
      "instructions": "You are a helpful assistant.",
@@ -113,12 +113,12 @@ router without a usable Stream app refuses every session that is not incognito w
 3. Schedule through the agent: open a session for a user, then write to it.
 
    ```bash
-   U=(-H 'X-Stream-User-Id: alice')
-   SID=$(curl -s "$R/v1/agents/sessions" "${H[@]}" "${U[@]}" \
+   U=(-H "Authorization: Bearer $ALICE_TOK" -H 'Content-Type: application/json')
+   SID=$(curl -s "$R/v1/agents/sessions" "${U[@]}" \
      -d '{"agent": "reminders", "timezone": "Europe/Amsterdam"}' | jq -r .id)
-   curl -s "$R/v1/agents/sessions/$SID/respond" "${H[@]}" "${U[@]}" \
+   curl -s "$R/v1/agents/sessions/$SID/respond" "${U[@]}" \
      -d '{"text": "remind me to stretch in 20 minutes", "request_id": "remind-1"}'
-   curl -s "$R/v1/agents/sessions/$SID/commands/remind-1" "${H[@]}" "${U[@]}"   # state: thinking, then completed
+   curl -s "$R/v1/agents/sessions/$SID/commands/remind-1" "${U[@]}"   # state: thinking, then completed
    ```
 
    A text session with a named user needs a durable command, so `respond` takes a
@@ -132,7 +132,7 @@ router without a usable Stream app refuses every session that is not incognito w
    agent with `agent`, `config_id` or `session_id`:
 
    ```bash
-   TASK=$(curl -s "$R/v1/agents/scheduled-tasks" "${H[@]}" "${U[@]}" -d '{
+   TASK=$(curl -s "$R/v1/agents/scheduled-tasks" "${U[@]}" -d '{
      "agent": "reminders", "title": "Stretch",
      "instructions": "Remind Alice to stretch and ask how her back is.",
      "schedule": {"at": "09:00", "repeat": "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR"}
@@ -146,9 +146,9 @@ router without a usable Stream app refuses every session that is not incognito w
 4. Watch it. Fire it now without moving the schedule, then read its runs:
 
    ```bash
-   curl -s "$R/v1/agents/scheduled-tasks?state=active" "${H[@]}" "${U[@]}" | jq '.items[] | {id, title, next_run_at, last_run_at}'
-   curl -s -X POST "$R/v1/agents/scheduled-tasks/$TASK/run" "${H[@]}" "${U[@]}"   # 202, the run
-   curl -s "$R/v1/agents/scheduled-tasks/$TASK/runs" "${H[@]}" "${U[@]}" | jq '.items[] | {scheduled_for, trigger, state, delivered_to, error}'
+   curl -s "$R/v1/agents/scheduled-tasks?state=active" "${U[@]}" | jq '.items[] | {id, title, next_run_at, last_run_at}'
+   curl -s -X POST "$R/v1/agents/scheduled-tasks/$TASK/run" "${U[@]}"   # 202, the run
+   curl -s "$R/v1/agents/scheduled-tasks/$TASK/runs" "${U[@]}" | jq '.items[] | {scheduled_for, trigger, state, delivered_to, error}'
    docker compose logs -f router | grep -i 'scheduled task' | grep -v 'Failed to forward'
    ```
 
@@ -158,10 +158,9 @@ router without a usable Stream app refuses every session that is not incognito w
 
 ## Schedule one on staging
 
-Staging is `https://accelerate-staging.gcp.stream-io-api.com`, behind Stream's proxy. The proxy
-wants `api_key` and `stream-auth-type: jwt` for any token, and a server token is HS256
-`{"server": true}` signed with the app's secret (`sdks/js/src/backend.ts:318`,
-`signToken` at `:486`). Never print the secret or the token.
+Staging is `https://accelerate-staging.gcp.stream-io-api.com`. Send `?api_key=$STREAM_API_KEY`
+and a server HS256 JWT (`{"kind": "server", "user_id": "alice", "iat": ..., "exp": ...}`) signed
+with `STREAM_API_SECRET`. Never print the secret or the token.
 
 ```bash
 set -a; . ./.env; set +a          # STREAM_API_KEY, STREAM_API_SECRET; prints nothing
@@ -170,16 +169,16 @@ TOKEN=$(node -e '
 const c = require("node:crypto");
 const b = (v) => Buffer.from(JSON.stringify(v)).toString("base64url");
 const now = Math.floor(Date.now() / 1000);
-const input = b({ alg: "HS256", typ: "JWT" }) + "." + b({ server: true, iat: now, exp: now + 3600 });
+const input = b({ alg: "HS256", typ: "JWT" }) + "." + b({ kind: "server", user_id: "alice", iat: now, exp: now + 3600 });
 process.stdout.write(input + "." + c.createHmac("sha256", process.env.STREAM_API_SECRET).update(input).digest("base64url"));
 ')
 R=https://accelerate-staging.gcp.stream-io-api.com
-A=(-H "Authorization: Bearer $TOKEN" -H 'stream-auth-type: jwt' -H 'Content-Type: application/json' -H 'X-Stream-User-Id: alice')
+A=(-H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json')
 curl -s "$R/v1/agents/scheduled-tasks?api_key=$STREAM_API_KEY" "${A[@]}" | jq '.items | length'
 ```
 
 Every call from "Schedule one locally" works with `"${A[@]}"` in place of
-`"${H[@]}" "${U[@]}"` and `api_key=$STREAM_API_KEY` on the URL: after `?` when the URL has no
+`"${U[@]}"` and `api_key=$STREAM_API_KEY` on the URL: after `?` when the URL has no
 query yet, after `&` when it has one (`...?state=active&api_key=$STREAM_API_KEY`). Staging logs: the `deploy`
 skill.
 

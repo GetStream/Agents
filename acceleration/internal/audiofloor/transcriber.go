@@ -191,27 +191,26 @@ type Transcriber struct {
 
 	// The checks of the pause going on, asked for asker, the agent's (AskOnPauses) or the
 	// transcriber's own, each run on a goroutine of its own, and how many of the utterance's
-	// pauses were asked about. Nil asks about none.
-	mu        sync.Mutex
-	preSpecMu sync.Mutex
-	asker     Asker
-	pause     pause
-	pauses    int
-	over      overChecks
-	running   sync.WaitGroup
-	// stopping are the checks' rulings over the agent to stop or shorten that wait for the
-	// words of the pause they were ruled at, by its epoch, to be handed over with them once
-	// its first check has written them (await). They are not the pause's: speech that resumes
-	// before the words come ends the pause, and not what was ruled on it. The utterance ending
-	// forgets them.
-	stopping map[int64]Ruled
-	// stoppingChecked is the check each of those stops was ruled at, reported once it is known
-	// whether the stop was handed over, stoppingTried is the last non-empty partial text tried
-	// on each pending stop without taking the floor (so revised streaming partials retry), and
-	// droppedStops are checks of stops the utterance ending forgot, to be reported not acted on.
-	stoppingChecked map[int64]Checked
-	stoppingTried   map[int64]string
-	droppedStops    []Checked
+	// free-floor pauses have been checked. Nil asks about none.
+	mu            sync.Mutex
+	preSpecMu     sync.Mutex
+	asker         Asker
+	pause         pause
+	freePauses    int
+	over          overChecks
+	running       sync.WaitGroup
+	playoutHolder string
+	// pendingStop is an over-agent Stop/Shorten ruling (from either check or checkOver)
+	// waiting for words to arrive or for external STT to revise an early partial rejected by
+	// Overheard. droppedStops are checks of stops cleared before they could act.
+	pendingStop  *pendingStop
+	stopInFlight int
+	droppedStops []Checked
+	// fallbackText remembers words already written by a pause's first check for fallbackUtterance,
+	// so a later fallback /v1/transcribe failure does not discard words already transcribed.
+	fallbackText      string
+	fallbackLang      string
+	fallbackUtterance int64
 	// still is the utterance's words as the requests that wrote them with the floor free last
 	// read them, which end a turn the speech gate held voiced (still.go), and stillBound how long
 	// they must hold still, under the agent's point as its last check resolved it.
@@ -230,11 +229,13 @@ type Transcriber struct {
 	// session's goroutine.
 	asideQuiet time.Duration
 	// Failover and retake state for a floor that rules alone (guarded by mu): asideSince is
-	// when it stepped aside, floorMode tracks probing/ready/waiting-for-writer-close, and
-	// writerOpen tracks whether the other transcriber has an unsettled run.
-	asideSince time.Time
-	floorMode  floorMode
-	writerOpen bool
+	// when it stepped aside, floorMode tracks probing/ready/waiting-for-writer-close,
+	// writerOpen tracks whether the other transcriber has an unsettled run, and
+	// writerWaitSince bounds floorWaitingWriterClose by finalWait.
+	asideSince      time.Time
+	floorMode       floorMode
+	writerOpen      bool
+	writerWaitSince time.Time
 }
 
 // request is an utterance's words to write, or its end. An end carries the whole
@@ -288,9 +289,32 @@ func (t *Transcriber) Start(ctx context.Context) error {
 		return stack.Wrap(err)
 	}
 	t.ctx, t.cancel = context.WithCancel(context.WithoutCancel(ctx))
-	goroutine.Go(t.call, t.transcribe)
+	if t.words == nil {
+		goroutine.Go(t.call, t.transcribe)
+	}
 	t.emitter.Send(stt.Connected{Provider: ProviderName, Model: t.model, At: time.Now()})
 	return nil
+}
+
+// readFrame accumulates 20 ms of 16 kHz PCM, appends it to the utterance stream, and scores
+// it with the speech detector. Used by both active processing and stepped-aside mode.
+func (t *Transcriber) readFrame(samples []int16) (rest []int16, speech, ready bool, err error) {
+	n := copy(t.frame[t.filled:], samples)
+	rest, t.filled = samples[n:], t.filled+n
+	if t.filled < frameSamples {
+		return rest, false, false, nil
+	}
+	t.filled = 0
+	if err := t.heard.Write(t.frame[:]); err != nil {
+		return nil, false, false, err
+	}
+	gate := t.gateFrame(t.frame[:])
+	score, err := t.detector.AnalyzeInt16(gate)
+	if err != nil {
+		return nil, false, false, stack.Wrap(err)
+	}
+	t.windows++
+	return rest, t.windows > detectorWarmup && score >= speechScore && level(gate) >= voiceLevel, true, nil
 }
 
 // ProcessAudio keeps the utterance's audio, 20 ms at a time, and asks for its words at its
@@ -316,22 +340,16 @@ func (t *Transcriber) ProcessAudio(pcm stt.PcmData, participant stt.Participant)
 		if t.isSteppedAside() {
 			return t.aside(stt.PcmData{Samples: samples, SampleRate: pcm.SampleRate, Channels: pcm.Channels}, participant)
 		}
-		n := copy(t.frame[t.filled:], samples)
-		samples, t.filled = samples[n:], t.filled+n
-		if t.filled < frameSamples {
-			break
-		}
-		t.filled = 0
-		if err := t.heard.Write(t.frame[:]); err != nil {
+		var speech, ready bool
+		var err error
+		samples, speech, ready, err = t.readFrame(samples)
+		if err != nil {
 			return err
 		}
-		gate := t.gateFrame(t.frame[:])
-		score, err := t.detector.AnalyzeInt16(gate)
-		if err != nil {
-			return stack.Wrap(err)
+		if !ready {
+			break
 		}
-		t.windows++
-		t.step(t.windows > detectorWarmup && score >= speechScore && level(gate) >= voiceLevel, participant)
+		t.step(speech, participant)
 	}
 	return nil
 }
@@ -343,10 +361,12 @@ func (t *Transcriber) step(speech bool, participant stt.Participant) {
 	onset := false
 	if at, rFrom, rLast, rTalked, ok := t.endedOnCheck(); ok {
 		// A pause check ended the utterance on its words: the next begins after its audio.
-		// Preserve any voiced frames that arrived while the previous turn waited for its words.
+		// Preserve any voiced frames that arrived while the previous turn waited for its words,
+		// clamping start so dead silence ahead of resumed speech is not prepended.
 		t.utterance++
 		t.start, t.ended = at, at
 		if rTalked > 0 {
+			t.start = max(rFrom-int64(preroll/frame), at)
 			t.voiced, t.fresh = true, true
 			t.voicedFrom = rFrom
 			t.spoken, t.talked = rTalked, rTalked
@@ -369,7 +389,12 @@ func (t *Transcriber) step(speech bool, participant stt.Participant) {
 		t.quiet += frame
 	}
 	if onset {
-		t.pausePlayout()
+		if t.words != nil {
+			// New speech for this utterance must not let a lingering unbound cut from a
+			// previous utterance (e.g. endOnWords waiting out runLead) hijack the new STT run.
+			t.words.settleUnboundCutBefore(t.utterance + 1)
+		}
+		t.pausePlayout(participant.ID)
 	}
 	heard := t.heard.Frames()
 	if t.voiced && t.stillOf != t.utterance+1 {
@@ -472,6 +497,17 @@ func (t *Transcriber) ask(r request) {
 	}
 }
 
+// fallbackFor returns the words already written by a pause's first check for utterance, if
+// any, so a failing fallback /v1/transcribe request does not lose them.
+func (t *Transcriber) fallbackFor(utterance int64) (string, string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.fallbackUtterance == utterance && t.fallbackText != "" {
+		return t.fallbackText, t.fallbackLang
+	}
+	return "", ""
+}
+
 // transcribe asks for words one request at a time, so that they arrive in the order said.
 // Words that come back empty write nothing, and an utterance ends on the last words of its
 // own that didn't. Words of an utterance that is over since they were asked for, its final
@@ -479,7 +515,7 @@ func (t *Transcriber) ask(r request) {
 // would be taken for the next utterance's.
 func (t *Transcriber) transcribe() {
 	defer close(t.done)
-	var last string
+	var last, lastLang string
 	var lastOf int64
 	// failed counts the requests in a row the server did not answer (Unreachable), and
 	// failedSince is when the first of them failed. owed is the utterance whose words were
@@ -502,10 +538,10 @@ func (t *Transcriber) transcribe() {
 		if r.utterance != lastOf {
 			// An utterance whose final was dropped leaves its words behind, which are
 			// not the next one's.
-			last, lastOf = "", r.utterance
+			last, lastLang, lastOf = "", "", r.utterance
 		}
 		start := time.Now()
-		var words string
+		var words, lang string
 		if len(r.audio.Data) > 0 && (!r.final || r.fresh || owed == r.utterance) {
 			ctx, cancel := context.WithTimeout(t.ctx, transcribeTimeout+r.audio.Duration)
 			said, err := t.client.Transcribe(ctx, r.audio, t.languages)
@@ -543,13 +579,21 @@ func (t *Transcriber) transcribe() {
 			default:
 				failed, owed = 0, 0
 				words = strings.TrimSpace(said.Text)
+				lang = said.Language
 				if words != "" {
 					t.sent.establish(r.utterance, said.Language)
 				}
 			}
 		}
 		if words != "" {
-			last = words
+			last, lastLang = words, lang
+		}
+		if r.final && last == "" {
+			// If a pause's first check already wrote words for this utterance before a later
+			// check failed and fell back here, preserve them if the fallback request also failed.
+			if fb, fbLang := t.fallbackFor(r.utterance); fb != "" {
+				last, lastLang = fb, fbLang
+			}
 		}
 		if last == "" || (words == "" && !r.final) {
 			if r.final {
@@ -567,13 +611,14 @@ func (t *Transcriber) transcribe() {
 			Mode:             mode,
 			Utterance:        r.utterance,
 			Text:             last,
+			Language:         lastLang,
 			Provider:         ProviderName,
 			Model:            t.model,
 			ProcessingTimeMs: float64(time.Since(start).Microseconds()) / 1000,
 			AudioDurationMs:  float64(r.audio.Duration.Microseconds()) / 1000,
 		})
 		if r.final {
-			last = ""
+			last, lastLang = "", ""
 		}
 	}
 }
@@ -600,7 +645,9 @@ func (t *Transcriber) Close() error {
 	t.closeMu.Unlock()
 	if t.cancel != nil {
 		t.cancel()
-		<-t.done
+		if t.done != nil {
+			<-t.done
+		}
 		t.running.Wait()
 	}
 	t.mu.Lock()

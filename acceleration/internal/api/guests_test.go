@@ -59,6 +59,30 @@ func (s *GuestsSuite) TestAnAppThatDoesNotAdmitGuestsRefusesToMintOne() {
 	s.Equal(http.StatusForbidden, status)
 }
 
+func (s *GuestsSuite) TestUnauthenticatedOrBadTokenGuestRequestsNeverBypassAuth() {
+	// 1. No credentials at all + body naming app_id -> 401 (never mints for named app).
+	status, _ := s.unauthenticatedClient.call(http.MethodPost, "/v1/agents/guests",
+		map[string]any{"app_id": s.customerID(), "organization_id": "org-spoof"})
+	s.Equal(http.StatusUnauthorized, status)
+
+	// 2. Bad Bearer token + valid api_key -> 401 (never downgrades to anonymous).
+	badToken := &testClient{
+		suite:  &s.RouterSuite,
+		apiKey: s.app.key,
+		header: http.Header{"Authorization": {"Bearer not-a-valid-jwt"}},
+	}
+	status, _ = badToken.call(http.MethodPost, "/v1/agents/guests",
+		map[string]any{"app_id": s.customerID()})
+	s.Equal(http.StatusUnauthorized, status)
+
+	// 3. App that refuses anonymous callers + key-only request -> 403.
+	no := false
+	s.useApp(s.data.createAppAdmitting(store.AppSettings{AllowAnonymous: &no}))
+	keyOnly := s.serverClient.without("Authorization")
+	status, _ = keyOnly.call(http.MethodPost, "/v1/agents/guests", nil)
+	s.Equal(http.StatusForbidden, status)
+}
+
 func (s *GuestsSuite) TestAClaimOnARouterWithNoDatabaseIsNotConfigured() {
 	node, _, _ := s.otherNodeServingFrom(nil, nil, s.sealer, slog.New(slog.DiscardHandler))
 
@@ -976,7 +1000,7 @@ func (s *GuestsSuite) TestAClaimLeavesWhatAnAnonymousNamesakeSaidWhereItWas() {
 	// makes it neither: its conversations are not moved, and the account is not let into them.
 	guestID, account := s.recordGuest(), s.data.createUser()
 	genuine := s.talkedAs(s.asGuest(guestID))
-	underTheGuestsName := s.talkedAs(s.data.claiming(guestID))
+	underTheGuestsName := s.underTheName(guestID)
 	underTheAccountsName := s.underTheName(account.userID)
 	task := s.scheduledFor(guestID, auth.KindAnonymous)
 
@@ -984,8 +1008,9 @@ func (s *GuestsSuite) TestAClaimLeavesWhatAnAnonymousNamesakeSaidWhereItWas() {
 
 	s.Equal(1, claimed.SessionsMoved, "only the guest's own conversation moved")
 	s.Equal([]string{genuine}, ids(account.querySessions(SessionQuery{}).Items))
-	s.Equal([]string{underTheGuestsName}, ids(s.data.claiming(guestID).querySessions(SessionQuery{}).Items),
-		"the namesake keeps its conversation")
+	var kept store.AgentSession
+	s.Require().NoError(s.store.GlobalDB().NewSelect().Model(&kept).Where("id = ?", underTheGuestsName).Scan(context.Background()))
+	s.Equal(guestID, kept.UserID, "the legacy anonymous row is not moved")
 	s.Contains(s.chat.Members(s.transcriptOf(genuine)), account.userID, "the account reads what the guest said")
 	s.NotContains(s.chat.Members(s.transcriptOf(underTheGuestsName)), account.userID)
 	s.NotContains(s.chat.Members(s.transcriptOf(underTheAccountsName)), account.userID)
@@ -1212,17 +1237,25 @@ func (s *GuestsProxiedSuite) TestCallersTheProxyNamesNobodyForShareTheProxysAddr
 	s.Equal(http.StatusTooManyRequests, status)
 }
 
-// viaProxy is an anonymous caller of the app as the proxy forwards it, going by user, or by
-// nobody when user is empty.
-func (s *GuestsProxiedSuite) viaProxy(user string) *testClient {
-	header := http.Header{}
-	header.Set(auth.AppHeader, s.customerID())
-	header.Set(auth.OrganizationHeader, s.app.organization.ID)
-	header.Set(auth.AuthTypeHeader, auth.AuthTypeAnonymous)
-	if user != "" {
-		header.Set(auth.UserHeader, user)
+// viaProxy is a caller of the app as the proxy forwards it (HS256 proxy JWT).
+// When userID is non-empty the caller is authenticated; when empty it is anonymous.
+func (s *GuestsProxiedSuite) viaProxy(userID string) *testClient {
+	kind := auth.KindAnonymous
+	if userID != "" {
+		kind = auth.KindAuthenticated
 	}
-	return &testClient{suite: &s.RouterSuite, header: header}
+	tok := s.proxiedToken(auth.TokenClaims{
+		Kind:           kind,
+		UserID:         userID,
+		AppID:          s.customerID(),
+		OrganizationID: s.app.organization.ID,
+	})
+	return &testClient{
+		suite:  &s.RouterSuite,
+		header: http.Header{"Authorization": {"Bearer " + tok}},
+		token:  tok,
+		userID: userID,
+	}
 }
 
 // awayFromTheHour waits out the last minute of a clock hour, so the guests a test mints next
@@ -1293,7 +1326,7 @@ func (s *GuestsSuite) recordGuest() string {
 // itself: recorded as its guest, though the router never minted it.
 func (s *RouterSuite) guestSeenInAToken() string {
 	id := "visitor-" + s.utils.uuid()
-	s.signedIn(jwt.MapClaims{"user_id": id, "role": "guest"}, auth.AuthTypeJWT, guest, id).
+	s.signedIn(auth.KindGuest, id, guest).
 		do(http.MethodGet, "/v1/agents/calls", nil, nil)
 	seen, err := s.store.Users.GetGuest(context.Background(), s.customerID(), id)
 	s.Require().NoError(err, "the call is what records the guest")
@@ -1313,7 +1346,7 @@ func (s *GuestsSuite) talkedAs(talking *testClient) string {
 	opened := talking.createSession(textSession(nil))
 	talking.stopSession(opened.Id)
 	s.Require().Eventually(func() bool {
-		return slices.Contains(ids(talking.querySessions(SessionQuery{}).Items), opened.Id)
+		return slices.Contains(ids(s.serverClient.querySessions(SessionQuery{}).Items), opened.Id)
 	}, settleFor, 20*time.Millisecond, "the conversation was never written down")
 	return opened.Id
 }
@@ -1325,9 +1358,9 @@ func (s *GuestsSuite) claim(guest, account string) ClaimGuestResult {
 	return claimed
 }
 
-// asGuest is a client holding a guest's token for the id, as the app signs one: it says the role.
+// asGuest is a client holding a guest's token for the id, as the app signs one.
 func (s *GuestsSuite) asGuest(id string) *testClient {
-	return s.signedIn(jwt.MapClaims{"user_id": id, "role": "guest"}, auth.AuthTypeJWT, guest, id)
+	return s.signedIn(auth.KindGuest, id, guest)
 }
 
 // claimsOf is what the guest's token says.
@@ -1338,10 +1371,13 @@ func (s *GuestsSuite) claimsOf(minted GuestUser) jwt.MapClaims {
 	return claims
 }
 
-// holding is a client whose token says what the guest's does. The suite's Stream app has another
-// secret than its API key, so the token itself is signed again.
+// holding is a client whose router token reflects the role of the minted guest's token.
 func (s *GuestsSuite) holding(minted GuestUser) *testClient {
-	return s.signedIn(s.claimsOf(minted), auth.AuthTypeJWT, guest, minted.Id)
+	claims := s.claimsOf(minted)
+	if role, _ := claims["role"].(string); role == "guest" {
+		return s.signedIn(auth.KindGuest, minted.Id, guest)
+	}
+	return s.signedIn(auth.KindAuthenticated, minted.Id, user)
 }
 
 // conversationOfAGuestSeenInAToken is a guest of the app's own token, in a Stream app of its own,

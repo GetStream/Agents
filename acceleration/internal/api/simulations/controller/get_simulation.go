@@ -41,5 +41,5 @@ func (c GetSimulation) Handle(ctx context.Context, in *payload.GetSimulationInpu
 	if err != nil {
 		return nil, apierr.UnknownOr(err, store.ErrNoSimulation, ErrUnknownSimulation)
 	}
-	return &payload.GetSimulationOutput{Body: payload.SimulationOf(simulation)}, nil
+	return &payload.GetSimulationOutput{Body: payload.SimulationFromStore(simulation)}, nil
 }

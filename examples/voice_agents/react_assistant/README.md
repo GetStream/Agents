@@ -6,7 +6,7 @@ Stream token are all swift_assistant's, as they are for the [Android app](../and
 Only the page is here.
 
 ```
-package.json     React and Vite over @stream-io/stream-agents (0.7.0 and up, with
+package.json     React and Vite over @stream-io/stream-agents (this repository's sdks/js, with
                  stream-chat 10) and stream-chat-react's AI components (15.0.1 and up)
 connected.html   where a connector's sign-in comes back to
 src/             the page
@@ -42,9 +42,16 @@ git ignores:
 
 ```bash
 echo "VITE_STREAM_API_KEY=<the router's STREAM_API_KEY>" > .env.local
-npm install
-npm run dev
+yarn install
+yarn sdk:build
+yarn dev
 ```
+
+It is a workspace of the repository's Yarn workspace, so `yarn install` (anywhere in the
+repository; Yarn runs the copy committed under `.yarn/releases`) links it to the SDK in
+`sdks/js` rather than a release, and `dist/` has to be built first: `yarn sdk:build`, or
+`yarn sdk:dev` beside `yarn dev` to rebuild on every SDK change. Copied out of the repository, replace
+`workspace:*` with a published version of `@stream-io/stream-agents`.
 
 and open <http://localhost:5173>. The page is served on `localhost` and nowhere else: a
 connector's sign-in comes back only to the origin a conversation named, and the router takes an
@@ -62,8 +69,8 @@ backend's to choose, and the router refuses a device that names one. The router 
 search needs one of `EXA_API_KEY`, `TAVILY_API_KEY` or `PERPLEXITY_API_KEY`.
 
 ```bash
-npm test          # the pure parts, and the chat
-npm run build     # types, then the bundle
+yarn test         # the pure parts, and the chat
+yarn build        # types, then the bundle
 ```
 
 ## What the page shows

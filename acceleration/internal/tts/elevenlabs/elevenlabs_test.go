@@ -1425,3 +1425,40 @@ func (s *ElevenLabsSuite) endpoint(options Options) *url.URL {
 	s.Require().NoError(err)
 	return parsed
 }
+
+func (s *ElevenLabsSuite) TestServerErrorForInterruptedContextIsIgnored() {
+	fake := newFakeElevenLabs()
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{})
+	defer provider.Close()
+	<-fake.url
+	s.collect(provider, func(event tts.Event) bool { _, ok := event.(tts.Connected); return ok })
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "long answer"}))
+	s.clientMessages(conn, 2)
+	s.Require().NoError(provider.Interrupt())
+	s.clientMessages(conn, 1)
+	s.collect(provider, func(event tts.Event) bool {
+		done, ok := event.(tts.SynthesisComplete)
+		return ok && done.SynthesisID == "u1"
+	})
+
+	// A late server error naming the already-interrupted context must not emit tts.Error.
+	s.Require().NoError(conn.WriteJSON(map[string]any{
+		"contextId": "u1",
+		"error":     "context_not_found",
+		"message":   "Context already closed",
+	}))
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u2", Text: "next", Final: true}))
+	s.clientMessages(conn, 3)
+	s.Require().NoError(finish(conn, "u2"))
+	events := s.collect(provider, func(event tts.Event) bool {
+		done, ok := event.(tts.SynthesisComplete)
+		return ok && done.SynthesisID == "u2"
+	})
+	for _, ev := range events {
+		_, isErr := ev.(tts.Error)
+		s.False(isErr, "late server error for interrupted context u1 must not emit tts.Error")
+	}
+}

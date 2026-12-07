@@ -40,15 +40,17 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/actingfor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
+	apiauth "github.com/GetStream/Vision-Agents/acceleration/internal/api/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/humabind"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/routes"
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/userteams"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/validation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channels"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/chat"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/concurrency"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/credentialstores/pgsealed"
@@ -89,18 +91,6 @@ import (
 
 // tracer records the spans this package opens around work a route pattern does not say.
 var tracer = tracing.Tracer("api")
-
-// CustomerHeader names the tenant directly, with no organization around it. It is what a
-// local deployment with no proxy and no keys uses, and it is read in noauth and proxy
-// modes and ignored entirely in api_key mode.
-const CustomerHeader = auth.CustomerHeader
-
-// CustomerParam carries the same identifier on the sockets, because the browser WebSocket
-// API cannot set a header.
-const CustomerParam = auth.CustomerParam
-
-// requestKeyContextKey holds the key of the app the proxy vouched for the request with.
-type requestKeyContextKey struct{}
 
 // clientAccessibleExtension is what the spec marks the few operations an end user's device
 // may reach with. Everything else is server-side only, and the check reads the mark from
@@ -173,10 +163,6 @@ type Options struct {
 	Stream *streamapp.Clients
 	// UserTeams reads the teams of end users. When it is nil, the server builds one from Store and Stream.
 	UserTeams *userteams.Resolver
-	// ProxyDeclaresKind is auth.proxy_declares_kind: the proxy in front says which kind of
-	// caller it verified. The server tokens it forwards are trusted only with it, since
-	// without it every caller passes as a backend.
-	ProxyDeclaresKind bool
 	// Simulations puts an agent through a conversation somebody wrote down and rules on
 	// how it went. Absent without sessions or model routing, in which case a simulation
 	// can be written down but not run.
@@ -190,14 +176,11 @@ type Options struct {
 	DLC *dlc.Service
 	// Gate is what the sandbox and opt-out paths read. Nil enforces nothing.
 	Gate *dlc.Gate
-	// OpsKey is what Stream staff's review paths are reached with. Empty turns them off.
-	OpsKey string
-	// ManageKey is the key for the billing paths of Stream staff, under /v1/manage. If it is
-	// empty, these paths answer 400 not_configured.
-	ManageKey string
-	// ActivityKeys are what a job reads the two activity paths with, and nothing else: the
-	// current key and the one being rotated out. An empty one is no key.
-	ActivityKeys []string
+	// ManageKeys holds the HS256 signing keys (kid -> secret) for Management API JWTs.
+	// Empty turns off /v1/manage/*: every management operation answers 400 not_configured.
+	ManageKeys auth.KeySet
+	// ManageAuth optionally overrides the Management API authenticator built from ManageKeys.
+	ManageAuth auth.ManageAuthenticator
 	// Documents reads the files a person sends with a question (createResponse files). Nil
 	// refuses them as a feature this deployment does not offer.
 	Documents *extract.Extractor
@@ -388,7 +371,6 @@ type Server struct {
 	streams            *Streams
 	audioFloor         *audiofloor.Client // nil without a chorus-asr server
 	stream             *streamapp.Clients
-	proxyDeclaresKind  bool
 	hookSecret         string
 	telnyxPublicKey    ed25519.PublicKey
 	chatInboundKeys    []ed25519.PublicKey
@@ -416,9 +398,7 @@ type Server struct {
 	channels         *channels.Service
 	dlc              *dlc.Service
 	gate             *dlc.Gate
-	opsKey           string
-	manageKey        string
-	activityKeys     []string
+	manageAuth       auth.ManageAuthenticator
 	authenticator    auth.Authenticator
 	authMode         auth.Mode
 	dataRetention    time.Duration
@@ -534,16 +514,15 @@ type Server struct {
 	// an hour the wall clock is not in.
 	resumedAt func() time.Time
 
-	// serverSide matches the requests the spec marks server-side only. What is registered on
-	// it is the patterns, and matching one is the answer; its handlers only name the operation
-	// (operationName).
-	serverSide *http.ServeMux
 	// operations are those of the spec by "METHOD path", for forwardedBody.
 	operations map[string]operationSummary
-	upgrader   websocket.Upgrader
-	popularity *popularity
-	userTeams  *userteams.Resolver
-	logger     *slog.Logger
+	// handOpNames maps "METHOD pattern" -> operation_type for hand-written chi routes so
+	// access logs still carry operation_type when auth rejects a request before the handler runs.
+	handOpNames map[string]string
+	upgrader    websocket.Upgrader
+	popularity  *popularity
+	userTeams   *userteams.Resolver
+	logger      *slog.Logger
 	// release is Options.Release.
 	release string
 
@@ -597,12 +576,15 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 
 	authenticator := options.Auth
 	if authenticator == nil {
-		// A deployment that names no mode is a local one, where the customer header is
-		// the whole of the story.
+		// A deployment that names no mode in code is a local/test one, running noauth.
 		var err error
-		if authenticator, err = auth.New(auth.NoAuth, nil); err != nil {
+		if authenticator, err = auth.New(auth.Options{Mode: auth.NoAuth, Development: true}); err != nil {
 			return nil, err
 		}
+	}
+	manageAuth := options.ManageAuth
+	if manageAuth == nil {
+		manageAuth = auth.NewManage(options.ManageKeys)
 	}
 
 	authMode := options.AuthMode
@@ -655,7 +637,6 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 		streams:            options.Streams,
 		audioFloor:         options.AudioFloor,
 		stream:             options.Stream,
-		proxyDeclaresKind:  options.ProxyDeclaresKind,
 		hookSecret:         options.HookSecret,
 		telnyxPublicKey:    options.TelnyxPublicKey,
 		chatInboundKeys:    options.ChatInboundKeys,
@@ -717,9 +698,7 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 		channels:           options.Channels,
 		dlc:                options.DLC,
 		gate:               options.Gate,
-		opsKey:             options.OpsKey,
-		manageKey:          options.ManageKey,
-		activityKeys:       options.ActivityKeys,
+		manageAuth:         manageAuth,
 		popularity:         newPopularity(options.Store, logger),
 		userTeams:          options.UserTeams,
 		logger:             logger,
@@ -771,17 +750,13 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 	if cards, err := omnichannel.New(omnichannel.Options{Store: options.Store, Stream: options.Stream}); err == nil {
 		server.chatCards = cards
 	}
-	serverSide, err := serverSideRoutes(server.newAPI(chi.NewRouter()).OpenAPI())
-	if err != nil {
-		return nil, err
-	}
-	server.serverSide = serverSide
 
 	// The subscriptions outlive every request, so they are held against the server rather
 	// than against a context a handler brought with it. Close is what ends them.
 	background, stopBackground := context.WithCancel(context.Background())
 	server.stopBackground = stopBackground
 	if options.Relay != nil {
+		var err error
 		if server.relayed, err = server.newRelayed(background, options.Relay); err != nil {
 			stopBackground()
 			return nil, fmt.Errorf("api: subscribe to the session relay: %w", err)
@@ -860,97 +835,80 @@ func methodNotAllowed(w http.ResponseWriter, r *http.Request) {
 	writeError(w, newAPIError(ErrorTypeMethodNotAllowed, r.Method+" is not served on this route"))
 }
 
-// Handler returns the HTTP handler for the whole API.
-//
-// The routes served by hand are registered first, on the router the Huma operations are then
-// added to. The sockets are written by hand because an operation returns a response and an
-// upgrade returns a connection, and the logs, exports and imports because they stream;
-// documentHandWritten declares them in the spec. The answer host serves a vendor's XML rather
-// than this API's JSON, and the call and message hooks are reached by somebody other than a
-// customer, a telephony vendor and Stream, so those three are not in the spec at all.
-func (s *Server) Handler() http.Handler {
+// NewRouter creates a *routing.Router configured with this Server's OpenAPI
+// schema, validators, 404/405 handlers, operation naming, and post-mount hooks.
+// Callers (such as cmd/router) mount route groups from internal/api/routes onto
+// it and call router.Bind(srv, server.WrapHTTP(router), ...) to attach it to an
+// *http.Server.
+func (s *Server) NewRouter() *apirouting.Router {
 	mux := chi.NewRouter()
-	mux.NotFound(func(w http.ResponseWriter, _ *http.Request) {
-		writeError(w, notFound("no such route"))
-	})
-	mux.MethodNotAllowed(methodNotAllowed)
-	handle(mux, "GET /v1/agents/logs", "ListAgentLogs", s.listAgentLogs)
-	handle(mux, "GET /v1/agents/logs/stream", "StreamAgentLogs", s.streamAgentLogs)
-	handle(mux, "GET /v1/agents/logs/{id}", "GetAgentLog", s.getAgentLog)
-	handle(mux, "GET /v1/data/export", "ExportData", s.exportData)
-	handle(mux, "POST /v1/data/import", "ImportData", s.importData)
-	handle(mux, "POST "+knowledgeFilesPath, "UploadKnowledgeFile", s.uploadKnowledgeFile)
-	handle(mux, "GET /v1/data/changes", "ListDataChanges", s.listDataChanges)
-	handle(mux, "POST "+scheduledPeerPath, "ScheduledTaskDeliver", s.deliverScheduledForPeer)
-	handle(mux, "POST "+chatInboundPeerPath, "ChatInboundAnswer", s.answerChatInboundForPeer)
-	handle(mux, "POST "+shardroute.TaskEnqueuePath, "InternalTaskEnqueue", s.acceptTaskForPeer)
-	handle(mux, "POST "+shardroute.EventDispatchPath, "InternalEventDispatch", s.acceptTaskForPeer)
-	handle(mux, "POST "+threadTurnPeerPath, "ThreadTurnAnswer", s.answerThreadTurnForPeer)
-	handle(mux, "POST "+unansweredPeerPath, "PhoneEndUnanswered", s.endUnansweredForPeer)
-	handle(mux, "POST "+machinePeerPath, "PhoneMachine", s.tellMachineForPeer)
-	handle(mux, "GET /v1/agents/sessions/{id}/events", "WatchSession", s.watchSession)
-	handle(mux, "GET /v1/agents/socket", "OpenSocketSession", s.openSocketSession)
-	handle(mux, "GET /v1/{modality}/stream", "StreamModality", s.streamModality)
-	handle(mux, "GET /v1/dispatch", "DispatchCalls", s.dispatchCalls)
-	handle(mux, "GET /v1/phone/answer/{token}", "PhoneAnswer", s.inTokenShard("", s.answerPhoneCall))
-	handle(mux, "POST /v1/phone/answer/{token}", "PhoneAnswer", s.inTokenShard("", s.answerPhoneCall))
-	handle(mux, "POST /v1/phone/status/{token}", "ReceiveCallStatus", s.inTokenShard("status", s.receiveCallStatus))
-	handle(mux, "POST /v1/phone/machine/{token}", "ReceiveCallMachine", s.inTokenShard("machine report", s.receiveCallMachine))
-	handle(mux, "POST "+phone.CallHookPath, "PhoneHook", s.receiveCallEvent)
-	handle(mux, "POST "+phone.CallHookPath+"/{app}", "PhoneHook", s.receiveCallEvent)
-	handle(mux, "POST "+telnyxCallHookPath, "ReceiveTelnyxCall", s.receiveTelnyxCall)
-	handle(mux, "POST "+telnyxEventsHookPath, "ReceiveTelnyxEvent", s.receiveTelnyxEvent)
-	handle(mux, "POST "+twilioCallHookPath, "ReceiveTwilioCall", s.receiveTwilioCall)
-	handle(mux, "POST "+twilioEventsHookPath, "ReceiveTwilioEvent", s.receiveTwilioEvent)
-	handle(mux, "POST "+chat.MessageHookPath, "ChatHook", s.receiveMessageEvent)
-	handle(mux, "POST "+chat.MessageHookPath+"/{app}", "ChatHook", s.receiveMessageEvent)
-	handle(mux, "POST "+chatInboundPath, "ReceiveChatDelivery", s.receiveChatInbound)
-	handle(mux, "GET "+connectorLaunchPath+"{id}", "GetConnectorLaunchPage", s.serveConnectorLaunch)
-	handle(mux, "POST "+connectorLaunchPath+"{id}", "HandOffConnectorLaunch", s.handOffConnectorLaunch)
-	handle(mux, "GET "+ConnectorCallbackPath, "FinishConnectorConsent", s.finishConnectorConsent)
-	handle(mux, "GET "+ConnectorClientMetadataPath, "GetConnectorClientMetadata", s.serveConnectorClientMetadata)
-	handle(mux, "POST "+connectorEventsPath+"{connector_id}", "ReceiveConnectorEvent", s.receiveConnectorEvent)
-	handle(mux, "POST "+providerAppEventsPath+"{connector_id}/{provider_app_id}", "ReceiveProviderAppEvent", s.receiveProviderAppEvent)
-	handle(mux, "GET "+providerAppEventsPath+"{connector_id}/{provider_app_id}", "AnswerProviderAppHandshake", s.answerProviderAppHandshake)
-	// With connectors off (no transports) the proxy is no route at all, as before it existed.
-	if s.connectorTransports != nil {
-		for _, method := range proxyMethods {
-			handle(mux, method+" "+connectionProxyPath+"*", "ProxyConnection"+method[:1]+strings.ToLower(method[1:]), s.proxyConnection)
-		}
-	}
-	handle(mux, "POST "+mcpevents.Path+"{token}", "ReceiveConnectionEvent", s.receiveConnectionEvent)
-	handle(mux, "GET "+channels.HookPath+"{token}", "VerifyChannelHook", s.receiveChannelMessage)
-	handle(mux, "POST "+channels.HookPath+"{token}", "ReceiveChannelMessage", s.receiveChannelMessage)
-	handle(mux, "POST "+dlc.HookPath, "ReceiveDLCReport", s.receiveDLCReport)
-	s.operations = map[string]operationSummary{}
-	for _, operation := range specifiedOperations(s.newAPI(mux).OpenAPI()) {
-		s.operations[operation.method+" "+operation.path] = operation
-	}
 	s.mux = mux
-	var handler http.Handler = mux
-	// Sentry is outermost so it sees panics from every middleware below it, not
-	// only from the route handlers.
-	//
-	// Tracing sits directly inside it, so a span covers authentication and the quota
-	// as well as the handler, which is the whole of what a caller waited for.
-	//
-	// Repanic is false, which is a change in behaviour worth knowing about: this
-	// service had no recovery anywhere, so a panic in one request used to take
-	// the process down, and the router runs as a single pod -- every call it was
-	// carrying went with it. Answering that one request with a 500 and leaving
-	// the rest connected is the better trade.
-	//
-	// WaitForDelivery is false because most of what is served here is a long-
-	// lived socket; blocking the handler's return on event delivery would hold
-	// the connection open past its use. The flush in cmd/router covers shutdown.
-	served := withSentry(mux, withRequestID(withTrace(mux, withMetrics(mux, withTiming(withCORS(s.authMode,
-		s.withCustomer(s.onOwningNode(s.withCost(s.withRequestLog(mux, s.withQuota(s.withServerSide(handler))))))))))))
-	if s.directory == nil {
-		return served
+
+	notFoundHandler := s.withRequestLog(mux, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeError(w, notFound("no such route"))
+	}))
+	methodNotAllowedHandler := s.withRequestLog(mux, http.HandlerFunc(methodNotAllowed))
+	forwardNotFound := s.wrapAppHTTP(false, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeError(w, notFound("no such route"))
+	}))
+	forwardMethodNotAllowed := s.wrapAppHTTP(false, http.HandlerFunc(methodNotAllowed))
+
+	return apirouting.New(
+		apirouting.WithMux(mux),
+		apirouting.WithOpenAPI(s.openAPIConfig(), validators...),
+		apirouting.WithOperationNamer(nameOperation),
+		apirouting.WithNotFound(func(w http.ResponseWriter, r *http.Request) {
+			if _, ok := sessionInPath(r.URL.Path); ok && s.directory != nil {
+				forwardNotFound.ServeHTTP(w, r)
+				return
+			}
+			notFoundHandler.ServeHTTP(w, r)
+		}),
+		apirouting.WithMethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
+			if _, ok := sessionInPath(r.URL.Path); ok && s.directory != nil {
+				forwardMethodNotAllowed.ServeHTTP(w, r)
+				return
+			}
+			methodNotAllowedHandler.ServeHTTP(w, r)
+		}),
+		apirouting.WithPostMount(func(r *apirouting.Router) {
+			s.handOpNames = r.OperationNames()
+			if humaAPI := r.HumaAPI(); humaAPI != nil {
+				documentHandWritten(humaAPI)
+				s.operations = map[string]operationSummary{}
+				for _, operation := range specifiedOperations(humaAPI.OpenAPI()) {
+					s.operations[operation.method+" "+operation.path] = operation
+				}
+			}
+		}),
+	)
+}
+
+// WrapHTTP returns the server-level HTTP middleware chain (CORS, timing,
+// metrics, tracing, request ID, Sentry, and peer transport auth) for router.
+func (s *Server) WrapHTTP(router *apirouting.Router) func(http.Handler) http.Handler {
+	return func(handler http.Handler) http.Handler {
+		mux := router.Mux()
+		served := withSentry(mux, withRequestID(withTrace(mux, withMetrics(mux, withTiming(withCORS(s.authMode, handler))))))
+		if s.directory == nil {
+			return served
+		}
+		// Peers reach this node on the same port its callers do, so what they forward is
+		// served beside everything else rather than on a listener of its own.
+		return node.Serve(served, s.peerCredentials)
 	}
-	// Peers reach this node on the same port its callers do, so what they forward is
-	// served beside everything else rather than on a listener of its own.
-	return node.Serve(served, s.peerCredentials)
+}
+
+// Handler returns the HTTP handler for the whole API with all route surfaces
+// mounted.
+//
+// The sockets are written by hand because an operation returns a response and an upgrade
+// returns a connection, and the logs, exports and imports because they stream;
+// documentHandWritten declares them in the spec.
+func (s *Server) Handler() http.Handler {
+	router := s.NewRouter()
+	routes.All(router, s.RouteDeps())
+	return router.Handler(s.WrapHTTP(router))
 }
 
 // withSentry reports what goes wrong serving a request to Sentry.
@@ -1199,7 +1157,13 @@ func (s *Server) withRequestLog(routes *chi.Mux, next http.Handler) http.Handler
 		if failure.connector != "" {
 			fields = append(fields, "connector", failure.connector)
 		}
-		fields = append(fields, s.accessFields(r, recorder, failure.operation)...)
+		opName := failure.operation
+		if opName == "" && s.handOpNames != nil {
+			if pattern := findRoute(routes, r, r.Method); pattern != "" {
+				opName = s.handOpNames[r.Method+" "+pattern]
+			}
+		}
+		fields = append(fields, s.accessFields(r, recorder, opName)...)
 		if recorder.status() >= http.StatusInternalServerError {
 			s.logger.ErrorContext(logged, "served a request", fields...)
 			return
@@ -1279,8 +1243,8 @@ func (s *Server) accessFields(r *http.Request, answered *loggedResponse, operati
 			fields = append(fields, header.field, value)
 		}
 	}
-	if declared := trimmedTo(auth.DeclaredAuthType(r), maxLoggedValue); declared != "" {
-		fields = append(fields, "stream_auth_type", declared)
+	if kind := KindFrom(r.Context()); kind != "" {
+		fields = append(fields, "caller_kind", string(kind))
 	}
 	if r.ContentLength > 0 {
 		fields = append(fields, "request_size", r.ContentLength)
@@ -1349,42 +1313,6 @@ func (l *loggedResponse) Unwrap() http.ResponseWriter {
 	return l.ResponseWriter
 }
 
-// serverSideRoutes builds the matcher for every operation an end user's device may not
-// reach, which is every operation the spec does not mark client-accessible.
-//
-// The spec's own path templates are the patterns, because OpenAPI writes a parameter as
-// {id} and so does ServeMux: a route is registered rather than translated. Matching is
-// then the same routing the generated handlers get, so an operation cannot be reached by
-// a path that spells it differently.
-//
-// An operation declaring no security at all is skipped in both directions. It is reached
-// before there is a caller to classify — the health check and the consent callback, where
-// the browser arrives from the identity provider — so there is nobody to refuse.
-func serverSideRoutes(document *huma.OpenAPI) (*http.ServeMux, error) {
-	operations := specifiedOperations(document)
-
-	routes := http.NewServeMux()
-	for _, operation := range operations {
-		// The connection proxy refuses a client-side caller itself (proxyConnection), on every
-		// path; with connectors off it is no route, and a 403 here would answer for it.
-		if operation.public || operation.open || strings.HasPrefix(operation.path, connectionProxyPath) {
-			continue
-		}
-		routes.Handle(operation.method+" "+operation.path, operationName(pascalCase(operation.id)))
-	}
-	return routes, nil
-}
-
-// handle registers handler for pattern on mux, naming its operation for the access line as a
-// huma operation is named (nameHumaOperation): with the id the spec declares for it, its first
-// letter upper-cased, or, for a route the spec leaves out, a name of its own.
-func handle(mux chi.Router, pattern, name string, handler http.HandlerFunc) {
-	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
-		nameOperation(r.Context(), name)
-		handler(w, r)
-	})
-}
-
 // pascalCase is id with its first letter upper-cased, the way the Stream platform's access logs
 // name a handler: getSession is GetSession.
 func pascalCase(id string) string {
@@ -1394,33 +1322,20 @@ func pascalCase(id string) string {
 	return strings.ToUpper(id[:1]) + id[1:]
 }
 
-// operationName is an entry of serverSideRoutes: serving it names the operation for the access
-// line, as its handler would have.
-type operationName string
-
-func (n operationName) ServeHTTP(_ http.ResponseWriter, r *http.Request) {
-	nameOperation(r.Context(), string(n))
-}
-
-// withServerSide refuses the generated operations only a backend may reach.
-//
-// It sits after withCustomer, because refusing a caller for what it is means having worked
-// out what it is first. The routes served by hand are in the spec too (documentHandWritten),
-// so none is open by omission.
-//
-// A caller that authenticated and asked for one of these gets a 403 rather than a 401: it
-// has already proved who it is, so there is nothing to be learned from a specific answer
-// and a caller told "unauthenticated" would go looking for a credential problem it does
-// not have. One that never authenticated is left to the handler's own 401.
-func (s *Server) withServerSide(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if named, matched := s.serverSide.Handler(r); matched != "" && s.refuseClientSide(w, r) {
-			// The operation's handler, which names it, never runs: its entry here names it.
-			named.ServeHTTP(w, r)
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
+// appAuthMiddleware builds the Router API auth middleware configuration for routes.MountRouterAPI.
+func (s *Server) appAuthMiddleware() *apiauth.AppAuth {
+	return &apiauth.AppAuth{
+		WrapHTTP: s.wrapAppHTTP,
+		OnOperation: func(ctx context.Context, op *huma.Operation) {
+			if op != nil {
+				nameOperation(ctx, pascalCase(op.OperationID))
+			}
+		},
+		RefuseUnauthenticated: func(w http.ResponseWriter, _ *http.Request) {
+			writeError(w, errMissingCustomer)
+		},
+		RefuseClientSide: s.refuseClientSide,
+	}
 }
 
 // refuseClientSide answers a caller that has authenticated as an end user's device and
@@ -1437,46 +1352,30 @@ func (s *Server) refuseClientSide(w http.ResponseWriter, r *http.Request) bool {
 
 var errServerSideOnly = APIError{
 	Type: ErrorTypePermission, Code: codeServerSideOnly,
-	Message: "this operation is server-side only: it needs " + auth.AuthTypeHeader + ": " +
-		auth.AuthTypeServer + " and a token carrying server: true",
+	Message: "this operation is server-side only: it requires a JWT with kind: server",
 }
 
 // statusClientClosed is what a request whose caller hung up before it was answered is counted
 // as, nginx's 499: no caller reads it.
 const statusClientClosed = 499
 
-// withCustomer lifts the authenticated principal into the request context so handlers can
-// read it without each one reaching into the raw request.
-//
-// A request that does not authenticate is passed along without one rather than refused
-// here. Every handler that needs a customer already reports a 401 when there is none, and
-// the paths that legitimately have no customer — the health check, a vendor fetching a call
-// plan, the hook Stream signs — are reached by somebody who has no key to present. Failing
-// here instead would mean keeping a list of the exceptions in two places.
-//
-// It also means one 401 for every reason authentication failed. A caller that could tell an
-// unknown key from a bad token could use the difference to find out which keys exist.
-//
-// The one failure it does answer is a caller whose level the app turns away. That caller
-// proved who it is, so there is nothing to protect by staying quiet, and the advice it
-// needs is the opposite of the advice a 401 gives: its credential is fine and this app
-// does not take guests.
-//
-// The caller is recorded for a backend too, even though a backend is charged no limit. It
-// is how a backend says which of its users it is opening a session for, so that the user's
-// own device can reach that session afterwards; what keeps the limit off it is that
-// withQuota looks at whether the caller is server-side rather than at whether there is one.
-func (s *Server) withCustomer(next http.Handler) http.Handler {
+// wrapAppHTTP authenticates a Router API request and checks its tenant and guest level before
+// calling next.
+func (s *Server) wrapAppHTTP(allowAnonymous bool, next http.Handler) http.Handler {
+	// Only a Server built without New has no authenticator: Spec and unit tests that put the
+	// caller in the context themselves. New always sets one, noauth included.
+	if s.authenticator == nil {
+		return next
+	}
+	inner := s.onOwningNode(s.withCost(s.withRequestLog(s.mux, s.withQuota(next))))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Stream is not a customer, and a delivery is authenticated by its signature. Who a
-		// request to a hook claims to be is not read, so it cannot name a tenant or record
-		// one under an organization.
-		if isHook(r.URL.Path) {
-			next.ServeHTTP(w, r)
-			return
-		}
 		ctx, span := tracer.Start(r.Context(), "auth.authenticate")
 		principal, err := s.authenticator.Authenticate(ctx, r)
+		if allowAnonymous && errors.Is(err, auth.ErrUnauthenticated) && !auth.HasCredentials(r) {
+			if anon, ok := s.authenticator.(auth.AnonymousAuthenticator); ok {
+				principal, err = anon.AuthenticateAnonymous(ctx, r)
+			}
+		}
 		span.End()
 		if errors.Is(err, auth.ErrLevelRefused) {
 			s.refuseLevel(w, r, principal)
@@ -1485,8 +1384,6 @@ func (s *Server) withCustomer(next http.Handler) http.Handler {
 		// The categories are what the request's usage is counted under, so a request naming
 		// ones that break the rule is refused rather than counted under fewer.
 		if errors.Is(err, auth.ErrInvalidUsageCategories) {
-			// The credential was good, so the access line names the app and the refusal is
-			// counted under it, which shows staff the app that keeps sending bad categories.
 			ctx := reqctx.WithCustomer(r.Context(), principal.AppID)
 			ctx = reqctx.WithOrganization(ctx, principal.OrganizationID)
 			ctx = WithLoggedApp(ctx, principal.AppID, principal.APIKey)
@@ -1530,12 +1427,12 @@ func (s *Server) withCustomer(next http.Handler) http.Handler {
 				Kind:       principal.Kind,
 				ServerSide: principal.ServerSide,
 			})
-			ctx = context.WithValue(ctx, requestKeyContextKey{}, s.vouchedKey(r, principal))
+			ctx = streamapp.WithRequestKey(ctx, s.vouchedKey(principal))
 			ctx = WithLoggedApp(ctx, principal.AppID, principal.APIKey)
-			ctx = context.WithValue(ctx, actorContextKey{}, actorOf(r, principal.ServerSide))
-			ctx = routing.WithAttribution(ctx, attributionOf(principal))
+			ctx = context.WithValue(ctx, actorContextKey{}, extractActor(r, principal.ServerSide))
+			ctx = routing.WithAttribution(ctx, toAttribution(principal))
 			r = r.WithContext(ctx)
-			s.policies.Join(ctx, principal.AppID, principal.OrganizationID, principal.OrganizationTier)
+			s.policies.Join(ctx, principal.AppID, principal.OrganizationID)
 			recorded := recordsActingFor(principal)
 			if recorded {
 				s.recordUser(ctx, principal)
@@ -1544,9 +1441,8 @@ func (s *Server) withCustomer(next http.Handler) http.Handler {
 			if recorded {
 				s.recordEmail(ctx, principal)
 			}
-			s.keepServerToken(ctx, r, principal.AppID)
 		}
-		next.ServeHTTP(w, r)
+		inner.ServeHTTP(w, r)
 	})
 }
 
@@ -1606,17 +1502,16 @@ func (s *Server) guestAdmitted(ctx context.Context, principal auth.Principal) (b
 	return principal.Levels.Admits(auth.KindGuest), nil
 }
 
-// attributionOf is who a request's usage is recorded as asked for by. The user is recorded as
+// toAttribution is who a request's usage is recorded as asked for by. The user is recorded as
 // given, a backend's included, since per-user usage and limits are counted by it, unless the
 // usage service would refuse its events for the id (routing.RecordedUser); an anonymous
 // caller's is a name nobody checked, so it is not, as recordUser does not keep it either.
-func attributionOf(principal auth.Principal) routing.Attribution {
+func toAttribution(principal auth.Principal) routing.Attribution {
 	attribution := routing.Attribution{
-		OrganizationID:   principal.OrganizationID,
-		OrganizationTier: principal.OrganizationTier,
-		OrganizationKYC:  principal.OrganizationKYC,
-		APIKey:           principal.APIKey,
-		UsageCategories:  principal.UsageCategories,
+		OrganizationID:  principal.OrganizationID,
+		OrganizationKYC: principal.OrganizationKYC,
+		APIKey:          principal.APIKey,
+		UsageCategories: principal.UsageCategories,
 	}
 	switch principal.Kind {
 	case auth.KindServer:
@@ -1634,30 +1529,12 @@ func attributionOf(principal auth.Principal) routing.Attribution {
 	return attribution
 }
 
-// keepServerToken holds the server token the proxy forwarded for the caller's app. Only a
-// proxy that declares kinds is believed to write it, rather than pass on a caller's own.
-// A failure is logged: the request is served with whatever token was held before.
-func (s *Server) keepServerToken(ctx context.Context, r *http.Request, customer string) {
-	if s.stream == nil || s.authMode != auth.Proxy || !s.proxyDeclaresKind {
-		return
-	}
-	token := strings.TrimSpace(r.Header.Get(auth.ServerTokenHeader))
-	if token == "" {
-		return
-	}
-	if err := s.stream.KeepToken(ctx, customer, strings.TrimSpace(r.Header.Get(auth.ServerTokenKeyHeader)), token); err != nil {
-		s.logger.Warn("stream: could not keep the server token the proxy forwarded", "customer_id", customer, "error", err)
-	}
-}
-
-// vouchedKey is the app's key the proxy forwarded a server token with, which is the key the
-// caller used. A proxy that could not mint that token names the key it authenticated the
-// caller with instead. It is believed only where that token is, from a proxy that declares kinds.
-func (s *Server) vouchedKey(r *http.Request, principal auth.Principal) string {
-	if s.authMode != auth.Proxy || !s.proxyDeclaresKind {
+// vouchedKey is the app's key passed for usage attribution in proxy mode.
+func (s *Server) vouchedKey(principal auth.Principal) string {
+	if s.authMode != auth.Proxy {
 		return ""
 	}
-	return cmp.Or(strings.TrimSpace(r.Header.Get(auth.ServerTokenKeyHeader)), principal.APIKey)
+	return principal.APIKey
 }
 
 // recordUser writes down the end user a request is for, so an app can ask who its users
@@ -1677,16 +1554,15 @@ func (s *Server) recordUser(ctx context.Context, principal auth.Principal) {
 	if s.store == nil || principal.UserID == "" {
 		return
 	}
-	var err error
-	switch principal.Kind {
-	case auth.KindAnonymous:
+	userKind, ok := principal.Kind.UserRecordKind()
+	if !ok {
 		return
-	case auth.KindAuthenticated:
-		err = s.store.Users.Seen(ctx, principal.AppID, principal.UserID, store.UserKindAuthenticated)
-	case auth.KindGuest:
-		err = s.store.Users.Seen(ctx, principal.AppID, principal.UserID, store.UserKindGuest)
-	default:
+	}
+	var err error
+	if principal.Kind.IsServer() {
 		err = s.store.Users.Named(ctx, principal.AppID, principal.UserID)
+	} else {
+		err = s.store.Users.Seen(ctx, principal.AppID, principal.UserID, userKind)
 	}
 	if err != nil {
 		s.logger.Error("could not record an end user",
@@ -1714,7 +1590,7 @@ func (s *Server) recordShard(ctx context.Context, principal auth.Principal) {
 	if s.store == nil || s.directory == nil || s.directory.Shard() == "" || node.Forwarded(ctx) {
 		return
 	}
-	if principal.Kind != auth.KindAuthenticated && principal.Kind != auth.KindGuest {
+	if !principal.Kind.IsEndUser() {
 		return
 	}
 	if err := s.store.Users.Served(ctx, principal.AppID, principal.UserID, s.directory.Shard()); err != nil {
@@ -1723,11 +1599,11 @@ func (s *Server) recordShard(ctx context.Context, principal auth.Principal) {
 	}
 }
 
-// recordEmail keeps the address a backend said its user signs in with (auth.EmailHeader),
-// which a consent for a connector whose manifest sets owner_email is checked against. Only a
-// server-side caller has one (auth.Principal.Email), and store.Users.Email does nothing
-// without one or without a user, nor for the address it last wrote. A failure is logged, as
-// recordUser's is: the consent it would have served then finds no address and is refused.
+// recordEmail keeps the address a backend said its user signs in with (the email claim of its
+// server token), which a consent for a connector whose manifest sets owner_email is checked
+// against. Only a server-side caller has one (auth.Principal.Email), and store.Users.Email does
+// nothing without one or without a user, nor for the address it last wrote. A failure is logged,
+// as recordUser's is: the consent it would have served then finds no address and is refused.
 func (s *Server) recordEmail(ctx context.Context, principal auth.Principal) {
 	if s.store == nil {
 		return
@@ -1738,23 +1614,7 @@ func (s *Server) recordEmail(ctx context.Context, principal auth.Principal) {
 }
 
 // corsRequestHeaders are the request headers a browser may send.
-//
-// They cover both ways a caller proves itself, because one deployment's browser is not the
-// other's: reached through Stream's proxy a token arrives in Authorization with its kind
-// named in Stream-Auth-Type, while a deployment running without a proxy and without keys
-// names its tenant in X-Customer-Id instead. X-Stream-Client is what Stream's own clients
-// tag themselves with, and arrives whether or not anything here reads it.
-//
-// A preflight refuses any header it was not asked about, and the browser reports that as a
-// blocked request naming only the header, so a list covering one mode alone fails in a way
-// that looks like the origin was never allowed.
-//
-// The two actor headers are here because the dashboard is a browser app: it is the client
-// that knows which person clicked save, and the audit is only worth reading if that name
-// reaches the router.
-const corsRequestHeaders = "Authorization, " + auth.AuthTypeHeader + ", " + auth.APIKeyHeader +
-	", " + clientHeader + ", " + actorIDHeader + ", " + actorNameHeader +
-	", " + auth.UserHeader + ", " + CustomerHeader + ", Content-Type"
+const corsRequestHeaders = "Authorization, " + clientHeader + ", " + actorIDHeader + ", " + actorNameHeader + ", Content-Type"
 
 // corsMethods are the methods this API serves: every method an operation in the spec
 // uses, PATCH included for patchAgentConfig and updateScheduledTask, and OPTIONS.
@@ -1810,8 +1670,7 @@ func KindFrom(ctx context.Context) auth.Kind { return reqctx.KindFrom(ctx) }
 
 // requestKeyFrom is the app's key the request was made with, empty where no proxy said.
 func requestKeyFrom(ctx context.Context) string {
-	key, _ := ctx.Value(requestKeyContextKey{}).(string)
-	return key
+	return streamapp.RequestKeyFrom(ctx)
 }
 
 // OwnerFrom is who the request may reach sessions as: the customer, the end user behind
@@ -1856,11 +1715,10 @@ type healthResponse struct {
 	Body   HealthStatus
 }
 
-func (s *Server) registerHealth(api huma.API) {
-	register(api, huma.Operation{
+// healthController declares GET /health via LegacyHumaController.
+func (s *Server) healthController() apirouting.Handler {
+	return apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getHealth",
-		Method:      http.MethodGet,
-		Path:        healthPath,
 		Summary:     "Liveness and dependency check",
 		Security:    []map[string][]string{},
 		Responses: map[string]*huma.Response{
@@ -1954,20 +1812,20 @@ func (s *Server) listProviders(ctx context.Context, request *listProvidersReques
 			Languages:   candidate.Config.Languages,
 			Realtime:    candidate.Config.Realtime,
 			Region:      cmp.Or(candidate.Config.Region, pricing.DefaultRegion),
-			Supports:    supportsOf(candidate.Config.Terms),
-			Tier:        tierOf(candidate.Config),
+			Supports:    supportedTerms(candidate.Config.Terms),
+			Tier:        toTier(candidate.Config),
 			Health:      providerHealth(candidate.Health),
 			UsageShare:  &share,
 			Benchmark:   providerBenchmark(candidate.Config.Benchmark),
 			Price:       s.providerPrice(request.Modality, candidate.Config),
-			Voices:      voicesOf(candidate.Config.Voices),
+			Voices:      toModelVoices(candidate.Config.Voices),
 		})
 	}
 	return &listProvidersResponse{Body: providers}, nil
 }
 
-// voicesOf renders a model's built-in voices for the wire, nil when it declares none.
-func voicesOf(voices []routing.ModelVoice) []ModelVoice {
+// toModelVoices renders a model's built-in voices for the wire, nil when it declares none.
+func toModelVoices(voices []routing.ModelVoice) []ModelVoice {
 	if len(voices) == 0 {
 		return nil
 	}
@@ -1987,8 +1845,8 @@ func voicesOf(voices []routing.ModelVoice) []ModelVoice {
 	return listed
 }
 
-// supportsOf is the terms a model declared, as the names a request's options use.
-func supportsOf(terms []options.Term) []string {
+// supportedTerms is the terms a model declared, as the names a request's options use.
+func supportedTerms(terms []options.Term) []string {
 	var names []string
 	for _, term := range terms {
 		names = append(names, string(term))
@@ -2019,7 +1877,7 @@ func (s *Server) listRoutes(ctx context.Context, request *listRoutesRequest) (*l
 			Id:          name,
 			Title:       alias.Title,
 			Description: alias.Description,
-			Candidates:  s.candidatesOf(request.Modality, candidates),
+			Candidates:  s.renderCandidates(request.Modality, candidates),
 		})
 	}
 	return &listRoutesResponse{Body: routes}, nil
@@ -2045,12 +1903,12 @@ func (s *Server) resolveTarget(ctx context.Context, request *resolveTargetReques
 		return nil, notFound(err.Error())
 	}
 
-	return &resolveTargetResponse{Body: s.candidatesOf(request.Modality, candidates)}, nil
+	return &resolveTargetResponse{Body: s.renderCandidates(request.Modality, candidates)}, nil
 }
 
-// candidatesOf is what a target resolved to, as the routes say it. Each comes from the live
+// renderCandidates is what a target resolved to, as the routes say it. Each comes from the live
 // router, so a text-to-speech candidate also says whether a recording can use it.
-func (s *Server) candidatesOf(modality Modality, candidates []routing.Candidate) []Candidate {
+func (s *Server) renderCandidates(modality Modality, candidates []routing.Candidate) []Candidate {
 	resolved := make([]Candidate, 0, len(candidates))
 	for _, candidate := range candidates {
 		var canRecord *bool
@@ -2079,7 +1937,7 @@ func (s *Server) getStats(ctx context.Context, request *getStatsRequest) (*getSt
 	if !request.To.After(request.From) {
 		return nil, invalidRequest("to must be after from")
 	}
-	if err := checkStatsSpan(granularityOf(request.Granularity.ptr()), request.From, request.To, time.Now()); err != nil {
+	if err := checkStatsSpan(toStoreGranularity(request.Granularity.ptr()), request.From, request.To, time.Now()); err != nil {
 		return nil, err
 	}
 	tags, err := parseTagFilter(request.Tag.ptr())
@@ -2090,7 +1948,7 @@ func (s *Server) getStats(ctx context.Context, request *getStatsRequest) (*getSt
 		return nil, invalidRequest("statistics are not available: no database configured")
 	}
 
-	granularity := granularityOf(request.Granularity.ptr())
+	granularity := toStoreGranularity(request.Granularity.ptr())
 	read := s.store.Buckets.Select
 	if s.store.StatsShipped() {
 		read = s.store.Buckets.Shipped
@@ -2133,14 +1991,14 @@ func (s *Server) getTagStats(ctx context.Context, request *getTagStatsRequest) (
 	if !request.To.After(request.From) {
 		return nil, invalidRequest("to must be after from")
 	}
-	if err := checkStatsSpan(granularityOf(request.Granularity.ptr()), request.From, request.To, time.Now()); err != nil {
+	if err := checkStatsSpan(toStoreGranularity(request.Granularity.ptr()), request.From, request.To, time.Now()); err != nil {
 		return nil, err
 	}
 	if s.store == nil {
 		return nil, invalidRequest("statistics are not available: no database configured")
 	}
 
-	granularity := granularityOf(request.Granularity.ptr())
+	granularity := toStoreGranularity(request.Granularity.ptr())
 	read := s.store.TagBuckets.Select
 	if s.store.StatsShipped() {
 		read = s.store.TagBuckets.Shipped
@@ -2183,7 +2041,7 @@ func (s *Server) getTurnStats(ctx context.Context, request *getTurnStatsRequest)
 	if !request.To.After(request.From) {
 		return nil, invalidRequest("to must be after from")
 	}
-	if err := checkStatsSpan(granularityOf(request.Granularity.ptr()), request.From, request.To, time.Now()); err != nil {
+	if err := checkStatsSpan(toStoreGranularity(request.Granularity.ptr()), request.From, request.To, time.Now()); err != nil {
 		return nil, err
 	}
 	if s.store == nil {
@@ -2195,7 +2053,7 @@ func (s *Server) getTurnStats(ctx context.Context, request *getTurnStatsRequest)
 		agentID = *request.AgentId.ptr()
 	}
 
-	granularity := granularityOf(request.Granularity.ptr())
+	granularity := toStoreGranularity(request.Granularity.ptr())
 	read := s.store.TurnBuckets.Select
 	if s.store.StatsShipped() {
 		read = s.store.TurnBuckets.Shipped
@@ -2237,14 +2095,14 @@ func (s *Server) getSpend(ctx context.Context, request *getSpendRequest) (*getSp
 	if !request.To.After(request.From) {
 		return nil, invalidRequest("to must be after from")
 	}
-	if err := checkStatsSpan(granularityOf(request.Granularity.ptr()), request.From, request.To, time.Now()); err != nil {
+	if err := checkStatsSpan(toStoreGranularity(request.Granularity.ptr()), request.From, request.To, time.Now()); err != nil {
 		return nil, err
 	}
 	tags, err := parseTagFilter(request.Tag.ptr())
 	if err != nil {
 		return nil, invalidRequest(err.Error())
 	}
-	who, failure := usageFilterOf(request)
+	who, failure := buildUsageFilter(request)
 	if failure != nil {
 		return nil, failure
 	}
@@ -2254,7 +2112,7 @@ func (s *Server) getSpend(ctx context.Context, request *getSpendRequest) (*getSp
 	if scope := request.Scope.ptr(); scope != nil && *scope == spendScopeOrganization {
 		// An app in no organization is its own.
 		if organization := OrganizationFrom(ctx); organization != "" {
-			apps, err := s.store.AppOrganizations.Apps(ctx, organization)
+			apps, err := s.store.Apps.Apps(ctx, organization)
 			if err != nil {
 				return nil, err
 			}
@@ -2275,7 +2133,7 @@ func (s *Server) getSpend(ctx context.Context, request *getSpendRequest) (*getSp
 	}
 
 	buckets, err := s.store.Requests.Spend(ctx, customerID, groupBy,
-		granularityOf(request.Granularity.ptr()), request.From, request.To, limit, tags, who)
+		toStoreGranularity(request.Granularity.ptr()), request.From, request.To, limit, tags, who)
 	if err != nil {
 		return nil, err
 	}
@@ -2293,9 +2151,9 @@ func (s *Server) getSpend(ctx context.Context, request *getSpendRequest) (*getSp
 	return &getSpendResponse{Body: spend}, nil
 }
 
-// usageFilterOf is who a spend request narrows the usage to. A team is the category
+// buildUsageFilter is who a spend request narrows the usage to. A team is the category
 // team:<name>, which every row the team's users asked for carries.
-func usageFilterOf(request *getSpendRequest) (store.UsageFilter, error) {
+func buildUsageFilter(request *getSpendRequest) (store.UsageFilter, error) {
 	var who store.UsageFilter
 	if request.APIKeyID != "" {
 		return store.UsageFilter{}, errOriginRenamed
@@ -2378,7 +2236,7 @@ func (s *Server) getActivity(ctx context.Context, request *getActivityRequest) (
 	}
 
 	buckets, err := s.store.CustomerActivity(ctx, customerID,
-		activityGranularityOf(request.Granularity.ptr()), request.From, request.To)
+		toStoreActivityGranularity(request.Granularity.ptr()), request.From, request.To)
 	if err != nil {
 		return nil, err
 	}
@@ -2436,16 +2294,16 @@ func (s *Server) getAgentStats(ctx context.Context, request *getAgentStatsReques
 		PeakAt:                 peak.At,
 		Sessions:               turns.Sessions,
 		AvgTurns:               share(turns.Turns, turns.Sessions),
-		ToolCalls:              toolStatsOf(overall, turns.Sessions),
+		ToolCalls:              toToolStats(overall, turns.Sessions),
 		Tools:                  make([]ToolStats, 0, len(tools)),
 	}
 	for _, tool := range tools {
-		stats.Tools = append(stats.Tools, toolStatsOf(tool, turns.Sessions))
+		stats.Tools = append(stats.Tools, toToolStats(tool, turns.Sessions))
 	}
 	return &getAgentStatsResponse{Body: stats}, nil
 }
 
-func toolStatsOf(usage store.ToolUsage, sessions int64) ToolStats {
+func toToolStats(usage store.ToolUsage, sessions int64) ToolStats {
 	return ToolStats{
 		Tool:              usage.Tool,
 		Calls:             usage.Calls,
@@ -2481,7 +2339,7 @@ func (s *Server) runRollup(ctx context.Context, request *runRollupRequest) (*run
 		return nil, invalidRequest("rollups are not available: no database configured")
 	}
 
-	granularity := granularityOf(request.Body.Granularity)
+	granularity := toStoreGranularity(request.Body.Granularity)
 	written, err := s.store.Buckets.Rollup(ctx, granularity, request.Body.From, request.Body.To)
 	if err != nil {
 		return nil, err
@@ -2509,8 +2367,8 @@ func parseTagFilter(raw *[]string) (map[string]string, error) {
 	return tags, nil
 }
 
-// granularityOf defaults to hourly, matching the spec.
-func granularityOf(requested *Granularity) store.Granularity {
+// toStoreGranularity defaults to hourly, matching the spec.
+func toStoreGranularity(requested *Granularity) store.Granularity {
 	if requested != nil && *requested == GranularityDaily {
 		return store.Daily
 	}
@@ -2554,16 +2412,16 @@ const (
 // no label key holds a ':', so it would answer the whole spend as one group.
 const spendGroupByOldOrigin = "who:api_key"
 
-// activityGranularityOf defaults to daily, matching the spec.
-func activityGranularityOf(requested *ActivityGranularity) store.ActivityGranularity {
+// toStoreActivityGranularity defaults to daily, matching the spec.
+func toStoreActivityGranularity(requested *ActivityGranularity) store.ActivityGranularity {
 	if requested != nil && *requested == ActivityGranularityMonthly {
 		return store.ActivityMonthly
 	}
 	return store.ActivityDaily
 }
 
-// tierOf reports the effective tier, which is low-latency for a model that declares none.
-func tierOf(config routing.ProviderConfig) Tier {
+// toTier reports the effective tier, which is low-latency for a model that declares none.
+func toTier(config routing.ProviderConfig) Tier {
 	if config.Tier == routing.HighQuality {
 		return HighQuality
 	}
@@ -2637,21 +2495,17 @@ func unknownModality(modality Modality) APIError {
 }
 
 // registerServer declares the operations served in server.go.
-func (s *Server) registerServer(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerServer(route *apirouting.Router) {
+	route.Get("/{modality}/providers", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listProviders",
-		Method:      http.MethodGet,
-		Path:        "/v1/{modality}/providers",
 		Summary:     "List the providers configured for a modality and their live health",
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The configured providers"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.listProviders)
-	register(api, huma.Operation{
+	}, s.listProviders))
+	route.Get("/{modality}/routes", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listRoutes",
-		Method:      http.MethodGet,
-		Path:        "/v1/{modality}/routes",
 		Summary:     "List the capability shortcuts offered as a choice, each with the models it resolves to",
 		Description: "The shortcuts a person picking a model is shown, in the order the deployment offers " +
 			"them, so the first is the one a conversation gets by default. Shortcuts that exist only " +
@@ -2660,31 +2514,25 @@ func (s *Server) registerServer(api huma.API) {
 			"200": {Description: "The offered shortcuts, default first"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.listRoutes)
-	register(api, huma.Operation{
+	}, s.listRoutes))
+	route.Get("/{modality}/routes/{target}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "resolveTarget",
-		Method:      http.MethodGet,
-		Path:        "/v1/{modality}/routes/{target}",
 		Summary:     "Resolve a provider name or capability shortcut to a ranked candidate list",
 		Responses: map[string]*huma.Response{
 			"200": {Description: "Candidates in preference order, best first"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.resolveTarget)
-	register(api, huma.Operation{
+	}, s.resolveTarget))
+	route.Get("/{modality}/stats", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getStats",
-		Method:      http.MethodGet,
-		Path:        "/v1/{modality}/stats",
 		Summary:     "Aggregated usage for the calling customer",
 		Responses: map[string]*huma.Response{
 			"200": {Description: "One row per bucket, provider and model"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getStats)
-	register(api, huma.Operation{
+	}, s.getStats))
+	route.Get("/{modality}/stats/tags", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getTagStats",
-		Method:      http.MethodGet,
-		Path:        "/v1/{modality}/stats/tags",
 		Summary:     "Aggregated usage broken down by the values of one cost label",
 		Description: "What drives the spend. Requests are labelled with whatever keys the customer chooses, " +
 			"so asking for key=project returns one row per project per bucket.",
@@ -2692,11 +2540,9 @@ func (s *Server) registerServer(api huma.API) {
 			"200": {Description: "One row per bucket and label value"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getTagStats)
-	register(api, huma.Operation{
+	}, s.getTagStats))
+	route.Get("/turns/stats", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getTurnStats",
-		Method:      http.MethodGet,
-		Path:        "/v1/turns/stats",
 		Summary:     "Conversational latency for the calling customer",
 		Description: "One row per bucket and agent. A request row measures one provider call; a turn measures " +
 			"what the caller felt, from finishing a sentence to hearing the answer start, with the " +
@@ -2706,11 +2552,9 @@ func (s *Server) registerServer(api huma.API) {
 			"200": {Description: "One row per bucket and agent"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.getTurnStats)
-	register(api, huma.Operation{
+	}, s.getTurnStats))
+	route.Get("/stats/spend", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getSpend",
-		Method:      http.MethodGet,
-		Path:        "/v1/stats/spend",
 		Summary:     "What the calling customer spent, grouped",
 		Description: "Spend across every modality at once, which is what a bill is. group_by decides what the " +
 			"series are: \"modality\" for where the money went, who asked for it (\"who:app\", " +
@@ -2739,11 +2583,9 @@ func (s *Server) registerServer(api huma.API) {
 			"200": {Description: "One row per bucket and group, oldest bucket first"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.getSpend)
-	register(api, huma.Operation{
+	}, s.getSpend))
+	route.Get("/stats/tags/keys", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getTagKeys",
-		Method:      http.MethodGet,
-		Path:        "/v1/stats/tags/keys",
 		Summary:     "Which cost labels the calling customer's spend carries",
 		Description: "Cost labels are the customer's own, so nothing here knows in advance whether spend is " +
 			"broken down by product, by environment or by the end customer it was incurred for. This " +
@@ -2755,11 +2597,9 @@ func (s *Server) registerServer(api huma.API) {
 			"200": {Description: "One row per label key, largest spend first"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.getTagKeys)
-	register(api, huma.Operation{
+	}, s.getTagKeys))
+	route.Get("/stats/activity", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getActivity",
-		Method:      http.MethodGet,
-		Path:        "/v1/stats/activity",
 		Summary:     "Who used the calling customer's agents, and how much",
 		Description: "Sessions opened, responses produced and calls held, counted per bucket, alongside how " +
 			"many distinct people were behind them.\n" +
@@ -2771,11 +2611,9 @@ func (s *Server) registerServer(api huma.API) {
 			"200": {Description: "One row per bucket, oldest first"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.getActivity)
-	register(api, huma.Operation{
+	}, s.getActivity))
+	route.Get("/stats/agents", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getAgentStats",
-		Method:      http.MethodGet,
-		Path:        "/v1/stats/agents",
 		Summary:     "How the calling customer's agents ran, across all of them",
 		Description: "The most agents that were running at once, and which tools they called: how often, " +
 			"in how many sessions and after how many turns, how much each call put in front of the model, " +
@@ -2788,22 +2626,23 @@ func (s *Server) registerServer(api huma.API) {
 			"200": {Description: "The window's figures"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getAgentStats)
-	register(api, huma.Operation{
+	}, s.getAgentStats))
+}
+
+func (s *Server) registerManageRollup(route *apirouting.Router) {
+	route.Post("/stats/rollup", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "runRollup",
-		Method:      http.MethodPost,
-		Path:        "/v1/ops/stats/rollup",
 		Summary:     "Aggregate request rows into a rollup table",
 		Description: "Covers every modality and customer in the window, widened to whole buckets. " +
 			"Idempotent: re-running it over the same window recomputes those buckets, so a missed run " +
-			"is fixed by running it again.\n\nStream staff only: it needs the ops key.",
+			"is fixed by running it again.\n\nStream staff only: requires a management JWT with scope `manage`.",
 		Tags:     []string{staffTag},
-		Security: opsSecurity,
+		Security: manageSecurity,
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The rollup completed"},
 		},
-		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized},
-	}, s.runRollup)
+		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
+	}, s.runRollup))
 }
 
 type listProvidersRequest struct {

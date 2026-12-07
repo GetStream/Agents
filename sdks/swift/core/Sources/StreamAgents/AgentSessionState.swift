@@ -4,7 +4,8 @@ import StreamCore
 
 /// A conversation with an agent as a screen of your own shows it: its messages, what the agent
 /// is doing, whether the session is open and the device online, the tool calls of the answer
-/// under way, and `voice`, which carries the same conversation on over a call.
+/// under way, and, with `StreamAgentsVoice`, `voice`, which carries the same conversation on
+/// over a call.
 ///
 /// It opens the session itself and follows it: the Stream Chat channel the conversation is kept
 /// in, or, for an incognito session, its socket. Make one with `connect`, or with `fromSession`
@@ -34,9 +35,9 @@ public final class AgentSessionState: ObservableObject {
     @Published public fileprivate(set) var activeToolCalls: [ToolCall] = []
     /// The session, once it is open.
     @Published public fileprivate(set) var session: AgentSession?
-    /// The same conversation carried on over a call: `voice.start()` puts the agent on the
-    /// session's call and joins it, and `voice.hangUp()` takes it back to writing.
-    public let voice: VoiceState
+    /// The conversation's voice once `StreamAgentsVoice` made it, and how `close()` leaves its
+    /// call. The call itself is Stream Video's, which only that product links.
+    package var voiceSlot: (voice: AnyObject, close: @MainActor () async -> Void)?
 
     /// Whether the conversation has any message.
     public var hasMessages: Bool { !messages.isEmpty }
@@ -44,9 +45,20 @@ public final class AgentSessionState: ObservableObject {
     /// What answers the actions: the session, or for a preview, a script.
     fileprivate var driver: (any Driver)?
 
-    fileprivate init(voice: VoiceState) {
-        self.voice = voice
+    fileprivate init() { /* Made by `connect`, `fromSession` and `preview`. */ }
+
+    /// Whether it is a preview, with no session behind it.
+    package var isPreview: Bool { driver is PreviewChat }
+
+    /// The session, open and on its call, for `StreamAgentsVoice`'s `voice`: the agent is put on
+    /// the call unless it is there, and a session that could not be opened is opened again first.
+    package func sessionOnCall() async throws -> AgentSession {
+        guard let driver else { throw CancellationError() }
+        return try await driver.sessionOnCall()
     }
+
+    /// The call was hung up: the agent goes back to writing.
+    package func callLeft() async { await driver?.callLeft() }
 
     /// Asks the agent `text`, with the photos at `attachments`, each shrunk to 1280 pixels on
     /// its longest side; any other file fails the question. A question with no text and nothing
@@ -119,13 +131,7 @@ public final class AgentSessionState: ObservableObject {
         createSession: @escaping @MainActor () async throws -> AgentSession
     ) -> AgentSessionState {
         let live = LiveChat(closeOnDispose: closeOnDispose, signIn: signIn, createSession: createSession)
-        let voice = VoiceState(
-            createVoiceSession: { [weak live] in
-                guard let live else { throw CancellationError() }
-                return try await live.voiceSession()
-            },
-            onLeave: { [weak live] in await live?.voiceLeft() })
-        let state = AgentSessionState(voice: voice)
+        let state = AgentSessionState()
         live.state = state
         state.driver = live
         if startsImmediately {
@@ -156,13 +162,12 @@ public final class AgentSessionState: ObservableObject {
         activeToolCalls: [ToolCall] = [],
         connection: SessionConnectionState = .ready,
         isOffline: Bool? = nil,
-        voice: VoiceState = .preview(),
         reply: (@MainActor (String) async throws -> String)? = PreviewChat.reply,
         onSend: @escaping @MainActor (String) -> Void = { _ in },
         onStop: @escaping @MainActor () -> Void = {},
         onRetry: @escaping @MainActor () -> Void = {}
     ) -> AgentSessionState {
-        let state = AgentSessionState(voice: voice)
+        let state = AgentSessionState()
         state.connection = connection
         state.messages = messages
         state.status = status
@@ -191,6 +196,8 @@ fileprivate protocol Driver: AnyObject {
     func decideTool(_ id: String, allowed: Bool)
     func connectTool(_ id: String, url: URL)
     func declineToolAuthorization(_ id: String)
+    func sessionOnCall() async throws -> AgentSession
+    func callLeft() async
     func close() async
 }
 
@@ -352,7 +359,7 @@ private final class LiveChat: Driver {
         watching = nil
         internet = nil
         feed = nil
-        await state?.voice.close()
+        await state?.voiceSlot?.close()
         guard let session = state?.session else { return }
         state?.session = nil
         await release(session)
@@ -360,7 +367,7 @@ private final class LiveChat: Driver {
 
     /// The session, open, on its call, for `voice`: the agent is put on it unless it is there.
     /// A session that could not be opened is opened again first.
-    func voiceSession() async throws -> VoiceSession {
+    func sessionOnCall() async throws -> AgentSession {
         if state?.session == nil {
             switch state?.connection {
             case .failed, .idle: start()
@@ -377,11 +384,11 @@ private final class LiveChat: Driver {
         if session.session.callID.isEmpty || !session.isOnCall {
             try await session.startVoice()
         }
-        return try VoiceSession(session)
+        return session
     }
 
     /// The call was hung up: the agent goes back to writing.
-    func voiceLeft() async {
+    func callLeft() async {
         guard let session = state?.session, session.isOnCall else { return }
         // A session that ended meanwhile has no call to stop.
         _ = try? await session.stopVoice()
@@ -566,10 +573,10 @@ private final class LiveChat: Driver {
 /// and `reply` answers it a word at a time.
 @MainActor
 @usableFromInline
-final class PreviewChat: Driver {
+package final class PreviewChat: Driver {
     /// The conversation a preview shows unless told another.
     @usableFromInline
-    static let messages = [
+    package static let messages = [
         AIMessage(id: "u-1", role: .user, text: "How do I show a conversation with an agent in SwiftUI?"),
         AIMessage(
             id: "a-1", role: .assistant,
@@ -584,7 +591,7 @@ final class PreviewChat: Driver {
 
     /// How a preview answers unless told otherwise.
     @usableFromInline
-    static let reply: @MainActor (String) async throws -> String = { question in
+    package static let reply: @MainActor (String) async throws -> String = { question in
         "Preview reply to \"\(question)\". Add your Stream API key and user token to talk to a live agent."
     }
 
@@ -652,6 +659,12 @@ final class PreviewChat: Driver {
     fileprivate func connectTool(_ id: String, url: URL) {}
     fileprivate func declineToolAuthorization(_ id: String) {}
 
+    fileprivate func sessionOnCall() async throws -> AgentSession {
+        throw AgentsError.configuration("a preview has no session to put on a call")
+    }
+
+    fileprivate func callLeft() async { /* A preview has no call. */ }
+
     fileprivate func close() async {
         replying?.cancel()
         replying = nil
@@ -690,10 +703,12 @@ final class PreviewChat: Driver {
 /// Requests made for the person, such as their answer to a tool call: each is forgotten once it
 /// is done, and all of them are cancelled when what made them closes.
 @MainActor
-final class Requests {
+package final class Requests {
     private var running: [UUID: Task<Void, Never>] = [:]
 
-    func run(_ work: @escaping @MainActor () async -> Void) {
+    package init() { /* Nothing runs yet. */ }
+
+    package func run(_ work: @escaping @MainActor () async -> Void) {
         let key = UUID()
         running[key] = Task { [weak self] in
             await work()
@@ -701,7 +716,7 @@ final class Requests {
         }
     }
 
-    func cancelAll() {
+    package func cancelAll() {
         running.values.forEach { $0.cancel() }
         running = [:]
     }
@@ -710,7 +725,7 @@ final class Requests {
 extension AgentsError {
     /// Whether the device could not reach the network: a request that never got through for
     /// want of it, or a socket that went without a close.
-    var isOffline: Bool {
+    package var isOffline: Bool {
         switch self {
         case .transport(let error):
             guard let error = error as? URLError else { return false }

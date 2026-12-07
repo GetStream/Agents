@@ -1231,6 +1231,19 @@ func TestRedactSentryEventTakesTheKeyOutOfTheRequest(t *testing.T) {
 	require.Contains(t, event.Request.QueryString, "a=1")
 }
 
+// A socket carries its JWT in Sec-WebSocket-Protocol, a header Sentry's own filter does not
+// scrub. Whatever case the name has, the header is gone and the others stay.
+func TestRedactSentryEventDropsTheSocketTokenHeader(t *testing.T) {
+	token := rand.Text()
+	for _, name := range []string{"Sec-Websocket-Protocol", "Sec-WebSocket-Protocol", "sec-websocket-protocol"} {
+		event := RedactSentryEvent(&sentry.Event{Request: &sentry.Request{Headers: map[string]string{
+			name:              "stream-agents.v1, stream-auth." + token,
+			"X-Stream-Client": "stream-agents-go",
+		}}}, nil)
+		require.Equal(t, map[string]string{"X-Stream-Client": "stream-agents-go"}, event.Request.Headers, name)
+	}
+}
+
 func TestRedactSentryEventTakesAKeyAtTheStartOfTheQueryOut(t *testing.T) {
 	event := RedactSentryEvent(&sentry.Event{Request: &sentry.Request{QueryString: "token=abc123secret&a=1"}}, nil)
 	require.NotContains(t, event.Request.QueryString, "abc123secret")

@@ -41,7 +41,7 @@ func (c ListSimulations) Handle(ctx context.Context, in *payload.ListSimulations
 
 	listed := make([]payload.Simulation, 0, len(stored))
 	for _, simulation := range stored {
-		listed = append(listed, payload.SimulationOf(simulation))
+		listed = append(listed, payload.SimulationFromStore(simulation))
 	}
 	return &payload.ListSimulationsOutput{Body: listed}, nil
 }

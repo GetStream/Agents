@@ -215,10 +215,12 @@ var seedStatements = []string{
 	FROM generate_series(1, ?1) AS n,
 		LATERAL (SELECT n % 25000 + 1 AS s, ?0::timestamptz - (?1 - n) * interval '77 seconds' AS at) AS t`,
 
-	// Two apps seen under org-7, whose requests the seed names it for, so a read of an
+	// Two apps under org-7, whose requests the seed names it for, so a read of an
 	// organization's apps sums more than one.
-	`INSERT INTO app_organizations (app_id, organization_id, seen_at)
-	VALUES ('customer-7', 'org-7', ?0), ('customer-107', 'org-7', ?0)`,
+	`INSERT INTO organizations (id, name, tier, created_at) VALUES ('org-7', 'org-7', '', ?0) ON CONFLICT (id) DO NOTHING`,
+	`INSERT INTO apps (id, organization_id, name, created_at)
+	VALUES ('customer-7', 'org-7', 'customer-7', ?0), ('customer-107', 'org-7', 'customer-107', ?0)
+	ON CONFLICT (id) DO NOTHING`,
 
 	// The rollups each shard ships, a row of each seeded request or session in one of four shards.
 	`INSERT INTO shard_spend_hourly (shard, started_at, dims, customer_id, organization_id, api_key, user_id,

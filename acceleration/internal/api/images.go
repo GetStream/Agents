@@ -11,6 +11,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/imagegen"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/imagerouter"
@@ -37,7 +38,7 @@ func (s *Server) generateImage(ctx context.Context, request *generateImageReques
 		return nil, errNoImages
 	}
 
-	drawing, err := imageRequestOf(request.Body)
+	drawing, err := buildImageRequest(request.Body)
 	if err != nil {
 		return nil, err
 	}
@@ -62,20 +63,20 @@ func (s *Server) generateImage(ctx context.Context, request *generateImageReques
 	if err != nil {
 		recordFailure(ctx, err, stack.Trace(err))
 	}
-	return &generateImageResponse{Body: imageGenerationOf(generation, err)}, nil
+	return &generateImageResponse{Body: toImageGeneration(generation, err)}, nil
 }
 
 // Resolve refuses what an image request may not hold, before anything is drawn.
 func (r *ImageGenerationRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
-	drawing, err := imageRequestOf(*r)
+	drawing, err := buildImageRequest(*r)
 	if err == nil {
 		err = drawing.Validate()
 	}
-	return problems(topLevelModelProblem(prefix, r.Model), problemOf(prefix, "", err), tagsProblem(prefix, r.Tags))
+	return problems(topLevelModelProblem(prefix, r.Model), errorDetailFrom(prefix, "", err), tagsProblem(prefix, r.Tags))
 }
 
-// imageRequestOf reads what to draw out of the request.
-func imageRequestOf(body ImageGenerationRequest) (imagegen.Request, error) {
+// buildImageRequest reads what to draw out of the request.
+func buildImageRequest(body ImageGenerationRequest) (imagegen.Request, error) {
 	sent := value(body.Options)
 	if sent.N != nil && *sent.N < 1 {
 		return imagegen.Request{}, stack.Wrap(fmt.Errorf("n must be between 1 and %d", imagegen.MaxImages))
@@ -110,8 +111,8 @@ var imageFailures = map[imagegen.Code]string{
 	imagegen.Cancelled:         "the caller stopped waiting for the pictures",
 }
 
-// imageGenerationOf renders a generation for the wire, and why it failed when it did.
-func imageGenerationOf(generation imagerouter.Generation, failure error) ImageGeneration {
+// toImageGeneration renders a generation for the wire, and why it failed when it did.
+func toImageGeneration(generation imagerouter.Generation, failure error) ImageGeneration {
 	rendered := ImageGeneration{
 		Id:         "img_" + uuid.NewString(),
 		Status:     ImageGenerationStatusCompleted,
@@ -139,11 +140,9 @@ func imageGenerationOf(generation imagerouter.Generation, failure error) ImageGe
 }
 
 // registerImages declares the operations served in images.go.
-func (s *Server) registerImages(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerImages(route *apirouting.Router) {
+	route.Post("/image/generations", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "generateImage",
-		Method:      http.MethodPost,
-		Path:        "/v1/image/generations",
 		Summary:     "Draw pictures from a prompt, and return them",
 		Description: "Routed like search: a target or a priority list picks the model, failover and billing " +
 			"work as they do everywhere else, and one request is one stat row counting its pictures. " +
@@ -161,7 +160,7 @@ func (s *Server) registerImages(api huma.API) {
 			"200": {Description: "What was drawn, or why nothing was"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.generateImage)
+	}, s.generateImage))
 }
 
 type generateImageRequest struct {

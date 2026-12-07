@@ -51,8 +51,8 @@ public final class AgentSession: ObservableObject {
             asking: { [weak self] requestID, again in self?.awaiting = (requestID, Date(), again) })
     }
 
-    /// Where the session lives and who is asking, for the chat channel to connect as.
-    let backend: Backend
+    /// Where the session lives and who is asking, for the chat channel and the call to connect as.
+    package let backend: Backend
     private let socket: SessionSocket
     /// The tools whose calls are answered here, by name.
     private(set) var tools: [String: AgentTool]
@@ -88,7 +88,7 @@ public final class AgentSession: ObservableObject {
     private let handlers = AllocatedUnfairLock<[UUID: (kind: AgentEvent.Kind, handle: @MainActor (AgentEvent) -> Void)]>([:])
     /// The frames this device's camera showed lately, while it is on a call with it on, which
     /// answer the router's `get_video_frames`.
-    var cameraFrames: CameraFrames?
+    package var cameraFrames: CameraFrames?
     /// Where the conversation had got to, as the router numbers the frames of a socket that can
     /// be resumed: what one that dropped carries on from.
     private var cursor = ""

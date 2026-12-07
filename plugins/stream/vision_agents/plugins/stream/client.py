@@ -286,8 +286,8 @@ class Client:
 
         Args:
             name: The name the agent is configured under.
-            user_id: The end user every request about the agent is for, sent as
-                ``X-Stream-User-Id``: the sessions it opens are theirs, and their work
+            user_id: The end user every request about the agent is for, named in
+                the token: the sessions it opens are theirs, and their work
                 counts against their spend limits and this client's team and usage
                 categories. Server side only. None is the client's own work.
 
@@ -318,7 +318,7 @@ class Client:
         Args:
             config: A stored router config, by name or by id.
             tags: Cost labels carried onto everything routed here.
-            user_id: The end user the routed work is for, sent as ``X-Stream-User-Id``: it
+            user_id: The end user the routed work is for, named in the token: it
                 counts against their spend limits and this client's team and usage
                 categories. Server side only. None is the client's own work.
 

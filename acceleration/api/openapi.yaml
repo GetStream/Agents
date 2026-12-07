@@ -36,7 +36,7 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
-      description: 'The caller is known and may not do this. Usually the operation is server-side only: it needs Stream-Auth-Type: server and a token carrying server: true, which means it cannot be reached from an end user''s device. With code account_suspended, the organization is suspended, and every request is refused until it is restored; the message says to contact support.'
+      description: 'The caller is known and may not do this. Usually the operation is server-side only: it needs a JWT with kind: server, which means it cannot be reached from an end user''s device. With code account_suspended, the organization is suspended, and every request is refused until it is restored; the message says to contact support.'
     InternalError:
       content:
         application/json:
@@ -65,7 +65,7 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
-      description: The customer header is missing
+      description: Authentication credentials are missing or invalid
     Unavailable:
       content:
         application/json:
@@ -1610,7 +1610,7 @@ components:
           description: Who made it, as their client named them. Absent for a change nobody signed, such as a process syncing on startup.
           type: string
         actor_name:
-          description: 'Their name, as their client named them. Never an email address: the only one the router keeps is the one a backend says its user signs in with, X-Stream-User-Email, which no audit entry names.'
+          description: 'Their name, as their client named them. Never an email address: the only one the router keeps is the one a backend supplies when starting an OAuth authorization, which no audit entry names.'
           type: string
         agent_id:
           description: The agent the change was to or under. Absent for a resource that belongs to no agent, such as a router.
@@ -1695,7 +1695,7 @@ components:
           type: integer
       type: object
     AuditResourceType:
-      description: 'What the change was made to. All of them are configuration: what an agent does while it runs is traffic, and is read from the sessions and the logs instead. price_list is the deployment''s own, changed through the management API, and is never listed for an app. end_user is one of the app''s end users whose id was forgotten in the usage records, named by the id that replaced it. limit is one of the organization''s spend limits, named by its id, a reset of one, named reset:<id>, or a grant, named grant:<id>; a change staff made through the management API is kept under the organization''s id. provider_key is a key the app keeps for its own account at a vendor, named <provider>/<region>; its changes show the key''s last four characters at most, never the key.'
+      description: 'What the change was made to. All of them are configuration: what an agent does while it runs is traffic, and is read from the sessions and the logs instead. price_list and organization belong to the deployment, changed through the management API, and are never listed for an app. end_user is one of the app''s end users whose id was forgotten in the usage records, named by the id that replaced it. limit is one of the organization''s spend limits, named by its id, a reset of one, named reset:<id>, or a grant, named grant:<id>; a change staff made through the management API is kept under the organization''s id. provider_key is a key the app keeps for its own account at a vendor, named <provider>/<region>; its changes show the key''s last four characters at most, never the key.'
       enum:
         - agent_config
         - skill
@@ -1708,6 +1708,8 @@ components:
         - end_user
         - limit
         - provider_key
+        - organization
+        - app
       type: string
     AuditSource:
       description: 'Which client made it, from the X-Stream-Client header. api is a caller that named no client: it reached the API directly, which is all that can be said about it. manage is the management API, called with the manage key, which no header can claim.'
@@ -1751,6 +1753,9 @@ components:
       type: string
     AuthorizationRequest:
       properties:
+        email:
+          description: The end user's email address. When the connector sets owner_email, the account the user signs in with must have this email.
+          type: string
         return_url:
           description: 'The app''s own page the browser goes back to when the consent ends, with connection_id and status added to its query and its own query kept: the query comes back re-encoded with its keys sorted (?a=1&a=2&b becomes ?a=1&a=2&b=&connection_id=...&status=...), and a connection_id or status already in it is replaced by the router''s. The launch page then takes the handoff only from a page of this URL''s origin, which opens launch_url. Absent or empty, the consent goes back to the dashboard. An absolute URL of at most 2048 bytes, whose host is ASCII (an internationalized one in punycode, xn--) and not an IPv4-mapped IPv6 address, since a browser''s origin would not match it: https, or http on a loopback host (localhost, 127.0.0.0/8 or [::1]) for local development (RFC 8252 sections 7.3 and 8.3), with no user name or password, no fragment (RFC 6749 section 3.1.2) and a query of key=value pairs. A native app may instead name its own private-use scheme, in reverse domain form (RFC 8252 section 7.1), such as com.example.app:/connected, which needs no host: its launch page then takes handoff_token from its own fragment, and the callback hands the browser back to the app.'
           type: string
@@ -3324,7 +3329,7 @@ components:
         type:
           $ref: '#/components/schemas/ConnectionOwnerType'
         user_id:
-          description: The user, for a user-owned connection only. It must be the user the backend acts for, named by X-Stream-User-Id.
+          description: The user, for a user-owned connection only. It must match the user_id claim in the backend's JWT.
           type: string
       required:
         - type
@@ -3348,7 +3353,7 @@ components:
           nullable: true
           type: array
         next_cursor:
-          description: Pass as cursor for the next page, with the same owner_type and connector_id (an omitted owner_type is app) and the same X-Stream-User-Id, or again none. Absent on the last one.
+          description: Pass as cursor for the next page, with the same owner_type and connector_id (an omitted owner_type is app) and the same JWT user_id claim, or again none. Absent on the last one.
           type: string
       required:
         - items
@@ -4551,7 +4556,7 @@ components:
           description: An agent config to start from. Everything else in this request overrides what the config says, so a caller can reuse a configuration and still change one thing about this call.
           type: string
         connector_bindings:
-          description: 'The connection to use for each of the agent config''s connector bindings chosen per session (connection.type session), by its alias. Each must be the verified caller''s own connection to the binding''s connector: an end user''s, or the one a backend names with X-Stream-User-Id, never an anonymous caller''s or a guest''s. A binding with a fixed connection cannot be given one here, and an alias the config does not declare is refused. A session binding given none here uses the caller''s own connection to its connector when exactly one of theirs is connected. Otherwise, with none connected or more than one, a required binding fails the session; an optional one is left out and reported with a connector_unavailable event (no_selection). A fork chooses the same connections again, against the config as it is then and the caller asking for the fork.'
+          description: 'The connection to use for each of the agent config''s connector bindings chosen per session (connection.type session), by its alias. Each must be the verified caller''s own connection to the binding''s connector: an end user''s, or the one a backend names in its JWT user_id claim, never an anonymous caller''s or a guest''s. A binding with a fixed connection cannot be given one here, and an alias the config does not declare is refused. A session binding given none here uses the caller''s own connection to its connector when exactly one of theirs is connected. Otherwise, with none connected or more than one, a required binding fails the session; an optional one is left out and reported with a connector_unavailable event (no_selection). A fork chooses the same connections again, against the config as it is then and the caller asking for the fork.'
           items:
             $ref: '#/components/schemas/SessionConnectorBinding'
           maxItems: 64
@@ -5396,7 +5401,7 @@ components:
     ErrorDetail:
       properties:
         code:
-          description: 'What went wrong, for a program to branch on. Each type has a code with the same name: invalid_request, unauthenticated, forbidden, payment_required, not_found, method_not_allowed, not_acceptable, conflict, gone, payload_too_large, unsupported_media_type, rate_limited, internal_error, unavailable and timeout. A failure has the code of its type when no other code is more specific. A 404 always has the code not_found. It is the code of each resource that does not exist, a session included. The other codes are validation_failed, missing_customer, missing_organization, server_side_only, not_configured (a 400: this deployment does not have the feature), unsynced_changes (a sync with a check would write over the edits of another person), name_taken (a 409: another agent config, router config or voice already has the name. For a skill, another skill of the same agent config has it. Use a different name), import_running (a 409: an import of the app already runs on this router. The router runs one import at a time. The same import can succeed after the first one ends), channel_connection_taken (a 409: another live agent config binds the channel connection as fixed. One agent answers the messages of a channel connection. The message names that config), call_unanswered (a 409: nobody answered the call for a phone session. The message shows how the call ended: busy, no_answer, failed or canceled. The router refuses to open the session. If the status came while the agent joined the call, the router ends the session immediately. The router keeps the session as ended), no_oauth_client (a 400: a consent found no OAuth client for the connector. The message names each way that the app can give the connector a client), invalid_config (a 400: an agent config that a run names does not start a session), tool_not_configured (a 400: a session under an agent config got a function that no tool group of the config names. The message names the function), insufficient_credits (a 402: the credit of the organization is spent. The router refuses work that costs money until the organization adds credit. The router still serves a model that costs nothing), system_limit_reached (a 402: the organization reached its spend hard limit for the day or the month. The credit does not change this. The message gives the interval, the amount and the time of the reset), spend_limit_reached (a 402: one of the spend limits of the organization is spent. The limit can be on the organization, an app, a key, a usage category or a team. The message gives the limit and the time of its reset. Until then, the router refuses a retry), user_limit_reached (a 429: a spend limit on the end user of the request is spent. This stops only that user. Retry-After contains the number of seconds until the window of the limit ends), spend_check_unavailable (a 503: for a short time, the router could not share the spend of the organization with the other routers. Until it can, the router refuses work that costs money. The router still serves a model that costs nothing. Retry-After contains the number of seconds to wait), budget_moved (a 400: a policy sent a budget. Spend limits replaced budgets), limit_above_parent (a 400: a spend limit is above a limit of its parent in the same interval. The message names the limit of the parent), limit_exists (a 409: the subject already has a limit at that level and interval. The message gives the ID of that limit), no_limit (a 409: the subject has no spend limit to reset or to grant past. Make a limit first), use_team (a 400: the request sent a category that starts with team:. Use the team field for a team), invalid_expiry (a 400: the expires_at of a grant is not in the future, or it is more than 366 days away), too_many_grants (a 409: the organization has 20 live grants, which is the maximum), tier_limit_reached (a 400: the tier limits of the organization refuse the work. The limit field contains the name of the limit. For a call or a transfer, the limit can be a country that the tier does not reach. It can also be the minutes of the day, the recipients of the day or the calls at the same time. For an agent config, the limit can be a sandbox that is larger or more open than the sandbox limits of the organization. The message names the tier and the limit), account_suspended (a 403: the organization is suspended. The router refuses each request until Stream restores the organization. This includes a request for a model that costs nothing. The message says: contact support), concurrency_limited (a 429: the app has the maximum number of runs in progress. Retry-After contains the number of seconds to wait), model_failed (a 503: the model failed or gave no answer), prompt_injection (a 400: the prompt injection screen refused the input of a run or a tool result that it read. A retry with the same input does not fix this), prompt_injection_unchecked (a 503: the policy fails closed on the prompt injection screen. The screen could not check the input of a run or a tool result in time. The router held the response. The same request can succeed later), image_unavailable (a 400: the router could not get an image that a run received, or the image is not a JPEG, PNG, WebP or GIF. A retry with the same image does not fix this), invalid_image (a 400: the bytes of an image are not a JPEG, PNG, WebP or GIF. This applies also when the declared media type says that they are. Send the image in one of those formats), document_too_large (a 413: a file sent with a response has too many pages or too much text. This applies to the file alone, or together with the files that the conversation has. The message gives the limit), document_unreadable (a 400: the router could not read a file sent with a response. Examples are a file with a password, a damaged file and a file with no text. A retry with the same file does not fix this), invalid_usage_categories (a 400: the usage categories of the request are not valid. The request names them in the usage_categories and team claims of the token, or in X-Stream-Usage-Categories. This error occurs when there are more than 10 categories. It also occurs when a category is not 1 to 64 characters of A-Z, a-z, 0-9, _ . : -. It also occurs when more than one category names a team, or when the team has more than 59 characters), memory_unavailable (a 503: the memory store could not delete the data that the request named. The router deleted nothing, and the same request can succeed later), provider_takes_no_key (a 400: the request puts a key for a provider that never works on a customer''s own key here. The message names the providers that take a key), campaign_locked (a 409: the state of the campaign does not allow the change. Examples are a change to the sequence of a launched campaign, and a resume of a running campaign), campaign_not_ready (a 400: a launch found that the campaign does not have what it needs to call people. The message shows what is missing), consent_required (a 400: a launch did not say that the people of the campaign agreed to get calls), branch_limit_reached (a 409: the conversation has the maximum number of edit and regenerate points that Stream Chat keeps, 100. The router refuses a regenerate or an edit. Continue the conversation in a new chat. Questions and reads continue to work), branch_too_long (a 409: the branch that an activation would bring back has more than 100 messages to send again. Continue the conversation in a new chat), branch_unavailable (a 410: an operation, such as a memory truncate, deleted the copies of a hidden branch. You cannot read the branch or bring it back), and switch_unfinished (a 409: a regenerate, an edit or an activation of the session failed after Stream Chat possibly rewound. The router cannot complete the switch because Stream Chat does not answer. Until it completes, the router refuses the questions, regenerates, edits and activations of the session. Try again: each of them first tries to complete the switch. The refusals stop when Stream Chat answers). A scheduled task also has invalid_schedule (the router cannot read the schedule: at and in both or neither, a date, time or duration that does not parse, or until without repeat), schedule_in_past, schedule_too_far (a one-shot, or an in, more than one year ahead), invalid_timezone, timezone_unknown (the request gave no zone, and the user and the config have no zone), invalid_repeat, interval_too_short (a run moved to less than 15 minutes from now, and earlier than the run that it replaces), too_many_tasks (a 409: the user has the maximum number of active tasks) and task_changed (a 409: the task changed between the read and the save of the request. Another edit, a pause or a delivery changed it. The router saved nothing. Read the task again and retry). The router can add more codes. A client must expect a code that it does not know.'
+          description: 'What went wrong, for a program to branch on. Each type has a code with the same name: invalid_request, unauthenticated, forbidden, payment_required, not_found, method_not_allowed, not_acceptable, conflict, gone, payload_too_large, unsupported_media_type, rate_limited, internal_error, unavailable and timeout. A failure has the code of its type when no other code is more specific. A 404 always has the code not_found. It is the code of each resource that does not exist, a session included. The other codes are validation_failed, missing_customer, missing_organization, server_side_only, not_configured (a 400: this deployment does not have the feature), unsynced_changes (a sync with a check would write over the edits of another person), name_taken (a 409: another agent config, router config or voice already has the name. For a skill, another skill of the same agent config has it. Use a different name), import_running (a 409: an import of the app already runs on this router. The router runs one import at a time. The same import can succeed after the first one ends), channel_connection_taken (a 409: another live agent config binds the channel connection as fixed. One agent answers the messages of a channel connection. The message names that config), call_unanswered (a 409: nobody answered the call for a phone session. The message shows how the call ended: busy, no_answer, failed or canceled. The router refuses to open the session. If the status came while the agent joined the call, the router ends the session immediately. The router keeps the session as ended), no_oauth_client (a 400: a consent found no OAuth client for the connector. The message names each way that the app can give the connector a client), invalid_config (a 400: an agent config that a run names does not start a session), tool_not_configured (a 400: a session under an agent config got a function that no tool group of the config names. The message names the function), insufficient_credits (a 402: the credit of the organization is spent. The router refuses work that costs money until the organization adds credit. The router still serves a model that costs nothing), system_limit_reached (a 402: the organization reached its spend hard limit for the day or the month. The credit does not change this. The message gives the interval, the amount and the time of the reset), spend_limit_reached (a 402: one of the spend limits of the organization is spent. The limit can be on the organization, an app, a key, a usage category or a team. The message gives the limit and the time of its reset. Until then, the router refuses a retry), user_limit_reached (a 429: a spend limit on the end user of the request is spent. This stops only that user. Retry-After contains the number of seconds until the window of the limit ends), spend_check_unavailable (a 503: for a short time, the router could not share the spend of the organization with the other routers. Until it can, the router refuses work that costs money. The router still serves a model that costs nothing. Retry-After contains the number of seconds to wait), budget_moved (a 400: a policy sent a budget. Spend limits replaced budgets), limit_above_parent (a 400: a spend limit is above a limit of its parent in the same interval. The message names the limit of the parent), limit_exists (a 409: the subject already has a limit at that level and interval. The message gives the ID of that limit), no_limit (a 409: the subject has no spend limit to reset or to grant past. Make a limit first), use_team (a 400: the request sent a category that starts with team:. Use the team field for a team), invalid_expiry (a 400: the expires_at of a grant is not in the future, or it is more than 366 days away), too_many_grants (a 409: the organization has 20 live grants, which is the maximum), tier_limit_reached (a 400: the tier limits of the organization refuse the work. The limit field contains the name of the limit. For a call or a transfer, the limit can be a country that the tier does not reach. It can also be the minutes of the day, the recipients of the day or the calls at the same time. For an agent config, the limit can be a sandbox that is larger or more open than the sandbox limits of the organization. The message names the tier and the limit), account_suspended (a 403: the organization is suspended. The router refuses each request until Stream restores the organization. This includes a request for a model that costs nothing. The message says: contact support), concurrency_limited (a 429: the app has the maximum number of runs in progress. Retry-After contains the number of seconds to wait), model_failed (a 503: the model failed or gave no answer), prompt_injection (a 400: the prompt injection screen refused the input of a run or a tool result that it read. A retry with the same input does not fix this), prompt_injection_unchecked (a 503: the policy fails closed on the prompt injection screen. The screen could not check the input of a run or a tool result in time. The router held the response. The same request can succeed later), image_unavailable (a 400: the router could not get an image that a run received, or the image is not a JPEG, PNG, WebP or GIF. A retry with the same image does not fix this), invalid_image (a 400: the bytes of an image are not a JPEG, PNG, WebP or GIF. This applies also when the declared media type says that they are. Send the image in one of those formats), document_too_large (a 413: a file sent with a response has too many pages or too much text. This applies to the file alone, or together with the files that the conversation has. The message gives the limit), document_unreadable (a 400: the router could not read a file sent with a response. Examples are a file with a password, a damaged file and a file with no text. A retry with the same file does not fix this), invalid_usage_categories (a 400: the usage categories of the request are not valid. The request names them in the usage_categories and team claims of the token. This error occurs when there are more than 10 categories. It also occurs when a category is not 1 to 64 characters of A-Z, a-z, 0-9, _ . : -. It also occurs when more than one category names a team, or when the team has more than 59 characters), memory_unavailable (a 503: the memory store could not delete the data that the request named. The router deleted nothing, and the same request can succeed later), provider_takes_no_key (a 400: the request puts a key for a provider that never works on a customer''s own key here. The message names the providers that take a key), campaign_locked (a 409: the state of the campaign does not allow the change. Examples are a change to the sequence of a launched campaign, and a resume of a running campaign), campaign_not_ready (a 400: a launch found that the campaign does not have what it needs to call people. The message shows what is missing), consent_required (a 400: a launch did not say that the people of the campaign agreed to get calls), branch_limit_reached (a 409: the conversation has the maximum number of edit and regenerate points that Stream Chat keeps, 100. The router refuses a regenerate or an edit. Continue the conversation in a new chat. Questions and reads continue to work), branch_too_long (a 409: the branch that an activation would bring back has more than 100 messages to send again. Continue the conversation in a new chat), branch_unavailable (a 410: an operation, such as a memory truncate, deleted the copies of a hidden branch. You cannot read the branch or bring it back), and switch_unfinished (a 409: a regenerate, an edit or an activation of the session failed after Stream Chat possibly rewound. The router cannot complete the switch because Stream Chat does not answer. Until it completes, the router refuses the questions, regenerates, edits and activations of the session. Try again: each of them first tries to complete the switch. The refusals stop when Stream Chat answers). A scheduled task also has invalid_schedule (the router cannot read the schedule: at and in both or neither, a date, time or duration that does not parse, or until without repeat), schedule_in_past, schedule_too_far (a one-shot, or an in, more than one year ahead), invalid_timezone, timezone_unknown (the request gave no zone, and the user and the config have no zone), invalid_repeat, interval_too_short (a run moved to less than 15 minutes from now, and earlier than the run that it replaces), too_many_tasks (a 409: the user has the maximum number of active tasks) and task_changed (a 409: the task changed between the read and the save of the request. Another edit, a pause or a delivery changed it. The router saved nothing. Read the task again and retry). The router can add more codes. A client must expect a code that it does not know.'
           type: string
         doc_url:
           description: Where the code is explained.
@@ -6970,16 +6975,56 @@ components:
         - subject
       type: object
     ManageStatus:
-      description: 'Who a management call is recorded as made by: the actor and the name the call named, as the audit log keeps them.'
+      description: Who a management call is recorded as made by, as verified from its management JWT.
       properties:
         actor:
-          description: The X-Stream-Actor-Id the call named.
+          description: The actor_id claim the management JWT named.
+          type: string
+        kid:
+          description: The signing key id (kid) that verified the management JWT.
           type: string
         name:
-          description: The X-Stream-Actor-Name it named, decoded from percent-encoding. Absent when it named none.
+          description: The actor_name claim the management JWT named.
+          type: string
+        scope:
+          description: The scope claim carried by the management JWT.
           type: string
       required:
-        - actor
+        - scope
+        - kid
+      type: object
+    ManagedApp:
+      properties:
+        created_at:
+          format: date-time
+          type: string
+        id:
+          type: string
+        name:
+          type: string
+        organization_id:
+          type: string
+      required:
+        - id
+        - organization_id
+        - name
+        - created_at
+      type: object
+    ManagedOrganization:
+      properties:
+        created_at:
+          format: date-time
+          type: string
+        id:
+          type: string
+        name:
+          type: string
+        tier:
+          type: string
+      required:
+        - id
+        - name
+        - created_at
       type: object
     MessageContent:
       oneOf:
@@ -12293,6 +12338,32 @@ components:
         username:
           type: string
       type: object
+    UpsertAppRequest:
+      properties:
+        name:
+          description: The app's display name.
+          minLength: 1
+          type: string
+        organization_id:
+          description: The organization this app belongs to.
+          minLength: 1
+          type: string
+      required:
+        - organization_id
+        - name
+      type: object
+    UpsertOrganizationRequest:
+      properties:
+        name:
+          description: The organization's display name.
+          minLength: 1
+          type: string
+        tier:
+          description: The organization's billing tier. When left out, an existing organization keeps its tier.
+          type: string
+      required:
+        - name
+      type: object
     UsageEvent:
       description: 'One unit of work recorded for the organization: who it was for, what it was, how much of it there was and what it cost. What Stream pays for it is Stream''s, and is not here.'
       properties:
@@ -13041,54 +13112,32 @@ components:
         - spent_micros
       type: object
   securitySchemes:
-    ActivityKey:
-      description: Stream staff's read-only key for organizations' activity, held by the job that reads it. It reaches listActivity and getOrganizationActivity and nothing else, and is never held by an app or a browser.
-      in: header
-      name: X-Activity-Key
-      type: apiKey
     ApiKey:
-      description: The public half of a credential, which names the app and the secret to verify with. A socket sends it as the api_key query parameter, because a browser WebSocket cannot set a header.
-      in: header
-      name: X-Api-Key
+      description: The public API key identifying the app and its HS256 signing secret (required in api_key mode). In noauth mode it only labels the request. Proxy mode ignores it and reads the api_key claim of the token instead.
+      in: query
+      name: api_key
       type: apiKey
-    AppToken:
+    BearerAuth:
       bearerFormat: JWT
-      description: 'A token signed HS256 with the secret belonging to the API key. A socket sends it as the token query parameter. A token minted for an end user to hold names them in a user_id claim; one a backend mints for itself carries server: true instead, and is what every operation not marked x-client-accessible requires. The user_id claim is also what owns the sessions that end user opens, so a token is what stops one person reading another''s conversation. A backend, which names no user in its token, says which of its users it is acting for in X-Stream-User-Id instead; that header is unsigned and needs to be, since a caller holding the secret could mint a token for anyone. Beside it, X-Stream-User-Email says the email that user signs in with, which the router keeps, the latest one per user, for a connector that checks who consents (nessy). It is read from a server-side caller only: an end user''s device cannot set it.'
+      description: 'A JWT carrying `kind` (`server`, `authenticated`, `guest`, or `anonymous`), optional `user_id`, and (in proxy/noauth modes) `organization_id` and `app_id`. Signed HS256 in `api_key` and `proxy` modes, or unsigned (alg unset) in `noauth` mode. On WebSocket upgrades in `api_key` and `noauth` modes, pass `stream-auth.<jwt>` alongside `stream-agents.v1` in `Sec-WebSocket-Protocol`. In `proxy` mode, send the token in `Authorization: Bearer` on the upgrade too.'
       scheme: bearer
       type: http
-    AuthType:
-      description: 'Which kind of credential is presented: server for a process the customer runs, jwt for a request made on an end user''s behalf, which is what a caller that names neither is taken to be. A socket in proxy mode, with no proxy that declares kinds, may send jwt or anonymous as the stream-auth-type query parameter instead, but never server, so a browser socket cannot claim to be a backend. The header is the caller''s declaration and AppToken is the proof, so both have to say the same thing.'
-      in: header
-      name: Stream-Auth-Type
-      type: apiKey
-    CustomerId:
-      description: The customer, taken at face value. Read in noauth mode, where there is nothing else to go on, and in proxy mode, where something in front has already decided who the caller is. X-Stream-App-Id and X-Stream-Organization-Id say the same thing with the organization around it. It is ignored entirely in api_key mode, where the key decides and a header would only be a way around it.
-      in: header
-      name: X-Customer-Id
-      type: apiKey
-    ManageKey:
-      description: Stream staff's billing key, for price lists. Held by Stream's proxy, which adds it to a staff member's call, or by a self-hosted router's operator, and never by an app or a browser. A deployment without one serves no management operation.
-      in: header
-      name: X-Manage-Key
-      type: apiKey
-    OpsKey:
-      description: Stream staff's own key, for reviewing 10DLC use cases across apps. It is held by Stream's internal tools and never by an app or a browser.
-      in: header
-      name: X-Ops-Key
-      type: apiKey
+    ManageAuth:
+      bearerFormat: JWT
+      description: An HS256-signed Management API JWT signed with one of `ROUTER_AUTH_MANAGE_KEYS`, carrying `kid` in its header and `scope` (`manage` or `activity:read`), `actor_id`, `iat`, `exp` (lifetime at most 15 minutes), and optional `actor_name` in its payload. A deployment with no manage keys configured answers 400 `not_configured` on every management operation.
+      scheme: bearer
+      type: http
 info:
   description: |
-    Routes speech-to-text and text-to-speech traffic across providers and reports what it cost. Every path is scoped by modality, so the same provider serving two modalities is reported on separately. Who the caller is depends on ROUTER_AUTH_MODE: `api_key`, the default, wants an API key and a token signed with its secret; `proxy` believes the X-Stream- headers something in front of the router set; `noauth` reads a trusted X-Customer-Id header and takes every caller for that customer's own backend.
+    Routes speech-to-text and text-to-speech traffic across providers and reports what it cost. Every path is scoped by modality, so the same provider serving two modalities is reported on separately. Who the caller is depends on ROUTER_AUTH_MODE: `api_key`, the default, verifies an HS256-signed JWT against the secret belonging to the `api_key` query parameter; `proxy` verifies an HS256-signed JWT minted by the gateway using `ROUTER_AUTH_SIGNING_KEYS`; `noauth` (development only, requires `DEVELOPMENT=true`) parses an unsigned JWT with `alg` unset.
 
-    Every operation is server-side only unless it is marked `x-client-accessible`, and eight are: `createSession`, `querySessions`, `getSession`, `updateSession`, `stopSession`, `deleteSession`, the session events socket and `search`. Those are the whole of holding a conversation and looking something up, which is all an end user's device has any business doing. Everything else is refused with a 403 unless the caller is a process the customer runs, because a device holding a token its own backend minted may hold a conversation and may not rewrite the agent holding it. A server-side caller sends `Stream-Auth-Type: server` and a token carrying `server: true` and no `user_id` claim. Both are required, and the token is what proves it, since nothing signs the header.
-
-    The default is that way round because the cost of forgetting is asymmetric. An operation left unmarked is one nobody decided to open, and refusing it is a bug report; opening it silently is a breach.
+    Every operation is server-side only unless it is marked `x-client-accessible`. Everything else is refused with a 403 unless the caller's JWT carries `kind: server`, because a device holding an end-user token may hold a conversation and may not rewrite the agent holding it.
 
     An end user comes at one of three levels — anonymous, guest or authenticated — and an app may turn the first two away, in which case their requests are refused with a 403 whatever they ask for.
 
-    A session belongs to whoever opened it, and an end user reaches only their own. The session records the customer, the end user and which kind of caller that was, and one that does not match is told the session does not exist rather than that it may not have it. A caller presenting a verified token is a different owner from an anonymous one claiming the same name, so naming somebody else's user id gets an anonymous caller nowhere. The exception is a session a backend opened in a named user's name, which that user's own device reaches: a server-side caller may send X-Stream-User-Id to say who it is acting for, and is then held only to the daily quotas the customer set for that user, never to the router's default.
+    A session belongs to whoever opened it, and an end user reaches only their own. The session records the customer, the end user and which kind of caller that was, and one that does not match is told the session does not exist rather than that it may not have it. A caller presenting a verified token is a different owner from an anonymous one claiming the same name, so naming somebody else's user id gets an anonymous caller nowhere. The exception is a session a backend opened in a named user's name, which that user's own device reaches: a server-side JWT may carry `user_id` to say who it is acting for, and is then held only to the daily quotas the customer set for that user, never to the router's default.
 
-    An end user's device is capped at a number of model responses (a reply of a text or speech-to-speech model, or a search) and a number of tokens per UTC day, counted against both the `user_id` its token names and the address it came from, an IPv6 address by its /64. A caller with nothing left is answered 429 with a `Retry-After` naming the seconds until the limit resets; on a socket the same refusal arrives as an `error` frame, because the socket was already open when the day ran out. A server-side caller is held only to quotas the customer set: one naming a user counts toward that user's quota, and is refused only work that asks a model for something (a session, a turn, a run, a search, a socket), never a read. The router's default allowances, which count devices only, are ROUTER_RATE_LIMIT_MESSAGES_PER_DAY and ROUTER_RATE_LIMIT_TOKENS_PER_DAY, and a deployment with no Redis to count in caps nothing. In noauth mode the end user is named by `X-Stream-User-Id`, or by a `user_id` query parameter on a socket.
+    An end user's device is capped at a number of model responses (a reply of a text or speech-to-speech model, or a search) and a number of tokens per UTC day, counted against both the `user_id` its token names and the address it came from, an IPv6 address by its /64. A caller with nothing left is answered 429 with a `Retry-After` naming the seconds until the limit resets; on a socket the same refusal arrives as an `error` frame, because the socket was already open when the day ran out. A server-side caller is held only to quotas the customer set: one naming a user counts toward that user's quota, and is refused only work that asks a model for something (a session, a turn, a run, a search, a socket), never a read. The router's default allowances, which count devices only, are ROUTER_RATE_LIMIT_MESSAGES_PER_DAY and ROUTER_RATE_LIMIT_TOKENS_PER_DAY, and a deployment with no Redis to count in caps nothing.
   title: Model Router
   version: 0.2.0
 openapi: 3.0.3
@@ -15551,13 +15600,13 @@ paths:
         Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
       operationId: listConnections
       parameters:
-        - description: app lists the app's own; user lists those of the user the backend acts for, named by X-Stream-User-Id, or every user's when it names none. Omitted is app.
+        - description: app lists the app's own; user lists those of the user named in the backend JWT's user_id claim, or every user's when the claim is omitted. Omitted is app.
           explode: false
           in: query
           name: owner_type
           schema:
             $ref: '#/components/schemas/ConnectionOwnerType'
-            description: app lists the app's own; user lists those of the user the backend acts for, named by X-Stream-User-Id, or every user's when it names none. Omitted is app.
+            description: app lists the app's own; user lists those of the user named in the backend JWT's user_id claim, or every user's when the claim is omitted. Omitted is app.
         - description: Keeps one connector's.
           explode: false
           in: query
@@ -15613,7 +15662,7 @@ paths:
       summary: List connections
     post:
       description: |-
-        A pending connection to one account at a connector, made from the connector's newest revision. An app-owned connection is the app's, for any of its agents. A user-owned one is the user's the backend acts for: owner.user_id must be the user X-Stream-User-Id names. Credentials are added afterwards. A deployment with connectors off refuses every create.
+        A pending connection to one account at a connector, made from the connector's newest revision. An app-owned connection is the app's, for any of its agents. A user-owned one is the user's the backend acts for: owner.user_id must match the user_id claim in the backend's JWT. Credentials are added afterwards. A deployment with connectors off refuses every create.
 
         Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
       operationId: createConnection
@@ -15755,7 +15804,7 @@ paths:
   /v1/agents/connections/{id}/authorizations:
     post:
       description: |-
-        Starts the provider's consent for a connection: a consent for a pending one, a reconnect for one connected before. Open launch_url in a popup from a page of return_url's origin, or of the dashboard's when there is no return_url, and post it handoff_token when it says it is ready; the browser then goes to the provider and comes back to the router, which stores the grant and sends the browser to return_url, or else to the dashboard, with connection_id and status (connected, denied, failed or account_mismatch) added to its query. A native app whose return_url is its own scheme opens launch_url#handoff_token=<handoff_token> in its web authentication sheet instead, and the callback hands the sheet back to the app. The body is optional. A reconnect that comes back with another provider account keeps the old grant. A connector that checks its owner's email, such as nessy, ends a user-owned connection's first consent as account_mismatch, storing nothing, unless the provider account's email is the one the backend last sent for that user in X-Stream-User-Email. The consent runs on the connector's latest revision, and the connection reads that revision once the consent connects it. Who may start it is who may read the connection. Needs ROUTER_PUBLIC_URL, where the provider sends the browser back to.
+        Starts the provider's consent for a connection: a consent for a pending one, a reconnect for one connected before. Open launch_url in a popup from a page of return_url's origin, or of the dashboard's when there is no return_url, and post it handoff_token when it says it is ready; the browser then goes to the provider and comes back to the router, which stores the grant and sends the browser to return_url, or else to the dashboard, with connection_id and status (connected, denied, failed or account_mismatch) added to its query. A native app whose return_url is its own scheme opens launch_url#handoff_token=<handoff_token> in its web authentication sheet instead, and the callback hands the sheet back to the app. The body is optional. A reconnect that comes back with another provider account keeps the old grant. A connector that checks its owner's email, such as nessy, ends a user-owned connection's first consent as account_mismatch, storing nothing, unless the provider account's email matches the `email` sent in the authorization request (or recorded for that user). The consent runs on the connector's latest revision, and the connection reads that revision once the consent connects it. Who may start it is who may read the connection. Needs ROUTER_PUBLIC_URL, where the provider sends the browser back to.
 
         Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
       operationId: createAuthorization
@@ -15940,7 +15989,7 @@ paths:
   /v1/agents/connections/{id}/proxy/{path}:
     delete:
       description: |-
-        Forwards the request to the connector's api_base with path appended, and answers with the provider's answer as it came: status, headers and body. The request goes as it came, but for the router's own credentials and caller headers (Authorization, X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and query parameters (api_key, token, customer_id, user_id), which never reach the provider; the connection's own credential is added instead. On a 401 the credential is renewed and the request sent once more when the scheme can renew it. A provider's 429 and Retry-After come back as they are, and the connection's calls are then refused with a 429 here until that Retry-After passes. An app's direct calls to one connector are capped per minute (ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE, 60 by default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1 MiB. Point a provider's own SDK at this URL as its base URL, with a server-side token as its token and X-Api-Key and Stream-Auth-Type as extra headers. An app-owned connection is the app's backend's; a user-owned one is reached only by a backend acting for that user (X-Stream-User-Id). Each call that is sent leaves one proxy_call audit row.
+        Forwards the request to the connector's api_base with path appended, and answers with the provider's answer as it came: status, headers and body. The request goes as it came, but for the router's own credentials (Authorization, Sec-WebSocket-Protocol), the headers older routers read to name the caller (X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and the query parameters (api_key, token, customer_id, user_id), which never reach the provider; the connection's own credential is added instead. On a 401 the credential is renewed and the request sent once more when the scheme can renew it. A provider's 429 and Retry-After come back as they are, and the connection's calls are then refused with a 429 here until that Retry-After passes. An app's direct calls to one connector are capped per minute (ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE, 60 by default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1 MiB. Point a provider's own SDK at this URL as its base URL, with a server-side JWT in Authorization: Bearer <jwt> and your public key ID in ?api_key=<key_id>. An app-owned connection is the app's backend's; a user-owned one is reached only by a backend acting for that user (user_id claim in the JWT). Each call that is sent leaves one proxy_call audit row.
 
         Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
       operationId: proxyConnectionDelete
@@ -16008,7 +16057,7 @@ paths:
       summary: Call a connection's provider directly (DELETE)
     get:
       description: |-
-        Forwards the request to the connector's api_base with path appended, and answers with the provider's answer as it came: status, headers and body. The request goes as it came, but for the router's own credentials and caller headers (Authorization, X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and query parameters (api_key, token, customer_id, user_id), which never reach the provider; the connection's own credential is added instead. On a 401 the credential is renewed and the request sent once more when the scheme can renew it. A provider's 429 and Retry-After come back as they are, and the connection's calls are then refused with a 429 here until that Retry-After passes. An app's direct calls to one connector are capped per minute (ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE, 60 by default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1 MiB. Point a provider's own SDK at this URL as its base URL, with a server-side token as its token and X-Api-Key and Stream-Auth-Type as extra headers. An app-owned connection is the app's backend's; a user-owned one is reached only by a backend acting for that user (X-Stream-User-Id). Each call that is sent leaves one proxy_call audit row.
+        Forwards the request to the connector's api_base with path appended, and answers with the provider's answer as it came: status, headers and body. The request goes as it came, but for the router's own credentials (Authorization, Sec-WebSocket-Protocol), the headers older routers read to name the caller (X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and the query parameters (api_key, token, customer_id, user_id), which never reach the provider; the connection's own credential is added instead. On a 401 the credential is renewed and the request sent once more when the scheme can renew it. A provider's 429 and Retry-After come back as they are, and the connection's calls are then refused with a 429 here until that Retry-After passes. An app's direct calls to one connector are capped per minute (ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE, 60 by default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1 MiB. Point a provider's own SDK at this URL as its base URL, with a server-side JWT in Authorization: Bearer <jwt> and your public key ID in ?api_key=<key_id>. An app-owned connection is the app's backend's; a user-owned one is reached only by a backend acting for that user (user_id claim in the JWT). Each call that is sent leaves one proxy_call audit row.
 
         Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
       operationId: proxyConnectionGet
@@ -16076,7 +16125,7 @@ paths:
       summary: Call a connection's provider directly (GET)
     patch:
       description: |-
-        Forwards the request to the connector's api_base with path appended, and answers with the provider's answer as it came: status, headers and body. The request goes as it came, but for the router's own credentials and caller headers (Authorization, X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and query parameters (api_key, token, customer_id, user_id), which never reach the provider; the connection's own credential is added instead. On a 401 the credential is renewed and the request sent once more when the scheme can renew it. A provider's 429 and Retry-After come back as they are, and the connection's calls are then refused with a 429 here until that Retry-After passes. An app's direct calls to one connector are capped per minute (ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE, 60 by default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1 MiB. Point a provider's own SDK at this URL as its base URL, with a server-side token as its token and X-Api-Key and Stream-Auth-Type as extra headers. An app-owned connection is the app's backend's; a user-owned one is reached only by a backend acting for that user (X-Stream-User-Id). Each call that is sent leaves one proxy_call audit row.
+        Forwards the request to the connector's api_base with path appended, and answers with the provider's answer as it came: status, headers and body. The request goes as it came, but for the router's own credentials (Authorization, Sec-WebSocket-Protocol), the headers older routers read to name the caller (X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and the query parameters (api_key, token, customer_id, user_id), which never reach the provider; the connection's own credential is added instead. On a 401 the credential is renewed and the request sent once more when the scheme can renew it. A provider's 429 and Retry-After come back as they are, and the connection's calls are then refused with a 429 here until that Retry-After passes. An app's direct calls to one connector are capped per minute (ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE, 60 by default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1 MiB. Point a provider's own SDK at this URL as its base URL, with a server-side JWT in Authorization: Bearer <jwt> and your public key ID in ?api_key=<key_id>. An app-owned connection is the app's backend's; a user-owned one is reached only by a backend acting for that user (user_id claim in the JWT). Each call that is sent leaves one proxy_call audit row.
 
         Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
       operationId: proxyConnectionPatch
@@ -16152,7 +16201,7 @@ paths:
       summary: Call a connection's provider directly (PATCH)
     post:
       description: |-
-        Forwards the request to the connector's api_base with path appended, and answers with the provider's answer as it came: status, headers and body. The request goes as it came, but for the router's own credentials and caller headers (Authorization, X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and query parameters (api_key, token, customer_id, user_id), which never reach the provider; the connection's own credential is added instead. On a 401 the credential is renewed and the request sent once more when the scheme can renew it. A provider's 429 and Retry-After come back as they are, and the connection's calls are then refused with a 429 here until that Retry-After passes. An app's direct calls to one connector are capped per minute (ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE, 60 by default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1 MiB. Point a provider's own SDK at this URL as its base URL, with a server-side token as its token and X-Api-Key and Stream-Auth-Type as extra headers. An app-owned connection is the app's backend's; a user-owned one is reached only by a backend acting for that user (X-Stream-User-Id). Each call that is sent leaves one proxy_call audit row.
+        Forwards the request to the connector's api_base with path appended, and answers with the provider's answer as it came: status, headers and body. The request goes as it came, but for the router's own credentials (Authorization, Sec-WebSocket-Protocol), the headers older routers read to name the caller (X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and the query parameters (api_key, token, customer_id, user_id), which never reach the provider; the connection's own credential is added instead. On a 401 the credential is renewed and the request sent once more when the scheme can renew it. A provider's 429 and Retry-After come back as they are, and the connection's calls are then refused with a 429 here until that Retry-After passes. An app's direct calls to one connector are capped per minute (ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE, 60 by default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1 MiB. Point a provider's own SDK at this URL as its base URL, with a server-side JWT in Authorization: Bearer <jwt> and your public key ID in ?api_key=<key_id>. An app-owned connection is the app's backend's; a user-owned one is reached only by a backend acting for that user (user_id claim in the JWT). Each call that is sent leaves one proxy_call audit row.
 
         Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
       operationId: proxyConnectionPost
@@ -16228,7 +16277,7 @@ paths:
       summary: Call a connection's provider directly (POST)
     put:
       description: |-
-        Forwards the request to the connector's api_base with path appended, and answers with the provider's answer as it came: status, headers and body. The request goes as it came, but for the router's own credentials and caller headers (Authorization, X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and query parameters (api_key, token, customer_id, user_id), which never reach the provider; the connection's own credential is added instead. On a 401 the credential is renewed and the request sent once more when the scheme can renew it. A provider's 429 and Retry-After come back as they are, and the connection's calls are then refused with a 429 here until that Retry-After passes. An app's direct calls to one connector are capped per minute (ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE, 60 by default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1 MiB. Point a provider's own SDK at this URL as its base URL, with a server-side token as its token and X-Api-Key and Stream-Auth-Type as extra headers. An app-owned connection is the app's backend's; a user-owned one is reached only by a backend acting for that user (X-Stream-User-Id). Each call that is sent leaves one proxy_call audit row.
+        Forwards the request to the connector's api_base with path appended, and answers with the provider's answer as it came: status, headers and body. The request goes as it came, but for the router's own credentials (Authorization, Sec-WebSocket-Protocol), the headers older routers read to name the caller (X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and the query parameters (api_key, token, customer_id, user_id), which never reach the provider; the connection's own credential is added instead. On a 401 the credential is renewed and the request sent once more when the scheme can renew it. A provider's 429 and Retry-After come back as they are, and the connection's calls are then refused with a 429 here until that Retry-After passes. An app's direct calls to one connector are capped per minute (ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE, 60 by default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1 MiB. Point a provider's own SDK at this URL as its base URL, with a server-side JWT in Authorization: Bearer <jwt> and your public key ID in ?api_key=<key_id>. An app-owned connection is the app's backend's; a user-owned one is reached only by a backend acting for that user (user_id claim in the JWT). Each call that is sent leaves one proxy_call audit row.
 
         Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
       operationId: proxyConnectionPut
@@ -17564,7 +17613,7 @@ paths:
     post:
       description: |-
         Returns a user id and a Stream token with role guest, which is what the chat and video SDKs connect with, and a refresh_secret to come back with once it has expired. From the router's point of view a guest is an ordinary end user whose name is worth less: their sessions are their own and nobody else's, but a guest id is not evidence of who anybody is, so a guest cannot be handed another guest's conversations by naming their id. A token for an existing guest goes only to the app's backend, to the guest's own still-valid token, or to the refresh_secret the guest was last handed; any other caller naming an id is minted a new guest.
-        Call it from the app's backend, with the app's secret. Stream's hosted gateway refuses a caller with no token (Stream-Auth-Type: anonymous) with a 401, so a page cannot mint its own guest there: it asks its backend, which mints the guest and hands the page the token to connect with. A router reached without that gateway also takes the call from a page holding only the app's key, unless the app has turned anonymous callers off. An app that has turned guests off refuses it, and so does a suspended organization. One address may mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's backend is not counted.
+        Callers may invoke this endpoint authenticated (with a server or guest JWT) or unauthenticated with `?api_key=` (in api_key mode) or a proxy-signed `anonymous` JWT carrying `app_id` (behind a proxy). An app that has turned guests off refuses it, and so does a suspended organization. One address may mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's backend is not counted.
       operationId: createGuestUser
       requestBody:
         content:
@@ -18971,7 +19020,7 @@ paths:
       summary: Run an agent on one input and wait for its answer
   /v1/agents/scheduled-tasks:
     get:
-      description: 'Newest first, cursor-paged. A device lists its own user''s tasks, including the ones its backend made in its name. A backend naming a user with X-Stream-User-Id lists that user''s; a backend naming nobody lists every task of the customer, instructions included: a customer''s whole task list is support-visible, so put nothing in instructions a user must not have read back to them. Devices see instructions too, for the same reason.'
+      description: 'Newest first, cursor-paged. A device lists its own user''s tasks, including the ones its backend made in its name. A backend naming a user in its JWT user_id claim lists that user''s; a backend naming nobody lists every task of the customer, instructions included: a customer''s whole task list is support-visible, so put nothing in instructions a user must not have read back to them. Devices see instructions too, for the same reason.'
       operationId: listScheduledTasks
       parameters:
         - description: Up to 200. Omitted is 25.
@@ -19053,15 +19102,8 @@ paths:
       summary: The scheduled tasks of the user, or of the customer
       x-client-accessible: true
     post:
-      description: 'Server-side only. The task belongs to the user named with X-Stream-User-Id, and without one there is nobody for it to belong to, so the create is refused. The agent is named by agent or config_id, or taken from session_id''s own config, and the follow-up lands in that session''s conversation; without a session, the first occurrence opens one. An id the caller chooses may be sent again only to be told it is taken (409), the same answer session create gives. scheduling.enabled on the config is not required: that flag only offers the tools to the model. deliver_to says where an occurrence goes, in order, and quiet_hours holds one that comes due in them until they end.'
+      description: 'Server-side only. The task belongs to the user named in the backend JWT''s user_id claim, and without one there is nobody for it to belong to, so the create is refused. The agent is named by agent or config_id, or taken from session_id''s own config, and the follow-up lands in that session''s conversation; without a session, the first occurrence opens one. An id the caller chooses may be sent again only to be told it is taken (409), the same answer session create gives. scheduling.enabled on the config is not required: that flag only offers the tools to the model. deliver_to says where an occurrence goes, in order, and quiet_hours holds one that comes due in them until they end.'
       operationId: createScheduledTask
-      parameters:
-        - description: 'The user the task is for, named by the backend acting for them. Required: without a named user the create is refused.'
-          in: header
-          name: X-Stream-User-Id
-          schema:
-            description: 'The user the task is for, named by the backend acting for them. Required: without a named user the create is refused.'
-            type: string
       requestBody:
         content:
           application/json:
@@ -22760,7 +22802,7 @@ paths:
         Only the calling app's rows are here, and credentials are not: an API key secret, an OAuth access token and an OAuth refresh token stay with the deployment that holds them, so an imported plugin connection has to be authorized again. The audio behind a voice sample and a call recording lives in an object bucket rather than in this database; the rows naming those objects are here, and copying the bucket is yours to do.
         A router with shards cannot be the source of a move and answers 400 `not_configured`.
         An app runs one export at a time on a router, and an export ends after an hour, or when one line has taken a minute to write: an export with no cursor line is one to run again.
-        Server-side only, and refused entirely when the router runs with ROUTER_AUTH_MODE=noauth, where naming a customer is all it takes to be one.
+        Server-side only, and refused entirely when the router runs with ROUTER_AUTH_MODE=noauth, where an unsigned token that names an app is all it takes to be its backend.
       operationId: exportData
       responses:
         "200":
@@ -23006,12 +23048,402 @@ paths:
         "503":
           $ref: '#/components/responses/Unavailable'
       summary: Draw pictures from a prompt, and return them
+  /v1/manage/activity:
+    get:
+      description: |-
+        What every organization's apps did in each area of the API, from each client, on each UTC day from from to to, one item per organization, day, app, area and client, with how far each organization on the page got, read from the rows that name the organization; for apps that stayed in it, as getOrganizationActivity tells it. org_id and app_id narrow the items; with app_id, how far an organization got is still read from all its apps. Send from, to, org_id and app_id again with cursor for the next page. Rows are kept 400 days. A row of an app whose organization was not known when it was written names none and is left out. Today's counts keep rising until the UTC day ends: pull with to = yesterday.
+
+        These definitions are the router's; count a dashboard by them:
+
+        - Tried: at least one request answered in agent_setup or a later step, a step in steps other than dashboard_reads. dashboard_reads alone is the dashboard's own pages, a GET of a route in a step area, a search of the sessions or the audit log, and edits of policies, settings and spend limits, from any client.
+        - API calls: answered requests, requests less refused, of every area but dashboard_reads, hooks_in and webhooks_out. dashboard_reads is left out: it holds the pages, reads and edits above, from any client. hooks_in and webhooks_out are vendors' hooks and the router's own deliveries. The client of an item tells the dashboard's requests from the SDK's, the CLI's and the API's: filter dashboard_reads by client dashboard for the dashboard's own. Client router is work the router did for the app on its own, such as a scheduled task's run, a campaign's call or a simulation run.
+        - Production: funded true on the organization, and conversations answered, an item of conversations with requests above refused, on 5 of the last 7 UTC days. The 5 of 7 is a judgement, not a measurement.
+        - Churned: was in production, then had no request answered in conversations or model_api for 30 days.
+
+        Stream staff only: requires a management JWT with scope `manage` or `activity:read`.
+      operationId: listActivity
+      parameters:
+        - description: The first UTC day read, YYYY-MM-DD.
+          explode: false
+          in: query
+          name: from
+          required: true
+          schema:
+            description: The first UTC day read, YYYY-MM-DD.
+            format: date
+            type: string
+        - description: The last UTC day read, YYYY-MM-DD, included. At most 400 days from from on, both included, and not before it.
+          explode: false
+          in: query
+          name: to
+          required: true
+          schema:
+            description: The last UTC day read, YYYY-MM-DD, included. At most 400 days from from on, both included, and not before it.
+            format: date
+            type: string
+        - description: Narrow to the rows that name this organization. Empty is no filter. One with no row is an empty page.
+          explode: false
+          in: query
+          name: org_id
+          schema:
+            description: Narrow to the rows that name this organization. Empty is no filter. One with no row is an empty page.
+            type: string
+        - description: Narrow to this app's rows. Empty is no filter. One with no row is an empty page.
+          explode: false
+          in: query
+          name: app_id
+          schema:
+            description: Narrow to this app's rows. Empty is no filter. One with no row is an empty page.
+            type: string
+        - description: Up to 1000. Omitted is 500.
+          explode: false
+          in: query
+          name: limit
+          schema:
+            description: Up to 1000. Omitted is 500.
+            format: int64
+            maximum: 1000
+            minimum: 1
+            type: integer
+        - description: The next_cursor of the previous page, sent with the same from, to, org_id and app_id. A cursor sent with others is refused.
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: The next_cursor of the previous page, sent with the same from, to, org_id and app_id. A cursor sent with others is refused.
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActivityPage'
+          description: A page of every organization's activity
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "500":
+          $ref: '#/components/responses/InternalError'
+      security:
+        - ManageAuth:
+            - manage
+        - ManageAuth:
+            - activity:read
+      summary: List every organization's Agents activity by day
+      tags:
+        - Staff
+  /v1/manage/apps/{app_id}:
+    put:
+      description: |-
+        Upserts an app's organization ownership and name in the router's store.
+
+        Stream staff only: requires a management JWT with scope `manage`.
+      operationId: upsertApp
+      parameters:
+        - description: The app identifier.
+          in: path
+          name: app_id
+          required: true
+          schema:
+            description: The app identifier.
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpsertAppRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ManagedApp'
+          description: The app
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "500":
+          $ref: '#/components/responses/InternalError'
+      security:
+        - ManageAuth:
+            - manage
+      summary: Create or update an app
+      tags:
+        - Staff
+  /v1/manage/apps/{app_id}/connectors/{id}/provider-app:
+    delete:
+      description: |-
+        Removes the record setOperatorProviderApp made. The app itself is Stream's and stays.
+
+        Stream staff only: requires a management JWT with scope `manage`.
+      operationId: deleteOperatorProviderApp
+      parameters:
+        - description: The customer app that will use Stream's registered provider app for this connector.
+          in: path
+          name: app_id
+          required: true
+          schema:
+            description: The customer app that will use Stream's registered provider app for this connector.
+            type: string
+        - description: The built-in connector, such as slack.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: The built-in connector, such as slack.
+            type: string
+      responses:
+        "204":
+          description: The record is removed
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Conflict
+        "500":
+          $ref: '#/components/responses/InternalError'
+      security:
+        - ManageAuth:
+            - manage
+      summary: Stop Stream's own app being a customer's provider app
+      tags:
+        - Staff
+    put:
+      description: |-
+        Records this deployment's own app for a built-in connector, as its environment holds it (<client.env>_MCP_APP_ID, _MCP_CLIENT_ID, _MCP_CLIENT_SECRET and _MCP_SIGNING_SECRET), as the customer's provider app, so its events reach that customer. One customer per app: another customer's record of it is a conflict.
+
+        Stream staff only: requires a management JWT with scope `manage`.
+      operationId: setOperatorProviderApp
+      parameters:
+        - description: The customer app that will use Stream's registered provider app for this connector.
+          in: path
+          name: app_id
+          required: true
+          schema:
+            description: The customer app that will use Stream's registered provider app for this connector.
+            type: string
+        - description: The built-in connector, such as slack.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: The built-in connector, such as slack.
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConnectorProviderApp'
+          description: The record was replaced
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConnectorProviderApp'
+          description: The record was stored
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Conflict
+        "500":
+          $ref: '#/components/responses/InternalError'
+      security:
+        - ManageAuth:
+            - manage
+      summary: Make Stream's own app a customer's provider app
+      tags:
+        - Staff
+  /v1/manage/apps/{app_id}/telephony-suspension:
+    delete:
+      description: |-
+        Lets the app use the phone again. Its paused campaigns stay paused until the app starts them.
+
+        Stream staff only: requires a management JWT with scope `manage`.
+      operationId: liftTelephonySuspension
+      parameters:
+        - description: The app.
+          in: path
+          name: app_id
+          required: true
+          schema:
+            description: The app.
+            type: string
+      responses:
+        "204":
+          description: The suspension is lifted
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "500":
+          $ref: '#/components/responses/InternalError'
+      security:
+        - ManageAuth:
+            - manage
+      summary: Lift an app's telephony suspension
+      tags:
+        - Staff
+    get:
+      description: |-
+        The suspension an app is under, or 404 when it is not suspended.
+
+        Stream staff only: requires a management JWT with scope `manage`.
+      operationId: getTelephonySuspension
+      parameters:
+        - description: The app.
+          in: path
+          name: app_id
+          required: true
+          schema:
+            description: The app.
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TelephonySuspension'
+          description: The suspension
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "500":
+          $ref: '#/components/responses/InternalError'
+      security:
+        - ManageAuth:
+            - manage
+      summary: Get why an app's telephony is suspended
+      tags:
+        - Staff
+    put:
+      description: |-
+        Stops an app using the phone, for abuse or fraud. While it is suspended the app buys no numbers, places no calls or transfers, answers no incoming call and starts no campaign, and its running campaigns pause at their next call. Calls already in progress are left alone. Suspending an app already suspended replaces the reason.
+
+        Stream staff only: requires a management JWT with scope `manage`.
+      operationId: suspendTelephony
+      parameters:
+        - description: The app.
+          in: path
+          name: app_id
+          required: true
+          schema:
+            description: The app.
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SuspendTelephonyRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TelephonySuspension'
+          description: The suspension
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "500":
+          $ref: '#/components/responses/InternalError'
+      security:
+        - ManageAuth:
+            - manage
+      summary: Suspend an app's telephony
+      tags:
+        - Staff
+  /v1/manage/organizations/{organization_id}:
+    put:
+      description: |-
+        Upserts an organization's name and billing tier in the router's store and invalidates cached tier policy.
+
+        Stream staff only: requires a management JWT with scope `manage`.
+      operationId: upsertOrganization
+      parameters:
+        - description: The organization identifier.
+          in: path
+          name: organization_id
+          required: true
+          schema:
+            description: The organization identifier.
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpsertOrganizationRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ManagedOrganization'
+          description: The organization
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "500":
+          $ref: '#/components/responses/InternalError'
+      security:
+        - ManageAuth:
+            - manage
+      summary: Create or update an organization
+      tags:
+        - Staff
   /v1/manage/organizations/{organization_id}/policies/{scope}/{id}:
     get:
       description: |-
         An organization's, an app's or one end user's policy, as the customer's own read answers it.
 
-        Stream staff only, for support: it needs the manage key, and a write is audited with source manage. An app or a user of an app that is not the organization's answers 404, as does an organization id that is not the one in the path.
+        Stream staff only, for support: requires a management JWT with scope `manage`, and a write is audited with source manage. An app or a user of an app that is not the organization's answers 404, as does an organization id that is not the one in the path.
       operationId: getCustomerPolicy
       parameters:
         - in: path
@@ -23042,12 +23474,15 @@ paths:
           $ref: '#/components/responses/BadRequest'
         "401":
           $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
         "404":
           $ref: '#/components/responses/NotFound'
         "500":
           $ref: '#/components/responses/InternalError'
       security:
-        - ManageKey: []
+        - ManageAuth:
+            - manage
       summary: Read a customer's policy
       tags:
         - Staff
@@ -23055,7 +23490,7 @@ paths:
       description: |-
         Held to the customer's own rules: a user's policy holds a quota only, a budget is a 400 budget_moved (spend limits are /v1/manage/spend/limits), and an organization's require_own_stream_app is not changed here. The customer can change what staff wrote. An app's or a user's change is audited under the app, so the app's own queryAudit lists it; an organization's is audited under the organization id, which no app's queryAudit lists, so only the management audit shows it.
 
-        Stream staff only, for support: it needs the manage key, and a write is audited with source manage. An app or a user of an app that is not the organization's answers 404, as does an organization id that is not the one in the path.
+        Stream staff only, for support: requires a management JWT with scope `manage`, and a write is audited with source manage. An app or a user of an app that is not the organization's answers 404, as does an organization id that is not the one in the path.
       operationId: updateCustomerPolicy
       parameters:
         - in: path
@@ -23092,13 +23527,65 @@ paths:
           $ref: '#/components/responses/BadRequest'
         "401":
           $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
         "404":
           $ref: '#/components/responses/NotFound'
         "500":
           $ref: '#/components/responses/InternalError'
       security:
-        - ManageKey: []
+        - ManageAuth:
+            - manage
       summary: Replace a customer's policy
+      tags:
+        - Staff
+  /v1/manage/orgs/{org_id}/activity:
+    get:
+      description: |-
+        Whether an organization tried Agents, how far it got and how much it used: what its apps did in each area of the API, from each client, and what their work came to by modality, summed over every shard the shards setting lists, which the answer names, with the sessions they opened, how those ended and how long their turns took. An organization with nothing recorded is answered with empty lists and furthest_step none. Every area and client is one item, so the lists are short and have no cursor. Areas, first_seen, last_seen, furthest_step and steps come from counts kept since they were first recorded, while meters come from every request, so an organization whose use is older than the counts can read furthest_step none with meters that show use. steps lists every step reached, not only the furthest, with the UTC day each was first answered: an organization that only texts reaches conversations and never voice_video.
+
+        Stream staff only: requires a management JWT with scope `manage` or `activity:read`.
+      operationId: getOrganizationActivity
+      parameters:
+        - description: The organization.
+          in: path
+          name: org_id
+          required: true
+          schema:
+            description: The organization.
+            maxLength: 255
+            type: string
+        - description: Read from this on, at most 90 days ago. Omitted is 30 days ago.
+          explode: false
+          in: query
+          name: since
+          schema:
+            description: Read from this on, at most 90 days ago. Omitted is 30 days ago.
+            format: date-time
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrganizationActivity'
+          description: The organization's activity
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "500":
+          $ref: '#/components/responses/InternalError'
+      security:
+        - ManageAuth:
+            - manage
+        - ManageAuth:
+            - activity:read
+      summary: Get an organization's Agents activity
       tags:
         - Staff
   /v1/manage/price-lists/active:
@@ -23106,7 +23593,7 @@ paths:
       description: |-
         Every entry in force at `at` (default now): its item, `region` and `byok`, its SKU, which every row it prices records, the vendor's cost (`rates`, `tiers`) kept for reference, the price customers are charged (`prices`, `price_tiers`), and the change that wrote it, which is the `price_version` of every row it prices. `unpriced` names the routed items whose work is billable and that no entry prices, and `upcoming` the entries of the changes scheduled after `at`.
 
-        Stream staff only: it needs the manage key, and names its actor in `X-Stream-Actor-Id`. On a deployment with no database it answers 400 `not_configured`.
+        Stream staff only: it needs a management JWT with the `manage` scope, which names its actor in the `actor_id` claim. On a deployment with no database it answers 400 `not_configured`.
       operationId: getActivePriceList
       parameters:
         - description: The moment to read the list at, RFC 3339. Omitted is now.
@@ -23133,7 +23620,8 @@ paths:
         "500":
           $ref: '#/components/responses/InternalError'
       security:
-        - ManageKey: []
+        - ManageAuth:
+            - manage
       summary: Read the price list in force
       tags:
         - Staff
@@ -23142,7 +23630,7 @@ paths:
       description: |-
         Every write to the price list, newest first: the first load, each release's new items, and every change made through this API, cancelled ones included.
 
-        Stream staff only: it needs the manage key, and names its actor in `X-Stream-Actor-Id`. On a deployment with no database it answers 400 `not_configured`.
+        Stream staff only: it needs a management JWT with the `manage` scope, which names its actor in the `actor_id` claim. On a deployment with no database it answers 400 `not_configured`.
       operationId: listPriceChanges
       parameters:
         - description: Only changes of this kind. Omitted is every kind.
@@ -23185,7 +23673,8 @@ paths:
         "500":
           $ref: '#/components/responses/InternalError'
       security:
-        - ManageKey: []
+        - ManageAuth:
+            - manage
       summary: List the price changes
       tags:
         - Staff
@@ -23201,7 +23690,7 @@ paths:
 
         It is made once per `Idempotency-Key` (required, 1 to 255 characters): the same key and body again answer 200 with the change already written and write nothing; the same key with another body is a 409 `idempotency_key_reused`. A retry sends the same body: the same entries in the same order, since entries listed in another order are another body.
 
-        Stream staff only: it needs the manage key, and names its actor in `X-Stream-Actor-Id`. On a deployment with no database it answers 400 `not_configured`.
+        Stream staff only: it needs a management JWT with the `manage` scope, which names its actor in the `actor_id` claim. On a deployment with no database it answers 400 `not_configured`.
       operationId: createPriceChange
       parameters:
         - description: 'Required: 1 to 255 characters. The change is written once under it.'
@@ -23246,7 +23735,8 @@ paths:
         "503":
           $ref: '#/components/responses/Unavailable'
       security:
-        - ManageKey: []
+        - ManageAuth:
+            - manage
       summary: Change the price list
       tags:
         - Staff
@@ -23255,7 +23745,7 @@ paths:
       description: |-
         The change and its entries. A name that no change has is a 404 `not_found`.
 
-        Stream staff only: it needs the manage key, and names its actor in `X-Stream-Actor-Id`. On a deployment with no database it answers 400 `not_configured`.
+        Stream staff only: it needs a management JWT with the `manage` scope, which names its actor in the `actor_id` claim. On a deployment with no database it answers 400 `not_configured`.
       operationId: getPriceChange
       parameters:
         - description: The change's name.
@@ -23281,7 +23771,8 @@ paths:
         "500":
           $ref: '#/components/responses/InternalError'
       security:
-        - ManageKey: []
+        - ManageAuth:
+            - manage
       summary: Read a price change
       tags:
         - Staff
@@ -23290,7 +23781,7 @@ paths:
       description: |-
         Calls off a change made through this API that is not yet in force, with an audit row, and every router stops scheduling it as `createPriceChange` says. A change in force, or one a router's start loaded, is a 409 `price_change_in_force`: write a new change instead. A change already cancelled is answered as it stands, with who cancelled it and why, and nothing is written, so a cancel sent again changes nothing. `Idempotency-Key` is optional and stores nothing. A cancel that waits more than 5 seconds for another write is a 503 `price_list_busy`.
 
-        Stream staff only: it needs the manage key, and names its actor in `X-Stream-Actor-Id`. On a deployment with no database it answers 400 `not_configured`.
+        Stream staff only: it needs a management JWT with the `manage` scope, which names its actor in the `actor_id` claim. On a deployment with no database it answers 400 `not_configured`.
       operationId: cancelPriceChange
       parameters:
         - description: The change's name.
@@ -23336,7 +23827,8 @@ paths:
         "503":
           $ref: '#/components/responses/Unavailable'
       security:
-        - ManageKey: []
+        - ManageAuth:
+            - manage
       summary: Cancel a scheduled price change
       tags:
         - Staff
@@ -23345,7 +23837,7 @@ paths:
       description: |-
         What `createPriceChange` would do with the same body, writing nothing: for every item it moves, its SKU, vendor cost and price before and after, the factor each price moves by, and whether it becomes unpriced. `confirmation_required` is true, naming the items, when a price, its `increment` or `minimum`, moves by a factor of 2 or more either way (to or from 0 included), a long-prompt price tier is added or dropped, or a routed model that is not local would become unpriced; the vendor's cost moving asks for none. A body whose entries do not make a price list is a 400 `invalid_price`, one whose prices are not in the shape of their cost a 400 `price_meters_mismatch` or `price_tiers_mismatch`, and one whose SKUs are refused a 400 `sku_in_use` or `sku_changed`, as `createPriceChange` says; a preview never answers 409.
 
-        Stream staff only: it needs the manage key, and names its actor in `X-Stream-Actor-Id`. On a deployment with no database it answers 400 `not_configured`.
+        Stream staff only: it needs a management JWT with the `manage` scope, which names its actor in the `actor_id` claim. On a deployment with no database it answers 400 `not_configured`.
       operationId: previewPriceChange
       requestBody:
         content:
@@ -23369,7 +23861,8 @@ paths:
         "500":
           $ref: '#/components/responses/InternalError'
       security:
-        - ManageKey: []
+        - ManageAuth:
+            - manage
       summary: Preview a price change
       tags:
         - Staff
@@ -23378,7 +23871,7 @@ paths:
       description: |-
         Every limit of the organization named, or any organization's by id, by id, with what each can spend once its parents are counted.
 
-        Stream staff only, for support: it needs the manage key, and is audited with source manage. A limit staff write is the customer's like any other, and the customer can change it.
+        Stream staff only, for support: requires a management JWT with scope `manage`, and is audited with source manage. A limit staff write is the customer's like any other, and the customer can change it.
       operationId: manageListLimits
       parameters:
         - description: Only limits on this subject. team lists the teams' limits, category every other category's.
@@ -23466,7 +23959,8 @@ paths:
         "500":
           $ref: '#/components/responses/InternalError'
       security:
-        - ManageKey: []
+        - ManageAuth:
+            - manage
       summary: List the organization's spend limits
       tags:
         - Staff
@@ -23474,7 +23968,7 @@ paths:
       description: |-
         A limit on one subject, at one level, over one interval; a subject has one per level and interval, so a second answers 409 limit_exists naming the first. A limit above the limit, in the same interval, of a subject that contains it (the organization contains its apps and categories; an app its keys, users and categories; an organization's category the same category in each app) answers 400 limit_above_parent naming that parent. Lowering a parent below a child is allowed, and the child's effective_limit_micros shows it. A category starting team: answers 400 use_team.
 
-        Stream staff only, for support: it needs the manage key, and is audited with source manage. A limit staff write is the customer's like any other, and the customer can change it.
+        Stream staff only, for support: requires a management JWT with scope `manage`, and is audited with source manage. A limit staff write is the customer's like any other, and the customer can change it.
       operationId: manageCreateLimit
       requestBody:
         content:
@@ -23489,21 +23983,10 @@ paths:
               schema:
                 $ref: '#/components/schemas/Limit'
           description: The limit was created
-          headers:
-            X-Stream-Balance-Micros:
-              $ref: '#/components/headers/X-Stream-Balance-Micros'
-            X-Stream-Balance-Warning:
-              $ref: '#/components/headers/X-Stream-Balance-Warning'
-            X-Stream-Cost-Estimated:
-              $ref: '#/components/headers/X-Stream-Cost-Estimated'
-            X-Stream-Cost-Micros:
-              $ref: '#/components/headers/X-Stream-Cost-Micros'
         "400":
           $ref: '#/components/responses/BadRequest'
         "401":
           $ref: '#/components/responses/Unauthorized'
-        "402":
-          $ref: '#/components/responses/PaymentRequired'
         "403":
           $ref: '#/components/responses/Forbidden'
         "404":
@@ -23516,10 +23999,9 @@ paths:
           description: Conflict
         "500":
           $ref: '#/components/responses/InternalError'
-        "503":
-          $ref: '#/components/responses/Unavailable'
       security:
-        - ManageKey: []
+        - ManageAuth:
+            - manage
       summary: Create a spend limit
       tags:
         - Staff
@@ -23528,7 +24010,7 @@ paths:
       description: |-
         The subject is no longer held to it; a default at a level above takes over where there is one.
 
-        Stream staff only, for support: it needs the manage key, and is audited with source manage. A limit staff write is the customer's like any other, and the customer can change it.
+        Stream staff only, for support: requires a management JWT with scope `manage`, and is audited with source manage. A limit staff write is the customer's like any other, and the customer can change it.
       operationId: manageDeleteLimit
       parameters:
         - in: path
@@ -23540,31 +24022,19 @@ paths:
       responses:
         "204":
           description: The limit was deleted
-          headers:
-            X-Stream-Balance-Micros:
-              $ref: '#/components/headers/X-Stream-Balance-Micros'
-            X-Stream-Balance-Warning:
-              $ref: '#/components/headers/X-Stream-Balance-Warning'
-            X-Stream-Cost-Estimated:
-              $ref: '#/components/headers/X-Stream-Cost-Estimated'
-            X-Stream-Cost-Micros:
-              $ref: '#/components/headers/X-Stream-Cost-Micros'
         "400":
           $ref: '#/components/responses/BadRequest'
         "401":
           $ref: '#/components/responses/Unauthorized'
-        "402":
-          $ref: '#/components/responses/PaymentRequired'
         "403":
           $ref: '#/components/responses/Forbidden'
         "404":
           $ref: '#/components/responses/NotFound'
         "500":
           $ref: '#/components/responses/InternalError'
-        "503":
-          $ref: '#/components/responses/Unavailable'
       security:
-        - ManageKey: []
+        - ManageAuth:
+            - manage
       summary: Delete a spend limit
       tags:
         - Staff
@@ -23572,7 +24042,7 @@ paths:
       description: |-
         One limit of the organization named, or any organization's by id.
 
-        Stream staff only, for support: it needs the manage key, and is audited with source manage. A limit staff write is the customer's like any other, and the customer can change it.
+        Stream staff only, for support: requires a management JWT with scope `manage`, and is audited with source manage. A limit staff write is the customer's like any other, and the customer can change it.
       operationId: manageGetLimit
       parameters:
         - in: path
@@ -23599,7 +24069,8 @@ paths:
         "500":
           $ref: '#/components/responses/InternalError'
       security:
-        - ManageKey: []
+        - ManageAuth:
+            - manage
       summary: Read a spend limit
       tags:
         - Staff
@@ -23607,7 +24078,7 @@ paths:
       description: |-
         Only the amount and the note change. A higher amount is held to the parents' as a new limit is (400 limit_above_parent). The router that wrote it holds to it at once, every other within 5 s.
 
-        Stream staff only, for support: it needs the manage key, and is audited with source manage. A limit staff write is the customer's like any other, and the customer can change it.
+        Stream staff only, for support: requires a management JWT with scope `manage`, and is audited with source manage. A limit staff write is the customer's like any other, and the customer can change it.
       operationId: manageUpdateLimit
       parameters:
         - in: path
@@ -23640,7 +24111,8 @@ paths:
         "500":
           $ref: '#/components/responses/InternalError'
       security:
-        - ManageKey: []
+        - ManageAuth:
+            - manage
       summary: Change a spend limit's amount or note
       tags:
         - Staff
@@ -23649,7 +24121,7 @@ paths:
       description: |-
         Newest first, revoked, expired and used ones included, each with what it paid for and what it has left.
 
-        Stream staff only, for support: it needs the manage key, and is audited with source manage. A grant staff make is the customer's like any other.
+        Stream staff only, for support: requires a management JWT with scope `manage`, and is audited with source manage. A grant staff make is the customer's like any other.
       operationId: manageListLimitGrants
       parameters:
         - explode: false
@@ -23732,7 +24204,8 @@ paths:
         "500":
           $ref: '#/components/responses/InternalError'
       security:
-        - ManageKey: []
+        - ManageAuth:
+            - manage
       summary: List the organization's grants
       tags:
         - Staff
@@ -23742,7 +24215,7 @@ paths:
 
         If the subject has no limit, the router answers 409 no_limit. expires_at must be in the future and at most 366 days away (400 invalid_expiry). An organization has at most 20 live grants (409 too_many_grants). A grant that has no amount left does not count. The router that made the grant uses it immediately. The other routers use it within 5 s.
 
-        Stream staff only, for support: it needs the manage key, and is audited with source manage. A grant staff make is the customer's like any other.
+        Stream staff only, for support: requires a management JWT with scope `manage`, and is audited with source manage. A grant staff make is the customer's like any other.
       operationId: manageCreateLimitGrant
       requestBody:
         content:
@@ -23757,21 +24230,10 @@ paths:
               schema:
                 $ref: '#/components/schemas/LimitGrant'
           description: The grant was made
-          headers:
-            X-Stream-Balance-Micros:
-              $ref: '#/components/headers/X-Stream-Balance-Micros'
-            X-Stream-Balance-Warning:
-              $ref: '#/components/headers/X-Stream-Balance-Warning'
-            X-Stream-Cost-Estimated:
-              $ref: '#/components/headers/X-Stream-Cost-Estimated'
-            X-Stream-Cost-Micros:
-              $ref: '#/components/headers/X-Stream-Cost-Micros'
         "400":
           $ref: '#/components/responses/BadRequest'
         "401":
           $ref: '#/components/responses/Unauthorized'
-        "402":
-          $ref: '#/components/responses/PaymentRequired'
         "403":
           $ref: '#/components/responses/Forbidden'
         "404":
@@ -23784,10 +24246,9 @@ paths:
           description: Conflict
         "500":
           $ref: '#/components/responses/InternalError'
-        "503":
-          $ref: '#/components/responses/Unavailable'
       security:
-        - ManageKey: []
+        - ManageAuth:
+            - manage
       summary: Grant a subject a one-time amount past its limits
       tags:
         - Staff
@@ -23796,7 +24257,7 @@ paths:
       description: |-
         The next admission no longer draws on it; work already admitted finishes and still counts. The grant and what it paid for stay. Revoking it again changes nothing; unrevoke makes it live again.
 
-        Stream staff only, for support: it needs the manage key, and is audited with source manage. A grant staff make is the customer's like any other.
+        Stream staff only, for support: requires a management JWT with scope `manage`, and is audited with source manage. A grant staff make is the customer's like any other.
       operationId: manageRevokeLimitGrant
       parameters:
         - in: path
@@ -23829,7 +24290,8 @@ paths:
         "500":
           $ref: '#/components/responses/InternalError'
       security:
-        - ManageKey: []
+        - ManageAuth:
+            - manage
       summary: Revoke a grant
       tags:
         - Staff
@@ -23838,7 +24300,7 @@ paths:
       description: |-
         Makes a revoked grant live again: the next admission draws on it once a limit of its subject is spent, until it is used up, expires or is revoked again. The work admitted while it was revoked is not drawn from it. Unrevoking one that is not revoked changes nothing. An expired grant cannot be unrevoked (400 invalid_expiry), and an organization has at most 20 live grants (409 too_many_grants), a used-up one not counted. The router that unrevoked it draws on it at once, the others within 5 s.
 
-        Stream staff only, for support: it needs the manage key, and is audited with source manage. A grant staff make is the customer's like any other.
+        Stream staff only, for support: requires a management JWT with scope `manage`, and is audited with source manage. A grant staff make is the customer's like any other.
       operationId: manageUnrevokeLimitGrant
       parameters:
         - in: path
@@ -23877,7 +24339,8 @@ paths:
         "500":
           $ref: '#/components/responses/InternalError'
       security:
-        - ManageKey: []
+        - ManageAuth:
+            - manage
       summary: Unrevoke a grant
       tags:
         - Staff
@@ -23886,7 +24349,7 @@ paths:
       description: |-
         Each subject's current window in every interval: what it spent, the limit in force with its effective amount, its baseline since a reset and its room, and for the organization the operator's spend hard limit, which is what admission refuses first, the same on every subject. Up to 100 subjects of one kind, answered in the order asked: repeat the subject's own id (app_id for an app, api_key_id for a key, user_id, team or category), and send app_id once for subjects within one app or once per subject, so every list has one value or one per subject. One subject answers a list of one. Spend is read from the usage records, so it is what admission counts within a few seconds.
 
-        Stream staff only, for support: it needs the manage key, and is audited with source manage. A limit staff write is the customer's like any other, and the customer can change it.
+        Stream staff only, for support: requires a management JWT with scope `manage`, and is audited with source manage. A limit staff write is the customer's like any other, and the customer can change it.
       operationId: manageGetLimitUsage
       parameters:
         - explode: false
@@ -23976,7 +24439,8 @@ paths:
         "500":
           $ref: '#/components/responses/InternalError'
       security:
-        - ManageKey: []
+        - ManageAuth:
+            - manage
       summary: Read what subjects spent against their limits
       tags:
         - Staff
@@ -23985,7 +24449,7 @@ paths:
       description: |-
         From now until each window ends, the limits of the subject count only the spend after the reset. The reset does not change the usage records, the credit or the spend hard limit of the operator. Usage and invoices still show all the spend. Work that occurs just before the reset can get to the usage records after it. That work counts after the reset, so the router can refuse some seconds of spend in progress. If the subject has no limit, the router answers 409 no_limit.
 
-        Stream staff only, for support: it needs the manage key, and is audited with source manage. A limit staff write is the customer's like any other, and the customer can change it.
+        Stream staff only, for support: requires a management JWT with scope `manage`, and is audited with source manage. A limit staff write is the customer's like any other, and the customer can change it.
       operationId: manageResetLimitUsage
       requestBody:
         content:
@@ -24017,18 +24481,53 @@ paths:
         "500":
           $ref: '#/components/responses/InternalError'
       security:
-        - ManageKey: []
+        - ManageAuth:
+            - manage
       summary: Reset a subject's spend for its limits
+      tags:
+        - Staff
+  /v1/manage/stats/rollup:
+    post:
+      description: |-
+        Covers every modality and customer in the window, widened to whole buckets. Idempotent: re-running it over the same window recomputes those buckets, so a missed run is fixed by running it again.
+
+        Stream staff only: requires a management JWT with scope `manage`.
+      operationId: runRollup
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RollupRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RollupResult'
+          description: The rollup completed
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "500":
+          $ref: '#/components/responses/InternalError'
+      security:
+        - ManageAuth:
+            - manage
+      summary: Aggregate request rows into a rollup table
       tags:
         - Staff
   /v1/manage/status:
     get:
       description: |-
-        Returns the actor of the call, as given in `X-Stream-Actor-Id` and `X-Stream-Actor-Name`. The operation changes nothing. A deployment, or its proxy, uses this operation to check that the manage key and the actor get to the router.
+        Answers who the call is from, as verified from the management JWT's claims, and changes nothing. On a deployment with no manage keys configured, every management operation answers 400 `not_configured`.
 
-        Each management call names its actor in `X-Stream-Actor-Id`. The value has 1 to 256 characters of UTF-8 and no control character. If the value does not follow these rules, the router refuses the call with a 400. `X-Stream-Actor-Name` is optional. Send a name that is not printable ASCII, or that has a `%`, percent-encoded as UTF-8. On a deployment with no manage key, each management operation answers 400 `not_configured`.
-
-        Stream staff only: it needs the manage key.
+        Stream staff only: requires a management JWT with scope `manage`.
       operationId: getManageStatus
       responses:
         "200":
@@ -24041,10 +24540,13 @@ paths:
           $ref: '#/components/responses/BadRequest'
         "401":
           $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
         "500":
           $ref: '#/components/responses/InternalError'
       security:
-        - ManageKey: []
+        - ManageAuth:
+            - manage
       summary: Check a management call gets through
       tags:
         - Staff
@@ -24053,7 +24555,7 @@ paths:
       description: |-
         Every team a spend limit names or this month's work carried, by name, with the apps that carried it this month, what it spent in each current window and its limits, each with what it can spend once its parents are counted. A team has no members: a user's token names its team. With app_id, only what happened within that app. Spend is the usage service's, or with none the request rows summed. The organization is the one named.
 
-        Stream staff only, for support: it needs the manage key.
+        Stream staff only, for support: requires a management JWT with scope `manage`.
       operationId: manageListTeams
       parameters:
         - description: 'Only what happened within this app: each team''s spend and limits there, and only the teams it saw.'
@@ -24089,8 +24591,160 @@ paths:
         "503":
           $ref: '#/components/responses/Unavailable'
       security:
-        - ManageKey: []
+        - ManageAuth:
+            - manage
       summary: List the organization's teams
+      tags:
+        - Staff
+  /v1/manage/use-cases:
+    get:
+      description: |-
+        Every app's use cases in one status, longest waiting first, with the profile each was submitted on.
+
+        Stream staff only: requires a management JWT with scope `manage`.
+      operationId: listUseCasesForReview
+      parameters:
+        - description: 'Omitted is submitted: what waits on Stream.'
+          explode: false
+          in: query
+          name: status
+          schema:
+            $ref: '#/components/schemas/UseCaseStatus'
+            description: 'Omitted is submitted: what waits on Stream.'
+        - description: Up to 200. Omitted is 50.
+          explode: false
+          in: query
+          name: limit
+          schema:
+            description: Up to 200. Omitted is 50.
+            format: int64
+            maximum: 200
+            minimum: 1
+            type: integer
+        - description: The next_cursor of the previous page, sent with the same status.
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: The next_cursor of the previous page, sent with the same status.
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReviewQueue'
+          description: A page of use cases
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Conflict
+        "500":
+          $ref: '#/components/responses/InternalError'
+      security:
+        - ManageAuth:
+            - manage
+      summary: List use cases waiting on Stream
+      tags:
+        - Staff
+  /v1/manage/use-cases/{id}:
+    get:
+      description: |-
+        A use case with its app, profile and history.
+
+        Stream staff only: requires a management JWT with scope `manage`.
+      operationId: getUseCaseForReview
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UseCaseForReview'
+          description: The use case
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Conflict
+        "500":
+          $ref: '#/components/responses/InternalError'
+      security:
+        - ManageAuth:
+            - manage
+      summary: Get a use case to review
+      tags:
+        - Staff
+  /v1/manage/use-cases/{id}/review:
+    post:
+      description: |-
+        Approves, rejects or hands back a submitted use case. Approving registers the brand and the campaign with the vendor, which approves it in turn.
+
+        Stream staff only: requires a management JWT with scope `manage`.
+      operationId: reviewUseCase
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReviewUseCaseRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UseCaseForReview'
+          description: The use case as reviewed
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Conflict
+        "500":
+          $ref: '#/components/responses/InternalError'
+      security:
+        - ManageAuth:
+            - manage
+      summary: Review a submitted use case
       tags:
         - Staff
   /v1/ocr:
@@ -24136,507 +24790,6 @@ paths:
         "503":
           $ref: '#/components/responses/Unavailable'
       summary: Read the text of one page, and return it as Markdown
-  /v1/ops/activity:
-    get:
-      description: |-
-        What every organization's apps did in each area of the API, from each client, on each UTC day from from to to, one item per organization, day, app, area and client, with how far each organization on the page got, read from the rows that name the organization; for apps that stayed in it, as getOrganizationActivity tells it. org_id and app_id narrow the items; with app_id, how far an organization got is still read from all its apps. Send from, to, org_id and app_id again with cursor for the next page. Rows are kept 400 days. A row of an app whose organization was not known when it was written names none and is left out. Today's counts keep rising until the UTC day ends: pull with to = yesterday.
-
-        These definitions are the router's; count a dashboard by them:
-
-        - Tried: at least one request answered in agent_setup or a later step, a step in steps other than dashboard_reads. dashboard_reads alone is the dashboard's own pages, a GET of a route in a step area, a search of the sessions or the audit log, and edits of policies, settings and spend limits, from any client.
-        - API calls: answered requests, requests less refused, of every area but dashboard_reads, hooks_in and webhooks_out. dashboard_reads is left out: it holds the pages, reads and edits above, from any client. hooks_in and webhooks_out are vendors' hooks and the router's own deliveries. The client of an item tells the dashboard's requests from the SDK's, the CLI's and the API's: filter dashboard_reads by client dashboard for the dashboard's own. Client router is work the router did for the app on its own, such as a scheduled task's run, a campaign's call or a simulation run.
-        - Production: funded true on the organization, and conversations answered, an item of conversations with requests above refused, on 5 of the last 7 UTC days. The 5 of 7 is a judgement, not a measurement.
-        - Churned: was in production, then had no request answered in conversations or model_api for 30 days.
-
-        Stream staff only: it needs the ops key or the activity key.
-      operationId: listActivity
-      parameters:
-        - description: The first UTC day read, YYYY-MM-DD.
-          explode: false
-          in: query
-          name: from
-          required: true
-          schema:
-            description: The first UTC day read, YYYY-MM-DD.
-            format: date
-            type: string
-        - description: The last UTC day read, YYYY-MM-DD, included. At most 400 days from from on, both included, and not before it.
-          explode: false
-          in: query
-          name: to
-          required: true
-          schema:
-            description: The last UTC day read, YYYY-MM-DD, included. At most 400 days from from on, both included, and not before it.
-            format: date
-            type: string
-        - description: Narrow to the rows that name this organization. Empty is no filter. One with no row is an empty page.
-          explode: false
-          in: query
-          name: org_id
-          schema:
-            description: Narrow to the rows that name this organization. Empty is no filter. One with no row is an empty page.
-            type: string
-        - description: Narrow to this app's rows. Empty is no filter. One with no row is an empty page.
-          explode: false
-          in: query
-          name: app_id
-          schema:
-            description: Narrow to this app's rows. Empty is no filter. One with no row is an empty page.
-            type: string
-        - description: Up to 1000. Omitted is 500.
-          explode: false
-          in: query
-          name: limit
-          schema:
-            description: Up to 1000. Omitted is 500.
-            format: int64
-            maximum: 1000
-            minimum: 1
-            type: integer
-        - description: The next_cursor of the previous page, sent with the same from, to, org_id and app_id. A cursor sent with others is refused.
-          explode: false
-          in: query
-          name: cursor
-          schema:
-            description: The next_cursor of the previous page, sent with the same from, to, org_id and app_id. A cursor sent with others is refused.
-            type: string
-      responses:
-        "200":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ActivityPage'
-          description: A page of every organization's activity
-        "400":
-          $ref: '#/components/responses/BadRequest'
-        "401":
-          $ref: '#/components/responses/Unauthorized'
-        "500":
-          $ref: '#/components/responses/InternalError'
-      security:
-        - OpsKey: []
-        - ActivityKey: []
-      summary: List every organization's Agents activity by day
-      tags:
-        - Staff
-  /v1/ops/customers/{customer_id}/connectors/{id}/provider-app:
-    delete:
-      description: |-
-        Removes the record setOperatorProviderApp made. The app itself is Stream's and stays.
-
-        Stream staff only: it needs the ops key.
-      operationId: deleteOperatorProviderApp
-      parameters:
-        - description: The customer Stream's app serves.
-          in: path
-          name: customer_id
-          required: true
-          schema:
-            description: The customer Stream's app serves.
-            type: string
-        - description: The built-in connector, such as slack.
-          in: path
-          name: id
-          required: true
-          schema:
-            description: The built-in connector, such as slack.
-            type: string
-      responses:
-        "204":
-          description: The record is removed
-        "400":
-          $ref: '#/components/responses/BadRequest'
-        "401":
-          $ref: '#/components/responses/Unauthorized'
-        "404":
-          $ref: '#/components/responses/NotFound'
-        "409":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-          description: Conflict
-        "500":
-          $ref: '#/components/responses/InternalError'
-      security:
-        - OpsKey: []
-      summary: Stop Stream's own app being a customer's provider app
-      tags:
-        - Staff
-    put:
-      description: |-
-        Records this deployment's own app for a built-in connector, as its environment holds it (<client.env>_MCP_APP_ID, _MCP_CLIENT_ID, _MCP_CLIENT_SECRET and _MCP_SIGNING_SECRET), as the customer's provider app, so its events reach that customer. One customer per app: another customer's record of it is a conflict.
-
-        Stream staff only: it needs the ops key.
-      operationId: setOperatorProviderApp
-      parameters:
-        - description: The customer Stream's app serves.
-          in: path
-          name: customer_id
-          required: true
-          schema:
-            description: The customer Stream's app serves.
-            type: string
-        - description: The built-in connector, such as slack.
-          in: path
-          name: id
-          required: true
-          schema:
-            description: The built-in connector, such as slack.
-            type: string
-      responses:
-        "200":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ConnectorProviderApp'
-          description: The record was replaced
-        "201":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ConnectorProviderApp'
-          description: The record was stored
-        "400":
-          $ref: '#/components/responses/BadRequest'
-        "401":
-          $ref: '#/components/responses/Unauthorized'
-        "404":
-          $ref: '#/components/responses/NotFound'
-        "409":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-          description: Conflict
-        "500":
-          $ref: '#/components/responses/InternalError'
-      security:
-        - OpsKey: []
-      summary: Make Stream's own app a customer's provider app
-      tags:
-        - Staff
-  /v1/ops/customers/{customer_id}/telephony-suspension:
-    delete:
-      description: |-
-        Lets the app use the phone again. Its paused campaigns stay paused until the app starts them.
-
-        Stream staff only: it needs the ops key.
-      operationId: liftTelephonySuspension
-      parameters:
-        - description: The app.
-          in: path
-          name: customer_id
-          required: true
-          schema:
-            description: The app.
-            type: string
-      responses:
-        "204":
-          description: The suspension is lifted
-        "400":
-          $ref: '#/components/responses/BadRequest'
-        "401":
-          $ref: '#/components/responses/Unauthorized'
-        "404":
-          $ref: '#/components/responses/NotFound'
-        "500":
-          $ref: '#/components/responses/InternalError'
-      security:
-        - OpsKey: []
-      summary: Lift an app's telephony suspension
-      tags:
-        - Staff
-    get:
-      description: |-
-        The suspension an app is under, or 404 when it is not suspended.
-
-        Stream staff only: it needs the ops key.
-      operationId: getTelephonySuspension
-      parameters:
-        - description: The app.
-          in: path
-          name: customer_id
-          required: true
-          schema:
-            description: The app.
-            type: string
-      responses:
-        "200":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/TelephonySuspension'
-          description: The suspension
-        "400":
-          $ref: '#/components/responses/BadRequest'
-        "401":
-          $ref: '#/components/responses/Unauthorized'
-        "404":
-          $ref: '#/components/responses/NotFound'
-        "500":
-          $ref: '#/components/responses/InternalError'
-      security:
-        - OpsKey: []
-      summary: Get why an app's telephony is suspended
-      tags:
-        - Staff
-    put:
-      description: |-
-        Stops an app using the phone, for abuse or fraud. While it is suspended the app buys no numbers, places no calls or transfers, answers no incoming call and starts no campaign, and its running campaigns pause at their next call. Calls already in progress are left alone. Suspending an app already suspended replaces the reason.
-
-        Stream staff only: it needs the ops key.
-      operationId: suspendTelephony
-      parameters:
-        - description: The app.
-          in: path
-          name: customer_id
-          required: true
-          schema:
-            description: The app.
-            type: string
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/SuspendTelephonyRequest'
-        required: true
-      responses:
-        "200":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/TelephonySuspension'
-          description: The suspension
-        "400":
-          $ref: '#/components/responses/BadRequest'
-        "401":
-          $ref: '#/components/responses/Unauthorized'
-        "404":
-          $ref: '#/components/responses/NotFound'
-        "500":
-          $ref: '#/components/responses/InternalError'
-      security:
-        - OpsKey: []
-      summary: Suspend an app's telephony
-      tags:
-        - Staff
-  /v1/ops/orgs/{org_id}/activity:
-    get:
-      description: |-
-        Whether an organization tried Agents, how far it got and how much it used: what its apps did in each area of the API, from each client, and what their work came to by modality, summed over every shard the shards setting lists, which the answer names, with the sessions they opened, how those ended and how long their turns took. An organization with nothing recorded is answered with empty lists and furthest_step none. Every area and client is one item, so the lists are short and have no cursor. Areas, first_seen, last_seen, furthest_step and steps come from counts kept since they were first recorded, while meters come from every request, so an organization whose use is older than the counts can read furthest_step none with meters that show use. steps lists every step reached, not only the furthest, with the UTC day each was first answered: an organization that only texts reaches conversations and never voice_video.
-
-        Stream staff only: it needs the ops key or the activity key.
-      operationId: getOrganizationActivity
-      parameters:
-        - description: The organization.
-          in: path
-          name: org_id
-          required: true
-          schema:
-            description: The organization.
-            maxLength: 255
-            type: string
-        - description: Read from this on, at most 90 days ago. Omitted is 30 days ago.
-          explode: false
-          in: query
-          name: since
-          schema:
-            description: Read from this on, at most 90 days ago. Omitted is 30 days ago.
-            format: date-time
-            type: string
-      responses:
-        "200":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OrganizationActivity'
-          description: The organization's activity
-        "400":
-          $ref: '#/components/responses/BadRequest'
-        "401":
-          $ref: '#/components/responses/Unauthorized'
-        "500":
-          $ref: '#/components/responses/InternalError'
-      security:
-        - OpsKey: []
-        - ActivityKey: []
-      summary: Get an organization's Agents activity
-      tags:
-        - Staff
-  /v1/ops/stats/rollup:
-    post:
-      description: |-
-        Covers every modality and customer in the window, widened to whole buckets. Idempotent: re-running it over the same window recomputes those buckets, so a missed run is fixed by running it again.
-
-        Stream staff only: it needs the ops key.
-      operationId: runRollup
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/RollupRequest'
-        required: true
-      responses:
-        "200":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RollupResult'
-          description: The rollup completed
-        "400":
-          $ref: '#/components/responses/BadRequest'
-        "401":
-          $ref: '#/components/responses/Unauthorized'
-        "500":
-          $ref: '#/components/responses/InternalError'
-      security:
-        - OpsKey: []
-      summary: Aggregate request rows into a rollup table
-      tags:
-        - Staff
-  /v1/ops/use-cases:
-    get:
-      description: |-
-        Every app's use cases in one status, longest waiting first, with the profile each was submitted on.
-
-        Stream staff only: it needs the ops key.
-      operationId: listUseCasesForReview
-      parameters:
-        - description: 'Omitted is submitted: what waits on Stream.'
-          explode: false
-          in: query
-          name: status
-          schema:
-            $ref: '#/components/schemas/UseCaseStatus'
-            description: 'Omitted is submitted: what waits on Stream.'
-        - description: Up to 200. Omitted is 50.
-          explode: false
-          in: query
-          name: limit
-          schema:
-            description: Up to 200. Omitted is 50.
-            format: int64
-            maximum: 200
-            minimum: 1
-            type: integer
-        - description: The next_cursor of the previous page, sent with the same status.
-          explode: false
-          in: query
-          name: cursor
-          schema:
-            description: The next_cursor of the previous page, sent with the same status.
-            type: string
-      responses:
-        "200":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ReviewQueue'
-          description: A page of use cases
-        "400":
-          $ref: '#/components/responses/BadRequest'
-        "401":
-          $ref: '#/components/responses/Unauthorized'
-        "404":
-          $ref: '#/components/responses/NotFound'
-        "409":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-          description: Conflict
-        "500":
-          $ref: '#/components/responses/InternalError'
-      security:
-        - OpsKey: []
-      summary: List use cases waiting on Stream
-      tags:
-        - Staff
-  /v1/ops/use-cases/{id}:
-    get:
-      description: |-
-        A use case with its app, profile and history.
-
-        Stream staff only: it needs the ops key.
-      operationId: getUseCaseForReview
-      parameters:
-        - in: path
-          name: id
-          required: true
-          schema:
-            type: string
-      responses:
-        "200":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/UseCaseForReview'
-          description: The use case
-        "400":
-          $ref: '#/components/responses/BadRequest'
-        "401":
-          $ref: '#/components/responses/Unauthorized'
-        "404":
-          $ref: '#/components/responses/NotFound'
-        "409":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-          description: Conflict
-        "500":
-          $ref: '#/components/responses/InternalError'
-      security:
-        - OpsKey: []
-      summary: Get a use case to review
-      tags:
-        - Staff
-  /v1/ops/use-cases/{id}/review:
-    post:
-      description: |-
-        Approves, rejects or hands back a submitted use case. Approving registers the brand and the campaign with the vendor, which approves it in turn.
-
-        Stream staff only: it needs the ops key.
-      operationId: reviewUseCase
-      parameters:
-        - in: path
-          name: id
-          required: true
-          schema:
-            type: string
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ReviewUseCaseRequest'
-        required: true
-      responses:
-        "200":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/UseCaseForReview'
-          description: The use case as reviewed
-        "400":
-          $ref: '#/components/responses/BadRequest'
-        "401":
-          $ref: '#/components/responses/Unauthorized'
-        "404":
-          $ref: '#/components/responses/NotFound'
-        "409":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-          description: Conflict
-        "500":
-          $ref: '#/components/responses/InternalError'
-      security:
-        - OpsKey: []
-      summary: Review a submitted use case
-      tags:
-        - Staff
   /v1/phone/business-profile:
     get:
       description: |-
@@ -28420,9 +28573,8 @@ paths:
           $ref: '#/components/responses/Unavailable'
       summary: List the usage events
 security:
-  - CustomerId: []
   - ApiKey: []
-    AppToken: []
-    AuthType: []
+    BearerAuth: []
+  - BearerAuth: []
 servers:
   - url: http://localhost:8080

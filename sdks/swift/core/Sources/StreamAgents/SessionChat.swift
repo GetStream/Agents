@@ -243,7 +243,7 @@ struct SessionChat: Sendable {
 
 extension Conversation.State {
     /// Whether the agent is answering: the model writing, or skills working on it.
-    var isAnswering: Bool {
+    package var isAnswering: Bool {
         switch self {
         case .responding, .working: true
         case .idle, .listening, .ended: false

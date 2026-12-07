@@ -36,8 +36,8 @@ type Field struct {
 	Kind     reflect.Kind
 }
 
-// FieldsOf lists the fields marked serverside in a request type and the types it holds.
-func FieldsOf(request reflect.Type) []Field {
+// Fields lists the fields marked serverside in a request type and the types it holds.
+func Fields(request reflect.Type) []Field {
 	return collect(request, "", map[reflect.Type]bool{})
 }
 
@@ -50,7 +50,7 @@ func hasTaggedFields(t reflect.Type) bool {
 	if cached, ok := hasTaggedCache.Load(t); ok {
 		return cached.(bool)
 	}
-	has := len(FieldsOf(t)) > 0
+	has := len(Fields(t)) > 0
 	hasTaggedCache.Store(t, has)
 	return has
 }

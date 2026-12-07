@@ -59,7 +59,7 @@ func (s *PolicySuite) readingSandboxes(service *usagetest.Service, tiers map[str
 
 // on puts the suite's organization on tier and waits for its standing to be read.
 func (s *PolicySuite) on(enforcer *Enforcer, tier string) {
-	enforcer.Join(s.T().Context(), s.app, s.org, tier)
+	s.joinTier(enforcer, s.app, s.org, tier)
 	s.eventually(func() bool {
 		enforcer.money.mu.Lock()
 		defer enforcer.money.mu.Unlock()
@@ -188,7 +188,7 @@ func (s *PolicySuite) TestOffChecksNoSandboxAndCountsNone() {
 	_, client := s.redis()
 	b := s.sandboxed(sharingSlots(client), func(settings *Settings) { settings.Mode = config.LimitsOff })
 	tier := s.limited(b.tiers, usage.NetworkNone)
-	b.Join(s.T().Context(), s.app, s.org, tier.Name)
+	s.joinTier(b.Enforcer, s.app, s.org, tier.Name)
 
 	slots, err := b.Sandbox(s.ctx, ownerOf(s.app), SandboxAsk{Config: sandbox.Config{Network: true, CPU: 64}})
 
@@ -205,7 +205,7 @@ func (s *PolicySuite) unread(change ...func(*Settings)) *Enforcer {
 	enforcer := s.newEnforcer(configs, nil, append([]func(*Settings){func(settings *Settings) {
 		settings.Usage, settings.FirstRead = unreachable, 20*time.Millisecond
 	}}, change...)...)
-	enforcer.Join(s.T().Context(), s.app, s.org, usage.DefaultTier)
+	s.joinTier(enforcer, s.app, s.org, usage.DefaultTier)
 	return enforcer
 }
 

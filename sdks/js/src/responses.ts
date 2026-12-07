@@ -1,5 +1,6 @@
 import type { RewoundTo } from "./branches.js";
-import { onArrival, onRetry, type Client, type Schemas } from "./client.js";
+import type { Client, Schemas } from "./client.js";
+import { onArrival, onRetry } from "./request-hooks.js";
 import { ConfigurationError, UnnamedTurnError } from "./errors/index.js";
 
 /** How many items are read per request while unwinding. */

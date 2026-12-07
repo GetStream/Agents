@@ -12,6 +12,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	simulationpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/simulations/payload"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/urls"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
@@ -96,8 +97,8 @@ func (*LeftOutConnector) TransformSchema(_ huma.Registry, schema *huma.Schema) *
 	return schema
 }
 
-// leftOutOf turns the left-out connectors a sync sent into what a config stores.
-func leftOutOf(sent *[]LeftOutConnector) []store.LeftOutConnector {
+// toStoreLeftOutConnectors turns the left-out connectors a sync sent into what a config stores.
+func toStoreLeftOutConnectors(sent *[]LeftOutConnector) []store.LeftOutConnector {
 	if sent == nil || len(*sent) == 0 {
 		return nil
 	}
@@ -207,11 +208,9 @@ type syncAgentResponse struct {
 	Body SyncAgentResult
 }
 
-func (s *Server) registerSync(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerSync(route *apirouting.Router) {
+	route.Post("/agents/sync", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "syncAgent",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/sync",
 		Summary:     "Store an agent directory's instructions, skills, knowledge, simulations and settings",
 		Description: "Reads as \"this is what the agent is\", from a directory of agent.yaml, " +
 			"instructions.md, skills/, knowledge/ and simulations/. The hash is a fingerprint of " +
@@ -237,7 +236,7 @@ func (s *Server) registerSync(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusConflict},
-	}, s.syncAgent)
+	}, s.syncAgent))
 }
 
 // syncAgent stores an agent directory: its instructions, skills, knowledge and simulations,
@@ -278,7 +277,7 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 			return nil, err
 		}
 		if !drifted {
-			return &syncAgentResponse{Body: SyncAgentResult{Unchanged: true, Config: agentConfigOf(existing), Changes: []SyncChange{}}}, nil
+			return &syncAgentResponse{Body: SyncAgentResult{Unchanged: true, Config: toAgentConfig(existing), Changes: []SyncChange{}}}, nil
 		}
 	}
 	// Before anything is written, for the same reason as the simulations in syncComplaint.
@@ -364,7 +363,7 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 		return nil, failure
 	}
 	// Asked of the knowledge base the sync is about to write, the one named after the agent.
-	documents := documentsOf(body.Knowledge)
+	documents := derefDocuments(body.Knowledge)
 	knows := len(documents) > 0 || (body.KnowledgeUrls != nil && len(*body.KnowledgeUrls) > 0)
 	regional := config
 	regional.KnowledgeNamespace = ""
@@ -377,7 +376,7 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 		return nil, invalidRequest(message)
 	}
 
-	skills := skillsOf(body.Skills)
+	skills := derefSkills(body.Skills)
 	// After the settings, so a sandbox stored before and not repeated still counts.
 	if message, ok := skillSandboxComplaint(skills, config.Sandbox.Provider != ""); !ok {
 		return nil, invalidRequest(message)
@@ -504,7 +503,7 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 	if found {
 		// Only over existing, which may have come from the cache: every setting the directory
 		// does not declare is what another save since then wrote.
-		if err := s.store.AgentConfigs.Save(ctx, &config, existing.UpdatedAt, time.Time{}); err != nil {
+		if err := s.store.AgentConfigs.UpdateIfUnchanged(ctx, &config, existing.UpdatedAt, time.Time{}); err != nil {
 			return nil, storeFailure(err, errAgentNameTaken)
 		}
 	} else {
@@ -514,15 +513,15 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 	}
 	var was any
 	if found {
-		was = agentConfigOf(existing)
+		was = toAgentConfig(existing)
 	}
-	synced := auditDiff(was, agentConfigOf(config))
+	synced := auditDiff(was, toAgentConfig(config))
 	settings := synced
 	if !found {
 		// Measured from an agent an empty directory makes, so a new agent lists what its
 		// directory set rather than every default.
 		empty := store.AgentConfig{CustomerID: customerID, Name: name, Mode: store.AgentModeVoice, Region: pricing.DefaultRegion}
-		settings = auditDiff(agentConfigOf(empty), agentConfigOf(config))
+		settings = auditDiff(toAgentConfig(empty), toAgentConfig(config))
 	}
 	for _, change := range settings {
 		// Each skill and knowledge file is a change of its own, and the name never moves.
@@ -570,7 +569,7 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 	// directory says, and is written again by the next sync of it.
 	marked := config
 	marked.SyncHash = hash
-	if err := s.store.AgentConfigs.Save(ctx, &marked, config.UpdatedAt, time.Time{}); err == nil {
+	if err := s.store.AgentConfigs.UpdateIfUnchanged(ctx, &marked, config.UpdatedAt, time.Time{}); err == nil {
 		config = marked
 	} else if !errors.Is(err, store.ErrStaleAgentConfig) {
 		return nil, err
@@ -588,7 +587,7 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Name, b.Name))
 	})
 	return &syncAgentResponse{Body: SyncAgentResult{
-		Unchanged: false, Config: agentConfigOf(config), Warnings: warnings, Changes: changes,
+		Unchanged: false, Config: toAgentConfig(config), Warnings: warnings, Changes: changes,
 	}}, nil
 }
 
@@ -610,7 +609,7 @@ func (r *SyncAgentRequest) Resolve(ctx huma.Context, prefix *huma.PathBuffer) []
 }
 
 func syncComplaint(ctx context.Context, body SyncAgentRequest) (string, bool) {
-	if _, ok := modeOf(body.Mode); !ok {
+	if _, ok := resolveAgentMode(body.Mode); !ok {
 		return fmt.Sprintf("an agent is either %s or %s", store.AgentModeVoice, store.AgentModeText), false
 	}
 	if complaint, ok := agentRegionComplaint(body.Region); !ok {
@@ -619,7 +618,7 @@ func syncComplaint(ctx context.Context, body SyncAgentRequest) (string, bool) {
 	if complaint, ok := guardrailComplaint(ctx, body.Guardrail); !ok {
 		return complaint, false
 	}
-	if _, ok := harnessOf(body.Harness); !ok {
+	if _, ok := resolveHarness(body.Harness); !ok {
 		return fmt.Sprintf("there is no harness called %q", *body.Harness), false
 	}
 	if complaint, ok := dispatchComplaint(body.Dispatch); !ok {
@@ -637,7 +636,7 @@ func syncComplaint(ctx context.Context, body SyncAgentRequest) (string, bool) {
 	// Simulations are checked here, before anything is written, since a config stored under
 	// the new hash would make the next sync skip the simulations that failed.
 	named := map[string]bool{}
-	for _, simulation := range simulationsOf(body.Simulations) {
+	for _, simulation := range derefSimulations(body.Simulations) {
 		name := strings.TrimSpace(simulation.Name)
 		if named[name] {
 			return fmt.Sprintf("two simulations are called %q", name), false
@@ -690,7 +689,7 @@ func (s *Server) replaceSimulations(ctx context.Context, customerID, configID st
 			if err := s.store.Simulations.Update(ctx, &simulation); err != nil {
 				return nil, err
 			}
-			if len(auditDiff(simulationpayload.SimulationOf(existing), simulationpayload.SimulationOf(simulation))) > 0 {
+			if len(auditDiff(simulationpayload.SimulationFromStore(existing), simulationpayload.SimulationFromStore(simulation))) > 0 {
 				changes = append(changes, SyncChange{Kind: changedSimulation, Name: simulation.Name, Action: syncChanged})
 			}
 			continue
@@ -710,7 +709,7 @@ func (s *Server) replaceSimulations(ctx context.Context, customerID, configID st
 	return changes, nil
 }
 
-func simulationsOf(list *[]SimulationDeclaration) []SimulationDeclaration {
+func derefSimulations(list *[]SimulationDeclaration) []SimulationDeclaration {
 	if list == nil {
 		return nil
 	}
@@ -729,7 +728,7 @@ func applySettings(config *store.AgentConfig, body SyncAgentRequest) {
 		config.Role = string(*body.Role)
 	}
 	if body.Mode != nil && *body.Mode != "" {
-		mode, _ := modeOf(body.Mode)
+		mode, _ := resolveAgentMode(body.Mode)
 		config.Mode = mode
 	}
 	if body.Region != nil {
@@ -763,54 +762,54 @@ func applySettings(config *store.AgentConfig, body SyncAgentRequest) {
 		config.PromptCacheTTL = string(*body.PromptCacheTtl)
 	}
 	if body.Greeting != nil {
-		config.Greeting, config.GreetingMode = greetingOf(body.Greeting)
+		config.Greeting, config.GreetingMode = parseGreeting(body.Greeting)
 	}
 	if body.Connectors != nil {
 		config.Connectors = storedBindings(*body.Connectors)
-		config.LeftOutConnectors = leftOutOf(body.LeftOutConnectors)
+		config.LeftOutConnectors = toStoreLeftOutConnectors(body.LeftOutConnectors)
 	}
 	if body.Tools != nil {
-		config.ToolGroups = toolGroupsOf(*body.Tools)
+		config.ToolGroups = toStoreToolGroups(*body.Tools)
 	}
 	config.Scheduling = schedulingOr(config.Scheduling, body.Scheduling)
 	config.Calls = callsOr(config.Calls, body.Calls)
 	config.ResumeHistory = resumeHistoryOr(config.ResumeHistory, body.ResumeHistory)
 	config.FloorControl = floorControlOr(config.FloorControl, body.FloorControl)
 	if body.Channels != nil {
-		config.Channels.Lines = channelsOf(body.Channels)
+		config.Channels.Lines = toStoreChannels(body.Channels)
 	}
 	if body.ChatChannels != nil {
-		config.Channels.Chat = chatChannelsOf(body.ChatChannels)
+		config.Channels.Chat = toStoreChatChannels(body.ChatChannels)
 	}
 	if body.Keyterms != nil {
-		config.Keyterms = keytermsOf(body.Keyterms)
+		config.Keyterms = derefKeyterms(body.Keyterms)
 	}
 	if body.Sandbox != nil {
-		config.Sandbox.Provider = sandboxOf(body.Sandbox)
+		config.Sandbox.Provider = resolveSandbox(body.Sandbox)
 	}
 	if body.Harness != nil {
-		config.Harness, _ = harnessOf(body.Harness)
+		config.Harness, _ = resolveHarness(body.Harness)
 	}
 	applyDispatch(config, body.Dispatch)
 	if body.SandboxOptions != nil {
-		config.Sandbox.Options = sandboxConfigOf(body.SandboxOptions)
+		config.Sandbox.Options = toSandboxConfig(body.SandboxOptions)
 	}
 	if body.Tags != nil {
 		config.Tags = *body.Tags
 	}
 	if body.Agents != nil {
-		config.Agents = childAgentsOf(body.Agents)
+		config.Agents = toStoreChildAgents(body.Agents)
 	}
 }
 
-func skillsOf(list *[]SkillRequest) []SkillRequest {
+func derefSkills(list *[]SkillRequest) []SkillRequest {
 	if list == nil {
 		return nil
 	}
 	return *list
 }
 
-func documentsOf(list *[]KnowledgeDocument) []KnowledgeDocument {
+func derefDocuments(list *[]KnowledgeDocument) []KnowledgeDocument {
 	if list == nil {
 		return nil
 	}
@@ -844,7 +843,7 @@ func (s *Server) upsertSkills(ctx context.Context, customerID, configID string, 
 			if err := s.store.Skills.Update(ctx, &row); err != nil {
 				return nil, err
 			}
-			changes := auditDiff(skillOf(existing), skillOf(row))
+			changes := auditDiff(toSkill(existing), toSkill(row))
 			if len(changes) > 0 {
 				moved = append(moved, row.Name)
 			}
@@ -859,7 +858,7 @@ func (s *Server) upsertSkills(ctx context.Context, customerID, configID string, 
 		}
 		s.audit(ctx, auditRecord{
 			ResourceType: store.AuditSkill, ResourceID: row.ID, ResourceName: row.Name,
-			AgentID: configID, Action: store.AuditCreated, Changes: auditDiff(nil, skillOf(row)),
+			AgentID: configID, Action: store.AuditCreated, Changes: auditDiff(nil, toSkill(row)),
 		})
 	}
 	return moved, nil

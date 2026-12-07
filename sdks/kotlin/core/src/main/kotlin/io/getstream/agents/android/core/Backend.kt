@@ -27,6 +27,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
 
 /**
@@ -102,6 +104,41 @@ public class Backend(
         private val REGION = Regex("[a-z]+-[a-z]+[0-9]+")
 
         internal const val CLIENT_HEADER: String = "X-Stream-Client"
+        internal const val WS_PROTOCOL: String = "stream-agents.v1"
+        internal const val WS_AUTH_PREFIX: String = "stream-auth."
+
+        private const val BASE64_URL = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+        internal fun base64Url(input: ByteArray): String {
+            val out = StringBuilder((input.size * 4 + 2) / 3)
+            var i = 0
+            while (i < input.size) {
+                val b0 = input[i].toInt() and 0xff
+                val b1 = if (i + 1 < input.size) input[i + 1].toInt() and 0xff else 0
+                val b2 = if (i + 2 < input.size) input[i + 2].toInt() and 0xff else 0
+                out.append(BASE64_URL[b0 ushr 2])
+                out.append(BASE64_URL[((b0 and 0x03) shl 4) or (b1 ushr 4)])
+                if (i + 1 < input.size) out.append(BASE64_URL[((b1 and 0x0f) shl 2) or (b2 ushr 6)])
+                if (i + 2 < input.size) out.append(BASE64_URL[b2 and 0x3f])
+                i += 3
+            }
+            return out.toString()
+        }
+
+        internal fun unsignedToken(appId: String, userId: String?): String {
+            val header = base64Url("""{"typ":"JWT"}""".encodeToByteArray())
+            val payloadJson = buildJsonObject {
+                if (!userId.isNullOrEmpty()) {
+                    put("kind", "authenticated")
+                    put("app_id", appId)
+                    put("user_id", userId)
+                } else {
+                    put("kind", "anonymous")
+                    put("app_id", appId)
+                }
+            }.toString()
+            return "$header.${base64Url(payloadJson.encodeToByteArray())}."
+        }
 
         /**
          * This SDK and its release, then the device it runs on in the fields Stream's Android SDKs
@@ -501,29 +538,16 @@ public class Backend(
     }
 
     /**
-     * The headers every request and every socket handshake carries.
-     *
-     * `Stream-Auth-Type: jwt` says this caller is somebody's device rather than their backend.
-     * It is what makes the router refuse the paths that configure an agent, and it is sent
-     * even to a router with nothing in front of it, which would otherwise take the caller for
-     * a backend. The key travels in the query instead, where both Stream's proxy and the router
-     * read it.
-     *
-     * `X-Stream-Client` names this SDK and its release, which the router counts its requests
-     * under, and `User-Agent` names them again for its request log.
-     *
-     * [who] is whom they are for: whoever is set now, or the one a request read before its first
-     * attempt, which its retry goes as too.
+     * The headers every request and every socket handshake carries:
+     * `Authorization: Bearer <jwt>`, `X-Stream-Client`, and `User-Agent`.
      */
     internal suspend fun headers(who: Identity? = identity): Map<String, String> {
         val headers = linkedMapOf(
-            "Stream-Auth-Type" to "jwt",
             CLIENT_HEADER to CLIENT,
             "User-Agent" to USER_AGENT,
         )
         if (customerId.isNotEmpty()) {
-            headers["X-Customer-Id"] = customerId
-            if (who != null) headers["X-Stream-User-Id"] = who.user.id
+            headers["Authorization"] = "Bearer ${unsignedToken(customerId, who?.user?.id)}"
             return headers
         }
         if (apiKey.isEmpty()) {
@@ -540,7 +564,7 @@ public class Backend(
 
     /**
      * Whether this device holds the app's key and nobody to act for yet, or acts for a guest it
-     * has a store for, which is how a guest is asked for: `Stream-Auth-Type: anonymous` and no
+     * has a store for, which is how a guest is asked for: the key alone, with no
      * token. A guest's own token is not sent, since renewing it is what the request is for once
      * it has expired, and the refresh secret is the proof.
      */

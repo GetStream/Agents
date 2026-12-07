@@ -202,7 +202,7 @@ func (s *MessageHooksSuite) TestAStoreFailureReadingTheDeclaredConfigIsAnError()
 	cancel()
 	before := len(s.logged.String())
 
-	_, _, _, found, err := s.router.ownerOf(ctx, hookOrigin{customer: s.customerID(), app: 77}, messageEvent{
+	_, _, _, found, err := s.router.resolveMessageOwner(ctx, hookOrigin{customer: s.customerID(), app: 77}, messageEvent{
 		ChannelID: s.channelID, ChannelCustom: map[string]any{ConfigField: "config-unread"},
 	})
 

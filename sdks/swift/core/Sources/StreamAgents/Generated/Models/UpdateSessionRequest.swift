@@ -1,8 +1,10 @@
 import Foundation
 import StreamCore
 
-final class UpdateSessionRequestThinking: RawRepresentable, Codable, Hashable, Sendable {
+final class UpdateSessionRequestThinking: RawRepresentable, Codable, CustomStringConvertible, Hashable, Sendable {
     let rawValue: String
+
+    var description: String { rawValue }
 
     init(rawValue: String) {
         self.rawValue = rawValue
@@ -15,8 +17,10 @@ final class UpdateSessionRequestThinking: RawRepresentable, Codable, Hashable, S
     static let none = UpdateSessionRequestThinking(rawValue: "none")
 }
 
-final class UpdateSessionRequestVerbosity: RawRepresentable, Codable, Hashable, Sendable {
+final class UpdateSessionRequestVerbosity: RawRepresentable, Codable, CustomStringConvertible, Hashable, Sendable {
     let rawValue: String
+
+    var description: String { rawValue }
 
     init(rawValue: String) {
         self.rawValue = rawValue

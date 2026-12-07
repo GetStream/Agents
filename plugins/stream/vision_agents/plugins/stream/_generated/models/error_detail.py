@@ -72,33 +72,33 @@ class ErrorDetail:
             document_unreadable (a 400: the router could not read a file sent with a response. Examples are a file with a
             password, a damaged file and a file with no text. A retry with the same file does not fix this),
             invalid_usage_categories (a 400: the usage categories of the request are not valid. The request names them in
-            the usage_categories and team claims of the token, or in X-Stream-Usage-Categories. This error occurs when there
-            are more than 10 categories. It also occurs when a category is not 1 to 64 characters of A-Z, a-z, 0-9, _ . : -.
-            It also occurs when more than one category names a team, or when the team has more than 59 characters),
-            memory_unavailable (a 503: the memory store could not delete the data that the request named. The router deleted
-            nothing, and the same request can succeed later), provider_takes_no_key (a 400: the request puts a key for a
-            provider that never works on a customer's own key here. The message names the providers that take a key),
-            campaign_locked (a 409: the state of the campaign does not allow the change. Examples are a change to the
-            sequence of a launched campaign, and a resume of a running campaign), campaign_not_ready (a 400: a launch found
-            that the campaign does not have what it needs to call people. The message shows what is missing),
-            consent_required (a 400: a launch did not say that the people of the campaign agreed to get calls),
-            branch_limit_reached (a 409: the conversation has the maximum number of edit and regenerate points that Stream
-            Chat keeps, 100. The router refuses a regenerate or an edit. Continue the conversation in a new chat. Questions
-            and reads continue to work), branch_too_long (a 409: the branch that an activation would bring back has more
-            than 100 messages to send again. Continue the conversation in a new chat), branch_unavailable (a 410: an
-            operation, such as a memory truncate, deleted the copies of a hidden branch. You cannot read the branch or bring
-            it back), and switch_unfinished (a 409: a regenerate, an edit or an activation of the session failed after
-            Stream Chat possibly rewound. The router cannot complete the switch because Stream Chat does not answer. Until
-            it completes, the router refuses the questions, regenerates, edits and activations of the session. Try again:
-            each of them first tries to complete the switch. The refusals stop when Stream Chat answers). A scheduled task
-            also has invalid_schedule (the router cannot read the schedule: at and in both or neither, a date, time or
-            duration that does not parse, or until without repeat), schedule_in_past, schedule_too_far (a one-shot, or an
-            in, more than one year ahead), invalid_timezone, timezone_unknown (the request gave no zone, and the user and
-            the config have no zone), invalid_repeat, interval_too_short (a run moved to less than 15 minutes from now, and
-            earlier than the run that it replaces), too_many_tasks (a 409: the user has the maximum number of active tasks)
-            and task_changed (a 409: the task changed between the read and the save of the request. Another edit, a pause or
-            a delivery changed it. The router saved nothing. Read the task again and retry). The router can add more codes.
-            A client must expect a code that it does not know.
+            the usage_categories and team claims of the token. This error occurs when there are more than 10 categories. It
+            also occurs when a category is not 1 to 64 characters of A-Z, a-z, 0-9, _ . : -. It also occurs when more than
+            one category names a team, or when the team has more than 59 characters), memory_unavailable (a 503: the memory
+            store could not delete the data that the request named. The router deleted nothing, and the same request can
+            succeed later), provider_takes_no_key (a 400: the request puts a key for a provider that never works on a
+            customer's own key here. The message names the providers that take a key), campaign_locked (a 409: the state of
+            the campaign does not allow the change. Examples are a change to the sequence of a launched campaign, and a
+            resume of a running campaign), campaign_not_ready (a 400: a launch found that the campaign does not have what it
+            needs to call people. The message shows what is missing), consent_required (a 400: a launch did not say that the
+            people of the campaign agreed to get calls), branch_limit_reached (a 409: the conversation has the maximum
+            number of edit and regenerate points that Stream Chat keeps, 100. The router refuses a regenerate or an edit.
+            Continue the conversation in a new chat. Questions and reads continue to work), branch_too_long (a 409: the
+            branch that an activation would bring back has more than 100 messages to send again. Continue the conversation
+            in a new chat), branch_unavailable (a 410: an operation, such as a memory truncate, deleted the copies of a
+            hidden branch. You cannot read the branch or bring it back), and switch_unfinished (a 409: a regenerate, an edit
+            or an activation of the session failed after Stream Chat possibly rewound. The router cannot complete the switch
+            because Stream Chat does not answer. Until it completes, the router refuses the questions, regenerates, edits
+            and activations of the session. Try again: each of them first tries to complete the switch. The refusals stop
+            when Stream Chat answers). A scheduled task also has invalid_schedule (the router cannot read the schedule: at
+            and in both or neither, a date, time or duration that does not parse, or until without repeat),
+            schedule_in_past, schedule_too_far (a one-shot, or an in, more than one year ahead), invalid_timezone,
+            timezone_unknown (the request gave no zone, and the user and the config have no zone), invalid_repeat,
+            interval_too_short (a run moved to less than 15 minutes from now, and earlier than the run that it replaces),
+            too_many_tasks (a 409: the user has the maximum number of active tasks) and task_changed (a 409: the task
+            changed between the read and the save of the request. Another edit, a pause or a delivery changed it. The router
+            saved nothing. Read the task again and retry). The router can add more codes. A client must expect a code that
+            it does not know.
         doc_url (str): Where the code is explained.
         message (str): What went wrong, for a person to read. Its wording may change; branch on code.
         type_ (ErrorType): The kind of failure, which decides the status it is answered with: invalid_request 400,

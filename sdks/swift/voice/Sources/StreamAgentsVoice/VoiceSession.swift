@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import StreamAgents
 import StreamVideo
 
 private let kind = "video"
@@ -327,6 +328,17 @@ public final class VoiceSession: ObservableObject {
             break
         }
         phase.left()
+    }
+}
+
+extension CameraFrames {
+    /// The filter the call's camera runs through, which keeps a frame now and then and leaves
+    /// each one as it was.
+    fileprivate var filter: VideoFilter {
+        VideoFilter(id: "vision-agents-frames", name: "Frames the agent may look at") { [weak self] input in
+            self?.offer(input.originalImage.oriented(input.originalImageOrientation))
+            return input.originalImage
+        }
     }
 }
 

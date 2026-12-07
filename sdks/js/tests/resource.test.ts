@@ -1637,8 +1637,9 @@ describe("guest users", () => {
     const guest = await page.guestUser({}, memory());
 
     assert.equal(guest.id, "guest-1");
-    assert.equal(router.last.headers["stream-auth-type"], "anonymous");
-    assert.equal(router.last.headers["x-api-key"], "vak_live_x");
+    assert.equal(router.last.query.get("api_key"), "vak_live_x");
+    assert.equal(router.last.headers["stream-auth-type"], undefined);
+    assert.equal(router.last.headers["x-api-key"], undefined);
     assert.equal(router.last.headers["authorization"], undefined);
   });
 

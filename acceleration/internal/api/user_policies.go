@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/validation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -141,34 +143,28 @@ type updateCustomerPolicyRequest struct {
 	Body           Policy
 }
 
-func (s *Server) registerUserPolicies(api huma.API) {
+func (s *Server) registerUserPolicies(app, manage *apirouting.Router) {
 	errs := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden}
 	serverSide := "\n\nServer-side only: it needs a server-side token, so it cannot be reached from an end user's device."
-	register(api, huma.Operation{
+	app.Get("/policies/users", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listUserPolicies",
-		Method:      http.MethodGet,
-		Path:        "/v1/policies/users",
 		Summary:     "List the calling app's users with a policy of their own",
 		Description: "By user id, in byte order. A user with no policy of their own is held to the app's " +
 			"quota, the organization's, or the router's default, and is not listed." + serverSide,
 		Responses: map[string]*huma.Response{"200": {Description: "A page of users"}},
 		Errors:    errs,
-	}, s.listUserPolicies)
-	register(api, huma.Operation{
+	}, s.listUserPolicies))
+	app.Get("/policies/users/{user_id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getUserPolicy",
-		Method:      http.MethodGet,
-		Path:        "/v1/policies/users/{user_id}",
 		Summary:     "Read one end user's quota",
 		Description: "The user's own quota, if they have one, the quota they are held to and who set each " +
 			"number of it, and what they spent today toward a quota the customer set. Any user id may be " +
 			"read, with a policy of their own or not." + serverSide,
 		Responses: map[string]*huma.Response{"200": {Description: "The user's quota"}},
 		Errors:    errs,
-	}, s.getUserPolicy)
-	register(api, huma.Operation{
+	}, s.getUserPolicy))
+	app.Put("/policies/users/{user_id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "updateUserPolicy",
-		Method:      http.MethodPut,
-		Path:        "/v1/policies/users/{user_id}",
 		Summary:     "Replace one end user's own quota",
 		Description: "The user's own quota wins over the app's, the organization's and the router's " +
 			"default, each number on its own, and counts the app's backend acting for the user as well " +
@@ -177,37 +173,32 @@ func (s *Server) registerUserPolicies(api huma.API) {
 			"holds to it at once, every other within 5 s." + serverSide,
 		Responses: map[string]*huma.Response{"200": {Description: "The user's quota as it now stands"}},
 		Errors:    errs,
-	}, s.updateUserPolicy)
-	register(api, huma.Operation{
+	}, s.updateUserPolicy))
+	app.Delete("/policies/users/{user_id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "deleteUserPolicy",
-		Method:        http.MethodDelete,
-		Path:          "/v1/policies/users/{user_id}",
 		Summary:       "Remove one end user's own quota",
 		Description:   "The user falls back to the app's quota, the organization's, or the router's default. A user with none of their own answers 204 too." + serverSide,
 		DefaultStatus: http.StatusNoContent,
 		Responses:     map[string]*huma.Response{"204": {Description: "The user has no policy of their own"}},
 		Errors:        errs,
-	}, s.deleteUserPolicy)
+	}, s.deleteUserPolicy))
 
-	staff := "\n\nStream staff only, for support: it needs the manage key, and a write is audited with source manage. " +
+	staff := "\n\nStream staff only, for support: requires a management JWT with scope `manage`, and a write is audited with source manage. " +
 		"An app or a user of an app that is not the organization's answers 404, as does an organization id " +
 		"that is not the one in the path."
-	manageErrs := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound}
-	register(api, huma.Operation{
+	manageErrs := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound}
+	managePolicyPath := strings.TrimPrefix(customerPolicyPath, "/v1/manage")
+	manage.Get(managePolicyPath, apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getCustomerPolicy",
-		Method:      http.MethodGet,
-		Path:        customerPolicyPath,
 		Summary:     "Read a customer's policy",
 		Description: "An organization's, an app's or one end user's policy, as the customer's own read answers it." + staff,
 		Tags:        []string{staffTag},
 		Security:    manageSecurity,
 		Responses:   map[string]*huma.Response{"200": {Description: "The policy"}},
 		Errors:      manageErrs,
-	}, s.getCustomerPolicy)
-	register(api, huma.Operation{
+	}, s.getCustomerPolicy))
+	manage.Put(managePolicyPath, apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "updateCustomerPolicy",
-		Method:      http.MethodPut,
-		Path:        customerPolicyPath,
 		Summary:     "Replace a customer's policy",
 		Description: "Held to the customer's own rules: a user's policy holds a quota only, a budget is a 400 " +
 			"budget_moved (spend limits are /v1/manage/spend/limits), and an organization's " +
@@ -219,7 +210,7 @@ func (s *Server) registerUserPolicies(api huma.API) {
 		Security:  manageSecurity,
 		Responses: map[string]*huma.Response{"200": {Description: "The policy was stored"}},
 		Errors:    manageErrs,
-	}, s.updateCustomerPolicy)
+	}, s.updateCustomerPolicy))
 }
 
 // userPolicyCaller is the app a user policy call is about.
@@ -292,7 +283,7 @@ func (s *Server) getUserPolicy(ctx context.Context, request *userIDRequest) (*us
 	if err := checkUserID(request.UserId); err != nil {
 		return nil, err
 	}
-	answer, err := s.userPolicyOf(ctx, appID, request.UserId)
+	answer, err := s.loadUserPolicy(ctx, appID, request.UserId)
 	if err != nil {
 		return nil, err
 	}
@@ -310,7 +301,7 @@ func (s *Server) updateUserPolicy(ctx context.Context, request *updateUserPolicy
 	if err := s.saveUserPolicy(ctx, appID, request.UserId, request.Body.Quota, appID); err != nil {
 		return nil, err
 	}
-	answer, err := s.userPolicyOf(ctx, appID, request.UserId)
+	answer, err := s.loadUserPolicy(ctx, appID, request.UserId)
 	if err != nil {
 		return nil, err
 	}
@@ -336,7 +327,7 @@ func (s *Server) saveUserPolicy(ctx context.Context, appID, userID string, sent 
 	if err != nil {
 		return err
 	}
-	after := store.PolicyDocument{Quota: quotaOf(sent)}
+	after := store.PolicyDocument{Quota: toStoreQuota(sent)}
 	action := store.AuditUpdated
 	if after.Quota == nil {
 		if _, err := s.policies.Delete(ctx, store.ScopeUser, id); err != nil {
@@ -353,8 +344,8 @@ func (s *Server) saveUserPolicy(ctx context.Context, appID, userID string, sent 
 	return nil
 }
 
-// userPolicyOf is a user's own quota, what they are held to and what they spent today.
-func (s *Server) userPolicyOf(ctx context.Context, appID, userID string) (UserPolicy, error) {
+// loadUserPolicy is a user's own quota, what they are held to and what they spent today.
+func (s *Server) loadUserPolicy(ctx context.Context, appID, userID string) (UserPolicy, error) {
 	own, err := s.store.Policies.Get(ctx, store.ScopeUser, store.UserScopeID(appID, userID))
 	if err != nil {
 		return UserPolicy{}, err
@@ -413,7 +404,7 @@ func (s *Server) customerScope(ctx context.Context, organizationID string, scope
 
 // checkOrganizationApp answers unknown for an app that is not the organization's.
 func (s *Server) checkOrganizationApp(ctx context.Context, organizationID, appID string, unknown APIError) error {
-	in, err := s.store.AppOrganizations.Holds(ctx, organizationID, appID)
+	in, err := s.store.Apps.Holds(ctx, organizationID, appID)
 	if err != nil {
 		return err
 	}
@@ -431,7 +422,7 @@ func (s *Server) getCustomerPolicy(ctx context.Context, request *customerPolicyR
 	if err != nil {
 		return nil, err
 	}
-	policy, err := s.policyOf(ctx, scope, id)
+	policy, err := s.loadPolicy(ctx, scope, id)
 	if err != nil {
 		return nil, err
 	}
@@ -461,7 +452,7 @@ func (s *Server) updateCustomerPolicy(ctx context.Context, request *updateCustom
 		if err := s.saveUserPolicy(ctx, appID, userID, sent.Quota, appID); err != nil {
 			return nil, err
 		}
-		policy, err := s.policyOf(ctx, scope, id)
+		policy, err := s.loadPolicy(ctx, scope, id)
 		if err != nil {
 			return nil, err
 		}

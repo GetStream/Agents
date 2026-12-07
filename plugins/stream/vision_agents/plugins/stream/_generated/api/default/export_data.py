@@ -97,8 +97,8 @@ def sync_detailed(
     A router with shards cannot be the source of a move and answers 400 `not_configured`.
     An app runs one export at a time on a router, and an export ends after an hour, or when one line has
     taken a minute to write: an export with no cursor line is one to run again.
-    Server-side only, and refused entirely when the router runs with ROUTER_AUTH_MODE=noauth, where
-    naming a customer is all it takes to be one.
+    Server-side only, and refused entirely when the router runs with ROUTER_AUTH_MODE=noauth, where an
+    unsigned token that names an app is all it takes to be its backend.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -136,8 +136,8 @@ def sync(
     A router with shards cannot be the source of a move and answers 400 `not_configured`.
     An app runs one export at a time on a router, and an export ends after an hour, or when one line has
     taken a minute to write: an export with no cursor line is one to run again.
-    Server-side only, and refused entirely when the router runs with ROUTER_AUTH_MODE=noauth, where
-    naming a customer is all it takes to be one.
+    Server-side only, and refused entirely when the router runs with ROUTER_AUTH_MODE=noauth, where an
+    unsigned token that names an app is all it takes to be its backend.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -171,8 +171,8 @@ async def asyncio_detailed(
     A router with shards cannot be the source of a move and answers 400 `not_configured`.
     An app runs one export at a time on a router, and an export ends after an hour, or when one line has
     taken a minute to write: an export with no cursor line is one to run again.
-    Server-side only, and refused entirely when the router runs with ROUTER_AUTH_MODE=noauth, where
-    naming a customer is all it takes to be one.
+    Server-side only, and refused entirely when the router runs with ROUTER_AUTH_MODE=noauth, where an
+    unsigned token that names an app is all it takes to be its backend.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -208,8 +208,8 @@ async def asyncio(
     A router with shards cannot be the source of a move and answers 400 `not_configured`.
     An app runs one export at a time on a router, and an export ends after an hour, or when one line has
     taken a minute to write: an export with no cursor line is one to run again.
-    Server-side only, and refused entirely when the router runs with ROUTER_AUTH_MODE=noauth, where
-    naming a customer is all it takes to be one.
+    Server-side only, and refused entirely when the router runs with ROUTER_AUTH_MODE=noauth, where an
+    unsigned token that names an app is all it takes to be its backend.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

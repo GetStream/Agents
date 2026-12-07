@@ -132,13 +132,12 @@ Verify after an apply, on each shard (AI-2461, AI-2464):
 Every prod region has a public hostname, `https://accelerate-<region>.gcp.stream-io-api.com`: all
 three are behind the global load balancer (`accelerate_prod_regions` in
 `infra/dns/gcp-stream-io-api-com/accelerate_global_lb.tf`). To test a region, call its hostname as
-the app. Prod runs `authMode: proxy` with `proxyDeclaresKind: true`, so send `X-Stream-App-Id:
-<app>` and `Stream-Auth-Type: server` (`acceleration/internal/auth/auth.go`,
-`proxied.Authenticate`). Also send `X-Stream-Api-Key-Id: <the app's public key>` (`APIKeyIDHeader`,
-`auth.go:112-118`) and `X-Stream-Actor-Name: <your name>`. Without the key header, the router
-records the run's usage with no API key and raises the `unattributed` usage alert. This happened on
-prod us-west1 and europe-west4 on 2026-11-03 21:28Z (AI-2464 E2E). The sandbox still reaches the
-shard's proxy on its public address.
+the app with `?api_key=<public key>` and a server HS256 JWT in `Authorization: Bearer <jwt>` (or,
+when talking directly to the router pod in `authMode: proxy`, a short-lived HS256 JWT signed with
+`ROUTER_AUTH_SIGNING_KEYS` containing `kind: "server"`, `app_id`, `organization_id`, and `api_key`).
+Without `api_key` in the proxy JWT claims, the router records the run's usage with no API key and
+raises the `unattributed` usage alert. This happened on prod us-west1 and europe-west4 on
+2026-11-03 21:28Z (AI-2464 E2E). The sandbox still reaches the shard's proxy on its public address.
 
 Datadog (AI-2463, chat #20097, `infra/shards/us-east4-acceleration/datadog/sandbox_egress.tf`):
 

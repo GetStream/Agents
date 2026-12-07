@@ -169,6 +169,7 @@ type routerListener struct {
 // gives each listener with its address in setting. stopped gives what run returns.
 func (s *ListenerTimeoutsSuite) startRouter() (listeners []routerListener, stopped chan error) {
 	settings := config.Defaults()
+	settings.Development = true
 	settings.Auth.Mode = string(auth.NoAuth)
 	settings.Limits.Mode = config.LimitsOff
 	listeners = []routerListener{

@@ -48,14 +48,24 @@ git ignores:
 
 ```bash
 cd examples/voice_agents/react_native_assistant
-npm install
-npx expo run:ios       # or: npx expo run:android
+yarn install
+yarn sdk:build
+yarn expo run:ios      # or: yarn expo run:android
 ```
 
-`npm test` runs the tests and `npm run typecheck` checks the types.
+It is a workspace of the repository's Yarn workspace, so `yarn install` (anywhere in the
+repository; Yarn runs the copy committed under `.yarn/releases`) links it to the SDK in
+`sdks/js` rather than a release, and `dist/` has to be built first: `yarn sdk:build`, or
+`yarn sdk:dev` beside `yarn start` to rebuild on every SDK change. Copied out of the repository, replace
+`workspace:*` with a published version of `@stream-io/stream-agents`. The app's own packages are not hoisted to the
+repository root (`installConfig` in `package.json`), so it keeps its own `node_modules` as a
+standalone Expo app would, and `metro.config.js` and `tsconfig.json` resolve what the SDK
+imports to the app's copies.
+
+`yarn test` runs the tests and `yarn typecheck` checks the types.
 
 To run it against a local checkout of the chat SDK, start Metro with `STREAM_CHAT_RN_DIR` set to
-that checkout: `STREAM_CHAT_RN_DIR=~/Projects/stream-chat-react-native npx expo start`. Metro then
+that checkout: `STREAM_CHAT_RN_DIR=~/Projects/stream-chat-react-native yarn expo start`. Metro then
 reads `stream-chat-expo` and `stream-chat-react-native-core` from its source, and SDK changes
 reload in the app. Native changes to the SDK still need an install and a rebuild.
 
@@ -70,7 +80,7 @@ again.
 ## How it works
 
 The app talks to the router through
-[`@stream-io/stream-agents`](https://www.npmjs.com/package/@stream-io/stream-agents) (`agent/`).
+[`@stream-io/stream-agents`](../../../sdks/js) (`agent/`).
 
 - Each conversation is a router session, kept in an `agent` channel. The drawer lists the user's
   `agent` channels. `+` starts a new session, and one that is never asked anything is deleted

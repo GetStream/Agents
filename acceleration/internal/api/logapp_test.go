@@ -237,8 +237,8 @@ func (s *LogAppSuite) TestEveryRefusalOfEveryRouteNamesItsCodeOnTheAccessLine() 
 func (s *LogAppSuite) TestARequestNamingUsageCategoriesThatBreakTheRuleHasAnAccessLineWithItsCode() {
 	id := s.utils.uuid()
 
-	status, payload := s.serverClient.with(auth.UsageCategoriesHeader, "not a category!").with(RequestIDHeader, id).
-		call(http.MethodGet, "/v1/agents/skills", nil)
+	caller := s.signedInClaims(auth.TokenClaims{Kind: auth.KindServer, UsageCategories: []string{"not a category!"}}, server)
+	status, payload := caller.with(RequestIDHeader, id).call(http.MethodGet, "/v1/agents/skills", nil)
 
 	s.Require().Equal(http.StatusBadRequest, status)
 	line := s.lineOf(id)
@@ -250,8 +250,6 @@ func (s *LogAppSuite) TestARequestNamingUsageCategoriesThatBreakTheRuleHasAnAcce
 	s.Equal(1, strings.Count(line, " app_id="), line)
 	s.Equal(s.app.key, s.field(line, "api_key"))
 	s.NotContains(line, " customer=")
-	// The answer is the one the router gave before the line named the app, read from a run on
-	// 8d92fbb58.
 	var answered ErrorResponse
 	s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
 	s.Equal(ErrorDetail{
@@ -267,9 +265,9 @@ func (s *LogAppSuite) TestARequestNamingUsageCategoriesThatBreakTheRuleHasAnAcce
 func (s *LogAppSuite) TestACategoryRefusalWithAKeyNobodyHoldsNamesNoApp() {
 	id := s.utils.uuid()
 
-	status, _ := s.serverClient.with(auth.APIKeyHeader, "vak_live_"+rand.Text()).
-		with(auth.UsageCategoriesHeader, "not a category!").with(RequestIDHeader, id).
-		call(http.MethodGet, "/v1/agents/skills", nil)
+	caller := s.signedInClaims(auth.TokenClaims{Kind: auth.KindServer, UsageCategories: []string{"not a category!"}}, server)
+	caller.apiKey = "vak_live_" + rand.Text()
+	status, _ := caller.with(RequestIDHeader, id).call(http.MethodGet, "/v1/agents/skills", nil)
 
 	s.Require().Equal(http.StatusUnauthorized, status)
 	line := s.lineOf(id)
@@ -281,20 +279,19 @@ func (s *LogAppSuite) TestACategoryRefusalWithAKeyNobodyHoldsNamesNoApp() {
 // nobody signed and categories that break the rule is refused as a 400 under the app, instead of
 // a 401 that names none.
 func (s *LogAppSuite) TestACategoryRefusalWithAForgedTokenNamesNoApp() {
+	other := s.data.createApp()
 	forged := func(claims jwt.MapClaims) *testClient {
+		claims["iat"] = time.Now().Unix()
 		claims["exp"] = time.Now().Add(time.Hour).Unix()
-		token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte("not the app's secret"))
+		token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(other.secret))
 		s.Require().NoError(err)
-		header := http.Header{}
-		header.Set(auth.APIKeyHeader, s.app.key)
-		header.Set("Authorization", "Bearer "+token)
-		header.Set(auth.AuthTypeHeader, auth.AuthTypeServer)
-		return &testClient{suite: &s.RouterSuite, header: header, kind: server}
+		header := http.Header{"Authorization": {"Bearer " + token}}
+		return &testClient{suite: &s.RouterSuite, header: header, apiKey: s.app.key, kind: server}
 	}
 
 	for name, client := range map[string]*testClient{
-		"header": forged(jwt.MapClaims{"server": true}).with(auth.UsageCategoriesHeader, "not a category!"),
-		"claim":  forged(jwt.MapClaims{"user_id": "user-1", "usage_categories": []string{"Team:x"}}),
+		"bad syntax": forged(jwt.MapClaims{"kind": string(auth.KindServer), "usage_categories": []string{"not a category!"}}),
+		"reserved":   forged(jwt.MapClaims{"kind": string(auth.KindAuthenticated), "user_id": "user-1", "usage_categories": []string{"Team:x"}}),
 	} {
 		id := s.utils.uuid()
 
@@ -337,39 +334,28 @@ func (s *LogAppSuite) TestTheAccessLineOfAHookNamingAnotherAppNamesNotFound() {
 	s.Equal("not_found", s.field(s.lineOf(id), "error_code"))
 }
 
-// Defect: a refusal made before the route logged the token of a token route in its path.
-func (s *LogAppSuite) TestTheAccessLineOfARefusalBeforeATokenRouteNamesNoSecret() {
+// Defect: a refusal on a token route logged the token in its path.
+func (s *LogAppSuite) TestTheAccessLineOfARefusalOnATokenRouteNamesNoSecret() {
 	for _, refused := range []struct {
 		name   string
-		client *testClient
 		method string
 		path   string
 		status int
 		route  string
 	}{
-		{"usage categories", s.serverClient.with(auth.UsageCategoriesHeader, "not a category!"), http.MethodPost, "/v1/phone/status/", http.StatusBadRequest, "/v1/phone/status/{token}"},
+		{"unknown phone status token", http.MethodPost, "/v1/phone/status/", http.StatusConflict, "/v1/phone/status/{token}"},
+		{"unknown phone answer token", http.MethodGet, "/v1/phone/answer/", http.StatusConflict, "/v1/phone/answer/{token}"},
 	} {
 		token := s.utils.uuid()
 		id := s.utils.uuid()
 
-		status, _ := refused.client.with(RequestIDHeader, id).call(refused.method, refused.path+token, nil)
+		status, _ := s.unauthenticatedClient.with(RequestIDHeader, id).call(refused.method, refused.path+token, nil)
 
 		s.Require().Equal(refused.status, status, refused.name)
 		line := s.lineOf(id)
 		s.Contains(line, " path="+refused.route+" ", refused.name)
 		s.NotContains(line, token, refused.name)
 	}
-	no := false
-	s.useApp(s.data.createAppAdmitting(store.AppSettings{AllowAnonymous: &no}))
-	token := s.utils.uuid()
-	id := s.utils.uuid()
-
-	status, _ := s.anonymousClient.with(RequestIDHeader, id).call(http.MethodGet, "/v1/phone/answer/"+token, nil)
-
-	s.Require().Equal(http.StatusForbidden, status)
-	line := s.lineOf(id)
-	s.Contains(line, " path=/v1/phone/answer/{token} ")
-	s.NotContains(line, token)
 }
 
 func (s *LogAppSuite) TestTheAccessLineOfASuccessNamesNoErrorCode() {
@@ -380,13 +366,12 @@ func (s *LogAppSuite) TestTheAccessLineOfASuccessNamesNoErrorCode() {
 }
 
 // Defect: a header logged under another name, or not at all.
-func (s *LogAppSuite) TestTheAccessLineNamesTheClientItsAuthTypeAndItsUserAgent() {
+func (s *LogAppSuite) TestTheAccessLineNamesTheClientAndItsUserAgent() {
 	caller := s.serverClient.with(clientHeader, "stream-cli 1.2").with("User-Agent", "probe agent/1.0")
 
 	line := s.servedAs(caller)
 
 	s.Equal("stream-cli 1.2", s.field(line, "x_stream_client"))
-	s.Equal(auth.AuthTypeServer, s.field(line, "stream_auth_type"))
 	s.Equal("probe agent/1.0", s.field(line, "user_agent"))
 }
 
@@ -399,7 +384,6 @@ func (s *LogAppSuite) TestTheAccessLineOfARequestWithoutThoseHeadersNamesNone() 
 	line := s.servedAs(caller)
 
 	s.NotContains(line, "x_stream_client")
-	s.NotContains(line, "stream_auth_type")
 	s.NotContains(line, "user_agent")
 }
 
@@ -410,11 +394,10 @@ func (s *LogAppSuite) TestAHeaderTheCallerChoseIsCutOnTheAccessLine() {
 	// A two-byte character straddling the cap, which is cut before rather than in half.
 	straddling := strings.Repeat("b", loggedCap-1) + "éé"
 
-	line := s.servedAs(s.serverClient.with(clientHeader, long).with("User-Agent", straddling).with(auth.AuthTypeHeader, long))
+	line := s.servedAs(s.serverClient.with(clientHeader, long).with("User-Agent", straddling))
 
 	s.Equal(strings.Repeat("a", loggedCap), s.field(line, "x_stream_client"))
 	s.Equal(strings.Repeat("b", loggedCap-1), s.field(line, "user_agent"))
-	s.Equal(strings.Repeat("a", loggedCap), s.field(line, "stream_auth_type"))
 }
 
 // Defect: the body's size left off, or the response's logged as it.
@@ -441,10 +424,10 @@ func (s *LogAppSuite) TestTheAccessLineOfABodyOfUnknownLengthOrNoneNamesNoSize()
 // Defect: the user of an end user's request left off.
 func (s *LogAppSuite) TestTheAccessLineOfAnEndUserNamesTheUser() {
 	s.Require().NotEmpty(s.client.userID)
-	s.Require().NotEmpty(s.anonymousClient.userID)
+	s.Require().NotEmpty(s.guestClient.userID)
 
 	s.Equal(s.client.userID, s.field(s.servedAs(s.client), "user_id"))
-	s.Equal(s.anonymousClient.userID, s.field(s.servedAs(s.anonymousClient), "user_id"))
+	s.Equal(s.guestClient.userID, s.field(s.servedAs(s.guestClient), "user_id"))
 }
 
 // Defect: a backend's request logged as the user it says it acts for, which it made for itself.
@@ -456,14 +439,14 @@ func (s *LogAppSuite) TestTheAccessLineOfABackendNamesNoUserEvenActingForOne() {
 
 // Defect: a user id the caller chose logged whole.
 func (s *LogAppSuite) TestAUserIDTheCallerChoseIsCutOnTheAccessLine() {
-	anonymous := s.data.claiming(strings.Repeat("u", loggedCap+10))
+	longUser := s.signedIn(auth.KindAuthenticated, strings.Repeat("u", loggedCap+10), user)
 
-	s.Equal(strings.Repeat("u", loggedCap), s.field(s.servedAs(anonymous), "user_id"))
+	s.Equal(strings.Repeat("u", loggedCap), s.field(s.servedAs(longUser), "user_id"))
 }
 
 // Defect: an end user who named nobody logged with an empty user id.
 func (s *LogAppSuite) TestTheAccessLineOfAnEndUserWhoNamedNobodyNamesNoUser() {
-	nameless := s.signedIn(jwt.MapClaims{}, auth.AuthTypeAnonymous, anonymous, "")
+	nameless := s.signedIn(auth.KindAnonymous, "", anonymous)
 
 	line := s.servedAs(nameless)
 
@@ -512,13 +495,6 @@ func (s *LogAppSuite) TestTheAccessLineOfAnUnsampledRequestNamesNoTrace() {
 	})
 
 	s.NotContains(line, "trace_id")
-}
-
-// Defect: a socket declares its auth type in the query, which the line read only from the header.
-func (s *LogAppSuite) TestTheAccessLineNamesTheAuthTypeASocketDeclaresInItsQuery() {
-	s.Equal("jwt", s.field(s.sent(s.unauthenticatedClient, http.MethodGet, "/v1/account?stream-auth-type=jwt", nil), "stream_auth_type"))
-	s.Equal("anonymous", s.field(s.sent(s.unauthenticatedClient, http.MethodGet, "/v1/account?stream-auth-type=anonymous", nil), "stream_auth_type"))
-	s.NotContains(s.sent(s.unauthenticatedClient, http.MethodGet, "/v1/account?stream-auth-type=server", nil), "stream_auth_type")
 }
 
 // Defect: the load balancer's and kubelet's probes, every few seconds, wrote a line each and
@@ -717,10 +693,7 @@ func (s *LogAppSuite) TestTheAccessLineOfARequestNobodyAuthenticatedNamesNeither
 }
 
 func (s *LogAppSuite) TestTheAccessLineOfAKeyWithABadTokenNamesNeither() {
-	forged := &testClient{suite: &s.RouterSuite, header: http.Header{}}
-	forged.header.Set(auth.APIKeyHeader, s.app.key)
-	forged.header.Set(auth.CustomerHeader, s.customerID())
-	forged.header.Set("Authorization", "Bearer not-a-token")
+	forged := &testClient{suite: &s.RouterSuite, header: http.Header{"Authorization": {"Bearer not-a-token"}}, apiKey: s.app.key}
 
 	line := s.servedAs(forged)
 
@@ -732,7 +705,6 @@ func (s *LogAppSuite) TestTheAccessLineOfAKeyWithABadTokenNamesNeither() {
 func (s *LogAppSuite) TestTheAccessLineOfAHookNamesNeitherEvenWhenTheCallerSendsAnApp() {
 	hostile := *s.serverClient
 	hostile.header = s.serverClient.header.Clone()
-	hostile.header.Set(auth.CustomerHeader, s.customerID())
 	id := s.utils.uuid()
 	hostile.header.Set(RequestIDHeader, id)
 
@@ -747,13 +719,13 @@ func (s *LogAppSuite) TestTheAccessLineOfAHookNamesNeitherEvenWhenTheCallerSends
 }
 
 func (s *LogAppSuite) TestALineAHandlerLogsWithTheRequestsContextNamesTheAppAndItsPublicKey() {
-	handler := s.router.withCustomer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+	handler := s.router.wrapAppHTTP(false, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		s.router.logger.InfoContext(r.Context(), "probe from a handler")
 		s.router.logger.Info("probe without the context")
 	}))
 	node := httptest.NewServer(handler)
 	s.T().Cleanup(node.Close)
-	request, err := http.NewRequest(http.MethodGet, node.URL+"/v1/agents/sessions", nil)
+	request, err := http.NewRequest(http.MethodGet, s.serverClient.requestURL(node.URL, "/v1/agents/sessions"), nil)
 	s.Require().NoError(err)
 	request.Header = s.serverClient.header.Clone()
 
@@ -780,11 +752,11 @@ func (s *LogAppSuite) TestALineAHandlerLogsWithTheRequestsContextNamesTheAppAndI
 func (s *LogAppSuite) TestThePanicLineNamesTheAppAndItsPublicKey() {
 	routes := chi.NewRouter()
 	routes.Get("/probe", func(http.ResponseWriter, *http.Request) { panic("probe panic") })
-	node := httptest.NewUnstartedServer(s.router.withCustomer(s.router.withRequestLog(routes, routes)))
+	node := httptest.NewUnstartedServer(s.router.wrapAppHTTP(false, s.router.withRequestLog(routes, routes)))
 	node.Config.ErrorLog = log.New(io.Discard, "", 0)
 	node.Start()
 	s.T().Cleanup(node.Close)
-	request, err := http.NewRequest(http.MethodGet, node.URL+"/probe", nil)
+	request, err := http.NewRequest(http.MethodGet, s.serverClient.requestURL(node.URL, "/probe"), nil)
 	s.Require().NoError(err)
 	request.Header = s.serverClient.header.Clone()
 
@@ -810,9 +782,9 @@ func (s *LogAppSuite) TestThePanicLineNamesTheAppAndItsPublicKey() {
 func (s *LogAppSuite) TestTheAccessLineOfAServerErrorNamesTheAppAndItsPublicKey() {
 	routes := chi.NewRouter()
 	routes.Get("/probe-500", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) })
-	node := httptest.NewServer(s.router.withCustomer(s.router.withRequestLog(routes, routes)))
+	node := httptest.NewServer(s.router.wrapAppHTTP(false, s.router.withRequestLog(routes, routes)))
 	s.T().Cleanup(node.Close)
-	request, err := http.NewRequest(http.MethodGet, node.URL+"/probe-500", nil)
+	request, err := http.NewRequest(http.MethodGet, s.serverClient.requestURL(node.URL, "/probe-500"), nil)
 	s.Require().NoError(err)
 	request.Header = s.serverClient.header.Clone()
 
@@ -953,7 +925,7 @@ func (s *appLogSuite) servedAs(client *testClient) string {
 // sent is the access line of a request by client sending body as is, whatever it answered.
 func (s *appLogSuite) sent(client *testClient, method, path string, body io.Reader) string {
 	id := s.utils.uuid()
-	request, err := http.NewRequest(method, s.server.URL+path, body)
+	request, err := http.NewRequest(method, client.requestURL(s.server.URL, path), body)
 	s.Require().NoError(err)
 	request.Header = client.header.Clone()
 	request.Header.Set(RequestIDHeader, id)
@@ -1016,13 +988,13 @@ func (s *LogAppProxiedSuite) SetupTest() {
 }
 
 func (s *LogAppProxiedSuite) TestTheAccessLineNamesTheKeyTheProxySaidTheCallerUsed() {
-	header := http.Header{}
-	header.Set(auth.AppHeader, s.customerID())
-	header.Set(auth.OrganizationHeader, s.app.organization.ID)
-	header.Set(auth.AuthTypeHeader, auth.AuthTypeServer)
-	header.Set(auth.APIKeyIDHeader, s.app.key)
+	token := s.proxiedToken(auth.TokenClaims{Kind: auth.KindServer, APIKey: s.app.key})
+	caller := &testClient{
+		suite:  &s.RouterSuite,
+		header: http.Header{"Authorization": {"Bearer " + token}},
+	}
 
-	line := s.servedAs(&testClient{suite: &s.RouterSuite, header: header})
+	line := s.servedAs(caller)
 
 	s.Contains(line, " app_id="+s.customerID()+" ")
 	s.Contains(line, " api_key="+s.app.key)
@@ -1035,28 +1007,28 @@ func (s *LogAppProxiedSuite) TestTheAccessLineOfARouterWithNoReleaseNamesNone() 
 	s.NotContains(line, "build_version")
 }
 
-// The proxy says the caller's user in a header, which is the user the line names.
+// The proxy says the caller's user in the signed JWT, which is the user the line names.
 func (s *LogAppProxiedSuite) TestTheAccessLineNamesTheUserTheProxySaidTheCallerIs() {
 	user := s.utils.uuid()
-	header := http.Header{}
-	header.Set(auth.AppHeader, s.customerID())
-	header.Set(auth.OrganizationHeader, s.app.organization.ID)
-	header.Set(auth.AuthTypeHeader, auth.AuthTypeJWT)
-	header.Set(auth.UserHeader, user)
+	token := s.proxiedToken(auth.TokenClaims{Kind: auth.KindAuthenticated, UserID: user})
+	caller := &testClient{
+		suite:  &s.RouterSuite,
+		header: http.Header{"Authorization": {"Bearer " + token}},
+	}
 
-	line := s.servedAs(&testClient{suite: &s.RouterSuite, header: header})
+	line := s.servedAs(caller)
 
 	s.Equal(user, s.field(line, "user_id"))
-	s.Equal(auth.AuthTypeJWT, s.field(line, "stream_auth_type"))
 }
 
 func (s *LogAppProxiedSuite) TestTheAccessLineOfACallerTheProxyNamedNoKeyForNamesNoKey() {
-	header := http.Header{}
-	header.Set(auth.AppHeader, s.customerID())
-	header.Set(auth.OrganizationHeader, s.app.organization.ID)
-	header.Set(auth.AuthTypeHeader, auth.AuthTypeServer)
+	token := s.proxiedToken(auth.TokenClaims{Kind: auth.KindServer})
+	caller := &testClient{
+		suite:  &s.RouterSuite,
+		header: http.Header{"Authorization": {"Bearer " + token}},
+	}
 
-	line := s.servedAs(&testClient{suite: &s.RouterSuite, header: header})
+	line := s.servedAs(caller)
 
 	s.Contains(line, " app_id="+s.customerID())
 	s.NotContains(line, "api_key")

@@ -10,6 +10,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/detection"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/detectionrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -66,7 +67,7 @@ func (s *Server) detect(ctx context.Context, request *detectRequest) (*detectRes
 	if err != nil {
 		recordFailure(ctx, err, stack.Trace(err))
 	}
-	return &detectResponse{Body: detectionOf(found, err)}, nil
+	return &detectResponse{Body: toDetectionResult(found, err)}, nil
 }
 
 // detectionFailures is what a failed detection says, by its code. What the provider said
@@ -78,8 +79,8 @@ var detectionFailures = map[detection.Code]string{
 	detection.Cancelled:         "the caller stopped waiting for the detection",
 }
 
-// detectionOf renders what was found for the wire, and why nothing was when it failed.
-func detectionOf(found detectionrouter.Found, failure error) DetectionResult {
+// toDetectionResult renders what was found for the wire, and why nothing was when it failed.
+func toDetectionResult(found detectionrouter.Found, failure error) DetectionResult {
 	rendered := DetectionResult{
 		Id:         "det_" + uuid.NewString(),
 		Status:     DetectionStatusCompleted,
@@ -112,11 +113,9 @@ func detectionOf(found detectionrouter.Found, failure error) DetectionResult {
 }
 
 // registerDetection declares the operations served in detection.go.
-func (s *Server) registerDetection(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerDetection(route *apirouting.Router) {
+	route.Post("/detection", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "detect",
-		Method:      http.MethodPost,
-		Path:        "/v1/detection",
 		Summary:     "Find objects in one image, and return their boxes",
 		Description: "Routed like image generation: a target or a priority list picks the model, failover and " +
 			"billing work as they do everywhere else, and one request is one stat row counting the images " +
@@ -132,7 +131,7 @@ func (s *Server) registerDetection(api huma.API) {
 			"200": {Description: "What was found, or why nothing was"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.detect)
+	}, s.detect))
 }
 
 type detectRequest struct {
@@ -170,7 +169,7 @@ func (r DetectionRequest) looking() detection.Request {
 // Resolve refuses what a detection request may not hold, before the model is asked.
 func (r *DetectionRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
 	r.resolved = r.looking()
-	return problems(topLevelModelProblem(prefix, r.Model), problemOf(prefix, "", r.resolved.Validate()), tagsProblem(prefix, r.Tags))
+	return problems(topLevelModelProblem(prefix, r.Model), errorDetailFrom(prefix, "", r.resolved.Validate()), tagsProblem(prefix, r.Tags))
 }
 
 // DetectionOptions is the DetectionOptions schema.

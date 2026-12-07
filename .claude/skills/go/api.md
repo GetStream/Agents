@@ -46,7 +46,7 @@ type CreateWidgetRequest struct {
 
 	// --- Server-side only fields ---
 	// Must be a pointer, slice, map, or interface so nil unambiguously means "not sent".
-	// register() refuses client-side requests that send any of these with 403 server_side_only:
+	// The router refuses client-side requests that send any of these with 403 server_side_only:
 	//   "field model can only be sent using server-side authentication"
 	Model     *string            `json:"model,omitempty" serverside:"true"`
 	CostTags  *map[string]string `json:"cost_tags,omitempty" maxProperties:"16" serverside:"true"`
@@ -89,10 +89,10 @@ func (r *CreateWidgetRequest) Validate(_ context.Context) error {
 	return field.List(windowErr, labelErr).Err()
 }
 
-// New operations are controllers registered through humabind.
-// See acceleration/internal/api/AGENTS.md for the full contract.
-func Register(api *humabind.API, d deps.Container) {
-	humabind.Post(api, "/v1/projects/{project_id}/widgets", controller.CreateWidget{Deps: d})
+// New operations are controllers registered on *routing.Router.
+// See .claude/skills/go/routes.md and acceleration/internal/api/AGENTS.md.
+func Register(route *routing.Router, d deps.Container) {
+	route.Post("/v1/projects/{project_id}/widgets", controller.CreateWidget{Deps: d})
 }
 ```
 

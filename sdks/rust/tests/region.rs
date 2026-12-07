@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use axum::Router;
 use axum::extract::State;
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, Uri};
 use axum::response::IntoResponse;
 use axum::routing::get;
 use serde_json::json;
@@ -123,13 +123,14 @@ impl Regional {
         let seen = self.request();
         assert_eq!(seen.host, expected_host);
         assert_eq!(seen.api_key, "test-key");
-        assert_eq!(seen.auth_type, "jwt");
+        assert_eq!(seen.auth_type, "");
         assert!(!seen.authorization.is_empty());
     }
 }
 
 async fn settings(
     State(seen): State<Arc<Mutex<Vec<Seen>>>>,
+    uri: Uri,
     headers: HeaderMap,
 ) -> impl IntoResponse {
     let header = |name: &str| {
@@ -139,9 +140,17 @@ async fn settings(
             .unwrap_or("")
             .to_string()
     };
+    let api_key = uri
+        .query()
+        .and_then(|q| {
+            url::form_urlencoded::parse(q.as_bytes())
+                .find(|(k, _)| k == "api_key")
+                .map(|(_, v)| v.into_owned())
+        })
+        .unwrap_or_default();
     seen.lock().unwrap().push(Seen {
         host: header("host"),
-        api_key: header("api_key"),
+        api_key,
         auth_type: header("stream-auth-type"),
         authorization: header("authorization"),
     });
@@ -270,6 +279,6 @@ async fn a_regional_client_can_act_for_a_user() {
     let seen = regional.request();
     assert_eq!(seen.host, REGIONAL_HOST);
     assert_eq!(seen.api_key, "test-key");
-    assert_eq!(seen.auth_type, "jwt");
+    assert_eq!(seen.auth_type, "");
     assert_eq!(seen.authorization, "Bearer user-token");
 }

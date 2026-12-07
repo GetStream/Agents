@@ -1887,7 +1887,7 @@ func (s *KnowledgeFilesSuite) upload(name string, data []byte, source string) (i
 // postKnowledgeFile sends body to the upload endpoint as the client as, and returns the status
 // and what it answered.
 func (s *RouterSuite) postKnowledgeFile(as *testClient, body []byte, contentType string, query url.Values) (int, []byte) {
-	request, err := http.NewRequest(http.MethodPost, as.base()+knowledgeFilesPath+"?"+query.Encode(), bytes.NewReader(body))
+	request, err := http.NewRequest(http.MethodPost, as.requestURL(as.base(), knowledgeFilesPath+"?"+query.Encode()), bytes.NewReader(body))
 	s.Require().NoError(err)
 	request.Header = as.header.Clone()
 	request.Header.Set("Content-Type", contentType)
