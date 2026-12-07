@@ -832,3 +832,15 @@ func TestTheVersionIsAReleaseNumber(t *testing.T) {
 		t.Errorf("Version %q is not X.Y.Z", Version)
 	}
 }
+
+func TestATokenHandedInCannotActForAnotherUser(t *testing.T) {
+	backend := Backend{URL: DefaultURL, APIKey: "ntv9", Token: "minted.elsewhere", ActingFor: "anya"}
+	_, err := backend.Resolve()
+	if err == nil || !strings.Contains(err.Error(), "cannot act for another user") {
+		t.Errorf("a token handed in beside ActingFor resolved with %v, want it refused", err)
+	}
+	backend.ActingFor = ""
+	if _, err := backend.Resolve(); err != nil {
+		t.Errorf("a token handed in alone is refused: %v", err)
+	}
+}

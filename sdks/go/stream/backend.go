@@ -32,7 +32,7 @@ const (
 	OrganizationEnv = "STREAM_ACCELERATION_ORGANIZATION_ID"
 	// CustomerEnv is an alias for AppEnv kept for local development scripts.
 	CustomerEnv = "STREAM_ACCELERATION_CUSTOMER_ID"
-	// APIKeyEnv and APISecretEnv are the API key id and private key (ES256 PEM) or shared
+	// APIKeyEnv and APISecretEnv are the API key id and shared
 	// secret (HS256) used to sign caller JWTs.
 	APIKeyEnv    = "STREAM_API_KEY"
 	APISecretEnv = "STREAM_API_SECRET"
@@ -130,8 +130,8 @@ type Backend struct {
 	// unless you set a local app ID, and always turns it on for the hosted router or when you
 	// pass a credential.
 	Authenticate bool
-	// APIKey and APISecret are the public key id (?api_key=) and private key (ES256 PEM) or
-	// shared secret (HS256) used to sign JWTs. Empty falls back to STREAM_API_KEY and
+	// APIKey and APISecret are the public key id (?api_key=) and shared secret (HS256)
+	// used to sign JWTs. Empty falls back to STREAM_API_KEY and
 	// STREAM_API_SECRET.
 	APIKey    string
 	APISecret string
@@ -223,6 +223,11 @@ func (b Backend) Resolve() (Backend, error) {
 		if b.APIKey == "" || (b.APISecret == "" && b.Token == "") {
 			return b, ErrNoCredential
 		}
+		// Only a signed request sends the token; a noauth one mints its own and may name the user.
+		if b.Token != "" && b.ActingFor != "" {
+			return b, errors.New("stream: a token handed in is sent as it is, so it cannot act for another user; " +
+				"mint the token for that user, or hold the secret and leave Token off")
+		}
 	}
 	return b, nil
 }
@@ -235,7 +240,7 @@ func (b Backend) appID() string {
 	return b.CustomerID
 }
 
-// token returns the JWT for this backend: a caller-supplied Token, a signed ES256/HS256 JWT
+// token returns the JWT for this backend: a caller-supplied Token, a signed HS256 JWT
 // when Authenticate is true, or an unsigned noauth JWT (alg unset) otherwise.
 func (b Backend) token() (string, error) {
 	if b.Authenticate && b.Token != "" {
