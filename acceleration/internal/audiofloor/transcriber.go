@@ -204,7 +204,7 @@ type Transcriber struct {
 	// waiting for words to arrive or for external STT to revise an early partial rejected by
 	// Overheard. droppedStops are checks of stops cleared before they could act.
 	pendingStop  *pendingStop
-	stopInFlight bool
+	stopInFlight int
 	droppedStops []Checked
 	// fallbackText remembers words already written by a pause's first check for fallbackUtterance,
 	// so a later fallback /v1/transcribe failure does not discard words already transcribed.
@@ -497,11 +497,8 @@ func (t *Transcriber) ask(r request) {
 	}
 }
 
-// transcribe asks for words one request at a time, so that they arrive in the order said.
-// Words that come back empty write nothing, and an utterance ends on the last words of its
-// own that didn't. Words of an utterance that is over since they were asked for, its final
-// gone out on a pause check's words, are dropped, asked or answered: words after a final
-// would be taken for the next utterance's.
+// fallbackFor returns the words already written by a pause's first check for utterance, if
+// any, so a failing fallback /v1/transcribe request does not lose them.
 func (t *Transcriber) fallbackFor(utterance int64) (string, string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -511,6 +508,11 @@ func (t *Transcriber) fallbackFor(utterance int64) (string, string) {
 	return "", ""
 }
 
+// transcribe asks for words one request at a time, so that they arrive in the order said.
+// Words that come back empty write nothing, and an utterance ends on the last words of its
+// own that didn't. Words of an utterance that is over since they were asked for, its final
+// gone out on a pause check's words, are dropped, asked or answered: words after a final
+// would be taken for the next utterance's.
 func (t *Transcriber) transcribe() {
 	defer close(t.done)
 	var last, lastLang string

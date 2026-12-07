@@ -274,7 +274,7 @@ func (t *Transcriber) resumePlayoutIfClear() {
 	t.mu.Lock()
 	var asker Asker
 	var holder string
-	if t.pendingStop == nil && !t.stopInFlight && !t.over.taking {
+	if t.pendingStop == nil && t.stopInFlight == 0 && !t.over.taking {
 		asker, holder = t.asker, t.playoutHolder
 	}
 	t.mu.Unlock()
@@ -291,7 +291,7 @@ func (t *Transcriber) resumePlayoutForOver(utterance int64) {
 	var holder string
 	if t.over.utterance == utterance {
 		t.over.taking = false
-		if t.pendingStop == nil && !t.stopInFlight {
+		if t.pendingStop == nil && t.stopInFlight == 0 {
 			asker, holder = t.asker, t.playoutHolder
 		}
 	}
@@ -388,7 +388,7 @@ func (t *Transcriber) checksPause(participant stt.Participant, heard int64) bool
 		if t.pendingStop != nil {
 			t.clearPendingStopLocked()
 		}
-		resume := !t.over.taking
+		resume := !t.over.taking && t.stopInFlight == 0
 		t.mu.Unlock()
 		cancelPre = func() {
 			if resume {
@@ -942,7 +942,7 @@ func (t *Transcriber) checkOver(asker Asker, c overCheck) {
 	// External STT may still be revising an early partial (e.g. a 1-word non-stop prefix or
 	// short echo prefix). Keep the ruling retryable on subsequent Heard updates.
 	reportDeferred = true
-	t.retryOrParkStop(asker, c.participant, c.utterance, true, 0, c.asked, ruled, reported)
+	t.retryOrParkStop(asker, c.participant, c.utterance, true, 0, c.asked, ruled, reported, false)
 }
 
 // wroteWords says words of utterance have been written: an interim shown while the caller
@@ -1003,6 +1003,33 @@ func (t *Transcriber) check(asker Asker, c pauseCheck) {
 	if err == nil {
 		checkSeconds.Observe(time.Since(c.asked).Seconds())
 	}
+	// Over the agent the model says what to do about the floor, and not whether the caller
+	// has finished: its answer has no p_eot. Whose the pause is says what the ruling means.
+	//
+	// The caller's, where they began the utterance before they had heard the agent: they
+	// were going on with their own turn, which the agent began to answer over, and a ruling
+	// that the agent may talk on says nothing of whether they have finished. Ended at once, a
+	// pause of 200 ms in "Last four 9821, 14 Cedar Lane", begun 2 s before the reply could be
+	// heard, ended the utterance on its first half, its words written as nothing. The check
+	// ends nothing before the policy's cap, where the turn has ended whatever the model says,
+	// and its ruling stands while the agent talks on (standsOver). That is for a caller who was
+	// saying words, some of them written by then (wroteWords). An utterance none of which has
+	// been written is a noise the speech gate opened on before the reply, a room's babble, and
+	// ends as one begun over the agent does: left standing, babble that never paused for the
+	// cap ran on through the reply and took the caller's next line in with it, which was
+	// answered a babble cycle late or cut at the utterance limit.
+	//
+	// The agent's, where they began over it, while they could hear it: a ruling that it may
+	// talk on ends the utterance, as the model let the agent talk through it (a murmur, a
+	// cough, the agent's own voice heard back), and what the caller says next is an utterance
+	// of its own. Run on, the agent's echo took the caller's question in with it.
+	//
+	// Either way a ruling to stop or shorten is acted on at once, as a check over the agent
+	// without a pause is (Overheard), and the ruling stands. Once the agent has given way,
+	// stopped or playing out the tail of a reply it shortened, the floor is the caller's: a
+	// ruling that they take it, made with the conversation in view, ends their turn ("And in
+	// Lisbon." over a forecast the agent shortened is answered at once, where with the floor
+	// free the model waited on it for 2 s), and one that the agent go on ends nothing.
 	var stopping *Ruled
 	standing, heard := false, false
 	if err == nil && turn.Speaking {
@@ -1187,7 +1214,7 @@ func (t *Transcriber) check(asker Asker, c pauseCheck) {
 			// External STT may still be revising an early partial (e.g. "Start." -> "Stop.").
 			// Keep the standing stop retryable on subsequent Heard updates until the pause
 			// ends or the revised words take the floor.
-			t.retryOrParkStop(asker, c.participant, c.utterance, false, c.epoch, c.asked, *stopping, reported)
+			t.retryOrParkStop(asker, c.participant, c.utterance, false, c.epoch, c.asked, *stopping, reported, false)
 		}
 	}
 	if said != nil {

@@ -152,7 +152,7 @@ func (t *Transcriber) Heard(transcript stt.Transcript) bool {
 				deferredText = text
 				stopAsker = t.asker
 				t.pendingStop = nil
-				t.stopInFlight = true
+				t.stopInFlight++
 			}
 		}
 	}
@@ -171,23 +171,26 @@ func (t *Transcriber) Heard(transcript stt.Transcript) bool {
 			acted = stopAsker.Overheard(transcript.Participant, ruled)
 			deferred.ruled = ruled
 		}
-		t.mu.Lock()
-		t.stopInFlight = false
-		if acted {
+		switch {
+		case acted:
+			t.mu.Lock()
+			t.stopInFlight--
 			t.clearPendingStopLocked()
 			hasDropped = hasDropped || len(t.droppedStops) > 0
-		}
-		t.mu.Unlock()
-		switch {
+			t.mu.Unlock()
+			deferred.checked.Acted = true
+			stopAsker.Hearer().report(deferred.checked)
 		case !speaking:
+			t.mu.Lock()
+			t.stopInFlight--
+			t.mu.Unlock()
 			deferred.checked.Acted = false
 			stopAsker.Hearer().report(deferred.checked)
 			t.resumePlayoutIfClear()
-		case acted:
-			deferred.checked.Acted = true
-			stopAsker.Hearer().report(deferred.checked)
 		default:
-			t.retryOrParkStop(stopAsker, transcript.Participant, deferred.utterance, deferred.fromOver, deferred.epoch, deferred.checked.At, deferred.ruled, deferred.checked)
+			// Transfer the stopInFlight hold to retryOrParkStop so there is no gap where
+			// stopInFlight == 0 && pendingStop == nil while retrying revised partials.
+			t.retryOrParkStop(stopAsker, transcript.Participant, deferred.utterance, deferred.fromOver, deferred.epoch, deferred.checked.At, deferred.ruled, deferred.checked, true)
 		}
 	}
 	if hasDropped {
@@ -723,11 +726,18 @@ func (w *spoken) heard(transcript stt.Transcript) (interim stt.Transcript, show,
 	run := transcript.Utterance
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.deliveredRun != 0 && run != 0 && run == w.deliveredRun {
+	if w.deliveredRun != 0 && run != 0 {
+		if run == w.deliveredRun {
+			if transcript.Final() {
+				w.deliveredRun = 0
+			}
+			return stt.Transcript{}, false, false
+		}
 		if transcript.Final() {
+			// A newer run has finalized, so any late final of the older preempted run is
+			// past (or was retracted); clear deliveredRun so reused run IDs are not dropped.
 			w.deliveredRun = 0
 		}
-		return stt.Transcript{}, false, false
 	}
 	if w.spent != 0 {
 		if run != w.spent {
@@ -876,14 +886,29 @@ func (w *spoken) end(utterance int64, stopped time.Time) (<-chan Words, bool) {
 // retryOrParkStop keeps an over-agent stop ruling (from either check or checkOver) retryable
 // on subsequent Heard updates when Overheard rejected an early streaming STT partial (e.g.
 // "Start." before "Stop." or a short echo prefix). If STT already revised its words while
-// Overheard ran, it retries immediately before parking in t.pendingStop.
-func (t *Transcriber) retryOrParkStop(asker Asker, participant stt.Participant, utterance int64, fromOver bool, epoch int64, asked time.Time, stopping Ruled, reported Checked) {
+// Overheard ran, it retries immediately before parking in t.pendingStop. When holdingFlight
+// is true, the caller already incremented t.stopInFlight and hands off that hold.
+func (t *Transcriber) retryOrParkStop(asker Asker, participant stt.Participant, utterance int64, fromOver bool, epoch int64, asked time.Time, stopping Ruled, reported Checked, holdingFlight bool) {
+	if !holdingFlight {
+		t.mu.Lock()
+		t.stopInFlight++
+		t.mu.Unlock()
+	}
+	resume := false
+	defer func() {
+		t.mu.Lock()
+		t.stopInFlight--
+		t.mu.Unlock()
+		if resume {
+			t.resumePlayoutIfClear()
+		}
+	}()
 	tried := stopping.Words
 	for {
 		if !asker.Speaking() {
 			reported.Acted = false
 			asker.Hearer().report(reported)
-			t.resumePlayoutIfClear()
+			resume = true
 			return
 		}
 		t.mu.Lock()
@@ -895,7 +920,7 @@ func (t *Transcriber) retryOrParkStop(asker Asker, participant stt.Participant, 
 			t.mu.Unlock()
 			reported.Acted = false
 			asker.Hearer().report(reported)
-			t.resumePlayoutIfClear()
+			resume = true
 			return
 		}
 		latest := strings.TrimSpace(t.words.soFar().Text)

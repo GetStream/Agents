@@ -1914,7 +1914,7 @@ func (s *FloorSuite) TestRetryStandingStopDoesNotReinsertAfterAgentStopsOrFailov
 	s.transcriber.mu.Unlock()
 
 	c := pauseCheck{epoch: 3, utterance: 1, participant: stt.Participant{ID: "p"}, asked: time.Now()}
-	s.transcriber.retryOrParkStop(s.agent, c.participant, c.utterance, false, c.epoch, c.asked, Ruled{Words: "Start."}, Checked{Utterance: 1})
+	s.transcriber.retryOrParkStop(s.agent, c.participant, c.utterance, false, c.epoch, c.asked, Ruled{Words: "Start."}, Checked{Utterance: 1}, false)
 
 	s.transcriber.mu.Lock()
 	s.Nil(s.transcriber.pendingStop, "must not park stop once pause is no longer pauseStandingOverAgent")
@@ -2132,6 +2132,17 @@ func (s *FloorSuite) TestLateModeFinalOfPreemptedRunDoesNotDuplicateIntoNextUtte
 	// Late ModeFinal of Run 1 must be ignored instead of prepended onto Run 2.
 	w.heard(stt.Transcript{Participant: p, Mode: stt.ModeFinal, Utterance: 1, Text: "first utterance."})
 	s.Equal("second", w.soFar().Text)
+
+	// When a preempted run is retracted without sending a final, a newer run finalizing
+	// clears deliveredRun so a reused run ID in a later turn is accepted normally.
+	w.heard(stt.Transcript{Participant: p, Mode: stt.ModeFinal, Utterance: 2, Text: "second."})
+	w.heard(stt.Transcript{Participant: p, Mode: stt.ModeReplacement, Utterance: 3, Text: "third"})
+	said3, _ := w.end(2, time.Now())
+	w.heard(stt.Transcript{Participant: p, Mode: stt.ModeReplacement, Utterance: 4, Text: "fourth"})
+	s.Equal("second. third", (<-said3).Text)
+	w.heard(stt.Transcript{Participant: p, Mode: stt.ModeFinal, Utterance: 4, Text: "fourth."})
+	w.heard(stt.Transcript{Participant: p, Mode: stt.ModeFinal, Utterance: 3, Text: "reused id"})
+	s.Equal("fourth. reused id", w.soFar().Text, "reused run ID after newer run finalizes must not be dropped")
 }
 
 func (s *FloorSuite) TestUnboundCutSettledOnNewSpeechDoesNotHijackNextUtteranceRun() {
