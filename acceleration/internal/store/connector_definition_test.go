@@ -339,9 +339,9 @@ func (s *StoreSuite) TestShopifyRevisionTwoSeedsOverTheRevisionOneTheBuildBefore
 // TestWhatsAppRevisionFiveSeedsBesideAnotherRevisionFourTheDatabaseHolds: a branch build had
 // already stored its own whatsapp.yaml as revision 4 in the database, and the seeder refuses a
 // revision that is stored with other content, so the router did not start. The shipped file is
-// revision 5, which is stored beside that revision 4 and becomes the latest; the revision 4
-// stays for the connections pinned to it, and every other built-in stays too. The other
-// revision 4 is the shipped file with a different description.
+// revision 5 (now 6), which is stored beside that revision 4 and becomes the latest; the
+// revision 4 stays for the connections pinned to it, and every other built-in stays too. The
+// other revision 4 is the shipped file with a different description.
 func (s *StoreSuite) TestWhatsAppRevisionFiveSeedsBesideAnotherRevisionFourTheDatabaseHolds() {
 	before := fstest.MapFS{}
 	files, err := fs.ReadDir(providers.FS, ".")
@@ -353,7 +353,7 @@ func (s *StoreSuite) TestWhatsAppRevisionFiveSeedsBesideAnotherRevisionFourTheDa
 	}
 	const otherDescription = "Reach people on WhatsApp from a business number."
 	other := string(before["whatsapp.yaml"].Data)
-	other = strings.Replace(other, "\nrevision: 5\n", "\nrevision: 4\n", 1)
+	other = strings.Replace(other, "\nrevision: 6\n", "\nrevision: 4\n", 1)
 	other = strings.Replace(other, "\ndescription: Answer people on WhatsApp from the customer's own business number.\n",
 		"\ndescription: "+otherDescription+"\n", 1)
 	s.Require().Contains(other, "\nrevision: 4\n")
@@ -372,10 +372,10 @@ func (s *StoreSuite) TestWhatsAppRevisionFiveSeedsBesideAnotherRevisionFourTheDa
 	was := latest()
 	s.Require().Equal(4, was["whatsapp"])
 
-	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, providers.FS), "revision 5 is new, not an edit of revision 4")
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, providers.FS), "revision 6 is new, not an edit of revision 4")
 
 	now := latest()
-	s.Equal(5, now["whatsapp"])
+	s.Equal(6, now["whatsapp"])
 	delete(was, "whatsapp")
 	delete(now, "whatsapp")
 	s.Equal(was, now)
@@ -385,7 +385,7 @@ func (s *StoreSuite) TestWhatsAppRevisionFiveSeedsBesideAnotherRevisionFourTheDa
 	}
 	s.Equal([]string{
 		"4: " + otherDescription,
-		"5: Answer people on WhatsApp from the customer's own business number.",
+		"6: Answer people on WhatsApp from the customer's own business number.",
 	}, stored)
 }
 
