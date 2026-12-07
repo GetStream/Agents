@@ -36,18 +36,19 @@ func Check(data []byte, root string) error {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.UseNumber() // a number is skipped, so it is not worth parsing
 	path := []string{root}
-	if repeated := walk(decoder, &path); repeated != nil {
+	// An error is text that is not JSON, which encoding/json refuses before anyone asks Check about it.
+	if repeated, _ := walk(decoder, &path); repeated != nil {
 		return repeated
 	}
 	return nil
 }
 
 // walk reads one value from decoder. path holds the location of that value, one entry per step. A token that does
-// not read ends the walk with nil, since that is JSON encoding/json refused and Check is not asked about it.
-func walk(decoder *json.Decoder, path *[]string) *RepeatedKeyError {
+// not read stops the walk with its error, since the decoder would offer the same token again.
+func walk(decoder *json.Decoder, path *[]string) (*RepeatedKeyError, error) {
 	token, err := decoder.Token()
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	switch token {
 	case json.Delim('{'):
@@ -55,33 +56,33 @@ func walk(decoder *json.Decoder, path *[]string) *RepeatedKeyError {
 		for decoder.More() {
 			token, err := decoder.Token()
 			if err != nil {
-				return nil
+				return nil, err
 			}
 			key, _ := token.(string)
 			*path = append(*path, "."+key)
 			folded := fold(key)
 			if earlier, ok := seen[folded]; ok {
-				return &RepeatedKeyError{Location: strings.Join(*path, ""), Earlier: earlier}
+				return &RepeatedKeyError{Location: strings.Join(*path, ""), Earlier: earlier}, nil
 			}
 			seen[folded] = key
-			if repeated := walk(decoder, path); repeated != nil {
-				return repeated
+			if repeated, err := walk(decoder, path); repeated != nil || err != nil {
+				return repeated, err
 			}
 			*path = (*path)[:len(*path)-1]
 		}
 	case json.Delim('['):
 		for index := 0; decoder.More(); index++ {
 			*path = append(*path, "["+strconv.Itoa(index)+"]")
-			if repeated := walk(decoder, path); repeated != nil {
-				return repeated
+			if repeated, err := walk(decoder, path); repeated != nil || err != nil {
+				return repeated, err
 			}
 			*path = (*path)[:len(*path)-1]
 		}
 	default:
-		return nil
+		return nil, nil
 	}
-	_, _ = decoder.Token() // the closing } or ], which a decoded document has
-	return nil
+	_, err = decoder.Token() // the closing } or ]
+	return nil, err
 }
 
 // fold gives every key that strings.EqualFold holds equal the same text, so a map finds the earlier one: each rune

@@ -102,6 +102,14 @@ func (s *CheckSuite) TestADocumentWithNoObjectHasNoRepeat() {
 	}
 }
 
+// Check is for JSON that decoded already, but text that is not JSON must still end the walk rather than loop on the
+// token it cannot read.
+func (s *CheckSuite) TestTextThatIsNotJSONHasNoRepeat() {
+	for _, text := range []string{`{1:2}`, `{"a":}`, `{"a"`, `[1,`, ``} {
+		s.NoError(Check([]byte(text), "body"), text)
+	}
+}
+
 func (s *CheckSuite) TestTheMessageNamesTheKeyAndTheKeyItRepeats() {
 	s.EqualError(s.check(`{"memory":{"enabled":true,"ENABLED":false}}`),
 		`body.memory.ENABLED repeats the key "enabled": send each key once`)
