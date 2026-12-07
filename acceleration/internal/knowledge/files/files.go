@@ -37,6 +37,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/ocrrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
@@ -391,7 +392,7 @@ func (s *Service) ProcessRead(ctx context.Context, payload filestasks.ReadFile) 
 		reason = "The file is not read yet, as nothing can be spent now: " + refused.why() + ". It is tried again."
 		code = policy.Code(refused.err)
 	case last:
-		reason, code = "The file could not be read. Upload it again.", errcode.InternalError
+		reason, code = "The file could not be read. Upload it again.", session.FailureCode(err)
 	}
 	s.logger.Warn("could not read a file into a knowledge base",
 		"source", document.Source, "namespace", document.Namespace, "attempt", retried+1, "last", last, "error", err)

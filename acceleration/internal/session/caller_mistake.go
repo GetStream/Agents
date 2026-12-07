@@ -47,7 +47,7 @@ func CallerMistake(err error) bool {
 
 // FailureCode is the code of the error frame that the API sends for err. A stored failure has
 // the same code, so a client that reads it later is told the same thing.
-func FailureCode(err error) string {
+func FailureCode(err error) (code string) {
 	switch {
 	case errors.Is(err, policy.ErrScreenUnchecked):
 		return errcode.PromptInjectionUnchecked
