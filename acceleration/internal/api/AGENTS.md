@@ -28,7 +28,7 @@ New HTTP operations are controllers grouped by resource. They replace `register`
 - `actingfor/`: refuses a backend that acts for a user id Stream keeps for itself.
 - `returnurl/`: checks the `return_url` a consent or a session goes back to.
 - `serverside/`: refuses the fields only a backend may send (`serverside:"true"`) when a device sends them.
-- `jsonkeys/`: finds a key that a JSON body sends twice in an object that fills a struct, ignoring case.
+- `jsonkeys/`: finds two keys of a JSON body that fill one struct field, such as `name` and `NAME`.
 
 ## Controllers
 
@@ -179,7 +179,7 @@ Validate input in a fixed order before `Handle`, with no check repeated in a lat
 
 1. **Struct tags** (`minLength`, `minimum`, `enum`, `pattern`, `maxItems`, ...): Huma validates
    the decoded body against the OpenAPI schema (`400 validation_failed`).
-   A body that sends a key twice in an object that fills a struct, ignoring case, is refused next with the same answer
+   A body with two keys that fill one struct field, such as `name` and `NAME`, is refused next with the same answer
    (`jsonFormat` in `openapi.go`), since encoding/json would fill the field from the key the schema did not check.
 2. **`validateServerSideFields`** (`serverside:"true"`): refuses fields only a backend may send
    when a device sends them (`403 server_side_only`).

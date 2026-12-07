@@ -1,5 +1,5 @@
-// Package jsonkeys finds a key that a JSON object filling a struct sends twice, compared the way encoding/json matches
-// a key to a struct field.
+// Package jsonkeys finds two keys of a JSON object that fill the same struct field, matched to the field the way
+// encoding/json matches them.
 package jsonkeys
 
 import (
@@ -15,7 +15,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 )
 
-// RepeatedKeyError is a key of an object that equals an earlier key of the same object, ignoring case.
+// RepeatedKeyError says that a key of an object fills the same struct field as an earlier key of that object.
 type RepeatedKeyError struct {
 	// Location is where the key is, written as Huma writes a field's location: body.memory.ENABLED.
 	Location string
@@ -27,15 +27,15 @@ func (e *RepeatedKeyError) Error() string {
 	return fmt.Sprintf("%s repeats the key %q: send each key once", quote.Value(e.Location), quote.Value(e.Earlier))
 }
 
-// Check returns a *RepeatedKeyError for the first key, at any depth, that equals an earlier key of an object
-// encoding/json decodes into a struct, ignoring case, and nil when there is none. encoding/json fills a struct field
-// from every key that matches it this way and keeps the last one, while a schema check reads only the key spelled as
-// in the schema, so the two could read different values. encoding/json keeps every key of a map or an any, and a
-// type with its own UnmarshalJSON reads its keys itself, so the keys of such an object are not checked. into is what
-// data was decoded into, such as a pointer to the request, and root is the location of the whole document, such as
-// "body".
+// Check returns a *RepeatedKeyError for the first key, at any depth, that fills the same struct field as an earlier
+// key of its object, and nil when there is none. encoding/json fills a field from every key equal to its name
+// ignoring case and keeps the last value, while the schema check reads only the key spelled as in the schema, so the
+// two would read different values. A key that fills no field is not checked. Neither are the keys of a map or an
+// any, which encoding/json keeps all of, nor those of a type with its own UnmarshalJSON, which reads its keys itself.
+// into is what data was decoded into, such as a pointer to the request. root is the location of the whole document,
+// such as "body".
 //
-// data must be JSON that encoding/json has already decoded into into, since its depth limit then bounds the walk.
+// data must be JSON that encoding/json has already decoded into into, because its depth limit then bounds the walk.
 // Check returns nil for anything else.
 func Check(data []byte, root string, into any) error {
 	decoder := json.NewDecoder(bytes.NewReader(data))
@@ -71,7 +71,7 @@ func walk(decoder *json.Decoder, path *[]string, target reflect.Type) (*Repeated
 		case reflect.Map:
 			elem = target.Elem()
 		}
-		seen := map[string]string{}
+		seen := map[string]string{} // the first key that filled each field, by the field's name
 		for decoder.More() {
 			token, err := decoder.Token()
 			if err != nil {
@@ -81,12 +81,14 @@ func walk(decoder *json.Decoder, path *[]string, target reflect.Type) (*Repeated
 			*path = append(*path, "."+key)
 			valueType := elem
 			if fields != nil {
-				folded := fold(key)
-				if earlier, ok := seen[folded]; ok {
-					return &RepeatedKeyError{Location: strings.Join(*path, ""), Earlier: earlier}, nil
+				name, fieldType, fills := fields.of(key)
+				if fills {
+					if earlier, ok := seen[name]; ok {
+						return &RepeatedKeyError{Location: strings.Join(*path, ""), Earlier: earlier}, nil
+					}
+					seen[name] = key
 				}
-				seen[folded] = key
-				valueType = fields.of(key, folded)
+				valueType = fieldType
 			}
 			if repeated, err := walk(decoder, path, valueType); repeated != nil || err != nil {
 				return repeated, err
@@ -134,19 +136,22 @@ func container(t reflect.Type) reflect.Type {
 	return nil
 }
 
-// structFields are the types of a struct's fields, by the key encoding/json fills each from.
+// structFields are the fields of a struct, by the name encoding/json fills each from.
 type structFields struct {
-	exact  map[string]reflect.Type
-	folded map[string]reflect.Type
+	// exact holds the type of each field by its name.
+	exact map[string]reflect.Type
+	// folded holds the name of the first field for each folded name.
+	folded map[string]string
 }
 
-// of is the type of the field a key fills: the field named exactly so, else the first whose name equals it ignoring
-// case, as encoding/json picks. It is nil for a key that fills no field.
-func (f *structFields) of(key, folded string) reflect.Type {
+// of returns the name and type of the field a key fills: the field named exactly as the key, else the first field
+// whose name equals the key ignoring case, as encoding/json picks. fills is false for a key that fills no field.
+func (f *structFields) of(key string) (name string, t reflect.Type, fills bool) {
 	if t, ok := f.exact[key]; ok {
-		return t
+		return key, t, true
 	}
-	return f.folded[folded]
+	name, fills = f.folded[fold(key)]
+	return name, f.exact[name], fills
 }
 
 // fieldsByType holds the structFields of each struct type, so a body pays for reflection once per type.
@@ -204,12 +209,12 @@ func fieldsOf(t reflect.Type) *structFields {
 		}
 		level = next
 	}
-	fields := &structFields{exact: map[string]reflect.Type{}, folded: map[string]reflect.Type{}}
+	fields := &structFields{exact: map[string]reflect.Type{}, folded: map[string]string{}}
 	for _, name := range names {
 		if best := byName[name]; !best.tied {
 			fields.exact[name] = best.t
 			if _, ok := fields.folded[fold(name)]; !ok {
-				fields.folded[fold(name)] = best.t
+				fields.folded[fold(name)] = name
 			}
 		}
 	}

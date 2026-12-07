@@ -12,8 +12,8 @@ import (
 	simulationpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/simulations/payload"
 )
 
-// RepeatedKeysSuite covers a request body that sends a key twice in one object, ignoring case. encoding/json fills a
-// field from the last of them while the schema check reads only the one spelled as in the schema, so the body is
+// RepeatedKeysSuite covers a request body with two keys that fill one field, such as name and NAME. encoding/json fills
+// the field from the last of them while the schema check reads only the one spelled as in the schema, so the body is
 // refused before either reads it.
 type RepeatedKeysSuite struct {
 	RouterSuite
@@ -85,6 +85,17 @@ func (s *RepeatedKeysSuite) TestTheSameKeyInAnotherObjectIsNotARepeat() {
 
 	status, body = s.client.call(http.MethodPost, "/v1/agents/sessions",
 		`{"custom":{"Enabled":"x"},"memory":{"enabled":true}}`)
+	s.Equal(http.StatusCreated, status, string(body))
+}
+
+// The router accepts keys the schema does not name, and encoding/json fills no field from them, so sending one twice
+// changes nothing the router reads.
+func (s *RepeatedKeysSuite) TestAKeyThatFillsNoFieldMaySendItTwice() {
+	status, body := s.serverClient.call(http.MethodPost, "/v1/agents/simulations",
+		s.simulationBody(fmt.Sprintf(`"name":%q,"zzz":1,"ZZZ":2`, "orders-"+s.utils.uuid())))
+	s.Equal(http.StatusCreated, status, string(body))
+
+	status, body = s.client.call(http.MethodPost, "/v1/agents/sessions", `{"memory":{"enabled":true,"note":1,"NOTE":2}}`)
 	s.Equal(http.StatusCreated, status, string(body))
 }
 

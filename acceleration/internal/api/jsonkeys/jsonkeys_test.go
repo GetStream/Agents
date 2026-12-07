@@ -3,6 +3,7 @@ package jsonkeys
 import (
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -20,15 +21,20 @@ func TestCheckSuite(t *testing.T) {
 }
 
 func (s *CheckSuite) TestAKeyInAnotherCaseRepeatsTheEarlierOne() {
-	s.Equal(&RepeatedKeyError{Location: "body.NAME", Earlier: "name"}, s.check(`{"name":"ok","NAME":"   "}`, new(struct{})))
+	s.Equal(&RepeatedKeyError{Location: "body.NAME", Earlier: "name"}, s.check(`{"name":"ok","NAME":"   "}`, new(named)))
 }
 
 func (s *CheckSuite) TestAKeySentTwiceInTheSameCaseIsARepeat() {
-	s.Equal(&RepeatedKeyError{Location: "body.name", Earlier: "name"}, s.check(`{"name":"ok","name":"   "}`, new(struct{})))
+	s.Equal(&RepeatedKeyError{Location: "body.name", Earlier: "name"}, s.check(`{"name":"ok","name":"   "}`, new(named)))
 }
 
 func (s *CheckSuite) TestKeysThatDifferByMoreThanCaseAreNotARepeat() {
-	s.Nil(s.check(`{"name":"ok","named":"x","nam":"y","Name1":"z"}`, new(struct{})))
+	s.Nil(s.check(`{"name":"ok","named":"x","nam":"y","Name1":"z"}`, new(struct {
+		Name  string `json:"name"`
+		Named string `json:"named"`
+		Nam   string `json:"nam"`
+		Name1 string
+	})))
 }
 
 func (s *CheckSuite) TestARepeatInANestedObjectIsNamedByItsPath() {
@@ -78,20 +84,27 @@ func (s *CheckSuite) TestARepeatDeepInsideIsFound() {
 
 // Text inside a string value is not read as keys, even when it looks like an object.
 func (s *CheckSuite) TestBracesAndQuotesInsideAStringAreNotKeys() {
-	s.Nil(s.check(`{"text":"{\"name\":1,\"NAME\":2}","name":"}","other":"name"}`, new(struct{})))
-	s.Nil(s.check(`{"a\"b":1,"A\"c":2}`, new(struct{})))
+	s.Nil(s.check(`{"text":"{\"name\":1,\"NAME\":2}","name":"}","other":"name"}`, new(struct {
+		Text  string `json:"text"`
+		Name  string `json:"name"`
+		Other string `json:"other"`
+	})))
 }
 
 func (s *CheckSuite) TestAnEscapedKeyIsTheKeyItSpells() {
-	s.Equal(&RepeatedKeyError{Location: "body.name", Earlier: "name"}, s.check(`{"name":1,"name":2}`, new(struct{})))
+	s.Equal(&RepeatedKeyError{Location: "body.name", Earlier: "name"}, s.check(`{"name":"a","name":"b"}`, new(named)))
 }
 
 // encoding/json matches keys with Unicode simple case folding, where the Kelvin sign is a K and the long s is an s.
 // Lowercasing would miss the long s: strings.ToLower leaves it as it is.
 func (s *CheckSuite) TestKeysEqualUnderUnicodeCaseFoldingAreARepeat() {
-	s.Equal(&RepeatedKeyError{Location: "body.Kind", Earlier: "kind"}, s.check(`{"kind":1,"Kind":2}`, new(struct{})))
+	type request struct {
+		Kind      string `json:"kind"`
+		Assertion string `json:"assertion"`
+	}
+	s.Equal(&RepeatedKeyError{Location: "body.Kind", Earlier: "kind"}, s.check(`{"kind":"a","Kind":"b"}`, new(request)))
 	s.Equal(&RepeatedKeyError{Location: "body.aſſertion", Earlier: "assertion"},
-		s.check(`{"assertion":"a","aſſertion":"b"}`, new(struct{})))
+		s.check(`{"assertion":"a","aſſertion":"b"}`, new(request)))
 }
 
 // The keys the tests above call repeats are the keys encoding/json fills one field from, which is why they are
@@ -109,7 +122,10 @@ func (s *CheckSuite) TestEncodingJSONFillsOneFieldFromEveryKeyCheckFoldsTogether
 
 // A number too large for a float64 is still JSON, and the keys after it are still read.
 func (s *CheckSuite) TestARepeatAfterANumberTooLargeForAFloatIsFound() {
-	s.Equal(&RepeatedKeyError{Location: "body.A", Earlier: "a"}, s.check(`{"n":1e400,"a":1,"A":2}`, new(struct{})))
+	s.Equal(&RepeatedKeyError{Location: "body.A", Earlier: "a"}, s.check(`{"n":1e400,"a":1,"A":2}`, new(struct {
+		N json.Number `json:"n"`
+		A int         `json:"a"`
+	})))
 }
 
 func (s *CheckSuite) TestADocumentWithNoObjectHasNoRepeat() {
@@ -138,7 +154,11 @@ func (s *CheckSuite) TestTheMessageNamesTheKeyAndTheKeyItRepeats() {
 func (s *CheckSuite) TestALongKeyIsCutInTheMessage() {
 	long := strings.Repeat("n", 3*quote.Limit)
 
-	message := s.check(`{"`+long+`":1,"`+strings.ToUpper(long)+`":2}`, new(struct{})).Error()
+	into := reflect.New(reflect.StructOf([]reflect.StructField{
+		{Name: "Long", Type: reflect.TypeFor[int](), Tag: reflect.StructTag(`json:"` + long + `"`)},
+	})).Interface()
+
+	message := s.check(`{"`+long+`":1,"`+strings.ToUpper(long)+`":2}`, into).Error()
 
 	s.Less(len(message), 3*quote.Limit, message)
 	s.Contains(message, "repeats the key")
@@ -259,6 +279,26 @@ func (s *CheckSuite) TestTwoFieldsWithOneNameAtOneDepthAreNotFilled() {
 	}
 	s.Nil(s.check(document, &twice))
 	s.Nil(twice.InPointerMemory.Memory)
+}
+
+// encoding/json fills no field from a key that names none, so such a key sent twice changes nothing the request reads.
+func (s *CheckSuite) TestAKeyThatFillsNoFieldIsNotARepeat() {
+	s.Nil(s.check(`{"name":"a","zzz":1,"ZZZ":2}`, new(named)))
+	s.Nil(s.check(`{"name":"a","zzz":1,"zzz":2}`, new(named)))
+}
+
+// encoding/json fills each of two fields whose names differ only by case from the key named exactly as it, so those
+// two keys fill two fields. A third key in yet another case fills the first of them again.
+func (s *CheckSuite) TestKeysThatFillTwoFieldsWhoseNamesDifferOnlyByCaseAreNotARepeat() {
+	var into struct {
+		Lower string `json:"id"`
+		Upper string `json:"ID"`
+	}
+
+	s.Nil(s.check(`{"id":"a","ID":"b"}`, &into))
+	s.Equal("a", into.Lower)
+	s.Equal("b", into.Upper)
+	s.Equal(&RepeatedKeyError{Location: "body.Id", Earlier: "id"}, s.check(`{"id":"a","ID":"b","Id":"c"}`, &into))
 }
 
 // A struct that embeds a pointer to itself has a field at every depth, and the walk must still end.
