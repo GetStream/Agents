@@ -232,7 +232,7 @@ func (s *LogAppSuite) TestEveryRefusalOfEveryRouteNamesItsCodeOnTheAccessLine() 
 	s.Greater(refusals, 100)
 }
 
-// Defect: a refusal withCustomer makes itself, before withRequestLog, written with no access
+// Defect: a refusal wrapAppHTTP makes itself, before withRequestLog, written with no access
 // line at all, or with one that does not name the app whose key the request was made with.
 func (s *LogAppSuite) TestARequestNamingUsageCategoriesThatBreakTheRuleHasAnAccessLineWithItsCode() {
 	id := s.utils.uuid()
