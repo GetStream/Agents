@@ -281,7 +281,7 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 		}
 	}
 	// Before anything is written, for the same reason as the simulations in syncComplaint.
-	if message, ok, err := s.unboundConnectors(ctx, customerID, body.Connectors); err != nil {
+	if message, ok, err := s.unboundConnectors(ctx, customerID, body.Connectors, body.Tools); err != nil {
 		return nil, err
 	} else if !ok {
 		return nil, invalidRequest(message)

@@ -152,7 +152,7 @@ func (s *Server) createAgentConfig(ctx context.Context, request *createAgentConf
 	if message, ok := s.residencyComplaint(request.Body.RoutingPolicy); !ok {
 		return nil, invalidRequest(message)
 	}
-	if message, ok, err := s.unboundConnectors(ctx, customerID, request.Body.Connectors); err != nil {
+	if message, ok, err := s.unboundConnectors(ctx, customerID, request.Body.Connectors, request.Body.Tools); err != nil {
 		return nil, err
 	} else if !ok {
 		return nil, invalidRequest(message)
@@ -265,7 +265,11 @@ func (s *Server) tryUpdateAgentConfig(ctx context.Context, request *updateAgentC
 	if err != nil {
 		return nil, unknownOr(err, store.ErrNoAgentConfig, errUnknownConfig)
 	}
-	if message, ok, err := s.unboundConnectors(ctx, customerID, request.Body.Connectors); err != nil {
+	groups := request.Body.Tools
+	if groups == nil {
+		groups = renderedToolGroups(existing.ToolGroups)
+	}
+	if message, ok, err := s.unboundConnectors(ctx, customerID, request.Body.Connectors, groups); err != nil {
 		return nil, err
 	} else if !ok {
 		return nil, invalidRequest(message)
@@ -993,20 +997,36 @@ func approvalMatches(binding AgentConnectorBinding, entry string) bool {
 	})
 }
 
+// notAConnector is what to do about a binding that names no connector. A function an SDK or a
+// worker hosts is often put under connectors by mistake: when a tool group names it, the
+// answer says it is a tool, and otherwise where such a function goes.
+func notAConnector(name string, groups *[]ToolGroup) string {
+	if groups != nil {
+		for _, group := range *groups {
+			if slices.Contains(group.Tools, name) {
+				return fmt.Sprintf("%q is a tool of tool group %q, so grant it under tools, not connectors", name, group.Name)
+			}
+		}
+	}
+	return "a function an SDK or a worker hosts is granted in a tool group under tools, not under connectors"
+}
+
 // unboundConnectors reports the first binding the app cannot use, with the reason. A binding
 // fails when its connector is not one the app can see (built-in, or the app's own), or when it
 // is fixed to anything but a live connection the app owns. A user's connection is theirs to use
 // in their own sessions, and a fixed binding would hand it to every session the config runs.
-// The error is a store failure, or noWABA, which callers return as it is.
-func (s *Server) unboundConnectors(ctx context.Context, customerID string, bindings *[]AgentConnectorBinding) (string, bool, error) {
+// The error is a store failure, or noWABA, which callers return as it is. groups are the
+// config's tool groups, which say when a binding names one of their functions instead.
+func (s *Server) unboundConnectors(ctx context.Context, customerID string, bindings *[]AgentConnectorBinding,
+	groups *[]ToolGroup) (string, bool, error) {
 	if bindings == nil {
 		return "", true, nil
 	}
 	for _, binding := range *bindings {
 		definition, err := s.store.ConnectorDefinitions.Latest(ctx, customerID, binding.ConnectorId)
 		if errors.Is(err, store.ErrNoConnectorDefinition) {
-			return fmt.Sprintf("connector binding %q names connector %q, and there is no such connector",
-				binding.Name, binding.ConnectorId), false, nil
+			return fmt.Sprintf("connector binding %q names connector %q, and there is no such connector: %s",
+				binding.Name, binding.ConnectorId, notAConnector(binding.ConnectorId, groups)), false, nil
 		}
 		if err != nil {
 			return "", false, err
