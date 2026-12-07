@@ -10,7 +10,6 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
-	"golang.org/x/text/unicode/norm"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
@@ -135,7 +134,7 @@ func (a *Agent) isShortEchoPrefix(transcript stt.Transcript, text string) bool {
 	}
 	spoken := echoTokens(said)
 	for i := 0; i+1 < len(spoken); i++ {
-		if echoWordSame(spoken[i], heard[0]) && echoWordSame(spoken[i+1], heard[1]) {
+		if spoken[i] == heard[0] && spoken[i+1] == heard[1] {
 			return true
 		}
 	}
@@ -224,14 +223,6 @@ func callersAround(fields []string, field []int, at []aligned, runs [][2]int, i 
 	if i+1 < len(runs) {
 		after = runs[i+1][0]
 	}
-	need := 2
-	if runs[i][1]-runs[i][0] <= echoWords {
-		// A minimal 3-word match ("say the word", "move it to") between non-murmur words on
-		// both sides ("Great. Say the word pineapple.") is the caller's own sentence; longer
-		// echoes still require two non-agent words on each side so a single misheard word at
-		// both ends of a long echo is still stripped.
-		need = 1
-	}
 	own := func(from, to int) bool {
 		theirs := 0
 		for _, w := range at[from:to] {
@@ -239,7 +230,7 @@ func callersAround(fields []string, field []int, at []aligned, runs [][2]int, i 
 				theirs++
 			}
 		}
-		return theirs >= need && moreThanMurmurs(strings.Join(fields[field[from]:field[to-1]+1], " "))
+		return theirs >= 2 && moreThanMurmurs(strings.Join(fields[field[from]:field[to-1]+1], " "))
 	}
 	return own(before, runs[i][0]) && own(runs[i][1], after)
 }
@@ -267,64 +258,9 @@ func echoTokens(text string) []string {
 			tokens = append(tokens, said...)
 			continue
 		}
-		tokens = append(tokens, strings.Fields(foldEchoToken(words(field)))...)
+		tokens = append(tokens, strings.Fields(strings.ToLower(words(field)))...)
 	}
 	return tokens
-}
-
-// foldEchoToken lowercases s and strips Unicode combining accents (e.g. "Émile" -> "emile")
-// so STT spelling differences on accented names still match the agent's own words.
-func foldEchoToken(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range norm.NFD.String(strings.ToLower(s)) {
-		if !unicode.Is(unicode.Mn, r) {
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
-}
-
-// echoWordSame reports whether two normalized echo tokens match, allowing a single-character
-// edit on words of at least 5 bytes (e.g. "Gustave"/"Gustav", "Emile"/"Emil", "Nouguier"/"Nougier")
-// where streaming STT spells a proper noun slightly differently from TTS text.
-func echoWordSame(a, b string) bool {
-	if a == b {
-		return true
-	}
-	if max(len(a), len(b)) < 5 {
-		return false
-	}
-	return editDistanceAtMostOne(a, b)
-}
-
-func editDistanceAtMostOne(a, b string) bool {
-	if len(a) > len(b) {
-		a, b = b, a
-	}
-	diff := len(b) - len(a)
-	if diff > 1 {
-		return false
-	}
-	i, j, edits := 0, 0, 0
-	for i < len(a) && j < len(b) {
-		if a[i] == b[j] {
-			i++
-			j++
-			continue
-		}
-		edits++
-		if edits > 1 {
-			return false
-		}
-		if diff == 1 {
-			j++
-		} else {
-			i++
-			j++
-		}
-	}
-	return true
 }
 
 func notLetterOrDigit(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }
@@ -335,10 +271,9 @@ var (
 	numberTens = [...]string{2: "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"}
 )
 
-// numberSaid is digits — a 1- or 2-digit number, or a 4-digit calendar year (1100–2099) —
-// as its spoken words, false for anything else.
+// numberSaid is digits, a number of one or two of them, as its words, false for anything else.
 func numberSaid(digits string) ([]string, bool) {
-	if len(digits) != 1 && len(digits) != 2 && len(digits) != 4 {
+	if len(digits) == 0 || len(digits) > 2 {
 		return nil, false
 	}
 	n := 0
@@ -348,39 +283,13 @@ func numberSaid(digits string) ([]string, bool) {
 		}
 		n = n*10 + int(d-'0')
 	}
-	if len(digits) == 4 {
-		return yearSaid(n)
-	}
-	return twoDigitWords(n), true
-}
-
-func twoDigitWords(n int) []string {
 	switch {
 	case n < len(numberOnes):
-		return []string{numberOnes[n]}
+		return []string{numberOnes[n]}, true
 	case n%10 == 0:
-		return []string{numberTens[n/10]}
+		return []string{numberTens[n/10]}, true
 	}
-	return []string{numberTens[n/10], numberOnes[n%10]}
-}
-
-func yearSaid(n int) ([]string, bool) {
-	if n < 1100 || n > 2099 {
-		return nil, false
-	}
-	hi, lo := n/100, n%100
-	switch {
-	case n == 2000:
-		return []string{"two", "thousand"}, true
-	case n > 2000 && n < 2010:
-		return []string{"two", "thousand", numberOnes[lo]}, true
-	case lo == 0:
-		return append(twoDigitWords(hi), "hundred"), true
-	case lo >= 10:
-		return append(twoDigitWords(hi), twoDigitWords(lo)...), true
-	default:
-		return nil, false
-	}
+	return []string{numberTens[n/10], numberOnes[n%10]}, true
 }
 
 // agentsRun is the end of the longest run of the agent's words from start in at, aligned's
@@ -462,7 +371,7 @@ func align(heard, spoken []string) []aligned {
 		cost[cell(i, 0)] = i
 		for j := 1; j <= s; j++ {
 			changed := cost[cell(i-1, j-1)]
-			if !echoWordSame(heard[i-1], spoken[j-1]) {
+			if heard[i-1] != spoken[j-1] {
 				changed++
 			}
 			cost[cell(i, j)] = min(changed, cost[cell(i-1, j)]+1, cost[cell(i, j-1)]+1)
@@ -481,7 +390,7 @@ func align(heard, spoken []string) []aligned {
 	for i := h; i > 0; {
 		c := cost[cell(i, j)]
 		switch {
-		case j > 0 && echoWordSame(heard[i-1], spoken[j-1]) && c == cost[cell(i-1, j-1)]:
+		case j > 0 && heard[i-1] == spoken[j-1] && c == cost[cell(i-1, j-1)]:
 			at[i-1], i, j = aligned{to: j - 1, same: true}, i-1, j-1
 		case j > 0 && c == cost[cell(i-1, j-1)]+1:
 			at[i-1], i, j = aligned{to: j - 1}, i-1, j-1
