@@ -1081,7 +1081,7 @@ func withTrace(mux *chi.Mux, next http.Handler) http.Handler {
 // arrived. The server-side check is auth.RequireApp for an operation and auth.ServerOnly for a
 // hand-written route.
 // It is inside withCORS, so it does not log a preflight. A preflight carries nothing worth
-// routing. A log line for each one would double the volume and record only that a browser
+// routing. A log line for each one doubles the volume and records only that a browser
 // asked permission.
 // wrapAppHTTP refuses a request for a level or for usage categories it does not accept.
 // refuseLogged logs that refusal too. Sometimes wrapAppHTTP cannot check a credential. Then
