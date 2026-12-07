@@ -91,8 +91,12 @@ func (s *CheckSuite) TestBracesAndQuotesInsideAStringAreNotKeys() {
 	})))
 }
 
+// "\u006eame" spells name, and encoding/json fills the name field from it.
 func (s *CheckSuite) TestAnEscapedKeyIsTheKeyItSpells() {
-	s.Equal(&RepeatedKeyError{Location: "body.name", Earlier: "name"}, s.check(`{"name":"a","name":"b"}`, new(named)))
+	s.Equal(&RepeatedKeyError{Location: "body.name", Earlier: "name"},
+		s.check(`{"name":"a","\u006eame":"b"}`, new(named)))
+	s.Equal(&RepeatedKeyError{Location: "body.NAME", Earlier: "name"},
+		s.check(`{"\u006eame":"a","NAME":"b"}`, new(named)))
 }
 
 // encoding/json matches keys with Unicode simple case folding, where the Kelvin sign is a K and the long s is an s.
