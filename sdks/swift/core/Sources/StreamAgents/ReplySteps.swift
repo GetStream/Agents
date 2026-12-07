@@ -49,22 +49,16 @@ enum ReplyStep: Equatable, Sendable {
         let reason: String?
         let allowTitle: String?
         let declineTitle: String?
-        /// `allowed` or `declined`, once they answered.
-        let decision: String?
     }
 
     /// The sign-in a connector's call waits for the person to finish.
     struct Authorization: Equatable, Sendable {
         let title: String
         let message: String?
-        /// What people call the provider, such as "Linear".
-        let providerName: String?
         /// The sign-in page.
         let url: URL
         /// What binds the sign-in to the first browser that opens it, gone once it is over.
         let handoffToken: String?
-        /// How it ended, once it did: `connected`, `declined`, `expired` or `failed`.
-        let status: String?
 
         /// The page to open in a web authentication session: `url` with the handoff token in
         /// its fragment, which no server sees.
@@ -133,8 +127,7 @@ extension ReplyStep.Approval {
         guard let title = fields.string("title") else { return nil }
         self.init(
             title: title, message: fields.string("message"), reason: fields.string("reason"),
-            allowTitle: fields.string("allow_title"), declineTitle: fields.string("decline_title"),
-            decision: fields.string("decision"))
+            allowTitle: fields.string("allow_title"), declineTitle: fields.string("decline_title"))
     }
 }
 
@@ -145,8 +138,7 @@ extension ReplyStep.Authorization {
             ["http", "https"].contains(url.scheme?.lowercased()), url.host != nil
         else { return nil }
         self.init(
-            title: title, message: fields.string("message"), providerName: fields.string("provider_name"), url: url,
-            handoffToken: fields.string("handoff_token"), status: fields.string("status"))
+            title: title, message: fields.string("message"), url: url, handoffToken: fields.string("handoff_token"))
     }
 }
 

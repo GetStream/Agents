@@ -8,9 +8,6 @@ import Combine
 // AgentSessionState an AIConversationView shows.
 @available(iOS 15.0, macOS 12.0, *)
 final class AIObservedChanges: ObservableObject {
-    // Follows nothing, for a view that is given what it shows.
-    @MainActor static let none = AIObservedChanges(ObservableObjectPublisher())
-
     let objectWillChange: ObservableObjectPublisher
 
     init(_ objectWillChange: ObservableObjectPublisher) {

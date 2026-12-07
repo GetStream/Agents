@@ -12,7 +12,6 @@
 "streaming.code_block.language_fallback" = "plain text";
 "streaming.image_link" = "Image: %@";
 "conversation.button.scroll_to_latest" = "Scroll to latest";
-"conversation.error.agent" = "The agent couldn't answer. Try again.";
 "sidebar.button.close" = "Close menu";
 "attachment.image" = "Image";
 "attachment.file" = "File";
@@ -33,15 +32,11 @@
 "reasoning.title.thought_for" = "Thought for %@";
 "reasoning.accessibility.show" = "Shows the model's reasoning.";
 "reasoning.accessibility.hide" = "Hides the model's reasoning.";
-"tool_call.status.awaiting_client" = "Waiting for the device";
 "tool_call.status.awaiting_approval" = "Waiting for approval";
 "tool_call.status.awaiting_authorization" = "Waiting for you to sign in";
-"tool_call.status.declined" = "Declined";
 "tool_call.status.failed" = "Didn't complete";
 "tool_call.status.cancelled" = "Cancelled";
 "ai_part.unsupported" = "A step this app version can't show";
-"tool_approval.button.allow" = "Allow";
-"tool_approval.button.decline" = "Don't Allow";
 "tool_approval.error.not_sent" = "Your answer couldn't be sent. Try again.";
 "tool_authorization.button.connect" = "Connect";
 "tool_authorization.button.connecting" = "Connecting…";

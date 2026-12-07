@@ -69,10 +69,6 @@ enum L10n {
         static var scrollToLatest: String {
             localized("conversation.button.scroll_to_latest", comment: "Accessibility label of the button that scrolls to the end of the conversation.")
         }
-
-        static var agentError: String {
-            localized("conversation.error.agent", comment: "Shown when the agent couldn't answer, or didn't in time, without saying why.")
-        }
     }
 
     enum Sidebar {
@@ -162,20 +158,12 @@ enum L10n {
     }
     
     enum ToolCall {
-        static var awaitingClient: String {
-            localized("tool_call.status.awaiting_client", comment: "A tool call waiting for a person's device to run it.")
-        }
-        
         static var awaitingApproval: String {
             localized("tool_call.status.awaiting_approval", comment: "A tool call waiting for a person to allow or decline it.")
         }
         
         static var awaitingAuthorization: String {
             localized("tool_call.status.awaiting_authorization", comment: "A tool call waiting for a person to sign in at a provider it needs.")
-        }
-        
-        static var declined: String {
-            localized("tool_call.status.declined", comment: "A tool call the person declined, so it never ran.")
         }
         
         static var failed: String {
@@ -192,14 +180,6 @@ enum L10n {
     }
     
     enum ToolApproval {
-        static var allow: String {
-            localized("tool_approval.button.allow", comment: "Button that allows a tool call the AI agent asked to make.")
-        }
-        
-        static var decline: String {
-            localized("tool_approval.button.decline", comment: "Button that declines a tool call the AI agent asked to make, so it never runs.")
-        }
-        
         static var notSent: String {
             localized("tool_approval.error.not_sent", comment: "Shown under a tool call's question when the person's answer could not be sent.")
         }

@@ -32,17 +32,6 @@ import SwiftUI
 /// )
 /// ```
 ///
-/// Or show messages of any kind your own way:
-///
-/// ```swift
-/// AIConversationView(messages: messages, isSentByCurrentUser: \.isSentByCurrentUser) { message in
-///     MessageRow(message: message)
-/// }
-/// ```
-///
-/// Rows your own way are laid out again each time the messages change. Make a row's view
-/// `Equatable` and add `.equatable()`, so only the message that changed is.
-///
 /// Place the composer below the list, or over it with `safeAreaInset(edge: .bottom)`, so the
 /// list knows how much of it is visible.
 @available(iOS 15.0, macOS 12.0, *)
@@ -66,43 +55,6 @@ public struct AIConversationView<Message: Identifiable, MessageContent: View, Fo
     @StateObject private var ratings = AIRatings()
 
     @Injected(\.aiAppearance.tokens.layout) private var layout
-
-    /// - Parameters:
-    ///   - messages: The conversation, oldest message first.
-    ///   - isSentByCurrentUser: Whether the person using the app sent a message. Each of their
-    ///     messages starts a turn.
-    ///   - isThinking: Whether the agent is answering the latest message and its reply shows
-    ///     nothing yet. Meanwhile the latest turn ends with an ``AIThinkingView``, and the
-    ///     reply's first reasoning step, shown with ``StreamingReasoningView``, takes over its
-    ///     seconds.
-    ///   - loadOlderMessages: Loads the messages before the first one, which the list asks for
-    ///     as the person scrolls to its start. It shows a spinner meanwhile, and what is on
-    ///     screen stays in place as they arrive. Pass nil once there are none left.
-    ///   - messageContent: The view of a message.
-    ///   - footer: A view under the latest turn's messages, or under the empty content while
-    ///     there are none, such as what the agent is doing, or an error with a way to retry.
-    ///   - emptyContent: What the list shows while there are no messages, centered in it.
-    public init(
-        messages: [Message],
-        isSentByCurrentUser: @escaping (Message) -> Bool,
-        isThinking: Bool = false,
-        loadOlderMessages: (@MainActor () async -> Void)? = nil,
-        @ViewBuilder messageContent: @escaping (Message) -> MessageContent,
-        @ViewBuilder footer: () -> Footer = { EmptyView() },
-        @ViewBuilder emptyContent: () -> EmptyContent = { EmptyView() }
-    ) {
-        let footer = footer()
-        let emptyContent = emptyContent()
-        self.init(
-            content: { _ in (messages, isThinking) },
-            isSentByCurrentUser: isSentByCurrentUser,
-            loadOlderMessages: { loadOlderMessages },
-            messageContent: messageContent,
-            footer: { footer },
-            emptyContent: { emptyContent },
-            changes: .none
-        )
-    }
 
     init(
         content: @escaping (AIPendingMessageTracker) -> (messages: [Message], isThinking: Bool),

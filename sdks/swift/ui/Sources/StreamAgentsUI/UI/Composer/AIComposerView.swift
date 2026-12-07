@@ -16,17 +16,13 @@ import SwiftUI
 /// ## Basic usage
 ///
 /// ```swift
-/// AIComposerView { message in
-///     send(message)
-/// }
+/// AIComposerView(state: state)
 /// ```
 ///
 /// ## Custom factory
 ///
 /// ```swift
-/// AIComposerView(viewFactory: MyFactory()) { message in
-///     send(message)
-/// }
+/// AIComposerView(state: state, viewFactory: MyFactory())
 /// ```
 ///
 /// Pass a ``AIComposerViewModel`` instance if you need to control focus, inject
@@ -35,9 +31,7 @@ import SwiftUI
 /// ```swift
 /// @StateObject private var composerViewModel = AIComposerViewModel()
 ///
-/// AIComposerView(viewModel: composerViewModel) { message in
-///     send(message)
-/// }
+/// AIComposerView(state: state, viewModel: composerViewModel)
 /// ```
 ///
 /// - Note: Before iOS 16 the text field is a single line, the attachment sheet opens at full
@@ -46,31 +40,14 @@ import SwiftUI
 public struct AIComposerView<ComposerFactory: AIComposerViewFactory>: View {
     private let viewFactory: ComposerFactory
 
-    // The view model the composer keeps: the first one it is given, or one of its own.
-    @StateObject var viewModel: AIComposerViewModel
+    // The view model the composer keeps when it is given none.
+    @StateObject var viewModel = AIComposerViewModel()
     // The view model it shows instead, such as its conversation's, which another conversation
     // replaces.
     let followedViewModel: AIComposerViewModel?
     @StateObject var speechHandler: SpeechHandler = .init()
-
-    var onMessageSend: (MessageData) -> Void
-    var onStopGenerating: (() -> Void)?
-    // The conversation whose answering it shows, which it stops.
-    let state: AgentSessionState?
-
-    public init(
-        viewFactory: ComposerFactory = DefaultAIComposerViewFactory.shared,
-        viewModel: AIComposerViewModel? = nil,
-        onMessageSend: @escaping (MessageData) -> Void,
-        onStopGenerating: (() -> Void)? = nil
-    ) {
-        self.viewFactory = viewFactory
-        _viewModel = StateObject(wrappedValue: viewModel ?? AIComposerViewModel())
-        followedViewModel = nil
-        self.onMessageSend = onMessageSend
-        self.onStopGenerating = onStopGenerating
-        state = nil
-    }
+    // The conversation the person writes in, whose answering it shows and stops.
+    let state: AgentSessionState
 
     /// A composer for an `AgentSessionState`. It asks what the person writes, with the reasoning
     /// effort of the chat option they picked, and offers to stop the agent while it answers.
@@ -86,38 +63,30 @@ public struct AIComposerView<ComposerFactory: AIComposerViewFactory>: View {
         viewFactory: ComposerFactory = DefaultAIComposerViewFactory.shared
     ) {
         self.viewFactory = viewFactory
-        // Unused while it follows `viewModel`.
-        _viewModel = StateObject(wrappedValue: AIComposerViewModel())
         followedViewModel = viewModel
-        onMessageSend = { message in
-            state.createResponse(
-                message.text,
-                attachments: message.attachments,
-                reasoningEffort: message.chatOption?.reasoningEffort
-            )
-        }
-        onStopGenerating = { state.interrupt() }
         self.state = state
     }
 
     public var body: some View {
         let shown = followedViewModel ?? viewModel
-        let content = AIComposerContentView(
+        AIComposerContentView(
             viewFactory: viewFactory,
             viewModel: shown,
             speechHandler: speechHandler,
-            onMessageSend: onMessageSend,
-            onStopGenerating: onStopGenerating
+            onMessageSend: { message in
+                state.createResponse(
+                    message.text,
+                    attachments: message.attachments,
+                    reasoningEffort: message.chatOption?.reasoningEffort
+                )
+            },
+            onStopGenerating: { state.interrupt() }
         )
-        if let state {
-            content.onReceive(state.$status.map(\.isBusy).removeDuplicates()) { isBusy in
-                // Set only when it changes: setting it at all would make the composer again.
-                if shown.isGenerating != isBusy {
-                    shown.isGenerating = isBusy
-                }
+        .onReceive(state.$status.map(\.isBusy).removeDuplicates()) { isBusy in
+            // Set only when it changes: setting it at all would make the composer again.
+            if shown.isGenerating != isBusy {
+                shown.isGenerating = isBusy
             }
-        } else {
-            content
         }
     }
 }
