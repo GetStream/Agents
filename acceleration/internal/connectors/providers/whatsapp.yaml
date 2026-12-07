@@ -73,11 +73,11 @@ setup:
     # changes». The verify token is the app id (channel.handshake below).
     - title: Point the webhook at the router
       description: >-
-        In the same dialog, copy the Callback URL and the Verify token. They appear once you have
-        entered the App ID. Choose Add provider app to save. Then, in the App Dashboard, open
-        WhatsApp > Configuration (or Use cases > Customize > Configuration) and paste them into
-        the Callback URL and Verify token fields. Meta calls the URL to check it before it saves
-        the settings.
+        In the same dialog, copy the Callback URL. It appears once you have entered the App ID.
+        The Verify token is the App ID. Choose Add provider app to save. Then, in the App
+        Dashboard, open WhatsApp > Configuration (or Use cases > Customize > Configuration) and
+        paste the URL and the App ID into the Callback URL and Verify token fields. Meta calls the
+        URL to check it before it saves the settings.
     # [endpoint]: after the check «a list of fields you can subscribe to will appear»; [payload]:
     # a message arrives in a change with «"field": "messages"».
     - title: Subscribe to messages
