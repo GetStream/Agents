@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 )
 
 // maxResponseBytes caps what is read from any discovery, registration or token response.
@@ -240,7 +241,8 @@ func (s *Scheme) protectedResource(ctx context.Context, endpoint string) (protec
 		case metadata.Resource != c.identifier:
 			// RFC 9728 section 3.3: resource «MUST be identical» to the identifier the
 			// well-known suffix was inserted into, or the document «MUST NOT be used».
-			failures = append(failures, fmt.Errorf("oauth2code: protected resource metadata at %s names resource %q, not %q", c.url, metadata.Resource, c.identifier))
+			// The server's value is cut (quote.Value): it can be as long as the response.
+			failures = append(failures, fmt.Errorf("oauth2code: protected resource metadata at %s names resource %q, not %q", c.url, quote.Value(metadata.Resource), c.identifier))
 		case len(metadata.AuthorizationServers) == 0:
 			failures = append(failures, fmt.Errorf("oauth2code: protected resource metadata at %s names no authorization server", c.url))
 		default:
@@ -297,7 +299,8 @@ func (s *Scheme) authorizationServer(ctx context.Context, issuer string) (author
 		case metadata.Issuer != issuer:
 			// RFC 8414 section 3.3 and OpenID Connect Discovery 1.0 section 4.3: the issuer
 			// «MUST be identical» to the one the URL was built from, or the metadata is not used.
-			failures = append(failures, fmt.Errorf("oauth2code: metadata at %s names issuer %q, not %q", candidate, metadata.Issuer, issuer))
+			// The server's value is cut, as resource is in protectedResource.
+			failures = append(failures, fmt.Errorf("oauth2code: metadata at %s names issuer %q, not %q", candidate, quote.Value(metadata.Issuer), issuer))
 		default:
 			return metadata, nil
 		}

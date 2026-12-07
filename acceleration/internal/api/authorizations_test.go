@@ -1571,7 +1571,43 @@ func (s *AuthorizationsSuite) TestAChatConsentAtAServerThatIsNoMCPServerLogsTheH
 	s.Equal(fmt.Sprintf("the provider's consent could not be started: %q did not answer with the sign-in metadata "+
 		"of an MCP server: check the host, and that its MCP server is on", host), err.Error())
 	s.Equal("the server the app named answered with no usable OAuth metadata: "+
-		"oauth2code: no usable protected resource metadata for "+server.URL+"/mcp", core.LoggedError(err))
+		"oauth2code: no usable protected resource metadata for "+server.URL, core.LoggedError(err),
+		"the endpoint is logged as its host (AI-4862)")
+}
+
+// TestAConsentAtACustomConnectorWithATokenInItsPathLogsOnlyItsHost (AI-4862): a custom MCP
+// connector's URL can carry a token in its path. A discovery failure there is logged with the
+// endpoint's host, on the access line and on the Warn line of a consent begun from the chat,
+// and the answers are as they were.
+func (s *AuthorizationsSuite) TestAConsentAtACustomConnectorWithATokenInItsPathLogsOnlyItsHost() {
+	server := s.notAnMCPServer()
+	token := "tok" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	connector := "custom_fake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	manifest, err := core.ParseManifest([]byte(discoveringManifest(connector, "", server.URL+"/mcp/s/"+token+"/mcp")))
+	s.Require().NoError(err)
+	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
+	s.Require().NoError(err)
+	answer := fmt.Sprintf("the provider's consent could not be started: %q did not answer with the sign-in metadata "+
+		"of an MCP server: check the host, and that its MCP server is on", strings.TrimPrefix(server.URL, "https://"))
+	id := s.utils.uuid()
+
+	status, payload := s.refusedConsent(connector, id)
+
+	s.Equal(http.StatusBadRequest, status)
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal([]byte(payload), &answered), payload)
+	s.Equal(answer, answered.Error.Message)
+	line := s.logged.accessLine(s.T(), id)
+	s.Contains(line, ` error="oauth2code: no usable protected resource metadata for `+server.URL+`" `)
+	s.NotContains(line, token)
+
+	request := session.ConsentRequest{CustomerID: s.customerID(), ConnectorID: connector, UserID: "chat-user"}
+	_, err = ConnectorConsents(s.store, s.connectors, s.sealer, nil, s.publicURL)(context.Background(), request)
+
+	s.Require().Error(err)
+	s.Equal(answer, err.Error())
+	s.Equal("the server the app named answered with no usable OAuth metadata: "+
+		"oauth2code: no usable protected resource metadata for "+server.URL, core.LoggedError(err))
 }
 
 // TestAConsentWithoutAClientForAPublicClientAsksForNoSecret (AI-1357): PUT oauth-client

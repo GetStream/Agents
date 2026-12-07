@@ -21,6 +21,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 )
 
 // OAuth2CodeSuite drives the scheme against the fake provider, with the built-in manifests
@@ -782,6 +783,71 @@ func (s *OAuth2CodeSuite) TestAnIssuerWithoutMetadataFailsDiscoveryNamingTheIssu
 	discovery, ok := errors.AsType[*oauth2code.DiscoveryError](err)
 	s.Require().True(ok, "%v", err)
 	s.Equal(srv.URL, discovery.URL)
+}
+
+// AI-4862: a custom connector's endpoint can carry a token in its path, and a discovery
+// failure names the endpoint and every well-known URL built from it. Its log line keeps each
+// to its host.
+func (s *OAuth2CodeSuite) TestADiscoveryFailureLogsTheHostsAndNotTheEndpointsPath() {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	s.T().Cleanup(srv.Close)
+	const token = "tok-4862-in-the-path"
+
+	_, err := s.scheme(srv.Client(), oauth2code.Config{Clients: operatorClient}).Begin(s.ctx,
+		core.BeginInput{Ref: s.ref, Manifest: s.custom(srv.URL+"/mcp/s/"+token+"/mcp", ""), RedirectURI: fakeprovider.RedirectURI})
+
+	s.Require().Error(err)
+	s.Equal("oauth2code: no usable protected resource metadata for "+srv.URL+"\n"+
+		"oauth2code: GET "+srv.URL+" HTTP 500\n"+
+		"oauth2code: GET "+srv.URL+" HTTP 500", core.LoggedError(err), "KeepHosts takes the colon after a URL with it")
+	s.NotContains(core.LoggedError(err), token)
+}
+
+// AI-4862: the resource a server's protected resource metadata names is the server's to write,
+// as long as the 1 MiB response, and the failure repeats it cut to quote.Limit bytes.
+func (s *OAuth2CodeSuite) TestAMismatchedResourceIsRepeatedCut() {
+	sent := "urn:" + strings.Repeat("r", 5000)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/.well-known/oauth-protected-resource/mcp" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"resource": sent, "authorization_servers": []string{"https://issuer.example"}})
+	}))
+	s.T().Cleanup(srv.Close)
+
+	_, err := s.scheme(srv.Client(), oauth2code.Config{Clients: operatorClient}).Begin(s.ctx,
+		core.BeginInput{Ref: s.ref, Manifest: s.custom(srv.URL+"/mcp", ""), RedirectURI: fakeprovider.RedirectURI})
+
+	s.Require().Error(err)
+	s.Equal("oauth2code: no usable protected resource metadata for "+srv.URL+"\n"+
+		"oauth2code: protected resource metadata at "+srv.URL+" names resource "+strconv.Quote(sent[:quote.Limit])+
+		", not "+strconv.Quote(srv.URL), core.LoggedError(err))
+}
+
+// AI-4862: the issuer an authorization server's metadata names is cut the same way.
+func (s *OAuth2CodeSuite) TestAMismatchedIssuerIsRepeatedCut() {
+	sent := "urn:" + strings.Repeat("i", 5000)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/.well-known/oauth-authorization-server" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"issuer": sent})
+	}))
+	s.T().Cleanup(srv.Close)
+
+	_, err := s.scheme(srv.Client(), oauth2code.Config{Clients: operatorClient}).Begin(s.ctx,
+		core.BeginInput{Ref: s.ref, Manifest: s.discovering(map[string]string{"issuer": srv.URL}), RedirectURI: fakeprovider.RedirectURI})
+
+	s.Require().Error(err)
+	s.Equal("oauth2code: no usable authorization server metadata for "+srv.URL+"\n"+
+		"oauth2code: metadata at "+srv.URL+" names issuer "+strconv.Quote(sent[:quote.Limit])+
+		", not "+strconv.Quote(srv.URL), core.LoggedError(err))
 }
 
 // resolve is a manifest file resolved for oauth2_code.
