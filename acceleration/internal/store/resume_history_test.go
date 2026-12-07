@@ -114,11 +114,27 @@ func (s *StoreSuite) TestTheOpeningIsTheFirstThingSaidAcrossTheConversationsSess
 	s.replied("later", "r2", "and then", s.base.Add(time.Hour), answer("turn-2", "ok"))
 	s.replied("first", "r1", "the task", s.base, answer("turn-1", "ok"))
 
-	opening, err := s.store.Responses.Opening(s.ctx, "app", "agent:chat")
+	opening, err := s.store.Responses.Opening(s.ctx, "app", "agent:chat", nil)
 
 	s.Require().NoError(err)
 	s.Equal("the task", opening.Said)
 	s.True(s.base.Equal(opening.At), "when it was said, which a link's boundary is held against: %v", opening.At)
+}
+
+// Defect: an owner's read took the first thing said in another owner's session, which that
+// owner's sessions were never told.
+func (s *StoreSuite) TestAnOwnersOpeningIsTheFirstThingSaidInTheirOwnSessions() {
+	s.opened("router", "app", s.base.Add(time.Hour), func(session *AgentSession) {
+		session.ConversationID, session.UserID, session.CallerKind = "agent:chat", "", ""
+	})
+	s.opened("backend", "app", s.base, func(session *AgentSession) { session.ConversationID = "agent:chat" })
+	s.replied("router", "r2", "remind me on Sunday", s.base.Add(time.Hour), answer("turn-2", "ok"))
+	s.replied("backend", "r1", "what is in my inbox", s.base, answer("turn-1", "ok"))
+
+	opening, err := s.store.Responses.Opening(s.ctx, "app", "agent:chat", &SessionOwner{})
+
+	s.Require().NoError(err)
+	s.Equal("remind me on Sunday", opening.Said)
 }
 
 func (s *StoreSuite) TestAConfigKeepsItsResumeHistory() {

@@ -12,6 +12,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sts"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stsrouter"
@@ -455,6 +456,39 @@ func (s *AgentSuite) TestSpeculateAndPreSpeculateSkipOpenToolCallsInHistory() {
 	specs := len(s.agent.speculations)
 	s.agent.mu.Unlock()
 	s.Zero(specs, "no speculation should be started while ToolCalls are open in history")
+}
+
+func (s *AgentSuite) TestSecondOpinionSkipsTwoWordEchoPrefixWhileSpeaking() {
+	// When Chorus already ruled ignore over active speech, a 2-word echo substring
+	// ("Fair enough.") must not trigger a text-only LLM secondOpinion that can
+	// hallucinate a self-interrupt. Non-echo 2-word caller speech still gets a second opinion.
+	s.join(true)
+	now := time.Now()
+	s.agent.mu.Lock()
+	s.agent.options.SpeculativeReplies = true
+	s.agent.utterances = 1
+	s.agent.speakingTurn = "turn-speaking"
+	s.agent.saying = "Fair enough, dropping the count now."
+	s.agent.voiceOut = voiceOut{from: now.Add(-2 * time.Second), to: now}
+	current := s.agent.harness
+	s.agent.mu.Unlock()
+
+	s.agent.converse.mu.Lock()
+	s.agent.converse.candidates["cand-echo"] = candidate{
+		ID: "cand-echo", Participant: stt.Participant{ID: "alice"}, Text: "Fair enough.",
+	}
+	s.agent.converse.candidates["cand-real"] = candidate{
+		ID: "cand-real", Participant: stt.Participant{ID: "alice"}, Text: "Skip ahead.",
+	}
+	s.agent.converse.mu.Unlock()
+
+	s.False(s.agent.secondOpinion(current, harness.Decided{
+		CandidateID: "cand-echo", Disposition: harness.Ignore, Ruler: harness.Heard,
+	}), "2-word echo prefix ignored by Chorus must not ask LLM secondOpinion")
+
+	s.True(s.agent.secondOpinion(current, harness.Decided{
+		CandidateID: "cand-real", Disposition: harness.Ignore, Ruler: harness.Heard,
+	}), "non-echo 2-word caller phrase still gets LLM secondOpinion")
 }
 
 func (s *AgentSuite) TestAbandonedTurnSynthesisCompleteDoesNotEmitSpeakingOrSpokeAfterInterrupted() {

@@ -435,23 +435,24 @@ func (r *Responses) Replies(ctx context.Context, customerID, conversationID stri
 
 // Opening is the first thing said in a customer's conversation, across every session that
 // held it, and when (At), or empty when none recorded anything said. Refused says the prompt
-// injection screen refused it.
-func (r *Responses) Opening(ctx context.Context, customerID, conversationID string) (Exchange, error) {
+// injection screen refused it. With an owner, only that owner's sessions are read.
+func (r *Responses) Opening(ctx context.Context, customerID, conversationID string, owner *SessionOwner) (Exchange, error) {
 	if customerID == "" || conversationID == "" {
 		return Exchange{}, stack.Wrap(errors.New("store: a customer and a conversation id are required"))
 	}
 	var first []AgentResponse
-	err := r.store.shard.NewSelect().Model(&first).
+	query := r.store.shard.NewSelect().Model(&first).
 		Column("ars.id", "ars.said", "ars.status", "ars.created_at").
 		Join("JOIN agent_sessions AS s ON s.id = ars.session_id").
 		Where("s.customer_id = ?", customerID).
 		Where("s.conversation_id = ?", conversationID).
 		Where("ars.customer_id = ?", customerID).
 		Where("ars.rewound_at IS NULL").
-		Where("ars.said <> ''").
-		Order("ars.created_at ASC").
-		Limit(1).
-		Scan(ctx)
+		Where("ars.said <> ''")
+	if owner != nil {
+		query = query.Where("s.user_id = ?", owner.UserID).Where("s.caller_kind = ?", owner.CallerKind)
+	}
+	err := query.Order("ars.created_at ASC").Limit(1).Scan(ctx)
 	if err != nil {
 		return Exchange{}, stack.Wrap(fmt.Errorf("store: opening: %w", err))
 	}

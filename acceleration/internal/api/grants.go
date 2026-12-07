@@ -79,7 +79,7 @@ type LimitGrantInput struct {
 	LimitTarget
 	AmountMicros int64      `json:"amount_micros" minimum:"1" maximum:"1000000000000000"`
 	ExpiresAt    *time.Time `json:"expires_at,omitempty" doc:"When it ends, in the future and at most 366 days away. Left out, it ends when used up or revoked. The next midnight UTC makes it more for today."`
-	Reason       string     `json:"reason" minLength:"1" maxLength:"500" pattern:"\\S" doc:"Why it is made; more than spaces."`
+	Reason       string     `json:"reason" minLength:"1" maxLength:"500" validate:"notblank" doc:"Why it is made; more than spaces."`
 }
 
 func (*LimitGrantInput) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
@@ -98,7 +98,7 @@ func (*ManageLimitGrantInput) TransformSchema(_ huma.Registry, schema *huma.Sche
 
 // LimitGrantRevocation says why a grant ends.
 type LimitGrantRevocation struct {
-	Reason string `json:"reason" minLength:"1" maxLength:"500" pattern:"\\S" doc:"Why it ends; more than spaces."`
+	Reason string `json:"reason" minLength:"1" maxLength:"500" validate:"notblank" doc:"Why it ends; more than spaces."`
 }
 
 func (*LimitGrantRevocation) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
@@ -107,7 +107,7 @@ func (*LimitGrantRevocation) TransformSchema(_ huma.Registry, schema *huma.Schem
 
 // LimitGrantUnrevocation says why a revoked grant is live again.
 type LimitGrantUnrevocation struct {
-	Reason string `json:"reason" minLength:"1" maxLength:"500" pattern:"\\S" doc:"Why it is live again; more than spaces."`
+	Reason string `json:"reason" minLength:"1" maxLength:"500" validate:"notblank" doc:"Why it is live again; more than spaces."`
 }
 
 func (*LimitGrantUnrevocation) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {

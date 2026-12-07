@@ -277,7 +277,7 @@ func (s *StoreSuite) TestResponseQueryBudgets() {
 			_, err := s.store.Responses.Replies(s.ctx, "app", "conversation", []string{"turn-1"}, nil)
 			return err
 		}},
-		{"Opening", 1, 0, func() error { _, err := s.store.Responses.Opening(s.ctx, "app", "conversation"); return err }},
+		{"Opening", 1, 0, func() error { _, err := s.store.Responses.Opening(s.ctx, "app", "conversation", nil); return err }},
 		{"Siblings", 2, 0, func() error {
 			_, err := s.store.Responses.Siblings(s.ctx, "app", "conversed", retry.ID, SiblingsOfReply)
 			return err

@@ -530,24 +530,24 @@ func (p pauseAsker) Speaking() bool {
 // stop. Whether the caller had heard any of the agent's answer when they began says whether
 // a stop's words are spent on it (answerHeardBefore). Any non-interrupting outcome lifts an
 // active soft playout pause immediately.
-func (p pauseAsker) Overheard(participant stt.Participant, ruled audiofloor.Ruled) {
+func (p pauseAsker) Overheard(participant stt.Participant, ruled audiofloor.Ruled) bool {
 	a := p.a
 	left, ok := a.droppingEcho(transcriptOf(participant, ruled), "a check over the agent")
 	if !ok {
 		a.resumePlayout()
-		return
+		return false
 	}
 	if !takesFloor(left) {
 		a.logger.Debug("a check over the agent ruled on a murmur, which is no reason to stop",
 			"participant", participant.ID, "text", left, "floor", ruled.Ruling.Floor)
 		a.resumePlayout()
-		return
+		return false
 	}
 	if a.isShortEchoPrefix(transcriptOf(participant, ruled), left) {
 		a.logger.Debug("a check over the agent ruled on a two-word echo prefix, waiting for more words",
 			"participant", participant.ID, "text", left, "floor", ruled.Ruling.Floor)
 		a.resumePlayout()
-		return
+		return false
 	}
 	state := a.floor()
 	if state.Quiet && state.Speaking != "" && a.speechPending() {
@@ -560,15 +560,17 @@ func (p pauseAsker) Overheard(participant stt.Participant, ruled audiofloor.Rule
 		a.logger.Debug("a check over the agent ruled on a greeting the held reply answers, which is no reason to stop",
 			"participant", participant.ID, "text", left, "floor", ruled.Ruling.Floor)
 		a.resumePlayout()
-		return
+		return false
 	}
 	actions := a.converse.Overheard(ruled.Ruling, participant, left, ruled.Utterance, a.answerHeardBefore(ruled.Began), state)
-	if !slices.ContainsFunc(actions, func(act Action) bool {
+	acted := slices.ContainsFunc(actions, func(act Action) bool {
 		return act.Kind == ActInterrupt || act.Kind == ActShorten
-	}) {
+	})
+	if !acted {
 		a.resumePlayout()
 	}
 	a.act(actions)
+	return acted
 }
 
 func (p pauseAsker) PausePlayout()  { p.a.pausePlayout() }

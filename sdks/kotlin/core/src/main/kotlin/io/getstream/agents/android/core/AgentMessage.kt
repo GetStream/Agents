@@ -75,13 +75,31 @@ public data class AgentMessage internal constructor(
         AIMessagePart.parts(turn!!.steps.map { it.type to it.fields })
     }
 
-    /** The photos and files on the message. The photos asked with an incognito question don't show. */
+    /** The photos, audio notes, and files on the message. Photos asked with an incognito question don't show. */
     override val attachments: List<AIMessageAttachment> = message?.attachments.orEmpty().mapNotNull { attachment ->
-        when (attachment.type) {
-            "image" -> (attachment.imageUrl ?: attachment.assetUrl)?.let {
+        val isAudio = attachment.type == "audio" ||
+            attachment.type == "voiceRecording" ||
+            attachment.mimeType?.startsWith("audio/") == true
+        when {
+            isAudio -> (attachment.assetUrl ?: attachment.titleLink)?.let { url ->
+                val extras = buildMap<String, Any> {
+                    attachment.extraData["duration"]?.let { put("duration", it) }
+                    attachment.extraData["waveform_data"]?.let { put("waveform", it) }
+                    attachment.extraData["waveform"]?.let { put("waveform", it) }
+                }
+                AIMessageAttachment(
+                    kind = AIMessageAttachment.Kind("audio"),
+                    uri = Uri.parse(url),
+                    name = attachment.title ?: attachment.name,
+                    size = attachment.fileSize.toLong().takeIf { size -> size > 0 },
+                    mimeType = attachment.mimeType ?: "audio/mp4",
+                    extraData = extras,
+                )
+            }
+            attachment.type == "image" -> (attachment.imageUrl ?: attachment.assetUrl)?.let {
                 AIMessageAttachment.image(Uri.parse(it), name = attachment.title ?: attachment.name)
             }
-            "file" -> attachment.assetUrl?.let {
+            attachment.type == "file" -> attachment.assetUrl?.let {
                 AIMessageAttachment.file(
                     Uri.parse(it),
                     name = attachment.title ?: attachment.name,

@@ -671,14 +671,14 @@ func (s *Server) readBackReply(ctx context.Context, found *session.Session, id s
 	deadline := time.Now().Add(s.replyWindow)
 	for {
 		state, _, _ := found.FollowUpReply(id)
-		switch state {
-		case "completed":
+		switch {
+		case state == "completed":
 			reply := found.FollowUpFinished(id)
 			if _, _, err := captured([]string{reply.Text}, reply.Files); err != nil {
 				return conversation.FinishedReply{}, err
 			}
 			return reply, nil
-		case "cancelled", "interrupted", "failed":
+		case cutOff(state):
 			// A turn the organization may not pay for failed on the model's refusal: the run records
 			// the money, as the attempt that ran the turn would have.
 			if refusal := turnRefusal(found, id); refusal != nil {
@@ -693,6 +693,12 @@ func (s *Server) readBackReply(ctx context.Context, found *session.Session, id s
 			return conversation.FinishedReply{}, err
 		}
 	}
+}
+
+// cutOff is whether a follow-up's reply in state ended without finishing: cancelled, interrupted
+// or failed.
+func cutOff(state string) bool {
+	return state == "cancelled" || state == "interrupted" || state == "failed"
 }
 
 // captured is what a captured turn said and made, or why there is nothing to

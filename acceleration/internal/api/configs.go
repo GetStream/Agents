@@ -18,6 +18,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/agentconfig"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sensitive"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
@@ -850,6 +851,10 @@ func connectorBindingsComplaint(bindings *[]AgentConnectorBinding) (string, bool
 		return "", true
 	}
 	aliases := make(map[string]bool, len(*bindings))
+	// templateLines are the bindings that list templates, by the connection they bind. The bridge
+	// reads the templates of a line from one binding, so a second list for the same connection
+	// would never be offered.
+	templateLines := map[string]string{}
 	for _, binding := range *bindings {
 		alias := binding.Name
 		if strings.Contains(alias, aliasSeparator) {
@@ -918,6 +923,31 @@ func connectorBindingsComplaint(bindings *[]AgentConnectorBinding) (string, bool
 		if complaint, ok := approvalComplaint(binding); !ok {
 			return complaint, false
 		}
+		if len(binding.Templates) > 0 && binding.ConnectorId != store.WhatsAppConnector {
+			return fmt.Sprintf("connector binding %q is not a %s binding: remove templates from it",
+				alias, store.WhatsAppConnector), false
+		}
+		// The agent sends a template through the line's own connection, and a session binding
+		// names none until a session opens, so its templates would never be offered.
+		if len(binding.Templates) > 0 && binding.Connection.Type != AgentConnectorSelectionTypeFixed {
+			return fmt.Sprintf("connector binding %q lists templates and is chosen per session: bind it to the "+
+				"WhatsApp line's connection with connection.type fixed", alias), false
+		}
+		templates := make(map[WhatsAppTemplate]bool, len(binding.Templates))
+		for _, template := range binding.Templates {
+			if templates[template] {
+				return fmt.Sprintf("connector binding %q lists template %q in language %q twice", alias, template.Name, template.Language), false
+			}
+			templates[template] = true
+		}
+		if len(binding.Templates) > 0 {
+			connection := value(binding.Connection.ConnectionId)
+			if other, found := templateLines[connection]; found {
+				return fmt.Sprintf("connector bindings %q and %q list templates for the same connection: list all "+
+					"of its templates on one binding", other, alias), false
+			}
+			templateLines[connection] = alias
+		}
 	}
 	return "", true
 }
@@ -962,11 +992,11 @@ func approvalMatches(binding AgentConnectorBinding, entry string) bool {
 	})
 }
 
-// unboundConnectors reports a binding naming what the app cannot bind: a connector it cannot
-// see, built-in or its own, or for a fixed binding anything but a live connection the app
-// itself owns. A user's connection is theirs to use in their own sessions, and a fixed
-// binding would hand it to every session the config runs. An error is the store failing,
-// not the binding.
+// unboundConnectors reports the first binding the app cannot use, with the reason. A binding
+// fails when its connector is not one the app can see (built-in, or the app's own), or when it
+// is fixed to anything but a live connection the app owns. A user's connection is theirs to use
+// in their own sessions, and a fixed binding would hand it to every session the config runs.
+// The error is a store failure, or noWABA, which callers return as it is.
 func (s *Server) unboundConnectors(ctx context.Context, customerID string, bindings *[]AgentConnectorBinding) (string, bool, error) {
 	if bindings == nil {
 		return "", true, nil
@@ -1005,8 +1035,22 @@ func (s *Server) unboundConnectors(ctx context.Context, customerID string, bindi
 			return fmt.Sprintf("connector binding %q names connector %q, but connection %q is to %q",
 				binding.Name, binding.ConnectorId, id, connection.ConnectorID), false, nil
 		}
+		// The bridge reads a template from the WhatsApp Business Account the connection names, so
+		// with no waba_id the agent could never send one.
+		if len(binding.Templates) > 0 && connection.Inputs[channelbridge.WABAInput] == "" {
+			return "", false, noWABA(binding.Name, id)
+		}
 	}
 	return "", true, nil
+}
+
+// noWABA refuses templates on a binding whose connection has no waba_id. The binding is an
+// incorrect field of the request, so the code is validation_failed, like the other refusals of
+// templates.
+func noWABA(binding, connection string) APIError {
+	return APIError{Type: ErrorTypeInvalidRequest, Code: codeValidationFailed, Message: fmt.Sprintf(
+		"connection %q of connector binding %q has no waba_id: bind a WhatsApp connection that has one",
+		connection, binding)}
 }
 
 // leftOutGrant reports a tool the binding grants by name that the connector leaves out, as it
@@ -1132,7 +1176,18 @@ func storedBindings(bindings []AgentConnectorBinding) []store.ConnectorBinding {
 			RequireApproval: binding.RequireApproval,
 			Loading:         string(value(binding.Loading)),
 			OutputRetention: options.Retention(value(binding.OutputRetention)),
+			Templates:       storedTemplates(binding.Templates),
 		})
+	}
+	return stored
+}
+
+// storedTemplates copies the templates a caller listed on a binding into the stored type. It returns
+// nil when there are none, so a binding without templates is stored as before.
+func storedTemplates(templates []WhatsAppTemplate) []store.WhatsAppTemplate {
+	var stored []store.WhatsAppTemplate
+	for _, template := range templates {
+		stored = append(stored, store.WhatsAppTemplate{Name: template.Name, Language: template.Language})
 	}
 	return stored
 }
@@ -1196,6 +1251,9 @@ func bindingsOf(bindings []store.ConnectorBinding) []AgentConnectorBinding {
 			Sandbox:         binding.Sandbox,
 			RequireApproval: binding.RequireApproval,
 			OutputRetention: optional(string(binding.OutputRetention)),
+		}
+		for _, template := range binding.Templates {
+			one.Templates = append(one.Templates, WhatsAppTemplate{Name: template.Name, Language: template.Language})
 		}
 		if binding.Loading != "" {
 			loading := ToolLoading(binding.Loading)
@@ -2005,7 +2063,7 @@ type AgentConfigRequest struct {
 	Tools              *[]ToolGroup             `json:"tools,omitempty" maxItems:"64" doc:"The functions an SDK provides that the agent may offer, in named groups, each with how it is loaded. A function an SDK registers, declares on a session or hosts in a worker is offered only when a group names it: a session declaring one that none names is refused (400 tool_not_configured), and a worker's is left out. The router's own tools, connector tools and other agents are not named here. Omitted or null on an update, the groups stored stay; an empty list removes them all. The mapping this field once was, with progressive and output_retention, is refused: loading summary and output_retention on a group or a connector binding replaced them."`
 	Scheduling         *AgentScheduling         `json:"scheduling,omitempty" doc:"Whether the agent may schedule tasks for its users, and the defaults those tasks take. Left out on an update, the stored settings stay."`
 	Calls              *AgentCalls              `json:"calls,omitempty" doc:"The tools an agent on a phone call is offered: end the call, press keys, transfer. Left out, transfer and press are on and end_call is off. On an update, a tool left out keeps its stored settings and a tool sent replaces its settings whole."`
-	ResumeHistory      *ResumeHistory           `json:"resume_history,omitempty" doc:"How a conversation is handed back to the model when a session under this agent carries it on: reopened, resumed by id, joined by voice or forked. Each field set here wins over the app's and the organization's policy, and a session request's wins over this; a field set nowhere is the router's default: replies as text, the newest 100 turns within 60000 characters. Left out on an update, the stored settings stay."`
+	ResumeHistory      *ResumeHistory           `json:"resume_history,omitempty" doc:"How a conversation is handed back to the model when a session under this agent carries it on: reopened, resumed by id, joined by voice or forked. Each field set here wins over the app's and the organization's policy, and a session request's wins over this; a field set nowhere is the router's default: the newest 100 turns within 60000 characters, as text, with tool calls added for a session that offers tools on a thread channel. Left out on an update, the stored settings stay."`
 	FloorControl       *FloorControl            `json:"floor_control,omitempty" doc:"The model that controls the floor in this agent's sessions, and how long a caller may wait once they stop. A session request's wins over this. Left out or null on a create, no choice: the router's default rules, the flow controller or stream/chorus-asr where the router defaults every agent to it; left out or null on an update, the stored choice stays; an empty object is no choice again; {model: flow-controller} keeps the flow controller whatever the router's default."`
 	EndOfTurn          any                      `json:"end_of_turn,omitempty" hidden:"true"` // refused: floor_control's max_wait_ms replaced it
 	Plugins            *[]retiredPlugin         `json:"plugins,omitempty" deprecated:"true" doc:"No longer read: plugins were replaced by connectors, so name the provider under connectors. A non-empty list is refused (400); an empty one names nothing."`
@@ -2493,6 +2551,25 @@ type AgentConnectorBinding struct {
 	Loading         *ToolLoading             `json:"loading,omitempty" doc:"How the binding's tools are offered to the model. Omitted is full."`
 	OutputRetention *string                  `json:"output_retention,omitempty" pattern:"^(|none|[1-9][0-9]*[hd])$" patternDescription:"none, a number of hours such as 12h, or a number of days such as 30d" example:"30d" doc:"How long the agent's sessions keep what the binding's tools were given and gave back on the turns they record, as a tool group's output_retention. Omitted or empty, it is kept as long as the session."`
 	RequireApproval []string                 `json:"require_approval,omitempty" maxItems:"128" nullable:"false" doc:"Names or path.Match patterns of the binding's tools whose every call waits for a person to allow it before the router sends it, such as create_issue or delete_*. The step of the call asks the session's user in its conversation, who answers with the session socket's tool_approval. Declined, or not answered in 10 minutes, the call is not sent and the model is told so. A session with nobody to ask, such as an incognito one or one opened by an MCP event, refuses the call at once. Each entry must match a tool the binding grants, or one of its tool_patterns. Refused with sandbox, whose code calls the API with nobody asked. At most 128, the cap tools has."`
+	Templates       []WhatsAppTemplate       `json:"templates,omitempty" maxItems:"32" nullable:"false" doc:"The approved WhatsApp message templates the agent may send through this binding. The agent sends utility templates only: it cannot send a listed template of another category, such as marketing. Use it only on a binding of the whatsapp connector that names one connection, and only when that connection has a waba_id: the config is refused otherwise. Omitted, the agent sends no template."`
+}
+
+// WhatsAppTemplate is one approved WhatsApp message template a binding allows. Meta's rules are at
+// https://developers.facebook.com/docs/whatsapp/business-management-api/message-templates: a name
+// is at most 512 lowercase letters, digits and underscores, and a language code is two or three
+// lowercase letters with an optional region, such as en, fil or en_US.
+//
+// A binding lists at most 32 templates, since the agent is shown every template it may send and a
+// long list makes every turn's prompt longer. Meta allows 250 per account (6,000 once the business
+// is verified), so the 32 is our own choice and was not measured.
+type WhatsAppTemplate struct {
+	Name     string `json:"name" maxLength:"512" pattern:"^[a-z0-9_]+$" patternDescription:"lowercase letters, digits and _, such as appointment_reminder" doc:"The name of the template in WhatsApp Manager, such as appointment_reminder."`
+	Language string `json:"language" pattern:"^[a-z]{2,3}(_[A-Z]{2})?$" patternDescription:"a language code such as en or en_US" doc:"The language code of the template's approved translation, such as en_US."`
+}
+
+func (*WhatsAppTemplate) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
+	schema.Description = "An approved WhatsApp message template, by its name and language."
+	return schema
 }
 
 // ConnectorBindingPolicy is a binding's policy envelope, read back as it was written.

@@ -1686,6 +1686,9 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 			if conversations, err := sessions.Conversations(); err == nil {
 				conversations.OnFinishedReply(bridge.Reply)
 			}
+			// A session on a WhatsApp thread sends the line's approved templates through the
+			// bridge, so they pass the checks a reply passes.
+			sessions.SetWhatsAppTemplates(bridge)
 		}
 	}
 	// The customer's Slack app (managed) and Stream's own (operator) are written only where
@@ -2391,6 +2394,10 @@ func buildSessions(
 		logger.Warn("not serving sessions, which need an llm router configured")
 		return nil, nil
 	}
+	edges, err := edgeFor(stream, settings.Phone)
+	if err != nil {
+		return nil, err
+	}
 
 	// Without a mem0 key a session starts every call knowing nothing but its
 	// instructions, which is the behaviour before memory existed.
@@ -2428,7 +2435,7 @@ func buildSessions(
 		Live:               liveClient,
 		Writer:             usageWriter,
 		Logger:             logger,
-		Edge:               edgeFor(stream),
+		Edge:               edges,
 		Transcript:         transcriptFor(settings.Agent.ChatTimings),
 		AgentLog:           agentLogPublisher(agentLog),
 		Directory:          directory,

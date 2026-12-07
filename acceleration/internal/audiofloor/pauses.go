@@ -56,9 +56,10 @@ type Asker interface {
 	Speaking() bool
 	// Overheard is a check's ruling over the agent to stop or shorten, asked while the
 	// caller talked on, with the words so far: the agent acts on it at once, unless the
-	// words are its own voice heard back, which is no reason to stop. The utterance goes on,
-	// and ends by its pause checks.
-	Overheard(participant stt.Participant, ruled Ruled)
+	// words are its own voice heard back, a murmur, or a lone non-stop partial, and reports
+	// whether it acted on the ruling (interrupted or shortened). The utterance goes on, and
+	// ends by its pause checks.
+	Overheard(participant stt.Participant, ruled Ruled) bool
 	// GivenWay says the agent has given the floor up to the caller over what it was saying:
 	// it stopped it, or shortened it and is playing out the tail.
 	GivenWay() bool
@@ -132,7 +133,7 @@ func (n neutralAgent) Hearer() *Hearer { return n.hearer }
 func (neutralAgent) Speaking() bool { return false }
 
 // Overheard is never asked, as nobody talks over an agent that says nothing.
-func (neutralAgent) Overheard(stt.Participant, Ruled) {}
+func (neutralAgent) Overheard(stt.Participant, Ruled) bool { return false }
 
 // GivenWay is never asked either: an agent that says nothing has no floor to give up.
 func (neutralAgent) GivenWay() bool { return false }
@@ -309,11 +310,7 @@ func (t *Transcriber) checksPause(participant stt.Participant, heard int64) bool
 		p.preSpeculated = false
 		p.state = pauseFailedFallback
 		if t.words != nil && len(t.stopping) > 0 {
-			clear(t.stopping)
-			for _, checked := range t.stoppingChecked {
-				t.droppedStops = append(t.droppedStops, checked)
-			}
-			clear(t.stoppingChecked)
+			t.clearStoppingLocked()
 		}
 		resume := len(t.stopping) == 0
 		cancelPre = func() {
@@ -386,11 +383,7 @@ func (t *Transcriber) standsOver(asker Asker, heard int64, cap time.Duration) bo
 		if t.words != nil {
 			if len(t.stopping) > 0 {
 				hadDeferred = true
-				clear(t.stopping)
-				for _, checked := range t.stoppingChecked {
-					t.droppedStops = append(t.droppedStops, checked)
-				}
-				clear(t.stoppingChecked)
+				t.clearStoppingLocked()
 			}
 			t.cutLocked(pauseCheck{epoch: epoch, utterance: p.utterance, participant: p.participant,
 				length: time.Duration(heard-t.start) * frame, asked: time.Now()}, time.Now().Add(-t.quiet))
@@ -436,6 +429,7 @@ func (t *Transcriber) resumed(heard int64) {
 	t.mu.Lock()
 	p := &t.pause
 	var cancelPre bool
+	var reportDropped bool
 	var participant stt.Participant
 	var asker Asker
 	switch p.state {
@@ -455,6 +449,9 @@ func (t *Transcriber) resumed(heard int64) {
 		}
 		p.resumedLast = heard
 		p.resumedTalked++
+		if t.words != nil && p.resumedTalked == resumedCutFrames {
+			t.words.cutOnResume(p.utterance)
+		}
 		t.mu.Unlock()
 		return
 	case pauseChecking:
@@ -481,9 +478,27 @@ func (t *Transcriber) resumed(heard int64) {
 		if p.preSpeculated {
 			cancelPre, participant, asker = true, p.participant, t.asker
 		}
+		// A stop ruling that Overheard already rejected on an earlier partial belongs to
+		// that pause alone: once the caller resumes speaking, later words must be judged
+		// by fresh checks rather than retried under the stale ruling.
+		for epoch, tried := range t.stoppingTried {
+			if tried == "" {
+				continue
+			}
+			if checked, ok := t.stoppingChecked[epoch]; ok {
+				t.droppedStops = append(t.droppedStops, checked)
+				reportDropped = true
+			}
+			delete(t.stopping, epoch)
+			delete(t.stoppingChecked, epoch)
+			delete(t.stoppingTried, epoch)
+		}
 		t.pause = pause{epoch: p.epoch + 1}
 	}
 	t.mu.Unlock()
+	if reportDropped {
+		t.reportDroppedStops()
+	}
 	if cancelPre {
 		if pre, ok := asker.(PreSpeculator); ok {
 			pre.CancelPreSpeculate(participant)
@@ -526,18 +541,23 @@ func (t *Transcriber) reportDroppedStops() {
 	}
 }
 
-func (t *Transcriber) newUtteranceLocked() bool {
-	t.pause = pause{epoch: t.pause.epoch + 1}
-	t.pauses = 0
-	t.over = overChecks{}
-	t.still = stillWords{}
+func (t *Transcriber) clearStoppingLocked() bool {
 	hadStopping := len(t.stopping) > 0
 	clear(t.stopping)
 	for _, checked := range t.stoppingChecked {
 		t.droppedStops = append(t.droppedStops, checked)
 	}
 	clear(t.stoppingChecked)
+	clear(t.stoppingTried)
 	return hadStopping
+}
+
+func (t *Transcriber) newUtteranceLocked() bool {
+	t.pause = pause{epoch: t.pause.epoch + 1}
+	t.pauses = 0
+	t.over = overChecks{}
+	t.still = stillWords{}
+	return t.clearStoppingLocked()
 }
 
 // overAfter is how long the caller is voiced in an utterance before they are first asked
@@ -1014,12 +1034,22 @@ func (t *Transcriber) check(asker Asker, c pauseCheck) {
 			pre.PreSpeculate(c.participant, preSpecText)
 		}
 	}
-	if !deferred {
+	if !deferred && !(handed && t.words != nil) {
 		// An utterance ended over the agent on a ruling to go on was no interruption of it.
 		report(handed || actedOn(turn.Speaking, ended, checked.Ruling))
 	}
 	if handed {
-		asker.Overheard(c.participant, *stopping)
+		acted := asker.Overheard(c.participant, *stopping)
+		if t.words != nil {
+			if acted {
+				report(true)
+			} else {
+				// External STT may still be revising an early partial (e.g. "Start." -> "Stop.").
+				// Keep the standing stop retryable on subsequent Heard updates until the pause
+				// ends or the revised words take the floor.
+				t.retryStandingStop(asker, c, *stopping, reported)
+			}
+		}
 	}
 	if said != nil {
 		c.free = !turn.Speaking
@@ -1075,6 +1105,7 @@ func (t *Transcriber) await(c pauseCheck, said <-chan Words) {
 	stoppedAt, ruledStop := t.stoppingChecked[c.epoch]
 	delete(t.stopping, c.epoch)
 	delete(t.stoppingChecked, c.epoch)
+	delete(t.stoppingTried, c.epoch)
 	stopped = stopped && stopping.Utterance == c.utterance && (same || !p.isEnded())
 	asker := t.asker
 	// The check the stop was ruled at is reported as it is handed over, or not.

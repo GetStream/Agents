@@ -35,6 +35,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stsrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sttrouter"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv/parallel"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/ttsrouter"
 )
@@ -520,7 +521,77 @@ type SessionSuite struct {
 }
 
 func TestSessionSuite(t *testing.T) {
-	suite.Run(t, new(SessionSuite))
+	hangup, answered, placed := hangupTimeout, inboundStartTimeout, outboundStartTimeout
+	hangupTimeout = 4 * testTimeout
+	inboundStartTimeout = 6 * testTimeout
+	outboundStartTimeout = 8 * testTimeout
+	t.Cleanup(func() {
+		hangupTimeout, inboundStartTimeout, outboundStartTimeout = hangup, answered, placed
+	})
+	parallel.RunParallelSuite(t, 8, func(int) *SessionSuite { return new(SessionSuite) })
+}
+
+func (s *SessionSuite) SequentialTests() map[string]bool {
+	return map[string]bool{
+		"TestABalanceTheRouterCouldNotReadIsTheRoutersFault":                             true,
+		"TestACallNobodySpokeOnWithNoReportByTheBoundHearsTheMessage":                    true,
+		"TestACreateRefusedForACallersMistakeIsCountedAsARefusedCreate":                  true,
+		"TestACreateThatFailedForTheRoutersReasonsIsStillACreateFailed":                  true,
+		"TestAConnectionUpBeforeTheJoinReturnsIsTimedAtNoWait":                           true,
+		"TestACreateRefusedForAnAppWithNoAgentCallTypeIsOneFailedStartUpAndOneEnd":       true,
+		"TestACreateTurnedAwayIsNoFailedCreate":                                          true,
+		"TestACreateTurnedAwayIsNoStartUpFailure":                                        true,
+		"TestACreateTurnedAwayIsNotCountedSilent":                                        true,
+		"TestAFailedJoinIsAFailureOfTheJoinAndNoLatency":                                 true,
+		"TestAHeldHangUpLeavesTheMessageOnceTheCheckRunsOut":                             true,
+		"TestAPhoneSessionNobodyJoinedEndsAsAFailedStart":                                true,
+		"TestAPhoneSessionTheCallerLeftEndsAsAHangup":                                    true,
+		"TestAPhoneSessionWhoseCallerSentOnlySilenceIsCountedAsSilentInboundAudio":       true,
+		"TestAPhoneSessionsStartUpIsCountedAsPhone":                                      true,
+		"TestAPlacedCallNobodyAnsweredEndsAsUnansweredAndNoFailure":                      true,
+		"TestARefusedSpecIsNoSessionEnd":                                                 true,
+		"TestARestartedAgentThatAnsweredEndsItsSessionAsClosedNotAsTheDropBefore":        true,
+		"TestASandboxIsOnlyOpenedWhenTheDeploymentHasAKeyForIt":                          true,
+		"TestASessionCarriesItsSandboxToTheSubagent":                                     true,
+		"TestASessionClosedByItsCallerIsActiveUntilThenAndEndsOnceAsClosed":              true,
+		"TestASessionInTwoCasesIsJudgedOnce":                                             true,
+		"TestASessionItsAgentHungUpEndsAsTheAgentsHangup":                                true,
+		"TestASessionItsCustomerCannotPayForEndsAsACreateWithNoCredit":                   true,
+		"TestASessionNobodyJoinedIsNotJudged":                                            true,
+		"TestASessionOnAnEdgeItsCallerHandsInHasNoStartUp":                               true,
+		"TestASessionThatLeftAVoicemailEndsAsVoicemail":                                  true,
+		"TestASessionThatLostOneTurnAfterAnsweringEndsAsClosed":                          true,
+		"TestASessionWhoseCallRefusedTheAgentEndsOnceAsAFailedCreate":                    true,
+		"TestASessionWhoseCallRefusedTheAgentForNoVideoEndsAsACreateWithNoVideo":         true,
+		"TestASessionWhoseFlowControllerAnsweredAfterEveryReplyFailedEndsAsAFailedModel": true,
+		"TestASessionWhoseModelRefusedEveryTurnEndsAsAFailedModel":                       true,
+		"TestASessionWhoseModelWouldNotOpenFailsInTheCreate":                             true,
+		"TestASessionWhoseSpeechModelDroppedOutBeforeItTimedOutEndsAsAFailedModel":       true,
+		"TestASessionWhoseSpeechModelDroppedOutEndsAtTheHangupTimeoutAsAFailedModel":     true,
+		"TestASettingTheSpeechModelRefusedEndsAsARefusedCreate":                          true,
+		"TestASpeechModelNoVendorWouldStartEndsAsAVendorFailedCreate":                    true,
+		"TestATextSessionHasNoStartUp":                                                   true,
+		"TestAVoiceSessionsStartUpIsTimedOnceAtEachStage":                                true,
+		"TestAWebSessionACallerJoinedWithoutAudioIsCountedOnceAsNoInboundAudio":          true,
+		"TestAWebSessionWithTheCallerHeardIsNotCountedSilent":                            true,
+		"TestEveryEndReasonDeclaredIsInTheList":                                          true,
+		"TestEveryEndSeriesIsADocumentedReason":                                          true,
+		"TestEveryStartUpSeriesIsADocumentedStageKindAndCause":                           true,
+		"TestEveryVoiceRunOfASessionIsJudgedTogether":                                    true,
+		"TestMovingASessionOntoACallAndOffItEndsNothing":                                 true,
+		"TestRestartingVoiceAfterTheAgentLeftKeepsTheSession":                            true,
+		"TestShutdownEndsEverySessionAsShutdown":                                         true,
+		"TestStoppingVoiceKeepsATimeoutSetOnTheSession":                                  true,
+		"TestTheCreateStageRunsFromCreateBeingCalled":                                    true,
+		"TestTheEndOfASessionByWhoseFaultItsModelFailed":                                 true,
+		"TestTheEndOfASessionTheOtherModelsCannotChange":                                 true,
+		"TestTheEndOfASessionWhoseModelAnsweredNothing":                                  true,
+		"TestTheEndOfASessionWhoseTurnsAlsoAskedOtherModels":                             true,
+		"TestTheGreetingGivesWhoeverJoinedTimeToHearIt":                                  true,
+		"TestTheSessionAnAgentLeftBehindEndsAsClosedAndItsSuccessorIsCounted":            true,
+		"TestWatchAndDetachBehaviourWhileRetiring":                                       true,
+		"TestWhoseFaultAFailureIs":                                                       true,
+	}
 }
 
 func (s *SessionSuite) SetupTest() {
@@ -543,7 +614,6 @@ func (s *SessionSuite) SetupTest() {
 	s.speech = nil
 	s.speechGate = nil
 	s.opens = nil
-	s.shortensPhoneTimeouts()
 }
 
 // thinking is what the LLM router routes. A deployment that routes no high-quality model

@@ -5211,7 +5211,7 @@ export type components = {
              * @example eu
              */
             readonly region?: string;
-            /** @description How a conversation is handed back to the model when a session under this agent carries it on: reopened, resumed by id, joined by voice or forked. Each field set here wins over the app's and the organization's policy, and a session request's wins over this; a field set nowhere is the router's default: replies as text, the newest 100 turns within 60000 characters. Left out on an update, the stored settings stay. */
+            /** @description How a conversation is handed back to the model when a session under this agent carries it on: reopened, resumed by id, joined by voice or forked. Each field set here wins over the app's and the organization's policy, and a session request's wins over this; a field set nowhere is the router's default: the newest 100 turns within 60000 characters, as text, with tool calls added for a session that offers tools on a thread channel. Left out on an update, the stored settings stay. */
             readonly resume_history?: components["schemas"]["ResumeHistory"];
             /** @description How a finished call under this agent is reviewed. Left out on an update, the stored instructions stay. */
             readonly review?: components["schemas"]["AgentReview"];
@@ -5274,6 +5274,8 @@ export type components = {
             readonly required?: boolean;
             /** @description Whether code in the session's sandbox may call the connector's API with the binding's connection. The sandbox gets the env var the connector's sandbox block names, holding a placeholder that the sandbox's egress swaps for the credential only in a request to one of its hosts. Refused for a connector without a sandbox block, for a config that sets no sandbox, and for two sandbox bindings whose connectors name the same env var. Omitted is false. */
             readonly sandbox?: boolean;
+            /** @description The approved WhatsApp message templates the agent may send through this binding. The agent sends utility templates only: it cannot send a listed template of another category, such as marketing. Use it only on a binding of the whatsapp connector that names one connection, and only when that connection has a waba_id: the config is refused otherwise. Omitted, the agent sends no template. */
+            readonly templates?: readonly components["schemas"]["WhatsAppTemplate"][];
             /**
              * Format: int64
              * @description How long one tool call may take, in milliseconds. Omitted, the session's default applies.
@@ -6545,7 +6547,7 @@ export type components = {
             readonly auth_scheme?: string;
             /** @description A built-in, such as slack, or one of the app's own. */
             readonly connector_id: string;
-            /** @description Values for the connector's inputs, such as a region. One without a default is required, and each must match the connector's enum or pattern. */
+            /** @description Values for the connector's inputs, such as a region. An input without a default is required, unless the connector marks it optional. Each value must match the input's enum or pattern. */
             readonly inputs?: {
                 readonly [key: string]: string;
             };
@@ -6852,11 +6854,13 @@ export type components = {
          */
         readonly ConnectorEventForward: "unhandled" | "all";
         readonly ConnectorInput: {
-            /** @description Used when the connection gives no value. An input without one is required. */
+            /** @description Used when the connection gives no value. An input without a default is required, unless optional is true. */
             readonly default?: string;
             /** @description The values it may take. Absent when a pattern decides. */
             readonly enum?: readonly string[] | null;
             readonly name: string;
+            /** @description If true, a connection can be created without this input. Such a connection has no value for it. */
+            readonly optional?: boolean;
             /** @description A regular expression the whole value must match. */
             readonly pattern?: string;
         };
@@ -7272,9 +7276,9 @@ export type components = {
             readonly tts?: string;
             /** @description Whether the model is told its config's ui_instructions in this session. Left out or true, it is told them after the instructions; false leaves them out, for a client that shows no UI. It is no filter: instructions that teach UI themselves still do, and a UI block the model writes is still split off the reply. Reopening or forking the session keeps it. A device may send it, since it only chooses whether to use what the agent's owner wrote. */
             readonly ui?: boolean;
-            /** @description The name the agent joins the call as. It is not the owner of the session. The owner is the caller, from its auth. A backend opens a session for one of its end users with the query parameter user_id. Left out, it is the user the agent config names, or vision-agent. Server-side only: a device may send only vision-agent or its own user id, and is refused with a 403 for any other. */
+            /** @description The user ID the agent joins the call as. It does not own the session: the caller does, from its auth. A backend opens a session for one of its end users with the query parameter user_id. Server-side only: a device that sends it gets a 403. If you leave it out, the agent config's user ID is used, or vision-agent when the config has none. */
             readonly user_id?: string;
-            /** @description The name the agent joins the call and writes Chat messages under. Left out, it is the name the agent config gives, or Vision Agent. Server-side only: a device may send only Vision Agent, and is refused with a 403 for any other. */
+            /** @description The name the agent joins the call with and writes Chat messages under. Server-side only: a device that sends it gets a 403. If you leave it out, the agent config's user name is used, or Vision Agent when the config has none. */
             readonly user_name?: string;
             readonly video?: components["schemas"]["SessionVideo"];
             /** @description The voice to speak in: a provider's own voice id, or one of your voices by id or by the name you gave it. Prefix it with custom: to mean only the latter: without the prefix a name that is not one of yours is passed through to the provider's library, and with it a name that is not one of yours is refused. A native session (sts) takes the vendor's own voice name instead, such as marin at OpenAI. Server-side only: a device sending it is refused with a 403. */
@@ -9023,7 +9027,7 @@ export type components = {
             readonly quota?: components["schemas"]["Quota"];
             /** @description Keep the app out of the router's own Stream app: in app mode it is never written there for want of a registered Stream app of its own, and what it wrote there before can only be read. True at either scope requires it, so an app cannot turn its organization's off. An organization's is set by the router's operator and read here; sending it back unchanged is fine, and changing it is refused. */
             readonly require_own_stream_app?: boolean;
-            /** @description How the scope's sessions are handed back a conversation they carry on. The most specific level wins, field by field: a server-side session request, then its agent config, then the app's policy, then the organization's, then the router's default (text only, 100 turns, 60000 characters). */
+            /** @description How the scope's sessions are handed back a conversation they carry on. The most specific level wins, field by field: a server-side session request, then its agent config, then the app's policy, then the organization's, then the router's default: 100 turns within 60000 characters, as text, with tool calls added for a session that offers tools on a thread channel. */
             readonly resume_history?: components["schemas"]["ResumeHistory"];
             /**
              * @description Labels recorded on every row of usage, over whatever the request labelled it with, so spend is attributed whatever a caller sends. Together with the request's own they must fit in 16 tags.
@@ -9665,7 +9669,7 @@ export type components = {
         };
         /** @description How a conversation is handed back to the model when a session carries it on. */
         readonly ResumeHistory: {
-            /** @description Hand each reply back with the tool calls it made and what they returned, as they were recorded, so a resumed agent knows what it already looked up and does not run its tools again. Over max_characters the oldest results are replaced with [result trimmed] before any turn is left out, and the conversation's first message is kept. A reply whose calls were not recorded, have been removed with their session or redacted under a retention setting is handed back as text. Results are replayed as recorded: credentials redacted and any result over 8 KB cut to its first 2048 characters. False turns off what a broader level turned on. Off by default. */
+            /** @description Hand each reply back with the tool calls it made and what they returned, as they were recorded, so a resumed agent knows what it already looked up and does not run its tools again. Over max_characters the oldest results are replaced with [result trimmed] before any turn is left out, and the conversation's first message is kept. A reply whose calls were not recorded, have been removed with their session or redacted under a retention setting is handed back as text. Results are replayed as recorded: credentials redacted and any result over 8 KB cut to its first 2048 characters. False turns off what a broader level turned on. If no level sets it, it is true for a session that offers tools on a thread channel, such as an SMS, WhatsApp, iMessage or Slack thread, and false for any other session. */
             readonly include_tools?: boolean;
             /**
              * Format: int64
@@ -10242,15 +10246,17 @@ export type components = {
             /** @description Whose sessions to list. Only a server-side caller may set it: an end user is narrowed to their own whatever they ask for. Only at the top level of the filter or in a top-level $and. */
             readonly user_id?: components["schemas"]["Equals"];
         };
-        /** @description Who the session's memories are about. Without a user id nothing is recalled or stored, which is the case for a call with nobody identified on it. */
+        /** @description The memory of a session: whether it is on, and whose memories the session keeps. If you do not send it, the session has no memory. */
         readonly SessionMemory: {
             /** @description Tells apart two deployments that share one memory account. A device may set it or leave it out. It only narrows what is recalled: it does not keep the user's other memories out of reach. */
             readonly app_id?: string;
+            /** @description If true, the session recalls and stores memories for one user: the user in a device's token, or the user_id a backend sends. If false, the session has no memory. */
+            readonly enabled: boolean;
             /** @description Your own labels, which narrow recall further. A filter never widens recall, because it is applied together with the user id. A device may set it or leave it out, so it does not keep a user's memories apart. To keep memories apart by group, such as workspaces, name a different user id for each group from your backend. */
             readonly filter?: {
                 readonly [key: string]: string;
             };
-            /** @description Who the memories belong to. Empty means the customer. An end user's device may only name its own user id, and an anonymous caller none; a backend may name any of its users. */
+            /** @description The ID of the user whose memories the session recalls and stores. A backend must send it when enabled is true. Server-side only: a device that sends it gets a 403. */
             readonly user_id?: string;
         };
         /**
@@ -10511,7 +10517,7 @@ export type components = {
             readonly config_id: string;
             /** @description The model that rules on the conversations, named the way any other routing target is. Empty takes llm-judge, the deployment's quality-tier default, since nobody is waiting for it. */
             readonly judge_target?: string;
-            /** @description How many times the caller may speak, up to two hundred. It is what stops a caller that never decides it is finished. Twelve when left out. */
+            /** @description How many times the caller may speak. It is what stops a caller that never decides it is finished. Twelve when left out. */
             readonly max_turns?: number;
             /**
              * @description Text hands the agent the words, which tests everything between hearing and answering. Audio generates speech and runs the whole pipeline, so what is judged is what a caller would actually have heard. Text when left out.
@@ -10524,7 +10530,7 @@ export type components = {
             readonly tags?: {
                 readonly [key: string]: string;
             };
-            /** @description How many ways of asking the same thing one run tries, up to ten. The scenario as written is always the first of them, and one is what left out means. */
+            /** @description How many ways of asking the same thing one run tries. The scenario as written is always the first of them, and one is what left out means. */
             readonly variations?: number;
         };
         readonly SimulationRun: {
@@ -12160,6 +12166,13 @@ export type components = {
             readonly phone_number?: string;
             /** @description sms or voice. */
             readonly verification_method?: string;
+        };
+        /** @description An approved WhatsApp message template, by its name and language. */
+        readonly WhatsAppTemplate: {
+            /** @description The language code of the template's approved translation, such as en_US. */
+            readonly language: string;
+            /** @description The name of the template in WhatsApp Manager, such as appointment_reminder. */
+            readonly name: string;
         };
         readonly WindowSpend: {
             readonly interval: components["schemas"]["LimitInterval"];

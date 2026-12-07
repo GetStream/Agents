@@ -1952,7 +1952,7 @@ module GetStream
           required: %w[name].freeze, open: false
         }.freeze,
         "AgentConnectorBinding" => {
-          properties: %w[connection connector_id events loading name output_retention policy require_approval required sandbox timeout_ms tool_patterns tools].freeze,
+          properties: %w[connection connector_id events loading name output_retention policy require_approval required sandbox templates timeout_ms tool_patterns tools].freeze,
           required: %w[name connector_id connection tools].freeze, open: false
         }.freeze,
         "AgentConnectorSelection" => {
@@ -2364,7 +2364,7 @@ module GetStream
           required: %w[destination secret].freeze, open: false
         }.freeze,
         "ConnectorInput" => {
-          properties: %w[default enum name pattern].freeze,
+          properties: %w[default enum name optional pattern].freeze,
           required: %w[name].freeze, open: false
         }.freeze,
         "ConnectorOAuthClient" => {
@@ -3124,8 +3124,8 @@ module GetStream
           required: [].freeze, open: false
         }.freeze,
         "SessionMemory" => {
-          properties: %w[app_id filter user_id].freeze,
-          required: [].freeze, open: false
+          properties: %w[app_id enabled filter user_id].freeze,
+          required: %w[enabled].freeze, open: false
         }.freeze,
         "SessionPage" => {
           properties: %w[has_more items next_cursor].freeze,
@@ -3502,6 +3502,10 @@ module GetStream
         "WhatsAppProfile" => {
           properties: %w[business_account business_portfolio display_name phone_number verification_method].freeze,
           required: [].freeze, open: false
+        }.freeze,
+        "WhatsAppTemplate" => {
+          properties: %w[language name].freeze,
+          required: %w[name language].freeze, open: false
         }.freeze,
         "WindowSpend" => {
           properties: %w[interval spent_micros window_end window_start].freeze,

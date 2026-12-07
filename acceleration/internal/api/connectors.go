@@ -131,10 +131,11 @@ func (*Connector) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Sc
 
 // ConnectorInput is one value a connection is created with.
 type ConnectorInput struct {
-	Name    string   `json:"name"`
-	Enum    []string `json:"enum,omitempty" doc:"The values it may take. Absent when a pattern decides."`
-	Pattern string   `json:"pattern,omitempty" doc:"A regular expression the whole value must match."`
-	Default string   `json:"default,omitempty" doc:"Used when the connection gives no value. An input without one is required."`
+	Name     string   `json:"name"`
+	Enum     []string `json:"enum,omitempty" doc:"The values it may take. Absent when a pattern decides."`
+	Pattern  string   `json:"pattern,omitempty" doc:"A regular expression the whole value must match."`
+	Default  string   `json:"default,omitempty" doc:"Used when the connection gives no value. An input without a default is required, unless optional is true."`
+	Optional bool     `json:"optional,omitempty" doc:"If true, a connection can be created without this input. Such a connection has no value for it."`
 }
 
 // ConnectorClient is how the OAuth client a connection uses is registered, and how that client
@@ -583,7 +584,7 @@ func connectorOf(definition store.ConnectorDefinition, publicURL string) Connect
 	manifest := definition.Manifest
 	inputs := make([]ConnectorInput, 0, len(manifest.Inputs))
 	for _, in := range manifest.Inputs {
-		inputs = append(inputs, ConnectorInput{Name: in.Name, Enum: in.Enum, Pattern: in.Pattern, Default: in.Default})
+		inputs = append(inputs, ConnectorInput{Name: in.Name, Enum: in.Enum, Pattern: in.Pattern, Default: in.Default, Optional: in.Optional})
 	}
 	registrations := make([]ConnectorClientRegistrationMethod, 0, len(manifest.Client.Registration))
 	for _, registration := range manifest.Client.Registration {

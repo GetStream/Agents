@@ -15,6 +15,7 @@ import (
 	"github.com/getsentry/sentry-go"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/actingfor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/scheduling"
@@ -192,7 +193,7 @@ func (s *Server) createScheduledTask(ctx context.Context, request *createSchedul
 	if failure != nil {
 		return nil, failure
 	}
-	if failure, refused := refuseReservedActingFor(ctx, "CreateScheduledTask"); refused {
+	if failure, refused := actingfor.Refuse(ctx, "CreateScheduledTask"); refused {
 		return nil, failure
 	}
 	body := request.Body

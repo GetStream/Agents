@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/actingfor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/agentconfig"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
@@ -38,7 +39,7 @@ func (s *Server) configFor(ctx context.Context, customerID string, configID, nam
 
 // resumeSession carries a conversation on with what the caller says about its tools.
 func (s *Server) resumeSession(ctx context.Context, request *resumeSessionRequest) (*getSessionResponse, error) {
-	if failure, refused := refuseReservedActingFor(ctx, "ResumeSession"); refused {
+	if failure, refused := actingfor.Refuse(ctx, "ResumeSession"); refused {
 		return nil, failure
 	}
 	var over resumed
@@ -64,7 +65,7 @@ func (s *Server) resumeSession(ctx context.Context, request *resumeSessionReques
 
 // forkSession continues a conversation as a new one.
 func (s *Server) forkSession(ctx context.Context, request *forkSessionRequest) (*forkSessionResponse, error) {
-	if failure, refused := refuseReservedActingFor(ctx, "ForkSession"); refused {
+	if failure, refused := actingfor.Refuse(ctx, "ForkSession"); refused {
 		return nil, failure
 	}
 	customerID, ok := CustomerFrom(ctx)

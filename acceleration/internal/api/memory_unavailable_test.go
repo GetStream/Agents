@@ -226,7 +226,7 @@ func (s *MemoryUnavailableSuite) TestASessionWithNoRowIsStillForgotten() {
 // memory store.
 func (s *MemoryUnavailableSuite) remembering() CreateSessionRequest {
 	opened := textSession(nil)
-	opened.Memory = &SessionMemory{UserId: new(s.client.userID)}
+	opened.Memory = &SessionMemory{Enabled: true}
 	return opened
 }
 

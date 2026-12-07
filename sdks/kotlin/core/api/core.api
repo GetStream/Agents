@@ -500,6 +500,27 @@ public final class io/getstream/agents/android/core/AgentsException$Unreadable :
 	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/Throwable;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 }
 
+public final class io/getstream/agents/android/core/AudioNotes {
+	public static final field INSTANCE Lio/getstream/agents/android/core/AudioNotes;
+	public static final field MAX_BYTES I
+	public final fun fromBytes ([BLjava/lang/String;)Lio/getstream/agents/android/core/AudioSource;
+	public static synthetic fun fromBytes$default (Lio/getstream/agents/android/core/AudioNotes;[BLjava/lang/String;ILjava/lang/Object;)Lio/getstream/agents/android/core/AudioSource;
+	public final fun isAudioUri (Landroid/content/Context;Landroid/net/Uri;)Z
+	public final fun source (Landroid/content/Context;Landroid/net/Uri;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun source$default (Lio/getstream/agents/android/core/AudioNotes;Landroid/content/Context;Landroid/net/Uri;Ljava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+}
+
+public final class io/getstream/agents/android/core/AudioSource {
+	public fun <init> (Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;)Lio/getstream/agents/android/core/AudioSource;
+	public static synthetic fun copy$default (Lio/getstream/agents/android/core/AudioSource;Ljava/lang/String;ILjava/lang/Object;)Lio/getstream/agents/android/core/AudioSource;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getUrl ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
 public final class io/getstream/agents/android/core/Backend : java/lang/AutoCloseable {
 	public static final field Companion Lio/getstream/agents/android/core/Backend$Companion;
 	public static final field DEFAULT_URL Ljava/lang/String;
@@ -509,6 +530,7 @@ public final class io/getstream/agents/android/core/Backend : java/lang/AutoClos
 	public final fun clearUser ()V
 	public fun close ()V
 	public final fun getApiKey ()Ljava/lang/String;
+	public final fun getAppContext ()Landroid/content/Context;
 	public final fun getCustomerId ()Ljava/lang/String;
 	public final fun getUrl ()Ljava/lang/String;
 	public final fun getUser ()Lio/getstream/agents/android/core/User;
@@ -789,8 +811,8 @@ public final class io/getstream/agents/android/core/ResponseItem$Kind$Companion 
 }
 
 public final class io/getstream/agents/android/core/Responses {
-	public final fun create (Ljava/lang/String;Ljava/util/List;Ljava/lang/Integer;Ljava/lang/String;Ljava/util/Map;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
-	public static synthetic fun create$default (Lio/getstream/agents/android/core/Responses;Ljava/lang/String;Ljava/util/List;Ljava/lang/Integer;Ljava/lang/String;Ljava/util/Map;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public final fun create (Ljava/lang/String;Ljava/util/List;Lio/getstream/agents/android/core/AudioSource;Ljava/lang/Integer;Ljava/lang/String;Ljava/util/Map;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun create$default (Lio/getstream/agents/android/core/Responses;Ljava/lang/String;Ljava/util/List;Lio/getstream/agents/android/core/AudioSource;Ljava/lang/Integer;Ljava/lang/String;Ljava/util/Map;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public final fun getSessionId ()Ljava/lang/String;
 	public final fun items (Ljava/lang/String;Ljava/lang/Integer;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun items$default (Lio/getstream/agents/android/core/Responses;Ljava/lang/String;Ljava/lang/Integer;Ljava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;

@@ -896,28 +896,28 @@ describe("sessions", () => {
     await forked.close();
   });
 
-  it("remembers for the user a page signed in as, whoever the page names", async () => {
+  it("leaves the user out of a page's memory, since the router uses the page's own user", async () => {
     const page = new Client({ url: router.url, apiKey: "key" });
     await page.setUser("jlahey", "user-token");
     router.serve("POST", "/v1/agents/sessions", { status: 201, body: session() });
 
     const held = await page.agent("docs").sessions.create({
       watch: false,
-      memory: { user_id: "someone-else", app_id: "assistant" },
+      memory: { enabled: true, user_id: "someone-else", app_id: "assistant" },
     });
 
     const body = router.requestsTo("POST", "/v1/agents/sessions")[0]?.body as Record<string, unknown>;
-    assert.deepEqual(body["memory"], { user_id: "jlahey", app_id: "assistant" });
+    assert.deepEqual(body["memory"], { enabled: true, app_id: "assistant" });
     await held.close();
   });
 
   it("lets a backend remember for the user it names, or the one it acts for", async () => {
     router.serve("POST", "/v1/agents/sessions", { status: 201, body: session() });
 
-    const held = await api.agent("docs").sessions.create({ watch: false, memory: { user_id: "ana" } });
+    const held = await api.agent("docs").sessions.create({ watch: false, memory: { enabled: true, user_id: "ana" } });
 
     const body = router.requestsTo("POST", "/v1/agents/sessions")[0]?.body as Record<string, unknown>;
-    assert.deepEqual(body["memory"], { user_id: "ana" });
+    assert.deepEqual(body["memory"], { enabled: true, user_id: "ana" });
     await held.close();
   });
 
@@ -925,10 +925,10 @@ describe("sessions", () => {
     const acting = new Client(api.backend.actingFor("ana"));
     router.serve("POST", "/v1/agents/sessions", { status: 201, body: session() });
 
-    const held = await acting.agent("docs").sessions.create({ watch: false, memory: {} });
+    const held = await acting.agent("docs").sessions.create({ watch: false, memory: { enabled: true } });
 
     const body = router.requestsTo("POST", "/v1/agents/sessions")[0]?.body as Record<string, unknown>;
-    assert.deepEqual(body["memory"], { user_id: "ana" });
+    assert.deepEqual(body["memory"], { enabled: true, user_id: "ana" });
     await held.close();
   });
 
@@ -943,8 +943,18 @@ describe("sessions", () => {
     await held.close();
   });
 
+  it("asks a backend for no user when memory is off", async () => {
+    router.serve("POST", "/v1/agents/sessions", { status: 201, body: session() });
+
+    const held = await api.agent("docs").sessions.create({ watch: false, memory: { enabled: false } });
+
+    const body = router.requestsTo("POST", "/v1/agents/sessions")[0]?.body as Record<string, unknown>;
+    assert.deepEqual(body["memory"], { enabled: false });
+    await held.close();
+  });
+
   it("refuses memory for nobody before asking the router", async () => {
-    await assert.rejects(api.agent("docs").sessions.create({ memory: {} }), ConfigurationError);
+    await assert.rejects(api.agent("docs").sessions.create({ memory: { enabled: true } }), ConfigurationError);
     assert.equal(router.requestsTo("POST", "/v1/agents/sessions").length, 0);
   });
 });

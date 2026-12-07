@@ -336,6 +336,12 @@ type Session struct {
 	// scheduling is the session's scheduling tool runner, nil when scheduling is off or the
 	// caller may not schedule.
 	scheduling *scheduleRunner
+	// templates is the session's own send_whatsapp_template runner, nil when the session does not
+	// send WhatsApp templates (Manager.templateRunner).
+	templates *templateRunner
+	// templatesUnread is a session that would have had templates but opened without the tool,
+	// because the lookup of its line's templates failed (Manager.templateRunner).
+	templatesUnread bool
 
 	// said is the conversation as it happens, kept so a finished call can be reviewed
 	// without reading back what was written to chat. It has a lock of its own so
@@ -1273,6 +1279,44 @@ func (s *Session) FollowUpFailure(id string) error {
 	}
 	return s.persisted.FollowUpFailure(id)
 }
+
+// FollowUpSentTemplate is whether the turn of the follow-up under id sent its person a WhatsApp
+// template (persistent.Conversation.FollowUpSentTemplate).
+func (s *Session) FollowUpSentTemplate(id string) bool {
+	if s.persisted == nil {
+		return false
+	}
+	// An error can end the reply while its template is still being sent, and Meta may still take
+	// that template, so this waits for the send to finish before it reads the mark.
+	if s.templates != nil {
+		s.templates.settle()
+	}
+	return s.persisted.FollowUpSentTemplate(id)
+}
+
+// FollowUpTemplateUnconfirmed is whether the turn of the follow-up under id started a WhatsApp
+// template send that Meta did not refuse (persistent.Conversation.FollowUpTemplateUnconfirmed), so
+// Meta may have sent and billed it. It waits for a send still in progress, as FollowUpSentTemplate
+// does.
+func (s *Session) FollowUpTemplateUnconfirmed(id string) bool {
+	if s.persisted == nil {
+		return false
+	}
+	if s.templates != nil {
+		s.templates.settle()
+	}
+	return s.persisted.FollowUpTemplateUnconfirmed(id)
+}
+
+// SendsTemplates is whether the session sends WhatsApp templates with the router's own
+// send_whatsapp_template. A tool the caller declared under that name does not count, since the
+// router cannot see whether it reached the person.
+func (s *Session) SendsTemplates() bool { return s.templates != nil }
+
+// TemplatesUnread is whether the session opened without send_whatsapp_template because the lookup
+// of its line's templates failed. A session opened again may get the tool once the store or Meta
+// answers.
+func (s *Session) TemplatesUnread() bool { return s.templatesUnread }
 
 // FollowUpFinished is the reply to the follow-up under id as the conversation told it once it
 // finished, with its files (persistent.Conversation.FollowUpFinished).

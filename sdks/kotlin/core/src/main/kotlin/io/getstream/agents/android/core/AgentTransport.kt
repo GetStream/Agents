@@ -154,9 +154,35 @@ public class AgentTransport internal constructor(
             } else {
                 val kept = channel.flatMapLatest { it?.messages ?: flowOf(emptyList()) }
                     .map { messages -> messages.filter { it.deletedAt == null } }
+                val cache = HashMap<String, CachedAgentMessage>()
                 combine(kept, thinking, streamed) { messages, versions, _ ->
                     val live = liveUi.overlay(messages)
-                    messages.map { AgentMessage(it, reasoning, versions[it.id] ?: 0, live[it.id]) }
+                    val built = ArrayList<AgentMessage>(messages.size)
+                    for (msg in messages) {
+                        val id = msg.id
+                        val version = versions[id] ?: 0
+                        val liveData = live[id]
+                        val existing = cache[id]
+                        val item = if (
+                            existing != null &&
+                            existing.source == msg &&
+                            existing.version == version &&
+                            existing.live == liveData
+                        ) {
+                            existing.built
+                        } else {
+                            AgentMessage(msg, reasoning, version, liveData).also {
+                                cache[id] = CachedAgentMessage(msg, version, liveData, it)
+                            }
+                        }
+                        built += item
+                    }
+                    if (cache.size > messages.size) {
+                        val activeIds = HashSet<String>(messages.size)
+                        for (msg in messages) activeIds += msg.id
+                        cache.keys.retainAll(activeIds)
+                    }
+                    built
                 }
             }
             messages.collect { feed.update(messages = it) }
@@ -195,10 +221,12 @@ public class AgentTransport internal constructor(
         scope.launch { follow(feed) }
     }
 
-    /** Asks, with the photos the person picked and the action of the UI they used. */
+    /** Asks, with any photos or voice note the person picked and the action of the UI they used. */
     override suspend fun send(request: AIConversationRequest<AgentMessage>) {
-        val images = Photos.sources(context, request.attachments)
-        session.responses.create(request.text, images = images, uiAction = request.uiAction?.json)
+        val (audioUris, imageUris) = request.attachments.partition { AudioNotes.isAudioUri(context, it) }
+        val images = Photos.sources(context, imageUris)
+        val audio = audioUris.firstOrNull()?.let { AudioNotes.source(context, it) }
+        session.responses.create(request.text, images = images, audio = audio, uiAction = request.uiAction?.json)
     }
 
     /** Stops the reply in flight. What was written so far stays. */
@@ -245,6 +273,13 @@ public class AgentTransport internal constructor(
         thinking.update { it + (id to (it[id] ?: 0) + 1) }
     }
 }
+
+private class CachedAgentMessage(
+    val source: io.getstream.chat.android.models.Message,
+    val version: Int,
+    val live: Map<String, Any?>?,
+    val built: AgentMessage,
+)
 
 /** How many of the channel's messages load at a time. */
 private const val PAGE_SIZE = 30

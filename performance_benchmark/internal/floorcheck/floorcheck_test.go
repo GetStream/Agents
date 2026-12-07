@@ -461,3 +461,86 @@ func (s *FloorcheckSuite) TestPlayerPreservesBurstInboundFramesAndPropagatesErro
 	_, err = p.step(nil)
 	s.ErrorIs(err, context.Canceled)
 }
+
+func (s *FloorcheckSuite) TestAcousticMixerPinkNoiseAndTimedRoomEvents() {
+	// Pink noise must have strong lag-1 autocorrelation (1/f low-frequency dominance)
+	// compared to white noise, at a comparable calibrated RMS.
+	mWhite := NewAcousticMixer()
+	mWhite.SetAcoustics(Acoustics{NoiseDB: -24, NoiseProfile: "white"})
+	mPink := NewAcousticMixer()
+	mPink.SetAcoustics(Acoustics{NoiseDB: -24, NoiseProfile: "pink"})
+
+	var whiteAll, pinkAll []int16
+	for range 50 {
+		whiteAll = append(whiteAll, mWhite.Mix(nil)...)
+		pinkAll = append(pinkAll, mPink.Mix(nil)...)
+	}
+	lag1 := func(samples []int16) float64 {
+		var num, den float64
+		for i := 1; i < len(samples); i++ {
+			a, b := float64(samples[i-1]), float64(samples[i])
+			num += a * b
+			den += a * a
+		}
+		return num / den
+	}
+	s.Less(lag1(whiteAll), 0.15, "white noise must be nearly uncorrelated sample-to-sample")
+	s.Greater(lag1(pinkAll), 0.55, "pink noise must concentrate energy at low frequencies")
+	s.Greater(FrameRMS(pinkAll), 0.02, "-24 dB pink noise must remain audibly calibrated")
+
+	// Timed RoomEvents must activate at StartFrame, overlap simultaneously, and stop cleanly.
+	m := NewAcousticMixer()
+	m.SetAcoustics(Acoustics{NoiseDB: -80})
+	ev1 := make([]int16, 2*FrameSamples)
+	ev2 := make([]int16, 2*FrameSamples)
+	for i := range ev1 {
+		ev1[i] = 10000
+		ev2[i] = 10000
+	}
+	m.SetRoomEvents([]RoomEventSamples{
+		{StartFrame: 1, Samples: ev1, Gain: 0.5},
+		{StartFrame: 2, Samples: ev2, Gain: 0.5},
+	})
+	f0 := FrameRMS(m.Mix(nil)) // before either event
+	f1 := FrameRMS(m.Mix(nil)) // only ev1
+	f2 := FrameRMS(m.Mix(nil)) // ev1 + ev2 overlap
+	f3 := FrameRMS(m.Mix(nil)) // only ev2
+	f4 := FrameRMS(m.Mix(nil)) // after both finished
+	s.Less(f0, 0.01)
+	s.Greater(f1, 0.10)
+	s.Greater(f2, f1*1.7, "overlapping room events must sum simultaneously")
+	s.InDelta(f1, f3, 0.02)
+	s.Less(f4, 0.01)
+}
+
+func (s *FloorcheckSuite) TestValidateRejectsInvalidNoiseProfileAndRoomEvent() {
+	badProfile := Scenario{
+		Name: "bad-profile",
+		Steps: []Step{{
+			ID:        "s1",
+			SilenceMs: 200,
+			Acoustics: Acoustics{NoiseProfile: "purple"},
+		}},
+	}
+	s.Error(badProfile.Validate())
+
+	badEvent := Scenario{
+		Name: "bad-room-event",
+		Steps: []Step{{
+			ID:        "s1",
+			SilenceMs: 200,
+			Acoustics: Acoustics{RoomEvents: []RoomEvent{{AtMs: -10, Speak: "hi"}}},
+		}},
+	}
+	s.Error(badEvent.Validate())
+
+	emptyEvent := Scenario{
+		Name: "empty-room-event",
+		Steps: []Step{{
+			ID:        "s1",
+			SilenceMs: 200,
+			Acoustics: Acoustics{RoomEvents: []RoomEvent{{AtMs: 100}}},
+		}},
+	}
+	s.Error(emptyEvent.Validate())
+}

@@ -567,7 +567,7 @@ func (s *Server) handOn(ctx context.Context, origin hookOrigin, recorded bool, h
 		return hand(ctx)
 	}
 	origin.answer(func() {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), askTimeout)
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.askTimeout)
 		defer cancel()
 		hand(ctx)
 	})
@@ -904,7 +904,7 @@ func (s *Server) assignMessage(ctx context.Context, customerID string, message d
 // session answers one (answerClaimed): with what its voice recording says and its photos, read
 // once for every try.
 func (s *Server) followUpMessage(ctx context.Context, origin hookOrigin, found *session.Session, event messageEvent) {
-	ctx, cancel := context.WithTimeout(ctx, askTimeout)
+	ctx, cancel := context.WithTimeout(ctx, s.askTimeout)
 	defer cancel()
 	followUpID := "message_" + store.NewID()
 	text, images := s.messagePhotos(ctx, found.SeesImages(), s.heardText(ctx, found.Spec(), origin, event), event)
@@ -928,7 +928,7 @@ func (s *Server) followUpMessage(ctx context.Context, origin hookOrigin, found *
 // it, and saying a reply to something they never said would interrupt them with an answer
 // to somebody else's question.
 func (s *Server) answerMessage(ctx context.Context, origin hookOrigin, found *session.Session, event messageEvent) {
-	ctx, cancel := context.WithTimeout(ctx, askTimeout)
+	ctx, cancel := context.WithTimeout(ctx, s.askTimeout)
 	defer cancel()
 
 	// Ask refuses a speech-to-speech agent, which answers only on the call (Mode), so a

@@ -46,28 +46,45 @@ func (s *EpisodeReadingSuite) membersConversation() string {
 // asked records one exchange of user's in cid, seconds after the test's start: their message
 // and the agent's reply in Chat, and the reply's tool result in a session of user's own.
 func (s *EpisodeReadingSuite) asked(cid, user, turn, question, result string, seconds int) {
-	at := s.at(seconds)
+	s.record(exchange{cid: cid, user: user, agent: s.configID, owner: store.SessionOwner{UserID: user, CallerKind: string(auth.KindAuthenticated)},
+		turn: turn, question: question, tool: "inbox", result: result, seconds: seconds})
+}
+
+// exchange is a message user wrote in cid and the reply agent wrote to it, seconds after the
+// test's start. The reply made one call of tool, which returned result, in a session of
+// owner's. An empty owner is the router's own, as a thread session is.
+type exchange struct {
+	cid, user, agent             string
+	owner                        store.SessionOwner
+	turn, question, tool, result string
+	seconds                      int
+}
+
+// record writes e as the conversation and its session write it: both messages in Chat, the
+// session, its response and the response's items in Postgres.
+func (s *EpisodeReadingSuite) record(e exchange) {
+	at := s.at(e.seconds)
 	stamp := at.Format(time.RFC3339Nano)
 	wire := func(role string) map[string]any {
 		return map[string]any{
-			"support_runtime": map[string]any{"role": role, "state": "completed", "answer_start": 0, "turn_id": turn,
+			"support_runtime": map[string]any{"role": role, "state": "completed", "answer_start": 0, "turn_id": e.turn,
 				"response_started_at": stamp, "state_started_at": stamp, "duration_ms": 0},
 			"support_message": map[string]any{"schema_version": 1, "sequence": 0, "state": "completed"},
 		}
 	}
-	s.write(cid, user, question, wire("user"))
-	s.write(cid, s.configID, "Done.", wire("assistant"))
+	s.write(e.cid, e.user, e.question, wire("user"))
+	s.write(e.cid, e.agent, "Done.", wire("assistant"))
 	sessionID, responseID := uuid.NewString(), uuid.NewString()
 	s.Require().NoError(s.store.Sessions.Upsert(s.ctx, &store.AgentSession{
-		ID: sessionID, CustomerID: s.customerID, AgentName: "docs", ConfigID: s.configID, UserID: user,
-		CallerKind: string(auth.KindAuthenticated), State: store.SessionClosed, ConversationID: cid, CreatedAt: at,
+		ID: sessionID, CustomerID: s.customerID, AgentName: "docs", ConfigID: s.configID, UserID: e.owner.UserID,
+		CallerKind: e.owner.CallerKind, State: store.SessionClosed, ConversationID: e.cid, CreatedAt: at,
 	}))
 	s.Require().NoError(s.store.Responses.Insert(s.ctx, &store.AgentResponse{
-		ID: responseID, SessionID: sessionID, CustomerID: s.customerID, Said: question, CreatedAt: at,
+		ID: responseID, SessionID: sessionID, CustomerID: s.customerID, Said: e.question, CreatedAt: at,
 	}))
 	items := []store.AgentResponseItem{
-		{Kind: store.ItemToolResult, ToolName: "inbox", Text: result, Payload: map[string]any{"call_id": "call-" + turn, "arguments": `{}`}},
-		{Kind: store.ItemAnswer, Text: "Done.", Payload: map[string]any{"turn_id": turn}},
+		{Kind: store.ItemToolResult, ToolName: e.tool, Text: e.result, Payload: map[string]any{"call_id": "call-" + e.turn, "arguments": `{}`}},
+		{Kind: store.ItemAnswer, Text: "Done.", Payload: map[string]any{"turn_id": e.turn}},
 	}
 	for i := range items {
 		items[i].ResponseID, items[i].SessionID, items[i].Ordinal, items[i].At = responseID, sessionID, i, at.Add(time.Duration(i)*time.Second)

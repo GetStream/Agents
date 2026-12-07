@@ -106,6 +106,7 @@ type ChildConversationSuite struct {
 }
 
 func TestChildConversationSuite(t *testing.T) {
+	t.Parallel()
 	suite.Run(t, new(ChildConversationSuite))
 }
 

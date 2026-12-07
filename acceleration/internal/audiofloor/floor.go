@@ -19,6 +19,12 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 )
 
+// resumedCutFrames is how many voiced frames of new speech (160 ms) during
+// pauseEndedAwaitingWords settle an open external-STT cut early: streaming transcribers
+// that keep one run open across a brief pause will otherwise append the next utterance's
+// words into w.open before finalWait expires, letting giveUp steal them into the ended turn.
+const resumedCutFrames = 8
+
 // finalWait bounds how long an utterance the floor ended waits for the final of the run of
 // speech the transcriber writing its words still had open: a final asked for (Finalizer)
 // comes in a few hundred milliseconds, and one heard at the run's own end within a second in
@@ -133,50 +139,72 @@ func (t *Transcriber) Heard(transcript stt.Transcript) bool {
 	}
 	interim, show, force := t.words.heard(transcript)
 	var deferredStop *Ruled
-	var deferredChecked Checked
+	var deferredEpoch int64
 	var stopAsker Asker
 	var dropDeferred bool
 	if len(t.stopping) > 0 {
 		if t.pause.isEnded() {
 			dropDeferred = true
-			clear(t.stopping)
-			for _, checked := range t.stoppingChecked {
-				t.droppedStops = append(t.droppedStops, checked)
-			}
-			clear(t.stoppingChecked)
+			t.clearStoppingLocked()
 		} else if text := strings.TrimSpace(t.words.soFar().Text); text != "" {
 			var bestEpoch int64 = -1
-			for epoch, s := range t.stopping {
+			for epoch := range t.stopping {
 				if epoch > bestEpoch {
 					bestEpoch = epoch
-					cp := s
-					deferredStop = &cp
 				}
 			}
-			if deferredStop != nil {
-				deferredChecked = t.stoppingChecked[bestEpoch]
-				stopAsker = t.asker
-				deferredStop.Words = text
-				deferredStop.WordsMs = milliseconds(time.Since(deferredChecked.At))
-				for epoch, checked := range t.stoppingChecked {
-					if epoch != bestEpoch {
-						t.droppedStops = append(t.droppedStops, checked)
-					}
+			for epoch, checked := range t.stoppingChecked {
+				if epoch != bestEpoch {
+					t.droppedStops = append(t.droppedStops, checked)
+					delete(t.stopping, epoch)
+					delete(t.stoppingChecked, epoch)
+					delete(t.stoppingTried, epoch)
 				}
-				clear(t.stopping)
-				clear(t.stoppingChecked)
+			}
+			if bestEpoch >= 0 && t.stoppingTried[bestEpoch] != "" && bestEpoch != t.pause.epoch {
+				// A rejected stop from an earlier pause epoch is stale once the pause reset.
+				if checked, ok := t.stoppingChecked[bestEpoch]; ok {
+					t.droppedStops = append(t.droppedStops, checked)
+				}
+				delete(t.stopping, bestEpoch)
+				delete(t.stoppingChecked, bestEpoch)
+				delete(t.stoppingTried, bestEpoch)
+				bestEpoch = -1
+			}
+			if bestEpoch >= 0 && t.stoppingTried[bestEpoch] != text {
+				if t.stoppingTried == nil {
+					t.stoppingTried = make(map[int64]string)
+				}
+				t.stoppingTried[bestEpoch] = text
+				cp := t.stopping[bestEpoch]
+				cp.Words = text
+				cp.WordsMs = milliseconds(time.Since(t.stoppingChecked[bestEpoch].At))
+				deferredStop = &cp
+				deferredEpoch = bestEpoch
+				stopAsker = t.asker
 			}
 		}
 	}
+	hasDropped := len(t.droppedStops) > 0
 	t.mu.Unlock()
 	if dropDeferred {
 		t.resumePlayout()
-		t.reportDroppedStops()
 	}
 	if deferredStop != nil && stopAsker != nil {
-		deferredChecked.Acted = true
-		stopAsker.Hearer().report(deferredChecked)
-		stopAsker.Overheard(transcript.Participant, *deferredStop)
+		if stopAsker.Overheard(transcript.Participant, *deferredStop) {
+			t.mu.Lock()
+			checked, ok := t.stoppingChecked[deferredEpoch]
+			delete(t.stopping, deferredEpoch)
+			delete(t.stoppingChecked, deferredEpoch)
+			delete(t.stoppingTried, deferredEpoch)
+			t.mu.Unlock()
+			if ok {
+				checked.Acted = true
+				stopAsker.Hearer().report(checked)
+			}
+		}
+	}
+	if hasDropped {
 		t.reportDroppedStops()
 	}
 	if force {
@@ -430,12 +458,7 @@ func (t *Transcriber) checked(err error, deadline time.Duration, participant stt
 	// Cancel any pending cut so giveUp cannot emit a duplicate final after Heard hands
 	// transcripts directly back to the listener.
 	t.words.cancelCut()
-	hadStopping := len(t.stopping) > 0
-	clear(t.stopping)
-	for _, checked := range t.stoppingChecked {
-		t.droppedStops = append(t.droppedStops, checked)
-	}
-	clear(t.stoppingChecked)
+	hadStopping := t.clearStoppingLocked()
 	t.mu.Unlock()
 	if hadStopping {
 		t.resumePlayout()
@@ -792,6 +815,47 @@ func (w *spoken) end(utterance int64, stopped time.Time) (<-chan Words, bool) {
 	return c.said, c.forced
 }
 
+// retryStandingStop keeps a pause stop ruling retryable on subsequent Heard updates when
+// Overheard rejected an early streaming STT partial (e.g. "Start." before "Stop."). If STT
+// already revised its words while Overheard ran, it retries immediately before parking in
+// t.stopping.
+func (t *Transcriber) retryStandingStop(asker Asker, c pauseCheck, stopping Ruled, reported Checked) {
+	tried := stopping.Words
+	for {
+		t.mu.Lock()
+		p := &t.pause
+		if p.epoch != c.epoch || p.isEnded() {
+			t.mu.Unlock()
+			reported.Acted = false
+			asker.Hearer().report(reported)
+			return
+		}
+		latest := strings.TrimSpace(t.words.soFar().Text)
+		if latest == "" || latest == tried {
+			if t.stopping == nil {
+				t.stopping, t.stoppingChecked = make(map[int64]Ruled), make(map[int64]Checked)
+			}
+			if t.stoppingTried == nil {
+				t.stoppingTried = make(map[int64]string)
+			}
+			t.stopping[c.epoch] = stopping
+			t.stoppingChecked[c.epoch] = reported
+			t.stoppingTried[c.epoch] = tried
+			t.mu.Unlock()
+			return
+		}
+		t.mu.Unlock()
+		tried = latest
+		stopping.Words = latest
+		stopping.WordsMs = milliseconds(time.Since(c.asked))
+		if asker.Overheard(c.participant, stopping) {
+			reported.Acted = true
+			asker.Hearer().report(reported)
+			return
+		}
+	}
+}
+
 // giveUp ends the words of an utterance whose final did not come within finalWait, on the
 // words as they stand, or whose words were settled and no run began within runLead of the
 // voice stopping.
@@ -801,6 +865,22 @@ func (w *spoken) giveUp(c *cut) {
 	if w.cut != c || time.Now().Before(c.until) {
 		return
 	}
+	w.settleOpenLocked(c)
+}
+
+// cutOnResume settles the pending cut for utterance immediately once the caller has resumed
+// speaking for the next utterance, preventing streaming STT words of the new utterance from
+// accumulating into the ended turn before finalWait expires.
+func (w *spoken) cutOnResume(utterance int64) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.cut == nil || w.cut.utterance != utterance {
+		return
+	}
+	w.settleOpenLocked(w.cut)
+}
+
+func (w *spoken) settleOpenLocked(c *cut) {
 	settled := "none"
 	switch {
 	case strings.TrimSpace(w.open) != "":

@@ -1804,7 +1804,7 @@ curl -s localhost:8080/v1/agents/sessions -H 'X-Customer-Id: acme' \
     "instructions": "Keep your replies short.",
     "llm": "llm-fast",
     "tags": {"project": "support"},
-    "memory": {"user_id": "222"}
+    "memory": {"enabled": true, "user_id": "222"}
   }'
 ```
 
@@ -3592,13 +3592,22 @@ remains available.
 
 `resume_history` changes what the model is handed when a session carries a conversation on:
 reopened after it ended, resumed by `conversation_id`, joined by voice, or forked from Chat. It
-is opt-in and set at four levels, the most specific winning field by field: a server-side
+is set at four levels, the most specific winning field by field: a server-side
 `POST /v1/agents/sessions`, then the session's agent config, then the app's policy
 (`PUT /v1/policies/app`), then the organization's (`PUT /v1/policies/organization`). A field set
 at none of them is the default above, and `include_tools: false` turns off what a broader level
 turned on. This is a feature switch rather than a limit, so unlike a policy's data retention it
 is not the strictest level that wins. The session row keeps what the session was opened with,
 policies included, so reopening it in another process reads the conversation the same way.
+
+A session on a thread channel, such as an SMS, WhatsApp, iMessage or Slack thread, gets
+`include_tools` on when no level sets it and the session offers tools. Every message in a thread
+opens a new session, so without the tool calls the model reads its own earlier "I have scheduled
+your reminder" with no call before it, and repeats that answer instead of calling the tool. A
+thread session gets back only the tool calls of sessions with its own owner, so the results of a
+session that a backend opened on the thread for one of its users stay out. Set
+`include_tools: false` at any level to hand a thread its replies as text only. Other sessions are
+handed text only unless a level turns it on.
 
 - `max_messages` (1 to 100) and `max_characters` (1,000 to 400,000) replace the 100-turn and
   60,000-character caps. Tool calls and results count toward the characters, not the turns.

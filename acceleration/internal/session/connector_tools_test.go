@@ -29,6 +29,7 @@ type AttachConnectorsSuite struct {
 }
 
 func TestAttachConnectorsSuite(t *testing.T) {
+	t.Parallel()
 	suite.Run(t, new(AttachConnectorsSuite))
 }
 

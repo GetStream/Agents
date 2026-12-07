@@ -147,7 +147,7 @@ func (s *Sweeper) sweep(ctx context.Context) (bool, error) {
 	}
 	sweeping, cancel := context.WithTimeout(ctx, s.timeout)
 	marked, err := s.ship(sweeping)
-	outOfTime := ctx.Err() == nil && errors.Is(sweeping.Err(), context.DeadlineExceeded)
+	outOfTime := ctx.Err() == nil && (errors.Is(sweeping.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded))
 	cancel()
 	if err != nil && outOfTime && marked > 0 {
 		s.logger.Info("a usage sweep ran out of time with rows still waiting, the next carries on", "rows_marked", marked)
@@ -204,7 +204,15 @@ func (s *Sweeper) ship(ctx context.Context) (int, error) {
 			return marked, err
 		}
 		if err := s.sending.send(ctx, owned); err != nil {
-			return marked, ctx.Err()
+			if ctx.Err() != nil {
+				return marked, ctx.Err()
+			}
+			// A child operation (such as pgdriver's socket ReadDeadline) can observe ctx's
+			// deadline microseconds before context.WithTimeout's timer updates ctx.Err().
+			if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+				return marked, context.DeadlineExceeded
+			}
+			return marked, nil
 		}
 		marked += len(owned)
 		if len(rows) < sweepPage {

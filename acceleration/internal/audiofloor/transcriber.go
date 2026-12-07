@@ -205,9 +205,11 @@ type Transcriber struct {
 	// forgets them.
 	stopping map[int64]Ruled
 	// stoppingChecked is the check each of those stops was ruled at, reported once it is known
-	// whether the stop was handed over, and droppedStops those of stops the utterance ending
-	// forgot, to be reported not acted on (reportDroppedStops).
+	// whether the stop was handed over, stoppingTried is the last non-empty partial text tried
+	// on each pending stop without taking the floor (so revised streaming partials retry), and
+	// droppedStops are checks of stops the utterance ending forgot, to be reported not acted on.
 	stoppingChecked map[int64]Checked
+	stoppingTried   map[int64]string
 	droppedStops    []Checked
 	// still is the utterance's words as the requests that wrote them with the floor free last
 	// read them, which end a turn the speech gate held voiced (still.go), and stillBound how long

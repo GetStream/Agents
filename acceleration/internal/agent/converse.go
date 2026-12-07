@@ -1895,7 +1895,7 @@ func overlapNoise(text string) bool {
 var murmurs = map[string]bool{
 	"huh": true, "uh": true, "mm": true, "hm": true, "hmm": true,
 	"okay": false, "ok": false, "yeah": false, "yes": false, "yep": false, "yup": false,
-	"uhhuh": false, "mhm": false, "mmhmm": false, "right": false, "sure": false, "alright": false,
+	"uhhuh": false, "mhm": false, "mhmm": false, "mmhmm": false, "right": false, "sure": false, "alright": false,
 	"got": false, "it": false, "gotcha": false, "thank": false, "thanks": false, "you": false,
 }
 

@@ -3,11 +3,14 @@
 package payload
 
 import (
+	"context"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/validation/field"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 )
 
 type ListSimulationsInput struct{}
@@ -109,25 +112,37 @@ func (*Simulation) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.S
 
 // SimulationRequest is the SimulationRequest schema.
 type SimulationRequest struct {
-	Assertion    string                 `json:"assertion" doc:"What has to be true at the end for the run to have passed."`
+	Assertion    string                 `json:"assertion" validate:"notblank" doc:"What has to be true at the end for the run to have passed."`
 	CallerStt    *string                `json:"caller_stt,omitempty" doc:"How the caller hears the agent. Audio simulations only."`
 	CallerTarget *string                `json:"caller_target,omitempty" doc:"The model that plays the caller. Empty takes llm-scenario-runner, the deployment's fast-tier default."`
 	CallerTts    *string                `json:"caller_tts,omitempty" doc:"How the caller speaks. Audio simulations only."`
 	CallerVoice  *string                `json:"caller_voice,omitempty" doc:"The voice the caller speaks in. Audio simulations only."`
-	ConfigId     string                 `json:"config_id" doc:"The agent being tested."`
+	ConfigId     string                 `json:"config_id" validate:"notblank" doc:"The agent being tested."`
 	JudgeTarget  *string                `json:"judge_target,omitempty" doc:"The model that rules on the conversations, named the way any other routing target is. Empty takes llm-judge, the deployment's quality-tier default, since nobody is waiting for it."`
-	MaxTurns     *int                   `json:"max_turns,omitempty" doc:"How many times the caller may speak, up to two hundred. It is what stops a caller that never decides it is finished. Twelve when left out."`
+	MaxTurns     *int                   `json:"max_turns,omitempty" minimum:"0" maximum:"200" doc:"How many times the caller may speak. It is what stops a caller that never decides it is finished. Twelve when left out."`
 	Mode         *SimulationRequestMode `json:"mode,omitempty" doc:"Text hands the agent the words, which tests everything between hearing and answering. Audio generates speech and runs the whole pipeline, so what is judged is what a caller would actually have heard. Text when left out." enum:"text,audio"`
-	Name         string                 `json:"name"`
-	Scenario     string                 `json:"scenario" doc:"What to ask, in your own words and over as many turns as it takes. This is a brief for the caller rather than a script, so it may describe things that depend on what the agent says back."`
+	Name         string                 `json:"name" validate:"notblank"`
+	Scenario     string                 `json:"scenario" validate:"notblank" doc:"What to ask, in your own words and over as many turns as it takes. This is a brief for the caller rather than a script, so it may describe things that depend on what the agent says back."`
 	Tags         *map[string]string     `json:"tags,omitempty"`
-	Variations   *int                   `json:"variations,omitempty" doc:"How many ways of asking the same thing one run tries, up to ten. The scenario as written is always the first of them, and one is what left out means."`
+	Variations   *int                   `json:"variations,omitempty" minimum:"0" maximum:"10" doc:"How many ways of asking the same thing one run tries. The scenario as written is always the first of them, and one is what left out means."`
 }
 
 func (*SimulationRequest) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
 	schema.Properties["max_turns"].Format = ""
 	schema.Properties["variations"].Format = ""
 	return schema
+}
+
+// Validate refuses tags the cost rollups cannot carry. Whether config_id names an agent config
+// is left to the handler, since only the store can say.
+func (r *SimulationRequest) Validate(_ context.Context) error {
+	if r.Tags == nil {
+		return nil
+	}
+	if err := routing.Tags(*r.Tags).Validate(); err != nil {
+		return field.List(field.Invalid("tags", err.Error(), nil)).Err()
+	}
+	return nil
 }
 
 // SimulationMode is the SimulationMode schema.

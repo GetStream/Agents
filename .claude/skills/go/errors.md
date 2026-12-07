@@ -45,7 +45,7 @@ Codes:
 
 - These code rules are for new errors. An existing error keeps its code and status, because a change breaks clients. Change them only when the task says so.
 - Each error that a caller sees has a code. A code tells the caller what to do, not where the error occurred. Each code has one status in all locations.
-- An incorrect field, or an ID in the request body that refers to nothing: a 400 `validation_failed`. Do not make a code for each field. The envelope has no field for each detail: Huma adds the location and the value of each field to the message (`validation failed: must be after start_at (body.end_at: ...)`). So the message of `invalid(prefix, "field", "message", value)` tells only what is wrong with the value, for example `must be after start_at`.
+- An incorrect field, or an ID in the request body that refers to nothing: a 400 `validation_failed`. Do not make a code for each field. The envelope has no field for each detail: Huma adds the location and the value of each field to the message (`validation failed: must be after start_at (body.end_at: ...)`). So the message of `field.Invalid("field", "message", value)` tells only what is wrong with the value, for example `must be after start_at`.
 - A resource in the path that does not exist: a 404 `not_found`, for each resource. The message gives the resource and its ID. A 404 has no other code.
 - A function that this deployment does not have: a 400 `not_configured`. A wrong state: a 409 `conflict`, or a 409 code of its own when the caller must do a specific action first (`campaign_locked`, `import_running`).
 - Declare each code in `internal/api/apierr/codes.go`. `TestA404HasOnlyTheCodeNotFound`, `TestACodeHasOneType` and `TestACodeIsDeclaredInCodesGo` check the rules above.

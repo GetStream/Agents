@@ -12,6 +12,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/scheduling"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -26,9 +27,20 @@ import (
 //	  opted out                                                 channel_unreachable, final
 //	  sandbox gate                                              channel_unreachable
 //	  the organization may not pay (dlc.ErrUnpaid)              its code, such as insufficient_credits, final
-//	  past WhatsApp's 24 h, no template                         outside_window, final
+//	  past WhatsApp's 24 h: the task's config, Reachable again with its bindings
+//	    the line has no template                                outside_window, final
+//	    (the whatsapp binding lists none, no waba_id, or the config is gone)
+//	    the line has templates                                  the prompt says only a template reaches them
 //	lease the thread's turn (store.ChannelTurns.Take)           another turn: wait
 //	the session on the channel, else threadSpec on the task's config
+//	  an earlier turn of the run was cut off after a template   delivered_to whatsapp, no turn
+//	    went out (Session.FollowUpSentTemplate)
+//	  ... after a send Meta did not answer                      outside_window past the window,
+//	    (Session.FollowUpTemplateUnconfirmed)                   reply_failed inside it; final, no turn
+//	  past the window, the session does not send templates      outside_window, final, no turn
+//	    (Session.SendsTemplates)
+//	    a session it opened whose template lookup failed         delivery_failed
+//	    (Session.TemplatesUnread)
 //	  the organization may not pay                              its code, final
 //	  held to the end of the delivery (Session.Hold)
 //	Session.FollowUp("st_<run>"), wait for its reply            no_reply, reply_failed
@@ -38,6 +50,9 @@ import (
 //	                                                            may not pay: its code, final
 //	                                                            thread removed meanwhile: thread_gone, final
 //	                                                            refused: delivery_failed
+//	  past the window (nothing sent)                            outside_window, final
+//	any failure after the turn, when it sent a template         delivered_to whatsapp
+//	  (Session.FollowUpSentTemplate)
 //	close the session it opened; let go of the lease
 //	delivered_to sms | whatsapp | imessage
 
@@ -62,8 +77,12 @@ func (s *Server) deliverOnThread(ctx context.Context, delivery scheduledDelivery
 	if thread.CustomerID != delivery.CustomerID || person != delivery.UserID {
 		return "", "", undeliveredFinally(scheduling.ReasonThreadGone, errors.New("the task's thread is not its user's thread"))
 	}
-	if err := s.channelBridge.Reachable(ctx, thread); err != nil {
+	templateOnly, err := s.threadTemplateOnly(ctx, delivery, thread)
+	if err != nil {
 		return "", "", threadUnreachable(err)
+	}
+	if templateOnly {
+		delivery.Text += windowClosedNote
 	}
 	holder := uuid.NewString()
 	if err := s.takeThreadTurn(ctx, thread, holder); err != nil {
@@ -77,7 +96,7 @@ func (s *Server) deliverOnThread(ctx context.Context, delivery scheduledDelivery
 		}
 	}()
 	// A thread's turn has a turn's budget, which its lease outlasts (threadTurnLease).
-	turn, cancelTurn := context.WithTimeout(ctx, askTimeout)
+	turn, cancelTurn := context.WithTimeout(ctx, s.askTimeout)
 	defer cancelTurn()
 	found, opened, err := s.taskThreadSession(turn, delivery, thread)
 	if err != nil {
@@ -93,6 +112,27 @@ func (s *Server) deliverOnThread(ctx context.Context, delivery scheduledDelivery
 				s.logger.Error("could not close a thread channel's session", "channel", thread.ChannelID, "session", found.ID(), "error", err)
 			}
 		}()
+	}
+	wentOut, err := templateWentOut(found, delivery.CommandID, templateOnly)
+	if err != nil {
+		return "", "", err
+	}
+	if wentOut {
+		return personalThreads[thread.ConnectorID], found.ID(), nil
+	}
+	// Past the window only the router's template tool reaches the person. A session the backend
+	// keeps on the thread does not have it, even when its caller declared a tool of the same name,
+	// so its turn would be paid for and reach nobody.
+	if templateOnly && !found.SendsTemplates() {
+		// A session the delivery opened, and whose template lookup failed (Bridge.Templates), may
+		// get the tool on the next attempt, when the store or Meta answers, so retry. Any other
+		// cause, such as a tool of the same name that the config's worker hosts, would stop the next
+		// attempt too. So would a session the delivery found running, which the next attempt finds
+		// again.
+		if opened && found.TemplatesUnread() {
+			return "", "", undelivered(scheduling.ReasonFailed, errors.New("could not read the templates of the thread's line"))
+		}
+		return "", "", undeliveredFinally(scheduling.ReasonOutsideWindow, stack.Wrap(channelbridge.ErrOutsideWindow))
 	}
 	delivery.CommandID = replyCommand(found, delivery.CommandID, delivery.Earlier)
 	if err := refusedAgain(found, delivery); err != nil {
@@ -111,20 +151,78 @@ func (s *Server) deliverOnThread(ctx context.Context, delivery scheduledDelivery
 	// for a follow-up that finished on an earlier attempt. A turn refused for money fails under
 	// the money (readBackReply).
 	reply, err := s.readBackReply(turn, found, delivery.CommandID)
-	if err != nil {
-		return "", "", err
-	}
-	if !retried {
+	if err == nil && !retried {
 		select {
 		case reply = <-replies:
 		case <-turn.Done():
 			return "", "", turn.Err()
 		}
 	}
-	if err := s.channelBridge.Send(reply); err != nil {
-		return "", "", threadUnreachable(err)
+	var sendErr error
+	if err == nil {
+		if sendErr = s.channelBridge.Send(reply); sendErr != nil {
+			err = threadUnreachable(sendErr)
+		}
+	}
+	// A template the turn sent reached the person even if the bridge sent no text. Past
+	// WhatsApp's window the bridge does not send the reply's text, so the template may be the only
+	// message they got.
+	if err != nil && found.FollowUpSentTemplate(delivery.CommandID) {
+		// Past the window the text is never sent, so only another refusal is worth a line.
+		if sendErr != nil && !errors.Is(sendErr, channelbridge.ErrOutsideWindow) {
+			s.logger.Warn("a scheduled task's template went out, but its reply could not be sent",
+				"task", delivery.TaskID, "run", delivery.RunID, "reason", deliveryReason(err))
+		}
+		return personalThreads[thread.ConnectorID], found.ID(), nil
+	}
+	if err != nil {
+		return "", "", err
 	}
 	return personalThreads[thread.ConnectorID], found.ID(), nil
+}
+
+// windowClosedNote is added to a scheduled turn's prompt on a WhatsApp thread past the 24-hour
+// window, so the model knows its text will not reach the person and sends a template instead.
+const windowClosedNote = "\n\nThe person last wrote on WhatsApp more than 24 hours ago, so WhatsApp will not deliver " +
+	"the text you write now. Only a template you send with " + session.SendTemplateTool + " reaches them."
+
+// templateWentOut stops a retry from running a turn again when the earlier turn under id was cut
+// off (cancelled, interrupted or failed) after it started a template send. Meta bills every
+// template, so a second turn could cost a second one. It returns true when the person got the
+// template, and the run counts as delivered. It returns an error when the outcome of the send is
+// not known, since the person may have the template, and the run ends for good: outside_window
+// past the window (templateOnly), reply_failed inside it, as the turn's reply never finished.
+func templateWentOut(found *session.Session, id string, templateOnly bool) (wentOut bool, err error) {
+	if state, _, _ := found.FollowUpReply(id); !cutOff(state) {
+		return false, nil
+	}
+	if found.FollowUpSentTemplate(id) {
+		return true, nil
+	}
+	if found.FollowUpTemplateUnconfirmed(id) {
+		reason := scheduling.ReasonReplyFailed
+		if templateOnly {
+			reason = scheduling.ReasonOutsideWindow
+		}
+		return false, undeliveredFinally(reason,
+			errors.New("the turn was cut off after a template send with an unknown outcome, so the run is not retried"))
+	}
+	return false, nil
+}
+
+// threadTemplateOnly says whether only a template reaches the person of the task's thread, or
+// returns the reason nothing does. Reachable reads the config only past the window, and only on a
+// line that can send templates, to get the templates its binding lists. A final reason is
+// returned before that read, so it holds even if the task's config was deleted. A deleted config
+// lists no templates.
+func (s *Server) threadTemplateOnly(ctx context.Context, delivery scheduledDelivery, thread store.ChannelThread) (bool, error) {
+	return s.channelBridge.Reachable(ctx, thread, func(ctx context.Context) ([]store.ConnectorBinding, error) {
+		config, err := s.store.AgentConfigs.Get(ctx, delivery.CustomerID, delivery.ConfigID)
+		if errors.Is(err, store.ErrNoAgentConfig) {
+			return nil, nil
+		}
+		return config.Connectors, err
+	})
 }
 
 // taskThreadSession is the session a task's occurrence is carried out in on its thread: one a

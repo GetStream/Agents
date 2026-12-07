@@ -14,6 +14,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv/parallel"
 )
 
 // asking is an agent that has its transcriber ask about each pause, ending turns by hearer's
@@ -36,6 +37,9 @@ type asking struct {
 	reply string
 	// onSpeaking, when set, runs once when Speaking() is polled.
 	onSpeaking func()
+	// rejectOverheard, when set, decides whether Overheard rejects a ruling (e.g. an early
+	// streaming partial not yet taking the floor) and returns false.
+	rejectOverheard func(Ruled) bool
 	// preSpeculated records pre-EOT texts handed to PreSpeculate, and preCancelled counts
 	// CancelPreSpeculate calls.
 	preSpeculated []string
@@ -113,11 +117,15 @@ func (a *asking) Speaking() bool {
 	return speaking
 }
 
-func (a *asking) Overheard(_ stt.Participant, ruled Ruled) {
+func (a *asking) Overheard(_ stt.Participant, ruled Ruled) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.rejectOverheard != nil && a.rejectOverheard(ruled) {
+		return false
+	}
 	a.overheard = append(a.overheard, ruled)
 	a.reply = ""
+	return true
 }
 
 func (a *asking) GivenWay() bool {
@@ -185,7 +193,22 @@ type PausesSuite struct {
 }
 
 func TestPausesSuite(t *testing.T) {
-	suite.Run(t, new(PausesSuite))
+	parallel.RunParallelSuite(t, 4, func(int) *PausesSuite { return new(PausesSuite) })
+}
+
+func (s *PausesSuite) SequentialTests() map[string]bool {
+	return map[string]bool{
+		"TestACheckOverTheAgentHasTheDeploymentsWait":                            true,
+		"TestACheckOverTheAgentPastTheWaitIsADeadlineMissed":                     true,
+		"TestALateSecondCheckAfterAwaitFailsIsNotReportedAsActed":                true,
+		"TestALateSecondCheckStoppingOverAgentAfterAwaitFailsDoesNotStrandStop":  true,
+		"TestANoisyWordlessTailEndsTheTurnWithinTheBound":                        true,
+		"TestAPausesCheckKeepsItsOwnDeadline":                                    true,
+		"TestAPausesWordsAnsweredBusyAreBusyNotAConnection":                      true,
+		"TestARetryAfterHoldsTheInterimsAndTheChecksOverTheAgentButNotThePauses": true,
+		"TestAwaitFailingDuringStandsOverPollDoesNotLaunchRecheck":               true,
+		"TestSpeechResumingBeforeAwaitFailsResetsTheNextPause":                   true,
+	}
 }
 
 func (s *PausesSuite) SetupTest() {

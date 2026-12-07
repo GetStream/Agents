@@ -38,6 +38,7 @@ type CallHoldSuite struct {
 }
 
 func TestCallHoldSuite(t *testing.T) {
+	t.Parallel()
 	suite.Run(t, new(CallHoldSuite))
 }
 
@@ -57,7 +58,7 @@ func (s *CallHoldSuite) SetupTest() {
 
 func (s *CallHoldSuite) manager(client rueidis.Client, address string, edge agent.Edge, logger *slog.Logger) (*Manager, *node.Directory) {
 	directory, err := node.NewDirectory(node.DirectoryOptions{
-		Redis: client, Address: address, Prefix: s.prefix, Logger: logger,
+		Redis: client, Address: address, Prefix: s.prefix, RenewEvery: 50 * time.Millisecond, Logger: logger,
 	})
 	s.Require().NoError(err)
 	s.T().Cleanup(directory.Close)

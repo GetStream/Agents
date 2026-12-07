@@ -1014,7 +1014,7 @@ components:
           type: string
         resume_history:
           $ref: '#/components/schemas/ResumeHistory'
-          description: 'How a conversation is handed back to the model when a session under this agent carries it on: reopened, resumed by id, joined by voice or forked. Each field set here wins over the app''s and the organization''s policy, and a session request''s wins over this; a field set nowhere is the router''s default: replies as text, the newest 100 turns within 60000 characters. Left out on an update, the stored settings stay.'
+          description: 'How a conversation is handed back to the model when a session under this agent carries it on: reopened, resumed by id, joined by voice or forked. Each field set here wins over the app''s and the organization''s policy, and a session request''s wins over this; a field set nowhere is the router''s default: the newest 100 turns within 60000 characters, as text, with tool calls added for a session that offers tools on a thread channel. Left out on an update, the stored settings stay.'
         review:
           $ref: '#/components/schemas/AgentReview'
           description: How a finished call under this agent is reviewed. Left out on an update, the stored instructions stay.
@@ -1121,6 +1121,12 @@ components:
         sandbox:
           description: Whether code in the session's sandbox may call the connector's API with the binding's connection. The sandbox gets the env var the connector's sandbox block names, holding a placeholder that the sandbox's egress swaps for the credential only in a request to one of its hosts. Refused for a connector without a sandbox block, for a config that sets no sandbox, and for two sandbox bindings whose connectors name the same env var. Omitted is false.
           type: boolean
+        templates:
+          description: 'The approved WhatsApp message templates the agent may send through this binding. The agent sends utility templates only: it cannot send a listed template of another category, such as marketing. Use it only on a binding of the whatsapp connector that names one connection, and only when that connection has a waba_id: the config is refused otherwise. Omitted, the agent sends no template.'
+          items:
+            $ref: '#/components/schemas/WhatsAppTemplate'
+          maxItems: 32
+          type: array
         timeout_ms:
           description: How long one tool call may take, in milliseconds. Omitted, the session's default applies.
           format: int64
@@ -3364,7 +3370,7 @@ components:
         inputs:
           additionalProperties:
             type: string
-          description: Values for the connector's inputs, such as a region. One without a default is required, and each must match the connector's enum or pattern.
+          description: Values for the connector's inputs, such as a region. An input without a default is required, unless the connector marks it optional. Each value must match the input's enum or pattern.
           type: object
         label:
           description: A name to tell connections apart by.
@@ -3920,7 +3926,7 @@ components:
     ConnectorInput:
       properties:
         default:
-          description: Used when the connection gives no value. An input without one is required.
+          description: Used when the connection gives no value. An input without a default is required, unless optional is true.
           type: string
         enum:
           description: The values it may take. Absent when a pattern decides.
@@ -3930,6 +3936,9 @@ components:
           type: array
         name:
           type: string
+        optional:
+          description: If true, a connection can be created without this input. Such a connection has no value for it.
+          type: boolean
         pattern:
           description: A regular expression the whole value must match.
           type: string
@@ -4668,10 +4677,10 @@ components:
           description: 'Whether the model is told its config''s ui_instructions in this session. Left out or true, it is told them after the instructions; false leaves them out, for a client that shows no UI. It is no filter: instructions that teach UI themselves still do, and a UI block the model writes is still split off the reply. Reopening or forking the session keeps it. A device may send it, since it only chooses whether to use what the agent''s owner wrote.'
           type: boolean
         user_id:
-          description: 'The name the agent joins the call as. It is not the owner of the session. The owner is the caller, from its auth. A backend opens a session for one of its end users with the query parameter user_id. Left out, it is the user the agent config names, or vision-agent. Server-side only: a device may send only vision-agent or its own user id, and is refused with a 403 for any other.'
+          description: 'The user ID the agent joins the call as. It does not own the session: the caller does, from its auth. A backend opens a session for one of its end users with the query parameter user_id. Server-side only: a device that sends it gets a 403. If you leave it out, the agent config''s user ID is used, or vision-agent when the config has none.'
           type: string
         user_name:
-          description: 'The name the agent joins the call and writes Chat messages under. Left out, it is the name the agent config gives, or Vision Agent. Server-side only: a device may send only Vision Agent, and is refused with a 403 for any other.'
+          description: 'The name the agent joins the call with and writes Chat messages under. Server-side only: a device that sends it gets a 403. If you leave it out, the agent config''s user name is used, or Vision Agent when the config has none.'
           type: string
         video:
           $ref: '#/components/schemas/SessionVideo'
@@ -6444,7 +6453,8 @@ components:
           description: Why it is made; more than spaces.
           maxLength: 500
           minLength: 1
-          pattern: \S
+          pattern: '[^\t\n\v\f\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]'
+          patternDescription: not blank
           type: string
         subject:
           $ref: '#/components/schemas/LimitSubject'
@@ -6484,7 +6494,8 @@ components:
           description: Why it ends; more than spaces.
           maxLength: 500
           minLength: 1
-          pattern: \S
+          pattern: '[^\t\n\v\f\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]'
+          patternDescription: not blank
           type: string
       required:
         - reason
@@ -6510,7 +6521,8 @@ components:
           description: Why it is live again; more than spaces.
           maxLength: 500
           minLength: 1
-          pattern: \S
+          pattern: '[^\t\n\v\f\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]'
+          patternDescription: not blank
           type: string
       required:
         - reason
@@ -6837,7 +6849,8 @@ components:
           description: Why it is made; more than spaces.
           maxLength: 500
           minLength: 1
-          pattern: \S
+          pattern: '[^\t\n\v\f\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]'
+          patternDescription: not blank
           type: string
         subject:
           $ref: '#/components/schemas/LimitSubject'
@@ -7689,7 +7702,7 @@ components:
           type: boolean
         resume_history:
           $ref: '#/components/schemas/ResumeHistory'
-          description: 'How the scope''s sessions are handed back a conversation they carry on. The most specific level wins, field by field: a server-side session request, then its agent config, then the app''s policy, then the organization''s, then the router''s default (text only, 100 turns, 60000 characters).'
+          description: 'How the scope''s sessions are handed back a conversation they carry on. The most specific level wins, field by field: a server-side session request, then its agent config, then the app''s policy, then the organization''s, then the router''s default: 100 turns within 60000 characters, as text, with tool calls added for a session that offers tools on a thread channel.'
         tags:
           additionalProperties:
             type: string
@@ -8750,7 +8763,7 @@ components:
       description: How a conversation is handed back to the model when a session carries it on.
       properties:
         include_tools:
-          description: 'Hand each reply back with the tool calls it made and what they returned, as they were recorded, so a resumed agent knows what it already looked up and does not run its tools again. Over max_characters the oldest results are replaced with [result trimmed] before any turn is left out, and the conversation''s first message is kept. A reply whose calls were not recorded, have been removed with their session or redacted under a retention setting is handed back as text. Results are replayed as recorded: credentials redacted and any result over 8 KB cut to its first 2048 characters. False turns off what a broader level turned on. Off by default.'
+          description: 'Hand each reply back with the tool calls it made and what they returned, as they were recorded, so a resumed agent knows what it already looked up and does not run its tools again. Over max_characters the oldest results are replaced with [result trimmed] before any turn is left out, and the conversation''s first message is kept. A reply whose calls were not recorded, have been removed with their session or redacted under a retention setting is handed back as text. Results are replayed as recorded: credentials redacted and any result over 8 KB cut to its first 2048 characters. False turns off what a broader level turned on. If no level sets it, it is true for a session that offers tools on a thread channel, such as an SMS, WhatsApp, iMessage or Slack thread, and false for any other session.'
           type: boolean
         max_characters:
           description: 'How many characters are handed back, tool calls and results included: about four to a token. The whole of it is sent, and billed, with the first reply after the conversation is resumed, and is cached from then on by models that cache, so keep it well inside the model''s context window. Omitted is 60000.'
@@ -9771,19 +9784,24 @@ components:
           description: 'Whose sessions to list. Only a server-side caller may set it: an end user is narrowed to their own whatever they ask for. Only at the top level of the filter or in a top-level $and.'
       type: object
     SessionMemory:
-      description: Who the session's memories are about. Without a user id nothing is recalled or stored, which is the case for a call with nobody identified on it.
+      description: 'The memory of a session: whether it is on, and whose memories the session keeps. If you do not send it, the session has no memory.'
       properties:
         app_id:
           description: 'Tells apart two deployments that share one memory account. A device may set it or leave it out. It only narrows what is recalled: it does not keep the user''s other memories out of reach.'
           type: string
+        enabled:
+          description: 'If true, the session recalls and stores memories for one user: the user in a device''s token, or the user_id a backend sends. If false, the session has no memory.'
+          type: boolean
         filter:
           additionalProperties:
             type: string
           description: Your own labels, which narrow recall further. A filter never widens recall, because it is applied together with the user id. A device may set it or leave it out, so it does not keep a user's memories apart. To keep memories apart by group, such as workspaces, name a different user id for each group from your backend.
           type: object
         user_id:
-          description: Who the memories belong to. Empty means the customer. An end user's device may only name its own user id, and an anonymous caller none; a backend may name any of its users.
+          description: 'The ID of the user whose memories the session recalls and stores. A backend must send it when enabled is true. Server-side only: a device that sends it gets a 403.'
           type: string
+      required:
+        - enabled
       type: object
     SessionModality:
       description: 'How the user took part: text for a conversation held in writing, voice for a call, and video once the agent has seen the user''s video. It only moves up, from text or voice to video.'
@@ -10247,6 +10265,8 @@ components:
       properties:
         assertion:
           description: What has to be true at the end for the run to have passed.
+          pattern: '[^\t\n\v\f\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]'
+          patternDescription: not blank
           type: string
         caller_stt:
           description: How the caller hears the agent. Audio simulations only.
@@ -10262,12 +10282,16 @@ components:
           type: string
         config_id:
           description: The agent being tested.
+          pattern: '[^\t\n\v\f\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]'
+          patternDescription: not blank
           type: string
         judge_target:
           description: The model that rules on the conversations, named the way any other routing target is. Empty takes llm-judge, the deployment's quality-tier default, since nobody is waiting for it.
           type: string
         max_turns:
-          description: How many times the caller may speak, up to two hundred. It is what stops a caller that never decides it is finished. Twelve when left out.
+          description: How many times the caller may speak. It is what stops a caller that never decides it is finished. Twelve when left out.
+          maximum: 200
+          minimum: 0
           type: integer
         mode:
           description: Text hands the agent the words, which tests everything between hearing and answering. Audio generates speech and runs the whole pipeline, so what is judged is what a caller would actually have heard. Text when left out.
@@ -10276,16 +10300,22 @@ components:
             - audio
           type: string
         name:
+          pattern: '[^\t\n\v\f\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]'
+          patternDescription: not blank
           type: string
         scenario:
           description: What to ask, in your own words and over as many turns as it takes. This is a brief for the caller rather than a script, so it may describe things that depend on what the agent says back.
+          pattern: '[^\t\n\v\f\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]'
+          patternDescription: not blank
           type: string
         tags:
           additionalProperties:
             type: string
           type: object
         variations:
-          description: How many ways of asking the same thing one run tries, up to ten. The scenario as written is always the first of them, and one is what left out means.
+          description: How many ways of asking the same thing one run tries. The scenario as written is always the first of them, and one is what left out means.
+          maximum: 10
+          minimum: 0
           type: integer
       required:
         - assertion
@@ -13019,6 +13049,24 @@ components:
         verification_method:
           description: sms or voice.
           type: string
+      type: object
+    WhatsAppTemplate:
+      description: An approved WhatsApp message template, by its name and language.
+      properties:
+        language:
+          description: The language code of the template's approved translation, such as en_US.
+          pattern: ^[a-z]{2,3}(_[A-Z]{2})?$
+          patternDescription: a language code such as en or en_US
+          type: string
+        name:
+          description: The name of the template in WhatsApp Manager, such as appointment_reminder.
+          maxLength: 512
+          pattern: ^[a-z0-9_]+$
+          patternDescription: lowercase letters, digits and _, such as appointment_reminder
+          type: string
+      required:
+        - name
+        - language
       type: object
     WindowSpend:
       properties:
