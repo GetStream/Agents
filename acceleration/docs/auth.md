@@ -33,7 +33,7 @@ Every Router API JWT declares a caller `kind`:
 - `server` — trusted backend process (`ServerSide: true`). `user_id` is optional (set when acting on behalf of a user).
 - `authenticated` — verified end user (`user_id` required).
 - `guest` — temporary guest account (`user_id` required).
-- `anonymous` — unauthenticated caller (`user_id` must be empty).
+- `anonymous` — unauthenticated caller. The token may carry a `user_id`: a name nobody checks, which keeps one device's sessions apart from another's.
 
 Routes without the `x-client-accessible: true` OpenAPI extension are **server-side only** and return `403 server_side_only` to any non-`server` caller. Only `POST /v1/agents/guests` accepts unauthenticated requests (`AllowAnonymous`); if a request carries a token, the router validates it and never silently downgrades an invalid token to anonymous.
 
@@ -292,7 +292,7 @@ Every Router API JWT is a compact JWS (`<base64url-header>.<base64url-payload>.<
 | Claim | Type | Required | Rules |
 |---|---|---|---|
 | `kind` | string | Yes | Must be `"server"`, `"authenticated"`, `"guest"`, or `"anonymous"`. |
-| `user_id` | string | Conditional | Required for `"authenticated"` and `"guest"`. Must be empty for `"anonymous"`. Optional for `"server"` (set when a backend acts on behalf of a user). |
+| `user_id` | string | Conditional | Required for `"authenticated"` and `"guest"`. Optional for `"anonymous"` (a name nobody checks, which keeps one device's sessions apart from another's) and for `"server"` (set when a backend acts on behalf of a user). |
 | `app_id` | string | Conditional | Required in `proxy` and `noauth` modes. Ignored in `api_key` mode (the DB lookup for `?api_key=` is authoritative). |
 | `organization_id` | string | Conditional | Read from claims in `proxy` and `noauth` modes (recommended on every proxied request). Ignored in `api_key` mode (the DB lookup is authoritative). |
 | `organization_kyc` | string | In `proxy` mode, for phone number purchases | `"verified"` or `"not-verified"`. Required in `proxy` mode for phone number purchases: without it the router reads `"not-verified"` and refuses the purchase with `403 verification_required`. Ignored in `api_key` and `noauth` modes. |
@@ -385,7 +385,7 @@ Execute these steps in order for every Router API request:
    - `organization_id`
    - `app_id`
    - `kind` (`"server"`, `"authenticated"`, `"guest"`, or `"anonymous"`)
-   - `user_id` (required for `"authenticated"` and `"guest"`; empty for `"anonymous"`; optional for `"server"`)
+   - `user_id` (required for `"authenticated"` and `"guest"`; optional for `"anonymous"`, a name nobody checks; optional for `"server"`)
    - Optional `team` and `usage_categories`
    - Never copy `organization_id`, `app_id`, or `kind` directly from an untrusted client token.
 4. **Enforce app policy.** If the resolved app disables guests or anonymous callers, return `403` before forwarding.
