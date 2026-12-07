@@ -414,8 +414,8 @@ func (r *AgentConfigs) Update(ctx context.Context, config *AgentConfig) error {
 	return r.save(ctx, config, time.Time{}, time.Time{})
 }
 
-// Save is Update for a change made to a copy of the config, the one stored at read: it is
-// written only over that config. When another save has replaced it since, nothing is written
+// UpdateIfUnchanged is Update for a change made to a copy of the config, the one stored at
+// read: it is written only over that config. When another save has replaced it since, nothing is written
 // and ErrStaleAgentConfig says so, so a change checked against one config is never written
 // over another one nobody checked it against. The caller reads the config again and makes its
 // change on that. With unmodifiedSince set, the config must also be the one saved then, or the

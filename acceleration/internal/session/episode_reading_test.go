@@ -669,13 +669,38 @@ func (s *EpisodeReadingSuite) contactRows(number string) func() int {
 }
 
 // callUnder joins a call under agentID with the cards on, and returns the session's id.
+// A device's text session under a thread channel's agent id is kept out of the thread, but it still
+// holds a conversation of its own, and its transcript goes there. The bar is for the thread channel
+// alone, not for every session that named it.
+func (s *EpisodeReadingSuite) TestADeviceKeptOutOfAThreadStillWritesItsOwnConversation() {
+	thread := persistent.ThreadChannelPrefix + uuid.NewString()
+	_, err := s.store.ChannelThreads.Link(s.ctx, &store.ChannelThread{
+		ChannelID: thread, CustomerID: s.customerID, ConnectorID: "slack", ProviderUnitID: "T1",
+		ThreadKey: "C1:" + uuid.NewString(), ConnectionID: "connection-" + uuid.NewString(), ThreadParts: map[string]string{},
+	})
+	s.Require().NoError(err)
+
+	created, err := s.manager.Create(s.ctx, Spec{
+		CustomerID: s.customerID, ConfigID: s.configID, AgentName: "Athena", AgentID: thread,
+		Text: true, PersistConversation: true, CallerKind: auth.KindAuthenticated,
+		LLMTarget: "en-low-latency", Instructions: "be brief",
+	})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _, _ = s.manager.Close(created.ID(), OwnerOf(created.Spec())) })
+
+	held := created.Spec().ConversationID
+	s.NotEqual("agent:"+thread, held, "the device does not hold the thread channel")
+	s.Equal(created.Spec().TranscriptChannel(), created.transcribedInto, "the transcript goes into the conversation it holds")
+	s.NotEmpty(created.transcribedInto)
+}
+
 func (s *EpisodeReadingSuite) callUnder(kind auth.Kind, agentID, caller string) string {
 	call := "call-" + uuid.NewString()
 	s.chat.PutCall("agent", call, caller)
 	created, err := s.manager.Create(s.ctx, Spec{
 		CustomerID: s.customerID, ConfigID: s.configID, AgentName: "Athena", EpisodeCards: true, CallID: call, AgentID: agentID,
 		CallerKind: kind,
-		LLMTarget: "en-low-latency", STTTarget: "en-low-latency", TTSTarget: "en-low-latency", Instructions: "be brief",
+		LLMTarget:  "en-low-latency", STTTarget: "en-low-latency", TTSTarget: "en-low-latency", Instructions: "be brief",
 	})
 	s.Require().NoError(err)
 	return created.ID()

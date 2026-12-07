@@ -425,21 +425,38 @@ func (m *Manager) channelTeam(ctx context.Context, spec Spec) (string, error) {
 	return spec.ConfigTeam, nil
 }
 
-// resolveThreadChannel resolves a session whose keyed agent id names one of the customer's
-// thread channels (internal/channelbridge).
+// resolveThreadChannel decides what a session does when its keyed agent id names one of the
+// customer's thread channels (internal/channelbridge). Only the customer's backend may hold a
+// session there, because the people in the thread are not a device's to read or write as.
 //
-// For a server-side text session that keeps its conversation and matches the thread
-// channel's exact id, it binds spec onto that thread channel (setting ConversationID and
-// Thread, and clearing AgentID so Spec.Normalize accepts the resumed conversation) and
-// returns ctx authorized to open it (persistent.RouterOpensThread).
+//	caller                      agent id                         session
+//	backend (KindServer)        the customer's thread channel    conversation in the thread channel
+//	device (any other kind)     the customer's thread channel    as for an unknown id; no transcript there
+//	device                      unreadable: channel_threads      kept out, as if it were one
+//	device                      a thread channel in other case   kept out, as if it were the channel
+//	the router (no CallerKind)  anything                         as it was
+//	anyone                      anything else                    as it was
 //
-// For a non-server-side caller naming a thread channel (compared trimmed and case-folded, or
-// when channel_threads cannot be read: fail closed), it leaves spec untouched and returns
-// the barred channel cid so Manager.Create writes no transcript there.
+// For the backend's text session that keeps its conversation and names the thread channel's
+// exact id, it binds spec to that channel (ConversationID and Thread set, AgentID cleared so
+// Spec.Normalize accepts the resumed conversation) and returns ctx with the router's word to
+// open it (persistent.RouterOpensThread). For a device it leaves spec as it is and returns the
+// channel's cid, so Create writes no transcript there.
+//
+// A session the router opens itself, such as an inbound phone call, a campaign call or a
+// simulation, names no CallerKind. Nobody asked for it under an agent id, so it is left as it
+// is: an inbound call under a thread channel's agent id still writes its transcript there.
+//
+// The id is compared trimmed and in lower case. We do not know whether Stream Chat treats
+// channel ids that differ in case, or in spaces around them, as one channel, so a device that
+// names THREAD-<uuid> is kept out too. Thread channel ids are always lower case (channelbridge
+// makes them from thread- and uuid.NewString), so the row is read by the lower-case id. The
+// cid returned is the id exactly as the session is keyed under it, which is where its
+// transcript would go.
 func (m *Manager) resolveThreadChannel(ctx context.Context, spec *Spec) (_ context.Context, barredChannel string) {
 	keyed := spec.KeyedAgentID()
 	folded := strings.ToLower(strings.TrimSpace(keyed))
-	if m.options.Store == nil || spec.ConversationID != "" || !strings.HasPrefix(folded, persistent.ThreadChannelPrefix) {
+	if m.options.Store == nil || spec.CallerKind == "" || spec.ConversationID != "" || !strings.HasPrefix(folded, persistent.ThreadChannelPrefix) {
 		return ctx, ""
 	}
 	cid := streamapp.AgentChannelType + ":" + keyed
