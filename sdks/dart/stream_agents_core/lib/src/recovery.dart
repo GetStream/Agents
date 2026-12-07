@@ -1,12 +1,16 @@
 import 'dart:async';
 
+import 'package:meta/meta.dart';
+
 /// How long the device may be without a network and still be moving from one to another rather
 /// than offline. A Wi-Fi to cellular handover says Wi-Fi went before cellular is there, a few
 /// hundred milliseconds apart; airplane mode going off, or a real outage, leaves the device with
 /// none for seconds. Back on cellular within this, the socket is opened again at once.
-const _handover = Duration(seconds: 1);
+@visibleForTesting
+Duration handoverWindow = const Duration(seconds: 1);
 
 /// Something the device said, for [Recovery.on].
+@immutable
 sealed class DeviceSignal {
   const DeviceSignal();
 }
@@ -183,7 +187,11 @@ final class Recovery {
         // later. Not after a first reading of none, which let nothing go; nor within a moment of
         // the loss, a handover; nor on a call, where seconds without the agent's socket are
         // heard.
-        if (was == false && cellular && !onCall && offlineFor != null && offlineFor >= _handover) {
+        if (was == false &&
+            cellular &&
+            !onCall &&
+            offlineFor != null &&
+            offlineFor >= handoverWindow) {
           _settling = true;
           return Decision.settle;
         }

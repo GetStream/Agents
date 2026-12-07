@@ -309,7 +309,13 @@ func ConnectorConsents(records *store.Store, registry core.Registry, secrets *au
 		}
 		// The session's return_url, which refuseSessionRequest checked as createAuthorization
 		// checks its own; a session created without one finishes its consents on the dashboard.
-		begun, err := c.begin(ctx, connection, request.StepUp, request.ReturnURL, "")
+		// begin leaves the cause of a refusal it words itself to the request's access line
+		// (recordFailure), and a consent from the chat has none: the session's line logs it.
+		failure := &requestFailure{}
+		begun, err := c.begin(context.WithValue(ctx, requestFailureContextKey{}, failure), connection, request.StepUp, request.ReturnURL, "")
+		if refusal, refused := errors.AsType[APIError](err); refused && failure.err != nil {
+			return session.Consent{}, refusedBecause{APIError: refusal, cause: failure.err}
+		}
 		if err != nil {
 			return session.Consent{}, err
 		}
@@ -318,6 +324,18 @@ func ConnectorConsents(records *store.Store, registry core.Registry, secrets *au
 			HandoffToken: begun.HandoffToken, ExpiresAt: begun.ExpiresAt, Name: definition.Manifest.Name,
 		}, nil
 	}
+}
+
+// refusedBecause is a refusal of a consent from the chat with the cause begin recorded for the
+// log. The session is given the refusal's message, and logs (core.LoggedError) its reason and
+// the cause: the host that did not answer and what each of its URLs said.
+type refusedBecause struct {
+	APIError
+	cause error
+}
+
+func (r refusedBecause) LoggedText() string {
+	return string(r.Reason()) + ": " + core.LoggedError(r.cause)
 }
 
 // connectionFor is the caller's own connection a consent from the chat is for. One chosen

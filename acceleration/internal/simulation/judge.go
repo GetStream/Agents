@@ -63,6 +63,22 @@ var (
 	}
 )
 
+// verdictSchema holds the judge to a ruling. With only a JSON object asked for, Claude Sonnet
+// 5.5 answered in prose when it did not think first, which left a conversation unjudged.
+var verdictSchema = &llm.JSONSchema{
+	Name: "simulation_ruling",
+	Schema: map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"passed": map[string]any{"type": "boolean"},
+			"reason": map[string]any{"type": "string"},
+			"score":  map[string]any{"type": "integer"},
+		},
+		"required":             []string{"passed", "reason", "score"},
+		"additionalProperties": false,
+	},
+}
+
 // verdict is what the judge answers with.
 type verdict struct {
 	Passed bool   `json:"passed"`
@@ -100,7 +116,7 @@ func rule(
 		Instructions:    judgeInstructions,
 		Input:           []llm.Message{{Role: llm.User, Content: asked}},
 		MaxOutputTokens: judgeTokens + llm.ThinkingRoom,
-		Text:            llm.TextParams{Format: llm.FormatJSONObject},
+		Text:            llm.TextParams{Format: llm.FormatJSONSchema, Schema: verdictSchema},
 	})
 	if err != nil {
 		return verdict{}, judgeFailed(parent, err)

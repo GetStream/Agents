@@ -1,6 +1,6 @@
 ---
 name: sdk-swift
-description: How to build and extend the Swift SDK in sdks/swift. Read this before changing StreamAgents, the Swift demos' use of Stream's AI components, or before adding a Swift client for a new endpoint.
+description: How to build and extend the Swift SDK in sdks/swift. Read this before changing StreamAgentsCore, StreamAgentsVoice or StreamAgentsUI, the Swift demos' use of Stream's AI components, or before adding a Swift client for a new endpoint.
 ---
 
 # Swift SDK conventions
@@ -13,45 +13,50 @@ Assume Swift 6 language mode with complete strict concurrency, iOS 15, SPM only.
 
 ## The package
 
-One package, published from this repository, with two products:
+One package, published from this repository, with these products:
 
-- `StreamAgents` (`sdks/swift/core`): the generated client, the socket, the conversation state
-  and `session.chat()` (the Stream Chat channel a text session is kept in). It depends on
-  `stream-chat-swift` (`StreamChat` and `StreamChatAI`) and never on Stream Video.
+- `StreamAgentsCore` (`sdks/swift/core`): the generated client, the socket, the conversation
+  state, `session.chat()` (the Stream Chat channel a text session is kept in) and
+  `AIAppearance`, the colors, fonts, icons and strings the views of ui and voice share. It
+  depends on `stream-chat-swift` (`StreamChat` only) and StreamCore's `StreamCore` and
+  `StreamCoreUI`, and never on Stream Video or `StreamChatAI`. The module is not named after its
+  client, `StreamAgents`, so `StreamAgentsCore.Session` picks the SDK's type over an app's.
 - `StreamAgentsVoice` (`sdks/swift/voice`): `VoiceSession` (joining the agent's call over Stream
-  Video), `agents.voice` and `agents.use(_: StreamVideo)`. It depends on `StreamAgents` and
-  `stream-video-swift` (`StreamVideo` only), so only an app that takes it compiles and links
-  Stream Video and its `StreamWebRTC` binary. Every app still resolves and downloads both, since
+  Video), `agents.voice`, `agents.use(_: StreamVideo)` and the views that show a voice agent
+  (`AIVoiceGlowView`, `AIVoiceWaveView`). It depends on `StreamAgentsCore` and
+  `stream-video-swift` (`StreamVideo` only), never on `StreamAgentsUI`, so only an app that
+  takes it compiles and links Stream Video and its `StreamWebRTC` binary (an app taking only
+  `StreamAgentsUI` does not, checked by building that scheme alone on 2026-12-07). Every app
+  still resolves and downloads both, since
   the package declares them (checked on 2026-12-07 with an app depending on it by path):
   only a manifest of its own, which SwiftPM reads at a repository's root alone, would spare that.
+- `StreamAgentsUI` (`sdks/swift/ui`): the views, Stream Chat's AI components ported onto this
+  SDK's own types; see [Views](#views). `StreamAgentsOpenUI` and `StreamAgentsA2UI` beside it
+  draw a reply's generated UI, one product per format.
 
 Anything that imports `StreamVideo` or `StreamWebRTC` goes in voice. What voice needs of core
 that an app must not see (`Backend.shared`, `AgentSession.backend`, `CameraFrames`) is
 `package`, not `public`. `CameraFrames` stays in core, since `AgentSession` answers
-`get_video_frames` from it; only its video filter is voice's. Voice imports `StreamAgents`
+`get_video_frames` from it; only its video filter is voice's. Voice imports `StreamAgentsCore`
 without re-exporting it, so an app on a call imports both.
 
-- **No views in core.** The views are Stream Chat's AI components, `StreamChatAI` from the
-  same `stream-chat-swift`. Core depends on it for their conversation, not their views:
-  `AgentTransport` is its `AIConversationTransport` for a session, `AgentMessage` its
-  `AIMessage`, and `AIConversation(session:)` the one call an app makes, importing
-  `StreamChatAI` through core rather than adding it; see [Views](#views).
+- **No views in core.** The views are `StreamAgentsUI`, which shows core's `AgentSessionState`
+  as it is: no transport, no message protocol, no mapping between message types; see
+  [Views](#views). Core and voice never import it. What a view is drawn with is core's
+  `AIAppearance`, with the strings of every view in core's `Localizable.strings`, read through
+  `AIAppearance.localizationProvider`: that is how voice's views share it without the UI. What
+  only voice reads of it is `package` (`voiceVisualizationPalette`).
 - Stream's types cross the public API only where an app uses Stream's own SDK: the app's
   `StreamVideo` or `ChatClient` in `use`, `chat()` answering a `ChatChannelController`,
   `VoiceSession.call`, `LiveReasoning.read(_:)` taking a `ChatMessage`, `setUser` taking
-  Stream Chat's `TokenProvider`, so one closure connects a `ChatClient` and this, and
-  StreamChatAI's conversation types (`AIConversation`, `AIMessage`, `AIToolApprover`), which
-  `AgentTransport` and `AgentMessage` are made for. The exception is
+  Stream Chat's `TokenProvider`, so one closure connects a `ChatClient` and this. The exception is
   StreamCore, which Chat and Video both stand on: its `User` is who `setUser` acts for and its
   `RawJSON` is every open-ended value, and core `@_exported import`s it as they do. Do not
   write a second `User` or JSON enum beside them. Nothing generated crosses.
 - iOS only, because Stream Video is and Stream Chat's macOS build does not compile under
-  Swift 6. `stream-chat-swift` is required from 5.17, the first whose `StreamChatAI` has
-  everything `AgentTransport` uses (`AIUIDocument(customData:)`, `AIMessagePart.parts(from:)`,
-  `AIConversationFeed.update(activity:)`). A demo pinning `develop` by revision overrides that
-  requirement, so its pin has to be past 5.17 too.
-- Core builds with Xcode 27. 5.17 is also the first `StreamChatAI` that builds with Xcode 26
-  over SPM (stream-chat-swift #4394), which CI does not check. `stream-video-swift` is required
+  Swift 6. `stream-chat-swift` is required from 5.17. A demo pinning `develop` by revision
+  overrides that requirement, so its pin has to be past 5.17 too.
+- Core builds with Xcode 27. `stream-video-swift` is required
   from 1.54.0, since 1.51.0's `StreamVideoSwiftUI` does not compile under Xcode 27.
 - Declare `platforms:`. An unspecified platform makes consumers discover availability
   failures inside generated code.
@@ -152,6 +157,15 @@ iOS 17. Do not add an `@Observable` path beside it; two state systems in one SDK
 observing the voice session follows `voice.session` too, as nested reads did under
 `@Observable`. An app holding a session it does not have yet keeps it in an `ObservableObject`
 of its own, the shape of StreamVideo's `CallViewModel`; the demos' `CurrentVoice` is one.
+
+`AgentSessionState` (core) and `VoiceState` (voice) are that object, made for a screen: Kotlin
+compose's state layer (#3041) in Swift, with `preview` factories for SwiftUI previews. What they
+decide is in value types tested without a network (`SessionChat`, `VoicePhases`,
+`VoiceCaptions`); the chat follows the session through `MessageFeed`, so there is one reading of
+the channel. Their message is our own `AIMessage`, the name Kotlin gives it. Core never names
+`VoiceState`: `state.voice` is voice's extension (`AgentSessionState+Voice.swift`), kept in core's
+`package` `voiceSlot`, which `close()` closes, and it reaches the session through the `package`
+`sessionOnCall()` and `callLeft()`.
 
 The public stream of events is `AgentSession.events()`, handing each caller its own bounded
 continuation — never one stored `AsyncThrowingStream` property. A single stream is not a broadcast:
@@ -473,33 +487,44 @@ server-side only and not here.
 
 ## Views
 
-Core has none. An app shows a conversation with Stream Chat's AI components (`StreamChatAI`)
-through `AIConversation(session:)`, and `AgentTransport` and `AgentMessage` are where that
-composition lives and is tested (`AgentTransportTests`). `swift_assistant`'s `AgentChat` wraps an
-`AgentTransport`, since its session opens on the first message and it asks with options of its
-own (`AgentTransport.images`); `swift_demo` still keeps a copy of its own in `AgentChat.swift`. What the router writes is what it renders:
+Core has none. `StreamAgentsUI` (`sdks/swift/ui`) is Stream Chat's AI components ported onto
+this SDK's own types, without the glue that let them show any backend: no transport, no message
+protocol, no mapping. Its views take `AgentSessionState` and core's `AIMessage`, `MessagePart`
+and `ToolCall` directly, and `AIConversationView(state:)` with `AIComposerView(state:)` is what
+an app writes. The view factories (`AIConversationViewFactory`, `AIComposerViewFactory`) are the
+one kind of protocol it keeps, so an app puts views of its own in their slots. Reading the
+channel lives in core's `MessageFeed`, and is tested there. `swift_assistant` uses it;
+`swift_demo`'s chat still uses `StreamChatAI` through a package reference of its own, with its
+own `AgentChat.swift`, and its voice screen uses `StreamAgentsVoice`'s views and
+`StreamAgentsUI`'s approval card. What the router writes is what it renders:
 
 - A text session's reply is a message marked `ai_generated`, with `generating` true until done:
   `StreamingMessageView(content:isGenerating:)`.
-- Its steps are `ai_reasoning` and `ai_tool_call` attachments, in order:
-  `AIMessagePart.parts(from:)` and `AIMessagePartsView`.
+- Its steps are `ai_reasoning` and `ai_tool_call` attachments, in order, which core reads into
+  the message's parts (`ReplySteps`) for `AIMessagePartsView`.
 - A reasoning step stores only its opening. The whole of it comes a window at a time on the
-  live updates' `reasoning` field; `LiveReasoning` reassembles it, fed from the client's
-  `MessageUpdatedEvent`s (the channel's message list can fold updates together), and goes to
-  `StreamingReasoningView(part:text:)`. Look a step up by its reply and its id: every reply
-  numbers its steps from `r1`.
-- A call that asks first is `awaiting_approval` with an `approval`: `AIToolApprovalView`, with
-  an `AIToolApprover` whose `decide` is `session.decide` with a `ShownToolCall` read from the
-  reply that shows the call waiting (`AgentTransport.decide`), with the reply's
+  live updates' `reasoning` field; `MessageFeed` reassembles it with `LiveReasoning`, fed from the
+  client's `MessageUpdatedEvent`s (the channel's message list can fold updates together), so the
+  reasoning part holds all of it for `StreamingReasoningView`. Look a step up by its reply and its
+  id: every reply numbers its steps from `r1`.
+- A call that asks first is `awaiting_approval` with an `approval`: `AIToolApprovalView(call:state:)`,
+  answered by `state.decideTool`, which is `session.decide` with a `ShownToolCall` read from the
+  reply that shows the call waiting, with the reply's
   author as `writtenBy` and the step's `targetUserID`: a call on a message the agent did not
   write, or one waiting for somebody else, is refused, since anybody in the channel can post a
-  step. On a call there is no channel; show `session.approvals` with `AIToolApprovalCard`.
+  step. The person a step waits for is the user `Backend.setUser` named; never compare it with
+  `Session.userID`, which is the user the agent joins the call as (`vision-agent` when a device
+  opens a session and the config names none). The state shows a call's question, and its sign-in, only on such a reply: elsewhere the
+  call has no `approval` or `authorization`, whatever its step says. On a call there is no
+  channel; show `state.voice.pendingApproval` with `AIToolApprovalCard`.
 - A connector call that waits for the person to sign in is `awaiting_authorization` with an
-  `authorization`, which `AIToolAuthorizationView` shows when the `AIToolApprover` has an
-  `AIToolAuthorizer`. Its `callbackScheme` is the scheme of the session's
-  `SessionOptions.returnURL` (the app's own, in reverse domain form), and its `decline` is
-  `session.declineLogin`. The view opens `authorization.launchURL`, the page with the handoff
-  token in its fragment, in a web authentication sheet. The router updates the step once the
+  `authorization`, which `AIToolAuthorizationView(call:state:)` shows. Connect is the `signIn`
+  the state was made with, such as `AIWebAuthentication.signIn(callbackURLScheme:)` with the scheme
+  of the session's `SessionOptions.returnURL` (the app's own, in reverse domain form), and Not
+  now is `session.declineLogin` (`state.declineToolAuthorization`). The sheet opens `authorization.launchURL`, the page with the handoff
+  token in its fragment, in a web authentication sheet. `connectTool` opens only the page the
+  agent's own reply shows the person (`MessageFeed.signIn`), and both refuse a call no such
+  reply shows waiting for them to sign in. The router updates the step once the
   provider has answered, and the call runs in the same reply. A session made without a
   `returnURL` sends the sign-in back to the dashboard, and the sheet never comes back.
 - A reply's interactive UI (`ai_ui`) reaches the session's socket first, as `ui_delta` and
@@ -507,29 +532,30 @@ own (`AgentTransport.images`); `swift_demo` still keeps a copy of its own in `Ag
   `openui` patch onto the router's base: the latest card before the turn that is complete and was
   not interrupted, in any format (one that is not OpenUI leaves the turn no UI), as Kotlin and Dart
   merge it. While OpenUI streams, `TurnUI.content` holds only
-  its finished statements, so a card grows a part at a time. `LiveUI` shows it on the reply while
-  Chat is writing it and its own `ai_ui` isn't complete, by the rules in the `generative-ui`
-  skill: `observe` the conversation, and read each message's custom data through `overlay(_:)`
-  into `AIUIDocument(customData:)`. On a call there is no channel; show the newest `Turn.ui`
-  with an `AIUIHost` of its own.
-- `ai_indicator.update` and `.clear` say what the agent is doing before the answer starts:
-  `AITypingIndicatorView`. Read them from `chatClient.eventsController()`; a channel's events
-  controller never sees them.
-- `AIComposerView`'s stop button is `session.interrupt()`, which cancels the reply in flight.
-  The router does not listen for `ai_indicator.stop`.
+  its finished statements, so a card grows a part at a time. `MessageFeed` lays it on the reply
+  with `LiveUI` while Chat is writing it and its own `ai_ui` isn't complete, by the rules in the
+  `generative-ui` skill, so the message's `MessagePart.UI` grows as it streams, and
+  `AIConversationView(state:ui:)` draws it with an `AIUIHost`. On a call there is no channel;
+  show the newest `Turn.ui` with an `AIUIHost` of its own.
+- What the agent is doing before the answer starts is `state.status` (`ThinkingStatus`), from
+  the session's own state (`SessionChat.status`), not the channel's `ai_indicator` events:
+  `AITypingIndicatorView`.
+- `AIComposerView(state:)`'s stop button is `state.interrupt()`, `session.interrupt()`, which
+  cancels the reply in flight. The router does not listen for `ai_indicator.stop`.
 - An incognito session has no channel, and `chat()` throws. `Conversation` folds the socket's
   `reasoning_delta` and each call's `tool_call.*` state (a `ToolCallState`, the one type a call's
   progress is kept in) into `Turn.steps`, whose calls alone are `Turn.toolCalls`, leaving the `tool_started`, `tool_updated` and
   `tool_ran` the router sends beside them alone so no call shows twice, and
-  `session.turnMessages` (`TurnMessage`) is the conversation in the channel's shape: one reply
-  per question, its steps as attachment payloads for `AIMessagePart.parts(from:)`, rounds
+  `TurnMessage` is the conversation in the channel's shape: one reply
+  per question, its steps the `ReplyStep`s a kept reply's attachments are read into (built
+  directly, not written as JSON to be read back), rounds
   numbered across the reply, the whole thinking in `reasoning`, and a call in `approvals` as
   `awaiting_approval` for `Session.userID`. `AgentMessage` wraps either source, and
-  `AgentTransport` follows whichever the session has. Build from the value the `$conversation` sink hands over:
+  `MessageFeed` follows whichever the session has. Build from the value the `$conversation` sink hands over:
   `@Published` sends it before the session holds it.
 
-A spoken session has no channel. The demo shows the agent as `AIVoiceGlowView`, whose
-`AIVoiceAgentState` comes from the call and the session together: connecting until
+A spoken session has no channel. The apps show the agent as `AIVoiceGlowView` (voice's), whose
+state (`VoiceState.phase`, a `CallConnectionState`) comes from the call and the session together: connecting until
 `VoiceSession.call` is joined, speaking while a remote participant `isSpeaking`, and otherwise
 `session.state` (listening, thinking while responding or working, idle). Speaking is the call's
 to say because a reply is written before it is spoken, and `responded` arrives before the agent
@@ -571,8 +597,9 @@ Three layers, in order of how much they cost to run:
 
 One test target, `StreamAgentsTests`, covers both products: the voice tests stand on the fake
 router and fixtures the core tests define, and `@testable import StreamAgentsVoice` beside
-`StreamAgents`. Build the `StreamAgents` scheme alone to check that core still compiles without
-Stream Video; the shared test target would hide a stray import.
+`StreamAgentsCore`. Build the `StreamAgentsCore` scheme alone to check that core still compiles
+without Stream Video, and the `StreamAgentsUI` and `StreamAgentsVoice` schemes alone to check
+that neither needs the other; the shared test target would hide a stray import.
 
 The package is iOS only, so the tests run on a simulator, from the root of the repository. With
 two products, Xcode's scheme for the whole package is `stream-agents-Package`:
@@ -632,5 +659,6 @@ Reject it if it:
 - wraps `CancellationError`, or reports an HTTP status as a transport failure;
 - hand-edits generated code, or adds a client method for an `x-server-side-only` operation;
 - adds a view to core, or a second package beside it;
-- imports `StreamVideo` or `StreamWebRTC` into `StreamAgents` rather than `StreamAgentsVoice`;
+- imports `StreamVideo` or `StreamWebRTC` into `StreamAgentsCore` or `StreamAgentsUI` rather
+  than `StreamAgentsVoice`, or makes voice and the UI depend on each other;
 - asserts that a method was called.

@@ -2,7 +2,9 @@
 
 ## Breaking Changes
 
+- Swift SDK: `StreamAgents` no longer depends on `StreamChatAI`. The views are the new `StreamAgentsUI` product, Stream Chat's AI components on the SDK's own types, showing the new `AgentSessionState` (`AIConversationView(state:)`, `AIComposerView(state:)`), with `StreamAgentsOpenUI` and `StreamAgentsA2UI` for generated UI. `AIConversation(session:)`, `AgentTransport`, `AgentMessage`, `TurnMessage` and `session.turnMessages` are removed. `StreamAgents` has an `AIMessage` of its own, so a file that imports `StreamChatAI` too and names its `AIMessage` protocol writes `StreamChatAI.AIMessage`.
 - Swift SDK: voice is its own product, `StreamAgentsVoice`, the only one that depends on Stream Video. An app on a call adds it beside `StreamAgents` and imports it where it uses `VoiceSession`, `agents.voice(...)` or `agents.use(_:)` with a `StreamVideo`; an app that only writes no longer links Stream Video.
+- Swift SDK: the `StreamAgents` product and module are `StreamAgentsCore`: `import StreamAgentsCore`, and take the `StreamAgentsCore` product. The client is still `StreamAgents`. `AIAppearance` moved from `StreamAgentsUI` into it, so a file that imports `StreamChatAI` too and names `AIAppearance` writes `StreamChatAI.AIAppearance`. `AIVoiceGlowView` and `AIVoiceWaveView` moved from `StreamAgentsUI` to `StreamAgentsVoice`, which never depends on `StreamAgentsUI`.
 - Router: every Router API request carries one JWT, in `Authorization: Bearer <jwt>` on HTTP and as `stream-auth.<jwt>` in `Sec-WebSocket-Protocol` on a socket, with the key id in `?api_key=` (#2950).
 - Router: the headers `Stream-Auth-Type`, `X-Stream-User-Id`, `X-Customer-Id`, `X-Stream-Server-Token`, `X-Stream-Server-Token-Key` and `X-Stream-User-Email` are no longer read. A backend names the user it acts for in the `user_id` claim, and sends a user's email as `email` in the body of `POST /v1/agents/connections/{id}/authorizations` (#2950).
 - Router: `noauth` needs `DEVELOPMENT=true` and an unsigned JWT with `kind` and `app_id`. An `anonymous` token has no `user_id` (#2950).
@@ -26,6 +28,7 @@
 - Dart SDK: `VoiceState` and `VoiceSession.state` are removed: read `voice.call`, `voice.isMuted`, `voice.isCameraEnabled` and `voice.failure`, each a `LiveValue`, and `voice.call.value != null` for `isJoined`; `voice.call` is a `LiveValue` rather than a `Call?`. Leaving keeps `isMuted`, a join that works clears `failure`, and a mute or camera change that works leaves it as it is (#2941).
 - Kotlin SDK: `ShownToolCall` takes `writtenBy`, who wrote the message showing the call, and `targetUserId`; `decide(call)` refuses a call not on the agent's own reply or waiting for somebody else. A `ShownToolCall` built by hand must now say who wrote it; read it with `shownToolCall()` instead (#2948).
 - Router API and Go SDK: a request for a resource that does not exist gets 404 `not_found`. The router no longer sends the 22 `*_not_found` codes, including `session_not_found`, or `telephony_not_suspended`. A request for a feature that the deployment does not have gets 400 `not_configured`. This code replaces `modality_not_routed` and `billing_not_enabled`. A name that is not a modality gets 400 `validation_failed`. A request that conflicts with the state of a resource gets 409 `conflict` or 409 `no_limit`. `tier_limit_reached` is always a 400. In the generated Go SDK, 9 response types no longer have `JSON404` and `GetJSON404()`. They are `GetAccountResponse`, `ListCreditsResponse`, `ListUsageEventsResponse`, `ListTeamsResponse`, `ListProvidersResponse`, `ListRoutesResponse`, `SearchPhoneNumbersResponse`, `BuyPhoneNumberResponse` and `AnswerConversationToolApprovalResponse` (#2946).
+- Go SDK: `Backend.Resolve` refuses a missing credential with an error that names the missing variable, `STREAM_API_KEY` or `STREAM_API_SECRET`. It still matches `stream.ErrNoCredential` with `errors.Is`, but no longer with `==` (#3093).
 - Router API, JavaScript SDK and Go SDK: a session's `memory` needs `enabled: true` to turn memory on, and `memory` sent without `enabled` gets 400 `validation_failed`. A backend that sets `enabled` also names `memory.user_id`; a device may not send `memory.user_id` (403 `server_side_only`), and its memories belong to the user in its token. In the JavaScript SDK `SessionSpec.memory` requires `enabled`. In the Go SDK `Call.Memory` is a `SessionMemory` with an `Enabled` field that must be `true`: code that sets only `UserId` still compiles, but now sends `enabled: false`, so the session has no memory (#3052).
 
 ## New Features
@@ -80,6 +83,11 @@ A worker hosting tools says which ones it runs as it starts (`running tool dispa
 - **`dispatch.state.refusal`** is the router's last word that it dropped a frame the worker sent, such as one over 5 MiB (`payload_too_large`), where it was ignored before. Go logs the same frame as a warning.
 
 ## Bug Fixes
+
+### Router: the router's own checks are named for what they did, not by their model
+
+- **A decision model's guardrail check names the check, not the model.** On the session socket's `turn` frame and in a call's timeline, `guardrail` of `kind` `decision_model` carries `label` ("Guardrail and turn-taking checks") and no longer `model`. The socket reaches end users. An `llm` check keeps its `model`.
+- **Usage statistics by model and the usage log label the decision model's rows.** `GET /v1/decision_model/stats` adds `label` to its rows, and `GET /v1/usage/events` to an agent's `decision_model` events, not a customer's own `POST /v1/classify` request. Both keep `provider` and `model`, as a session's tokens do.
 
 ### JavaScript: a request, a Stream client or a guest goes only to the user it belongs to
 

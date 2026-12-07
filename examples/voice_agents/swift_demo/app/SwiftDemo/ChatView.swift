@@ -1,7 +1,7 @@
 import StreamChat
 import StreamChatAI
 import SwiftUI
-import StreamAgents
+import StreamAgentsCore
 
 /// A written conversation.
 ///

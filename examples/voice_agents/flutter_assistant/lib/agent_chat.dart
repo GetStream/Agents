@@ -72,7 +72,7 @@ class AgentChat {
     send: _sendGenUIAction,
   );
 
-  /// Format-agnostic [AIUIBuilder] bridging [AIUIDocument]s from `stream_agents` into the
+  /// Format-agnostic [AIUIBuilder] bridging [AIUIDocument]s from `stream_agents_ui` into the
   /// OpenUI/A2UI [ui] host without symbol collisions.
   Widget? buildUI(
     BuildContext context,

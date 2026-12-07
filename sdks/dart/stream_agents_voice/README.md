@@ -6,10 +6,10 @@
 
 [![Pub](https://img.shields.io/pub/v/stream_agents_voice.svg)](https://pub.dev/packages/stream_agents_voice)
 
-`stream_agents_voice` re-exports everything from [`stream_agents`](https://pub.dev/packages/stream_agents)
+`stream_agents_voice` re-exports everything from [`stream_agents_ui`](https://pub.dev/packages/stream_agents_ui)
 (and [`stream_agents_core`](https://pub.dev/packages/stream_agents_core)), so voice and chat+voice
 apps only need a single dependency and a single import. For text-only Flutter apps with zero WebRTC
-native binaries, depend on `stream_agents` directly.
+native binaries, depend on `stream_agents_ui` directly.
 
 ---
 
@@ -128,8 +128,9 @@ await voice.end();
   `AICameraPreview`, `AICaptionView`, and `AIVoiceApprovalBanner`.
 - **Zero-network previews & tests**: instantiate `AIVoiceController.preview(...)` (or access
   `previewSession.voice` on `AISessionController.preview(...)`).
-- **Unified theming**: configure `AIVoiceTheme` through `StreamAgentsThemeData` (re-exported
-  from `stream_agents`).
+- **Unified theming**: `AIVoiceTheme.of(context)` automatically inherits brand colors from
+  `StreamAgentsThemeData.brand(primary: ...).toThemeData()` (re-exported from `stream_agents_ui`),
+  and `StreamAgentsThemeData.toVoiceThemeData(...)` attaches explicit `AIVoiceTheme` overrides.
 
 ### Lower-Level RTC Primitives
 

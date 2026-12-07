@@ -51,9 +51,8 @@ final class LiveValueController<T> implements LiveValue<T> {
   @override
   late final Stream<T> stream = Stream.multi((controller) {
     if (_closed) {
-      controller
-        ..add(_value)
-        ..close();
+      controller.add(_value);
+      unawaited(controller.close());
       return;
     }
     final listener = _Listener<T>(controller, () => _value);
@@ -71,7 +70,7 @@ final class LiveValueController<T> implements LiveValue<T> {
     }
     _closed = true;
     for (final listener in [..._listeners]) {
-      listener.controller.close();
+      unawaited(listener.controller.close());
     }
     _listeners.clear();
   }

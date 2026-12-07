@@ -1,11 +1,12 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/widget_previews.dart';
-import 'package:stream_agents/stream_agents.dart';
+import 'package:stream_agents_ui/stream_agents_ui.dart';
 import 'package:stream_agents_voice/src/rtc/rtc.dart';
 import 'package:stream_agents_voice/src/state/state.dart';
 
 import 'ai_caption_view.dart';
+import 'ai_voice_theme.dart';
 import 'ai_voice_view.dart';
 import 'ai_voice_visualizations.dart';
 

@@ -2,11 +2,11 @@ import 'dart:async';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
-import 'package:stream_agents/stream_agents.dart';
 import 'package:stream_agents_voice/src/state/state.dart';
 import 'package:stream_video_flutter/stream_video_flutter.dart' as video;
 
 import 'ai_voice_builder.dart';
+import 'ai_voice_theme.dart';
 
 /// Displays the local camera preview for an active [AIVoiceController] call.
 class AICameraPreview extends StatelessWidget {

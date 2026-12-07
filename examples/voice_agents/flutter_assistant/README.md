@@ -6,7 +6,7 @@ it and sign the phone's Stream token are all swift_assistant's. Only the app is 
 [android_assistant](../android_assistant).
 
 ```
-lib/       the phone half: Flutter over stream_agents and Stream's AI components
+lib/       the phone half: Flutter over stream_agents_ui, stream_agents_voice, and Stream's AI components
 ios/       Runner, with the calendar and reminders over EventKit (AppDelegate.swift)
 android/   the app, with the calendar over the calendar provider (CalendarChannel.kt)
 ```
@@ -61,7 +61,7 @@ backend's to choose, and the router refuses a device that names one. The agent n
 `INWORLD_API_KEY`. Web search needs one of `EXA_API_KEY`, `TAVILY_API_KEY` or
 `PERPLEXITY_API_KEY`.
 
-Chat and voice UI come directly from `stream_agents` and `stream_agents_voice`; the optional
+Chat and voice UI come directly from `stream_agents_ui` and `stream_agents_voice`; the optional
 A2UI and OpenUI generative UI renderers are `stream_chat_flutter_ai_a2ui` and
 `stream_chat_flutter_ai_openui` 0.3.0 from pub.dev (bridged via `AIConversationView.uiBuilder`).
 
@@ -86,7 +86,7 @@ finished within ten minutes, ends it the same way, and stopping the reply ends i
 
 The credentials stay sealed in the router, and the app never sees them. Every connector signs in
 this way, Gmail included. The router writes the sign-in on the call's `ai_tool_call` step
-(`awaiting_authorization`, with an `authorization`), `stream_agents`'s `AIToolAuthorizationCard`
+(`awaiting_authorization`, with an `authorization`), `stream_agents_ui`'s `AIToolAuthorizationCard`
 shows it when `AISessionController` has an `onSignIn` handler (`agent_chat.dart`), and Not now
 calls `AgentSession.declineLogin`. On Android the page comes
 back from a Custom Tab through `flutter_web_auth_2`'s `CallbackActivity`, registered for the
@@ -122,7 +122,7 @@ swift_assistant's `go run ./configure` again, which binds both:
   as its first message is typed, since opening one takes seconds, and one left unsent is deleted
   again on leaving it. One that ended carries on when it is next asked something, with the
   phone's tools.
-- **Chat** is rendered with `stream_agents`'s self-contained `AIConversationView` and
+- **Chat** is rendered with `stream_agents_ui`'s self-contained `AIConversationView` and
   `ChatComposer` driven by `AISessionController` over the session's channel.
   `AIConversationView` lays it out in turns: a question moves to the top and shows at once, and
   its reply writes itself out below it, with the model's reasoning as it thinks (reassembled
@@ -133,7 +133,7 @@ swift_assistant's `go run ./configure` again, which binds both:
   under it, and its options sheet has **Think harder**, which asks with a higher
   `reasoning_effort`.
 - The surrounding app chrome (drawer, settings, app bar) uses `stream_core_flutter` alongside
-  `StreamTheme` in light and dark, while chat/voice surfaces use `stream_agents` and
+  `StreamTheme` in light and dark, while chat/voice surfaces use `stream_agents_ui` and
   `stream_agents_voice`.
 - **Photos** from the composer's button go with the question, shrunk to 1280 pixels across,
   turned the way the camera held them, and inline as JPEG data URIs (`Photos.trySources`). The question

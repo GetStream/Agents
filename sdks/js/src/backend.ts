@@ -445,7 +445,9 @@ export class Backend {
     // credential that has yet to arrive.
     if (this.authenticate && !this.apiKey) {
       throw new ConfigurationError(
-        `a router behind the proxy is reached with a credential; pass apiKey, or ${API_KEY_ENV}`,
+        options.apiKey === undefined && explicitLocal && env(API_KEY_ENV)
+          ? `${API_KEY_ENV} is not read when appId or customerId is passed: pass apiKey`
+          : `${API_KEY_ENV} is not set: pass apiKey or set the ${API_KEY_ENV} environment variable`,
       );
     }
   }
@@ -657,8 +659,12 @@ export class Backend {
       );
     }
     if (!this.byCustomer && !this.apiSecret && !this.token) {
+      // A page has no environment, and a secret there is a secret published (see apiSecret).
       throw new ConfigurationError(
-        "apiKey needs the secret it belongs to, a token minted with it, or a setUser call",
+        hasEnvironment()
+          ? `${API_SECRET_ENV} is not set: pass apiSecret or set the ${API_SECRET_ENV} environment ` +
+              "variable, or pass a token minted with apiKey, or call setUser"
+          : "there is no token for apiKey: call setUser, or pass a token minted with apiKey",
       );
     }
   }
@@ -1233,6 +1239,11 @@ function clientHeaders(): Record<string, string> {
 /** The value of `X-Stream-Client`: see `clientHeaders`. */
 function clientName(): string {
   return `stream-agents-js-v${VERSION}-${runsOnNode() ? "node" : "browser"}`;
+}
+
+/** Whether this runs where there are environment variables to read, which a page does not. */
+function hasEnvironment(): boolean {
+  return Boolean((globalThis as { process?: { env?: unknown } }).process?.env);
 }
 
 /**

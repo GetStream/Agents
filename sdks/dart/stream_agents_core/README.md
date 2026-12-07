@@ -6,7 +6,7 @@
 
 Use `stream_agents_core` directly in Dart CLI tools, backend/edge workers, background isolates,
 pure-Dart tests, and web apps. Building a Flutter app? Depend on
-[`stream_agents`](https://pub.dev/packages/stream_agents) (text/chat) or
+[`stream_agents_ui`](https://pub.dev/packages/stream_agents_ui) (text/chat) or
 [`stream_agents_voice`](https://pub.dev/packages/stream_agents_voice) (chat + real-time voice/camera)
 instead — they re-export everything in `stream_agents_core` and add Flutter lifecycle/connectivity
 hooks, `AISessionController`, `AIVoiceController`, `AIConversationListController`, Stream Chat sync,
@@ -166,7 +166,7 @@ await agents.sessions.delete(forked.id);
 ## Flutter UI, Chat & Voice
 
 For Flutter apps, switch your dependency to
-[`stream_agents`](../stream_agents/README.md) ([pub.dev](https://pub.dev/packages/stream_agents))
+[`stream_agents_ui`](../stream_agents_ui/README.md) ([pub.dev](https://pub.dev/packages/stream_agents_ui))
 for text/chat or [`stream_agents_voice`](../stream_agents_voice/README.md) for chat + real-time
 voice and camera vision. Together they re-export `stream_agents_core` and provide:
 

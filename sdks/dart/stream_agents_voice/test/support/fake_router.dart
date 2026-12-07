@@ -26,6 +26,7 @@ final class VoiceTestRouter {
 
   int _nextSessionNumber = 1;
   bool failCreate = false;
+  Map<String, Object?>? sessionOverride;
   Completer<void>? socketGate;
   Completer<void>? startVoiceGate;
   Completer<void>? stopVoiceGate;
@@ -64,6 +65,10 @@ final class VoiceTestRouter {
         return;
       }
       if (body != null) createdBodies.add(body);
+      if (sessionOverride case final override?) {
+        await _writeJson(request, override);
+        return;
+      }
       final id = 's${_nextSessionNumber++}';
       final isVoice = body?['start_voice'] == true;
       await _writeJson(
@@ -84,10 +89,20 @@ final class VoiceTestRouter {
         segments[2] == 'sessions') {
       final id = segments[3];
 
+      if (segments.length == 4 && method == 'GET') {
+        await _writeJson(request, sessionOverride ?? _sessionJson(id: id));
+        return;
+      }
+
       if (segments.length == 4 && method == 'DELETE') {
         deletedIds.add(id);
         request.response.statusCode = 204;
         await request.response.close();
+        return;
+      }
+
+      if (segments.length == 5 && segments[4] == 'stop' && method == 'POST') {
+        await _writeJson(request, sessionOverride ?? _sessionJson(id: id));
         return;
       }
 
@@ -173,16 +188,23 @@ Future<VoiceTestSocket> _upgradeSocket(
   if (protocols.contains('stream-agents.v1')) {
     request.response.headers.set('sec-websocket-protocol', 'stream-agents.v1');
   }
-  final connection = await request.response.detachSocket();
-  return VoiceTestSocket(
-    WebSocket.fromUpgradedSocket(connection, serverSide: true),
-    connection,
+  return VoiceTestSocket.fromConnection(
+    await request.response.detachSocket(),
     onCommand: onCommand,
   );
 }
 
 /// Server-side WebSocket wrapper for driving agent events in tests.
 final class VoiceTestSocket {
+  VoiceTestSocket.fromConnection(
+    Socket connection, {
+    required void Function(Map<String, Object?>) onCommand,
+  }) : this(
+         WebSocket.fromUpgradedSocket(connection, serverSide: true),
+         connection,
+         onCommand: onCommand,
+       );
+
   VoiceTestSocket(
     this._socket,
     this._connection, {
@@ -201,6 +223,10 @@ final class VoiceTestSocket {
   final Socket _connection;
 
   void send(Map<String, Object?> event) => _socket.add(jsonEncode(event));
+
+  void sendRaw(String frame) => _socket.add(frame);
+
+  int? get closeCode => _socket.closeCode;
 
   Future<void> drop() async => _connection.destroy();
 

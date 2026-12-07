@@ -6,5 +6,9 @@ environment:
 
 workspace:
   - stream_agents_core
-  - stream_agents
+  - stream_agents_ui
   - stream_agents_voice
+
+dev_dependencies:
+  # Parses package pubspec.yaml files in tool/check_boundaries.dart.
+  yaml: ^3.1.3

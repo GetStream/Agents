@@ -1,12 +1,12 @@
-// Sibling Flutter package bridging internal UI helpers in stream_agents.
+// Sibling Flutter package bridging internal UI helpers in stream_agents_ui.
 // ignore_for_file: invalid_use_of_internal_member
 
 import 'dart:async';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
-import 'package:stream_agents/internal.dart';
-import 'package:stream_agents/stream_agents.dart';
+import 'package:stream_agents_ui/internal.dart';
+import 'package:stream_agents_ui/stream_agents_ui.dart';
 import 'package:stream_agents_voice/src/rtc/rtc.dart';
 import 'package:stream_agents_voice/src/state/state.dart';
 
@@ -14,6 +14,7 @@ import 'ai_camera_preview.dart';
 import 'ai_caption_view.dart';
 import 'ai_voice_approval_banner.dart';
 import 'ai_voice_builder.dart';
+import 'ai_voice_theme.dart';
 import 'ai_voice_visualizations.dart';
 
 /// Visual style for the voice agent visualizer in [AIVoiceView] and [AIVoiceIndicator].

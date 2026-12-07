@@ -169,12 +169,8 @@ func (s *Server) loadCallTokens(ctx context.Context, customerID string, call sto
 	spent := CallTokens{Models: make([]ModelTokens, 0, len(used))}
 	for _, model := range used {
 		parts := toInputParts(model.InputParts)
-		var label string
-		if model.Modality == string(routing.DecisionModel) {
-			label = checksLabel
-		}
 		spent.Models = append(spent.Models, ModelTokens{
-			Modality: model.Modality, Provider: model.Provider, Model: model.Model, Label: label,
+			Modality: model.Modality, Provider: model.Provider, Model: model.Model, Label: checksLabelFor(model.Modality),
 			InputTokens: model.InputTokens, CachedInputTokens: model.CachedInputTokens,
 			OutputTokens: model.OutputTokens, CostMicros: model.CostMicros, Requests: model.Requests,
 			InputParts: parts,
@@ -875,7 +871,8 @@ func floorChecksByTurn(turns []store.Turn, checks []store.CallEvent) map[string]
 }
 
 // toGuardrailCheck renders a guardrail's check of a turn for the wire, as a timeline entry
-// and a turn frame say it.
+// and a turn frame say it. A decision model's check is named by its label rather than its
+// model: the turn frame reaches end users, and the stored row keeps the model for support.
 func toGuardrailCheck(check store.GuardrailCheck) *GuardrailCheck {
 	rendered := &GuardrailCheck{
 		Kind:        check.Kind,
@@ -885,6 +882,9 @@ func toGuardrailCheck(check store.GuardrailCheck) *GuardrailCheck {
 		Allowed:     check.Allowed,
 		LatencyMs:   check.LatencyMs,
 		Mode:        check.Mode,
+	}
+	if label := checksLabelFor(check.Kind); label != "" {
+		rendered.Model, rendered.Label = nil, &label
 	}
 	if check.HeldMs > 0 {
 		rendered.HeldMs = &check.HeldMs
@@ -1416,6 +1416,15 @@ type ModelTokens struct {
 // pick a model for, and its rows do not say which of them each one was.
 const checksLabel = "Guardrail and turn-taking checks"
 
+// checksLabelFor is checksLabel for the decision model's work, and empty for any other
+// modality, whose model the customer chose.
+func checksLabelFor(modality string) string {
+	if modality == string(routing.DecisionModel) {
+		return checksLabel
+	}
+	return ""
+}
+
 func (*ModelTokens) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
 	schema.Description = "What one model read and wrote over a call."
 	return schema
@@ -1528,9 +1537,10 @@ type GuardrailCheck struct {
 	Failed      *bool    `json:"failed,omitempty" doc:"True when the check could not be made (the model or the webhook failed or took too long) and the turn was answered anyway. Such a check has no probability. Absent for a check that answered."`
 	HeldMs      *float64 `json:"held_ms,omitempty" doc:"How long a reply the model had begun waited on the verdict, which is what a parallel check costs the caller. Absent when it did not wait, and in blocking mode, where the model is asked only after the verdict."`
 	Kind        string   `json:"kind" enum:"decision_model,llm,webhook" doc:"How the turn was checked: the guardrail.md's type."`
+	Label       *string  `json:"label,omitempty" doc:"The name of the check, for a decision_model check, in place of its model. Absent for an llm or webhook check."`
 	LatencyMs   float64  `json:"latency_ms" doc:"How long the check took, from asking to the verdict or the failure."`
 	Mode        string   `json:"mode" enum:"parallel,blocking" doc:"When the check ran: parallel, beside the model, or blocking, before the model was asked."`
-	Model       *string  `json:"model,omitempty" doc:"The provider and model that answered, as provider/model. Absent for a webhook, and for a check that failed."`
+	Model       *string  `json:"model,omitempty" doc:"The provider and model that answered, as provider/model. Absent for a webhook, for a decision_model check, which has label instead, and for a check that failed."`
 	Probability *float64 `json:"probability,omitempty" minimum:"0" maximum:"1" doc:"The probability the model put on the turn going against the policy. Absent for a webhook, which answers yes or no, and for a check that failed."`
 	Threshold   *float64 `json:"threshold,omitempty" minimum:"0" maximum:"1" doc:"The guardrail.md's threshold: a probability at or above it refuses the turn. Absent for a webhook."`
 }

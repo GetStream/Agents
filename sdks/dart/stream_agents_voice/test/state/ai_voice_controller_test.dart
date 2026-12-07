@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:stream_agents/stream_agents.dart';
+import 'package:stream_agents_ui/stream_agents_ui.dart';
 import 'package:stream_agents_voice/src/rtc/rtc.dart';
 import 'package:stream_agents_voice/src/state/state.dart';
 
@@ -504,6 +504,12 @@ void main() {
         await previewDirectDispose.voice.start();
         expect(previewDirectDispose.voice.isJoined.value, isTrue);
         previewDirectDispose.dispose();
+
+        // 8. Closing an idle session whose .voice getter was accessed (never started) succeeds.
+        final idleSession = AISessionController(agents: agents, autoOpen: false);
+        expect(idleSession.voice.isJoined.value, isFalse);
+        await idleSession.close();
+        idleSession.dispose();
       },
     );
   });

@@ -94,6 +94,7 @@ type UsageEvent struct {
 	Meter           string            `json:"meter" doc:"The kind of work: a modality such as llm, stt, tts, sts, search, image, detection, decision_model, memory, knowledge or phone, or runtime or sandbox. More may be added."`
 	Provider        string            `json:"provider,omitempty" doc:"Who did the work, such as openai."`
 	Model           string            `json:"model,omitempty" doc:"The model that did it."`
+	Label           string            `json:"label,omitempty" doc:"The name to show in place of provider and model, for a model that the router selects for its own checks: guardrails, the prompt injection screen and turn-taking. Absent for a model that the agent uses."`
 	Purpose         string            `json:"purpose,omitempty" doc:"What within the request the work was for, such as subagent."`
 	Quantities      map[string]int64  `json:"quantities" doc:"How much work was done, by what it is priced by: input_tokens, output_tokens, audio_ms, seconds, bytes and the like."`
 	Attributes      map[string]string `json:"attributes,omitempty" doc:"What chose the price or explains the work, such as country or direction."`
@@ -401,6 +402,10 @@ func toUsageEvent(event usage.CustomerUsageEvent) UsageEvent {
 		Purpose: event.Purpose, Quantities: event.Quantities, Attributes: event.Attributes, Sku: event.SKU,
 		CostMicros: event.CostMicros, Billable: event.Billable, Success: event.Success, ErrorCode: event.ErrorCode,
 		Tags: event.Tags,
+	}
+	// A customer's own /v1/classify request is for no agent, and is no check of the router's.
+	if event.AgentID != "" {
+		listed.Label = checksLabelFor(event.Meter)
 	}
 	if listed.UsageCategories == nil {
 		listed.UsageCategories = []string{}

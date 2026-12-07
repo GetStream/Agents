@@ -4,7 +4,7 @@ import Network
 import Testing
 import os
 
-@testable import StreamAgents
+@testable import StreamAgentsCore
 @testable import StreamAgentsVoice
 
 @Suite struct SessionsTests {

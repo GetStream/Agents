@@ -99,19 +99,27 @@ func (s *ProxySuite) bodyReads() []bodyRead {
 
 // stop sends c's request in a tunnel of credential's and stops before its body ends.
 func (s *ProxySuite) stop(credential string, c bodyRead) *tls.Conn {
+	conn, _ := s.stopped(credential, c)
+	return conn
+}
+
+// stopped is stop, and also when the request began to be written. The proxy's wait for the next byte starts
+// after it reads the last one, which can be before the write returns, so a cut-off is timed from here.
+func (s *ProxySuite) stopped(credential string, c bodyRead) (*tls.Conn, time.Time) {
 	conn := s.tunnelFor(credential, c.host, &tls.Config{})
 	head := fmt.Sprintf("POST %s HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\n", c.target, c.host, s.placeholder)
 	if c.contentType != "" {
 		head += "Content-Type: " + c.contentType + "\r\n"
 	}
 	var err error
+	began := time.Now()
 	if c.declared < 0 {
 		_, err = fmt.Fprintf(conn, "%sTransfer-Encoding: chunked\r\n\r\n%x\r\n%s\r\n%s", head, len(c.sent), c.sent, c.after)
 	} else {
 		_, err = fmt.Fprintf(conn, "%sContent-Length: %d\r\n\r\n%s", head, c.declared, c.sent)
 	}
 	s.Require().NoError(err, c.name)
-	return conn
+	return conn, began
 }
 
 // cutOff reads the proxy's answer in conn to c's stopped body: a 408 that closes the tunnel, then the tunnel's end.
@@ -203,8 +211,7 @@ func (s *ProxySuite) TestABodyThatStopsArrivingIsCutOff() {
 		forwarded := s.requestCount(c.host, http.MethodPost, "token", "4xx")
 		reached := s.dialed()
 
-		conn := s.stop(s.credential, c)
-		stopped := time.Now()
+		conn, stopped := s.stopped(s.credential, c)
 		s.Equal(http.StatusTooManyRequests, s.connects(s.credential, c.host), "%s: the stalled body holds its tunnel", c.name)
 		s.cutOff(conn, c)
 
@@ -575,8 +582,7 @@ func (s *ProxySuite) TestARefusedRequestWhoseBodyStopsArrivingClosesItsTunnel() 
 		refused := bodyRead{name: fmt.Sprint("a refused POST of ", declared), host: "api.github.test", target: "/repos/o/r/issues",
 			contentType: "application/json", sent: `{"title":`, declared: declared}
 
-		conn := s.stop(s.credential, refused)
-		stopped := time.Now()
+		conn, stopped := s.stopped(s.credential, refused)
 		reader := bufio.NewReader(conn)
 		response, err := http.ReadResponse(reader, nil)
 		s.Require().NoError(err, refused.name)

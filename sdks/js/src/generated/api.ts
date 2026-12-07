@@ -6670,6 +6670,8 @@ export type components = {
             /** @description What a connection is created with, such as a region or a shop. */
             readonly inputs: readonly components["schemas"]["ConnectorInput"][] | null;
             readonly name: string;
+            /** @description The customer's own provider app, which signs this channel's events. Put its id and signing secret on the connector's OAuth client as provider_app_id and signing_secret, then point the provider at events_url_prefix followed by the id. Absent when the connector is not a channel, or when its events are signed with the operator's secret, as Slack's are. */
+            readonly provider_app?: components["schemas"]["ConnectorProviderAppFields"];
             /**
              * Format: uri
              * @description The redirect URI an OAuth client registered for this connector has to list: where every consent of this deployment sends the browser back to, ROUTER_PUBLIC_URL followed by /v1/agents/connectors/oauth/callback. Only on a connector that connects with oauth2_code, and absent when ROUTER_PUBLIC_URL is not set, since no consent can start then.
@@ -6858,8 +6860,12 @@ export type components = {
         readonly ConnectorInput: {
             /** @description Used when the connection gives no value. An input without a default is required, unless optional is true. */
             readonly default?: string;
+            /** @description Where a person finds the value at the provider. Absent when the manifest says nothing. */
+            readonly description?: string;
             /** @description The values it may take. Absent when a pattern decides. */
             readonly enum?: readonly string[] | null;
+            /** @description How a form names the input, such as Phone number ID. Absent when the manifest says nothing: then name is shown. */
+            readonly label?: string;
             readonly name: string;
             /** @description If true, a connection can be created without this input. Such a connection has no value for it. */
             readonly optional?: boolean;
@@ -6926,6 +6932,24 @@ export type components = {
             readonly registration: components["schemas"]["ConnectorClientRegistrationMethod"];
             /** Format: date-time */
             readonly updated_at: string;
+        };
+        /** @description The customer's own provider app a channel's events are verified with. */
+        readonly ConnectorProviderAppFields: {
+            /**
+             * Format: uri
+             * @description The URL your provider app delivers events to, without the app's id: ROUTER_PUBLIC_URL followed by /v1/connectors/events/{id}/, where {id} is the connector id. Add your provider_app_id at the end. For a Meta app this is the webhook Callback URL. Absent when ROUTER_PUBLIC_URL is not set.
+             */
+            readonly events_url_prefix?: string;
+            /** @description Where a person finds the app's id at the provider. Absent when the manifest says nothing. */
+            readonly id_description?: string;
+            /** @description How the provider names the app's id, such as Meta App ID. Absent when the manifest says nothing. */
+            readonly id_label?: string;
+            /** @description Where a person finds that secret at the provider. Absent when the manifest says nothing. */
+            readonly secret_description?: string;
+            /** @description How the provider names the secret it signs the app's events with, such as Meta App Secret. Absent when the manifest says nothing. */
+            readonly secret_label?: string;
+            /** @description True when the provider checks the events URL with a verify token before it delivers events, as Meta does for a webhook. Enter your provider_app_id as the token. */
+            readonly verify_token: boolean;
         };
         /** @description The app the router creates and keeps in the customer's workspace. An unknown field is refused rather than ignored. */
         readonly ConnectorProviderAppRequest: {
@@ -7845,6 +7869,8 @@ export type components = {
              * @enum {string}
              */
             readonly kind: "decision_model" | "llm" | "webhook";
+            /** @description The name of the check, for a decision_model check, in place of its model. Absent for an llm or webhook check. */
+            readonly label?: string;
             /**
              * Format: double
              * @description How long the check took, from asking to the verdict or the failure.
@@ -7855,7 +7881,7 @@ export type components = {
              * @enum {string}
              */
             readonly mode: "parallel" | "blocking";
-            /** @description The provider and model that answered, as provider/model. Absent for a webhook, and for a check that failed. */
+            /** @description The provider and model that answered, as provider/model. Absent for a webhook, for a decision_model check, which has label instead, and for a check that failed. */
             readonly model?: string;
             /**
              * Format: double
@@ -10785,6 +10811,8 @@ export type components = {
              * @description Prompt tokens read, cached ones included. Zero outside llm.
              */
             readonly input_tokens_total: number;
+            /** @description The name to show in place of provider and model, for a model that the router selects for its own checks: guardrails, the prompt injection screen and turn-taking. Absent for a model that the agent uses. */
+            readonly label?: string;
             /** Format: double */
             readonly latency_p50_ms?: number | null;
             /** Format: double */
@@ -11829,6 +11857,8 @@ export type components = {
             readonly cost_micros: number;
             /** @description Why it failed, when it did. key_refused is the vendor refusing the key the app keeps for it (BYOK). */
             readonly error_code?: string;
+            /** @description The name to show in place of provider and model, for a model that the router selects for its own checks: guardrails, the prompt injection screen and turn-taking. Absent for a model that the agent uses. */
+            readonly label?: string;
             /** @description The kind of work: a modality such as llm, stt, tts, sts, search, image, detection, decision_model, memory, knowledge or phone, or runtime or sandbox. More may be added. */
             readonly meter: string;
             /** @description The model that did it. */

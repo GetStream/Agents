@@ -5418,6 +5418,12 @@ namespace GetStream.VisionAgents.Models
         public string Name { get; set; } = default!;
 
         /// <summary>
+        /// The customer's own provider app, which signs this channel's events. Put its id and signing secret on the connector's OAuth client as provider_app_id and signing_secret, then point the provider at events_url_prefix followed by the id. Absent when the connector is not a channel, or when its events are signed with the operator's secret, as Slack's are.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("provider_app")]
+        public ConnectorProviderAppFields? ProviderApp { get; set; } = default!;
+
+        /// <summary>
         /// The redirect URI an OAuth client registered for this connector has to list: where every consent of this deployment sends the browser back to, ROUTER_PUBLIC_URL followed by /v1/agents/connectors/oauth/callback. Only on a connector that connects with oauth2_code, and absent when ROUTER_PUBLIC_URL is not set, since no consent can start then.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("redirect_uri")]
@@ -5895,10 +5901,22 @@ namespace GetStream.VisionAgents.Models
         public string? Default { get; set; } = default!;
 
         /// <summary>
+        /// Where a person finds the value at the provider. Absent when the manifest says nothing.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("description")]
+        public string? Description { get; set; } = default!;
+
+        /// <summary>
         /// The values it may take. Absent when a pattern decides.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("enum")]
         public System.Collections.Generic.List<string>? Enum { get; set; } = default!;
+
+        /// <summary>
+        /// How a form names the input, such as Phone number ID. Absent when the manifest says nothing: then name is shown.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("label")]
+        public string? Label { get; set; } = default!;
 
         [System.Text.Json.Serialization.JsonPropertyName("name")]
         public string Name { get; set; } = default!;
@@ -6085,6 +6103,51 @@ namespace GetStream.VisionAgents.Models
             get { return _additionalProperties ?? (_additionalProperties = new System.Collections.Generic.Dictionary<string, object>()); }
             set { _additionalProperties = value; }
         }
+
+    }
+
+    /// <summary>
+    /// The customer's own provider app a channel's events are verified with.
+    /// </summary>
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.7.1.0 (NJsonSchema v11.6.1.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class ConnectorProviderAppFields
+    {
+
+        /// <summary>
+        /// The URL your provider app delivers events to, without the app's id: ROUTER_PUBLIC_URL followed by /v1/connectors/events/{id}/, where {id} is the connector id. Add your provider_app_id at the end. For a Meta app this is the webhook Callback URL. Absent when ROUTER_PUBLIC_URL is not set.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("events_url_prefix")]
+        public System.Uri? EventsUrlPrefix { get; set; } = default!;
+
+        /// <summary>
+        /// Where a person finds the app's id at the provider. Absent when the manifest says nothing.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("id_description")]
+        public string? IdDescription { get; set; } = default!;
+
+        /// <summary>
+        /// How the provider names the app's id, such as Meta App ID. Absent when the manifest says nothing.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("id_label")]
+        public string? IdLabel { get; set; } = default!;
+
+        /// <summary>
+        /// Where a person finds that secret at the provider. Absent when the manifest says nothing.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("secret_description")]
+        public string? SecretDescription { get; set; } = default!;
+
+        /// <summary>
+        /// How the provider names the secret it signs the app's events with, such as Meta App Secret. Absent when the manifest says nothing.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("secret_label")]
+        public string? SecretLabel { get; set; } = default!;
+
+        /// <summary>
+        /// True when the provider checks the events URL with a verify token before it delivers events, as Meta does for a webhook. Enter your provider_app_id as the token.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("verify_token")]
+        public bool VerifyToken { get; set; } = default!;
 
     }
 
@@ -8392,6 +8455,12 @@ namespace GetStream.VisionAgents.Models
         public string Kind { get; set; } = default!;
 
         /// <summary>
+        /// The name of the check, for a decision_model check, in place of its model. Absent for an llm or webhook check.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("label")]
+        public string? Label { get; set; } = default!;
+
+        /// <summary>
         /// How long the check took, from asking to the verdict or the failure.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("latency_ms")]
@@ -8406,7 +8475,7 @@ namespace GetStream.VisionAgents.Models
         public string Mode { get; set; } = default!;
 
         /// <summary>
-        /// The provider and model that answered, as provider/model. Absent for a webhook, and for a check that failed.
+        /// The provider and model that answered, as provider/model. Absent for a webhook, for a decision_model check, which has label instead, and for a check that failed.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("model")]
         public string? Model { get; set; } = default!;
@@ -15813,6 +15882,12 @@ namespace GetStream.VisionAgents.Models
         [System.Text.Json.Serialization.JsonPropertyName("input_tokens_total")]
         public long InputTokensTotal { get; set; } = default!;
 
+        /// <summary>
+        /// The name to show in place of provider and model, for a model that the router selects for its own checks: guardrails, the prompt injection screen and turn-taking. Absent for a model that the agent uses.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("label")]
+        public string? Label { get; set; } = default!;
+
         [System.Text.Json.Serialization.JsonPropertyName("latency_p50_ms")]
         public double? LatencyP50Ms { get; set; } = default!;
 
@@ -18249,6 +18324,12 @@ namespace GetStream.VisionAgents.Models
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("error_code")]
         public string? ErrorCode { get; set; } = default!;
+
+        /// <summary>
+        /// The name to show in place of provider and model, for a model that the router selects for its own checks: guardrails, the prompt injection screen and turn-taking. Absent for a model that the agent uses.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("label")]
+        public string? Label { get; set; } = default!;
 
         /// <summary>
         /// The kind of work: a modality such as llm, stt, tts, sts, search, image, detection, decision_model, memory, knowledge or phone, or runtime or sandbox. More may be added.

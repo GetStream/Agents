@@ -2,7 +2,7 @@ import Foundation
 import os
 import Testing
 
-@testable import StreamAgents
+@testable import StreamAgentsCore
 
 @Suite struct GuestTests {
     let store = FileGuestStore(

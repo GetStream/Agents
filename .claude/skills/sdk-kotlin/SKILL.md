@@ -19,7 +19,7 @@ Assume Kotlin 2.4, JVM 17 bytecode, AGP 9, Gradle with the version catalogue in
 core  io.getstream:stream-agents-android-core  io.getstream.agents.android.core  Android library: HTTP, socket, state, Stream Chat, Stream Video
 ```
 
-One module, as Swift is one package (`StreamAgents`). The artifact follows Stream's Android names,
+One module, as Swift is one package (`stream-agents`). The artifact follows Stream's Android names,
 written the way Maven writes names: the group is Stream's `io.getstream`, the artifact is
 kebab-case, and the package is the reverse-DNS lower case Kotlin requires. `stream-agents-android-core`
 sits beside Stream's own `stream-video-android-*` and `stream-chat-android-*` in a dependency list

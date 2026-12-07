@@ -847,15 +847,15 @@ func TestATurnFrameCarriesItsFloorChecksAsTheTimelineDoes(t *testing.T) {
 	require.NotContains(t, string(raw), "floor_checks")
 }
 
-// A screened turn's check reads the same on its turn frame, on its stored row and on its
-// timeline entry; what a check did not produce is absent, not zero.
+// A screened turn's check reads the same on its turn frame and on its timeline entry; what a
+// check did not produce is absent, not zero.
 func TestATurnCarriesItsGuardrailCheckOnItsFrameAndItsTimelineEntry(t *testing.T) {
 	probability, threshold := 0.07, 0.6
 	check := store.GuardrailCheck{
-		Kind: "decision_model", Model: "typesafe/jev-latest", Probability: &probability, Threshold: &threshold,
+		Kind: "llm", Model: "openai/gpt-5-nano", Probability: &probability, Threshold: &threshold,
 		Allowed: true, LatencyMs: 142.5, HeldMs: 12, Mode: "parallel",
 	}
-	const wire = `{"kind":"decision_model","model":"typesafe/jev-latest","probability":0.07,"threshold":0.6,
+	const wire = `{"kind":"llm","model":"openai/gpt-5-nano","probability":0.07,"threshold":0.6,
 		"allowed":true,"latency_ms":142.5,"held_ms":12,"mode":"parallel"}`
 
 	sent, ok := toSessionFrame(agent.Turn{TurnID: "turn-1", Guardrail: &check})
@@ -875,6 +875,36 @@ func TestATurnCarriesItsGuardrailCheckOnItsFrameAndItsTimelineEntry(t *testing.T
 	require.JSONEq(t, wire, string(mustField(t, raw, "guardrail")))
 }
 
+// Defect: a decision model's check named the model behind it (typesafe/jev-1.14.0) on the turn
+// frame, which reaches end users, and on the timeline. Both name the check instead, and the
+// stored row keeps the model for support.
+func TestADecisionModelCheckIsNamedForWhatItDidAndItsRowKeepsItsModel(t *testing.T) {
+	probability, threshold := 0.07, 0.6
+	check := store.GuardrailCheck{
+		Kind: "decision_model", Model: "typesafe/jev-1.14.0", Probability: &probability, Threshold: &threshold,
+		Allowed: true, LatencyMs: 142.5, Mode: "blocking",
+	}
+	const wire = `{"kind":"decision_model","label":"Guardrail and turn-taking checks","probability":0.07,
+		"threshold":0.6,"allowed":true,"latency_ms":142.5,"mode":"blocking"}`
+
+	sent, ok := toSessionFrame(agent.Turn{TurnID: "turn-1", Guardrail: &check})
+	require.True(t, ok)
+	raw, err := json.Marshal(sent)
+	require.NoError(t, err)
+	require.JSONEq(t, wire, string(mustField(t, raw, "guardrail")))
+	require.NotContains(t, string(raw), "jev")
+
+	stored, err := json.Marshal(store.Turn{TurnID: "turn-1", Guardrail: &check})
+	require.NoError(t, err)
+	var row store.Turn
+	require.NoError(t, json.Unmarshal(stored, &row))
+	require.Equal(t, "typesafe/jev-1.14.0", row.Guardrail.Model)
+
+	raw, err = json.Marshal(buildCallTimeline([]store.Turn{row}, nil, nil, nil)[0])
+	require.NoError(t, err)
+	require.JSONEq(t, wire, string(mustField(t, raw, "guardrail")))
+}
+
 // A failed check has no probability, and a webhook's neither that nor a model or threshold:
 // sent as zero, either would read as a model sure the turn was harmless.
 func TestAGuardrailCheckLeavesOutWhatItDidNotProduce(t *testing.T) {
@@ -883,7 +913,7 @@ func TestAGuardrailCheckLeavesOutWhatItDidNotProduce(t *testing.T) {
 		Kind: "decision_model", Threshold: &threshold, Allowed: true, LatencyMs: 2000, Mode: "blocking", Failed: true,
 	}))
 	require.NoError(t, err)
-	require.JSONEq(t, `{"kind":"decision_model","threshold":0.6,"allowed":true,"latency_ms":2000,"mode":"blocking","failed":true}`, string(failed))
+	require.JSONEq(t, `{"kind":"decision_model","label":"Guardrail and turn-taking checks","threshold":0.6,"allowed":true,"latency_ms":2000,"mode":"blocking","failed":true}`, string(failed))
 
 	webhook, err := json.Marshal(toGuardrailCheck(store.GuardrailCheck{Kind: "webhook", Allowed: false, LatencyMs: 80, Mode: "parallel"}))
 	require.NoError(t, err)

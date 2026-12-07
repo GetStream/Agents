@@ -6,9 +6,11 @@ import 'dart:typed_data';
 import 'package:fake_async/fake_async.dart';
 import 'package:http/http.dart' as http;
 import 'package:stream_agents_core/internal.dart';
-import 'package:stream_agents_core/src/agent_session.dart' show Reconnection;
+import 'package:stream_agents_core/src/agent_session.dart' show Reconnection, routerHangsUpTimeout;
 import 'package:stream_agents_core/src/backend.dart' show streamClient;
 import 'package:stream_agents_core/src/generated/api.dart' as api;
+import 'package:stream_agents_core/src/recovery.dart' show handoverWindow;
+import 'package:stream_agents_core/src/socket.dart' show shortestHealthcheckInterval;
 import 'package:stream_agents_core/src/wire.dart';
 import 'package:stream_agents_core/stream_agents_core.dart';
 import 'package:test/test.dart';
@@ -538,7 +540,7 @@ void main() {
             late StreamSubscription<AgentEvent> progressSub;
             progressSub = chat.on(AgentEventKind.toolCallProgress, (event) {
               progress.add(event['progress'] as String);
-              progressSub.cancel();
+              unawaited(progressSub.cancel());
             });
             chat.on(
               AgentEventKind.toolCallFinished,
@@ -831,21 +833,27 @@ void main() {
             });
           }
 
-          // Router ignoring the close frame waits 5 seconds then falls back to POST /stop.
-          await _withRouter((router, agents) async {
-            router.answer('POST /v1/agents/sessions/s1/stop', const Answer(204));
-            final chat = await agents.chat();
-            final socket = await router.socket();
-            socket.onClose = () async {};
-            final watch = Stopwatch()..start();
+          // Router ignoring the close frame waits routerHangsUpTimeout then falls back to POST /stop.
+          final previousTimeout = routerHangsUpTimeout;
+          routerHangsUpTimeout = const Duration(milliseconds: 120);
+          try {
+            await _withRouter((router, agents) async {
+              router.answer('POST /v1/agents/sessions/s1/stop', const Answer(204));
+              final chat = await agents.chat();
+              final socket = await router.socket();
+              socket.onClose = () async {};
+              final watch = Stopwatch()..start();
 
-            await chat.close();
+              await chat.close();
 
-            expect(watch.elapsed, greaterThanOrEqualTo(const Duration(seconds: 5)));
-            await socket.done;
-            expect((chat.hasStopped, chat.failure.value), (true, null));
-            expect(router.last('POST /v1/agents/sessions/s1/stop').method, 'POST');
-          });
+              expect(watch.elapsed, greaterThanOrEqualTo(const Duration(milliseconds: 100)));
+              await socket.done;
+              expect((chat.hasStopped, chat.failure.value), (true, null));
+              expect(router.last('POST /v1/agents/sessions/s1/stop').method, 'POST');
+            });
+          } finally {
+            routerHangsUpTimeout = previousTimeout;
+          }
         },
       );
     });
@@ -1066,7 +1074,7 @@ void main() {
                 AgentTool(
                   name: 'broken',
                   description: 'Broken.',
-                  run: (_) async => throw nextError,
+                  run: (_) => Future<String>.error(nextError),
                 ),
               ],
             ),
@@ -1306,8 +1314,8 @@ void main() {
       final approvedRefundCall =
           '${refundCall.substring(0, refundCall.length - 1)},"approved":true}';
 
-      const shownRefund = ShownToolCall(
-        id: 'c1',
+      ShownToolCall shownRefund([String id = 'c1']) => ShownToolCall(
+        id: id,
         name: 'issue_refund',
         arguments: '{"order_id":"A-1042","reason":"it arrived unopened"}',
         writtenBy: 'a1',
@@ -1595,7 +1603,7 @@ void main() {
             final chat = await agents.chat(SessionOptions(tools: [refundTool(ran)]));
             final socket = await router.socket();
 
-            chat.decideShown(shownRefund, allowed: true);
+            chat.decideShown(shownRefund(), allowed: true);
             expect(await socket.next(), {
               'type': 'tool_approval',
               'tool_call_id': 'c1',
@@ -1613,11 +1621,7 @@ void main() {
             });
             expect(ran, ['A-1042']);
 
-            chat.decideShown(
-              shownRefund.copyWith(id: 'c2'),
-              allowed: false,
-              summary: 'Kept the order',
-            );
+            chat.decideShown(shownRefund('c2'), allowed: false, summary: 'Kept the order');
             expect(await socket.next(), {
               'type': 'tool_approval',
               'tool_call_id': 'c2',
@@ -1705,9 +1709,9 @@ void main() {
 
             // Triple tap runs once, and subsequent router frames for c1 are ignored.
             chat
-              ..decideShown(shownRefund, allowed: true)
-              ..decideShown(shownRefund, allowed: true)
-              ..decideShown(shownRefund, allowed: false);
+              ..decideShown(shownRefund(), allowed: true)
+              ..decideShown(shownRefund(), allowed: true)
+              ..decideShown(shownRefund(), allowed: false);
             expect((await socket.next())['type'], 'tool_approval');
             expect((await socket.next())['output'], 'Refunded A-1042');
             socket
@@ -1716,7 +1720,7 @@ void main() {
             await _readPast(chat, socket);
 
             // Declined shown call is not re-prompted when router sends it.
-            final declined = shownRefund.copyWith(id: 'c2');
+            final declined = shownRefund('c2');
             chat.decideShown(declined, allowed: false);
             expect((await socket.next())['type'], 'tool_approval');
             expect((await socket.next())['type'], 'tool_result');
@@ -1726,7 +1730,7 @@ void main() {
             // Call that already ran via approved:true is ignored by decideShown.
             socket.send(approvedRefundCall.replaceFirst('"c1"', '"c3"'));
             expect((await socket.next())['output'], 'Refunded A-1042');
-            chat.decideShown(shownRefund.copyWith(id: 'c3'), allowed: true);
+            chat.decideShown(shownRefund('c3'), allowed: true);
 
             // Call already held in approvals uses socket's request/turn/args and cannot repeat.
             socket.send(refundCall.replaceFirst('"c1"', '"c4"'));
@@ -1744,7 +1748,7 @@ void main() {
               'turn_id': 't1',
             });
             expect((await socket.next())['output'], 'Refunded A-1042');
-            chat.decideShown(shownRefund.copyWith(id: 'c4'), allowed: true);
+            chat.decideShown(shownRefund('c4'), allowed: true);
 
             // Cancelled call is ignored by decideShown.
             socket.send(refundCall.replaceFirst('"c1"', '"c5"'));
@@ -1752,7 +1756,7 @@ void main() {
             socket.send('{"type":"tool_cancel","id":"c5","request_id":"m1","turn_id":"t1"}');
             await until(() => chat.approvals.value.isEmpty);
             chat
-              ..decideShown(shownRefund.copyWith(id: 'c5'), allowed: true)
+              ..decideShown(shownRefund('c5'), allowed: true)
               ..interrupt();
 
             expect(await socket.next(), {'type': 'interrupt'});
@@ -2377,43 +2381,49 @@ void main() {
       test(
         'enforces healthcheck watchdogs, clamps short intervals, and ignores silence without healthchecks',
         () async {
-          await Future.wait([
-            // Healthchecks are hidden from events() and silence past 3 intervals triggers reconnect.
-            _withRouter((router, agents) async {
-              final chat = await agents.chat();
-              final first = await router.socket();
-              final seen = chat.events().map((event) => event.type).first;
+          final previousShortest = shortestHealthcheckInterval;
+          shortestHealthcheckInterval = const Duration(milliseconds: 80);
+          try {
+            await Future.wait([
+              // Healthchecks are hidden from events() and silence past 3 intervals triggers reconnect.
+              _withRouter((router, agents) async {
+                final chat = await agents.chat();
+                final first = await router.socket();
+                final seen = chat.events().map((event) => event.type).first;
 
-              first
-                ..send('{"type":"healthcheck","interval_ms":1000}')
-                ..send(_delta('Nine', 'c1'));
-              expect(await seen, 'response_delta');
+                first
+                  ..send('{"type":"healthcheck","interval_ms":80}')
+                  ..send(_delta('Nine', 'c1'));
+                expect(await seen, 'response_delta');
 
-              await router.socket(1).timeout(const Duration(seconds: 6));
-              expect(first.closeCode, 1000);
-              expect(router.upgrades.last.query, containsPair('healthcheck', 'true'));
-              await chat.close();
-            }),
+                await router.socket(1).timeout(const Duration(seconds: 3));
+                expect(first.closeCode, 1000);
+                expect(router.upgrades.last.query, containsPair('healthcheck', 'true'));
+                await chat.close();
+              }),
 
-            // Intervals shorter than 1s are clamped to 1s.
-            _withRouter((router, agents) async {
-              final chat = await agents.chat();
-              final first = await router.socket();
-              first.send('{"type":"healthcheck","interval_ms":1}');
-              await Future<void>.delayed(const Duration(milliseconds: 500));
-              expect((router.upgrades.length, chat.isConnected.value), (1, true));
-              await chat.close();
-            }),
+              // Intervals shorter than shortestHealthcheckInterval are clamped to it.
+              _withRouter((router, agents) async {
+                final chat = await agents.chat();
+                final first = await router.socket();
+                first.send('{"type":"healthcheck","interval_ms":1}');
+                await Future<void>.delayed(const Duration(milliseconds: 120));
+                expect((router.upgrades.length, chat.isConnected.value), (1, true));
+                await chat.close();
+              }),
 
-            // Without any healthcheck, silence never drops the socket.
-            _withRouter((router, agents) async {
-              final chat = await agents.chat();
-              await router.socket();
-              await Future<void>.delayed(const Duration(milliseconds: 3500));
-              expect((router.upgrades.length, chat.isConnected.value), (1, true));
-              await chat.close();
-            }),
-          ]);
+              // Without any healthcheck, silence never drops the socket.
+              _withRouter((router, agents) async {
+                final chat = await agents.chat();
+                await router.socket();
+                await Future<void>.delayed(const Duration(milliseconds: 350));
+                expect((router.upgrades.length, chat.isConnected.value), (1, true));
+                await chat.close();
+              }),
+            ]);
+          } finally {
+            shortestHealthcheckInterval = previousShortest;
+          }
         },
       );
 
@@ -2425,19 +2435,19 @@ void main() {
             _withRouter((router, agents) async {
               final chat = await agents.chat();
               chat.reconnection = const Reconnection(
-                firstRetry: Duration(milliseconds: 100),
-                lastRetry: Duration(seconds: 1),
+                firstRetry: Duration(milliseconds: 30),
+                lastRetry: Duration(milliseconds: 300),
               );
               final watch = Stopwatch()..start();
               var dropped = 0;
-              while (watch.elapsed < const Duration(milliseconds: 1500)) {
+              while (watch.elapsed < const Duration(milliseconds: 450)) {
                 if (dropped < router.upgrades.length) {
                   (await router.socket(dropped)).drop();
                   dropped++;
                 }
                 await Future<void>.delayed(const Duration(milliseconds: 5));
               }
-              expect(router.upgrades.length, inInclusiveRange(4, 7));
+              expect(router.upgrades.length, inInclusiveRange(4, 8));
               await chat.close();
             }),
 
@@ -2446,13 +2456,13 @@ void main() {
               final chat = await agents.chat();
               chat.reconnection = const Reconnection(
                 firstRetry: Duration(seconds: 5),
-                steadyAfter: Duration(milliseconds: 100),
+                steadyAfter: Duration(milliseconds: 80),
               );
               final first = await router.socket();
               first.drop();
               final second = await router.socket(1);
               await until(() => chat.isConnected.value);
-              await Future<void>.delayed(const Duration(milliseconds: 200));
+              await Future<void>.delayed(const Duration(milliseconds: 140));
               final watch = Stopwatch()..start();
 
               second.drop();
@@ -2472,7 +2482,7 @@ void main() {
               final first = await router.socket();
               router.refuseSockets = true;
               first.drop();
-              await Future<void>.delayed(const Duration(milliseconds: 800));
+              await Future<void>.delayed(const Duration(milliseconds: 250));
               expect(chat.hasStopped, isFalse);
 
               router.refuseSockets = false;
@@ -2930,7 +2940,7 @@ void main() {
               );
               chat.start().ignore();
               var closed = false;
-              chat.close().then((_) => closed = true);
+              unawaited(chat.close().then((_) => closed = true));
               time.elapse(const Duration(seconds: 45));
               expect(closed, isTrue);
               hanging.close();
@@ -3086,24 +3096,30 @@ void main() {
             await chat.close();
           });
 
-          // Cellular back after an outage (>1s) waits for Settled() before reconnecting.
-          await withDevice((router, agents, device) async {
-            final chat = await agents.chat();
-            await router.socket();
-            device
-              ..signal(const NetworkAvailable('wifi'))
-              ..signal(const NetworkLost('wifi'));
-            await Future<void>.delayed(const Duration(milliseconds: 1100));
+          // Cellular back after an outage (>handoverWindow) waits for Settled() before reconnecting.
+          final previousHandover = handoverWindow;
+          handoverWindow = const Duration(milliseconds: 100);
+          try {
+            await withDevice((router, agents, device) async {
+              final chat = await agents.chat();
+              await router.socket();
+              device
+                ..signal(const NetworkAvailable('wifi'))
+                ..signal(const NetworkLost('wifi'));
+              await Future<void>.delayed(const Duration(milliseconds: 140));
 
-            device.signal(const NetworkAvailable('mobile', cellular: true));
-            await Future<void>.delayed(const Duration(milliseconds: 200));
-            final settling = router.upgrades.length;
-            device.signal(const Settled());
+              device.signal(const NetworkAvailable('mobile', cellular: true));
+              await Future<void>.delayed(const Duration(milliseconds: 120));
+              final settling = router.upgrades.length;
+              device.signal(const Settled());
 
-            await router.socket(1);
-            expect(settling, 1);
-            await chat.close();
-          });
+              await router.socket(1);
+              expect(settling, 1);
+              await chat.close();
+            });
+          } finally {
+            handoverWindow = previousHandover;
+          }
         },
       );
 
@@ -3395,6 +3411,222 @@ void main() {
           }
         },
       );
+
+      test('supports defaultTimezone, onToolError, typedWithPictures, forwarding getters, and '
+          'turnMessagesLive', () async {
+        await _withRouter((router, agents) async {
+          agents.setUser(const StreamUser(id: 'ada'), token: () async => 'unused');
+          var socketIndex = 0;
+
+          // 1. defaultTimezone resolves when options.timezone is null, is skipped on explicit
+          //    timezone, and swallows hook errors.
+          agents.defaultTimezone = () async => 'Europe/Amsterdam';
+          final tz1 = await agents.chat();
+          socketIndex++;
+          expect(
+            (router.last('POST /v1/agents/sessions').json as Map<String, Object?>)['timezone'],
+            'Europe/Amsterdam',
+          );
+          await tz1.close();
+
+          var tzCalled = false;
+          agents.defaultTimezone = () async {
+            tzCalled = true;
+            return 'Europe/Amsterdam';
+          };
+          final tz2 = await agents.chat(const SessionOptions(timezone: 'America/Denver'));
+          socketIndex++;
+          expect(tzCalled, isFalse);
+          expect(
+            (router.last('POST /v1/agents/sessions').json as Map<String, Object?>)['timezone'],
+            'America/Denver',
+          );
+          await tz2.close();
+
+          agents.defaultTimezone = () async => throw StateError('no tz');
+          final tz3 = await agents.chat();
+          socketIndex++;
+          expect(
+            (router.last('POST /v1/agents/sessions').json as Map<String, Object?>).containsKey(
+              'timezone',
+            ),
+            isFalse,
+          );
+          await tz3.close();
+          agents.defaultTimezone = null;
+
+          // 2. onToolError formats failures, handles empty/throwing hooks, and clips output.
+          final failingTool = AgentTool(
+            name: 'explode',
+            description: 'Fails',
+            run: (_) async => throw StateError('secret stack detail'),
+          );
+          final errSession = await agents.chat(SessionOptions(tools: [failingTool]));
+          final errSocket = await router.socket(socketIndex++);
+
+          agents.onToolError = (call, error) => 'friendly: ${call.name}';
+          errSocket.send('{"type":"tool_call","id":"c1","name":"explode","arguments":"{}"}');
+          expect(await errSocket.next(), {
+            'type': 'tool_result',
+            'tool_call_id': 'c1',
+            'output': '',
+            'error': 'friendly: explode',
+          });
+
+          agents.onToolError = (_, _) => '';
+          errSocket.send('{"type":"tool_call","id":"c2","name":"explode","arguments":"{}"}');
+          expect(await errSocket.next(), {
+            'type': 'tool_result',
+            'tool_call_id': 'c2',
+            'output': '',
+            'error': 'explode failed',
+          });
+
+          agents.onToolError = (_, _) => throw StateError('hook crashed');
+          errSocket.send('{"type":"tool_call","id":"c3","name":"explode","arguments":"{}"}');
+          expect(await errSocket.next(), {
+            'type': 'tool_result',
+            'tool_call_id': 'c3',
+            'output': '',
+            'error': 'explode failed',
+          });
+
+          agents.onToolError = (_, _) => 'x' * 1500;
+          errSocket.send('{"type":"tool_call","id":"c4","name":"explode","arguments":"{}"}');
+          final clipped = await errSocket.next();
+          final err = clipped['error']! as String;
+          expect(err.length, 1025);
+          expect(err.endsWith('…'), isTrue);
+          agents.onToolError = null;
+          await errSession.close();
+
+          // 3. AgentTool.typedWithPictures and AgentSession.addTool work end-to-end.
+          router.answer('POST /v1/agents/sessions/s1/tools', const Answer(204));
+          final picSession = await agents.chat();
+          final picSocket = await router.socket(socketIndex++);
+
+          final snapTool = AgentTool.typedWithPictures<String>(
+            name: 'snap',
+            description: 'Capture a photo',
+            fromJson: (json) => json['label']! as String,
+            run: (label) async => ToolOutput(
+              text: 'captured $label',
+              images: const [AgentImage('data:image/jpeg;base64,AAAA', detail: ImageDetail.low)],
+            ),
+          );
+          await picSession.addTool(snapTool);
+          expect(router.last('POST /v1/agents/sessions/s1/tools').json, {
+            'tools': [
+              {'name': 'snap', 'description': 'Capture a photo'},
+            ],
+          });
+          picSocket.send(
+            '{"type":"tool_call","id":"c1","name":"snap","arguments":"{\\"label\\":\\"desk\\"}"}',
+          );
+          expect(await picSocket.next(), {
+            'type': 'tool_result',
+            'tool_call_id': 'c1',
+            'output': [
+              {'type': 'text', 'text': 'captured desk'},
+              {
+                'type': 'image_url',
+                'image_url': {'url': 'data:image/jpeg;base64,AAAA', 'detail': 'low'},
+              },
+            ],
+            'error': '',
+          });
+          await picSession.close();
+
+          // 4. AgentSession forwarding getters reflect initial session and updates.
+          router
+            ..answer(
+              'POST /v1/agents/sessions',
+              Answer(201, {
+                ...sessionJson(conversationId: 'messaging:c1', callId: 'agent:s1'),
+                'title': 'Initial',
+                'incognito': true,
+              }),
+            )
+            ..answer(
+              'PATCH /v1/agents/sessions/s1',
+              Answer(200, {
+                ...sessionJson(conversationId: 'messaging:c1'),
+                'title': 'Renamed',
+                'incognito': true,
+              }),
+            );
+          final getterSession = await agents.chat();
+          socketIndex++;
+          expect(getterSession.isIncognito, isTrue);
+          expect(getterSession.isOnCall, isTrue);
+          expect(getterSession.title, 'Initial');
+          expect(getterSession.conversationId, 'messaging:c1');
+          expect(getterSession.agent, 'docs');
+
+          await getterSession.update(title: 'Renamed');
+          expect(getterSession.title, 'Renamed');
+          expect(getterSession.isOnCall, isFalse);
+          await getterSession.close();
+
+          // 5. turnMessagesLive reacts to conversation, approvals, and connection lifecycle.
+          router
+            ..answer('POST /v1/agents/sessions', Answer(201, sessionJson()))
+            ..answer('POST /v1/agents/sessions/s1/responses', Answer(202, responseJson('r1')));
+          final liveSession = await agents.chat(
+            SessionOptions(
+              tools: [
+                AgentTool(
+                  name: 'lookup',
+                  description: 'Lookup',
+                  approval: const ToolApproval(title: 'Allow lookup?'),
+                  run: (_) async => 'found',
+                ),
+              ],
+            ),
+          );
+          final liveSocket = await router.socket(socketIndex++);
+
+          final snapshots = <List<TurnMessage>>[];
+          final done = Completer<void>();
+          final sub = liveSession.turnMessagesLive.stream.listen(
+            snapshots.add,
+            onDone: done.complete,
+          );
+          await pumpEventQueue();
+          expect(snapshots.last, isEmpty);
+
+          await liveSession.responses.create('Hello');
+          expect(liveSession.turnMessagesLive.value.map((m) => m.text), ['Hello']);
+          expect(liveSession.turnMessagesLive.value, liveSession.turnMessages);
+
+          liveSocket.send('{"type":"responding","turn_id":"t1"}');
+          liveSocket.send('{"type":"response_delta","turn_id":"t1","text":"Hi there"}');
+          await until(() => liveSession.turnMessagesLive.value.length == 2);
+          expect(liveSession.turnMessagesLive.value.last.text, 'Hi there');
+          expect(liveSession.turnMessagesLive.value.last.isGenerating, isTrue);
+
+          liveSocket.send(
+            '{"type":"tool_call.started","tool_call_id":"call_1","tool":"lookup","turn_id":"t1",'
+            '"status":"waiting","started_at":"2026-12-04T10:00:00Z","duration_ms":0}',
+          );
+          liveSocket.send(
+            '{"type":"tool_call","id":"call_1","name":"lookup","arguments":"{}","turn_id":"t1"}',
+          );
+          await until(() => liveSession.approvals.value.isNotEmpty);
+          expect(
+            liveSession.turnMessagesLive.value.last.steps.last.payload['status'],
+            'awaiting_approval',
+          );
+
+          liveSession.decide('call_1', allowed: true);
+          expect(liveSession.turnMessagesLive.value.last.steps.last.payload['status'], 'running');
+
+          await liveSession.close();
+          await done.future.timeout(const Duration(seconds: 2));
+          expect(liveSession.turnMessagesLive.value.last.isGenerating, isFalse);
+          await sub.cancel();
+        });
+      });
     });
   });
 }

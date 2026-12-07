@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/widgets.dart';
-import 'package:stream_agents/stream_agents.dart';
+import 'package:stream_agents_ui/stream_agents_ui.dart';
 import 'package:stream_agents_voice/src/state/state.dart';
 
 /// Displays an interactive tool-approval card bound to an [AIVoiceController].

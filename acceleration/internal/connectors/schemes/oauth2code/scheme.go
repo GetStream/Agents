@@ -87,13 +87,18 @@ func (e *ManifestError) Error() string { return "oauth2code: " + e.Reason }
 // DiscoveryError is a consent that found no usable metadata at URL: the protected resource
 // metadata of an MCP endpoint (RFC 9728) or the authorization server metadata of an issuer
 // (RFC 8414). The server did not answer, answered with no document, or with one this scheme
-// cannot use. Err says which for each URL tried, and names hosts and addresses.
+// cannot use. Err says which for each URL tried, and names hosts and addresses. A log line
+// (core.LoggedError) keeps each URL in it to its scheme and host, since a custom connector's
+// endpoint can carry a token in its path (core.HostsLogged).
 type DiscoveryError struct {
 	URL string
 	Err error
 }
 
 func (e *DiscoveryError) Error() string { return e.Err.Error() }
+
+// LoggedWithHostsOnly makes a DiscoveryError a core.HostsLogged.
+func (e *DiscoveryError) LoggedWithHostsOnly() {}
 
 func (e *DiscoveryError) Unwrap() error { return e.Err }
 

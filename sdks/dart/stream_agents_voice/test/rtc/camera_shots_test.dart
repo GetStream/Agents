@@ -3,7 +3,20 @@ import 'dart:typed_data';
 
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as image;
+import 'package:stream_agents_voice/src/rtc/camera_jpeg.dart';
 import 'package:stream_agents_voice/src/rtc/camera_shots.dart';
+
+image.Image _picture(int width, int height) {
+  final picture = image.Image(width: width, height: height);
+  for (final pixel in picture) {
+    pixel
+      ..r = pixel.x % 256
+      ..g = pixel.y % 256
+      ..b = 128;
+  }
+  return picture;
+}
 
 void main() {
   group('CameraShots', () {
@@ -25,7 +38,7 @@ void main() {
         final shots = CameraShots(camera(() async => Uint8List.fromList([asking += 1])), asTaken);
         List<CameraPicture>? looked;
 
-        shots.look(asked, 3).then((pictures) => looked = pictures);
+        unawaited(shots.look(asked, 3).then((pictures) => looked = pictures));
         async.elapse(CameraShots.between - const Duration(milliseconds: 1));
         expect(asking, 1);
 
@@ -52,7 +65,7 @@ void main() {
           asTaken,
         );
 
-        shots.look(asked, 2);
+        unawaited(shots.look(asked, 2));
         async.elapse(CameraShots.between);
         expect(asking, 2);
       });
@@ -68,7 +81,7 @@ void main() {
         });
         List<CameraPicture>? looked;
 
-        shots.look(asked, 3).then((pictures) => looked = pictures);
+        unawaited(shots.look(asked, 3).then((pictures) => looked = pictures));
         async.elapse(CameraShots.between * 2);
 
         expect(asking, 3);
@@ -104,7 +117,7 @@ void main() {
           );
           List<CameraPicture>? looked;
 
-          shots.look(asked, 2).then((pictures) => looked = pictures);
+          unawaited(shots.look(asked, 2).then((pictures) => looked = pictures));
           async.elapse(const Duration(seconds: 1));
 
           expect(jpegsOf(looked!), [
@@ -124,9 +137,8 @@ void main() {
             asTaken,
           );
 
-          shots
-            ..look(asked, 1)
-            ..look(asked, 1);
+          unawaited(shots.look(asked, 1));
+          unawaited(shots.look(asked, 1));
           async.flushMicrotasks();
           expect(asking, 1);
         });
@@ -146,9 +158,9 @@ void main() {
             asTaken,
           );
 
-          shots.look(asked, 1);
+          unawaited(shots.look(asked, 1));
           track = 'back-2';
-          shots.look(asked, 1);
+          unawaited(shots.look(asked, 1));
           async.flushMicrotasks();
           expect(asking, ['back', 'back-2']);
         });
@@ -164,7 +176,7 @@ void main() {
         );
         List<CameraPicture>? looked;
 
-        shots.look(asked, 1).then((pictures) => looked = pictures);
+        unawaited(shots.look(asked, 1).then((pictures) => looked = pictures));
         async.flushMicrotasks();
         shots.stop();
         async.flushMicrotasks();
@@ -177,7 +189,7 @@ void main() {
         final shots = CameraShots(camera(() async => Uint8List.fromList([asking += 1])), asTaken);
         List<CameraPicture>? looked;
 
-        shots.look(asked, 3).then((pictures) => looked = pictures);
+        unawaited(shots.look(asked, 3).then((pictures) => looked = pictures));
         async.flushMicrotasks();
         shots.stop();
         async.flushMicrotasks();
@@ -192,7 +204,7 @@ void main() {
         final shots = CameraShots(camera(() async => Uint8List.fromList([1])), asTaken);
         List<CameraPicture>? looked;
 
-        shots.look(asked, 3).then((pictures) => looked = pictures);
+        unawaited(shots.look(asked, 3).then((pictures) => looked = pictures));
         async.elapse(const Duration(milliseconds: 600));
         shots.stop();
         async.elapse(const Duration(seconds: 1));
@@ -214,13 +226,13 @@ void main() {
         List<CameraPicture>? first;
         List<CameraPicture>? second;
 
-        shots.look(asked, 1).then((pictures) => first = pictures);
+        unawaited(shots.look(asked, 1).then((pictures) => first = pictures));
         async.flushMicrotasks();
         shots.stop();
         async.flushMicrotasks();
         expect(first, isEmpty);
 
-        shots.look(asked, 1).then((pictures) => second = pictures);
+        unawaited(shots.look(asked, 1).then((pictures) => second = pictures));
         owed.complete(Uint8List.fromList([1]));
         async.flushMicrotasks();
 
@@ -229,6 +241,27 @@ void main() {
           [1],
         ]);
       });
+    });
+  });
+
+  group('cameraJpeg', () {
+    test('resizes large PNG/JPEG frames to 1024px max side, recompresses small frames, and '
+        'rejects non-images', () async {
+      final landscape = await cameraJpeg(image.encodePng(_picture(1920, 1080)));
+      final decodedLandscape = image.JpegDecoder().decode(landscape)!;
+      expect((decodedLandscape.width, decodedLandscape.height), (1024, 576));
+
+      final portrait = await cameraJpeg(image.encodeJpg(_picture(720, 1280)));
+      final decodedPortrait = image.JpegDecoder().decode(portrait)!;
+      expect((decodedPortrait.width, decodedPortrait.height), (576, 1024));
+
+      final smallInput = image.encodeJpg(_picture(640, 480));
+      final small = await cameraJpeg(smallInput);
+      final decodedSmall = image.JpegDecoder().decode(small)!;
+      expect((decodedSmall.width, decodedSmall.height), (640, 480));
+      expect(small.length, lessThan(smallInput.length));
+
+      await expectLater(cameraJpeg(Uint8List.fromList([1, 2, 3])), throwsFormatException);
     });
   });
 }

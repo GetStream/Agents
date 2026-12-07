@@ -818,17 +818,17 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "1.0.0"
-  stream_agents:
-    dependency: "direct overridden"
-    description:
-      path: "../../../sdks/dart/stream_agents"
-      relative: true
-    source: path
-    version: "0.8.0"
   stream_agents_core:
     dependency: "direct overridden"
     description:
       path: "../../../sdks/dart/stream_agents_core"
+      relative: true
+    source: path
+    version: "0.8.0"
+  stream_agents_ui:
+    dependency: "direct overridden"
+    description:
+      path: "../../../sdks/dart/stream_agents_ui"
       relative: true
     source: path
     version: "0.8.0"

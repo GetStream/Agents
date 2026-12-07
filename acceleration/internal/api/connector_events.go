@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/routes"
@@ -29,6 +30,12 @@ const connectorEventsPath = routes.Version + routes.ConnectorEventsPath
 // lookup by account picks the customer. It names the connector too, because an app id is
 // unique only among one connector's records (connector_oauth_clients_provider_app).
 const providerAppEventsPath = routes.Version + routes.ProviderAppEventsPath
+
+// providerAppEventsURLPrefix is the URL a connector's provider apps deliver to, without the
+// app's id: the public URL, providerAppEventsPath and the connector id, ending in "/".
+func providerAppEventsURLPrefix(publicURL, connectorID string) string {
+	return strings.TrimRight(publicURL, "/") + providerAppEventsPath + connectorID + "/"
+}
 
 // maxConnectorEventBytes caps the body read before it is verified. Slack's pages name no
 // largest event (the Events API and request verification pages, opened October 6, 2026), so

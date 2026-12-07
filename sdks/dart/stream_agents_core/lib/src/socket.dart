@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:meta/meta.dart';
 import 'package:web_socket/web_socket.dart';
 
 import 'agent_event.dart';
@@ -76,18 +77,18 @@ final class SessionSocket {
       return const Stream.empty();
     }
     _heard = _clock.elapsed;
-    final events = _events = StreamController<AgentEvent>(sync: true);
+    _events = StreamController<AgentEvent>(sync: true);
     final reading = socket.events.listen(
       (event) => _read(socket, event),
       onError: (Object error) =>
           _end(SocketClosedException(_connectionLost, withoutCredentials('$error'))),
       onDone: () => _end(null),
     );
-    events
+    _events!
       ..onPause = reading.pause
       ..onResume = reading.resume
       ..onCancel = reading.cancel;
-    return events.stream;
+    return _events!.stream;
   }
 
   /// Sends one command. Throws a [SocketClosedException] when the socket is not open.
@@ -192,7 +193,9 @@ final class SessionSocket {
     if (intervalMs is! num || intervalMs.isNaN || intervalMs <= 0) {
       return;
     }
-    final ms = intervalMs.clamp(_shortest.inMilliseconds, _longest.inMilliseconds).toInt();
+    final ms = intervalMs
+        .clamp(shortestHealthcheckInterval.inMilliseconds, _longest.inMilliseconds)
+        .toInt();
     _interval = Duration(milliseconds: ms);
     if (_watchdog == null) {
       _watch();
@@ -242,8 +245,11 @@ const _largestFrame = 16 * 1024 * 1024;
 /// How many healthcheck intervals with nothing read make the connection lost.
 const _healthchecksMissed = 3;
 
-/// The shortest and longest healthcheck interval taken from the router.
-const _shortest = Duration(seconds: 1);
+/// The shortest healthcheck interval taken from the router.
+@visibleForTesting
+Duration shortestHealthcheckInterval = const Duration(seconds: 1);
+
+/// The longest healthcheck interval taken from the router.
 const _longest = Duration(minutes: 5);
 
 /// What a connection lost with no close frame reads as.
@@ -253,6 +259,7 @@ const _connectionLost = 1006;
 /// [TransportException.cause] that tells a refusal apart, which a token that expired is the
 /// likeliest reason for. A browser says no more than that the socket failed, so there it is
 /// also the cause of a router that could not be reached. Not exported.
+@immutable
 final class RefusedUpgrade {
   /// Creates a refused-upgrade error carrying the sanitized [message].
   const RefusedUpgrade(this.message);

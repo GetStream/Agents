@@ -10,6 +10,7 @@ import 'backend.dart';
 import 'command.dart';
 import 'conversation.dart';
 import 'device_watch.dart';
+import 'equality.dart';
 import 'errors.dart';
 import 'live_value.dart';
 import 'models.dart';
@@ -35,6 +36,7 @@ typedef CameraHandler = Future<List<CameraPicture>> Function(DateTime at, int li
 /// How long a dropped socket's waits between attempts to open it again are, and how long a
 /// socket must stay open, or a question be waited on, to count.
 @internal
+@immutable
 final class Reconnection {
   const Reconnection({
     this.firstRetry = const Duration(seconds: 1),
@@ -652,7 +654,7 @@ final class AgentSession {
     _watched();
     final subscriber = _Subscriber(kind: kind);
     if (_stopped.isCompleted) {
-      subscriber.controller.close();
+      subscriber.close();
       return subscriber.controller.stream;
     }
     _subscribers.add(subscriber);
@@ -954,7 +956,7 @@ final class AgentSession {
         // meanwhile may have lost it.
         told = await _stopped.future
             .then((_) => _hungUp)
-            .timeout(_routerHangsUp, onTimeout: () => false);
+            .timeout(routerHangsUpTimeout, onTimeout: () => false);
       } on SocketClosedException {
         // Gone before the frame left, so only a request reaches the router.
       }
@@ -1144,9 +1146,8 @@ final class AgentSession {
       }
       if (subscriber.kind == null && subscriber.pending >= _bufferedEvents) {
         _subscribers.remove(subscriber);
-        subscriber.controller
-          ..addError(const FellBehindException(_bufferedEvents))
-          ..close();
+        subscriber.controller.addError(const FellBehindException(_bufferedEvents));
+        subscriber.close();
         continue;
       }
       subscriber.pending++;
@@ -1358,7 +1359,7 @@ final class AgentSession {
     _isConnected.value = false;
     _conversation.value = _conversation.value.withState(ConversationState.ended);
     for (final subscriber in _subscribers) {
-      subscriber.controller.close();
+      subscriber.close();
     }
     _subscribers.clear();
     _approvals.value = const [];
@@ -1407,7 +1408,8 @@ typedef _Awaiting = ({String requestId, DateTime at, AskAgain? again});
 const _cameraTool = 'get_video_frames';
 
 /// How long [AgentSession.close] waits for the router to hang up after asking it to stop.
-const _routerHangsUp = Duration(seconds: 5);
+@visibleForTesting
+Duration routerHangsUpTimeout = const Duration(seconds: 5);
 
 /// How long [AgentSession.close] waits for an opening under way: as long as a socket has to
 /// open.
@@ -1429,6 +1431,7 @@ const _nothingRecent =
 /// step on the reply, and the request and turn the reply was written for (its
 /// `support_runtime`), for [AgentSession.decideShown] to answer a call this session's socket
 /// was never asked.
+@immutable
 final class ShownToolCall {
   /// Creates a reference to a tool call shown awaiting approval in a channel message.
   const ShownToolCall({
@@ -1466,39 +1469,14 @@ final class ShownToolCall {
   /// The turn the call is part of, `support_runtime.turn_id`. Empty when the reply has none.
   final String turnId;
 
-  /// Returns a copy of this shown tool call with the given fields replaced.
-  ShownToolCall copyWith({
-    String? id,
-    String? name,
-    String? arguments,
-    String? writtenBy,
-    String? targetUserId,
-    String? requestId,
-    String? turnId,
-  }) => ShownToolCall(
-    id: id ?? this.id,
-    name: name ?? this.name,
-    arguments: arguments ?? this.arguments,
-    writtenBy: writtenBy ?? this.writtenBy,
-    targetUserId: targetUserId ?? this.targetUserId,
-    requestId: requestId ?? this.requestId,
-    turnId: turnId ?? this.turnId,
-  );
+  List<Object?> get _props => [id, name, arguments, writtenBy, targetUserId, requestId, turnId];
 
   @override
   bool operator ==(Object other) =>
-      identical(other, this) ||
-      other is ShownToolCall &&
-          other.id == id &&
-          other.name == name &&
-          other.arguments == arguments &&
-          other.writtenBy == writtenBy &&
-          other.targetUserId == targetUserId &&
-          other.requestId == requestId &&
-          other.turnId == turnId;
+      identical(this, other) || (other is ShownToolCall && deepEquals(_props, other._props));
 
   @override
-  int get hashCode => Object.hash(id, name, arguments, writtenBy, targetUserId, requestId, turnId);
+  int get hashCode => deepHash(_props);
 
   @override
   String toString() =>
@@ -1507,6 +1485,7 @@ final class ShownToolCall {
 }
 
 /// A call of one of your tools, waiting for the person to allow it.
+@immutable
 final class ToolApprovalRequest {
   ToolApprovalRequest._(this.call, this.approval, this._tool);
 
@@ -1539,4 +1518,6 @@ final class _Subscriber {
   final AgentEventKind? kind;
   final controller = StreamController<AgentEvent>();
   int pending = 0;
+
+  void close() => unawaited(controller.close());
 }

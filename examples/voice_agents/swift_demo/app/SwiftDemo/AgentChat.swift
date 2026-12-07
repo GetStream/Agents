@@ -2,7 +2,7 @@ import Combine
 import Observation
 import StreamChat
 import StreamChatAI
-import StreamAgents
+import StreamAgentsCore
 
 /// A written conversation as Stream's AI components want it: the channel it is kept in, the
 /// whole of each reply's thinking, and what the agent is doing before it writes.
@@ -238,7 +238,7 @@ extension ChatMessage {
 }
 
 /// A message of the conversation as Stream's AI components show it.
-struct AgentMessage: AIMessage {
+struct AgentMessage: StreamChatAI.AIMessage {
     let message: ChatMessage
     let parts: [AIMessagePart]
     private let reasoning: LiveReasoning

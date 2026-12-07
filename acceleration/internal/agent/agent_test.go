@@ -2521,6 +2521,46 @@ func (s *AgentSuite) TestAReplyIsSpokenSentenceBySentence() {
 	s.Len(ids, 1, "one turn is one utterance for a streaming voice")
 }
 
+func (s *AgentSuite) TestStreamingDeltasPreserveWordSeparationAcrossSentences() {
+	s.join(true)
+	s.model.reply = []string{"Hello there. ", "How are you? ", "Glad to help."}
+	participant := stt.Participant{ID: "alice"}
+	s.speak(participant)
+
+	s.says(participant, "hello")
+
+	s.eventually(func() bool { return countOf[Responded](s.reported()) == 1 }, "the reply never finished")
+
+	spoken := s.voice.spoken()
+	s.Require().Len(spoken, 4)
+	s.Equal("Hello there.", spoken[0].Text)
+	s.Equal(" How are you?", spoken[1].Text)
+	s.Equal(" Glad to help.", spoken[2].Text)
+	s.Empty(spoken[3].Text)
+	s.True(spoken[3].Final)
+	s.Equal("Hello there. How are you? Glad to help.", said(spoken),
+		"streaming providers that concatenate deltas verbatim must not lose spaces between sentences")
+}
+
+func (s *AgentSuite) TestStreamingDeltasPreserveNewlineSeparationWithoutFabricatingSpacesForCJK() {
+	s.join(true)
+	participant := stt.Participant{ID: "alice"}
+	s.speak(participant)
+
+	s.model.reply = []string{"First line here.\n", "Second line follows."}
+	s.says(participant, "english newline")
+	s.eventually(func() bool { return countOf[Responded](s.reported()) == 1 }, "first reply never finished")
+	s.Equal("First line here. Second line follows.", said(s.voice.spoken()),
+		"newline-delimited sentences must preserve word separation")
+
+	before := len(s.voice.spoken())
+	s.model.reply = []string{"你好世界，今天天气真好。明天见！"}
+	s.says(participant, "cjk")
+	s.eventually(func() bool { return countOf[Responded](s.reported()) == 2 }, "cjk reply never finished")
+	s.Equal("你好世界，今天天气真好。明天见！", said(s.voice.spoken()[before:]),
+		"CJK sentences with no original spaces must not get fabricated ASCII spaces")
+}
+
 func (s *AgentSuite) TestAStreamingVoiceReceivesADecimalAsOneTextRequest() {
 	s.join(true)
 	s.model.reply = []string{"That comes to 12.", "63."}

@@ -7,13 +7,15 @@ import 'package:yaml/yaml.dart';
 final _repo = Directory('../../..');
 
 final _schemas =
-    (loadYaml(File('${_repo.path}/acceleration/api/openapi.yaml').readAsStringSync())
-            as YamlMap)['components']['schemas']
+    ((loadYaml(File('${_repo.path}/acceleration/api/openapi.yaml').readAsStringSync())
+                as YamlMap)['components']
+            as YamlMap)['schemas']
         as YamlMap;
 
 /// The values the spec documents for a field, following a reference to a named enum.
 Set<String> _documented(String schema, String field) {
-  var property = (_schemas[schema]['properties'] as YamlMap)[field] as YamlMap;
+  final schemaMap = _schemas[schema] as YamlMap;
+  var property = (schemaMap['properties'] as YamlMap)[field] as YamlMap;
   if (property[r'$ref'] case final String ref) {
     property = _schemas[ref.split('/').last] as YamlMap;
   }

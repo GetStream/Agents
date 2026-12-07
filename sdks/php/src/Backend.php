@@ -117,7 +117,9 @@ final readonly class Backend
             ?? (self::flag(self::env(self::AUTHENTICATE_ENV)) || self::hosted($this->url));
 
         if ($this->authenticate && $this->apiKey === '') {
-            throw new ConfigurationException('a router behind the proxy is reached with a credential; pass apiKey, or ' . self::API_KEY_ENV);
+            throw new ConfigurationException($apiKey === null && $customerId !== null && self::env(self::API_KEY_ENV) !== null
+                ? self::API_KEY_ENV . ' is not read when customerId is passed: pass apiKey'
+                : self::API_KEY_ENV . ' is not set: pass apiKey or set the ' . self::API_KEY_ENV . ' environment variable');
         }
     }
 
@@ -248,7 +250,8 @@ final readonly class Backend
             return self::unsigned([...$this->userClaims(), 'app_id' => $this->customerId, ...$this->categoryClaims()]);
         }
         if ($this->apiSecret === '' && $this->token === '') {
-            throw new ConfigurationException('apiKey needs the secret it belongs to, or a token minted with it');
+            throw new ConfigurationException(self::API_SECRET_ENV . ' is not set: pass apiSecret or set the '
+                . self::API_SECRET_ENV . ' environment variable, or pass a token minted with apiKey');
         }
         if ($this->token !== '') {
             return $this->token;

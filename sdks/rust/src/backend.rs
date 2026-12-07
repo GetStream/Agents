@@ -261,9 +261,16 @@ impl Backend {
             .unwrap_or_else(|| flag(env(AUTHENTICATE_ENV)) || hosted(&url));
 
         if authenticate && api_key.is_empty() {
-            return Err(Error::configuration(format!(
-                "a router behind the proxy is reached with a credential; pass api_key or set {API_KEY_ENV}"
-            )));
+            let unread = options.api_key.is_none() && options.customer_id.is_some();
+            return Err(Error::configuration(
+                if unread && env(API_KEY_ENV).is_some() {
+                    format!("{API_KEY_ENV} is not read when customer_id is passed: pass api_key")
+                } else {
+                    format!(
+                        "{API_KEY_ENV} is not set: pass api_key or set the {API_KEY_ENV} environment variable"
+                    )
+                },
+            ));
         }
         if api_key.is_empty() && customer_id.is_empty() {
             return Err(Error::configuration(format!(
@@ -272,9 +279,10 @@ impl Backend {
             )));
         }
         if !api_key.is_empty() && api_secret.is_empty() && token.is_empty() {
-            return Err(Error::configuration(
-                "api_key needs the secret it belongs to, or a token minted with it",
-            ));
+            return Err(Error::configuration(format!(
+                "{API_SECRET_ENV} is not set: pass api_secret or set the {API_SECRET_ENV} environment \
+                 variable, or pass a token minted with api_key"
+            )));
         }
         let team = options.team.clone().filter(|team| !team.is_empty());
         let usage_categories = checked_categories(team.as_deref(), &options.usage_categories)?;

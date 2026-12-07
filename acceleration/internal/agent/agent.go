@@ -4171,7 +4171,7 @@ func (a *Agent) say(turnID, delta string) {
 	}
 
 	for _, sentence := range a.sentencesOf(performs, speech) {
-		if err := a.speakSentence(turnID, sentence.text, a.inMessage(performs, sentence)); err != nil {
+		if err := a.speakSentenceSpaced(turnID, sentence.text, sentence.spaced, a.inMessage(performs, sentence)); err != nil {
 			a.fail(err, "tts")
 		}
 	}
@@ -4231,13 +4231,13 @@ func (a *Agent) finish(response llm.Response) {
 		}
 	} else {
 		for _, sentence := range a.sentencesOf(performs, tail) {
-			if err := a.speakSentence(response.ID, sentence.text, a.inMessage(performs, sentence)); err != nil {
+			if err := a.speakSentenceSpaced(response.ID, sentence.text, sentence.spaced, a.inMessage(performs, sentence)); err != nil {
 				a.fail(err, "tts")
 			}
 		}
 		// Whatever did not end in punctuation is still worth saying.
 		if remainder := a.chunk.Flush(); remainder.text != "" {
-			if err := a.speakSentence(response.ID, remainder.text, a.inMessage(performs, remainder)); err != nil {
+			if err := a.speakSentenceSpaced(response.ID, remainder.text, remainder.spaced, a.inMessage(performs, remainder)); err != nil {
 				a.fail(err, "tts")
 			}
 		}
@@ -5007,6 +5007,10 @@ func (a *Agent) delegating() bool {
 // turn to a single billed synthesis. A provider that cannot take deltas gets each sentence
 // as its own final request instead.
 func (a *Agent) speakSentence(turnID, text string, message MessageSpan) error {
+	return a.speakSentenceSpaced(turnID, text, false, message)
+}
+
+func (a *Agent) speakSentenceSpaced(turnID, text string, spaced bool, message MessageSpan) error {
 	voice := a.voice()
 	if voice == nil {
 		return errors.New("agent: not joined")
@@ -5040,6 +5044,11 @@ func (a *Agent) speakSentence(turnID, text string, message MessageSpan) error {
 	if opens {
 		a.openTurn = turnID
 		a.begin()
+	} else if spaced {
+		// chunker trims whitespace from every sentence it cuts, so restore a separating
+		// space only where the original text had whitespace (avoiding spaces inside CJK
+		// or before closing punctuation).
+		text = " " + text
 	}
 	if err := a.sendSentence(voice, turnID, tts.Request{ID: turnID, Text: text}, message, opens); err != nil {
 		a.mu.Lock()

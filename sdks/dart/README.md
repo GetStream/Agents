@@ -8,36 +8,36 @@ A three-package Dart pub workspace for connecting Dart and Flutter applications 
 | Package | Runtime | Dependencies | Purpose |
 | --- | --- | --- | --- |
 | [`stream_agents_core`](stream_agents_core) | Pure Dart (CLI, server, web, isolates, tests) | `http`, `web_socket`, `meta` | Generated client wrapper, resumable session WebSocket, `Conversation` / `LiveValue` state, client tools, guests, sessions, and search router. Zero Flutter or connectivity imports (enforced by `test/pure_dart_test.dart`). |
-| [`stream_agents`](stream_agents) | Flutter text/chat (iOS, Android, web, desktop) | `stream_agents_core`, `stream_chat`, `flutter_markdown_plus`, `markdown`, `connectivity_plus`, `image`, `url_launcher` | Re-exports `stream_agents_core` and adds Flutter lifecycle/connectivity signals, direct Stream Chat sync, chat/history state controllers, and self-contained Material 3 `AI*` chat UI widgets. **Zero WebRTC, `stream_chat_flutter_ai`, or `stream_core_flutter` dependencies** (enforced by `test/area_boundaries_test.dart`). |
-| [`stream_agents_voice`](stream_agents_voice) | Flutter voice & camera (iOS, Android, web, desktop) | `stream_agents`, `stream_agents_core`, `stream_video_flutter`, `image` | Re-exports `stream_agents` and adds Stream Video WebRTC calls (`VoiceSession`), `AIVoiceController`, `session.voice` handoff, GLSL voice shaders (`AIVoiceGlowView`, `AIVoiceWaveView`), camera vision, captions, and drop-in/headless `AI*` voice UI widgets. |
+| [`stream_agents_ui`](stream_agents_ui) | Flutter text/chat (iOS, Android, web, desktop) | `stream_agents_core`, `stream_chat`, `flutter_markdown_plus`, `markdown`, `connectivity_plus`, `image`, `url_launcher` | Re-exports `stream_agents_core` and adds Flutter lifecycle/connectivity signals, direct Stream Chat sync, chat/history state controllers, and self-contained Material 3 `AI*` chat UI widgets. **Zero WebRTC, voice UI, `stream_chat_flutter_ai`, or `stream_core_flutter` dependencies** (enforced by `test/area_boundaries_test.dart`). |
+| [`stream_agents_voice`](stream_agents_voice) | Flutter voice & camera (iOS, Android, web, desktop) | `stream_agents_ui`, `stream_agents_core`, `stream_video_flutter`, `image` | Re-exports `stream_agents_ui` and adds Stream Video WebRTC calls (`VoiceSession`), `AIVoiceController`, `session.voice` handoff, GLSL voice shaders (`AIVoiceGlowView`, `AIVoiceWaveView`), camera vision, captions, `AIVoiceTheme`, and drop-in/headless `AI*` voice UI widgets. |
 
-Inside `stream_agents` and `stream_agents_voice`, internal areas are strictly separated under
+Inside `stream_agents_ui` and `stream_agents_voice`, internal areas are strictly separated under
 `lib/src/<area>/` and checked by `test/area_boundaries_test.dart`:
 
 | Package & Area | Role |
 | --- | --- |
-| `stream_agents` / `chat` | Direct Stream Chat channel sync (`session.chat()`), `AIMessage`, `AIMessagePart`, `AISource`, `AIUIDocument`, `ComposerAttachment`, `ChatOption`, `LiveReasoning`, and `LiveUI` |
-| `stream_agents` / `flutter` | Flutter app-lifecycle + connectivity reconnection (`StreamAgentsFlutter.ensureInitialized()`) and `FileGuestStore` |
-| `stream_agents` / `state` | Unified Flutter state holders (`AISessionController`, `AIConversationListController`, `ChatComposerController`) and `LiveValueBuilder` / `.toValueListenable()` |
-| `stream_agents` / `ui` | Self-contained Material 3 chat UI: `AIChatView`, `AIConversationView`, `ChatComposer`, `AISessionBuilder`, `AIMarkdownBody`, `CodeBlockView`, `AIMathView`, `StreamingMessageView`, `StreamingReasoningView`, `AIToolApprovalCard`, `AIToolAuthorizationCard`, `AIToolCallsPanel`, `AIStarterGrid`, `AISuggestionsView`, `AISourcesRow`, `AIAudioNoteBubble`, `AIErrorView`, `AIOfflineBanner`, and `StreamAgentsTheme` / `AITheme` / `AIVoiceTheme` |
+| `stream_agents_ui` / `chat` | Direct Stream Chat channel sync (`session.chat()`), `AIMessage`, `AIMessagePart`, `AISource`, `AIUIDocument`, `ComposerAttachment`, `ChatOption`, `LiveReasoning`, and `LiveUI` |
+| `stream_agents_ui` / `flutter` | Flutter app-lifecycle + connectivity reconnection (`StreamAgentsFlutter.ensureInitialized()`) and `FileGuestStore` |
+| `stream_agents_ui` / `state` | Unified Flutter state holders (`AISessionController`, `AIConversationListController`, `ChatComposerController`) and `LiveValueBuilder` / `.toValueListenable()` |
+| `stream_agents_ui` / `ui` | Self-contained Material 3 chat UI: `AIChatView`, `AIConversationView`, `ChatComposer`, `AISessionBuilder`, `AIMarkdownBody`, `CodeBlockView`, `AIMathView`, `StreamingMessageView`, `StreamingReasoningView`, `AIToolApprovalCard`, `AIToolAuthorizationCard`, `AIToolCallsPanel`, `AIStarterGrid`, `AISuggestionsView`, `AISourcesRow`, `AIAudioNoteBubble`, `AIErrorView`, `AIOfflineBanner`, and `StreamAgentsTheme` / `AITheme` |
 | `stream_agents_voice` / `rtc` | Stream Video call lifecycle (`VoiceSession`), camera capture, smoothed speaker detection, `AIVoiceAgentState`, `VoicePresence`, and paced `VoiceCaptionTracker` |
 | `stream_agents_voice` / `state` | Unified voice state holder (`AIVoiceController`) and `session.voice` (`AISessionVoice`) handoff |
-| `stream_agents_voice` / `ui` | Drop-in voice screen (`AIVoiceView`), GLSL visualizers (`AIVoiceGlowView`, `AIVoiceWaveView`), headless builder (`AIVoiceBuilder`), and building blocks (`AIVoiceIndicator`, `AIVoiceControls`, `AICameraPreview`, `AICaptionView`, `AIVoiceApprovalBanner`) |
+| `stream_agents_voice` / `ui` | Drop-in voice screen (`AIVoiceView`), GLSL visualizers (`AIVoiceGlowView`, `AIVoiceWaveView`), headless builder (`AIVoiceBuilder`), voice theming (`AIVoiceTheme`, `StreamAgentsVoiceThemeData`), and building blocks (`AIVoiceIndicator`, `AIVoiceControls`, `AICameraPreview`, `AICaptionView`, `AIVoiceApprovalBanner`) |
 
 ## Getting Started
 
 - **Flutter apps (chat + voice UI in ~15 lines):** see [`stream_agents_voice/README.md`](stream_agents_voice/README.md).
-- **Flutter text-only apps (zero WebRTC binaries):** see [`stream_agents/README.md`](stream_agents/README.md).
+- **Flutter text-only apps (zero WebRTC binaries):** see [`stream_agents_ui/README.md`](stream_agents_ui/README.md).
 - **Pure-Dart apps (CLI, server, headless):** see [`stream_agents_core/README.md`](stream_agents_core/README.md).
 
 ```yaml
-# Flutter apps with voice + chat (re-exports stream_agents)
+# Flutter apps with voice + chat (re-exports stream_agents_ui)
 dependencies:
   stream_agents_voice: ^0.8.0
 
 # Flutter text-only apps (zero WebRTC / Stream Video)
 dependencies:
-  stream_agents: ^0.8.0
+  stream_agents_ui: ^0.8.0
 
 # Pure-Dart apps (no Flutter)
 dependencies:
@@ -129,7 +129,7 @@ flutter pub get
 (cd stream_agents_core && dart analyze && dart run tool/generate.dart --check && dart test)
 
 # Flutter text/chat package (zero WebRTC): static analysis and full widget/unit/boundary tests
-(cd stream_agents && flutter analyze && flutter test)
+(cd stream_agents_ui && flutter analyze && flutter test)
 
 # Flutter voice package (Stream Video / WebRTC): static analysis and full widget/unit/boundary tests
 (cd stream_agents_voice && flutter analyze && flutter test)

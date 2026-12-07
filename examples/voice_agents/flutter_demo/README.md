@@ -30,7 +30,7 @@ The iOS simulator reaches your Mac's localhost, and the Android emulator reaches
 `--dart-define=BACKEND_URL=...` with your Mac's address on the network, for example
 `http://192.168.1.20:8080` and `http://192.168.1.20:8099`.
 
-The app depends on `sdks/dart/stream_agents_voice` (and `stream_agents`) by path, so a change to
+The app depends on `sdks/dart/stream_agents_voice` (and `stream_agents_ui`) by path, so a change to
 the SDK shows up in the app immediately without publishing it — with zero external AI or core UI
 package dependencies.
 
@@ -42,7 +42,7 @@ backend's to choose, and the router refuses a device that names one.
 - **Chat** is a text session: no call is joined, nothing is transcribed or spoken, and the
   replies still come through the same model with the same instructions, skills and knowledge a
   call would have had. The session is kept in a Stream Chat channel, which the router writes and
-  the app shows with `stream_agents`'s self-contained Material 3 UI (`AIChatView`):
+  the app shows with `stream_agents_ui`'s self-contained Material 3 UI (`AIChatView`):
   - `AIConversationView` lays the conversation out in turns. The reply streams in below the
     question without moving it, and `AIReplyActionsView` copies, shares, and rates each finished
     reply.

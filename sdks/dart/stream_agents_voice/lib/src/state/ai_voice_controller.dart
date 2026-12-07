@@ -1,11 +1,11 @@
-// Sibling Flutter package bridging internal hooks in stream_agents and stream_agents_core.
+// Sibling Flutter package bridging internal hooks in stream_agents_ui and stream_agents_core.
 // ignore_for_file: invalid_use_of_internal_member
 
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
-import 'package:stream_agents/internal.dart';
-import 'package:stream_agents/stream_agents.dart';
+import 'package:stream_agents_ui/internal.dart';
+import 'package:stream_agents_ui/stream_agents_ui.dart';
 import 'package:stream_agents_voice/src/rtc/rtc.dart';
 import 'package:stream_video_flutter/stream_video_flutter.dart' as video;
 

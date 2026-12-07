@@ -1,9 +1,9 @@
 import Combine
-import StreamChatAI
 import StreamVideo
 import StreamWebRTC
 import SwiftUI
-import StreamAgents
+import StreamAgentsCore
+import StreamAgentsUI
 import StreamAgentsVoice
 
 /// A spoken conversation, with the agent shown as Stream's voice glow and what is said captioned
@@ -200,7 +200,7 @@ private struct AgentPresence: View {
         }
     }
 
-    private var state: AIVoiceAgentState {
+    private var state: CallConnectionState {
         guard let voice else { return isStarting ? .connecting : .idle }
         guard voice.call != nil else { return .connecting }
         switch heard?.speaker {
@@ -262,24 +262,29 @@ private struct ApprovalCard: View {
     let request: ToolApprovalRequest
     let session: AgentSession
 
-    @State private var state = AIToolApprovalState()
+    @State private var isSending = false
+    @State private var failed = false
 
     var body: some View {
         AIToolApprovalCard(
-            approval: AIToolApproval(
+            approval: ToolApproval(
+                id: request.id,
                 title: request.approval.title,
-                message: request.approval.message,
+                message: request.approval.message ?? "",
                 reason: request.reason.isEmpty ? nil : request.reason,
-                allowTitle: request.approval.allowTitle,
-                declineTitle: request.approval.declineTitle),
-            state: state
+                allowTitle: request.approval.allowTitle ?? "Allow",
+                declineTitle: request.approval.declineTitle ?? "Decline",
+                isSending: isSending,
+                failed: failed)
         ) { allowed in
-            state = AIToolApprovalState(isSending: true)
+            isSending = true
+            failed = false
             Task {
                 do {
                     try await session.decide(request.id, allowed: allowed)
                 } catch {
-                    state = AIToolApprovalState(failed: true)
+                    isSending = false
+                    failed = true
                 }
             }
         }
@@ -303,7 +308,7 @@ enum VoiceStyle: CaseIterable, Identifiable {
 /// The agent drawn in `style`.
 private struct VoiceStyleView: View {
     let style: VoiceStyle
-    let state: AIVoiceAgentState
+    let state: CallConnectionState
     var colors: [Color]?
     var audioLevel: Double?
 

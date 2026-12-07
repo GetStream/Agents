@@ -289,6 +289,51 @@ describe("Backend", () => {
     }
   });
 
+  it("names the variable that is missing when the hosted router has no key to be reached with", () => {
+    delete process.env["STREAM_API_KEY"];
+
+    assert.throws(() => new Backend(), {
+      name: "ConfigurationError",
+      message: "STREAM_API_KEY is not set: pass apiKey or set the STREAM_API_KEY environment variable",
+    });
+  });
+
+  it("says a key in the environment is not read beside a customer id, rather than that it is not set", () => {
+    process.env["STREAM_API_KEY"] = "vak_live_ambient";
+    try {
+      assert.throws(() => new Backend({ customerId: "acme" }), {
+        name: "ConfigurationError",
+        message: "STREAM_API_KEY is not read when appId or customerId is passed: pass apiKey",
+      });
+    } finally {
+      delete process.env["STREAM_API_KEY"];
+    }
+  });
+
+  it("names the secret when a key arrives without it", async () => {
+    delete process.env["STREAM_API_SECRET"];
+    const backend = new Backend({ apiKey: "vak_live_x" });
+
+    await assert.rejects(() => backend.headers(), {
+      name: "ConfigurationError",
+      message:
+        "STREAM_API_SECRET is not set: pass apiSecret or set the STREAM_API_SECRET environment variable, " +
+        "or pass a token minted with apiKey, or call setUser",
+    });
+  });
+
+  it("asks a page for a token rather than the secret when a key arrives alone", async () => {
+    delete process.env["STREAM_API_SECRET"];
+    const backend = new Backend({ apiKey: "vak_live_x" });
+
+    await inABrowser(() =>
+      assert.rejects(() => backend.headers(), {
+        name: "ConfigurationError",
+        message: "there is no token for apiKey: call setUser, or pass a token minted with apiKey",
+      }),
+    );
+  });
+
   it("refuses a URL and a region together", () => {
     assert.throws(
       () => new Backend({ url: "https://acceleration.example.com", region: "us-east4", customerId: "acme" }),

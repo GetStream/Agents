@@ -1,5 +1,5 @@
 import 'package:flutter/widgets.dart';
-import 'package:stream_agents/stream_agents.dart';
+import 'package:stream_agents_ui/stream_agents_ui.dart';
 import 'package:stream_agents_voice/src/rtc/rtc.dart';
 import 'package:stream_agents_voice/src/state/state.dart';
 import 'package:stream_video_flutter/stream_video_flutter.dart' as video;

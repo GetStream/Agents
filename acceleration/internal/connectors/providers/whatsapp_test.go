@@ -144,8 +144,9 @@ func (s *WhatsAppSuite) tap(button any) []byte {
 // this rule without kind media and without media_lookup.
 func (s *WhatsAppSuite) TestABuildWithoutKindMediaReadsRevision3AsRevision2() {
 	// Revision 5 added the button kind, the last also entry; without it the channel block is
-	// revision 3's. Revision 6 changed no channel rule.
-	s.Require().Equal(6, s.manifest.Revision)
+	// revision 3's. Revision 6 changed no channel rule, and revision 7 changes only what the
+	// catalog shows.
+	s.Require().Equal(7, s.manifest.Revision)
 	older := *s.manifest.Channel
 	last := older.Messages.Also[len(older.Messages.Also)-1]
 	s.Require().Equal(map[string]string{"$.entry[*].changes[*].value.messages[*].type": "button"}, last.Match)
@@ -246,11 +247,11 @@ func (s *WhatsAppSuite) TestTheEventsURLAnswersMetasHandshake() {
 	s.Equal(core.SecretProviderApp, s.manifest.Channel.Verifier.Secret)
 }
 
-// Revision 5 takes the WhatsApp Business Account's id beside the number, or no id at all. The
-// account id stays the number either way, so the bridge finds the same connection for an
-// event to that number. Revision 6 keeps both inputs as they were.
+// Revision 5 and every later one take the WhatsApp Business Account's id beside the number, or
+// no id at all. The account id stays the number either way, so the bridge finds the same
+// connection for an event to that number.
 func (s *WhatsAppSuite) TestRevision5TakesAWABAIDOrNone() {
-	s.Equal(6, s.manifest.Revision)
+	s.GreaterOrEqual(s.manifest.Revision, 5)
 
 	without, err := s.manifest.Resolve("bearer", map[string]string{"phone_number_id": "200000000000001"}, nil)
 	s.Require().NoError(err)
@@ -274,4 +275,72 @@ func (s *WhatsAppSuite) TestAWABAIDThatIsNotDigitsIsRefused() {
 		_, err := s.manifest.Resolve("bearer", map[string]string{"phone_number_id": "200000000000001", "waba_id": value}, nil)
 		s.ErrorContains(err, `input "waba_id"`, value)
 	}
+}
+
+// Revision 7 is revision 6 as main shipped it (internal/store/testdata/whatsapp-revision-6.yaml)
+// with only the text a form shows added: a label and a description for each input, the provider
+// app's labels and descriptions, and the setup steps. Defects caught: a revision-6 field lost in
+// the merge (waba_id's optional, the button kind, its requires, the credential check), or a
+// change a connection reads.
+func (s *WhatsAppSuite) TestRevision7IsRevision6WithTheFormText() {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "store", "testdata", "whatsapp-revision-6.yaml"))
+	s.Require().NoError(err)
+	six, err := core.ParseManifest(raw)
+	s.Require().NoError(err)
+	s.Require().Equal(6, six.Revision)
+	s.Require().Equal(7, s.manifest.Revision)
+
+	for _, input := range s.manifest.Inputs {
+		s.NotEmpty(input.Label, input.Name)
+		s.NotEmpty(input.Description, input.Name)
+	}
+	s.NotEmpty(s.manifest.ProviderApp.IDLabel)
+	s.NotEmpty(s.manifest.ProviderApp.IDDescription)
+	s.NotEmpty(s.manifest.ProviderApp.SecretLabel)
+	s.NotEmpty(s.manifest.ProviderApp.SecretDescription)
+	s.Len(s.manifest.Setup.Steps, 6)
+	s.True(s.manifest.ReadsAsConnection(six))
+
+	withoutText := s.manifest
+	withoutText.Revision, withoutText.Setup, withoutText.ProviderApp = six.Revision, six.Setup, six.ProviderApp
+	withoutText.Inputs = nil
+	for _, input := range s.manifest.Inputs {
+		input.Label, input.Description = "", ""
+		withoutText.Inputs = append(withoutText.Inputs, input)
+	}
+	s.Equal(six, withoutText)
+}
+
+// A customer reads each setup step beside Meta's App Dashboard and the router's dashboard, so a
+// step names the field it means by the label the dashboard shows, and points at no "here", "this
+// form" or "them" the reader must guess. Defects caught: step 1 or 2 not naming the provider app
+// fields (the labels the manifest itself gives, and the dashboard's Callback URL and Verify
+// token), step 6 not saying the connection is the app's, and a vague pointer coming back.
+func (s *WhatsAppSuite) TestTheSetupStepsNameTheFieldsTheyMean() {
+	steps := s.manifest.Setup.Steps
+	s.Require().Len(steps, 6)
+	s.Contains(steps[0].Description, s.manifest.ProviderApp.IDLabel)
+	s.Contains(steps[0].Description, s.manifest.ProviderApp.SecretLabel)
+	s.Contains(steps[0].Description, "Provider app")
+	s.Contains(steps[1].Description, "Callback URL")
+	s.Contains(steps[1].Description, "Verify token")
+	s.Contains(steps[0].Description, "Add provider app")
+	s.Contains(steps[0].Description, "Keep the dialog open")
+	s.Contains(steps[1].Description, "Add provider app")
+	s.Contains(steps[1].Description, "Verify token fields")
+	s.Contains(steps[1].Description, "The Verify token is the App ID")
+	s.Contains(steps[1].Description, "In the same dialog")
+	s.Contains(steps[1].Description, "once you have entered the App ID")
+	s.Contains(steps[1].Description, "paste the URL and the App ID")
+	s.Contains(steps[5].Description, "Choose Connect on this page")
+	s.Contains(steps[5].Description, "Connect WhatsApp dialog")
+	s.Contains(steps[5].Description, "owner is fixed to App")
+	s.Contains(steps[5].Description, "Token")
+	s.Contains(steps[5].Description, s.manifest.Inputs[0].Label)
+	for _, step := range steps {
+		for _, vague := range []string{" here", "this form", "owned by"} {
+			s.NotContains(step.Description+" ", vague, step.Title)
+		}
+	}
+	s.NotContains(s.manifest.ProviderApp.SecretDescription, "X-Hub-Signature-256", "a header name means nothing to a customer")
 }

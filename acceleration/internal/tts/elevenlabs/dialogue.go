@@ -76,6 +76,53 @@ type dialogueServerMessage struct {
 	Code                int    `json:"code"`
 }
 
+// dialogueUtterance tracks one synthesis in flight on the dialogue socket.
+type dialogueUtterance struct {
+	tracker *tts.Synthesis
+	// announced closes once SynthesisStarted has been emitted so SynthesisComplete cannot
+	// overtake it on a concurrent disconnect.
+	announced chan struct{}
+	once      sync.Once
+}
+
+func (u *dialogueUtterance) announce() {
+	if u.announced != nil {
+		u.once.Do(func() { close(u.announced) })
+	}
+}
+
+func (u *dialogueUtterance) waitAnnounced(done <-chan struct{}) {
+	if u.announced == nil {
+		return
+	}
+	select {
+	case <-u.announced:
+	case <-done:
+	}
+}
+
+func (u *dialogueUtterance) waitAnnouncedWithin(wait time.Duration) bool {
+	if u.announced == nil {
+		return true
+	}
+	select {
+	case <-u.announced:
+		return true
+	default:
+	}
+	if wait <= 0 {
+		return false
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-u.announced:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
+
 // Dialogue speaks through the text-to-dialogue socket, which is what the v3 models are
 // served on.
 //
@@ -93,8 +140,9 @@ type Dialogue struct {
 	logger  *slog.Logger
 	emitter *tts.Emitter
 	// ctx is Start's, without its cancellation: a reopen is traced under the session that
-	// started the voice.
-	ctx context.Context
+	// started the voice, and cancel aborts an in-flight dial when Close runs.
+	ctx    context.Context
+	cancel context.CancelFunc
 
 	// done stops the keepalive when the session ends.
 	done     chan struct{}
@@ -103,13 +151,18 @@ type Dialogue struct {
 	drained     chan struct{}
 	drainedOnce sync.Once
 
+	// requestMu serialises Start, Synthesize, Interrupt and Close so barge-in cannot drop a
+	// connection underneath a concurrent synthesis and misattribute subsequent turns.
+	// Always acquired before writeMu and mu.
+	requestMu sync.Mutex
 	// writeMu serialises writes: a websocket connection allows only one writer.
 	writeMu sync.Mutex
 
-	mu   sync.Mutex
-	conn *websocket.Conn
+	mu       sync.Mutex
+	conn     *websocket.Conn
+	readDone chan struct{}
 	// speaking holds the utterances the server has been given text for.
-	speaking map[string]*tts.Synthesis
+	speaking map[string]*dialogueUtterance
 	// order is those utterances in the order they were started. Audio carries no id, so
 	// the oldest unfinished one owns it, and the end of a turn moves the queue on.
 	order []string
@@ -146,24 +199,56 @@ func NewDialogue(options Options) (*Dialogue, error) {
 		emitter:  tts.NewEmitter(64),
 		done:     make(chan struct{}),
 		drained:  make(chan struct{}),
-		speaking: map[string]*tts.Synthesis{},
+		speaking: map[string]*dialogueUtterance{},
 	}, nil
 }
 
 // Start dials the socket and registers the session's voice.
 func (d *Dialogue) Start(ctx context.Context) error {
+	d.requestMu.Lock()
+
 	d.mu.Lock()
+	if d.shutdown {
+		d.mu.Unlock()
+		d.requestMu.Unlock()
+		return stack.Wrap(errors.New("elevenlabs: session closed"))
+	}
 	if d.started {
 		d.mu.Unlock()
+		d.requestMu.Unlock()
 		return stack.Wrap(errors.New("elevenlabs: already started"))
 	}
 	d.started = true
-	d.ctx = context.WithoutCancel(ctx)
+	session, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	d.ctx = session
+	d.cancel = cancel
 	d.call = ctx
 	d.mu.Unlock()
 
-	if err := d.dial(ctx); err != nil {
+	dialCtx, cancelDial := context.WithCancel(ctx)
+	stopSession := context.AfterFunc(session, cancelDial)
+	err := d.dial(dialCtx)
+	stopSession()
+	cancelDial()
+	if err != nil {
+		d.mu.Lock()
+		if !d.shutdown {
+			d.started = false
+		}
+		d.ctx = nil
+		d.cancel = nil
+		d.mu.Unlock()
+		cancel()
+		d.requestMu.Unlock()
 		return err
+	}
+
+	d.mu.Lock()
+	shutdown := d.shutdown
+	d.mu.Unlock()
+	d.requestMu.Unlock()
+	if shutdown {
+		return stack.Wrap(errors.New("elevenlabs: session closed"))
 	}
 
 	d.emitter.Send(tts.Connected{Provider: ProviderName, Model: d.options.Model, At: time.Now()})
@@ -180,41 +265,69 @@ func (d *Dialogue) Synthesize(request tts.Request) error {
 			d.options.VoiceID, request.Voice))
 	}
 
-	synthesis, opened, newTurn, err := d.track(request)
+	d.requestMu.Lock()
+
+	current, opened, newTurn, err := d.track(request)
 	if err != nil {
+		d.requestMu.Unlock()
 		return err
 	}
 
+	if request.Text != "" {
+		text := request.Text
+		if !opened {
+			text = strings.TrimPrefix(text, " ")
+		}
+		input := dialogueInput{
+			Text:    text + " ",
+			VoiceID: d.options.VoiceID,
+			NewTurn: newTurn,
+		}
+		if err := d.send(dialogueClientMessage{Inputs: []dialogueInput{input}}); err != nil {
+			if opened {
+				d.forget(current.tracker.ID)
+				current.announce()
+			}
+			d.requestMu.Unlock()
+			return stack.Wrap(fmt.Errorf("elevenlabs: send text: %w", err))
+		}
+		current.tracker.AddText(text)
+	}
+	if request.Final {
+		// The server buffers until it has enough words to say something well, so an utterance
+		// that has ended has to ask for the rest of it.
+		if err := d.send(dialogueClientMessage{Flush: true}); err != nil {
+			if opened && request.Text == "" {
+				d.forget(current.tracker.ID)
+				current.announce()
+			}
+			d.requestMu.Unlock()
+			if opened && request.Text != "" {
+				d.emitter.Send(tts.SynthesisStarted{
+					SynthesisID: current.tracker.ID,
+					Provider:    ProviderName,
+					Model:       d.options.Model,
+					Voice:       d.options.VoiceID,
+					At:          time.Now(),
+				})
+				current.announce()
+			}
+			return stack.Wrap(fmt.Errorf("elevenlabs: flush: %w", err))
+		}
+	}
+	d.requestMu.Unlock()
+
+	// Emit after releasing requestMu so Close cannot deadlock on requestMu if the
+	// consumer stopped draining a full Events buffer.
 	if opened {
 		d.emitter.Send(tts.SynthesisStarted{
-			SynthesisID: synthesis.ID,
+			SynthesisID: current.tracker.ID,
 			Provider:    ProviderName,
 			Model:       d.options.Model,
 			Voice:       d.options.VoiceID,
 			At:          time.Now(),
 		})
-	}
-
-	if request.Text != "" {
-		input := dialogueInput{
-			Text:    request.Text + " ",
-			VoiceID: d.options.VoiceID,
-			NewTurn: newTurn,
-		}
-		if err := d.send(dialogueClientMessage{Inputs: []dialogueInput{input}}); err != nil {
-			d.forget(synthesis.ID)
-			return stack.Wrap(fmt.Errorf("elevenlabs: send text: %w", err))
-		}
-		synthesis.AddText(request.Text)
-	}
-	if !request.Final {
-		return nil
-	}
-
-	// The server buffers until it has enough words to say something well, so an utterance
-	// that has ended has to ask for the rest of it.
-	if err := d.send(dialogueClientMessage{Flush: true}); err != nil {
-		return stack.Wrap(fmt.Errorf("elevenlabs: flush: %w", err))
+		current.announce()
 	}
 	return nil
 }
@@ -223,27 +336,37 @@ func (d *Dialogue) Synthesize(request tts.Request) error {
 // socket is replaced: the alternative is to keep receiving audio nobody will hear, and to
 // go on paying for it while the caller is already talking.
 func (d *Dialogue) Interrupt() error {
+	d.requestMu.Lock()
+
 	d.mu.Lock()
 	if d.shutdown || !d.started {
 		d.mu.Unlock()
+		d.requestMu.Unlock()
 		return nil
 	}
 	conn := d.conn
 	d.conn = nil
+	d.readDone = nil
 	abandoned := d.takeRemaining()
 	d.turns = 0
+	session := d.ctx
 	d.mu.Unlock()
 
-	for _, synthesis := range abandoned {
-		d.emitter.Send(synthesis.Complete(ProviderName, d.options.Model, true))
-	}
 	if conn != nil {
-		conn.Close()
+		// Best effort: the socket is being replaced after barge-in.
+		_ = conn.Close()
 	}
 
 	// The call is still going, so the voice is opened again rather than left for whoever
 	// next tries to speak through it.
-	if err := d.dial(d.ctx); err != nil {
+	err := d.dial(session)
+	d.requestMu.Unlock()
+
+	for _, current := range abandoned {
+		current.waitAnnounced(d.done)
+		d.emitter.Send(current.tracker.Complete(ProviderName, d.options.Model, true))
+	}
+	if err != nil {
 		return stack.Wrap(fmt.Errorf("elevenlabs: reopen after interrupt: %w", err))
 	}
 	return nil
@@ -260,38 +383,84 @@ func (d *Dialogue) Close() error {
 		return nil
 	}
 	d.shutdown = true
+	cancel := d.cancel
+	activeConn := d.conn
+	d.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	d.doneOnce.Do(func() { close(d.done) })
+	// Interrupt any socket write stuck under requestMu before waiting for requestMu.
+	if activeConn != nil {
+		if raw := activeConn.UnderlyingConn(); raw != nil {
+			_ = raw.SetWriteDeadline(time.Now())
+		}
+	}
+
+	// Cancellation above must happen before waiting on Start or Interrupt that may be dialing
+	// or a stuck socket write.
+	d.requestMu.Lock()
+	defer d.requestMu.Unlock()
+
+	d.mu.Lock()
 	conn := d.conn
+	ended := d.readDone
 	pending := len(d.order)
 	d.mu.Unlock()
 
-	d.doneOnce.Do(func() { close(d.done) })
-
+	sendWait := min(d.options.CloseTimeout, closeSendWait)
+	readerStopped := ended == nil
 	if conn != nil {
+		if raw := conn.UnderlyingConn(); raw != nil {
+			_ = raw.SetWriteDeadline(time.Now().Add(sendWait))
+		}
 		// A dead connection must not stop teardown, so this is best effort.
 		if err := d.send(dialogueClientMessage{CloseSocket: true}); err != nil {
 			d.logger.Debug("close frame not delivered", "error", err)
 		} else if pending > 0 {
 			select {
 			case <-d.drained:
+			case <-ended:
+				readerStopped = true
 			case <-time.After(d.options.CloseTimeout):
 				d.logger.Debug("timed out waiting for audio in flight")
 			}
 		}
-		conn.Close()
+		d.mu.Lock()
+		if d.conn == conn {
+			d.conn = nil
+		}
+		d.mu.Unlock()
+		// Best effort during session teardown.
+		_ = conn.Close()
+	}
+
+	if ended != nil && !readerStopped {
+		select {
+		case <-ended:
+		case <-time.After(d.options.CloseTimeout):
+			d.logger.Debug("timed out waiting for reader to exit")
+		}
 	}
 
 	// Whatever the server never finished is still work the caller asked for, so it is
 	// settled as interrupted rather than left unaccounted for.
-	for _, synthesis := range d.remaining() {
-		d.emitter.Send(synthesis.Complete(ProviderName, d.options.Model, true))
+	deadline := time.Now().Add(sendWait)
+	for _, current := range d.remaining() {
+		if !current.waitAnnouncedWithin(time.Until(deadline)) {
+			d.logger.Debug("skipped unannounced utterance on close", "synthesis_id", current.tracker.ID)
+			continue
+		}
+		_ = d.emitter.SendWithin(current.tracker.Complete(ProviderName, d.options.Model, true), time.Until(deadline))
 	}
 
-	d.emitter.Send(tts.Disconnected{
+	_ = d.emitter.SendWithin(tts.Disconnected{
 		Provider: ProviderName,
 		Model:    d.options.Model,
 		Clean:    true,
 		At:       time.Now(),
-	})
+	}, sendWait)
 	d.emitter.Close()
 	return nil
 }
@@ -337,6 +506,13 @@ func (d *Dialogue) url() string {
 
 // dial opens a connection, registers the voice and starts reading.
 func (d *Dialogue) dial(ctx context.Context) error {
+	d.mu.Lock()
+	shutdown := d.shutdown
+	d.mu.Unlock()
+	if shutdown {
+		return stack.Wrap(errors.New("elevenlabs: session closed"))
+	}
+
 	dialer := &websocket.Dialer{HandshakeTimeout: d.options.HandshakeTimeout}
 	conn, response, key, err := d.keys.Dial(ctx, dialer, func(key string) (string, http.Header) {
 		return d.url(), http.Header{"xi-api-key": []string{key}}
@@ -348,25 +524,44 @@ func (d *Dialogue) dial(ctx context.Context) error {
 		return stack.Wrap(fmt.Errorf("elevenlabs: dial: %w", err))
 	}
 
-	d.mu.Lock()
-	d.conn = conn
-	d.mu.Unlock()
-
-	// The session is bound to one voice, which the first frame has to register before any
-	// line can be sent.
+	// Register the voice before publishing d.conn so keepAlive or another writer cannot
+	// send a frame ahead of the required opening registration.
 	opening := dialogueClientMessage{
 		Voices:        []string{d.options.VoiceID},
 		VoiceSettings: &dialogueVoiceSettings{Stability: valueOr(d.options.Stability, dialogueStability)},
 	}
-	if err := d.send(opening); err != nil {
-		d.mu.Lock()
-		d.conn = nil
-		d.mu.Unlock()
-		conn.Close()
+	payload, err := json.Marshal(opening)
+	if err != nil {
+		// Best effort: closing the unpublished connection on marshal failure.
+		_ = conn.Close()
+		return stack.Wrap(fmt.Errorf("elevenlabs: register voice: %w", err))
+	}
+	if err := conn.WriteMessage(websocket.TextMessage, payload); err != nil {
+		// Best effort: closing the unpublished connection on write failure.
+		_ = conn.Close()
 		return stack.Wrap(fmt.Errorf("elevenlabs: register voice: %w", err))
 	}
 
-	goroutine.Go(d.call, func() { d.readLoop(conn, key) })
+	d.mu.Lock()
+	if d.shutdown || ctx.Err() != nil {
+		shutdown := d.shutdown
+		d.mu.Unlock()
+		// Close or ctx cancellation arrived while dialing or registering the voice.
+		_ = conn.Close()
+		if shutdown {
+			return stack.Wrap(errors.New("elevenlabs: session closed"))
+		}
+		return stack.Wrap(ctx.Err())
+	}
+	ended := make(chan struct{})
+	d.conn = conn
+	d.readDone = ended
+	d.mu.Unlock()
+
+	goroutine.Go(d.call, func() {
+		defer close(ended)
+		d.readLoop(conn, key)
+	})
 	return nil
 }
 
@@ -391,7 +586,7 @@ func (d *Dialogue) keepAlive() {
 // it, and whether sending that text should end the turn before it. Only the first line of
 // an utterance ends the previous one: asking again mid-utterance would cut it into a turn
 // per delta, and the first utterance on a connection has none to end.
-func (d *Dialogue) track(request tts.Request) (*tts.Synthesis, bool, bool, error) {
+func (d *Dialogue) track(request tts.Request) (*dialogueUtterance, bool, bool, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
@@ -413,14 +608,17 @@ func (d *Dialogue) track(request tts.Request) (*tts.Synthesis, bool, bool, error
 		}
 	}
 
-	synthesis := tts.NewSynthesis(request.ID)
-	d.speaking[synthesis.ID] = synthesis
-	d.order = append(d.order, synthesis.ID)
+	current := &dialogueUtterance{
+		tracker:   tts.NewSynthesis(request.ID),
+		announced: make(chan struct{}),
+	}
+	d.speaking[current.tracker.ID] = current
+	d.order = append(d.order, current.tracker.ID)
 	d.turns++
-	return synthesis, true, d.turns > 1, nil
+	return current, true, d.turns > 1, nil
 }
 
-// forget drops an utterance whose text never reached the server.
+// forget drops an utterance whose opening frame never reached the server.
 func (d *Dialogue) forget(id string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -429,24 +627,30 @@ func (d *Dialogue) forget(id string) {
 	for i, queued := range d.order {
 		if queued == id {
 			d.order = append(d.order[:i], d.order[i+1:]...)
+			if d.turns > 0 {
+				d.turns--
+			}
 			break
 		}
+	}
+	if len(d.order) == 0 && d.shutdown {
+		d.drainedOnce.Do(func() { close(d.drained) })
 	}
 }
 
 // remaining takes every utterance still in flight, under the lock.
-func (d *Dialogue) remaining() []*tts.Synthesis {
+func (d *Dialogue) remaining() []*dialogueUtterance {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.takeRemaining()
 }
 
 // takeRemaining is remaining for a caller that already holds the lock.
-func (d *Dialogue) takeRemaining() []*tts.Synthesis {
-	abandoned := make([]*tts.Synthesis, 0, len(d.order))
+func (d *Dialogue) takeRemaining() []*dialogueUtterance {
+	abandoned := make([]*dialogueUtterance, 0, len(d.order))
 	for _, id := range d.order {
-		if synthesis, ok := d.speaking[id]; ok {
-			abandoned = append(abandoned, synthesis)
+		if current, ok := d.speaking[id]; ok {
+			abandoned = append(abandoned, current)
 		}
 	}
 	clear(d.speaking)
@@ -480,13 +684,28 @@ func (d *Dialogue) readLoop(conn *websocket.Conn, key string) {
 	for {
 		_, raw, err := conn.ReadMessage()
 		if err != nil {
-			if !d.current(conn) {
+			d.mu.Lock()
+			if d.conn != conn {
+				d.mu.Unlock()
 				return
 			}
-			d.handleReadError(err)
+			d.conn = nil
+			d.turns = 0
+			shutdown := d.shutdown
+			abandoned := d.takeRemaining()
+			d.mu.Unlock()
+
+			if shutdown {
+				// Wake Close if it is waiting for the tail to drain on this dropped socket;
+				// do not close drained on mid-call drops so a reopened socket still drains on Close.
+				d.drainedOnce.Do(func() { close(d.drained) })
+			} else {
+				d.handleReadError(err)
+			}
 			// The connection is gone, so nothing in flight will ever finish on its own.
-			for _, synthesis := range d.remaining() {
-				d.emitter.Send(synthesis.Complete(ProviderName, d.options.Model, true))
+			for _, current := range abandoned {
+				current.waitAnnounced(d.done)
+				d.emitter.Send(current.tracker.Complete(ProviderName, d.options.Model, true))
 			}
 			return
 		}
@@ -585,17 +804,18 @@ func (d *Dialogue) handleAudio(encoded string) {
 	}
 
 	d.mu.Lock()
-	var synthesis *tts.Synthesis
+	var current *dialogueUtterance
 	if len(d.order) > 0 {
-		synthesis = d.speaking[d.order[0]]
+		current = d.speaking[d.order[0]]
 	}
 	d.mu.Unlock()
 
-	if synthesis == nil {
+	if current == nil {
 		d.logger.Debug("audio arrived with nothing in flight", "bytes", len(raw))
 		return
 	}
-	d.emitter.Send(synthesis.Chunk(audio.FromBytes(raw, d.options.SampleRate, 1)))
+	current.waitAnnounced(d.done)
+	d.emitter.Send(current.tracker.Chunk(audio.FromBytes(raw, d.options.SampleRate, 1)))
 }
 
 // oldest names the utterance a frame that carries no id belongs to.
@@ -617,15 +837,16 @@ func (d *Dialogue) completeOldest() {
 		return
 	}
 	id := d.order[0]
-	synthesis := d.speaking[id]
+	current := d.speaking[id]
 	delete(d.speaking, id)
 	d.order = d.order[1:]
 	remaining := len(d.order)
 	shutdown := d.shutdown
 	d.mu.Unlock()
 
-	if synthesis != nil {
-		d.emitter.Send(synthesis.Complete(ProviderName, d.options.Model, false))
+	if current != nil {
+		current.waitAnnounced(d.done)
+		d.emitter.Send(current.tracker.Complete(ProviderName, d.options.Model, false))
 	}
 	if remaining == 0 && shutdown {
 		d.drainedOnce.Do(func() { close(d.drained) })

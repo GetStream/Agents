@@ -1,6 +1,6 @@
 ---
 name: sdk-dart
-description: How to build and extend the Flutter SDK in sdks/dart. Read this before changing stream_agents (its core, chat or rtc area), the Flutter demo's use of Stream's AI components, or before adding a Dart client for a new endpoint.
+description: How to build and extend the Flutter SDK in sdks/dart. Read this before changing stream_agents_core, stream_agents_ui, or stream_agents_voice, the Flutter demo's use of Stream's AI components, or before adding a Dart client for a new endpoint.
 ---
 
 # Dart SDK conventions
@@ -20,42 +20,42 @@ A three-package Dart pub workspace in `sdks/dart`:
 ```
 sdks/dart/stream_agents_core   Pure Dart: generated client, socket, conversation state, tools,
                                guests, sessions, search router (zero Flutter/WebRTC deps)
-sdks/dart/stream_agents        Flutter text/chat SDK (re-exports stream_agents_core):
+sdks/dart/stream_agents_ui     Flutter text/chat SDK (re-exports stream_agents_core):
                                lib/src/chat     Stream Chat channel sync, AIMessage, Photos
                                lib/src/flutter  app lifecycle, connectivity, FileGuestStore
                                lib/src/state    AISessionController, ChatComposerController,
                                                 AIConversationListController
                                lib/src/ui       AIChatView, AIConversationView, ChatComposer,
-                                                AISessionBuilder, AITheme, AIVoiceTheme,
-                                                StreamAgentsTheme
-                               (zero WebRTC / Stream Video / stream_chat_flutter_ai /
+                                                AISessionBuilder, AITheme, StreamAgentsTheme
+                               (zero WebRTC / voice UI / Stream Video / stream_chat_flutter_ai /
                                 stream_core_flutter deps; exposes minimal lib/internal.dart)
-sdks/dart/stream_agents_voice  Flutter voice & camera SDK (re-exports stream_agents):
+sdks/dart/stream_agents_voice  Flutter voice & camera SDK (re-exports stream_agents_ui):
                                lib/src/rtc      VoiceSession over Stream Video, camera shots,
                                                 speaker/presence/caption trackers
                                lib/src/state    AIVoiceController & AISessionVoice (session.voice)
                                lib/src/ui       AIVoiceView, AIVoiceIndicator, AIVoiceControls,
                                                 AIVoiceBuilder, AIVoiceGlowView, AIVoiceWaveView,
                                                 AICameraPreview, AICaptionView,
-                                                AIVoiceApprovalBanner
+                                                AIVoiceApprovalBanner, AIVoiceTheme
 ```
 
 Each area is self-contained: `lib/src/<area>` and `test/<area>` hold all of it, and the only way
 in from another area is its barrel. `test/pure_dart_test.dart` (in `stream_agents_core`) and
-`test/area_boundaries_test.dart` (in `stream_agents` and `stream_agents_voice`) enforce:
+`test/area_boundaries_test.dart` (in `stream_agents_ui` and `stream_agents_voice`) enforce:
 
 1. `stream_agents_core` has zero Flutter, `dart:io`, or Stream SDK imports.
-2. `stream_agents` has zero WebRTC / `stream_video_flutter` dependencies in `pubspec.yaml`, `lib/`,
-   `test/`, and `example/`. Inside `stream_agents`, `chat` and `flutter` reach no sibling areas;
-   `state` reaches `chat` and `flutter`; `ui` reaches `chat`, `flutter`, and `state`.
-3. `stream_agents_voice` only reaches `stream_agents` and `stream_agents_core` via their public
+2. `stream_agents_ui` has zero WebRTC / `stream_video_flutter` / `stream_agents_voice` dependencies
+   in `pubspec.yaml`, `lib/`, `test/`, and `example/`. Inside `stream_agents_ui`, `chat` and
+   `flutter` reach no sibling areas; `state` reaches `chat` and `flutter`; `ui` reaches `chat`,
+   `flutter`, and `state`.
+3. `stream_agents_voice` only reaches `stream_agents_ui` and `stream_agents_core` via their public
    barrels or `internal.dart` (never `src/`). Inside `stream_agents_voice`, `rtc` reaches no
    sibling areas; `state` reaches `rtc`; `ui` reaches `rtc` and `state`.
 4. Across areas, only through the area's barrel (`package:<pkg>/src/<area>/<area>.dart`); inside
    one, relative imports.
-5. `stream_chat` is `stream_agents/chat`'s; `connectivity_plus` is `stream_agents/flutter`'s;
-   `image` is `stream_agents/chat`'s and `stream_agents_voice/rtc`'s; `stream_video_flutter` lives
-   exclusively in `stream_agents_voice`.
+5. `stream_chat` is `stream_agents_ui/chat`'s; `connectivity_plus` is `stream_agents_ui/flutter`'s;
+   `image` is `stream_agents_ui/chat`'s and `stream_agents_voice/rtc`'s; `stream_video_flutter`
+   lives exclusively in `stream_agents_voice`.
 6. Stream's packages take a caret range from a tested floor (`stream_video_flutter: ^1.6.0`,
    `stream_chat: ^10.4.0`), as Swift's `from:` and JavaScript's `^` do: a published package
    pinned to one version would refuse every app on another patch. Raising a floor is a
@@ -310,7 +310,7 @@ by `close()` when the SDK made it) and mints guests itself (`Backend.guest`), wh
 
 ## Views
 
-`stream_agents` and `stream_agents_voice` ship self-contained Material 3 Flutter widgets and
+`stream_agents_ui` and `stream_agents_voice` ship self-contained Material 3 Flutter widgets and
 headless builders (`AISessionBuilder`, `AIVoiceBuilder`) with zero dependency on
 `stream_chat_flutter_ai` or `stream_core_flutter`. `AISessionController` syncs directly with the
 session's Stream Chat channel (or incognito turns) via internal `AIChannelSync`, exposing reactive
@@ -431,26 +431,28 @@ Docker only, pub's cache in the named volume `va-dart-pub`:
 
 ```bash
 docker run --rm -v "$PWD":/repo -v va-dart-pub:/pub-cache -e PUB_CACHE=/pub-cache \
-  -w /repo/sdks/dart/stream_agents ghcr.io/cirruslabs/flutter:3.44.0 \
-  sh -c 'flutter pub get && dart format --set-exit-if-changed . && flutter analyze && dart run tool/generate.dart --check && flutter test'
+  -w /repo/sdks/dart ghcr.io/cirruslabs/flutter:3.44.0 \
+  sh -c 'flutter pub get && (cd stream_agents_core && dart format --set-exit-if-changed . && dart analyze && dart run tool/generate.dart --check && dart test) && (cd stream_agents_ui && dart format --set-exit-if-changed . && flutter analyze && flutter test) && (cd stream_agents_voice && dart format --set-exit-if-changed . && flutter analyze && flutter test)'
 # live, against a router on the host
 docker run --rm -v "$PWD":/repo -v va-dart-pub:/pub-cache -e PUB_CACHE=/pub-cache \
   -e VISION_AGENTS_URL=http://host.docker.internal:8080 -e VISION_AGENTS_CUSTOMER_ID=examples \
-  -e VISION_AGENTS_AGENT=simple_voice_ai -w /repo/sdks/dart/stream_agents ghcr.io/cirruslabs/flutter:3.44.0 flutter test -t live
+  -e VISION_AGENTS_AGENT=simple_voice_ai -w /repo/sdks/dart/stream_agents_core ghcr.io/cirruslabs/flutter:3.44.0 dart test -t live
 ```
 
 ## Releasing
 
-`.github/workflows/release-sdk-dart.yml` publishes the version `pubspec.yaml` names, by hand or
-with every other SDK (see the `release-sdks` skill); by hand it is `flutter pub publish` from
-`sdks/dart/stream_agents`, after the CI dry run passes. A release
-sets `sdkVersion` in `lib/src/core/backend.dart` with the `version` in `pubspec.yaml`, since a
-package cannot read its own pubspec when it runs: it is the release `X-Stream-Client` and
-`User-Agent` name, and a test fails until the two match. A browser sends no `User-Agent` of
-the SDK's (`userAgent` is null there), since neither CORS list allows it. The first
-release of `stream_agents` also discontinues `stream_agents_core`, `stream_agents_chat` and
-`stream_agents_rtc` on pub.dev, each with `stream_agents` as its replacement (the package's
-admin page, "Mark as discontinued"), so an app on 0.1.0 is pointed at the one package.
+`.github/workflows/release-sdk-dart.yml` publishes `stream_agents_core`, `stream_agents_ui`, and
+`stream_agents_voice` in dependency order at the version their `pubspec.yaml` files name, by hand
+or with every other SDK (see the `release-sdks` skill); by hand it is `dart pub publish` from
+`sdks/dart/stream_agents_core` followed by `flutter pub publish` from `sdks/dart/stream_agents_ui`
+and `sdks/dart/stream_agents_voice`, after the CI dry runs pass. A release sets `sdkVersion` in
+`sdks/dart/stream_agents_core/lib/src/backend.dart` with the `version` in all three `pubspec.yaml`
+files, since a package cannot read its own pubspec when it runs: it is the release
+`X-Stream-Client` and `User-Agent` name, and a test fails until the two match. A browser sends no
+`User-Agent` of the SDK's (`userAgent` is null there), since neither CORS list allows it. On
+pub.dev, mark the legacy `stream_agents` package as Discontinued pointing to `stream_agents_ui`
+(same manual admin page step used for the old 0.1.0 `stream_agents_chat` and `stream_agents_rtc`
+packages).
 
 ## Reviewing a change
 
@@ -465,6 +467,6 @@ Reject it if it:
   a question again beyond the one `interrupted` re-ask;
 - treats an unknown frame as fatal;
 - uses the `StreamVideo` singleton factory;
-- imports `stream_chat_flutter_ai`, `stream_core_flutter`, or WebRTC into `stream_agents` (or
+- imports `stream_chat_flutter_ai`, `stream_core_flutter`, or WebRTC into `stream_agents_ui` (or
   `stream_chat_flutter_ai` / `stream_core_flutter` into `stream_agents_voice`);
 - mocks, or asserts that a method was called.

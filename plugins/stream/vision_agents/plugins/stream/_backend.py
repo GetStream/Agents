@@ -164,6 +164,7 @@ class Backend:
             ORGANIZATION_ENV, ""
         )
 
+        key_unread = self.api_key is None and bool(self.app_id)
         if self.api_key is None:
             self.api_key = "" if self.app_id else os.environ.get(API_KEY_ENV, "")
         if self.api_secret is None:
@@ -181,9 +182,13 @@ class Backend:
             self.user_id = str(self.user.get("id", ""))
 
         if self.authenticate and not self.api_key:
+            if key_unread and os.environ.get(API_KEY_ENV):
+                raise ValueError(
+                    f"{API_KEY_ENV} is not read when an app id is set: pass api_key"
+                )
             raise ValueError(
-                "a router behind the proxy is reached with a credential; pass api_key or "
-                f"set {API_KEY_ENV}"
+                f"{API_KEY_ENV} is not set: pass api_key or set the {API_KEY_ENV} "
+                "environment variable"
             )
         if not self.api_key and not self.app_id:
             raise ValueError(
@@ -192,7 +197,9 @@ class Backend:
             )
         if self.api_key and not self.api_secret and not self.token:
             raise ValueError(
-                "api_key needs the secret it belongs to, or a token minted with it"
+                f"{API_SECRET_ENV} is not set: pass api_secret or set the "
+                f"{API_SECRET_ENV} environment variable, or pass a token minted with "
+                "api_key"
             )
         if self.api_key and self.token and self.acting_for:
             raise ValueError(
