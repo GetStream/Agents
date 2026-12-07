@@ -261,13 +261,16 @@ impl Backend {
             .unwrap_or_else(|| flag(env(AUTHENTICATE_ENV)) || hosted(&url));
 
         if authenticate && api_key.is_empty() {
-            return Err(Error::configuration(if env(API_KEY_ENV).is_some() {
-                format!("{API_KEY_ENV} is not read when customer_id is passed: pass api_key")
-            } else {
-                format!(
-                    "{API_KEY_ENV} is not set: pass api_key or set the {API_KEY_ENV} environment variable"
-                )
-            }));
+            let unread = options.api_key.is_none() && options.customer_id.is_some();
+            return Err(Error::configuration(
+                if unread && env(API_KEY_ENV).is_some() {
+                    format!("{API_KEY_ENV} is not read when customer_id is passed: pass api_key")
+                } else {
+                    format!(
+                        "{API_KEY_ENV} is not set: pass api_key or set the {API_KEY_ENV} environment variable"
+                    )
+                },
+            ));
         }
         if api_key.is_empty() && customer_id.is_empty() {
             return Err(Error::configuration(format!(

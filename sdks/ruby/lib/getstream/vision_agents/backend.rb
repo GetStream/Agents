@@ -287,7 +287,7 @@ module GetStream
 
       def validate
         if @authenticate && @api_key.empty?
-          if ENV.fetch(API_KEY_ENV, "").empty?
+          if @customer_id.empty? || ENV.fetch(API_KEY_ENV, "").empty?
             raise ConfigurationError,
                   "#{API_KEY_ENV} is not set: pass api_key or set the #{API_KEY_ENV} environment variable"
           end

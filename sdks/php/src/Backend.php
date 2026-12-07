@@ -117,7 +117,7 @@ final readonly class Backend
             ?? (self::flag(self::env(self::AUTHENTICATE_ENV)) || self::hosted($this->url));
 
         if ($this->authenticate && $this->apiKey === '') {
-            throw new ConfigurationException(self::env(self::API_KEY_ENV) !== null
+            throw new ConfigurationException($apiKey === null && $customerId !== null && self::env(self::API_KEY_ENV) !== null
                 ? self::API_KEY_ENV . ' is not read when customerId is passed: pass apiKey'
                 : self::API_KEY_ENV . ' is not set: pass apiKey or set the ' . self::API_KEY_ENV . ' environment variable');
         }

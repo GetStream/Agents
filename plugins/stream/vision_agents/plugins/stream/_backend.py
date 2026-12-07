@@ -164,6 +164,7 @@ class Backend:
             ORGANIZATION_ENV, ""
         )
 
+        key_unread = self.api_key is None and bool(self.app_id)
         if self.api_key is None:
             self.api_key = "" if self.app_id else os.environ.get(API_KEY_ENV, "")
         if self.api_secret is None:
@@ -181,7 +182,7 @@ class Backend:
             self.user_id = str(self.user.get("id", ""))
 
         if self.authenticate and not self.api_key:
-            if os.environ.get(API_KEY_ENV):
+            if key_unread and os.environ.get(API_KEY_ENV):
                 raise ValueError(
                     f"{API_KEY_ENV} is not read when an app id is set: pass api_key"
                 )
