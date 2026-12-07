@@ -291,7 +291,7 @@ Every Router API JWT is a compact JWS (`<base64url-header>.<base64url-payload>.<
 
 | Claim | Type | Required | Rules |
 |---|---|---|---|
-| `kind` | string | Yes | Must be `"server"`, `"authenticated"`, `"guest"`, or `"anonymous"`. |
+| `kind` | string | Yes in `proxy` and `noauth`. In `api_key` mode it may be left out, see below. | Must be `"server"`, `"authenticated"`, `"guest"`, or `"anonymous"`. |
 | `user_id` | string | Conditional | Required for `"authenticated"` and `"guest"`. Optional for `"anonymous"` (a name nobody checks, which keeps one device's sessions apart from another's) and for `"server"` (set when a backend acts on behalf of a user). |
 | `app_id` | string | Conditional | Required in `proxy` and `noauth` modes. Ignored in `api_key` mode (the DB lookup for `?api_key=` is authoritative). |
 | `organization_id` | string | Conditional | Read from claims in `proxy` and `noauth` modes (recommended on every proxied request). Ignored in `api_key` mode (the DB lookup is authoritative). |
@@ -301,6 +301,20 @@ Every Router API JWT is a compact JWS (`<base64url-header>.<base64url-payload>.<
 | `iat` | number (Unix seconds) | No | Recommended on all tokens. |
 | `team` | string | No | 1 to 59 characters matching `[A-Za-z0-9_.-]` (no `:`). The router normalizes it to `team:<name>` inside usage categories. |
 | `usage_categories` | array of strings | No | At most 10 total entries (including `team`). Each entry is 1 to 64 characters matching `[A-Za-z0-9_.:-]`. In `api_key` mode, entries starting with `team:` are refused (use the `team` claim instead). |
+
+#### A token with no `kind` (`api_key` mode only)
+
+Tokens minted before `kind` existed, such as the tokens of Stream's own SDKs, say no `kind`. In `api_key` mode the router reads them as the weakest caller they could be. In `proxy` and `noauth` the token comes from a component of ours and must say its `kind`, or the router answers 401.
+
+| `kind` | `user_id` | `role` | Read as |
+|---|---|---|---|
+| one of the four | any (the rules above apply) | any | that kind |
+| absent or `null` | none | any | `anonymous` |
+| absent or `null` | set | `guest` | `guest` |
+| absent or `null` | set | anything else | `authenticated` |
+| empty, not a string, or not one of the four | any | any | 401 |
+
+A token is never read as `server` without `kind: "server"`. A customer backend that acts as a server must add `kind: "server"`. A Stream server token (`{server: true}` with no `kind`) is read as `anonymous`.
 
 ### 4. API Key Format (`api_key` Mode)
 
