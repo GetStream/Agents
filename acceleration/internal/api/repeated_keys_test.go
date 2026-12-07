@@ -1,0 +1,93 @@
+//go:build integration
+
+package api
+
+import (
+	"fmt"
+	"net/http"
+	"testing"
+
+	simulationpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/simulations/payload"
+)
+
+// RepeatedKeysSuite covers a request body that sends a key twice in one object, ignoring case. encoding/json fills a
+// field from the last of them while the schema check reads only the one spelled as in the schema, so the body is
+// refused before either reads it.
+type RepeatedKeysSuite struct {
+	RouterSuite
+}
+
+func TestRepeatedKeysSuite(t *testing.T) {
+	runSuite(t, new(RepeatedKeysSuite))
+}
+
+func (s *RepeatedKeysSuite) SetupTest() {
+	s.useFixture("standard")
+}
+
+func (s *RepeatedKeysSuite) TestASimulationSendingItsNameAgainInAnotherCaseIsRefusedAndNotStored() {
+	name := "orders-" + s.utils.uuid()
+
+	status, body := s.serverClient.call(http.MethodPost, "/v1/agents/simulations",
+		s.simulationBody(fmt.Sprintf(`"name":%q,"NAME":"   "`, name)))
+
+	s.refusedFor(status, body, `body.NAME repeats the key \"name\": send each key once`)
+	s.Empty(s.simulationsNamed(name), "a refused simulation is not stored")
+}
+
+func (s *RepeatedKeysSuite) TestASimulationSendingItsNameTwiceInTheSameCaseIsRefused() {
+	status, body := s.serverClient.call(http.MethodPost, "/v1/agents/simulations",
+		s.simulationBody(`"name":"orders-a","name":"orders-b"`))
+
+	s.refusedFor(status, body, `body.name repeats the key \"name\"`)
+}
+
+// encoding/json takes a long s for an s, so the assertion sent after this key would fill the same field.
+func (s *RepeatedKeysSuite) TestAKeyThatOnlyUnicodeCaseFoldingMakesEqualIsRefused() {
+	status, body := s.serverClient.call(http.MethodPost, "/v1/agents/simulations",
+		s.simulationBody(`"name":"orders-`+s.utils.uuid()+`","aſſertion":"   "`))
+
+	s.refusedFor(status, body, "body.assertion repeats the key \\\"a\u017f\u017fertion\\\"")
+}
+
+func (s *RepeatedKeysSuite) TestASessionSendingAMemoryKeyAgainInAnotherCaseIsRefused() {
+	status, body := s.client.call(http.MethodPost, "/v1/agents/sessions", `{"memory":{"enabled":true,"ENABLED":false}}`)
+
+	s.refusedFor(status, body, `body.memory.ENABLED repeats the key \"enabled\"`)
+}
+
+// A key of a tag is not a key of the simulation around it, and the keys of two sibling objects are not each other's.
+func (s *RepeatedKeysSuite) TestTheSameKeyInAnotherObjectIsNotARepeat() {
+	name := "orders-" + s.utils.uuid()
+	status, body := s.serverClient.call(http.MethodPost, "/v1/agents/simulations",
+		s.simulationBody(fmt.Sprintf(`"name":%q,"tags":{"NAME":"x","Name2":"y"}`, name)))
+	s.Equal(http.StatusCreated, status, string(body))
+
+	status, body = s.client.call(http.MethodPost, "/v1/agents/sessions",
+		`{"custom":{"Enabled":"x"},"memory":{"enabled":true}}`)
+	s.Equal(http.StatusCreated, status, string(body))
+}
+
+// simulationBody is a simulation the router would store, with fields in place of its name.
+func (s *RepeatedKeysSuite) simulationBody(fields string) string {
+	return fmt.Sprintf(`{%s,"config_id":%q,"scenario":"order a pizza","assertion":"was one ordered?"}`,
+		fields, s.data.createAgentConfig().Id)
+}
+
+func (s *RepeatedKeysSuite) refusedFor(status int, body []byte, message string) {
+	s.Equal(http.StatusBadRequest, status, string(body))
+	s.Contains(string(body), `"code":"validation_failed"`)
+	s.Contains(string(body), message)
+}
+
+func (s *RepeatedKeysSuite) simulationsNamed(name string) []simulationpayload.Simulation {
+	var listed []simulationpayload.Simulation
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/simulations", nil, &listed))
+	var named []simulationpayload.Simulation
+	for _, simulation := range listed {
+		if simulation.Name == name {
+			named = append(named, simulation)
+		}
+	}
+	return named
+}
