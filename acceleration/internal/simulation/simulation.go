@@ -493,7 +493,7 @@ func (r *Runner) play(
 		Target:     simulation.JudgeTarget,
 	}, "judge-"+kase.ID, simulation.Assertion, over.Session().Tools(), so)
 	if err != nil {
-		return r.errored(kase, "get a ruling", err)
+		return r.unjudged(kase, err)
 	}
 
 	kase.State = store.SimulationFailed
@@ -649,6 +649,17 @@ func (r *Runner) errored(kase store.SimulationCase, step string, err error) stor
 	kase.State = store.SimulationErrored
 	kase.Error, kase.ErrorCode = r.failed(kase, step, err)
 	return kase
+}
+
+// unjudged is a conversation the judge could not rule on. One that had already failed keeps
+// its own reason, because the judge's says the agent is not to blame, and it may be.
+func (r *Runner) unjudged(kase store.SimulationCase, err error) store.SimulationCase {
+	stopped := kase.Error != ""
+	judged := r.errored(kase, "get a ruling", err)
+	if stopped {
+		judged.Error, judged.ErrorCode = kase.Error, kase.ErrorCode
+	}
+	return judged
 }
 
 // told is a failure with a reason and a code. This package writes the reason for the reader of

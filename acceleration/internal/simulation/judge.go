@@ -132,7 +132,8 @@ func judgeFailed(parent context.Context, err error) error {
 		return err
 	case errors.Is(err, context.DeadlineExceeded):
 		return fmt.Errorf("%w: %w", errJudgeTimedOut, err)
-	case session.DependencyFailed(err):
+	case session.DependencyFailed(err) && llm.Transient(err):
+		// A refused key, a malformed request or refused content fails the same way again.
 		return fmt.Errorf("%w: %w", errJudgeUnavailable, err)
 	}
 	return err

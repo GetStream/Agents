@@ -608,6 +608,7 @@ func (s *SimulationSuite) TestAConversationThatUsedUpTheCasesTimeIsNotCalledAJud
 	kase := s.erroredOnRuling(err)
 
 	s.Equal("simulation: could not get a ruling", kase.Error)
+	s.Equal(errcode.ModelFailed, kase.ErrorCode)
 }
 
 // A cancelled run wants no ruling, even when the judge's model fails as it is cancelled.
@@ -619,6 +620,7 @@ func (s *SimulationSuite) TestAJudgeOfACancelledConversationIsNotCalledUnavailab
 	kase := s.erroredOnRuling(err)
 
 	s.Equal("simulation: could not get a ruling", kase.Error)
+	s.Equal(errcode.ModelFailed, kase.ErrorCode)
 }
 
 // Defect: a judge whose vendor was down left only "could not get a ruling".
@@ -664,6 +666,33 @@ func (s *SimulationSuite) TestAJudgeRefusedForMoneyIsNotToldToRunAgain() {
 
 	s.Equal("simulation: could not get a ruling", kase.Error)
 	s.Equal(errcode.InsufficientCredits, kase.ErrorCode)
+}
+
+// Defect: a judge whose key was refused was told to run again, and every run failed the same way.
+func (s *SimulationSuite) TestAJudgeThatFailsTheSameWayEveryTimeIsNotToldToRunAgain() {
+	refused := &llm.ProviderFailure{Err: errors.New(`openai: http 401: {"error":"invalid api key"}`)}
+	_, err := s.ruledIn(s.ctx, &failingModel{err: refused})
+
+	kase := s.erroredOnRuling(err)
+
+	s.Equal("simulation: could not get a ruling", kase.Error)
+	s.Equal(errcode.ModelFailed, kase.ErrorCode)
+}
+
+// Defect: an agent that stopped answering, and whose conversation the judge then could not
+// rule on, was stored as saying nothing about the agent.
+func (s *SimulationSuite) TestAConversationThatFailedKeepsItsReasonWhenTheJudgeFailsToo() {
+	runner := &Runner{logger: slog.New(slog.DiscardHandler)}
+	kase := runner.errored(store.SimulationCase{ID: "case-1"}, "finish the conversation", errNoAnswer)
+	// The judge's own code differs from the conversation's, so a case that took it shows.
+	_, err := s.ruledIn(s.ctx, &failingModel{err: fmt.Errorf("judge: %w", context.DeadlineExceeded)})
+	s.Require().ErrorIs(err, errJudgeTimedOut)
+
+	unjudged := runner.unjudged(kase, err)
+
+	s.Equal(store.SimulationErrored, unjudged.State)
+	s.Equal("simulation: the agent did not answer", unjudged.Error)
+	s.Equal(errcode.ModelFailed, unjudged.ErrorCode)
 }
 
 // A judge that failed in a way nothing recognises keeps the general reason and none of its text.
