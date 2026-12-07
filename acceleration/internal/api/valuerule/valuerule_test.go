@@ -51,6 +51,41 @@ type probeBody struct {
 	Ignored string `json:"-" validate:"notblank"`
 }
 
+type variant struct {
+	Text string `json:"text" validate:"notblank"`
+}
+
+// choice is a value whose schema is a oneOf of variant, as the router's content parts are.
+type choice struct{}
+
+func (choice) Schema(r huma.Registry) *huma.Schema {
+	return &huma.Schema{OneOf: []*huma.Schema{r.Schema(reflect.TypeFor[variant](), true, "")}}
+}
+
+type anyChoice struct{}
+
+func (anyChoice) Schema(r huma.Registry) *huma.Schema {
+	return &huma.Schema{AnyOf: []*huma.Schema{r.Schema(reflect.TypeFor[variant](), true, "")}}
+}
+
+type allChoice struct{}
+
+func (allChoice) Schema(r huma.Registry) *huma.Schema {
+	return &huma.Schema{AllOf: []*huma.Schema{r.Schema(reflect.TypeFor[variant](), true, "")}}
+}
+
+type choiceBody struct {
+	Part choice `json:"part"`
+}
+
+type anyChoiceBody struct {
+	Part anyChoice `json:"part"`
+}
+
+type allChoiceBody struct {
+	Part allChoice `json:"part"`
+}
+
 type probeInput[B any] struct {
 	Body B
 }
@@ -144,6 +179,16 @@ func TestTheRuleReachesEveryStructTheBodyHolds(t *testing.T) {
 		"many": [{"label": "ok"}, {"label": " "}], "by_key": {"k": {"label": " "}}, "Plain": " "}`))
 	require.Empty(t, refusals(t, api, `{"name": "a", "override": " "}`),
 		"a field of the body hides the embedded field of the same name, and its rule")
+}
+
+func TestTheRuleReachesAStructHeldByAOneOf(t *testing.T) {
+	api := serve[choiceBody](t)
+
+	require.NotEmpty(t, refusals(t, api, `{"part": {"text": "   "}}`), "a blank text in a oneOf variant is refused")
+	require.Empty(t, refusals(t, api, `{"part": {"text": "a"}}`))
+
+	require.NotEmpty(t, refusals(t, serve[anyChoiceBody](t), `{"part": {"text": "   "}}`), "anyOf")
+	require.NotEmpty(t, refusals(t, serve[allChoiceBody](t), `{"part": {"text": "   "}}`), "allOf")
 }
 
 func TestTheRuleIsWrittenIntoTheSpec(t *testing.T) {

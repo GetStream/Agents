@@ -73,6 +73,12 @@ func walk(registry huma.Registry, s *huma.Schema, seen map[string]bool) {
 		return
 	}
 	walk(registry, s.Items, seen)
+	for _, group := range [][]*huma.Schema{s.OneOf, s.AnyOf, s.AllOf} {
+		for _, member := range group {
+			walk(registry, member, seen)
+		}
+	}
+	walk(registry, s.Not, seen)
 	if values, ok := s.AdditionalProperties.(*huma.Schema); ok {
 		walk(registry, values, seen)
 	}
