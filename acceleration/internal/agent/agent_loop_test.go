@@ -3,6 +3,8 @@ package agent
 import (
 	"context"
 	"log/slog"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -452,4 +454,58 @@ func (s *AgentSuite) TestSpeakWholeAndCloseUtteranceHandleTTSInterruptedWithoutF
 	s.Zero(countOf[Error](events), "ErrInterrupted must never emit an Error event")
 	s.Zero(countOf[Backchannel](events), "interrupted backchannel must not emit Backchannel")
 	s.Zero(countOf[Responded](events), "interrupted composed/approval lines must not emit Responded")
+}
+
+func (s *AgentSuite) TestOverAgentSecondOpinionPromptToolChoiceAndCleanup() {
+	// An over-agent second opinion must send TalkedThroughNote without the contradictory
+	// UnifiedNote/UnifiedReminder instructions, switch off tool calls via tool_choice="none"
+	// while keeping tools offered for prefix caching, run ReadOnly (Store=false), and clean
+	// up its speculation entry immediately after reading the lead tag.
+	s.runner = &stubToolRunner{result: "sunny"}
+	s.tools = harness.Tools{Tools: []harness.Tool{{
+		Name:        "lookup_weather",
+		Description: "Look up weather",
+		Parameters:  map[string]any{"type": "object"},
+	}}}
+	release := s.talkedThrough("That makes sense.", "[ignore]", "unused")
+	defer close(release)
+
+	s.eventually(func() bool { return len(s.model.requests()) == 1 }, "over-agent second opinion never ran")
+	req := s.model.requests()[0]
+	hasText := func(needle string) bool {
+		return slices.ContainsFunc(req.Input, func(m llm.Message) bool {
+			return strings.Contains(m.Content, needle)
+		})
+	}
+	s.True(hasText(harness.TalkedThroughNote), "over-agent second opinion must carry TalkedThroughNote")
+	s.False(hasText(harness.UnifiedNote), "over-agent second opinion must not prepend UnifiedNote")
+	s.False(hasText(harness.UnifiedReminder), "over-agent second opinion must not append UnifiedReminder")
+	s.NotEmpty(req.Tools, "tools must remain in request prefix for prompt caching")
+	s.Equal("none", req.ToolChoice, "over-agent second opinion must disable tool calls via tool_choice")
+	s.False(req.Store, "over-agent second opinion must stay read-only")
+
+	s.eventually(func() bool {
+		s.agent.mu.Lock()
+		defer s.agent.mu.Unlock()
+		return len(s.agent.speculations) == 0
+	}, "over-agent second opinion must clean up its speculation immediately after ruling")
+}
+
+func (s *AgentSuite) TestAfterStopSecondOpinionOmitsUnifiedReminder() {
+	// After a stop over the agent, StoppedNote states its own [ignore]/[respond] contract and
+	// must not be followed by UnifiedReminder telling the model to [respond] to finished speech.
+	s.onFakeClock(func() {
+		participant := stt.Participant{ID: "alice"}
+		s.stoppedOver(participant, "Stop.", "Stop.", "[ignore]")
+
+		s.eventually(func() bool { return len(s.model.requests()) == 2 }, "after-stop second opinion never ran")
+		req := s.model.requests()[1]
+		hasText := func(needle string) bool {
+			return slices.ContainsFunc(req.Input, func(m llm.Message) bool {
+				return strings.Contains(m.Content, needle)
+			})
+		}
+		s.True(hasText(harness.StoppedNote), "after-stop request must include StoppedNote")
+		s.False(hasText(harness.UnifiedReminder), "after-stop request must not append UnifiedReminder")
+	})
 }
