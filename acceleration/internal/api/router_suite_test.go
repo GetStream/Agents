@@ -2849,6 +2849,14 @@ func (c *testClient) failure(method, path string, body any) (int, string) {
 	return status, answered.Error.Message
 }
 
+// failureDetail is the status and the error envelope of a request that fails.
+func (c *testClient) failureDetail(method, path string, body any) (int, ErrorDetail) {
+	status, payload := c.call(method, path, body)
+	var answered ErrorResponse
+	c.suite.Require().NoError(json.Unmarshal(payload, &answered), "the error envelope: %s", payload)
+	return status, answered.Error
+}
+
 // watch opens a socket, with the client's credentials in the query string as well as in
 // the headers: a browser cannot set headers on one and an SDK can, and a backend has to,
 // since nothing in a query string may say a caller is one.

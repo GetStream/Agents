@@ -26,8 +26,15 @@ import (
 )
 
 type syncInput struct {
-	Body struct {
-		Name string `json:"name" minLength:"1"`
+	Limit int `query:"limit" minimum:"1" default:"1"`
+	Body  struct {
+		Name  string `json:"name" minLength:"1"`
+		Items []struct {
+			Name string `json:"name" minLength:"1"`
+		} `json:"items,omitempty"`
+		Code  string `json:"code,omitempty" minLength:"3" maxLength:"8" pattern:"^[a-z]+$"`
+		Kind  string `json:"kind,omitempty" enum:"a,b"`
+		Count int    `json:"count,omitempty" minimum:"1" maximum:"9"`
 	}
 }
 

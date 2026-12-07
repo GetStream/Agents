@@ -57,6 +57,16 @@ func (s *SessionCreateSuite) TestACallsErrorIsListedBeforeTheOtherFieldErrors() 
 	s.Less(strings.Index(string(payload), "body.call"), strings.Index(string(payload), "body.return_url"), string(payload))
 }
 
+func (s *SessionCreateSuite) TestAFieldTheRequestsValidateRefusesIsNamedInExceptionFields() {
+	status, failure := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/sessions", map[string]any{
+		"phone": map[string]any{"number": "+15551234567", "voicemail": map[string]any{"action": "leave_message"}},
+	})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal("validation_failed", failure.Code)
+	s.Equal(map[string]string{"phone.voicemail.message": "is required to leave a message"}, failure.ExceptionFields)
+}
+
 // A router that only routes models would answer with its own failure, since it has no session manager to ask.
 func (s *SessionCreateSuite) TestARouterThatRunsNoSessionsSaysSo() {
 	modelsOnly, _, _ := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler), func(o *Options) { o.Sessions = nil })
