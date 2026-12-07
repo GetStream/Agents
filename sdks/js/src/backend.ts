@@ -282,12 +282,8 @@ export interface BackendOptions {
    * Whether the router is reached through Stream's authenticating proxy, which is what
    * every hosted deployment sits behind.
    *
-   * The proxy wants the credential spelled Stream's own way: an `api_key` header rather
-   * than the `X-Api-Key` of the spec, and `stream-auth-type: jwt` whoever the token is
-   * for. Both spellings cannot be sent at once, which is why this is a switch rather than
-   * a belt-and-braces header set: `Stream-Auth-Type: server` is what a router reached
-   * directly needs before it admits a backend, and it is the one thing the proxy refuses
-   * outright.
+   * Off, a router reached by customer id is told the app in an unsigned token. On, every
+   * request carries `?api_key=` and a token signed with the secret, or the user's own token.
    *
    * On for the hosted router, which is always behind the proxy. Anywhere else it is opt-in
    * rather than inferred from holding a credential, because a Stream key and secret are in
@@ -299,8 +295,7 @@ export interface BackendOptions {
    * The customer's team the work is counted under, such as `finance`: its spend and its spend
    * limits. 1 to 59 characters of A-Z, a-z, 0-9, _ . and -.
    *
-   * Signed into every token minted here, and sent in `X-Stream-Usage-Categories` to a router
-   * with no proxy in front of it. A token handed in carries whatever it was signed with, so
+   * Signed into every token minted here. A token handed in carries whatever it was signed with, so
    * neither this nor `usageCategories` can be passed beside one: mint it with
    * `createUserToken` instead.
    */
@@ -684,7 +679,7 @@ export class Backend {
   /**
    * Whether this is a page reaching a router by customer id: `setUser` named its user and
    * handed over their token. Such a router takes a caller that says nothing for the app's
-   * backend, which reaches every user's sessions, so a page says `stream-auth-type=jwt` and is
+   * backend, which reaches every user's sessions, so a page is
    * read as the end user it is. The token itself is for Stream's clients; this router is not
    * shown it.
    */
@@ -694,7 +689,7 @@ export class Backend {
 
   /**
    * Whether this holds the app's key and nothing to prove who is calling yet, which is how a
-   * guest is asked for before there is one: `stream-auth-type: anonymous` and no token. Also
+   * guest is asked for before there is one: the key alone, with no token. Also
    * while acting for a guest from a store, whose renewal the refresh secret proves.
    */
   get anonymous(): boolean {
