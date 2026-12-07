@@ -32,7 +32,8 @@ identity: [phone_number]
 endpoints:
   # [profiles]: «GET /messaging_profiles» on https://api.telnyx.com/v2, every query parameter
   # optional, bearerAuth, 200 with the list and «4XX» on an error. A read: nothing is sent.
-  # unverified: that every key that can send messages may list the profiles.
+  # A made-up key got 401 with error code 10009 (probe, December 7, 2026). # unverified: that
+  # every key that can send messages may list the profiles.
   credential_check: https://api.telnyx.com/v2/messaging_profiles
 client:
   # The customer's own Telnyx account is the provider app: its public key ([webhooks], «Keys &

@@ -36,7 +36,9 @@ type CredentialCheckSuite struct {
 
 	mu     sync.Mutex
 	status int
-	got    []string
+	// challenge is the WWW-Authenticate the server answers with, when set.
+	challenge string
+	got       []string
 }
 
 func TestCredentialCheckSuite(t *testing.T) {
@@ -49,6 +51,9 @@ func (s *CredentialCheckSuite) SetupSuite() {
 		defer s.mu.Unlock()
 		s.got = append(s.got, r.Method+" "+r.Host+r.URL.RequestURI()+" "+r.Header.Get("Authorization"))
 		w.Header().Set("Content-Type", "application/json")
+		if s.challenge != "" {
+			w.Header().Set("WWW-Authenticate", s.challenge)
+		}
 		w.WriteHeader(s.status)
 		_, _ = w.Write([]byte(`{"data":[]}`))
 	}))
@@ -73,7 +78,7 @@ func (s *CredentialCheckSuite) SetupTest() {
 	s.useApp(s.data.createApp())
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.status, s.got = http.StatusOK, nil
+	s.status, s.challenge, s.got = http.StatusOK, "", nil
 }
 
 // checked is a channel connector with the request its check sends for token.
@@ -105,14 +110,24 @@ func (s *CredentialCheckSuite) TestATokenTheProviderTakesIsConnected() {
 	}
 }
 
-// TestATokenTheProviderRefusesIsRejected: a 401 or a 403 to the check is the provider refusing
-// the token, so the connection needs a new one and the validate says so with the code the CLI
-// deletes a just-made connection on.
+// TestATokenTheProviderRefusesIsRejected: a 401 to the check is the provider refusing the
+// token, and so is a 400 with a Bearer challenge naming invalid_token (RFC 6750 section 3.1),
+// as a token that expired may get. The connection needs a new one and the validate says so
+// with the code the CLI deletes a just-made connection on. Meta, Telnyx and Linq each answer a
+// made-up token 401.
 func (s *CredentialCheckSuite) TestATokenTheProviderRefusesIsRejected() {
-	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+	for _, refusal := range []struct {
+		status    int
+		challenge string
+	}{
+		{http.StatusUnauthorized, ""},
+		{http.StatusBadRequest, `Bearer error="invalid_token"`},
+	} {
+		status := refusal.status
 		for _, line := range s.lines() {
 			id, _ := s.connection(line)
 			s.reset(status)
+			s.challengeWith(refusal.challenge)
 
 			validation := s.validate(id)
 
@@ -124,10 +139,12 @@ func (s *CredentialCheckSuite) TestATokenTheProviderRefusesIsRejected() {
 }
 
 // TestAnAnswerThatSaysNothingOfTheTokenLeavesItConnected: a 429 says to wait, a 503 is the
-// provider's own fault, and a 400 or a 404 may be the read's (a moved path, a number the token
-// cannot reach), so the validate fails and the connection stays connected.
+// provider's own fault, a bare 403 may be an edge's (Cloudflare fronts Telnyx and Linq), and a
+// 400 or a 404 may be the read's (a moved path, a number the token cannot reach), so the
+// validate fails and the connection stays connected.
 func (s *CredentialCheckSuite) TestAnAnswerThatSaysNothingOfTheTokenLeavesItConnected() {
-	for _, status := range []int{http.StatusBadRequest, http.StatusNotFound, http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+	for _, status := range []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound,
+		http.StatusTooManyRequests, http.StatusServiceUnavailable} {
 		for _, line := range s.lines() {
 			id, _ := s.connection(line)
 			s.reset(status)
@@ -173,7 +190,13 @@ func (s *CredentialCheckSuite) connection(line checked) (string, string) {
 func (s *CredentialCheckSuite) reset(status int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.status, s.got = status, nil
+	s.status, s.challenge, s.got = status, "", nil
+}
+
+func (s *CredentialCheckSuite) challengeWith(challenge string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.challenge = challenge
 }
 
 func (s *CredentialCheckSuite) requests() []string {

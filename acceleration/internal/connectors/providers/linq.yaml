@@ -36,8 +36,8 @@ identity: [phone_number]
 endpoints:
   # [numbers]: «get» «/v3/phone_numbers», requested at
   # https://api.linqapp.com/api/partner/v3/phone_numbers with «Authorization: Bearer
-  # $LINQ_API_V3_API_KEY» and no query. A read. # unverified: the status Linq answers a key it
-  # refuses; [numbers] lists none, and [send] lists 401 for its own request.
+  # $LINQ_API_V3_API_KEY» and no query. A read. [numbers] lists no error status; a made-up key
+  # got 401 with error code 2004 (probe, December 7, 2026), as [send] lists 401 for its own.
   credential_check: https://api.linqapp.com/api/partner/v3/phone_numbers
 client:
   # The customer's own Linq account is the provider app: its webhook subscription and that

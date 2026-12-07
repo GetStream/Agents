@@ -502,8 +502,8 @@ func (s *Server) checkConnection(ctx context.Context, connection store.Connector
 	// A connector whose sources send nothing with the credential, such as a channel's, is
 	// checked by the read it names, so a token the provider refuses is caught now rather than at
 	// the first reply.
-	if err := checkCredential(observed, &client, manifest); err != nil {
-		refused := refusedCheck(s.connectors.Schemes, connection.AuthScheme, answered.status())
+	if refused, err := checkCredential(observed, &client, manifest, scheme); err != nil {
+		refused = refused && core.IsStatic(s.connectors.Schemes, connection.AuthScheme)
 		return s.afterRefusal(ctx, connection, credential, err, answered, exchange, refused)
 	}
 	for _, kind := range sourceKinds(manifest) {
@@ -626,42 +626,42 @@ func (s *Server) afterRefusal(ctx context.Context, connection store.ConnectorCon
 	return s.validationAfter(ctx, connection, err, answered)
 }
 
-// refusedCheck says the provider refused a bearer or api_key credential when it answered the
-// credential check (core.CredentialCheck) with 401 or 403 (RFC 9110 sections 15.5.2 and 15.5.4).
-// Narrower than refusedStatic: the check's path is a read the manifest names, not the server
-// the tools come from, so a 400 or a 404 may be the read's own fault (a moved path, a value the
-// read does not take) rather than the token's, and fails the validate without moving a
-// connection that sends fine.
-func refusedCheck(schemes map[string]core.Scheme, scheme string, status int) bool {
-	return core.IsStatic(schemes, scheme) && (status == http.StatusUnauthorized || status == http.StatusForbidden)
-}
-
 // maxCheckedBytes is how much of the credential check's answer is read before the connection
-// is closed: the answer is not used, and draining a small one lets its connection be reused.
+// is closed: only a refusal's is classified, and draining a small one lets its connection be
+// reused.
 const maxCheckedBytes = 64 << 10
 
 // checkCredential sends a GET to the manifest's credential_check endpoint with the connection's
-// client, when it names one, and fails unless the provider answers 2xx. The answer is not
-// read: whether the provider took the credential is all it says.
-func checkCredential(ctx context.Context, client *http.Client, manifest core.ResolvedManifest) error {
+// client, when it names one, and fails unless the provider answers 2xx. Its answer says only
+// whether the provider took the credential. refused says it did not: a 401 (RFC 9110 section
+// 15.5.2, the request «lacks valid authentication credentials»), or any answer scheme's
+// Classify reads as a refused grant, such as a Bearer challenge naming invalid_token (RFC 6750
+// section 3.1) on a 400. Narrower than refusedStatic: the check's read is one the manifest
+// names, not the server the tools come from, so a bare 403 (an edge in front of the provider,
+// such as Cloudflare's), a 400 or a 404 may be the read's fault or the network's rather than
+// the token's. It fails the validate without moving a connection that sends fine.
+func checkCredential(ctx context.Context, client *http.Client, manifest core.ResolvedManifest,
+	scheme core.Scheme) (refused bool, err error) {
 	endpoint, found := manifest.Endpoints[core.CredentialCheck]
 	if !found {
-		return nil
+		return false, nil
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return stack.Wrap(err)
+		return false, stack.Wrap(err)
 	}
 	response, err := client.Do(request)
 	if err != nil {
-		return stack.Wrap(err)
+		return false, stack.Wrap(err)
 	}
 	defer func() { _ = response.Body.Close() }()
-	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, maxCheckedBytes))
-	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		return stack.Wrap(fmt.Errorf("the provider answered %d to the read that checks the credential", response.StatusCode))
+	body, read := io.ReadAll(io.LimitReader(response.Body, maxCheckedBytes))
+	if response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices {
+		return false, nil
 	}
-	return nil
+	refused = response.StatusCode == http.StatusUnauthorized ||
+		scheme.Classify(response, body, read).Kind == core.OutcomeInvalidGrant
+	return refused, stack.Wrap(fmt.Errorf("the provider answered %d to the read that checks the credential", response.StatusCode))
 }
 
 // changedTools is the listed tools pinned at another schema digest than the one listed now, by
