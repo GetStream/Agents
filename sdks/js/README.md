@@ -11,9 +11,9 @@ function calling — because the functions are here.
 npm install @stream-io/stream-agents
 ```
 
-Node 22 or newer, or any browser. One runtime dependency, `@stream-io/state-store`, the store
-Stream Chat keeps its state in: `fetch`, `WebSocket` and Web Crypto are all taken from the
-runtime. `session.chat()` works with `stream-chat` 9 or 10
+Node 22 or newer, or any browser. Two runtime dependencies, `@stream-io/state-store`, the store
+Stream Chat keeps its state in, and `@stream-io/logger`, the logging Stream Chat and Video share:
+`fetch`, `WebSocket` and Web Crypto are all taken from the runtime. `session.chat()` works with `stream-chat` 9 or 10
 (10 needs Node 22.18 or newer), once `import "@stream-io/stream-agents/chat"` has run, which
 loads stream-chat; an app that hands its own `StreamChat` to `client.use({ chat })` needs no
 such import.
@@ -1419,9 +1419,10 @@ Stream Chat 9 has no `chatLoggerSystem`: it takes a `logger` function of its own
 carries a token, a URL or what was said: a request that got no answer is named, not described,
 since what the network says of it names the router's host.
 
-A listener of the app's that throws, on a session or its speech, is logged at `error` and, where
-there is one, reported through `reportError` as a browser reports a DOM event listener's error, so
-a page's console can show it twice.
+A listener of the app's that throws, on a session or its speech, is logged at `error` and also
+reported through `reportError` as a browser reports a DOM event listener's error, or, where there
+is no `reportError` (Node, React Native), printed with `console.error`. A sink that keeps the SDK
+quiet does not hide the app's own bug, and with the default sink the console can show it twice.
 
 ## Working on this package
 

@@ -22,7 +22,7 @@ import {
   type ToolDecision,
 } from "../src/index.js";
 import { messageField } from "../src/message-field.js";
-import { captureLogs, messages, quiet } from "./logs.js";
+import { captureLogs, quiet } from "./logs.js";
 import { TestRouter } from "./router.js";
 import { until } from "./stream-chat.js";
 

@@ -986,12 +986,15 @@ describe("Session", () => {
     await session.close();
   });
 
-  it("logs a handler that throws where there is no reportError, as in Node, without throwing it again", async () => {
+  it("logs and prints a handler that throws where there is no reportError, as in Node, without throwing it again", async () => {
     const [session, connection] = await opened();
     const logged = captureLogs();
     const global = globalThis as { reportError?: ((error: unknown) => void) | undefined };
     const before = global.reportError;
     delete global.reportError;
+    const printed: unknown[] = [];
+    const consoleError = console.error;
+    console.error = (...data: unknown[]) => printed.push(...data);
     const heard: string[] = [];
     session.on("heard", () => {
       throw new Error("the page's mistake");
@@ -1005,12 +1008,14 @@ describe("Session", () => {
       }
     } finally {
       quiet();
+      console.error = consoleError;
       if (before) {
         global.reportError = before;
       }
     }
 
     assert.deepEqual(heard, ["heard"]);
+    assert.match(String(printed[0]), /the page's mistake/, "printed even when the sink is quiet");
     const errors = logged.filter(({ level }) => level === "error");
     assert.equal(errors.length, 1);
     assert.match(String(errors[0]?.data[0]), /the page's mistake/);

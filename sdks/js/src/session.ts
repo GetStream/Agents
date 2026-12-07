@@ -261,6 +261,8 @@ export interface SessionVideo {
   call: unknown;
 }
 
+const sessionLogger = agentsLoggerSystem.getLogger("agents:session");
+
 /**
  * One conversation, held in the acceleration backend.
  *
@@ -268,8 +270,6 @@ export interface SessionVideo {
  * caller, answers and speaks, and what arrives here are the events saying so. What stays
  * here is function calling, because the functions are here.
  */
-const sessionLogger = agentsLoggerSystem.getLogger("agents:session");
-
 export class Session {
   /**
    * Everything the session knows, as one value: the session as the router last described it,
