@@ -1,8 +1,8 @@
 import * as streamChat from "stream-chat";
 
 /**
- * A real stream-chat client reading Chat from a test router, for the installed major: 9, or 10
- * in the stream-chat 10 pass of CI's sdks job (`npm install --no-save stream-chat@^10.0.2 &&
+ * A real stream-chat client reading Chat from a test router, for the installed major: 10, or 9
+ * in the stream-chat 9 pass of CI's sdks job (`npm install --no-save stream-chat@^9 &&
  * npm test`).
  *
  * Typed by shape rather than by either version's declarations, so the suite compiles against both.
