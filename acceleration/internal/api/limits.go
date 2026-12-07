@@ -13,6 +13,8 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -21,17 +23,15 @@ import (
 
 // The codes the limits operations answer beside the shared ones.
 const (
-	codeLimitAboveParent = "limit_above_parent"
-	codeLimitExists      = "limit_exists"
-	codeNoLimit          = "no_limit"
-	codeUseTeam          = "use_team"
-	codeLimitNotFound    = "limit_not_found"
+	codeLimitAboveParent = errcode.LimitAboveParent
+	codeLimitExists      = errcode.LimitExists
+	codeNoLimit          = errcode.NoLimit
+	codeUseTeam          = errcode.UseTeam
 )
 
 var (
-	errNoLimits    = notConfigured("spend limits are not available: no database configured")
-	errNoSuchLimit = APIError{Type: ErrorTypeNotFound, Code: codeLimitNotFound,
-		Message: "there is no such limit in the organization"}
+	errNoLimits           = notConfigured("spend limits are not available: no database configured")
+	errNoSuchLimit        = notFound("there is no such limit in the organization")
 	errManageOrganization = invalidRequest("a management call on limits names its organization in organization_id")
 	// errNoSuchApp answers another organization's app as it answers an app that does not
 	// exist, so the answer says nothing of whose it is.
@@ -376,46 +376,44 @@ type subjectUsagesResponse struct {
 	Body []SubjectUsage `nullable:"false"`
 }
 
-func (s *Server) registerLimits(appAPI, manageAPI huma.API) {
+func (s *Server) registerLimits(app, manage *apirouting.Router) {
 	errs := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound}
 	serverSide := "\n\nServer-side only: one server-side credential of any app changes every limit of its " +
 		"organization, and a request that is not server-side, reads included, answers 403 " +
 		"server_side_only."
 	staff := "\n\nStream staff only, for support: requires a management JWT with scope `manage`, and is audited with source " +
 		"manage. A limit staff write is the customer's like any other, and the customer can change it."
-	created := map[string]*huma.Response{"201": {Description: "The limit was created"}}
-	op := func(id, method, path, summary, description string, extra ...int) huma.Operation {
+	op := func(id, summary, description string, extra ...int) huma.Operation {
 		return huma.Operation{
-			OperationID: id, Method: method, Path: path, Summary: summary, Description: description + serverSide,
+			OperationID: id, Summary: summary, Description: description + serverSide,
 			Errors: append(slices.Clone(errs), extra...),
 		}
 	}
-	manage := func(operation huma.Operation) huma.Operation {
+	manageOp := func(operation huma.Operation) huma.Operation {
 		operation.OperationID = "manage" + strings.ToUpper(operation.OperationID[:1]) + operation.OperationID[1:]
-		operation.Path = "/v1/manage" + strings.TrimPrefix(operation.Path, "/v1")
 		operation.Description = strings.ReplaceAll(strings.TrimSuffix(operation.Description, serverSide),
 			"the caller's organization", "the organization named, or any organization's by id") + staff
 		operation.Tags, operation.Security = []string{staffTag}, manageSecurity
 		return operation
 	}
 
-	list := op("listLimits", http.MethodGet, "/v1/spend/limits", "List the organization's spend limits",
+	list := op("listLimits", "List the organization's spend limits",
 		"Every limit of the caller's organization, by id, with what each can spend once its parents are counted.")
-	register(appAPI, list, func(ctx context.Context, request *ListLimitsParams) (*limitPageResponse, error) {
+	app.Get("/v1/spend/limits", apirouting.LegacyHumaController(list, func(ctx context.Context, request *ListLimitsParams) (*limitPageResponse, error) {
 		organization, _, err := s.limitsCaller(ctx)
 		if err != nil {
 			return nil, err
 		}
 		return s.listLimits(ctx, organization, request)
-	})
-	register(manageAPI, manage(list), func(ctx context.Context, request *manageListLimitsRequest) (*limitPageResponse, error) {
+	}))
+	manage.Get("/spend/limits", apirouting.LegacyHumaController(manageOp(list), func(ctx context.Context, request *manageListLimitsRequest) (*limitPageResponse, error) {
 		if s.store == nil {
 			return nil, errNoLimits
 		}
 		return s.listLimits(ctx, request.OrganizationId, &request.ListLimitsParams)
-	})
+	}))
 
-	create := op("createLimit", http.MethodPost, "/v1/spend/limits", "Create a spend limit",
+	create := op("createLimit", "Create a spend limit",
 		"A limit on one subject, at one level, over one interval; a subject has one per level and interval, "+
 			"so a second answers 409 limit_exists naming the first. A limit above the limit, in the same "+
 			"interval, of a subject that contains it (the organization contains its apps and categories; an "+
@@ -424,17 +422,17 @@ func (s *Server) registerLimits(appAPI, manageAPI huma.API) {
 			"and the child's effective_limit_micros shows it. A category starting team: answers 400 use_team.",
 		http.StatusConflict)
 	create.DefaultStatus = http.StatusCreated
-	create.Responses = created
-	register(appAPI, create, func(ctx context.Context, request *createLimitRequest) (*createdLimitResponse, error) {
+	create.Responses = map[string]*huma.Response{"201": {Description: "The limit was created"}}
+	app.Post("/v1/spend/limits", apirouting.LegacyHumaController(create, func(ctx context.Context, request *createLimitRequest) (*createdLimitResponse, error) {
 		organization, audit, err := s.limitsCaller(ctx)
 		if err != nil {
 			return nil, err
 		}
 		return s.createLimit(ctx, organization, s.billedOrganization(ctx), request.Body, audit)
-	})
-	manageCreate := manage(create)
-	manageCreate.Responses = created
-	register(manageAPI, manageCreate, func(ctx context.Context, request *manageCreateLimitRequest) (*createdLimitResponse, error) {
+	}))
+	manageCreate := manageOp(create)
+	manageCreate.Responses = map[string]*huma.Response{"201": {Description: "The limit was created"}}
+	manage.Post("/spend/limits", apirouting.LegacyHumaController(manageCreate, func(ctx context.Context, request *manageCreateLimitRequest) (*createdLimitResponse, error) {
 		if s.store == nil {
 			return nil, errNoLimits
 		}
@@ -443,61 +441,61 @@ func (s *Server) registerLimits(appAPI, manageAPI huma.API) {
 			return nil, errManageOrganization
 		}
 		return s.createLimit(ctx, organization, true, request.Body.LimitInput, s.manageAudit(ctx, organization))
-	})
+	}))
 
-	get := op("getLimit", http.MethodGet, "/v1/spend/limits/{limit_id}", "Read a spend limit", "One limit of the caller's organization.")
-	register(appAPI, get, func(ctx context.Context, request *limitIDRequest) (*limitResponse, error) {
+	get := op("getLimit", "Read a spend limit", "One limit of the caller's organization.")
+	app.Get("/v1/spend/limits/{limit_id}", apirouting.LegacyHumaController(get, func(ctx context.Context, request *limitIDRequest) (*limitResponse, error) {
 		organization, _, err := s.limitsCaller(ctx)
 		if err != nil {
 			return nil, err
 		}
 		return s.getLimit(ctx, organization, request.LimitId)
-	})
-	register(manageAPI, manage(get), func(ctx context.Context, request *limitIDRequest) (*limitResponse, error) {
+	}))
+	manage.Get("/spend/limits/{limit_id}", apirouting.LegacyHumaController(manageOp(get), func(ctx context.Context, request *limitIDRequest) (*limitResponse, error) {
 		if s.store == nil {
 			return nil, errNoLimits
 		}
 		return s.getLimit(ctx, "", request.LimitId)
-	})
+	}))
 
-	update := op("updateLimit", http.MethodPatch, "/v1/spend/limits/{limit_id}", "Change a spend limit's amount or note",
+	update := op("updateLimit", "Change a spend limit's amount or note",
 		"Only the amount and the note change. A higher amount is held to the parents' as a new limit is "+
 			"(400 limit_above_parent). The router that wrote it holds to it at once, every other within 5 s.")
-	register(appAPI, update, func(ctx context.Context, request *updateLimitRequest) (*limitResponse, error) {
+	app.Patch("/v1/spend/limits/{limit_id}", apirouting.LegacyHumaController(update, func(ctx context.Context, request *updateLimitRequest) (*limitResponse, error) {
 		organization, audit, err := s.limitsCaller(ctx)
 		if err != nil {
 			return nil, err
 		}
 		return s.updateLimit(ctx, organization, request.LimitId, request.Body, audit)
-	})
-	register(manageAPI, manage(update), func(ctx context.Context, request *updateLimitRequest) (*limitResponse, error) {
+	}))
+	manage.Patch("/spend/limits/{limit_id}", apirouting.LegacyHumaController(manageOp(update), func(ctx context.Context, request *updateLimitRequest) (*limitResponse, error) {
 		if s.store == nil {
 			return nil, errNoLimits
 		}
-		return s.updateLimit(ctx, "", request.LimitId, request.Body, LimitAuditOf(managedBy(ctx), RequestIDFrom(ctx), ""))
-	})
+		return s.updateLimit(ctx, "", request.LimitId, request.Body, NewLimitAudit(managedBy(ctx), RequestIDFrom(ctx), ""))
+	}))
 
-	remove := op("deleteLimit", http.MethodDelete, "/v1/spend/limits/{limit_id}", "Delete a spend limit",
+	remove := op("deleteLimit", "Delete a spend limit",
 		"The subject is no longer held to it; a default at a level above takes over where there is one.")
 	remove.DefaultStatus = http.StatusNoContent
 	remove.Responses = map[string]*huma.Response{"204": {Description: "The limit was deleted"}}
-	register(appAPI, remove, func(ctx context.Context, request *limitIDRequest) (*struct{}, error) {
+	app.Delete("/v1/spend/limits/{limit_id}", apirouting.LegacyHumaController(remove, func(ctx context.Context, request *limitIDRequest) (*struct{}, error) {
 		organization, audit, err := s.limitsCaller(ctx)
 		if err != nil {
 			return nil, err
 		}
 		return nil, s.deleteLimit(ctx, organization, request.LimitId, audit)
-	})
-	manageRemove := manage(remove)
-	manageRemove.Responses = remove.Responses
-	register(manageAPI, manageRemove, func(ctx context.Context, request *limitIDRequest) (*struct{}, error) {
+	}))
+	manageRemove := manageOp(remove)
+	manageRemove.Responses = map[string]*huma.Response{"204": {Description: "The limit was deleted"}}
+	manage.Delete("/spend/limits/{limit_id}", apirouting.LegacyHumaController(manageRemove, func(ctx context.Context, request *limitIDRequest) (*struct{}, error) {
 		if s.store == nil {
 			return nil, errNoLimits
 		}
-		return nil, s.deleteLimit(ctx, "", request.LimitId, LimitAuditOf(managedBy(ctx), RequestIDFrom(ctx), ""))
-	})
+		return nil, s.deleteLimit(ctx, "", request.LimitId, NewLimitAudit(managedBy(ctx), RequestIDFrom(ctx), ""))
+	}))
 
-	read := op("getLimitUsage", http.MethodGet, "/v1/spend/limits/usage", "Read what subjects spent against their limits",
+	read := op("getLimitUsage", "Read what subjects spent against their limits",
 		"Each subject's current window in every interval: what it spent, the limit in force with its "+
 			"effective amount, its baseline since a reset and its room, and for the organization the "+
 			"operator's spend hard limit, which is what admission refuses first, the same on every subject. "+
@@ -506,34 +504,35 @@ func (s *Server) registerLimits(appAPI, manageAPI huma.API) {
 			"one app or once per subject, so every list has one value or one per subject. One subject "+
 			"answers a list of one. Spend is read from the usage records, so it is what admission counts "+
 			"within a few seconds.")
-	register(appAPI, read, func(ctx context.Context, request *LimitUsageParams) (*subjectUsagesResponse, error) {
+	app.Get("/v1/spend/limits/usage", apirouting.LegacyHumaController(read, func(ctx context.Context, request *LimitUsageParams) (*subjectUsagesResponse, error) {
 		organization, _, err := s.limitsCaller(ctx)
 		if err != nil {
 			return nil, err
 		}
 		return s.limitUsage(ctx, organization, s.billedOrganization(ctx), request)
-	})
-	register(manageAPI, manage(read), func(ctx context.Context, request *manageLimitUsageRequest) (*subjectUsagesResponse, error) {
+	}))
+	manage.Get("/spend/limits/usage", apirouting.LegacyHumaController(manageOp(read), func(ctx context.Context, request *manageLimitUsageRequest) (*subjectUsagesResponse, error) {
 		if s.store == nil {
 			return nil, errNoLimits
 		}
 		return s.limitUsage(ctx, request.OrganizationId, true, &request.LimitUsageParams)
-	})
+	}))
 
-	reset := op("resetLimitUsage", http.MethodPost, "/v1/spend/limits/usage/reset", "Reset a subject's spend for its limits",
-		"From now until each window ends, the subject's limits count only what it spends after the reset. "+
-			"The usage records, the credit and the operator's spend hard limit are untouched, so usage and "+
-			"invoices still show everything. Work recorded just before the reset that reaches the usage "+
-			"records after it counts after it, which can refuse a few seconds of in-flight spend. A subject "+
-			"with no limit answers 404 no_limit.")
-	register(appAPI, reset, func(ctx context.Context, request *resetLimitUsageRequest) (*subjectUsageResponse, error) {
+	reset := op("resetLimitUsage", "Reset a subject's spend for its limits",
+		"From now until each window ends, the limits of the subject count only the spend after the reset. "+
+			"The reset does not change the usage records, the credit or the spend hard limit of the operator. "+
+			"Usage and invoices still show all the spend. Work that occurs just before the reset can get "+
+			"to the usage records after it. That work counts after the reset, so the router can refuse some "+
+			"seconds of spend in progress. If the subject has no limit, the router answers 409 no_limit.",
+		http.StatusConflict)
+	app.Post("/v1/spend/limits/usage/reset", apirouting.LegacyHumaController(reset, func(ctx context.Context, request *resetLimitUsageRequest) (*subjectUsageResponse, error) {
 		organization, audit, err := s.limitsCaller(ctx)
 		if err != nil {
 			return nil, err
 		}
 		return s.resetLimitUsage(ctx, organization, s.billedOrganization(ctx), request.Body, audit)
-	})
-	register(manageAPI, manage(reset), func(ctx context.Context, request *manageResetLimitUsageRequest) (*subjectUsageResponse, error) {
+	}))
+	manage.Post("/spend/limits/usage/reset", apirouting.LegacyHumaController(manageOp(reset), func(ctx context.Context, request *manageResetLimitUsageRequest) (*subjectUsageResponse, error) {
 		if s.store == nil {
 			return nil, errNoLimits
 		}
@@ -542,7 +541,7 @@ func (s *Server) registerLimits(appAPI, manageAPI huma.API) {
 			return nil, errManageOrganization
 		}
 		return s.resetLimitUsage(ctx, organization, true, request.Body.LimitResetInput, s.manageAudit(ctx, organization))
-	})
+	}))
 }
 
 // limitsCaller is the organization a customer's limits call is about and who it is recorded
@@ -558,7 +557,7 @@ func (s *Server) limitsCaller(ctx context.Context) (string, store.LimitAudit, er
 	}
 	organization := OrganizationFrom(ctx)
 	if organization != "" {
-		return organization, LimitAuditOf(ActorFrom(ctx), RequestIDFrom(ctx), customerID), nil
+		return organization, NewLimitAudit(ActorFrom(ctx), RequestIDFrom(ctx), customerID), nil
 	}
 	shared, err := s.sharedID(ctx, customerID)
 	if err != nil {
@@ -567,7 +566,7 @@ func (s *Server) limitsCaller(ctx context.Context) (string, store.LimitAudit, er
 	if shared {
 		return "", store.LimitAudit{}, errLimitsManaged
 	}
-	return customerID, LimitAuditOf(ActorFrom(ctx), RequestIDFrom(ctx), customerID), nil
+	return customerID, NewLimitAudit(ActorFrom(ctx), RequestIDFrom(ctx), customerID), nil
 }
 
 // sharedID reports whether an app a request names no organization for has the id of an
@@ -614,12 +613,12 @@ func (s *Server) checkLimitApps(ctx context.Context, organization string, billed
 // manageAudit is who a management write on an organization's limits is recorded as made by.
 // The audit log keeps it under the organization, since staff act as no app.
 func (s *Server) manageAudit(ctx context.Context, organization string) store.LimitAudit {
-	return LimitAuditOf(managedBy(ctx), RequestIDFrom(ctx), organization)
+	return NewLimitAudit(managedBy(ctx), RequestIDFrom(ctx), organization)
 }
 
-// LimitAuditOf is a write of limits recorded against customer by actor. An empty customer is
+// NewLimitAudit builds an audit record for a write of limits against customer by actor. An empty customer is
 // filled in with the organization of the row written, for a management call by id.
-func LimitAuditOf(actor Actor, requestID, customer string) store.LimitAudit {
+func NewLimitAudit(actor Actor, requestID, customer string) store.LimitAudit {
 	return store.LimitAudit{CustomerID: customer, Source: actor.Source, ActorID: actor.ID, ActorName: actor.Name, RequestID: requestID}
 }
 
@@ -777,7 +776,7 @@ func effective(limits []store.Limit, row store.Limit) int64 {
 }
 
 // limitOf is a stored row as the API reads it: a team's category back as its team.
-func limitOf(row store.Limit, limits []store.Limit) Limit {
+func toLimit(row store.Limit, limits []store.Limit) Limit {
 	subject, team, category := apiSubject(row.Subject, row.Category)
 	return Limit{
 		Id: row.ID, Subject: subject, Level: LimitLevel(row.Level), AppId: row.AppID, ApiKey: row.APIKey, UserId: row.UserID,
@@ -837,7 +836,7 @@ func (s *Server) listLimits(ctx context.Context, organization string, request *L
 	rows, more := page(rows, store.LimitPage(request.Limit))
 	answer := LimitPage{Items: make([]Limit, len(rows)), HasMore: more}
 	for i, row := range rows {
-		answer.Items[i] = limitOf(row, all)
+		answer.Items[i] = toLimit(row, all)
 	}
 	if more {
 		answer.NextCursor = encodeCursor(limitPosition{ID: rows[len(rows)-1].ID})
@@ -879,7 +878,7 @@ func (s *Server) createLimit(ctx context.Context, organization string, billed bo
 		return nil, err
 	}
 	s.policies.LimitsChanged(ctx, organization)
-	return &createdLimitResponse{Status: http.StatusCreated, Body: limitOf(row, append(all, row))}, nil
+	return &createdLimitResponse{Status: http.StatusCreated, Body: toLimit(row, append(all, row))}, nil
 }
 
 func (s *Server) getLimit(ctx context.Context, organization string, id int64) (*limitResponse, error) {
@@ -894,7 +893,7 @@ func (s *Server) getLimit(ctx context.Context, organization string, id int64) (*
 	if err != nil {
 		return nil, err
 	}
-	return &limitResponse{Body: limitOf(row, all)}, nil
+	return &limitResponse{Body: toLimit(row, all)}, nil
 }
 
 func (s *Server) updateLimit(ctx context.Context, organization string, id int64, change LimitChange, audit store.LimitAudit) (*limitResponse, error) {
@@ -933,7 +932,7 @@ func (s *Server) updateLimit(ctx context.Context, organization string, id int64,
 			all[i] = updated
 		}
 	}
-	return &limitResponse{Body: limitOf(updated, all)}, nil
+	return &limitResponse{Body: toLimit(updated, all)}, nil
 }
 
 func (s *Server) deleteLimit(ctx context.Context, organization string, id int64, audit store.LimitAudit) error {
@@ -1049,7 +1048,7 @@ func (s *Server) subjectsUsage(ctx context.Context, organization string, refs []
 		grants := []LimitGrant{}
 		for _, grant := range live {
 			if grant.Ref() == ref {
-				grants = append(grants, grantOf(grant, now))
+				grants = append(grants, toLimitGrant(grant, now))
 			}
 		}
 		drawable := slices.ContainsFunc(grants, func(grant LimitGrant) bool { return grant.State == GrantLive })
@@ -1131,7 +1130,7 @@ func (s *Server) resetLimitUsage(ctx context.Context, organization string, bille
 		return ok
 	})
 	if !limited {
-		return nil, APIError{Type: ErrorTypeNotFound, Code: codeNoLimit, Message: "the subject has no limit, so there is nothing to reset"}
+		return nil, APIError{Type: ErrorTypeConflict, Code: codeNoLimit, Message: "the subject has no limit, so there is nothing to reset"}
 	}
 	spent, err := s.policies.SubjectSpend(ctx, ref, billed)
 	if err != nil {

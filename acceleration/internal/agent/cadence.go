@@ -223,7 +223,7 @@ func (c *cadence) Observe(transcript stt.Transcript) (superseded string, saying 
 			text := transcript.Text
 			if transcript.Mode == stt.ModeDelta {
 				text = held.candidate.Text + transcript.Text
-			} else if held.carried != "" && !strings.HasPrefix(words(text), words(held.carried)) {
+			} else if held.carried != "" && !strings.HasPrefix(strings.ToLower(words(text)), strings.ToLower(words(held.carried))) {
 				text = held.carried + " " + strings.TrimSpace(text)
 			}
 			if sameWords(held.candidate.Text, text) {
@@ -281,8 +281,48 @@ func (c *cadence) Observe(transcript stt.Transcript) (superseded string, saying 
 		}
 	}
 	if current.carried != "" && mode != stt.ModeDelta &&
-		!strings.HasPrefix(words(text), words(current.carried)) {
+		!strings.HasPrefix(strings.ToLower(words(text)), strings.ToLower(words(current.carried))) {
 		text = current.carried + " " + strings.TrimSpace(text)
+	}
+
+	// Nothing new has been said since the agent answered, so these are the words it
+	// answered arriving again as the transcriber settles on them. Checked before mutating
+	// speaker state so a late restatement does not clear glimpsedAt or alter current.utterance.
+	if current.text == "" && c.restating(current, transcript, text) {
+		c.logger.Debug("ignoring the transcriber restating an answered utterance",
+			"participant", transcript.Participant.ID, "text", text,
+			"utterance", transcript.Utterance, "since", time.Since(current.committedAt))
+		return "", ""
+	}
+	final := transcript.Mode == stt.ModeFinal && !incompleteIdentifier(text)
+	ruled := c.endedLocked(transcript)
+	if sameWords(current.text, text) {
+		current.participant = transcript.Participant
+		current.glimpsedAt = time.Time{}
+		if transcript.Speaker != "" {
+			current.speaker = transcript.Speaker
+		}
+		current.language = transcript.Language
+		current.confidence = transcript.Confidence
+		current.latencyMs = transcript.ProcessingTimeMs
+		// Keep the in-flight candidate's utterance ID when a new utterance from the same
+		// transcriber opens with the same words, so Resolve commits under the old utterance
+		// rather than the new one. A new transcriber taking over (!numberedTogether) still
+		// updates the utterance to its own numbering.
+		if !newUtterance || !numberedTogether(transcript.Utterance, current.utterance) || current.candidateID == "" {
+			current.utterance = transcript.Utterance
+		}
+		current.ended = transcript.Mode == stt.ModeFinal
+		c.marksEnds = c.marksEnds || current.ended
+		// The transcriber finalizing words already waited on means they have stopped, so
+		// the wait is cut short. It is never lengthened: a final that arrives late must
+		// not hold back words that already held still.
+		if ruled && current.timer != nil && current.candidateID == "" {
+			c.scheduleLocked(current, 0)
+		} else if final && current.timer != nil && current.candidateID == "" {
+			c.scheduleLocked(current, c.finalGapLocked())
+		}
+		return "", ""
 	}
 
 	current.participant = transcript.Participant
@@ -299,27 +339,6 @@ func (c *cadence) Observe(transcript stt.Transcript) (superseded string, saying 
 	current.utterance = transcript.Utterance
 	current.ended = transcript.Mode == stt.ModeFinal
 	c.marksEnds = c.marksEnds || current.ended
-	final := transcript.Mode == stt.ModeFinal && !incompleteIdentifier(text)
-	ruled := c.endedLocked(transcript)
-	if sameWords(current.text, text) {
-		// The transcriber finalizing words already waited on means they have stopped, so
-		// the wait is cut short. It is never lengthened: a final that arrives late must
-		// not hold back words that already held still.
-		if ruled && current.timer != nil && current.candidateID == "" {
-			c.scheduleLocked(current, 0)
-		} else if final && current.timer != nil && current.candidateID == "" {
-			c.scheduleLocked(current, c.finalGapLocked())
-		}
-		return "", ""
-	}
-	// Nothing new has been said since the agent answered, so these are the words it
-	// answered arriving again as the transcriber settles on them.
-	if current.text == "" && c.restating(current, transcript, text) {
-		c.logger.Debug("ignoring the transcriber restating an answered utterance",
-			"participant", transcript.Participant.ID, "text", text,
-			"utterance", transcript.Utterance, "since", time.Since(current.committedAt))
-		return "", ""
-	}
 
 	// A transcriber that restates a run of speech whole sends what was answered again
 	// in front of what the caller went on to say. It is part of the words the turn is
@@ -497,7 +516,7 @@ func (c *cadence) CommitHeld(candidateID string) bool {
 		held := current.held
 		current.held = nil
 		if held.generation >= current.committedGeneration {
-			current.committed = held.candidate.Text
+			current.committed = ownWords(held.candidate.Text, held.carried)
 			current.committedUtterance = held.candidate.Utterance
 			current.committedAt = time.Now()
 			current.committedGeneration = held.generation
@@ -811,8 +830,8 @@ func endsWith(text, ending string) bool {
 // revisesTranscript reports whether next is the same run of speech as previous, restated
 // or grown, rather than a second utterance that happens to have arrived next.
 func revisesTranscript(previous, next string) bool {
-	prev := words(previous)
-	nxt := words(next)
+	prev := strings.ToLower(words(previous))
+	nxt := strings.ToLower(words(next))
 	if prev == "" || nxt == "" {
 		return true
 	}

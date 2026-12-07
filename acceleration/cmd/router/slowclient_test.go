@@ -103,6 +103,12 @@ func (s *ListenerTimeoutsSuite) TestAClientThatReadsSlowlyButSteadilyGetsEveryAn
 	s.Require().Equal("metrics", metrics.name)
 	conn := s.dialWhenListening(*metrics.setting)
 	defer conn.Close() //nolint:errcheck // the test is ending
+	// Cap the client receive buffer so Linux TCP auto-tuning does not grow it to several MB,
+	// where waking the server's writer can wait longer than shortTimeout (300 ms) between window
+	// updates even though the client reads 64 KiB every 20 ms (see slowclient.Listener).
+	if tcp, ok := conn.(*net.TCPConn); ok {
+		s.Require().NoError(tcp.SetReadBuffer(256 << 10))
+	}
 	s.Require().NoError(conn.SetDeadline(time.Now().Add(60 * time.Second)))
 	const asked = 300
 	go func() { _, _ = io.WriteString(conn, strings.Repeat("GET /metrics HTTP/1.1\r\nHost: x\r\n\r\n", asked)) }()

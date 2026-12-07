@@ -70,8 +70,13 @@ func (s *SuspensionSuite) TestStaffSeeWhyAnAppIsSuspendedUntilTheyLiftIt() {
 	s.Contains(failure, "no Stream app")
 }
 
-func (s *SuspensionSuite) TestLiftingAnAppThatIsNotSuspendedIsNotFound() {
-	s.Equal(http.StatusNotFound, s.staff.do(http.MethodDelete, s.path(), nil, nil))
+func (s *SuspensionSuite) TestTheSuspensionOfAnAppThatIsNotSuspendedIsNotFound() {
+	for _, method := range []string{http.MethodGet, http.MethodDelete} {
+		status, body := s.staff.call(method, s.path(), nil)
+
+		s.Equal(http.StatusNotFound, status, method)
+		s.Contains(string(body), `"code":"not_found"`, method)
+	}
 }
 
 func (s *SuspensionSuite) TestASuspensionSaysWhyAndWhoMadeIt() {

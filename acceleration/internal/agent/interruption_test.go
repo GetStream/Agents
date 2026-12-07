@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"testing"
 	"time"
 
@@ -12,8 +13,13 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/guardrail"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sts"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stsrouter"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 )
 
@@ -323,6 +329,61 @@ func (s *AgentSuite) TestALineALostVoiceWasSayingSaysTheVoiceWasLost() {
 	})
 }
 
+func (s *AgentSuite) TestSynthesisCompleteDuringInterruptStillRecordsInterruptedTurn() {
+	// Real TTS providers (e.g. ElevenLabs) emit SynthesisComplete{Interrupted: true}
+	// before Interrupt() finishes tearing down the socket. The turn must stay open
+	// until abandonReply closes it with Interrupted=true and played_ms > 0.
+	s.logs = &logLines{}
+	s.join(true)
+	s.flow.then = []string{`{"disposition":"respond","floor":"stop"}`}
+	turn := s.replyGoingOut("Here is the full menu for tonight.")
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	s.voice.mu.Lock()
+	s.voice.interruptStarted = started
+	s.voice.interruptRelease = release
+	s.voice.mu.Unlock()
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
+
+	s.says(nash, "stop right there")
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		s.FailNow("voice.Interrupt did not start")
+	}
+	// Finish the model stream while voice.Interrupt() is still blocked after emitting
+	// SynthesisComplete{Interrupted: true}; without spokeCut this settles the turn as
+	// Interrupted=false before abandonReply reaches a.interrupted.
+	s.model.finishes(turn)
+	s.eventually(func() bool {
+		return len(s.logs.records("finished speaking")) > 0
+	}, "SynthesisComplete was not processed during Interrupt")
+	close(release)
+
+	logged := s.interruptedOnce()
+	s.Equal(turn, logged["turn"])
+	s.Greater(logged["played_ms"], 0.0, "played_ms must reflect audio played before barge-in, not 0")
+
+	var got *Turn
+	s.eventually(func() bool {
+		for _, ev := range s.reported() {
+			if t, ok := ev.(Turn); ok && t.TurnID == turn {
+				got = &t
+				return true
+			}
+		}
+		return false
+	}, "Turn event was never emitted")
+	s.True(got.Interrupted, "abandoned turn must be recorded with Interrupted=true")
+}
+
 func (s *AgentSuite) TestALineTheVoiceRefusedSaysSo() {
 	s.onFakeClock(func() {
 		s.logs = &logLines{}
@@ -336,6 +397,257 @@ func (s *AgentSuite) TestALineTheVoiceRefusedSaysSo() {
 		s.Equal(said.TurnID, logged["turn"])
 		s.Equal(causeVoiceRefused, logged["cause"])
 	})
+}
+
+func (s *AgentSuite) TestSpeakSentenceErrorSettlesUtterancesAndClearsOpenTurn() {
+	// A synchronous TTS Synthesize error in speakSentence (both non-streaming and streaming)
+	// must not leak a.utterances or a.openTurn and wedge the call in turnSpeaking.
+	s.join(false)
+	s.voice.mu.Lock()
+	s.voice.refuses = errors.New("quota exceeded")
+	s.voice.mu.Unlock()
+
+	s.Require().Error(s.agent.speakSentence("turn-1", "Hello there.", MessageSpan{End: 12}))
+	s.agent.mu.Lock()
+	utterances, openTurn := s.agent.utterances, s.agent.openTurn
+	phase := s.agent.turnPhaseLocked()
+	s.agent.mu.Unlock()
+	s.Zero(utterances, "failed speakSentence must settle utterances back to 0")
+	s.Empty(openTurn, "failed speakSentence must clear openTurn")
+	s.Equal(turnIdle, phase, "call must not be wedged in turnSpeaking")
+}
+
+func (s *AgentSuite) TestBackchannelAndSayComposedDoNotClobberActiveGeneratingReply() {
+	// Neither backchannel nor sayComposed may overwrite speakingTurn when a reply is actively
+	// generating (which would cause consumeLLM to drop deltas and leave generating wedged true).
+	s.join(false)
+	s.agent.mu.Lock()
+	s.agent.speakingTurn = "turn-active"
+	s.agent.generating = true
+	s.agent.mu.Unlock()
+
+	s.agent.backchannel(stt.Participant{ID: "alice"}, "mm-hmm")
+	s.agent.sayComposed(stt.Participant{ID: "alice"}, "Still there?", idlePurpose, time.Now().Add(-time.Second))
+
+	s.agent.mu.Lock()
+	speakingTurn := s.agent.speakingTurn
+	generating := s.agent.generating
+	s.agent.mu.Unlock()
+	s.Equal("turn-active", speakingTurn, "active generating turn must not be clobbered")
+	s.True(generating)
+	s.Empty(s.voice.spoken(), "neither murmur nor composed line may speak over active generation")
+}
+
+func (s *AgentSuite) TestSpeculateAndPreSpeculateSkipOpenToolCallsInHistory() {
+	// While a tool call is open in a.history (no ToolResult yet), speculate (including
+	// secondOpinion) and preSpeculate must not send invalid open ToolCalls to the LLM.
+	s.join(true)
+	s.agent.mu.Lock()
+	s.agent.options.SpeculativeReplies = true
+	s.agent.history = append(s.agent.history, llm.Message{
+		Role:      llm.Assistant,
+		ToolCalls: []llm.ToolCall{{ID: "call-1", Name: "lookup_order", Arguments: `{"id":"1"}`}},
+	})
+	current := s.agent.harness
+	s.agent.mu.Unlock()
+
+	ready := candidate{ID: "cand-1", Participant: stt.Participant{ID: "alice"}, Text: "Hello there"}
+	s.False(s.agent.speculate(current, ready, false, false, overAgent), "secondOpinion must not speculate with open ToolCalls")
+	s.agent.preSpeculate(stt.Participant{ID: "alice"}, "Hello there")
+
+	s.agent.mu.Lock()
+	specs := len(s.agent.speculations)
+	s.agent.mu.Unlock()
+	s.Zero(specs, "no speculation should be started while ToolCalls are open in history")
+}
+
+func (s *AgentSuite) TestSecondOpinionSkipsTwoWordEchoPrefixWhileSpeaking() {
+	// When Chorus already ruled ignore over active speech, a 2-word echo substring
+	// ("Fair enough.") must not trigger a text-only LLM secondOpinion that can
+	// hallucinate a self-interrupt. Non-echo 2-word caller speech still gets a second opinion.
+	s.join(true)
+	now := time.Now()
+	s.agent.mu.Lock()
+	s.agent.options.SpeculativeReplies = true
+	s.agent.utterances = 1
+	s.agent.speakingTurn = "turn-speaking"
+	s.agent.saying = "Fair enough, dropping the count now."
+	s.agent.voiceOut = voiceOut{from: now.Add(-2 * time.Second), to: now}
+	current := s.agent.harness
+	s.agent.mu.Unlock()
+
+	s.agent.converse.mu.Lock()
+	s.agent.converse.candidates["cand-echo"] = candidate{
+		ID: "cand-echo", Participant: stt.Participant{ID: "alice"}, Text: "Fair enough.",
+	}
+	s.agent.converse.candidates["cand-real"] = candidate{
+		ID: "cand-real", Participant: stt.Participant{ID: "alice"}, Text: "Skip ahead.",
+	}
+	s.agent.converse.mu.Unlock()
+
+	s.False(s.agent.secondOpinion(current, harness.Decided{
+		CandidateID: "cand-echo", Disposition: harness.Ignore, Ruler: harness.Heard,
+	}), "2-word echo prefix ignored by Chorus must not ask LLM secondOpinion")
+
+	s.True(s.agent.secondOpinion(current, harness.Decided{
+		CandidateID: "cand-real", Disposition: harness.Ignore, Ruler: harness.Heard,
+	}), "non-echo 2-word caller phrase still gets LLM secondOpinion")
+}
+
+func (s *AgentSuite) TestAbandonedTurnSynthesisCompleteDoesNotEmitSpeakingOrSpokeAfterInterrupted() {
+	// When SynthesisComplete{Interrupted: false} arrives for a turn that was already abandoned
+	// (e.g. TTS finished faster than realtime while audio sat in the edge queue), consumeTTS
+	// must not emit phantom Speaking or Spoke events after Interrupted.
+	s.join(false)
+	said := s.sayQuietly("This reply is buffered in the edge queue.")
+	turn := said.TurnID
+
+	s.agent.Interrupt()
+	s.eventually(func() bool { return countOf[Interrupted](s.reported()) == 1 }, "Interrupted was never emitted")
+
+	// SynthesisComplete arrives with Interrupted: false after the turn was abandoned.
+	s.voice.emitter.Send(tts.SynthesisComplete{
+		SynthesisID:     turn,
+		Characters:      40,
+		AudioDurationMs: 1200,
+		Interrupted:     false,
+	})
+	s.eventually(func() bool {
+		s.agent.mu.Lock()
+		defer s.agent.mu.Unlock()
+		return s.agent.utterances == 0
+	}, "utterance was never settled")
+
+	s.Zero(countOf[Spoke](s.reported()), "abandoned turn must not emit Spoke after Interrupted")
+	s.Zero(countOf[Speaking](s.reported()), "abandoned turn must not emit phantom Speaking after Interrupted")
+}
+
+func (s *AgentSuite) TestSecondOpinionTransientErrorKeepsChorusIgnoreAndDoesNotLoop() {
+	// If the reply LLM fails transiently while giving a second opinion on a chorus-asr Ignore
+	// (either overAgent or onQuietFloor), ruleFromLead must preserve Ignore instead of failing
+	// open into Respond+Stop, and mark SecondOpinion so it does not re-trigger.
+	s.onFakeClock(func() {
+		s.join(true)
+		s.model.mu.Lock()
+		s.model.refuses = errors.New("503 service unavailable")
+		s.model.mu.Unlock()
+		participant := stt.Participant{ID: "alice"}
+		s.agent.mu.Lock()
+		s.agent.options.SpeculativeReplies = true
+		s.agent.utterances = 1
+		s.agent.speakingTurn = "turn-speaking"
+		s.agent.saying = "Here are the available flight times for next week."
+		current := s.agent.harness
+		s.agent.mu.Unlock()
+
+		ready := candidate{ID: "cand-second-op-err", Participant: participant, Text: "background TV chatter"}
+		s.agent.converse.mu.Lock()
+		s.agent.converse.candidates[ready.ID] = ready
+		s.agent.converse.mu.Unlock()
+		s.agent.cadence.mu.Lock()
+		s.agent.cadence.speakers[participant.ID] = &cadenceSpeaker{participant: participant, text: ready.Text, candidateID: ready.ID}
+		s.agent.cadence.mu.Unlock()
+
+		s.Require().True(s.agent.secondOpinion(current, harness.Decided{
+			CandidateID: ready.ID, Disposition: harness.Ignore, Floor: harness.Continue, Ruler: harness.Heard,
+		}))
+
+		s.eventually(func() bool {
+			return slices.ContainsFunc(s.reported(), func(event Event) bool {
+				d, ok := event.(Decided)
+				return ok && d.TurnID == ready.ID && d.Kind == string(ActIgnore)
+			})
+		}, "failed second opinion must fall back to chorus-asr Ignore")
+		s.Zero(countOf[Interrupted](s.reported()), "failed second opinion must not trigger false barge-in")
+		s.False(s.agent.secondOpinion(current, harness.Decided{
+			CandidateID: ready.ID, Disposition: harness.Ignore, Floor: harness.Continue, Ruler: harness.Heard, SecondOpinion: true,
+		}), "SecondOpinion ruling must never re-trigger secondOpinion")
+	})
+}
+
+func (s *AgentSuite) TestGuardrailedAgentRoutesStoppedRequestToFlowControllerInsteadOfDropping() {
+	// On a guardrailed agent, a full caller request ruled as an Overheard stop must not be
+	// dropped via spent() just because speculate refuses Guardrail != nil; it routes through
+	// the flow controller and is answered with guardrail screening.
+	s.onFakeClock(func() {
+		s.screens(guardrail.ModeBlocking)
+		s.join(true)
+		participant := stt.Participant{ID: "alice"}
+		s.speak(participant)
+		s.says(participant, "tell me a long story")
+		s.eventually(func() bool { return countOf[Responding](s.reported()) == 1 }, "first reply never started")
+		s.heardSomeOf(s.model.requests()[0].ID)
+		s.replyWentOut()
+
+		// Simulate Overheard stopping the reply on the full request, then the final settling
+		// once the floor is quiet.
+		req := "Can you tell me a story about Amsterdam instead?"
+		s.agent.converse.mu.Lock()
+		s.agent.converse.stops[participant.ID] = stoppedOn{utterance: 2, words: req}
+		s.agent.converse.mu.Unlock()
+		s.agent.Interrupt()
+		s.eventually(func() bool { return s.agent.floor().Quiet }, "agent never became quiet")
+
+		s.model.mu.Lock()
+		s.model.reply = []string{"Sure, here is a story about Amsterdam."}
+		s.model.mu.Unlock()
+		s.ears.emitter.Send(stt.Transcript{Participant: participant, Mode: stt.ModeFinal, Utterance: 2, Text: req,
+			Provider: audiofloor.ProviderName, Language: "en", Confidence: 1})
+
+		s.eventually(func() bool { return len(s.model.requests()) == 2 }, "stopped request on guardrailed agent was dropped instead of answered")
+		s.NotEmpty(s.guards.screened(), "request must still pass through the guardrail")
+	})
+}
+
+func (s *AgentSuite) TestDroppedUnheardReplyRestoresAsideForNextReply() {
+	// An aside taken for an unheard reply that is subsequently dropped (dropUnheard) must be
+	// restored to converse.asides so the next reply still receives it.
+	s.onFakeClock(func() {
+		s.join(true)
+		participant := stt.Participant{ID: "alice"}
+		s.agent.converse.keepAside(participant.ID, "zip is 46281")
+
+		// Hold LLM so turn-1 stays unheard while caller continues.
+		hold := make(chan struct{})
+		defer close(hold)
+		s.model.mu.Lock()
+		s.model.holdCreate = hold
+		s.model.mu.Unlock()
+		s.speak(participant)
+		s.says(participant, "check delivery")
+		s.eventually(func() bool { return len(s.model.requests()) == 1 }, "turn-1 never reached model Create")
+		s.Empty(s.agent.converse.peekAside(participant.ID), "turn-1 consumed the aside")
+
+		// Caller continues before any audio goes out, dropping turn-1 unheard.
+		s.model.mu.Lock()
+		s.model.holdCreate = nil
+		s.model.mu.Unlock()
+		s.says(participant, "for tomorrow morning")
+
+		s.eventually(func() bool { return len(s.model.requests()) >= 2 }, "turn-2 never ran")
+		s.Contains(shown(s.model.requests()[len(s.model.requests())-1]), asideNote("zip is 46281"), "aside must be restored and delivered to turn-2")
+	})
+}
+
+func (s *AgentSuite) TestCanSoftPauseRejectsStaleOrAbandonedTurnAndFinishMarksHeldWritten() {
+	s.join(false)
+	s.agent.mu.Lock()
+	s.agent.speakingTurn = "turn-2"
+	s.agent.abandoned["turn-1"] = struct{}{}
+	s.False(s.agent.canSoftPauseLocked("turn-1"), "abandoned stale turnID must not soft-pause")
+	s.True(s.agent.canSoftPauseLocked("turn-2"), "active speakingTurn is eligible")
+
+	// finish() must mark held.written = true so a subsequent unsay() properly abandons a
+	// failed held reply.
+	s.agent.held = &heldReply{turnID: "turn-2", written: false}
+	s.agent.generating = true
+	s.agent.mu.Unlock()
+
+	s.agent.finish(llm.Response{ID: "turn-2", Status: llm.StatusCompleted})
+	s.agent.mu.Lock()
+	written := s.agent.held != nil && s.agent.held.written
+	s.agent.mu.Unlock()
+	s.True(written, "finish() must set held.written = true")
 }
 
 func TestInterruptionSuite(t *testing.T) { suite.Run(t, new(InterruptionSuite)) }

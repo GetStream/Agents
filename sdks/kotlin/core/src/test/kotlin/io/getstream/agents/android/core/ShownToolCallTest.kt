@@ -64,6 +64,8 @@ class ShownToolCallTest {
 
         assertEquals("c1", shown?.id)
         assertEquals("send_money", shown?.name)
+        assertEquals("a1", shown?.writtenBy)
+        assertEquals("ana", shown?.targetUserId)
         assertEquals("""{"amount":5,"memo":"rent"}""", shown?.arguments)
         assertEquals("r1", shown?.requestId)
         assertEquals("t1", shown?.turnId)

@@ -9,6 +9,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -164,11 +165,9 @@ type agentChangesResponse struct {
 //
 // Both are server-side only. The log says who in the customer's organization changed what,
 // which is the app's business and never an end user's.
-func (s *Server) registerAudit(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerAudit(route *apirouting.Router) {
+	route.Post("/v1/audit/query", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "queryAudit",
-		Method:      http.MethodPost,
-		Path:        "/v1/audit/query",
 		Summary:     "List the changes made to the app's configuration",
 		Description: "Every change somebody made to the app's configuration, newest first: the " +
 			"agents, their skills, the knowledge they read, the routers, the plugin logins and " +
@@ -182,11 +181,9 @@ func (s *Server) registerAudit(api huma.API) {
 			"end user's device.",
 		Responses: map[string]*huma.Response{"200": {Description: "A page of changes"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.queryAudit)
-	register(api, huma.Operation{
+	}, s.queryAudit))
+	route.Get("/v1/agents/configs/{id}/changes", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getAgentChanges",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/configs/{id}/changes",
 		Summary:     "What was changed about an agent since its directory was last synced",
 		Description: "The edits a sync of the agent's directory would write over: everything " +
 			"changed about the agent, its skills and its knowledge since the last sync, newest " +
@@ -199,7 +196,7 @@ func (s *Server) registerAudit(api huma.API) {
 			"end user's device.",
 		Responses: map[string]*huma.Response{"200": {Description: "The changes since the last sync"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getAgentChanges)
+	}, s.getAgentChanges))
 }
 
 // queryAudit lists the customer's changes, a page at a time.
@@ -236,7 +233,7 @@ func (s *Server) queryAudit(ctx context.Context, request *queryAuditRequest) (*q
 		return nil, err
 	}
 	kept, more := page(found, store.AuditEntryLimit(sent.Limit))
-	listed := AuditPage{Items: auditEntriesOf(kept), HasMore: more}
+	listed := AuditPage{Items: toAuditEntries(kept), HasMore: more}
 	if more {
 		last := kept[len(kept)-1]
 		listed.NextCursor = encodeCursor(store.AuditPosition{CreatedAt: last.CreatedAt, ID: last.ID})
@@ -263,7 +260,7 @@ func (s *Server) getAgentChanges(ctx context.Context, request *agentChangesReque
 	if err != nil {
 		return nil, err
 	}
-	answer := AgentChanges{Items: auditEntriesOf(changes)}
+	answer := AgentChanges{Items: toAuditEntries(changes)}
 	if !syncedAt.IsZero() {
 		answer.SyncedAt = &syncedAt
 	}
@@ -322,7 +319,7 @@ func (s *Server) unsyncedChanges(ctx context.Context, customerID, configID, base
 // edited 200 times since its last sync has a bigger problem than a truncated list.
 const maxAuditEntryPage = 200
 
-func auditEntriesOf(rows []store.AuditEntry) []AuditEntry {
+func toAuditEntries(rows []store.AuditEntry) []AuditEntry {
 	listed := make([]AuditEntry, 0, len(rows))
 	for _, row := range rows {
 		entry := AuditEntry{
@@ -486,7 +483,7 @@ func auditValue(raw json.RawMessage) any {
 
 // auditFieldsOf is which fields a diff touched, for a caller deciding whether two changes
 // are about the same thing.
-func auditFieldsOf(changes []store.AuditChange) []string {
+func toAuditFields(changes []store.AuditChange) []string {
 	fields := make([]string, 0, len(changes))
 	for _, change := range changes {
 		fields = append(fields, change.Field)

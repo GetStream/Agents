@@ -78,7 +78,7 @@ func (s *FallbackAnswerSuite) TestATurnWhoseFallbackThePolicyDoesNotAllowAnswers
 	_, err = session.Create(s.T().Context(), llm.ResponseParams{Input: []llm.Message{{Role: llm.User, Content: "Hello"}}})
 
 	s.Require().Error(err)
-	s.Equal(somethingWentWrong, refusalText(err))
+	s.Equal(somethingWentWrong, socketFailure(err).Message)
 }
 
 // searched is the error a search on a priority list of quick/fast and spare/fast answers,

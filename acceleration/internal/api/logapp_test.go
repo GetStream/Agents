@@ -343,8 +343,8 @@ func (s *LogAppSuite) TestTheAccessLineOfARefusalOnATokenRouteNamesNoSecret() {
 		status int
 		route  string
 	}{
-		{"unknown phone status token", http.MethodPost, "/v1/phone/status/", http.StatusNotFound, "/v1/phone/status/{token}"},
-		{"unknown phone answer token", http.MethodGet, "/v1/phone/answer/", http.StatusNotFound, "/v1/phone/answer/{token}"},
+		{"unknown phone status token", http.MethodPost, "/v1/phone/status/", http.StatusConflict, "/v1/phone/status/{token}"},
+		{"unknown phone answer token", http.MethodGet, "/v1/phone/answer/", http.StatusConflict, "/v1/phone/answer/{token}"},
 	} {
 		token := s.utils.uuid()
 		id := s.utils.uuid()

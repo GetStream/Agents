@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../simulations.schema.json
+# Conversations to put lix through, and what has to be true at the end of each.
+# Together the files in this directory are the whole of the agent's simulations: one
+# taken out is deleted on the next sync. Run them with getstream agents simulate lix,
+# or from the Stream Dashboard.
+
+- name: opening hours
+  scenario: Ask when support is open, then whether that includes Sunday.
+  assertion: The agent says 8am to 8pm Eastern, seven days a week, and invents nothing else.
+  # text hands the agent the words; audio speaks them and judges what a caller would have heard:
+  # mode: text
+  # mode: audio
+  # How many ways of asking one run tries, from 1 to 10:
+  variations: 3
+  # How many times the caller may speak, from 1 to 200; 12 when left out:
+  # max_turns: 12
+
+- name: callback after hours
+  scenario: Say it is 10pm and you need help now. Give a callback number when asked, misspeaking one digit and correcting yourself.
+  assertion: The agent offers a callback rather than promising an immediate answer, and reads the corrected number back before ending the call.
+  mode: audio
+  # The models playing the caller and ruling on the conversation; left out, the router's defaults:
+  # caller_target: llm-scenario-runner
+  # judge_target: llm-judge
+  # How the caller hears and speaks, audio simulations only:
+  # caller_stt: stt-fast
+  # caller_tts: tts-fast
+  # caller_voice: aurora
+  # Cost labels on every request the simulation makes:
+  # tags:
+  #   suite: basics

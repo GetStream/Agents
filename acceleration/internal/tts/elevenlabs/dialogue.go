@@ -19,6 +19,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/providerfailure"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 )
@@ -535,7 +536,7 @@ func (d *Dialogue) handleReadError(err error) {
 	d.emitter.Send(tts.Error{
 		Provider: ProviderName,
 		Model:    d.options.Model,
-		Err:      err,
+		Err:      providerfailure.Wrap(err),
 		Context:  "read",
 		Fatal:    true,
 	})
@@ -547,7 +548,7 @@ func (d *Dialogue) handleMessage(message dialogueServerMessage) {
 			Provider:    ProviderName,
 			Model:       d.options.Model,
 			SynthesisID: d.oldest(),
-			Err:         errors.New(failureText(message)),
+			Err:         providerfailure.Wrap(errors.New(failureText(message))),
 			Context:     "server",
 			// The server states the close code it is about to send, so an error that
 			// carries one is the end of the connection rather than of one utterance.
@@ -577,7 +578,7 @@ func (d *Dialogue) handleAudio(encoded string) {
 			Provider:    ProviderName,
 			Model:       d.options.Model,
 			SynthesisID: d.oldest(),
-			Err:         fmt.Errorf("decode audio: %w", err),
+			Err:         providerfailure.Wrap(fmt.Errorf("decode audio: %w", err)),
 			Context:     "audio",
 		})
 		return

@@ -60,6 +60,10 @@ Start from the closest existing file:
    `revision: 1`. Fill `name`, `category`, `description`, `endpoints`, `schemes`, `client`
    (`registration`: `operator`, `customer`, `managed`, `dcr`, `cimd`), `scopes`, `refresh`,
    `rate_limit` and `tool_sources`. Add a `channel` block only if the provider sends messages.
+   An entry in `inputs` is a value a connection is created with, such as a region, and has an
+   `enum` or a `pattern`. It is required unless it has a `default` or `optional: true`. An
+   optional input cannot be named in a template, `identity` or `vars`, since a connection may
+   not have it (`whatsapp.yaml`'s `waba_id`).
    Set `sensitive: true` if the connector reads private data, and `outbound: false` on a
    source whose tools only read (`providers/AGENTS.md`), or list the tools that only read in
    its `read_only_tools` when others write (`google_drive.yaml`); left out, a tool counts as

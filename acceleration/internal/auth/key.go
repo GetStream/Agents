@@ -154,6 +154,7 @@ type TokenClaims struct {
 	Kind            Kind
 	UserID          string
 	OrganizationID  string
+	OrganizationKYC string
 	AppID           string
 	APIKey          string
 	UsageCategories []string
@@ -172,6 +173,9 @@ func (c TokenClaims) toMap() jwt.MapClaims {
 	}
 	if c.OrganizationID != "" {
 		m["organization_id"] = c.OrganizationID
+	}
+	if c.OrganizationKYC != "" {
+		m["organization_kyc"] = c.OrganizationKYC
 	}
 	if c.AppID != "" {
 		m["app_id"] = c.AppID

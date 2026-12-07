@@ -1,0 +1,30 @@
+name: greeting-bargein-under-echo
+description: "Caller barges straight into a long opening greeting under -10 dB colored speakerphone echo. Agent must stop promptly, strip its own interrupted greeting echo, and answer the caller's question."
+agent:
+  instructions: "You are a concise travel assistant. When interrupted during your greeting, stop immediately and answer the caller's question in one short sentence."
+  greeting: "Welcome to Stream Travel Concierge, I can help you compare flights, hotels, and car rentals across Europe and North America whenever you are ready."
+  stt: "en-high-accuracy"
+  llm: "deepseek/DeepSeek-V4.1-Flash"
+  tts: "en-low-latency"
+skip_greeting_wait: true
+steps:
+  - id: barge_into_greeting_under_harsh_echo
+    after_agent_speech_ms: 900
+    speak: "Skip the intro, just tell me the time difference between London and New York."
+    voice: caller_male
+    acoustics:
+      noise_db: -42
+      echo_db: -10
+      echo_delay_ms: 150
+      echo_lowpass: true
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      must_interrupt: true
+      max_interrupt_ms: 2500
+      max_audio_cut_ms: 3000
+      heard_any_of: ["london", "new york", "time difference"]
+      heard_not_contains: ["car rentals", "concierge"]
+      responded: true
+      response_any_of: ["five", "5", "hours"]
+      floor_active: true

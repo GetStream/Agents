@@ -57,5 +57,5 @@ func (c UpdateSimulation) Handle(ctx context.Context, in *payload.UpdateSimulati
 	}
 
 	simulation.CreatedAt = existing.CreatedAt
-	return &payload.UpdateSimulationOutput{Body: payload.SimulationOf(simulation)}, nil
+	return &payload.UpdateSimulationOutput{Body: payload.SimulationFromStore(simulation)}, nil
 }

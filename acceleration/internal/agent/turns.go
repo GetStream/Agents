@@ -556,6 +556,21 @@ func (t *turnTracker) spoke(turnID string, timeToFirstByteMs, audioDurationMs fl
 	t.report(turnID, current, finished)
 }
 
+// spokeCut records TTS timing for an abandoned turn whose synthesis stopped early without
+// settling it as uninterrupted; interrupt closes the turn with Interrupted=true and played_ms.
+func (t *turnTracker) spokeCut(turnID string, timeToFirstByteMs, audioDurationMs float64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	current, ok := t.open[turnID]
+	if !ok {
+		return
+	}
+	if current.ttsTTFBMs == 0 {
+		current.ttsTTFBMs = timeToFirstByteMs
+	}
+	current.audioOutMs += audioDurationMs
+}
+
 // completed records that the model finished, along with how many syntheses the turn will
 // produce. Knowing the count is what lets the turn be closed exactly once the last of
 // them has been spoken.

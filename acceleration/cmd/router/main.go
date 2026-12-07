@@ -31,6 +31,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/routes"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
@@ -1009,7 +1010,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		defer bucket.Close()
 	}
 
-	// A modality the config says nothing about is simply not served, and its paths 404.
+	// The router does not serve a modality that the config does not name. Its paths answer 400 not_configured.
 	routers := map[routing.Modality]routing.Inspector{}
 	streams := &api.Streams{}
 
@@ -1685,6 +1686,9 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 			if conversations, err := sessions.Conversations(); err == nil {
 				conversations.OnFinishedReply(bridge.Reply)
 			}
+			// A session on a WhatsApp thread sends the line's approved templates through the
+			// bridge, so they pass the checks a reply passes.
+			sessions.SetWhatsAppTemplates(bridge)
 		}
 	}
 	// The customer's Slack app (managed) and Stream's own (operator) are written only where
@@ -1924,13 +1928,25 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		logger.Warn("campaigns will not dial: the dialer needs postgres, sessions and an llm",
 			"postgres", pgStore != nil, "sessions", sessions != nil, "llm", streams.LLM != nil)
 	}
-	handler := server.Handler()
+	routeDeps := server.RouteDeps()
+	apiRouter := server.NewRouter()
+	routes.Public(apiRouter, routeDeps)
+	routes.API(apiRouter, routeDeps)
+	routes.Manage(apiRouter, routeDeps)
+	routes.Webhooks(apiRouter, routeDeps)
+	routes.Consent(apiRouter, routeDeps)
+	routes.Peers(apiRouter, routeDeps)
+
+	wrapUnread := func(h http.Handler) http.Handler {
+		return slowclient.UnreadBodies(h, bodyTimeout)
+	}
+
 	public, err := listen(settings.Addr, settings.ListenFD, "listen_fd")
 	if err != nil {
 		return err
 	}
-	httpServer := &http.Server{Handler: slowclient.UnreadBodies(handler, bodyTimeout), ReadHeaderTimeout: readHeaderTimeout,
-		IdleTimeout: idleTimeout}
+	httpServer := &http.Server{ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: idleTimeout}
+	apiRouter.Bind(httpServer, server.WrapHTTP(apiRouter), wrapUnread)
 	listening := make(chan error, 3)
 	serve := func(httpServer *http.Server, listener net.Listener) {
 		if err := httpServer.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -1950,8 +1966,8 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		if err != nil {
 			return err
 		}
-		peerServer = &http.Server{Handler: slowclient.UnreadBodies(handler, bodyTimeout), ReadHeaderTimeout: readHeaderTimeout,
-			IdleTimeout: idleTimeout}
+		peerServer = &http.Server{ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: idleTimeout}
+		apiRouter.Bind(peerServer, server.WrapHTTP(apiRouter), wrapUnread)
 		logger.Info("listening for peers", "address", peers.Addr().String(), "setting", "node.listen")
 		go serve(peerServer, slowclient.Listener(peers, sendTimeout))
 	}
@@ -2378,6 +2394,10 @@ func buildSessions(
 		logger.Warn("not serving sessions, which need an llm router configured")
 		return nil, nil
 	}
+	edges, err := edgeFor(stream, settings.Phone)
+	if err != nil {
+		return nil, err
+	}
 
 	// Without a mem0 key a session starts every call knowing nothing but its
 	// instructions, which is the behaviour before memory existed.
@@ -2415,7 +2435,7 @@ func buildSessions(
 		Live:               liveClient,
 		Writer:             usageWriter,
 		Logger:             logger,
-		Edge:               edgeFor(stream),
+		Edge:               edges,
 		Transcript:         transcriptFor(settings.Agent.ChatTimings),
 		AgentLog:           agentLogPublisher(agentLog),
 		Directory:          directory,

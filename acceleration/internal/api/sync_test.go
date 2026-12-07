@@ -52,6 +52,7 @@ func TestSyncSuite(t *testing.T) {
 // one. Seeding is idempotent, so suites running beside this one see the same rows.
 func (s *SyncSuite) SetupSuite() {
 	s.speechToSpeech = true
+	s.withKnowledgeURLs = true
 	s.between = &beforeQuery{}
 	s.queryHooks = append(s.queryHooks, s.between)
 	s.RouterSuite.SetupSuite()
@@ -917,7 +918,7 @@ func (s *SyncSuite) simulations(configID string) map[string]simulationpayload.Si
 }
 
 // configsNamed lists the app's configs called name.
-func (s *SyncSuite) configsNamed(name string) []AgentConfig {
+func (s *RouterSuite) configsNamed(name string) []AgentConfig {
 	var listed []AgentConfig
 	s.Require().Equal(http.StatusOK,
 		s.serverClient.do(http.MethodGet, "/v1/agents/configs?name="+name, nil, &listed))

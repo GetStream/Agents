@@ -33,11 +33,14 @@ class FakeSessions extends AgentSessions {
   /// What starting a session fails with, or null.
   Object? startFailure;
 
-  /// Holds each channel's read back until it completes.
+  /// Holds each transport's channel read back until it completes.
   Future<void>? channelHeld;
 
-  /// What opening a session's channel fails with, or null.
+  /// What opening a session's transport fails with, or null.
   Object? channelFailure;
+
+  /// What reading the channel a transport opened fails with, or null.
+  Object? channelReadFailure;
 
   int started = 0;
   final deleted = <String>[];
@@ -98,16 +101,29 @@ class FakeSessions extends AgentSessions {
       ..answer('POST /v1/agents/sessions/$id/responses', 202, responseJson(id))
       ..answer('POST /v1/agents/sessions/$id/tools', 204)
       ..answer('DELETE /v1/agents/sessions/$id/tools/reserve_table', 204);
-    return sessionId != null ? _agents.attach(sessionId, start: false) : _agents.chat();
+    return sessionId != null ? _agents.sessions.attach(sessionId, start: false) : _agents.chat();
   }
 
   @override
-  Future<stream.Channel> channel(AgentSession session, {required int pageSize}) async {
+  Future<AgentTransport> transport(AgentSession session) async {
     await channelHeld;
     if (channelFailure case final failure?) throw failure;
     final channel = _channel = _client.channel('messaging', id: session.id);
     channel.state = stream.ChannelClientState(channel, stream.ChannelState(messages: history));
-    return channel;
+    // The SDK's own way to follow a channel already read, which the app's opens and watches.
+    // ignore: invalid_use_of_internal_member
+    return AgentTransport(
+      session,
+      channel,
+      ownsChannel: true,
+      hasOlderMessages: history.length >= 30,
+    );
+  }
+
+  @override
+  Future<stream.Channel> channel(AgentSession session) async {
+    if (channelReadFailure case final failure?) throw failure;
+    return _channel!;
   }
 
   @override

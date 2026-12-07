@@ -13,18 +13,6 @@ var (
 	visitor = stt.Participant{ID: "visitor-1", UserID: "visitor", Name: "Visitor"}
 )
 
-// shortensPhoneTimeouts makes the phone timeouts short enough to wait out, each a different
-// length so a test can tell which one ended a session.
-func (s *SessionSuite) shortensPhoneTimeouts() {
-	hangup, answered, placed := hangupTimeout, inboundStartTimeout, outboundStartTimeout
-	hangupTimeout = 4 * testTimeout
-	inboundStartTimeout = 6 * testTimeout
-	outboundStartTimeout = 8 * testTimeout
-	s.T().Cleanup(func() {
-		hangupTimeout, inboundStartTimeout, outboundStartTimeout = hangup, answered, placed
-	})
-}
-
 // inbound and outbound leave the number out: a number needs telephony the suite does not
 // have, and only whether the session has a phone, and a vendor call, decides its timeout.
 func inbound() Spec {

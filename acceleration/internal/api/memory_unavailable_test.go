@@ -79,7 +79,7 @@ func (s *MemoryUnavailableSuite) TestACallerWhoHangsUpWhileTheMemoryStoreIsSlowI
 	path := "/v1/agents/sessions/" + opened.Id
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, s.client.base()+path, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, s.client.requestURL(s.client.base(), path), nil)
 	s.Require().NoError(err)
 	req.Header = s.client.header.Clone()
 
@@ -226,7 +226,7 @@ func (s *MemoryUnavailableSuite) TestASessionWithNoRowIsStillForgotten() {
 // memory store.
 func (s *MemoryUnavailableSuite) remembering() CreateSessionRequest {
 	opened := textSession(nil)
-	opened.Memory = &SessionMemory{UserId: new(s.client.userID)}
+	opened.Memory = &SessionMemory{Enabled: true}
 	return opened
 }
 

@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -122,7 +123,7 @@ func Call[R pricing.Metered](ctx context.Context, meter Meter, ask func(context.
 		var refused R
 		return refused, err
 	}
-	stat.ErrorCode = "panic"
+	stat.ErrorCode = errcode.Panic
 	omitted := false
 	// Deferred so a vendor that panics still leaves its row; the panic carries on.
 	defer func() {

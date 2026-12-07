@@ -3,17 +3,13 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 
 import { isLive, type Session, type SessionActivity, type SessionState } from '@stream-io/stream-agents';
-import {
-  AgentChat,
-  agentChatTransport,
-  type OpenAgentSession,
-} from '@stream-io/stream-agents/chat';
+import { type OpenAgentSession } from '@stream-io/stream-agents/chat';
+import { type AgentConversation, useAgentConversation } from '@stream-io/stream-agents/react';
 import type { Channel, LocalMessage, StreamChat } from 'stream-chat';
 import { useStableCallback, useStateStore } from 'stream-chat-expo';
 import {
   AIClientIdentity,
   AIConversationController,
-  type AIToolApprover,
   createAuthSessionAuthorizer,
   fromStreamMessage,
   parseMessageParts,
@@ -49,17 +45,14 @@ const deviceTools = createDeviceTools({ clientId, userId: AgentConfig.user.id })
 const SIGN_IN_SCHEME = 'io.getstream.expocrewassistant';
 const SIGN_IN_RETURN_URL = `${SIGN_IN_SCHEME}://sign-in`;
 
-// Answers go over the session's socket, which opens for them in a conversation that was only
-// read so far. Each throws when it can't send, so the card lets the person answer again.
-const approverFor = (chat: Chat): AIToolApprover => ({
-  authorizer: createAuthSessionAuthorizer({
+// A connector's sign-in opens in the web auth session, and declining one goes over the session's
+// socket, which opens for it in a conversation that was only read so far. It throws when it
+// can't send, so the card lets the person answer again.
+const authorizerFor = (chat: Chat) =>
+  createAuthSessionAuthorizer({
     callbackScheme: SIGN_IN_SCHEME,
     decline: async (call) => (await chat.session()).declineLogin(call.id),
-  }),
-  clientId,
-  decide: (call, allowed) => chat.decide(call.id, { allowed }),
-  userId: AgentConfig.user.id,
-});
+  });
 
 export type AppContextValue = {
   /** What the agent is doing in the open conversation, from the session's socket. */
@@ -183,58 +176,91 @@ const openSession: OpenAgentSession = (sessionId) =>
         tools: deviceTools.sessionTools(),
       });
 
-const newChat = (sessionId?: string): Chat =>
-  new AgentChat<LocalMessage>({ open: openSession, sessionId });
+/** A conversation the provider shows, and its state for the AI components. */
+type Shown = AgentConversation<LocalMessage, AIConversationController>;
 
-// The conversation's state over the chat. Asking goes through the session, which records the
-// question in the channel and answers it there, with photos as data URIs. `asked` hears each
-// request as it goes out: the question, or `undefined` for a retry of the last one.
-const conversationOf = (chat: Chat, asked: (request: AgentRequest | undefined) => void) => {
-  // Every tool's step is titled, the backend's too.
-  const transport = agentChatTransport(chat, {
-    adapt: (message, reasoningText) => withTitles(fromStreamMessage(message, { reasoningText })),
-    images: imagesOf,
-  });
-  return new AIConversationController({
-    // The agents router keeps the conversation in Stream Chat and can't rewind it, so a reply
-    // can't be written again or a message edited: either would only be asked again as new.
-    actions: { edit: false, regenerate: false },
-    approver: approverFor(chat),
-    transport: {
-      ...transport,
-      send: (request) => {
-        asked(
-          // A retry asks the same question again without what it went out with, such as a
-          // generated-UI action, which the request it retries still has.
-          request.kind === 'regenerate'
-            ? undefined
-            : { custom: request.custom, text: request.text },
-        );
-        return transport.send(request);
-      },
-    },
-  });
-};
+/**
+ * The conversation the provider shows: the one to carry on, or none for a new one. `then` is done
+ * in it once it shows, such as asking it a flow's text. Each one shown has a `key` of its own, so
+ * a new conversation started from a new one is another conversation.
+ */
+type Target = { key: number; sessionId?: string; then?: (shown: Shown) => void };
 
-type Opened = {
-  chat: Chat;
-  conversation: AIConversationController;
-  /** Stops waiting for a new conversation to be used. */
-  stopWaiting: () => void;
-  /** What was last asked of the agent here. */
-  lastRequest?: AgentRequest;
+/** The conversation made for the target with `key`, or undefined until it is made. */
+type MadeFor = { key: number; made: Shown | undefined };
+
+// What was last asked of the agent in each conversation, so it can be asked again when it
+// couldn't answer.
+const lastRequests = new WeakMap<Chat, AgentRequest>();
+
+/**
+ * Makes the conversation the provider shows, and hands it up with the target's key. Unmounting
+ * it, as another `key` does, lets the conversation go.
+ *
+ * Asking goes through the session, which records the question in the channel and answers it
+ * there, with photos as data URIs. Each question is kept as it goes out, so it can be asked
+ * again, and `onAsked` hears of it.
+ */
+const ConversationMaker = ({
+  targetKey,
+  sessionId,
+  onAsked,
+  onMade,
+}: {
+  targetKey: number;
+  sessionId: string | undefined;
+  onAsked: () => void;
+  onMade: (made: MadeFor) => void;
+}) => {
+  const made = useAgentConversation(agents.agent(AgentConfig.agentName), {
+    sessionId,
+    open: openSession,
+    transport: { images: imagesOf },
+    // Every tool's step is titled, the backend's too.
+    adapt: (message: LocalMessage, options) => withTitles(fromStreamMessage(message, options)),
+    controller: ({ transport, approver }, chat) =>
+      new AIConversationController({
+        // The agents router keeps the conversation in Stream Chat and can't rewind it, so a reply
+        // can't be written again or a message edited: either would only be asked again as new.
+        actions: { edit: false, regenerate: false },
+        approver: approver && { ...approver, authorizer: authorizerFor(chat) },
+        transport: {
+          ...transport,
+          send: (request) => {
+            // A retry asks the same question again without what it went out with, such as a
+            // generated-UI action, which the request it retries still has.
+            if (request.kind !== 'regenerate') {
+              lastRequests.set(chat, { custom: request.custom, text: request.text });
+            }
+            onAsked();
+            return transport.send(request);
+          },
+        },
+      }),
+    approver: { clientId, userId: AgentConfig.user.id },
+  });
+  useEffect(() => onMade({ key: targetKey, made }), [targetKey, made, onMade]);
+  return null;
 };
 
 export const AppProvider = ({ client, children }: PropsWithChildren<{ client: StreamChat }>) => {
-  const [opened, setOpened] = useState<Opened>();
+  const [target, setTarget] = useState<Target>({ key: 0 });
+  const [madeFor, setMadeFor] = useState<MadeFor>();
   const [failure, setFailure] = useState<string>();
+  const clearFailure = useStableCallback(() => setFailure(undefined));
   const [isReady, setIsReady] = useState(false);
   const [agentState, setAgentState] = useState<SessionActivity>(IDLE);
   const [conversationsVersion, setConversationsVersion] = useState(0);
   // The conversation the agent was asked to open, about an event.
   const [awaitedChat, setAwaitedChat] = useState<Chat>();
-  const current = useRef<Opened | undefined>(undefined);
-  const chat = opened?.chat;
+
+  // The one made for the target shown, not the one before it while that is let go of. Nothing is
+  // shown until the router knows who this is.
+  const made = madeFor?.key === target.key ? madeFor.made : undefined;
+  const shown = isReady ? made : undefined;
+  const current = useRef(shown);
+  current.current = shown;
+  const chat = shown?.chat;
 
   const followed = useStateStore(chat?.state, selector);
   const session = followed?.session;
@@ -253,47 +279,50 @@ export const AppProvider = ({ client, children }: PropsWithChildren<{ client: St
     );
   }, [lastReply]);
 
-  // Shows a conversation in place of the one before it, at once, and lets the one before go.
-  const show = (next: Chat) => {
-    const previous = current.current;
-    const shown: Opened = {
-      chat: next,
-      conversation: conversationOf(next, (request) => {
-        if (request) shown.lastRequest = request;
-        setFailure(undefined);
-      }),
-      // The router lists a new conversation once something used it.
-      stopWaiting: whenUsed(next, () => setConversationsVersion((version) => version + 1)),
-    };
-    current.current = shown;
-    setFailure(undefined);
-    setOpened(shown);
-    previous?.stopWaiting();
-    previous?.conversation.dispose();
-    void previous?.chat.close().catch(() => {});
-    return shown;
-  };
+  // The router lists a new conversation once something used it.
+  useEffect(() => {
+    if (!chat) return;
+    return whenUsed(chat, () => setConversationsVersion((version) => version + 1));
+  }, [chat]);
+
+  // Does what the target asked for in its conversation once it shows, once.
+  const done = useRef<Target | undefined>(undefined);
+  useEffect(() => {
+    if (!shown || !target.then || done.current === target) return;
+    done.current = target;
+    target.then(shown);
+  }, [shown, target]);
 
   // A new conversation is only shown: the router creates it with its first question, so one
   // that is never asked anything isn't left in the drawer.
   const startConversation = useStableCallback(() => {
-    show(newChat());
+    setFailure(undefined);
+    setTarget(({ key }) => ({ key: key + 1 }));
   });
 
   const startConversationWith = useStableCallback((text: string) => {
-    void show(newChat()).conversation.send({ text });
+    setFailure(undefined);
+    setTarget(({ key }) => ({
+      key: key + 1,
+      then: ({ conversation }) => void conversation.send({ text }),
+    }));
   });
 
   const startConversationAbout = useStableCallback((kind: CrewEvent) => {
-    const next = newChat();
-    show(next).lastRequest = { event: kind };
-    setAwaitedChat(next);
-    // Nothing is asked here, but once the backend has the event the conversation is used: the
-    // agent writes first, and it is kept and listed.
-    tellAbout(next, kind).catch((error: unknown) => {
-      setAwaitedChat((awaited) => (awaited === next ? undefined : awaited));
-      if (current.current?.chat === next) setFailure(messageOf(error));
-    });
+    setFailure(undefined);
+    setTarget(({ key }) => ({
+      key: key + 1,
+      then: ({ chat: next }) => {
+        lastRequests.set(next, { event: kind });
+        setAwaitedChat(next);
+        // Nothing is asked here, but once the backend has the event the conversation is used:
+        // the agent writes first, and it is kept and listed.
+        tellAbout(next, kind).catch((error: unknown) => {
+          setAwaitedChat((awaited) => (awaited === next ? undefined : awaited));
+          if (current.current?.chat === next) setFailure(messageOf(error));
+        });
+      },
+    }));
   });
 
   const sendVoiceMemo = useStableCallback(async (uri: string) => {
@@ -308,7 +337,7 @@ export const AppProvider = ({ client, children }: PropsWithChildren<{ client: St
         file: { name, type: audioTypeOf(uri), uri },
       });
       if (!file) throw new Error('The voice memo did not upload');
-      shown.lastRequest = { voiceMemoUrl: file };
+      lastRequests.set(shown.chat, { voiceMemoUrl: file });
       await askVoiceMemo(shown.chat, file);
     } catch (error) {
       setFailure(messageOf(error));
@@ -317,7 +346,7 @@ export const AppProvider = ({ client, children }: PropsWithChildren<{ client: St
 
   const retry = useStableCallback(() => {
     const shown = current.current;
-    const last = shown?.lastRequest;
+    const last = shown && lastRequests.get(shown.chat);
     if (!shown || !last) return;
     setFailure(undefined);
     if ('voiceMemoUrl' in last) {
@@ -337,17 +366,22 @@ export const AppProvider = ({ client, children }: PropsWithChildren<{ client: St
     if (sessionId === current.current?.chat.id) {
       return;
     }
-    const next = newChat(sessionId);
-    show(next);
-    // The channel, when the drawer named it: reading it is quick, and carrying the session on,
-    // which waits for something to need it, would also mark the conversation active.
-    const [type, ...id] = (conversationId ?? '').split(':');
-    const following = conversationId
-      ? next.follow(client.channel(type || 'agent', id.join(':')))
-      : next.session();
-    void following.catch((error: unknown) => {
-      if (current.current?.chat === next) setFailure(messageOf(error));
-    });
+    setFailure(undefined);
+    setTarget(({ key }) => ({
+      key: key + 1,
+      sessionId,
+      // The channel, when the drawer named it: reading it is quick, and carrying the session on,
+      // which waits for something to need it, would also mark the conversation active.
+      then: ({ chat: next }) => {
+        const [type, ...id] = (conversationId ?? '').split(':');
+        const following = conversationId
+          ? next.follow(client.channel(type || 'agent', id.join(':')))
+          : next.session();
+        void following.catch((error: unknown) => {
+          if (current.current?.chat === next) setFailure(messageOf(error));
+        });
+      },
+    }));
   });
 
   // The session's socket drops once the app has been in the background a while. Coming back, the
@@ -385,7 +419,6 @@ export const AppProvider = ({ client, children }: PropsWithChildren<{ client: St
         await agents.setUser(AgentConfig.user, streamToken);
         agents.use({ chat: client });
         if (!cancelled) {
-          startConversation();
           setIsReady(true);
         }
       } catch (error) {
@@ -395,10 +428,10 @@ export const AppProvider = ({ client, children }: PropsWithChildren<{ client: St
     return () => {
       cancelled = true;
     };
-  }, [client, startConversation]);
+  }, [client]);
 
   const sessionId = session?.id ?? chat?.id;
-  const conversation = opened?.conversation;
+  const conversation = shown?.conversation;
   const contextValue = useMemo(
     () => ({
       agentState,
@@ -434,7 +467,18 @@ export const AppProvider = ({ client, children }: PropsWithChildren<{ client: St
     ],
   );
 
-  return <AppContext.Provider value={contextValue}>{children}</AppContext.Provider>;
+  return (
+    <AppContext.Provider value={contextValue}>
+      <ConversationMaker
+        key={target.key}
+        onAsked={clearFailure}
+        onMade={setMadeFor}
+        sessionId={target.sessionId}
+        targetKey={target.key}
+      />
+      {children}
+    </AppContext.Provider>
+  );
 };
 
 export const useAppContext = () => React.useContext(AppContext);

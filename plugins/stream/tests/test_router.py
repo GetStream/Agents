@@ -28,6 +28,7 @@ def _jwt_claims(headers: Any) -> dict[str, Any]:
     payload = token.split(".")[1]
     return json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
 
+
 # A job the fake finishes on the first ask, so a test polling it takes one turn of the
 # loop rather than a real interval.
 QUICK_POLL = 0.01

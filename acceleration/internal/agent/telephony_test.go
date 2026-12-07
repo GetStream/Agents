@@ -2213,3 +2213,62 @@ func (s *AgentSuite) TestAnEndCallCancelledBeforeItRanTellsTheModelTheCallIsOpen
 	s.False(left)
 	s.Zero(s.ender.ends(), "the call ended on a caller who talked over the goodbye")
 }
+
+type slowLeaveEdge struct {
+	*loopbackEdge
+	onLeave func()
+}
+
+func (e *slowLeaveEdge) Leave() error {
+	if e.onLeave != nil {
+		e.onLeave()
+	}
+	return e.loopbackEdge.Leave()
+}
+
+// When the agent closes while a tool call (such as a held approval) is blocked on its context,
+// cancel() unblocks the tool before emitter.Close() runs. The tool must not race to emit
+// ToolRan{Err: context.Canceled}, which would mark an awaiting approval failed before
+// Conversation.Release() can cancel or expire it.
+func (s *AgentSuite) TestAToolCancelledByAgentCloseEmitsNoToolRan() {
+	started := make(chan struct{})
+	cancelled := make(chan struct{})
+	s.edgeFactory = func(base *loopbackEdge) Edge {
+		return &slowLeaveEdge{
+			loopbackEdge: base,
+			onLeave: func() {
+				// Hold Agent.close() between cancel() and emitter.Close() until the cancelled
+				// executeTool goroutine has returned (its defer removes its entry from toolCancels).
+				<-cancelled
+				s.eventually(func() bool {
+					s.agent.mu.Lock()
+					defer s.agent.mu.Unlock()
+					return len(s.agent.toolCancels) == 0
+				}, "the cancelled tool never returned")
+			},
+		}
+	}
+	s.ownsTools("ok")
+	s.runner.run = func(ctx context.Context, call llm.ToolCall) ([]llm.ContentPart, error) {
+		close(started)
+		<-ctx.Done()
+		close(cancelled)
+		return nil, ctx.Err()
+	}
+	s.join(false)
+	s.agent.options.ToolRunner = s.runner
+	s.model.reply = []string{"Let me check."}
+	s.asksFor("lookup_order", `{"order":"1"}`)
+	participant := stt.Participant{ID: "alice"}
+	s.speak(participant)
+	s.says(participant, "check order 1")
+
+	select {
+	case <-started:
+	case <-time.After(settleFor):
+		s.FailNow("the tool never started")
+	}
+	s.Require().NoError(s.agent.Close())
+
+	s.Zero(countOf[ToolRan](s.reported()), "a tool cancelled by Agent.Close() must not emit ToolRan")
+}

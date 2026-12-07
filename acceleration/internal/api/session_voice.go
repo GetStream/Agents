@@ -5,7 +5,9 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/refusal"
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/socketedge"
 	"github.com/danielgtaylor/huma/v2"
@@ -29,11 +31,9 @@ type sessionVoiceResponse struct {
 	Body Session
 }
 
-func (s *Server) registerSessionVoice(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerSessionVoice(route *apirouting.Router) {
+	route.Post("/v1/agents/sessions/{id}/voice", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "startSessionVoice",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/sessions/{id}/voice",
 		Summary:     "Start voice on a session",
 		Description: "The agent joins the call named in call, else the one voice was last on, else " +
 			"agent:<session id>, which joining creates, with the conversation so far, and returns " +
@@ -52,11 +52,9 @@ func (s *Server) registerSessionVoice(api huma.API) {
 		},
 		Errors:     []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 		Extensions: map[string]any{clientAccessibleExtension: true},
-	}, s.startSessionVoice)
-	register(api, huma.Operation{
+	}, s.startSessionVoice))
+	route.Delete("/v1/agents/sessions/{id}/voice", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "stopSessionVoice",
-		Method:      http.MethodDelete,
-		Path:        "/v1/agents/sessions/{id}/voice",
 		Summary:     "Stop voice on a session",
 		Description: "The agent finishes what it is saying, leaves the call and carries the " +
 			"conversation on in writing, with everything said on the call. Stopping voice on a " +
@@ -64,7 +62,7 @@ func (s *Server) registerSessionVoice(api huma.API) {
 		Responses:  map[string]*huma.Response{"200": {Description: "The agent has left the call"}},
 		Errors:     []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound},
 		Extensions: map[string]any{clientAccessibleExtension: true},
-	}, s.stopSessionVoice)
+	}, s.stopSessionVoice))
 }
 
 // startSessionVoice puts the agent on the session's call.
@@ -84,7 +82,7 @@ func (s *Server) startSessionVoice(ctx context.Context, request *startSessionVoi
 	var call session.Call
 	if named != nil {
 		if found.Spec().Phone != nil {
-			return nil, errCallWithPhone
+			return nil, apierr.ErrCallWithPhone
 		}
 		if found.Spec().Edge != nil {
 			return nil, errSocketCall
@@ -112,7 +110,7 @@ func (s *Server) startSessionVoice(ctx context.Context, request *startSessionVoi
 		s.logNotConfigured(ctx, customerID, err)
 		return nil, refusedRequest(err)
 	}
-	return &sessionVoiceResponse{Body: sessionOf(ctx, found)}, nil
+	return &sessionVoiceResponse{Body: renderSession(ctx, found)}, nil
 }
 
 // stopSessionVoice takes the agent off the session's call.
@@ -126,7 +124,7 @@ func (s *Server) stopSessionVoice(ctx context.Context, request *sessionVoiceRequ
 	if err := found.StopVoice(ctx); err != nil {
 		return nil, err
 	}
-	return &sessionVoiceResponse{Body: sessionOf(ctx, found)}, nil
+	return &sessionVoiceResponse{Body: renderSession(ctx, found)}, nil
 }
 
 // errVoiceOnAnotherCall refuses naming a call while voice is on a different one.

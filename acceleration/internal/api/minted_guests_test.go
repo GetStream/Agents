@@ -26,9 +26,7 @@ func (s *RouterSuite) mintedGuest() *testClient {
 	var minted GuestUser
 	s.Require().Equal(http.StatusCreated, s.data.createAnonymous().do(http.MethodPost, "/v1/agents/guests",
 		GuestUserRequest{}, &minted))
-	client := s.data.signedInAs(minted.Id)
-	client.token = minted.Token
-	return client
+	return s.data.signedInAs(minted.Id)
 }
 
 // recordedGuest is a minted guest of an app that no longer admits guests, so it is not minted

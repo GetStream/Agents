@@ -1,6 +1,8 @@
 package schema
 
 import (
+	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -146,11 +148,37 @@ func (e ModelOverwritesVerbosity) Valid() bool {
 	}
 }
 
+const (
+	FloorControlChorusASR      = "stream/chorus-asr"
+	FloorControlFlowController = "flow-controller"
+)
+
 // FloorControl is the model that controls an agent's floor, and how long a caller may wait
 // once they stop.
 type FloorControl struct {
 	Model     *string `json:"model,omitempty" pattern:"^(stream/chorus-asr|flow-controller)$" example:"stream/chorus-asr" doc:"The model that controls the floor, hearing the caller's audio: when they have finished, and what to do about speech over the agent. stream/chorus-asr is the one model there is; flow-controller keeps the flow controller, which rules the floor where no model does, whatever the router defaults an agent that chose none to. Required, unless floor_control is empty. stream/chorus-asr on a router without a chorus-asr server is refused (400 not_configured)."`
 	MaxWaitMs *int    `json:"max_wait_ms,omitempty" minimum:"1" example:"800" doc:"The most a caller who has finished may wait for the answer, in milliseconds. It chooses the point of the model's measured trade-off with the fewest cut-ins whose measured p90 wait is within it, and is refused (400) when it is shorter than every point's. Left out, the server's default point. It is stream/chorus-asr's: with flow-controller it is refused (400)."`
+}
+
+// Validate checks the pure input rules of FloorControl that need no deployment state: a wait
+// requires a model, the model is recognized, flow-controller takes no wait, and a wait is
+// positive. A nil or empty FloorControl is valid.
+func (f *FloorControl) Validate() error {
+	if f == nil {
+		return nil
+	}
+	model := Value(f.Model)
+	switch {
+	case model == "" && f.MaxWaitMs != nil:
+		return errors.New("floor_control.model is required: name stream/chorus-asr, or flow-controller, or send {} for the router's default")
+	case model != "" && model != FloorControlChorusASR && model != FloorControlFlowController:
+		return fmt.Errorf("floor_control.model is %q: stream/chorus-asr is the one model there is, and flow-controller keeps the flow controller", model)
+	case model == FloorControlFlowController && f.MaxWaitMs != nil:
+		return errors.New("floor_control.max_wait_ms is stream/chorus-asr's: the flow controller has no wait to choose")
+	case f.MaxWaitMs != nil && *f.MaxWaitMs < 1:
+		return errors.New("floor_control.max_wait_ms is a number of milliseconds above 0")
+	}
+	return nil
 }
 
 func (*FloorControl) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
@@ -166,7 +194,7 @@ func (*FloorControl) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma
 // ResumeHistory is how a conversation is handed back to the model when a session carries
 // it on.
 type ResumeHistory struct {
-	IncludeTools  *bool `json:"include_tools,omitempty" doc:"Hand each reply back with the tool calls it made and what they returned, as they were recorded, so a resumed agent knows what it already looked up and does not run its tools again. Over max_characters the oldest results are replaced with [result trimmed] before any turn is left out, and the conversation's first message is kept. A reply whose calls were not recorded, have been removed with their session or redacted under a retention setting is handed back as text. Results are replayed as recorded: credentials redacted and any result over 8 KB cut to its first 2048 characters. False turns off what a broader level turned on. Off by default."`
+	IncludeTools  *bool `json:"include_tools,omitempty" doc:"Hand each reply back with the tool calls it made and what they returned, as they were recorded, so a resumed agent knows what it already looked up and does not run its tools again. Over max_characters the oldest results are replaced with [result trimmed] before any turn is left out, and the conversation's first message is kept. A reply whose calls were not recorded, have been removed with their session or redacted under a retention setting is handed back as text. Results are replayed as recorded: credentials redacted and any result over 8 KB cut to its first 2048 characters. False turns off what a broader level turned on. If no level sets it, it is true for a session that offers tools on a thread channel, such as an SMS, WhatsApp, iMessage or Slack thread, and false for any other session."`
 	MaxMessages   *int  `json:"max_messages,omitempty" minimum:"1" maximum:"100" doc:"How many turns are handed back, newest first. Tool calls and their results are not turns. Omitted is 100."`
 	MaxCharacters *int  `json:"max_characters,omitempty" minimum:"1000" maximum:"400000" doc:"How many characters are handed back, tool calls and results included: about four to a token. The whole of it is sent, and billed, with the first reply after the conversation is resumed, and is cached from then on by models that cache, so keep it well inside the model's context window. Omitted is 60000."`
 }

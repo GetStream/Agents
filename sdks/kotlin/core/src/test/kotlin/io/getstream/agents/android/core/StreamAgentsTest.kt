@@ -433,10 +433,10 @@ class VisionAgentsTest {
         agents.sessions.create(SessionOptions(memory = SessionOptions.Memory(), incognito = true, watch = false))
 
         val (narrowed, incognito) = router.requests.map { Json.parseToJsonElement(it.body).jsonObject }
-        assertEquals("""{"app_id":"web","filter":{"topic":"billing"},"user_id":"jlahey"}""", narrowed["memory"].toString())
+        assertEquals("""{"enabled":true,"app_id":"web","filter":{"topic":"billing"}}""", narrowed["memory"].toString())
         // The router keeps nothing of an incognito session, so the two are sent as asked and it decides.
         assertEquals(setOf("incognito", "memory"), incognito.keys)
-        assertEquals("""{"user_id":"jlahey"}""", incognito["memory"].toString())
+        assertEquals("""{"enabled":true}""", incognito["memory"].toString())
     }
 
     @Test
@@ -791,7 +791,7 @@ class VisionAgentsTest {
 
     @Test
     fun `a 403 for any other reason than a server-side path is not one`() = runTest {
-        for (code in listOf("account_suspended", "tier_limit_reached", "forbidden")) {
+        for (code in listOf("account_suspended", "telephony_suspended", "forbidden")) {
             router.answer = { Reply(403, envelope("permission", code, "refused")) }
 
             val refused = assertFailsWith<AgentsException.Http> { agents.sessions.get("s1") }
@@ -803,16 +803,16 @@ class VisionAgentsTest {
     @Test
     fun `a refusal carries what the router said and the request id to quote`() = runTest {
         router.answer = {
-            Reply(404, envelope("not_found", "session_not_found", "no session s1"), mapOf("X-Request-Id" to "req-1"))
+            Reply(404, envelope("not_found", "not_found", "no session s1"), mapOf("X-Request-Id" to "req-1"))
         }
 
         val refused = assertFailsWith<AgentsException.Http> { agents.sessions.get("s1") }
 
         assertEquals(404, refused.status)
         assertEquals("not_found", refused.type)
-        assertEquals("session_not_found", refused.code)
+        assertEquals("not_found", refused.code)
         assertEquals("no session s1", refused.reason)
-        assertEquals("https://getstream.io/agents/docs/api/errors/#session_not_found", refused.docUrl)
+        assertEquals("https://getstream.io/agents/docs/api/errors/#not_found", refused.docUrl)
         assertEquals("req-1", refused.requestId)
         assertTrue(refused.message.orEmpty().contains("req-1"))
     }

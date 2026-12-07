@@ -4,9 +4,16 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"sync"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/prices"
+)
+
+var (
+	embeddedPricesOnce sync.Once
+	embeddedPricesList *pricing.List
+	embeddedPricesErr  error
 )
 
 // Prices is the price list for work on the config's providers when nobody passed one: the
@@ -22,8 +29,22 @@ func Prices(config Config, logger *slog.Logger) (*pricing.List, error) {
 			own = append(own, pricing.AtCost(entry))
 		}
 	}
+	local := LocalItems(config)
+	if len(own) == 0 && len(local) == 0 {
+		embeddedPricesOnce.Do(func() {
+			embeddedPricesList, embeddedPricesErr = pricing.NewList(
+				prices.EmbeddedVersion(""),
+				prices.Vendor().Entries,
+				slog.New(slog.DiscardHandler),
+			)
+		})
+		if embeddedPricesErr != nil {
+			return nil, embeddedPricesErr
+		}
+		return embeddedPricesList.WithLogger(logger), nil
+	}
 	entries := prices.Merge(prices.File{Entries: own}, prices.Vendor())
-	return pricing.NewList(prices.EmbeddedVersion(""), prices.WithLocal(entries, LocalItems(config)), logger)
+	return pricing.NewList(prices.EmbeddedVersion(""), prices.WithLocal(entries, local), logger)
 }
 
 // PriceEntries is the price list the config's price: blocks declare, at the vendors' rates:

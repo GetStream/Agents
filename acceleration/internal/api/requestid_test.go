@@ -17,6 +17,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/humabind"
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -37,8 +39,10 @@ func served(t *testing.T, failure func() error) (http.Handler, *bytes.Buffer) {
 	server := &Server{logger: slog.New(slog.NewTextHandler(logged, nil))}
 	router := chi.NewRouter()
 	api := humachi.New(router, huma.DefaultConfig("test", "0"))
-	register(api, huma.Operation{OperationID: "syncAgent", Method: http.MethodPost, Path: "/v1/agents/sync"},
-		func(context.Context, *syncInput) (*struct{}, error) { return nil, failure() })
+	route := apirouting.New(apirouting.WithAPI(humabind.New(api, validators...)))
+	route.Post("/v1/agents/sync", apirouting.LegacyHumaController(huma.Operation{OperationID: "syncAgent"},
+		func(context.Context, *syncInput) (*struct{}, error) { return nil, failure() }))
+	route.Mount()
 	return withRequestID(server.withRequestLog(router, router)), logged
 }
 

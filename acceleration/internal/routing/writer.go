@@ -134,6 +134,15 @@ func NewWriter(options WriterOptions) *Writer {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	// A writer with neither store nor live counters records nothing (records() is false):
+	// skip allocating the queue buffers and starting idle goroutines.
+	if options.Store == nil && options.Live == nil {
+		return &Writer{
+			logger: logger,
+			gate:   options.Gate,
+			closed: true,
+		}
+	}
 	size := options.QueueSize
 	if size <= 0 {
 		size = defaultQueueSize
@@ -143,6 +152,10 @@ func NewWriter(options WriterOptions) *Writer {
 		timeout = defaultWriteTimeout
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	preparedSize := 0
+	if options.Store != nil {
+		preparedSize = size
+	}
 	w := &Writer{
 		store:        options.Store,
 		live:         options.Live,
@@ -153,7 +166,7 @@ func NewWriter(options WriterOptions) *Writer {
 		writeTimeout: timeout,
 		queueSize:    int64(size),
 		queue:        make(chan queued, size),
-		prepared:     make(chan queued, size),
+		prepared:     make(chan queued, preparedSize),
 		ctx:          ctx,
 		cancel:       cancel,
 		done:         make(chan struct{}),
@@ -180,6 +193,9 @@ func NewWriter(options WriterOptions) *Writer {
 // What is written and not shipped by then waits in the shard for the sweeper.
 func (w *Writer) Close(ctx context.Context) {
 	w.closeOnce.Do(func() {
+		if !w.records() {
+			return
+		}
 		if deadline, ok := ctx.Deadline(); ok {
 			w.closeBy.Store(deadline.UnixNano())
 		}
@@ -201,6 +217,10 @@ func (w *Writer) Close(ctx context.Context) {
 			w.shipper.close(ctx)
 		}
 		writers.Delete(w)
+		w.mu.Lock()
+		w.queue = nil
+		w.prepared = nil
+		w.mu.Unlock()
 	})
 }
 
@@ -237,6 +257,9 @@ func (w *Writer) records() bool {
 // enqueue queues a row without waiting, and reports whether it will be written. A row past
 // QueueSize is still queued to be counted live, then lost.
 func (w *Writer) enqueue(row queued) bool {
+	if !w.records() {
+		return false
+	}
 	row.at = time.Now()
 	w.mu.RLock()
 	defer w.mu.RUnlock()

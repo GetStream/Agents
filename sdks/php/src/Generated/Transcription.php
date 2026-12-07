@@ -37,6 +37,8 @@ final readonly class Transcription
         // Present when word-level timestamps were asked for.
         /** @var list<TranscriptWord>|null */
         public ?array $words = null,
+        // The code of the error. A caller can use it to select an action. It is a code of the error envelope, for exa...
+        public ?string $errorCode = null,
     ) {
     }
 
@@ -62,6 +64,7 @@ final readonly class Transcription
             summary: array_key_exists('summary', $data) && $data['summary'] !== null ? Json::string($data, 'summary') : null,
             text: array_key_exists('text', $data) && $data['text'] !== null ? Json::string($data, 'text') : null,
             words: array_key_exists('words', $data) && $data['words'] !== null ? array_map(TranscriptWord::fromArray(...), Json::objects($data, 'words')) : null,
+            errorCode: array_key_exists('error_code', $data) && $data['error_code'] !== null ? Json::string($data, 'error_code') : null,
         );
     }
 
@@ -112,6 +115,9 @@ final readonly class Transcription
         }
         if ($this->words !== null) {
             $out['words'] = array_map(static fn (TranscriptWord $each): array => $each->toArray(), $this->words);
+        }
+        if ($this->errorCode !== null) {
+            $out['error_code'] = $this->errorCode;
         }
         return $out;
     }

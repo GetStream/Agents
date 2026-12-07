@@ -15,7 +15,7 @@ final readonly class ConnectionOwner
 {
     public function __construct(
         public ConnectionOwnerType|string $type,
-        // The user, for a user-owned connection only. It must be the user the backend acts for, named by X-Stream-Use...
+        // The user, for a user-owned connection only. It must match the user_id claim in the backend's JWT.
         public ?string $userId = null,
     ) {
     }

@@ -317,6 +317,7 @@ final class AgentResponse {
     this.branch,
     required this.createdAt,
     this.error,
+    this.errorCode,
     this.finishedAt,
     required this.id,
     this.parentResponseId,
@@ -337,6 +338,10 @@ final class AgentResponse {
       error: switch (json['error']) {
         null => null,
         final Object value => _string(value, 'AgentResponse.error'),
+      },
+      errorCode: switch (json['error_code']) {
+        null => null,
+        final Object value => _string(value, 'AgentResponse.error_code'),
       },
       finishedAt: switch (json['finished_at']) {
         null => null,
@@ -363,6 +368,7 @@ final class AgentResponse {
   final ResponseBranch? branch;
   final DateTime createdAt;
   final String? error;
+  final String? errorCode;
   final DateTime? finishedAt;
   final String id;
   final String? parentResponseId;
@@ -375,6 +381,7 @@ final class AgentResponse {
     if (branch case final value?) 'branch': value.toJson(),
     'created_at': createdAt.toUtc().toIso8601String(),
     'error': ?error,
+    'error_code': ?errorCode,
     if (finishedAt case final value?) 'finished_at': value.toUtc().toIso8601String(),
     'id': id,
     'parent_response_id': ?parentResponseId,
@@ -2434,9 +2441,9 @@ final class SessionFilter {
   };
 }
 
-/// Who the session's memories are about.
+/// The memory of a session: whether it is on, and whose memories the session keeps.
 final class SessionMemory {
-  const SessionMemory({this.appId, this.filter, this.userId});
+  const SessionMemory({this.appId, required this.enabled, this.filter, this.userId});
 
   factory SessionMemory.fromJson(Object? value) {
     final json = _object(value, 'SessionMemory');
@@ -2445,6 +2452,7 @@ final class SessionMemory {
         null => null,
         final Object value => _string(value, 'SessionMemory.app_id'),
       },
+      enabled: _bool(json['enabled'], 'SessionMemory.enabled'),
       filter: switch (json['filter']) {
         null => null,
         final Object value => _strings(value, 'SessionMemory.filter'),
@@ -2457,10 +2465,16 @@ final class SessionMemory {
   }
 
   final String? appId;
+  final bool enabled;
   final Map<String, String>? filter;
   final String? userId;
 
-  Map<String, Object?> toJson() => {'app_id': ?appId, 'filter': ?filter, 'user_id': ?userId};
+  Map<String, Object?> toJson() => {
+    'app_id': ?appId,
+    'enabled': enabled,
+    'filter': ?filter,
+    'user_id': ?userId,
+  };
 }
 
 final class SessionPage {

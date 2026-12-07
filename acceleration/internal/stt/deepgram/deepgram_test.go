@@ -1,11 +1,15 @@
 package deepgram
 
 import (
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	msginterfaces "github.com/deepgram/deepgram-go-sdk/v3/pkg/api/listen/v2/websocket/interfaces"
 	"github.com/stretchr/testify/suite"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/providerfailure"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 )
 
@@ -405,6 +409,21 @@ func (s *DeepgramSuite) TestTransportErrorsAreReported() {
 	s.ErrorContains(failure.Err, "socket died")
 }
 
+func (s *DeepgramSuite) TestAFatalErrorFromFluxIsAFailureOfTheProvider() {
+	provider := s.newSTT(Options{})
+	handler := &callbacks{stt: provider}
+
+	s.Require().NoError(handler.FatalError(&msginterfaces.FatalErrorResponse{Code: "INTERNAL", Description: "flux is down"}))
+
+	events := s.drain(provider)
+	s.Require().Len(events, 1)
+	failure, ok := events[0].(stt.Error)
+	s.Require().True(ok)
+	s.EqualError(failure.Err, "INTERNAL: flux is down")
+	_, fromProvider := errors.AsType[*providerfailure.Error](failure.Err)
+	s.True(fromProvider, "a failure that Flux sent is the provider's, not the router's")
+}
+
 func (s *DeepgramSuite) TestTeardownErrorsAreNotReportedAsFailures() {
 	provider := s.newSTT(Options{})
 	handler := &callbacks{stt: provider}
@@ -419,6 +438,105 @@ func (s *DeepgramSuite) TestTeardownErrorsAreNotReportedAsFailures() {
 	s.Empty(s.drain(provider), "our own teardown should not be billed as a failed request")
 }
 
+func (s *DeepgramSuite) TestUpdateBeforeStartOfTurnWithSameTurnIndexKeepsOneUtterance() {
+	// Live Deepgram Flux streams Update before StartOfTurn with the same turn_index.
+	// Advancing the utterance on StartOfTurn splits the first word into its own run,
+	// causing audiofloor to concatenate them ("My My phone number...", "Two Tell me...").
+	provider := s.newSTT(Options{})
+
+	provider.handleTurnInfo(&msginterfaces.TurnInfoResponse{
+		EventType:  msginterfaces.TurnEventUpdate,
+		TurnIndex:  0,
+		Transcript: "Two",
+	})
+	provider.handleTurnInfo(&msginterfaces.TurnInfoResponse{
+		EventType:  msginterfaces.TurnEventStartOfTurn,
+		TurnIndex:  0,
+		Transcript: "Tell me",
+	})
+	provider.handleTurnInfo(&msginterfaces.TurnInfoResponse{
+		EventType:  msginterfaces.TurnEventEndOfTurn,
+		TurnIndex:  0,
+		Transcript: "Tell me a story.",
+	})
+
+	events := s.drain(provider)
+	s.Require().Len(events, 3)
+	for i, event := range events {
+		transcript, ok := event.(stt.Transcript)
+		s.Require().True(ok)
+		s.Equal(int64(1), transcript.Utterance, "event %d belongs to turn_index 0", i)
+	}
+	s.Equal(stt.ModeFinal, events[2].(stt.Transcript).Mode)
+}
+
+func (s *DeepgramSuite) TestNewTurnIndexStartsNewUtteranceWithoutEndOfTurn() {
+	provider := s.newSTT(Options{})
+
+	provider.handleTurnInfo(&msginterfaces.TurnInfoResponse{
+		EventType:  msginterfaces.TurnEventUpdate,
+		TurnIndex:  0,
+		Transcript: "first",
+	})
+	provider.handleTurnInfo(&msginterfaces.TurnInfoResponse{
+		EventType:  msginterfaces.TurnEventStartOfTurn,
+		TurnIndex:  1,
+		Transcript: "second",
+	})
+
+	events := s.drain(provider)
+	s.Require().Len(events, 2)
+	s.Equal(int64(1), events[0].(stt.Transcript).Utterance)
+	s.Equal(int64(2), events[1].(stt.Transcript).Utterance)
+}
+
+func (s *DeepgramSuite) TestUnexpectedCloseEmitsUncleanDisconnectAndResetsTurnIndex() {
+	provider := s.newSTT(Options{})
+	cb := &callbacks{stt: provider}
+
+	provider.handleTurnInfo(&msginterfaces.TurnInfoResponse{
+		EventType:  msginterfaces.TurnEventStartOfTurn,
+		TurnIndex:  0,
+		Transcript: "before drop",
+	})
+	_ = s.drain(provider)
+
+	// Remote socket close while the caller did not call Close() must emit Clean: false so
+	// Agent drops the dead listener instead of staying deaf, and reset turn tracking so a
+	// fresh session's turn_index 0 increments Utterance.
+	s.Require().NoError(cb.Close(&msginterfaces.CloseResponse{}))
+	events := s.drain(provider)
+	s.Require().Len(events, 1)
+	disc, ok := events[0].(stt.Disconnected)
+	s.Require().True(ok)
+	s.False(disc.Clean, "unexpected remote close must not be marked Clean")
+
+	provider.handleTurnInfo(&msginterfaces.TurnInfoResponse{
+		EventType:  msginterfaces.TurnEventStartOfTurn,
+		TurnIndex:  0,
+		Transcript: "after reconnect",
+	})
+	after := s.drain(provider)
+	s.Require().Len(after, 1)
+	s.Equal(int64(2), after[0].(stt.Transcript).Utterance, "turn_index 0 after close must start a new utterance")
+}
+
 func (s *DeepgramSuite) TestSatisfiesSTTInterface() {
 	var _ stt.STT = s.newSTT(Options{})
+}
+
+// Defect: a failed transcription job says that the router failed when Deepgram refused the audio.
+func (s *DeepgramSuite) TestARefusalOfTheBatchEndpointIsAFailureOfTheVendor() {
+	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"err_code":"INTERNAL"}`))
+	}))
+	defer refusing.Close()
+	prerecorded, err := NewPrerecorded(PrerecordedOptions{APIKey: "test-key", BaseURL: refusing.URL})
+	s.Require().NoError(err)
+
+	_, err = prerecorded.Transcribe(s.T().Context(), stt.Recording{Audio: []byte("RIFF\x00\x00\x00\x00WAVE")})
+
+	_, vendor := errors.AsType[*providerfailure.Error](err)
+	s.True(vendor, "the error is %v", err)
 }

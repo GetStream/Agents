@@ -129,7 +129,7 @@ func inHandle(r rune) bool {
 // shares, the deployment's in deployment mode, has no customer of its own (configOwnerOf), so
 // none of them answers there.
 func (s *Server) chatChannelConfig(ctx context.Context, origin hookOrigin, event messageEvent) (store.AgentConfig, bool, error) {
-	owner, scoped := s.configOwnerOf(origin)
+	owner, scoped := s.resolveConfigOwner(origin)
 	if s.store == nil || !scoped {
 		return store.AgentConfig{}, false, nil
 	}
@@ -181,7 +181,7 @@ func (s *Server) answerChatChannel(ctx context.Context, origin hookOrigin, event
 // (store.ChannelTurns.Take), and a message that arrives while another router answers waits
 // for it, so the session opened for it reads that router's reply from the channel.
 func (s *Server) answerChatChannelTurn(ctx context.Context, origin hookOrigin, config store.AgentConfig, cid string, event messageEvent) {
-	ctx, cancel := context.WithTimeout(ctx, askTimeout)
+	ctx, cancel := context.WithTimeout(ctx, s.askTimeout)
 	defer cancel()
 	holder := uuid.NewString()
 	if err := takeTurn(ctx, func(ctx context.Context) (bool, error) {

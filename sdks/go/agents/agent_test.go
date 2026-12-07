@@ -1542,14 +1542,39 @@ func TestAMemoryFilterSaysWhoTheMemoriesAreAboutAndWhatNarrowsThem(t *testing.T)
 	if memory.UserId == nil || *memory.UserId != "123" {
 		t.Fatalf("the memories are about %+v", memory.UserId)
 	}
+	if !memory.Enabled {
+		t.Error("a filter naming a user does not turn memory on")
+	}
 	if memory.Filter == nil || (*memory.Filter)["tenant"] != "acme" {
 		t.Errorf("the filter is %+v", memory.Filter)
 	}
 	if _, leaked := (*memory.Filter)["user_id"]; leaked {
 		t.Error("who the memories are about is not also a label")
 	}
+	if memoryOf(map[string]string{"tenant": "acme"}).Enabled {
+		t.Error("a filter naming no user turns memory on")
+	}
 	if memoryOf(nil) != nil {
 		t.Error("without a filter nothing is recalled and nothing is sent")
+	}
+}
+
+func TestAMemoryFilterWithAnEmptyUserLeavesMemoryOff(t *testing.T) {
+	for name, filter := range map[string]map[string]string{
+		"no user":                   {"plan": "pro"},
+		"an empty user":             {"user_id": ""},
+		"an empty user and a label": {"user_id": "", "plan": "pro"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			memory := memoryOf(filter)
+
+			if memory.Enabled {
+				t.Error("memory is on with no user to remember for")
+			}
+			if memory.UserId != nil {
+				t.Errorf("the memories are about %q", *memory.UserId)
+			}
+		})
 	}
 }
 
@@ -1855,6 +1880,42 @@ func TestSyncSendsRequireApprovalOnEachBindingThatSetsIt(t *testing.T) {
 		t.Errorf("linear went with require_approval %v", *linear.RequireApproval)
 	}
 	if strings.Count(string(router.syncRaw[0]), `"require_approval"`) != 1 {
+		t.Errorf("body = %s", router.syncRaw[0])
+	}
+}
+
+// TestSyncSendsTemplatesOnlyOnTheBindingThatListsThem catches a loader that drops the
+// templates key, or one that sends an empty templates list on a binding without any.
+func TestSyncSendsTemplatesOnlyOnTheBindingThatListsThem(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "concierge")
+	write(t, root, "agent.yaml", "name: concierge\nconnectors:\n  - name: whatsapp\n    connection: line\n    templates:\n"+
+		"      - {name: appointment_reminder, language: en_US}\n      - {name: appointment_reminder, language: pt_BR}\n"+
+		"  - linear\n")
+	router := newBackend(t)
+	router.answerConnections(func(*http.Request) acceleration.ConnectionPage {
+		return connectionPage("", listedConnection("line", "support"))
+	})
+	agent := agentOn(t, router, Options{Dir: root})
+
+	if _, err := agent.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	router.mu.Lock()
+	defer router.mu.Unlock()
+	sent := router.syncs[0].Connectors
+	if sent == nil || len(*sent) != 2 {
+		t.Fatalf("connectors went as %+v", sent)
+	}
+	whatsapp, linear := (*sent)[0], (*sent)[1]
+	want := []acceleration.WhatsAppTemplate{{Name: "appointment_reminder", Language: "en_US"}, {Name: "appointment_reminder", Language: "pt_BR"}}
+	if whatsapp.Templates == nil || !reflect.DeepEqual(*whatsapp.Templates, want) {
+		t.Errorf("whatsapp went as %+v", whatsapp)
+	}
+	if linear.Templates != nil {
+		t.Errorf("linear went with templates %v", *linear.Templates)
+	}
+	if strings.Count(string(router.syncRaw[0]), `"templates"`) != 1 {
 		t.Errorf("body = %s", router.syncRaw[0])
 	}
 }

@@ -147,8 +147,8 @@ remove one with `name = null` (a `$variable` set to `null` stays). `MergeOpenUIS
   had merged. Swift and JavaScript still merge onto the latest OpenUI card.
 - `LiveUI` lays the socket's UI over the Stream Chat reply while it is written, so the card draws
   at socket speed instead of at Chat's 150ms. JavaScript's `AgentChat` applies it to every
-  message it hands out; in Dart, the app calls `liveUI.observe` and `liveUI.overlay` itself
-  (`flutter_assistant/lib/agent_chat.dart`), and in Swift too (`swift_assistant`'s
+  message it hands out; in Dart, `AgentTransport` does it (`sdks/dart/stream_agents/lib/src/chat`),
+  and in Swift too (`swift_assistant`'s
   `AgentChat.swift`, which publishes each change inside an animation) and Kotlin
   (`android_assistant`'s `AgentTransport.kt`, which redraws the conversation when `observe` says
   what shows changed). Swift's, JavaScript's, Kotlin's and Dart's `TurnUI.content` also hold back

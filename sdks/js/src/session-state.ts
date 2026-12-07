@@ -13,6 +13,7 @@ import {
   type TurnUI,
 } from "./conversation.js";
 import type { ConnectionState } from "./reconnect.js";
+import { randomUUID } from "./responses.js";
 import type { Participant, ToolApprovalRequest } from "./session.js";
 import { flag, number, text, type Frame } from "./socket.js";
 import type { SpeechSnapshot } from "./speech.js";
@@ -145,7 +146,7 @@ export class SessionFold {
   private hearing = false;
 
   constructor(options: SessionFoldOptions) {
-    this.newId = options.newId ?? (() => crypto.randomUUID());
+    this.newId = options.newId ?? randomUUID;
     this.current = Object.freeze({
       session: options.session,
       connection: options.connection,

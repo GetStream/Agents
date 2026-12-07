@@ -27,6 +27,7 @@ type ConcurrencySuite struct {
 }
 
 func TestConcurrencySuite(t *testing.T) {
+	t.Parallel()
 	suite.Run(t, new(ConcurrencySuite))
 }
 

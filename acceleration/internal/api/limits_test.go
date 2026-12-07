@@ -482,11 +482,11 @@ func (s *LimitsSuite) TestACustomerResetLetsItSpendAgain() {
 	s.Contains(entries[0].ResourceID, "reset:")
 }
 
-func (s *LimitsSuite) TestAResetOfASubjectWithNoLimitIsNotFound() {
+func (s *LimitsSuite) TestAResetOfASubjectWithNoLimitIsAConflict() {
 	status, failure := s.refusal(s.serverClient, http.MethodPost, "/v1/spend/limits/usage/reset",
 		map[string]any{"subject": "user", "app_id": s.customerID(), "user_id": "u1", "reason": "x"})
 
-	s.Equal(http.StatusNotFound, status)
+	s.Equal(http.StatusConflict, status)
 	s.Equal(codeNoLimit, failure.Code)
 }
 
@@ -544,7 +544,7 @@ func (s *LimitsSuite) TestStaffEditACustomerLimitThroughManage() {
 	s.Require().NoError(err)
 	s.Require().Len(entries, 1)
 	s.Equal(store.AuditSourceManage, entries[0].Source)
-	s.Equal(s.staff.header.Get(actorIDHeader), entries[0].ActorID)
+	s.Equal(s.staff.actorID, entries[0].ActorID)
 
 	var changed Limit
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPatch, "/v1/spend/limits/"+strconv.FormatInt(created.Id, 10),

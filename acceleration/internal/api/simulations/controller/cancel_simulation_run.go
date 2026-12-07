@@ -45,5 +45,5 @@ func (c CancelSimulationRun) Handle(ctx context.Context, in *payload.CancelSimul
 	if err != nil {
 		return nil, apierr.UnknownOr(err, store.ErrNoSimulationRun, ErrUnknownSimulationRun)
 	}
-	return &payload.CancelSimulationRunOutput{Body: payload.RunOf(run, nil)}, nil
+	return &payload.CancelSimulationRunOutput{Body: payload.SimulationRunFromStore(run, nil)}, nil
 }

@@ -105,7 +105,7 @@ var socketRoutes = []string{"/v1/agents/sessions/{id}/events", "/v1/agents/socke
 // of an area that is a step (activity.Steps) is the dashboard's: it shows what an organization
 // set up or held, and is no sign of the organization doing it, so a page opened in the
 // dashboard does not move how far the organization got. A sync, an edit or a call does.
-func areaOf(method, pattern string) string {
+func classifyArea(method, pattern string) string {
 	for _, area := range areaPrefixes {
 		if pattern == area.prefix || strings.HasPrefix(pattern, area.prefix+"/") {
 			if isRead(method) && slices.Contains(activity.Steps, area.area) && !slices.Contains(socketRoutes, pattern) {
@@ -139,7 +139,7 @@ func (s *Server) recordActivity(routes *chi.Mux, r *http.Request, answered *logg
 	// A request nobody authenticated names no customer, and the record counts none of those.
 	customer, _ := CustomerFrom(r.Context())
 	pattern := routeLabel(routes, r)
-	area := areaOf(r.Method, pattern)
+	area := classifyArea(r.Method, pattern)
 	if customer == "" && !node.Forwarded(r.Context()) {
 		customer, area = note.AppID, note.Area
 	}

@@ -11,9 +11,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/go-chi/chi/v5"
 )
 
 // PostureSuite is about who may reach what, asked of the whole surface rather than of one

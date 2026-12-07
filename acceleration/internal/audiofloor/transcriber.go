@@ -192,12 +192,13 @@ type Transcriber struct {
 	// The checks of the pause going on, asked for asker, the agent's (AskOnPauses) or the
 	// transcriber's own, each run on a goroutine of its own, and how many of the utterance's
 	// pauses were asked about. Nil asks about none.
-	mu      sync.Mutex
-	asker   Asker
-	pause   pause
-	pauses  int
-	over    overChecks
-	running sync.WaitGroup
+	mu        sync.Mutex
+	preSpecMu sync.Mutex
+	asker     Asker
+	pause     pause
+	pauses    int
+	over      overChecks
+	running   sync.WaitGroup
 	// stopping are the checks' rulings over the agent to stop or shorten that wait for the
 	// words of the pause they were ruled at, by its epoch, to be handed over with them once
 	// its first check has written them (await). They are not the pause's: speech that resumes
@@ -205,9 +206,11 @@ type Transcriber struct {
 	// forgets them.
 	stopping map[int64]Ruled
 	// stoppingChecked is the check each of those stops was ruled at, reported once it is known
-	// whether the stop was handed over, and droppedStops those of stops the utterance ending
-	// forgot, to be reported not acted on (reportDroppedStops).
+	// whether the stop was handed over, stoppingTried is the last non-empty partial text tried
+	// on each pending stop without taking the floor (so revised streaming partials retry), and
+	// droppedStops are checks of stops the utterance ending forgot, to be reported not acted on.
 	stoppingChecked map[int64]Checked
+	stoppingTried   map[int64]string
 	droppedStops    []Checked
 	// still is the utterance's words as the requests that wrote them with the floor free last
 	// read them, which end a turn the speech gate held voiced (still.go), and stillBound how long
@@ -310,6 +313,9 @@ func (t *Transcriber) ProcessAudio(pcm stt.PcmData, participant stt.Participant)
 		return t.aside(pcm, participant)
 	}
 	for samples := pcm.Samples; len(samples) > 0; {
+		if t.isSteppedAside() {
+			return t.aside(stt.PcmData{Samples: samples, SampleRate: pcm.SampleRate, Channels: pcm.Channels}, participant)
+		}
 		n := copy(t.frame[t.filled:], samples)
 		samples, t.filled = samples[n:], t.filled+n
 		if t.filled < frameSamples {
@@ -334,6 +340,7 @@ func (t *Transcriber) ProcessAudio(pcm stt.PcmData, participant stt.Participant)
 // speech that came since they were last asked for, once more at its end, and while the
 // caller talks on (interim).
 func (t *Transcriber) step(speech bool, participant stt.Participant) {
+	onset := false
 	if at, rFrom, rLast, rTalked, ok := t.endedOnCheck(); ok {
 		// A pause check ended the utterance on its words: the next begins after its audio.
 		// Preserve any voiced frames that arrived while the previous turn waited for its words.
@@ -344,11 +351,11 @@ func (t *Transcriber) step(speech bool, participant stt.Participant) {
 			t.voicedFrom = rFrom
 			t.spoken, t.talked = rTalked, rTalked
 			t.quiet = time.Duration(max(t.heard.Frames()-1-rLast, 0)) * frame
+			onset = true
 		} else {
 			t.voiced, t.fresh, t.quiet, t.spoken, t.talked = false, false, 0, 0, 0
 		}
 	}
-	onset := false
 	if speech {
 		if !t.voiced {
 			t.voicedFrom = t.heard.Frames()
@@ -403,10 +410,17 @@ func (t *Transcriber) step(speech bool, participant stt.Participant) {
 	if t.voiced {
 		t.checksHeld(participant, heard)
 	}
-	if speech && !t.checksOver(participant, heard) {
+	if speech && !t.pauseEnded() && !t.checksOver(participant, heard) {
 		t.interim(participant, heard)
 	}
 	t.hearing(participant, heard)
+}
+
+func (t *Transcriber) pauseEnded() bool {
+	t.mu.Lock()
+	ended := t.pause.isEnded()
+	t.mu.Unlock()
+	return ended
 }
 
 // nextUtterance begins the next utterance after the one being heard ended at frame heard,
@@ -415,8 +429,12 @@ func (t *Transcriber) nextUtterance(heard int64) {
 	t.utterance++
 	t.start, t.ended, t.voiced, t.fresh, t.quiet, t.spoken, t.talked = heard, heard, false, false, 0, 0, 0
 	t.mu.Lock()
+	cancelPre, preAsker, preParticipant := t.pause.preSpeculated, t.asker, t.pause.participant
 	t.newUtteranceLocked()
 	t.mu.Unlock()
+	if cancelPre {
+		t.cancelPreSpeculate(preAsker, preParticipant)
+	}
 	t.resumePlayout()
 	t.reportDroppedStops()
 }
@@ -584,6 +602,13 @@ func (t *Transcriber) Close() error {
 		t.cancel()
 		<-t.done
 		t.running.Wait()
+	}
+	t.mu.Lock()
+	cancelPre, preAsker, preParticipant := t.pause.preSpeculated, t.asker, t.pause.participant
+	t.pause.preSpeculated = false
+	t.mu.Unlock()
+	if cancelPre {
+		t.cancelPreSpeculate(preAsker, preParticipant)
 	}
 	t.resumePlayout()
 	t.emitter.Send(stt.Disconnected{Provider: ProviderName, Model: t.model, Clean: true, At: time.Now()})

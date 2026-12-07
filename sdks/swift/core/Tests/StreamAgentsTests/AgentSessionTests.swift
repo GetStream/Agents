@@ -1289,7 +1289,7 @@ import os
 
 /// Waits for `done` to hold, for up to `seconds`, and says whether it did.
 @MainActor
-private func until(_ seconds: Int = 10, _ done: () -> Bool) async -> Bool {
+func until(_ seconds: Int = 10, _ done: () -> Bool) async -> Bool {
   let deadline = ContinuousClock.now + .seconds(seconds)
   while !done() {
     guard ContinuousClock.now < deadline, (try? await Task.sleep(for: .milliseconds(10))) != nil else {
@@ -1449,7 +1449,7 @@ private struct ApprovalServer {
 
 /// A real WebSocket peer that sends a frame whenever the test says, once the session has
 /// connected, and hands over every frame the session sends back.
-private struct ScriptedServer {
+struct ScriptedServer {
   let listener: NWListener
   let addresses: AsyncThrowingStream<URL, any Error>
   let commands: AsyncThrowingStream<Data, any Error>

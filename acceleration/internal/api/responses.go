@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
@@ -334,7 +335,7 @@ func (s *Server) listResponses(ctx context.Context, request *listResponsesReques
 	rows, more := page(rows, limit)
 	listed := AgentResponsePage{Items: make([]AgentResponse, 0, len(rows)), HasMore: more}
 	for _, row := range rows {
-		listed.Items = append(listed.Items, responseOf(row))
+		listed.Items = append(listed.Items, toAgentResponse(row))
 	}
 	if more {
 		last := rows[len(rows)-1]
@@ -371,7 +372,7 @@ func (s *Server) listResponseItems(ctx context.Context, request *listResponseIte
 	rows, more := page(rows, limit)
 	listed := AgentResponseItemPage{Items: make([]AgentResponseItem, 0, len(rows)), HasMore: more}
 	for _, row := range rows {
-		listed.Items = append(listed.Items, itemOf(row))
+		listed.Items = append(listed.Items, toAgentResponseItem(row))
 	}
 	if more {
 		last := rows[len(rows)-1]
@@ -383,7 +384,7 @@ func (s *Server) listResponseItems(ctx context.Context, request *listResponseIte
 }
 
 // responseOf renders one turn.
-func responseOf(row store.AgentResponse) AgentResponse {
+func toAgentResponse(row store.AgentResponse) AgentResponse {
 	rendered := AgentResponse{
 		Id: row.ID, SessionId: row.SessionID,
 		Status: AgentResponseStatus(row.Status), CreatedAt: row.CreatedAt,
@@ -398,11 +399,14 @@ func responseOf(row store.AgentResponse) AgentResponse {
 	if row.Error != "" {
 		rendered.Error = &row.Error
 	}
+	if row.ErrorCode != "" {
+		rendered.ErrorCode = &row.ErrorCode
+	}
 	return rendered
 }
 
 // itemOf renders one thing the agent did.
-func itemOf(row store.AgentResponseItem) AgentResponseItem {
+func toAgentResponseItem(row store.AgentResponseItem) AgentResponseItem {
 	rendered := AgentResponseItem{
 		ResponseId: row.ResponseID, Ordinal: row.Ordinal,
 		Kind: AgentResponseItemKind(row.Kind), At: row.At,
@@ -424,11 +428,9 @@ func itemOf(row store.AgentResponseItem) AgentResponseItem {
 }
 
 // registerResponses declares the operations served in responses.go.
-func (s *Server) registerResponses(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerResponses(route *apirouting.Router) {
+	route.Get("/v1/agents/sessions/{id}/responses", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listResponses",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/sessions/{id}/responses",
 		Summary:     "The turns the agent took in a session",
 		Description: "Oldest first, which read in order are the conversation. This is the shape of it rather " +
 			"than the text: what was asked, whether the turn finished, and how long it took. The " +
@@ -438,11 +440,9 @@ func (s *Server) registerResponses(api huma.API) {
 			"200": {Description: "The session's turns, oldest first"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.listResponses)
-	register(api, huma.Operation{
+	}, s.listResponses))
+	route.Post("/v1/agents/sessions/{id}/responses", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:     "createResponse",
-		Method:          http.MethodPost,
-		Path:            "/v1/agents/sessions/{id}/responses",
 		MaxBodyBytes:    maxInlineAudioBody,
 		BodyReadTimeout: uploadReadTimeout,
 		Summary:         "Ask the agent something and get a handle on the answer",
@@ -471,11 +471,9 @@ func (s *Server) registerResponses(api huma.API) {
 			"503": errorResponse("A regenerate or an edit found the conversation's queued messages cannot be written to Stream Chat now"),
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.createResponse)
-	register(api, huma.Operation{
+	}, s.createResponse))
+	route.Get("/v1/agents/sessions/{id}/responses/items", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listResponseItems",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/sessions/{id}/responses/items",
 		Summary:     "What the agent did, turn by turn, in the order it happened",
 		Description: "One flat stream across every turn rather than a list per turn, because that is how a " +
 			"conversation reads and how it is rendered: the question, what the agent did about it, " +
@@ -489,7 +487,7 @@ func (s *Server) registerResponses(api huma.API) {
 			"200": {Description: "The items, oldest first"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.listResponseItems)
+	}, s.listResponseItems))
 }
 
 type listResponsesRequest struct {
@@ -526,6 +524,7 @@ type listResponseItemsResponse struct {
 type AgentResponse struct {
 	CreatedAt        time.Time           `json:"created_at"`
 	Error            *string             `json:"error,omitempty"`
+	ErrorCode        *string             `json:"error_code,omitempty" doc:"The code of the error. A caller can use it to select an action. It is a code of the error envelope, for example model_failed or insufficient_credits. The field is absent when error is absent. An older turn can have error and no error_code."`
 	FinishedAt       *time.Time          `json:"finished_at,omitempty"`
 	Id               string              `json:"id"`
 	ParentResponseId *string             `json:"parent_response_id,omitempty" doc:"The response this one was answered after, absent for a session's first."`

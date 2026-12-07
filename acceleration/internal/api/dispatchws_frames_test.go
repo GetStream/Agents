@@ -85,7 +85,7 @@ func TestLargeFrameSuite(t *testing.T) {
 
 // named is what a frame of opening, 6 MiB of filler and closing names.
 func (s *LargeFrameSuite) named(opening, filler, closing string) frameNamed {
-	payload, large, err := workerFrameOf(strings.NewReader(opening + strings.Repeat(filler, 6<<20/len(filler)) + closing))
+	payload, large, err := parseWorkerFrame(strings.NewReader(opening + strings.Repeat(filler, 6<<20/len(filler)) + closing))
 	s.Require().NoError(err)
 	s.Nil(payload)
 	s.Require().NotNil(large)
@@ -140,7 +140,7 @@ func (w *widest) Read(into []byte) (int, error) {
 func (s *LargeFrameSuite) TestAFrameIsGatheredNoFurtherThanTheLimit() {
 	frame := &widest{Reader: strings.NewReader(`{"error":"` + strings.Repeat("a", 64<<20) + `","type":"done"}`)}
 
-	_, large, err := workerFrameOf(frame)
+	_, large, err := parseWorkerFrame(frame)
 
 	s.Require().NoError(err)
 	s.Equal("done", large.named().Type)
@@ -158,7 +158,7 @@ func (s *LargeFrameSuite) TestAFrameCutOffPastTheLimitIsAFailedRead() {
 func (s *LargeFrameSuite) failsToRead(after int) {
 	cut := errors.New("cut off")
 
-	_, _, err := workerFrameOf(io.MultiReader(strings.NewReader(strings.Repeat("a", after)), iotest.ErrReader(cut)))
+	_, _, err := parseWorkerFrame(io.MultiReader(strings.NewReader(strings.Repeat("a", after)), iotest.ErrReader(cut)))
 
 	s.ErrorIs(err, cut)
 }

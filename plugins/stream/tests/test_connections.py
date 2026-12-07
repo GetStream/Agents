@@ -266,7 +266,8 @@ class TestConnections:
         await api.connections.delete(theirs.id)
 
         sent = [
-            (r["method"], r["path"], _acting_user(r["headers"]) or None) for r in router.requests
+            (r["method"], r["path"], _acting_user(r["headers"]) or None)
+            for r in router.requests
         ]
         assert sent == [
             ("POST", CONNECTIONS, "alice"),
@@ -376,7 +377,12 @@ class TestConnections:
         assert [c.id for c in listed] == [row["id"] for row in reversed(wanted)]
         queries = [r["query"] for r in router.requests]
         assert queries == [
-            {"api_key": "key", "owner_type": "user", "connector_id": "linear", "limit": "200"},
+            {
+                "api_key": "key",
+                "owner_type": "user",
+                "connector_id": "linear",
+                "limit": "200",
+            },
             {
                 "api_key": "key",
                 "owner_type": "user",
@@ -402,7 +408,11 @@ class TestConnections:
         listed = await api.connections.list()
 
         assert [c.id for c in listed] == [apps["id"]]
-        assert router.requests[0]["query"] == {"api_key": "key", "owner_type": "app", "limit": "200"}
+        assert router.requests[0]["query"] == {
+            "api_key": "key",
+            "owner_type": "app",
+            "limit": "200",
+        }
 
     async def test_a_page_marked_more_without_a_cursor_ends_the_list(
         self, api: stream.Client, router: ConnectionsRouter

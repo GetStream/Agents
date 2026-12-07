@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/providerfailure"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 )
@@ -158,19 +159,29 @@ func (r *Recorder) Record(ctx context.Context, recording tts.Recording) (tts.Rec
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Accept", "audio/*")
 
+	// A failure after the request is sent is ElevenLabs', unless the router cancelled the
+	// request or its time ran out.
 	response, err := r.client.Do(request)
 	if err != nil {
-		return tts.Recorded{}, stack.Wrap(fmt.Errorf("elevenlabs: record: %w", err))
+		err = fmt.Errorf("elevenlabs: record: %w", err)
+		if ctx.Err() == nil {
+			err = providerfailure.Wrap(err)
+		}
+		return tts.Recorded{}, stack.Wrap(err)
 	}
 	defer response.Body.Close()
 
 	audio, err := io.ReadAll(response.Body)
 	if err != nil {
-		return tts.Recorded{}, stack.Wrap(fmt.Errorf("elevenlabs: read audio: %w", err))
+		err = fmt.Errorf("elevenlabs: read audio: %w", err)
+		if ctx.Err() == nil {
+			err = providerfailure.Wrap(err)
+		}
+		return tts.Recorded{}, stack.Wrap(err)
 	}
 	if response.StatusCode != http.StatusOK {
-		return tts.Recorded{}, stack.Wrap(fmt.Errorf("elevenlabs: record: %s: %s",
-			response.Status, strings.TrimSpace(string(audio))))
+		return tts.Recorded{}, stack.Wrap(providerfailure.Wrap(fmt.Errorf("elevenlabs: record: %s: %s",
+			response.Status, strings.TrimSpace(string(audio)))))
 	}
 
 	return tts.Recorded{

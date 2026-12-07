@@ -37,12 +37,15 @@ import (
 // rows it was reading rather than copying them anywhere.
 type DataMoveSuite struct {
 	suite.Suite
-	source      *Store
-	destination *Store
-	ctx         context.Context
+	source       *Store
+	destination  *Store
+	shardedDest  *Store
+	dirtyTracked bool
+	ctx          context.Context
 }
 
 func TestDataMoveSuite(t *testing.T) {
+	t.Parallel()
 	suite.Run(t, new(DataMoveSuite))
 }
 
@@ -52,8 +55,23 @@ func (s *DataMoveSuite) SetupSuite() {
 		s.T().Skipf("%s not set", DSNEnvVar)
 	}
 	s.ctx = context.Background()
-	s.source = s.open(elsewhere(dsn, "leaving"))
-	s.destination = s.open(elsewhere(dsn, "moved"))
+	tpl, err := storeTemplate(s.ctx, dsn, "all", true)
+	s.Require().NoError(err)
+	leavingDSN, err := testenv.CloneDatabase(s.ctx, dsn, "leaving", tpl, true)
+	s.Require().NoError(err)
+	movedDSN, err := testenv.CloneDatabase(s.ctx, dsn, "moved", tpl, true)
+	s.Require().NoError(err)
+	movedShardDSN, err := testenv.CloneDatabase(s.ctx, dsn, "moved_shard", tpl, true)
+	s.Require().NoError(err)
+
+	s.source, err = Open(leavingDSN)
+	s.Require().NoError(err)
+	s.destination, err = Open(movedDSN)
+	s.Require().NoError(err)
+	s.shardedDest, err = OpenShards(Options{DSN: movedDSN, ShardDSN: movedShardDSN})
+	s.Require().NoError(err)
+	s.Require().NoError(s.shardedDest.Migrate(s.ctx))
+	s.dirtyTracked = true
 }
 
 // open connects to a database, creating it if this is the first run, and brings the
@@ -90,7 +108,7 @@ func elsewhere(dsn, deployment string) string {
 }
 
 func (s *DataMoveSuite) TearDownSuite() {
-	for _, store := range []*Store{s.source, s.destination} {
+	for _, store := range []*Store{s.shardedDest, s.source, s.destination} {
 		if store != nil {
 			s.Require().NoError(store.Close())
 		}
@@ -98,6 +116,19 @@ func (s *DataMoveSuite) TearDownSuite() {
 }
 
 func (s *DataMoveSuite) SetupTest() {
+	if s.dirtyTracked {
+		s.Require().NoError(testenv.CleanDirtyTables(s.ctx, s.source.GlobalDB().DB))
+		s.Require().NoError(testenv.CleanDirtyTables(s.ctx, s.destination.GlobalDB().DB))
+		if s.shardedDest != nil {
+			s.Require().NoError(testenv.CleanDirtyTables(s.ctx, s.shardedDest.ShardDB().DB))
+		}
+		s.source.SetStreamPins(StreamPins{})
+		s.destination.SetStreamPins(StreamPins{})
+		if s.shardedDest != nil {
+			s.shardedDest.SetStreamPins(StreamPins{})
+		}
+		return
+	}
 	tables := []string{"data_changes", "data_change_capture"}
 	for _, table := range dataTables {
 		tables = append(tables, table.name)
@@ -818,6 +849,25 @@ func (s *DataMoveSuite) TestAnImportCannotOverwriteAnotherCustomersRow() {
 		"SELECT name, customer_id FROM agent_configs WHERE id = ?", id).Scan(&name, &owner))
 	s.Equal("theirs", name)
 	s.Equal("resident", owner)
+}
+
+// Defect: a row from a release before error codes, with an error and no error_code, refused, or
+// read back with a code it never had.
+func (s *DataMoveSuite) TestAnImportedRowWithoutAnErrorCodeKeepsNone() {
+	page := KnowledgeURL{CustomerID: "acme", Namespace: "docs", URL: "https://acme.example/faq", RefreshHours: 24}
+	s.Require().NoError(s.source.KnowledgeURLs.Insert(s.ctx, &page))
+	exported := s.export("acme").of("knowledge_urls")[0]
+	delete(exported, "error_code")
+	exported["state"], exported["error"] = KnowledgeURLFailed, "urls: the page could not be read"
+	row, err := json.Marshal(exported)
+	s.Require().NoError(err)
+
+	s.Require().NoError(s.destination.ImportRow(s.ctx, "acme", "knowledge_urls", row))
+
+	imported, err := s.destination.KnowledgeURLs.Get(s.ctx, "acme", page.ID)
+	s.Require().NoError(err)
+	s.Equal("urls: the page could not be read", imported.Error)
+	s.Empty(imported.ErrorCode)
 }
 
 // A refused import reads the row it would replace only among the importer's own rows: another
@@ -6624,9 +6674,8 @@ func (s *StoreSuite) TestAnExportStatementOutlastsTheServingStatementLimit() {
 }
 
 func (s *DataMoveSuite) TestABacklogOfChangesIsPrunedWhole() {
-	kept := writeBatch
-	writeBatch = 1
-	s.T().Cleanup(func() { writeBatch = kept })
+	kept := s.source.writeBatch.Swap(1)
+	s.T().Cleanup(func() { s.source.writeBatch.Store(kept) })
 	s.TestPruningDropsWhatNobodyCanResumeFrom()
 }
 
@@ -6644,9 +6693,6 @@ func (c cutAfterFirstPrune) AfterQuery(_ context.Context, event *bun.QueryEvent)
 }
 
 func (s *DataMoveSuite) TestAPruneCutShortAfterOneBatchHasDroppedTheLowestChangeAndSaidSo() {
-	kept := writeBatch
-	writeBatch = 1
-	s.T().Cleanup(func() { writeBatch = kept })
 	s.capture("acme")
 	for _, name := range []string{"one", "two", "three"} {
 		s.seedAgentConfig(s.source, "acme", name)
@@ -6666,6 +6712,7 @@ func (s *DataMoveSuite) TestAPruneCutShortAfterOneBatchHasDroppedTheLowestChange
 	pruning, err := Open(parsed.String())
 	s.Require().NoError(err)
 	defer pruning.Close()
+	pruning.writeBatch.Store(1)
 	ctx, cancel := context.WithCancel(s.ctx)
 	defer cancel()
 	pruning.GlobalDB().AddQueryHook(cutAfterFirstPrune{cancel: cancel})
