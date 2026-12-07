@@ -2693,6 +2693,8 @@ type testClient struct {
 	actorID string
 	// address is the node the client sends to, empty for the suite's own.
 	address string
+	// claimedUser is a user the client names in ?user_id=, which the router does not read.
+	claimedUser string
 }
 
 // actingFor is the backend naming user as who it acts for, so what it opens is theirs.
@@ -2773,6 +2775,9 @@ func (c *testClient) requestURL(base, path string) string {
 		} else {
 			u.RawQuery += "&" + param
 		}
+	}
+	if c.claimedUser != "" {
+		u.RawQuery += "&user_id=" + url.QueryEscape(c.claimedUser)
 	}
 	return u.String()
 }
@@ -3120,9 +3125,16 @@ func (d testData) createAnonymous() *testClient {
 	return d.suite.signedIn(auth.KindAnonymous, "", anonymous)
 }
 
-// claiming is an anonymous client (anonymous JWTs carry no user_id).
-func (d testData) claiming(_ string) *testClient {
-	return d.suite.signedIn(auth.KindAnonymous, "", anonymous)
+// claiming is an anonymous client (anonymous JWTs carry no user_id) that also names user the
+// ways the router no longer reads: X-Stream-User-Id on a request and ?user_id= on a socket. A test
+// that says this caller reaches nothing of the user's proves those ways of naming one are ignored.
+func (d testData) claiming(name string) *testClient {
+	client := d.suite.signedIn(auth.KindAnonymous, "", anonymous)
+	if name != "" {
+		client.header.Set("X-Stream-User-Id", name)
+		client.claimedUser = name
+	}
+	return client
 }
 
 // backendOfAnotherApp is the server of an app this test has nothing to do with, for
