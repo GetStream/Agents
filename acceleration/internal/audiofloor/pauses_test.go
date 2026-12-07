@@ -1970,6 +1970,16 @@ func (s *PausesSuite) TestStaleCheckOverDoesNotResumeNextUtterancesPlayoutPause(
 	// Once over.taking clears on utterance 2 (with no deferred stop), resume succeeds.
 	s.transcriber.resumePlayoutForOver(2)
 	s.Len(s.agent.resumedCh, 1)
+
+	// If a pause check ends the utterance while over.taking is still held, endedOnCheck must
+	// resume playout immediately instead of leaving it muted until maxPlayoutPause.
+	s.transcriber.mu.Lock()
+	s.transcriber.pause.state = pauseDone
+	s.transcriber.over = overChecks{utterance: 2, inFlight: true, taking: true}
+	s.transcriber.mu.Unlock()
+	_, _, _, _, ok := s.transcriber.endedOnCheck()
+	s.True(ok)
+	s.Len(s.agent.resumedCh, 2, "endedOnCheck must unmute playout when over.taking was held")
 }
 
 func (s *PausesSuite) TestPreSpeculateDoesNotFireAfterConcurrentResumeCancelsPause() {

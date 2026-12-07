@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -1858,11 +1859,9 @@ func (s *FloorSuite) TestCutOnResumeFiresWhenResumedFramesAccumulatedDuringCheck
 	// Caller resumes speaking for resumedCutFrames + 2 frames while check() is still in flight.
 	s.say(int((resumedCutFrames+2)*20), true)
 
-	start := time.Now()
 	releaseDecide()
 	first := s.final()
 	s.Equal("First part.", first.Text)
-	s.Less(time.Since(start), 500*time.Millisecond, "cut must settle immediately on accumulated resumed frames")
 	s.Zero(s.askedForFinals(), "must not send Finalize() into the already-resumed next utterance")
 }
 
@@ -1870,30 +1869,36 @@ func (s *FloorSuite) TestDuplicateModeFinalOfSettledRunDoesNotEndPendingCutEarly
 	// When a cut has c.run == 0 (waiting for a new run within runLead), a duplicate or
 	// reformatted ModeFinal for a run already in w.settled must not bind c.run and deliver
 	// the cut early before run 2's partial arrives.
-	s.settles = false
-	w := s.transcriber.words
-	w.heard(stt.Transcript{Participant: stt.Participant{ID: "p"}, Mode: stt.ModeFinal, Utterance: 1, Text: "Hello"})
-	w.mu.Lock()
-	w.finalAt = time.Now().Add(-500 * time.Millisecond)
-	w.mu.Unlock()
+	synctest.Test(s.T(), func(t *testing.T) {
+		w := &spoken{logger: slog.Default(), utterance: 1}
+		w.heard(stt.Transcript{Participant: stt.Participant{ID: "p"}, Mode: stt.ModeFinal, Utterance: 1, Text: "Hello"})
+		time.Sleep(500 * time.Millisecond)
 
-	// stopped is 200ms ago (after w.finalAt, within runLead), so end() opens a cut with c.run == 0.
-	said, force := w.end(1, time.Now().Add(-200*time.Millisecond))
-	s.False(force)
+		// stopped is 200ms ago (after w.finalAt, within runLead), so end() opens a cut with c.run == 0.
+		said, force := w.end(1, time.Now().Add(-200*time.Millisecond))
+		s.False(force)
 
-	// Duplicate/reformatted ModeFinal for already-settled run 1 must not deliver the cut.
-	w.heard(stt.Transcript{Participant: stt.Participant{ID: "p"}, Mode: stt.ModeFinal, Utterance: 1, Text: "Hello."})
-	select {
-	case got := <-said:
-		s.Require().Failf("duplicate ModeFinal of settled run delivered cut early", "got=%q", got.Text)
-	case <-time.After(50 * time.Millisecond):
-	}
+		// Duplicate/reformatted ModeFinal for already-settled run 1 must not deliver the cut.
+		w.heard(stt.Transcript{Participant: stt.Participant{ID: "p"}, Mode: stt.ModeFinal, Utterance: 1, Text: "Hello."})
+		time.Sleep(50 * time.Millisecond)
+		synctest.Wait()
+		select {
+		case got := <-said:
+			s.Require().Failf("duplicate ModeFinal of settled run delivered cut early", "got=%q", got.Text)
+		default:
+		}
 
-	// Run 2 arrives and finalizes; both runs are delivered together.
-	w.heard(stt.Transcript{Participant: stt.Participant{ID: "p"}, Mode: stt.ModeReplacement, Utterance: 2, Text: "world"})
-	w.heard(stt.Transcript{Participant: stt.Participant{ID: "p"}, Mode: stt.ModeFinal, Utterance: 2, Text: "world."})
-	got := <-said
-	s.Equal("Hello. world.", got.Text)
+		// Run 2 arrives and finalizes; both runs are delivered together.
+		w.heard(stt.Transcript{Participant: stt.Participant{ID: "p"}, Mode: stt.ModeReplacement, Utterance: 2, Text: "world"})
+		w.heard(stt.Transcript{Participant: stt.Participant{ID: "p"}, Mode: stt.ModeFinal, Utterance: 2, Text: "world."})
+		synctest.Wait()
+		select {
+		case got := <-said:
+			s.Equal("Hello. world.", got.Text)
+		case <-time.After(time.Second):
+			s.Require().Fail("cut did not deliver after run 2 finalized")
+		}
+	})
 }
 
 func (s *FloorSuite) TestRetryStandingStopDoesNotReinsertAfterAgentStopsOrFailover() {

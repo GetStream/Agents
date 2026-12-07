@@ -571,9 +571,9 @@ func (t *Transcriber) endedOnCheck() (at, resumedFrom, resumedLast, resumedTalke
 	}
 	at = t.pause.endedAt
 	resumedFrom, resumedLast, resumedTalked = t.pause.resumedFrom, t.pause.resumedLast, t.pause.resumedTalked
-	hadStopping := t.newUtteranceLocked()
+	hadPlayoutHold := t.newUtteranceLocked()
 	t.mu.Unlock()
-	if hadStopping {
+	if hadPlayoutHold {
 		t.resumePlayout()
 	}
 	t.reportDroppedStops()
@@ -608,11 +608,13 @@ func (t *Transcriber) clearStoppingLocked() bool {
 }
 
 func (t *Transcriber) newUtteranceLocked() bool {
+	hadTaking := t.over.taking
 	t.pause = pause{epoch: t.pause.epoch + 1}
 	t.pauses = 0
 	t.over = overChecks{}
 	t.still = stillWords{}
-	return t.clearStoppingLocked()
+	hadStopping := t.clearStoppingLocked()
+	return hadStopping || hadTaking
 }
 
 // overAfter is how long the caller is voiced in an utterance before they are first asked
