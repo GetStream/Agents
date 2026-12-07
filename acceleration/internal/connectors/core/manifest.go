@@ -73,10 +73,9 @@ type Manifest struct {
 	// Schemes are the registered scheme names a connection may use.
 	Schemes []string     `yaml:"schemes" json:"schemes"`
 	Client  ClientPolicy `yaml:"client,omitempty" json:"client,omitzero"`
-	// ProviderApp is how a dashboard names the customer's own provider app's id and secret,
-	// which the app's backend puts on the OAuth client record of a connector whose channel
-	// verifies with a provider_app secret. Nothing that connects reads it. Left out of the JSON when empty, so the
-	// JSON of every manifest stored before it stays as it was.
+	// ProviderApp holds the names and hints a dashboard shows for the customer's own provider app
+	// id and secret. Nothing that connects reads it. It is left out of the JSON when empty, so
+	// manifests stored before it marshal as they did.
 	ProviderApp ProviderAppText `yaml:"provider_app,omitempty" json:"provider_app,omitzero"`
 	// AuthorizeParams are added to the authorize URL as they are, such as access_type.
 	AuthorizeParams map[string]string `yaml:"authorize_params,omitempty" json:"authorize_params,omitempty"`
@@ -123,20 +122,24 @@ type Manifest struct {
 	BrokenRevisions []BrokenRevisions `yaml:"broken_revisions,omitempty" json:"broken_revisions,omitempty"`
 }
 
-// ReadsAsConnection reports whether a connection pinned to m reads what one pinned to other
-// does: whether the two differ only in fields no connection reads from its pinned revision.
-// Those are the revision's own number; broken_revisions, which the seeder alone reads;
-// category, description, setup, provider_app and each input's label and description, which
-// only the catalog shows, from the connector's latest revision (connectorOf,
-// internal/api/connectors.go); and sensitive and each source's outbound and read_only_tools
-// and each http tool's read_only, which only the sensitive-connector check and a connection's
-// tools' read_only read, from the connector's latest revision whatever a connection pins
-// (ConfigComplaint, internal/connectors/sensitive; listConnectionTools,
-// internal/api/connection_tools.go); sandbox.reads, which a session reads from the connector's
-// latest revision (sandboxGrant, internal/session/sandbox_grants.go); and channel.reply.flags,
-// which a reply reads from the connector's latest revision (Bridge.send,
-// internal/channelbridge). Any other field counts, the name
-// among them: a consent shows the pinned name (ConnectorConsents, internal/api/authorizations.go).
+// ReadsAsConnection reports whether a connection pinned to m reads the same as one pinned to
+// other: whether they differ only in fields that no connection reads from its pinned revision.
+// These fields do not count, each with what reads it instead:
+//   - the revision's own number, and broken_revisions: only the seeder reads them;
+//   - category, description, setup, provider_app, and each input's label and description: only
+//     the catalog shows them, from the connector's latest revision (connectorOf,
+//     internal/api/connectors.go);
+//   - sensitive, each source's outbound and read_only_tools, and each http tool's read_only: the
+//     sensitive-connector check and a connection's tools read them from the latest revision
+//     (ConfigComplaint, internal/connectors/sensitive; listConnectionTools,
+//     internal/api/connection_tools.go);
+//   - sandbox.reads: a session reads it from the latest revision (sandboxGrant,
+//     internal/session/sandbox_grants.go);
+//   - channel.reply.flags: a reply reads it from the latest revision (Bridge.send,
+//     internal/channelbridge).
+//
+// Any other field counts, the name among them, since a consent shows the pinned name
+// (ConnectorConsents, internal/api/authorizations.go).
 func (m Manifest) ReadsAsConnection(other Manifest) bool {
 	return reflect.DeepEqual(m.connectionReads(), other.connectionReads())
 }
