@@ -71,6 +71,9 @@ public final class AgentTransport: AIConversationTransport {
     private var liveUI = LiveUI()
     /// What the conversation was last told the agent is doing.
     private var activity: AIAgentActivity?
+    /// Hears the messages, and whether there are older ones, each time the feed is told them:
+    /// `AgentSessionState` shows the same conversation in types of its own.
+    private var observer: (([AgentMessage], _ hasOlderMessages: Bool) -> Void)?
     /// An incognito session as its socket last left it.
     private var unkept = (conversation: Conversation(), approvals: [ToolApprovalRequest](), isConnected: false)
     private var following: Set<AnyCancellable> = []
@@ -113,7 +116,7 @@ public final class AgentTransport: AIConversationTransport {
                 AIToolAuthorizer(callbackScheme: scheme) { call in try await session.declineLogin(call.id) }
             }
         ) { call, allowed in
-            try await self.decide(call, allowed: allowed)
+            try await self.decide(call.id, allowed: allowed)
         }
     }
 
@@ -121,6 +124,12 @@ public final class AgentTransport: AIConversationTransport {
         self.feed = feed
         publish()
         feed.update(activity: activity)
+    }
+
+    /// Hands `observer` what the conversation holds, now and each time it changes, as a feed is.
+    func observe(_ observer: @escaping ([AgentMessage], _ hasOlderMessages: Bool) -> Void) {
+        self.observer = observer
+        publish()
     }
 
     /// Asks, with the photos the person picked.
@@ -152,14 +161,14 @@ public final class AgentTransport: AIConversationTransport {
     /// else in the channel can post a step under a real call's id, with arguments they chose.
     /// Throws when no reply of the agent's shows the call waiting and the session holds none by
     /// its id, so the card can be answered again.
-    func decide(_ call: AIToolCallPart, allowed: Bool) async throws {
-        if let shown = Self.shown(call.id, in: messages, agentID: session.session.agentID) {
+    func decide(_ id: String, allowed: Bool) async throws {
+        if let shown = Self.shown(id, in: messages, agentID: session.session.agentID) {
             return try await session.decide(shown, allowed: allowed)
         }
-        guard session.approvals.contains(where: { $0.id == call.id }) else {
-            throw AgentsError.configuration("no reply of the agent's shows tool call \(call.id) waiting for an answer")
+        guard session.approvals.contains(where: { $0.id == id }) else {
+            throw AgentsError.configuration("no reply of the agent's shows tool call \(id) waiting for an answer")
         }
-        try await session.decide(call.id, allowed: allowed)
+        try await session.decide(id, allowed: allowed)
     }
 
     /// Tool call `id` as the newest of the agent's replies in `messages` that shows it waiting
@@ -184,11 +193,7 @@ public final class AgentTransport: AIConversationTransport {
         case .responding:
             AIAgentActivity(state: .thinking)
         case .working(let skills):
-            AIAgentActivity(
-                state: .checkingExternalSources,
-                text: skills.isEmpty
-                    ? nil : "Working on " + skills.map { $0.replacingOccurrences(of: "_", with: " ") }
-                        .joined(separator: " and "))
+            AIAgentActivity(state: .checkingExternalSources, text: skills.isEmpty ? nil : workingLabel(skills))
         default:
             nil
         }
@@ -249,21 +254,24 @@ public final class AgentTransport: AIConversationTransport {
     /// its thinking and, while it is written, the UI the socket streamed for it, and whether there
     /// are older ones. An incognito session's messages are its turns.
     private func publish() {
-        guard let feed else { return }
+        guard feed != nil || observer != nil else { return }
         guard let channel else {
             messages = TurnMessage.messages(
                 of: unkept.conversation, approvals: unkept.approvals, userID: session.session.userID,
                 isConnected: unkept.isConnected
             ).map(AgentMessage.init)
-            feed.update(messages: messages)
-            feed.update(hasOlderMessages: false)
+            feed?.update(messages: messages)
+            feed?.update(hasOlderMessages: false)
+            observer?(messages, false)
             return
         }
         let shown = channel.messages.reversed().filter { $0.deletedAt == nil }
         let live = liveUI.overlay(shown)
         messages = shown.map { AgentMessage($0, reasoning: reasoning, customData: live[$0.id]) }
-        feed.update(messages: messages)
-        feed.update(hasOlderMessages: channel.state == .remoteDataFetched && !channel.hasLoadedAllPreviousMessages)
+        let hasOlderMessages = channel.state == .remoteDataFetched && !channel.hasLoadedAllPreviousMessages
+        feed?.update(messages: messages)
+        feed?.update(hasOlderMessages: hasOlderMessages)
+        observer?(messages, hasOlderMessages)
     }
 
     /// Takes in the UI the socket streamed, and tells the conversation what the agent is doing.

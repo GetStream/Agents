@@ -54,6 +54,33 @@ struct LiveTests {
         #expect(session.failure == nil)
     }
 
+    /// The state a screen shows follows the session: the question at once, then the reply,
+    /// and the agent idle again once it is written. Incognito, so it needs no Stream Chat.
+    @Test func aSessionsStateShowsTheQuestionAndThenItsAnswer() async throws {
+        var options = SessionOptions()
+        options.incognito = true
+        let session = try await Live.agents.agent(Live.agent).sessions.create(options)
+        let state = AgentSessionState.fromSession(session)
+        defer {
+            Task {
+                await state.close()
+                await session.close()
+            }
+        }
+
+        try await until(20) { state.connection == .ready }
+        let question = "What are your opening hours? Answer in one sentence."
+        state.createResponse(question)
+        #expect(state.messages.last?.text == question)
+        #expect(state.status != .idle)
+
+        try await until(30) { state.status == .idle && state.messages.last?.role == .assistant }
+        #expect(state.messages.filter { $0.role == .user }.map(\.text) == [question])
+        #expect(state.messages.last?.text.isEmpty == false)
+        #expect(state.connection == .ready)
+        #expect(session.failure == nil)
+    }
+
     /// A tool the model asks for runs here and its answer goes back over the same socket.
     @Test func aToolOnThisSideIsCalledAndAnswered() async throws {
         let asked = Asked()

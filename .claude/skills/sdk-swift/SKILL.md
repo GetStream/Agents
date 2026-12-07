@@ -23,13 +23,13 @@ That is the price of one artifact; do not split it back up without being asked.
 - **No views in core.** The views are Stream Chat's AI components, `StreamChatAI` from the
   same `stream-chat-swift`. Core depends on it for their conversation, not their views:
   `AgentTransport` is its `AIConversationTransport` for a session, `AgentMessage` its
-  `AIMessage`, and `AIConversation(session:)` the one call an app makes, importing
+  `StreamChatAI.AIMessage`, and `AIConversation(session:)` the one call an app makes, importing
   `StreamChatAI` through core rather than adding it; see [Views](#views).
 - Stream's types cross the public API only where an app uses Stream's own SDK: the app's
   `StreamVideo` or `ChatClient` in `use`, `chat()` answering a `ChatChannelController`,
   `VoiceSession.call`, `LiveReasoning.read(_:)` taking a `ChatMessage`, `setUser` taking
   Stream Chat's `TokenProvider`, so one closure connects a `ChatClient` and this, and
-  StreamChatAI's conversation types (`AIConversation`, `AIMessage`, `AIToolApprover`), which
+  StreamChatAI's conversation types (`AIConversation`, `StreamChatAI.AIMessage`, `AIToolApprover`), which
   `AgentTransport` and `AgentMessage` are made for. The exception is
   StreamCore, which Chat and Video both stand on: its `User` is who `setUser` acts for and its
   `RawJSON` is every open-ended value, and core `@_exported import`s it as they do. Do not
@@ -140,6 +140,13 @@ iOS 17. Do not add an `@Observable` path beside it; two state systems in one SDK
 observing the voice session follows `voice.session` too, as nested reads did under
 `@Observable`. An app holding a session it does not have yet keeps it in an `ObservableObject`
 of its own, the shape of StreamVideo's `CallViewModel`; the demos' `CurrentVoice` is one.
+
+`AgentSessionState` and `VoiceState` are that object, made for a screen: Kotlin compose's state
+layer (#3041) in Swift, with `preview` factories for SwiftUI previews. What they decide is in value
+types tested without a network (`SessionChat`, `VoicePhases`, `VoiceCaptions`); the chat follows
+the session through `AgentTransport.observe`, so there is one reading of the channel. Their
+message is our own `AIMessage`, the name Kotlin gives it, so core and an app importing
+`StreamChatAI` too write `StreamChatAI.AIMessage` for the protocol.
 
 The public stream of events is `AgentSession.events()`, handing each caller its own bounded
 continuation — never one stored `AsyncThrowingStream` property. A single stream is not a broadcast:

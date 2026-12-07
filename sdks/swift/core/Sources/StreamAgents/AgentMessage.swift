@@ -6,7 +6,7 @@ import StreamCore
 /// A message of a conversation with an agent, as StreamChatAI's views show it: one of the Stream
 /// Chat channel the session is kept in, or, for an incognito session, which keeps none, one of its
 /// turns. `AgentTransport` makes them, for an `AIConversation`.
-public struct AgentMessage: AIMessage {
+public struct AgentMessage: StreamChatAI.AIMessage {
     public let id: String
     /// `assistant` for the agent's replies, which the router marks `ai_generated`, and `user` for
     /// the person's messages.

@@ -2,6 +2,7 @@
 
 ## Breaking Changes
 
+- Swift SDK: `StreamAgents` has an `AIMessage` of its own, the message of the new `AgentSessionState`, so a file that imports `StreamChatAI` too and names its `AIMessage` protocol writes `StreamChatAI.AIMessage`.
 - Dart SDK: a dropped session socket is opened again, so `AgentSession.connection` and `Connection` (`NotStarted`, `Connected`, `Disconnected`) are removed; `isConnected` is a `LiveValue<bool>` and `failure` a `LiveValue<AgentsException?>`, as Swift and Kotlin publish them, and a session is over once `conversation.state` is ended (#2940).
 - Dart SDK: `LiveUI.overlay` returns each in-flight reply's custom data by message id rather than the messages with it copied in (#2911).
 - Dart SDK: `TurnUI.status` is now `isStreaming`, `toWireJson()` is the `customData` getter, and `raw` is removed. `session.toolCalls` and `session.toolCallsForTurn(turnId)` are removed: a turn's calls are `turn.toolCalls`. `ToolCallStep` holds the call as `step.call`, a `ToolCallState` (`name` is `call.tool`, `status` is `call.status`, `summary` is `call.progress`, `duration` is `call.duration`), and `ToolCallStepStatus` is removed for the `ToolCallStatus` constants. A router from before 2026-11-18, which sends no `tool_call.*` frames, shows no tool steps (#2913).

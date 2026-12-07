@@ -183,7 +183,7 @@ private struct VoiceUI: View {
 }
 
 /// One of Juno's turns on the call, as the renderers read a reply.
-private struct CallTurn: AIMessage {
+private struct CallTurn: StreamChatAI.AIMessage {
     let turn: Turn
     let uiDocument: AIUIDocument?
 
