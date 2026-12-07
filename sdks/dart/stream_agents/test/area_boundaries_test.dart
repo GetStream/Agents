@@ -23,6 +23,7 @@ const _reaches = {
 const _owned = {
   'chat': ['stream_chat', 'image'],
   'flutter': ['connectivity_plus'],
+  'ui': ['url_launcher'],
 };
 
 /// Voice / WebRTC packages that must never enter `stream_agents`.

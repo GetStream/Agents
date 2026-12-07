@@ -47,6 +47,7 @@ AgentResponse responseOf(api.AgentResponse wire) => AgentResponse(
   said: wire.said ?? '',
   status: AgentResponseStatus(wire.status),
   error: wire.error ?? '',
+  errorCode: wire.errorCode ?? '',
   createdAt: wire.createdAt,
   finishedAt: wire.finishedAt,
 );

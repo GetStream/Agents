@@ -1,9 +1,53 @@
 import 'package:meta/meta.dart';
+import 'package:stream_agents_core/stream_agents_core.dart';
 import 'package:stream_chat/stream_chat.dart' as stream;
 import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
-import 'package:stream_agents_core/stream_agents_core.dart';
 
 import 'session_chat.dart';
+
+/// A verified web search or knowledge source cited by an [AgentMessage].
+@immutable
+final class AgentSource {
+  /// Creates an [AgentSource].
+  const AgentSource({required this.id, required this.title, required this.url, this.citation});
+
+  /// Stable identifier used to deduplicate sources within a message.
+  final String id;
+
+  /// Display title for the source, falling back to [url] when omitted.
+  final String title;
+
+  /// Trimmed destination URL for the source.
+  final String url;
+
+  /// Optional citation marker or snippet associated with the source.
+  final String? citation;
+
+  /// Returns a copy of this source with the given fields replaced.
+  AgentSource copyWith({String? id, String? title, String? url, String? citation}) => AgentSource(
+    id: id ?? this.id,
+    title: title ?? this.title,
+    url: url ?? this.url,
+    citation: citation ?? this.citation,
+  );
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is AgentSource &&
+          other.id == id &&
+          other.title == title &&
+          other.url == url &&
+          other.citation == citation;
+
+  @override
+  int get hashCode => Object.hash(id, title, url, citation);
+
+  @override
+  String toString() =>
+      'AgentSource(id: $id, title: $title, url: $url'
+      '${citation == null ? '' : ', citation: $citation'})';
+}
 
 /// A message of a conversation with an agent, as Stream Chat's AI components show it.
 ///
@@ -25,7 +69,7 @@ final class AgentMessage with AIMessage {
   }) : turn = null,
        parts = AIMessagePart.parseAll([
          for (final attachment in message.attachments)
-           if (attachment.rawType case final type?)
+           if (attachment.rawType case final type? when !_isSourceType(type))
              // Stream Chat lifts a step's `id` out of the attachment's custom data.
              (type: type, payload: {'id': attachment.id, ...attachment.extraData}),
        ]);
@@ -81,18 +125,28 @@ final class AgentMessage with AIMessage {
   /// The UI the agent wrote for the reply, its `ai_ui`.
   ///
   /// While the reply is written, the UI the session's socket streamed for it, which comes before
-  /// the channel catches up.
+  /// the channel catches up. Blank string content is ignored, and an omitted format defaults to
+  /// [TurnUI.openUI].
   @override
-  late final AIUIDocument? uiDocument = AIUIDocument.fromCustomData(_live ?? customData);
+  late final AIUIDocument? uiDocument = _parseUIDocument(_live ?? customData);
 
   /// The reply's steps, in the order they happened: each round of reasoning and each tool call.
   ///
   /// Read once, when the message is made, since a streaming reply is read on every update.
+  /// Source attachments (`ai_source` / `source`) are excluded here and exposed via [sources].
   @override
   final List<AIMessagePart> parts;
 
-  /// The photos and files on the message. The photos asked with an incognito question don't
-  /// show.
+  /// Deduplicated search and knowledge sources cited by this message, in order.
+  ///
+  /// Combines `ai_source` / `source` attachments with `support_message.sources` (or top-level
+  /// `sources`) in [customData], deduplicated by [AgentSource.id].
+  late final List<AgentSource> sources = message == null
+      ? const <AgentSource>[]
+      : _parseSources(message!);
+
+  /// The media and file attachments on the message (images, audio/voice recordings, videos, and
+  /// files). The photos asked with an incognito question don't show.
   @override
   late final List<AIMessageAttachment> attachments = [
     for (final attachment in message?.attachments ?? const <stream.Attachment>[])
@@ -135,31 +189,180 @@ final class AgentMessage with AIMessage {
   int get hashCode => Object.hash(message, turn, _reasoningRevision);
 }
 
-/// [attachment] as a photo or a file the conversation shows, or null for any other kind, and for
-/// one whose URL doesn't read.
-AIMessageAttachment? _shown(stream.Attachment attachment) {
-  switch (attachment.type) {
-    case 'image':
-      final url = _url(attachment.imageUrl ?? attachment.assetUrl);
-      return url == null ? null : AIMessageAttachment.image(url, name: attachment.title);
-    case 'file':
-      final url = _url(attachment.assetUrl);
-      return url == null
-          ? null
-          : AIMessageAttachment.file(
-              url,
-              name: attachment.title,
-              size: switch (attachment.fileSize) {
-                final size? when size > 0 => size,
-                _ => null,
-              },
-              mimeType: attachment.mimeType,
-            );
+bool _isSourceType(String? type) => type == 'ai_source' || type == 'source';
+
+String? _trimmedString(Object? value) {
+  if (value is! String) return null;
+  final trimmed = value.trim();
+  return trimmed.isEmpty ? null : trimmed;
+}
+
+AgentSource? _parseSourceFields(
+  Map<Object?, Object?> fields, {
+  required String fallbackId,
+  String? fallbackTitle,
+  String? fallbackUrl,
+}) {
+  final url = _trimmedString(fields['url']) ?? _trimmedString(fallbackUrl);
+  if (url == null) return null;
+  return AgentSource(
+    id: _trimmedString(fields['id']) ?? fallbackId,
+    title: _trimmedString(fields['title']) ?? _trimmedString(fallbackTitle) ?? url,
+    url: url,
+    citation: _trimmedString(fields['citation']),
+  );
+}
+
+List<AgentSource> _parseSources(stream.Message message) {
+  final result = <AgentSource>[];
+  final seen = <String>{};
+
+  void add(AgentSource? source) {
+    if (source != null && seen.add(source.id)) {
+      result.add(source);
+    }
+  }
+
+  for (var i = 0; i < message.attachments.length; i++) {
+    final attachment = message.attachments[i];
+    if (!_isSourceType(attachment.rawType)) continue;
+    add(
+      _parseSourceFields(
+        attachment.extraData,
+        fallbackId: _trimmedString(attachment.id) ?? 'source-$i',
+        fallbackTitle: attachment.title,
+        fallbackUrl: attachment.titleLink,
+      ),
+    );
+  }
+
+  final rawSources = switch (message.extraData) {
+    {'support_message': {'sources': final List<Object?> list}} => list,
+    {'sources': final List<Object?> list} => list,
+    _ => null,
+  };
+  if (rawSources != null) {
+    for (var i = 0; i < rawSources.length; i++) {
+      if (rawSources[i] case final Map<Object?, Object?> entry) {
+        add(_parseSourceFields(entry, fallbackId: 'source-$i'));
+      }
+    }
+  }
+
+  return result.isEmpty ? const <AgentSource>[] : List<AgentSource>.unmodifiable(result);
+}
+
+AIUIDocument? _parseUIDocument(Map<String, Object?> customData) {
+  if (customData[AIUIDocument.customDataKey] case final Map<Object?, Object?> raw) {
+    final content = raw['content'];
+    if (content == null || (content is String && content.trim().isEmpty)) return null;
+
+    final format = _trimmedString(raw['format']) ?? TurnUI.openUI;
+    final rawStatus = raw['status'];
+    final normalizedStatus = rawStatus is String && rawStatus.toLowerCase() == 'streaming'
+        ? 'streaming'
+        : rawStatus;
+    if (raw['format'] == format && rawStatus == normalizedStatus) {
+      return AIUIDocument.fromCustomData(customData);
+    }
+
+    return AIUIDocument.fromCustomData({
+      ...customData,
+      AIUIDocument.customDataKey: <String, Object?>{
+        for (final MapEntry(:key, :value) in raw.entries)
+          if (key is String) key: value,
+        'format': format,
+        if (rawStatus != normalizedStatus) 'status': normalizedStatus,
+      },
+    });
   }
   return null;
 }
 
-Uri? _url(String? value) => value == null ? null : Uri.tryParse(value);
+Map<String, Object?> _durationFields(Map<String, Object?> extra) => {
+  if (extra['duration_ms'] case final num ms) 'duration_ms': ms,
+  if (extra['duration'] case final num seconds) 'duration': seconds,
+};
+
+/// [attachment] as a media or file attachment the conversation shows, or null for AI step
+/// attachments, unsupported kinds, and entries whose URL doesn't read.
+AIMessageAttachment? _shown(stream.Attachment attachment) {
+  final extra = attachment.extraData;
+  if (extra['tool_call_id'] != null) return null;
+  if (attachment.rawType
+      case 'ai_reasoning' ||
+          'reasoning' ||
+          'ai_tool_call' ||
+          'tool_call' ||
+          'ai_source' ||
+          'source') {
+    return null;
+  }
+
+  final type = attachment.type;
+  final mime = _trimmedString(extra['mime_type']);
+  final lowerMime = mime?.toLowerCase();
+  final size = switch (extra['file_size']) {
+    final num bytes when bytes > 0 => bytes.toInt(),
+    _ => null,
+  };
+  final name = attachment.title;
+
+  if (type == stream.AttachmentType.audio ||
+      type == stream.AttachmentType.voiceRecording ||
+      lowerMime?.startsWith('audio/') == true) {
+    final url = _url(attachment.assetUrl) ?? _url(attachment.titleLink);
+    if (url == null) return null;
+    final waveform = extra['waveform'] ?? extra['waveform_data'];
+    return AIMessageAttachment(
+      kind: const AIMessageAttachmentKind('audio'),
+      url: url,
+      name: name,
+      size: size,
+      mimeType: mime ?? 'audio/mp4',
+      extraData: {..._durationFields(extra), if (waveform is List<Object?>) 'waveform': waveform},
+    );
+  }
+
+  if (type == stream.AttachmentType.image || lowerMime?.startsWith('image/') == true) {
+    final url = _url(attachment.imageUrl) ?? _url(attachment.thumbUrl) ?? _url(attachment.assetUrl);
+    if (url == null) return null;
+    return AIMessageAttachment(
+      kind: AIMessageAttachmentKind.image,
+      url: url,
+      name: name,
+      size: size,
+      mimeType: mime,
+    );
+  }
+
+  if (type == stream.AttachmentType.video || lowerMime?.startsWith('video/') == true) {
+    final url =
+        _url(attachment.assetUrl) ?? _url(attachment.titleLink) ?? _url(attachment.thumbUrl);
+    if (url == null) return null;
+    return AIMessageAttachment(
+      kind: const AIMessageAttachmentKind('video'),
+      url: url,
+      name: name,
+      size: size,
+      mimeType: mime ?? 'video/*',
+      extraData: {'thumb_url': ?_trimmedString(attachment.thumbUrl), ..._durationFields(extra)},
+    );
+  }
+
+  if (type == stream.AttachmentType.file) {
+    final url = _url(attachment.assetUrl) ?? _url(attachment.titleLink);
+    if (url == null) return null;
+    return AIMessageAttachment.file(url, name: name, size: size, mimeType: mime);
+  }
+
+  return null;
+}
+
+Uri? _url(String? value) {
+  final trimmed = _trimmedString(value);
+  return trimmed == null ? null : Uri.tryParse(trimmed);
+}
 
 /// Whether the agent wrote this channel message, which the router marks `ai_generated`.
 extension on stream.Message {

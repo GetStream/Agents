@@ -580,7 +580,7 @@ final class Conversation {
         }
         final pending = (
           format: format,
-          version: _optionalText(event['version']),
+          version: _optionalText(event['version']) ?? _uiWritten[event.turnId]?.version,
           mode: _nonEmptyOr(_text(event['mode']), 'replace'),
           raw: '${_uiWritten[event.turnId]?.raw ?? ''}$delta',
         );
@@ -602,7 +602,7 @@ final class Conversation {
         final explicit = _text(event['content']);
         final pending = (
           format: format,
-          version: _optionalText(event['version']),
+          version: _optionalText(event['version']) ?? _uiWritten[event.turnId]?.version,
           mode: _nonEmptyOr(_text(event['mode']), 'replace'),
           raw: explicit.isNotEmpty ? explicit : (_uiWritten[event.turnId]?.raw ?? ''),
         );
@@ -699,6 +699,8 @@ final class Conversation {
         return refused._with(
           failure: ReportedException(
             code: error.code,
+            type: error.type,
+            docUrl: error.docUrl,
             context: error.context,
             message: error.message,
           ),

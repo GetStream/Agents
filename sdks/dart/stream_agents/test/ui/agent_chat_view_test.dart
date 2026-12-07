@@ -4,6 +4,7 @@ import 'dart:io';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:stream_agents/src/chat/chat.dart';
 import 'package:stream_agents/src/state/state.dart';
 import 'package:stream_agents/src/ui/ui.dart';
 import 'package:stream_agents_core/stream_agents_core.dart';
@@ -266,6 +267,84 @@ void main() {
         await tester.pumpWidget(const SizedBox.shrink());
         preview.dispose();
         failed.dispose();
+      },
+    );
+
+    testWidgets(
+      'supports startersBuilder, AgentComposer leading/trailing slots, and AgentSourcesRow',
+      (tester) async {
+        final preview = AISessionController.preview(onSend: (text) async => 'Reply:$text');
+        final tappedSources = <AgentSource>[];
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Column(
+                children: [
+                  Expanded(
+                    child: AgentChatView(
+                      controller: preview,
+                      starters: const ['Explain Dart patterns'],
+                      startersBuilder: (_, starters, onSelect) => Row(
+                        children: [
+                          for (final starter in starters)
+                            TextButton(
+                              onPressed: () => onSelect(starter),
+                              child: Text('CustomStarter:$starter'),
+                            ),
+                        ],
+                      ),
+                      composerBuilder: (_, _) => AgentComposer(
+                        controller: preview,
+                        leading: const Icon(Icons.attach_file_rounded),
+                        trailing: const Icon(Icons.bolt_rounded),
+                      ),
+                    ),
+                  ),
+                  const AgentSourcesRow(sources: []),
+                  AgentSourcesRow(
+                    sources: const [
+                      AgentSource(
+                        id: 's1',
+                        title: 'Dart Docs',
+                        url: 'https://dart.dev/language/patterns',
+                        citation: '[1]',
+                      ),
+                      AgentSource(id: 's2', title: 'Unsafe', url: 'javascript:alert(1)'),
+                    ],
+                    onSourceTap: tappedSources.add,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(find.text('CustomStarter:Explain Dart patterns'), findsOneWidget);
+        expect(find.byIcon(Icons.attach_file_rounded), findsOneWidget);
+        expect(find.byIcon(Icons.bolt_rounded), findsOneWidget);
+        // Empty AgentSourcesRow renders nothing; only the populated row creates a scroll view.
+        expect(
+          find.descendant(
+            of: find.byType(AgentSourcesRow),
+            matching: find.byType(SingleChildScrollView),
+          ),
+          findsOneWidget,
+        );
+
+        await tester.tap(find.text('Dart Docs'));
+        await tester.tap(find.text('Unsafe'));
+        await tester.pump();
+        expect(tappedSources.map((source) => source.url), ['https://dart.dev/language/patterns']);
+
+        await tester.tap(find.text('CustomStarter:Explain Dart patterns'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(find.text('Reply:Explain Dart patterns'), findsOneWidget);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        preview.dispose();
       },
     );
   });

@@ -1290,7 +1290,11 @@ void main() {
             200,
             pageJson([
               responseJson('r1'),
-              responseJson('r2', status: 'cancelled'),
+              {
+                ...responseJson('r2', status: 'failed'),
+                'error': 'something went wrong',
+                'error_code': 'model_failed',
+              },
             ], nextCursor: 'n'),
           ),
           Answer(200, pageJson([responseJson('r1', status: 'paused')])),
@@ -1298,7 +1302,10 @@ void main() {
 
         final turns = await agents.sessions.responses('s1').list(limit: 5, cursor: 'c');
         expect(turns.items.map((turn) => turn.id), ['r1', 'r2']);
-        expect(turns.items.last.status, AgentResponseStatus.cancelled);
+        expect(turns.items.first.errorCode, isEmpty);
+        expect(turns.items.last.status, AgentResponseStatus.failed);
+        expect(turns.items.last.error, 'something went wrong');
+        expect(turns.items.last.errorCode, 'model_failed');
         expect(turns.items.first.finishedAt, DateTime.utc(2026, 9, 24, 15, 54, 57, 500));
         expect(turns.nextCursor, 'n');
         expect(router.last('GET /v1/agents/sessions/s1/responses').query, {

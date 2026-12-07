@@ -340,6 +340,7 @@ final class AgentResponse {
     required this.status,
     this.said = '',
     this.error = '',
+    this.errorCode = '',
     this.finishedAt,
   });
 
@@ -358,6 +359,10 @@ final class AgentResponse {
   /// What went wrong, for a failed turn.
   final String error;
 
+  /// The error code for a failed turn, such as `model_failed` or `insufficient_credits`, or empty
+  /// when absent.
+  final String errorCode;
+
   /// When this response started.
   final DateTime createdAt;
 
@@ -371,6 +376,7 @@ final class AgentResponse {
     String? said,
     AgentResponseStatus? status,
     String? error,
+    String? errorCode,
     DateTime? createdAt,
     DateTime? finishedAt,
   }) => AgentResponse(
@@ -379,6 +385,7 @@ final class AgentResponse {
     said: said ?? this.said,
     status: status ?? this.status,
     error: error ?? this.error,
+    errorCode: errorCode ?? this.errorCode,
     createdAt: createdAt ?? this.createdAt,
     finishedAt: finishedAt ?? this.finishedAt,
   );
@@ -392,11 +399,13 @@ final class AgentResponse {
           other.said == said &&
           other.status == status &&
           other.error == error &&
+          other.errorCode == errorCode &&
           other.createdAt == createdAt &&
           other.finishedAt == finishedAt;
 
   @override
-  int get hashCode => Object.hash(id, sessionId, said, status, error, createdAt, finishedAt);
+  int get hashCode =>
+      Object.hash(id, sessionId, said, status, error, errorCode, createdAt, finishedAt);
 
   @override
   String toString() => 'AgentResponse($id, $status)';
