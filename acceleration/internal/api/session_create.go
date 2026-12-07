@@ -80,9 +80,10 @@ func decodeSocketSession(ctx context.Context, raw json.RawMessage) (req CreateSe
 	if len(result.Errors) > 0 {
 		return req, validationRefusal(result.Errors), true, false
 	}
-	// The same detail Huma makes of the refusal for POST /v1/agents/sessions, so both answer the same text.
-	if err := jsonkeys.Check(trimmed, "body"); err != nil {
-		return req, validationRefusal([]error{&huma.ErrorDetail{Location: "body", Message: err.Error()}}), true, false
+	// This is the detail Huma builds when it refuses the same body on POST /v1/agents/sessions, so both answer with
+	// the same text.
+	if err := jsonkeys.Check(trimmed, bodyLocation); err != nil {
+		return req, validationRefusal([]error{&huma.ErrorDetail{Location: bodyLocation, Message: err.Error()}}), true, false
 	}
 	if failure, refused = refuseSessionRequest(ctx, req); refused {
 		return req, failure, true, false

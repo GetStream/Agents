@@ -79,7 +79,8 @@ func (s *CheckSuite) TestKeysEqualUnderUnicodeCaseFoldingAreARepeat() {
 		s.check(`{"assertion":"a","aſſertion":"b"}`))
 }
 
-// The keys the suite above calls repeats are the keys encoding/json fills one field from, which is why they are refused.
+// The keys the tests above call repeats are the keys encoding/json fills one field from, which is why they are
+// refused.
 func (s *CheckSuite) TestEncodingJSONFillsOneFieldFromEveryKeyCheckFoldsTogether() {
 	var request struct {
 		Kind      string `json:"kind"`

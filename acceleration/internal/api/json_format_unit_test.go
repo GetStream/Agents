@@ -40,6 +40,7 @@ func (s *JSONFormatSuite) TestTheDecodeForTheSchemaCheckLeavesARepeatToTheNextDe
 	var request struct {
 		Name string `json:"name"`
 	}
-	_, repeated := errors.AsType[*jsonkeys.RepeatedKeyError](jsonFormat.Unmarshal([]byte(`{"name":"a","NAME":"b"}`), &request))
+	err := jsonFormat.Unmarshal([]byte(`{"name":"a","NAME":"b"}`), &request)
+	_, repeated := errors.AsType[*jsonkeys.RepeatedKeyError](err)
 	s.True(repeated)
 }
