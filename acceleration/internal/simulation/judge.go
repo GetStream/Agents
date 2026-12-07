@@ -3,6 +3,7 @@ package simulation
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -10,6 +11,8 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 )
 
 // defaultJudgeTarget is what rules on a conversation when the simulation did not name a
@@ -42,6 +45,24 @@ Score your confidence in the ruling from 1 to 5, where 5 is the conversation pla
 
 Answer with JSON only: {"passed": true, "reason": "...", "score": 5}`
 
+// The judge failed rather than the agent. Each says so, because a case that errored reads as
+// the agent's otherwise, and each says to run it again, because the same run asked again can
+// get its ruling. What the judge failed with is wrapped after it for the log.
+var (
+	errJudgeTimedOut = &told{
+		reason: "simulation: the judge did not rule in time, which says nothing about the agent: run the simulation again",
+		code:   errcode.Timeout,
+	}
+	errJudgeUnavailable = &told{
+		reason: "simulation: the judge model was not available, which says nothing about the agent: run the simulation again",
+		code:   errcode.ModelFailed,
+	}
+	errJudgeUnreadable = &told{
+		reason: "simulation: the judge's answer could not be read, which says nothing about the agent: run the simulation again",
+		code:   errcode.ModelFailed,
+	}
+)
+
 // verdict is what the judge answers with.
 type verdict struct {
 	Passed bool   `json:"passed"`
@@ -68,7 +89,7 @@ func rule(
 
 	session, err := router.Start(ctx, request)
 	if err != nil {
-		return verdict{}, fmt.Errorf("simulation: open the judge: %w", err)
+		return verdict{}, judgeFailed(fmt.Errorf("simulation: open the judge: %w", err))
 	}
 	defer session.Close()
 
@@ -81,12 +102,12 @@ func rule(
 		Text:            llm.TextParams{Format: llm.FormatJSONObject},
 	})
 	if err != nil {
-		return verdict{}, err
+		return verdict{}, judgeFailed(err)
 	}
 
 	response, err := llm.Collect(stream)
 	if err != nil {
-		return verdict{}, err
+		return verdict{}, judgeFailed(err)
 	}
 	read, err := parseVerdict(response.OutputText)
 	// An answer the cap cut off reads as broken JSON, which hides what broke it.
@@ -96,6 +117,21 @@ func rule(
 			code: errcode.ModelFailed}
 	}
 	return read, err
+}
+
+// judgeFailed marks a failure of the judge that asking again can get past. A walk whose
+// candidates failed beside one refused for money is a vendor failure too, and asking again
+// is refused the same way, so it keeps its money code without being told to run again.
+func judgeFailed(err error) error {
+	switch {
+	case policy.Code(err) != "":
+		return err
+	case errors.Is(err, context.DeadlineExceeded):
+		return fmt.Errorf("%w: %w", errJudgeTimedOut, err)
+	case session.DependencyFailed(err):
+		return fmt.Errorf("%w: %w", errJudgeUnavailable, err)
+	}
+	return err
 }
 
 // heard is the conversation as the judge reads it, which names the two sides rather than
@@ -135,10 +171,10 @@ func heard(tools []string, so said) string {
 func parseVerdict(answer string) (verdict, error) {
 	var ruled verdict
 	if err := json.Unmarshal([]byte(llm.Unfence(answer)), &ruled); err != nil {
-		return verdict{}, fmt.Errorf("simulation: decode the ruling: %w", err)
+		return verdict{}, fmt.Errorf("%w: simulation: decode the ruling: %w", errJudgeUnreadable, err)
 	}
 	if strings.TrimSpace(ruled.Reason) == "" {
-		return verdict{}, &told{reason: "simulation: the judge ruled without saying why", code: errcode.ModelFailed}
+		return verdict{}, fmt.Errorf("%w: simulation: the judge ruled without saying why", errJudgeUnreadable)
 	}
 	return ruled, nil
 }
