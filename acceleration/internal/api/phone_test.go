@@ -1453,14 +1453,14 @@ func (s *CallStatusSuite) TestACallCannotBeRoutedIntoACallDispatchedToAnotherCus
 	s.Contains(payload, "session_id is taken")
 }
 
-// A call to a vendor nothing answers is phone_vendor_failed: one let past the router's own checks.
+// A call to a vendor nothing answers is call_not_confirmed: one let past the router's own checks.
 func (s *CallStatusSuite) TestACallMayBeRoutedIntoACallDispatchedToTheCaller() {
 	s.useApp(s.data.createApp())
 
 	status, payload := s.callInto(s.arrivedFor(s.customerID()))
 
 	s.Equal(http.StatusServiceUnavailable, status, payload)
-	s.Contains(payload, "phone_vendor_failed")
+	s.Contains(payload, "call_not_confirmed")
 }
 
 // An incognito session has no row, so only the node running it says whose its call is.
@@ -1486,7 +1486,7 @@ func (s *CallStatusSuite) TestACallMayBeRoutedIntoTheCallersSessionOnAnotherNode
 	status, payload := s.callInto(opened.ID())
 
 	s.Equal(http.StatusServiceUnavailable, status, payload)
-	s.Contains(payload, "phone_vendor_failed")
+	s.Contains(payload, "call_not_confirmed")
 }
 
 func (s *CallStatusSuite) TestASessionCannotBeCreatedOnACallDispatchedToAnotherCustomer() {

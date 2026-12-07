@@ -39,6 +39,8 @@ const (
 	UnsyncedChanges          = "unsynced_changes"
 	PhoneNumberNeedsAddress  = "phone_number_needs_address"
 	PhoneVendorFailed        = "phone_vendor_failed"
+	CallNotConfirmed         = "call_not_confirmed"
+	CallRefused              = "call_refused"
 	PhoneNumberSettling      = "phone_number_settling"
 	TelephonySuspended       = "telephony_suspended"
 	VerificationRequired     = "verification_required"

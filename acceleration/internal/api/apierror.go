@@ -56,6 +56,8 @@ const (
 	codeUnsyncedChanges          = errcode.UnsyncedChanges
 	codePhoneNumberNeedsAddress  = errcode.PhoneNumberNeedsAddress
 	codePhoneVendorFailed        = errcode.PhoneVendorFailed
+	codeCallNotConfirmed         = errcode.CallNotConfirmed
+	codeCallRefused              = errcode.CallRefused
 	codePhoneNumberSettling      = errcode.PhoneNumberSettling
 	codeTelephonySuspended       = errcode.TelephonySuspended
 	codeVerificationRequired     = errcode.VerificationRequired

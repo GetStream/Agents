@@ -427,7 +427,7 @@ func (s *Server) placePhoneCall(ctx context.Context, request *placePhoneCallRequ
 		return nil, errCallUnchecked
 	}
 	if errors.Is(err, dlc.ErrRefused) || errors.Is(err, phone.ErrDestinationRefused) {
-		return nil, forbidden(err.Error())
+		return nil, APIError{Type: ErrorTypePermission, Code: codeCallRefused, Message: err.Error()}
 	}
 	if isNumberNotHeld(err) {
 		return nil, notFound(err.Error())
@@ -592,11 +592,8 @@ func (s *Server) transferPhoneCall(ctx context.Context, request *transferPhoneCa
 	if failure, over := tierLimitReached(err); over {
 		return nil, failure
 	}
-	if errors.Is(err, phone.ErrDestinationRefused) {
-		return nil, forbidden(err.Error())
-	}
-	if errors.Is(err, dlc.ErrRefused) {
-		return nil, forbidden(err.Error())
+	if errors.Is(err, dlc.ErrRefused) || errors.Is(err, phone.ErrDestinationRefused) {
+		return nil, APIError{Type: ErrorTypePermission, Code: codeCallRefused, Message: err.Error()}
 	}
 	if isNumberNotHeld(err) {
 		return nil, notFound(err.Error())
@@ -659,7 +656,7 @@ var (
 		Message: "The phone vendor could not complete the request. Try again, or contact support if it keeps failing."}
 	errNumberSettling = APIError{Type: ErrorTypeConflict, Code: codePhoneNumberSettling,
 		Message: "The phone vendor is still setting up this number, bought moments ago. Release it again in a minute."}
-	errCallNotConfirmed = APIError{Type: ErrorTypeUnavailable, Code: codePhoneVendorFailed,
+	errCallNotConfirmed = APIError{Type: ErrorTypeUnavailable, Code: codeCallNotConfirmed,
 		Message: "The phone vendor did not confirm the call, so it can still ring. Do not place it again at once. Contact support if this keeps happening."}
 	errPhoneNoStream      = notConfigured("telephony", "phone lines are not available: this deployment has no Stream app to make them in")
 	errPhoneNotConfigured = notConfigured("telephony", "This deployment is not set up for this phone operation. Try another vendor, or contact support.")
@@ -1157,12 +1154,15 @@ func (s *Server) registerPhone(route *apirouting.Router) {
 		OperationID: "placePhoneCall",
 		Summary:     "Place an outbound call and bridge it into a Stream call",
 		Description: "Stream's SIP is inbound only, so the vendor originates the call and connects it to a " +
-			"trunk the agent is already on, rather than Stream dialling out.",
+			"trunk the agent is already on, rather than Stream dialling out. A number that the router does not " +
+			"call, such as a person who opted out, is a 403 `call_refused`. A call that the vendor did not " +
+			"confirm is a 503 `call_not_confirmed`: the call can still ring, so do not place it again at once.",
 		DefaultStatus: http.StatusAccepted,
 		Responses: map[string]*huma.Response{
 			"202": {Description: "The vendor is placing the call"},
 		},
-		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict},
+		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict,
+			http.StatusServiceUnavailable},
 	}, s.placePhoneCall))
 	route.Post("/phone/calls/transfer", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "transferPhoneCall",
@@ -1170,12 +1170,15 @@ func (s *Server) registerPhone(route *apirouting.Router) {
 		Description: "Stream's SIP is inbound only, so a transfer is a second leg rather than a handover: the " +
 			"vendor dials the human and the answered leg is routed into the same Stream call, after " +
 			"which the agent can leave. The caller is never moved, so nothing is lost if nobody " +
-			"answers.",
+			"answers. A number that the router does not call, such as a person who opted out, is a 403 " +
+			"`call_refused`. A transfer that the vendor did not confirm is a 503 `call_not_confirmed`: the " +
+			"human can still get the call, so do not transfer again at once.",
 		DefaultStatus: http.StatusAccepted,
 		Responses: map[string]*huma.Response{
 			"202": {Description: "The vendor is dialling the human"},
 		},
-		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict},
+		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict,
+			http.StatusServiceUnavailable},
 	}, s.transferPhoneCall))
 	route.Post("/phone/calls/{vendor_call_id}/digits", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "pressPhoneDigits",

@@ -87,6 +87,8 @@ func (s *APIErrSuite) TestEveryCodeIsSentAsTheStringClientsBranchOn() {
 		"spend_limit_reached":     errcode.SpendLimitReached,
 		"user_limit_reached":      errcode.UserLimitReached,
 		"spend_check_unavailable": errcode.SpendCheckUnavailable,
+		"call_not_confirmed":      errcode.CallNotConfirmed,
+		"call_refused":            errcode.CallRefused,
 	} {
 		s.Equal(want, code)
 	}
