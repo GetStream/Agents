@@ -1,6 +1,6 @@
 # Stream Agents Default UI Example (Jetpack Compose)
 
-A minimal Android sample app showcasing the out-of-the-box UI components in the 100% self-contained `io.getstream:stream-agents-android-compose` SDK (zero `stream-chat-android-ai-compose` dependencies):
+A minimal Android sample app showcasing the out-of-the-box UI components in `io.getstream:stream-agents-android-ui` and `io.getstream:stream-agents-android-voice` (zero `stream-chat-android-ai-compose` dependencies):
 
 - **`SessionScreen`** — default message list, streaming Markdown + LaTeX + tables, starter suggestion chips, tool call activity cards, and chat composer.
 - **`VoiceScreen` + `VoiceControls`** — real-time voice mode with audio-reactive indicator, live captions, mute, and hang-up controls.

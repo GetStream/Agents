@@ -79,7 +79,7 @@ import io.getstream.agents.android.core.AgentsException
 import io.getstream.agents.android.core.Conversation
 import io.getstream.agents.android.core.ToolApprovalRequest
 import io.getstream.agents.android.core.Turn
-import io.getstream.agents.android.core.VoiceSession
+import io.getstream.agents.android.voice.VoiceSession
 import io.getstream.webrtc.android.ui.VideoTextureViewRenderer
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay

@@ -1,3 +1,5 @@
+@file:OptIn(InternalAgentsApi::class)
+
 package io.getstream.agents.android.core
 
 import android.content.ContextWrapper
@@ -1937,6 +1939,14 @@ class AgentSessionTest {
         assertEquals(
             listOf("Bearer token-1", "Bearer token-2"),
             router.handshakes.map { it.header("Authorization") },
+        )
+        assertEquals(
+            listOf("stream-agents.v1, stream-auth.token-1", "stream-agents.v1, stream-auth.token-2"),
+            router.handshakes.map { it.header("Sec-WebSocket-Protocol") },
+        )
+        assertEquals(
+            listOf(listOf("key"), listOf("key")),
+            router.handshakes.map { it.query["api_key"] },
         )
         chat.close()
         signedIn.close()

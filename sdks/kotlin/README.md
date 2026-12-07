@@ -1,17 +1,17 @@
 # Kotlin SDK
 
-One Android library for talking to an agent from an Android app: `io.getstream:stream-agents-android-core`,
-package `io.getstream.agents.android.core`. It holds sessions, responses, the event socket
-and the conversation as `StateFlow`; the Stream Chat channel a text conversation is kept in; and
-joining the call, so the conversation can be spoken. It depends on Stream Chat (7.18.0) and
-Stream Video (1.34.0), and needs minSdk 24 and compileSdk 37, which is what Stream's SDKs require.
+Three Android libraries for talking to an agent from an Android app, split so apps only pull in
+the Compose chat UI or WebRTC voice stack they actually use:
 
-It ships no views. Show a conversation with Stream Chat's AI components,
-`io.getstream:stream-chat-android-ai-compose`, which the app adds itself;
-[`examples/voice_agents/android_demo`](../../examples/voice_agents/android_demo) does.
+| Module | Artifact | Package | What it ships |
+| --- | --- | --- | --- |
+| `:core` | `io.getstream:stream-agents-android-core` | `io.getstream.agents.android.core` | Headless client: HTTP, socket, sessions, responses, conversation `StateFlow`, tools, guests, scheduled tasks, router search, Stream Chat channel. **No** Compose, **no** WebRTC, **no** `RECORD_AUDIO`. |
+| `:ui` | `io.getstream:stream-agents-android-ui` | `io.getstream.agents.android.ui` | Jetpack Compose chat UI and state (`AgentSessionState`, `SessionScreen`, `MessageList`, `MessageInput`, Markdown/LaTeX, tool cards, `StreamAITheme`). Depends on `:core`. **No** WebRTC, **no** `RECORD_AUDIO`. |
+| `:voice` | `io.getstream:stream-agents-android-voice` | `io.getstream.agents.android.voice` | Real-time voice over Stream Video/WebRTC (`VoiceSession`, `VoiceAgentState`, `VoiceState`, `VoiceScreen`, `VoiceGlow`, `VoiceWave`, `rememberVoiceState`). Depends on `:core` and `stream-video-android-core`, and declares `RECORD_AUDIO`. |
 
-The SDK and Stream Chat 7.18.0 are published to Stream's Maven repository rather than Maven
-Central:
+All three need `minSdk 24` and `compileSdk 37`, which is what Stream's SDKs require.
+
+The SDK and Stream Chat are published to Stream's Maven repository rather than Maven Central:
 
 ```kotlin
 dependencyResolutionManagement {
@@ -24,6 +24,10 @@ dependencyResolutionManagement {
 
 dependencies {
     implementation("io.getstream:stream-agents-android-core:<version>")
+    // Optional: Jetpack Compose chat UI (no WebRTC)
+    implementation("io.getstream:stream-agents-android-ui:<version>")
+    // Optional: real-time voice over WebRTC + Compose voice UI
+    implementation("io.getstream:stream-agents-android-voice:<version>")
 }
 ```
 
@@ -64,10 +68,11 @@ agents.disconnect()
 ```
 
 `StreamAgents(apiKey = ...)` reaches Stream's hosted router in the nearest healthy region; pass `url` for another router. To pin one
-region, pass `url = Backend.regionUrl("europe-west4")`. A router
-running locally with nothing in front of it is reached by customer id instead:
-`StreamAgents(url = "http://localhost:8080", customerId = "acme")`. Pass `apiKey` beside it and
-the key is Stream's alone, so chat and video connect on a local router too.
+region, pass `url = Backend.regionUrl("europe-west4")`. A local router running in `noauth` mode
+(`ROUTER_AUTH_MODE=noauth` and `DEVELOPMENT=true`) is reached with `appId` (or its alias
+`customerId`) and optional `organizationId`:
+`StreamAgents(url = "http://localhost:8080", appId = "acme", organizationId = "org-1")`. Pass
+`apiKey` beside it and the key is Stream's alone, so chat and video connect on a local router too.
 
 An app targeting SDK 37 reaches a router on the local network (the emulator's `10.0.2.2`, or a
 Mac on the same Wi-Fi) only with `android.permission.ACCESS_LOCAL_NETWORK`, declared in the
@@ -452,10 +457,12 @@ not open.
 | Interrupting over HTTP | Nothing: `interrupt()` goes over the socket |
 | Making a scheduled task, changing its instructions, or running one by hand | Your backend, acting for the user |
 
-Every request and socket handshake sends `Authorization: Bearer <jwt>`: the user's own token, or,
-against a local router with no proxy in front, an unsigned token naming the app and the user
-(kind `authenticated`, or `anonymous` with no user). A socket also offers the token as a
-subprotocol. Credentials never go in the socket's query string.
+Every HTTP request sends `Authorization: Bearer <jwt>` (with `?api_key=` in `api_key` mode), and
+every session socket handshake also offers `Sec-WebSocket-Protocol: stream-agents.v1,
+stream-auth.<jwt>`. The token is the user's own JWT, or—against a local router running
+`ROUTER_AUTH_MODE=noauth` with `DEVELOPMENT=true`—an unsigned token (`{"typ":"JWT"}`, `alg` unset,
+empty signature) naming `app_id`, optional `organization_id`, and the user (`kind` `authenticated`
+with `user_id`, or `anonymous` with no user). Credentials never go in the socket's query string.
 
 ## Regenerating the models
 
@@ -476,11 +483,11 @@ directory rather than a volume, so a second run starts warm.
 ```bash
 cd <repo>
 
-# unit tests against a real loopback router, no mocks, and the release build
+# unit tests against a real loopback router, no mocks, and the release builds
 docker run --rm --platform linux/amd64 -u root -v "$PWD":/repo \
   -v ~/.cache/stream-agents-kotlin/gradle-android:/gradle-home -e GRADLE_USER_HOME=/gradle-home \
   -w /repo/sdks/kotlin cimg/android:2026.08.1 \
-  ./gradlew :core:testDebugUnitTest :core:assembleRelease
+  ./gradlew :core:testDebugUnitTest :core:apiCheck :core:assembleRelease :ui:testDebugUnitTest :ui:assembleRelease :voice:testDebugUnitTest :voice:assembleRelease
 
 # the same, plus the live tests against a running router
 docker run --rm --platform linux/amd64 -u root -v "$PWD":/repo \
@@ -508,7 +515,8 @@ The unit tests are plain JVM tests, run by the Android Gradle plugin with no emu
 
 ## Releasing
 
-`.github/workflows/publish-sdk-kotlin.yml` publishes `io.getstream:stream-agents-android-core`
+`.github/workflows/publish-sdk-kotlin.yml` publishes `io.getstream:stream-agents-android-core`,
+`io.getstream:stream-agents-android-ui`, and `io.getstream:stream-agents-android-voice`
 to `https://stream-io-repo.com` with each release of the repository, and from `release-kotlin-*`
 branches, whose `version` in `gradle.properties` must match the branch:
 

@@ -57,15 +57,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import io.getstream.agents.android.compose.AgentSessionState
-import io.getstream.agents.android.compose.AssistantMessageParams
-import io.getstream.agents.android.compose.LocalShowToolCalls
-import io.getstream.agents.android.compose.MarkdownMessage
-import io.getstream.agents.android.compose.MessagePart
-import io.getstream.agents.android.compose.ReplyActionsParams
-import io.getstream.agents.android.compose.SessionComponentFactory
-import io.getstream.agents.android.compose.SessionScreen
-import io.getstream.agents.android.compose.UserMessageParams
+import io.getstream.agents.android.ui.AgentSessionState
+import io.getstream.agents.android.ui.AssistantMessageParams
+import io.getstream.agents.android.ui.LocalShowToolCalls
+import io.getstream.agents.android.ui.MarkdownMessage
+import io.getstream.agents.android.ui.MessagePart
+import io.getstream.agents.android.ui.ReplyActionsParams
+import io.getstream.agents.android.ui.SessionComponentFactory
+import io.getstream.agents.android.ui.SessionScreen
+import io.getstream.agents.android.ui.UserMessageParams
 
 @Immutable
 private data class StarterCard(

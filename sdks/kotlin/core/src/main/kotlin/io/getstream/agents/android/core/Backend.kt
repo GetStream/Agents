@@ -70,11 +70,12 @@ internal const val REDACTED: String = "[redacted]"
 /**
  * Where the router is and who is asking.
  *
- * A phone holds no secret worth having, so there is no API secret here. A router with nothing
- * in front of it is reached by [customerId]; a deployment verifying tokens is reached by
- * [apiKey] and the token [setUser] is given, which the app's own backend minted. Beside a
- * customer id the key is Stream's alone: the router is still reached by customer id, and the key
- * is what Chat and Video connect with.
+ * A phone holds no secret worth having, so there is no API secret here. A local router running
+ * with `ROUTER_AUTH_MODE=noauth` and `DEVELOPMENT=true` is reached by [appId] (or its alias
+ * [customerId]) and optional [organizationId], which sends an unsigned JWT; a deployment
+ * verifying tokens is reached by [apiKey] and the token [setUser] is given, which the app's own
+ * backend minted. Beside [appId] / [customerId] the key is Stream's alone: the router is still
+ * reached with the unsigned token, and the key is what Chat and Video connect with.
  *
  * The key, user and token are the one identity for the router, Stream Chat and Stream Video.
  * Nothing connects when the user is set; each Stream client is built the first time a session
@@ -86,12 +87,34 @@ internal const val REDACTED: String = "[redacted]"
  */
 public class Backend(
     url: String = DEFAULT_URL,
-    /** The customer a router with nothing in front of it is reached by, or empty. */
-    public val customerId: String = "",
+    /** Alias for [appId] when reaching a local router in `noauth` mode, or empty. */
+    customerId: String = "",
     /** The app's public Stream key, or empty. Never a secret: a device holds none. */
     public val apiKey: String = "",
     okHttpClient: OkHttpClient? = null,
+    /** The app identifier placed in unsigned `noauth` JWTs (`ROUTER_AUTH_MODE=noauth`, `DEVELOPMENT=true`), or empty. Falls back to [customerId]. */
+    appId: String = "",
+    /** The organization identifier placed in unsigned `noauth` JWTs, or empty to leave it to the router. */
+    public val organizationId: String = "",
 ) : AutoCloseable {
+    /** The app identifier placed in unsigned `noauth` JWTs, or empty. */
+    public val appId: String
+
+    /** Alias for [appId] when reaching a local router in `noauth` mode, or empty. */
+    public val customerId: String
+
+    init {
+        if (appId.isNotEmpty() && customerId.isNotEmpty() && appId != customerId) {
+            throw AgentsException.Configuration("pass either appId or customerId, not two different values")
+        }
+        val resolved = appId.ifEmpty { customerId }
+        if (organizationId.isNotEmpty() && resolved.isEmpty()) {
+            throw AgentsException.Configuration("organizationId needs an appId (or customerId) for a local noauth router")
+        }
+        this.appId = resolved
+        this.customerId = resolved
+    }
+
     public companion object {
         /** Stream's hosted router in the nearest healthy region, which is where a client goes when nothing says otherwise. */
         public const val DEFAULT_URL: String = "https://accelerate.gcp.stream-io-api.com"
@@ -125,16 +148,18 @@ public class Backend(
             return out.toString()
         }
 
-        internal fun unsignedToken(appId: String, userId: String?): String {
+        internal fun unsignedToken(appId: String, userId: String?, organizationId: String = ""): String {
             val header = base64Url("""{"typ":"JWT"}""".encodeToByteArray())
             val payloadJson = buildJsonObject {
                 if (!userId.isNullOrEmpty()) {
                     put("kind", "authenticated")
                     put("app_id", appId)
+                    if (organizationId.isNotEmpty()) put("organization_id", organizationId)
                     put("user_id", userId)
                 } else {
                     put("kind", "anonymous")
                     put("app_id", appId)
+                    if (organizationId.isNotEmpty()) put("organization_id", organizationId)
                 }
             }.toString()
             return "$header.${base64Url(payloadJson.encodeToByteArray())}."
@@ -396,7 +421,8 @@ public class Backend(
      * a router request refused for the same token, is handed over as it is, since asking again
      * would renew a guest twice.
      */
-    internal suspend fun refreshedStreamToken(refused: String): String = try {
+    @InternalAgentsApi
+    public suspend fun refreshedStreamToken(refused: String): String = try {
         val who = identity ?: throw AgentsException.Configuration("Stream Chat and Video need a user: call setUser")
         if (apiKey.isEmpty()) throw AgentsException.Configuration("Stream Chat and Video need the app's Stream key")
         token(who, stale = refused)
@@ -410,7 +436,8 @@ public class Backend(
     }
 
     /** Records a Stream client the app owns, so it is used rather than another being built. */
-    internal fun give(kind: String, client: Any) {
+    @InternalAgentsApi
+    public fun give(kind: String, client: Any) {
         given[kind] = client
     }
 
@@ -420,7 +447,8 @@ public class Backend(
      * only be the last user's, who signed out. One built here already needs a user, so it is the
      * app's own that this can refuse.
      */
-    internal fun checkConnectedAs(client: String, connected: String, what: String) {
+    @InternalAgentsApi
+    public fun checkConnectedAs(client: String, connected: String, what: String) {
         val user = user
         if (connected == user?.id) return
         throw AgentsException.Configuration(
@@ -442,8 +470,9 @@ public class Backend(
      * session mints nothing. One that failed to open is not kept. None is opened while the last
      * user's are still being disconnected.
      */
+    @InternalAgentsApi
     @Suppress("UNCHECKED_CAST")
-    internal suspend fun <T : Any> shared(
+    public suspend fun <T : Any> shared(
         kind: String,
         open: suspend (StreamCredentials) -> T,
         disconnect: suspend (T) -> Unit,
@@ -546,12 +575,14 @@ public class Backend(
             CLIENT_HEADER to CLIENT,
             "User-Agent" to USER_AGENT,
         )
-        if (customerId.isNotEmpty()) {
-            headers["Authorization"] = "Bearer ${unsignedToken(customerId, who?.user?.id)}"
+        if (appId.isNotEmpty()) {
+            headers["Authorization"] = "Bearer ${unsignedToken(appId, who?.user?.id, organizationId)}"
             return headers
         }
         if (apiKey.isEmpty()) {
-            throw AgentsException.Configuration("pass a customerId, or an apiKey and setUser")
+            throw AgentsException.Configuration(
+                "pass an appId (or customerId) for a local noauth router, or an apiKey and setUser",
+            )
         }
         if (who == null) {
             throw AgentsException.Configuration(
@@ -570,7 +601,7 @@ public class Backend(
      */
     internal val anonymous: Boolean
         get() {
-            if (customerId.isNotEmpty() || apiKey.isEmpty()) return false
+            if (appId.isNotEmpty() || apiKey.isEmpty()) return false
             val who = identity ?: return true
             return guestStores.containsKey(who.user.id)
         }
@@ -604,7 +635,7 @@ public class Backend(
         // Decided now, for a guest with a store, rather than from whoever is set when the token
         // is renewed: this is asked holding the token lock, and a user set meanwhile would make
         // the renewal ask for that user's token, waiting on the lock it holds, for good.
-        val anonymously = customerId.isEmpty() && apiKey.isNotEmpty()
+        val anonymously = appId.isEmpty() && apiKey.isNotEmpty()
         // The token handed out last, null until the first is: asked again, it is the one refused.
         val handed = AtomicReference<String?>(null)
         return TokenProvider {
@@ -645,7 +676,7 @@ public class Backend(
             // request is tried again with, and asking again would renew a guest twice.
             if (held == null || cached?.token == held) cached = null
         }
-        return customerId.isEmpty() && apiKey.isNotEmpty() && identity != null
+        return appId.isEmpty() && apiKey.isNotEmpty() && identity != null
     }
 
     /**
@@ -662,7 +693,7 @@ public class Backend(
         }
         return URLBuilder(url).apply {
             appendPathSegments(segments.toList(), encodeSlash = true)
-            if (customerId.isEmpty() && apiKey.isNotEmpty()) parameters.append("api_key", apiKey)
+            if (appId.isEmpty() && apiKey.isNotEmpty()) parameters.append("api_key", apiKey)
             query.forEach { (name, value) -> parameters.append(name, value) }
         }.buildString()
     }
@@ -670,8 +701,8 @@ public class Backend(
     /**
      * The socket URL for a path under the router.
      *
-     * The token goes in the handshake's headers rather than the query string, which a phone
-     * can do and a browser cannot: a token in a URL ends up in every log that URL passes
+     * The token goes in the handshake's `Sec-WebSocket-Protocol` and `Authorization` headers
+     * rather than the query string: a token in a URL ends up in every log that URL passes
      * through.
      */
     internal fun socketUrl(vararg segments: String, query: List<Pair<String, String>>): String =

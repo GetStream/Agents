@@ -162,9 +162,7 @@ dependencies {
     api(libs.serialization.json)
     api(libs.okhttp)
     api(libs.stream.chat.client)
-    api(libs.stream.video.core)
-    api(libs.stream.chat.ai.compose)
-    // ProcessLifecycleOwner, which Stream Chat and Video bring only at runtime.
+    // ProcessLifecycleOwner, which Stream Chat brings only at runtime.
     implementation(libs.lifecycle.process)
     implementation(libs.ktor.client.core)
     implementation(libs.ktor.client.okhttp)

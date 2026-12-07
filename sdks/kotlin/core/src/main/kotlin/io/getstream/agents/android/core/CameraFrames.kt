@@ -13,14 +13,15 @@ import kotlin.time.Instant
  * camera twice a second, through a video filter that leaves every frame as it was, and the newest
  * eight are kept: about four seconds.
  */
-internal class CameraFrames(private val clock: () -> Instant = { Clock.System.now() }) {
-    class Frame(val id: Int, val capturedAt: Instant, val jpeg: ByteArray)
+@InternalAgentsApi
+public class CameraFrames(private val clock: () -> Instant = { Clock.System.now() }) {
+    public class Frame(public val id: Int, public val capturedAt: Instant, public val jpeg: ByteArray)
 
     /** A frame [due] said to keep, which [keep] records unless the camera was cleared since. */
-    class Due(val at: Instant, val generation: Int)
+    public class Due(public val at: Instant, public val generation: Int)
 
     /** The camera has shown nothing recent enough. */
-    class NoFrames : Exception(
+    public class NoFrames : Exception(
         "The camera has shown nothing in the last few seconds; ask them to point it at what they mean again.",
     )
 
@@ -34,7 +35,7 @@ internal class CameraFrames(private val clock: () -> Instant = { Clock.System.no
      * Whether a frame is due now, and if so the moment it counts as taken. A due frame is the
      * caller's to encode and hand to [keep]; the next is due [EVERY] later whether or not it was.
      */
-    fun due(): Due? = synchronized(lock) {
+    public fun due(): Due? = synchronized(lock) {
         val now = clock()
         val last = lastKept
         if (last != null && now - last < EVERY) return null
@@ -43,19 +44,19 @@ internal class CameraFrames(private val clock: () -> Instant = { Clock.System.no
     }
 
     /** Keeps the frame [due] asked for, unless [clear] was called in between. */
-    fun keep(due: Due, jpeg: ByteArray) {
+    public fun keep(due: Due, jpeg: ByteArray) {
         synchronized(lock) {
             if (due.generation != generation) return
             append(jpeg, due.at)
         }
     }
 
-    fun record(jpeg: ByteArray, capturedAt: Instant) {
+    public fun record(jpeg: ByteArray, capturedAt: Instant) {
         synchronized(lock) { append(jpeg, capturedAt) }
     }
 
     /** Forgets every frame, for a camera turned off: what it showed before is not what it shows. */
-    fun clear() {
+    public fun clear() {
         synchronized(lock) {
             kept.clear()
             lastKept = null
@@ -69,7 +70,7 @@ internal class CameraFrames(private val clock: () -> Instant = { Clock.System.no
      *
      * @throws NoFrames when the newest of them is older than [FRESH_FOR] at [at].
      */
-    fun select(at: Instant, limit: Int): List<Frame> = synchronized(lock) {
+    public fun select(at: Instant, limit: Int): List<Frame> = synchronized(lock) {
         val before = kept.filter { it.capturedAt <= at + SKEW }
         val newest = before.lastOrNull()
         if (newest == null || at - newest.capturedAt > FRESH_FOR) throw NoFrames()
@@ -82,29 +83,29 @@ internal class CameraFrames(private val clock: () -> Instant = { Clock.System.no
         while (kept.size > KEEP) kept.removeFirst()
     }
 
-    companion object {
+    public companion object {
         /** The tool the router asks for frames with, answered here rather than offered to the model. */
-        const val TOOL_NAME = "get_video_frames"
+        public const val TOOL_NAME: String = "get_video_frames"
 
         /** How often a frame is kept. */
-        val EVERY = 500.milliseconds
+        public val EVERY: kotlin.time.Duration = 500.milliseconds
 
         /** How many are kept. */
-        const val KEEP = 8
+        public const val KEEP: Int = 8
 
         /** How old the newest may be at the moment asked about, as the router's own workers allow. */
-        val FRESH_FOR = 5.seconds
+        public val FRESH_FOR: kotlin.time.Duration = 5.seconds
 
         /**
          * How far this device's clock may run ahead of the router's: a frame taken just after the
          * question by this clock may be just before it by the router's.
          */
-        val SKEW = 2.seconds
+        public val SKEW: kotlin.time.Duration = 2.seconds
 
         /** The longest side a frame is kept at, in pixels. */
-        const val LONGEST_SIDE = 1024
+        public const val LONGEST_SIDE: Int = 1024
 
         /** The JPEG quality a frame is kept at. */
-        const val QUALITY = 70
+        public const val QUALITY: Int = 70
     }
 }

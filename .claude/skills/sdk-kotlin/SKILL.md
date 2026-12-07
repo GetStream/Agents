@@ -13,26 +13,36 @@ API in two languages, and a feature added to one belongs in the other.
 Assume Kotlin 2.4, JVM 17 bytecode, AGP 9, Gradle with the version catalogue in
 `gradle/libs.versions.toml`. Client side only: no folder sync, no dispatch, no config writing.
 
-## The module, and what it is called
+## The modules, and what they are called
 
 ```
-core  io.getstream:stream-agents-android-core  io.getstream.agents.android.core  Android library: HTTP, socket, state, Stream Chat, Stream Video
+core   io.getstream:stream-agents-android-core   io.getstream.agents.android.core   Headless Android library: HTTP, socket, state, Stream Chat (no Compose, no WebRTC)
+ui     io.getstream:stream-agents-android-ui     io.getstream.agents.android.ui     Jetpack Compose chat UI & AgentSessionState (depends on :core; no WebRTC)
+voice  io.getstream:stream-agents-android-voice  io.getstream.agents.android.voice  WebRTC voice (`VoiceSession`, Stream Video) + Compose voice UI (`VoiceState`, `VoiceScreen`, `VoiceGlow`, `VoiceWave`) (depends on :core, stream-video-android-core; declares RECORD_AUDIO)
 ```
 
-One module, as Swift is one package (`StreamAgents`). The artifact follows Stream's Android names,
-written the way Maven writes names: the group is Stream's `io.getstream`, the artifact is
-kebab-case, and the package is the reverse-DNS lower case Kotlin requires. `stream-agents-android-core`
-sits beside Stream's own `stream-video-android-*` and `stream-chat-android-*` in a dependency list
-and says which product it is.
+Three Android library modules, mirroring Swift's split between `StreamAgents` and `StreamAgentsVoice`
+so text-only apps never pull in Stream Video / WebRTC (`libjingle_peerconnection_so.so`) or
+`RECORD_AUDIO`. The artifacts follow Stream's Android names: group `io.getstream`, kebab-case
+artifact IDs, reverse-DNS lower-case Kotlin packages.
 
-- `core` is a `com.android.library`. It holds the conversation, `session.chat(context)`,
-  `session.channelState(context, scope)`, `VoiceSession` and the glue to Stream Chat's AI
-  components, and depends on `stream-chat-android-client`, `stream-video-android-core` and
-  `stream-chat-android-ai-compose` (7.19.0+, the first with `AIConversationTransport`).
-- It ships no views. Apps compose Stream Chat's AI components, the way Swift apps compose
-  `StreamChatAI`, on what core makes for them: `AIConversationState(session, context, scope)`
-  (`AgentTransport` + `AgentMessage` + `transport.approver(signIn)`) for the conversation, and
-  `VoiceSession.agentState` (`AIVoiceAgentState`) for the voice glow.
+- `core` is a headless `com.android.library`. It holds sessions, responses, the event socket,
+  `Conversation` state, tools, guests, scheduled tasks, router search, `session.chat(context)`,
+  `session.channelState(context, scope)`, `LiveReasoning`, `LiveUI`, and `TurnMessage`. It depends
+  on `stream-chat-android-client`, **never** on `stream-video-android-core`, Jetpack Compose, or
+  `stream-chat-android-ai-compose`. Internal cross-module hooks needed by `:voice`
+  (`Backend.shared`, `Backend.give`, `Backend.refreshedStreamToken`, `Backend.checkConnectedAs`,
+  `AgentSession.cameraFrames`, `AgentSession.awaitStop`, `CameraFrames`, `AgentsException.reporting`)
+  are annotated `@InternalAgentsApi`.
+- `ui` depends on `:core` + Compose + Markdown and ships `AgentSessionState`, `SessionScreen`,
+  `MessageList`, `MessageInput`, `MarkdownLatex`, `ToolCalls`, `Suggestions`, and `StreamAITheme`.
+  It has **no** dependency on `:voice`, WebRTC, or `RECORD_AUDIO`.
+- `voice` depends on `:core` + `stream-video-android-core` + Compose UI (without `:ui` or
+  `stream-chat-android-ai-compose`) and ships `VoiceSession`, `VoiceAgentState`, `VoiceState`,
+  `VoiceScreen`, `VoiceGlow`, `VoiceWave`, `VoiceIndicator`, `VoiceCaptions`, `VoiceControls`,
+  `rememberVoiceState`, and `VoiceMeter`. It is the only module that depends on Stream Video or
+  declares `RECORD_AUDIO`. Pass `AgentSessionState.session` to `rememberVoiceState(session = ...)`
+  or `VoiceState.forSession(...)` to upgrade a chat session onto a voice call.
 - Stream Chat 7.15.0+ comes from `https://stream-io-repo.com`, not Maven Central;
   `settings.gradle.kts` lists it for `io.getstream` only.
 - AGP 9 compiles Kotlin itself: apply `com.android.library`, never
@@ -122,7 +132,11 @@ session and its request builders are coroutine-native; bare OkHttp is callbacks.
   none), and the timeout is kept per opening, so a socket reopened onto such a router is not
   timed by the last one's. Healthchecks are consumed there: they never reach `events()` or
   `Conversation`, and carry no cursor.
-- Credentials go in handshake headers, never the query string, where they end up in logs.
+- Credentials travel as `Authorization: Bearer <jwt>` (with `?api_key=` in `api_key` mode) on HTTP
+  and `Sec-WebSocket-Protocol: stream-agents.v1, stream-auth.<jwt>` (plus `Authorization`) on the
+  session socket, never in the query string, where they end up in logs. Local `noauth` mode
+  (`ROUTER_AUTH_MODE=noauth`, `DEVELOPMENT=true`) uses `appId` (or `customerId` alias) and
+  optional `organizationId` to emit an unsigned JWT (`{"typ":"JWT"}`, `alg` unset, empty signature).
 - A tool that throws is answered with `error`, never dropped. What it says is `toolFailure`:
   `StreamAgents.onToolError` (held on `Backend`, so every session of the client reads it when
   the call fails), else the error's message, cut to 1,024 characters with an ellipsis either way,
@@ -308,14 +322,14 @@ which `sdks/kotlin/.gitignore` covers.
 
 Reject it if it:
 
-- exposes a generated type, or a Stream type anywhere but `chat()`, `channelState()`,
-  `VoiceSession` and the AI components' glue (`AgentTransport`, `AgentMessage`, `AIConversationState`);
+- exposes a generated type, or a Stream type anywhere in `:core` except `chat()` and `channelState()` (or in `:voice` except `VoiceSession` and `StreamVideo` helpers);
+- pulls `stream-video-android-core`, WebRTC, Compose, or `RECORD_AUDIO` into `:core`, or WebRTC / `RECORD_AUDIO` into `:ui`;
 - sends a schema default the caller did not set;
 - answers tools from a collector, starts a second read loop, or replays `respond`/`tool_result`;
 - treats an unknown frame or enum value as fatal;
 - catches `CancellationException`, or reports an HTTP status as a transport failure;
 - hand-edits generated code, or adds a method for an operation that is not client-accessible;
-- adds views: they belong to Stream Chat's AI components and the apps;
+- adds views to `:core` (Compose views belong in `:ui` or `:voice`);
 - builds a second Stream client, replaces the app's process-wide one, or disconnects one the
   app gave;
 - mocks, or asserts that a method was called.

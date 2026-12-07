@@ -178,6 +178,59 @@ class VisionAgentsTest {
 
         val nobody = unsignedParts(Backend.unsignedToken("acme", null)).claims
         assertEquals(buildJsonObject { put("kind", "anonymous"); put("app_id", "acme") }, nobody)
+
+        val withOrg = unsignedParts(Backend.unsignedToken("acme", "jlahey", "org-1"))
+        assertEquals("""{"typ":"JWT"}""", withOrg.header)
+        assertEquals("", withOrg.signature)
+        assertEquals(
+            buildJsonObject {
+                put("kind", "authenticated")
+                put("app_id", "acme")
+                put("organization_id", "org-1")
+                put("user_id", "jlahey")
+            },
+            withOrg.claims,
+        )
+
+        val anonWithOrg = unsignedParts(Backend.unsignedToken("acme", null, "org-1")).claims
+        assertEquals(
+            buildJsonObject { put("kind", "anonymous"); put("app_id", "acme"); put("organization_id", "org-1") },
+            anonWithOrg,
+        )
+    }
+
+    @Test
+    fun `appId and organizationId reach a local noauth router without customerId`() = runTest {
+        val local = StreamAgents(url = router.url, appId = "acme", organizationId = "org-1")
+        local.setUser(User("jlahey"), "unused")
+        router.answer = { Reply(200, EMPTY_PAGE) }
+
+        local.sessions.query()
+
+        val arrived = router.requests.single()
+        assertEquals("acme", local.backend.appId)
+        assertEquals("acme", local.backend.customerId)
+        assertEquals("org-1", local.backend.organizationId)
+        assertNull(arrived.query["api_key"])
+        assertEquals(
+            "Bearer ${Backend.unsignedToken("acme", "jlahey", "org-1")}",
+            arrived.header("Authorization"),
+        )
+        local.close()
+    }
+
+    @Test
+    fun `conflicting appId and customerId, or organizationId without appId, are refused`() {
+        assertFailsWith<AgentsException.Configuration> {
+            Backend(url = router.url, customerId = "acme", appId = "other")
+        }
+        assertFailsWith<AgentsException.Configuration> {
+            Backend(url = router.url, organizationId = "org-1")
+        }
+        // Passing the same value in both is accepted.
+        Backend(url = router.url, customerId = "acme", appId = "acme").use {
+            assertEquals("acme", it.appId)
+        }
     }
 
     @Test
@@ -1299,16 +1352,19 @@ class VisionAgentsTest {
 
     @Test
     fun `a router admitting no anonymous callers says to mint the guest on the backend`() = runTest {
-        router.answer = {
-            Reply(401, """{"code":2,"message":"anonymous access is not available on the acceleration api","StatusCode":401}""")
-        }
+        for (status in listOf(401, 501)) {
+            router.requests.clear()
+            router.answer = {
+                Reply(status, """{"code":2,"message":"anonymous access is not available on the acceleration api","StatusCode":$status}""")
+            }
 
-        val refused = StreamAgents(url = router.url, apiKey = "key").use {
-            assertFailsWith<AgentsException.Configuration> { it.guestUser() }
-        }
+            val refused = StreamAgents(url = router.url, apiKey = "key").use {
+                assertFailsWith<AgentsException.Configuration> { it.guestUser() }
+            }
 
-        assertTrue(refused.message.orEmpty().contains("setUser"))
-        assertEquals(1, router.requests.size)
+            assertTrue(refused.message.orEmpty().contains("setUser"), "status=$status: ${refused.message}")
+            assertEquals(1, router.requests.size)
+        }
     }
 
     @Test

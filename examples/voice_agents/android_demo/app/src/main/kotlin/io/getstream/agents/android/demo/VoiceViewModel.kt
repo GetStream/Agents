@@ -6,7 +6,7 @@ import androidx.lifecycle.viewModelScope
 import io.getstream.agents.android.core.AgentsException
 import io.getstream.agents.android.core.Conversation
 import io.getstream.agents.android.core.SessionOptions
-import io.getstream.agents.android.core.VoiceSession
+import io.getstream.agents.android.voice.VoiceSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job

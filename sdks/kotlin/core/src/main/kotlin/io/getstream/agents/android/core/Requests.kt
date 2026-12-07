@@ -44,7 +44,8 @@ private const val MAX_ERROR_BODY = 512
  * set: its body was written for them, and sent again after another signed in it would act as
  * that one. A failure to reach the router is [AgentsException.Transport];
  * an answer is [AgentsException.Http], whatever it says. One sent [anonymously] carries only the
- * app's key, and a 401 to it means the router admits no anonymous callers.
+ * app's key: a 401 or 501 to it means the router or gateway does not mint guests for a device
+ * without a token.
  *
  * One sent [once] is never sent again by OkHttp itself, as a request otherwise is when its
  * connection drops before the answer: the router may have acted on it, and the answer to a copy
@@ -67,7 +68,7 @@ internal suspend fun <T> Backend.send(
     // only for whoever it was refused for, and never as somebody set in between.
     val who = acting
     var response = attempt(method, path, query, body, anonymously, once, leaving, who)
-    if (anonymously && response.status.value == 401) {
+    if (anonymously && (response.status.value == 401 || response.status.value == 501)) {
         throw AgentsException.Configuration(ANONYMOUS_GUEST_REFUSED)
     }
     if (response.status.value == 401 && expireToken(response.call.request.headers[HttpHeaders.Authorization].orEmpty(), who?.user?.id)) {
