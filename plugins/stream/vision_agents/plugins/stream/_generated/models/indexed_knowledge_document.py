@@ -47,10 +47,10 @@ class IndexedKnowledgeDocument:
         text (str | Unset): The document as it was last posted, or as its file was read: Markdown, each page of a file
             opening with an <!-- page N --> comment. Only reading one document fills it in, and one written before its text
             was kept has none.
-        error_code (str | Unset): The code of the error. A program can use it to select an action. It is a code of the
-            error envelope, for example document_unreadable, document_too_large, insufficient_credits or unavailable. For
-            unavailable, the router reads the file again. The field is absent when error is absent. It is also absent for a
-            document that the router wrote before it stored the code.
+        error_code (str | Unset): The code of the error. A caller can use it to select an action. It is a code of the
+            error envelope, for example document_unreadable, document_too_large, insufficient_credits or unavailable.
+            unavailable means that the router could not read the document. The router reads it again. The field is absent
+            when error is absent. An older document can have error and no error_code.
     """
 
     bytes_: int

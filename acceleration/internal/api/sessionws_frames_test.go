@@ -19,6 +19,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/providerfailure"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
@@ -554,6 +555,22 @@ func TestAnErrorFrameForAModelThatFailedIsModelFailed(t *testing.T) {
 
 	require.Equal(t, `{"code":"model_failed","context":"llm","doc_url":"https://getstream.io/agents/docs/api/errors/#model_failed",`+
 		`"error":"something went wrong","error_type":"unavailable","type":"error"}`, string(marshalled(t, sent, ok)))
+}
+
+// Defect: an STT or a TTS provider that sends an error is reported as internal_error, a failure
+// of the router.
+func TestAnErrorFrameForASpeechProviderThatFailedIsModelFailed(t *testing.T) {
+	failed := providerfailure.Wrap(errors.New("deepgram: NET-0001: no audio in 10 seconds"))
+	for name, sent := range map[string]frame{
+		"stt":     rendered(sttFrame(stt.Error{Err: failed, Context: "stream", Fatal: true})),
+		"session": rendered(frameOf(agent.Error{Err: fmt.Errorf("tts: %w", failed), Context: "tts"})),
+	} {
+		raw, err := json.Marshal(sent)
+		require.NoError(t, err)
+		require.JSONEq(t, `"model_failed"`, string(mustField(t, raw, "code")), name)
+		require.JSONEq(t, `"unavailable"`, string(mustField(t, raw, "error_type")), name)
+		require.JSONEq(t, `"something went wrong"`, string(mustField(t, raw, "error")), name)
+	}
 }
 
 func TestAnErrorFrameForATurnStoppedForMoneyNamesTheMoneyCode(t *testing.T) {

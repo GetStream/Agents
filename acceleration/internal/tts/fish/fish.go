@@ -23,6 +23,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/providerfailure"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 )
@@ -345,7 +346,7 @@ func (t *TTS) synthesize(
 
 	if response.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(response.Body, 2048))
-		t.fail(synthesis, fmt.Errorf("http %d: %s", response.StatusCode, strings.TrimSpace(string(body))), "request")
+		t.fail(synthesis, providerfailure.Wrap(fmt.Errorf("http %d: %s", response.StatusCode, strings.TrimSpace(string(body)))), "request")
 		return
 	}
 
@@ -387,7 +388,7 @@ func (t *TTS) stream(synthesis *tts.Synthesis, body io.Reader) bool {
 				Provider:    ProviderName,
 				Model:       t.options.Model,
 				SynthesisID: synthesis.ID,
-				Err:         fmt.Errorf("fish: %w", err),
+				Err:         providerfailure.Wrap(fmt.Errorf("fish: %w", err)),
 				Context:     "audio",
 			})
 			return true

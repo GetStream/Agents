@@ -1317,7 +1317,7 @@ pub struct AgentResponse {
     pub created_at: ::std::string::String,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub error: ::std::option::Option<::std::string::String>,
-    ///The code of the error. A program can use it to select an action. It is a code of the error envelope, for example model_failed or insufficient_credits. The field is absent when error is absent. It is also absent for a turn that the router wrote before it stored the code.
+    ///The code of the error. A caller can use it to select an action. It is a code of the error envelope, for example model_failed or insufficient_credits. The field is absent when error is absent. An older turn can have error and no error_code.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub error_code: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -7391,7 +7391,7 @@ pub struct IndexedKnowledgeDocument {
     ///Why the uploaded file could not be read, why the passages of posted text could not all be written, that the document's removal did not finish, or that a read of a removed document of its source may have written over its passages, written for whoever sent it. Set while a read that failed is tried again or the file's passages are written again because another write or a removal met them, and once it has failed for good.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub error: ::std::option::Option<::std::string::String>,
-    ///The code of the error. A program can use it to select an action. It is a code of the error envelope, for example document_unreadable, document_too_large, insufficient_credits or unavailable. For unavailable, the router reads the file again. The field is absent when error is absent. It is also absent for a document that the router wrote before it stored the code.
+    ///The code of the error. A caller can use it to select an action. It is a code of the error envelope, for example document_unreadable, document_too_large, insufficient_credits or unavailable. unavailable means that the router could not read the document. The router reads it again. The field is absent when error is absent. An older document can have error and no error_code.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub error_code: ::std::option::Option<::std::string::String>,
     pub id: ::std::string::String,
@@ -7652,7 +7652,7 @@ pub struct KnowledgeUrl {
     ///Why the last read failed. Empty otherwise.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub error: ::std::option::Option<::std::string::String>,
-    ///The code of the error. A program can use it to select an action. It is a code of the error envelope, for example document_unreadable, insufficient_credits or unavailable. For unavailable, the router reads the page again at its next refresh. The field is absent when error is absent. It is also absent for a page that the router wrote before it stored the code.
+    ///The code of the error. A caller can use it to select an action. It is a code of the error envelope, for example document_unreadable, insufficient_credits or unavailable. unavailable means that the router could not read the page. The router reads it again at the next refresh. The field is absent when error is absent. An older page can have error and no error_code.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub error_code: ::std::option::Option<::std::string::String>,
     pub id: ::std::string::String,
@@ -12628,7 +12628,7 @@ pub struct SimulationCase {
     pub ended: ::std::option::Option<SimulationCaseEnded>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub error: ::std::option::Option<::std::string::String>,
-    ///The code of the error. A program can use it to select an action. It is a code of the error envelope, for example model_failed, not_configured or insufficient_credits. The field is absent when error is absent. It is also absent for a conversation that the router wrote before it stored the code.
+    ///The code of the error. A caller can use it to select an action. It is a code of the error envelope, for example model_failed, not_configured or insufficient_credits. The field is absent when error is absent. An older conversation can have error and no error_code.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub error_code: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -13009,7 +13009,7 @@ pub struct SimulationRun {
     pub conversations: ::std::option::Option<::std::vec::Vec<SimulationCase>>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub error: ::std::option::Option<::std::string::String>,
-    ///The code of the error. A program can use it to select an action. It is a code of the error envelope, for example internal_error or unavailable. unavailable means that the router that had the run stopped. Start the run again. The field is absent when error is absent. It is also absent for a run that the router wrote before it stored the code.
+    ///The code of the error. A caller can use it to select an action. It is a code of the error envelope, for example internal_error or unavailable. unavailable means that the router stopped while it ran the simulation. Start the run again. The field is absent when error is absent. An older run can have error and no error_code.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub error_code: ::std::option::Option<::std::string::String>,
     pub failed: i64,
@@ -13266,7 +13266,7 @@ pub struct Speech {
     pub created_at: ::std::string::String,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub error: ::std::option::Option<::std::string::String>,
-    ///The code of the error. A program can use it to select an action. It is a code of the error envelope, for example invalid_request, model_failed or insufficient_credits. For invalid_request, the caller can correct the request. The field is absent when error is absent. It is also absent for a job that the router wrote before it stored the code.
+    ///The code of the error. A caller can use it to select an action. It is a code of the error envelope, for example invalid_request, model_failed or insufficient_credits. invalid_request means that the request has an error. The caller can correct the request. The field is absent when error is absent. An older job can have error and no error_code.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub error_code: ::std::option::Option<::std::string::String>,
     ///What the audio is encoded as, which is what was asked for.
@@ -14872,7 +14872,7 @@ pub struct Transcription {
     ///Why the job failed, if it did.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub error: ::std::option::Option<::std::string::String>,
-    ///The code of the error. A program can use it to select an action. It is a code of the error envelope, for example invalid_request, model_failed or insufficient_credits. For invalid_request, the caller can correct the request. The field is absent when error is absent. It is also absent for a job that the router wrote before it stored the code.
+    ///The code of the error. A caller can use it to select an action. It is a code of the error envelope, for example invalid_request, model_failed or insufficient_credits. invalid_request means that the request has an error. The caller can correct the request. The field is absent when error is absent. An older job can have error and no error_code.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub error_code: ::std::option::Option<::std::string::String>,
     pub id: ::std::string::String,
@@ -15759,7 +15759,7 @@ pub struct VoiceBinding {
     ///Why the provider would not take the recordings, when it would not.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub error: ::std::option::Option<::std::string::String>,
-    ///The code of the error. A program can use it to select an action. It is a code of the error envelope, for example model_failed. The field is absent when error is absent. It is also absent for a binding that the router wrote before it stored the code.
+    ///The code of the error. A caller can use it to select an action. The code is model_failed. The field is absent when error is absent. An older binding can have error and no error_code.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub error_code: ::std::option::Option<::std::string::String>,
     ///What this provider calls the voice.

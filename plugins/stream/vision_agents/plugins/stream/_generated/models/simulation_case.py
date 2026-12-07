@@ -39,9 +39,9 @@ class SimulationCase:
         score (int | Unset): How sure the judge was, from 1 to 5.
         transcript (list[SimulationLine] | Unset):
         verdict (str | Unset): What in the conversation decided it.
-        error_code (str | Unset): The code of the error. A program can use it to select an action. It is a code of the
+        error_code (str | Unset): The code of the error. A caller can use it to select an action. It is a code of the
             error envelope, for example model_failed, not_configured or insufficient_credits. The field is absent when error
-            is absent. It is also absent for a conversation that the router wrote before it stored the code.
+            is absent. An older conversation can have error and no error_code.
     """
 
     id: str

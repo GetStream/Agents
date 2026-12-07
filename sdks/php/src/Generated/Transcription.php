@@ -37,7 +37,7 @@ final readonly class Transcription
         // Present when word-level timestamps were asked for.
         /** @var list<TranscriptWord>|null */
         public ?array $words = null,
-        // The code of the error. A program can use it to select an action. It is a code of the error envelope, for ex...
+        // The code of the error. A caller can use it to select an action. It is a code of the error envelope, for exa...
         public ?string $errorCode = null,
     ) {
     }

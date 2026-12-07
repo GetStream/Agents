@@ -34,7 +34,7 @@ final readonly class SimulationCase
         public ?array $transcript = null,
         // What in the conversation decided it.
         public ?string $verdict = null,
-        // The code of the error. A program can use it to select an action. It is a code of the error envelope, for ex...
+        // The code of the error. A caller can use it to select an action. It is a code of the error envelope, for exa...
         public ?string $errorCode = null,
     ) {
     }

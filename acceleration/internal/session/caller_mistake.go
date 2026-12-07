@@ -10,6 +10,7 @@ import (
 	persistent "github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/providerfailure"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
@@ -48,6 +49,7 @@ func CallerMistake(err error) bool {
 func DependencyFailed(err error) bool {
 	_, network := errors.AsType[net.Error](err)
 	_, vendor := errors.AsType[*llm.ProviderFailure](err)
-	return network || vendor || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, routing.ErrVendorsFailed) ||
+	_, speech := errors.AsType[*providerfailure.Error](err)
+	return network || vendor || speech || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, routing.ErrVendorsFailed) ||
 		store.Transient(err)
 }

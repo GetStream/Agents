@@ -1,11 +1,13 @@
 package deepgram
 
 import (
+	"errors"
 	"testing"
 
 	msginterfaces "github.com/deepgram/deepgram-go-sdk/v3/pkg/api/listen/v2/websocket/interfaces"
 	"github.com/stretchr/testify/suite"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/providerfailure"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 )
 
@@ -403,6 +405,21 @@ func (s *DeepgramSuite) TestTransportErrorsAreReported() {
 	failure, ok := events[0].(stt.Error)
 	s.Require().True(ok)
 	s.ErrorContains(failure.Err, "socket died")
+}
+
+func (s *DeepgramSuite) TestAFatalErrorFromFluxIsAFailureOfTheProvider() {
+	provider := s.newSTT(Options{})
+	handler := &callbacks{stt: provider}
+
+	s.Require().NoError(handler.FatalError(&msginterfaces.FatalErrorResponse{Code: "INTERNAL", Description: "flux is down"}))
+
+	events := s.drain(provider)
+	s.Require().Len(events, 1)
+	failure, ok := events[0].(stt.Error)
+	s.Require().True(ok)
+	s.EqualError(failure.Err, "INTERNAL: flux is down")
+	_, fromProvider := errors.AsType[*providerfailure.Error](failure.Err)
+	s.True(fromProvider, "a failure that Flux sent is the provider's, not the router's")
 }
 
 func (s *DeepgramSuite) TestTeardownErrorsAreNotReportedAsFailures() {

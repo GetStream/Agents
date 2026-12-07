@@ -5355,7 +5355,7 @@ export type components = {
             /** Format: date-time */
             readonly created_at: string;
             readonly error?: string;
-            /** @description The code of the error. A program can use it to select an action. It is a code of the error envelope, for example model_failed or insufficient_credits. The field is absent when error is absent. It is also absent for a turn that the router wrote before it stored the code. */
+            /** @description The code of the error. A caller can use it to select an action. It is a code of the error envelope, for example model_failed or insufficient_credits. The field is absent when error is absent. An older turn can have error and no error_code. */
             readonly error_code?: string;
             /** Format: date-time */
             readonly finished_at?: string;
@@ -8045,7 +8045,7 @@ export type components = {
             readonly created_at: string;
             /** @description Why the uploaded file could not be read, why the passages of posted text could not all be written, that the document's removal did not finish, or that a read of a removed document of its source may have written over its passages, written for whoever sent it. Set while a read that failed is tried again or the file's passages are written again because another write or a removal met them, and once it has failed for good. */
             readonly error?: string;
-            /** @description The code of the error. A program can use it to select an action. It is a code of the error envelope, for example document_unreadable, document_too_large, insufficient_credits or unavailable. For unavailable, the router reads the file again. The field is absent when error is absent. It is also absent for a document that the router wrote before it stored the code. */
+            /** @description The code of the error. A caller can use it to select an action. It is a code of the error envelope, for example document_unreadable, document_too_large, insufficient_credits or unavailable. unavailable means that the router could not read the document. The router reads it again. The field is absent when error is absent. An older document can have error and no error_code. */
             readonly error_code?: string;
             readonly id: string;
             readonly namespace: string;
@@ -8164,7 +8164,7 @@ export type components = {
             readonly description?: string;
             /** @description Why the last read failed. Empty otherwise. */
             readonly error?: string;
-            /** @description The code of the error. A program can use it to select an action. It is a code of the error envelope, for example document_unreadable, insufficient_credits or unavailable. For unavailable, the router reads the page again at its next refresh. The field is absent when error is absent. It is also absent for a page that the router wrote before it stored the code. */
+            /** @description The code of the error. A caller can use it to select an action. It is a code of the error envelope, for example document_unreadable, insufficient_credits or unavailable. unavailable means that the router could not read the page. The router reads it again at the next refresh. The field is absent when error is absent. An older page can have error and no error_code. */
             readonly error_code?: string;
             readonly id: string;
             /**
@@ -10426,7 +10426,7 @@ export type components = {
              */
             readonly ended?: "complete" | "turns" | "timeout" | "failed";
             readonly error?: string;
-            /** @description The code of the error. A program can use it to select an action. It is a code of the error envelope, for example model_failed, not_configured or insufficient_credits. The field is absent when error is absent. It is also absent for a conversation that the router wrote before it stored the code. */
+            /** @description The code of the error. A caller can use it to select an action. It is a code of the error envelope, for example model_failed, not_configured or insufficient_credits. The field is absent when error is absent. An older conversation can have error and no error_code. */
             readonly error_code?: string;
             /** Format: date-time */
             readonly finished_at?: string;
@@ -10530,7 +10530,7 @@ export type components = {
             /** @description The conversations this run had. Present when one run is asked for, and left out of a list so that reading the log does not mean reading every transcript. */
             readonly conversations?: readonly components["schemas"]["SimulationCase"][];
             readonly error?: string;
-            /** @description The code of the error. A program can use it to select an action. It is a code of the error envelope, for example internal_error or unavailable. unavailable means that the router that had the run stopped. Start the run again. The field is absent when error is absent. It is also absent for a run that the router wrote before it stored the code. */
+            /** @description The code of the error. A caller can use it to select an action. It is a code of the error envelope, for example internal_error or unavailable. unavailable means that the router stopped while it ran the simulation. Start the run again. The field is absent when error is absent. An older run can have error and no error_code. */
             readonly error_code?: string;
             readonly failed: number;
             /** Format: date-time */
@@ -10633,7 +10633,7 @@ export type components = {
             /** Format: date-time */
             readonly created_at: string;
             readonly error?: string;
-            /** @description The code of the error. A program can use it to select an action. It is a code of the error envelope, for example invalid_request, model_failed or insufficient_credits. For invalid_request, the caller can correct the request. The field is absent when error is absent. It is also absent for a job that the router wrote before it stored the code. */
+            /** @description The code of the error. A caller can use it to select an action. It is a code of the error envelope, for example invalid_request, model_failed or insufficient_credits. invalid_request means that the request has an error. The caller can correct the request. The field is absent when error is absent. An older job can have error and no error_code. */
             readonly error_code?: string;
             /**
              * @description What the audio is encoded as, which is what was asked for.
@@ -11468,7 +11468,7 @@ export type components = {
             readonly entities?: readonly components["schemas"]["TranscriptEntity"][];
             /** @description Why the job failed, if it did. */
             readonly error?: string;
-            /** @description The code of the error. A program can use it to select an action. It is a code of the error envelope, for example invalid_request, model_failed or insufficient_credits. For invalid_request, the caller can correct the request. The field is absent when error is absent. It is also absent for a job that the router wrote before it stored the code. */
+            /** @description The code of the error. A caller can use it to select an action. It is a code of the error envelope, for example invalid_request, model_failed or insufficient_credits. invalid_request means that the request has an error. The caller can correct the request. The field is absent when error is absent. An older job can have error and no error_code. */
             readonly error_code?: string;
             readonly id: string;
             /** @description What was spoken, whether it was asked for or detected. */
@@ -12058,7 +12058,7 @@ export type components = {
         readonly VoiceBinding: {
             /** @description Why the provider would not take the recordings, when it would not. */
             readonly error?: string;
-            /** @description The code of the error. A program can use it to select an action. It is a code of the error envelope, for example model_failed. The field is absent when error is absent. It is also absent for a binding that the router wrote before it stored the code. */
+            /** @description The code of the error. A caller can use it to select an action. The code is model_failed. The field is absent when error is absent. An older binding can have error and no error_code. */
             readonly error_code?: string;
             /** @description What this provider calls the voice. */
             readonly external_id?: string;

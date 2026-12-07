@@ -26,6 +26,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/providerfailure"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/voiceid"
@@ -678,7 +679,7 @@ func (t *TTS) handleReadError(conn *websocket.Conn, err error) {
 	t.emitter.Send(tts.Error{
 		Provider: ProviderName,
 		Model:    t.options.Model,
-		Err:      err,
+		Err:      providerfailure.Wrap(err),
 		Context:  "read",
 		Fatal:    true,
 	})
@@ -701,7 +702,7 @@ func (t *TTS) handleMessage(message serverMessage) {
 			Provider:    ProviderName,
 			Model:       t.options.Model,
 			SynthesisID: message.ContextID,
-			Err:         errors.New(failureOf(message)),
+			Err:         providerfailure.Wrap(errors.New(failureOf(message))),
 			Context:     "server",
 			Fatal:       false,
 		})
@@ -725,7 +726,7 @@ func (t *TTS) handleAudio(message serverMessage) {
 			Provider:    ProviderName,
 			Model:       t.options.Model,
 			SynthesisID: message.ContextID,
-			Err:         fmt.Errorf("decode audio: %w", err),
+			Err:         providerfailure.Wrap(fmt.Errorf("decode audio: %w", err)),
 			Context:     "audio",
 		})
 		return

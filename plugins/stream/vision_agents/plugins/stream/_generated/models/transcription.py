@@ -40,10 +40,10 @@ class Transcription:
         summary (str | Unset):
         text (str | Unset): The whole transcript as prose.
         words (list[TranscriptWord] | Unset): Present when word-level timestamps were asked for.
-        error_code (str | Unset): The code of the error. A program can use it to select an action. It is a code of the
-            error envelope, for example invalid_request, model_failed or insufficient_credits. For invalid_request, the
-            caller can correct the request. The field is absent when error is absent. It is also absent for a job that the
-            router wrote before it stored the code.
+        error_code (str | Unset): The code of the error. A caller can use it to select an action. It is a code of the
+            error envelope, for example invalid_request, model_failed or insufficient_credits. invalid_request means that
+            the request has an error. The caller can correct the request. The field is absent when error is absent. An older
+            job can have error and no error_code.
     """
 
     created_at: datetime.datetime

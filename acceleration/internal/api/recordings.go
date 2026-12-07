@@ -779,7 +779,7 @@ type Transcription struct {
 	CreatedAt       time.Time           `json:"created_at"`
 	Entities        *[]TranscriptEntity `json:"entities,omitempty"`
 	Error           *string             `json:"error,omitempty" doc:"Why the job failed, if it did."`
-	ErrorCode       *string             `json:"error_code,omitempty" doc:"The code of the error. A program can use it to select an action. It is a code of the error envelope, for example invalid_request, model_failed or insufficient_credits. For invalid_request, the caller can correct the request. The field is absent when error is absent. It is also absent for a job that the router wrote before it stored the code."`
+	ErrorCode       *string             `json:"error_code,omitempty" doc:"The code of the error. A caller can use it to select an action. It is a code of the error envelope, for example invalid_request, model_failed or insufficient_credits. invalid_request means that the request has an error. The caller can correct the request. The field is absent when error is absent. An older job can have error and no error_code."`
 	Id              string              `json:"id"`
 	Language        *string             `json:"language,omitempty" doc:"What was spoken, whether it was asked for or detected."`
 	Model           *string             `json:"model,omitempty"`

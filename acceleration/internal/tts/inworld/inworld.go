@@ -27,6 +27,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/providerfailure"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 )
@@ -708,7 +709,7 @@ func (t *TTS) handleReadError(conn *websocket.Conn, err error) {
 	t.emitter.Send(tts.Error{
 		Provider: ProviderName,
 		Model:    t.options.Model,
-		Err:      err,
+		Err:      providerfailure.Wrap(err),
 		Context:  "read",
 		Fatal:    true,
 	})
@@ -719,7 +720,7 @@ func (t *TTS) handleMessage(message serverFrame) {
 		t.emitter.Send(tts.Error{
 			Provider: ProviderName,
 			Model:    t.options.Model,
-			Err:      fmt.Errorf("inworld: %v", message.Error),
+			Err:      providerfailure.Wrap(fmt.Errorf("inworld: %v", message.Error)),
 			Context:  "server",
 			Fatal:    false,
 		})
@@ -782,7 +783,7 @@ func (t *TTS) handleStatus(result *serverResult) {
 		Provider:    ProviderName,
 		Model:       t.options.Model,
 		SynthesisID: result.ContextID,
-		Err:         err,
+		Err:         providerfailure.Wrap(err),
 		Context:     "server",
 		Fatal:       false,
 	})
@@ -802,7 +803,7 @@ func (t *TTS) handleAudio(result *serverResult) {
 			Provider:    ProviderName,
 			Model:       t.options.Model,
 			SynthesisID: result.ContextID,
-			Err:         fmt.Errorf("decode audio: %w", err),
+			Err:         providerfailure.Wrap(fmt.Errorf("decode audio: %w", err)),
 			Context:     "audio",
 		})
 		return
