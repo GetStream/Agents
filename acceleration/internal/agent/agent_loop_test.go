@@ -623,6 +623,13 @@ func (s *AgentSuite) TestSpeculationAdoptionMatchesPunctuationAndInvalidatesOnCo
 		s.True(adopted, "punctuation/casing difference with matching asideNote must adopt pre-speculation")
 		s.eventually(func() bool { return countOf[Responded](s.reported()) == 1 }, "adopted reply never finished")
 		s.Len(s.model.requests(), 1, "adopted speculation must not fire a second LLM request")
+		// Responded comes before the reply is heard to the end, and the agent does not prefetch
+		// while it is still talking.
+		s.eventually(func() bool {
+			s.agent.mu.Lock()
+			defer s.agent.mu.Unlock()
+			return s.agent.utterances == 0
+		}, "the adopted reply was never heard to the end")
 
 		// Start a second prefetch, then pin a document: contextVersion bumps and drops the stale prefetch.
 		s.agent.preSpeculate(alice, "read my contract")
