@@ -167,18 +167,19 @@ def sync_detailed(
     Persistent text sessions also emit `conversation_updated` with conversation_id and a complete
     message snapshot: id, request_id, question_id, role, text, state, response_started_at,
     state_started_at, finished_at, duration_ms, saved, persistence_error, refused (true on a reply the
-    prompt injection screen refused) and attachments. Each tool_calling attachment has tool_call_id,
-    name, title, status, phase, summary, immutable started_at, execution_started_at, finished_at and
-    duration_ms. A connector_authorization attachment asks the end user to connect a connector binding
-    the reply needed with their own account, with name (the binding's alias), connector_id,
-    connection_id, authorization_id, title, launch_url, handoff_token and expires_at: a page of the
-    session's return_url's origin, or the dashboard for a session created without one, opens launch_url
-    in a popup and posts it handoff_token, as for a createAuthorization with that return_url, and the
-    consent goes back to the session's return_url, or else to the dashboard. Once the user finishes that
-    login the message is sent again with status connected and no handoff_token, and the agent carries on
-    by itself. The call that needed the login waits for it on its own ai_tool_call step, in parts:
-    status awaiting_authorization, target_user_id the caller, and an authorization of type oauth with
-    provider (the connector id), provider_name, title, message, url (the launch page), handoff_token and
+    prompt injection screen refused), blocked (on a reply that is a guardrail's refusal: the guardrail's
+    kind) and attachments. Each tool_calling attachment has tool_call_id, name, title, status, phase,
+    summary, immutable started_at, execution_started_at, finished_at and duration_ms. A
+    connector_authorization attachment asks the end user to connect a connector binding the reply needed
+    with their own account, with name (the binding's alias), connector_id, connection_id,
+    authorization_id, title, launch_url, handoff_token and expires_at: a page of the session's
+    return_url's origin, or the dashboard for a session created without one, opens launch_url in a popup
+    and posts it handoff_token, as for a createAuthorization with that return_url, and the consent goes
+    back to the session's return_url, or else to the dashboard. Once the user finishes that login the
+    message is sent again with status connected and no handoff_token, and the agent carries on by
+    itself. The call that needed the login waits for it on its own ai_tool_call step, in parts: status
+    awaiting_authorization, target_user_id the caller, and an authorization of type oauth with provider
+    (the connector id), provider_name, title, message, url (the launch page), handoff_token and
     expires_at. A page of the return_url's origin opens url and posts it handoff_token; a native app
     opens url#handoff_token=<handoff_token> in its web authentication sheet. Connected, the step is
     running again with authorization.status connected and no handoff_token, and the call runs in the
@@ -433,18 +434,19 @@ def sync(
     Persistent text sessions also emit `conversation_updated` with conversation_id and a complete
     message snapshot: id, request_id, question_id, role, text, state, response_started_at,
     state_started_at, finished_at, duration_ms, saved, persistence_error, refused (true on a reply the
-    prompt injection screen refused) and attachments. Each tool_calling attachment has tool_call_id,
-    name, title, status, phase, summary, immutable started_at, execution_started_at, finished_at and
-    duration_ms. A connector_authorization attachment asks the end user to connect a connector binding
-    the reply needed with their own account, with name (the binding's alias), connector_id,
-    connection_id, authorization_id, title, launch_url, handoff_token and expires_at: a page of the
-    session's return_url's origin, or the dashboard for a session created without one, opens launch_url
-    in a popup and posts it handoff_token, as for a createAuthorization with that return_url, and the
-    consent goes back to the session's return_url, or else to the dashboard. Once the user finishes that
-    login the message is sent again with status connected and no handoff_token, and the agent carries on
-    by itself. The call that needed the login waits for it on its own ai_tool_call step, in parts:
-    status awaiting_authorization, target_user_id the caller, and an authorization of type oauth with
-    provider (the connector id), provider_name, title, message, url (the launch page), handoff_token and
+    prompt injection screen refused), blocked (on a reply that is a guardrail's refusal: the guardrail's
+    kind) and attachments. Each tool_calling attachment has tool_call_id, name, title, status, phase,
+    summary, immutable started_at, execution_started_at, finished_at and duration_ms. A
+    connector_authorization attachment asks the end user to connect a connector binding the reply needed
+    with their own account, with name (the binding's alias), connector_id, connection_id,
+    authorization_id, title, launch_url, handoff_token and expires_at: a page of the session's
+    return_url's origin, or the dashboard for a session created without one, opens launch_url in a popup
+    and posts it handoff_token, as for a createAuthorization with that return_url, and the consent goes
+    back to the session's return_url, or else to the dashboard. Once the user finishes that login the
+    message is sent again with status connected and no handoff_token, and the agent carries on by
+    itself. The call that needed the login waits for it on its own ai_tool_call step, in parts: status
+    awaiting_authorization, target_user_id the caller, and an authorization of type oauth with provider
+    (the connector id), provider_name, title, message, url (the launch page), handoff_token and
     expires_at. A page of the return_url's origin opens url and posts it handoff_token; a native app
     opens url#handoff_token=<handoff_token> in its web authentication sheet. Connected, the step is
     running again with authorization.status connected and no handoff_token, and the call runs in the
@@ -694,18 +696,19 @@ async def asyncio_detailed(
     Persistent text sessions also emit `conversation_updated` with conversation_id and a complete
     message snapshot: id, request_id, question_id, role, text, state, response_started_at,
     state_started_at, finished_at, duration_ms, saved, persistence_error, refused (true on a reply the
-    prompt injection screen refused) and attachments. Each tool_calling attachment has tool_call_id,
-    name, title, status, phase, summary, immutable started_at, execution_started_at, finished_at and
-    duration_ms. A connector_authorization attachment asks the end user to connect a connector binding
-    the reply needed with their own account, with name (the binding's alias), connector_id,
-    connection_id, authorization_id, title, launch_url, handoff_token and expires_at: a page of the
-    session's return_url's origin, or the dashboard for a session created without one, opens launch_url
-    in a popup and posts it handoff_token, as for a createAuthorization with that return_url, and the
-    consent goes back to the session's return_url, or else to the dashboard. Once the user finishes that
-    login the message is sent again with status connected and no handoff_token, and the agent carries on
-    by itself. The call that needed the login waits for it on its own ai_tool_call step, in parts:
-    status awaiting_authorization, target_user_id the caller, and an authorization of type oauth with
-    provider (the connector id), provider_name, title, message, url (the launch page), handoff_token and
+    prompt injection screen refused), blocked (on a reply that is a guardrail's refusal: the guardrail's
+    kind) and attachments. Each tool_calling attachment has tool_call_id, name, title, status, phase,
+    summary, immutable started_at, execution_started_at, finished_at and duration_ms. A
+    connector_authorization attachment asks the end user to connect a connector binding the reply needed
+    with their own account, with name (the binding's alias), connector_id, connection_id,
+    authorization_id, title, launch_url, handoff_token and expires_at: a page of the session's
+    return_url's origin, or the dashboard for a session created without one, opens launch_url in a popup
+    and posts it handoff_token, as for a createAuthorization with that return_url, and the consent goes
+    back to the session's return_url, or else to the dashboard. Once the user finishes that login the
+    message is sent again with status connected and no handoff_token, and the agent carries on by
+    itself. The call that needed the login waits for it on its own ai_tool_call step, in parts: status
+    awaiting_authorization, target_user_id the caller, and an authorization of type oauth with provider
+    (the connector id), provider_name, title, message, url (the launch page), handoff_token and
     expires_at. A page of the return_url's origin opens url and posts it handoff_token; a native app
     opens url#handoff_token=<handoff_token> in its web authentication sheet. Connected, the step is
     running again with authorization.status connected and no handoff_token, and the call runs in the
@@ -958,18 +961,19 @@ async def asyncio(
     Persistent text sessions also emit `conversation_updated` with conversation_id and a complete
     message snapshot: id, request_id, question_id, role, text, state, response_started_at,
     state_started_at, finished_at, duration_ms, saved, persistence_error, refused (true on a reply the
-    prompt injection screen refused) and attachments. Each tool_calling attachment has tool_call_id,
-    name, title, status, phase, summary, immutable started_at, execution_started_at, finished_at and
-    duration_ms. A connector_authorization attachment asks the end user to connect a connector binding
-    the reply needed with their own account, with name (the binding's alias), connector_id,
-    connection_id, authorization_id, title, launch_url, handoff_token and expires_at: a page of the
-    session's return_url's origin, or the dashboard for a session created without one, opens launch_url
-    in a popup and posts it handoff_token, as for a createAuthorization with that return_url, and the
-    consent goes back to the session's return_url, or else to the dashboard. Once the user finishes that
-    login the message is sent again with status connected and no handoff_token, and the agent carries on
-    by itself. The call that needed the login waits for it on its own ai_tool_call step, in parts:
-    status awaiting_authorization, target_user_id the caller, and an authorization of type oauth with
-    provider (the connector id), provider_name, title, message, url (the launch page), handoff_token and
+    prompt injection screen refused), blocked (on a reply that is a guardrail's refusal: the guardrail's
+    kind) and attachments. Each tool_calling attachment has tool_call_id, name, title, status, phase,
+    summary, immutable started_at, execution_started_at, finished_at and duration_ms. A
+    connector_authorization attachment asks the end user to connect a connector binding the reply needed
+    with their own account, with name (the binding's alias), connector_id, connection_id,
+    authorization_id, title, launch_url, handoff_token and expires_at: a page of the session's
+    return_url's origin, or the dashboard for a session created without one, opens launch_url in a popup
+    and posts it handoff_token, as for a createAuthorization with that return_url, and the consent goes
+    back to the session's return_url, or else to the dashboard. Once the user finishes that login the
+    message is sent again with status connected and no handoff_token, and the agent carries on by
+    itself. The call that needed the login waits for it on its own ai_tool_call step, in parts: status
+    awaiting_authorization, target_user_id the caller, and an authorization of type oauth with provider
+    (the connector id), provider_name, title, message, url (the launch page), handoff_token and
     expires_at. A page of the return_url's origin opens url and posts it handoff_token; a native app
     opens url#handoff_token=<handoff_token> in its web authentication sheet. Connected, the step is
     running again with authorization.status connected and no handoff_token, and the call runs in the

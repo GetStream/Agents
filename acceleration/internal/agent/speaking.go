@@ -247,6 +247,11 @@ func (a *Agent) markAbandonedLocked(turnID string) {
 			heard.abandoned.Store(true)
 		}
 	}
+	for _, heard := range a.tailHeard {
+		if heard.turnID == turnID {
+			heard.abandoned.Store(true)
+		}
+	}
 }
 
 // utteranceLocked is the utterance a synthesis is, nil for one the agent has no record of.
@@ -261,6 +266,15 @@ func (a *Agent) takeUtterance(synthesisID string) *utterance {
 	defer a.mu.Unlock()
 	heard := a.heard[synthesisID]
 	delete(a.heard, synthesisID)
+	// Keep finished utterances of the current turn until the turn ends or is abandoned so
+	// interruptions during edge playout tail still report accurate SynthesisID, HeardMs and
+	// replyHeardLocked progress.
+	if heard != nil && heard.published.Load() && heard.turnID == a.speakingTurn && !heard.abandoned.Load() {
+		if a.tailHeard == nil {
+			a.tailHeard = map[string]*utterance{}
+		}
+		a.tailHeard[synthesisID] = heard
+	}
 	if _, done := a.finished[synthesisID]; !done {
 		a.finished[synthesisID] = struct{}{}
 		a.finishedOrder = append(a.finishedOrder, synthesisID)
@@ -272,11 +286,19 @@ func (a *Agent) takeUtterance(synthesisID string) *utterance {
 	return heard
 }
 
+// clearTailHeardLocked forgets utterances retained for playout-tail measurement once the
+// turn they belonged to is replaced or abandoned. Agent.mu must be held.
+func (a *Agent) clearTailHeardLocked() {
+	clear(a.tailHeard)
+	a.cutByVoice = false
+}
+
 // forgetUtterancesLocked lets go of every utterance and of what finished, once what was
 // saying them is gone: a voice lost, a speech-to-speech session ended, the agent closed. A
 // voice that replaces a lost one may say the same synthesis again. Agent.mu must be held.
 func (a *Agent) forgetUtterancesLocked() {
 	clear(a.heard)
+	clear(a.tailHeard)
 	clear(a.finished)
 	a.finishedOrder = a.finishedOrder[:0]
 }
@@ -382,11 +404,19 @@ func (cut cutShort) cut(interrupted Interrupted) Interrupted {
 func (a *Agent) cutShortLocked(turnID string, now time.Time) cutShort {
 	var cut *utterance
 	var latest int64
-	for _, heard := range a.heard {
-		if pulled := heard.pulledAt.Load(); heard.turnID == turnID && pulled > latest {
-			cut, latest = heard, pulled
+	scan := func(utterances map[string]*utterance) {
+		for _, heard := range utterances {
+			if heard.turnID != turnID {
+				continue
+			}
+			pulled := heard.pulledAt.Load()
+			if pulled > latest || (pulled > 0 && pulled == latest && (cut == nil || heard.message.End > cut.message.End)) {
+				cut, latest = heard, pulled
+			}
 		}
 	}
+	scan(a.heard)
+	scan(a.tailHeard)
 	if cut == nil {
 		return cutShort{}
 	}
@@ -413,19 +443,25 @@ func (a *Agent) replyHeardLocked(reply string, now time.Time) (string, bool) {
 	}
 	rated := a.voicedMs > 0 && a.ratedVoice == a.tts
 	var playing *utterance
+	var playingFromTail bool
 	var latest int64
 	start := -1
-	for _, heard := range a.heard {
-		if heard.turnID != turnID {
-			continue
-		}
-		if start < 0 || heard.message.Start < start {
-			start = heard.message.Start
-		}
-		if pulled := heard.pulledAt.Load(); pulled > latest {
-			playing, latest = heard, pulled
+	scan := func(utterances map[string]*utterance, tail bool) {
+		for _, heard := range utterances {
+			if heard.turnID != turnID {
+				continue
+			}
+			if start < 0 || heard.message.Start < start {
+				start = heard.message.Start
+			}
+			pulled := heard.pulledAt.Load()
+			if pulled > latest || (pulled > 0 && pulled == latest && (playing == nil || heard.message.End > playing.message.End)) {
+				playing, playingFromTail, latest = heard, tail, pulled
+			}
 		}
 	}
+	scan(a.heard, false)
+	scan(a.tailHeard, true)
 	hasTimings := playing != nil && len(playing.timings) > 0
 	if !rated && !hasTimings {
 		return "", false
@@ -439,6 +475,11 @@ func (a *Agent) replyHeardLocked(reply string, now time.Time) (string, bool) {
 	case start < 0:
 	case playing == nil:
 		end = start
+	case playingFromTail && playing.publishedUs.Load() > 0 && func() bool {
+		heardMs, _ := playing.heardBy(now)
+		return heardMs >= float64(playing.publishedUs.Load())/1000
+	}():
+		end = playing.message.End
 	case hasTimings:
 		heardMs, _ := playing.heardBy(now)
 		prefix := strings.TrimSpace(string(runes[:max(0, min(playing.message.Start, len(runes)))]))

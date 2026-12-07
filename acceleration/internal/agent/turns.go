@@ -119,6 +119,8 @@ type origin struct {
 	pipeline string
 	// scheduled says a scheduled task fired the caller turn, not somebody in the call.
 	scheduled bool
+	// participant is the ID of the participant whose turn this is, recorded by begin.
+	participant string
 }
 
 // openTurn is a turn that has not finished yet.
@@ -330,6 +332,30 @@ func (t *turnTracker) originOf(turnID string) origin {
 	return t.origins[turnID]
 }
 
+// participantOf returns the participant ID that owns turnID, following a tool or follow-up
+// turn back to its parent caller turn.
+func (t *turnTracker) participantOf(turnID string) string {
+	if t == nil || turnID == "" {
+		return ""
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if started, ok := t.origins[turnID]; ok {
+		if started.kind != kindCaller && started.parent != "" {
+			if parent := t.origins[started.parent].participant; parent != "" {
+				return parent
+			}
+		}
+		if started.participant != "" {
+			return started.participant
+		}
+	}
+	if current := t.open[turnID]; current != nil {
+		return current.participant.ID
+	}
+	return ""
+}
+
 // wentOut records when a turn's first audio was sent to the call, the earliest the call can
 // have heard any of it. It outlives the turn's measurement, as its origin does, since the
 // audio may play on after the turn has closed.
@@ -386,6 +412,14 @@ func (t *turnTracker) begin(turnID string, participant stt.Participant, readyAt,
 	}
 	current.marks = turnMarks{tracker: t, id: turnID, turn: current}
 	t.open[turnID] = current
+	if participant.ID != "" {
+		if started, known := t.origins[turnID]; known {
+			started.participant = participant.ID
+			t.origins[turnID] = started
+		} else {
+			t.remember(turnID, origin{participant: participant.ID})
+		}
+	}
 }
 
 // screened keeps the guardrail's check of a turn, to be reported with it.

@@ -10489,6 +10489,12 @@ namespace GetStream.VisionAgents.Models
         public long InputTokens { get; set; } = default!;
 
         /// <summary>
+        /// The name to show in place of provider and model, for a model that the router selects for its own checks: guardrails, the prompt injection screen and turn-taking. Absent for a model that the agent uses.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("label")]
+        public string? Label { get; set; } = default!;
+
+        /// <summary>
         /// What the model does: llm for a language model, sts for speech-to-speech, and so on.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("modality")]

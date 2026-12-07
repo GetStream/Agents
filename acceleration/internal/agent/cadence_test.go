@@ -1204,3 +1204,65 @@ func (s *CadenceSuite) TestRestatementDoesNotClearGlimpsedAt() {
 	_, _, active := s.cadence.Active()
 	s.True(active, "late restatement of utterance 1 must not clear glimpsedAt while caller speaks utterance 2")
 }
+
+func (s *CadenceSuite) TestNewUtteranceCarriesSamePrefixAndRepeatedDigits() {
+	alice := stt.Participant{ID: "alice"}
+
+	// Utterance 2 starts with the same word ("I") as utterance 1 ("I need to reschedule...").
+	// That prefix must carry rather than erasing utterance 1.
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 1, Text: "I need to reschedule my appointment"})
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 2, Text: "I"})
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 2, Text: "I'm free Thursday"})
+	first := s.ready()
+	s.Equal("I need to reschedule my appointment I'm free Thursday", first.Said())
+	s.Require().True(s.cadence.Resolve(first.ID, false))
+
+	// Utterance 4 repeats a leading digit ("4") from utterance 3 ("4 1").
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 3, Text: "4 1"})
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 4, Text: "4"})
+	second := s.ready()
+	s.Equal("4 1 4", second.Said())
+	s.Require().True(s.cadence.Resolve(second.ID, false))
+
+	// Consecutive finalized numbered utterances with the same digit ("5." then "5.") must both carry.
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 5, Text: "5."})
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 6, Text: "5."})
+	third := s.ready()
+	s.Equal("5. 5.", third.Said())
+	s.Require().True(s.cadence.Resolve(third.ID, false))
+
+	// Whole-word and finalized-utterance carry must preserve partial-word overlaps ("No."+"Nothing",
+	// "5."+"5 2", "5."+"50", "A."+"As in apple") rather than erasing the first utterance.
+	for i, tc := range []struct{ a, b, want string }{
+		{"No.", "Nothing else", "No. Nothing else"},
+		{"5.", "5 2", "5. 5 2"},
+		{"5.", "50", "5. 50"},
+		{"A.", "As in apple", "A. As in apple"},
+	} {
+		base := int64(10 + i*2)
+		s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: base, Text: tc.a})
+		s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: base + 1, Text: tc.b})
+		got := s.ready()
+		s.Equal(tc.want, got.Said())
+		s.Require().True(s.cadence.Resolve(got.ID, false))
+	}
+}
+
+func (s *CadenceSuite) TestQuietClearsPhantomGlimpsedAt() {
+	alice := stt.Participant{ID: "alice"}
+	s.cadence.Speaking(alice, 1)
+	_, _, active := s.cadence.Active()
+	s.Require().True(active)
+
+	// A newer numbered utterance's glimpse (even followed by an unnumbered audio-floor glimpse)
+	// must survive a late echo-only final for utterance 1.
+	s.cadence.Speaking(alice, 2)
+	s.cadence.Speaking(alice, 0)
+	s.cadence.Quiet(alice.ID, 1)
+	_, _, active = s.cadence.Active()
+	s.True(active, "Quiet for an older echo utterance must preserve a newer real glimpse")
+
+	s.cadence.Quiet(alice.ID, 2)
+	_, _, active = s.cadence.Active()
+	s.False(active, "Quiet must clear phantom glimpsedAt for the matching echo-only final transcript")
+}
