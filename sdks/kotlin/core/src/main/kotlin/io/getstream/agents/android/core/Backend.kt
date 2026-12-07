@@ -564,7 +564,7 @@ public class Backend(
 
     /**
      * Whether this device holds the app's key and nobody to act for yet, or acts for a guest it
-     * has a store for, which is how a guest is asked for: `Stream-Auth-Type: anonymous` and no
+     * has a store for, which is how a guest is asked for: the key alone, with no
      * token. A guest's own token is not sent, since renewing it is what the request is for once
      * it has expired, and the refresh secret is the proof.
      */
