@@ -5,6 +5,7 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	simulationpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/simulations/payload"
@@ -54,6 +55,24 @@ func (s *RepeatedKeysSuite) TestASessionSendingAMemoryKeyAgainInAnotherCaseIsRef
 	status, body := s.client.call(http.MethodPost, "/v1/agents/sessions", `{"memory":{"enabled":true,"ENABLED":false}}`)
 
 	s.refusedFor(status, body, `body.memory.ENABLED repeats the key \"enabled\"`)
+}
+
+// Huma reads every JSON media type, and a body with no media type, with the same format.
+func (s *RepeatedKeysSuite) TestABodyOfAnyJSONMediaTypeIsChecked() {
+	for _, contentType := range []string{"application/json; charset=utf-8", "application/merge-patch+json", ""} {
+		request, err := http.NewRequest(http.MethodPost, s.serverClient.base()+"/v1/agents/simulations",
+			strings.NewReader(s.simulationBody(`"name":"orders-a","NAME":"orders-b"`)))
+		s.Require().NoError(err)
+		request.Header = s.serverClient.header.Clone()
+		request.Header.Set("Content-Type", contentType)
+		response, err := s.server.Client().Do(request)
+		s.Require().NoError(err)
+		body, err := readAll(response)
+		s.Require().NoError(response.Body.Close())
+		s.Require().NoError(err)
+
+		s.refusedFor(response.StatusCode, body, `body.NAME repeats the key \"name\"`)
+	}
 }
 
 // A key of a tag is not a key of the simulation around it, and the keys of two sibling objects are not each other's.
