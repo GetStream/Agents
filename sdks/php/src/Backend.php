@@ -70,7 +70,7 @@ final readonly class Backend
      * @param string $token a token minted for `$userId` to hold, in place of the secret
      * @param string $userId the end user this is acting for, if it is acting for one
      * @param ?bool $authenticate whether the router sits behind Stream's authenticating proxy,
-     *     which wants the credential spelled `api_key` and `stream-auth-type: jwt`. On for the
+     *     which wants the key as `api_key` and a signed token. On for the
      *     hosted router, in any region; anywhere else `STREAM_ACCELERATION_AUTHENTICATE`
      * @param string $onBehalfOf the end user a server-side caller speaks for, keeping its own credential
      * @param ?string $region holds this to the hosted router in one region, such as us-east4;
@@ -81,8 +81,7 @@ final readonly class Backend
      *     against, such as `project:onboarding`: at most 10 together with the team, each 1 to 64
      *     characters of A-Z, a-z, 0-9, _ . : and -, and none starting `team:`
      *
-     * The team and the categories are signed into every token minted here, and sent in
-     * `X-Stream-Usage-Categories` to a router with no proxy in front of it. A token handed in
+     * The team and the categories are signed into every token minted here. A token handed in
      * carries whatever it was signed with, so neither can be passed beside one.
      */
     public function __construct(
