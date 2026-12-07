@@ -40,6 +40,9 @@ type Meter struct {
 	// OperationID names what the row is part of, such as the voice session whose seconds it
 	// bills. Empty names nothing.
 	OperationID string
+	// Purpose is what the work was for, stored with the row, such as a customer's own
+	// classification. Empty names nothing.
+	Purpose string
 	// Unmeasured keeps the row out of its provider's health, for work settled after the fact
 	// that times nothing the provider did (Stat.Unmeasured).
 	Unmeasured bool
@@ -201,7 +204,7 @@ func (m Meter) stat(started time.Time) Stat {
 		started = m.BilledAt
 	}
 	stat := Stat{Owner: m.Owner, UsageID: m.UsageID, StartedAt: started.UTC(), Free: m.Free, OperationID: m.OperationID,
-		Unmeasured: m.Unmeasured}
+		Purpose: m.Purpose, Unmeasured: m.Unmeasured}
 	for name, value := range m.Attributes {
 		stat.Attribute(name, value)
 	}

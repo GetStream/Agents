@@ -146,7 +146,21 @@ func (s *Server) getAgentLog(w http.ResponseWriter, r *http.Request) {
 		writeFailure(w, r, err)
 		return
 	}
-	logJSON(w, entry)
+	logJSON(w, publicLog(entry))
+}
+
+// publicLog is a log row as its app reads it. A request of the decision model is named by
+// checksLabel instead of its provider and model, which the router picks for its own checks;
+// the stored row keeps them for support, as a turn's guardrail check does.
+func publicLog(entry store.AgentLog) store.AgentLog {
+	label := checksLabelFor(store.RequestLogModality(entry))
+	if label == "" || entry.Details == nil {
+		return entry
+	}
+	delete(entry.Details, "provider")
+	delete(entry.Details, "model")
+	entry.Details["label"] = label
+	return entry
 }
 func (s *Server) streamAgentLogs(w http.ResponseWriter, r *http.Request) {
 	customer, f, ok := s.logFilter(w, r)
