@@ -247,7 +247,7 @@ func TestAPIKeyModeHS256(t *testing.T) {
 	require.Equal(t, KindAnonymous, p.Kind)
 	require.False(t, p.ServerSide)
 
-	// Kind validation: authenticated requires user_id; anonymous forbids user_id.
+	// Kind validation: authenticated requires user_id; anonymous may go by a name.
 	badAuthTok, err := SignTokenHS256("", secret, TokenClaims{Kind: KindAuthenticated, ExpiresAt: time.Now().Add(time.Hour)})
 	require.NoError(t, err)
 	badAuthReq := httptest.NewRequest(http.MethodGet, "/v1/agents/sessions?api_key="+keyID, nil)
@@ -257,14 +257,16 @@ func TestAPIKeyModeHS256(t *testing.T) {
 
 	anonWithUser, err := SignTokenHS256("", secret, TokenClaims{
 		Kind:      KindAnonymous,
-		UserID:    "should-not-be-here",
+		UserID:    "device-1",
 		ExpiresAt: time.Now().Add(time.Hour),
 	})
 	require.NoError(t, err)
 	anonWithUserReq := httptest.NewRequest(http.MethodGet, "/v1/agents/sessions?api_key="+keyID, nil)
 	anonWithUserReq.Header.Set("Authorization", "Bearer "+anonWithUser)
-	_, err = openAuth.Authenticate(context.Background(), anonWithUserReq)
-	require.ErrorIs(t, err, ErrUnauthenticated)
+	p, err = openAuth.Authenticate(context.Background(), anonWithUserReq)
+	require.NoError(t, err)
+	require.Equal(t, KindAnonymous, p.Kind)
+	require.Equal(t, "device-1", p.UserID)
 
 	// HS384 algorithm is rejected in api_key mode (strict HS256).
 	hs384Tok, err := jwt.NewWithClaims(jwt.SigningMethodHS384, jwt.MapClaims{

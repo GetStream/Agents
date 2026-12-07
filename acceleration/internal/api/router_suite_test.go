@@ -3115,14 +3115,15 @@ func (d testData) createGuest() *testClient {
 	return d.suite.signedIn(auth.KindGuest, id, guest)
 }
 
-// createAnonymous is an anonymous client holding an anonymous JWT (no user_id).
+// createAnonymous is an anonymous client going by a name of its own, as one device does.
 func (d testData) createAnonymous() *testClient {
-	return d.suite.signedIn(auth.KindAnonymous, "", anonymous)
+	return d.suite.signedIn(auth.KindAnonymous, d.suite.utils.uuid(), anonymous)
 }
 
-// claiming is an anonymous client (anonymous JWTs carry no user_id).
-func (d testData) claiming(_ string) *testClient {
-	return d.suite.signedIn(auth.KindAnonymous, "", anonymous)
+// claiming is an anonymous client going by the name given, which nothing checked. An empty name is
+// a device that names nobody.
+func (d testData) claiming(name string) *testClient {
+	return d.suite.signedIn(auth.KindAnonymous, name, anonymous)
 }
 
 // backendOfAnotherApp is the server of an app this test has nothing to do with, for
