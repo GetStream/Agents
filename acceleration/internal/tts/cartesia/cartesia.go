@@ -55,13 +55,18 @@ const defaultBaseURL = "wss://api.cartesia.ai"
 // numbering it, and sends the version as a query parameter.
 const apiVersion = "2026-08-14"
 
-// reconnectDelay is how long to wait before replacing a socket that has closed.
-//
-// Cartesia hangs up on a TTS connection it has not been asked to say anything on for five
-// minutes, and a caller who spends that long listening or thinking is ordinary. Ping frames
-// do not count: they keep their Line sockets open but not these, so the only way to still
-// have a voice afterwards is to open another one.
-const reconnectDelay = time.Second
+const (
+	// reconnectDelay is how long to wait before replacing a socket that has closed.
+	//
+	// Cartesia hangs up on a TTS connection it has not been asked to say anything on for five
+	// minutes, and a caller who spends that long listening or thinking is ordinary. Ping frames
+	// do not count: they keep their Line sockets open but not these, so the only way to still
+	// have a voice afterwards is to open another one.
+	reconnectDelay = time.Second
+	// maxCancelledIDs bounds recently interrupted context IDs remembered so late server
+	// errors replying to cancel frames on already-finished contexts are ignored cleanly.
+	maxCancelledIDs = 64
+)
 
 // supportedSampleRates are the rates the raw output format offers.
 var supportedSampleRates = []int{8_000, 16_000, 22_050, 24_000, 44_100, 48_000}
@@ -207,9 +212,11 @@ type TTS struct {
 	// started the voice. Set before the first dial.
 	ctx context.Context
 
-	mu     sync.Mutex
-	active map[string]*utterance
-	state  connState
+	mu             sync.Mutex
+	active         map[string]*utterance
+	cancelled      map[string]struct{}
+	cancelledOrder []string
+	state          connState
 }
 
 // New validates the options and returns an unstarted provider.
@@ -255,12 +262,13 @@ func New(options Options) (*TTS, error) {
 	}
 
 	return &TTS{
-		options: options,
-		keys:    keys,
-		logger:  logger.With("provider", ProviderName, "model", options.Model),
-		emitter: tts.NewEmitter(64),
-		active:  map[string]*utterance{},
-		done:    make(chan struct{}),
+		options:   options,
+		keys:      keys,
+		logger:    logger.With("provider", ProviderName, "model", options.Model),
+		emitter:   tts.NewEmitter(64),
+		active:    map[string]*utterance{},
+		cancelled: map[string]struct{}{},
+		done:      make(chan struct{}),
 	}, nil
 }
 
@@ -428,6 +436,7 @@ func (t *TTS) Interrupt() error {
 	for _, current := range t.active {
 		if current.state != utteranceInterrupted {
 			current.state = utteranceInterrupted
+			t.markCancelledLocked(current.tracker.ID)
 			interrupting = append(interrupting, current)
 		}
 	}
@@ -556,6 +565,7 @@ func (t *TTS) utteranceFor(request tts.Request) (*utterance, bool, error) {
 		}
 	}
 	current := &utterance{tracker: tts.NewSynthesis(request.ID), voice: speaker, state: utteranceActive}
+	t.clearCancelledLocked(current.tracker.ID)
 	t.active[current.tracker.ID] = current
 	return current, true, nil
 }
@@ -698,6 +708,12 @@ func (t *TTS) handleMessage(message serverMessage) {
 		t.complete(message.ContextID)
 
 	case typeError:
+		if message.ContextID != "" && t.isCancelled(message.ContextID) {
+			t.logger.Debug("ignoring server error for cancelled context",
+				"context_id", message.ContextID, "error", failureOf(message))
+			t.complete(message.ContextID)
+			return
+		}
 		t.emitter.Send(tts.Error{
 			Provider:    ProviderName,
 			Model:       t.options.Model,
@@ -822,6 +838,41 @@ func (t *TTS) lookup(id string) (*utterance, bool) {
 		return nil, false
 	}
 	return current, true
+}
+
+func (t *TTS) markCancelledLocked(id string) {
+	if id == "" {
+		return
+	}
+	if _, exists := t.cancelled[id]; exists {
+		return
+	}
+	if len(t.cancelledOrder) >= maxCancelledIDs {
+		delete(t.cancelled, t.cancelledOrder[0])
+		copy(t.cancelledOrder, t.cancelledOrder[1:])
+		t.cancelledOrder[len(t.cancelledOrder)-1] = id
+	} else {
+		t.cancelledOrder = append(t.cancelledOrder, id)
+	}
+	t.cancelled[id] = struct{}{}
+}
+
+func (t *TTS) clearCancelledLocked(id string) {
+	if _, exists := t.cancelled[id]; !exists {
+		return
+	}
+	delete(t.cancelled, id)
+	t.cancelledOrder = slices.DeleteFunc(t.cancelledOrder, func(existing string) bool { return existing == id })
+}
+
+func (t *TTS) isCancelled(id string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if current, ok := t.active[id]; ok && current.state != utteranceInterrupted {
+		return false
+	}
+	_, ok := t.cancelled[id]
+	return ok
 }
 
 // language picks the code to synthesise in, preferring the one on the request.

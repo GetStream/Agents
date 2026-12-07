@@ -1051,3 +1051,69 @@ func (s *CartesiaSuite) TestTimestampsFrameEmitsWordTimings() {
 		{Word: "world.", StartMs: 420, EndMs: 850},
 	}, got)
 }
+
+func (s *CartesiaSuite) TestServerErrorForCancelledContextIsIgnoredWhileFreshReuseStillReports() {
+	// If Cartesia already finished or expired a context before our Interrupt cancel frame
+	// arrives, it replies with an Invalid context ID error naming that context. It must not
+	// emit a spurious tts.Error, while reusing the ID for a new utterance still reports errors.
+	fake := newFakeCartesia()
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{})
+	defer provider.Close()
+	s.collect(provider, func(event tts.Event) bool { _, ok := event.(tts.Connected); return ok })
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "a long answer", Final: true}))
+	s.generations(conn, 1)
+	s.Require().NoError(provider.Interrupt())
+	// Read the cancel frame.
+	_, _, err := conn.ReadMessage()
+	s.Require().NoError(err)
+	s.collect(provider, func(event tts.Event) bool {
+		done, ok := event.(tts.SynthesisComplete)
+		return ok && done.SynthesisID == "u1"
+	})
+
+	// Late Invalid context ID error for the cancelled context must be ignored.
+	s.Require().NoError(conn.WriteJSON(map[string]any{
+		"type":       typeError,
+		"context_id": "u1",
+		"done":       true,
+		"title":      "Invalid context ID",
+		"message":    "The requested context ID does not exist or may have already been cancelled.",
+	}))
+
+	// A follow-up utterance completes cleanly with no Error event emitted ahead of it.
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u2", Text: "next reply", Final: true}))
+	s.generations(conn, 1)
+	s.Require().NoError(finish(conn, "u2"))
+	events := s.collect(provider, func(event tts.Event) bool {
+		done, ok := event.(tts.SynthesisComplete)
+		return ok && done.SynthesisID == "u2"
+	})
+	for _, ev := range events {
+		_, isErr := ev.(tts.Error)
+		s.False(isErr, "late error for cancelled context u1 must not emit tts.Error")
+	}
+
+	// Reusing "u1" for a brand-new utterance clears its cancelled mark so real errors report.
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "reused", Final: true}))
+	s.generations(conn, 1)
+	s.Require().NoError(conn.WriteJSON(map[string]any{
+		"type":       typeError,
+		"context_id": "u1",
+		"done":       true,
+		"title":      "Bad request",
+		"error_code": "invalid_request",
+	}))
+	reused := s.collect(provider, func(event tts.Event) bool {
+		done, ok := event.(tts.SynthesisComplete)
+		return ok && done.SynthesisID == "u1"
+	})
+	var sawReusedErr bool
+	for _, ev := range reused {
+		if typed, ok := ev.(tts.Error); ok && typed.SynthesisID == "u1" {
+			sawReusedErr = true
+		}
+	}
+	s.True(sawReusedErr, "errors on a freshly reopened context ID must still be reported")
+}
