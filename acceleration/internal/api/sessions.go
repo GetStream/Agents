@@ -162,8 +162,6 @@ func (s *Server) forkSession(ctx context.Context, request *forkSessionRequest) (
 	}
 	spec.CustomerID = customerID
 	spec.NameProject(body.ProjectId, KindFrom(ctx))
-	// A voice fork is keyed under the call it joins, which the request names.
-	ctx = s.threadConversation(ctx, customerID, &spec)
 	spec.Caller = CallerFrom(ctx)
 	// The parent's tools go to the fork only for the kind of caller that declared them, as
 	// they do for a conversation carried on (rowTools): a backend's tool on its end user's
@@ -1205,7 +1203,7 @@ func forkSpec(parent session.Found, request ForkSessionRequest, config, current 
 	// A thread channel's conversation is everyone's in the external thread (Spec.Shared). A
 	// fork would carry their words into a conversation one caller owns, outside the thread
 	// and the shared session's connector rule, so none is made, whoever asks: the backend
-	// carries on in the thread by opening it again by its agent id (threadConversation).
+	// carries on in the thread by opening it again by its agent id (session.Manager.resolveThreadChannel).
 	if thread {
 		return session.Spec{}, stack.Wrap(errors.New("a thread channel's conversation is not forked"))
 	}

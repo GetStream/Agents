@@ -245,7 +245,7 @@ type Session struct {
 	cardsFor string
 	// transcribedInto is the channel a call's transcript is written into: the conversation's,
 	// else the agent id's. Empty when it is written nowhere the call may write, a device's
-	// call under a thread channel's agent id (persistent.Barred). Set once, before the
+	// call under a thread channel's agent id (Manager.resolveThreadChannel). Set once, before the
 	// session can be reached.
 	transcribedInto string
 

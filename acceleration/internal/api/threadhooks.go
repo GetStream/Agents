@@ -13,8 +13,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/controller"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
@@ -202,7 +200,7 @@ func (s *Server) answerHosted(ctx context.Context, origin hookOrigin, cid, custo
 
 	// A session a caller opened on the channel through the API answers there; otherwise this
 	// router opens one for the turn. It is found by its conversation, not by its agent id,
-	// which any caller may name (threadConversation).
+	// which any caller may name (session.Manager.resolveThreadChannel).
 	found, running := s.sessions.ByConversationWhere(cid, origin.owns)
 	opened := false
 	var err error
@@ -537,10 +535,4 @@ func (s *Server) heldOnThread(ctx context.Context, found session.Found) (bool, e
 		return false, nil
 	}
 	return err == nil, err
-}
-
-// threadConversation is in package controller, so that a controller can call it. This method calls it with the
-// server's own store and logger, so the callers in this package do not pass those.
-func (s *Server) threadConversation(ctx context.Context, customerID string, spec *session.Spec) context.Context {
-	return controller.ThreadConversation(ctx, s.store, s.logger, reqctx.Identity{AppID: customerID, ServerSide: ServerSideFrom(ctx)}, spec)
 }

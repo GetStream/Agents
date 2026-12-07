@@ -20,6 +20,7 @@ import (
 	"github.com/uptrace/bun"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	persistent "github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation/chattest"
@@ -586,14 +587,19 @@ func (s *EpisodeReadingSuite) TestACallWithCardsIsNotMovedOntoASpeechToSpeechMod
 }
 
 // A call's card names the channel its transcript is written into. A device's call held under
-// a thread channel's agent id writes no transcript there (persistent.BarThread), so it has no
+// a thread channel's agent id writes no transcript there (Manager.resolveThreadChannel), so it has no
 // episode, rather than one naming a channel that holds none of it.
 func (s *EpisodeReadingSuite) TestACallsEpisodeNamesTheChannelItsTranscriptIsWrittenInto() {
 	thread := persistent.ThreadChannelPrefix + uuid.NewString()
 	cid := "agent:" + thread
+	_, err := s.store.ChannelThreads.Link(s.ctx, &store.ChannelThread{
+		ChannelID: thread, CustomerID: s.customerID, ConnectorID: "slack", ProviderUnitID: "T1",
+		ThreadKey: "C1:" + uuid.NewString(), ConnectionID: "connection-" + uuid.NewString(), ThreadParts: map[string]string{},
+	})
+	s.Require().NoError(err)
 
-	barred := s.callUnder(persistent.BarThread(s.ctx, cid), thread, "sip-+15550100100")
-	written := s.callUnder(s.ctx, thread, "sip-+15550100188")
+	barred := s.callUnder(auth.KindAuthenticated, thread, "sip-+15550100100")
+	written := s.callUnder(auth.KindServer, thread, "sip-+15550100188")
 
 	// The cards are written off the start: the barred call's would have been opened with the
 	// other's, which is waited for.
@@ -663,11 +669,12 @@ func (s *EpisodeReadingSuite) contactRows(number string) func() int {
 }
 
 // callUnder joins a call under agentID with the cards on, and returns the session's id.
-func (s *EpisodeReadingSuite) callUnder(ctx context.Context, agentID, caller string) string {
+func (s *EpisodeReadingSuite) callUnder(kind auth.Kind, agentID, caller string) string {
 	call := "call-" + uuid.NewString()
 	s.chat.PutCall("agent", call, caller)
-	created, err := s.manager.Create(ctx, Spec{
+	created, err := s.manager.Create(s.ctx, Spec{
 		CustomerID: s.customerID, ConfigID: s.configID, AgentName: "Athena", EpisodeCards: true, CallID: call, AgentID: agentID,
+		CallerKind: kind,
 		LLMTarget: "en-low-latency", STTTarget: "en-low-latency", TTSTarget: "en-low-latency", Instructions: "be brief",
 	})
 	s.Require().NoError(err)
