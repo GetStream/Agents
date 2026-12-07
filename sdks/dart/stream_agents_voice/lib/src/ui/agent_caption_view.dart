@@ -1,9 +1,8 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
-import 'package:stream_agents/src/rtc/rtc.dart';
-import 'package:stream_agents/src/state/state.dart';
-
-import 'agent_voice_theme.dart';
+import 'package:stream_agents/stream_agents.dart';
+import 'package:stream_agents_voice/src/rtc/rtc.dart';
+import 'package:stream_agents_voice/src/state/state.dart';
 
 /// Visual presentation style for [AgentCaptionView].
 enum AgentCaptionStyle {

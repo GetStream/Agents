@@ -2,6 +2,17 @@
 
 💥 Breaking
 
+- **WebRTC / Voice split into `stream_agents_voice`**: `stream_agents` no longer depends on
+  `stream_video_flutter` or `stream_webrtc_flutter`. `VoiceSession`, `VideoClients` (`useVideo`),
+  `AIVoiceController`, `session.voice` (via `AISessionVoice`), `AgentVoiceView`,
+  `AgentVoiceIndicator`, `AgentVoiceControls`, `AgentVoiceBuilder`, `AIVoiceSnapshot`,
+  `AgentCameraPreview`, `AgentCaptionView`, and `AgentVoiceApprovalBanner` (replacing
+  `AgentApprovalBanner.voice`) now live in `package:stream_agents_voice/stream_agents_voice.dart`,
+  which re-exports `stream_agents`. Text-only apps keep depending on `stream_agents` with zero
+  WebRTC native binaries; voice apps switch their dependency and import to `stream_agents_voice`.
+- `AISessionController.preview` no longer accepts a `voice:` parameter; pass
+  `AIVoiceController.preview(...)` directly to `AgentVoiceView(voice: ...)` or access
+  `previewSession.voice` from `stream_agents_voice`.
 - `VoiceState` and `VoiceSession.state` are removed: `VoiceSession` has `call`, `isMuted`,
   `isCameraEnabled` and `failure`, each a `LiveValue` of its own. `voice.call` was the call and
   is now a `LiveValue`: read `voice.call.value`, and `voice.call.value != null` for `isJoined`.

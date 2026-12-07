@@ -190,68 +190,44 @@ void main() {
       },
     );
 
-    test(
-      'tracks pendingApprovals, socket drop reconnecting state, and chat-to-voice handoff',
-      () async {
-        final tool = AgentTool(
-          name: 'send_email',
-          description: 'Send an email',
-          approval: const ToolApproval(title: 'Send email?'),
-          run: (_) async => 'sent',
-        );
-        final controller = AISessionController(
-          agents: agents,
-          options: SessionOptions(tools: [tool]),
-        );
-        await controller.open();
+    test('tracks pendingApprovals and socket drop reconnecting state', () async {
+      final tool = AgentTool(
+        name: 'send_email',
+        description: 'Send an email',
+        approval: const ToolApproval(title: 'Send email?'),
+        run: (_) async => 'sent',
+      );
+      final controller = AISessionController(
+        agents: agents,
+        options: SessionOptions(tools: [tool]),
+      );
+      await controller.open();
 
-        // Tool approval arrives on socket.
-        router.latestSocket.send({
-          'type': 'tool_call',
-          'id': 'call-1',
-          'name': 'send_email',
-          'arguments': '{}',
-          'run': true,
-        });
-        await waitUntil(() => controller.pendingApprovals.value.length == 1);
-        expect(controller.pendingApprovals.value.single.id, 'call-1');
+      // Tool approval arrives on socket.
+      router.latestSocket.send({
+        'type': 'tool_call',
+        'id': 'call-1',
+        'name': 'send_email',
+        'arguments': '{}',
+        'run': true,
+      });
+      await waitUntil(() => controller.pendingApprovals.value.length == 1);
+      expect(controller.pendingApprovals.value.single.id, 'call-1');
 
-        // Dropping the socket while router refuses reconnect temporarily enters reconnecting state.
-        router.socketGate = Completer<void>();
-        await router.latestSocket.drop();
-        await waitUntil(() => !controller.isConnected.value);
-        expect(controller.isReconnecting.value, isTrue);
+      // Dropping the socket while router refuses reconnect temporarily enters reconnecting state.
+      router.socketGate = Completer<void>();
+      await router.latestSocket.drop();
+      await waitUntil(() => !controller.isConnected.value);
+      expect(controller.isReconnecting.value, isTrue);
 
-        // Reconnecting clears isReconnecting.
-        router.socketGate!.complete();
-        await waitUntil(() => controller.isConnected.value);
-        expect(controller.isReconnecting.value, isFalse);
-        router.socketGate = null;
+      // Reconnecting clears isReconnecting.
+      router.socketGate!.complete();
+      await waitUntil(() => controller.isConnected.value);
+      expect(controller.isReconnecting.value, isFalse);
+      router.socketGate = null;
 
-        await controller.close();
-        controller.dispose();
-
-        // Voice property hands off from chat to voice and leaves chat open on voice.leave.
-        final handoff = AISessionController(agents: agents, lazy: true);
-
-        // Starting voice opens the lazy chat session, marks it used, and calls startVoice.
-        await handoff.voice.start();
-
-        expect(handoff.session, isNotNull);
-        expect(handoff.activeSessionId.value, 's2');
-        expect(router.voiceStartedIds, ['s2']);
-        expect(handoff.isConnected.value, isTrue);
-
-        // Leaving voice calls stopVoice while keeping the chat session open and connected.
-        await handoff.voice.leave();
-        expect(router.voiceStoppedIds, ['s2']);
-        expect(handoff.isConnected.value, isTrue);
-
-        await handoff.close();
-        handoff.dispose();
-        // Used via voice, so never deleted as empty chat.
-        expect(router.deletedIds, isEmpty);
-      },
-    );
+      await controller.close();
+      controller.dispose();
+    });
   });
 }

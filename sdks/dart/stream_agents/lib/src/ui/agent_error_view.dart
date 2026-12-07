@@ -1,11 +1,13 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:meta/meta.dart';
 import 'package:stream_agents/src/state/state.dart';
 import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
 
 import '_stream_theme_scope.dart';
 
-/// Shared compact inline status/error banner used by [AgentChatView] and [AgentVoiceView].
+/// Shared compact inline status/error banner used by `AgentChatView` and `AgentVoiceView`.
+@internal
 class AgentStatusBanner extends StatelessWidget {
   /// Creates an [AgentStatusBanner].
   const AgentStatusBanner({

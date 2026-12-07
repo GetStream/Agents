@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:stream_agents/src/rtc/connect_options.dart';
+import 'package:stream_agents_voice/src/rtc/connect_options.dart';
 import 'package:stream_video_flutter/stream_video_flutter.dart' as video;
 
 void main() {

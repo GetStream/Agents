@@ -2,11 +2,11 @@ import 'dart:async';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
-import 'package:stream_agents/src/state/state.dart';
+import 'package:stream_agents/stream_agents.dart';
+import 'package:stream_agents_voice/src/state/state.dart';
 import 'package:stream_video_flutter/stream_video_flutter.dart' as video;
 
-import 'agent_builders.dart';
-import 'agent_voice_theme.dart';
+import 'agent_voice_builder.dart';
 
 /// Displays the local camera preview for an active [AIVoiceController] call.
 ///

@@ -1,22 +1,20 @@
-import 'dart:async';
-
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:stream_agents_core/stream_agents_core.dart';
-import 'package:stream_agents/src/state/state.dart';
 import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
 
 import '_stream_theme_scope.dart';
 
 /// Displays an interactive tool-approval banner backed by [AIToolApprovalCard].
 ///
-/// Can be driven in three ways:
+/// Can be driven in two ways:
 ///
 /// * Directly with a [ToolApprovalRequest] via [AgentApprovalBanner.new].
-/// * Bound to an [AIVoiceController] via [AgentApprovalBanner.voice], automatically observing
-///   [AIVoiceController.pendingApproval] and [AIVoiceController.approvalState].
 /// * Directly with an [AIToolApproval] payload via [AgentApprovalBanner.fromApproval] (useful for
 ///   custom approval flows or static widget previews).
+///
+/// For voice calls managed by `AIVoiceController`, use `AgentVoiceApprovalBanner` from
+/// `package:stream_agents_voice/stream_agents_voice.dart`.
 ///
 /// Renders [SizedBox.shrink] whenever there is no active request or approval.
 class AgentApprovalBanner extends StatelessWidget {
@@ -28,24 +26,10 @@ class AgentApprovalBanner extends StatelessWidget {
     this.onApprove,
     this.onDecline,
     this.theme,
-  }) : voice = null,
-       approval = null,
+  }) : approval = null,
        toolName = null,
        _onApproveApproval = null,
        _onDeclineApproval = null;
-
-  /// Creates an [AgentApprovalBanner] that observes [voice]'s [AIVoiceController.pendingApproval]
-  /// and [AIVoiceController.approvalState] and submits answers through [AIVoiceController.approve]
-  /// and [AIVoiceController.decline].
-  const AgentApprovalBanner.voice({super.key, required AIVoiceController this.voice, this.theme})
-    : request = null,
-      state = const AIToolApprovalIdle(),
-      onApprove = null,
-      onDecline = null,
-      approval = null,
-      toolName = null,
-      _onApproveApproval = null,
-      _onDeclineApproval = null;
 
   /// Creates an [AgentApprovalBanner] directly from an [AIToolApproval] model.
   const AgentApprovalBanner.fromApproval({
@@ -56,15 +40,11 @@ class AgentApprovalBanner extends StatelessWidget {
     VoidCallback? onApprove,
     VoidCallback? onDecline,
     this.theme,
-  }) : voice = null,
-       request = null,
+  }) : request = null,
        onApprove = null,
        onDecline = null,
        _onApproveApproval = onApprove,
        _onDeclineApproval = onDecline;
-
-  /// The voice controller observed when constructed via [AgentApprovalBanner.voice].
-  final AIVoiceController? voice;
 
   /// The approval model shown when constructed via [AgentApprovalBanner.fromApproval].
   final AIToolApproval? approval;
@@ -143,19 +123,6 @@ class AgentApprovalBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final boundVoice = voice;
-    if (boundVoice != null) {
-      return ListenableBuilder(
-        listenable: boundVoice,
-        builder: (context, _) => _buildFromRequest(
-          activeRequest: boundVoice.pendingApproval.value,
-          activeState: boundVoice.approvalState.value,
-          approve: (req) => unawaited(boundVoice.approve(req)),
-          decline: (req) => unawaited(boundVoice.decline(req)),
-        ),
-      );
-    }
-
     if (approval case final directApproval?) {
       return _buildCard(
         approvalData: directApproval,

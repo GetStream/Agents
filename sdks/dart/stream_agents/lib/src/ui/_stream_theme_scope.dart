@@ -1,5 +1,6 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:meta/meta.dart';
 import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
 
 import 'stream_agents_theme.dart';
@@ -9,6 +10,7 @@ import 'stream_agents_theme.dart';
 /// If an ancestor [Theme] already carries a [StreamTheme], [child] is returned directly.
 /// Otherwise, a default [StreamTheme] matching the ambient brightness is attached alongside any
 /// existing theme extensions so drop-in Stream AI widgets work inside a plain [MaterialApp].
+@internal
 class EnsureStreamTheme extends StatelessWidget {
   /// Creates an [EnsureStreamTheme] wrapper around [child].
   const EnsureStreamTheme({super.key, required Widget this.child}) : builder = null;

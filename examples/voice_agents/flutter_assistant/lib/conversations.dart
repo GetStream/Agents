@@ -3,7 +3,7 @@ import 'dart:async';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
-import 'package:stream_agents/stream_agents.dart';
+import 'package:stream_agents_voice/stream_agents_voice.dart';
 import 'package:stream_core_flutter/core.dart';
 
 /// Day-sectioning helpers for grouping conversations returned by [AIConversationListController].

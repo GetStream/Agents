@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:stream_agents/src/rtc/call_phase.dart';
+import 'package:stream_agents_voice/src/rtc/call_phase.dart';
 
 void main() {
   group('CallPhase', () {

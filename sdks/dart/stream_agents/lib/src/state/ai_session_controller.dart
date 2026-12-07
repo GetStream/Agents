@@ -9,11 +9,12 @@ import 'package:stream_agents/src/chat/chat.dart';
 import 'package:stream_agents_core/stream_agents_core.dart';
 import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
 
-import 'ai_voice_controller.dart';
 import 'offline_error.dart';
 import 'tool_call_state.dart';
 
-/// Unified Flutter state holder for a Stream Agents conversation (chat + voice handoff).
+typedef _LifecycleHook = ({Future<void> Function()? onBeforeClose, VoidCallback? onDispose});
+
+/// Unified Flutter state holder for a Stream Agents conversation.
 ///
 /// Creates [conversation] and [composer] synchronously so widgets can render on frame 1 without
 /// awaiting a `Future<AIConversation>`, then transparently opens and binds the underlying
@@ -22,8 +23,9 @@ import 'tool_call_state.dart';
 /// * **Eager** (`lazy: false`, `sessionId: null`): opens immediately on construction (unless
 ///   `autoOpen: false`).
 /// * **Lazy** (`lazy: true`, `sessionId: null`): waits until the user starts drafting in
-///   [composer], sends a message, triggers a UI action, or starts [voice]; deletes an unused
-///   session on [close]/[dispose] so empty chats never pollute history.
+///   [composer], sends a message, triggers a UI action, or starts voice (`session.voice` from
+///   `stream_agents_voice`); deletes an unused session on [close]/[dispose] so empty chats never
+///   pollute history.
 /// * **Progressive attach** (`sessionId != null`): attaches with `start: false`, opens the Stream
 ///   Chat channel transport immediately so history renders right away, and connects the session
 ///   socket in parallel.
@@ -44,7 +46,6 @@ final class AISessionController extends ChangeNotifier {
     this._uiHost,
     this._onSessionStarted,
   }) : _ownsComposer = composer == null,
-       _ownsVoice = true,
        _isPreview = false,
        _composer = composer ?? ChatComposerController() {
     final shouldAutoOpen = autoOpen ?? (!_lazy || _sessionId != null);
@@ -66,8 +67,6 @@ final class AISessionController extends ChangeNotifier {
       _composer.addListener(_onComposerChanged);
     }
 
-    voice = AIVoiceController.attached(openSession: _openForVoice, ownsSession: false);
-
     if (shouldAutoOpen) {
       unawaited(open().then<void>((_) {}, onError: (Object _) {}));
     }
@@ -88,7 +87,6 @@ final class AISessionController extends ChangeNotifier {
     AgentsException? error,
     List<AgentToolCallUIState> activeToolCalls = const [],
     List<ToolApprovalRequest> pendingApprovals = const [],
-    AIVoiceController? voice,
     ChatComposerController? composer,
     this._uiHost,
     AIConversationActions actions = AIConversationActions.rate,
@@ -102,7 +100,6 @@ final class AISessionController extends ChangeNotifier {
        _onRate = null,
        _onSessionStarted = null,
        _ownsComposer = composer == null,
-       _ownsVoice = voice == null,
        _isPreview = true,
        _composer = composer ?? ChatComposerController() {
     _previewConnected = isConnected;
@@ -135,8 +132,6 @@ final class AISessionController extends ChangeNotifier {
       replyTimeout: null,
     );
     _conversation.addListener(_onConversationChanged);
-
-    this.voice = voice ?? AIVoiceController.preview();
   }
 
   final StreamAgents? _agents;
@@ -150,7 +145,6 @@ final class AISessionController extends ChangeNotifier {
   final AIUIHost? _uiHost;
   final ValueChanged<String>? _onSessionStarted;
   final bool _ownsComposer;
-  final bool _ownsVoice;
   final bool _isPreview;
   final ChatComposerController _composer;
 
@@ -159,8 +153,7 @@ final class AISessionController extends ChangeNotifier {
   late final _PreviewAgentTransport? _previewTransport;
   late final AIConversation<AgentMessage> _conversation;
 
-  /// First-class voice controller attached to this session for seamless chat-to-voice handoff.
-  late final AIVoiceController voice;
+  final _lifecycleHooks = <_LifecycleHook>[];
 
   late final ValueNotifier<String?> _activeSessionId;
   late final ValueNotifier<bool> _isOpening;
@@ -358,13 +351,6 @@ final class AISessionController extends ChangeNotifier {
   /// Closes the transport and underlying session, deleting an unused lazy session if one was
   /// pre-opened.
   Future<void> close() => _closing ??= _doClose();
-
-  Future<AgentSession> _openForVoice() async {
-    final session = await open();
-    _checkNotClosed();
-    _markUsed(session.id);
-    return session;
-  }
 
   Future<AgentSession> _doOpen() async {
     _openError = null;
@@ -724,7 +710,7 @@ final class AISessionController extends ChangeNotifier {
     });
   }
 
-  Future<void> _doClose() async {
+  Future<void> _doClose({List<_LifecycleHook> extraHooks = const []}) async {
     _closed = true;
     _completePendingSendWaiter();
     if (_isPreview) {
@@ -734,9 +720,12 @@ final class AISessionController extends ChangeNotifier {
       _syncDerivedState(forceNotify: true);
     }
 
-    if (!_disposed &&
-        (voice.isJoined.value || voice.isStarting.value || voice.voiceSession != null)) {
-      await voice.leave().then<void>((_) {}, onError: (Object _) {});
+    final hooks = <_LifecycleHook>[...extraHooks, ..._lifecycleHooks];
+    for (final hook in hooks) {
+      final beforeClose = hook.onBeforeClose;
+      if (beforeClose != null) {
+        await beforeClose().then<void>((_) {}, onError: (Object _) {});
+      }
     }
 
     AgentSession? session;
@@ -809,8 +798,10 @@ final class AISessionController extends ChangeNotifier {
       _composer.dispose();
     }
     _approver?.dispose();
-    if (_ownsVoice) {
-      voice.dispose();
+    final hooks = List<_LifecycleHook>.of(_lifecycleHooks);
+    _lifecycleHooks.clear();
+    for (final hook in hooks) {
+      hook.onDispose?.call();
     }
     _activeSessionId.dispose();
     _isOpening.dispose();
@@ -822,9 +813,39 @@ final class AISessionController extends ChangeNotifier {
     _activeToolCalls.dispose();
     _toolCallStartTimes.dispose();
     if (!_closed) {
-      unawaited(close());
+      unawaited(_closing ??= _doClose(extraHooks: hooks));
     }
     super.dispose();
+  }
+}
+
+/// Internal lifecycle and preview hooks for sibling packages such as `stream_agents_voice`.
+@internal
+extension AISessionControllerInternal on AISessionController {
+  /// Whether this session controller was created via [AISessionController.preview].
+  bool get isPreview => _isPreview;
+
+  /// Whether [AISessionController.dispose] has already been called.
+  bool get isDisposed => _disposed;
+
+  /// Opens the session, verifies it has not been closed, and marks a lazy session as used.
+  Future<AgentSession> openAndMarkUsed() async {
+    final session = await open();
+    _checkNotClosed();
+    _markUsed(session.id);
+    return session;
+  }
+
+  /// Registers optional [onBeforeClose] and [onDispose] hooks on this session controller.
+  ///
+  /// Returns an idempotent callback that unregisters the hooks.
+  VoidCallback attachLifecycleHooks({
+    Future<void> Function()? onBeforeClose,
+    VoidCallback? onDispose,
+  }) {
+    final hook = (onBeforeClose: onBeforeClose, onDispose: onDispose);
+    _lifecycleHooks.add(hook);
+    return () => _lifecycleHooks.remove(hook);
   }
 }
 

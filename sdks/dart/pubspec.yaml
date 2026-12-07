@@ -7,3 +7,4 @@ environment:
 workspace:
   - stream_agents_core
   - stream_agents
+  - stream_agents_voice

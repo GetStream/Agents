@@ -1,5 +1,6 @@
-// Chat and voice with a Stream agent. Pass --dart-define=STREAM_API_KEY=<key>
-// and --dart-define=STREAM_TOKEN=<token> (or fetch the token from your backend).
+// Text chat with a Stream agent (zero WebRTC dependencies). Pass
+// --dart-define=STREAM_API_KEY=<key> and --dart-define=STREAM_TOKEN=<token>
+// (or fetch the token from your backend).
 import 'dart:async';
 
 // ignore: deprecated_member_use
@@ -33,21 +34,6 @@ class _ExampleState extends State<Example> {
   );
   late final _session = AISessionController(agents: _agents);
 
-  void _openVoice() {
-    unawaited(_session.voice.start());
-    unawaited(
-      Navigator.of(context)
-          .push<void>(
-            MaterialPageRoute(
-              builder: (route) => Scaffold(
-                body: AgentVoiceView(voice: _session.voice, onClose: () => Navigator.pop(route)),
-              ),
-            ),
-          )
-          .whenComplete(_session.voice.leave),
-    );
-  }
-
   @override
   void dispose() {
     unawaited(_session.close().whenComplete(_agents.dispose));
@@ -58,10 +44,6 @@ class _ExampleState extends State<Example> {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('Stream Agents')),
-    body: AgentChatView(
-      controller: _session,
-      starters: const ['Where is order A-1042?'],
-      onVoicePressed: _openVoice,
-    ),
+    body: AgentChatView(controller: _session, starters: const ['Where is order A-1042?']),
   );
 }

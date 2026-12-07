@@ -3,7 +3,7 @@ import 'dart:async';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
-import 'package:stream_agents/stream_agents.dart';
+import 'package:stream_agents_voice/stream_agents_voice.dart';
 import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
 import 'package:stream_chat_flutter_ai_a2ui/stream_chat_flutter_ai_a2ui.dart';
 import 'package:stream_chat_flutter_ai_openui/stream_chat_flutter_ai_openui.dart';
@@ -306,7 +306,7 @@ class _VoiceScreenState extends State<VoiceScreen> with WidgetsBindingObserver {
                 if (snapshot.pendingApproval != null)
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 16),
-                    child: AgentApprovalBanner.voice(voice: _voice),
+                    child: AgentVoiceApprovalBanner(voice: _voice),
                   ),
                 if (failure != null)
                   Padding(

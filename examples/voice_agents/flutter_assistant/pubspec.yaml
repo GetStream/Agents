@@ -42,10 +42,12 @@ dependencies:
   stream_chat: 10.4.0
   stream_video_flutter: 1.6.0
   # The SDK as it is in this checkout.
-  stream_agents:
-    path: ../../../sdks/dart/stream_agents
+  stream_agents_voice:
+    path: ../../../sdks/dart/stream_agents_voice
 
 dependency_overrides:
+  stream_agents:
+    path: ../../../sdks/dart/stream_agents
   stream_agents_core:
     path: ../../../sdks/dart/stream_agents_core
 

@@ -1,6 +1,6 @@
 # Stream Agents Dart & Flutter SDK
 
-A two-package Dart pub workspace for connecting Dart and Flutter applications to
+A three-package Dart pub workspace for connecting Dart and Flutter applications to
 [Stream Agents](https://github.com/GetStream/Agents).
 
 ## Packages
@@ -8,26 +8,34 @@ A two-package Dart pub workspace for connecting Dart and Flutter applications to
 | Package | Runtime | Dependencies | Purpose |
 | --- | --- | --- | --- |
 | [`stream_agents_core`](stream_agents_core) | Pure Dart (CLI, server, web, isolates, tests) | `http`, `web_socket`, `meta` | Generated client wrapper, resumable session WebSocket, `Conversation` / `LiveValue` state, client tools, guests, sessions, and search router. Zero Flutter or connectivity imports (enforced by `test/pure_dart_test.dart`). |
-| [`stream_agents`](stream_agents) | Flutter (iOS, Android, web, desktop) | `stream_agents_core`, `stream_chat`, `stream_chat_flutter_ai`, `stream_video_flutter`, `connectivity_plus`, `image` | Re-exports `stream_agents_core` and adds Flutter lifecycle/connectivity signals, Stream Chat sync, Stream Video voice calls, `ChangeNotifier`/`ValueListenable` state controllers, and drop-in/headless UI widgets. |
+| [`stream_agents`](stream_agents) | Flutter text/chat (iOS, Android, web, desktop) | `stream_agents_core`, `stream_chat`, `stream_chat_flutter_ai`, `connectivity_plus`, `image` | Re-exports `stream_agents_core` and adds Flutter lifecycle/connectivity signals, Stream Chat sync, chat/history state controllers, and drop-in/headless chat UI widgets. **Zero WebRTC / Stream Video dependencies** (enforced by `test/area_boundaries_test.dart`). |
+| [`stream_agents_voice`](stream_agents_voice) | Flutter voice & camera (iOS, Android, web, desktop) | `stream_agents`, `stream_agents_core`, `stream_video_flutter`, `stream_chat_flutter_ai`, `image` | Re-exports `stream_agents` and adds Stream Video WebRTC calls (`VoiceSession`), `AIVoiceController`, `session.voice` handoff, camera vision, captions, and drop-in/headless voice UI widgets. |
 
-Inside `stream_agents`, five internal areas are strictly separated under `lib/src/<area>/` and
-checked by [`test/area_boundaries_test.dart`](stream_agents/test/area_boundaries_test.dart):
+Inside `stream_agents` and `stream_agents_voice`, internal areas are strictly separated under
+`lib/src/<area>/` and checked by `test/area_boundaries_test.dart`:
 
-| Area | Role |
+| Package & Area | Role |
 | --- | --- |
-| `chat` | Stream Chat channel sync (`session.chat()`), `AgentTransport`, `AgentMessage`, `LiveReasoning`, `LiveUI`, and `aiConversation` |
-| `flutter` | Flutter app-lifecycle + connectivity reconnection (`StreamAgentsFlutter.ensureInitialized()`) and `FileGuestStore` |
-| `rtc` | Stream Video call lifecycle (`VoiceSession`), camera capture, smoothed speaker detection, `VoicePresence`, and paced `VoiceCaptionTracker` |
-| `state` | Unified Flutter state holders (`AISessionController`, `AIVoiceController`, `AIConversationListController`) and `LiveValueBuilder` / `.toValueListenable()` |
-| `ui` | Drop-in screens (`AgentChatView`, `AgentVoiceView`), headless builders (`AgentSessionBuilder`, `AgentVoiceBuilder`), building blocks (`AgentCameraPreview`, `AgentCaptionView`, `AgentApprovalBanner`), and `AgentVoiceTheme` |
+| `stream_agents` / `chat` | Stream Chat channel sync (`session.chat()`), `AgentTransport`, `AgentMessage`, `LiveReasoning`, `LiveUI`, and `aiConversation` |
+| `stream_agents` / `flutter` | Flutter app-lifecycle + connectivity reconnection (`StreamAgentsFlutter.ensureInitialized()`) and `FileGuestStore` |
+| `stream_agents` / `state` | Unified Flutter state holders (`AISessionController`, `AIConversationListController`) and `LiveValueBuilder` / `.toValueListenable()` |
+| `stream_agents` / `ui` | Drop-in chat screen (`AgentChatView`), headless builder (`AgentSessionBuilder`), building blocks (`AgentApprovalBanner`, `AgentToolCallsPanel`, `AgentStarterGrid`, `AgentErrorView`), and `StreamAgentsTheme` / `AgentVoiceTheme` |
+| `stream_agents_voice` / `rtc` | Stream Video call lifecycle (`VoiceSession`), camera capture, smoothed speaker detection, `VoicePresence`, and paced `VoiceCaptionTracker` |
+| `stream_agents_voice` / `state` | Unified voice state holder (`AIVoiceController`) and `session.voice` (`AISessionVoice`) handoff |
+| `stream_agents_voice` / `ui` | Drop-in voice screen (`AgentVoiceView`), headless builder (`AgentVoiceBuilder`), and building blocks (`AgentVoiceIndicator`, `AgentVoiceControls`, `AgentCameraPreview`, `AgentCaptionView`, `AgentVoiceApprovalBanner`) |
 
 ## Getting Started
 
-- **Flutter apps (chat + voice UI in ~15 lines):** see [`stream_agents/README.md`](stream_agents/README.md).
+- **Flutter apps (chat + voice UI in ~15 lines):** see [`stream_agents_voice/README.md`](stream_agents_voice/README.md).
+- **Flutter text-only apps (zero WebRTC binaries):** see [`stream_agents/README.md`](stream_agents/README.md).
 - **Pure-Dart apps (CLI, server, headless):** see [`stream_agents_core/README.md`](stream_agents_core/README.md).
 
 ```yaml
-# Flutter apps
+# Flutter apps with voice + chat (re-exports stream_agents)
+dependencies:
+  stream_agents_voice: ^0.8.0
+
+# Flutter text-only apps (zero WebRTC / Stream Video)
 dependencies:
   stream_agents: ^0.8.0
 
@@ -40,7 +48,7 @@ dependencies:
 
 ```dart
 import 'package:flutter/material.dart';
-import 'package:stream_agents/stream_agents.dart';
+import 'package:stream_agents_voice/stream_agents_voice.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -119,8 +127,11 @@ flutter pub get
 # Pure-Dart core: static analysis, OpenAPI codegen freshness check, and unit tests
 (cd stream_agents_core && dart analyze && dart run tool/generate.dart --check && dart test)
 
-# Flutter package: static analysis and full widget/unit/boundary tests
+# Flutter text/chat package (zero WebRTC): static analysis and full widget/unit/boundary tests
 (cd stream_agents && flutter analyze && flutter test)
+
+# Flutter voice package (Stream Video / WebRTC): static analysis and full widget/unit/boundary tests
+(cd stream_agents_voice && flutter analyze && flutter test)
 ```
 
 ### Regenerating the OpenAPI Client

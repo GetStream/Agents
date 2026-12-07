@@ -3,12 +3,12 @@ import 'dart:io';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:stream_agents/src/state/state.dart';
-import 'package:stream_agents/src/ui/ui.dart';
 import 'package:stream_agents_core/stream_agents_core.dart';
+import 'package:stream_agents_voice/src/state/state.dart';
+import 'package:stream_agents_voice/src/ui/ui.dart';
 import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
 
-import 'support/fake_router.dart';
+import '../support/fake_router.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -96,12 +96,12 @@ void main() {
     testWidgets('supports slot overrides for visualizer, caption, controls, camera, and error', (
       tester,
     ) async {
-      late UiTestRouter router;
+      late VoiceTestRouter router;
       late StreamAgents agents;
       late AIVoiceController voice;
 
       await tester.runAsync(() async {
-        router = await UiTestRouter.start()
+        router = await VoiceTestRouter.start()
           ..failCreate = true;
         agents = StreamAgents(url: router.url, customerId: 'acme')
           ..setUser(const StreamUser(id: 'ada'), token: () async => 'token');
@@ -245,5 +245,110 @@ void main() {
       autoVoice.dispose();
       idleVoice.dispose();
     });
+
+    testWidgets(
+      'AgentVoiceApprovalBanner observes AIVoiceController approvals and submits approve/decline',
+      (tester) async {
+        late VoiceTestRouter router;
+        late StreamAgents agents;
+        late AgentSession session;
+        late AIVoiceController voice;
+
+        await tester.runAsync(() async {
+          router = await VoiceTestRouter.start();
+          agents = StreamAgents(url: router.url, customerId: 'acme')
+            ..setUser(const StreamUser(id: 'ada'), token: () async => 'token');
+          final tool = AgentTool(
+            name: 'book_flight',
+            description: 'Book a flight',
+            approval: const ToolApproval(
+              title: 'Book flight to Ohrid?',
+              allowTitle: 'Book now',
+              declineTitle: 'Cancel',
+            ),
+            run: (_) async => 'booked',
+          );
+          session = await agents.chat(SessionOptions(tools: [tool]));
+          // ignore: invalid_use_of_internal_member
+          voice = AIVoiceController.attached(openSession: () async => session);
+          await voice.start();
+        });
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(body: AgentVoiceApprovalBanner(voice: voice)),
+          ),
+        );
+        expect(find.byType(AIToolApprovalCard), findsNothing);
+
+        // Trigger a tool approval over the session socket.
+        await tester.runAsync(() async {
+          router.latestSocket.send({
+            'type': 'tool_call',
+            'id': 'call-voice-1',
+            'name': 'book_flight',
+            'arguments': '{}',
+            'run': true,
+          });
+          await waitUntil(() => voice.pendingApproval.value?.id == 'call-voice-1');
+        });
+        await tester.pump();
+
+        expect(find.text('Book flight to Ohrid?'), findsOneWidget);
+        expect(find.text('Book now'), findsOneWidget);
+        expect(find.text('Cancel'), findsOneWidget);
+
+        // Tap approve and verify tool_approval command is sent.
+        await tester.tap(find.text('Book now'));
+        await tester.pump();
+        await pumpUntil(
+          tester,
+          () => router.commands.any(
+            (c) =>
+                c['type'] == 'tool_approval' &&
+                c['tool_call_id'] == 'call-voice-1' &&
+                c['allowed'] == true,
+          ),
+        );
+        await tester.pump();
+        expect(find.byType(AIToolApprovalCard), findsNothing);
+
+        // Trigger a second approval and tap decline.
+        await tester.runAsync(() async {
+          router.latestSocket.send({
+            'type': 'tool_call',
+            'id': 'call-voice-2',
+            'name': 'book_flight',
+            'arguments': '{}',
+            'run': true,
+          });
+          await waitUntil(() => voice.pendingApproval.value?.id == 'call-voice-2');
+        });
+        await tester.pump();
+
+        await tester.tap(find.text('Cancel'));
+        await tester.pump();
+        await pumpUntil(
+          tester,
+          () => router.commands.any(
+            (c) =>
+                c['type'] == 'tool_approval' &&
+                c['tool_call_id'] == 'call-voice-2' &&
+                c['allowed'] == false,
+          ),
+        );
+        await tester.pump();
+        expect(find.byType(AIToolApprovalCard), findsNothing);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(() async {
+          await voice.leave();
+          voice.dispose();
+          await session.close();
+          agents.close();
+          await router.close();
+        });
+      },
+    );
   });
 }

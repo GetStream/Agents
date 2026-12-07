@@ -1,16 +1,18 @@
 name: Release Dart SDK
 
-# Publishes stream_agents_core and stream_agents to pub.dev in dependency order, at the version in
-# their pubspec.yaml files. Unlike the other SDKs the version is the committed one: pub.dev checks
-# the published pubspec against the tag, and each package's CHANGELOG.md names it, so a release
-# starts with a pull request that raises both versions together.
+# Publishes stream_agents_core, stream_agents, and stream_agents_voice to pub.dev in dependency
+# order, at the version in their pubspec.yaml files. Unlike the other SDKs the version is the
+# committed one: pub.dev checks the published pubspec against the tag, and each package's
+# CHANGELOG.md names it, so a release starts with a pull request that raises all three versions
+# together.
 #
 # pub.dev only takes a package from a run on a tag, so this runs twice:
-# - From main, by hand or started by release-sdks.yml: checks both packages and, if their
+# - From main, by hand or started by release-sdks.yml: checks all three packages and, if their
 #   version has no sdk-dart-v* tag yet and this is no dry run, tags the commit and starts
 #   itself again on that tag. A version already tagged is nothing to release.
-# - On the sdk-dart-v<version> tag: publishes stream_agents_core first, then stream_agents. A
-#   failed run is run again from the tag (already-published packages are skipped).
+# - On the sdk-dart-v<version> tag: publishes stream_agents_core first, then stream_agents, then
+#   stream_agents_voice. A failed run is run again from the tag (already-published packages are
+#   skipped).
 #
 # Each package's first version is published by hand; after that its admin page on pub.dev
 # enables publishing from GitHub Actions for GetStream/Agents with the tag pattern
@@ -19,7 +21,7 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: Check both packages without tagging or publishing (ignored on a tag)
+        description: Check all three packages without tagging or publishing (ignored on a tag)
         type: boolean
         default: true
 
@@ -53,21 +55,25 @@ jobs:
           set -euo pipefail
           core_version=$(sed -n 's/^version: //p' sdks/dart/stream_agents_core/pubspec.yaml)
           version=$(sed -n 's/^version: //p' sdks/dart/stream_agents/pubspec.yaml)
+          voice_version=$(sed -n 's/^version: //p' sdks/dart/stream_agents_voice/pubspec.yaml)
           if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
             echo "::error file=sdks/dart/stream_agents/pubspec.yaml::version $version is not X.Y.Z or X.Y.Z-suffix"; exit 1
           fi
           if [ "$core_version" != "$version" ]; then
             echo "::error file=sdks/dart/stream_agents_core/pubspec.yaml::version $core_version does not match stream_agents $version"; exit 1
           fi
+          if [ "$voice_version" != "$version" ]; then
+            echo "::error file=sdks/dart/stream_agents_voice/pubspec.yaml::version $voice_version does not match stream_agents $version"; exit 1
+          fi
           last=$(git tag -l 'sdk-dart-v*' | sed 's/^sdk-dart-v//' | sort -V | tail -n1)
           if git rev-parse -q --verify "refs/tags/sdk-dart-v$version" >/dev/null; then
             release=false
-            echo "### stream_agents_core & stream_agents $version are already released" >> "$GITHUB_STEP_SUMMARY"
-            echo "Raise \`version\` in sdks/dart/stream_agents_core/pubspec.yaml and sdks/dart/stream_agents/pubspec.yaml to release the next one." >> "$GITHUB_STEP_SUMMARY"
+            echo "### stream_agents_core, stream_agents & stream_agents_voice $version are already released" >> "$GITHUB_STEP_SUMMARY"
+            echo "Raise \`version\` in sdks/dart/stream_agents_core/pubspec.yaml, sdks/dart/stream_agents/pubspec.yaml, and sdks/dart/stream_agents_voice/pubspec.yaml to release the next one." >> "$GITHUB_STEP_SUMMARY"
           else
             release=true
             {
-              echo "### stream_agents_core & stream_agents $version$([ "$DRY_RUN" = true ] && echo ' (dry run)')"
+              echo "### stream_agents_core, stream_agents & stream_agents_voice $version$([ "$DRY_RUN" = true ] && echo ' (dry run)')"
               echo "Last release: ${last:-none}. Changes under sdks/dart since then:"
               echo '```'
               git log --oneline --no-merges "${last:+sdk-dart-v$last..}HEAD" -- sdks/dart
@@ -97,6 +103,14 @@ jobs:
 
       - name: Check and test stream_agents
         working-directory: sdks/dart/stream_agents
+        run: |
+          dart format --set-exit-if-changed .
+          flutter analyze
+          flutter test
+          flutter pub publish --dry-run
+
+      - name: Check and test stream_agents_voice
+        working-directory: sdks/dart/stream_agents_voice
         run: |
           dart format --set-exit-if-changed .
           flutter analyze
@@ -144,6 +158,10 @@ jobs:
           if [ "$committed" != "$version" ]; then
             echo "::error file=sdks/dart/stream_agents/pubspec.yaml::version $committed is not the tag's $version"; exit 1
           fi
+          voice_committed=$(sed -n 's/^version: //p' sdks/dart/stream_agents_voice/pubspec.yaml)
+          if [ "$voice_committed" != "$version" ]; then
+            echo "::error file=sdks/dart/stream_agents_voice/pubspec.yaml::version $voice_committed is not the tag's $version"; exit 1
+          fi
 
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
@@ -180,6 +198,21 @@ jobs:
             echo "stream_agents $VERSION is already published"; exit 0
           fi
           flutter pub publish --force
+          for i in $(seq 1 24); do
+            if curl -sf "https://pub.dev/api/packages/stream_agents/versions/$VERSION" >/dev/null; then
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::warning::stream_agents $VERSION not yet visible on pub.dev API after 120s; continuing"
+
+      - name: Publish stream_agents_voice
+        working-directory: sdks/dart/stream_agents_voice
+        run: |
+          if curl -sf "https://pub.dev/api/packages/stream_agents_voice/versions/$VERSION" >/dev/null; then
+            echo "stream_agents_voice $VERSION is already published"; exit 0
+          fi
+          flutter pub publish --force
 
       - name: Summary
-        run: echo "Published stream_agents_core and stream_agents $VERSION to pub.dev" >> "$GITHUB_STEP_SUMMARY"
+        run: echo "Published stream_agents_core, stream_agents, and stream_agents_voice $VERSION to pub.dev" >> "$GITHUB_STEP_SUMMARY"

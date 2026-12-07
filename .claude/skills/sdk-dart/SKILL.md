@@ -13,55 +13,50 @@ Folder sync, dispatch and writing configs are backend work and stay out.
 Dart 3.12 and Flutter 3.44 are the floors, because Stream Chat 10.4's are; Stream Video 1.6's
 are lower.
 
-## The package
+## The packages
 
-One Flutter package, `stream_agents` in `sdks/dart/stream_agents`. Inside it, three areas:
+A three-package Dart pub workspace in `sdks/dart`:
 
 ```
-lib/src/core  generated client, socket, conversation state; Flutter only to watch the device
-lib/src/chat  the Stream Chat channel, and the transport of
-              Stream Chat's AI components                         -> core
-lib/src/rtc   joining the call over Stream Video                  -> core
+sdks/dart/stream_agents_core   Pure Dart: generated client, socket, conversation state, tools,
+                               guests, sessions, search router (zero Flutter/WebRTC deps)
+sdks/dart/stream_agents        Flutter text/chat SDK (re-exports stream_agents_core):
+                               lib/src/chat     Stream Chat channel & AgentTransport
+                               lib/src/flutter  app lifecycle, connectivity, FileGuestStore
+                               lib/src/state    AISessionController, AIConversationListController
+                               lib/src/ui       AgentChatView, AgentSessionBuilder, themes
+                               (zero WebRTC / Stream Video deps; exposes minimal lib/internal.dart)
+sdks/dart/stream_agents_voice  Flutter voice & camera SDK (re-exports stream_agents):
+                               lib/src/rtc      VoiceSession over Stream Video, camera shots,
+                                                speaker/presence/caption trackers
+                               lib/src/state    AIVoiceController & AISessionVoice (session.voice)
+                               lib/src/ui       AgentVoiceView, AgentVoiceBuilder,
+                                                AgentCameraPreview, AgentCaptionView,
+                                                AgentVoiceApprovalBanner
 ```
 
 Each area is self-contained: `lib/src/<area>` and `test/<area>` hold all of it, and the only way
-in from another area is one import. `test/area_boundaries_test.dart` enforces it:
+in from another area is its barrel. `test/pure_dart_test.dart` (in `stream_agents_core`) and
+`test/area_boundaries_test.dart` (in `stream_agents` and `stream_agents_voice`) enforce:
 
-1. `core` imports only its own files, `dart:async`, `collection`, `convert`, `math`,
-   `typed_data`, `http`, `meta` and `web_socket`: an allowlist, so a dependency added for `rtc`
-   cannot slip in. `device_watch.dart` alone also takes `flutter` and `connectivity_plus`.
-2. `chat` and `rtc` reach `core` only, never each other.
-3. Across areas, only through the area's barrel (`package:stream_agents/src/core/core.dart`);
-   inside one, relative imports.
-4. `stream_chat` is `chat`'s; `stream_video_flutter` is `rtc`'s; `image` is `rtc`'s and `chat`'s.
-   `stream_chat_flutter_ai` is shared: `chat` and `rtc` (`agentState`) use it.
-5. A test under `test/<area>` imports its own area (barrel or internals), the barrels its area
-   reaches, or, in `rtc` only, `package:stream_agents/stream_agents.dart`. `test/core` imports no
-   Flutter. Every test but the boundary test is under an area.
-
-`lib/stream_agents.dart` is the only public library and exports the three barrels. A new public
-type goes in its area's barrel.
-
-- `core` has no Stream dependency. It uses Flutter only in `device_watch.dart`, to hear the app
-  go to the background and the device lose its network (`AppLifecycleListener`,
-  `connectivity_plus`), and runs without either: with no binding, as in a test of core or a
-  background isolate, nothing is heard. `dart:io` stays out of `lib/`, so it runs on the web:
-  `package:http` and `package:web_socket` pick the platform themselves.
-- `rtc` keeps Stream Video's types out of `core`. `VoiceSession.call` is the one Stream type it
-  exposes, because rendering video needs it.
-- **No conversation views.** The views are Stream Chat's AI components,
-  `stream_chat_flutter_ai`, which `chat` connects a session to (`AgentTransport`,
-  `aiConversation`), as Swift's core does for `StreamChatAI` and Kotlin's for
-  `stream-chat-android-ai-compose`; see [Views](#views). There was a `ui` package with widgets of
-  its own; it went the way Swift's did, so the SDKs stay one shape.
-- `chat` depends on `stream_chat` and, for the transport, on `stream_chat_flutter_ai` and Flutter,
-  as the package does anyway through `stream_video_flutter`.
-- Stream's packages take a caret range from a tested floor (`stream_video_flutter: ^1.6.0`,
-  `stream_chat: ^10.4.0`), as Swift's `from:` and JavaScript's `^` do: a published package
-  pinned to one version would refuse every app on another patch. Raising a floor is a
-  deliberate change: read the changelog, rerun the rtc tests, and check the APIs used (listed
-  below) in the new source. The examples pin exact versions, as apps may.
-- `pubspec.lock` is gitignored: a library leaves resolving to the app.
+1. `stream_agents_core` has zero Flutter, `dart:io`, or Stream SDK imports.
+2. `stream_agents` has zero WebRTC / `stream_video_flutter` dependencies in `pubspec.yaml`, `lib/`,
+   `test/`, and `example/`. Inside `stream_agents`, `chat` and `flutter` reach no sibling areas;
+   `state` reaches `chat` and `flutter`; `ui` reaches `chat`, `flutter`, and `state`.
+3. `stream_agents_voice` only reaches `stream_agents` and `stream_agents_core` via their public
+   barrels or `internal.dart` (never `src/`). Inside `stream_agents_voice`, `rtc` reaches no
+   sibling areas; `state` reaches `rtc`; `ui` reaches `rtc` and `state`.
+4. Across areas, only through the area's barrel (`package:<pkg>/src/<area>/<area>.dart`); inside
+   one, relative imports.
+5. `stream_chat` is `stream_agents/chat`'s; `connectivity_plus` is `stream_agents/flutter`'s;
+   `image` is `stream_agents/chat`'s and `stream_agents_voice/rtc`'s; `stream_video_flutter` lives
+   exclusively in `stream_agents_voice`.
+6. Stream's packages take a caret range from a tested floor (`stream_video_flutter: ^1.6.0`,
+   `stream_chat: ^10.4.0`), as Swift's `from:` and JavaScript's `^` do: a published package
+   pinned to one version would refuse every app on another patch. Raising a floor is a
+   deliberate change: read the changelog, rerun the rtc tests, and check the APIs used (listed
+   below) in the new source. The examples pin exact versions, as apps may.
+7. `pubspec.lock` is gitignored in `sdks/dart`: a library leaves resolving to the app.
 
 Stream Video's singleton: use `StreamVideo.create`, never the `StreamVideo(...)` factory, which
 installs a process-wide instance and collides with a host that has its own.

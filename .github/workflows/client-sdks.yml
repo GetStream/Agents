@@ -131,8 +131,8 @@ jobs:
           changed=$(git status --porcelain -- core/src/main/kotlin/io/getstream/agents/android/core/generated)
           if [ -n "$changed" ]; then echo "$changed"; git diff; exit 1; fi
 
-  # sdks/dart is a Dart pub workspace with two packages: pure-Dart stream_agents_core and Flutter
-  # stream_agents (which depends on stream_agents_core and re-exports it).
+  # sdks/dart is a Dart pub workspace with three packages: pure-Dart stream_agents_core, Flutter
+  # text/chat stream_agents (zero WebRTC), and Flutter voice/camera stream_agents_voice.
   dart:
     needs: changes
     if: github.event_name == 'push' || needs.changes.outputs.dart == 'true'
@@ -167,8 +167,8 @@ jobs:
           dart pub publish --dry-run
 
       # The dry run fails on a warning (exit 65), so a missing LICENSE or an exact pin on a
-      # dependency fails here rather than at release. area_boundaries_test.dart, run with the
-      # rest, keeps chat, flutter, rtc, state and ui apart inside the package.
+      # dependency fails here rather than at release. area_boundaries_test.dart enforces area
+      # isolation and guarantees zero WebRTC / Stream Video dependencies in stream_agents.
       - name: Check and test stream_agents
         working-directory: sdks/dart/stream_agents
         run: |
@@ -177,7 +177,16 @@ jobs:
           flutter test
           flutter pub publish --dry-run
 
-      # Against stream_agents as it is in this checkout, through a path dependency.
+      # stream_agents_voice layers WebRTC voice and camera support on top of stream_agents.
+      - name: Check and test stream_agents_voice
+        working-directory: sdks/dart/stream_agents_voice
+        run: |
+          dart format --set-exit-if-changed .
+          flutter analyze
+          flutter test
+          flutter pub publish --dry-run
+
+      # Against stream_agents_voice / stream_agents / stream_agents_core in this checkout.
       - name: Check and test flutter_demo
         working-directory: examples/voice_agents/flutter_demo
         run: |

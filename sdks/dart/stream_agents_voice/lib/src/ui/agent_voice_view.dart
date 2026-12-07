@@ -1,19 +1,19 @@
+// Sibling Flutter package bridging internal UI helpers in stream_agents.
+// ignore_for_file: invalid_use_of_internal_member
+
 import 'dart:async';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
-import 'package:stream_agents/src/rtc/rtc.dart';
-import 'package:stream_agents/src/state/state.dart';
-import 'package:stream_agents_core/stream_agents_core.dart';
+import 'package:stream_agents/internal.dart';
+import 'package:stream_agents/stream_agents.dart';
+import 'package:stream_agents_voice/src/rtc/rtc.dart';
+import 'package:stream_agents_voice/src/state/state.dart';
 import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
 
-import '_stream_theme_scope.dart';
-import 'agent_approval_banner.dart';
-import 'agent_builders.dart';
 import 'agent_camera_preview.dart';
 import 'agent_caption_view.dart';
-import 'agent_error_view.dart';
-import 'agent_voice_theme.dart';
+import 'agent_voice_builder.dart';
 
 /// Visual style for the voice agent visualizer in [AgentVoiceView] and [AgentVoiceIndicator].
 enum AgentVoiceStyle {

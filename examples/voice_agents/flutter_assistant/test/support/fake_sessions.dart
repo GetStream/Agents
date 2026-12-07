@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:io' show WebSocket;
 
-import 'package:stream_agents/stream_agents.dart';
+import 'package:stream_agents_voice/stream_agents_voice.dart';
 
 import 'fake_router.dart';
 

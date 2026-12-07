@@ -1,8 +1,8 @@
 # Official Flutter SDK for Stream Agents
 
-> Add AI chat and real-time voice agents to your Flutter app in minutes — powered by unified
-> Flutter state controllers, drop-in Material widgets, headless builders, Stream Chat persistence,
-> and Stream Video voice calls.
+> Add AI chat agents to your Flutter app in minutes — powered by unified Flutter state
+> controllers, drop-in Material widgets, headless builders, and Stream Chat persistence, with zero
+> WebRTC native dependencies.
 
 [![Pub](https://img.shields.io/pub/v/stream_agents.svg)](https://pub.dev/packages/stream_agents)
 
@@ -10,6 +10,7 @@
 
 - [Register](https://dashboard.getstream.io/signup/) to get a Stream API key
 - [Agent Skills](https://getstream.io/agent-skills/) to build with Stream from your AI coding agent
+- [`stream_agents_voice`](https://pub.dev/packages/stream_agents_voice) for real-time voice calls and camera vision over Stream Video
 - [`stream_agents_core`](https://pub.dev/packages/stream_agents_core) for pure-Dart CLI, server, and headless apps
 
 ---
@@ -23,8 +24,13 @@ dependencies:
   stream_agents: ^0.8.0
 ```
 
+> [!TIP]
+> Need real-time voice or camera calls? Depend on `stream_agents_voice` instead — it re-exports
+> everything from `stream_agents` and adds `session.voice`, `AIVoiceController`, `AgentVoiceView`,
+> and `VoiceSession`.
+
 Initialize the Flutter platform hooks, configure `StreamAgents`, create an `AISessionController`,
-and drop `AgentChatView` + `AgentVoiceView` straight into a plain `MaterialApp`:
+and drop `AgentChatView` straight into a plain `MaterialApp`:
 
 ```dart
 import 'package:flutter/material.dart';
@@ -43,29 +49,11 @@ void main() {
 
   runApp(
     MaterialApp(
-      home: Builder(
-        builder: (context) => Scaffold(
-          appBar: AppBar(title: const Text('Support')),
-          body: AgentChatView(
-            controller: session,
-            starters: const ['Where is order A-1042?', 'I need a refund'],
-            onVoicePressed: () {
-              session.voice.start();
-              Navigator.of(context)
-                  .push<void>(
-                    MaterialPageRoute(
-                      builder: (route) => Scaffold(
-                        body: AgentVoiceView(
-                          voice: session.voice,
-                          style: AgentVoiceStyle.orb,
-                          onClose: () => Navigator.pop(route),
-                        ),
-                      ),
-                    ),
-                  )
-                  .whenComplete(session.voice.leave);
-            },
-          ),
+      home: Scaffold(
+        appBar: AppBar(title: const Text('Support')),
+        body: AgentChatView(
+          controller: session,
+          starters: const ['Where is order A-1042?', 'I need a refund'],
         ),
       ),
     ),
@@ -80,15 +68,9 @@ void main() {
 
 ### Platform setup
 
-A text-only conversation requires no extra permissions. For voice calls (and optional camera
-vision), declare microphone and camera permissions:
-
-- **Android** (`AndroidManifest.xml`): `RECORD_AUDIO`, `MODIFY_AUDIO_SETTINGS`, `CAMERA`,
-  `BLUETOOTH_CONNECT`, `INTERNET`, and `ACCESS_NETWORK_STATE`.
-- **iOS** (`Info.plist`): `NSMicrophoneUsageDescription` and `NSCameraUsageDescription`.
-
-See [Stream Video's Flutter setup](https://getstream.io/video/docs/flutter/) for full native
-configuration.
+A text-only conversation requires no extra permissions and pulls in no WebRTC binaries or Android
+foreground-service permissions. For voice calls and camera vision, install `stream_agents_voice`
+and see its README for microphone/camera permissions.
 
 ---
 
@@ -110,8 +92,9 @@ build a completely bespoke UI without ever wiring raw WebSockets, Stream Chat ch
   session is automatically deleted so empty chats never pollute history.
 - **Progressive attach** (`sessionId: existingId`): attaches with `start: false` so Stream Chat
   message history renders immediately while the live session socket opens in parallel.
-- **Chat → Voice handoff**: `session.voice` is a first-class `AIVoiceController` attached to the
-  same session, keeping one socket, one transcript, and one tool approval flow across modes.
+- **Chat → Voice handoff**: add `stream_agents_voice` to get `session.voice` (`AIVoiceController`)
+  attached to the same session, keeping one socket, one transcript, and one tool approval flow
+  across modes.
 
 ```dart
 final session = AISessionController(
@@ -137,38 +120,13 @@ Granular `ValueListenable`s on `AISessionController`:
 `activeSessionId`, `isOpening`, `isConnected`, `isReconnecting`, `error`, and `pendingApprovals`
 (plus `canSend`, `open()`, `retryOpen()`, `send(...)`, `stop()`, `close()`, and `dispose()`).
 
-### `AIVoiceController`
+### Voice Calls (`stream_agents_voice`)
 
-Access `session.voice` for seamless chat-to-voice handoff, or create a standalone voice controller
-with `AIVoiceController.standalone(agents: agents, agent: 'support')`:
-
-```dart
-final voice = AIVoiceController.standalone(agents: agents, agent: 'support');
-
-// Single-step start + Stream Video call join (errors publish to voice.failure):
-await voice.start(camera: true, facing: CameraFacing.back);
-
-// Device controls:
-await voice.toggleMute();
-await voice.toggleCamera();
-await voice.switchCamera();
-await voice.setSpeakerEnabled(true);
-
-// Tool call approvals during a voice call:
-if (voice.pendingApproval.value case final request?) {
-  await voice.approve(request); // or await voice.decline(request);
-}
-
-// Leave the call (keeps an attached chat session alive) or end the session outright:
-await voice.leave();
-await voice.end();
-```
-
-Granular `ValueListenable`s on `AIVoiceController`:
-`presence` (`VoicePresence`: `agentState`, `statusLabel`, smoothed `speaker`, `audioLevel`,
-`isUserSpeaking`, `activeSkills`), `caption` (`VoiceCaption?`), `isStarting`, `isJoined`,
-`isMuted`, `isCameraEnabled`, `cameraFacing`, `failure`, `call`, `localParticipant`, `liveUITurn`,
-`pendingApproval`, and `approvalState`.
+Real-time WebRTC voice calls and camera vision live in the companion
+[`stream_agents_voice`](https://pub.dev/packages/stream_agents_voice) package (which re-exports
+`stream_agents`), providing `session.voice`, `AIVoiceController`, `AgentVoiceView`,
+`AgentVoiceBuilder`, `AgentCameraPreview`, `AgentCaptionView`, `AgentVoiceApprovalBanner`, and
+`VoiceSession`.
 
 ### `AIConversationListController`
 
@@ -194,24 +152,10 @@ await history.delete(sessionRecord); // optimistic removal with automatic rollba
 
 ### Headless Builders & `LiveValue` Adapters
 
-Build completely custom UIs with immutable snapshots (`AISessionSnapshot`, `AIVoiceSnapshot`) or
-bind any core `LiveValue<T>` directly into Flutter's `ValueListenable` ecosystem:
+Build completely custom UIs with immutable snapshots (`AISessionSnapshot`) or bind any core
+`LiveValue<T>` directly into Flutter's `ValueListenable` ecosystem:
 
 ```dart
-AgentVoiceBuilder(
-  controller: session.voice,
-  builder: (context, snapshot, _) => Column(
-    children: [
-      Text(snapshot.statusLabel),
-      if (snapshot.caption case final caption?) Text(caption.text),
-      IconButton(
-        icon: Icon(snapshot.isMuted ? Icons.mic_off : Icons.mic),
-        onPressed: session.voice.toggleMute,
-      ),
-    ],
-  ),
-);
-
 AgentSessionBuilder(
   controller: session,
   builder: (context, snapshot, _) => Text('${snapshot.messages.length} messages'),
@@ -229,28 +173,21 @@ final ValueListenable<Conversation> listenable = rawSession.conversation.toValue
 
 ### Slot Overrides, Building Blocks & Theming
 
-Both `AgentChatView` and `AgentVoiceView` work inside a plain `MaterialApp` and let you override
-individual regions without rewriting the screen:
+`AgentChatView` works inside a plain `MaterialApp` and lets you override individual regions without
+rewriting the screen:
 
 - **`AgentChatView` slots**: `topBarBuilder`, `emptyBuilder`, `connectingBuilder`,
   `connectionFailedBuilder`, `headerBuilder`, `footerBuilder`, `errorBuilder`, `composerBuilder`,
   `reconnectingBuilder`, plus `starters`, `starterCards` (`AgentStarter`), `showToolCalls`,
   `componentBuilders`, `backgroundColor`, `uiHost`, `enableSpeechToText`, `onAttachmentTap`, and
   `onTapLink`.
-- **`AgentVoiceView` slots**: `topBarBuilder`, `visualizerBuilder`, `captionBuilder`,
-  `controlsBuilder`, `cameraPreviewBuilder`, `approvalBuilder`, `errorBuilder`, plus `style`
-  (`AgentVoiceStyle.orb` or `AgentVoiceStyle.wave`), `captionStyle` (`AgentCaptionStyle.pill` or
-  `AgentCaptionStyle.fading`), `autoStart`, `onRequestPermission`, `backgroundColor`, and
-  visibility flags (`showCameraPreview`, `showCaptions`, `showApprovalBanner`, `showStatusLabel`).
 - **Composable widgets**: assemble custom screens from `AgentMessageList`, `AgentComposer`,
-  `AgentVoiceIndicator`, `AgentVoiceControls`, `AgentCameraPreview`, `AgentCaptionView`,
   `AgentApprovalBanner`, `AgentToolCallsPanel`, `AgentAudioNoteBubble`, `AgentStarterGrid`,
   `AgentMathView`, `AgentOfflineBanner`, and `AgentErrorView`.
-- **Zero-network previews & tests**: instantiate `AISessionController.preview(...)` and
-  `AIVoiceController.preview(...)` to drive any chat or voice widget in Flutter `@Preview` entries
-  and widget tests without a backend.
+- **Zero-network previews & tests**: instantiate `AISessionController.preview(...)` to drive any
+  chat widget in Flutter `@Preview` entries and widget tests without a backend.
 - **Unified theming (`StreamAgentsTheme` & `AgentVoiceTheme`)**: wrap your app (or pass
-  `StreamAgentsThemeData.light()` / `.dark()` / `.brand(accent: ...)` to `MaterialApp.theme`) to
+  `StreamAgentsThemeData.light()` / `.dark()` / `.brand(primary: ...)` to `MaterialApp.theme`) to
   configure Material, `StreamTheme`, `AITheme`, and `AgentVoiceTheme` in one place:
 
 ```dart
@@ -366,21 +303,20 @@ final class SecureGuestStore implements GuestStore {
 
 ## Sharing Existing Stream Clients & Lower-Level Integration
 
-`StreamAgents` lazily creates and shares one `StreamChatClient` and one `StreamVideo` instance per
-signed-in user across all sessions. If your app already manages its own clients, hand them over:
+`StreamAgents` lazily creates and shares one `StreamChatClient` per signed-in user across all
+sessions. If your app already manages its own client, hand it over:
 
 ```dart
 agents.useChat(yourStreamChatClient);
-agents.useVideo(yourStreamVideoClient);
 ```
 
 Host-owned clients are never disconnected by the SDK. Call `await agents.dispose()` when tearing
 down `StreamAgents` to disconnect SDK-managed Stream clients and close its HTTP client.
 
-If you are integrating directly with `stream_chat` / `stream_chat_flutter_ai` or
-`stream_video_flutter` without `AISessionController`, lower-level primitives remain exported:
-`session.chat()`, `aiConversation(session)` / `session.toAIConversation()`, `AgentTransport`,
-`LiveReasoning`, `LiveUI`, and `VoiceSession`.
+If you are integrating directly with `stream_chat` / `stream_chat_flutter_ai` without
+`AISessionController`, lower-level primitives remain exported: `session.chat()`,
+`aiConversation(session)` / `session.toAIConversation()`, `AgentTransport`, `LiveReasoning`, and
+`LiveUI`. For Stream Video (`agents.useVideo` and `VoiceSession`), install `stream_agents_voice`.
 
 ---
 
