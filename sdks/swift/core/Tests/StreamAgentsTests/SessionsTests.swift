@@ -5,6 +5,7 @@ import Testing
 import os
 
 @testable import StreamAgents
+@testable import StreamAgentsVoice
 
 @Suite struct SessionsTests {
     @Test func anUpdateSendsOnlyWhatChangedAndReturnsTheSession() async throws {

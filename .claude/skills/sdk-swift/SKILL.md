@@ -13,12 +13,23 @@ Assume Swift 6 language mode with complete strict concurrency, iOS 15, SPM only.
 
 ## The package
 
-One package, `core`, with one product, `StreamAgents`: the generated client, the socket,
-the conversation state, `session.chat()` (the Stream Chat channel a text session is kept in)
-and `VoiceSession` (joining the agent's call over Stream Video). It is the only thing published.
-It depends on `stream-chat-swift` (`StreamChat` and `StreamChatAI`) and `stream-video-swift`
-(`StreamVideo` only), so every app resolves Stream Video's 47 MB `StreamWebRTC` binary, text-only or not.
-That is the price of one artifact; do not split it back up without being asked.
+One package, published from this repository, with two products:
+
+- `StreamAgents` (`sdks/swift/core`): the generated client, the socket, the conversation state
+  and `session.chat()` (the Stream Chat channel a text session is kept in). It depends on
+  `stream-chat-swift` (`StreamChat` and `StreamChatAI`) and never on Stream Video.
+- `StreamAgentsVoice` (`sdks/swift/voice`): `VoiceSession` (joining the agent's call over Stream
+  Video), `agents.voice` and `agents.use(_: StreamVideo)`. It depends on `StreamAgents` and
+  `stream-video-swift` (`StreamVideo` only), so only an app that takes it compiles and links
+  Stream Video and its `StreamWebRTC` binary. Every app still resolves and downloads both, since
+  the package declares them (checked on 2026-12-07 with an app depending on it by path):
+  only a manifest of its own, which SwiftPM reads at a repository's root alone, would spare that.
+
+Anything that imports `StreamVideo` or `StreamWebRTC` goes in voice. What voice needs of core
+that an app must not see (`Backend.shared`, `AgentSession.backend`, `CameraFrames`) is
+`package`, not `public`. `CameraFrames` stays in core, since `AgentSession` answers
+`get_video_frames` from it; only its video filter is voice's. Voice imports `StreamAgents`
+without re-exporting it, so an app on a call imports both.
 
 - **No views in core.** The views are Stream Chat's AI components, `StreamChatAI` from the
   same `stream-chat-swift`. Core depends on it for their conversation, not their views:
@@ -47,7 +58,8 @@ That is the price of one artifact; do not split it back up without being asked.
 
 **Published from this repository.** SwiftPM reads a manifest and version tags only at a
 repository's root, so the manifest is the root `Package.swift`, its targets reaching into
-`sdks/swift/core` with `path:`, and the examples reference the root by path. A release is a `v`
+`sdks/swift/core` and `sdks/swift/voice` with `path:`, and the examples reference the root by
+path. A release is a `v`
 tag, shared with the Python packages: there is nothing to upload, and SwiftPM has no tag prefix
 that would give Swift versions of its own. Never move or delete a released tag. `Backend.version`
 is the tag's version, a literal the release PR sets (step 2 of the `release` skill), since a
@@ -557,8 +569,14 @@ Three layers, in order of how much they cost to run:
    views; build them for the simulator. What they share is in `Backend` and tested there
    (`StreamCredentialsTests`).
 
-The package is iOS only, so the tests run on a simulator, from the root of the repository:
-`xcodebuild test -scheme stream-agents -destination 'platform=iOS Simulator,name=iPhone
+One test target, `StreamAgentsTests`, covers both products: the voice tests stand on the fake
+router and fixtures the core tests define, and `@testable import StreamAgentsVoice` beside
+`StreamAgents`. Build the `StreamAgents` scheme alone to check that core still compiles without
+Stream Video; the shared test target would hide a stray import.
+
+The package is iOS only, so the tests run on a simulator, from the root of the repository. With
+two products, Xcode's scheme for the whole package is `stream-agents-Package`:
+`xcodebuild test -scheme stream-agents-Package -destination 'platform=iOS Simulator,name=iPhone
 18 Pro'`, with `TEST_RUNNER_VISION_AGENTS_URL` for the live tests and
 `TEST_RUNNER_INTEGRATION_ROUTER_KEY` and `_SECRET` for the keyed posture checks.
 
@@ -614,4 +632,5 @@ Reject it if it:
 - wraps `CancellationError`, or reports an HTTP status as a transport failure;
 - hand-edits generated code, or adds a client method for an `x-server-side-only` operation;
 - adds a view to core, or a second package beside it;
+- imports `StreamVideo` or `StreamWebRTC` into `StreamAgents` rather than `StreamAgentsVoice`;
 - asserts that a method was called.

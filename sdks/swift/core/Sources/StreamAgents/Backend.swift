@@ -194,7 +194,7 @@ public struct Backend: Sendable {
 
     /// Records a Stream client the app owns, so it is used rather than another being built.
     /// It is never disconnected here, and it stays across `setUser`.
-    func give<Client: Sendable>(_ kind: String, _ client: Client) {
+    package func give<Client: Sendable>(_ kind: String, _ client: Client) {
         identity.give(kind, client)
     }
 
@@ -202,7 +202,7 @@ public struct Backend: Sendable {
     ///
     /// Built once however many sessions ask, keyed before any token is asked for, so a second
     /// session mints nothing. One that failed to open is not kept.
-    func shared<Client: Sendable>(
+    package func shared<Client: Sendable>(
         _ kind: String,
         open: @escaping @Sendable (StreamCredentials) async throws -> Client,
         disconnect: @escaping @Sendable (Client) async -> Void
@@ -224,7 +224,7 @@ public struct Backend: Sendable {
     /// Refuses the app's own `client`, connected as `connected`, unless that is the user set:
     /// what it opens, `what`, would be somebody else's. With nobody set, as after signing out,
     /// a client still connected can only be the last user's.
-    func check(_ client: String, connectedAs connected: String, opening what: String) throws {
+    package func check(_ client: String, connectedAs connected: String, opening what: String) throws {
         let user = identity.user
         guard connected != user?.id else { return }
         throw AgentsError.configuration(

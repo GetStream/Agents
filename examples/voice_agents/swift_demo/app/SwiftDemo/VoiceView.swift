@@ -4,6 +4,7 @@ import StreamVideo
 import StreamWebRTC
 import SwiftUI
 import StreamAgents
+import StreamAgentsVoice
 
 /// A spoken conversation, with the agent shown as Stream's voice glow and what is said captioned
 /// underneath.

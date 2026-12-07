@@ -2,6 +2,7 @@ import Foundation
 import Testing
 
 @testable import StreamAgents
+@testable import StreamAgentsVoice
 
 /// Joins and leaves that overlap, caught at the first thing `join()` waits for: the token Stream
 /// Video connects with, which the gate holds until the test lets it go. It lets go by failing,
