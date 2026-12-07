@@ -1190,7 +1190,7 @@ func (s *AdmissionSuite) TestACallOverTheTiersCallsAtOnceIsATierLimitReached() {
 		"the default tier allows 0 calls at once")
 }
 
-func (s *AdmissionSuite) TestACallToSomebodyWhoOptedOutIsStillForbidden() {
+func (s *AdmissionSuite) TestACallToSomebodyWhoOptedOutIsStillACallRefused() {
 	s.Require().NoError(s.store.OptOuts.Insert(context.Background(), &store.OptOut{
 		CustomerID: s.customerID(), Recipient: "+15550001111", Channel: dlc.Voice, Source: "keyword",
 	}))
@@ -1198,7 +1198,7 @@ func (s *AdmissionSuite) TestACallToSomebodyWhoOptedOutIsStillForbidden() {
 	answers := s.refusedTelephony(usage.ChannelLimits{})
 
 	for name, failure := range answers {
-		s.Equal("forbidden", failure.Code, name)
+		s.Equal("call_refused", failure.Code, name)
 		s.Empty(failure.Limit, name)
 		s.Contains(failure.Message, "opted out", name)
 	}
