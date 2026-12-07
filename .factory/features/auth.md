@@ -83,9 +83,10 @@ socket, and `search`. Those are the whole of holding a conversation and looking 
 up, which is all an end user's device has any business doing. Everything else is refused
 with a 403.
 
-The check in front of the handlers reads the mark from the embedded spec rather than from a
-list kept beside it, so what a generated SDK documents and what the server refuses cannot
-drift apart. The default is that way round because the two mistakes do not cost the same:
+For a Huma operation, the check in front of the handler reads the mark from the operation
+rather than from a list kept beside it, so what a generated SDK documents and what the server
+refuses cannot drift apart. A route served by hand is refused by the `auth.ServerOnly` group in
+`internal/api/routes/api.go`, and its mark only documents it. The default is that way round because the two mistakes do not cost the same:
 an operation nobody thought about is refused to a browser, which arrives as a bug report,
 where the other way round it is served to one, which arrives as a breach.
 

@@ -93,9 +93,10 @@ import (
 var tracer = tracing.Tracer("api")
 
 // clientAccessibleExtension is what the spec marks the few operations an end user's device
-// may reach with. Everything else is server-side only, and the check reads the mark from
-// the operations themselves rather than from a list kept here, so what a generated SDK documents
-// and what the server refuses cannot drift apart.
+// may reach with. Everything else is server-side only. For a Huma operation the check reads the
+// mark from the operation itself rather than from a list kept here, so what a generated SDK
+// documents and what the server refuses cannot drift apart. A route served by hand is refused by
+// the ServerOnly group in routes/api.go, and its mark only documents it.
 //
 // The default is that way round because the two mistakes do not cost the same. An
 // operation nobody thought about is refused to a browser, which arrives as a bug report;
@@ -1080,7 +1081,9 @@ func withTrace(mux *chi.Mux, next http.Handler) http.Handler {
 // hand) so a refusal is a logged 403 rather than a request that appears not to have arrived.
 // It is inside withCORS, which means a preflight goes unlogged: it carries nothing worth routing
 // and doubling the volume to record that a browser asked permission is a poor trade. What
-// wrapAppHTTP refuses itself is logged through it all the same (refuseLogged).
+// wrapAppHTTP refuses for a level or for usage categories it does not accept is logged through it
+// all the same (refuseLogged). A credential it could not check is logged where it is refused
+// (refuseUnchecked).
 //
 // The path is logged without the query, because a socket names its customer there and a
 // vendor names a token, and an access log is the last place either should end up.

@@ -18,8 +18,9 @@ import (
 //
 // The x-client-accessible mark of these routes decides nothing: a route served by hand is
 // server-side only when routes/api.go mounts it in the auth.ServerOnly group. PostureSuite
-// walks the spec and asks every route as a device, so a route that answers a device differently
-// from its mark fails there, and a route that is not declared here is one it cannot ask.
+// walks the spec and asks every route that takes an app credential as a device, so a route
+// that answers a device differently from its mark fails there. A route that is not declared
+// here is not asked at all.
 // Handler registers what serves them.
 func documentHandWritten(api huma.API) {
 	document := api.OpenAPI()

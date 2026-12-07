@@ -186,8 +186,8 @@ is never edited by hand.
 - A route served by hand (a socket, a stream) is still declared, in `internal/api/handwritten.go`,
   so readers and client generators see it. Its `x-client-accessible` mark only documents it:
   the route is server-side only when `internal/api/routes/api.go` mounts it in the
-  `auth.ServerOnly` group. `PostureSuite` asks every declared route as a device, so a route that
-  answers a device differently from its mark fails a test.
+  `auth.ServerOnly` group. `PostureSuite` asks each declared route that takes an app credential as a
+  device, so a route that answers a device differently from its mark fails a test.
 
 There is no hand-written spec any more: every operation, socket included, is declared in Go.
 

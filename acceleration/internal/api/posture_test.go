@@ -51,9 +51,11 @@ func (s *PostureSuite) TestTheCommittedSpecIsRenderedFromTheOperations() {
 
 func (s *PostureSuite) TestEveryOperationTheSpecDoesNotOpenIsRefusedToEveryDevice() {
 	// The spec lists every operation, the routes served by hand included, so this reaches
-	// each one rather than only those a test named. An operation is refused by auth.RequireApp
-	// and a route served by hand by the ServerOnly group in routes/api.go, so a route mounted
-	// outside the group, or an operation left unmarked by mistake, fails here.
+	// each one that takes an app credential rather than only those a test named. It catches a
+	// route that a device can reach although the spec does not mark it x-client-accessible.
+	// It does not catch a route that lacks a mark it should have, and it skips the routes with
+	// Security: [], which take no app credential. A hand-written handler that refuses a device
+	// itself, as ExportData does, passes even when its route is outside the ServerOnly group.
 	devices, refused := s.devices(), 0
 	for _, operation := range s.operations() {
 		if operation.public || operation.open {
@@ -251,8 +253,8 @@ func (c *testClient) without(header string) *testClient {
 	return &less
 }
 
-// operations are the ones the spec describes, which is what the middleware reads. The routes
-// served by hand are among them, declared so that nothing is open because nothing saw it.
+// operations are the ones the spec describes. The routes served by hand are among them, so
+// the tests below ask them too, although the spec's mark decides nothing for those.
 func (s *PostureSuite) operations() []operationSummary {
 	return specifiedOperations((&Server{}).newAPI(chi.NewRouter()).OpenAPI())
 }
