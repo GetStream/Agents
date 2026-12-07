@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/suite"
 
@@ -394,12 +396,17 @@ const ruling = `{"passed": true, "reason": "The agent confirmed the order: \"You
 
 // ruledBy is what a judge whose model is thinker ruled on a short conversation.
 func (s *SimulationSuite) ruledBy(thinker *llmtest.Thinker) (verdict, error) {
+	return s.ruledIn(s.ctx, thinker)
+}
+
+// ruledIn is what a judge whose model is model ruled on a short conversation, asked in ctx.
+func (s *SimulationSuite) ruledIn(ctx context.Context, model llmrouter.Provider) (verdict, error) {
 	registry := llmrouter.NewRegistry()
-	registry.Register("scripted", func(routing.Spec) (llmrouter.Provider, error) { return thinker, nil })
+	registry.Register("scripted", func(routing.Spec) (llmrouter.Provider, error) { return model, nil })
 	router, err := llmrouter.New(llmrouter.Options{Config: scriptedConfig(), Registry: registry, Logger: slog.New(slog.DiscardHandler)})
 	s.Require().NoError(err)
 	s.T().Cleanup(router.Close)
-	return rule(s.ctx, router, llmrouter.Request{CustomerID: "customer-1"}, "judge-thought-over",
+	return rule(ctx, router, llmrouter.Request{CustomerID: "customer-1"}, "judge-thought-over",
 		"was an order placed for 8pm?", nil, said{
 			{Caller: true, Text: "One pizza for 8pm please."},
 			{Text: "Your pizza is on its way for 8pm."},
@@ -548,4 +555,152 @@ func (s *SimulationSuite) TestAWholeRulingIsReadEvenWhenTheCapCutWhatFollowedIt(
 
 	s.Require().NoError(err)
 	s.True(ruled.Passed)
+}
+
+// failingModel is a judge whose every request fails with err, or, with no err, waits until it
+// is given up on.
+type failingModel struct {
+	scriptedModel
+	err error
+}
+
+func (m *failingModel) Create(ctx context.Context, _ llm.ResponseParams) (*llm.Stream, error) {
+	if m.err != nil {
+		return nil, m.err
+	}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// judgeVendorSaid is a vendor's answer, which no case may keep.
+const judgeVendorSaid = `openai: http 503: {"error":"upstream 10.0.3.7:443 reset"}`
+
+// erroredOnRuling is the case that a judge failing with err leaves.
+func (s *SimulationSuite) erroredOnRuling(err error) store.SimulationCase {
+	s.Require().Error(err)
+	runner := &Runner{logger: slog.New(slog.DiscardHandler)}
+	return runner.errored(store.SimulationCase{ID: "case-1"}, "get a ruling", err)
+}
+
+// Defect: a judge that did not rule in time left only "could not get a ruling", which reads as
+// the agent's failure and does not say that running it again is the fix.
+func (s *SimulationSuite) TestAJudgeThatDidNotRuleInTimeSaysTheAgentWasNotJudgedAndToRunAgain() {
+	var err error
+	// The judge waits out judgeTimeout, which the fake clock passes at once.
+	synctest.Test(s.T(), func(*testing.T) {
+		_, err = s.ruledIn(s.ctx, &failingModel{})
+	})
+
+	kase := s.erroredOnRuling(err)
+
+	s.Equal(store.SimulationErrored, kase.State)
+	s.Equal("simulation: the judge did not rule in time, which says nothing about the agent: run the simulation again", kase.Error)
+	s.Equal(errcode.Timeout, kase.ErrorCode)
+}
+
+// A conversation that used up the case's time leaves the judge none. That is not the judge's
+// timeout, and a run asked again takes as long.
+func (s *SimulationSuite) TestAConversationThatUsedUpTheCasesTimeIsNotCalledAJudgeTimeout() {
+	ctx, cancel := context.WithDeadline(s.ctx, time.Now())
+	defer cancel()
+	_, err := s.ruledIn(ctx, &failingModel{})
+
+	kase := s.erroredOnRuling(err)
+
+	s.Equal("simulation: could not get a ruling", kase.Error)
+	s.Equal(errcode.ModelFailed, kase.ErrorCode)
+}
+
+// A cancelled run wants no ruling, even when the judge's model fails as it is cancelled.
+func (s *SimulationSuite) TestAJudgeOfACancelledConversationIsNotCalledUnavailable() {
+	ctx, cancel := context.WithCancel(s.ctx)
+	cancel()
+	_, err := s.ruledIn(ctx, &failingModel{err: &llm.ProviderFailure{Err: errors.New(judgeVendorSaid), Transient: true}})
+
+	kase := s.erroredOnRuling(err)
+
+	s.Equal("simulation: could not get a ruling", kase.Error)
+	s.Equal(errcode.ModelFailed, kase.ErrorCode)
+}
+
+// Defect: a judge whose vendor was down left only "could not get a ruling".
+func (s *SimulationSuite) TestAJudgeWhoseModelWasUnavailableSaysTheAgentWasNotJudgedAndToRunAgain() {
+	_, err := s.ruledIn(s.ctx, &failingModel{err: &llm.ProviderFailure{Err: errors.New(judgeVendorSaid), Transient: true}})
+
+	kase := s.erroredOnRuling(err)
+
+	s.Equal("simulation: the judge model was not available, which says nothing about the agent: run the simulation again", kase.Error)
+	s.Equal(errcode.ModelFailed, kase.ErrorCode)
+	s.NotContains(kase.Error, "10.0.3.7")
+}
+
+// Defect: a judge whose answer was not a ruling left only "could not get a ruling".
+func (s *SimulationSuite) TestAJudgeWhoseAnswerCouldNotBeReadSaysTheAgentWasNotJudgedAndToRunAgain() {
+	_, err := s.ruledBy(&llmtest.Thinker{Thinks: 100, Answer: "The agent placed the order."})
+
+	kase := s.erroredOnRuling(err)
+
+	s.Equal("simulation: the judge's answer could not be read, which says nothing about the agent: run the simulation again", kase.Error)
+	s.Equal(errcode.ModelFailed, kase.ErrorCode)
+	s.NotContains(kase.Error, "placed the order")
+}
+
+func (s *SimulationSuite) TestAJudgeThatRuledWithoutAReasonSaysTheAgentWasNotJudgedAndToRunAgain() {
+	_, err := s.ruledBy(&llmtest.Thinker{Answer: `{"passed": false, "reason": "", "score": 4}`})
+
+	kase := s.erroredOnRuling(err)
+
+	s.Equal("simulation: the judge's answer could not be read, which says nothing about the agent: run the simulation again", kase.Error)
+}
+
+// Running it again does not get past a refusal for money, so the case must not say it does,
+// even when another candidate failed at its vendor beside it.
+func (s *SimulationSuite) TestAJudgeRefusedForMoneyIsNotToldToRunAgain() {
+	refused := routing.Join(
+		policy.Refusal(errcode.InsufficientCredits, false),
+		&llm.ProviderFailure{Err: errors.New(judgeVendorSaid), Transient: true},
+	)
+	_, err := s.ruledIn(s.ctx, &failingModel{err: refused})
+
+	kase := s.erroredOnRuling(err)
+
+	s.Equal("simulation: could not get a ruling", kase.Error)
+	s.Equal(errcode.InsufficientCredits, kase.ErrorCode)
+}
+
+// Defect: a judge whose key was refused was told to run again, and every run failed the same way.
+func (s *SimulationSuite) TestAJudgeThatFailsTheSameWayEveryTimeIsNotToldToRunAgain() {
+	refused := &llm.ProviderFailure{Err: errors.New(`openai: http 401: {"error":"invalid api key"}`)}
+	_, err := s.ruledIn(s.ctx, &failingModel{err: refused})
+
+	kase := s.erroredOnRuling(err)
+
+	s.Equal("simulation: could not get a ruling", kase.Error)
+	s.Equal(errcode.ModelFailed, kase.ErrorCode)
+}
+
+// Defect: an agent that stopped answering, and whose conversation the judge then could not
+// rule on, was stored as saying nothing about the agent.
+func (s *SimulationSuite) TestAConversationThatFailedKeepsItsReasonWhenTheJudgeFailsToo() {
+	runner := &Runner{logger: slog.New(slog.DiscardHandler)}
+	kase := runner.errored(store.SimulationCase{ID: "case-1"}, "finish the conversation", errNoAnswer)
+	// The judge's own code differs from the conversation's, so a case that took it shows.
+	_, err := s.ruledIn(s.ctx, &failingModel{err: fmt.Errorf("judge: %w", context.DeadlineExceeded)})
+	s.Require().ErrorIs(err, errJudgeTimedOut)
+
+	unjudged := runner.unjudged(kase, err)
+
+	s.Equal(store.SimulationErrored, unjudged.State)
+	s.Equal("simulation: the agent did not answer", unjudged.Error)
+	s.Equal(errcode.ModelFailed, unjudged.ErrorCode)
+}
+
+// A judge that failed in a way nothing recognises keeps the general reason and none of its text.
+func (s *SimulationSuite) TestAJudgeThatFailedForAnUnknownReasonKeepsTheGeneralReason() {
+	_, err := s.ruledIn(s.ctx, &failingModel{err: errors.New(judgeVendorSaid)})
+
+	kase := s.erroredOnRuling(err)
+
+	s.Equal("simulation: could not get a ruling", kase.Error)
+	s.NotContains(kase.Error, "10.0.3.7")
 }
