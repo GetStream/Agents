@@ -21,7 +21,6 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/memory"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/scheduling"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 )
 
@@ -141,19 +140,6 @@ func (r *CreateSessionRequest) refuseCaller(ctx context.Context) error {
 		return ErrAnonymousConversation
 	}
 	return nil
-}
-
-// DropSwiftV071Defaults treats user_id vision-agent and user_name Vision Agent as not sent. The
-// Swift SDK v0.7.1 sends both on every new session, and its apps would otherwise get a 403, since
-// only a backend may send these fields. A session that names neither gets the same defaults, so a
-// backend that sends them sees no change. Remove it once apps on v0.7.1 are gone (KA-60).
-func (r *CreateSessionRequest) DropSwiftV071Defaults() {
-	if schema.Value(r.UserId) == session.DefaultUserID {
-		r.UserId = nil
-	}
-	if schema.Value(r.UserName) == session.DefaultUserName {
-		r.UserName = nil
-	}
 }
 
 // validateFields lists every field of the request that is wrong.

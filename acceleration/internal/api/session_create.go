@@ -79,7 +79,6 @@ func decodeSocketSession(ctx context.Context, raw json.RawMessage) (req CreateSe
 	if len(result.Errors) > 0 {
 		return req, validationRefusal(result.Errors), true, false
 	}
-	req.DropSwiftV071Defaults() // KA-60: remove once Swift v0.7.1 apps are gone
 	if failure, refused = refuseSessionRequest(ctx, req); refused {
 		return req, failure, true, false
 	}

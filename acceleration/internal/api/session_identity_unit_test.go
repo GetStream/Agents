@@ -62,19 +62,24 @@ func TestADeviceNamingTheAgentInSeveralFieldsIsToldOfEachField(t *testing.T) {
 		deviceRefusal("user_name").Message, failure.Message)
 }
 
-// The Swift SDK v0.7.1 sends the default user_id and user_name on every new session, so a device that sends
-// exactly those is let through. Any other value, and agent_id even when empty, is still refused.
-func TestADeviceSendingTheDefaultAgentIdentityIsLetThrough(t *testing.T) {
+// The Swift SDK v0.7.1 sends the default user_id and user_name on every new session, so these values get a test of
+// their own. A device is refused for them as for any other value.
+func TestADeviceSendingTheDefaultAgentIdentityIsRefused(t *testing.T) {
 	for _, kind := range []auth.Kind{auth.KindAuthenticated, auth.KindGuest, auth.KindAnonymous} {
 		ctx := deviceAsking(kind, "alice")
-		require.Zero(t, refusedAlike(t, ctx, `{"user_id":"`+session.DefaultUserID+`","user_name":"`+session.DefaultUserName+`"}`), kind)
+		require.Equal(t, deviceRefusal("user_id"), refusedAlike(t, ctx, `{"user_id":"`+session.DefaultUserID+`"}`), kind)
 		require.Equal(t, deviceRefusal("user_name"),
-			refusedAlike(t, ctx, `{"user_id":"`+session.DefaultUserID+`","user_name":"Other"}`), kind)
-		require.Equal(t, deviceRefusal("user_id"),
-			refusedAlike(t, ctx, `{"user_id":"other","user_name":"`+session.DefaultUserName+`"}`), kind)
-		require.Equal(t, deviceRefusal("agent_id"),
-			refusedAlike(t, ctx, `{"user_id":"`+session.DefaultUserID+`","agent_id":""}`), kind)
+			refusedAlike(t, ctx, `{"user_name":"`+session.DefaultUserName+`"}`), kind)
+
+		failure := refusedAlike(t, ctx, `{"user_id":"`+session.DefaultUserID+`","user_name":"`+session.DefaultUserName+`"}`)
+		require.Equal(t, codeServerSideOnly, failure.Code, kind)
+		require.Equal(t, deviceRefusal("user_id").Message+"; "+deviceRefusal("user_name").Message, failure.Message, kind)
 	}
+}
+
+func TestABackendSendingTheDefaultAgentIdentityIsLetThrough(t *testing.T) {
+	require.Zero(t, refusedAlike(t, backendAsking(),
+		`{"user_id":"`+session.DefaultUserID+`","user_name":"`+session.DefaultUserName+`"}`))
 }
 
 func TestABackendNamesAnyAgentIdentity(t *testing.T) {

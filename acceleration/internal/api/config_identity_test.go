@@ -199,16 +199,19 @@ func (s *SessionOwnershipSuite) TestADeviceNamingTheAgentsIdentityIsRefusedWhenT
 	}
 }
 
-// The Swift SDK v0.7.1 sends the default user_id and user_name on every new session. A device that sends exactly
-// those gets the config's identity, as if it had sent neither.
-func (s *SessionOwnershipSuite) TestADeviceSendingTheDefaultAgentIdentityGetsTheConfigs() {
-	name, identity := s.identifiedConfig()
+// The Swift SDK v0.7.1 sends the default user_id and user_name on every new session. A device that sends them is
+// refused, as for any other value, and does not get the config's identity in their place.
+func (s *SessionOwnershipSuite) TestADeviceSendingTheDefaultAgentIdentityIsRefusedWhenTheConfigSetsOne() {
+	name, _ := s.identifiedConfig()
 	for _, device := range []*testClient{s.data.createUser(), s.data.createGuest(), s.data.createAnonymous()} {
-		opened := device.createSession(CreateSessionRequest{Agent: &name,
-			UserId: pointerTo(session.DefaultUserID), UserName: pointerTo(session.DefaultUserName)})
+		for asked, sent := range map[string]string{"user_id": session.DefaultUserID, "user_name": session.DefaultUserName} {
+			status, code, message := s.refusedWith(device, http.MethodPost, "/v1/agents/sessions",
+				map[string]any{"agent": name, asked: sent})
 
-		s.Equal(identity.UserId, opened.UserId, string(device.kind))
-		s.Equal(identity.UserName, s.agentNameOf(opened), string(device.kind))
+			s.Equal(http.StatusForbidden, status, "%s %s", device.kind, asked)
+			s.Equal(deviceRefusal(asked).Code, code, "%s %s", device.kind, asked)
+			s.Equal(deviceRefusal(asked).Message, message, "%s %s", device.kind, asked)
+		}
 	}
 }
 

@@ -298,15 +298,22 @@ func (s *SocketSessionSuite) TestADeviceMayNotHandTheSocketAnAgentIdentity() {
 	}
 }
 
-// The Swift SDK v0.7.1 sends the default user_id and user_name on every new session, so the socket lets a device
-// send exactly those, as createSession does. Any other value is still refused.
-func (s *SocketSessionSuite) TestADeviceSendingTheDefaultAgentIdentityOpensASocketSession() {
+// The Swift SDK v0.7.1 sends the default user_id and user_name on every new session. The socket refuses them from
+// a device as createSession does, and a backend that sends them still opens a session as the default agent.
+func (s *SocketSessionSuite) TestADeviceMayNotHandTheSocketTheDefaultAgentIdentity() {
+	defaults := map[string]any{"user_id": session.DefaultUserID, "user_name": session.DefaultUserName}
+	both := deviceRefusal("user_id")
+	both.Message += "; " + deviceRefusal("user_name").Message
 	for _, device := range []*testClient{s.client, s.guestClient, s.anonymousClient} {
-		answered := s.socketStartedWith(device, map[string]any{"user_id": session.DefaultUserID, "user_name": session.DefaultUserName})
-		s.Equal(session.DefaultUserID, answered["user_id"], string(device.kind))
-
-		s.assertSocketRefuses(device, map[string]any{"user_id": session.DefaultUserID, "user_name": "Other"}, deviceRefusal("user_name"))
+		s.Run(string(device.kind), func() {
+			s.assertSocketRefuses(device, map[string]any{"user_id": session.DefaultUserID}, deviceRefusal("user_id"))
+			s.assertSocketRefuses(device, map[string]any{"user_name": session.DefaultUserName}, deviceRefusal("user_name"))
+			s.assertSocketRefuses(device, defaults, both)
+		})
 	}
+
+	answered := s.socketStartedWith(s.serverClient, defaults)
+	s.Equal(session.DefaultUserID, answered["user_id"])
 }
 
 // A device's memories are the user's in its token, so neither createSession nor the socket lets a device send

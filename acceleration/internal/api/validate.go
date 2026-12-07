@@ -12,7 +12,6 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/humabind"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/serverside"
-	sessionpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/validation/field"
 )
 
@@ -57,9 +56,6 @@ func register[I, O any](api huma.API, operation huma.Operation, handler func(con
 // validateServerSideFields refuses a request when a caller that is not server-side sent a field
 // marked serverside.
 func validateServerSideFields(ctx context.Context, input any) error {
-	if created, ok := input.(*sessionpayload.CreateSessionInput); ok {
-		created.Body.DropSwiftV071Defaults() // KA-60: remove once Swift v0.7.1 apps are gone
-	}
 	if failure, refused := serverside.Refuse(ctx, input); refused {
 		return failure
 	}
