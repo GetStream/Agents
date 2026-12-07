@@ -239,7 +239,6 @@ final readonly class Backend
      */
     public function requestToken(): string
     {
-        $effectiveUser = $this->onBehalfOf !== '' ? $this->onBehalfOf : $this->userId;
         if ($this->apiKey === '') {
             if ($this->customerId === '') {
                 throw new ConfigurationException(
@@ -247,11 +246,7 @@ final readonly class Backend
                     . ' for a router that trusts one, or apiKey with apiSecret or a token',
                 );
             }
-            $claims = ['kind' => 'server', 'app_id' => $this->customerId, ...$this->categoryClaims()];
-            if ($effectiveUser !== '') {
-                $claims['user_id'] = $effectiveUser;
-            }
-            return self::unsigned($claims);
+            return self::unsigned([...$this->userClaims(), 'app_id' => $this->customerId, ...$this->categoryClaims()]);
         }
         if ($this->apiSecret === '' && $this->token === '') {
             throw new ConfigurationException('apiKey needs the secret it belongs to, or a token minted with it');
@@ -259,11 +254,25 @@ final readonly class Backend
         if ($this->token !== '') {
             return $this->token;
         }
-        $claims = ['kind' => 'server', ...$this->categoryClaims()];
-        if ($effectiveUser !== '') {
-            $claims['user_id'] = $effectiveUser;
+        return self::sign([...$this->userClaims(), ...$this->categoryClaims()], $this->apiSecret);
+    }
+
+    /**
+     * The kind and user a request is made as: the app acting for a user is a server naming the
+     * user, a backend built for a user is that user, and neither is the app. The router hands an
+     * end user's message to the app's dispatch worker and answers a server's with the model.
+     *
+     * @return array<string, string>
+     */
+    private function userClaims(): array
+    {
+        if ($this->onBehalfOf !== '') {
+            return ['kind' => 'server', 'user_id' => $this->onBehalfOf];
         }
-        return self::sign($claims, $this->apiSecret);
+        if ($this->userId !== '') {
+            return ['kind' => 'authenticated', 'user_id' => $this->userId];
+        }
+        return ['kind' => 'server'];
     }
 
     /**

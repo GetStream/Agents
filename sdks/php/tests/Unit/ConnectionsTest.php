@@ -122,7 +122,7 @@ final class ConnectionsTest extends TestCase
 
     // Catches a user named behind the proxy by signing a token for them: the router reads a user
     // token as a device, which is refused every connection call.
-    public function testBehindTheProxyTheUserIsAHeaderBesideTheServersToken(): void
+    public function testBehindTheProxyTheUserIsInTheServersToken(): void
     {
         $this->router->answer('GET', '/v1/agents/connections/con_1', 200, self::usersConnection('con_1', 'anya'));
         $backend = new Backend(url: $this->router->url, apiKey: 'key', apiSecret: 'secret', authenticate: true);
@@ -140,7 +140,7 @@ final class ConnectionsTest extends TestCase
     }
 
     // Catches the customer header lost when a user is named on a router with nothing in front of it.
-    public function testWithNoProxyTheCustomerHeaderStaysBesideTheUser(): void
+    public function testWithNoProxyTheAppStaysInTheTokenBesideTheUser(): void
     {
         $this->router->answer('GET', '/v1/agents/connections/con_1', 200, self::usersConnection('con_1', 'anya'));
 
