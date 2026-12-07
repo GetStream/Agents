@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -14,6 +15,7 @@ import (
 	apiauth "github.com/GetStream/Vision-Agents/acceleration/internal/api/auth"
 	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -148,7 +150,7 @@ func (s *Server) getManageStatus(ctx context.Context, _ *struct{}) (*manageStatu
 // UpsertOrganizationRequest creates or updates an organization in the router's store.
 type UpsertOrganizationRequest struct {
 	Name string `json:"name" minLength:"1" doc:"The organization's display name."`
-	Tier string `json:"tier,omitempty" doc:"The organization's billing tier."`
+	Tier string `json:"tier,omitempty" doc:"The organization's billing tier. When left out, an existing organization keeps its tier."`
 }
 
 // ManagedOrganization is an organization record returned by the Management API.
@@ -188,10 +190,15 @@ func (s *Server) upsertOrganization(ctx context.Context, request *upsertOrganiza
 	} else if !errors.Is(err, store.ErrNoOrganization) {
 		return nil, err
 	}
+	tier := strings.TrimSpace(request.Body.Tier)
+	if tier == "" && before != nil {
+		// A request that names no tier leaves the stored one, as the proxy's tier policy reads it.
+		tier = before.Tier
+	}
 	org := store.Organization{
 		ID:   id,
 		Name: name,
-		Tier: strings.TrimSpace(request.Body.Tier),
+		Tier: tier,
 	}
 	if err := s.store.Organizations.Upsert(ctx, &org); err != nil {
 		return nil, err
@@ -253,7 +260,8 @@ func (s *Server) upsertApp(ctx context.Context, request *upsertAppRequest) (*man
 		return nil, invalidRequest("app_id, organization_id and name are required")
 	}
 	if _, err := s.store.Organizations.Get(ctx, orgID); errors.Is(err, store.ErrNoOrganization) {
-		return nil, notFound("organization not found")
+		return nil, APIError{Type: ErrorTypeInvalidRequest, Code: codeValidationFailed,
+			Message: fmt.Sprintf("the organization with ID %q does not exist (body.organization_id)", quote.Value(orgID))}
 	} else if err != nil {
 		return nil, err
 	}
