@@ -3,15 +3,16 @@
 One iOS package for talking to an agent from a phone, `core/`, whose module is
 `StreamAgents`: the generated client, the session socket and the conversation state, the
 Stream Chat channel a text conversation is kept in, and `VoiceSession`, which joins the agent's
-call over Stream Video. It depends on `stream-chat-swift` 5.13+ (`StreamChat`),
-`stream-video-swift` (`StreamVideo`) and the `StreamCore` both of them stand on. `User` and
-`RawJSON` are StreamCore's, and `import StreamAgents` brings them in.
+call over Stream Video. It depends on `stream-chat-swift` 5.17+ (`StreamChat` and
+`StreamChatAI`), `stream-video-swift` (`StreamVideo`) and the `StreamCore` both of them stand on.
+`User` and `RawJSON` are StreamCore's, and `import StreamAgents` brings them in.
 
 It has no views. The views are Stream Chat's AI components, the `StreamChatAI` library of the
 same `stream-chat-swift` package, which render what the router writes into a conversation's
 channel: the reply streaming in, each round of the model's reasoning, each tool call, and the
-question a tool asks before it runs. Add `StreamChatAI` to the app target beside
-`StreamAgents`; it builds with Xcode 26 from `stream-chat-swift` 5.17.0.
+question a tool asks before it runs. `AIConversation(session:)` connects them to a session, and
+the app imports `StreamChatAI` without adding it, since `StreamAgents` brings it. It builds with
+Xcode 26 from `stream-chat-swift` 5.17.0.
 
 iOS 15 is the floor. `AgentSession` and `VoiceSession` are `ObservableObject`s, so a view holds
 one with `@StateObject` or `@ObservedObject`, and observing a `VoiceSession` follows its
@@ -95,38 +96,37 @@ connect with the key.
 
 ### Showing a conversation
 
-A text session is kept in its channel, which the router writes: the person's message, then the
-reply, marked `ai_generated`, with `generating` true until it is done and its steps as
-attachments in the order they happened. Stream's AI components render all of it:
+`AIConversation(session:)` is the conversation Stream's AI components show, for one session:
 
 ```swift
 import StreamChatAI
 
-let parts = AIMessagePart.parts(from: message.allAttachments.map { ($0.type.rawValue, $0.payload) })
-VStack(alignment: .leading) {
-    AIMessagePartsView(parts: parts) { part in
-        if let step = part.reasoning {
-            StreamingReasoningView(part: step, text: reasoning[message: message.id, step: step.id])
-        } else {
-            AIMessagePartView(part: part, approver: approver)
-        }
-    }
-    StreamingMessageView(content: message.text, isGenerating: message.extraData["generating"]?.boolValue == true)
-}
+let conversation = try await AIConversation(session: session)
+
+AIConversationView(conversation: conversation)
+    .safeAreaInset(edge: .bottom) { AIComposerView(conversation: conversation) }
 ```
 
-A step keeps only the opening of its reasoning. The whole of it comes with the reply's live
-updates, a window at a time, and `LiveReasoning` puts it back together: read every
-`MessageUpdatedEvent` into it, from `chatClient.eventsController()`, and look a step up by its
-reply and its id: every reply numbers its steps from `r1`. The same events controller carries
-`AIIndicatorUpdateEvent`, which says what the agent is doing before its answer starts, for
-`AITypingIndicatorView`.
+A text session is kept in its channel, which the router writes: the person's message, then the
+reply, marked `ai_generated`, with `generating` true until it is done and its steps as
+attachments in the order they happened. `AgentTransport` shows the channel's messages as
+`AgentMessage`s: each reply with its steps, the whole of each round of its thinking, and, while
+it is written, the UI the session's socket streamed for it. It says what the agent is doing
+before the reply shows anything, asks with `session.responses.create`, the photos the person
+picked shrunk to 1280 pixels, and stops the agent with `session.interrupt()`. Its `approver`
+answers a tool that asks first, reading the call from the agent's own reply, and with a
+`callbackScheme` it offers the sign-ins a connector waits for. To set the conversation up
+further, make an `AgentTransport` and pass it to `AIConversation(transport:approver:actions:)`.
 
-Ask with `session.responses.create`, from `AIComposerView`'s send; its stop button is
-`session.interrupt()`. A session from `sessions.create` is watched already, so its socket runs
-this phone's tools. `agents.chat(...)` opens one the same way, held in writing, and
-`agents.voice(...)` opens a `VoiceSession`, as `VoiceSession.start` does; both take the same
-`SessionOptions`.
+Views of your own read the channel the same way. A step keeps only the opening of its
+reasoning. The whole of it comes with the reply's live updates, a window at a time, and
+`LiveReasoning` puts it back together: read every `MessageUpdatedEvent` into it, from
+`chatClient.eventsController()`, and look a step up by its reply and its id: every reply numbers
+its steps from `r1`. `LiveUI` puts the UI the socket streams on the reply being written.
+
+A session from `sessions.create` is watched already, so its socket runs this phone's tools.
+`agents.chat(...)` opens one the same way, held in writing, and `agents.voice(...)` opens a
+`VoiceSession`, as `VoiceSession.start` does; both take the same `SessionOptions`.
 
 A chat moved onto its call with `session.startVoice()` is joined with `VoiceSession(session)`,
 which throws `AgentsError.configuration` while voice is off. It is the chat's own session, so
@@ -150,8 +150,8 @@ the person's message a second time. It stops when the session ends, or for good 
 refuses it back, which `failure` says. A call's socket also stops when the router goes down,
 which takes the call with it, or once the call ended while the socket was away.
 
-An incognito session has no channel, so `chat()` throws. Show it from its socket instead:
-`session.turnMessages` is the conversation in the same shape, one reply per question with its
+An incognito session has no channel, so `chat()` throws, and `AIConversation(session:)` shows it
+from its socket. For views of your own, `session.turnMessages` is the conversation in the same shape, one reply per question with its
 steps as attachment payloads and the whole of each round of thinking. A call waiting in
 `approvals` shows its question on its step, for the session's user:
 
@@ -243,10 +243,9 @@ let approver = AIToolApprover(userID: user.id, clientID: AIClientIdentity.instal
 }
 ```
 
-In a conversation kept in Stream Chat the call's step carries the question, and
-`AIMessagePartView` asks it with `AIToolApprovalView` for whoever the approver says is signed in.
-On a call screen that does not show the channel, show `session.approvals` yourself, with
-`AIToolApprovalCard`.
+The call's step carries the question, and `AIConversation(session:)` asks it for the session's
+user and answers with their choice. On a call screen that does not show the conversation, show
+`session.approvals` yourself, with `AIToolApprovalCard` and an approver like this one.
 The router addresses a client tool's question to the install the message came from, which a
 device cannot name yet, so declare a tool that asks first with the default executor.
 
@@ -359,7 +358,9 @@ The module and its client are both `StreamAgents`, as Stream Video's module and 
 `StreamVideo`. So in an app, `StreamAgents.Session` names a member of the `StreamAgents` struct,
 which has none of that name, and does not compile. That matters only when the app has a type of
 its own named like one of the SDK's, such as `Session`, `Page`, `Response`, `Router`, `Agent` or
-`Turn`: the app's type wins everywhere in its own module. With Swift 6.4 (Xcode 27), a module
+`Turn`: the app's type wins everywhere in its own module. An app that wrote its own
+`AgentMessage` and `AgentTransport`, as the quickstart had it before 0.9.0, keeps building on
+them; delete them to use the SDK's. With Swift 6.4 (Xcode 27), a module
 selector names the SDK's:
 
 ```swift

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,7 +17,7 @@ func TestGmailCallsNameTheUser(t *testing.T) {
 	seen := map[string]string{}
 	router := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
-		seen[r.Method+" "+r.URL.Path] = r.Header.Get("X-Stream-User-Id")
+		seen[r.Method+" "+r.URL.Path] = tokenUser(t, r)
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		if strings.Contains(r.URL.Path, "/proxy/") {
@@ -39,4 +41,25 @@ func TestGmailCallsNameTheUser(t *testing.T) {
 			t.Errorf("%s named %q, want anya", request, got)
 		}
 	}
+}
+
+// tokenUser is the user_id claim of the unsigned bearer token a local router reads.
+func tokenUser(t *testing.T, r *http.Request) string {
+	parts := strings.Split(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), ".")
+	if len(parts) != 3 {
+		t.Errorf("%s %s carries no bearer token", r.Method, r.URL.Path)
+		return ""
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		t.Errorf("token payload: %v", err)
+		return ""
+	}
+	var claims struct {
+		UserID string `json:"user_id"`
+	}
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		t.Errorf("token claims: %v", err)
+	}
+	return claims.UserID
 }

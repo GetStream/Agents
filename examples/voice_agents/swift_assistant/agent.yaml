@@ -1,6 +1,6 @@
 name: swift_assistant
 description: Juno, the personal assistant the iOS assistant app talks to.
-llm: gemini/gemini-3.8-flash
+llm: xai/grok-4.7
 stt: deepgram/flux-general-en
 tts: inworld/inworld-tts-2-flash
 search: search-fast

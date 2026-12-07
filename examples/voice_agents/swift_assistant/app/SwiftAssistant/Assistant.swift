@@ -11,11 +11,11 @@ import StreamChat
 enum Assistant {
     /// The simulator reaches the Mac's localhost. On a device, put your Mac's address on the
     /// network here, for example http://192.168.1.20:8080.
-    static let routerURL = URL(string: "http://localhost:8080")!
+    static let routerURL = URL(string: "http://172.20.10.14:8080")!
 
     /// This app's backend, `go run ./backend`. A phone holds no secret to sign a Stream token
     /// with and may not reach its person's Gmail connection on the router, so it asks this.
-    static let backendURL = URL(string: "http://localhost:8098")!
+    static let backendURL = URL(string: "http://172.20.10.14:8098")!
 
     /// The scheme the router sends a sign-in sheet back to, once the person has answered the
     /// provider an agent's tool needs, such as Linear or Gmail. The router takes an app's own
@@ -30,7 +30,7 @@ enum Assistant {
 
     /// The `STREAM_API_KEY` the router runs with, which the conversations' channels and calls
     /// are in.
-    static let streamAPIKey = ""
+    static let streamAPIKey = "ty6y4stkau3q"
 
     /// The agent `go run ./configure` stored, by the name in `agent.yaml`.
     static let agentName = "swift_assistant"
