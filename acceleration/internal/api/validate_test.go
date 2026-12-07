@@ -217,6 +217,7 @@ func TestRequestsFollowTheValidationRules(t *testing.T) {
 func TestRequestStructsFollowTheValidationRules(t *testing.T) {
 	files := token.NewFileSet()
 	marked, ruled := 0, 0
+	var hidden []token.Position
 	parameters := []string{"path", "query", "header", "cookie"}
 	err := filepath.WalkDir(".", func(path string, _ fs.DirEntry, err error) error {
 		if err != nil || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
@@ -227,6 +228,9 @@ func TestRequestStructsFollowTheValidationRules(t *testing.T) {
 			return err
 		}
 		ast.Inspect(file, func(node ast.Node) bool {
+			if isHiddenOperation(node) {
+				hidden = append(hidden, files.Position(node.Pos()))
+			}
 			astField, ok := node.(*ast.Field)
 			if !ok || astField.Tag == nil {
 				return true
@@ -281,6 +285,36 @@ func TestRequestStructsFollowTheValidationRules(t *testing.T) {
 	require.NoError(t, err)
 	require.NotZero(t, marked, "the serverside fields are found")
 	require.NotZero(t, ruled, "the validate fields are found")
+	for _, at := range hidden {
+		t.Errorf("%s: Huma never passes a hidden operation to OnAddOperation, so the validate rules of its body would not apply; do not hide the operation", at)
+	}
+}
+
+// isHiddenOperation reports whether node is the field `Hidden: true` of an operation.
+func isHiddenOperation(node ast.Node) bool {
+	pair, ok := node.(*ast.KeyValueExpr)
+	if !ok {
+		return false
+	}
+	key, ok := pair.Key.(*ast.Ident)
+	value, isIdent := pair.Value.(*ast.Ident)
+	return ok && isIdent && key.Name == "Hidden" && value.Name == "true"
+}
+
+func TestAHiddenOperationIsFound(t *testing.T) {
+	found := func(source string) bool {
+		file, err := parser.ParseFile(token.NewFileSet(), "x.go", source, 0)
+		require.NoError(t, err)
+		hidden := false
+		ast.Inspect(file, func(node ast.Node) bool {
+			hidden = hidden || isHiddenOperation(node)
+			return true
+		})
+		return hidden
+	}
+	require.True(t, found("package x\nvar o = huma.Operation{Hidden: true}"))
+	require.False(t, found("package x\nvar o = huma.Operation{Hidden: false}"))
+	require.False(t, found("package x\nvar o = huma.Operation{Deprecated: true}"))
 }
 
 // isText reports whether a field's type is string or *string.

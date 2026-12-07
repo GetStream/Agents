@@ -247,6 +247,22 @@ func TestARuleOnAFieldWithAPatternStopsTheOperationFromBeingRegistered(t *testin
 		func() { serve[slug](t) })
 }
 
+type withoutProperty struct {
+	Name string `json:"name" validate:"notblank"`
+}
+
+// TransformSchema removes the property the rule is for.
+func (*withoutProperty) TransformSchema(_ huma.Registry, s *huma.Schema) *huma.Schema {
+	delete(s.Properties, "name")
+	return s
+}
+
+func TestARuleForAPropertyATransformRemovedNamesTheTypeAndField(t *testing.T) {
+	require.PanicsWithError(t,
+		`valuerule: valuerule.withoutProperty.Name: the schema has no property "name" to write the rule into`,
+		func() { serve[withoutProperty](t) })
+}
+
 func TestAnOperationWithoutABodyIsServed(t *testing.T) {
 	config := huma.DefaultConfig("probe", "1")
 	config.OnAddOperation = append(config.OnAddOperation, ApplyToOperation)
